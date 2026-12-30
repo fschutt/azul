@@ -1,6 +1,5 @@
 //! The orders about a space that go out without a key: an order that waits is stopped, newcomers read what is older or do
-//! not, old versions stay for so long, a file request ends, and a key gets the end of a log that it left out. And a space
-//! that has lost its last manager gets a new one.
+//! not, old versions stay for so long, a file request ends, and a key gets the end of a log that it left out.
 //!
 //! Each of them is one signed entry in the member list of the space. The function reads the entry here first, by the rules
 //! that every server and every other device goes by. So a person hears at once that she may not give the order, and what
@@ -11,7 +10,6 @@
 //! | [`stop`] | a manager, whoever signed the order that waits, an owner or administrator of the account | at once |
 //! | [`set_history`], [`end_request`], [`add_log_end`] | a manager | at once |
 //! | [`keep`] | a manager | at once. When something could be lost for good it needs a passkey, and then it waits two days |
-//! | [`names_manager`] | an owner or administrator of the account, and only when nobody manages the space | a day later, or at once with a passkey |
 //!
 //! *Example.* A program on Anna's laptop makes Mallory a manager of "Plans". No passkey signed that, so it waits for a day.
 //! Anna's phone shows it, she presses "Stop", and [`stop`] signs the entry that ends the wait. Mallory never was a manager.
@@ -23,19 +21,20 @@
 //!    another entry stands there, somebody was faster, and the order is made once more behind his.
 //!
 //! Who gets into a space and who goes out of it are orders as well. They come with keys, and they have a place of their own
-//! ([`RightChange`](super::RightChange)).
+//! ([`RightChange`](super::RightChange)). For a space that has lost its last manager there is
+//! [`names_manager`](super::names_manager), and in a company two people sign that.
 
 use azlin_regbase::{PasskeyId, PasskeyProof, Place, RecordPlace, RequestId};
-use azlin_seams::{Entropy, Epoch, Hash48, MemberId, SpaceId, Stamp};
+use azlin_seams::{Entropy, Epoch, Hash48, SpaceId, Stamp};
 use azlin_spaces::{
-    entry_hash, takes, Authority, EntryText, GrantRole, GrantTo, HistoryMode, Keep, LogName, Payer,
-    SpaceOp, SpaceRefusal, Takes,
+    entry_hash, takes, Authority, EntryText, HistoryMode, Keep, LogName, SpaceOp, SpaceRefusal,
+    Takes,
 };
 use azlin_wire::{
     values::{List, Setting},
     verbs::{
-        GrantRevoke, GrantSet, RequestRevoke, RetentionSet, SpaceChange, SpaceEntry,
-        SpaceHistorySet, SpaceKeyRotate,
+        GrantRevoke, RequestRevoke, RetentionSet, SpaceChange, SpaceEntry, SpaceHistorySet,
+        SpaceKeyRotate,
     },
 };
 
@@ -52,10 +51,6 @@ pub enum NoOrder {
     /// not manage it, so he ends no file request there.
     #[error("the space does not allow this: {0}")]
     Refused(SpaceRefusal),
-    /// This person manages the space. Then he lets others in with the key of the space
-    /// ([`RightChange::gives`](super::RightChange::gives)).
-    #[error("this person manages the space, and gives its key along")]
-    ManagesItself,
     /// This passkey is none of the person's list, or it signed something else.
     #[error("this passkey is not one of the person, or it signed something else")]
     AnotherPasskey,
@@ -97,7 +92,7 @@ pub struct SpaceOrder<Q> {
     place: Place,
     counts: Counts,
     /// What let this person give the order.
-    authority: Authority,
+    pub(super) authority: Authority,
 }
 
 impl<Q: Clone> SpaceOrder<Q> {
@@ -192,58 +187,6 @@ pub fn add_log_end(
     let space = space_of(lists);
     let order = SpaceOp::LogEndAdd { epoch, log, end };
     Draft::sign(lists, SpaceKeyRotate { space }, order, ent)?.judged(lists)
-}
-
-/// A new manager for a space that has none, by [`names_manager`]. Both forms are one and the same entry, so only one of
-/// them is sent.
-#[derive(Clone, Debug)]
-pub struct NewManager {
-    /// It counts a day after the servers have it. Until then every owner and administrator of the account can stop it.
-    pub tomorrow: SpaceOrder<GrantSet>,
-    /// With a passkey of the person who gives the order it counts at once.
-    pub at_once: PasskeyAsked<GrantSet>,
-}
-
-/// Names a manager for a space in which nobody is left who manages it. An owner or administrator of the account does that,
-/// also when he never was in the space.
-///
-/// *Example.* Dave alone managed "Plans", and he has left the company. Bob still writes in it, and he can let nobody in.
-/// Anna owns the account and was never in "Plans". She names Bob.
-///
-/// Anna has no key of the space, so none goes along. When the new manager has none either, the next device of anybody who
-/// reads in the space seals it to him ([`keep_space`](crate::new_keys::keep_space)). When nobody else reads in it, he gets
-/// none. So a program offers those first who are in the space.
-///
-/// # Errors
-///
-/// See [`NoOrder`]. [`SpaceRefusal::NotAManager`]: somebody manages the space, or this person is no owner or administrator.
-/// [`SpaceRefusal::QuorumShort`]: the account wants two of them for this.
-pub fn names_manager(
-    lists: &JustRead<'_>,
-    member: MemberId,
-    ent: &mut dyn Entropy,
-) -> Result<NewManager, NoOrder> {
-    let space = space_of(lists);
-    let order = SpaceOp::Grant {
-        to: GrantTo::Member(member),
-        role: GrantRole::Manager,
-        cap_bytes: None,
-        payer: Payer::Owner,
-    };
-    let draft = Draft::sign(lists, GrantSet { space }, order, ent)?;
-    let tomorrow = draft.clone().judged(lists)?;
-    match tomorrow.authority {
-        Authority::AdminOverride => {}
-        Authority::Creator
-        | Authority::Manager
-        | Authority::SelfLeave
-        | Authority::AdminRevoke
-        | Authority::OwnOrder => return Err(NoOrder::ManagesItself),
-    }
-    Ok(NewManager {
-        tomorrow,
-        at_once: PasskeyAsked::of(lists, draft, lists.who.now())?,
-    })
 }
 
 /// An order of [`keep`].
@@ -354,14 +297,14 @@ impl<Q> PasskeyAsked<Q> {
 
 /// An order that this device has signed. Nobody has judged it yet.
 #[derive(Clone, Debug)]
-struct Draft<Q> {
-    ask: Q,
-    text: EntryText,
-    entry: SpaceEntry,
+pub(super) struct Draft<Q> {
+    pub(super) ask: Q,
+    pub(super) text: EntryText,
+    pub(super) entry: SpaceEntry,
 }
 
 impl<Q> Draft<Q> {
-    fn sign(
+    pub(super) fn sign(
         lists: &JustRead<'_>,
         ask: Q,
         op: SpaceOp,
@@ -372,7 +315,7 @@ impl<Q> Draft<Q> {
         Ok(Draft { ask, text, entry })
     }
 
-    fn judged(self, lists: &JustRead<'_>) -> Result<SpaceOrder<Q>, NoOrder> {
+    pub(super) fn judged(self, lists: &JustRead<'_>) -> Result<SpaceOrder<Q>, NoOrder> {
         let after = with(lists, &self.text, &self.entry)?;
         let place = after.place().ok_or(NoNewKey::ListsShort)?;
         let mut waiting = after.state().waiting();
@@ -381,17 +324,22 @@ impl<Q> Draft<Q> {
         let authority = entry.ok_or(NoNewKey::ListsShort)?.authority();
         Ok(SpaceOrder {
             ask: self.ask,
-            change: SpaceChange {
-                entry: self.entry,
-                keys: List::new(Vec::new()).ok_or(NoNewKey::TooLong)?,
-                ends: Setting::Unset,
-                guests: Setting::Unset,
-            },
+            change: alone(self.entry)?,
             place,
             counts: own.map_or(Counts::AtOnce, |own| Counts::From(own.counts_from)),
             authority,
         })
     }
+}
+
+/// The message with this entry and no key.
+pub(super) fn alone(entry: SpaceEntry) -> Result<SpaceChange, NoNewKey> {
+    Ok(SpaceChange {
+        entry,
+        keys: List::new(Vec::new()).ok_or(NoNewKey::TooLong)?,
+        ends: Setting::Unset,
+        guests: Setting::Unset,
+    })
 }
 
 fn space_of(lists: &JustRead<'_>) -> SpaceId {
