@@ -459,6 +459,9 @@ pub struct MapMemory {
     pub removed: Vec<Gone>,
     /// How far the keys of the metadata groups were counted in that map.
     pub key_numbers: Vec<GroupNumbers>,
+    /// The map came with a word of the root key about a dispute. The root key has spoken about everything below it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settles: bool,
     /// Two valid maps with one number were seen, and the root key has not said which one counts. While it is open, this node takes no
     /// later map and deletes nothing. A file without the field is one without a dispute.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -476,7 +479,7 @@ impl MapMemory {
         without(self) == without(other)
     }
 
-    /// What to keep of `map`, which is the one in `row`.
+    /// What to keep of `map`, which is the one in `row`, after [`verify_row`].
     #[must_use]
     pub fn of(row: &MapRow, map: &ClusterMap) -> MapMemory {
         MapMemory {
@@ -498,6 +501,7 @@ impl MapMemory {
                 })
                 .collect(),
             key_numbers: map.key_numbers.clone(),
+            settles: row.word().is_some(),
             dispute: None,
         }
     }
@@ -949,8 +953,9 @@ fn take_from(
                 epoch: *newest,
                 refusal: Refusal::Older { held: h.epoch },
             });
-            // the held map names the one before it
-            let below = newest.saturating_add(1) == h.epoch;
+            // the held map names the one before it. One that settled a dispute does not ask again: the map that lost has a good
+            // signature, and whoever writes the database could put it back
+            let below = newest.saturating_add(1) == h.epoch && !h.settles;
             if let Some(prev) = last.map.filter(|_| below).map(|map| map.prev) {
                 let others = maps.iter().filter(|g| g.hash != prev);
                 for seen in others.filter(|g| last.retired(g).is_none()) {

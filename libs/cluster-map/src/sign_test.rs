@@ -56,6 +56,7 @@ fn memory_by(m: &ClusterMap, key_gen: u32) -> MapMemory {
         cluster_version: m.cluster_version,
         removed: Vec::new(),
         key_numbers: m.key_numbers.clone(),
+        settles: false,
         dispute: None,
     }
 }
@@ -548,6 +549,13 @@ fn a_node_knows_the_map_right_below_its_own() {
     ] {
         assert_eq!(look(rows).dispute, None);
     }
+    // map 4 settled it. Somebody deletes 3 and 4 and puts 3' back
+    let row = sides.settled();
+    let fourth = row.parse().expect("a map");
+    let held = MapMemory::of(&row, &fourth);
+    let rows = sides.rows(&[1], &[3]);
+    let out = accept_over(&sides.trust, Some(&held), Some(&fourth), "eu1", &rows, T0);
+    assert_eq!(refused(&out), [(3, Refusal::Older { held: 4 })]);
 }
 
 /// 3 and 3' are both built on 2, and the one that counts is 2', which has no map 3. RED when nothing can end the dispute about 3 then.

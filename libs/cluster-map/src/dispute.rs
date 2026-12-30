@@ -10,7 +10,8 @@
 //! - the database lists 2': the row was replaced;
 //! - the database lists 3', which names 2' as the one before it, and 2' itself is not there;
 //! - it holds 3, and the newest one listed is 2': the database was set back, and somebody signed a new map there. The server knows it
-//!   only for the number right below its own, whose hash stands in its map. Further below it says no more than that the map is old.
+//!   only for the number right below its own, whose hash stands in its map. Further below it says no more than that the map is old. So it
+//!   does when its own map 3 has settled a dispute: then 2' may be the map that lost, and somebody put its row back.
 //!
 //! **What ends it.** A later map with a word of the root key ([`RootKey::settle`]). The word names each disputed number with the hash
 //! that counts, and it names the map it belongs to:
