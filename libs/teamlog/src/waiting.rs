@@ -12,7 +12,7 @@ use azlin_regbase::{CosignedBy, Place};
 use azlin_seams::Stamp;
 
 use crate::apply::Actor;
-use crate::ops::Op;
+use crate::ops::{Names, Op};
 
 /// An order that waits.
 ///
@@ -35,8 +35,8 @@ pub struct Waiting {
     pub asked_at: Stamp,
     /// From this time on it counts, if nobody stopped it.
     pub counts_from: Stamp,
-    /// The sealed names of the entry, for example the name of the new laptop.
-    pub sealed: Option<Vec<u8>>,
+    /// The names of the entry, for example the one of the new laptop.
+    pub names: Option<Names>,
 }
 
 /// When an order counts that was let into the log.
