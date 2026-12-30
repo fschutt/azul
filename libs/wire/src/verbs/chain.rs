@@ -509,6 +509,9 @@ choice! {
         /// Who should have this key and has no wrap of it yet, for somebody who may have the key himself. The body is a [`MissingWraps`]. `from` names the
         /// key, and when a newer one is there the answer is `conflict`. Example: a group has a new key, and nobody has wrapped it to Anna's new
         /// phone yet. It is the word of the server, so the device wraps only for people whom its own lists name.
+        ///
+        /// A wrap that somebody called damaged is missing too. It is named only to a device that may bring the next one ([`WrapAdded::AlreadyThere`]), so
+        /// no other device tries it again and again.
         5 Missing { of: KeyOf },
         /// The key of a file request, with the proof that somebody who manages the space has made it. It is for those who may only send files to it and
         /// cannot read the list of the space. The body is a [`crate::verbs::RightProof`] of at most [`PROOF_MOST`] bytes, and its last entry of the space is the
@@ -786,6 +789,11 @@ choice! {
         ///
         /// Example: Mallory may only read the space, through "sales". Her phone calls the wrap for "sales" damaged, though it is good, and her
         /// laptop brings rubbish for it. It hears `AlreadyThere`. Otherwise nobody in "sales" could open the space any more.
+        ///
+        /// For a day whoever sealed the damaged one brings no other: on the day of the word and on the next one the new wrap comes from no device of
+        /// that person. When he had sealed it to himself, only the one device that did it waits. Example: Mallory's laptop seals rubbish to Anna, and
+        /// Anna's phone calls it damaged. Without the wait Mallory's laptop could be the first again. It does not wait for good, because Mallory may be the only
+        /// one who has this key, and a better version of the program can then bring a good wrap.
         2 AlreadyThere,
         /// No signed entry names this key, or there is a newer one.
         3 NotNewest,
