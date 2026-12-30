@@ -82,11 +82,13 @@ pub enum AccountRefusal {
     /// one with another day: `conflict`, `not_erased`. An account that was never erased goes by the order in its
     /// own team log only.
     NotErased,
+    /// The operator blocks a link, and the account has none with this id: `not_found`, `no_such_link`.
+    NoSuchLink,
 }
 
 impl AccountRefusal {
     /// Every refusal, in declaration order.
-    pub const ALL: [AccountRefusal; 18] = [
+    pub const ALL: [AccountRefusal; 19] = [
         AccountRefusal::BadEntitlement,
         AccountRefusal::KeyRevoked,
         AccountRefusal::WrongAccount,
@@ -105,6 +107,7 @@ impl AccountRefusal {
         AccountRefusal::InvitationOver,
         AccountRefusal::Erased,
         AccountRefusal::NotErased,
+        AccountRefusal::NoSuchLink,
     ];
 }
 
@@ -127,7 +130,9 @@ impl Refusal for AccountRefusal {
             | AccountRefusal::InvitationOver
             | AccountRefusal::Erased
             | AccountRefusal::NotErased => Code::Conflict,
-            AccountRefusal::NoSuchAccount | AccountRefusal::NoSuchKey => Code::NotFound,
+            AccountRefusal::NoSuchAccount
+            | AccountRefusal::NoSuchKey
+            | AccountRefusal::NoSuchLink => Code::NotFound,
         }
     }
 
@@ -151,6 +156,7 @@ impl Refusal for AccountRefusal {
             AccountRefusal::InvitationOver => "invitation_over",
             AccountRefusal::Erased => "erased",
             AccountRefusal::NotErased => "not_erased",
+            AccountRefusal::NoSuchLink => "no_such_link",
         }
     }
 

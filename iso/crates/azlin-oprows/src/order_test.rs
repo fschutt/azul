@@ -22,14 +22,26 @@ fn said(does: Does) -> Said {
     }
 }
 
-const fn every_order(until: DayStart) -> [(&'static str, Does); 9] {
+/// The link of the address `/l/abcdefghijkl`.
+fn link() -> PublicLinkId {
+    "abcdefghijkl".parse().unwrap()
+}
+
+fn every_order(until: DayStart) -> [(&'static str, Does); 13] {
     [
         ("lock", Does::Lock),
         ("unlock", Does::Unlock),
         ("ban 20400", Does::Ban { until }),
         ("unban", Does::Unban),
+        ("close", Does::Close),
+        ("reopen", Does::Reopen),
         ("links_off", Does::LinksOff),
         ("links_on", Does::LinksOn),
+        ("block_link abcdefghijkl", Does::BlockLink { link: link() }),
+        (
+            "unblock_link abcdefghijkl",
+            Does::UnblockLink { link: link() },
+        ),
         ("archive", Does::Archive),
         ("unarchive", Does::Unarchive),
         ("erase_again 20400", Does::EraseAgain { day: until }),
@@ -143,6 +155,22 @@ fn a_text_that_is_not_exact_is_refused() {
         (edited("order=ban 20400", "order=lock 3"), TextError::Order),
         (edited("order=ban 20400", "order=Lock"), TextError::Order),
         (edited("order=ban 20400", "order=delete"), TextError::Order),
+        (
+            edited("order=ban 20400", "order=block_link"),
+            TextError::Order,
+        ),
+        (
+            edited("order=ban 20400", "order=block_link abcdefghijk"),
+            TextError::Order,
+        ),
+        (
+            edited("order=ban 20400", "order=block_link ABCDEFGHIJKL"),
+            TextError::Order,
+        ),
+        (
+            edited("order=ban 20400", "order=close abcdefghijkl"),
+            TextError::Order,
+        ),
         (
             edited("order=ban 20400", "order=ban 020400"),
             TextError::Lines,
