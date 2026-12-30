@@ -211,12 +211,18 @@ impl Requests {
     ///
     /// # Errors
     ///
-    /// For a verb that is not one of [`VERBS`], and when the file cannot be written.
+    /// For a verb that is not one of [`VERBS`], when the answer of before cannot be taken away, and when the file cannot be written.
     pub fn write_decision(&self, handle: &str, verb: &str, from: &str, code: &str) -> Result<(), String> {
         if !VERBS.contains(&verb) {
             return Err(format!("no decision called {verb:?}"));
         }
-        let _ = fs::remove_file(self.file(handle, "result"));
+        let before = self.file(handle, "result");
+        match fs::remove_file(&before) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // it would be read as the answer to this decision
+            Err(e) => return Err(format!("the answer of before is still there: {}: {e}", before.display())),
+        }
         write_private(&self.file(handle, verb), format!("{from}\n{}", digits_of(code)).as_bytes())
     }
 

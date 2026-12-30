@@ -74,6 +74,17 @@ fn a_decision_goes_to_the_serving_machine_and_its_answer_comes_back_once() {
     assert!(requests.write_decision("laptop", "delete", "window", "").is_err());
 }
 
+/// An answer of before that stays would be read as the answer to the new decision.
+#[test]
+fn no_decision_is_written_while_the_answer_of_before_stays() {
+    let folder = Folder::new("before");
+    let requests = Requests::of_mesh(&folder.0);
+    fs::create_dir_all(requests.file("laptop", "result").join("x")).unwrap();
+    let why = requests.write_decision("laptop", "accept", "window", "123 456").unwrap_err();
+    assert!(why.starts_with("the answer of before is still there"), "{why}");
+    assert_eq!(requests.take_decision("laptop"), None);
+}
+
 /// Every way from a handle to a file ends in the folder of the requests, whoever calls it.
 #[test]
 fn a_handle_with_steps_in_it_stays_in_the_folder_of_the_requests() {
