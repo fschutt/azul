@@ -124,6 +124,8 @@ pub mod session;
 pub mod settings;
 pub mod share;
 pub mod shared;
+#[cfg(feature = "space")]
+pub mod space;
 pub mod state;
 pub mod store;
 pub mod sync;

@@ -1566,7 +1566,7 @@ impl SharedLink {
     pub fn open(desk: LinkDesk, url: &str, visitor: &Visitor<'_>) -> Result<SharedLink> {
         let what = "a link";
         let url = LinkUrl::parse(url).map_err(|e| invalid(e.to_string()))?;
-        let id = url.id();
+        let id = url.id().ok_or_else(|| invalid("a link with a readable name opens at its storage only"))?;
         let pass_answer = match desk.challenge(&id)? {
             None => None,
             Some(challenge) => {
@@ -1741,7 +1741,8 @@ impl SharedLink {
     /// `InvalidConfig` for a text that is no link, `Conflict` for a link of another kind.
     pub fn ask(desk: &LinkDesk, url: &str, service: &Service) -> Result<()> {
         let url = LinkUrl::parse(url).map_err(|e| invalid(e.to_string()))?;
-        desk.ask(&url.id(), &caller_proof(&service.inner, &url.id())?)
+        let id = url.id().ok_or_else(|| invalid("a link with a readable name opens at its storage only"))?;
+        desk.ask(&id, &caller_proof(&service.inner, &id)?)
     }
 }
 

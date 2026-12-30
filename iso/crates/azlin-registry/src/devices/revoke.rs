@@ -273,6 +273,7 @@ pub(crate) fn remove(
         kind: EventKind::LogAppended,
         account: facts.account,
         subject: EventSubject::TeamLog {
+            seq: facts.entry_seq,
             op: word(OP_DEVICE_REMOVE)?,
             subject: LogSubject::Device(facts.device),
         },

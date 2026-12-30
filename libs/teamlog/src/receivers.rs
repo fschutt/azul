@@ -14,6 +14,7 @@ use azlin_seams::{ChainSeq, GroupId, KeyId, MemberId, Stamp};
 
 use crate::effective::{counts_for_everyone, GUEST_MEMBERSHIP_GOES_UP};
 use crate::group_keys::GroupKeyNow;
+use crate::member_keys::MemberKeyNow;
 use crate::ops::GroupKind;
 use crate::past::{NotReadSoFar, Then};
 use crate::state::TeamState;
@@ -90,7 +91,8 @@ impl TeamState {
     ///
     /// # Errors
     ///
-    /// [`NotReadSoFar`], as [`TeamState::group_keys_now`]. That is no answer about any key.
+    /// [`NotReadSoFar`]: the entries that named the newest keys were not read here, for example because this
+    /// state began at a checkpoint. That is no answer about any key.
     ///
     /// Implements planning/architecture.md section 5.6.
     ///
@@ -102,8 +104,8 @@ impl TeamState {
         Ok(KeysNow {
             state: self,
             now: now.max(newest.stamp()),
-            newest,
             groups: self.group_keys_now(now)?,
+            newest,
         })
     }
 }
@@ -137,15 +139,12 @@ impl<'a> KeysNow<'a> {
         if !self.newest.is_active(id, self.now) {
             return NewestKey::Nobody;
         }
-        match self
-            .state
-            .member(id)
-            .and_then(|member| member.keys.as_ref())
-        {
-            Some(keys) => NewestKey::Good {
-                id: KeyId::of_sealing(keys.suite(), keys.kem_pub()),
+        match self.state.member_key_now(id) {
+            MemberKeyNow::Good { keys, .. } => NewestKey::Good {
+                id: KeyId::of_sealing(keys.columns().suite(), keys.columns().kem_pub()),
             },
-            None => NewestKey::NoneYet,
+            MemberKeyNow::Due(_) => NewestKey::Due,
+            MemberKeyNow::NobodyThere => NewestKey::NoneYet,
         }
     }
 

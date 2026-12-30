@@ -618,6 +618,7 @@ dependencies = [
  "azlin-seams",
  "azlin-sync-node",
  "azlin-syscalls",
+ "azlin-teamlog",
  "azlin-wire",
  "base64 0.22.1",
  "blake3",
@@ -758,18 +759,25 @@ dependencies = [
  "azlin-contract",
  "azlin-creds",
  "azlin-crypto",
+ "azlin-enroll",
+ "azlin-keys",
  "azlin-known",
  "azlin-mesh",
+ "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
  "azlin-space-log",
+ "azlin-spaces",
  "azlin-sync-node",
+ "azlin-teamlog",
+ "azlin-webauthn",
  "azlin-wire",
  "bytes",
  "noq",
  "rustls",
  "thiserror 2.0.21",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -872,6 +880,17 @@ dependencies = [
 [[package]]
 name = "azlin-directory"
 version = "0.1.0"
+
+[[package]]
+name = "azlin-enroll"
+version = "0.1.0"
+dependencies = [
+ "azlin-policy",
+ "azlin-regbase",
+ "azlin-seams",
+ "base64 0.22.1",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "azlin-fonts-calmet"
@@ -1128,6 +1147,7 @@ dependencies = [
  "azlin-seams",
  "azlin-space-log",
  "azlin-spaces",
+ "azlin-sync-node",
  "azlin-teamlog",
  "azlin-wire",
  "blake3",
@@ -1280,6 +1300,7 @@ dependencies = [
  "azlin-chain",
  "azlin-crypto",
  "azlin-directory",
+ "azlin-keys",
  "azlin-merkle",
  "azlin-policy",
  "azlin-regbase",

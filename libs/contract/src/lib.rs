@@ -14,7 +14,8 @@
 //!   nothing.
 //! - Buying a drive: [`TiersAnswer`] and its [`TierOffer`]s, the operator's own signature over the prices
 //!   ([`TiersAnswer::signed`], [`PriceLadder`]), [`CheckoutAnswer`] with its
-//!   [`CheckoutStatusWire`], [`AbandonAnswer`] and [`CheckoutRefusal`].
+//!   [`CheckoutStatusWire`], [`AbandonAnswer`] and [`CheckoutRefusal`]; the price a buyer was shown, which his order
+//!   names ([`ShownPrice`]), and whether it is what the order costs now ([`PriceNow`]).
 //! - [`VatId`]: the VAT number of a business that buys, checked by the form of its country.
 //! - [`RefreshRefusal`]: how the token server refuses a refresh, and whether the token was spent.
 //! - [`ClaimRefusal`]: how it refuses the pick-up of a paid drive by its claim ticket.
@@ -63,6 +64,7 @@ mod read_only;
 mod refresh;
 mod renewal;
 mod sca;
+mod shown_price;
 mod time;
 mod vat;
 
@@ -124,6 +126,7 @@ pub use sca::{
     banner, standing, ActionAnswer, ActionKind, ActionRefusal, Banner, PageUrl, Standing, Urgency,
     CARD_3DS_FIELD, CARD_3DS_REQUEST, CARD_3DS_VALUES,
 };
+pub use shown_price::{PriceNow, ShownPrice, SHOWN_FIELD};
 pub use time::{Deadline, DeadlineKind, Rfc3339};
 pub use vat::{NotAVatId, VatId, BUSINESS_VAT_ID_FIELD};
 

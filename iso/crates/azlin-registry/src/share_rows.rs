@@ -497,7 +497,7 @@ impl Canon for Counters {
 
     fn get(r: &mut Reader<'_>) -> Result<Counters, CanonError> {
         let downloads = r.u64()?;
-        let bytes_served = ByteCount::get(r)?;
+        let bytes_served = <ByteCount as Canon>::get(r)?;
         let devices: Vec<SeenDevice> = Vec::<[u8; 16]>::get(r)?
             .into_iter()
             .map(SeenDevice::from_bytes)
@@ -533,7 +533,7 @@ impl Canon for FileRequest {
             expires: Option::<LeaderTime>::get(r)?,
             most_files: std::num::NonZeroU32::new(r.u32()?)
                 .ok_or(CanonError::BadValue("the files of a request"))?,
-            most_bytes: ByteCount::get(r)?,
+            most_bytes: <ByteCount as Canon>::get(r)?,
         })
     }
 }
@@ -558,7 +558,7 @@ impl Canon for RequestNow {
             },
             counted: Counted {
                 files: r.u32()?,
-                bytes: ByteCount::get(r)?,
+                bytes: <ByteCount as Canon>::get(r)?,
             },
         })
     }

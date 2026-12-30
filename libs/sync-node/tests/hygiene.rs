@@ -202,7 +202,9 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "history",
         "log",
         "lost_reply",
+        "pack",
         "quota",
+        "read_log",
         "record",
         "restore",
         "version",
@@ -641,15 +643,42 @@ const MUTANTS: &[(&str, &str)] = &[
         "sync_judge_none_coverage_ignored",
         "only_an_announced_restore_of_this_space_explains_that_the_head_is_gone",
     ),
-    // the logs
-    ("sync_log_size_unchecked", "record_over_64_kib_is_too_large"),
+    // the records and their logs
     (
-        "sync_log_access_unchecked",
+        "sync_record_order_anywhere",
+        "a_text_that_breaks_a_rule_can_be_neither_written_nor_read",
+    ),
+    (
+        "sync_record_visitor_orders",
+        "a_text_that_breaks_a_rule_can_be_neither_written_nor_read",
+    ),
+    (
+        "sync_record_signatures_unbounded",
+        "record_over_64_kib_is_too_large",
+    ),
+    (
+        "sync_record_other_key_accepted",
+        "a_record_is_checked_with_both_algorithms_of_the_key_that_it_names",
+    ),
+    (
+        "sync_run_forgets_the_place_before",
+        "a_record_that_was_swapped_is_noticed",
+    ),
+    (
+        "sync_log_other_log_accepted",
+        "a_record_that_was_signed_for_another_log_is_refused",
+    ),
+    (
+        "sync_log_author_unchecked",
         "author_without_write_access_refused",
     ),
     (
-        "sync_log_signature_unchecked",
-        "author_signature_is_verified",
+        "sync_log_place_unchecked",
+        "a_place_that_is_not_in_the_log_is_refused",
+    ),
+    (
+        "sync_log_twice_stands_twice",
+        "the_same_message_sent_twice_stands_there_once",
     ),
     (
         "sync_log_seq_skips",
@@ -664,6 +693,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "append_at_the_account_cap_is_quota_exceeded_with_a_compact_notice",
     ),
     (
+        "sync_resume_running_unchecked",
+        "a_log_resumes_from_its_rows_and_refuses_rows_that_do_not_hold_together",
+    ),
+    (
         "sync_read_compacted_as_empty",
         "compaction_frees_quota_and_read_reports_compacted_through",
     ),
@@ -676,12 +709,37 @@ const MUTANTS: &[(&str, &str)] = &[
         "read_is_bounded_by_count_and_bytes_and_resumable",
     ),
     (
-        "sync_compact_wrong_log_allowed",
-        "compaction_needs_a_pack_proof_and_never_drops_beyond_it",
+        "sync_read_other_log_accepted",
+        "a_record_that_was_put_in_is_noticed",
     ),
     (
-        "sync_compact_beyond_proof_allowed",
-        "compaction_needs_a_pack_proof_and_never_drops_beyond_it",
+        "sync_read_other_records_unnoticed",
+        "a_record_that_was_swapped_is_noticed",
+    ),
+    // the packs of a log
+    (
+        "sync_tidy_up_believed",
+        "a_pack_that_does_not_have_the_records_deletes_nothing",
+    ),
+    (
+        "sync_pack_any_order",
+        "bytes_that_are_no_pack_are_refused",
+    ),
+    (
+        "sync_compact_end_believed",
+        "a_pack_that_does_not_have_the_records_deletes_nothing",
+    ),
+    (
+        "sync_compact_gap_allowed",
+        "the_packs_lie_one_after_the_other",
+    ),
+    (
+        "sync_compact_rows_uncompared",
+        "a_pack_with_another_signature_number_or_time_deletes_nothing",
+    ),
+    (
+        "sync_compact_old_pack_uncompared",
+        "a_larger_pack_takes_the_place_of_the_last_one",
     ),
     (
         "sync_compact_quota_not_released",
@@ -809,10 +867,14 @@ fn every_named_check_of_the_brief_is_a_test() {
         "append_at_the_account_cap_is_quota_exceeded_with_a_compact_notice",
         "cap_is_per_account_across_logs_not_per_log",
         "compaction_frees_quota_and_read_reports_compacted_through",
-        "compaction_needs_a_pack_proof_and_never_drops_beyond_it",
+        // The proof that somebody hands in became the pack itself, which the node compares.
+        "a_pack_that_does_not_have_the_records_deletes_nothing",
         "read_is_bounded_by_count_and_bytes_and_resumable",
         "author_signature_is_verified",
         "author_without_write_access_refused",
+        "a_record_that_was_signed_for_another_log_is_refused",
+        "the_same_message_sent_twice_stands_there_once",
+        "a_record_that_was_swapped_is_noticed",
         "append_is_deterministic_across_two_replicas_state_hash",
         // 7 watch
         "subscription_over_20000_spaces_is_too_many_bad_request",

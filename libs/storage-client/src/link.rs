@@ -19,7 +19,10 @@ use std::{
 use azlin_contract::native::{ResponsePrefix, RESPONSE_PREFIX_BYTES};
 use azlin_mesh::proof::{self, Claim, NoProof, NotWanted, CLIENT_EXPORTER, EXPORTER_BYTES};
 use azlin_wire::{
+    body::BodyLength,
+    claimed::Claimed,
     question::{Answer, Answered, Ask},
+    refuse::Refusal,
     verbs::{Hello, HelloAnswer},
 };
 use bytes::Bytes;
@@ -29,7 +32,6 @@ use noq::{
 };
 
 use crate::{
-    claimed::Claimed,
     fault::{Lost, NoLink},
     node::NodeId,
     tasks::Tasks,
@@ -125,10 +127,11 @@ impl Proven {
         time: Duration,
     ) -> Result<Link, NoLink> {
         let why = match exchange(&self.connection, hello, time).await {
-            Ok((Answered::Done(node), _)) => {
+            Ok((Ok(node), _)) => {
                 return Ok(Link {
                     connection: self.connection,
-                    node: Claimed::new(node),
+                    exporter: self.exporter,
+                    node,
                     since: Instant::now(),
                     usage: Mutex::new(Usage {
                         running: 0,
@@ -137,7 +140,7 @@ impl Proven {
                     }),
                 });
             }
-            Ok((Answered::Refused(why), _)) => NoLink::Refused(Claimed::new(why)),
+            Ok((Err(why), _)) => NoLink::Refused(why),
             Err(Broke::Lost(Lost::Late)) => NoLink::Silent,
             Err(Broke::NotSent | Broke::Lost(_)) => match self.connection.close_reason() {
                 Some(reason) => reason.into(),
@@ -161,6 +164,7 @@ struct Usage {
 /// A connection to a node that has let us in.
 pub(crate) struct Link {
     connection: Connection,
+    exporter: Exporter,
     /// What the node said about itself at the beginning.
     node: Claimed<HelloAnswer>,
     since: Instant,
@@ -173,6 +177,8 @@ pub(crate) struct Sending<Q> {
     /// The fixed part and the header.
     start: Bytes,
     body: Bytes,
+    /// The most bytes of an answer that is a row of documents: its header names no length.
+    rows: u64,
     question: std::marker::PhantomData<fn(Q)>,
 }
 
@@ -183,8 +189,14 @@ impl<Q: Ask> Sending<Q> {
         Some(Sending {
             start: Bytes::from(question.start().ok()?),
             body,
+            rows: 0,
             question: std::marker::PhantomData,
         })
+    }
+
+    /// The same question, for an answer that may be a row of documents with at most so many bytes.
+    pub(crate) fn with_rows(self, most: u64) -> Sending<Q> {
+        Sending { rows: most, ..self }
     }
 }
 
@@ -198,11 +210,17 @@ pub(crate) enum Broke {
 }
 
 /// An answer as it came, with its body. It ended in an ordinary way, so nothing of it is missing.
-pub(crate) type Reply<A> = (Answered<A>, Vec<u8>);
+/// It is the word of the node, the refusal too.
+pub(crate) type Reply<A> = (Result<Claimed<A>, Claimed<Refusal>>, Vec<u8>);
 
 impl Link {
     pub(crate) const fn node(&self) -> &Claimed<HelloAnswer> {
         &self.node
+    }
+
+    /// The value that only the two ends of this connection know, for a signature that counts on it alone.
+    pub(crate) const fn exporter(&self) -> &Exporter {
+        &self.exporter
     }
 
     /// Whether it takes another question.
@@ -269,7 +287,7 @@ async fn exchange<Q: Ask>(
         is_whole: false,
     };
     let going = out.send(&sending.start, &sending.body);
-    let coming = read::<Q::Answer>(&mut answer);
+    let coming = read::<Q::Answer>(&mut answer, sending.rows);
     let both = async {
         tokio::pin!(going, coming);
         // A node may answer before it has read the whole question, for example that a space is full.
@@ -359,8 +377,8 @@ impl Drop for Outgoing {
 }
 
 /// Reads an answer. Each length is compared with the most that this answer can have before memory
-/// is taken for it.
-async fn read<A: Answer>(stream: &mut RecvStream) -> Result<Reply<A>, Lost> {
+/// is taken for it. `rows` is the most for a row of documents, as it is read here to its end.
+async fn read<A: Answer>(stream: &mut RecvStream, rows: u64) -> Result<Reply<A>, Lost> {
     let mut prefix = [0u8; RESPONSE_PREFIX_BYTES];
     exactly(stream, &mut prefix).await?;
     let prefix = ResponsePrefix::parse(&prefix).map_err(|_| Lost::Odd)?;
@@ -368,7 +386,11 @@ async fn read<A: Answer>(stream: &mut RecvStream) -> Result<Reply<A>, Lost> {
     exactly(stream, &mut header).await?;
     let answer = Answered::<A>::decode(prefix.status, &header).map_err(|_| Lost::Odd)?;
     let length = answer.body();
-    let most = usize::try_from(length.most()).map_err(|_| Lost::TooLong)?;
+    let most = match length {
+        BodyLength::Frames { .. } => rows,
+        BodyLength::None | BodyLength::Exactly(_) | BodyLength::UpTo(_) => length.most(),
+    };
+    let most = usize::try_from(most).map_err(|_| Lost::TooLong)?;
     let body = stream
         .read_to_end(most)
         .await
@@ -376,8 +398,14 @@ async fn read<A: Answer>(stream: &mut RecvStream) -> Result<Reply<A>, Lost> {
             ReadToEndError::TooLong => Lost::TooLong,
             ReadToEndError::Read(error) => lost(&error),
         })?;
-    length.fits(body.len() as u64).map_err(|_| Lost::Odd)?;
-    Ok((answer, body))
+    match length {
+        // Each document has its own length in front, and whoever reads the row compares them.
+        BodyLength::Frames { .. } => {}
+        BodyLength::None | BodyLength::Exactly(_) | BodyLength::UpTo(_) => {
+            length.fits(body.len() as u64).map_err(|_| Lost::Odd)?;
+        }
+    }
+    Ok((answer.done(), body))
 }
 
 async fn exactly(stream: &mut RecvStream, into: &mut [u8]) -> Result<(), Lost> {

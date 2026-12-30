@@ -30,8 +30,12 @@ pub(super) struct Note {
     pub state: Option<State>,
     /// An entry that this device wanted to be the head. Nobody has said yet what became of it.
     pub unsent: Option<Unsent>,
-    /// How often this device has left a history for another one, because the storage was set back or an entry turned out false. The files
-    /// on this device are compared anew with the drive after each time, and none of them counts as deleted.
+    /// When this device last left a history for another one, because the storage was set back or an entry turned out false. In seconds since
+    /// 1970, and always higher than the time before; 0 is never. The files on this device are compared anew with the drive after each time,
+    /// and none of them counts as deleted.
+    ///
+    /// The copy of the index and the sync remember which of these they know. A number that is counted up would begin again at 1 when the
+    /// note is lost, and they would take that for an old one.
     pub left: u64,
     /// Why it did so the last time.
     pub why: Option<Left>,
@@ -51,6 +55,8 @@ pub enum Left {
     },
     /// Before the storage was set back, a server had shown this device something else than the others.
     OtherHistory,
+    /// This device had lost its note, and a person said that it begins anew ([`super::OpenedSpace::begin_anew`]).
+    BeganAnew,
 }
 
 /// A state of the files, as the signed log has it.
@@ -227,9 +233,9 @@ impl Note {
         self.unsent = None;
     }
 
-    /// This device leaves the history on which it stood.
-    pub(super) fn leave(&mut self, why: Left) {
-        self.left += 1;
+    /// This device leaves the history on which it stood. `now`: seconds since 1970.
+    pub(super) fn leave(&mut self, why: Left, now: u64) {
+        self.left = now.max(self.left.saturating_add(1));
         self.why = Some(why);
         self.state = None;
         self.unsent = None;

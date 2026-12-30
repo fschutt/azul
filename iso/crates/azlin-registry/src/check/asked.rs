@@ -12,10 +12,10 @@ use azlin_creds::{
     AppPerms, AppScope, LinkRef, LogRef, RequestRef, Scope, Scopes, VerifiedCredential,
 };
 use azlin_regbase::{
-    AccountId, CredentialNonce, DeviceId, FamilyId, LeaderTime, MemberId, ObjectName, Place,
-    PolicyEpoch, RequestId, SpaceId, Written,
+    AccountId, CredentialNonce, DeviceId, FamilyId, LeaderTime, LogName, MemberId, ObjectName,
+    Place, PolicyEpoch, RequestId, SpaceId, Written,
 };
-use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
+use azlin_seams::{ByteCount, ChainSeq, Hash48, RestoreEpoch};
 use azlin_wire::ids::UploadId;
 use azlin_wire::refuse::WhatRevoked;
 
@@ -61,7 +61,9 @@ pub struct Known {
     pub place: Place,
     /// See [`Reach`].
     pub reach: Reach,
-    /// When the credential ends.
+    /// When the credential was given out.
+    pub since: LeaderTime,
+    /// When it ends.
     pub until: LeaderTime,
 }
 
@@ -82,6 +84,7 @@ impl Known {
                 None => Reach::AllOfThePerson,
                 Some(scopes) => Reach::Only(scopes.clone()),
             },
+            since: credential.issued_at(),
             until: credential.expires_at(),
         }
     }
@@ -102,6 +105,15 @@ pub enum Asker {
     OtherNode,
 }
 
+/// Which bytes of an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    /// The first one.
+    pub from: ByteCount,
+    /// How many. `None`: to the end of the object.
+    pub much: Option<ByteCount>,
+}
+
 /// What a question is about. The header of the message says it, so it is known before the body
 /// comes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,8 +122,13 @@ pub enum About {
     Account,
     /// A space.
     Space(SpaceId),
-    /// One object of a space. A link opens this one and no other.
+    /// One object of a space, the whole of it. A link opens this one and no other.
     Object(SpaceId, ObjectName),
+    /// Some bytes of an object. A link can open a part of a pack: the files that it shows, and
+    /// nothing of what lies beside them.
+    Part(SpaceId, ObjectName, Part),
+    /// A log of a space.
+    Log(SpaceId, LogName),
     /// An upload that somebody began.
     Upload(UploadId),
     /// A file request, by its address.
@@ -133,7 +150,10 @@ impl About {
     /// The space that the header names.
     pub const fn space(&self) -> Option<SpaceId> {
         match self {
-            About::Space(space) | About::Object(space, _) => Some(*space),
+            About::Space(space)
+            | About::Object(space, _)
+            | About::Part(space, _, _)
+            | About::Log(space, _) => Some(*space),
             About::Account
             | About::Upload(_)
             | About::Request(_)
@@ -246,7 +266,7 @@ macro_rules! sixteen_bytes {
     };
 }
 
-sixteen_bytes!(SpaceId, RequestId, UploadId, LinkRef, LogRef, RequestRef);
+sixteen_bytes!(SpaceId, RequestId, UploadId, LogName, LinkRef, LogRef, RequestRef);
 
 impl Canon for Place {
     fn put(&self, w: &mut Writer) {
@@ -400,6 +420,7 @@ impl Canon for Known {
         self.rules.put(w);
         self.place.put(w);
         self.reach.put(w);
+        self.since.put(w);
         self.until.put(w);
     }
 
@@ -411,6 +432,7 @@ impl Canon for Known {
             rules: Canon::get(r)?,
             place: Canon::get(r)?,
             reach: Canon::get(r)?,
+            since: Canon::get(r)?,
             until: Canon::get(r)?,
         })
     }
@@ -476,6 +498,18 @@ impl Canon for About {
                 w.u8(8);
                 account.put(w);
             }
+            About::Part(space, object, Part { from, much }) => {
+                w.u8(9);
+                space.put(w);
+                object.put(w);
+                from.put(w);
+                much.put(w);
+            }
+            About::Log(space, log) => {
+                w.u8(10);
+                space.put(w);
+                log.put(w);
+            }
         }
     }
 
@@ -492,6 +526,15 @@ impl Canon for About {
                 member: Canon::get(r)?,
             },
             8 => About::NewAccount(Canon::get(r)?),
+            9 => About::Part(
+                Canon::get(r)?,
+                Canon::get(r)?,
+                Part {
+                    from: Canon::get(r)?,
+                    much: Canon::get(r)?,
+                },
+            ),
+            10 => About::Log(Canon::get(r)?, Canon::get(r)?),
             _ => return Err(CanonError::BadTag("About")),
         })
     }
