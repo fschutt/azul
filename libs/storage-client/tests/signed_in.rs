@@ -11,8 +11,12 @@ use azlin_client::{
     enroll::{
         DeviceNote, NewAccount, NewDevice, OwnDevice, SeenCode, SpaceNote, TakeOut, Whom, WithKey,
     },
-    new_keys::names::{EntryNames, Name},
+    new_keys::{
+        names::{EntryNames, Name},
+        JustRead,
+    },
     signed_in::{
+        orders::{set_history, Counts},
         read_space, read_team, BadList, List, MemberList, NewSpace, NoSpaceKey, NotRead, OpensWith,
         Remembered, SpaceKeys, TeamLog, Who, WhyNot,
     },
@@ -33,8 +37,8 @@ use azlin_seams::{
     Stamp,
 };
 use azlin_spaces::{
-    write_entry, EntryText, GrantRole, GrantTo, Grantee, HistoryDays, Keep, Payer, SpaceKind,
-    SpaceOp, SpaceRefusal, SPACE_CHAIN_DOMAIN,
+    write_entry, EntryText, GrantRole, GrantTo, Grantee, HistoryDays, HistoryMode, Keep, Payer,
+    SpaceKind, SpaceOp, SpaceRefusal, SPACE_CHAIN_DOMAIN,
 };
 use azlin_teamlog::{
     canonical_of, entry_bytes, DecodedEntry, Op, Refusal, Signer as By, TrustedKeys, Wipe,
@@ -933,6 +937,29 @@ async fn an_order_of_today_is_not_said_to_be_one_of_yesterday() {
     read_space(&again, &mut list, &mut log).await.unwrap();
     assert_eq!(list.place(), honest.list().place());
     again.stop().await;
+}
+
+/// The laptop has read the log of the team at 300, and the member list at 700. An order that it makes now comes after both.
+/// It is no entry from before the head that the laptop has seen.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_own_order_comes_after_both_heads() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let mut anna = Anna::new();
+    anna.laptop_makes_the_space(at(100));
+    let client = client(&storage, &folder).await;
+    storage.state().clocks.insert(0, at(700));
+    let mut log = anna.log();
+    log.take(&[], at(300)).unwrap();
+    let mut list = MemberList::new(SPACE, &log);
+    shows_the_list(&storage, &anna, 0..1, at(700));
+    read_space(&client, &mut list, &mut log).await.unwrap();
+
+    let restores = Arc::new(Restores::new());
+    let lists = JustRead::of(&log, &list, restores, &anna.laptop, at(700)).unwrap();
+    let order = set_history(&lists, HistoryMode::Forward, &mut drawn(9)).unwrap();
+    assert_eq!(order.counts(), Counts::AtOnce);
+    client.stop().await;
 }
 
 /// A long log comes in parts, and the head of each goes over the whole log. So the entries of the second part are older

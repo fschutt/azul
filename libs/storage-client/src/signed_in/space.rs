@@ -128,6 +128,17 @@ impl MemberList {
         self.state.chain().tip().next_seq()
     }
 
+    /// The earliest time that the servers can give to the next entry, as far as this device knows: `now`, or that of the
+    /// newest entry or of the newest signed head when one of these is later.
+    ///
+    /// Example: the head of the team log is from 12:00, and that of this list from 12:05. An own entry that is tried with
+    /// 12:00 would seem to be one that somebody has dated back.
+    pub(crate) fn time_of_the_next(&self, now: Stamp) -> Stamp {
+        let head = self.seen.map(|head| head.signed);
+        let known = [self.state.chain().tip().last_at(), head, self.signed];
+        known.into_iter().flatten().fold(now, Stamp::max)
+    }
+
     /// Checks the entries that a server has sent, and adds them. They follow the last one that was read. Each is judged
     /// by the team as it was when the servers took the entry. `head` is the time of the signed head that came with them: an
     /// entry that is said to be later is an alarm. So is one that is said to be older than a head without it that this
