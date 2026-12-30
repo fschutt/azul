@@ -26,6 +26,7 @@ use azlin_creds::{
 use azlin_keys::OsEntropy;
 use azlin_regbase::{Exporter, LeaderTime, LogIndex, MetaGroupId, SignerId, SmallText};
 use azlin_registry::account::notices;
+use azlin_registry::dispatch::team_log::TeamStates;
 use azlin_registry::dispatch::{Answer, Checks, Command, Refresh, Stopped};
 use azlin_registry::error::{ApplyError, Invariant};
 use azlin_registry::restore::newest_of_storage;
@@ -222,12 +223,13 @@ enum Before {
 /// Asks the rows of `view` whether `cmd` would be granted at `now`. It changes nothing.
 fn before(
     view: &dyn RegistryRead,
+    teams: &dyn TeamStates,
     now: LeaderTime,
     cmd: &RefreshCmd,
 ) -> Result<Before, StoreError> {
     // the number of the entry is for the events, and there are none of a question that is not logged
     let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(0), now);
-    let applied = match apply_refresh(&view, &ctx, cmd) {
+    let applied = match apply_refresh(&view, teams, &ctx, cmd) {
         Ok(applied) => applied,
         Err(ApplyError::Store(why)) => return Err(why),
         Err(ApplyError::Invariant(why)) => return Ok(Before::Contradiction(why)),
@@ -268,7 +270,7 @@ pub async fn refresh(leader: &impl Leads, asked: &AskedRefresh) -> Result<Refres
         let cmd = prepare(asked, restores)?;
         let (now, question) = (leader.now(), cmd.clone());
         let words = match leader
-            .look(move |rows| before(rows, now, &question))
+            .look_with(move |rows, checks| before(rows, checks.teams, now, &question))
             .await?
         {
             Before::Yes(words) => words,

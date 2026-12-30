@@ -43,7 +43,8 @@ pub(crate) const NEW_MANAGER: Span = Span::days(7);
 pub(crate) enum Person {
     /// Nobody is asked, and the order counts at once.
     Never,
-    /// At once with a passkey. Without one after 24 hours, and until then it can be stopped.
+    /// At once with a passkey. Without one after 24 hours, and until then it can be stopped. With one that is not
+    /// hers, or that signed another entry, the order is refused.
     PersonOrDay,
     /// A passkey, and then this wait. Without a passkey the order is refused.
     PersonAndWait(Span),
@@ -143,6 +144,14 @@ pub(crate) fn counts_from(
         Person::Never => Ok(now),
         Person::PersonOrDay => match account.person_says(who, &entry.hash, &entry.passkeys) {
             PersonSays::Yes => Ok(now),
+            // A guest may not see the list of her passkeys. He sees that one lies beside the entry, and for him that
+            // is a yes. So no entry with a wrong one comes into the list: he would count it at once, and everybody
+            // else a day later or never.
+            PersonSays::No | PersonSays::HasNone
+                if !entry.passkeys.is_empty() && !mutant!("spaces_wrong_passkey_waits") =>
+            {
+                Err(SpaceRefusal::NeedsAPasskey { op })
+            }
             PersonSays::No | PersonSays::HasNone => Ok(after(WITHOUT_A_PERSON)),
             PersonSays::NotKnown => Err(SpaceRefusal::PasskeysNotKnown),
         },

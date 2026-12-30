@@ -214,7 +214,7 @@ taken once. In some rows, such as `azlin-receipt-v1`, a line end or nothing stan
 | `azlin-root-vouch-v2` | the root key says which map key has a generation in which cluster, what it may sign, from when, and which older ones end | proposed (X-DELTA-W1S5-9) |
 | `azlin-map-settle-v1` | the root key says which of two maps with one number counts, in a new map; signed by the root key | proposed (X-DELTA-W1S5-9) |
 | `azlin-key-revoke-v1` | a key that the map names has ended: a payments key, or a key of a metadata group; signed by a map key | proposed (X-DELTA-W1S5-9) |
-| `azlin-account-order-v1` | an order of the operator about an account: it is locked, its links are off, or its files are archived (4.1), signed with the map key | proposed (X-DELTA-W1S5-9) |
+| `azlin-account-order-v1` | an order of the operator about an account: it is locked, its links are off, its files are archived, or it came back with a restore and is erased again (4.1), signed with the map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-entry-v1` | an entry of the log of a space (5.13): the files, and who changed them | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-chain-v1` | space-kit: an entry of the list of the members of a space | proposed (X-DELTA-W1S5-9) |
 | `azlin-team-head-v1` | the newest entry of a team log and the root over everybody who belongs to the account now (5.9), signed by the metadata group | proposed (X-DELTA-W1S5-9) |

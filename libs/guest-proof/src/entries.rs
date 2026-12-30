@@ -6,11 +6,13 @@
 //!
 //! What a few entries cannot show, and what stands for it:
 //!
-//! - **That nobody had taken the signer out before.** His row says it, under the signed root (`take.rs`).
+//! - **That nobody had taken the signer out before.** His row says it, under the signed root (`take.rs`). A proof that a
+//!   right ended has no rows: there the log says it that the device has read itself (`right.rs`).
 //! - **How many administrators the rules of the account ask for.** The metadata group and every member check
 //!   that for each entry. One administrator alone who works together with a hacked storage could show a guest
 //!   a device that the members refuse. Then the row of that device is in the root that the members compare.
-//! - **Whether a group administrator had the right to exactly this group.** The same.
+//! - **Whether a group administrator had the right to exactly this group.** The same. Where there are no rows, the
+//!   entries have to show that too (`by_orders.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,16 +20,18 @@ use azlin_regbase::{CosignedBy, SignerPublic, Way};
 use azlin_seams::{
     ChainSeq, DeviceId, GroupId, MemberId, MemberKind, SigAlg, SignatureVerifier, Stamp,
 };
-use azlin_teamlog::authority::{role_assignable, row};
+use azlin_teamlog::authority::{role_assignable, role_touchable, row};
+use azlin_teamlog::roles::at_most;
 use azlin_teamlog::rows::MemberRow;
 use azlin_teamlog::{
     account_number, invite_hash, read_entry, GroupKind, GroupRole, InviteSecret, NotAnEntry, Op,
-    OpName, RawEntry, Role, SentEntry, Signer,
+    OpName, RawEntry, Role, SentEntry, Signer, TeamState,
 };
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::TeamEntry;
 
 use crate::account::{Account, Delegate, Direct, GroupHeld, Invitation, Link, Machine, Person};
+use crate::by_orders::{Asks, At};
 use crate::line::Line;
 use crate::refuse::NoProof;
 
@@ -43,7 +47,8 @@ pub(crate) struct Hand {
 }
 
 /// Who signed an entry.
-enum By {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum By {
     /// A member with this role, by a device of his.
     Member { member: MemberId, role: Role },
     /// A key that an administrator gave to a service.
@@ -76,33 +81,69 @@ pub(crate) fn read(entry: &TeamEntry) -> Result<RawEntry, NotAnEntry> {
     })
 }
 
+/// Where the role stands that somebody had when he signed.
+#[derive(Debug)]
+pub(crate) enum RolesBy<'a> {
+    /// In the rows of this answer, under the root in the signed head (`member_get`).
+    Rows(BTreeMap<MemberId, MemberRow>),
+    /// In the orders about him. A proof that a right ended has no rows. When the device has read the log of the team
+    /// itself, that counts for every place up to which it has read.
+    Orders(Option<&'a TeamState>),
+}
+
 /// What is known while the entries of one answer are read.
 pub(crate) struct Check<'a> {
     pub(crate) signatures: &'a dyn SignatureVerifier,
-    /// The members of this answer by their rows.
-    pub(crate) rows: BTreeMap<MemberId, MemberRow>,
+    pub(crate) roles: RolesBy<'a>,
     /// Who signed the entries.
     pub(crate) hands: Vec<Hand>,
 }
 
 impl Check<'_> {
-    fn holds(&self, key: &SignerPublic, entry: &RawEntry, set: &[u8]) -> bool {
+    pub(crate) fn holds(&self, key: &SignerPublic, entry: &RawEntry, set: &[u8]) -> bool {
+        self.signed(key, &entry.preimage, set)
+    }
+
+    /// Whether `set` is a signature of this key under `text`.
+    pub(crate) fn signed(&self, key: &SignerPublic, text: &[u8], set: &[u8]) -> bool {
         let alg = SigAlg::Set(key.suite());
-        let checked = self
-            .signatures
-            .verify(alg, key.keys(), &entry.preimage, set);
+        let checked = self.signatures.verify(alg, key.keys(), text, set);
         checked.is_ok()
     }
 
-    /// The role with which a member signed the entry at `place`. `None` when his row was never shown.
+    /// The role with which a member signed the entry at `place`. `None` when nobody has shown it.
     ///
     /// The entry is not about himself, so a role that he has from this very place on is one that had to wait. It
-    /// counted before the entry came.
-    fn role_at(&self, person: &Person, id: &MemberId, place: ChainSeq) -> Option<Role> {
-        let known = || person.row.map(|seen| seen.row);
-        let row = self.rows.get(id).copied().or_else(known)?;
-        person.role_after(place, &row)
+    /// counted before the entry came. `at` is the time of the entry.
+    pub(crate) fn role_at(&self, person: &Person, id: &MemberId, (place, at): At) -> Option<Role> {
+        match &self.roles {
+            RolesBy::Rows(rows) => {
+                let known = || person.row.map(|seen| seen.row);
+                let row = rows.get(id).copied().or_else(known)?;
+                person.role_after(place, &row)
+            }
+            RolesBy::Orders(own) => {
+                let (given, ordered) = person.roles.range(..place).next_back()?;
+                let read = own.and_then(|team| role_as_read(team, id, (place, at)));
+                Some(match read {
+                    Some((until, read)) if *given <= until => read,
+                    Some(_) | None => *ordered,
+                })
+            }
+        }
     }
+}
+
+/// The role of a member before the entry at `place`, as this device has read it, and the last place that it went by.
+///
+/// An order that waited is among them once its time has come. Example: Carl was made an administrator with the newest entry
+/// that this laptop knows, and it counted a day later. A week later he signs something.
+fn role_as_read(team: &TeamState, id: &MemberId, (place, at): At) -> Option<(ChainSeq, Role)> {
+    let before = ChainSeq::new(place.get().checked_sub(1)?);
+    let until = before.min(team.head()?.seq);
+    let then = team.at_place(until).ok()?;
+    let member = then.member_at(id, at.max(then.stamp()))?;
+    Some((until, member.role))
 }
 
 impl Account {
@@ -190,8 +231,12 @@ impl Account {
                     }),
                     joined: None,
                     roles: [(place, *role)].into(),
+                    scopes: BTreeMap::new(),
                     row: None,
                 };
+                if !self.may_bring_into(groups, &who, entry, check) {
+                    return Err(NoProof::NoRight { place });
+                }
                 self.invite(place, &who, *member, person, groups)?;
             }
             Op::DeviceAdd {
@@ -201,14 +246,20 @@ impl Account {
                 ..
             } => {
                 let who = self.signed_by(entry, check)?;
-                self.may_let_in(place, &who, *member, *device, keys.signer())?;
+                let stands = self.stands(*member, (place, entry.at), check);
+                self.may_let_in(place, &who, (*member, stands), *device, keys.signer())?;
                 if !self.devices.contains_key(device) {
                     self.machine(place, *member, *device, keys.signer());
                 }
             }
-            Op::MemberRole { member, role, .. } => {
+            Op::MemberRole {
+                member,
+                role,
+                admin_scope,
+            } => {
                 let who = self.signed_by(entry, check)?;
-                self.give_role(place, &who, *member, *role)?;
+                let stands = self.stands(*member, (place, entry.at), check);
+                self.give_role(place, &who, (*member, stands), (*role, *admin_scope))?;
             }
             Op::Delegate { key, ops, expires } => {
                 let who = self.signed_by(entry, check)?;
@@ -234,7 +285,7 @@ impl Account {
                 }
             }
             Op::GroupCreate { group, parent } => {
-                self.by_a_member(entry, check)?;
+                self.by_a_member(entry, check, parent.map_or(Asks::Everything, Asks::People))?;
                 let made = GroupHeld {
                     parent: *parent,
                     kind: GroupKind::Department,
@@ -243,15 +294,21 @@ impl Account {
                 self.groups.entry(*group).or_default().made(place, made);
             }
             Op::GroupMove { group, new_parent } => {
-                self.by_a_member(entry, check)?;
+                self.by_a_member(entry, check, Asks::Both(*group, *new_parent))?;
                 self.group_changed(place, *group, |held| held.parent = Some(*new_parent));
             }
             Op::GroupKind { group, kind } => {
-                self.by_a_member(entry, check)?;
+                let asks = match kind {
+                    GroupKind::Everyone => Asks::Everything,
+                    GroupKind::Department | GroupKind::Team | GroupKind::Project => {
+                        Asks::People(*group)
+                    }
+                };
+                self.by_a_member(entry, check, asks)?;
                 self.group_changed(place, *group, |held| held.kind = *kind);
             }
             Op::GroupState { group, ends, .. } => {
-                self.by_a_member(entry, check)?;
+                self.by_a_member(entry, check, Asks::Full(*group))?;
                 self.group_changed(place, *group, |held| held.ends = *ends);
             }
             Op::GroupMember {
@@ -259,7 +316,7 @@ impl Account {
                 member,
                 present: false,
             } => {
-                self.by_a_member(entry, check)?;
+                self.by_a_member(entry, check, Asks::People(*group))?;
                 self.direct(*member, *group).changed(place, Direct::Out);
             }
             Op::GroupMember {
@@ -267,7 +324,7 @@ impl Account {
                 member,
                 present: true,
             } => {
-                self.by_a_member(entry, check)?;
+                self.by_a_member(entry, check, Asks::People(*group))?;
                 self.direct(*member, *group).changed(place, PLAIN_MEMBER);
             }
             Op::GroupRole {
@@ -276,7 +333,8 @@ impl Account {
                 role,
                 ends,
             } => {
-                self.by_a_member(entry, check)?;
+                let asks = self.asks_for_a_role(place, (*group, *member), *role);
+                self.by_a_member(entry, check, asks)?;
                 let there = Direct::In {
                     role: *role,
                     ends: *ends,
@@ -356,6 +414,7 @@ impl Account {
                 invitation: None,
                 joined: None,
                 roles: [(place, Role::Owner)].into(),
+                scopes: BTreeMap::new(),
                 row: None,
             },
         );
@@ -400,7 +459,11 @@ impl Account {
             let is_the_one = match inviter {
                 Some(inviter) => inviter == found.member,
                 None => matches!(
-                    person.and_then(|person| check.role_at(person, &found.member, place)),
+                    person.and_then(|person| check.role_at(
+                        person,
+                        &found.member,
+                        (place, entry.at)
+                    )),
                     Some(Role::Owner | Role::Admin)
                 ),
             };
@@ -416,7 +479,7 @@ impl Account {
     }
 
     /// Checks the signature of an entry whose signer has to be there already.
-    fn signed_by(&self, entry: &RawEntry, check: &mut Check<'_>) -> Result<By, NoProof> {
+    pub(crate) fn signed_by(&self, entry: &RawEntry, check: &mut Check<'_>) -> Result<By, NoProof> {
         let place = entry.seq;
         let not_shown = || NoProof::SignerNotShown { place };
         let (key, who) = match entry.signer {
@@ -431,7 +494,7 @@ impl Account {
                 let who = By::Member {
                     member: found.member,
                     role: check
-                        .role_at(person, &found.member, place)
+                        .role_at(person, &found.member, (place, entry.at))
                         .ok_or_else(not_shown)?,
                 };
                 (&found.key, who)
@@ -508,16 +571,30 @@ impl Account {
         Ok(())
     }
 
+    /// The role of a member against whom an order is checked, where no row says how it ended.
+    ///
+    /// Example: an administrator lets a second laptop in for the owner. The members refuse that, so the laptop has no row.
+    /// Where there are no rows, this is the only thing that keeps such a laptop out.
+    fn stands(&self, member: MemberId, at: At, check: &Check<'_>) -> Option<Role> {
+        match &check.roles {
+            RolesBy::Rows(_) => None,
+            RolesBy::Orders(_) => check.role_at(self.members.get(&member)?, &member, at),
+        }
+    }
+
     fn may_let_in(
         &self,
         place: ChainSeq,
         who: &By,
-        member: MemberId,
+        (member, stands): (MemberId, Option<Role>),
         device: DeviceId,
         key: &SignerPublic,
     ) -> Result<(), NoProof> {
         let may = match who {
-            By::Member { member: by, role } => *by == member || signs(OpName::DeviceAdd, *role),
+            By::Member { member: by, role } => {
+                let is_above = stands.is_none_or(|stands| at_most(stands, *role));
+                *by == member || (signs(OpName::DeviceAdd, *role) && is_above)
+            }
             By::Way(of) => *of == member,
             By::Service => false,
         };
@@ -540,12 +617,15 @@ impl Account {
         &mut self,
         place: ChainSeq,
         who: &By,
-        member: MemberId,
-        new: Role,
+        (member, stands): (MemberId, Option<Role>),
+        (new, scope): (Role, Option<GroupId>),
     ) -> Result<(), NoProof> {
         let may = match who {
             By::Member { member: by, role } => {
-                *by != member && signs(OpName::MemberRole, *role) && role_assignable(*role, new)
+                *by != member
+                    && signs(OpName::MemberRole, *role)
+                    && role_assignable(*role, new)
+                    && stands.is_none_or(|stands| role_touchable(*role, stands))
             }
             By::Service | By::Way(_) => false,
         };
@@ -555,15 +635,29 @@ impl Account {
         let person = self.members.get_mut(&member);
         let person = person.ok_or(NoProof::DoesNotFit { place })?;
         person.roles.insert(place, new);
+        person.scopes.insert(place, scope);
         Ok(())
     }
 
-    /// An order about a group. It is enough that a member of the account has signed it: whether it holds is
-    /// said by the row under the root, and the entry only says since when.
-    fn by_a_member(&self, entry: &RawEntry, check: &mut Check<'_>) -> Result<(), NoProof> {
-        match self.signed_by(entry, check)? {
-            By::Member { .. } => Ok(()),
-            By::Service | By::Way(_) => Err(NoProof::NoRight { place: entry.seq }),
+    /// An order about a group. With rows it is enough that a member of the account has signed it: whether it holds is
+    /// said by the row under the root, and the entry only says since when. Without rows he needs the right to it.
+    fn by_a_member(
+        &self,
+        entry: &RawEntry,
+        check: &mut Check<'_>,
+        asks: Asks,
+    ) -> Result<(), NoProof> {
+        let may = match (self.signed_by(entry, check)?, &check.roles) {
+            (By::Member { .. }, RolesBy::Rows(_)) => true,
+            (By::Member { member, role }, RolesBy::Orders(_)) => {
+                self.may_order(entry, (&member, role), asks)
+            }
+            (By::Service | By::Way(_), RolesBy::Rows(_) | RolesBy::Orders(_)) => false,
+        };
+        if may {
+            Ok(())
+        } else {
+            Err(NoProof::NoRight { place: entry.seq })
         }
     }
 
@@ -601,6 +695,6 @@ enum Use {
 }
 
 /// Whether the table of the team log lets somebody with this role sign the order for other members at all.
-fn signs(op: OpName, role: Role) -> bool {
+pub(crate) fn signs(op: OpName, role: Role) -> bool {
     row(op).signers.iter().any(|grant| grant.role == role)
 }

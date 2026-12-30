@@ -15,6 +15,7 @@ use azlin_wire::values::{List, Setting, TeamStateRow, TreePlace, TreeRows};
 use azlin_wire::verbs::{Cosigner, MemberProof, Neighbours, ProvenRow, TeamEntry, WhoIs};
 
 use crate::entries::read as read_entry;
+use crate::refuse::NoProof;
 
 /// How many entries are read backwards to find one that is known to be there.
 ///
@@ -59,6 +60,10 @@ pub enum NotShown<E> {
     /// when about ten administrators have let in one another in a row.
     #[error("the proof is larger than an answer")]
     TooLong,
+    /// The entries are there, and whoever checks them would not take them. Example: the project of a file request is
+    /// managed by a guest, and the log of his company is not in this one.
+    #[error("the entries do not show it: {0}")]
+    ProvesNothing(NoProof),
 }
 
 /// Makes the answer to a question about `who`.
@@ -85,7 +90,7 @@ pub fn show<E>(
 ) -> Result<MemberProof, NotShown<E>> {
     let mut answer = Answer {
         team,
-        rows,
+        until: None,
         read,
         has: Has::default(),
     };
@@ -104,14 +109,14 @@ pub fn show<E>(
                 answer.has.nobody = Some(RowId::Member(*member));
             }
         }
-        WhoIs::InGroup { member, group } => answer.in_group(*member, *group, signed)?,
+        WhoIs::InGroup { member, group } => answer.in_group(rows, *member, *group, signed)?,
     }
-    answer.proof()
+    answer.proof(rows)
 }
 
 /// Something that has to be shown.
 #[derive(Clone, Copy, Debug)]
-enum Need {
+pub(crate) enum Need {
     /// Who somebody is, how he came, and every role that he had.
     Member(MemberId),
     /// Whose device it is, and who let it in.
@@ -129,8 +134,8 @@ enum Need {
 
 /// What stands in the answer so far.
 #[derive(Clone, Debug, Default)]
-struct Has {
-    entries: BTreeMap<ChainSeq, (TeamEntry, RawEntry)>,
+pub(crate) struct Has {
+    pub(crate) entries: BTreeMap<ChainSeq, (TeamEntry, RawEntry)>,
     members: BTreeSet<MemberId>,
     devices: BTreeSet<DeviceId>,
     /// Rows of groups and of memberships.
@@ -139,16 +144,21 @@ struct Has {
     nobody: Option<RowId>,
 }
 
-struct Answer<'a, E> {
-    team: &'a TeamState,
-    rows: &'a TeamRows,
-    read: &'a mut dyn FnMut(ChainSeq) -> Result<TeamEntry, E>,
-    has: Has,
+pub(crate) struct Answer<'a, E> {
+    pub(crate) team: &'a TeamState,
+    /// The answer is a proof without rows, about an entry at this place. Roles that somebody got later are left out, and the
+    /// entries show too why somebody may order something about a group. `None`: the answer is about the team as it is now.
+    pub(crate) until: Option<ChainSeq>,
+    pub(crate) read: &'a mut dyn FnMut(ChainSeq) -> Result<TeamEntry, E>,
+    pub(crate) has: Has,
 }
 
 impl<E> Answer<'_, E> {
     /// Gathers what is needed, and what that needs, until it goes back to the first entry of the account.
-    fn needs(&mut self, first: impl IntoIterator<Item = Need>) -> Result<(), NotShown<E>> {
+    pub(crate) fn needs(
+        &mut self,
+        first: impl IntoIterator<Item = Need>,
+    ) -> Result<(), NotShown<E>> {
         let mut open: Vec<Need> = first.into_iter().collect();
         while let Some(need) = open.pop() {
             match need {
@@ -184,6 +194,9 @@ impl<E> Answer<'_, E> {
         let mut role: Option<Role> = None;
         let mut has_joined = false;
         for (place, then) in team.places_of_member(&id) {
+            if self.until.is_some_and(|until| place > until) {
+                break;
+            }
             let is_new = role.is_none();
             if is_new {
                 self.back_from(place, what, open, |entry| brings_member(&entry.op, id))?;
@@ -202,7 +215,7 @@ impl<E> Answer<'_, E> {
             role = Some(then.role);
         }
         let role = role.ok_or(NotShown::NoEntry { what })?;
-        if role != member.role {
+        if role != member.role && self.until.is_none() {
             // An order that waited: it counted without an entry of its own.
             self.role_from(member.role_from, id, member.role, open)?;
         }
@@ -263,13 +276,26 @@ impl<E> Answer<'_, E> {
     }
 
     /// Takes the newest entry up to `place` that is the one that is looked for.
-    fn back_from(
+    pub(crate) fn back_from(
         &mut self,
         place: ChainSeq,
         what: RowId,
         open: &mut Vec<Need>,
         is_it: impl Fn(&RawEntry) -> bool,
     ) -> Result<(), NotShown<E>> {
+        match self.find(place, what, is_it)? {
+            Some((sent, entry)) => self.take(sent, entry, open),
+            None => Ok(()),
+        }
+    }
+
+    /// The newest entry up to `place` that is the one that is looked for. `None`: it is in the answer already.
+    pub(crate) fn find(
+        &mut self,
+        place: ChainSeq,
+        what: RowId,
+        is_it: impl Fn(&RawEntry) -> bool,
+    ) -> Result<Option<(TeamEntry, RawEntry)>, NotShown<E>> {
         // A place behind the head: an order that waited came to its end after the newest entry.
         let head = self.team.head().map(|head| head.seq);
         let mut next = head.map(|head| place.min(head));
@@ -279,12 +305,12 @@ impl<E> Answer<'_, E> {
             };
             if let Some((_, known)) = self.has.entries.get(&place) {
                 if is_it(known) {
-                    return Ok(());
+                    return Ok(None);
                 }
             } else {
                 let (sent, entry) = self.entry(place)?;
                 if is_it(&entry) {
-                    return self.take(sent, entry, open);
+                    return Ok(Some((sent, entry)));
                 }
             }
             next = earlier(place);
@@ -292,7 +318,7 @@ impl<E> Answer<'_, E> {
         Err(NotShown::NoEntry { what })
     }
 
-    fn entry(&mut self, place: ChainSeq) -> Result<(TeamEntry, RawEntry), NotShown<E>> {
+    pub(crate) fn entry(&mut self, place: ChainSeq) -> Result<(TeamEntry, RawEntry), NotShown<E>> {
         let sent = (self.read)(place).map_err(NotShown::Entry)?;
         let entry = read_entry(&sent).map_err(|_| NotShown::NotAnEntry { place })?;
         if entry.seq == place {
@@ -303,7 +329,7 @@ impl<E> Answer<'_, E> {
     }
 
     /// Puts an entry into the answer, without what a guest does not need, and asks for whoever signed it.
-    fn take(
+    pub(crate) fn take(
         &mut self,
         sent: TeamEntry,
         entry: RawEntry,
@@ -313,16 +339,9 @@ impl<E> Answer<'_, E> {
             return Err(NotShown::TooLong);
         }
         let place = entry.seq;
-        match entry.signer {
-            Signer::Device(device) => open.push(Need::Device(device)),
-            Signer::DelegateKey(id) => open.push(Need::Key { id, before: place }),
-            Signer::Recovery { member, way } => open.push(Need::Way {
-                member,
-                way,
-                before: place,
-                at: entry.at,
-            }),
-            Signer::PaymentsKey => {}
+        open.extend(who_signed(&entry));
+        if self.until.is_some() {
+            self.why_he_may(&entry, open)?;
         }
         let mut cosigners = Vec::new();
         if let Op::MemberJoin { member, .. } = &entry.op {
@@ -380,7 +399,13 @@ impl<E> Answer<'_, E> {
 
     /// Whether somebody is in a group: the group that he is in himself, and the groups from there up to the
     /// one that was asked for. When he is not, the group that he was in last.
-    fn in_group(&mut self, id: MemberId, group: GroupId, now: Stamp) -> Result<(), NotShown<E>> {
+    fn in_group(
+        &mut self,
+        rows: &TeamRows,
+        id: MemberId,
+        group: GroupId,
+        now: Stamp,
+    ) -> Result<(), NotShown<E>> {
         let team = self.team;
         let Some(member) = team.member_row(&id) else {
             self.has.nobody = Some(RowId::Member(id));
@@ -431,12 +456,16 @@ impl<E> Answer<'_, E> {
             self.has.others.insert(RowId::Group(above.id));
             places.extend(team.places_of_group(&above.id));
         }
-        self.while_there_is_room(places)
+        self.while_there_is_room(rows, places)
     }
 
     /// The entries about groups say how it was at an earlier place. The rows say how it is now, so these are
     /// not needed for that, and the newest ones go in first while there is room.
-    fn while_there_is_room(&mut self, places: BTreeSet<ChainSeq>) -> Result<(), NotShown<E>> {
+    fn while_there_is_room(
+        &mut self,
+        rows: &TeamRows,
+        places: BTreeSet<ChainSeq>,
+    ) -> Result<(), NotShown<E>> {
         let head = self.team.head().map(|head| head.seq);
         for place in places.into_iter().rev() {
             if self.has.entries.contains_key(&place) || head.is_none_or(|head| place > head) {
@@ -453,7 +482,7 @@ impl<E> Answer<'_, E> {
                 .take(sent, entry, &mut open)
                 .and_then(|()| self.needs(open));
             match taken {
-                Ok(()) if self.fits() => {}
+                Ok(()) if self.fits(rows) => {}
                 Ok(()) | Err(NotShown::TooLong) => {
                     self.has = before;
                     break;
@@ -465,7 +494,7 @@ impl<E> Answer<'_, E> {
     }
 
     /// Whether the answer still has room (est.: the rows are counted with the longest way that this tree has).
-    fn fits(&self) -> bool {
+    fn fits(&self, tree: &TeamRows) -> bool {
         let Has {
             entries,
             members,
@@ -474,15 +503,15 @@ impl<E> Answer<'_, E> {
             ..
         } = &self.has;
         let rows = members.len() + devices.len() + others.len();
-        let steps = self.rows.size().checked_ilog2().unwrap_or(0) as usize + 1;
+        let steps = tree.size().checked_ilog2().unwrap_or(0) as usize + 1;
         let way = 50 * steps;
         let entries: usize = entries.values().map(|(sent, _)| length(sent)).sum();
         rows <= PROOF_ROWS_MOST as usize
             && entries + (rows + 2) * (way + 256) <= PROOF_MOST as usize
     }
 
-    fn proof(self) -> Result<MemberProof, NotShown<E>> {
-        if !self.fits() {
+    fn proof(self, tree: &TeamRows) -> Result<MemberProof, NotShown<E>> {
+        if !self.fits(tree) {
             return Err(NotShown::TooLong);
         }
         let Has {
@@ -496,7 +525,7 @@ impl<E> Answer<'_, E> {
         let devices = devices.into_iter().map(RowId::Device);
         let mut rows = Vec::new();
         for id in members.chain(devices).chain(others) {
-            match self.rows.show(&id)? {
+            match tree.show(&id)? {
                 Shown::There(way) => rows.push(proven(way)?),
                 // The tree was made from another state than the one that was handed over with it.
                 Shown::NotThere { .. } => return Err(NotShown::Row(NoRow::NotBeside)),
@@ -505,7 +534,7 @@ impl<E> Answer<'_, E> {
         rows.sort_by_key(|row| row.place);
         let neighbours = match nobody {
             None => Setting::Unset,
-            Some(id) => match self.rows.show(&id)? {
+            Some(id) => match tree.show(&id)? {
                 Shown::There(_) => return Err(NotShown::Row(NoRow::NotBeside)),
                 Shown::NotThere { before, after } => Setting::Is(Neighbours {
                     before: beside(before)?,
@@ -516,14 +545,31 @@ impl<E> Answer<'_, E> {
         let entries = entries.into_values().map(|(sent, _)| sent).collect();
         Ok(MemberProof {
             entries: List::new(entries).ok_or(NotShown::TooLong)?,
-            size: TreeRows::new(self.rows.size()).ok_or(NotShown::TooLong)?,
+            size: TreeRows::new(tree.size()).ok_or(NotShown::TooLong)?,
             rows: List::new(rows).ok_or(NotShown::TooLong)?,
             neighbours,
         })
     }
 }
 
-fn earlier(place: ChainSeq) -> Option<ChainSeq> {
+/// Whoever has to be shown because he signed this entry. The payment service says what is paid for, and its key stands in
+/// no log.
+pub(crate) fn who_signed(entry: &RawEntry) -> Option<Need> {
+    let place = entry.seq;
+    match entry.signer {
+        Signer::Device(device) => Some(Need::Device(device)),
+        Signer::DelegateKey(id) => Some(Need::Key { id, before: place }),
+        Signer::Recovery { member, way } => Some(Need::Way {
+            member,
+            way,
+            before: place,
+            at: entry.at,
+        }),
+        Signer::PaymentsKey => None,
+    }
+}
+
+pub(crate) fn earlier(place: ChainSeq) -> Option<ChainSeq> {
     place.get().checked_sub(1).map(ChainSeq::new)
 }
 
@@ -539,7 +585,7 @@ fn brings_device(op: &Op, id: DeviceId) -> bool {
     )
 }
 
-fn is_about_a_group(op: OpName) -> bool {
+pub(crate) fn is_about_a_group(op: OpName) -> bool {
     matches!(
         op,
         OpName::GroupCreate
@@ -552,7 +598,7 @@ fn is_about_a_group(op: OpName) -> bool {
 }
 
 /// The groups from `first` up to `last`, when `first` stands somewhere below it now.
-fn way_up(team: &TeamState, first: GroupId, last: GroupId) -> Option<Vec<GroupRow>> {
+pub(crate) fn way_up(team: &TeamState, first: GroupId, last: GroupId) -> Option<Vec<GroupRow>> {
     let mut way = vec![team.group_row(&first)?];
     for _ in 0..=MAX_GROUP_DEPTH {
         let highest = way.last()?;
@@ -564,7 +610,7 @@ fn way_up(team: &TeamState, first: GroupId, last: GroupId) -> Option<Vec<GroupRo
     None
 }
 
-fn length(sent: &TeamEntry) -> usize {
+pub(crate) fn length(sent: &TeamEntry) -> usize {
     let cosigners = sent.cosigners.as_slice().iter();
     let cosigners = cosigners.map(|cosigner| cosigner.signatures.as_bytes().len() + AROUND);
     sent.entry.as_bytes().len()
