@@ -204,6 +204,47 @@ fn a_text_that_is_no_kit_is_told_from_a_later_one() {
 }
 
 /// The sheet of a cluster without a copy says so, and a line about a copy in it is refused instead of passed over.
+/// RED when one typing error in the ninth line sends the person back to the first one.
+#[test]
+fn a_typing_error_costs_one_line() {
+    let kit = kit();
+    let text = kit.to_text();
+    let mut typing = Typing::default();
+    let mut whole = None;
+    // he leaves out the line `root:` and types it before the last one
+    let (root, rest): (Vec<&str>, Vec<&str>) =
+        text.lines().partition(|line| line.starts_with("root:"));
+    let (last, first) = rest.split_last().expect("lines");
+    for line in first.iter().chain(&root).chain([last]) {
+        let digit = line.len() - 1;
+        let other = if line.ends_with('0') { "1" } else { "0" };
+        let wrong = format!("{}{other}", &line[..digit]);
+        let why = match line.split_once(':') {
+            None => KitError::OtherVersion,
+            Some(("all", _)) => KitError::NotWhole,
+            Some((name, _)) => KitError::Mistyped(Part::named(name).expect("a part")),
+        };
+        assert_eq!(typing.line(&wrong).expect_err(line), why);
+        match typing.line(line).expect(line) {
+            Typed::GoesOn => assert!(whole.is_none()),
+            Typed::Whole(read) => whole = Some(read),
+        }
+    }
+    same(&whole.expect("the last line ends the sheet"), &kit);
+
+    let mut typing = Typing::default();
+    for line in ["roots: 1", "root 1", "azlin", "=5b1c02"] {
+        assert_eq!(typing.line(line).expect_err(line), KitError::UnknownLine);
+    }
+    assert!(typing.line("").is_ok(), "an empty line");
+    assert!(typing.line(root[0]).is_ok());
+    let twice = typing.line(root[0]).expect_err("twice");
+    assert_eq!(twice, KitError::Twice(Part::Root));
+    let early = typing.line(last).expect_err("too early");
+    assert_eq!(early, KitError::NotWhole);
+    assert!(!format!("{typing:?}").contains("root"), "{typing:?}");
+}
+
 #[test]
 fn a_kit_without_a_copy_says_that_there_is_none() {
     let mut lines = kit_text::read(&kit_with(OffSite::None).to_text()).unwrap();
