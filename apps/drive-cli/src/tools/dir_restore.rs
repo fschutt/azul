@@ -111,15 +111,14 @@ pub(super) fn verify_content(drive: &dyn Drive, checked: &Checked, secret: &Drop
 
 /// A folder that is made beside its target. It is removed when it does not get there.
 ///
-/// The one who owns the folder around it can put something else in its place at any time. So on
-/// Linux everything in it is reached through the open folder (`/proc/self/fd/N/.`), which stays the
-/// one we made whatever its name leads to.
+/// The one who owns the folder around it can put something else in its place at any time. So
+/// everything in it is reached through a path that leads to the folder we made, whatever its name
+/// leads to now ([`path_without_name`]).
 pub(super) struct Beside {
     path: PathBuf,
     /// Where the files are written.
     pub base: PathBuf,
-    /// Holds the folder open for `base`.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// The folder that we made, open: no other one gets its number while this is so.
     handle: Option<File>,
     done: bool,
 }
@@ -137,28 +136,25 @@ impl Beside {
             handle: None,
             done: false,
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         made.hold(what)?;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(unix))]
         let _ = &mut made;
         Ok(made)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn hold(&mut self, what: &str) -> Result<(), Failure> {
-        use std::os::{
-            fd::AsRawFd,
-            unix::fs::{MetadataExt, OpenOptionsExt},
-        };
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let opened = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(&self.path).and_then(|f| Ok((f.metadata()?, f)));
-        let ours = |meta: &fs::Metadata| meta.mode() & 0o7777 == 0o700 && fs::metadata("/proc/self").is_ok_and(|me| me.uid() == meta.uid());
+        let ours = |meta: &fs::Metadata| meta.mode() & 0o7777 == 0o700 && meta.uid() == azul_storage::scratch::user_number();
         match opened {
             Ok((meta, file)) if ours(&meta) => {
-                let base = PathBuf::from(format!("/proc/self/fd/{}/.", file.as_raw_fd()));
-                if fs::symlink_metadata(&base).is_ok_and(|m| identity(&m) == identity(&meta)) {
+                let same = |path: &PathBuf| fs::symlink_metadata(path).is_ok_and(|m| identity(&m) == identity(&meta));
+                if let Some(base) = path_without_name(&file, &meta).filter(same) {
                     self.base = base;
-                    self.handle = Some(file);
                 }
+                self.handle = Some(file);
                 Ok(())
             }
             _ => {
@@ -184,6 +180,20 @@ impl Beside {
         fs::rename(&self.path, target).map_err(|e| Failure::io(&target.display().to_string(), &e))?;
         self.done = true;
         Ok(())
+    }
+}
+
+/// A path to the open folder `dir` that goes on leading to it when the folder is renamed: the handle on Linux, the numbers of the disk and of the
+/// folder on a Mac. A disk that has no such path there, a USB stick with FAT for example, has no owners of folders either.
+#[cfg(unix)]
+fn path_without_name(dir: &File, meta: &fs::Metadata) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        Some(PathBuf::from(format!("/proc/self/fd/{}/.", std::os::fd::AsRawFd::as_raw_fd(dir))))
+    } else if cfg!(target_os = "macos") {
+        let (disk, number) = identity(meta);
+        Some(PathBuf::from(format!("/.vol/{disk}/{number}")))
+    } else {
+        None
     }
 }
 

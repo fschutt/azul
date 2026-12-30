@@ -13,9 +13,7 @@ fn a_folder_that_somebody_swaps_is_not_written_through() {
     // The owner of the folder around it moves ours away and leaves a link in its place.
     fs::rename(&path, dir.join("moved")).unwrap();
     std::os::unix::fs::symlink(&victim, &path).unwrap();
-    if work.handle.is_none() {
-        return; // only Linux reaches a folder through its handle
-    }
+    assert_ne!(work.base, path, "Linux and macOS reach a folder without its name");
     new_file(&work.base.join("x")).unwrap();
     assert!(dir.join("moved/x").is_file() && fs::read_dir(&victim).unwrap().next().is_none());
     assert_eq!(work.rename(&dir.join("live"), "test").unwrap_err().code, "replaced");
