@@ -20,7 +20,8 @@ fn main() -> Result<(), String> {
     if !file.is_file() {
         let mut seeds = [0u8; 64];
         OsRng.fill(&mut seeds).map_err(|error| format!("{error:?}"))?;
-        fs::write(&file, seeds).map_err(words)?;
+        // a key is for its owner alone, one of a trial too
+        azdrive_cli::tools::perm::write_file(&file, &seeds, 0o600, true).map_err(|failure| failure.message)?;
     }
     let keys = SigningKeys::from_bytes(SUITE_STRONG_1024, &fs::read(&file).map_err(words)?).map_err(|error| format!("{error:?}"))?;
     fs::write(dir.join("owner.txt"), public_text(&keys.verify_keys())).map_err(words)?;

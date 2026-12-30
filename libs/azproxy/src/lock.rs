@@ -78,42 +78,16 @@ pub enum Process {
 }
 
 /// The process `pid`.
-#[cfg(target_os = "linux")]
 #[must_use]
 pub fn process(pid: u32) -> Process {
-    if Path::new("/proc/self/stat").exists() && !Path::new(&format!("/proc/{pid}/stat")).exists() { Process::Gone } else { Process::Running }
-}
-
-/// The program that knows the processes, by its full path: a name that the shell looks up in `PATH` could be another program
-/// (every system this runs on has `ps` in `/bin`).
-#[cfg(all(unix, not(target_os = "linux")))]
-const PS_PROGRAM: &str = "/bin/ps";
-
-/// The process `pid`.
-#[cfg(all(unix, not(target_os = "linux")))]
-#[must_use]
-pub fn process(pid: u32) -> Process {
-    match std::process::Command::new(PS_PROGRAM).args(["-o", "pid=", "-p", &pid.to_string()]).output() {
-        Ok(output) if String::from_utf8_lossy(&output.stdout).trim().is_empty() => Process::Gone,
+    // no system gives such a number
+    if i32::try_from(pid).is_err() {
+        return Process::Gone;
+    }
+    match azlin_run_program::process::Process::of(pid) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Process::Gone,
         Ok(_) | Err(_) => Process::Running,
     }
-}
-
-/// The process `pid`.
-#[cfg(windows)]
-#[must_use]
-pub fn process(pid: u32) -> Process {
-    match azlin_start_mode::no_console_window(&mut std::process::Command::new("tasklist")).args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output() {
-        Ok(output) if !String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")) => Process::Gone,
-        Ok(_) | Err(_) => Process::Running,
-    }
-}
-
-/// The process `pid`.
-#[cfg(not(any(unix, windows)))]
-#[must_use]
-pub fn process(_pid: u32) -> Process {
-    Process::Running
 }
 
 /// The lock, held until it is dropped.

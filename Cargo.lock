@@ -1117,7 +1117,6 @@ dependencies = [
  "azlin-run-program",
  "azlin-sdt",
  "azlin-service-parent",
- "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-system-dll",
