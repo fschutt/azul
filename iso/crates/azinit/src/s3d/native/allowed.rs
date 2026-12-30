@@ -80,6 +80,7 @@ use super::uploads::{Upload, Uploads};
 use super::verbs::{Inner, Rules};
 use crate::s3d::control::Looked;
 use crate::s3d::map::Signed;
+use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::placed::BodyWritten;
 use crate::s3d::NodeError;
 
@@ -733,6 +734,17 @@ impl<S: Store> Allowed<S, may::OwnUpload> {
             return None;
         };
         self.inner.uploads.find(id, &self.who()?)
+    }
+}
+
+impl<S: Store> Allowed<S, may::Anybody> {
+    /// Asks the leader of the metadata group for a new credential. The proof in the question decides.
+    ///
+    /// # Errors
+    /// Nobody can answer now.
+    pub(super) async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, Refused> {
+        let said = self.inner.free.store.refresh(asked).await;
+        said.map_err(|why| Refused::by_store(&why, "giving out a credential"))
     }
 }
 

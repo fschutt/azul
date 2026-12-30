@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use azlin_creds::{Holder, VerifiedCredential};
 use azlin_known::Read;
-use azlin_regbase::{AccountId, Challenge, DeviceId, Features, MemberId};
+use azlin_regbase::{AccountId, Challenge, DeviceId, Exporter, Features, MemberId};
 use azlin_wire::ids::MapEpoch;
 use azlin_wire::values::NodeTime;
 use azlin_wire::verbs::{
@@ -70,6 +70,12 @@ impl Guest {
             challenge: Challenge::from_bytes(challenge),
             session: Mutex::new(None),
         }
+    }
+
+    /// What only the two ends of this connection know. A proof that is made for it holds nowhere else.
+    #[must_use]
+    pub const fn exporter(&self) -> Exporter {
+        Exporter::from_bytes(self.link.exporter)
     }
 
     /// `None`: nobody has shown a credential yet.

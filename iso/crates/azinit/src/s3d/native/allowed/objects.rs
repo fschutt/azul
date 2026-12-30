@@ -352,6 +352,10 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
             | RaftResponse::Purged { .. }
             | RaftResponse::PurgedPage { .. }
             | RaftResponse::RestoredPage { .. }
+            | RaftResponse::Batch(_)
+            | RaftResponse::Registry { .. }
+            // `propose` has answered it already
+            | RaftResponse::RightGone
             | RaftResponse::Error(_)) => {
                 log::error!(target: "azlin::native", "azlin/1: the metadata group answered a commit with {other:?}");
                 return Err(Refused::NotReadable);

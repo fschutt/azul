@@ -23,7 +23,7 @@ use super::reply::{tell, Reply};
 use super::session::{Guest, Who};
 use super::store::Store;
 use super::uploads::{Keep, Uploads};
-use super::{heads, objects, packs};
+use super::{heads, objects, packs, refresh};
 use crate::s3d::placed::BodyWritten;
 
 /// The numbers that the verbs go by.
@@ -188,9 +188,12 @@ impl<S: Store> Inner<S> {
             Question::HeadSet(ask) => {
                 heads::head_set(self.enter(guest, &ask).await?, ask, body).await
             }
+            Question::SessionRefresh(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                refresh::session_refresh(allowed, guest.exporter(), body).await
+            }
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
             Question::PriceList(_)
-            | Question::SessionRefresh(_)
             | Question::Watch(_)
             | Question::AccountLockdown(_)
             | Question::DeviceEnrollBegin(_)

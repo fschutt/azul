@@ -45,6 +45,8 @@ pub enum Refused {
     NotProven,
     /// The credential held once, and its time is over.
     Expired,
+    /// The registry gives him no new credential. The bytes are the answer that says why.
+    NoCredential(Bytes),
     /// A second `hello` on this connection, for somebody else.
     SecondCaller,
     /// The credential does not reach this space, or it may read there and not write.
@@ -117,7 +119,7 @@ pub enum Refused {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Told {
     Nothing,
-    /// The refusal, and the body behind it. Only the head that is there has one.
+    /// The refusal, and the body behind it. The head that is there has one, and the answer about a credential.
     Refusal(Refusal, Bytes),
 }
 
@@ -130,6 +132,9 @@ impl Refused {
             Refused::OtherHead { now, value } => {
                 let with = Lost::Head { head: now };
                 return Told::Refusal(Conflict { with }.into(), value);
+            }
+            Refused::NoCredential(answer) => {
+                return Told::Refusal(forbidden(WhyForbidden::Refresh), answer);
             }
             Refused::Stranger => forbidden(WhyForbidden::Stranger),
             Refused::NotProven => forbidden(WhyForbidden::NotProven),
