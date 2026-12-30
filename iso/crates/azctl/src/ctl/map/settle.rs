@@ -465,6 +465,8 @@ struct Unreadable {
     groups: usize,
     /// The disks of these groups that no server opens any more.
     disks: BTreeSet<DiskId>,
+    /// The groups that lose a piece or two, the most of any side. A file there still reads, unless it lacks another piece already.
+    thinner: usize,
 }
 
 /// Places every group with each map that is given up, and looks which of its pieces lie on disks that are still read. A file needs 4 of
@@ -484,16 +486,19 @@ fn unreadable(next: &ClusterMap, given_up: &[&Known]) -> anyhow::Result<Unreadab
             Err(PlaceError::NotEnoughDisks(_)) => continue,
             Err(e @ (PlaceError::BadPg(_) | PlaceError::Unfilled)) => return Err(e.into()),
         };
-        let mut groups = 0;
+        let (mut groups, mut thinner) = (0, 0);
         for placement in placements {
             let missing = placement.disks.iter().filter(|disk| gone.contains(*disk));
             let missing: Vec<DiskId> = missing.copied().collect();
             if missing.len() > PARITY_SHARDS {
                 groups += 1;
                 all.disks.extend(missing);
+            } else if !missing.is_empty() {
+                thinner += 1;
             }
         }
         all.groups = all.groups.max(groups);
+        all.thinner = all.thinner.max(thinner);
     }
     Ok(all)
 }
@@ -505,6 +510,13 @@ impl Unreadable {
             "in {} of {PG_COUNT} groups more than {PARITY_SHARDS} of the {SHARDS} pieces of a file lie on disks that are not read any more: {}. Files that were saved there on the side that is given up are lost then",
             self.groups,
             disks.join(", ")
+        )
+    }
+
+    fn describe_thinner(&self) -> String {
+        format!(
+            "in {} of {PG_COUNT} groups up to {PARITY_SHARDS} of the {SHARDS} pieces of a file go. A file there that lacks another piece right now cannot be read until that one is back: look first that repair has nothing left to do",
+            self.thinner
         )
     }
 }
@@ -780,13 +792,18 @@ pub async fn settle(
     }
     a.warnings
         .push("writing stands still until then, and reading goes on".to_string());
-    a.warnings.push(if unreadable.groups > 0 {
-        unreadable.describe()
-    } else if all_known {
-        "nothing is lost".to_string()
-    } else {
-        "this computer has no copy of a map that is given up, so it cannot say whether files lie on disks that only that map names".to_string()
-    });
+    if unreadable.groups > 0 {
+        a.warnings.push(unreadable.describe());
+    }
+    if unreadable.thinner > 0 {
+        a.warnings.push(unreadable.describe_thinner());
+    }
+    if !all_known {
+        a.warnings.push("this computer has no copy of a map that is given up, so it cannot say whether files lie on disks that only that map names".to_string());
+    }
+    if all_known && unreadable.groups == 0 && unreadable.thinner == 0 {
+        a.warnings.push("nothing is lost".to_string());
+    }
     a.warnings.push("this is the map that counts:".to_string());
     a.warnings
         .extend(found.describe(counting.map.epoch, &counting.hash));

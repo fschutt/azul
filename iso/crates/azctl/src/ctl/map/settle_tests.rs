@@ -406,7 +406,8 @@ fn a_dry_run_publishes_nothing() {
 }
 
 /// On the side that is given up disk 98 joined server 7, and server 9 joined with disk 99. Files were written there before the dispute.
-/// RED when a disk is no longer listed: then no server of that side takes the new map, and the dispute never ends.
+/// RED when a disk is no longer listed: then no server of that side takes the new map, and the dispute never ends. RED too when the person
+/// hears that nothing is lost: a piece of some files lies on disk 99, and one that lacks two others already cannot be read.
 #[test]
 fn a_disk_that_was_in_use_on_the_other_side_stays_listed() {
     let dir = tempfile::tempdir().unwrap();
@@ -432,13 +433,11 @@ fn a_disk_that_was_in_use_on_the_other_side_stays_listed() {
         assert_eq!(state(98), Some(DiskState::In));
         assert_eq!(state(99), Some(DiskState::Out));
         assert_eq!(map.server(9).map(|s| s.state), Some(ServerState::Removed));
-        for disk in ["disk 98", "disk 99"] {
-            assert!(
-                a.warnings.iter().any(|w| w.contains(disk)),
-                "{:?}",
-                a.warnings
-            );
+        let said = |what: &str| a.warnings.iter().any(|w| w.contains(what));
+        for what in ["disk 98", "disk 99", "repair has nothing left to do"] {
+            assert!(said(what), "{what}: {:?}", a.warnings);
         }
+        assert!(!said("nothing is lost"), "{:?}", a.warnings);
     });
 }
 
