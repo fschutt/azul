@@ -38,8 +38,6 @@ pub enum Needs {
     Qemu,
     /// Landlock in the kernel, and for the ports its version 4.
     Landlock,
-    /// A checkout whose path leaves room for a unix socket (about 104 bytes).
-    ShortPath,
     /// A font of the system.
     Fonts,
     /// The road tiles of Berlin (AZUL_ROUTING_BERLIN).
@@ -55,9 +53,9 @@ pub enum Needs {
 }
 
 impl Needs {
-    pub const ALL: [Needs; 22] = [
+    pub const ALL: [Needs; 21] = [
         Needs::Plan, Needs::Iroh, Needs::Ffmpeg, Needs::Encoder, Needs::Node, Needs::Php, Needs::Perl, Needs::Python, Needs::Git, Needs::GitSha256, Needs::CCompiler,
-        Needs::SshKeygen, Needs::ServerTools, Needs::Qemu, Needs::Landlock, Needs::ShortPath, Needs::Fonts, Needs::BerlinTiles, Needs::MutationRound, Needs::BuiltPrograms,
+        Needs::SshKeygen, Needs::ServerTools, Needs::Qemu, Needs::Landlock, Needs::Fonts, Needs::BerlinTiles, Needs::MutationRound, Needs::BuiltPrograms,
         Needs::SecretServers, Needs::Sqlite,
     ];
 
@@ -78,7 +76,6 @@ impl Needs {
             Needs::ServerTools => "server-tools",
             Needs::Qemu => "qemu",
             Needs::Landlock => "landlock",
-            Needs::ShortPath => "short-path",
             Needs::Fonts => "fonts",
             Needs::BerlinTiles => "berlin-tiles",
             Needs::MutationRound => "mutation-round",
