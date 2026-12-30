@@ -50,6 +50,7 @@ use super::waits::end_waits;
 use super::{Added, ListSays, Refused, Sent, SpacesCmd, SpacesReply};
 use crate::apply::{Applied, ApplyCtx};
 use crate::check::{AccountSays, Places};
+use crate::dispatch::sync::refused::HeadIs;
 use crate::dispatch::team_log::{team_now, RecentTeams};
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::{Answer, Checks, Command, Entry};
@@ -416,13 +417,22 @@ pub fn every_refusal() -> Vec<Refused> {
             logs: List::new(vec![LogName::from_bytes([1; 16])]).expect("one log"),
         }),
         Refused::Account(AccountSays::Closed),
-        Refused::NamesOldFiles,
+        Refused::NamesOldFiles(no_head()),
         Refused::WriterNotKnown,
     ];
     let own = own.into_iter();
     own.chain(keys.map(Refused::Key))
         .chain(lists.map(Refused::List))
         .collect()
+}
+
+/// What a refused key names in a space without files.
+pub const fn no_head() -> HeadIs {
+    HeadIs {
+        restores: RestoreEpoch::ZERO,
+        at: None,
+        value: Vec::new(),
+    }
 }
 
 /// A registry with the account of Alice.
