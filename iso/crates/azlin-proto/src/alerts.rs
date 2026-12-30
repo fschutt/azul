@@ -2270,11 +2270,10 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     }
     // a datacenter that is away already (a node of the block that reports goes around it):
     // losing one more would leave the block unreadable (STORAGE-TESTS dc-down-substitutes)
-    let down_after = NODE_DOWN_SECS.max(f.down_secs).to_i64();
+    let down_after = NODE_DOWN_SECS.max(f.down_secs);
     let reporting = |n: &NodeFacts| {
-        n.block_id == b.id
-            && n.heartbeat_age(crate::units::UnixSecs::new(now))
-                .is_some_and(|a| a <= down_after)
+        let age = n.heartbeat_age(crate::units::UnixSecs::new(now));
+        n.block_id == b.id && !crate::watcher::is_silent(age, down_after)
     };
     let away = f
         .nodes
@@ -2465,11 +2464,10 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
         }
     }
     let age = n.heartbeat_age(crate::units::UnixSecs::new(now));
-    let down_after = NODE_DOWN_SECS.max(f.down_secs).to_i64();
-    let silent = match age {
-        Some(a) => a > down_after,
-        None => !n.joining(crate::units::UnixSecs::new(now)),
-    };
+    let down_after = NODE_DOWN_SECS.max(f.down_secs);
+    // one that joins has not reported yet, and that is no silence
+    let silent = crate::watcher::is_silent(age, down_after)
+        && !n.joining(crate::units::UnixSecs::new(now));
     // a proof explains the silence of the node it was verified for and of no other (X-DELTA-NODE6-6): one that names
     // another node counts as none here, and the run says so
     let own = u64::try_from(n.id).ok();
@@ -2501,7 +2499,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
         });
     // what the node reports about itself counts only while it reports: a silent node's last
     // conditions would only grow older
-    let reporting = age.is_some_and(|a| a <= down_after);
+    let reporting = !crate::watcher::is_silent(age, down_after);
     if reporting {
         let c = &n.conditions;
         let ahead = n.clock_off(crate::units::UnixSecs::new(now));
