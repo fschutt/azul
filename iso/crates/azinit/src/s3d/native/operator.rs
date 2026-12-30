@@ -29,12 +29,11 @@ use azlin_orders::Sealed;
 use azlin_proto::placement::sign::MapTrust;
 use azlin_wire::bad::Bad;
 use azlin_wire::ids::DeskSalt;
-use azlin_wire::limits::NODE_ANSWER_MOST;
 use azlin_wire::verbs::{DeskSays, NodeOrder, NodeOrderAnswer, OrderAsk, OrderDesk};
 use bytes::Bytes;
 
 use self::machine_desk::MachineDesk;
-use self::store_desk::StoreDesk;
+use self::store_desk::{OfNode, StoreDesk};
 use super::answer::Refused;
 use super::between::Body;
 use super::reply::{Reply, PIECE};
@@ -61,7 +60,7 @@ impl Desks {
             store: StoreDesk::new(
                 node.home.dir().join(FOLDER),
                 *node.net.me().id(),
-                Arc::new(store_desk::OfNode(Arc::clone(node))),
+                Arc::new(OfNode(Arc::clone(node))),
             ),
             machine: MachineDesk::in_folder(Path::new(crate::contract::files::ORDERS_DIR)),
         }
@@ -105,11 +104,8 @@ impl Signed {
     ///
     /// # Errors
     /// They are no order, or no key signed them that counts now.
-    async fn read(
-        body: &mut impl Body,
-        length: usize,
-        asks: &Asks,
-    ) -> Result<Signed, Refused> {
+    async fn read(body: &mut impl Body, length: u64, asks: &Asks) -> Result<Signed, Refused> {
+        let length = usize::try_from(length).map_err(|_| no_order())?;
         let mut bytes = Vec::with_capacity(length);
         while bytes.len() < length {
             let left = length.saturating_sub(bytes.len()).min(PIECE);
@@ -134,41 +130,52 @@ impl Signed {
     }
 }
 
-/// The answer of a desk, when it fits.
-fn fitting(line: String, too_long: impl FnOnce() -> Option<String>) -> Result<Bytes, Refused> {
-    let most = usize::try_from(NODE_ANSWER_MOST).unwrap_or(usize::MAX);
-    let line = if line.len() <= most {
-        Some(line)
-    } else {
-        too_long()
-    };
-    line.map(Bytes::from).ok_or(Refused::NotReadable)
-}
-
-/// Brings an order to its desk.
+/// An order of the operator, or the question for the salt that he needs for one. `None`: this server has no desks.
+///
+/// It takes no [`super::allowed::Allowed`], because it asks nothing of the registry and has a right of its own. So it also works on a server that
+/// is about to stop: without that, nobody could take the word back.
+///
+/// # Errors
+/// Nobody signed it whose word counts here. What the desk itself says "no" to is an answer.
 pub(super) async fn node_order<S: Store>(
-    desks: &Desks,
+    desks: Option<&Desks>,
     asks: Asks,
     ask: NodeOrder,
     body: &mut impl Body,
 ) -> Result<Reply<S>, Refused> {
-    let salt = desks.salt(ask.desk).await?;
-    let (order, file) = match ask.what {
-        OrderAsk::WhoAreYou => {
-            let says = DeskSays::Salt;
-            return Reply::header(NodeOrderAnswer { salt, says });
-        }
-        OrderAsk::CarryOut { order, file } => (order.get(), file.get()),
-    };
-    let order = Signed::read(body, usize::try_from(order).unwrap_or(0), &asks).await?;
-    let line = match ask.desk {
-        OrderDesk::Store => desks.store.order(order, asks, body, file).await?,
-        // no order to the machine has a file
-        OrderDesk::Machine if file > 0 => return Err(no_order()),
-        OrderDesk::Machine => desks.machine.order(order, asks).await?,
-    };
-    let says = DeskSays::Answer;
-    Reply::bytes(NodeOrderAnswer { salt, says }, line)
+    let desks = desks.ok_or(Refused::NotBuilt)?;
+    let (answer, line) = desks.answer(asks, ask, body).await?;
+    match line {
+        None => Reply::header(answer),
+        Some(line) => Reply::bytes(answer, line),
+    }
+}
+
+impl Desks {
+    async fn answer(
+        &self,
+        asks: Asks,
+        ask: NodeOrder,
+        body: &mut impl Body,
+    ) -> Result<(NodeOrderAnswer, Option<Bytes>), Refused> {
+        let salt = self.salt(ask.desk).await?;
+        let (order, file) = match ask.what {
+            OrderAsk::WhoAreYou => {
+                let says = DeskSays::Salt;
+                return Ok((NodeOrderAnswer { salt, says }, None));
+            }
+            OrderAsk::CarryOut { order, file } => (order.get(), file.get()),
+        };
+        let order = Signed::read(body, order, &asks).await?;
+        let line = match ask.desk {
+            OrderDesk::Store => self.store.order(order, asks, body, file).await?,
+            // no order to the machine has a file
+            OrderDesk::Machine if file > 0 => return Err(no_order()),
+            OrderDesk::Machine => self.machine.order(order, asks).await?,
+        };
+        let says = DeskSays::Answer;
+        Ok((NodeOrderAnswer { salt, says }, Some(Bytes::from(line))))
+    }
 }
 
 #[cfg(test)]
