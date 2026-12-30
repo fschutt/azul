@@ -202,6 +202,9 @@ struct Began {
     /// The digest of the program that watched.
     program: Option<String>,
     ended: Ending,
+    /// The number of the newest announcement that has explained a new start.
+    #[serde(default)]
+    explained: u64,
 }
 
 /// The notes of the updates that were already reported.
@@ -243,6 +246,8 @@ fn signed_cause(changes: &[Change], desk: &Desk, host: &dyn Host, item: &Item, f
     let is_meant = |comes: &Comes| match comes {
         Comes::As { digest: wanted } => wanted == digest,
         Comes::Before => replaced.is_some(),
+        // it has no digest
+        Comes::Account { .. } => false,
     };
     for expected in desk.expected(now) {
         if expected.items.iter().any(|(named, comes)| named == item && is_meant(comes)) {
@@ -385,6 +390,8 @@ pub struct Watch {
     slow: Slow,
     again_at: usize,
     boot: u64,
+    /// See [`Began::explained`].
+    explained: u64,
     number: u64,
     beats: u64,
     has_changed: bool,
@@ -505,6 +512,7 @@ impl Watch {
             slow: Slow::default(),
             again_at: 0,
             boot,
+            explained: 0,
             number: 0,
             beats: 0,
             has_changed: true,
@@ -542,18 +550,30 @@ impl Watch {
         let program = self.setup.programs.first().and_then(|path| files::mark_of(path, Kind::Program)).and_then(|mark| mark.digest().map(str::to_string));
         let server = self.proc.started();
         let before: Option<Began> = read_json(&file);
-        self.keep(BEGAN, &Began { server, boot: self.boot, program: program.clone(), ended: Ending::Killed });
-        let Some(before) = before else { return Vec::new() };
+        self.explained = before.as_ref().map_or(0, |before| before.explained);
         // the kernel counts the start back from now, so it can differ by a second
-        let is_same_start = matches!((before.server, server), (Some(before), Some(now)) if before.abs_diff(now) <= 2);
-        if !is_same_start {
-            return Vec::new();
-        }
-        let cause = match (&program, self.setup.programs.first()) {
-            (Some(digest), Some(path)) if before.program != program => self.cause_in_place(&Item::new(Kind::Program, path.to_string_lossy()), digest, now),
-            _ => Cause::NotSaid,
-        };
-        vec![News { what: What::BeganAgain { ended: before.ended, cause }, times: 1 }]
+        let same_start = before.filter(|before| matches!((before.server, server), (Some(before), Some(now)) if before.abs_diff(now) <= 2));
+        let news = same_start.map(|before| {
+            let cause = match (&program, self.setup.programs.first()) {
+                (Some(digest), Some(path)) if before.program != program => self.cause_in_place(&Item::new(Kind::Program, path.to_string_lossy()), digest, now),
+                _ => self.announced_start(now),
+            };
+            if let Cause::Expected { number } = cause {
+                self.explained = self.explained.max(number);
+            }
+            News { what: What::BeganAgain { ended: before.ended, cause }, times: 1 }
+        });
+        self.keep(BEGAN, &Began { server, boot: self.boot, program, ended: Ending::Killed, explained: self.explained });
+        news.into_iter().collect()
+    }
+
+    /// An install or an update of the owner starts the watch again when it is done, also when the watch itself stays the same program. So each announcement
+    /// explains one new start.
+    ///
+    /// Example: the owner installs the app runner, and the watch starts again to see it. That is a note. Somebody who kills the watch a minute later rings.
+    fn announced_start(&self, now: u64) -> Cause {
+        let newest = self.setup.desk.expected(now).iter().map(|expected| expected.number).max();
+        newest.filter(|number| *number > self.explained).map_or(Cause::NotSaid, |number| Cause::Expected { number })
     }
 
     fn keep<T: Serialize>(&self, name: &str, value: &T) {
@@ -1293,6 +1313,28 @@ impl Watch {
         if is_its_own { cause } else { Cause::NotSaid }
     }
 
+    /// The new account that the owner announced for a service.
+    fn account_cause(&self, item: &Item, is: &Mark, now: u64) -> Cause {
+        let Mark::Account { number: 1.., group: 1.., home, shell } = is else { return Cause::NotSaid };
+        let is_meant = |comes: &Comes| match comes {
+            Comes::Account { home: its_home, shell: its_shell } => its_home == home && its_shell == shell,
+            Comes::As { .. } | Comes::Before => false,
+        };
+        let named = self.setup.desk.expected(now).into_iter().find(|expected| expected.items.iter().any(|(named, comes)| named == item && is_meant(comes)));
+        named.map_or(Cause::NotSaid, |expected| Cause::Expected { number: expected.number })
+    }
+
+    /// The link that switches a service of ours on has the name and the cause of the unit it leads to: the owner announced the program, and the unit is the
+    /// one it prints. A link with another name puts our service in the place of another one, and rings.
+    fn link_cause(&self, item: &Item, to: &str, now: u64) -> Cause {
+        let unit = Path::new(to);
+        if Path::new(&item.name).file_name() != unit.file_name() {
+            return Cause::NotSaid;
+        }
+        let Some(Mark::File { digest, .. }) = files::mark_of(unit, item.kind) else { return Cause::NotSaid };
+        self.printed_cause(&Item::new(item.kind, to), &digest, now)
+    }
+
     fn cause(&self, item: &Item, is: Option<&Mark>, now: u64) -> Cause {
         if let Some(digest) = is.and_then(Mark::digest) {
             let mut signed = self.signed_cause(item, digest, now);
@@ -1302,6 +1344,14 @@ impl Watch {
             if signed != Cause::NotSaid {
                 return signed;
             }
+        }
+        let signed = match is {
+            Some(mark @ Mark::Account { .. }) => self.account_cause(item, mark, now),
+            Some(Mark::Link { to }) => self.link_cause(item, to, now),
+            Some(Mark::File { .. } | Mark::Closed { .. } | Mark::Open { .. } | Mark::Members { .. } | Mark::Line { .. } | Mark::NotKnown) | None => Cause::NotSaid,
+        };
+        if signed != Cause::NotSaid {
+            return signed;
         }
         if let Some(name) = self.job_of_port(item, is) {
             return Cause::Job { name };
@@ -1518,7 +1568,7 @@ impl Watch {
     /// Says that the watch was asked to end.
     fn end(&mut self, now: u64) -> Vec<Alert> {
         let program = self.setup.programs.first().and_then(|path| files::mark_of(path, Kind::Program)).and_then(|mark| mark.digest().map(str::to_string));
-        self.keep(BEGAN, &Began { server: self.proc.started(), boot: self.boot, program, ended: Ending::Asked });
+        self.keep(BEGAN, &Began { server: self.proc.started(), boot: self.boot, program, ended: Ending::Asked, explained: self.explained });
         self.canaries.take_away();
         self.alerts(vec![News { what: What::Ends, times: 1 }], now)
     }

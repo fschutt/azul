@@ -297,14 +297,14 @@ mod here {
     }
 
     /// The units that an update puts in place (upgrade.rs, which starts the programs with the same words): the one of the proxy with the state folder
-    /// `root`, the one of this watch, and the one of the runner of its apps, when there is one. A service of the user has no runner.
-    pub(super) fn units_of(root: &Path, home: Option<&Path>, program: &Path, runner: Option<&Path>) -> Vec<Unit> {
+    /// `root`, the one of this watch, and the one of the runner of its apps. A service of the user has no runner.
+    pub(super) fn units_of(root: &Path, home: Option<&Path>, program: &Path, runner: &Path) -> Vec<Unit> {
         let Some(instance) = Instance::of_root(root, home) else { return Vec::new() };
         let flags = instance.instance_flag();
         let words = |words: &[&str]| words.iter().copied().chain(flags.split_whitespace()).map(str::to_string).collect::<Vec<_>>();
         let of_proxy = in_home(&instance.unit_path(), home).map(|file| Unit { file, program: program.to_path_buf(), words: words(&["print-unit", "--root", &root.display().to_string()]) });
         let of_watch = in_home(&instance.watch_unit_path(), home).map(|file| Unit { file, program: program.to_path_buf(), words: ["alert", UNIT, "--root", &root.display().to_string()].map(str::to_string).to_vec() });
-        let of_runner = runner.zip(crate::runner_says::names_of(root)).map(|(runner, names)| {
+        let of_runner = crate::runner_says::names_of(root).map(|names| {
             let engine = ["--engine", azrun::unit::ENGINE_PATH].map(str::to_string);
             Unit { file: Path::new("/etc/systemd/system").join(names.service()), program: runner.to_path_buf(), words: words(&["print-unit"]).into_iter().chain(engine).collect() }
         });
@@ -442,7 +442,8 @@ mod here {
             }
         };
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
-        let units = units_of(store.base_root(), home.as_deref(), &program, runner.is_file().then_some(runner.as_path()));
+        // The runner may come later: its install brings the program first and then the unit, and this watch still runs then.
+        let units = units_of(store.base_root(), home.as_deref(), &program, &runner);
         let setup = Setup {
             left: azlin_watch::left::places(home.as_deref(), account),
             root: PathBuf::from("/"),
@@ -517,11 +518,15 @@ WantedBy={writes}
 }
 
 #[cfg(feature = "install")]
-pub(crate) use from_afar::{before_update, before_way_back, restart_words, Announced};
+pub(crate) use from_afar::{before_runner, before_update, before_way_back, restart_words, Announced};
 
 #[cfg(feature = "install")]
 mod from_afar {
-    use azlin_watch::board::{Board, Life};
+    use azlin_watch::{
+        board::{Board, Life},
+        item::Item,
+        signed::Comes,
+    };
     use azworkspace_core::ssh::{HostKey, SshTransport, Target};
 
     use super::{failed, json, say, unit_of, Arc, Desk, Env, Failure, Id, Parsed, Program, SigningKeys, Switch, Write, ASK, STOP};
@@ -624,6 +629,11 @@ mod from_afar {
     pub(crate) fn before_way_back(ssh: &dyn SshTransport, home: &Home, name: &str) -> Announced {
         let bins = [Part::Proxy, Part::Runner, Part::Engine, Part::Php].map(Part::bin);
         announce(ssh, home, name, &|owner| azlin_watch::command::expect_way_back(owner, name, &bins))
+    }
+
+    /// Before the app runner is installed on the server `name`: its watch, when one runs, is told what the install makes there.
+    pub(crate) fn before_runner(ssh: &dyn SshTransport, home: &Home, name: &str, comes: &[(Item, Comes)]) -> Announced {
+        announce(ssh, home, name, &|owner| azlin_watch::command::expect_new(owner, name, comes.to_vec()))
     }
 
     /// Asks the server for its watch, and gives it the words when it has one. The key of the owner is opened only then.

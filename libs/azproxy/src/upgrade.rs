@@ -689,7 +689,8 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
     let announced = crate::alert::before_update(ssh, home, name, &coming);
     let outcome = change(&remote, &stage, &script(Task::Upgrade, &stage, &sent, release.serial, &[], &instance)?, pause)?;
     match announced {
-        Announced::NoWatch => {}
+        // an engine or a package is no program that the watch looks at, and nothing of its own changed: it goes on
+        Announced::NoWatch | Announced::Told(0) => {}
         // an update that could not be announced goes on: the watch then tells it as a change that nobody announced
         Announced::Told(_) | Announced::NotTold => {
             // drop: a watch that does not start again goes silent, and the other servers say so

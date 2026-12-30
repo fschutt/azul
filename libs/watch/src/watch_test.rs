@@ -94,6 +94,13 @@ impl Server {
         self.proc.write("net/tcp", format!("{HEAD}{rows}"));
     }
 
+    /// The owner says what these items become in the next 15 minutes.
+    fn announce(&self, number: u64, items: Vec<(Item, Comes)>) {
+        let expected = Expected { server: id(&self.net.one).to_string(), network: NET.into(), number, from_ms: number, until_ms: number + 900_000, items };
+        let question = serde_json::to_vec(&crate::desk::Question::Expected { signed: Signed::sign(&expected, &self.net.owner).unwrap() }).unwrap();
+        assert!(self.net.desk_one().answer_here(&question, number).starts_with(b"{\"t\":\"taken\""));
+    }
+
     fn begin(&self, now: u64) -> (Watch, Vec<Alert>) {
         let setup = Setup {
             root: self.root.0.clone(),
@@ -497,6 +504,67 @@ fn an_update_that_the_owner_takes_back_later_is_a_note_and_so_are_its_unit_and_t
     assert_eq!(sentences(&alerts), ["note began-again"]);
     // the announcement is still valid, and any other program is an attack
     assert_eq!(put(&mut watch, program, "program evil", later + 14_000), ["critical changed"]);
+}
+
+/// The owner puts a program with a service on a server that has a watch: an account, the program, its unit, and the link that switches it on. Fails when one of
+/// them rings, or when somebody can hide something else behind the announcement.
+#[cfg(unix)]
+#[test]
+fn an_announced_install_is_no_alarm_and_covers_nothing_else() {
+    use std::os::unix::fs::symlink;
+
+    let (program, unit) = ("usr/bin/azci", "etc/systemd/system/azci.service");
+    let begin = || {
+        let server = Server::new();
+        let (watch, _) = server.begin(NOW);
+        let account = Comes::Account { home: "/var/lib/azrun".into(), shell: "/usr/sbin/nologin".into() };
+        server.announce(NOW, vec![(Item::new(Kind::Program, server.root.0.join(program).to_string_lossy()), Comes::As { digest: crate::digest(b"the next program") }), (Item::new(Kind::User, "azrun"), account)]);
+        (server, watch)
+    };
+    let add_account = |server: &Server, line: &str| server.root.write("etc/passwd", format!("root:x:0:0:root:/root:/bin/bash\nweb:x:33:33::/var/www:/usr/sbin/nologin\n{line}\n"));
+    let link = |server: &Server, name: &str| {
+        let link = server.root.0.join("etc/systemd/system/multi-user.target.wants").join(name);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(server.root.0.join(unit), link).unwrap();
+    };
+
+    let (server, mut watch) = begin();
+    add_account(&server, "azrun:x:997:997::/var/lib/azrun:/usr/sbin/nologin");
+    assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["note added"]);
+    server.root.write(program, "the next program");
+    server.root.write(unit, "unit of the next program");
+    link(&server, "azci.service");
+    let mut told = sentences(&looks(&mut watch, NOW + 2_000, 1));
+    told.sort();
+    assert_eq!(told, ["note added", "note added", "note changed"]);
+    // our service in the place of another one
+    link(&server, "ssh.service");
+    assert_eq!(sentences(&looks(&mut watch, NOW + 4_000, 1)), ["critical added"]);
+
+    for line in ["azrun:x:0:0::/var/lib/azrun:/usr/sbin/nologin", "azrun:x:997:997::/var/lib/azrun:/bin/bash", "eve:x:998:998::/var/lib/azrun:/usr/sbin/nologin"] {
+        let (server, mut watch) = begin();
+        add_account(&server, line);
+        assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["critical added"], "{line}");
+    }
+}
+
+/// The install of the app runner starts the watch again, and the program of the watch stays the same. That is a note, and the next kill rings.
+#[test]
+fn an_announcement_explains_one_new_start_of_the_watch() {
+    let server = Server::new();
+    server.begin(NOW);
+    let announce = |number: u64| server.announce(number, vec![(Item::new(Kind::Program, "/usr/local/bin/azrun"), Comes::As { digest: crate::digest(b"the runner") })]);
+    let again = |at: u64| sentences(&server.begin(NOW + at).1);
+    assert_eq!(again(1_000), ["warning began-again"], "nobody announced it");
+    announce(NOW + 2_000);
+    assert_eq!(again(3_000), ["note began-again"]);
+    assert_eq!(again(4_000), ["warning began-again"]);
+    announce(NOW + 5_000);
+    assert_eq!(again(6_000), ["note began-again"]);
+    // a watch with another program that nobody announced stays an alarm
+    announce(NOW + 7_000);
+    server.root.write("usr/bin/azci", "program evil");
+    assert_eq!(again(8_000), ["warning began-again", "critical changed"]);
 }
 
 #[test]

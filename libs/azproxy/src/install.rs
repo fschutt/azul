@@ -914,8 +914,13 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
         return Err(Failure::new(exit::FAILED, "not-running", format!("{service} is {active:?} and {} on its port{}", if http.is_empty() { "does not answer" } else { "answers" }, if log.is_empty() { String::new() } else { format!(". Its log:\n{}", log.join("\n")) })));
     }
     let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, link, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string), peer_port: peer_port_of(&checked), mode };
+    // Only a server that this computer knew before can have a watch that takes the word of its owner.
+    let was_known = home.record(&name).is_ok();
     home.save_record(&configured)?;
     if let Some(prepared) = &runner_files {
+        if was_known {
+            crate::app_install::announce(ssh, home, &name, &instance, prepared);
+        }
         crate::app_install::run(&remote, &instance, prepared, rng, on)?;
     }
 

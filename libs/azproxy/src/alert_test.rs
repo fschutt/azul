@@ -155,15 +155,15 @@ fn the_units_of_a_proxy_and_its_runner_are_printed_as_an_update_does_it() {
     use azlin_watch::watch::Host;
 
     let echo = Path::new("/bin/echo");
-    let host = |root: &str, runner| here::Azproxy { store: Store::new(root), units: here::units_of(Path::new(root), Some(Path::new("/home/ada")), echo, runner), refused: Arc::default() };
-    let shop = host("/var/lib/azproxy-shop", Some(echo));
+    let host = |root: &str| here::Azproxy { store: Store::new(root), units: here::units_of(Path::new(root), Some(Path::new("/home/ada")), echo, echo), refused: Arc::default() };
+    let shop = host("/var/lib/azproxy-shop");
     let (of_proxy, of_runner) = (Path::new("/etc/systemd/system/azproxy-shop.service"), Path::new("/etc/systemd/system/azrun-shop.service"));
     assert_eq!((shop.printer(of_proxy).as_deref(), shop.printer(of_runner).as_deref()), (Some(echo), Some(echo)));
     assert_eq!(shop.printed(of_proxy).unwrap(), "print-unit --root /var/lib/azproxy-shop --instance shop\n");
     assert_eq!(shop.printed(of_runner).unwrap(), "print-unit --instance shop --engine /usr/local/lib/azrun/wasmer\n");
     assert_eq!(shop.printed(Path::new("/etc/systemd/system/alert-azproxy-shop.service")).unwrap(), "alert unit --root /var/lib/azproxy-shop\n");
     assert_eq!(shop.printer(Path::new("/etc/systemd/system/azproxy.service")), None, "another proxy");
-    let of_user = host("/home/ada/.local/share/azproxy", None);
+    let of_user = host("/home/ada/.local/share/azproxy");
     assert_eq!(of_user.printed(Path::new("/home/ada/.config/systemd/user/azproxy.service")).unwrap(), "print-unit --root /home/ada/.local/share/azproxy --mode user\n");
-    assert_eq!(host("/srv/trial", Some(echo)).units.len(), 0, "a folder that no install makes");
+    assert_eq!(host("/srv/trial").units.len(), 0, "a folder that no install makes");
 }
