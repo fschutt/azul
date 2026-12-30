@@ -250,6 +250,9 @@ fn whoever_was_in_the_folder_from_before_hears_that_the_server_moved() {
     let again = base.enter(Whose::Network([1; 16]), PATIENCE, &fill("shop")).unwrap();
     assert_eq!(base.still_in(&shop).unwrap_err().code, "moved-meanwhile");
     base.still_in(&again).unwrap();
+    // Whoever writes there holds the folder, and only the one that counts can be held.
+    assert!(stays_in(again.store()).unwrap().is_some());
+    assert_eq!(stays_in(shop.store()).unwrap_err().code, "moved-meanwhile");
 }
 
 #[test]

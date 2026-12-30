@@ -807,6 +807,20 @@ fn a_folder_of_a_network_without_its_list_is_no_server_without_a_network() {
     }
 }
 
+/// Fails when the list is believed that somebody put into the folder of another network: the folder says whose files the server gives to the members of a list.
+#[test]
+fn a_list_lies_only_in_the_folder_of_its_own_network() {
+    let dir = TempDir::new("azproxy-list");
+    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = with_folders(&dir, &public);
+    let own = member_of("a", &store, "203.0.113.1");
+    let _in = accept(&store, &sign(list(1, &[&own]), &owner)).unwrap();
+    let room = now(&store);
+    assert_eq!(held(&room, "main").unwrap().unwrap().serial, 1);
+    fs::write(file(&room, "main"), sign(List { origin: [8; 16], ..list(2, &[&own]) }, &owner)).unwrap();
+    assert_eq!(held(&room, "main").unwrap_err().code, "list-damaged");
+}
+
 #[test]
 fn a_damaged_list_does_not_give_way_to_the_one_of_another_network_with_the_same_name() {
     let dir = TempDir::new("azproxy-list");
