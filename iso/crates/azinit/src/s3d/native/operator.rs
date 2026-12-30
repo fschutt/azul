@@ -22,10 +22,11 @@ mod store_desk;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use azlin_known::Read;
 use azlin_orders::server::Moment;
-use azlin_orders::Sealed;
+use azlin_orders::{answer_line, Ended, Sealed, Unsure};
 use azlin_proto::placement::sign::MapTrust;
 use azlin_wire::bad::Bad;
 use azlin_wire::ids::DeskSalt;
@@ -39,12 +40,18 @@ use super::between::Body;
 use super::reply::{Reply, PIECE};
 use super::store::Store;
 use crate::contract::orders::desk::NoDesk;
-use crate::contract::orders::{signers, NoSigners};
+use crate::contract::orders::{passed_on, signers, NoSigners};
 use crate::s3d::Node;
 
 /// The folder of the desk of the storage, in the state home of the server. It has numbers that go up and a salt. A server whose state moved to another
 /// disk draws a new salt there, and the orders from before mean nothing to it.
 const FOLDER: &str = "operator-orders";
+
+/// How long an order may take until its answer is given.
+///
+/// The door ends a connection after half a minute when nobody has shown a credential on it, and the operator has none. An order that takes longer
+/// goes on, and he hears that its end is not known. *Example:* a large file is brought back out of the copy in another place.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(24);
 
 /// The two desks of this server.
 pub struct Desks {
@@ -62,7 +69,7 @@ impl Desks {
                 *node.net.me().id(),
                 Arc::new(OfNode(Arc::clone(node))),
             ),
-            machine: MachineDesk::in_folder(Path::new(crate::contract::files::ORDERS_DIR)),
+            machine: MachineDesk::in_folder(Path::new(passed_on::FOLDER)),
         }
     }
 
@@ -151,6 +158,11 @@ pub(super) async fn node_order<S: Store>(
     }
 }
 
+/// An answer that this program gives in the place of the desk.
+fn own_line(ended: &Ended<(), ()>) -> Result<String, Refused> {
+    answer_line(ended).ok_or(Refused::NotReadable)
+}
+
 impl Desks {
     async fn answer(
         &self,
@@ -167,11 +179,17 @@ impl Desks {
             OrderAsk::CarryOut { order, file } => (order.get(), file.get()),
         };
         let order = Signed::read(body, order, &asks).await?;
-        let line = match ask.desk {
-            OrderDesk::Store => self.store.order(order, asks, body, file).await?,
-            // no order to the machine has a file
-            OrderDesk::Machine if file > 0 => return Err(no_order()),
-            OrderDesk::Machine => self.machine.order(order, asks).await?,
+        let line = async {
+            match ask.desk {
+                OrderDesk::Store => self.store.order(order, asks, body, file).await,
+                // no order to the machine has a file
+                OrderDesk::Machine if file > 0 => Err(no_order()),
+                OrderDesk::Machine => self.machine.order(order, asks).await,
+            }
+        };
+        let line = match tokio::time::timeout(ANSWERS_WITHIN, line).await {
+            Ok(line) => line?,
+            Err(_) => own_line(&Ended::NotKnown(Unsure::NoAnswer))?,
         };
         let says = DeskSays::Answer;
         Ok((NodeOrderAnswer { salt, says }, Some(Bytes::from(line))))

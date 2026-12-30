@@ -17,6 +17,9 @@ use azlin_proto::placement::sign::KeyRow;
 use azlin_wire::ids::DeskSalt;
 use serde::{Deserialize, Serialize};
 
+/// Where an order waits for init. s3d writes there, and init makes the folder at its start.
+pub const FOLDER: &str = "/run/azlin/orders";
+
 /// The most bytes of a [`PassedOn`] that init reads: an order of 64 KiB, and the rows of the map keys.
 pub const PASSED_MOST: u64 = 1 << 20;
 

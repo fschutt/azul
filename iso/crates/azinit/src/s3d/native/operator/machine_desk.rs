@@ -7,21 +7,21 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use azlin_known::Read;
-use azlin_orders::{answer_line, Ended, HexBytes, Refusal, Unsure};
+use azlin_orders::{Ended, HexBytes, Refusal, Unsure};
 use azlin_wire::ids::DeskSalt;
 use azlin_wire::limits::NODE_ANSWER_MOST;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use super::super::answer::Refused;
-use super::{Asks, Signed};
+use super::{own_line, Asks, Signed};
 use crate::contract::files::HEALTH_DIR;
 use crate::contract::orders::passed_on::{answer_file, order_file, salt_of, PassedOn, SALT_FILE};
 use crate::util::durable::{claim, DurableFile};
 use crate::util::{present, safe_fs};
 
-/// How long init may take. It looks at a new firewall for twenty seconds, and a disk that is given a file system stands in the same queue.
-const PATIENCE: Duration = Duration::from_secs(90);
+/// How long init may take. A disk that is just given a file system stands in the same queue, and then the order is taken back.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 /// How often this program looks whether the answer is there.
 const LOOKS: Duration = Duration::from_millis(200);
@@ -90,7 +90,7 @@ impl MachineDesk {
         };
         let until = Instant::now() + *patience;
         let Ok(_turn) = tokio::time::timeout_at(until, turn.lock()).await else {
-            return line(&Ended::Refused(Refusal::Busy));
+            return own_line(&Ended::Refused(Refusal::Busy));
         };
         let id = crate::s3d::admin::request_id();
         let (order_file, answer_file) = (order_file(folder, &id), answer_file(folder, &id));
@@ -123,11 +123,11 @@ impl MachineDesk {
         }
         match claim(&order_file) {
             // init has not begun, and now it never does
-            Ok(true) => line(&Ended::Refused(Refusal::Busy)),
-            Ok(false) => line(&Ended::NotKnown(Unsure::NoAnswer)),
+            Ok(true) => own_line(&Ended::Refused(Refusal::Busy)),
+            Ok(false) => own_line(&Ended::NotKnown(Unsure::NoAnswer)),
             Err(why) => {
                 log::error!(target: "azlin::operator", "{}: {why}", order_file.display());
-                line(&Ended::NotKnown(Unsure::NoAnswer))
+                own_line(&Ended::NotKnown(Unsure::NoAnswer))
             }
         }
     }
@@ -136,8 +136,4 @@ impl MachineDesk {
 fn cannot(file: &Path, why: &io::Error) -> Refused {
     log::error!(target: "azlin::operator", "{}: {why}", file.display());
     Refused::NotReadable
-}
-
-fn line(ended: &Ended<(), ()>) -> Result<String, Refused> {
-    answer_line(ended).ok_or(Refused::NotReadable)
 }
