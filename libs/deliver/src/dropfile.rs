@@ -31,9 +31,10 @@ struct Storage {
     cluster: String,
 }
 
+/// The form of the file. The line that sets up a server ([`setup`](crate::setup)) has it inside.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct DropFile {
+pub(crate) struct DropFile {
     version: u32,
     storage: Storage,
     space: String,
@@ -64,17 +65,22 @@ impl Dropped {
     /// The text of the file.
     #[must_use]
     pub fn to_json(&self) -> String {
-        let file = DropFile {
+        serde_json::to_string(&DropFile::of(self)).unwrap_or_default()
+    }
+}
+
+impl DropFile {
+    pub(crate) fn of(said: &Dropped) -> DropFile {
+        DropFile {
             version: DROP_FILE_VERSION,
             storage: Storage {
-                root: self.place.anchors.root.to_string(),
-                cluster: self.place.anchors.cluster.clone().unwrap_or_default(),
+                root: said.place.anchors.root.to_string(),
+                cluster: said.place.anchors.cluster.clone().unwrap_or_default(),
             },
-            space: self.place.space.to_string(),
-            request: self.place.request.to_string(),
-            key: STANDARD.encode(self.key.to_bytes()),
-        };
-        serde_json::to_string(&file).unwrap_or_default()
+            space: said.place.space.to_string(),
+            request: said.place.request.to_string(),
+            key: STANDARD.encode(said.key.to_bytes()),
+        }
     }
 }
 
@@ -90,7 +96,12 @@ pub fn load_drop(bytes: &[u8]) -> Result<Dropped, String> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(bad("size"));
     }
-    let file: DropFile = serde_json::from_slice(bytes).map_err(|_| bad("json"))?;
+    read(&serde_json::from_slice(bytes).map_err(|_| bad("json"))?)
+}
+
+/// What the file says, with the codes of [`load_drop`].
+pub(crate) fn read(file: &DropFile) -> Result<Dropped, String> {
+    let bad = |field: &str| format!("drop-file-bad:{field}");
     if file.version != DROP_FILE_VERSION {
         return Err(bad("version"));
     }

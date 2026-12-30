@@ -1,5 +1,19 @@
-use super::{weigh, worse_of, Enough, MayLose, Pieces, Receipt};
-use crate::node::NodeId;
+use azlin_cluster_map::open::{open, Seen};
+use azlin_content::pack::pack_name;
+use azlin_regbase::{DocumentKey, DropId, RequestId};
+use azlin_seams::SpaceId;
+use azlin_wire::{
+    head::Header,
+    ids::{Named, ObjectName},
+    values::{PublicKey, Signatures},
+    verbs::{PackReceipt, ReceiptText, PACK_RECEIPT_V1},
+};
+
+use super::{
+    judge, weigh, worse_of, Enough, Holders, MayLose, NotProved, Pieces, Receipt, Stored,
+    TooFewReceipts,
+};
+use crate::{group::tests::Random, node::NodeId, testkit::Cluster};
 
 /// Six parts, of which four bring the data back, and three servers have to sign.
 const THREE: Enough = Enough {
@@ -112,4 +126,112 @@ fn receipts_that_say_less_than_the_server_win() {
             "{said:?}, {by_receipts:?}"
         );
     }
+}
+
+const SPACE: SpaceId = SpaceId::from_bytes([1; 16]);
+
+fn mail(drop: u8, bytes: &[u8]) -> Named {
+    let name = ObjectName::Drop {
+        request: RequestId::from_bytes([2; 16]),
+        drop: DropId::from_bytes([drop; 16]),
+    };
+    let hash = pack_name(bytes);
+    Named { name, hash }
+}
+
+/// This key signs this text, whoever the text names.
+fn signed_by(key: &DocumentKey, text: ReceiptText) -> PackReceipt {
+    let bytes = text.encode().unwrap();
+    let signatures = key.sign(&PACK_RECEIPT_V1, &bytes, &mut Random).unwrap();
+    PackReceipt {
+        text,
+        signatures: Signatures::new(signatures.as_bytes().to_vec()).unwrap(),
+        public: PublicKey::new(key.public().to_bytes()).unwrap(),
+    }
+}
+
+/// Two of three servers have to sign, and one has. Somebody who has taken over the server between them makes up the second receipt in each
+/// way that he can. The program would delete the mail at the old provider.
+#[test]
+fn a_receipt_that_somebody_made_up_does_not_count() {
+    let storage = Cluster::of(3, 2);
+    let map = open(storage.map(), &storage.anchors(), &Seen::Never).unwrap();
+    let holders = Holders::of(&map.map);
+    let object = mail(3, b"a sealed mail");
+    let receipt = |number| storage.receipt(number, SPACE, &object);
+    let judged = |receipts: &[PackReceipt]| {
+        let judged = judge(&holders, SPACE, &object, receipts);
+        judged.map(|(stored, _)| stored.object)
+    };
+    let good = Ok(object.clone());
+    assert_eq!(judged(&[receipt(1), receipt(2)]), good);
+
+    let thief = DocumentKey::generate(&mut Random).unwrap();
+    let in_the_name_of_2 = signed_by(&thief, receipt(2).text);
+    let with_the_key_of_2 = PackReceipt {
+        public: receipt(2).public,
+        ..in_the_name_of_2.clone()
+    };
+    let more_parts = PackReceipt {
+        text: ReceiptText {
+            parts: receipt(3).text.parts,
+            ..receipt(2).text
+        },
+        ..receipt(2)
+    };
+    let made_up = [
+        // A server that is not in the map.
+        receipt(9),
+        in_the_name_of_2,
+        with_the_key_of_2,
+        more_parts,
+        // What server 2 has signed about another mail, about other bytes, and about another space.
+        storage.receipt(2, SPACE, &mail(4, b"a sealed mail")),
+        storage.receipt(2, SPACE, &mail(3, b"another mail")),
+        storage.receipt(2, SpaceId::from_bytes([9; 16]), &object),
+        // Server 1 once more.
+        receipt(1),
+    ];
+    for (case, second) in made_up.into_iter().enumerate() {
+        let two = [receipt(1), second.clone()];
+        assert_eq!(judged(&two), Err(TooFewReceipts), "case {case}");
+        // Beside two good ones it takes nothing away.
+        let three = [receipt(1), second, receipt(2)];
+        assert_eq!(judged(&three), good, "case {case}");
+    }
+}
+
+/// The server of a mail address shows a paper for a mail that it has put into the space.
+#[test]
+fn a_paper_about_something_else_proves_nothing() {
+    let storage = Cluster::of(3, 2);
+    let object = mail(3, b"a sealed mail");
+    let read = |paper: &[u8]| {
+        let read = Stored::from_paper(paper, &storage.anchors(), &Seen::Never, SPACE, &object);
+        read.map(|(stored, _)| stored.object)
+    };
+    let paper = storage.paper(SPACE, &object, &[1, 2]);
+    assert_eq!(read(&paper), Ok(object.clone()));
+    let few = Err(NotProved::TooFew(TooFewReceipts));
+    assert_eq!(read(&storage.paper(SPACE, &object, &[2])), few);
+
+    let other = mail(3, b"another mail");
+    let about_another = storage.paper(SPACE, &other, &[1, 2]);
+    assert_eq!(read(&about_another), Err(NotProved::OtherObject));
+    // One receipt about it is enough to refuse the paper: whoever made it has mixed two up.
+    let both = vec![
+        storage.receipt(1, SPACE, &object),
+        storage.receipt(2, SPACE, &object),
+        storage.receipt(3, SPACE, &other),
+    ];
+    assert_eq!(read(&storage.paper_of(both)), Err(NotProved::OtherObject));
+
+    // Cut off, and of another form.
+    let cut = Err(NotProved::Unreadable);
+    assert_eq!(read(&paper[..paper.len() - 1]), cut);
+    assert_eq!(read(&paper[..4]), cut);
+    assert_eq!(read(&[]), cut);
+    let mut form = paper;
+    form[0] += 1;
+    assert_eq!(read(&form), cut);
 }

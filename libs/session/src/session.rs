@@ -11,6 +11,7 @@ use azlin_regbase::{AsksFrom, ClientVersion, CredentialNonce, Exporter, KeyProof
 
 use crate::{
     answer::{Answered, NotTaken, Refused, Said, Saved},
+    issuers::Issuers,
     keep::{Keep, KeepFault, NotAlone, Stored},
     record::Grant,
     who::{Me, NotSigned, Signs, Who},
@@ -120,6 +121,7 @@ impl Newest {
     }
 }
 
+#[derive(Clone)]
 enum Has {
     Nothing,
     Grant(Grant),
@@ -282,6 +284,7 @@ impl<K: Keep> Inner<K> {
         alone: &Alone<K::Alone>,
         number: QuestionNumber,
         answer: RefreshAnswerWire,
+        issuers: &dyn Issuers,
         now: LocalTime,
     ) -> Result<Answered, NotTaken> {
         self.answers_the_newest(number)?;
@@ -305,15 +308,16 @@ impl<K: Keep> Inner<K> {
                 return Ok(Answered::AskAgain);
             }
         };
-        let grant = Grant::of(credential, now, &self.me)?;
+        let grant = Grant::sent(credential, now, &self.me, issuers)?;
         let record = grant.to_record();
-        {
-            let mut held = self.held();
-            if let Has::Grant(mine) = &held.has {
-                grant.follows(mine)?;
+        // Nobody else changes it as long as this turn is there.
+        let before = self.held().has.clone();
+        if let Has::Grant(mine) = before {
+            if mine.still_counts(issuers) {
+                grant.follows(&mine)?;
             }
-            held.has_now(grant);
         }
+        self.held().has_now(grant);
         let saved = match alone {
             Alone::Yes(alone) => self
                 .keep
@@ -432,6 +436,8 @@ impl<K: Keep> Turn<K> {
     /// counts. The servers count the credential of an earlier one as lost: no server takes it, and when the
     /// device named it in its next question, the person would hear that somebody has copied the key.
     ///
+    /// `issuers` is the newest signed list of the servers that this device has.
+    ///
     /// # Errors
     ///
     /// [`NotTaken`]: the device goes on with what it had.
@@ -439,9 +445,12 @@ impl<K: Keep> Turn<K> {
         &self,
         number: QuestionNumber,
         answer: RefreshAnswerWire,
+        issuers: &dyn Issuers,
         now: LocalTime,
     ) -> Result<Answered, NotTaken> {
-        self.asking.0.take(&self.alone, number, answer, now)
+        self.asking
+            .0
+            .take(&self.alone, number, answer, issuers, now)
     }
 }
 

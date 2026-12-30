@@ -8,7 +8,7 @@
 //! | [`canon`] | the five signature domains, the [`Canonical`] seam (the bytes that are signed), the codec's limits |
 //! | [`cert`] | [`Certificate`]: the identity key certifies a credential key; `certify`, `verify_cert` |
 //! | [`claims`] | [`CredentialClaims`], [`GrantClaims`], [`AssertionClaims`], [`SsoClaim`], [`Holder`] and their wire form |
-//! | [`credential`] | [`Credential`], [`VerifiedCredential`], `verify_credential` |
+//! | [`credential`] | [`Credential`], [`VerifiedCredential`], `verify_credential`; `verify_given_out` for the device that gets one |
 //! | [`assertion`] | [`Assertion`], [`VerifiedAssertion`], `verify_assertion`: the member assertion services verify |
 //! | [`entitlement`] | [`EntitlementClaims`], [`SignedEntitlement`], `sign_entitlement`, `verify_entitlement` |
 //! | [`documents`] | `sign_team_head`, `sign_space_head`, `sign_time`, `sign_ends`: the documents of azlin-chain that a metadata group signs |
@@ -92,8 +92,8 @@ pub use claims::{
     AssertionClaims, CredentialClaims, GrantClaims, Holder, SsoClaim, MAX_GROUPS, RECOVERY_LIFETIME,
 };
 pub use credential::{
-    verify_credential, verify_credential_bytes, verify_credential_with, Credential, Shown,
-    VerifiedCredential,
+    verify_credential, verify_credential_bytes, verify_credential_with, verify_given_out,
+    Credential, Shown, VerifiedCredential,
 };
 pub use documents::{sign_ends, sign_space_head, sign_team_head, sign_time, DocumentError};
 pub use entitlement::{

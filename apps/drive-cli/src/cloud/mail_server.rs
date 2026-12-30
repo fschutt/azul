@@ -1,0 +1,101 @@
+//! `azdrive cloud mail-server <file|-> --out FILE`: lets a mail server of the person store a copy of each mail in the drive.
+//!
+//! ```text
+//! server$ azdrive deliver key > sender.txt                                 (its public key; no secret)
+//! laptop$ azdrive cloud mail-server sender.txt --out ./for-azworkspace.txt
+//! ```
+//!
+//! AzWorkspace takes the line in the second file and writes the settings on the server. The line is a secret, so it goes into a file that
+//! this person alone can read, and never onto the screen, where it would stay in the history of the window.
+
+use anyhow::{anyhow, Context, Result};
+use azcloud_kit::{
+    devices::{MailServer, NotChanged, RequestIs, ThisDevice},
+    state::OutFile,
+};
+use azlin_deliver::{dropfile::Dropped, letter, proof::Place, setup::SetUp};
+use serde_json::json;
+
+use super::{args::Args, servers::text_in, Output};
+use crate::mail::account::ServerKey;
+
+static USAGE: &str = "azdrive cloud mail-server <file|-> --out FILE: the first file has what `azdrive deliver key` prints on the mail \
+                      server, and FILE gets the line for AzWorkspace. Nothing was done";
+
+pub(super) fn mail_server(device: &ThisDevice, args: &Args) -> Result<Output> {
+    let ([file], Some(out)) = (args.rest(), args.path("--out")) else {
+        return Err(anyhow!(USAGE));
+    };
+    let shown = text_in(file.as_ref())?;
+    let sender = letter::sender_from(&shown).ok_or_else(|| {
+        anyhow!("{file}: this is not what `azdrive deliver key` prints on the mail server (one line that begins with SENDER=). Nothing was done")
+    })?;
+    // Before the server is let in: a key that nobody gets is a key too many.
+    let out = OutFile::prepare(&out).with_context(|| format!("{}", out.display()))?;
+    let space = device.first_space()?;
+    let made = device.let_mail_server_in(space, &sender).map_err(|why| match why {
+        // The caller looks for this one, to tell a computer that was taken out from a storage that says no.
+        NotChanged::Fault(why) => anyhow::Error::from(why),
+        why @ (NotChanged::Refused(_) | NotChanged::NoKey(_)) => why.into(),
+    })?;
+    let (request_is, old_key) = (made.request_is, made.old_key_counts.as_ref().map(ToString::to_string));
+    let (member, request) = (made.member, made.request);
+    let line = line_of(device.address().storage.to_string(), made);
+    let line = line.ok_or_else(|| anyhow!("the line for AzWorkspace could not be made"))?;
+    out.write(line.as_bytes()).with_context(|| format!("{}", out.path().display()))?;
+
+    let file = out.path().display().to_string();
+    let mut text = format!(
+        "the mail server {member} may put mails into the drive, and can read nothing there.\nThe line for AzWorkspace is in {file} \
+         (readable by you only). Paste it there under the mail copy, then delete the file.\n"
+    );
+    match (request_is, &old_key) {
+        (RequestIs::New, None) => {}
+        (RequestIs::TheOneItHad, None) => text.push_str(
+            "The server goes on with the mailbox that it had. Its key before this one does not count any more, so it stores nothing until \
+             AzWorkspace has the new line.\n",
+        ),
+        (RequestIs::New | RequestIs::TheOneItHad, Some(why)) => text.push_str(&format!(
+            "warning: an older key of this server still counts, because it could not be taken out: {why}. Run the command again.\n"
+        )),
+    }
+    let value = json!({
+        "ok": true,
+        "server": member.to_string(),
+        "request": request.to_string(),
+        "request_is_new": request_is == RequestIs::New,
+        "line_file": file,
+        "old_key_still_counts": old_key,
+    });
+    Ok((value, text))
+}
+
+/// The line for AzWorkspace.
+fn line_of(storage: String, made: MailServer) -> Option<zeroize::Zeroizing<String>> {
+    let MailServer {
+        storage: anchors,
+        account,
+        member,
+        key,
+        space,
+        request,
+        seal_to,
+        request_is: _,
+        old_key_counts: _,
+    } = made;
+    let setup = SetUp {
+        storage,
+        drop: Dropped {
+            place: Place { anchors, space, request },
+            key: seal_to,
+        },
+        account,
+        member,
+        key: ServerKey { account, member, key }.digits(),
+    };
+    setup.to_line()
+}
+
+#[cfg(test)]
+#[path = "mail_server_test.rs"]
+mod tests;

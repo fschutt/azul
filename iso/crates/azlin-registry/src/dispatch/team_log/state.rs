@@ -137,6 +137,17 @@ pub(super) fn team_at(
     Ok(state)
 }
 
+/// The state of an account before its first entry: nobody is in it. After a restore of the storage that entry names the restore, as every other
+/// does.
+pub(super) fn before_the_first(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+) -> Result<TeamState, StoreError> {
+    let mut state = TeamState::empty(*account);
+    Floors::read(rows)?.raise_to_the_newest(&mut state)?;
+    Ok(state)
+}
+
 /// Works the state out from the first entry on. Nobody asks the signatures again: they were right when the entry came, and a key that
 /// signed last year may be gone since.
 ///

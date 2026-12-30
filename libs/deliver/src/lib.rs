@@ -11,6 +11,7 @@
 //! |---|---|
 //! | [`rules`] | `/etc/azlin/rules.json`: mailboxes, delete rule, delay, backlog choice, caps |
 //! | [`dropfile`] | `/etc/azlin/drop.json`: the storage, the space, the request and its public key |
+//! | [`setup`] | the line that brings a server its storage and its key |
 //! | [`first_key`] | a request never gets a second key |
 //! | [`letter`] | a message cut into pieces, sealed and signed |
 //! | [`proof`] | whether the storage holds a piece for good |
@@ -41,6 +42,7 @@ pub mod place;
 pub mod proof;
 pub mod restore;
 pub mod rules;
+pub mod setup;
 pub mod spool;
 pub mod status;
 pub mod time;

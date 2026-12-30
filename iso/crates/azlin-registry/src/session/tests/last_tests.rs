@@ -181,6 +181,18 @@ fn a_copy_shows_when_the_first_of_the_two_asks_again() {
     assert_eq!(row.twice_on, Some(day(2)));
 }
 
+/// Somebody with a copy of the key knows the rule, and asks with the highest number there is. When the laptop asks,
+/// his credential does not count as lost then. So the person hears of it at once.
+#[test]
+fn a_copy_that_asks_with_the_highest_number_is_a_line_too() {
+    let row = gets(new_device(), None, 1, 4, 0);
+    let row = gets(row, Some(4), u32::MAX, 5, 1);
+    assert_eq!(row.twice_on, None, "nobody else has asked yet");
+    let laptop = gets(row, Some(4), 1, 6, 2);
+    assert_eq!(laptop.twice_on, Some(day(2)));
+    assert!(!laptop.is_lost(&nonce(5)));
+}
+
 /// A laptop and a copy of its key ask in turns. Once it looks like a lost answer. After that it is a line for the
 /// person, and neither of them ends the credential of the other one.
 #[test]
@@ -228,8 +240,8 @@ fn the_row_forgets_a_lost_credential_after_two_days() {
     assert_eq!(lost_in(&row), last_four);
 }
 
-/// At the highest number each question counts and none ends a credential. The next credential starts the count
-/// anew.
+/// At the highest number each question counts and none ends a credential. No device counts that far by itself,
+/// so there is a line for the person. The next credential starts the count anew.
 #[test]
 fn at_the_highest_number_each_question_gets_a_credential() {
     let row = gets(new_device(), None, 1, 4, 0);
@@ -243,7 +255,7 @@ fn at_the_highest_number_each_question_gets_a_credential() {
             ..given(Some(4), u32::MAX, gives)
         };
         assert_eq!(row.last_given, Some(expected));
-        assert_eq!(row.twice_on, None);
+        assert_eq!(row.twice_on, Some(day(0)));
     }
     let row = gets(row, Some(10), 1, 11, 0);
     assert_eq!(row.last_given.as_ref().unwrap().attempt, 1);

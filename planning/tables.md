@@ -253,7 +253,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `head_get` | `Read` | never a link |
 | `head_set` | `Change` | - |
 | `head_list` | `Read` | - |
-| `restore_as_of` | `Service` | the operator |
+| `restore_as_of` | `Service` | anybody with a record that the operator signed |
 | `space_key_get` | `Own` | only what is sealed to this person, their groups and this device; an app gets the keys of its spaces; the proof of the key of a file request only who may send files to it |
 | `space_create` | `Signed` | - |
 | `space_key_rotate` | `Signed` | - |
@@ -277,7 +277,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `inbox_list` | `Change` | `Own` when it asks for all requests, and then the space of each request is looked up by itself |
 | `team_log_append` | `Signed` | `Joining` for the first entry of an account and for whoever accepts an invitation, `Recovering` for a way back |
 | `team_log_get` | `Member` | or `Recovering` |
-| `entitlement_put` | `Service` | the payments service |
+| `entitlement_put` | `Service` | anybody with a paper that the payments service signed, at most 24 KiB |
 | `member_get` | `Member` | with a space `Read`: a guest of a space that this account owns, about people of that space |
 | `object_verify` | `Read` | - |
 | `lock_set` | `Signed` | - |
