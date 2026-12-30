@@ -290,6 +290,4 @@ empty_so_far!(enroll::EnrollCmd, enroll::EnrollReply);
 
 empty_so_far!(guests::GuestsCmd, guests::GuestsReply);
 
-empty_so_far!(spaces::SpacesCmd, spaces::SpacesReply);
-
 empty_so_far!(sync::SyncCmd, sync::SyncReply);

@@ -9,6 +9,7 @@ use azlin_regbase::{document_verifier, AnchorSet, LeaderTime, SignedBytes};
 use azlin_registry::account::{
     KeyRevocationFacts, KeyRevocationVerifier, OperatorError, OperatorFacts, OperatorVerifier,
 };
+use azlin_registry::dispatch::spaces::{RecentSpaces, SpaceStates};
 use azlin_registry::dispatch::team_log::{RecentTeams, TeamStates};
 use azlin_registry::dispatch::Checks;
 use azlin_seams::SetVerifier;
@@ -20,11 +21,16 @@ use crate::s3d::native::pay::Entitlements;
 /// 80 MB. A team that is not in it is read from its log again.
 const IN_MEMORY: usize = 10_000;
 
+/// How many entries, rights and keys the member lists in the memory have together. Each takes about 400 bytes, so this is
+/// about 80 MB. A list that is not in it is read from its log again.
+const IN_MEMORY_SPACES: usize = 200_000;
+
 /// The checks of one copy of the metadata. Whoever applies its entries and whoever reads its rows share it.
 pub struct Checker {
     signatures: SetVerifier,
     passkeys: PasskeyParty,
     teams: RecentTeams,
+    spaces: RecentSpaces,
 }
 
 impl Checker {
@@ -42,6 +48,7 @@ impl Checker {
                 ],
             },
             teams: RecentTeams::new(IN_MEMORY),
+            spaces: RecentSpaces::new(IN_MEMORY_SPACES),
         }
     }
 
@@ -56,12 +63,18 @@ impl Checker {
             signatures: &self.signatures,
             passkeys: &self.passkeys,
             teams: &self.teams,
+            spaces: &self.spaces,
         }
     }
 
     #[must_use]
     pub fn teams(&self) -> &dyn TeamStates {
         &self.teams
+    }
+
+    #[must_use]
+    pub fn spaces(&self) -> &dyn SpaceStates {
+        &self.spaces
     }
 }
 
