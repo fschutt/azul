@@ -188,8 +188,10 @@ JSON
     sleep 2
   done
   case "$got" in *'"sum":42'*) ok "the function answers after $((SECONDS - before)) s: $got" ;; *) fail "the function does not answer: $got" ;; esac
-  refused="$(on_server "\$S curl -s --unix-socket /run/azrun$tail/azrun.sock http://localhost/v1/state" | grep -o '"[a-z_]*refused":[^,}]*' | sort -u | tr '\n' ' ')"
-  echo "note  system calls that the kernel refused to apps and functions: ${refused:-none}"
+  # An honest engine makes no call that its list refuses: one here means that the list lacks a call which PHP needs.
+  state="$(printf '%s\n' "$tail" | on_server 'read -r T; $S curl -s --fail --unix-socket "/run/azrun$T/azrun.sock" http://localhost/v1/state')"
+  printf '%s' "$state" | python3 -I "$here/refused_calls.py" || fail "the kernel refused calls of the apps or the functions"
+  ok "the kernel refused no call of the apps and the functions"
 fi
 
 step "the services start again"
