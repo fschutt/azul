@@ -13,7 +13,7 @@
 //! | after a lost reply: did my write land? [`resolve_lost_cas`], [`LostCas`] | [`lost_reply`] | 2.5, 6.10 A7 |
 //! | a record of a log and its bytes: [`RecordText`], [`SignedRecord`], [`running`] | [`record`] | 5.13, 2.5 |
 //! | the numbers of a log, and its place in the registry: [`number_after`], [`LogId`], [`LOG_CAP`] | [`log`] | 5.13, 2.5 |
-//! | what a device knows of a log that it reads: [`ReadLog`], [`BeforeFits`], [`Stands`] | [`read_log`] | 5.13 |
+//! | what a device knows of a log that it reads: [`ReadLog`], [`ReadUpTo`], [`BeforeFits`], [`Stands`] | [`read_log`] | 5.13 |
 //! | the bytes of a pack with old records: [`write_pack`], [`TidyUp::open`] | [`pack`] | 5.13 |
 //! | the device's rule "a head never goes backwards": [`judge`], [`Standing`], [`Seen`] | [`guard`] | 5.13, 6.10 S15 V3, 12 E4 |
 //! | the validation of a `watch` subscription: [`validate_subscription`] | [`watch`] | 5.13, 2.5 |
@@ -105,10 +105,13 @@ pub use head::{
     MAX_HISTORY_BYTES, MAX_VERSIONS,
 };
 pub use history::{HistoryPage, Pruned, HISTORY_PAGE_BYTES, HISTORY_PAGE_MAX};
-pub use log::{number_after, LogId, LoggedRecord, ABOVE_A_COPY, LOG_CAP, RECORD_OVERHEAD};
+pub use log::{number_after, LogId, LoggedRecord, LOG_CAP, RECORD_OVERHEAD};
 pub use lost_reply::{resolve_lost_cas, LostCas};
 pub use pack::{write_pack, NoRecordPack, RECORD_PACK_MAX};
-pub use read_log::{BeforeFits, Lost, NotInThisLog, NotSetBack, ReadLog, ReadRecord, Stands};
+pub use read_log::{
+    BeforeFits, Lost, NotInThisLog, NotSetBack, PackNotTaken, PackedRecord, ReadLog, ReadRecord,
+    ReadUpTo, SetBack, Stands,
+};
 pub use record::{
     running, BeforeRecord, DeviceAuthor, HoldOn, LockKind, NoRecord, Order, RecordAuthor,
     RecordText, SignedRecord, TidyUp, What, WhichLog, HOLD_WHY_MOST, LOG_RECORD_V2,

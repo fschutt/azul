@@ -373,3 +373,13 @@ fn the_columns_are_those_of_one_table() {
     let names: Vec<&str> = ERASE_ROW_COLUMNS.iter().map(|column| column.name).collect();
     assert_eq!(names, ["key", "row"]);
 }
+
+#[test]
+fn an_owner_comes_back_from_its_bytes() {
+    let anna = AccountId::from_bytes([1; 16]);
+    for owner in [Owner::Account(anna), Owner::Nobody] {
+        assert_eq!(from_slice::<Owner>(&to_vec(&owner)), Ok(owner));
+    }
+    assert!(Owner::Account(anna).is(&anna));
+    assert!(!Owner::Nobody.is(&anna));
+}

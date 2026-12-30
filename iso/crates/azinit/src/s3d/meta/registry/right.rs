@@ -4,11 +4,15 @@
 //! Bob out of a folder on one server, and in the same second Bob writes a file into it on another. So the right is
 //! looked up once more in the step in which the change applies, by the same function and the rows of this step. The
 //! entry that took Bob out stands before his or after it, and the file is there in the one case and not in the other.
+//!
+//! An order of the registry gets the question and the answer with it ([`By`]). It has to be an order of this right, of this person and
+//! about this space, or it is refused.
 
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_regbase::LeaderTime;
 use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::check::{may, May, Whether};
+use azlin_registry::dispatch::By;
 use rusqlite::Transaction;
 
 use super::super::db::{MetaDb, MetaError};
@@ -42,7 +46,13 @@ pub fn apply(
     let registry = SqlRegistry::new(tx);
     let looked = may(&registry, checker.teams(), &whether, time_of(tx, inner)?);
     match looked.map_err(|why| registry.why(why))? {
-        May::Yes(_) => MetaDb::apply_any(tx, index, inner, checker),
+        May::Yes(yes) => {
+            let by = By::Asked {
+                whether: &whether,
+                yes: &yes,
+            };
+            MetaDb::apply_any(tx, index, inner, by, checker)
+        }
         May::Never | May::Smaller | May::Ended | May::Behind | May::Expired | May::Revoked(_) => {
             Ok(RaftResponse::RightGone)
         }

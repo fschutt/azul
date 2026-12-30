@@ -37,9 +37,10 @@ mod rig_test;
 mod text;
 mod way;
 
+pub use azlin_seams::Epoch;
 pub use judge::{Wait, Why};
 pub use lines::{By, Line, NoKey, Says};
-pub use log::{AzlinLog, Part, Said, Seen, Sending, Then, Trouble};
+pub use log::{AzlinLog, HeldUp, Part, Said, Seen, Sending, Then, Trouble};
 pub use own::{Own, OwnState, TakenBack};
 pub use place::AzlinSpace;
 pub use text::{MessageId, NoWords, Stands, TEXT_MOST};

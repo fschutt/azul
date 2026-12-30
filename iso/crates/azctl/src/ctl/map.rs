@@ -52,8 +52,10 @@ use super::target::{Target, TargetKind, Targets};
 use super::words::Said;
 
 pub mod changes;
+pub mod end_key;
 pub mod held;
 pub mod keys;
+pub mod restored;
 pub mod root;
 pub mod rotate;
 pub mod rows;
@@ -62,6 +64,7 @@ pub mod sign_up;
 pub mod trusted;
 pub mod unread;
 
+pub use end_key::{revoke_key, revoke_text, EndedKey};
 pub use held::Asked;
 pub use keys::{
     key_doc, key_init, key_init_for, key_init_with, key_rotate_with, key_rows, key_text, map_key,

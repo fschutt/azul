@@ -172,12 +172,13 @@ pub enum Table {
 pub enum Leaves {
     /// No row.
     NoRow,
-    /// The entries of the team log and their mark. The names in them cannot be opened any more.
+    /// The entries of the team log, their mark, and what the operator signed when that log was set back. The names in the entries cannot be
+    /// opened any more.
     TeamLog,
-    /// No row about a link. A list beside the table says whose each number and each readable name is, and it keeps them. So nobody else
-    /// gets the address that stands on a poster.
+    /// No row about a link. A list beside the table keeps each number and each readable name, and says that it belongs to nobody any more. So
+    /// nobody else gets the address that stands on a poster.
     NumbersOfLinks,
-    /// No row about a space. The same kind of list keeps the number of each space.
+    /// No row about a space. The same kind of list keeps the number of each space, so it is never given out again.
     NumbersOfSpaces,
     /// A row that goes by itself on the last day of its paper, whoever it is about. Until then a second try with the same secret hears that
     /// it was used.
@@ -230,7 +231,7 @@ impl Table {
     #[must_use]
     pub const fn leaves(self) -> Leaves {
         match self {
-            Table::LogEntry | Table::LogMark => Leaves::TeamLog,
+            Table::LogEntry | Table::LogMark | Table::SyncRow => Leaves::TeamLog,
             Table::ShareRow => Leaves::NumbersOfLinks,
             Table::SpaceRow => Leaves::NumbersOfSpaces,
             Table::Invitation => Leaves::UntilItsDay,
@@ -242,8 +243,7 @@ impl Table {
             | Table::Group
             | Table::GroupMember
             | Table::GroupPolicy
-            | Table::TeamRow
-            | Table::SyncRow => Leaves::NoRow,
+            | Table::TeamRow => Leaves::NoRow,
         }
     }
 }

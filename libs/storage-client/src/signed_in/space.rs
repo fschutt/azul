@@ -26,6 +26,8 @@ use super::{
 #[derive(Clone, Debug)]
 pub struct MemberList {
     state: SpaceState,
+    /// The time of the newest signed head with which it was read.
+    signed: Option<Stamp>,
 }
 
 impl MemberList {
@@ -34,6 +36,7 @@ impl MemberList {
     pub fn new(space: SpaceId, team: &TeamLog) -> MemberList {
         MemberList {
             state: SpaceState::new(space, team.account()),
+            signed: None,
         }
     }
 
@@ -59,6 +62,12 @@ impl MemberList {
         })
     }
 
+    /// When the servers signed the newest head with which this list was read. See [`TeamLog::signed`].
+    #[must_use]
+    pub const fn signed(&self) -> Option<Stamp> {
+        self.signed
+    }
+
     /// The number of the entry that comes next. `None`: every number is used.
     #[must_use]
     pub fn next(&self) -> Option<ChainSeq> {
@@ -74,6 +83,7 @@ impl MemberList {
     /// them is added.
     pub fn take(&mut self, rows: &[SpaceRow], team: &TeamLog, head: Stamp) -> Result<(), BadList> {
         if rows.is_empty() {
+            self.signed = self.signed.max(Some(head));
             return Ok(());
         }
         let mut state = self.state.clone();
@@ -91,6 +101,8 @@ impl MemberList {
             add(&mut state, row, team, &mut past)?;
         }
         self.state = state;
+        // A server that is a second behind may have signed this head a second before the last one.
+        self.signed = self.signed.max(Some(head));
         Ok(())
     }
 
@@ -113,7 +125,10 @@ impl MemberList {
                 .min_by_key(|waiting| waiting.counts_from);
             not_read(first.map(|waiting| waiting.place))
         })?;
-        Ok(MemberList { state })
+        Ok(MemberList {
+            state,
+            signed: self.signed,
+        })
     }
 
     /// Whether the list goes as far as it has to. See [`TeamLog::check_end`].
@@ -228,6 +243,10 @@ impl Who {
     /// `restores` are the announced restores that this device has read. When an entry was made after one that is missing
     /// here, nobody can say which places of the lists it means, and its writer is not known.
     ///
+    /// When one of the lists is known only up to an earlier time than `now`, the answers are those of that time. No wait
+    /// ends in the meantime, neither that of an order nor that of a new device: somebody may have stopped it. Example: see
+    /// [`TeamLog::at`].
+    ///
     /// # Errors
     ///
     /// [`BadList::NotReadSoFar`]: the time of an order has come that waited, and the team log does not say whether it
@@ -238,6 +257,7 @@ impl Who {
         restores: Arc<Restores>,
         now: Stamp,
     ) -> Result<Who, BadList> {
+        let now = team.known_until(list.signed.map_or(now, |signed| signed.min(now)));
         let team_now = team.at(now);
         Ok(Who {
             list: list.at(team, &team_now, now)?,
@@ -258,7 +278,7 @@ impl Who {
         &self.team
     }
 
-    /// The clock with which the holds of new devices are compared.
+    /// The time with which the holds of new devices are compared: that of the question, or of the older one of the lists.
     #[must_use]
     pub const fn now(&self) -> Stamp {
         self.now

@@ -161,4 +161,6 @@ kinds! {
     Tick = 97, "tick", Sender::Cluster(Job::Tick);
     /// A signed map: its keys and the servers that vote.
     Map = 98, "map", Sender::Cluster(Job::Map);
+    /// One step of the deletion of an account.
+    AccountErase = 99, "account_erase", Sender::Cluster(Job::Tick);
 }

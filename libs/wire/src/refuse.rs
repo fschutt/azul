@@ -237,6 +237,25 @@ choice! {
         14 NoPerson,
         /// This server cannot check this kind of question yet, so it does not do it.
         15 NotYet,
+        /// The first entry of a new account came, and nothing allows this account.
+        16 NewAccount { why: WhyNoAccount },
+        /// The rule for the smallest version of the program asks for a newer one than the program that signs it, which is the version `most`. With such a
+        /// rule the one who made it, and everybody else, would be shut out at once.
+        17 NewerThanThis { most: ClientVersion },
+    }
+}
+
+words! {
+    /// Why nobody may open this account. An invitation is known by its secret of 32 bytes, so only somebody who has it hears what became of it.
+    WhyNoAccount {
+        /// Nobody has paid for it, and no invitation came with the entry. The app offers to pay.
+        1 NobodyPaid,
+        /// No invitation has this secret. The link was not copied whole, for example.
+        2 InvitationUnknown,
+        /// Somebody has opened an account with it. When that was not the one who was invited, he knows now that somebody else had his link.
+        3 InvitationUsed,
+        /// Its last day is over, or the key that signed it counts no more. The one who sent it can make another one.
+        4 InvitationOver,
     }
 }
 
@@ -498,7 +517,9 @@ impl Refusal {
                 | WhyForbidden::Policy
                 | WhyForbidden::Plan
                 | WhyForbidden::NoPerson
-                | WhyForbidden::NotYet => BodyLength::None,
+                | WhyForbidden::NotYet
+                | WhyForbidden::NewAccount { .. }
+                | WhyForbidden::NewerThanThis { .. } => BodyLength::None,
             },
             Refusal::Revoked(Revoked { proof, .. }) => match proof {
                 ProofSent::Follows => BodyLength::UpTo(PROOF_MOST),

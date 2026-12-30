@@ -3,7 +3,7 @@
 //!
 //! A lock holds for the whole process and for good, and it can only be closed while there is one thread.
 //! The harness of `cargo test` has several, so this test has a `main` of its own. It starts itself again
-//! as the store or as the log shipper, over the supervisor of init. The number of the node in the
+//! as the store, as the door or as the log shipper, over the supervisor of init. The number of the node in the
 //! settings says what that child does ([`linux::Part`]).
 //!
 //! Users and mounts need root. Without it those cases are left out, and the test says so; with
@@ -26,14 +26,17 @@ mod linux {
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitStatus};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use azinit::contract::exit::EX_LOCKS;
-    use azinit::contract::started::{read_settings, LogSettings, StoreSettings, LOCKED};
+    use azinit::contract::started::{
+        read_settings, DoorSettings, Handed, LineName, LogSettings, StoreSettings, LOCKED,
+    };
     use azinit::contract::{files, roles};
     use azinit::init::locks::{begin_with, close, receive, Locked};
     use azinit::init::ring::DISK_DIR;
-    use azinit::init::supervisor::{proc_creds, Supervisor, S3D_UID};
+    use azinit::init::supervisor::{proc_creds, Beside, Supervisor, S3D_UID};
     use azinit::init::{data_disk, disks, sys};
     use azinit::s3d::platform::Platform;
     use azinit::util::sys_raw::line_to_init;
@@ -46,6 +49,9 @@ mod linux {
     const WITH_ROOT: &str = "with-root";
 
     const DISK: &str = "/data/azlin-data1";
+
+    /// What node.toml has for a server with the door for `azlin/1`.
+    const DOOR: &str = "[native]\naddress = \"127.0.0.1\"\nport = 0\n";
 
     /// What a child does. The numbers are the ones of the nodes in its settings.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,16 +67,19 @@ mod linux {
         TriesEverything = 5,
         /// It closes the line to init and goes on.
         HangsUp = 6,
+        /// It starts as its program does, and looks at what it got.
+        OnlyTakesItsLines = 7,
     }
 
     impl Part {
-        const ALL: [Part; 6] = [
+        const ALL: [Part; 7] = [
             Part::OnlySaysIt,
             Part::SaysSomethingElse,
             Part::SaysNothing,
             Part::WantsItsSockets,
             Part::TriesEverything,
             Part::HangsUp,
+            Part::OnlyTakesItsLines,
         ];
 
         fn of(number: u64) -> Part {
@@ -85,6 +94,7 @@ mod linux {
         match first {
             Some(roles::S3D) => play::<StoreSettings>(|s| s.node.node_id, store_tries),
             Some(roles::LOGSHIP) => play::<LogSettings>(|s| s.node_id, log_shipper_tries),
+            Some(roles::DOOR) => play::<DoorSettings>(|s| s.node_id, door_tries),
             Some(WITH_ROOT) => with_root(),
             // a runner that asks for the list of tests
             _ if args.iter().any(|a| a == "--list") => {
@@ -100,7 +110,7 @@ mod linux {
 
     // ---- the child ----
 
-    fn play<S: Locked>(number: fn(&S) -> u64, tries: fn()) {
+    fn play<S: Locked>(number: fn(&S) -> u64, tries: fn(Handed)) {
         let line = line_to_init().expect("the line to init");
         let settings: S = read_settings(std::io::stdin()).expect("the settings");
         match Part::of(number(&settings)) {
@@ -129,11 +139,20 @@ mod linux {
                 let started = begin_with(line, settings, WITH_SIGNALS).expect("the start");
                 // behind the locks it still knows that init runs it
                 assert_eq!(Platform::of(&started.init, true), Platform::Vm);
-                tries();
+                tries(started.handed);
             }
             Part::HangsUp => {
                 drop(line);
                 wait_for_the_end();
+            }
+            Part::OnlyTakesItsLines => {
+                close(S::PROGRAM, &almost_nothing(), WITH_SIGNALS).expect("the locks");
+                say(&line, LOCKED);
+                let handed = receive(&line).expect("the lines");
+                settings.check(&handed).expect("the right lines");
+                assert!(handed.native.is_empty(), "a socket of the door");
+                let names = handed.lines.names();
+                assert!(names.starts_with(&[LineName::Connections, LineName::Proofs]));
             }
         }
     }
@@ -193,7 +212,7 @@ mod linux {
     }
 
     /// The store reaches its disk. It reaches neither what init keeps for itself nor the log on that disk.
-    fn store_tries() {
+    fn store_tries(_: Handed) {
         std::fs::write(object(), "bytes of a customer").expect("the store writes on its disk");
         refused("node.toml of init", std::fs::read(files::NODE_TOML));
         refused(
@@ -215,7 +234,7 @@ mod linux {
         no_program_starts();
     }
 
-    fn log_shipper_tries() {
+    fn log_shipper_tries(_: Handed) {
         let line = std::fs::read_to_string(ring().join("line")).expect("the ring of the disk");
         assert_eq!(line, "kept");
         std::fs::write(Path::new(files::LOGSHIP_DIR).join("shipped"), "1").expect("its own folder");
@@ -228,6 +247,28 @@ mod linux {
         refused("node.toml of init", std::fs::read(files::NODE_TOML));
         refused("a door", std::net::TcpListener::bind("127.0.0.1:0"));
         no_program_starts();
+    }
+
+    /// The door is the first program that a stranger takes over. What he finds in it are its sockets and its lines: no file, no way to another server,
+    /// and no program. What it is told has no key in it (`contract/started_test.rs`).
+    fn door_tries(mut handed: Handed) {
+        refused("its own state", std::fs::read("/proc/self/status"));
+        refused("node.toml of init", std::fs::read(files::NODE_TOML));
+        refused("the data disks", std::fs::read_dir(disks::DATA_ROOT));
+        refused("an object", std::fs::read(object()));
+        refused("a file", std::fs::write("/tmp/of-the-door", "1"));
+        refused(
+            "a connection",
+            std::net::TcpStream::connect(("127.0.0.1", 9)),
+        );
+        refused("another socket", std::net::UdpSocket::bind("127.0.0.1:0"));
+        no_program_starts();
+        // init hands the same line to the next door
+        for name in [LineName::Connections, LineName::Proofs] {
+            let line = handed.lines.take(name).expect("the line");
+            let shut = rustix::net::shutdown(&line, rustix::net::Shutdown::Both);
+            refused("the line, shut", shut.map_err(std::io::Error::from));
+        }
     }
 
     // ---- init ----
@@ -299,7 +340,14 @@ mod linux {
 
         fn store(&self, part: Part, more: &str) -> Seen {
             let disks = [DISK.to_string()];
-            supervise(Supervisor::s3d(&self.node(part, more), &disks).for_a_test(&self.this))
+            let store = Supervisor::s3d(&self.node(part, more), &disks, &Arc::default());
+            supervise(store.for_a_test(&self.this))
+        }
+
+        fn door(&self, part: Part) -> Seen {
+            let node = self.node(part, DOOR);
+            let door = Supervisor::beside(Beside::Door, &node, &Arc::default());
+            supervise(door.for_a_test(&self.this))
         }
 
         fn log_shipper(&self, part: Part) -> Seen {
@@ -339,8 +387,13 @@ mod linux {
             },
         );
         case("the_sockets_come_only_after_the_locks", || {
-            let door = "[native]\naddress = \"127.0.0.1\"\nport = 0\n";
-            at.store(Part::WantsItsSockets, door).served_and_done();
+            at.door(Part::WantsItsSockets).served_and_done();
+        });
+        case("whoever_takes_over_the_door_finds_no_key", || {
+            at.door(Part::TriesEverything).served_and_done();
+        });
+        case("the_store_beside_a_door_opens_no_port_for_it", || {
+            at.store(Part::OnlyTakesItsLines, DOOR).served_and_done();
         });
         // the folders that the log shipper names are not on this computer, so its lock does not close
         case("without_its_locks_the_real_program_does_not_start", || {

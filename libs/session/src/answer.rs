@@ -3,7 +3,7 @@
 use azlin_creds::OwnDevice;
 use azlin_regbase::{ClientVersion, LeaderTime, RefusalWord, SmallText};
 
-use crate::keep::KeepFault;
+use crate::{issuers::NotGivenOut, keep::KeepFault};
 
 /// The server has answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,6 +139,11 @@ pub enum NotTaken {
     /// speak as somebody else, and store its files with them.
     #[error("the server sent the credential of somebody else")]
     ForSomebodyElse,
+    /// The keys of this storage have not given out the credential, as far as this device knows them. Either the
+    /// server has made it up, or the list of the servers on this device is an old one. Get the newest list
+    /// before the next question.
+    #[error(transparent)]
+    NotGivenOut(#[from] NotGivenOut),
     /// The credential names another entry of the team log than the one before it, under the same number.
     /// Then the log has two histories, and one of them is false. The person has to hear that.
     #[error("the server knows another history of this team")]

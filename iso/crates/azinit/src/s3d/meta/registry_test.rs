@@ -2,7 +2,7 @@
 //! question, a rule that is right in its tests is wrong on a server.
 
 use azlin_regbase::{CredentialNonce, KeyEpoch, SignedBytes, SmallText, VoterId};
-use azlin_registry::rows::{KeyKind, KeyState, LastGiven, LogAction, LogActor};
+use azlin_registry::rows::{KeyKind, KeyState, LastGiven, LogAction, LogActor, LostCredential};
 use azlin_registry::testkit::{golden_changes, Fixture, SeededRng};
 use azlin_registry::{
     registry_digest, AccountState, GroupKind, GroupRole, GroupState, MemRegistry, MemberState,
@@ -118,8 +118,13 @@ fn some_change(rng: &mut SeededRng, ids: &Ids, base: &Fixture, key: &KeyEpochRow
             row.hold_until = (rng.below(2) == 0).then(|| at(rng.below(4)));
             row.last_given = (rng.below(2) == 0).then(|| LastGiven {
                 named: None,
+                attempt: 1,
                 gave: CredentialNonce::from_bytes(rng.bytes()),
                 restores: RestoreEpoch::ZERO,
+                lost: vec![LostCredential {
+                    credential: CredentialNonce::from_bytes(rng.bytes()),
+                    on: someday,
+                }],
             });
             row.twice_on = maybe(rng.below(3), someday);
             Change::PutDevice(row)
