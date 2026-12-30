@@ -36,6 +36,18 @@ pub enum Order {
     /// The mail of these domains goes through their relays from now on, and the mail of all others goes directly. A relay that is not in the list goes,
     /// with its password.
     SetRelays { relays: Relays },
+    /// How much mail a program may put into a mailbox in an hour. The mail server starts again with it.
+    SetUploads { uploads: Uploads },
+}
+
+/// The limit for mail that is put into a mailbox and did not come over the network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Uploads {
+    /// The one from before [`Uploads::Many`].
+    Usual,
+    /// So much that a whole mailbox can come back at once.
+    Many,
 }
 
 /// What a new password does to the other ways into the mailbox: app passwords, API keys and passkeys.
@@ -136,6 +148,7 @@ impl Order {
             Order::EndWays { .. } => "mail-end-ways",
             Order::NewAdministrator => "mail-new-administrator",
             Order::SetRelays { .. } => "mail-set-relays",
+            Order::SetUploads { .. } => "mail-set-uploads",
         }
     }
 
@@ -154,6 +167,8 @@ impl Order {
             Order::NewAdministrator => Role::Admin,
             // a relay reads the mail that leaves through it. An admin can read the mailboxes themselves already
             Order::SetRelays { .. } => Role::Admin,
+            // one of two limits, for people who can sign in
+            Order::SetUploads { .. } => Role::Admin,
         }
     }
 }
@@ -169,6 +184,7 @@ pub enum Done {
     EndedWays(EndedWays),
     NewAdministrator,
     Relays(OldRelays),
+    Uploads(Uploads),
 }
 
 /// What a lock did. The old password is out in any case, also when another part could not be done.

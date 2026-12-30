@@ -1,0 +1,567 @@
+//! The work behind the orders about the copy of the mail in the drive.
+//!
+//! `azdrive` is one program with two services. Its contract (`libs/deliver/CONTRACT.md`) names these files:
+//!
+//! ```text
+//! azlin-deliver.service   reads the mail and seals it          /etc/azlin/rules.json, /etc/azlin/drop.json
+//! azlin-sync.service      brings the sealed mail to the storage    /etc/azlin/drive.json, and the key of the storage
+//! ```
+//!
+//! The key of the storage lies in `/etc/azlin/drive.credentials.json`, locked with a key of this server (`systemd-creds`). A copy of the disk without that
+//! one shows nothing. systemd opens it in memory for the second service alone.
+//!
+//! `azdrive` is started by systemd (`systemd-run`) with the account of its service, and never by root itself: what it reads was written by strangers, for
+//! example an address in a mail.
+
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use azlin_known::Read;
+use azlin_orders::{
+    server::{account, Account, Carried, Content, FileOf, Place, Right},
+    Left,
+};
+use azlin_run_program::Input;
+use serde::Serialize;
+use zeroize::Zeroizing;
+
+use super::system::{Answered, Said, System};
+use crate::{
+    drive::{Again, Back, Copying, Done, Drive, Key, Looked, MailboxSays, No, OldMail, Order, Rules, Runs, Service, Services, StorageSays, Then},
+    mail::Address,
+    Seen,
+};
+
+const PROGRAM: &str = "/usr/local/bin/azdrive";
+const FOLDER: &str = "/etc/azlin";
+
+const RULES: &str = "/etc/azlin/rules.json";
+/// The public key that the mail is sealed to.
+const SEAL_TO: &str = "/etc/azlin/drop.json";
+const DRIVE: &str = "/etc/azlin/drive.json";
+
+/// The key of the storage, locked with the one of this server.
+const KEY: &str = "/etc/azlin/drive.credentials.json";
+/// One that is tried and not in use.
+const KEY_NEW: &str = "/etc/azlin/drive.credentials.json.new";
+const KEY_MOST: u64 = 64 << 10;
+/// What systemd calls it. It locks the name in with the key, so that no other file can take its place.
+const KEY_NAME: &str = "drive-key";
+/// Where the second service reads the open key while it runs.
+const OPEN_KEY: &str = "/run/credentials/azlin-sync.service/drive-key";
+
+/// The lines that have systemd open the key for the second service.
+const KEY_LINES_FOLDER: &str = "/etc/systemd/system/azlin-sync.service.d";
+const KEY_LINES: &str = "/etc/systemd/system/azlin-sync.service.d/azlin-key.conf";
+
+/// A new key is tried in a service of its own, while the copying goes on with the old one.
+const TRY_SERVICE: &str = "azlin-key-try.service";
+const TRY_OPEN_KEY: &str = "/run/credentials/azlin-key-try.service/drive-key";
+
+/// How many lines of the record go into an answer.
+const RECORD_LINES: &str = "50";
+
+const TO_ANSWER: Duration = Duration::from_secs(30);
+/// The storage is asked about a dozen things.
+const TO_TRY: Duration = Duration::from_secs(90);
+const TO_BRING_BACK: Duration = Duration::from_secs(15 * 60);
+
+/// One of the two services.
+struct Side {
+    service: &'static str,
+    account: &'static str,
+    /// The first word for `azdrive`.
+    word: &'static str,
+}
+
+static READS: Side = Side { service: "azlin-deliver.service", account: "azlin-deliver", word: "deliver" };
+static SENDS: Side = Side { service: "azlin-sync.service", account: "azlin-sync", word: "sync" };
+
+impl Side {
+    /// Runs `azdrive` as a service with the account of this side. It can write in its own folders and nowhere else.
+    fn azdrive(&self, system: &dyn System, more: &[&str], words: &[&str], input: Input, time: Duration) -> Said {
+        let (user, group, limit) = (format!("--property=User={}", self.account), format!("--property=Group={}", self.account), format!("--property=RuntimeMaxSec={}", time.as_secs()));
+        let as_service = [
+            "--wait",
+            "--collect",
+            "--quiet",
+            "--pipe",
+            &user,
+            &group,
+            "--property=SupplementaryGroups=azlin",
+            &limit,
+            "--property=NoNewPrivileges=yes",
+            "--property=CapabilityBoundingSet=",
+            "--property=ProtectSystem=strict",
+            "--property=ProtectHome=yes",
+            "--property=PrivateTmp=yes",
+            // without the `-` a server that does not have the folder yet would not start it
+            "--property=ReadWritePaths=-/var/lib/azlin",
+        ];
+        // systemd ends it when its time is over. The rest is for systemd itself
+        system.said("systemd-run", &[&as_service[..], more, &["--", PROGRAM, self.word], words].concat(), input, time + Duration::from_secs(30))
+    }
+
+    /// What it prints about something, when it can say it.
+    fn says(&self, system: &dyn System, words: &[&str]) -> Seen<String> {
+        match self.azdrive(system, &[], words, Input::Closed, TO_ANSWER) {
+            Said::Code { code: 0, printed } => Seen::Known(printed),
+            Said::Code { .. } | Said::NotThere | Said::NoAnswer => Seen::NotKnown,
+        }
+    }
+
+    fn runs(&self, system: &dyn System) -> Seen<Runs> {
+        match system.ask("systemctl", &["is-active", "--quiet", self.service]) {
+            Answered::Well(_) => Seen::Known(Runs::Yes),
+            Answered::Badly => Seen::Known(Runs::No),
+            Answered::NotThere | Answered::NoAnswer => Seen::NotKnown,
+        }
+    }
+
+    fn look(&self, system: &dyn System) -> Service {
+        Service { runs: self.runs(system), status: self.says(system, &["status", "--json"]) }
+    }
+
+    fn account(&self, place: &Place) -> Result<Account, No> {
+        match account(place, self.account) {
+            Read::Known(account) => Ok(account),
+            Read::NotThere => Err(No::NoProgram),
+            Read::NotKnown(_) => Err(No::NotRead),
+        }
+    }
+}
+
+fn well(answered: Answered) -> Result<(), No> {
+    match answered {
+        Answered::Well(_) => Ok(()),
+        Answered::Badly | Answered::NotThere | Answered::NoAnswer => Err(No::NotStarted),
+    }
+}
+
+/// systemd counts the starts of a service, and does not start one that was started five times in ten seconds. The count begins anew here.
+fn count_anew(system: &dyn System) {
+    let _counts: Answered = system.ask("systemctl", &["reset-failed", READS.service, SENDS.service]);
+}
+
+/// Starts both services with what their files say now, and at every start of the server from now on.
+fn start(system: &dyn System) -> Result<(), No> {
+    well(system.ask("systemctl", &["daemon-reload"]))?;
+    well(system.ask("systemctl", &["enable", "--quiet", READS.service, SENDS.service]))?;
+    count_anew(system);
+    well(system.ask("systemctl", &["restart", READS.service, SENDS.service]))
+}
+
+/// `azdrive` is on this server, as far as this program can see. systemd says it for certain when it starts it.
+fn program_is_there(place: &Place) -> Result<(), No> {
+    match place.open(Path::new(PROGRAM)) {
+        // on an older Debian the group `staff` may write in the folder, so the file is there and does not count as one of root
+        Read::Known(_) | Read::NotKnown(_) => Ok(()),
+        Read::NotThere => Err(No::NoProgram),
+    }
+}
+
+// ---- the files ----
+
+/// `drive.json`
+#[derive(Serialize)]
+struct DriveFile<'a> {
+    version: u32,
+    drive: &'a str,
+    endpoint: &'a str,
+    region: &'a str,
+    bucket: &'a str,
+    path_style: bool,
+    credentials_file: &'static str,
+}
+
+/// `drop.json`. `store` names the storage, because `azdrive` deletes only mail that this storage confirmed.
+#[derive(Serialize)]
+struct SealToFile<'a> {
+    version: u32,
+    drive: &'a str,
+    store: String,
+    drop: DropKey<'a>,
+}
+
+#[derive(Serialize)]
+struct DropKey<'a> {
+    suite: u16,
+    key_id: &'a str,
+    public: &'a str,
+}
+
+/// `rules.json`. What is not in it has the value that `azdrive` gives it.
+#[derive(Serialize)]
+struct RulesFile {
+    version: u32,
+    mailboxes: Vec<MailboxRule>,
+}
+
+#[derive(Serialize)]
+struct MailboxRule {
+    address: String,
+    login: String,
+    password_file: String,
+    delete_after_sync: bool,
+    delay_seconds: u64,
+    /// What happens to the mail from before.
+    backlog: &'static str,
+}
+
+/// The key as `azdrive` reads it.
+#[derive(Serialize)]
+struct KeyFile<'a> {
+    version: u32,
+    access_key_id: &'a str,
+    secret_access_key: &'a str,
+}
+
+fn json(value: &impl Serialize) -> Result<Content, No> {
+    let mut bytes = Zeroizing::new(serde_json::to_vec_pretty(value).map_err(|_| No::NotWritten)?);
+    bytes.push(b'\n');
+    Ok(Content { bytes, mode: 0o600 })
+}
+
+/// The files of both services: `drive.json` and `drop.json`.
+///
+/// # Errors
+///
+/// None that a value of an order can cause.
+pub fn drive_files(drive: &Drive) -> Result<[Content; 2], No> {
+    let (name, endpoint, bucket) = (drive.name.as_str(), drive.endpoint.as_str(), drive.bucket.as_str());
+    let link = DriveFile { version: 1, drive: name, endpoint, region: drive.region.as_str(), bucket, path_style: true, credentials_file: OPEN_KEY };
+    let seal_to = &drive.seal_to;
+    let drop = DropKey { suite: seal_to.suite, key_id: seal_to.key_id.as_str(), public: seal_to.public.as_str() };
+    Ok([json(&link)?, json(&SealToFile { version: 1, drive: name, store: format!("{endpoint}/{bucket}"), drop })?])
+}
+
+/// `rules.json`
+///
+/// # Errors
+///
+/// None that a value of an order can cause.
+pub fn rules_file(rules: &Rules) -> Result<Content, No> {
+    let mailboxes = rules.iter().map(|(address, then)| {
+        let (delete_after_sync, delay_seconds, backlog) = match *then {
+            Then::Stays => (false, 0, "copy"),
+            Then::Goes { after, old: OldMail::Stays } => (true, after.into(), "copy"),
+            Then::Goes { after, old: OldMail::Goes } => (true, after.into(), "copy_delete"),
+        };
+        let password_file = super::mail::copy_file(address).display().to_string();
+        MailboxRule { address: address.to_string(), login: address.to_string(), password_file, delete_after_sync, delay_seconds, backlog }
+    });
+    json(&RulesFile { version: 1, mailboxes: mailboxes.collect() })
+}
+
+/// The key as one line. Its place in the memory is large enough from the start, because a text that grows leaves its old bytes behind.
+///
+/// # Errors
+///
+/// [`No::KeyUnfit`].
+pub fn key_text(key: &Key) -> Result<Zeroizing<Vec<u8>>, No> {
+    key.check().map_err(|_| No::KeyUnfit)?;
+    let mut text = Zeroizing::new(Vec::with_capacity(4 * Key::MOST + 256));
+    serde_json::to_writer(&mut *text, &KeyFile { version: 1, access_key_id: key.id.expose(), secret_access_key: key.secret.expose() }).map_err(|_| No::KeyUnfit)?;
+    Ok(text)
+}
+
+// ---- the orders ----
+
+fn look(system: &dyn System, place: &Place) -> Looked {
+    match program_is_there(place) {
+        Ok(()) => {}
+        Err(_) => return Looked::NoProgram,
+    }
+    Looked::There(Box::new(Services {
+        reads: READS.look(system),
+        sends: SENDS.look(system),
+        record: READS.says(system, &["journal", "--tail", RECORD_LINES]),
+        now: SystemTime::now().duration_since(UNIX_EPOCH).map_or(Seen::NotKnown, |since| Seen::Known(since.as_secs())),
+    }))
+}
+
+/// Something that was begun and stays half done.
+fn half(why: No) -> Carried<Done, No> {
+    Carried::Stopped { why, left: Left::Changed }
+}
+
+fn set_drive(drive: &Drive, system: &dyn System, place: &Place) -> Carried<Done, No> {
+    let ready = || -> Result<_, No> {
+        program_is_there(place)?;
+        let (files, reads, sends) = (drive_files(drive)?, READS.account(place)?, SENDS.account(place)?);
+        place.make_folder(Path::new(FOLDER), 0o755).map_err(|_| No::NotWritten)?;
+        Ok((files, reads, sends))
+    };
+    let ([link, seal_to], reads, sends) = match ready() {
+        Ok(ready) => ready,
+        Err(no) => return Carried::No(no),
+    };
+    if place.put_for(Path::new(DRIVE), &link, sends).is_err() {
+        return Carried::No(No::NotWritten);
+    }
+    if place.put_for(Path::new(SEAL_TO), &seal_to, reads).is_err() {
+        return half(No::NotWritten);
+    }
+    match place.open(Path::new(KEY)) {
+        // the first service would not come up without it, and the copies would have nowhere to go
+        Read::NotThere => Carried::Done(Done::DriveSet(Copying::WaitsForKey)),
+        Read::NotKnown(_) => half(No::NotRead),
+        Read::Known(_) => match start(system) {
+            Ok(()) => Carried::Done(Done::DriveSet(Copying::Started)),
+            Err(why) => half(why),
+        },
+    }
+}
+
+fn set_rules(rules: &Rules, system: &dyn System, place: &Place) -> Carried<Done, No> {
+    let write = || -> Result<(), No> {
+        let (file, account) = (rules_file(rules)?, READS.account(place)?);
+        place.make_folder(Path::new(FOLDER), 0o755).and_then(|()| place.put_for(Path::new(RULES), &file, account)).map_err(|_| No::NotWritten)
+    };
+    if let Err(no) = write() {
+        return Carried::No(no);
+    }
+    count_anew(system);
+    // one that does not run stays as it is
+    match well(system.ask("systemctl", &["try-restart", READS.service])) {
+        Ok(()) => Carried::Done(Done::RulesSet),
+        Err(why) => half(why),
+    }
+}
+
+/// What `azdrive` says about a key, in the words of its contract.
+fn about_key(code: i32, printed: &str) -> Result<(), No> {
+    // 200 and more are from systemd: it could not start the program at all
+    if code >= 200 || (code == 1 && printed.trim().is_empty()) {
+        return Err(No::KeyNotOpened);
+    }
+    let value = |name: &str| printed.lines().find_map(|line| line.trim().strip_prefix(name));
+    if let Some(problem) = value("AZ-DRIFT=") {
+        return Err(match problem.split(':').next().unwrap_or(problem) {
+            "storage-down" => No::Storage(StorageSays::Down),
+            "storage-denied" | "readback-denied" => No::Storage(StorageSays::Denied),
+            "credentials-expired" => No::Storage(StorageSays::KeyEnded),
+            "storage-full" | "storage-readonly" => No::Storage(StorageSays::Full),
+            "clock-skew" => No::Storage(StorageSays::Clock),
+            "etag-unproven" => No::Storage(StorageSays::Unproven),
+            "storage-unsupported" => No::Storage(StorageSays::Unsupported),
+            "trust-unreadable" => No::Storage(StorageSays::Trust),
+            "credentials-missing" => No::KeyNotOpened,
+            "link-bad" => No::NoDrive,
+            _ => No::Storage(StorageSays::Other),
+        });
+    }
+    match (value("AZ-MISSING="), value("KEY_REACH=")) {
+        (Some(_), _) => Err(No::NoDrive),
+        (None, Some("drop")) => Ok(()),
+        (None, Some(_)) => Err(No::KeyTooWide),
+        (None, None) => Err(No::OldProgram),
+    }
+}
+
+/// Asks the storage about the key in [`KEY_NEW`].
+fn try_key(system: &dyn System) -> Result<(), No> {
+    // one of an earlier order that was cut off
+    for word in ["stop", "reset-failed"] {
+        let _gone: Answered = system.ask("systemctl", &[word, TRY_SERVICE]);
+    }
+    let (service, key) = (format!("--unit={TRY_SERVICE}"), format!("--property=LoadCredentialEncrypted={KEY_NAME}:{KEY_NEW}"));
+    match SENDS.azdrive(system, &[&service, &key], &["check", "--online", "--key", TRY_OPEN_KEY], Input::Closed, TO_TRY) {
+        Said::Code { code, printed } => about_key(code, &printed),
+        Said::NotThere => Err(No::NotStarted),
+        Said::NoAnswer => Err(No::KeyNotOpened),
+    }
+}
+
+/// Whether the second service has the open key. systemd says that a service is started before that.
+fn key_is_open(system: &dyn System, place: &Place) -> Result<(), No> {
+    for _ in 0..30 {
+        if fs::metadata(place.at(Path::new(OPEN_KEY))).is_ok_and(|file| file.len() > 0) {
+            return Ok(());
+        }
+        system.wait(Duration::from_millis(500));
+    }
+    Err(No::KeyNotOpened)
+}
+
+/// Whether both services still run after some seconds. One that cannot work ends at once, and systemd starts it again every ten seconds.
+fn both_stay(system: &dyn System) -> Result<(), No> {
+    for _ in 0..5 {
+        system.wait(Duration::from_secs(1));
+        if [&READS, &SENDS].iter().any(|side| side.runs(system) != Seen::Known(Runs::Yes)) {
+            return Err(No::DidNotStay);
+        }
+    }
+    Ok(())
+}
+
+/// Starts the copying with the key in [`KEY`].
+fn go_on_with_key(system: &dyn System, place: &Place) -> Result<(), No> {
+    let lines = Content { bytes: Zeroizing::new(format!("[Service]\nLoadCredentialEncrypted={KEY_NAME}:{KEY}\n").into_bytes()), mode: 0o644 };
+    place.make_folder(Path::new(KEY_LINES_FOLDER), 0o755).and_then(|()| place.put(Path::new(KEY_LINES), &lines)).map_err(|_| No::NotWritten)?;
+    start(system)?;
+    key_is_open(system, place)
+}
+
+fn give_key(key: &Key, system: &dyn System, place: &Place) -> Carried<Done, No> {
+    let ready = || -> Result<_, No> {
+        program_is_there(place)?;
+        let open = key_text(key)?;
+        // the locked key comes back as a text. No program writes the open one anywhere
+        let locked = match system.said("systemd-creds", &["encrypt", &format!("--name={KEY_NAME}"), "-", "-"], Input::Bytes(open), TO_ANSWER) {
+            Said::Code { code: 0, printed } if !printed.trim().is_empty() => printed,
+            Said::Code { .. } | Said::NotThere | Said::NoAnswer => return Err(No::NoSeal),
+        };
+        let old = match place.read(Path::new(KEY), KEY_MOST) {
+            Read::Known(old) => Some(old),
+            Read::NotThere => None,
+            Read::NotKnown(_) => return Err(No::NotRead),
+        };
+        place.put(Path::new(KEY_NEW), &Content { bytes: Zeroizing::new(locked.into_bytes()), mode: 0o600 }).map_err(|_| No::NotWritten)?;
+        Ok(old)
+    };
+    let old = match ready() {
+        Ok(old) => old,
+        Err(no) => return Carried::No(no),
+    };
+    if let Err(no) = try_key(system) {
+        // drop: it is locked, nobody uses it, and the next key takes its name
+        let _ = place.remove(Path::new(KEY_NEW));
+        return Carried::No(no);
+    }
+    let taken = place.rename(Path::new(KEY_NEW), Path::new(KEY)).map_err(|_| No::NotWritten).and_then(|()| go_on_with_key(system, place)).and_then(|()| both_stay(system));
+    let Err(why) = taken else { return Carried::Done(Done::KeyKept) };
+    let back = match old {
+        Some(old) => place.put(Path::new(KEY), &old).map_err(|_| No::NotWritten).and_then(|()| go_on_with_key(system, place)),
+        None => take_off(system, place),
+    };
+    Carried::Stopped {
+        why,
+        left: match back {
+            Ok(()) => Left::AsBefore,
+            Err(_) => Left::NotKnown,
+        },
+    }
+}
+
+/// Stops both services and takes the key away.
+fn take_off(system: &dyn System, place: &Place) -> Result<(), No> {
+    // whether they ended is looked at below: a service that is not on this server answers with an error here
+    let _ended: Answered = system.ask("systemctl", &["stop", TRY_SERVICE]);
+    for side in [&SENDS, &READS] {
+        let _ended: Answered = system.ask("systemctl", &["disable", "--now", "--quiet", side.service]);
+    }
+    for path in [KEY, KEY_NEW, KEY_LINES] {
+        place.remove(Path::new(path)).map_err(|_| No::NotWritten)?;
+    }
+    well(system.ask("systemctl", &["daemon-reload"]))?;
+    if [&READS, &SENDS].iter().any(|side| side.runs(system) != Seen::Known(Runs::No)) || fs::metadata(place.at(Path::new(OPEN_KEY))).is_ok() {
+        return Err(No::StillRuns);
+    }
+    Ok(())
+}
+
+/// `hold` and `release`, in the words of `azdrive`.
+fn deleting(word: &str, address: &Address, system: &dyn System, place: &Place, done: Done) -> Carried<Done, No> {
+    if let Err(no) = program_is_there(place) {
+        return Carried::No(no);
+    }
+    match READS.azdrive(system, &[], &[word, "--mailbox", &address.to_string()], Input::Closed, TO_ANSWER) {
+        Said::Code { code: 0, .. } => Carried::Done(done),
+        Said::Code { .. } | Said::NotThere => Carried::No(No::Refused),
+        Said::NoAnswer => Carried::NotSeen,
+    }
+}
+
+/// What `azdrive` says about the mail that it put back.
+fn about_mail(printed: &str, copying: Again) -> Carried<Done, No> {
+    let value = |name: &str| printed.lines().find_map(|line| line.trim().strip_prefix(name));
+    let count = |name: &str| value(name).and_then(|count| count.parse::<u64>().ok());
+    if let (Some(restored), Some(present), Some(failed)) = (count("RESTORED="), count("PRESENT="), count("FAILED=")) {
+        return Carried::Done(Done::Back(Back { restored, present, failed, copying }));
+    }
+    let problem = value("AZ-ERROR=").unwrap_or_default();
+    // it stops at the first message that does not go, and the ones before it are back
+    half(No::Mailbox(match problem.split(':').next().unwrap_or(problem) {
+        "mailbox-unknown" | "rules-missing" => MailboxSays::NoRule,
+        "password-missing" | "password-bad" | "jmap-denied" => MailboxSays::Password,
+        "jmap-down" => MailboxSays::Down,
+        "jmap-quota" => MailboxSays::TooMuch,
+        _ => MailboxSays::Other,
+    }))
+}
+
+fn bring_back(address: &Address, file: &FileOf, system: &dyn System, place: &Place) -> Carried<Done, No> {
+    let ready = || -> Result<_, No> {
+        program_is_there(place)?;
+        let FileOf::Here(file) = file else { return Err(No::NotRead) };
+        let copies = file.from_the_start().and_then(fs::File::try_clone).map_err(|_| No::NotRead)?;
+        // a server without a key has the service switched off, and it stays off
+        let was_on = match system.ask("systemctl", &["is-enabled", "--quiet", READS.service]) {
+            Answered::Well(_) => Runs::Yes,
+            Answered::Badly => Runs::No,
+            Answered::NotThere | Answered::NoAnswer => return Err(No::NotRead),
+        };
+        // two at a time cannot write the record of the messages
+        match system.ask("systemctl", &["stop", READS.service]) {
+            Answered::Well(_) => Ok((copies, was_on)),
+            Answered::Badly | Answered::NotThere | Answered::NoAnswer => Err(No::StillRuns),
+        }
+    };
+    let (copies, was_on) = match ready() {
+        Ok(ready) => ready,
+        Err(no) => return Carried::No(no),
+    };
+    let said = READS.azdrive(system, &[], &["restore", "--mailbox", &address.to_string()], Input::File(copies), TO_BRING_BACK);
+    let copying = match was_on {
+        Runs::No => Again::AsBefore,
+        Runs::Yes => {
+            count_anew(system);
+            match system.ask("systemctl", &["start", READS.service]) {
+                Answered::Well(_) => Again::AsBefore,
+                Answered::Badly | Answered::NotThere | Answered::NoAnswer => Again::Stands,
+            }
+        }
+    };
+    match said {
+        Said::Code { printed, .. } => about_mail(&printed, copying),
+        Said::NotThere => Carried::No(No::NotStarted),
+        Said::NoAnswer => Carried::NotSeen,
+    }
+}
+
+/// What an order needs beyond the files of root.
+#[must_use]
+pub fn rights(order: &Order) -> &'static [Right] {
+    match order {
+        Order::Look | Order::StopDeleting { .. } | Order::GoOnDeleting { .. } | Order::BringBack { .. } => &[],
+        // the files belong to the accounts of the services
+        Order::SetDrive { .. } | Order::SetRules { .. } => &[Right::Files],
+        // systemd gives the open key to the account of its service, and the chip that locks it belongs to an account of its own
+        Order::GiveKey { .. } | Order::TakeKey => &[Right::Files],
+    }
+}
+
+/// Carries the order out.
+pub fn carry_out(order: Order, system: &dyn System, place: &Place, file: &FileOf) -> Carried<Done, No> {
+    match order {
+        Order::Look => Carried::Done(Done::Looked(look(system, place))),
+        Order::SetDrive { drive } => set_drive(&drive, system, place),
+        Order::SetRules { rules } => set_rules(&rules, system, place),
+        Order::GiveKey { key } => give_key(&key, system, place),
+        Order::TakeKey => match take_off(system, place) {
+            Ok(()) => Carried::Done(Done::KeyTaken),
+            Err(why) => half(why),
+        },
+        Order::StopDeleting { address } => deleting("hold", &address, system, place, Done::DeletingStopped),
+        Order::GoOnDeleting { address } => deleting("release", &address, system, place, Done::DeletingGoesOn),
+        Order::BringBack { address, sha384: _, bytes: _ } => bring_back(&address, file, system, place),
+    }
+}
+
+#[cfg(test)]
+#[path = "drive_test.rs"]
+mod drive_test;

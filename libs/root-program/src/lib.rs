@@ -24,6 +24,7 @@
 
 pub mod accounts;
 pub mod app;
+pub mod drive;
 pub mod mail;
 pub mod names;
 #[cfg(unix)]
@@ -31,7 +32,7 @@ pub mod server;
 
 use std::collections::BTreeSet;
 
-use azlin_orders::{OrderSet, Release, Role};
+use azlin_orders::{Attached, OrderSet, Release, Role};
 pub use azlin_orders::{Seen, Shown};
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +55,8 @@ pub enum Order {
     SecurityUpdates,
     /// Something about the mail server.
     Mail(mail::Order),
+    /// Something about the copy of the mail in the drive.
+    Drive(drive::Order),
     /// Something about the accounts of the server and the keys that sign in to them.
     Accounts(accounts::Order),
 }
@@ -88,6 +91,7 @@ pub enum Done {
     PortClosed,
     UpdatesOn,
     Mail(mail::Done),
+    Drive(drive::Done),
     Accounts(accounts::Done),
 }
 
@@ -183,6 +187,7 @@ pub enum No {
     NotLockedDown,
     Updates(UpdatesNo),
     Mail(mail::No),
+    Drive(drive::No),
     Accounts(accounts::No),
 }
 
@@ -265,6 +270,7 @@ impl OrderSet for Order {
             Order::ClosePort { .. } => "close-port",
             Order::SecurityUpdates => "security-updates",
             Order::Mail(order) => order.word(),
+            Order::Drive(order) => order.word(),
             Order::Accounts(order) => order.word(),
         }
     }
@@ -278,7 +284,21 @@ impl OrderSet for Order {
             // one package of the system itself, and its settings from this program
             Order::SecurityUpdates => Role::Admin,
             Order::Mail(order) => order.least(),
+            Order::Drive(order) => order.least(),
             Order::Accounts(order) => order.least(),
+        }
+    }
+
+    fn attached(&self) -> Attached {
+        match self {
+            Order::Drive(order) => order.attached(),
+            Order::LookAround
+            | Order::LockDown { .. }
+            | Order::OpenPort { .. }
+            | Order::ClosePort { .. }
+            | Order::SecurityUpdates
+            | Order::Mail(_)
+            | Order::Accounts(_) => Attached::Nothing,
         }
     }
 }

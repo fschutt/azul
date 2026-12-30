@@ -20,6 +20,7 @@ mod lock;
 mod password;
 mod relays;
 mod sending;
+mod uploads;
 mod ways;
 
 use std::{
@@ -357,7 +358,7 @@ fn made(rng: &mut dyn Rng) -> Result<SecretText, No> {
 }
 
 /// The file in which the program that copies the mail into the drive finds the password.
-fn copy_file(address: &Address) -> PathBuf {
+pub(super) fn copy_file(address: &Address) -> PathBuf {
     Path::new(SECRETS).join(format!("{address}.secret"))
 }
 
@@ -441,7 +442,8 @@ pub fn rights(order: &Order) -> &'static [Right] {
         | Order::ListServer
         | Order::EndWays { .. }
         | Order::NewAdministrator
-        | Order::SetRelays { .. } => &[Right::Files],
+        | Order::SetRelays { .. }
+        | Order::SetUploads { .. } => &[Right::Files],
     }
 }
 
@@ -456,6 +458,7 @@ pub fn carry_out(order: Order, server: &dyn MailServer, system: &dyn System, pla
         Order::EndWays { ways } => ways::end(server, place, &ways),
         Order::NewAdministrator => administrator::renew(server, system, place, rng),
         Order::SetRelays { relays } => relays::set(server, place, &relays, rng),
+        Order::SetUploads { uploads } => uploads::set(server, system, place, uploads),
     }
 }
 

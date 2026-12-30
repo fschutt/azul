@@ -93,7 +93,7 @@ impl Files {
 }
 
 /// Starts the mail server anew, and waits until it answers to the password in the file.
-fn restart(server: &dyn MailServer, system: &dyn System, place: &Place) -> Result<(), No> {
+pub(super) fn restart(server: &dyn MailServer, system: &dyn System, place: &Place) -> Result<(), No> {
     match system.run("systemctl", &["restart", SERVICE], "", TO_START) {
         Answered::Well(_) => {}
         Answered::Badly | Answered::NotThere | Answered::NoAnswer => return Err(No::NotStarted),

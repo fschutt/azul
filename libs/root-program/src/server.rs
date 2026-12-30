@@ -3,6 +3,7 @@
 mod accounts;
 #[cfg(test)]
 pub(crate) mod bed;
+pub mod drive;
 mod firewall;
 pub mod mail;
 mod packages;
@@ -234,8 +235,7 @@ impl Root {
 
 impl Work for Root {
     type Orders = Order;
-    /// No order brings a file yet.
-    const FILE_MOST: u64 = 0;
+    const FILE_MOST: u64 = crate::drive::FILE_MOST;
 
     fn rights(order: &Order) -> &'static [Right] {
         match order {
@@ -244,6 +244,7 @@ impl Work for Root {
             Order::ClosePort { .. } => &[Right::Network],
             Order::SecurityUpdates => &[],
             Order::Mail(order) => mail::rights(order),
+            Order::Drive(order) => drive::rights(order),
             Order::Accounts(order) => accounts::rights(order),
         }
     }
@@ -264,6 +265,12 @@ impl Work for Root {
                 Carried::Done(done) => Carried::Done(Done::Mail(done)),
                 Carried::No(no) => Carried::No(No::Mail(no)),
                 Carried::Stopped { why, left } => Carried::Stopped { why: No::Mail(why), left },
+                Carried::NotSeen => Carried::NotSeen,
+            },
+            Order::Drive(order) => match drive::carry_out(order, &*self.system, desk.place(), desk.file()) {
+                Carried::Done(done) => Carried::Done(Done::Drive(done)),
+                Carried::No(no) => Carried::No(No::Drive(no)),
+                Carried::Stopped { why, left } => Carried::Stopped { why: No::Drive(why), left },
                 Carried::NotSeen => Carried::NotSeen,
             },
             Order::Accounts(order) => match accounts::carry_out(order, self, desk) {

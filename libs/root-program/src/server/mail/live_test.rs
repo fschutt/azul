@@ -18,6 +18,7 @@ use std::{
 };
 
 use azlin_orders::{server::kernel, Ended};
+use azlin_run_program::Input;
 
 use super::*;
 use crate::{
@@ -27,7 +28,10 @@ use crate::{
         Locked, Others, Renewed, WaysIn,
     },
     names::{DnsName, Host},
-    server::{bed::Bed, system::Answered},
+    server::{
+        bed::Bed,
+        system::{text_of, Answered, Said},
+    },
     No as RootNo, Order as RootOrder, Seen,
 };
 
@@ -95,15 +99,21 @@ impl Service {
     }
 }
 
+impl Service {
+    fn answer(&self, program: &str, words: &[&str], _input: &str) -> Answered {
+        assert_eq!((program, words), ("systemctl", &["restart", "stalwart.service"][..]));
+        self.restart();
+        Answered::Well(String::new())
+    }
+}
+
 impl System for Service {
     fn path(&self, _program: &str) -> Read<PathBuf> {
         Read::NotThere
     }
 
-    fn run(&self, program: &str, words: &[&str], _input: &str, _time: Duration) -> Answered {
-        assert_eq!((program, words), ("systemctl", &["restart", "stalwart.service"][..]));
-        self.restart();
-        Answered::Well(String::new())
+    fn said(&self, program: &str, words: &[&str], input: Input, _time: Duration) -> Said {
+        self.answer(program, words, text_of(&input)).into()
     }
 }
 

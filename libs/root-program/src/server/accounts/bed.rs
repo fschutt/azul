@@ -24,13 +24,14 @@ use azlin_orders::{
     testing::Owned,
     Ended,
 };
+use azlin_run_program::Input;
 
 use super::keys;
 use crate::{
     accounts::{Done, KeyPrint, Login, No, Order},
     server::{
         mail::{MailServer, Posted},
-        system::{Answered, System},
+        system::{text_of, Answered, Said, System},
         Root,
     },
     Done as RootDone, No as RootNo, Order as RootOrder,
@@ -129,12 +130,8 @@ impl Fake {
     }
 }
 
-impl System for Rc<Fake> {
-    fn path(&self, program: &str) -> Read<PathBuf> {
-        Read::Known(Path::new("/usr/bin").join(program))
-    }
-
-    fn run(&self, program: &str, words: &[&str], _input: &str, _time: Duration) -> Answered {
+impl Fake {
+    fn answer(&self, program: &str, words: &[&str], _input: &str) -> Answered {
         let call = [&[program][..], words].concat().join(" ");
         self.calls.borrow_mut().push(call.clone());
         if self.fails.borrow().iter().any(|begin| call.starts_with(begin)) {
@@ -153,6 +150,16 @@ impl System for Rc<Fake> {
             ("systemctl", words) => self.systemctl(words),
             other => panic!("{other:?}"),
         }
+    }
+}
+
+impl System for Rc<Fake> {
+    fn path(&self, program: &str) -> Read<PathBuf> {
+        Read::Known(Path::new("/usr/bin").join(program))
+    }
+
+    fn said(&self, program: &str, words: &[&str], input: Input, _time: Duration) -> Said {
+        self.answer(program, words, text_of(&input)).into()
     }
 
     fn end(&self, proc: &Path, process: &Process, signal: Signal) -> Read<()> {
