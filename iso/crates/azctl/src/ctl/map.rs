@@ -61,6 +61,7 @@ pub mod rotate;
 pub mod rows;
 pub mod settle;
 pub mod sign_up;
+pub mod time_servers;
 pub mod trusted;
 pub mod unread;
 
@@ -74,7 +75,8 @@ pub use root::RootArgs;
 pub use rotate::{rotate, NotSignedHere};
 pub use rows::drop_rows;
 pub use settle::{settle, Answers};
-pub use sign_up::{set_sign_up, SignUpArgs};
+pub use sign_up::{set_sign_up, sign_up_words, SignUpArgs};
+pub use time_servers::{set_time_servers, time_servers_words, TimeServersArgs};
 pub use trusted::{
     first_group_key, group_key, name_group_key, name_payments_key, payments_key, GroupKeyCmd,
     PaymentsKeyCmd,
