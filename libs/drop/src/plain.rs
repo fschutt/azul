@@ -4,7 +4,7 @@
 //! {"v":1,"received":1765300000,"folder":"Inbox","keywords":["$seen"]}\n<the message bytes>
 //! ```
 //!
-//! This is the plain text of the AZD1 drops of the Email Worker, with the keywords added: a device
+//! This is the plain text of the older AZD1 drops, with the keywords added: a device
 //! files the message by `received` and its own hash, so the same message sealed twice lands on one
 //! name.
 //!

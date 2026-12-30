@@ -10,10 +10,10 @@ use azlin_creds::refresh::RefreshAnswerWire;
 use azlin_seams::SpaceId;
 use azlin_wire::{
     head::Header,
-    ids::{ObjectName, ObjectVersion},
+    ids::ObjectName,
     limits::NAMES_MOST,
     question::Answered,
-    refuse::{Forbidden, Missing, Refusal, RetryAfter, WhyForbidden, WhyWait},
+    refuse::{Forbidden, Missing, NotFound, Refusal, RetryAfter, WhyForbidden, WhyWait},
     values::{Count, List, ReadBytes, ReadLength},
     verbs::{
         After, Deleted, Deletions, HowMuch, Listed, ObjectClass, ObjectDelete, ObjectDeleteBody,
@@ -56,7 +56,6 @@ pub struct Part {
     pub bytes: Vec<u8>,
     /// The length of the whole object.
     pub whole: u64,
-    pub version: ObjectVersion,
 }
 
 /// A page of a list.
@@ -134,11 +133,7 @@ impl Client {
             match self.ask(make, Bytes::new(), length, whom).await {
                 Ok(answer) => break answer,
                 // A space that is not there is another answer, and one for a person.
-                Err(Unanswered::Refused {
-                    why: Refusal::NotFound(why),
-                    from,
-                    ..
-                }) if matches!(why.what, Missing::Object | Missing::Restore) => {
+                Err(Unanswered::Refused { why, from, .. }) if is_not_there(&why) => {
                     if is_second {
                         return Ok(Found::NotThere);
                     }
@@ -159,7 +154,6 @@ impl Client {
         Ok(Found::Here(Part {
             bytes: answer.body,
             whole: answer.said.to_show().whole.get(),
-            version: answer.said.to_show().version,
         }))
     }
 
@@ -364,7 +358,7 @@ impl Client {
                         continue;
                     }
                 };
-                let challenge = link.node().challenge;
+                let challenge = link.node().to_ask_next().challenge;
                 let account = Arc::clone(&account);
                 let made = self.tasks.blocking(move || {
                     let request = account
@@ -404,10 +398,10 @@ impl Client {
                             why: WhyWait::TooFew,
                             wait,
                         }) => NotDone::Later {
-                            why,
+                            why: Claimed::new(why),
                             after: Duration::from_millis(wait.get()),
                         },
-                        why => NotDone::Refused(why),
+                        why => NotDone::Refused(Claimed::new(why)),
                     },
                     Err(Broke::NotSent) => NotDone::NoNode(NoLink::Ended),
                     Err(Broke::Lost(lost)) => return Err(NotDone::Unknown(lost)),
@@ -417,4 +411,10 @@ impl Client {
         }))
         .await
     }
+}
+
+/// Whether the space is there and lacks the object or the notice that was asked for.
+fn is_not_there(why: &Claimed<Refusal>) -> bool {
+    let is_one = |missing: &NotFound| matches!(missing.what, Missing::Object | Missing::Restore);
+    matches!(why.to_ask_next(), Refusal::NotFound(missing) if is_one(missing))
 }
