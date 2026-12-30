@@ -63,15 +63,15 @@ pub const TOKEN_SERVER: &str = "https://token.azlin.io";
 /// setting: a company names its own, and `off` takes it out.
 pub const MEETINGS_SERVICE: &str = "https://meet.azlin.io";
 
-/// The keys Azlin signs its price ladder with: `(generation, base64 public key)`, each of suite 3
-/// (Ed25519 and ML-DSA-87), the current one and, during a change, the next. The apps show a price of
-/// Azlin only when one of them signed it with both.
+/// Who signs Azlin's prices: `g<N>:<name of the root key>:<name of the cluster>`
+/// (`azlin_cluster_map::prices::PriceAnchor`). The apps show a price of Azlin only when a map key signed it for which this root key
+/// vouches, from generation N on. A new map key needs no new build: the answer with the prices brings the root key's word for it.
+/// After a theft the next build names the generation that replaced the stolen key.
 ///
-/// OWNER INPUT: EMPTY until the operator's map key exists (`azctl map key show` prints its public
-/// key). While it is empty the prices are what the live token server answers
-/// over TLS, as before. The prices of another storage operator are checked in every build, with
-/// the keys of its card ([`crate::operators`]).
-pub const PRICE_KEYS: &[(u32, &str)] = &[];
+/// OWNER INPUT: EMPTY until the operator's root key exists (`azctl map key show` prints this line). While it is empty the prices are
+/// what the live token server answers over TLS, as before. The prices of another storage operator are checked in every build, with
+/// what its card says ([`crate::operators`]).
+pub const PRICES_SIGNED_BY: Option<&str> = None;
 
 /// The profile whose addresses are the bottom layer when nothing names one: the LIVE service in a
 /// shipped build, the local stack in a test build (`test-hooks`). A release that started from the

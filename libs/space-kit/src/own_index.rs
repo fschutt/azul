@@ -178,7 +178,7 @@ impl OwnIndex {
     /// Lets the newest one wait, too: the next [`OwnIndex::note`] leaves it where it is.
     pub(crate) fn set_aside(&self) -> Result<()> {
         let Some(manifest) = self.newest() else { return Ok(()) };
-        self.kept.put(&format!("{}/{}", self.folder(), file_hash(&manifest).get(..16).unwrap_or_default()), &manifest)
+        self.kept.put(&format!("{}/{}", self.folder(), file_hash(&manifest)), &manifest)
     }
 
     /// Those that wait to be brought into the index, each with the key for [`OwnIndex::settle`].

@@ -2503,9 +2503,14 @@ dependencies = [
 name = "azlin-requests"
 version = "0.1.0"
 dependencies = [
- "azlin-policy",
+ "azlin-cbor",
+ "azlin-content",
+ "azlin-crypto",
+ "azlin-regbase",
  "azlin-seams",
+ "azlin-spaces",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

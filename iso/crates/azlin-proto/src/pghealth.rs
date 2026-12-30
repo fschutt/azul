@@ -543,6 +543,34 @@ pub struct PgHealth {
     /// shard was rebuilt: a reader then has no order to judge, which is not a good order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repair_order: Vec<RepairRun>,
+    /// The last change of who is away that the last pass knew when it began. While another server names a newer one,
+    /// `settled` here says nothing about what was written since. None before the first pass that knew who is away.
+    #[serde(default)]
+    pub away: Option<AwayMark>,
+}
+
+/// The last change of who is away that somebody knows: the place of its entry in the log of the metadata group. An entry
+/// that says again what was known, like the report of a server that is up all the time, is no change. All servers read
+/// the same number, so two of them can say whether they mean the same change.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct AwayMark(u64);
+
+impl AwayMark {
+    /// No disk and no server was ever away.
+    pub const NEVER: AwayMark = AwayMark(0);
+
+    #[must_use]
+    pub const fn at(entry: u64) -> AwayMark {
+        AwayMark(entry)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
 }
 
 /// How old (or how far ahead) a server's PG report may be and still say whether it settled: an

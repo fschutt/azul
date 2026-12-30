@@ -17,6 +17,7 @@ use crate::s3d::store::faults::{DiskFault, Faults};
 use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
 use crate::s3d::store::shard::{AskDelete, BurnInGate, DiskSpec, ShardConfig};
+use azlin_proto::pghealth::AwayMark;
 use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
 use azlin_proto::placement::Placer;
 use azlin_proto::receipt::Receipt;
@@ -321,13 +322,16 @@ async fn r25_no_compaction_while_another_servers_disk_of_its_groups_is_down() {
     );
     // server 2's disk 6 stopped answering 30 s ago, as the metadata group committed it (the
     // passes' views take it since R07's fix; the compaction gate does not)
-    engine.set_cluster_view(crate::s3d::pg::ClusterView::committed(vec![(
-        Subject::Disk(other),
-        Liveness::Down {
-            since: NOW - 30,
-            io_errors: false,
-        },
-    )]));
+    engine.set_cluster_view(crate::s3d::pg::ClusterView::committed(
+        vec![(
+            Subject::Disk(other),
+            Liveness::Down {
+                since: NOW - 30,
+                io_errors: false,
+            },
+        )],
+        AwayMark::NEVER,
+    ));
     let res = engine.may_compact(&store, &map, 1, disk, NOW);
     assert!(
         res.is_err(),
@@ -364,9 +368,10 @@ async fn r25_no_compaction_while_a_partner_server_or_datacenter_is_down() {
         io_errors: false,
     };
     for subject in [Subject::Server(2), Subject::Dc(3)] {
-        engine.set_cluster_view(crate::s3d::pg::ClusterView::committed(vec![(
-            subject, down,
-        )]));
+        engine.set_cluster_view(crate::s3d::pg::ClusterView::committed(
+            vec![(subject, down)],
+            AwayMark::NEVER,
+        ));
         let res = engine.may_compact(&store, &map, 1, disk, NOW);
         assert!(
             res.is_err(),
@@ -374,10 +379,10 @@ async fn r25_no_compaction_while_a_partner_server_or_datacenter_is_down() {
         );
     }
     // a server back up: the gate opens again
-    engine.set_cluster_view(crate::s3d::pg::ClusterView::committed(vec![(
-        Subject::Server(2),
-        Liveness::Up,
-    )]));
+    engine.set_cluster_view(crate::s3d::pg::ClusterView::committed(
+        vec![(Subject::Server(2), Liveness::Up)],
+        AwayMark::NEVER,
+    ));
     assert_eq!(engine.may_compact(&store, &map, 1, disk, NOW), Ok(()));
 }
 

@@ -22,6 +22,7 @@ use crate::{
     group::GroupKeys,
     node::{id_of, NodeAt},
     restored::ByMapKey,
+    stored::Holders,
     turns::held,
 };
 
@@ -35,6 +36,8 @@ struct Known {
     key: Option<KeyRow>,
     /// What the newest map says about the keys of the metadata groups.
     groups: Option<GroupKeys>,
+    /// What it says about receipts.
+    holders: Option<Holders>,
     /// Which map this device has, its number and its hash.
     mark: Option<MapMark>,
     /// A map that a node has named and that this device does not have. Nobody has proved it: it is a
@@ -80,6 +83,7 @@ impl Chart {
                 met: Seen::Never,
                 key: None,
                 groups: None,
+                holders: None,
                 mark: None,
                 named: None,
             }),
@@ -137,6 +141,7 @@ impl Chart {
         known.seen = opened.seen();
         known.key = Some(opened.key.clone());
         known.groups = Some(GroupKeys::of(&opened.map));
+        known.holders = Some(Holders::of(&opened.map));
         // An `azlin://` text does not name the storage. The first map does, and an operator can have
         // several storages under one key.
         known.anchors.cluster = Some(opened.map.cluster.clone());
@@ -165,6 +170,11 @@ impl Chart {
     /// By what a signature of a metadata group is believed. None: there is no map yet.
     pub(crate) fn groups(&self) -> Option<GroupKeys> {
         held(&self.known).groups.clone()
+    }
+
+    /// Whose receipts count, and how many are enough. None: there is no map yet.
+    pub(crate) fn holders(&self) -> Option<Holders> {
+        held(&self.known).holders.clone()
     }
 
     /// Which map this device goes by.

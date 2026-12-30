@@ -15,13 +15,16 @@
 //! 1. the account view is the space's account (`WrongAccount`); the space is not archived (`Archived`);
 //! 2. the chain: the space, the position, `prev`, the leader's stamp, the restore epoch, a fork, and
 //!    "the first entry is the `space_create` and nothing but the first entry is" (`Chain`);
-//! 3. the signer: the facts are about the signing device, the device is active, its member is active
+//! 3. the place of the team log that the entry names is there (`TeamLogNotRead`, `AnotherTeamLog`). It
+//!    comes before the signer: whoever has not read as far as the author cannot say who he is;
+//! 4. the signer: the facts are about the signing device, the device is active, its member is active
 //!    (`FactsOfAnotherDevice`, `SignerNotActive`, `MemberNotActive`);
-//! 4. the op, in this order: the app gate (`AppMayOnlyRekey`), the authority (`NotAManager`,
-//!    `QuorumShort`, the creation rules), the arguments (the grantee, the cap, the payer, the limits),
-//!    the conditions of the state (`NoSuchGrant`, `LastManager`, `EpochNotNext`, `KeyIdReused`), and
-//!    the two places that a new key names (`EntryBeforeTheLastKey`, `TeamLogNotRead`,
-//!    `TakenOutAfterThePlace`).
+//! 5. the op, in this order: the app gate (`AppMayOnlyRekey`), the authority (`NotAManager`,
+//!    `QuorumShort`, the creation rules), the arguments (the grantee, the cap, the payer, the limits) and
+//!    the conditions of the state (`NoSuchGrant`, `LastManager`, `EpochNotNext`, `KeyIdReused`,
+//!    `EntryBeforeTheLastKey`);
+//! 6. when the entry gives a right: nobody who gets one was taken out after the place that it names
+//!    (`TakenOutAfterThePlace`, `TeamLogLost`; see `places.rs`).
 //!
 //! WHO MAY SIGN WHAT (the v0 table of the brief, its drift item 1; drift row X-DELTA-W1S16B-1):
 //!
@@ -48,10 +51,11 @@ use azlin_space_log::UpTo;
 use azlin_teamlog::{Loss, LostBy};
 
 use crate::apply::Admitted;
-use crate::grant::{Grant, Grantee, Payer};
+use crate::grant::{Grantee, Payer};
 use crate::keep::HistoryDays;
 use crate::kind::SpaceKind;
 use crate::ops::{GrantTo, SpaceOp, SpaceOpName};
+use crate::places;
 use crate::proposal::{SpaceEntry, SpaceProposal};
 use crate::role::{role_caps, union, Caps, GrantRole, SpaceRole};
 use crate::state::{Actor, Authority, EntryRecord, SpaceState, MAX_CAPABILITIES, MAX_GRANTS};
@@ -102,21 +106,31 @@ pub struct TakenOut {
     /// The place of the entry in the log of the team.
     pub at: ChainSeq,
     /// Everybody in whose name the person or the device could get at a space until then: the member and
-    /// its groups, those above them included.
+    /// its groups, those above them included. Somebody of another account is a guest, and his groups give
+    /// him no right here.
     pub had: Vec<Grantee>,
 }
 
-impl From<&Loss> for TakenOut {
-    fn from(loss: &Loss) -> TakenOut {
+impl TakenOut {
+    /// The loss as the member list of a space of the account `here` sees it. `of` is the account whose log
+    /// says it.
+    pub fn new(loss: &Loss, of: AccountId, here: AccountId) -> TakenOut {
         let member = match loss.by {
-            LostBy::Member(member) | LostBy::Device { member, .. } => Some(Grantee::Member(member)),
+            LostBy::Member(member) | LostBy::Device { member, .. } => Some(member),
             LostBy::InGroups(_) | LostBy::Below(_) => None,
         };
-        let groups = loss.groups.iter().copied().map(Grantee::Group);
-        TakenOut {
-            at: loss.at,
-            had: member.into_iter().chain(groups).collect(),
-        }
+        let had = if of == here {
+            let groups = loss.groups.iter().copied().map(Grantee::Group);
+            let member = member.into_iter().map(Grantee::Member);
+            member.chain(groups).collect()
+        } else {
+            let as_a_guest = |member| Grantee::External {
+                account: of,
+                member,
+            };
+            member.into_iter().map(as_a_guest).collect()
+        };
+        TakenOut { at: loss.at, had }
     }
 }
 
@@ -996,15 +1010,10 @@ impl Ctx<'_> {
         Ok((authority, Vec::new()))
     }
 
-    /// `space_rekey`: a manager (an app principal included), the next epoch, a key id never used, and
-    /// the two places that it names.
-    fn rekey(
-        &self,
-        epoch: Epoch,
-        key_id: KeyId,
-        after: UpTo,
-        team: &Place,
-    ) -> Result<Decision, SpaceRefusal> {
+    /// `space_rekey`: a manager (an app principal included), the next epoch, a key id never used, and no
+    /// earlier entry of the space's log than the key before it names. Whether the entry that it names is in
+    /// the log asks the node, which has the log.
+    fn rekey(&self, epoch: Epoch, key_id: KeyId, after: UpTo) -> Result<Decision, SpaceRefusal> {
         self.app_gate(SpaceOpName::Rekey, false)?;
         let admin_override = mutant!("spaces_rekey_admin_override") && self.is_admin();
         if !self.caps.can_manage() && !admin_override && !mutant!("spaces_rekey_needs_no_manage") {
@@ -1033,13 +1042,6 @@ impl Ctx<'_> {
         {
             return Err(SpaceRefusal::KeyIdReused);
         }
-        self.key_places(after, team)?;
-        Ok((Authority::Manager, Vec::new()))
-    }
-
-    /// The two places that a new key names: how far its author had read the log of the space, and how far
-    /// the log of the team. Whether the entry is in the log is asked by the node, which has the log.
-    fn key_places(&self, after: UpTo, team: &Place) -> Result<(), SpaceRefusal> {
         if let Some(last) = self.state.key_changes.last() {
             if !goes_on(&last.after, &after) && !mutant!("spaces_rekey_entry_goes_back") {
                 return Err(SpaceRefusal::EntryBeforeTheLastKey {
@@ -1048,36 +1050,7 @@ impl Ctx<'_> {
                 });
             }
         }
-        let here = self.state.account;
-        let named = *team;
-        match self.account.fits(here, team) {
-            Fits::Same => {}
-            Fits::NotReadYet if mutant!("spaces_rekey_team_log_ahead") => {}
-            Fits::NotReadYet => return Err(SpaceRefusal::TeamLogNotRead { named }),
-            Fits::OtherHash => return Err(SpaceRefusal::AnotherTeamLog { named }),
-            Fits::LostWithRestore => return Err(SpaceRefusal::TeamLogLost { named }),
-            Fits::NotKnown => return Err(SpaceRefusal::TeamLogUnreadable),
-        }
-        let out = match self.account.taken_out_after(here, team.seq) {
-            Read::Known(out) => out,
-            Read::NotThere | Read::NotKnown(_) => return Err(SpaceRefusal::TeamLogUnreadable),
-        };
-        let had_a_right = out.into_iter().filter(|out| self.had_a_right(out));
-        match had_a_right.map(|out| out.at).max() {
-            Some(taken_out) if !mutant!("spaces_rekey_removal_unread") => {
-                Err(SpaceRefusal::TakenOutAfterThePlace { named, taken_out })
-            }
-            Some(_) | None => Ok(()),
-        }
-    }
-
-    /// Whether whoever was taken out could get at this space: one of its grantees holds a grant in force.
-    /// When the space itself has ended the grant, the place of the new key in this chain says enough.
-    fn had_a_right(&self, out: &TakenOut) -> bool {
-        out.had
-            .iter()
-            .filter_map(|grantee| self.state.grants.get(grantee))
-            .any(Grant::is_active)
+        Ok((Authority::Manager, Vec::new()))
     }
 
     /// `space_history`: a manager.
@@ -1138,6 +1111,7 @@ pub fn admit(
         authority: Authority::Manager,
     };
     check_chain(state, &record)?;
+    let named = places::look_up(account, state.account, &e.text.team)?;
     check_signer(who, e, account)?;
     let internal = account.same_account(who.account);
     let ctx = Ctx {
@@ -1167,7 +1141,7 @@ pub fn admit(
             reason: _,
             ends: _,
             guests: _,
-        } => ctx.rekey(*epoch, *key_id, *after, &e.text.team)?,
+        } => ctx.rekey(*epoch, *key_id, *after)?,
         SpaceOp::History { .. } => ctx.history()?,
         SpaceOp::Keep(_)
         | SpaceOp::RequestSet(_)
@@ -1179,6 +1153,13 @@ pub fn admit(
             return Err(SpaceRefusal::NotYet { op });
         }
     };
+    places::check_gains(
+        state,
+        account,
+        &e.text.op,
+        (&e.text.team, named),
+        e.text.epoch,
+    )?;
     record.authority = authority;
     Ok(Admitted::new(record, cosigners))
 }

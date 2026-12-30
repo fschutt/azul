@@ -14,12 +14,16 @@ use std::{
 
 use azlin_chain::{TimeAnswer, TimeQuestion, TimeRefusal};
 use azlin_seams::{Span, Stamp};
+use azlin_wire::values::Told;
+use bytes::Bytes;
 
 use crate::{
-    client::Client,
+    client::{Client, Unanswered},
     disk::Name,
     fault::NotDone,
     group::{GroupKey, NoGroupKey},
+    nodes::Whom,
+    signs::ping,
     turns::held,
 };
 
@@ -172,12 +176,38 @@ impl Client {
         }
     }
 
+    /// The time by a signature of the metadata group: the one that this device knows, or that of a new answer.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked. That its answer has no time that counts is no error of the question, and stands inside.
+    pub async fn time(&self) -> Result<Result<Stamp, NoTime>, NotDone> {
+        self.until_stopped(Box::pin(async {
+            match self.known_time() {
+                Some(time) => Ok(Ok(time)),
+                None => Box::pin(self.asked_time()).await,
+            }
+        }))
+        .await
+    }
+
+    /// Asks for the time.
+    pub(crate) async fn asked_time(&self) -> Result<Result<Stamp, NoTime>, NotDone> {
+        let ping = ping()?;
+        let make = |_| Ok(ping.clone());
+        let answer = self.ask(make, Bytes::new(), 0, Whom::Anybody).await;
+        let answer = answer.map_err(Unanswered::into_not_done)?;
+        let at = Reading::now();
+        match answer.said.to_check().time {
+            Told::Known(time) => self.believe_time(ping.nonce, time, at).await,
+            Told::NotThere | Told::NotKnown(_) | Told::SignedByAnother => {
+                Ok(Err(NoTime::NotSigned))
+            }
+        }
+    }
+
     /// Checks the answer to a question that this device has drawn, and counts from its time on. `at` is when the answer was here.
-    #[allow(
-        dead_code,
-        reason = "the answer to a ping gets the signed time with the next form of the messages"
-    )]
-    pub(crate) async fn believe_time(
+    async fn believe_time(
         &self,
         question: TimeQuestion,
         answer: TimeAnswer,

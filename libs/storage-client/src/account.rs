@@ -5,7 +5,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use azlin_creds::refresh::RefreshRequest;
 use azlin_regbase::{Exporter, HelloProof};
 use azlin_wire::{
     ids::HardwareSignature,
@@ -18,9 +17,15 @@ use crate::turns::held;
 /// The person and the device, as the program knows them. The keys stay with the program: in the
 /// keychain of the system, for example.
 ///
-/// Both functions run on a thread that may wait for a keychain or a person. A stop of the client
-/// waits until they return.
+/// [`Account::hello`] runs on a thread that may wait for a keychain or a person. A stop of the client
+/// waits until it returns.
 pub trait Account: Send + Sync {
+    /// What [`Account::hello`] would need now. It answers at once and asks nobody.
+    ///
+    /// The watch of the servers runs all day ([`Client::watch`](crate::Client::watch)) and goes by it, so that it never makes a
+    /// person open a keychain.
+    fn hello_needs(&self) -> HelloNeeds;
+
     /// Who this device is. It is asked once for each new connection. The exporter belongs to that
     /// connection alone, so a signature over it is worth nothing on another one.
     ///
@@ -28,15 +33,15 @@ pub trait Account: Send + Sync {
     ///
     /// There is no credential, or the key cannot be used now.
     fn hello(&self, exporter: &Exporter) -> Result<Introduction, NoCredential>;
+}
 
-    /// The question for a new credential, for [`Client::refresh`](crate::Client::refresh). It is signed
-    /// over the exporter of the connection that the question goes over (`azlin_regbase::sign_key_proof`). A
-    /// request with the token of a device that has no key does not need it.
-    ///
-    /// # Errors
-    ///
-    /// There is no token, or the key cannot be used now.
-    fn renewal(&self, exporter: &Exporter) -> Result<RefreshRequest, NoCredential>;
+/// What [`Account::hello`] needs to answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelloNeeds {
+    /// Nothing more: the credential and the key are in memory, and it answers at once.
+    Nothing,
+    /// A person. The keychain is locked, or he touches a key for each signature. Also while he is being asked already.
+    APerson,
 }
 
 /// What a device says about itself on a new connection.

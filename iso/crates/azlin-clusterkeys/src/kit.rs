@@ -564,6 +564,22 @@ impl RecoveryKit {
         .checked()
     }
 
+    /// Reads what a person put into one field: the text of the sheet, or its codes as the camera of a phone reads them, one on each line.
+    ///
+    /// # Errors
+    /// As [`RecoveryKit::from_text`] and [`RecoveryKit::from_codes`].
+    pub fn read(typed: &str) -> Result<RecoveryKit, KitError> {
+        if !typed.trim_start().starts_with(CODE_HEAD) {
+            return RecoveryKit::from_text(typed);
+        }
+        let codes: Vec<&str> = typed
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        RecoveryKit::from_codes(&codes)
+    }
+
     /// The text in pieces that fit into one QR code each. In every piece stands which one of how many it is, and of which sheet.
     #[must_use]
     pub fn to_codes(&self) -> Vec<Zeroizing<String>> {

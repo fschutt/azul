@@ -381,6 +381,48 @@ fn a_computer_that_the_servers_do_not_seal_to_makes_no_kit() {
     assert!(opens_the_exports(&ours, &[]).is_err());
 }
 
+/// What the window sends. A mistake in it is not repeated in the answer: it would be a piece of the password.
+#[test]
+fn the_window_hands_over_a_password_and_a_sheet() {
+    let typed = Typed::parse(r#"{"password":"stand-in-reads"}"#).unwrap();
+    assert_eq!(typed.password.unwrap().expose(), "stand-in-reads");
+    assert!(typed.sheet.is_none());
+    let none = Typed::parse(" ").unwrap();
+    assert!(none.password.is_none() && none.sheet.is_none());
+    for wrong in [r#"{"passwort":"stand-in-reads"}"#, r#""stand-in-reads""#] {
+        let why = Typed::parse(wrong).unwrap_err().to_string();
+        assert!(!why.contains("stand-in-reads"), "{why}");
+    }
+}
+
+/// The old sheet of another cluster would give this one a second root key, and no app would know its maps.
+#[test]
+fn a_new_sheet_is_made_from_the_sheet_of_the_same_cluster() {
+    let ours = kit(OffSite::None, &Identity::generate());
+    assert!(of_this_cluster(&ours, Some(fixture::issuer())).is_ok());
+    // a computer that has no map key yet
+    assert!(of_this_cluster(&ours, None).is_ok());
+    let other_root = fixture::issuer_for(&fixture::root_of(2), fixture::CLUSTER);
+    let other_name = fixture::issuer_for(&fixture::root(), "eu2");
+    for other in [other_root, other_name] {
+        assert!(of_this_cluster(&ours, Some(other)).is_err());
+    }
+}
+
+/// The window prints the sheet, and a log shows its names only.
+#[test]
+fn a_sheet_reads_back_and_shows_no_key_in_a_log() {
+    let kit = kit(OffSite::None, &Identity::generate());
+    let sheet = Sheet::of(&kit);
+    let codes: Vec<&str> = sheet.codes().iter().map(|code| code.as_str()).collect();
+    for again in [read(sheet.text()), read(&codes.join("\n"))] {
+        assert_eq!(*again.unwrap().to_text(), *kit.to_text());
+    }
+    assert_eq!(format!("{sheet:?}"), format!("Sheet(eu1, {})", kit.root()));
+    let why = read("azlin-recovery-kit-1 cluster: eu1").unwrap_err();
+    assert!(!why.to_string().contains("eu1"), "{why}");
+}
+
 /// The parts without which the first test ends early: the root key, address and login of the copy, its key, and the key of the exports.
 #[tokio::test]
 async fn the_sheet_has_a_line_for_each_part_of_the_way_back() {

@@ -441,6 +441,14 @@ impl Pool {
         }
     }
 
+    /// The connection to this node that is there, if nobody is making a new one. It dials nobody and does not say who we are.
+    pub(crate) fn standing(&self, at: &NodeAt) -> Option<Arc<Link>> {
+        let seat = held(&self.seats).get(&(at.id, at.address)).cloned()?;
+        let place = seat.place.try_lock().ok()?;
+        let link = place.link.as_ref()?;
+        link.is_good(self.limits.life).then(|| Arc::clone(link))
+    }
+
     /// Closes every connection now. The questions on them end without an answer, and the next one
     /// makes a new connection: after the network of the device has changed.
     pub(crate) fn close_links(&self) {

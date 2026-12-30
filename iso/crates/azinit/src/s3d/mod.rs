@@ -1588,6 +1588,10 @@ impl Node {
                 Ok(Bytes::from(rpc::encode(&p)))
             }
             ("GET", "/rpc/gc") => Ok(Bytes::from(rpc::encode(&self.gc.swept_from()))),
+            ("GET", "/rpc/at-home") => match upgrade::at_home::AtHome::of_node(self) {
+                Ok(said) => Ok(Bytes::from(rpc::encode(&said))),
+                Err(why) => Err((StatusCode::SERVICE_UNAVAILABLE, why)),
+            },
             (_, p) if p.starts_with(azlin_proto::shard::PREFIX) => {
                 let Some(svc) = self.shards.get() else {
                     return Err((
