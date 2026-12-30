@@ -110,7 +110,9 @@ impl<H: Fits> Canon for Said<H> {
         let most = usize::try_from(H::MOST).map_err(|_| CanonError::BadValue(H::NAME))?;
         let bytes = r.blob(most)?.to_vec();
         let header = H::decode(&bytes).map_err(|_| CanonError::BadValue(H::NAME))?;
-        header.fits().map_err(|_| CanonError::BadValue(H::NAME))?;
+        header
+            .fits()
+            .map_err(|_| CanonError::BadValue(H::NAME))?;
         Ok(Said { header, bytes })
     }
 }

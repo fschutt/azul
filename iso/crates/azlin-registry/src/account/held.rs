@@ -70,7 +70,10 @@ pub fn note(row: AccountRow, stored: ByteCount) -> AccountRow {
 ///
 /// # Errors
 /// They could not be read. Then the change does not happen: with a guess the owner could be left without his deletes.
-pub(crate) fn noted(view: &impl RegistryRead, row: AccountRow) -> Result<AccountRow, StoreError> {
+pub(crate) fn noted(
+    view: &impl RegistryRead,
+    row: AccountRow,
+) -> Result<AccountRow, StoreError> {
     let stored = view.stored(&row.account)?;
     Ok(note(row, stored))
 }
