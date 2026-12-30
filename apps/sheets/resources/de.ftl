@@ -49,6 +49,7 @@ azsheets-save-failed = Die Arbeitsmappe konnte nicht gespeichert werden: { $why 
 azsheets-export-failed = Der Export ist fehlgeschlagen: { $why }
 azsheets-engine-not-running = Formeln werden nicht berechnet. Schließen Sie die Arbeitsmappe und öffnen Sie sie erneut.
 azsheets-engine-stopped = Die Berechnung wurde beendet. Schließen Sie die Arbeitsmappe und öffnen Sie sie erneut.
+azsheets-close-unsaved = Die letzten Änderungen an „{ $title }“ lassen sich nicht mehr speichern. Schließen Sie die Arbeitsmappe noch einmal, um ohne sie fortzufahren.
 azsheets-saved = „{ $title }“ gespeichert
 azsheets-changed-elsewhere = „{ $title }“ wurde auf einem anderen Gerät geändert. Ihre Fassung ist jetzt eine eigene Arbeitsmappe.
 azsheets-found-in = Gefunden in { $cell }

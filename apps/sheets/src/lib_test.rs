@@ -185,6 +185,26 @@ fn a_save_whose_engine_stopped_is_a_failed_one_and_no_longer_on_its_way() {
     assert_eq!((s.in_flight, s.saving, s.doc.dirty), (0, 0, true), "what is not written is still not written");
 }
 
+/// The message says to close the workbook, and the workbook stayed however often the person did.
+#[test]
+fn a_workbook_whose_engine_stopped_closes_when_the_person_closes_it_again() {
+    let _words = crate::l10n::in_english();
+    let mut s = AppState::new(std::path::PathBuf::from("data"));
+    let id = s.doc.id.clone();
+    s.doc.title = "Budget".into();
+    s.doc.dirty = true;
+    s.engine = Some(std::sync::mpsc::channel().0);
+    for _ in 0..2 {
+        assert_eq!(s.close_unsaved(&id), CloseUnsaved::Stays, "its engine can still save it");
+    }
+    s.engine = None;
+    assert_eq!(s.close_unsaved(&id), CloseUnsaved::Stays);
+    assert!(s.message.contains("Budget"), "{}", s.message);
+    assert_eq!(s.close_unsaved("another one"), CloseUnsaved::Stays);
+    assert_eq!(s.close_unsaved(&id), CloseUnsaved::Goes);
+    assert_eq!(s.close_unsaved(&id), CloseUnsaved::Stays, "the next one is told again");
+}
+
 #[test]
 fn a_load_whose_engine_stopped_leaves_the_board() {
     let _words = crate::l10n::in_english();

@@ -435,6 +435,8 @@ pub struct AppState {
     pub autosave: autosave::Autosave,
     /// The workbooks that close as soon as their write has landed.
     pub closing: Vec<String>,
+    /// The workbook the person was told about: its engine has stopped, and it closes without its last changes when they close it again.
+    pub told_unsaved: Option<String>,
     /// The newest write of each workbook, for the threads that write them.
     pub written: Written,
     /// What the workbooks of the data folder were when this window last saw them: a write goes over nothing else.
@@ -545,6 +547,20 @@ impl AppState {
         self.message = t("azsheets-engine-stopped");
     }
 
+    /// What closing the workbook `id` does when it has changes and no write of them is on its way.
+    fn close_unsaved(&mut self, id: &str) -> CloseUnsaved {
+        let stopped = self.with_book(id, |s| s.engine.is_none().then(|| s.doc.title.clone())).flatten();
+        let Some(title) = stopped else {
+            return CloseUnsaved::Stays;
+        };
+        if self.told_unsaved.take().is_some_and(|told| told == id) {
+            return CloseUnsaved::Goes;
+        }
+        self.told_unsaved = Some(id.to_string());
+        self.message = t_args("azsheets-close-unsaved", &[("title", Arg::from(title.as_str()))]);
+        CloseUnsaved::Stays
+    }
+
     /// A fresh state for the data folder `data_root`, nothing open yet.
     #[must_use]
     pub fn new(data_root: PathBuf) -> Self {
@@ -607,6 +623,7 @@ impl AppState {
             kept: 0,
             autosave: autosave::Autosave::default(),
             closing: Vec::new(),
+            told_unsaved: None,
             written: Written::default(),
             seen: Arc::new(Seen::default()),
             export_note: String::new(),
@@ -2388,10 +2405,22 @@ fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str)
         return;
     }
     if s.with_book(id, |s| s.doc.dirty).unwrap_or(false) {
-        // nothing could be sent (the engine is gone, the message says so): what is on screen is the last there is of it
-        return;
+        // nothing could be sent: what is on screen is the last there is of it
+        match s.close_unsaved(id) {
+            CloseUnsaved::Stays => return,
+            CloseUnsaved::Goes => {}
+        }
     }
     let_go(info, app, s, id);
+}
+
+/// Whether a workbook whose changes cannot be written closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseUnsaved {
+    /// The message says why.
+    Stays,
+    /// Its engine has stopped, so nothing can save the changes any more, and the person closed it again after they were told.
+    Goes,
 }
 
 /// Takes workbook `id` out of the window.
