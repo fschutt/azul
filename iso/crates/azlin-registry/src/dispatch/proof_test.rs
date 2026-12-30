@@ -16,7 +16,7 @@ use super::super::spaces::bed::*;
 use super::super::spaces::NoMemory;
 use super::*;
 use crate::check::{About, Known, Reach};
-use crate::testkit::{FaultyRead, SeededEntropy};
+use crate::testkit::{FaultyRead, SeededEntropy, FIRST_KEY};
 
 fn who(n: u8) -> Who {
     Who {
@@ -32,11 +32,13 @@ fn asks(bed: &Bed, who: Who, about: About) -> Whether {
         asker: Asker::Known(Box::new(Known {
             who,
             nonce: CredentialNonce::from_bytes([1; 16]),
+            signed_with: FIRST_KEY,
             rules: PolicyEpoch::new(1),
             place: bed.team_place(),
             reach: Reach::AllOfThePerson,
-            since: at(0),
+            since: at(bed.now),
             until: at(bed.now + 3_600),
+            signed_in: None,
         })),
         right: Right::Read,
         about,

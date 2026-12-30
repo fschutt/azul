@@ -14,6 +14,10 @@
 //! word of a server: one that was broken into could keep the entry back, and the account would have a device that nobody knows of. Whoever has
 //! an old copy of the disk could go on to use it.
 //!
+//! No server can show such an entry when the account itself is closed or deleted: nobody took this computer out, and a deleted account has no list any
+//! more. Then the person decides ([`IfClosed`]). Example: Anna deleted her account three weeks ago, and her laptop still shows it. She hears "the
+//! storage says that this account is closed. Remove it from this computer?", and says yes.
+//!
 //! The key of the person stays as it is until another device of hers makes the next one. This laptop would know the one that it makes.
 
 use azlin_client::{
@@ -23,7 +27,7 @@ use azlin_client::{
     Resumed,
 };
 use azlin_seams::{MemberId, OsEntropy};
-use azlin_session::Ended;
+use azlin_session::{Ended, Refused};
 use azlin_teamlog::Wipe;
 use azul_storage::runtime::block_on;
 
@@ -43,13 +47,31 @@ pub enum StillOnTheWay {
     LeaveBehind,
 }
 
+/// What happens when a server says that the account is closed. It can be one that was broken into, and it has no proof to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IfClosed {
+    /// Nothing is done, so that the person can be asked.
+    Ask,
+    /// The person has been asked and wants it: the keys are deleted. If the account opens again, she needs her paper or another computer to come
+    /// back.
+    RemoveAnyway,
+}
+
 /// What came of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignedOut {
     /// This computer is out of the account and has no key of it any more. It says who ordered that: somebody else can have been faster.
     Done(Out),
+    /// This computer was let in and still had to wait. Its keys are deleted. It stands in the list of the devices until another one takes it out
+    /// there, because it could not sign that itself.
+    StillWaited,
     /// Nothing was changed. So many uploads have not reached the storage.
     StillSends { uploads: usize },
+    /// Nothing was changed. A server says that the account is closed ([`IfClosed::Ask`]).
+    AccountClosed,
+    /// A server says that the account is closed, and this computer has no key of it any more ([`IfClosed::RemoveAnyway`]). When the account opens
+    /// again, this computer stands in the list of the devices until another one takes it out there.
+    LeftClosed,
 }
 
 enum Sent {
@@ -67,6 +89,7 @@ pub fn sign_out(
     folder: &AccountFolder,
     starts: &Starts,
     on_the_way: StillOnTheWay,
+    if_closed: IfClosed,
 ) -> Result<SignedOut, Fault> {
     let account = match here(folder)? {
         Here::In(account) => account,
@@ -75,15 +98,36 @@ pub fn sign_out(
             folder.finishes_leaving()?;
             return Err(Fault::NoAccount);
         }
+        Here::LetIn(address) => {
+            folder.forgets_let_in(&address)?;
+            return Ok(SignedOut::StillWaited);
+        }
         Here::Opening(_) | Here::Coming(_) | Here::Back(_) => return Err(Fault::HalfOpened),
     };
-    let device = ThisDevice::start(folder, &account, starts)?;
+    let device = ThisDevice::start(folder, &account.address, starts)?;
     let came = goes(&device, &account, on_the_way);
     device.stop();
-    if let Ok(SignedOut::Done(_)) = &came {
-        folder.leaves()?;
+    ends(folder, came, if_closed)
+}
+
+/// Step 4, when this computer is out or the person wants its keys gone. Every other end leaves them here.
+fn ends(
+    folder: &AccountFolder,
+    came: Result<SignedOut, Fault>,
+    if_closed: IfClosed,
+) -> Result<SignedOut, Fault> {
+    let came = match (came, if_closed) {
+        (Err(Fault::NoCredential(Refused::Closed(_))), IfClosed::Ask) => SignedOut::AccountClosed,
+        (Err(Fault::NoCredential(Refused::Closed(_))), IfClosed::RemoveAnyway) => {
+            SignedOut::LeftClosed
+        }
+        (came, IfClosed::Ask | IfClosed::RemoveAnyway) => came?,
+    };
+    match came {
+        SignedOut::Done(_) | SignedOut::LeftClosed => folder.leaves()?,
+        SignedOut::StillWaited | SignedOut::StillSends { .. } | SignedOut::AccountClosed => {}
     }
-    came
+    Ok(came)
 }
 
 fn goes(
@@ -173,3 +217,7 @@ const fn ends_for_good(what: What) -> bool {
         What::Suspended => false,
     }
 }
+
+#[cfg(test)]
+#[path = "sign_out_test.rs"]
+mod sign_out_test;

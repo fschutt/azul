@@ -317,10 +317,17 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | open upload sessions per device | 64 | `retry_after` |
 | request header | 16 KiB | `bad_request` |
 | `log_append` record | 64 KiB | `bad_request` |
-| uncompacted append-log bytes per account (they count against its quota) | 1 GiB | `quota_exceeded`; the account's devices get a notice to compact (5.13) |
+| uncompacted append-log bytes per account (they count against its quota) | 2 GiB | `quota_exceeded`; the account's devices get a notice to compact (5.13) |
 | `watch` streams per node | 50,000 | `overloaded`; the device goes to its backup home node (5.13) |
 | spaces in one `watch` subscription | 20,000 | `bad_request` |
 | queued events per watcher | one per (space, kind) | coalesced; security kinds are never dropped (5.13) |
+
+What the metadata group counts for each person of an account:
+
+| What | Default **est.** | At the limit |
+|---|---|---|
+| bytes in the logs | no more than is free afterwards, so 1 GiB for a person who is alone | `quota_exceeded`, and the answer says that it is his share |
+| new heads | 10,000 at once, then one every 30 seconds | `retry_after` |
 
 ### 2.5 table: the fields of every header and body
 
@@ -492,7 +499,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | UnsupportedVerb | `unsupported_verb` refusal | none | 1 |
 | Watch | `watch` question | 1 cursor: 0 to 64 times [{1 group: 0 to 65535; 2 epoch: number; 3 index: number}]; 2 first: number | 1614 |
 | WatchAnswer | `watch` answer | 1 alive: 1 to 315360000 | 7 |
-| WatchNews | `watch` body | 1 at: {1 group: 0 to 65535; 2 epoch: number; 3 index: number}; 2 news: (1 HeadChanged: space 16 bytes, number number from 1 / 2 TeamLog: account 16 bytes, seq number, op text of 0 to 64 bytes, subject (1 Account / 2 Member: member 16 bytes / 3 Device: device 16 bytes) / 3 SpaceLog: space 16 bytes / 4 Revoked: what (1 Device: device 16 bytes / 2 Member: member 16 bytes) / 5 KeyEpoch: of (1 Space: space 16 bytes / 2 Group: group 16 bytes), epoch 1 to 4294967295 / 6 PolicyChanged: epoch 0 to 4294967295 / 7 InboxItem: request 16 bytes, waiting number / 8 ObjectsWritten: space 16 bytes, names 1 to 64 times [(1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes)] / 9 PeerOnline: address {1 device: 16 bytes; 2 peer: 32 bytes; 3 until: 0 to 253402300799; 4 signatures: 1 to 7168 bytes} / 10 LinkUsed: link 0 to 1152921504606846975, downloads number / 11 Resync / 12 Differ: spans 0 to 256 times [{1 from: 16 bytes; 2 to: 16 bytes}] / 13 Alive) | 10545 |
+| WatchNews | `watch` body | 1 at: {1 group: 0 to 65535; 2 epoch: number; 3 index: number}; 2 news: (1 HeadChanged: space 16 bytes, number number from 1 / 2 TeamLog: account 16 bytes, seq number, op text of 0 to 64 bytes, subject (1 Account / 2 Member: member 16 bytes / 3 Device: device 16 bytes) / 3 SpaceLog: space 16 bytes / 4 Revoked: what (1 Device: device 16 bytes / 2 Member: member 16 bytes) / 5 KeyEpoch: of (1 Space: space 16 bytes / 2 Group: group 16 bytes), epoch 1 to 4294967295 / 6 PolicyChanged: epoch 0 to 4294967295 / 7 InboxItem: request 16 bytes, waiting number / 8 ObjectsWritten: space 16 bytes, names 1 to 64 times [(1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes)] / 9 PeerOnline: address {1 device: 16 bytes; 2 peer: 32 bytes; 3 until: 0 to 253402300799; 4 signatures: 1 to 7168 bytes} / 10 LinkUsed: link 0 to 1152921504606846975, downloads number / 11 Resync / 12 Differ: spans 0 to 256 times [{1 from: 16 bytes; 2 to: 16 bytes}] / 13 Alive / 14 KeyArrived: at (1 Account: account 16 bytes / 2 Space: space 16 bytes) / 15 KeyAwaited: at (1 Account: account 16 bytes / 2 Space: space 16 bytes)) | 10545 |
 | WatchWish | `watch` body | 1 wish: (1 Spaces: wanted 1 to 1000 times [{1 space: 16 bytes; 2 level: (1 Off / 2 Notify / 3 Sync / 4 Live)}] / 2 Compare: ranges 1 to 256 times [{1 from: 16 bytes; 2 to: 16 bytes; 3 fingerprint: 32 bytes}]) | 21007 |
 | WrappedKeys | `space_key_get` body | 1 keys: 0 to 1000 times [{1 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names / 7 Recovery); 2 epoch: 1 to 4294967295; 3 recipient: 32 bytes; 4 of: (1 Member: member 16 bytes / 2 Group: group 16 bytes / 3 Space: space 16 bytes / 4 Names); 5 envelope: 1 to 10240 bytes}] | 10308005 |
 | WrapsAdded | `keys_add` body | 1 outcomes: 0 to 1000 times [(1 Stored / 2 AlreadyThere / 3 NotNewest / 4 NoClaim / 5 KeyDue / 6 Unsound: why (1 Suite / 2 Recipient / 3 Context / 4 Signer / 5 Signature))]; 2 damaged: 0 to 32 times [(1 Noted / 2 NotYours / 3 NotThere / 4 TooOften)] | 3040 |

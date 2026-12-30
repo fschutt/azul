@@ -34,9 +34,9 @@ grep -q 'restore db' <<< "$("$x86" man)" || fail "the man page has no entry for 
 grep -q '^User=azlin-monitor' <<< "$("$x86" monitor print-unit)" || fail "azdrive monitor print-unit does not print the unit"
 grep -q '^OnUnitInactiveSec=' <<< "$("$x86" monitor print-timer)" || fail "azdrive monitor print-timer does not print the timer"
 
-# Both CPUs hold the verbs: the aarch64 file cannot run here, so its text is searched. KEY_REACH is what AzWorkspace asks for before it leaves an
-# upload key on a server: a program that does not say it is refused as too old.
-for text in "backup verify" "restore db" "hook install" "backup detect" "azlin-monitor" "KEY_REACH=drop"; do
+# Both CPUs hold the verbs: the aarch64 file cannot run here, so its text is searched. SIGNED_IN is what azlin-root asks for before it leaves a key
+# for the storage on a server.
+for text in "backup verify" "restore db" "hook install" "backup detect" "azlin-monitor" "SIGNED_IN=yes"; do
   for file in "$x86" "$arm"; do grep -aqF "$text" "$file" || fail "$file has no text \"$text\""; done
 done
 if command -v file >/dev/null; then

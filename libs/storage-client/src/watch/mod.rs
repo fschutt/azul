@@ -279,17 +279,16 @@ fn after(why: NotDone) -> After {
     }
 }
 
-/// Who is out, when the refusal says that. A credential that was taken back is no person: he signs in again.
+/// Who is out, when the refusal says that.
 fn taken_out(refusal: &Claimed<Refusal>) -> Option<Out> {
     let Refusal::Revoked(Revoked { what, .. }) = refusal.to_ask_next() else {
         return None;
     };
-    match what {
-        WhatRevoked::Credential => None,
-        WhatRevoked::Device => Some(Out::Device),
-        WhatRevoked::Member => Some(Out::Person),
-        WhatRevoked::Account => Some(Out::Account),
-    }
+    Some(match what {
+        WhatRevoked::Device => Out::Device,
+        WhatRevoked::Member => Out::Person,
+        WhatRevoked::Account => Out::Account,
+    })
 }
 
 /// How long the next try waits.

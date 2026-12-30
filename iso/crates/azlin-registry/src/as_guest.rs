@@ -6,6 +6,8 @@
 //!
 //! Example: Alice's company lets Dora into the folder "photos". From that entry on `spaces_as_guest` names the folder for Dora. When Alice takes her
 //! out, it does not any more.
+//!
+//! Each store keeps the list in its own way. What a row of a space says about a guest is asked here by all of them: [`said_by`] and [`taken`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
@@ -19,21 +21,24 @@ use crate::store::PageLimit;
 
 /// Somebody of one account in a space of another one. They sort by the person, and then by the space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct AsGuest {
-    account: AccountId,
-    member: MemberId,
-    space: SpaceId,
+pub struct AsGuest {
+    /// His own account.
+    pub account: AccountId,
+    pub member: MemberId,
+    /// The space of the other account.
+    pub space: SpaceId,
 }
 
 /// Whether he has a grant there that counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Stands {
+pub enum Stands {
     There,
     Gone,
 }
 
 /// What a row of a space says about a guest. `None`: it is about something else.
-pub(crate) fn said_by(row: &SpaceRowOf) -> Option<(AsGuest, Stands)> {
+#[must_use]
+pub fn said_by(row: &SpaceRowOf) -> Option<(AsGuest, Stands)> {
     let SpaceFact::Grant(space, grant) = &row.fact else {
         return None;
     };
@@ -46,7 +51,8 @@ pub(crate) fn said_by(row: &SpaceRowOf) -> Option<(AsGuest, Stands)> {
 }
 
 /// What it says that this row was taken away, for example with the account that had the space.
-pub(crate) fn taken(key: &SpaceRowKey) -> Option<(AsGuest, Stands)> {
+#[must_use]
+pub fn taken(key: &SpaceRowKey) -> Option<(AsGuest, Stands)> {
     match key {
         SpaceRowKey::Of(space, SpacePart::Grant(grantee)) => {
             Some((guest(*space, grantee)?, Stands::Gone))

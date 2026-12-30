@@ -28,10 +28,11 @@ use azlin_wire::verbs::TeamChange;
 
 use super::{
     answer::{Answer, NoAnswer, Welcome},
-    entry::{Inside, NoEntry},
+    entry::{Inside, NoEntry, Order},
     own_keys::NoKeys,
     person::only_entries,
 };
+use crate::new_keys::names::{EntryNames, Name};
 
 /// As what somebody is invited. Who comes in as more is raised by an owner afterwards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +211,7 @@ pub struct NewInvitation {
     role: InvitedAs,
     groups: BTreeSet<GroupId>,
     secret: InviteSecret,
+    names: Option<EntryNames>,
 }
 
 impl NewInvitation {
@@ -231,7 +233,20 @@ impl NewInvitation {
             role,
             groups,
             secret: InviteSecret(secret),
+            names: None,
         })
+    }
+
+    /// With the name of the person, and the address to which the line goes. They stand sealed beside the entry, so the people of the
+    /// account see who is meant before he is in, and a server sees that there is something.
+    #[must_use]
+    pub fn named(self, name: Name, mail: Option<Name>) -> NewInvitation {
+        let names = Some(EntryNames::Person {
+            name,
+            mail,
+            device: None,
+        });
+        NewInvitation { names, ..self }
     }
 
     #[must_use]
@@ -240,6 +255,9 @@ impl NewInvitation {
     }
 
     /// The entry for the log. The device that makes it belongs to an owner or an admin, or to somebody who administers all of the groups.
+    ///
+    /// The name goes along when `inside` has the key of the names ([`Inside::with_names`]). Without the key the invitation is as good, and
+    /// the list shows a number.
     ///
     /// # Errors
     ///
@@ -256,6 +274,12 @@ impl NewInvitation {
             invite_hash: invite_hash(&self.secret),
             groups: self.groups.clone(),
             app: None,
+        };
+        let order = match (&self.names, inside.names) {
+            (Some(names), Some(key)) => {
+                Order::named(order, names, key, ent).map_err(NoEntry::from)?
+            }
+            (Some(_), None) | (None, _) => order.into(),
         };
         Ok(only_entries(inside.sign(vec![order], ent)?.entries)?)
     }

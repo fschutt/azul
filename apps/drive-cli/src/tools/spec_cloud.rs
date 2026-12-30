@@ -127,7 +127,8 @@ standard input with a dash. A code on the command line would show in ps and in t
 shell, so it is refused there. Without --code-file this computer comes into an account on storage \
 servers: it makes its keys, shows a code and six words, and waits for the line that `azdrive cloud \
 invite` gives on a computer of that account. The line comes on standard input. After a quarter of an \
-hour the code is too old.",
+hour the code is too old. When a colleague has let this computer in, it counts a day later: run the \
+command again then, and it goes on without a code.",
         flags: &[
             valued("code-file", "FILE", "the file with the join code"),
             valued("out", "FILE", "write the code and the words of this computer into this file (JSON) instead of showing them"),
@@ -231,7 +232,7 @@ already, --yes puts this in its place.",
     CommandSpec {
         name: "cloud sign-out",
         summary: "sign out on this computer and delete its keys",
-        usage: "cloud sign-out --yes [--leave-uploads]",
+        usage: "cloud sign-out --yes [--leave-uploads] [--closed]",
         details: "For a computer that you sell or give away, in an account on storage servers. It takes itself \
 out of the account and deletes its keys and what it has seen of the storage. The files in your folders \
 stay. When some files have not reached the storage yet, nothing is done and it says how many. Another \
@@ -240,6 +241,7 @@ lockdown on another one.",
         flags: &[
             switch("yes", "do it"),
             switch("leave-uploads", "also when some files have not reached the storage; your other devices never get them"),
+            switch("closed", "also when the storage says that the account is closed, and shows no proof"),
         ],
         examples: &["azdrive cloud sign-out --yes"],
     },
@@ -402,10 +404,15 @@ goes through the encryption: use Share in AzDrive for a link.",
     CommandSpec {
         name: "cloud lockdown",
         summary: "revoke every other device, key and link of the drive",
-        usage: "cloud lockdown --yes",
+        usage: "cloud lockdown --yes [--erase]",
         details: "Revokes every other device, key and public link of the drive at once. This device \
-goes on with new credentials; every other one must join again. Only --yes revokes.",
-        flags: &[switch("yes", "do it")],
+goes on with new credentials; every other one must join again. Only --yes revokes. In an account on storage \
+servers --erase also tells the others to delete the files of the account that lie on them. That counts a \
+day later, and until then a device of yours that is in the account can stop it.",
+        flags: &[
+            switch("yes", "do it"),
+            switch("erase", "the other devices also delete the files of the account, a day later"),
+        ],
         examples: &["azdrive cloud lockdown --yes"],
     },
     CommandSpec {

@@ -20,8 +20,8 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 azlin-fonts-calmet = { path = "../../libs/fonts-calmet", features = ["azul"] }
 # What the phone and AzReview say to each other: frames, pairing, the phone's client, the host.
 azlin-review-link = { path = "../../libs/review-link", features = ["azul"] }
-# Reads the pairing code in the camera's picture (`src/scan.rs`); its work is bounded whatever the camera sees.
-azlin-qr-read = { path = "../../libs/qr-read" }
+# Reads the pairing code in the camera's picture; its work is bounded whatever the camera sees.
+azlin-qr-read = { path = "../../libs/qr-read", features = ["azul"] }
 
 [dev-dependencies]
 # A clock for the tests of speed: how long the thread has computed.

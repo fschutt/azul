@@ -191,7 +191,7 @@ impl fmt::Debug for Credential {
 ///
 /// ```compile_fail,E0624
 /// // no public constructor: the constructor is private to the crate
-/// let _ = azlin_creds::VerifiedCredential::new(todo!(), todo!());
+/// let _ = azlin_creds::VerifiedCredential::new(todo!(), todo!(), todo!());
 /// ```
 ///
 /// ```compile_fail,E0277
@@ -213,12 +213,21 @@ impl fmt::Debug for Credential {
 pub struct VerifiedCredential {
     claims: CredentialClaims,
     group: MetaGroupId,
+    signer: SignerId,
 }
 
 impl VerifiedCredential {
     /// Made only by a verification.
-    pub(crate) fn new(claims: CredentialClaims, group: MetaGroupId) -> VerifiedCredential {
-        VerifiedCredential { claims, group }
+    pub(crate) fn new(
+        claims: CredentialClaims,
+        group: MetaGroupId,
+        signer: SignerId,
+    ) -> VerifiedCredential {
+        VerifiedCredential {
+            claims,
+            group,
+            signer,
+        }
     }
 
     /// The account.
@@ -259,6 +268,15 @@ impl VerifiedCredential {
     /// The epoch of the credential key that signed it (S9g refuses a revoked epoch).
     pub fn key_epoch(&self) -> KeyEpoch {
         self.claims.key_epoch
+    }
+
+    /// The key that signed it. An identity key of the group vouches for this key, and that alone does not make
+    /// it the key that the group uses: a server that was taken out remembers the identity key, and vouches with
+    /// it for a key that nobody else knows. The registry has the group's own key for each number.
+    ///
+    /// Caller: the connection handler, for `azlin_registry::keys::credential_key_standing`.
+    pub fn signer(&self) -> SignerId {
+        self.signer
     }
 
     /// The number of this credential. The row of a device knows it when the answer with it was lost.
@@ -307,6 +325,7 @@ impl fmt::Debug for VerifiedCredential {
         f.debug_struct("VerifiedCredential")
             .field("claims", &self.claims)
             .field("group", &self.group)
+            .field("signer", &self.signer)
             .finish()
     }
 }
@@ -416,7 +435,8 @@ pub fn verify_credential_with(
     let (claims, certified) = verify_chain_with(verifier, c, anchors, now, rules)?;
     check_placement(groups, &claims.account, certified)?;
     check_holder(&claims, shown)?;
-    Ok(VerifiedCredential::new(claims, certified))
+    let signer = c.cert.cred_pub.id();
+    Ok(VerifiedCredential::new(claims, certified, signer))
 }
 
 /// Everything `verify_credential` checks but the placement of the account and the holder: the clock, the

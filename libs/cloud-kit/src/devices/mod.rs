@@ -20,6 +20,9 @@
 //! | `new_ways.rs` | a new paper, and cards for three people |
 //! | `own_spaces.rs` | which spaces the person has, for a computer that has not heard of all |
 //! | `change.rs` | another computer comes in, or goes |
+//! | `people.rs` | inviting another person, and sharing a space with her |
+//! | `coming.rs` | somebody comes in who was invited |
+//! | `keep.rs` | new keys after somebody has gone, and the keys for whoever has come |
 //! | `sign_out.rs` | this computer goes, and deletes its keys |
 //! | `reads.rs` | the signed lists and the keys of a space, for its drive |
 //! | `requests.rs` | what came into the file requests of a space |
@@ -39,9 +42,11 @@
 //! that somebody shares with this person has no drive here. The records of a restored storage are not read here.
 
 mod change;
+mod coming;
 mod fault;
 mod folder;
 mod join;
+mod keep;
 mod link_drive;
 mod link_visit;
 mod links;
@@ -51,6 +56,7 @@ mod mail_server;
 mod names;
 mod new_ways;
 mod own_spaces;
+mod people;
 mod reads;
 mod requests;
 mod send_back;
@@ -62,26 +68,33 @@ mod voice;
 mod way_back;
 mod words;
 
-pub use azlin_client::enroll::{Cards, NoCards, NoPaper, Paper, SeenCode, Vouched, Whom};
-pub use azlin_client::first::{AccountAddress, AzlinText, StorageAddress, Way};
+pub use azlin_client::enroll::{
+    Cards, Compared, GivenRole, Invitation, InvitationStands, InvitedAs, Needs, NoCards, NoPaper,
+    Paper, PersonStands, SeenAnswer, SeenCode, Sooner, Vouched, Whom,
+};
+pub use azlin_client::first::{AccountAddress, AzlinText, PersonAddress, StorageAddress, Way};
 pub use azlin_client::new_keys::names::{BadName, EntryNames, Name, Names};
 pub use azlin_client::proof::{OrderedBy, Out};
+pub use azlin_client::signed_in::{RightStands, SharedAs, SharedWith};
 pub use azlin_seams::AccountKind;
-pub use azlin_teamlog::Wipe;
+pub use azlin_teamlog::{Role, Wipe};
 pub use azlin_wire::ids::Voucher;
-pub use change::Listed;
-pub use fault::{Fault, NotByPaper};
+pub use change::{FilesThere, Listed, NewKey, TakenOut};
+pub use coming::{CameIn, PersonComing};
+pub use fault::{Fault, NotByInvitation, NotByPaper};
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
 pub use join::{Joining, Shown};
+pub use keep::{KeysNow, NextKeyBy, SpaceKeyNow};
 pub use link_drive::LinkDrive;
 pub use link_visit::{Does, LinkVisit, NoFile};
 pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
 pub use mail_server::{MailServer, RequestIs};
 pub use names::Called;
 pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
+pub use people::{AnswerSeen, Colleague, ColleagueStands, Decided, Invited, Invitee, NameIs};
 pub use requests::{Came, SpaceRequests};
 pub use send_back::NotSent;
-pub use sign_out::{sign_out, SignedOut, StillOnTheWay};
+pub use sign_out::{sign_out, IfClosed, SignedOut, StillOnTheWay};
 pub use sign_up::SignUp;
 pub use space_change::NotChanged;
 pub use this_device::{HowNew, SpaceSeen, ThisDevice};

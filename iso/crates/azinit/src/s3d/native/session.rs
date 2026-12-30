@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use azlin_creds::{Holder, VerifiedCredential};
 use azlin_known::Read;
+use azlin_orders::server::{kernel, Moment};
 use azlin_regbase::{ClientVersion, Exporter, Features, Place};
 use azlin_wire::ids::MapMark;
 use azlin_wire::limits::HELLO_BODY_MOST;
@@ -55,6 +56,8 @@ impl Holds {
 /// What the node remembers of one connection.
 pub struct Guest {
     link: Link,
+    /// When the connection began. A yes of the operator to a new firewall counts only over one that began after the change.
+    began: Read<Moment>,
     /// The version of the program at the other end, as it said it in `hello`.
     client: Mutex<Option<ClientVersion>>,
     session: Mutex<Option<Arc<Session>>>,
@@ -65,6 +68,7 @@ impl Guest {
     pub fn new(link: Link) -> Guest {
         Guest {
             link,
+            began: kernel::now(),
             client: Mutex::new(None),
             session: Mutex::new(None),
         }
@@ -80,6 +84,11 @@ impl Guest {
     #[must_use]
     pub const fn exporter(&self) -> Exporter {
         Exporter::from_bytes(self.link.exporter)
+    }
+
+    #[must_use]
+    pub const fn began(&self) -> Read<Moment> {
+        self.began
     }
 
     /// The network that the connection comes from.

@@ -708,6 +708,7 @@ pub(crate) fn what_ends(op: &Op, me: &Me) -> Option<Ended> {
         | Op::MemberInvite { .. }
         | Op::MemberJoin { .. }
         | Op::MemberRole { .. }
+        | Op::MemberResume { .. }
         | Op::MemberManaged { .. }
         | Op::MemberRekey { .. }
         | Op::GroupCreate { .. }

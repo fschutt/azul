@@ -181,7 +181,9 @@ pub(crate) fn read(text: &str) -> Result<Lines, KitError> {
 
 /// What one line of the sheet is, when somebody types it in by itself.
 pub(crate) enum Line {
-    /// The first one, or an empty one: it says no part.
+    /// It says no part.
+    Empty,
+    /// The first one.
     Head,
     Of(Part),
     /// The last one, with the digits over all the others.
@@ -195,7 +197,7 @@ pub(crate) enum Line {
 pub(crate) fn line(text: &str) -> Result<Line, KitError> {
     let mut words = text.split_whitespace();
     let Some(first) = words.next() else {
-        return Ok(Line::Head);
+        return Ok(Line::Empty);
     };
     if first.eq_ignore_ascii_case(HEAD) {
         return Ok(Line::Head);

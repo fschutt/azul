@@ -11,19 +11,23 @@
 //! A deleted file stays for at least 14 days, or for as long as the space keeps its history. After that it is gone, here and in every copy that
 //! this server can reach.
 
+use std::future::Future;
+
 use azlin_registry::dispatch::sync::restore::MapKeys;
 use azlin_registry::dispatch::sync::{
     GivenOrder, NoSync, OrderDone, OrderSays, OrderWay, RestoreAsOf as SetBack, SyncCmd, SyncReply,
 };
+use azlin_seams::Span;
 use azlin_wire::bad::Bad;
 use azlin_wire::head::Header;
 use azlin_wire::ids::ObjectName;
 use azlin_wire::values::{List, WhyNotKnown};
 use azlin_wire::verbs::{
     Healths, ObjectHealth, ObjectRestore, ObjectRestoreAnswer, ObjectVerify, ObjectVerifyAnswer,
-    ObjectVerifyBody, Record, RestoreAsOf, SignedRestore,
+    ObjectVerifyBody, Record, RestoreAsOf, RestoreAsOfAnswer, SignedRestore,
 };
 use futures::stream::{self, StreamExt};
+use tokio::time::Instant;
 
 use super::allowed::orders::other_reply;
 use super::allowed::{may, About, Allowed, Asked};
@@ -79,6 +83,9 @@ pub(super) async fn object_restore<S: Store>(
 /// Sets the files of a space back to those of a former head, by the word of the operator. Or it takes one more signature for a restore that is known.
 ///
 /// The signatures are looked at here first, so a forged paper costs the group no order. Then every server of the group looks at them again.
+///
+/// One order looks at 500 objects of the space, so a large space needs many. This sends them one after the other, and half of the time that the client
+/// waits is for them. Is the restore not at its end by then, the client hears "ask again in a second", and with the same record it goes on where it was.
 pub(super) async fn restore_as_of<S: Store>(
     allowed: Allowed<S, may::Service>,
     ask: RestoreAsOf,
@@ -101,9 +108,29 @@ pub(super) async fn restore_as_of<S: Store>(
         ask,
         record,
     });
-    match allowed.order(order).await? {
-        SyncReply::Restored(answer) => Reply::header(answer),
-        other => Err(other_reply(&other)),
+    let end = Instant::now() + allowed.rules().answer / 2;
+    let answer = to_its_end(end, || allowed.order(order.clone())).await?;
+    Reply::header(answer)
+}
+
+/// Asks the group again until it says what came of the restore, and no longer than to `end`.
+async fn to_its_end<Said>(
+    end: Instant,
+    mut ask: impl FnMut() -> Said,
+) -> Result<RestoreAsOfAnswer, Refused>
+where
+    Said: Future<Output = Result<SyncReply, Refused>>,
+{
+    loop {
+        match ask().await? {
+            SyncReply::Restored(answer) => return Ok(answer),
+            SyncReply::GoesOn if Instant::now() < end => {}
+            SyncReply::GoesOn => {
+                let wait = Span::secs(1);
+                return Err(NoSync::BeingSetBack { wait }.into());
+            }
+            other => return Err(other_reply(&other)),
+        }
     }
 }
 
@@ -122,8 +149,12 @@ pub(super) async fn object_verify<S: Store>(
     let ObjectVerifyBody { names } = reply::read(body, ObjectVerifyBody::MOST).await?;
     // half of the time: the whole answer has to be out before the client gives up
     let end = End::after(allowed.rules().answer / 2);
-    let healths = stream::iter(names.as_slice())
-        .map(|name| end.or(NO_ANSWER, health(&allowed, name)))
+    // None of these begins before the stream asks for it. They stand in a list because the compiler cannot see that a stream with a closure over
+    // borrowed names may move to another thread.
+    let looks = names.as_slice().iter();
+    let looks = looks.map(|name| end.or(NO_ANSWER, health(&allowed, name)));
+    let looks: Vec<_> = looks.collect();
+    let healths = stream::iter(looks)
         .buffered(AT_A_TIME)
         .collect::<Vec<ObjectHealth>>()
         .await;

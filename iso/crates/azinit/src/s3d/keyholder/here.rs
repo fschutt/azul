@@ -310,6 +310,24 @@ impl Keys {
         .await
     }
 
+    /// Runs `ask` with rows of one state of the database, and with the numbers of the keys after a look at them and at the map.
+    pub(super) async fn with_numbers<T: Send + 'static>(
+        &self,
+        ask: impl FnOnce(&dyn RegistryRead, &Pinned) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, NoStep> {
+        self.with_rows(
+            move |held, view| match held.pinned(&KeyRows::read(&view, GROUP)?) {
+                Ok(pins) => ask(view, &pins).map(Ok),
+                Err(why) => Ok(Err(why)),
+            },
+        )
+        .await
+    }
+
+    pub(super) fn maps(&self) -> &Arc<MapState> {
+        &self.held.maps
+    }
+
     /// Writes the numbers of the keys once more where that failed before ([`Pins::catch_up`]).
     pub async fn catch_up(&self) {
         let held = self.held.clone();

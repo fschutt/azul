@@ -497,6 +497,8 @@ pub const STAMPS: &[Stamp] = &[
     s("database_lists", "made_at", Stamper::Operator, &[], None),
     s("key_ends", "made_at", Stamper::Operator, &[], None),
     s("account_orders", "made_at", Stamper::Operator, &[], None),
+    s("moved_databases", "closed_at", Stamper::Operator, &[], None),
+    s("moved_databases", "copied_at", Stamper::Operator, &[], None),
     s("node_inventory", "reported_at", Stamper::Node, &[], None),
     s("burnin_records", "started_at", Stamper::Node, &[], None),
     s("burnin_records", "finished_at", Stamper::Node, &[], None),

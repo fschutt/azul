@@ -2981,6 +2981,13 @@ pub enum MapCmd {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
     },
+    /// Set where somebody pays: the name of the site, e.g. `azctl map pay-at pay.example.com`, or `nobody`.
+    PayAt {
+        #[command(flatten)]
+        args: map::PayAtArgs,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
     /// Set whom the servers ask for the time: `program` is the list that comes with the release, `these` takes a file with your own.
     TimeServers {
         #[command(flatten)]
@@ -4937,7 +4944,8 @@ async fn run(
             cmd: DbCmd::Move { args },
         } => {
             let e = env_of(&cfg, &env)?;
-            let ctl = ctl_for(&cfg, &e).await?;
+            // not `ctl_for`, which refuses on a computer that does not know the address after a move: this command finds it
+            let ctl = Ctl::connect(&cfg, &e)?;
             let mut cfg = cfg.clone();
             let (cluster, db) = (&args.cluster, args.database);
             let a = dbmove::move_database(&mut cfg, &ctl, cluster, db, yes, args.dry_run).await?;
@@ -8670,6 +8678,15 @@ async fn run(
                     out::emit(
                         &serde_json::json!({ "sign_up": d.map.sign_up, "draft_epoch": d.map.epoch }),
                         |_| format!("draft sign-up: {}\n", map::sign_up_words(&d.map.sign_up)),
+                    )?;
+                }
+                MapCmd::PayAt { args, cluster } => {
+                    let (mut d, _) = map::draft(&ctl, &e, &cluster).await?;
+                    map::set_pay_at(&mut d.map, args.read())?;
+                    map::save_draft(&e, &d)?;
+                    out::emit(
+                        &serde_json::json!({ "pay_at": d.map.pay_at, "draft_epoch": d.map.epoch }),
+                        |_| format!("draft site for paying: {}\n", map::pay_at_words(&d.map.pay_at)),
                     )?;
                 }
                 MapCmd::TimeServers { args, cluster } => {
