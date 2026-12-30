@@ -155,6 +155,28 @@ impl NewAccount {
         })
     }
 
+    /// The same account, beginning with the usual rules for an account of `kind`. Its number, its keys, its paper and the sealed
+    /// names stay as they are, because none of them is made from the rules.
+    ///
+    /// Example: Anna opens an account for herself and prints the paper. Then she uses the invitation of her company, and that is one for a team.
+    /// The servers refuse her first entry, because the rules of a private person are softer than those of a team, and they say which kind it has to
+    /// be. The app sends the same account with the rules of a team, and the paper in her drawer still opens it.
+    ///
+    /// The kind comes from a server, and a server may lie. When it names a kind with softer rules than the one that the person has chosen,
+    /// the app asks her before it calls this. Otherwise one server could make the account of a company one in which nobody writes down who did
+    /// what.
+    ///
+    /// The app keeps the changed account on the disk ([`NewAccount::to_secret_bytes`]) before it sends it, as it did with the first one.
+    /// When the servers have an earlier first entry after all, they refuse this one, as in [`NewAccount::first_change_at`].
+    #[must_use]
+    pub fn with_rules_of(mut self, kind: AccountKind) -> NewAccount {
+        // The first entry of an account is always this one, and no other order has these rules.
+        if let Op::Genesis { policy, .. } = &mut self.genesis {
+            *policy = Rules::defaults(kind);
+        }
+        self
+    }
+
     #[must_use]
     pub const fn account(&self) -> AccountId {
         self.account

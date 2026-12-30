@@ -438,6 +438,11 @@ async fn visits<S: Store, A: Answer>(
         Visited::NotThere => Err(Refused::Missing(Missing::Link)),
         Visited::Slower { seconds } => Err(Refused::TooFast { seconds }),
         Visited::NotNow => Err(Refused::NotNow),
+        // these are for a server that has sent something
+        said @ (Visited::GoesOn | Visited::Later { .. } | Visited::NoMore) => {
+            log::error!(target: "azlin::native", "azlin/1: the leader gave the answer to another question than {}: {said:?}", verb.name());
+            Err(Refused::NotReadable)
+        }
     }
 }
 
