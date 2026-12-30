@@ -275,6 +275,11 @@ pub fn command(store: &Store, args: &[&str]) -> Result<(), String> {
     if !printing {
         return Err("the lines are for you to run: `azci native setup --print` shows them".to_string());
     }
+    if cfg!(target_os = "macos") {
+        // the Mac needs a user for the jobs, and azci stays with the person
+        crate::say(&crate::mac_user::setup_here()?);
+        return Ok(());
+    }
     crate::say(&here(store, &user));
     Ok(())
 }

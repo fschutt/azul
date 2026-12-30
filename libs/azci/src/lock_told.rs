@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    lock_cases::{missing, Act, Case, Kind, Lane, Tried, Up, Wall, CASES},
+    lock_cases::{missing, Act, Case, Kind, Tried, Up, Wall, CASES},
     lock_tries, lock_try,
 };
 
@@ -48,7 +48,12 @@ fn one(root: &Path, wall: Wall) -> Up {
     match wall {
         // a native job runs outside of the engine
         Wall::Engine => Up::NotOffered,
-        Wall::Box => lock_try::key().map_or(Up::Untried, |now| lock_tries::up(root, wall, &now, &lock_try::wanted(Lane::LinuxBox))),
+        Wall::Box => lock_try::key().map_or(Up::Untried, |now| lock_tries::up(root, wall, &now, &lock_try::wanted_here())),
+        Wall::Account if cfg!(target_os = "macos") => match crate::mac_box::gaps_here() {
+            Ok(gaps) if gaps.iter().any(|gap| matches!(gap, crate::mac_box::Gap::NoUser(_))) => Up::NotOffered,
+            Ok(_) => Up::Stands,
+            Err(_) => Up::NotOffered,
+        },
         Wall::Account => account(&crate::native_setup::credentials_here(), &groups()),
         // azci does not test the virtual machine itself yet, so the most it can say is "untested"
         Wall::VirtualMachine if Path::new("/dev/kvm").exists() => Up::Untried,
@@ -111,7 +116,7 @@ fn words(wall: Wall, up: Up) -> Option<&'static str> {
 pub fn faults(root: &Path) -> Vec<Case> {
     let Ok(Some(trial)) = lock_tries::read(root, Wall::Box) else { return Vec::new() };
     let out = |act: &Act| trial.acts.get(act) == Some(&Tried::GotOut);
-    CASES.into_iter().filter(|case| case.acts(Lane::LinuxBox.system()).iter().any(out)).collect()
+    CASES.into_iter().filter(|case| case.acts(lock_try::lane_here().system()).iter().any(out)).collect()
 }
 
 #[cfg(test)]
