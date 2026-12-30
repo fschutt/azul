@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::{
     samples_test::{chunk, entry, id, index, live, pack, space},
-    ChunkIndex, MergeReport, NotMerged, PackIs, PackState,
+    ChunkIndex, FalsePlace, MergeReport, NotMerged, PackIs, PackState,
 };
 use crate::ids::PackId;
 
@@ -27,7 +27,15 @@ fn adds(index: &mut ChunkIndex, at: u64, number: u16) {
     index.write_entry(entry(at), &new, &none, &none).unwrap();
 }
 
-const WAYS: [Goes; 7] = [
+fn finds_a_false_place(index: &mut ChunkIndex, at: u64) {
+    let place = FalsePlace {
+        chunk: chunk(40),
+        pack: id(2),
+    };
+    assert_eq!(index.note_false([place], entry(at)), [place]);
+}
+
+const WAYS: [Goes; 8] = [
     |_| {},
     |index| takes_out(index, 6, &[1]),
     |index| {
@@ -46,6 +54,8 @@ const WAYS: [Goes; 7] = [
         takes_out(index, 9, &[2, 3]);
         deletes(index, 10, &[3]);
     },
+    // A device has read pack 2 and has not found chunk 40 in it.
+    |index| finds_a_false_place(index, 6),
 ];
 
 fn before() -> ChunkIndex {
@@ -86,6 +96,18 @@ fn an_old_copy_does_not_bring_a_pack_back() {
         assert!(matches!(both.pack(&id(1)), PackIs::Retired { at, .. } if at == entry(90)));
         assert_eq!(both.place(&chunk(1)), None);
         assert_eq!(report.added, 0);
+    }
+}
+
+/// One device that has looked is enough: the other side does not bring the place back.
+#[test]
+fn a_false_place_stays_false() {
+    let looked = after(|index| finds_a_false_place(index, 6));
+    let is_there = |index: &ChunkIndex| index.places(&chunk(40)).any(|place| place.pack == id(2));
+    assert!(is_there(&before()));
+    for both in [merged(&looked, &before()), merged(&before(), &looked)] {
+        assert!(!is_there(&both));
+        assert_eq!(both.places(&chunk(40)).count(), 2);
     }
 }
 

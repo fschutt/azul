@@ -162,6 +162,25 @@ pub(super) struct Row {
 pub(super) struct Lies {
     pub(super) offset: PackOffset,
     pub(super) len: ChunkLen,
+    pub(super) named: Named,
+}
+
+/// Whether a pack has the chunk that its list names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Named {
+    /// As far as anybody knows.
+    AsSaid,
+    /// A device has read the pack, and there was something else at this place.
+    Falsely,
+}
+
+/// A place at which a pack does not have the chunk that its list names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FalsePlace {
+    /// The chunk.
+    pub chunk: ChunkId,
+    /// The pack.
+    pub pack: PackId,
 }
 
 /// The index of one space.
@@ -232,6 +251,16 @@ impl ChunkIndex {
         })
     }
 
+    /// Every place of a chunk in a pack that the files use, the one of [`ChunkIndex::place`] first.
+    ///
+    /// Almost always it is one. When the bytes there do not open, the next one may.
+    pub fn places(&self, id: &ChunkId) -> impl Iterator<Item = ChunkLoc> + '_ {
+        self.copies(id).filter_map(|(place, state)| match state {
+            PackState::Live => Some(place),
+            PackState::Retired { .. } => None,
+        })
+    }
+
     /// Where the content of a piece of a file is now.
     ///
     /// The piece names a pack itself, the one of the day when the file was saved. That pack may have been
@@ -242,14 +271,17 @@ impl ChunkIndex {
         self.place(&piece.id())
     }
 
-    /// Every place of a chunk, in the order of the packs.
+    /// Every place of a chunk, in the order of the packs. A place that is known to be false is none.
     pub(crate) fn copies(&self, id: &ChunkId) -> impl Iterator<Item = (ChunkLoc, PackState)> + '_ {
         let from = (*id, PackId::from_bytes([0; PackId::LEN]));
         let to = (*id, PackId::from_bytes([0xff; PackId::LEN]));
         self.chunks
             .range(from..=to)
             .filter_map(move |((_, pack), lies)| {
-                let row = self.packs.get(pack)?;
+                let row = match lies.named {
+                    Named::AsSaid => self.packs.get(pack)?,
+                    Named::Falsely => return None,
+                };
                 let place = ChunkLoc {
                     pack: *pack,
                     offset: lies.offset,
@@ -368,6 +400,7 @@ impl ChunkIndex {
             let lies = Lies {
                 offset: line.offset,
                 len: line.length,
+                named: Named::AsSaid,
             };
             self.chunks.insert((line.id, pack.id), lies);
         }
@@ -462,6 +495,43 @@ impl ChunkIndex {
     pub(super) fn forget(&mut self, up_to: EntryAt) {
         self.gone.retain(|_, at| *at > up_to);
         self.forgotten = self.forgotten.max(Some(up_to));
+    }
+
+    /// Notes with the entry `at` which places are false, and returns those that were not noted before. The
+    /// caller makes sure that each of these chunks has a place that is right.
+    ///
+    /// A note stays until the pack is gone. From now on no file is read from there, and a cleaning does not take
+    /// the place for a second copy.
+    pub(crate) fn note_false(
+        &mut self,
+        places: impl IntoIterator<Item = FalsePlace>,
+        at: EntryAt,
+    ) -> Vec<FalsePlace> {
+        let mut new = Vec::new();
+        for place in places {
+            match self.chunks.get_mut(&(place.chunk, place.pack)) {
+                Some(lies) if lies.named == Named::AsSaid => {
+                    lies.named = Named::Falsely;
+                    new.push(place);
+                }
+                Some(_) | None => {}
+            }
+        }
+        if !new.is_empty() {
+            self.at = Some(at);
+        }
+        new
+    }
+
+    /// The places that are known to be false.
+    pub(super) fn false_places(&self) -> impl Iterator<Item = FalsePlace> + '_ {
+        self.chunks
+            .iter()
+            .filter(|(_, lies)| lies.named == Named::Falsely)
+            .map(|((chunk, pack), _)| FalsePlace {
+                chunk: *chunk,
+                pack: *pack,
+            })
     }
 
     /// Makes this the index that the entry `at` writes: with the packs of `add`, without those of `retire`,
