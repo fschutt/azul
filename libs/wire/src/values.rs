@@ -278,10 +278,6 @@ carried! {
     TeamEntryBytes = TEAM_ENTRY_MOST;
     /// The names and mail addresses of an entry in the team log, sealed with a key that only the members have.
     SealedNames = NAMES_SEALED_MOST;
-    /// Where a device answers other devices of the same people directly: which device, its address, until when (at most an hour ahead), and its
-    /// signatures, as `azlin_regbase` writes them under `azlin-peer-v1`. So a server cannot say that Anna's phone is at the server's own address.
-    /// Whoever reads it also looks whether the device is still in the team log.
-    PeerAddress = PEER_ADDRESS_MOST;
     /// One row of the tree over an account: a member, a device or a group, as they are after the newest entry of the team log. `azlin_teamlog`
     /// writes and reads it.
     TeamStateRow = TEAM_STATE_ROW_MOST;

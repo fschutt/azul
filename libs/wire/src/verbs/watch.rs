@@ -19,10 +19,10 @@ use crate::{
     bad::Bad,
     body::BodyLength,
     head::Header,
-    ids::{Fingerprint, HeadNumber, ObjectName, RequestId},
+    ids::{Fingerprint, HeadNumber, ObjectName, PeerAddress, RequestId},
     limits::{GROUPS_MOST, RANGES_MOST, WATCHED_MOST, WRITTEN_MOST},
     question::{Answer, Ask},
-    values::{Amount, List, PeerAddress, Seconds},
+    values::{Amount, List, Seconds},
 };
 
 header! {

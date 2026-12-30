@@ -1,5 +1,5 @@
-//! Credential v2: the claims, the certificate of the key that signed them, and the signature
-//! (planning/architecture.md section 5.11 "Credential v2 (`azlin-credential-v2`, signed by the metadata
+//! Credential v3: the claims, the certificate of the key that signed them, and the signature
+//! (planning/architecture.md section 5.11 "Credential (`azlin-credential-v3`, signed by the metadata
 //! group's credential key)"; section 2.4 "Credentials are verifiable on every node").
 //!
 //! A [`Credential`] keeps the EXACT bytes its signature covers (the payload). A reader that does not know
@@ -32,7 +32,7 @@ use azlin_cbor::{decode, IntMap, IntMapBuilder};
 use azlin_regbase::{
     document_verifier, verify_hello_proof, AccountId, AnchorSet, CredentialNonce, DeviceId,
     Exporter, FamilyId, HardwareKey, HelloFrom, HelloProof, KeyEpoch, LeaderTime, MemberId,
-    MetaGroupId, PolicyEpoch, ProofError, SignatureSet,
+    MetaGroupId, Place, PolicyEpoch, ProofError, SignatureSet,
 };
 use azlin_seams::SignatureVerifier;
 
@@ -284,6 +284,14 @@ impl VerifiedCredential {
         self.claims.hardware.as_ref()
     }
 
+    /// The newest entry of the team log when the credential was given out. A server whose copy of the log
+    /// ends before it, or has another history, does not decide with that copy: it says that it is behind.
+    ///
+    /// Caller: the connection handler, before it asks the registry for the rights.
+    pub fn place(&self) -> Place {
+        self.claims.place
+    }
+
     /// The metadata group whose identity key certified the credential key, and, because
     /// `verify_credential` checked it against the verifier's `AccountGroups`, the group the account
     /// lives on (drift row X-DELTA-W1S9E-3: a voter of another group is `GroupMismatch`).
@@ -331,8 +339,10 @@ fn check_holder(claims: &CredentialClaims, shown: &Shown<'_>) -> Result<(), Cred
         (Holder::Key(_), None) => return Err(CredError::Proof(ProofError::Missing)),
         (Holder::Key(named), Some(proof)) => (named, proof),
     };
+    let recovering = claims.scopes.as_ref().is_some_and(Scopes::names_recovery);
     let from = match claims.device {
         Some(device) => HelloFrom::Device(device),
+        None if recovering => HelloFrom::Recovery(claims.member),
         None => HelloFrom::App(claims.member),
     };
     verify_hello_proof(

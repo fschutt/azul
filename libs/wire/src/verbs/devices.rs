@@ -9,13 +9,13 @@ use azlin_regbase::{AccountId, DeviceId, LeaderTime, MemberId};
 use crate::{
     body::BodyLength,
     head::Header,
-    ids::ChipPublic,
+    ids::{ChipPublic, PeerAddress},
     limits::{
         DOCUMENT_MOST, EVIDENCE_PIECES_MOST, PUSH_TOKEN_MOST, REFRESH_ANSWER_MOST,
         STRANGER_BODY_MOST,
     },
     question::{Answer, Ask},
-    values::{DeviceKeys, EvidenceBytes, List, PeerAddress, SealedLabel, Setting, Signatures},
+    values::{DeviceKeys, EvidenceBytes, List, SealedLabel, Setting, Signatures},
     verbs::{
         chain::{EntryAdded, TeamChange},
         session::Hardware,

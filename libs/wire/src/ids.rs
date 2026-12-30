@@ -11,7 +11,7 @@ pub use azlin_cluster_map::{
 use azlin_content::{PackId, PackName};
 use azlin_links::{PublicLinkId, Slug, ID_BITS, SLUG_MAX_LEN, SLUG_MIN_LEN};
 use azlin_regbase::{
-    AccountId, DeviceId, FamilyId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, NotRead,
+    AccountId, DeviceId, FamilyId, LeaderTime, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, NotRead,
     RegionId, SignatureSet, SignerId, SpaceId, UserGroupId, Written,
 };
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, PolicyEpoch, RestoreEpoch};
@@ -397,8 +397,8 @@ impl Worth for Epoch {
 /// list, the end of a log, who signs beside the author.
 pub use azlin_regbase::{
     Again, CosignedBy, Cosigner, DropId, LogName, Named, NoName, ObjectClass, ObjectName,
-    PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature, Place, RecordNumber, RecordPlace,
-    RepositoryName, RequestId, Way,
+    PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature, PeerAddress, PeerId, Place,
+    RecordNumber, RecordPlace, RepositoryName, RequestId, Way,
 };
 
 fn not_read(why: NotRead, field: &'static str) -> Bad {
@@ -431,6 +431,7 @@ written! {
     RequestId: Kind::Exactly(16),
     DropId: Kind::Exactly(16),
     LogName: Kind::Exactly(16),
+    PeerId: Kind::Exactly(32),
     RecordNumber: Kind::Number {
         least: 1,
         most: u64::MAX,
@@ -489,5 +490,13 @@ written! {
     Cosigner: group! {
         1 by: CosignedBy,
         2 signatures: SignatureSet,
+    },
+    PeerId: Kind::Exactly(32),
+    // `until` is at most an hour ahead, and `PeerAddress::check` looks at it.
+    PeerAddress: group! {
+        1 device: DeviceId,
+        2 peer: PeerId,
+        3 until: LeaderTime,
+        4 signatures: SignatureSet,
     },
 }

@@ -4,13 +4,14 @@
 //!
 //! THE SIGNING RULE: every signature of a set is made over `domain || 0x00 || bytes` (azlin-keys'
 //! `signing_input`, never framed here a second time), and the bytes are the ONE canonical encoding of the structure,
-//! written and read with `azlin-cbor`. Five structures, five domains:
+//! written and read with `azlin-cbor`. Six structures, six domains:
 //!
 //! | domain | structure | signed by |
 //! |---|---|---|
-//! | [`CREDENTIAL_V2`] | the claims of a credential | the metadata group's credential key |
-//! | [`MEMBER_ASSERT_V1`] | the claims of a member assertion | the metadata group's credential key |
-//! | [`ENTITLEMENT_V2`] | the claims of an entitlement | the payments key |
+//! | [`CREDENTIAL_V3`] | the claims of a credential | the metadata group's credential key |
+//! | [`MEMBER_ASSERT_V2`] | the claims of a member assertion | the metadata group's credential key |
+//! | [`SHOWN_V1`] | a member assertion is shown to somebody | the holder of the assertion |
+//! | [`ENTITLEMENT_V3`] | the claims of an entitlement | the payments key |
 //! | [`CREDENTIAL_CERT_V1`] | the body of a certificate | the metadata group's identity key |
 //! | [`KEY_PROBE_V1`] | the probe of a new key of the metadata group | the new key itself |
 //!
@@ -28,19 +29,25 @@
 use core::fmt;
 
 use azlin_cbor::{encode, IntMap, IntMapBuilder, Limits, Value};
-use azlin_regbase::{signing_input, Domain, LeaderTime, SignatureSet, SignerId};
+use azlin_regbase::{signing_input, Domain, LeaderTime, Place, SignatureSet, SignerId, Written};
 
 use crate::error::{CanonicalError, WireError};
 use crate::order::SignFor;
 
-/// The domain of a credential's claims: `azlin-credential-v2` (planning/architecture.md section 2.5).
-pub const CREDENTIAL_V2: Domain = Domain::new("azlin-credential-v2");
+/// The domain of a credential's claims: `azlin-credential-v3`. Version 3 names the place in the team
+/// log at which the credential was given out.
+pub const CREDENTIAL_V3: Domain = Domain::new("azlin-credential-v3");
 
-/// The domain of a member assertion's claims: `azlin-member-assert-v1` (section 2.5).
-pub const MEMBER_ASSERT_V1: Domain = Domain::new("azlin-member-assert-v1");
+/// The domain of a member assertion's claims: `azlin-member-assert-v2`. Version 2 names the key of its
+/// holder and the place in the team log.
+pub const MEMBER_ASSERT_V2: Domain = Domain::new("azlin-member-assert-v2");
 
-/// The domain of an entitlement's claims: `azlin-entitlement-v2` (section 2.5).
-pub const ENTITLEMENT_V2: Domain = Domain::new("azlin-entitlement-v2");
+/// The domain of the signature with which a holder shows a member assertion: `azlin-shown-v1`.
+pub const SHOWN_V1: Domain = Domain::new("azlin-shown-v1");
+
+/// The domain of an entitlement's claims: `azlin-entitlement-v3`. Version 3 can be made out for whoever
+/// shows a secret first.
+pub const ENTITLEMENT_V3: Domain = Domain::new("azlin-entitlement-v3");
 
 /// The domain of a certificate's body: `azlin-credential-cert-v1` (section 2.5).
 pub const CREDENTIAL_CERT_V1: Domain = Domain::new("azlin-credential-cert-v1");
@@ -49,14 +56,15 @@ pub const CREDENTIAL_CERT_V1: Domain = Domain::new("azlin-credential-cert-v1");
 /// never a certificate or a credential.
 pub const KEY_PROBE_V1: Domain = Domain::new("azlin-key-probe-v1");
 
-/// The five signature domains this crate defines. It defines no other.
+/// The six signature domains this crate defines. It defines no other.
 ///
 /// Caller: the test that runs `Domain::is_wellformed` over the list and checks it has no duplicate;
 /// INT-WIRE (the comparison with azlin-contract's `SIGNED_DOMAINS`).
 pub const ALL_DOMAINS: &[Domain] = &[
-    CREDENTIAL_V2,
-    MEMBER_ASSERT_V1,
-    ENTITLEMENT_V2,
+    CREDENTIAL_V3,
+    MEMBER_ASSERT_V2,
+    SHOWN_V1,
+    ENTITLEMENT_V3,
     CREDENTIAL_CERT_V1,
     KEY_PROBE_V1,
 ];
@@ -81,7 +89,7 @@ pub trait Canonical {
 /// and every verifying site asks it, so the two sides can never disagree.
 pub(crate) fn domain_of<T: Canonical>() -> Domain {
     if azlin_seams::mutant!("creds_shared_domain") {
-        return CREDENTIAL_V2;
+        return CREDENTIAL_V3;
     }
     T::DOMAIN
 }
@@ -210,6 +218,12 @@ pub(crate) fn read_signer_id(map: &mut IntMap<'_>, key: u64) -> Result<SignerId,
     Ok(SignerId::from_bytes(
         map.req_bytes_n::<{ SignerId::LEN }>(key)?,
     ))
+}
+
+/// The place in the team log under `key`: the number of the entry, its hash, and the number of the last
+/// restore. A place with a missing part is refused.
+pub(crate) fn read_place(map: &mut IntMap<'_>, key: u64) -> Result<Place, WireError> {
+    Place::from_value(map.req_value(key)?).map_err(|_| WireError::Malformed)
 }
 
 /// An id of 16 bytes from a value of a list.

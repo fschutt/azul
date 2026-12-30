@@ -145,8 +145,6 @@ pub const PROOF_ROWS_MOST: u32 = 4;
 pub const TEAM_STATE_ROW_MOST: u32 = 16 * KIB;
 /// The hashes on the way from one device's number to the root of the signed time: a million may ask at once.
 pub const TIME_PATH_MOST: u32 = azlin_chain::TIME_PATH_MOST as u32;
-/// The signed address at which a device answers other devices of the same people.
-pub const PEER_ADDRESS_MOST: u32 = 8 * KIB;
 /// The other signers of one entry, and its passkeys.
 pub const COSIGNERS_MOST: u32 = 16;
 /// The sealed names of an entry of the team log.

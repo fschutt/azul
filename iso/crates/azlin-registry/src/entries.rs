@@ -12,10 +12,11 @@
 //! | row | table | key |
 //! |---|---|---|
 //! | [`EntryRow`] | `reg_log_entry` | account, log, number |
+//! | [`LogMark`] | `reg_log_mark` | account, log |
 
 use azlin_keys::ChainSeq;
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
-use azlin_seams::Hash48;
+use azlin_seams::{hash48, Hash48};
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::columns::{Column, ColumnKind, TimeKind};
@@ -31,6 +32,9 @@ pub const ENTRIES_PAGE_MOST: usize = 32;
 
 /// The domain of [`entries_digest`].
 const ENTRIES_DOMAIN: &str = "azlin-account-entries-v1";
+
+/// The domain of [`LogMark::run`].
+const RUN_DOMAIN: &str = "azlin-log-run-v1";
 
 /// Which signed log of an account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -133,20 +137,98 @@ impl Canon for EntryRow {
 
 /// The columns of `reg_log_entry`. The time is exact, not the start of a day: a removal that has to wait two days waits from this moment.
 pub const ENTRY_COLUMNS: &[Column] = &[
-    column("account_id", TimeKind::NotATime, ColumnKind::Id),
-    column("log", TimeKind::NotATime, ColumnKind::Id),
-    column("seq", TimeKind::NotATime, ColumnKind::Count),
-    column("time", TimeKind::Exact, ColumnKind::Time),
-    column("hash", TimeKind::NotATime, ColumnKind::Hash),
-    column("entry", TimeKind::NotATime, ColumnKind::Signed),
+    column(ENTRIES, "account_id", TimeKind::NotATime, ColumnKind::Id),
+    column(ENTRIES, "log", TimeKind::NotATime, ColumnKind::Id),
+    column(ENTRIES, "seq", TimeKind::NotATime, ColumnKind::Count),
+    column(ENTRIES, "time", TimeKind::Exact, ColumnKind::Time),
+    column(ENTRIES, "hash", TimeKind::NotATime, ColumnKind::Hash),
+    column(ENTRIES, "entry", TimeKind::NotATime, ColumnKind::Signed),
 ];
 
-const fn column(name: &'static str, time: TimeKind, holds: ColumnKind) -> Column {
+/// The columns of `reg_log_mark`. Both times are exact, like the one of an entry.
+pub const MARK_COLUMNS: &[Column] = &[
+    column(MARKS, "account_id", TimeKind::NotATime, ColumnKind::Id),
+    column(MARKS, "log", TimeKind::NotATime, ColumnKind::Id),
+    column(MARKS, "run", TimeKind::NotATime, ColumnKind::Hash),
+    column(MARKS, "settled", TimeKind::Exact, ColumnKind::Time),
+    column(MARKS, "due", TimeKind::Exact, ColumnKind::Time),
+];
+
+const ENTRIES: &str = "reg_log_entry";
+const MARKS: &str = "reg_log_mark";
+
+const fn column(
+    table: &'static str,
+    name: &'static str,
+    time: TimeKind,
+    holds: ColumnKind,
+) -> Column {
     Column {
-        table: "reg_log_entry",
+        table,
         name,
         time,
         holds,
+    }
+}
+
+/// How far the rows of the registry follow a log. Each log with an entry has one.
+///
+/// Example: a second owner is taken out on Friday, and that counts 48 hours later. The entry is in the log on Friday, `due` says Sunday, and
+/// the regular work of Sunday writes his row and moves `settled` on. A server that was off until Monday reads the same mark and does not
+/// write the row a second time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogMark {
+    pub account: AccountId,
+    pub log: LogOf,
+    /// The hash over all entries of the log and their times, one after the other. Two servers with the same value have worked out the same
+    /// state from the log, so a state that somebody kept in memory is found by it.
+    pub run: Hash48,
+    /// All that counts since a time up to this one is in the rows.
+    pub settled: LeaderTime,
+    /// The next time from which something counts that already stands in the log.
+    pub due: Option<LeaderTime>,
+}
+
+impl LogMark {
+    /// The mark of the log after `row`, which stands behind the entries of `before`. The caller says what is due next.
+    #[must_use]
+    pub fn after(before: Option<&LogMark>, row: &EntryRow, due: Option<LeaderTime>) -> LogMark {
+        let start = Hash48::from_bytes([0; 48]);
+        let run = before.map_or(&start, |mark| &mark.run);
+        LogMark {
+            account: row.account,
+            log: row.key.log,
+            run: hash48(
+                RUN_DOMAIN,
+                &[
+                    run.as_bytes(),
+                    row.hash.as_bytes(),
+                    &row.time.as_secs().to_be_bytes(),
+                ],
+            ),
+            settled: row.time,
+            due,
+        }
+    }
+}
+
+impl Canon for LogMark {
+    fn put(&self, w: &mut Writer) {
+        self.account.put(w);
+        self.log.put(w);
+        w.raw(self.run.as_bytes());
+        self.settled.put(w);
+        self.due.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<LogMark, CanonError> {
+        Ok(LogMark {
+            account: AccountId::get(r)?,
+            log: LogOf::get(r)?,
+            run: Hash48::from_bytes(r.array::<48>()?),
+            settled: LeaderTime::get(r)?,
+            due: Option::<LeaderTime>::get(r)?,
+        })
     }
 }
 
@@ -219,8 +301,8 @@ where
     Ok(())
 }
 
-/// The hash over all entries of an account, or nothing when it has none. Two servers of the metadata group compare it: a server that
-/// kept another signature under the same entry is found.
+/// The hash over all entries of an account and the marks of its logs, or nothing when it has none. Two servers of the metadata group
+/// compare it: a server that kept another signature under the same entry is found.
 ///
 /// It is not a part of [`account_digest`](crate::digest::account_digest), because the entries move to another group in parts of their own.
 ///
@@ -233,7 +315,7 @@ pub fn entries_digest<R: RegistryRead + ?Sized>(
 ) -> Result<Option<[u8; 32]>, StoreError> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(ENTRIES_DOMAIN.as_bytes());
-    let mut any = false;
+    let mut log: Option<LogOf> = None;
     let mut next = Some(EntryKey::first_of(LogOf::Team));
     while let Some(from) = next {
         let page = r.entries_page(account, &from, EntriesLimit::MAX)?;
@@ -244,7 +326,11 @@ pub fn entries_digest<R: RegistryRead + ?Sized>(
                 return Err(StoreError::Corrupt("a page of entries did not advance"));
             }
             last = Some(row.key);
-            any = true;
+            if let Some(before) = log.replace(row.key.log) {
+                if before != row.key.log {
+                    hash_mark(r, account, &before, &mut hasher)?;
+                }
+            }
             let mut w = Writer::new();
             row.put(&mut w);
             hasher.update(w.as_bytes());
@@ -255,5 +341,22 @@ pub fn entries_digest<R: RegistryRead + ?Sized>(
             None
         };
     }
-    Ok(any.then(|| *hasher.finalize().as_bytes()))
+    let Some(last) = log else {
+        return Ok(None);
+    };
+    hash_mark(r, account, &last, &mut hasher)?;
+    Ok(Some(*hasher.finalize().as_bytes()))
+}
+
+/// Adds the mark of a log behind its last entry.
+fn hash_mark<R: RegistryRead + ?Sized>(
+    r: &R,
+    account: &AccountId,
+    log: &LogOf,
+    hasher: &mut blake3::Hasher,
+) -> Result<(), StoreError> {
+    let mut w = Writer::new();
+    r.log_mark(account, log)?.put(&mut w);
+    hasher.update(w.as_bytes());
+    Ok(())
 }

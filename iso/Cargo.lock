@@ -643,12 +643,10 @@ dependencies = [
 name = "azlin-clusterkeys"
 version = "0.1.0"
 dependencies = [
- "azlin-keys",
+ "azlin-crypto",
  "azlin-proto",
- "azlin-regbase",
- "blake3",
- "ed25519-dalek 3.0.0",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -721,6 +719,10 @@ dependencies = [
  "x25519-dalek 2.0.1",
  "zeroize",
 ]
+
+[[package]]
+name = "azlin-directory"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-drr"
@@ -857,12 +859,10 @@ dependencies = [
 name = "azlin-metasafety"
 version = "0.1.0"
 dependencies = [
- "azlin-creds",
+ "azlin-crypto",
  "azlin-proto",
  "azlin-regbase",
  "azlin-registry",
- "blake3",
- "ed25519-dalek 3.0.0",
  "thiserror 2.0.21",
 ]
 
@@ -1075,12 +1075,19 @@ dependencies = [
 name = "azlin-registry"
 version = "0.1.0"
 dependencies = [
+ "azlin-chain",
  "azlin-contract",
  "azlin-creds",
  "azlin-keys",
+ "azlin-known",
+ "azlin-policy",
  "azlin-proto",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-space-log",
+ "azlin-spaces",
+ "azlin-teamlog",
+ "azlin-wire",
  "blake3",
  "subtle",
  "thiserror 2.0.21",
@@ -1115,6 +1122,24 @@ dependencies = [
  "azlin-known",
  "azlin-regbase",
  "azlin-seams",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-spaces"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-chain",
+ "azlin-crypto",
+ "azlin-keys",
+ "azlin-known",
+ "azlin-policy",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-space-log",
+ "azlin-teamlog",
+ "subtle",
  "thiserror 2.0.21",
 ]
 
@@ -1172,6 +1197,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-teamlog"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-chain",
+ "azlin-crypto",
+ "azlin-directory",
+ "azlin-merkle",
+ "azlin-policy",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-webauthn",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-testroom"
 version = "0.1.0"
 
@@ -1226,6 +1268,18 @@ name = "azlin-trust"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "azlin-webauthn"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-seams",
+ "base64 0.22.1",
+ "serde_json",
+ "subtle",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

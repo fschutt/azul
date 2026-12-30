@@ -683,6 +683,10 @@ impl Ask for ObjectList {
 
     fn check(&self) -> Result<(), Bad> {
         match &self.after {
+            // A pack with the records of a log has the name of a pack.
+            After::Name {
+                name: ObjectName::Pack { .. },
+            } if self.class == ObjectClass::Records => Ok(()),
             After::Name { name } if name.class() != self.class => {
                 Err(Bad::NotAllowed { field: "after" })
             }

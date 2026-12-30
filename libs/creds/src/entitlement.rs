@@ -1,8 +1,8 @@
-//! Entitlement v2: "`azlin-entitlement-v2`, signed by the payments key, submitted with `entitlement_put`:
+//! Entitlement v3: "`azlin-entitlement-v3`, signed by the payments key, submitted with `entitlement_put`:
 //! `account`, `kind`, `seats`, `quota_bytes`, `retention_days`, `features` (team, sso, lock, audit,
 //! residency_choice, escrow, requests...), `period_until`, `state`, `regions_allowed`, `issued_at`"
 //! (planning/architecture.md section 5.11; section 2.4: "Entitlements come in signed: the payments
-//! service ... submits `azlin-entitlement-v2` to the account's metadata group through the protocol. The
+//! service ... submits `azlin-entitlement-v3` to the account's metadata group through the protocol. The
 //! group verifies the payments key and applies it to `reg_account`").
 //!
 //! [`EntitlementClaims`] is the ONE canonical signed entitlement (COMMON-W1R R10): S13a's
@@ -10,6 +10,11 @@
 //! is a number that grows per account (the higher wins; DRIFT D-9). The payments service signs it
 //! (the group-signed `free` path is not built: X-D-11), a metadata group verifies it with the payments
 //! key's windows of the anchors.
+//!
+//! WHO MAY USE IT: an entitlement is made out for an account ([`EntitlementFor::Account`]). An invitation is
+//! made before the account exists, so it is made out for whoever shows a secret first
+//! ([`EntitlementFor::FirstWhoShows`]); it has the hash of the secret, and the metadata group writes the
+//! account beside it when it takes the first entry of the team log. It is good for one account.
 //!
 //! THE KEY WINDOW: "entitlements signed by the old key stay valid until they expire" (section 2.4, and
 //! COMMANDS2 `keys rotate payments`): the key's window is checked at the day the entitlement was ISSUED,
@@ -31,23 +36,24 @@
 use core::fmt;
 
 use azlin_cbor::{decode, IntMap, IntMapBuilder, Value};
-use azlin_keys::{Entropy, Span};
+use azlin_keys::{Entropy, Secret, Span};
 use azlin_regbase::{
     document_verifier, AccountId, AccountKind, AnchorSet, BoundError, DayStart, EntitlementState,
     Features, LeaderTime, RegionId, RegionSet, SignatureSet, SignerId, SignerPublic, SmallText,
+    Written,
 };
-use azlin_seams::{ByteCount, SignatureVerifier};
+use azlin_seams::{hash48, ByteCount, Hash48, SignatureVerifier};
 
 use crate::canon::{
     build, bytes_of, preimage_of, read_set, read_signer_id, read_u32, text_of, uint_of, write,
-    Canonical, Short, ENTITLEMENT_V2, OUTER_LIMITS, PAYLOAD_LIMITS,
+    Canonical, Short, ENTITLEMENT_V3, OUTER_LIMITS, PAYLOAD_LIMITS,
 };
 use crate::error::{CanonicalError, EntitlementError, WireError};
 use crate::order::{SignFor, SignOrder};
 use crate::signer::{sign_checked, SignFailure, Signer};
 
 /// The wire keys of an entitlement's claims.
-const E_ACCOUNT: u64 = 1;
+const E_WHOM: u64 = 1;
 const E_KIND: u64 = 2;
 const E_SEATS: u64 = 3;
 const E_QUOTA: u64 = 4;
@@ -72,7 +78,71 @@ pub const ISSUE_SKEW: Span = Span::secs(30);
 /// One day in seconds: a retention is a whole number of days on the wire.
 const DAY_SPAN: Span = Span::days(1);
 
-/// The claims of an entitlement v2.
+/// The numbers of the two cases of [`EntitlementFor`].
+const FOR_ACCOUNT: u64 = 1;
+const FOR_FIRST_WHO_SHOWS: u64 = 2;
+
+/// The name under which the secret of an invitation is hashed.
+const INVITATION: &str = "azlin-invitation-v1";
+
+/// Who may use an entitlement.
+///
+/// Caller: `EntitlementClaims`; the registry (the first entry of a team log), the payments service, AzCtl
+/// (an invitation).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntitlementFor {
+    /// This account.
+    Account(AccountId),
+    /// The first account that shows the secret with this hash. Whoever checks it writes down which account
+    /// it was, and gives it to no second one.
+    FirstWhoShows(Hash48),
+}
+
+impl EntitlementFor {
+    /// For whoever shows this secret first. The secret has 32 random bytes and stands in the invitation.
+    pub fn who_shows(secret: &Secret<32>) -> EntitlementFor {
+        EntitlementFor::FirstWhoShows(hash48(INVITATION, &[secret.expose().as_slice()]))
+    }
+
+    fn to_value(self) -> Value {
+        match self {
+            EntitlementFor::Account(account) => {
+                Value::Array(vec![uint_of(FOR_ACCOUNT), account.to_value()])
+            }
+            EntitlementFor::FirstWhoShows(hash) => {
+                Value::Array(vec![uint_of(FOR_FIRST_WHO_SHOWS), hash.to_value()])
+            }
+        }
+    }
+
+    fn from_value(value: &Value) -> Result<EntitlementFor, WireError> {
+        match value.as_array() {
+            Some([Value::Uint(FOR_ACCOUNT), account]) => AccountId::from_value(account)
+                .map(EntitlementFor::Account)
+                .map_err(|_| WireError::Malformed),
+            Some([Value::Uint(FOR_FIRST_WHO_SHOWS), hash]) => Hash48::from_value(hash)
+                .map(EntitlementFor::FirstWhoShows)
+                .map_err(|_| WireError::Malformed),
+            Some(_) | None => Err(WireError::Malformed),
+        }
+    }
+}
+
+/// The account or the hash as four bytes and `..`.
+impl fmt::Debug for EntitlementFor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EntitlementFor::Account(account) => {
+                write!(f, "Account({:?})", Short(account.as_bytes()))
+            }
+            EntitlementFor::FirstWhoShows(hash) => {
+                write!(f, "FirstWhoShows({:?})", Short(hash.as_bytes()))
+            }
+        }
+    }
+}
+
+/// The claims of an entitlement v3.
 ///
 /// Implements planning/architecture.md section 5.11 (the field list), COMMON-W1R R10 and DRIFT D-9
 /// (`version` and `state` are proposals).
@@ -81,8 +151,8 @@ const DAY_SPAN: Span = Span::days(1);
 /// S9d (the entitlement path reads the verified claims), S9i (`CredsEntitlementVerifier`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct EntitlementClaims {
-    /// The account.
-    pub account: AccountId,
+    /// Who may use it.
+    pub whom: EntitlementFor,
     /// The kind of account the entitlement is for.
     pub kind: AccountKind,
     /// How many seats (members) the account has.
@@ -106,11 +176,11 @@ pub struct EntitlementClaims {
     pub version: u64,
 }
 
-/// Prints the account as four bytes and `..`: never the whole id.
+/// Prints who may use it as four bytes and `..`: never the whole id.
 impl fmt::Debug for EntitlementClaims {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EntitlementClaims")
-            .field("account", &Short(self.account.as_bytes()))
+            .field("whom", &self.whom)
             .field("kind", &self.kind)
             .field("seats", &self.seats)
             .field("quota", &self.quota)
@@ -169,7 +239,7 @@ impl EntitlementClaims {
                 .collect(),
         );
         let mut b = IntMapBuilder::new()
-            .put(E_ACCOUNT, bytes_of(self.account.as_bytes()))
+            .put(E_WHOM, self.whom.to_value())
             .put(E_KIND, text_of(self.kind.as_str()))
             .put(E_SEATS, uint_of(u64::from(self.seats)))
             .put(E_QUOTA, uint_of(self.quota.get()))
@@ -194,7 +264,7 @@ impl EntitlementClaims {
     pub fn decode_payload(bytes: &[u8]) -> Result<EntitlementClaims, WireError> {
         let value = decode(bytes, &PAYLOAD_LIMITS)?;
         let mut map = IntMap::new(&value)?;
-        let account = AccountId::from_bytes(map.req_bytes_n::<16>(E_ACCOUNT)?);
+        let whom = EntitlementFor::from_value(map.req_value(E_WHOM)?)?;
         let kind = map
             .req_text(E_KIND)?
             .parse::<AccountKind>()
@@ -243,7 +313,7 @@ impl EntitlementClaims {
         let version = map.req_u64(E_VERSION)?;
         map.finish()?;
         Ok(EntitlementClaims {
-            account,
+            whom,
             kind,
             seats,
             quota,
@@ -265,7 +335,7 @@ fn day_start(number: u64, key: u64) -> Result<DayStart, WireError> {
 }
 
 impl Canonical for EntitlementClaims {
-    const DOMAIN: azlin_regbase::Domain = ENTITLEMENT_V2;
+    const DOMAIN: azlin_regbase::Domain = ENTITLEMENT_V3;
 
     fn canonical_bytes(&self) -> Result<Vec<u8>, CanonicalError> {
         write(&self.to_value()?, &PAYLOAD_LIMITS)
@@ -273,7 +343,7 @@ impl Canonical for EntitlementClaims {
 
     fn signs(&self) -> SignFor {
         SignFor::Entitlement {
-            account: self.account,
+            whom: self.whom,
             version: self.version,
         }
     }
@@ -375,7 +445,7 @@ impl SignedEntitlement {
 impl fmt::Debug for SignedEntitlement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignedEntitlement")
-            .field("account", &Short(self.claims.account.as_bytes()))
+            .field("whom", &self.claims.whom)
             .field("version", &self.claims.version)
             .field("key", &self.key)
             .field("payload_len", &self.payload.len())
@@ -434,9 +504,9 @@ impl VerifiedEntitlement {
         VerifiedEntitlement { claims, key }
     }
 
-    /// The account.
-    pub fn account(&self) -> AccountId {
-        self.claims.account
+    /// Who may use it.
+    pub fn whom(&self) -> EntitlementFor {
+        self.claims.whom
     }
 
     /// The kind of account.
@@ -504,7 +574,7 @@ impl VerifiedEntitlement {
 impl fmt::Debug for VerifiedEntitlement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VerifiedEntitlement")
-            .field("account", &Short(self.claims.account.as_bytes()))
+            .field("whom", &self.claims.whom)
             .field("version", &self.claims.version)
             .field("state", &self.claims.state)
             .field("key", &self.key)
@@ -522,7 +592,7 @@ impl From<SignFailure> for EntitlementError {
 }
 
 /// The entitlement of these claims, signed by the payments key behind `payments` under
-/// `azlin-entitlement-v2`; the signature is checked against the signer's own public key before the
+/// `azlin-entitlement-v3`; the signature is checked against the signer's own public key before the
 /// entitlement is returned. Refused: a retention that is not a whole number of days, claims that do not
 /// fit the codec's limits (`Malformed`), a holder that did not sign (`Sign`) or whose signature does not
 /// verify (`SignerFault`).

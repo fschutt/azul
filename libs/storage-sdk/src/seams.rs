@@ -2,7 +2,7 @@
 //! lives, the name of this device, how bytes reach the network, and a folder that stands in for
 //! the service. Nothing here is global: every client and every space holds its own copy.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{ffi::OsString, path::PathBuf, sync::Arc, time::Duration};
 
 use azcloud_kit::drive::TransportFactory;
 use azcloud_kit::secrets::FileSecrets;
@@ -14,9 +14,41 @@ use azul_storage::{
 
 use crate::net::{HostTransport, HttpSender};
 
-/// A server without a keyring names a file for the keys of its device here. Whoever runs the program
-/// chooses it: the keys are in the file as they are, and only this user reads it.
-const KEY_FILE_VAR: &str = "AZLIN_KEY_FILE";
+/// What whoever runs a program says about its places: where the data are and where the keys are. The host reads it once and hands
+/// it in ([`Seams::host`]). This library asks the environment for nothing, so two hosts in one process can have different places.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostSettings {
+    /// The data root the Azlin apps share. `None`: `Azlin` in `os_data_dir`, else in the working folder.
+    pub data: Option<PathBuf>,
+    /// The folder that the system has for the data of programs.
+    pub os_data_dir: Option<PathBuf>,
+    /// A file for the keys of this device, for a server without a keyring. The keys are in it as they are, and only this user
+    /// reads it. `None`: the keys go into the keyring of the system.
+    pub key_file: Option<PathBuf>,
+}
+
+impl HostSettings {
+    /// The variable that names the data root.
+    pub const DATA: &'static str = azul_appkit_config::data::DATA_VAR;
+    /// The variable that names the file for the keys.
+    pub const KEY_FILE: &'static str = "AZLIN_KEY_FILE";
+
+    /// The settings that `variable` has under these two names. A variable that is empty or blank counts as not set.
+    /// Example: `HostSettings::of(|name| std::env::var_os(name), os_data_dir)` in the program that takes the calls.
+    #[must_use]
+    pub fn of(variable: impl Fn(&str) -> Option<OsString>, os_data_dir: Option<PathBuf>) -> HostSettings {
+        let path = |name: &str| {
+            let value = variable(name)?;
+            match value.to_str().map(str::trim) {
+                Some("") => None,
+                Some(text) => Some(PathBuf::from(text)),
+                // A name of the disk that is no text is a path like any other.
+                None => Some(PathBuf::from(value)),
+            }
+        };
+        HostSettings { data: path(HostSettings::DATA), os_data_dir, key_file: path(HostSettings::KEY_FILE) }
+    }
+}
 
 /// The default wait between two passes of a started synced folder.
 pub const DEFAULT_POLL_MS: u64 = 15_000;
@@ -58,14 +90,17 @@ impl Seams {
         }
     }
 
-    /// Seams for a host that has no choice of its own: the sync state goes to `sync` in the data
-    /// root the Azlin apps share (`AZLIN_DATA`, else `Azlin` in `os_data_dir`, else in the working
-    /// folder). No network: the host adds its HTTP client with `with_http`.
+    /// Seams for a host that has no choice of its own: the sync state goes to `sync` in the data root of `settings`, and the keys
+    /// go into the file that `settings` name, else into `system`, the keyring of the system ([`Seams::with_system_keyring`]).
+    /// No network: the host adds its HTTP client with `with_http`.
     #[must_use]
-    pub fn host(os_data_dir: Option<PathBuf>) -> Seams {
-        let var = std::env::var(azul_appkit_config::data::DATA_VAR).ok();
-        let root = azul_appkit_config::data::data_root(None, var.as_deref(), os_data_dir);
-        Seams::new(root.join("sync"))
+    pub fn host(settings: HostSettings, system: impl KeyringStore + 'static) -> Seams {
+        let root = azul_appkit_config::data::data_root(settings.data.as_deref(), None, settings.os_data_dir);
+        let seams = Seams::new(root.join("sync"));
+        match settings.key_file {
+            Some(file) => seams.with_key_file(file),
+            None => seams.with_system_keyring(system),
+        }
     }
 
     /// The same seams with a keyring for the keys of this device.
@@ -81,16 +116,6 @@ impl Seams {
     pub fn with_system_keyring(self, system: impl KeyringStore + 'static) -> Seams {
         let locks = self.spaces_dir().join("locks");
         self.with_keyring(Arc::new(TakesTurns { system, locks }))
-    }
-
-    /// The same seams with the place the host has for keys: the file `AZLIN_KEY_FILE` names, else the
-    /// keyring of the system ([`Seams::with_system_keyring`]).
-    #[must_use]
-    pub fn with_host_keyring(self, system: impl KeyringStore + 'static) -> Seams {
-        match std::env::var_os(KEY_FILE_VAR).filter(|file| !file.is_empty()) {
-            Some(file) => self.with_key_file(file),
-            None => self.with_system_keyring(system),
-        }
     }
 
     /// The same seams with a file for the keys of this device, which only this user reads. For a server

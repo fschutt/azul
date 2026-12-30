@@ -17,14 +17,13 @@
 //! ITSELF ([`canonical_of`] checks the signature domain first) and refuses an entry any of whose typed
 //! fields differs from what the bytes say, with `Refusal::BadSignature` (class Signature: the signatures
 //! do not cover this entry). A [`Proposal`](crate::proposal::Proposal) therefore means: the signatures hold
-//! AND the typed fields are the signed fields. The decoder is the glue's: it parses the canonical bytes
-//! strictly with the engine's codec (azlin-cbor, S5's contract types); this crate never parses a
-//! preimage and never builds one.
+//! AND the typed fields are the signed fields. The decoder of production is
+//! [`EntryCodec`](crate::codec::EntryCodec), which takes one form of an entry and no other.
 //!
 //! WHAT IS SIGNED: the account, the position (`seq`, `prev`), the signer's own claim `at` (the
 //! leader's stamp decides, and `at` may not lie ahead of it), the restore `epoch`, the `signer` and the `op` with its arguments. WHAT IS
 //! NOT: `sig` and `cosigs` (they sign the
-//! preimage), `assertions` (the verdicts of `azlin-webauthn` over the entry hash) and `sealed` (display data
+//! preimage), `passkeys` (they sign the entry hash) and `sealed` (display data
 //! encrypted under the account's seal key with the entry's hash as associated data: it is bound to the
 //! signed bytes by its authentication tag, and cannot be inside the bytes whose hash it is bound to).
 //!
