@@ -15,6 +15,7 @@ use azlin_wire::values::Amount;
 use azlin_wire::verbs::ObjectGetAnswer;
 
 use super::super::between::Gone;
+use super::super::session::Guest;
 use super::super::test_bed::*;
 use super::super::verbs::Rules;
 use super::*;
