@@ -21,6 +21,8 @@ path = "src/lib.rs"
 testkit = ["azlin-cluster-map/fixtures"]
 
 [dependencies]
+# Whether a new credential is one of this storage, before a device keeps it.
+azlin-session = { path = "../session" }
 # The form of the small files that this device keeps: the journal of an upload and the newest state seen.
 azlin-cbor = { path = "../cbor" }
 # A signed restore, the one exception of the head guard.
