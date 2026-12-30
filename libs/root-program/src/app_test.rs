@@ -47,7 +47,7 @@ impl Way for Wire<'_> {
 fn run(bed: &Bed, works: &dyn Fn(u32) -> Line) -> LockedDown<&'static str> {
     let wire = Wire { bed, made: Cell::new(0), works };
     let mut known = Known { server: bed.owned.server, last: Number::NONE };
-    let sender = Sender { way: &wire, login: Login::Root, keys: &bed.owned.keys };
+    let sender = Sender { way: &wire, login: Login::Root, keys: &bed.owned.keys, name: "Anna" };
     lock_down(&sender, &mut known, BTreeSet::new(), &mut OsRng, &mut |time| bed.owned.bed.later(time))
 }
 

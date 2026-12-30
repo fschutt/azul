@@ -33,7 +33,7 @@ pub mod server;
 
 use std::{collections::BTreeSet, net::IpAddr};
 
-use azlin_orders::{Attached, Digest, OrderSet, Release};
+use azlin_orders::{Attached, Digest, OrderSet, Release, Role};
 pub use azlin_orders::{Seen, Shown};
 pub use azlin_proto::node_json::{Address, Mac, NodeJson};
 use serde::{Deserialize, Serialize};
@@ -728,6 +728,21 @@ impl OrderSet for Order {
             Order::WriteImage { .. } => "write-image",
             Order::FirstSettings { .. } => "first-settings",
             Order::Restart { .. } => "restart",
+        }
+    }
+
+    fn least(&self) -> Role {
+        match self {
+            // read
+            Order::LookAtServer { .. } | Order::ListDisks => Role::Admin,
+            // what the disk held is gone for everybody
+            Order::ClearDisk { .. } => Role::Owner,
+            // the image is the whole system of the server from now on
+            Order::WriteImage { .. } => Role::Owner,
+            // they say whose node it becomes, and hold its secret
+            Order::FirstSettings { .. } => Role::Owner,
+            // the server becomes that node, and the program here is gone with the rescue system
+            Order::Restart { .. } => Role::Owner,
         }
     }
 

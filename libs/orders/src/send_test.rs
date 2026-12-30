@@ -10,7 +10,7 @@ use crate::{
 };
 
 fn claimed(wire: &Wire, keys: &SigningKeys) -> Known {
-    match bring::<Toy, _>(wire, Login::Root, b"program", OwnerKey::of(&keys.verify_keys())) {
+    match bring::<Toy, _>(wire, Login::Root, b"program", "Anna".into(), PublicKey::of(&keys.verify_keys())) {
         Brought::Claim(Ended::Done(claimed)) => Known { server: claimed.server(), last: Number::NONE },
         other => panic!("{other:?}"),
     }
@@ -36,7 +36,7 @@ fn the_name_of_a_program_is_one_plain_word_for_a_shell() {
 fn a_new_machine_gets_the_program_and_an_owner_and_no_value_is_in_a_command() {
     let (wire, keys) = (wire("send-all"), keys());
     let mut known = claimed(&wire, &keys);
-    let sender = Sender { way: &wire, login: Login::Root, keys: &keys };
+    let sender = Sender { way: &wire, login: Login::Root, keys: &keys, name: "Anna" };
     for text in HOSTILE {
         assert_eq!(sender.own(&mut known, name(text), &[], &mut OsRng), named(text));
     }
@@ -122,11 +122,11 @@ fn a_machine_says_what_it_is() {
 }
 
 #[test]
-fn two_computers_of_one_owner_take_turns() {
+fn two_computers_with_one_key_take_turns() {
     let (wire, keys) = (wire("send-two"), keys());
     let mut one = claimed(&wire, &keys);
     let mut two = one;
-    let sender = Sender { way: &wire, login: Login::Root, keys: &keys };
+    let sender = Sender { way: &wire, login: Login::Root, keys: &keys, name: "Anna" };
     for _ in 0..3 {
         assert_eq!(sender.own(&mut one, name("one"), &[], &mut OsRng), named("one"));
     }
@@ -140,7 +140,7 @@ fn a_file_is_read_while_it_is_sent_and_goes_again_when_the_order_does() {
     let (wire, keys) = (wire("send-file"), keys());
     let mut one = claimed(&wire, &keys);
     let mut two = one;
-    let sender = Sender { way: &wire, login: Login::Root, keys: &keys };
+    let sender = Sender { way: &wire, login: Login::Root, keys: &keys, name: "Anna" };
     let room = azul_testroom::Room::new("send-file-app");
     std::fs::write(room.join("image"), b"the package").unwrap();
     let file = File::open(room.join("image")).unwrap();
@@ -159,7 +159,7 @@ fn a_file_is_read_while_it_is_sent_and_goes_again_when_the_order_does() {
 fn an_answer_that_does_not_come_is_not_known_and_a_look_tells_it() {
     let (wire, keys) = (wire("send-lost"), keys());
     let mut known = claimed(&wire, &keys);
-    let sender = Sender { way: &wire, login: Login::Root, keys: &keys };
+    let sender = Sender { way: &wire, login: Login::Root, keys: &keys, name: "Anna" };
     wire.line.set(Line::LosesTheAnswer);
     assert_eq!(sender.own(&mut known, name("a"), &[], &mut OsRng), Sent::Ended(Ended::NotKnown(Unsure::NoAnswer)));
     let of = known.last;
@@ -175,13 +175,13 @@ fn an_answer_that_does_not_come_is_not_known_and_a_look_tells_it() {
 #[test]
 fn a_program_that_arrived_in_part_takes_no_owner() {
     let (wire, keys) = (wire("send-cut"), keys());
-    let owner = || OwnerKey::of(&keys.verify_keys());
+    let bring_it = || bring::<Toy, _>(&wire, Login::Root, b"program", "Anna".into(), PublicKey::of(&keys.verify_keys()));
     wire.line.set(Line::Cuts);
     let found = Digest::of(b"pro");
-    assert_eq!(bring::<Toy, _>(&wire, Login::Root, b"program", owner()), Brought::Claim(Ended::No(ClaimNo::OtherProgram { found })));
+    assert_eq!(bring_it(), Brought::Claim(Ended::No(ClaimNo::OtherProgram { found })));
     wire.line.set(Line::Good);
-    let Brought::Claim(Ended::Done(Claimed::New { server })) = bring::<Toy, _>(&wire, Login::Root, b"program", owner()) else { panic!() };
-    let again = bring::<Toy, _>(&wire, Login::Root, b"program", owner());
+    let Brought::Claim(Ended::Done(Claimed::New { server })) = bring_it() else { panic!() };
+    let again = bring_it();
     assert_eq!(again, Brought::Claim(Ended::Done(Claimed::Already { server, program: Digest::of(b"program") })));
 }
 
@@ -197,7 +197,39 @@ fn the_highest_number_of_all_is_not_taken_from_a_machine() {
     }
     let keys = keys();
     let mut known = Known { server: ServerId([1; 32]), last: Number::NONE };
-    let sender = Sender { way: &Liar, login: Login::Root, keys: &keys };
+    let sender = Sender { way: &Liar, login: Login::Root, keys: &keys, name: "Anna" };
     assert_eq!(sender.own(&mut known, name("a"), &[], &mut OsRng), Sent::NoNumber);
     assert_eq!(known.last, Number::new(1), "and what the app keeps stays usable");
+}
+
+/// A server that lies about its last number once must not shut this computer out of the honest one for good.
+#[test]
+fn a_computer_that_counted_too_far_comes_back() {
+    let (wire, keys) = (wire("send-far"), keys());
+    let mut known = claimed(&wire, &keys);
+    known.last = Number::new(u64::MAX - 5);
+    let sender = Sender { way: &wire, login: Login::Root, keys: &keys, name: "Anna" };
+    assert_eq!(sender.own(&mut known, name("a"), &[], &mut OsRng), named("a"));
+    assert_eq!(known.last, Number::new(1));
+}
+
+/// Both looked at the same list. The second one hears of the change before anything of it is lost.
+#[test]
+fn two_people_who_change_the_list_at_once_do_not_undo_each_other() {
+    use crate::{testing::line, Entry, Role};
+
+    let (wire, anna, clara, dora) = (wire("send-list"), keys(), keys(), keys());
+    let mut known = claimed(&wire, &anna);
+    let sender = Sender { way: &wire, login: Login::Root, keys: &anna, name: "Anna" };
+    let was = wire.bed.home.access().unwrap().keys;
+    let with = |name: &str, new: &SigningKeys| {
+        let anna = Entry { name: "Anna".into(), role: Role::Owner, key: PublicKey::of(&anna.verify_keys()) };
+        vec![Line { entry: anna, proof: crate::Proof::WasThere }, line(known.server, name, Role::Admin, new)]
+    };
+    let (first, second) = (with("Clara", &clara), with("Dora", &dora));
+    let mut other = known;
+    assert_eq!(sender.set_keys::<Toy>(&mut known, &was, first, &mut OsRng), Sent::Ended(Ended::Done(frame::Done::KeysSet)));
+    assert_eq!(sender.set_keys::<Toy>(&mut other, &was, second, &mut OsRng), Sent::Ended(Ended::No(frame::No::ListChanged)));
+    let names: Vec<String> = wire.bed.home.access().unwrap().keys.entries().iter().map(|entry| entry.name.as_str().to_string()).collect();
+    assert_eq!(names, ["Anna", "Clara"]);
 }

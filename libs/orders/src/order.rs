@@ -2,12 +2,12 @@
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use crate::{frame, Digest, Number, Release, ServerId};
+use crate::{frame, Digest, Number, Release, Role, ServerId};
 
 /// The list of orders of one program: an enum with a variant for each order. The program and the app use the same type.
 ///
 /// ```
-/// use azlin_orders::{OrderSet, Release};
+/// use azlin_orders::{OrderSet, Release, Role};
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Serialize, Deserialize)]
@@ -38,6 +38,12 @@ use crate::{frame, Digest, Number, Release, ServerId};
 ///             Orders::OpenPort { .. } => "open-port",
 ///         }
 ///     }
+///
+///     fn least(&self) -> Role {
+///         match self {
+///             Orders::OpenPort { .. } => Role::Admin,
+///         }
+///     }
 /// }
 /// ```
 pub trait OrderSet: Serialize + DeserializeOwned {
@@ -55,6 +61,12 @@ pub trait OrderSet: Serialize + DeserializeOwned {
 
     /// The order in one word, for the record on the machine. No value of the order may be in it: the record outlives a password.
     fn word(&self) -> &'static str;
+
+    /// Who may give this order at least. There is no default, so a new order does not compile before somebody has decided it.
+    ///
+    /// [`Role::Owner`] is right for every order through which an admin could get more rights than the role has: whatever puts a program, a unit of
+    /// systemd, a rule of `sudo` or a file of root there whose content the order chooses.
+    fn least(&self) -> Role;
 
     /// The file that comes after the order, for example a package.
     fn attached(&self) -> Attached {
@@ -108,6 +120,14 @@ impl<S: OrderSet> Act<S> {
         match self {
             Act::Frame(order) => order.word(),
             Act::Own(order) => order.word(),
+        }
+    }
+
+    #[must_use]
+    pub fn least(&self) -> Role {
+        match self {
+            Act::Frame(order) => order.least(),
+            Act::Own(order) => order.least(),
         }
     }
 

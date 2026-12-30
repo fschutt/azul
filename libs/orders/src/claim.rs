@@ -1,62 +1,22 @@
 //! The first word to a program on a new machine: whose orders it takes from now on.
 //!
-//! The person signed in with what the provider of the server gave, and the app copied the program there. The program takes the public key of the
-//! owner once. After that only an order that this owner signed can name another one ([`crate::frame::Order::NewOwner`]). Whoever has lost the key
-//! removes the folder of the program as root, at the console of the provider.
+//! The person signed in with what the provider of the server gave, and the app copied the program there. The program takes the public key of this
+//! computer once, as the first owner in its list ([`crate::Keys::first`]). After that only an order of an owner changes the list
+//! ([`crate::frame::Order::SetKeys`]). When the keys of all owners are lost, somebody removes the folder of the program as root, at the console of the
+//! provider.
 
 use std::io::Read;
 
-use azul_crypto::{
-    ids::SuiteId,
-    policy::Policy,
-    sig::VerifyKeys,
-};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
     sealed::{length, part},
-    Digest, Ended, HexBytes, NotRead, ServerId,
+    Digest, Ended, NoKey, NotRead, PublicKey, ServerId, Shown,
 };
 
 const MAGIC: &[u8; 8] = b"AZCLAIM1";
 const CLAIM_MOST: usize = 64 << 10;
-
-/// The public key of the owner: the number of the kind of key in `azlin-crypto`, for example 3 for Ed25519 together with ML-DSA-87, and its bytes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OwnerKey {
-    pub suite: u16,
-    pub key: HexBytes,
-}
-
-/// Why these bytes are no key of an owner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum NoKey {
-    /// A kind of key that is too weak today, or that this program does not know.
-    Kind,
-    /// Another length than a key of this kind has.
-    Length,
-}
-
-impl OwnerKey {
-    #[must_use]
-    pub fn of(keys: &VerifyKeys) -> OwnerKey {
-        OwnerKey { suite: keys.suite.0, key: HexBytes(keys.to_bytes()) }
-    }
-
-    /// # Errors
-    ///
-    /// [`NoKey`].
-    pub fn read(&self) -> Result<VerifyKeys, NoKey> {
-        let suite = SuiteId(self.suite);
-        if !Policy::strongest().accept.contains(&suite) {
-            return Err(NoKey::Kind);
-        }
-        VerifyKeys::from_bytes(suite, &self.key.0).map_err(|_| NoKey::Length)
-    }
-}
 
 /// What the app says to a program that it has just copied to a machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,7 +24,9 @@ impl OwnerKey {
 pub struct Claim {
     /// The digest of the file that the app sent. The program compares it with its own file, so a copy that broke off does not become the program.
     pub program: Digest,
-    pub owner: OwnerKey,
+    /// The computer that sends this, for example `Anna, laptop`.
+    pub name: Shown,
+    pub key: PublicKey,
 }
 
 impl Claim {
@@ -90,13 +52,15 @@ impl Claim {
     }
 }
 
-/// The machine has this owner.
+/// The machine takes orders of the computer that sent the claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Claimed {
+    /// It belonged to nobody. The computer is its owner now.
     New { server: ServerId },
-    /// It had the same owner before. The claim can be sent again after a connection that broke. `program` is the file that runs there now, which can be
-    /// an older one: a claim replaces no program, an order does.
+    /// The key was in its list before, as an owner or an admin, and nothing was changed. So the claim can be sent again after a connection that broke,
+    /// and a computer that forgot the machine finds it. `program` is the file that runs there now, which can be an older one: a claim replaces no
+    /// program, an order does.
     Already { server: ServerId, program: Digest },
 }
 
@@ -113,7 +77,7 @@ impl Claimed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClaimNo {
-    /// Somebody else owns this machine.
+    /// Others own this machine, and this key is not in their list.
     OtherOwner,
     /// The program is another file than the app sent.
     OtherProgram { found: Digest },

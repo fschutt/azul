@@ -4,7 +4,7 @@ pub mod ways;
 
 use std::collections::BTreeSet;
 
-use azlin_orders::SecretText;
+use azlin_orders::{Role, SecretText};
 use serde::{Deserialize, Serialize};
 
 use self::ways::{EndedWays, Mailboxes, Way, WholeServer};
@@ -128,6 +128,22 @@ impl Order {
             Order::ListServer => "mail-list-server",
             Order::EndWays { .. } => "mail-end-ways",
             Order::NewAdministrator => "mail-new-administrator",
+        }
+    }
+
+    /// Who may give it at least. Admins manage the people of a workspace, and mailboxes are a part of that.
+    #[must_use]
+    pub fn least(&self) -> Role {
+        match self {
+            // read. No answer holds a password
+            Order::ListMailboxes { .. } | Order::ListServer => Role::Admin,
+            // an admin can give anybody a new password, also an owner, and read their mail with it. The mail server lets its administrator do the same,
+            // and somebody has to help a person who forgot the password. It gives no right on this server
+            Order::AddMailbox { .. } | Order::NewPassword { .. } => Role::Admin,
+            // take ways away
+            Order::LockMailbox { .. } | Order::EndWays { .. } => Role::Admin,
+            // the new password goes into a file of root, and no answer has it
+            Order::NewAdministrator => Role::Admin,
         }
     }
 }

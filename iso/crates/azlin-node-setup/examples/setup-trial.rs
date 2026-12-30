@@ -38,7 +38,7 @@ use azlin_node_setup::{
 };
 use azlin_orders::{
     send::{bring, Brought, Command, Input, Known, Login, Reached, Sender, Way},
-    Digest, Ended, Number, OsRng, OwnerKey, Zeroizing,
+    Digest, Ended, Number, OsRng, PublicKey, Zeroizing,
 };
 use azlin_proto::{
     image::{sign_image, Artifact, Channel, ImageManifest, FORMAT},
@@ -224,8 +224,8 @@ impl Trial {
 
     fn take(&self) -> Text<()> {
         let program = fs::read(&self.program).map_err(named(&self.program))?;
-        let owner = OwnerKey::of(&self.owner()?.verify_keys());
-        let brought = bring::<Order, _>(&self.ssh, Login::Root, &program, owner);
+        let key = PublicKey::of(&self.owner()?.verify_keys());
+        let brought = bring::<Order, _>(&self.ssh, Login::Root, &program, "trial".into(), key);
         println!("{brought:?}");
         let Brought::Claim(Ended::Done(claimed)) = brought else {
             return Err("it did not take this owner".into());
@@ -244,6 +244,7 @@ impl Trial {
             way: &self.ssh,
             login: Login::Root,
             keys: &keys,
+            name: "trial",
         };
         let sent = sender.own(&mut known, order, file, &mut OsRng);
         self.keep("known.json", &known)?;

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Attached, Digest, OrderSet, Release, SecretText};
+use crate::{Attached, Digest, OrderSet, Release, Role, SecretText};
 #[cfg(unix)]
 pub use {
     wire::{wire, Line, Program, Wire},
@@ -65,6 +65,13 @@ impl OrderSet for Toy {
             Toy::Password { .. } => "password",
             Toy::Rule { .. } => "rule",
             Toy::Package { .. } => "package",
+        }
+    }
+
+    fn least(&self) -> Role {
+        match self {
+            Toy::Name { .. } | Toy::Password { .. } | Toy::Rule { .. } => Role::Admin,
+            Toy::Package { .. } => Role::Owner,
         }
     }
 

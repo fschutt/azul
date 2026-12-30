@@ -15,6 +15,7 @@
 
 use std::collections::BTreeSet;
 
+use azlin_orders::Role;
 use serde::{Deserialize, Serialize};
 
 use crate::{Seen, Shown, SignIn, SshdNo};
@@ -43,6 +44,20 @@ impl Order {
             Order::TakeKeys { .. } => "accounts-take-keys",
             Order::End { .. } => "accounts-end",
             Order::BringBack { .. } => "accounts-bring-back",
+        }
+    }
+
+    /// Who may give it at least.
+    #[must_use]
+    pub fn least(&self) -> Role {
+        match self {
+            // reads
+            Order::Look => Role::Admin,
+            // take SSH keys and programs away, and let nobody in. An admin can take out the SSH key of an owner. The place of the owner in the list of
+            // this program stays, and so does the console of the provider
+            Order::TakeKeys { .. } | Order::End { .. } => Role::Admin,
+            // starts only what `End` stopped and wrote down, with the settings that it had
+            Order::BringBack { .. } => Role::Admin,
         }
     }
 }

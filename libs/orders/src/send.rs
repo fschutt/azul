@@ -13,7 +13,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     claim::{Claim, ClaimEnded},
-    copied_path, frame, home_path, program_path, read_answer, seal, Act, Digest, Ended, NoAnswer, NotSealed, Number, OrderSet, OwnerKey, Refusal, ServerId, Unsure,
+    copied_path, frame, home_path, program_path, read_answer, seal, Act, Digest, Ended, Keys, Line, NoAnswer, NotSealed, Number, OrderSet, PublicKey, Refusal, ServerId, Shown,
+    Unsure,
 };
 
 /// How the app signs in on the machine.
@@ -226,12 +227,12 @@ pub trait Way {
     fn start(&self, command: Command, input: Input<'_>) -> Reached<Self::Error>;
 }
 
-/// What the app keeps about a machine that it owns.
+/// What the app keeps about a machine that takes its orders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Known {
     pub server: ServerId,
-    /// The highest number that this computer has used. Another computer of the owner can be further.
+    /// The highest number that this computer has used. Another computer can be further.
     pub last: Number,
 }
 
@@ -323,9 +324,10 @@ pub enum Brought<E> {
     TooLong,
 }
 
-/// Copies `program` to a new machine and makes `owner` its owner. It can be done again after any failure: a machine that has this owner says so.
-pub fn bring<S: OrderSet, W: Way>(way: &W, login: Login, program: &[u8], owner: OwnerKey) -> Brought<W::Error> {
-    let Some(claim) = (Claim { program: Digest::of(program), owner }).to_bytes() else { return Brought::TooLong };
+/// Copies `program` to a new machine and makes the computer with this `key` its owner. It can be done again after any failure: a machine that has the
+/// key in its list says so.
+pub fn bring<S: OrderSet, W: Way>(way: &W, login: Login, program: &[u8], name: Shown, key: PublicKey) -> Brought<W::Error> {
+    let Some(claim) = (Claim { program: Digest::of(program), name, key }).to_bytes() else { return Brought::TooLong };
     match way.start(Command::place::<S>(login), Input { first: Zeroizing::new(Vec::new()), file: Behind::Bytes(program) }) {
         Reached::Ran { code: 0, .. } => {}
         Reached::Ran { code, .. } => return Brought::NotCopied { code },
@@ -338,11 +340,13 @@ pub fn bring<S: OrderSet, W: Way>(way: &W, login: Login, program: &[u8], owner: 
     }
 }
 
-/// The owner of a machine, on one of its computers.
+/// The computer of an owner or an admin.
 pub struct Sender<'a, W> {
     pub way: &'a W,
     pub login: Login,
     pub keys: &'a SigningKeys,
+    /// How this computer is called in the list of a machine that it sets up, for example `Anna, laptop`.
+    pub name: &'a str,
 }
 
 impl<W: Way> Sender<'_, W> {
@@ -363,18 +367,27 @@ impl<W: Way> Sender<'_, W> {
         self.send::<S, _, _>(known, &Act::Frame(order), Behind::Bytes(file), rng)
     }
 
+    /// Gives the machine another list of keys. `was` is the list that the person saw and that `lines` began as. When it is another one by now, the
+    /// machine changes nothing and says so ([`frame::No::ListChanged`]).
+    pub fn set_keys<S: OrderSet>(&self, known: &mut Known, was: &Keys, lines: Vec<Line>, rng: &mut dyn Rng) -> Sent<frame::Done, frame::No, W::Error> {
+        self.frame::<S>(known, frame::Order::SetKeys { was: was.digest(), keys: lines }, &[], rng)
+    }
+
     fn send<S: OrderSet, D: DeserializeOwned, N: DeserializeOwned>(&self, known: &mut Known, act: &Act<S>, file: Behind<'_>, rng: &mut dyn Rng) -> Sent<D, N, W::Error> {
-        let first = self.once(known, act, file, rng);
-        match first {
-            // another computer of the owner has given orders since. This one was not carried out, and goes once more with the next number
-            Sent::Ended(Ended::Refused(Refusal::Used { last })) if last >= known.last => match last.next() {
-                Some(_) => {
-                    known.last = last;
-                    self.once(known, act, file, rng)
-                }
-                None => Sent::NoNumber,
-            },
-            other => other,
+        // an order that was refused for its number was not carried out, and goes once more with the next one
+        let last = match self.once(known, act, file, rng) {
+            // another computer has given orders since
+            Sent::Ended(Ended::Refused(Refusal::Used { last })) if last >= known.last => last,
+            // this one counts on from a number that another server named in the place of this one
+            Sent::Ended(Ended::Refused(Refusal::TooFar { last })) if last < known.last => last,
+            other => return other,
+        };
+        match last.next() {
+            Some(_) => {
+                known.last = last;
+                self.once(known, act, file, rng)
+            }
+            None => Sent::NoNumber,
         }
     }
 

@@ -15,6 +15,10 @@
 //! ```
 //!
 //! [`app`] has these steps for the app. The work behind the orders is in `server`, which runs on the server only.
+//!
+//! All orders of this list are for admins too. None of them puts a file, a unit or a rule there whose content the order chooses: each writes what the
+//! program has in itself, with ports, addresses and names of accounts filled in. Another program and another list of keys are for an owner
+//! ([`azlin_orders::frame`]).
 
 #![deny(unsafe_code)]
 
@@ -26,7 +30,7 @@ pub mod server;
 
 use std::collections::BTreeSet;
 
-use azlin_orders::{OrderSet, Release};
+use azlin_orders::{OrderSet, Release, Role};
 pub use azlin_orders::{Seen, Shown};
 use serde::{Deserialize, Serialize};
 
@@ -261,6 +265,19 @@ impl OrderSet for Order {
             Order::SecurityUpdates => "security-updates",
             Order::Mail(order) => order.word(),
             Order::Accounts(order) => order.word(),
+        }
+    }
+
+    fn least(&self) -> Role {
+        match self {
+            // reads
+            Order::LookAround => Role::Admin,
+            // the text of the settings and of the rules is in this program. An order fills in port numbers
+            Order::LockDown { .. } | Order::OpenPort { .. } | Order::ClosePort { .. } => Role::Admin,
+            // one package of the system itself, and its settings from this program
+            Order::SecurityUpdates => Role::Admin,
+            Order::Mail(order) => order.least(),
+            Order::Accounts(order) => order.least(),
         }
     }
 }
