@@ -124,9 +124,21 @@ fn the_client_is_the_peer_or_what_the_proxy_in_front_says() {
     assert_eq!(read_with(b"GET / HTTP/1.1\r\n\r\n", &config).unwrap().client, "10.0.0.1", "no header: the peer");
     assert_eq!(read_with(b"GET / HTTP/1.1\r\nFly-Client-IP:\r\n\r\n", &config).unwrap().client, "10.0.0.1", "an empty header: the peer");
     let long = format!("GET / HTTP/1.1\r\nFly-Client-IP: {}\r\n\r\n", "9".repeat(200));
-    assert_eq!(read_with(long.as_bytes(), &config).unwrap().client.len(), 64, "cut");
+    assert_eq!(read_with(long.as_bytes(), &config).unwrap().client, "10.0.0.1", "no address: the peer");
     // without the setting the header means nothing
     assert_eq!(read(b"GET / HTTP/1.1\r\nFly-Client-IP: 198.51.100.4\r\n\r\n").unwrap().client, "10.0.0.1");
+}
+
+/// A client that writes the header itself, through a proxy that adds its own, does not choose the name its signatures are counted by.
+#[test]
+fn s0256_a_client_does_not_choose_the_name_it_is_counted_by() {
+    let config = ServerConfig { client_header: Some("X-Client".to_string()), ..ServerConfig::default() };
+    let client = |lines: &str| read_with(format!("GET / HTTP/1.1\r\n{lines}\r\n").as_bytes(), &config).unwrap().client;
+    for chosen in ["X-Client: made-up-1\r\n", "X-Client: made-up-2, 198.51.100.4\r\n", "X-Client: 192.0.2.1\r\nX-Client: 198.51.100.4\r\n"] {
+        assert_eq!(client(chosen), "10.0.0.1", "{chosen:?}");
+    }
+    assert_eq!(client("X-Client: 2001:db8:1:2:aaaa::1\r\n"), client("X-Client: 2001:db8:1:2:bbbb::9\r\n"), "one connection has all addresses of a /64");
+    assert_eq!(client("X-Client: ::ffff:198.51.100.4\r\n"), "198.51.100.4");
 }
 
 #[test]
