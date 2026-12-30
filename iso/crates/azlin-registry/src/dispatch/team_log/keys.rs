@@ -30,6 +30,7 @@ use azlin_wire::verbs::{TeamChange, WrapKind, WrapPlace};
 
 use super::outside::context;
 use super::rows::{broken, NotTaken, Rows};
+use crate::damaged::Called;
 use crate::dispatch::spaces::sealed::outside;
 use crate::error::StoreError;
 use crate::space_rows::Further;
@@ -497,6 +498,7 @@ pub(super) fn take<V: RegistryRead>(
                 of,
                 place,
                 envelope: wrap.envelope.clone(),
+                called: Called::Never,
             });
         }
     }

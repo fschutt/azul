@@ -1,12 +1,13 @@
 //! The rows about a team in the store: their bytes, the order of their keys, the leader's dry run, the digest, and a disk that fails.
 
-use azlin_keys::{ChainSeq, Epoch, KeyId};
+use azlin_keys::{ChainSeq, Epoch, KeyId, UnixTime};
 use azlin_regbase::{AccountId, DeviceId, MemberId, UserGroupId, Way};
 use azlin_teamlog::WayKeys;
 use azlin_wire::values::{Envelope, SealedNote};
 use azlin_wire::verbs::{WrapKind, WrapPlace};
 
 use crate::canon::{from_slice, to_vec};
+use crate::damaged::{Called, Word};
 use crate::digest::registry_digest;
 use crate::entries::EntriesLimit;
 use crate::space_rows::Further;
@@ -44,6 +45,7 @@ fn key_row(of: TeamKeyOf, place: WrapPlace) -> TeamRowOf {
         of,
         place,
         envelope: Envelope::new(vec![0xe5; 200]).unwrap(),
+        called: Called::Never,
     }))
 }
 
@@ -107,9 +109,29 @@ fn read(r: &impl RegistryRead, account: AccountId) -> Vec<TeamRowOf> {
     seen
 }
 
+/// The same wrap, and its receiver says that it does not open.
+fn called_damaged(row: &TeamRowOf) -> TeamRowOf {
+    let mut row = row.clone();
+    let TeamFact::Key(key) = &mut row.fact else {
+        panic!("only a wrap can be damaged");
+    };
+    let word = key
+        .called
+        .damaged(DeviceId::from_bytes([7; 16]), UnixTime::from_secs(86_400));
+    let Word::Noted(called) = word else {
+        panic!("the first time today: {word:?}");
+    };
+    key.called = called;
+    row
+}
+
 #[test]
 fn a_row_and_its_key_come_back_from_their_bytes() {
-    for row in rows() {
+    let good = key_row(member(1), place(1, WrapKind::MemberKey, 9));
+    let damaged = called_damaged(&good);
+    assert_ne!(to_vec(&good), to_vec(&damaged));
+    assert_eq!(good.key(), damaged.key(), "it stays in its place");
+    for row in rows().into_iter().chain([damaged]) {
         assert_eq!(from_slice::<TeamRowOf>(&to_vec(&row)), Ok(row.clone()));
         let key = row.key();
         assert_eq!(from_slice::<TeamRowKey>(&to_vec(&key)), Ok(key));
