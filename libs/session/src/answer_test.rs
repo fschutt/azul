@@ -12,7 +12,6 @@ fn each_word_of_the_server_says_what_to_do() {
         let said = Refused::of(word, Some(until), Some(least));
         let expected = match word {
             RefusalWord::Unauthorized => Refused::SignInAgain(Ended::NotKnown),
-            RefusalWord::TokenReuse => Refused::SignInAgain(Ended::TokenUsedTwice),
             RefusalWord::CredentialsRevoked => Refused::SignInAgain(Ended::TakenOut),
             RefusalWord::DevicePending => Refused::NotYet {
                 until: Said::This(until),

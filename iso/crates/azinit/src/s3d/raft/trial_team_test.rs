@@ -91,7 +91,6 @@ fn opened_by(owner: MemberId) -> Opened {
             member: owner,
             device: Some(DEVICE),
         },
-        family: None,
         nonce: CredentialNonce::from_bytes([1; 16]),
         rules,
         place,

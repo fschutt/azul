@@ -217,7 +217,7 @@ impl Canon for TickCmd {
     }
 }
 
-fields_in_bytes! { Ticked { teams, holds, families, revocations, accounts, keys } }
+fields_in_bytes! { Ticked { teams, holds, revocations, accounts, keys } }
 
 // ---- what several parts use ---------------------------------------------------------------------
 
@@ -289,8 +289,6 @@ macro_rules! empty_so_far {
 empty_so_far!(enroll::EnrollCmd, enroll::EnrollReply);
 
 empty_so_far!(guests::GuestsCmd, guests::GuestsReply);
-
-
 
 empty_so_far!(spaces::SpacesCmd, spaces::SpacesReply);
 

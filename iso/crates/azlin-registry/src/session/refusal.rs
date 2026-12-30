@@ -1,33 +1,32 @@
 //! Why a refresh is refused (planning/architecture.md section 2.5 "Status codes, each with one
-//! class", section 5.3 `reg_family`, section 5.11; DRIFT X-D-16 / D-10: the status table has no
-//! word for "token reused" or "pending", so a refusal carries a `reason` word beside its status;
-//! build unit S9, lane W1-S9b).
+//! class", section 5.11; DRIFT X-D-16 / D-10: the status table has no word for "pending" or "sign in at
+//! the company", so a refusal carries a `reason` word beside its status; build unit S9, lane W1-S9b).
 //!
 //! Every refusal has a [`Code`] (a status of the plan's table: it gives the class, the client's
-//! reaction), a stable reason word ([`RefusalWord`], azlin-regbase's closed set that the client
-//! crate reads too) and whether the request SPENT its token. The mapping, each row a test:
+//! reaction) and a stable reason word ([`RefusalWord`], azlin-regbase's closed set that the client
+//! crate reads too). The mapping, each row a test:
 //!
-//! | refusal | code | word | token spent |
-//! |---|---|---|---|
-//! | `Unauthorized` | `forbidden` | `unauthorized` | no |
-//! | `TokenReuse` | `revoked` | `token_reuse` | YES (the family is revoked) |
-//! | `CredentialsRevoked` | `revoked` | `credentials_revoked` | no |
-//! | `DevicePending` | `retry_after` | `device_pending` | no |
-//! | `AccountLocked` | `locked` | `account_locked` | no |
-//! | `AccountBanned` | `locked` | `account_banned` | no |
-//! | `ClientTooOld` | `client_too_old` | `client_too_old` | no |
-//! | `SsoRequired` | `forbidden` | `sso_required` | no |
-//! | `SsoStale` | `forbidden` | `sso_stale` | no |
-//! | `AppExpired` | `revoked` | `app_expired` | no |
-//! | `AppNotActive` | `revoked` | `app_not_active` | no |
+//! | refusal | code | word |
+//! |---|---|---|
+//! | `Unauthorized` | `forbidden` | `unauthorized` |
+//! | `CredentialsRevoked` | `revoked` | `credentials_revoked` |
+//! | `DevicePending` | `retry_after` | `device_pending` |
+//! | `AccountLocked` | `locked` | `account_locked` |
+//! | `AccountBanned` | `locked` | `account_banned` |
+//! | `ClientTooOld` | `client_too_old` | `client_too_old` |
+//! | `SsoRequired` | `forbidden` | `sso_required` |
+//! | `SsoStale` | `forbidden` | `sso_stale` |
+//! | `AppExpired` | `revoked` | `app_expired` |
+//! | `AppNotActive` | `revoked` | `app_not_active` |
+//!
+//! No refusal changes the registry. A device keeps its key and its number, and asks again when what stood
+//! in the way is gone.
 
 use azlin_regbase::{ClientVersion, DayStart, LeaderTime, RefusalWord};
 
 use crate::apply::{Code, Refusal};
 
-/// A refused refresh. A refusal that spent nothing leaves the registry as it was (the token is
-/// presented again); the one that has effects, [`RefreshRefusal::TokenReuse`], revokes the family
-/// and is an `Ok(Applied)` whose reply it is.
+/// A refused refresh. It leaves the registry as it was.
 ///
 /// Implements planning/architecture.md section 2.5 and section 1.4 rule 10 ("Every error has one
 /// class").
@@ -36,16 +35,13 @@ use crate::apply::{Code, Refusal};
 /// decision table reads the word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefreshRefusal {
-    /// The token or proof is not one this device holds (an unknown family, a family of another
-    /// account or device, a hash that is none of the family's, a bad key proof).
+    /// The signature is not one of the key that is asked for. An unknown device, a device that was taken
+    /// out, a device of another account and a recovery way that does not count (any more) hear the same.
     Unauthorized,
-    /// An old token was presented again: it leaked, and the family is revoked.
-    TokenReuse,
-    /// The family, the device or the member is revoked, removed or suspended, or the family ran
-    /// out unused.
+    /// The member is removed or suspended, or the key belongs to a suite that was withdrawn.
     CredentialsRevoked,
-    /// The device is still in its enrollment hold (or not approved yet): its token is kept and is
-    /// presented again after the hold. `hold_until` is the end of the hold, when the row has one.
+    /// The device is still in its enrollment hold (or not approved yet): it asks again after the hold.
+    /// `hold_until` is the end of the hold, when the row has one.
     DevicePending {
         /// When the hold ends.
         hold_until: Option<LeaderTime>,
@@ -78,7 +74,6 @@ impl RefreshRefusal {
     pub const fn word(&self) -> RefusalWord {
         match self {
             RefreshRefusal::Unauthorized => RefusalWord::Unauthorized,
-            RefreshRefusal::TokenReuse => RefusalWord::TokenReuse,
             RefreshRefusal::CredentialsRevoked => RefusalWord::CredentialsRevoked,
             RefreshRefusal::DevicePending { .. } => RefusalWord::DevicePending,
             RefreshRefusal::AccountLocked => RefusalWord::AccountLocked,
@@ -92,7 +87,7 @@ impl RefreshRefusal {
     }
 }
 
-/// The status, the word and the spent flag of a refusal: DRIFT X-DELTA-W1S9A-2 (the trait returns
+/// The status and the word of a refusal: DRIFT X-DELTA-W1S9A-2 (the trait returns
 /// the word as a string, [`RefreshRefusal::word`] is the typed one).
 impl Refusal for RefreshRefusal {
     fn code(&self) -> Code {
@@ -100,8 +95,7 @@ impl Refusal for RefreshRefusal {
             RefreshRefusal::Unauthorized
             | RefreshRefusal::SsoRequired
             | RefreshRefusal::SsoStale => Code::Forbidden,
-            RefreshRefusal::TokenReuse
-            | RefreshRefusal::CredentialsRevoked
+            RefreshRefusal::CredentialsRevoked
             | RefreshRefusal::AppExpired
             | RefreshRefusal::AppNotActive => Code::Revoked,
             RefreshRefusal::DevicePending { .. } => Code::RetryAfter,
@@ -114,8 +108,8 @@ impl Refusal for RefreshRefusal {
         self.word().as_str()
     }
 
-    /// Every refusal but a reuse spent nothing: the reuse revoked the family, so the token IS spent.
+    /// Whoever asks shows a signature over this connection and nothing that can be used up.
     fn spent_nothing(&self) -> bool {
-        !matches!(self, RefreshRefusal::TokenReuse)
+        true
     }
 }
