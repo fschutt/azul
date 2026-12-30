@@ -531,6 +531,105 @@ pub fn token_message(tier: &str, year: i64, nonce_hex: &str) -> Vec<u8> {
     format!("azlin-period-v1:{tier}:{year}:{nonce_hex}").into_bytes()
 }
 
+/// A period token as somebody shows it: nothing of it is checked yet.
+pub(crate) struct ShownToken {
+    pub tier: String,
+    year: i64,
+    nonce: String,
+    signature: Vec<u8>,
+    randomizer: Option<MessageRandomizer>,
+}
+
+impl ShownToken {
+    /// The token in the fields `tier`, `year`, `nonce`, `signature` and `randomizer` of `body`.
+    ///
+    /// # Errors
+    ///
+    /// 400 `bad_request` for a signature that is no base64.
+    pub(crate) fn of(body: &serde_json::Value) -> Result<ShownToken, Response> {
+        let text = |name: &str| body.get(name).and_then(serde_json::Value::as_str);
+        Ok(ShownToken {
+            tier: text("tier").unwrap_or("").to_string(),
+            year: body.get("year").and_then(|y| y.as_i64()).unwrap_or(0),
+            nonce: text("nonce").unwrap_or("").to_string(),
+            signature: text("signature")
+                .and_then(azlin_proto::b64_decode)
+                .ok_or_else(|| Response::error(400, "bad_request", "signature"))?,
+            randomizer: text("randomizer")
+                .and_then(azlin_proto::b64_decode)
+                .and_then(|v| <[u8; 32]>::try_from(v).ok())
+                .map(MessageRandomizer),
+        })
+    }
+
+    /// Checks that an issuer key of this server signed it, and answers with the hash of its message, by which it is
+    /// spent once.
+    ///
+    /// # Errors
+    ///
+    /// `token_expired`, `unknown_issuer`, `bad_token`; 500 for an issuer key whose row no server of ours wrote.
+    pub(crate) async fn check<H: HttpPost>(
+        &self,
+        svc: &Service<H>,
+        now: i64,
+    ) -> Result<String, Response> {
+        let (tier, year) = (&self.tier, self.year);
+        // the issuing year, or the clock's when a Worker still issues with last year's keys (F31)
+        let cfg_year = svc
+            .config()
+            .issuer_year(now)
+            .max(azlin_proto::time::parts(now).0);
+        if year < cfg_year - TOKEN_VALID_YEARS || year > cfg_year {
+            return Err(Response::error(
+                400,
+                "token_expired",
+                "the token's issuer year is not valid",
+            ));
+        }
+        let pk_pem = match held_public(svc, &format!("{tier}/{year}")) {
+            Some(p) => p,
+            None => {
+                let r = svc
+                    .dbs
+                    .accounts
+                    .query(
+                        "select pubkey_pem, mac from issuer_keys where tier = ? and year = ?",
+                        args![tier.clone(), year],
+                    )
+                    .await
+                    .map_err(db_err)?;
+                let row = r.first().ok_or_else(|| {
+                    Response::error(
+                        400,
+                        "unknown_issuer",
+                        "no issuer key for that tier and year",
+                    )
+                })?;
+                let pem = row.str("pubkey_pem");
+                let msg = money_seal::issuer_msg(tier, year, &pem);
+                let kept = row.opt_str("mac");
+                money_seal::check(
+                    svc,
+                    "a period token's issuer key",
+                    &msg,
+                    kept.as_deref(),
+                    UnixSecs::new(now),
+                )
+                .await?;
+                pem
+            }
+        };
+        let pk =
+            Pk::from_pem(&pk_pem).map_err(|e| Response::error(500, "internal", e.to_string()))?;
+        let msg = token_message(tier, year, &self.nonce);
+        pk.verify(&Signature(self.signature.clone()), self.randomizer, &msg)
+            .map_err(|_| {
+                Response::error(400, "bad_token", "the token signature does not verify")
+            })?;
+        Ok(blake3::hash(&msg).to_hex().to_string())
+    }
+}
+
 /// `POST /v1/drives/{id}/redeem {"tier", "year", "nonce", "signature", "randomizer"?}`: extends the period
 /// by one month. Only the nonce hash is stored, with the tier and the drive; the same token again from
 /// that drive answers 200 again, from any other 409 `token_used`. A banned drive is refused first.
@@ -544,28 +643,8 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     crate::archive::may_pay(svc, &drive).await?;
     let locked = crate::archive::is_locked(&drive.status);
     let body = req.json();
-    let tier = body
-        .get("tier")
-        .and_then(|t| t.as_str())
-        .unwrap_or("")
-        .to_string();
-    let year = body.get("year").and_then(|y| y.as_i64()).unwrap_or(0);
-    let nonce = body
-        .get("nonce")
-        .and_then(|n| n.as_str())
-        .unwrap_or("")
-        .to_string();
-    let sig = body
-        .get("signature")
-        .and_then(|s| s.as_str())
-        .and_then(azlin_proto::b64_decode)
-        .ok_or_else(|| Response::error(400, "bad_request", "signature"))?;
-    let randomizer: Option<MessageRandomizer> = body
-        .get("randomizer")
-        .and_then(|r| r.as_str())
-        .and_then(azlin_proto::b64_decode)
-        .and_then(|v| <[u8; 32]>::try_from(v).ok())
-        .map(MessageRandomizer);
+    let shown = ShownToken::of(&body)?;
+    let tier = shown.tier.clone();
     // a token of another tier changes the drive's tier when asked to (decision 5), else buys
     // its worth in the drive's tier; a tier the server cannot size is none
     let other_tier = tier != drive.tier;
@@ -581,63 +660,7 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
             "the token is for another tier",
         ));
     }
-    // the issuing year, or the clock's when a Worker still issues with last year's keys (F31)
-    let cfg_year = svc
-        .config()
-        .issuer_year(now)
-        .max(azlin_proto::time::parts(now).0);
-    if year < cfg_year - TOKEN_VALID_YEARS || year > cfg_year {
-        return Err(Response::error(
-            400,
-            "token_expired",
-            "the token's issuer year is not valid",
-        ));
-    }
-    let key_id = format!("{tier}/{year}");
-    let pk_pem: Option<String> = {
-        let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.issuer_keys
-            .get(&key_id)
-            .and_then(|i| i.public_pem().ok())
-    };
-    let pk_pem = match pk_pem {
-        Some(p) => p,
-        None => {
-            let r = svc
-                .dbs
-                .accounts
-                .query(
-                    "select pubkey_pem, mac from issuer_keys where tier = ? and year = ?",
-                    args![tier.clone(), year],
-                )
-                .await
-                .map_err(db_err)?;
-            let row = r.first().ok_or_else(|| {
-                Response::error(
-                    400,
-                    "unknown_issuer",
-                    "no issuer key for that tier and year",
-                )
-            })?;
-            let pem = row.str("pubkey_pem");
-            let msg = money_seal::issuer_msg(&tier, year, &pem);
-            let kept = row.opt_str("mac");
-            money_seal::check(
-                svc,
-                "a period token's issuer key",
-                &msg,
-                kept.as_deref(),
-                UnixSecs::new(now),
-            )
-            .await?;
-            pem
-        }
-    };
-    let pk = Pk::from_pem(&pk_pem).map_err(|e| Response::error(500, "internal", e.to_string()))?;
-    let msg = token_message(&tier, year, &nonce);
-    pk.verify(&Signature(sig), randomizer, &msg)
-        .map_err(|_| Response::error(400, "bad_token", "the token signature does not verify"))?;
-    let nonce_hash = blake3::hash(&msg).to_hex().to_string();
+    let nonce_hash = shown.check(svc, now).await?;
     let spend = Spend::Token(&nonce_hash);
     if !spend.begin(svc).await? {
         // it gave its month before: to this drive, whose retry gets its answer again below, or the note beside
@@ -767,7 +790,7 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
 }
 
 /// A redemption refused as the contract words it, at its status, with a sentence for logs.
-fn redeem_refused(refusal: RedeemRefusal, why: impl Into<String>) -> Response {
+pub(crate) fn redeem_refused(refusal: RedeemRefusal, why: impl Into<String>) -> Response {
     let mut v =
         serde_json::to_value(&refusal).unwrap_or_else(|_| json!({"error": refusal.as_str()}));
     v["message"] = json!(why.into());
@@ -833,7 +856,7 @@ fn lapsed(f: &azlin_proto::rowsig::DriveFields, tomorrow: i64) -> bool {
 
 /// What a month of `a` and of `b` are worth against each other: their monthly prices in the
 /// active ladder's currency, else (no ladder, a tier it does not price) their sizes.
-async fn worths<H: HttpPost>(svc: &Service<H>, a: &str, b: &str, now: i64) -> (i64, i64) {
+pub(crate) async fn worths<H: HttpPost>(svc: &Service<H>, a: &str, b: &str, now: i64) -> (i64, i64) {
     let view = tiers::view(svc, now).await;
     let priced = view.active(now).and_then(|l| {
         let worth = |t: &str| {
@@ -852,7 +875,7 @@ async fn worths<H: HttpPost>(svc: &Service<H>, a: &str, b: &str, now: i64) -> (i
 }
 
 /// `secs` scaled by `num / den`, never past i64 (a period's seconds times a price or a size).
-fn scaled(secs: i64, num: i64, den: i64) -> i64 {
+pub(crate) fn scaled(secs: i64, num: i64, den: i64) -> i64 {
     let v = i128::from(secs.max(0)) * i128::from(num) / i128::from(den.max(1));
     i64::try_from(v).unwrap_or(i64::MAX)
 }
