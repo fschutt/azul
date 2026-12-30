@@ -434,8 +434,7 @@ pub(crate) fn reduce(ws: &mut Ws, what: RelayAct, out: &mut Vec<Effect>) {
         RelayAct::CopyInclude(domain) => {
             match ws.mail_ui.relay.settings.for_domain(&domain).and_then(mail_relay::include_to_copy) {
                 Some(include) => {
-                    out.push(Effect::Copy(include));
-                    ws.notice = Some(Words::new("azworkspace-relay-include-copied"));
+                    out.push(Effect::CopySays(include, Words::new("azworkspace-relay-include-copied")));
                 }
                 None => ws.notice = Some(Words::new("azworkspace-relay-no-include")),
             }

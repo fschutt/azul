@@ -165,7 +165,7 @@ fn a_signed_release_is_installed_updated_and_taken_back_and_a_forged_one_is_refu
     assert_eq!((program(&f).as_str(), writer(&f).previous.as_deref()), ("program 1.1.0", Some("1.0.0")));
 
     let steps = done(Job::Revert { entry }, &f);
-    assert!(steps.iter().any(|s| matches!(s, Progress::Reverted { result: Ok((from, r)), .. } if from == "1.1.0" && r.version == "1.0.0")), "{steps:?}");
+    assert!(steps.iter().any(|s| matches!(s, Progress::Reverted { result: Ok((from, r)), hole: Hole::NoneKnown, .. } if from == "1.1.0" && r.version == "1.0.0")), "{steps:?}");
     assert_eq!((program(&f).as_str(), writer(&f).previous), ("program 1.0.0", None));
 
     // A newer release that somebody else signed: the row says why, and nothing changes.

@@ -41,6 +41,7 @@ mod find;
 pub mod git;
 #[cfg(windows)]
 pub mod job;
+pub mod peer;
 mod pipes;
 pub mod process;
 mod running;
@@ -70,7 +71,7 @@ use std::{
 };
 
 pub use env::{Env, DESKTOP, GIT, NETWORK, SSH, SYSTEM};
-pub use find::{find, find_in, NotFound, Places};
+pub use find::{find, find_in, installed_with, NotFound, Places};
 pub use running::Running;
 use variables::{NotSet, Variables};
 pub use zeroize::Zeroizing;
@@ -86,6 +87,8 @@ pub enum Program {
     /// As [`Program::OnPath`], then the folders where programs usually are ([`Places::PathAndUsual`]). For an app: one that is started from the Finder
     /// has a `PATH` without Homebrew.
     Usual(Cow<'static, str>),
+    /// One of the system itself, whatever `PATH` says ([`Places::OfTheSystem`]). For `sudo` and its like.
+    OfTheSystem(Cow<'static, str>),
 }
 
 impl Program {
@@ -103,6 +106,11 @@ impl Program {
         Program::Usual(Cow::Borrowed(name))
     }
 
+    #[must_use]
+    pub const fn of_the_system(name: &'static str) -> Program {
+        Program::OfTheSystem(Cow::Borrowed(name))
+    }
+
     /// What a setting or a person names: `git` is looked for on `PATH`, `/opt/git/bin/git` is that file, and `./git` the one in our current folder.
     #[must_use]
     pub fn named(text: &str) -> Program {
@@ -117,7 +125,7 @@ impl Program {
     fn name(&self) -> String {
         match self {
             Program::File(path) => path.display().to_string(),
-            Program::OnPath(name) | Program::Usual(name) => name.to_string(),
+            Program::OnPath(name) | Program::Usual(name) | Program::OfTheSystem(name) => name.to_string(),
         }
     }
 }
@@ -522,6 +530,7 @@ impl Run {
             Program::File(_) => return Err(not(Why::NotAbsolute)),
             Program::OnPath(name) => missing(self.look_for(name, Places::Path))?,
             Program::Usual(name) => missing(self.look_for(name, Places::PathAndUsual))?,
+            Program::OfTheSystem(name) => missing(find_in(name, None, Places::OfTheSystem))?,
         };
         let mut command = Command::new(file);
         command.args(&self.words);

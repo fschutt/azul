@@ -774,6 +774,7 @@ dependencies = [
 name = "azlin-office-core"
 version = "0.1.0"
 dependencies = [
+ "azlin-contain",
  "zip",
 ]
 

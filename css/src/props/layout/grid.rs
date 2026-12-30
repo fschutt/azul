@@ -451,6 +451,14 @@ fn parse_grid_track_or_repeat(input: &str, tracks: &mut Vec<GridTrackSizing>) ->
             .map(|p| parse_grid_track_owned(p))
             .collect::<Result<Vec<_>, _>>()?;
 
+        // Two bytes of the list are up to `count` tracks, so the length of what comes out counts.
+        let room = crate::limits::ContentLimits::standard()
+            .grid_tracks
+            .saturating_sub(tracks.len());
+        if repeat_tracks.len() > room / count {
+            return Err(());
+        }
+
         // Expand: repeat N times
         for _ in 0..count {
             tracks.extend(repeat_tracks.iter().cloned());
@@ -1868,13 +1876,21 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_track_or_repeat_expansion_is_amplified_by_the_track_list_length() {
-        // The 10_000 cap bounds repeat count rather than expanded length (`repeat(10_000, <10 tracks>)`
-        // produces 100_000 tracks).
+        // The 10_000 cap bounds the repeat count, `ContentLimits::grid_tracks` the expanded length:
+        // `repeat(10_000, <10 tracks>)` produces the 100_000 tracks that it allows.
         let mut tracks = Vec::new();
         let input = format!("repeat(10000, {})", "1fr ".repeat(10).trim());
         assert_eq!(parse_grid_track_or_repeat(&input, &mut tracks), Ok(()));
         assert_eq!(tracks.len(), 100_000);
         assert!(tracks.iter().all(|t| *t == GridTrackSizing::Fr(100)));
+
+        // One more, in the same list or in a longer one: refused before memory is taken for it.
+        assert_eq!(
+            parse_grid_track_or_repeat("repeat(1, 1fr)", &mut tracks),
+            Err(())
+        );
+        let input = format!("repeat(10000, {})", "1fr ".repeat(11).trim());
+        assert_eq!(parse_grid_track_or_repeat(&input, &mut Vec::new()), Err(()));
     }
 
     #[test]

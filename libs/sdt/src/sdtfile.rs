@@ -120,7 +120,9 @@ impl SdtFile {
     /// The digest `[files]` lists for an entry.
     #[must_use]
     pub fn listed_digest(&self, name: &str) -> Option<&str> {
-        self.meta.generated.as_ref()?.files.iter().find(|(entry, _)| entry == name).map(|(_, digest)| digest.as_str())
+        // The list has the names of the entries in their order, sorted by their bytes ([`open`]).
+        let files = &self.meta.generated.as_ref()?.files;
+        files.binary_search_by(|(entry, _)| entry.as_bytes().cmp(name.as_bytes())).ok().map(|at| files[at].1.as_str())
     }
 
     /// The unpacked bytes of an entry, after the digest of `[files]` was checked.

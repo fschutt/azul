@@ -190,16 +190,22 @@ pub fn screen_column_html(label: &str, lines: &[String]) -> String {
 
 /// The script of the example blocks: the data of the page and the code that every page shares.
 /// `examples_json` is an object from the id of a block to its programs (`code_<language>`),
-/// `installation_json` the routes of the languages.
+/// `installation_json` the routes of the languages. Both are JSON; no text in them can end the script.
 pub fn script_html(examples_json: &str, installation_json: &str) -> String {
     let body = crate::live_templates::template!("example-blocks.js");
+    let (examples_json, installation_json) = (in_script(examples_json), in_script(installation_json));
     format!(
         "  <script type=\"text/javascript\">\n    var examples = {examples_json};\n    var installationConfig = {installation_json};\n\n{body}  </script>"
     )
 }
 
+/// JSON as it may stand in a `<script>`: a `</script>` or `<!--` in one of its texts would otherwise be read by the browser as markup. `<` can only
+/// stand in a text of JSON, where `\u003c` means the same.
+pub fn in_script(json: &str) -> String {
+    json.replace('<', "\\u003c")
+}
+
 /// The programs of the examples as the script reads them: `{"<id>": {"code_<language>": "..."}}`.
-/// A closing tag in a program cannot end the script.
 pub fn examples_json(examples: &[Example]) -> String {
     let mut all: BTreeMap<&str, BTreeMap<String, Cow<str>>> = BTreeMap::new();
     for example in examples {
@@ -208,8 +214,7 @@ pub fn examples_json(examples: &[Example]) -> String {
             entry.insert(format!("code_{lang}"), tidy(program));
         }
     }
-    let json = serde_json::to_string(&all).unwrap_or_else(|_| "{}".to_string());
-    json.replace("</", "<\\/")
+    serde_json::to_string(&all).unwrap_or_else(|_| "{}".to_string())
 }
 
 /// Text that is safe in the body of an element and in an attribute. The one HTML escaper of the site code.

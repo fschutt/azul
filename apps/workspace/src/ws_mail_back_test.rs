@@ -40,7 +40,7 @@ fn window(refuse: Option<&'static str>) -> (Ws, Arc<Told>, String) {
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.key = Some(made_key());
     }
-    ws.workspace.onboarding.storage = StorageAnswer { skipped: false, server: "storage.example.org".to_string(), drive: " d_team ".to_string() };
+    ws.workspace.onboarding.storage = StorageAnswer { server: "storage.example.org".to_string(), drive: " d_team ".to_string() };
     let told = Arc::new(Told { asks: Mutex::new(Vec::new()), refuse });
     ws.services.copies = told.clone();
     let _opened = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));

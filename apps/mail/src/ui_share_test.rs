@@ -48,6 +48,21 @@ fn a_share_is_staged_under_the_data_root_by_the_uid_and_the_place_of_the_part() 
     assert_ne!(staged_path(root, 7, Some(1)), staged_path(root, 7, Some(2)));
 }
 
+/// Also when a file of an earlier share is still there with the rights that everybody has.
+#[cfg(unix)]
+#[test]
+fn what_is_shared_lies_there_for_this_account_alone() {
+    use azul_storage::testing::{mode_bits, TempDir};
+    let root = TempDir::new("azmail-staged-share");
+    let path = staged_path(root.path(), 7, Some(0));
+    stage(&path, b"one").unwrap();
+    assert_eq!(mode_bits(path.parent().unwrap()), 0o700);
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    stage(&path, b"two").unwrap();
+    assert_eq!(mode_bits(&path), 0o600);
+    assert_eq!(std::fs::read(&path).unwrap(), b"two");
+}
+
 #[test]
 fn the_status_bar_says_nothing_where_the_sheet_is_up_and_the_reason_where_it_is_not() {
     let _words = crate::l10n::in_english();

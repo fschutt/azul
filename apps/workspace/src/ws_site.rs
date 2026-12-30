@@ -19,6 +19,7 @@ use crate::{
     screen::{self, Facts},
     ws_advdb::{AdvAct, AdvAnswer, AdvCall, AdvUi, End},
     ws_changes::{ChangesAct, ChangesUi, Scope, Seen},
+    ws_nav,
     ws_numbers::{NumbersAct, NumbersUi},
     ws_outside::{OutAct, OutAnswer, OutCall, OutUi},
     ws_sign_out::Kind,
@@ -57,6 +58,8 @@ pub(crate) fn sites(model: &Workspace) -> Vec<Site> {
 pub(crate) enum SiteAct {
     /// Shows another site.
     Pick(String),
+    /// Opens a tab of the website `page`: `view` is the page of the window that shows it.
+    Open { page: String, view: ws_nav::View },
     /// Asks the servers now.
     Look,
     /// Makes every page of the site again, for a change that no server saw.
@@ -308,6 +311,8 @@ pub(crate) fn changes_due(st: &SiteUi, model: &Workspace, f: &Facts<'_>) -> bool
 pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: SiteAct) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     match act {
+        // the window goes there, and then picks the site
+        SiteAct::Open { .. } => {}
         SiteAct::Pick(host) => {
             st.turn_to(&host);
             st.out.turn_to(&host);

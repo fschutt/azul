@@ -15,6 +15,7 @@ use super::{
     biometric::BiometricChannels,
     clipboard::SystemClipboard,
     device_events::SessionLog,
+    device_inbox::DeviceInboxes,
     eyedropper::EyedropperChannel,
     gamepad::GamepadStates,
     geolocation::GeolocationChannel,
@@ -40,9 +41,9 @@ use crate::{documents::DocumentsSlot, request_registry::RequestRegistry, window:
 /// set; [`AppServices::new`] (or `default`) builds a set of its own.
 #[derive(Debug, Clone, Default)]
 pub struct AppServices {
-    /// The platform's biometric prompt.
+    /// The platform's biometric prompt. Each window has queues of its own for it.
     pub biometric: BiometricChannels,
-    /// The platform's keyring.
+    /// The platform's keyring. Each window has queues of its own for it.
     pub keyring: KeyringChannels,
     /// The screen eyedropper (the picks in flight and their answers).
     pub eyedropper: EyedropperChannel,
@@ -56,6 +57,9 @@ pub struct AppServices {
     pub hid: Arc<HidChannel>,
     /// The location fixes and errors.
     pub geolocation: Arc<GeolocationChannel>,
+    /// What each window has not read yet of the gamepads, the sensors, the HID devices, the location
+    /// and the permission answers ([`AppServices::hand_out_device_reports`]).
+    pub device_inboxes: DeviceInboxes,
     /// The media keys, seeks and system audio changes the platform's media controls report.
     pub media_keys: MediaKeyQueues,
     /// The "raise this window" requests of the threads that cannot raise it themselves.
@@ -102,14 +106,19 @@ impl AppServices {
 
 impl LayoutWindow {
     /// Make this window one of the app behind `services`: it uses the app's queues from now
-    /// on instead of its own, and takes its place in the app's global hotkeys. Whatever the
+    /// on instead of its own (its prompts for the fingerprint and the keyring stay its own), and takes its place in the app's global hotkeys. Whatever the
     /// window queued before is dropped, so a window joins before any callback of it runs (the
     /// shells call it when they create the window).
     pub fn join_app(&mut self, services: &AppServices) {
         self.device_event_manager.use_session_log(&services.session);
         self.global_hotkeys = WindowHotkeys::new(services.hotkeys.clone());
         self.sound_manager.use_config(&services.sounds);
-        self.app_services = services.clone();
+        self.device_inbox = services.device_inboxes.open();
+        self.app_services = AppServices {
+            biometric: services.biometric.for_window(),
+            keyring: services.keyring.for_window(),
+            ..services.clone()
+        };
     }
 }
 

@@ -91,6 +91,23 @@ impl Networks {
         Ok(runner)
     }
 
+    /// Whether a call has named this network before, so that its runner is there.
+    #[must_use]
+    pub fn knows(&self, network: &Network) -> bool {
+        locked(&self.table).runners.contains_key(network)
+    }
+
+    /// Deletes a piece of what waits to be deleted in the networks that nobody has named since this program began ([`crate::gone`]). The runner of a
+    /// network does that for its own, and a network that the server left has none.
+    pub fn empty_the_others(&self) {
+        for home in std::fs::read_dir(self.ctx.home.join(FOLDER)).into_iter().flatten().flatten() {
+            let network = home.file_name().to_str().and_then(Network::parse);
+            if network.is_some_and(|network| !self.knows(&network)) {
+                crate::gone::empty(&home.path());
+            }
+        }
+    }
+
     fn all(&self) -> Vec<(Network, Arc<Runner>)> {
         locked(&self.table).runners.iter().map(|(network, runner)| (network.clone(), Arc::clone(runner))).collect()
     }

@@ -1,5 +1,5 @@
 //! The copy of mail to the drive, set up from the app: what the user gives (the bucket, the region,
-//! the drive's public key, the folder of the drive on this computer), the four steps that write it
+//! the drive's public key), the four steps that write it
 //! on the server, and what the buttons do.
 //!
 //! The first setup keeps the drive's name and server ([`azworkspace_core::admin_model::StorageAnswer`]).
@@ -51,9 +51,6 @@ const BUCKET_MAX: usize = 63;
 /// The longest region name.
 const REGION_MAX: usize = 32;
 
-/// The longest folder path.
-const FOLDER_MAX: usize = 1024;
-
 /// What a text field of the form is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DriveField {
@@ -61,7 +58,6 @@ pub(crate) enum DriveField {
     Region,
     /// The public key of the drive, pasted as the record or as the text of `drop.json`.
     Key,
-    Folder,
     /// The id of the upload key.
     UploadId,
     /// The upload key itself: in memory only, and it prints as `***`.
@@ -74,7 +70,6 @@ pub(crate) struct DriveDrafts {
     pub(crate) bucket: String,
     pub(crate) region: String,
     pub(crate) key: String,
-    pub(crate) folder: String,
     pub(crate) upload_id: String,
     pub(crate) upload_secret: crate::ws_move_dns::KeyDraft,
 }
@@ -87,7 +82,6 @@ impl DriveDrafts {
             DriveField::Bucket => &self.bucket,
             DriveField::Region => &self.region,
             DriveField::Key => &self.key,
-            DriveField::Folder => &self.folder,
             DriveField::UploadId => &self.upload_id,
             DriveField::UploadSecret => &self.upload_secret.0,
         }
@@ -99,7 +93,6 @@ impl DriveDrafts {
             DriveField::Bucket => (&mut self.bucket, BUCKET_MAX),
             DriveField::Region => (&mut self.region, REGION_MAX),
             DriveField::Key => (&mut self.key, drive_setup::MAX_DROP_TEXT_BYTES),
-            DriveField::Folder => (&mut self.folder, FOLDER_MAX),
             DriveField::UploadId => (&mut self.upload_id, server_key::MAX_KEY_CHARS),
             DriveField::UploadSecret => {
                 // the text before is wiped
@@ -112,14 +105,14 @@ impl DriveDrafts {
 
     /// The form with what the workspace holds (the key is not shown again: an empty field keeps it).
     pub(crate) fn of(setup: &DriveSetup) -> DriveDrafts {
-        DriveDrafts { bucket: setup.bucket.clone(), region: setup.region.clone(), folder: setup.folder.clone(), ..DriveDrafts::default() }
+        DriveDrafts { bucket: setup.bucket.clone(), region: setup.region.clone(), ..DriveDrafts::default() }
     }
 }
 
 /// The button that Enter in `field` presses.
 pub(crate) fn enter(field: DriveField) -> Option<Act> {
     match field {
-        DriveField::Bucket | DriveField::Region | DriveField::Folder => Some(act(DriveAct::Save)),
+        DriveField::Bucket | DriveField::Region => Some(act(DriveAct::Save)),
         DriveField::UploadId | DriveField::UploadSecret => Some(act(DriveAct::GiveKey)),
         DriveField::Key => None,
     }
@@ -213,21 +206,6 @@ pub(crate) fn pinned_list() -> Outcome<Vec<ServerBinary>> {
     drive_setup::program_list(PINNED_LIST)
 }
 
-/// The folder as typed: empty, or a path that exists on this computer (a sample run does not look).
-fn checked_folder(ws: &Ws, typed: &str) -> Outcome<String> {
-    let folder = typed.trim();
-    if folder.is_empty() {
-        return Ok(String::new());
-    }
-    if folder.chars().count() > FOLDER_MAX || folder.chars().any(char::is_control) {
-        return Err(Words::new("azworkspace-drive-folder-bad"));
-    }
-    if ws.services.sample_dns.is_none() && !Path::new(folder).is_dir() {
-        return Err(Words::new("azworkspace-drive-folder-missing").arg("folder", folder));
-    }
-    Ok(folder.to_string())
-}
-
 /// What the form holds as the inputs: the key is read when one was pasted, else the saved one stays.
 fn setup_of(ws: &Ws) -> Outcome<DriveSetup> {
     let form = &ws.drafts.drive;
@@ -236,7 +214,7 @@ fn setup_of(ws: &Ws) -> Outcome<DriveSetup> {
     let bucket = form.bucket.trim().to_string();
     // another bucket has not been told the mailboxes
     let mail_told = if bucket == ws.workspace.drive.bucket { ws.workspace.drive.mail_told.clone() } else { String::new() };
-    Ok(DriveSetup { bucket, region: region.to_string(), drop, folder: checked_folder(ws, &form.folder)?, upload: ws.workspace.drive.upload.clone(), mail_told })
+    Ok(DriveSetup { bucket, region: region.to_string(), drop, upload: ws.workspace.drive.upload.clone(), mail_told })
 }
 
 // ---- what a button does ----
@@ -550,7 +528,6 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
         "bucket": ws.workspace.drive.bucket,
         "region": ws.workspace.drive.region,
         "key": ws.workspace.drive.key_short(),
-        "folder": ws.workspace.drive.folder,
         "waiting": ws.drive_ui.waiting,
         "steps": steps,
         "done": all_done(ws),

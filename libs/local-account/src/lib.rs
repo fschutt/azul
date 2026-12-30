@@ -4,8 +4,9 @@
 //! package installs): the window asks, and PAM checks what was typed ([`OfTheSystem`]). The password goes to PAM and nowhere else, and its
 //! copies are zeroed.
 //!
-//! PAM's yes counts only when it asked for the password in secret, once, and got the one that was typed: a computer whose rules let everybody
-//! in without a question proves nothing.
+//! PAM's yes counts only when it asked for the password in secret and got the one that was typed: a computer whose rules let everybody in
+//! without a question proves nothing. A computer can ask for more than the password, for example for the code of a phone. The person gets
+//! those questions too ([`More`]).
 
 pub mod dialog;
 pub mod pages;
@@ -39,8 +40,10 @@ pub enum Cause {
     NoName,
     /// The computer said yes or no without asking for the password.
     NotAskedForIt,
-    /// It asked for something else too.
+    /// It asked for something else too, and nobody answered.
     AskedForMore,
+    /// The account has no password: whoever uses it comes in with a key. No password is the right one there.
+    NoPassword,
     /// It answered for another account.
     OtherAccount,
     /// PAM could not do it: its number.
@@ -55,13 +58,16 @@ pub enum Way {
     None,
 }
 
+/// Puts a further question of the computer to the person (`Verification code:`) and waits for the answer. `None`: there is none.
+pub type More<'a> = &'a mut dyn FnMut(&str) -> Option<Zeroizing<String>>;
+
 /// Who checks a password.
 pub trait Passwords: Send + Sync + std::fmt::Debug {
     /// Cheap: nobody is asked.
     fn way(&self) -> Way;
 
-    /// Blocking: a wrong password takes seconds.
-    fn check(&self, password: &Zeroizing<String>) -> Checked;
+    /// Blocking: a wrong password takes seconds, and `more` waits for the person.
+    fn check(&self, password: &Zeroizing<String>, more: More<'_>) -> Checked;
 }
 
 /// Checks none: the sample runs, and the tests that do not bring their own.
@@ -73,7 +79,7 @@ impl Passwords for Nobody {
         Way::None
     }
 
-    fn check(&self, _password: &Zeroizing<String>) -> Checked {
+    fn check(&self, _password: &Zeroizing<String>, _more: More<'_>) -> Checked {
         Checked::NotChecked(Cause::NoWay)
     }
 }
@@ -92,8 +98,11 @@ impl Passwords for OfTheSystem {
         }
     }
 
-    fn check(&self, password: &Zeroizing<String>) -> Checked {
-        pam::check(password)
+    fn check(&self, password: &Zeroizing<String>, more: More<'_>) -> Checked {
+        match pam::check(password, more) {
+            Checked::Wrong if has_password() == HasPassword::No => Checked::NotChecked(Cause::NoPassword),
+            checked => checked,
+        }
     }
 }
 
@@ -103,7 +112,7 @@ impl Passwords for OfTheSystem {
         Way::None
     }
 
-    fn check(&self, _password: &Zeroizing<String>) -> Checked {
+    fn check(&self, _password: &Zeroizing<String>, _more: More<'_>) -> Checked {
         Checked::NotChecked(Cause::NoWay)
     }
 }

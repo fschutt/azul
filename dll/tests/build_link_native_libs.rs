@@ -1,7 +1,6 @@
-//! Unit tests for parsing `rustc --print native-static-libs` output used by `dll/build_link.rs`.
+//! Unit tests of `dll/build_link.rs`: the list of `rustc --print native-static-libs`, and what the build says when a step fails.
 //!
-//! Run standalone:
-//! `rustc --edition 2021 --test dll/tests/build_link_native_libs.rs -o /tmp/t && /tmp/t`
+//! `cargo test -p azul-dll --test build_link_native_libs`
 
 #![allow(dead_code)]
 
@@ -95,4 +94,76 @@ fn a_windows_consumer_of_the_prebuilt_lib_links_crypt32_for_the_certificate_veri
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted.len(), WINDOWS_SYSTEM_LIBS.len(), "a library is named twice");
+}
+
+#[test]
+fn a_copy_that_fails_names_both_files_and_what_the_system_said() {
+    let room = azul_testroom::Room::new("copy-library");
+    let (from, to) = (room.join("libazul.so"), room.join("out.so"));
+    let said = copy_library(&from, &to).unwrap_err();
+    for part in [from.display().to_string(), to.display().to_string(), fs::read(&from).unwrap_err().to_string()] {
+        assert!(said.contains(&part), "{part} is not in: {said}");
+    }
+    fs::write(&from, "library").unwrap();
+    assert_eq!(copy_library(&from, &to), Ok(()));
+    assert_eq!(fs::read(&to).unwrap(), b"library");
+}
+
+#[test]
+fn a_library_that_is_copied_onto_itself_keeps_its_bytes() {
+    let room = azul_testroom::Room::new("copy-onto-itself");
+    let library = room.join("libazul.so");
+    fs::write(&library, "library").unwrap();
+    assert_eq!(copy_library(&library, &library), Ok(()));
+    assert_eq!(fs::read(&library).unwrap(), b"library");
+    // the same file by another way
+    fs::create_dir(room.join("deps")).unwrap();
+    assert_eq!(copy_library(&library, &room.join("deps/../libazul.so")), Ok(()));
+    assert_eq!(fs::read(&library).unwrap(), b"library");
+    #[cfg(unix)]
+    {
+        let link = room.join("link.so");
+        std::os::unix::fs::symlink(&library, &link).unwrap();
+        assert_eq!(copy_library(&library, &link), Ok(()));
+        assert_eq!(copy_library(&link, &library), Ok(()));
+        assert_eq!(fs::read(&library).unwrap(), b"library");
+    }
+}
+
+#[test]
+fn a_library_that_is_copied_onto_its_other_name_keeps_its_bytes() {
+    let room = azul_testroom::Room::new("copy-onto-hard-link");
+    let (library, other) = (room.join("libazul.so"), room.join("deps.so"));
+    fs::write(&library, "library").unwrap();
+    fs::hard_link(&library, &other).unwrap();
+    assert_eq!(copy_library(&library, &other), Ok(()));
+    assert_eq!(fs::read(&library).unwrap(), b"library");
+    assert_eq!(fs::read(&other).unwrap(), b"library");
+}
+
+#[test]
+fn an_older_library_is_replaced_and_what_cannot_be_removed_is_said() {
+    let room = azul_testroom::Room::new("copy-over-older");
+    let (library, older) = (room.join("libazul.so"), room.join("older.so"));
+    fs::write(&library, "library").unwrap();
+    fs::write(&older, "an older library").unwrap();
+    assert_eq!(copy_library(&library, &older), Ok(()));
+    assert_eq!(fs::read(&older).unwrap(), b"library");
+    let folder = room.join("folder.so");
+    fs::create_dir(&folder).unwrap();
+    let said = copy_library(&library, &folder).unwrap_err();
+    assert!(said.contains(&folder.display().to_string()), "{said}");
+    assert!(folder.is_dir());
+}
+
+#[test]
+fn an_install_name_that_was_not_set_is_said() {
+    let room = azul_testroom::Room::new("install-name");
+    let library = room.join("libazul.dylib");
+    let tool = |name: &str, words: &[&str]| azul_testroom::stand_in(&room, name, words);
+    assert_eq!(set_install_name(&tool("works", &[]), &library), Ok(()));
+    let ended = set_install_name(&tool("fails", &["err", "no room for the name", "code", "3"]), &library).unwrap_err();
+    assert!(ended.contains("no room for the name") && ended.contains(": 3:") && ended.contains("libazul.dylib"), "{ended}");
+    let missing = set_install_name(&room.join("not-there"), &library).unwrap_err();
+    assert!(missing.contains("could not be started") && missing.contains("not-there"), "{missing}");
 }

@@ -388,6 +388,11 @@ pub fn azlin_conf(socket: &Path, hosts: &[String]) -> String {
     out
 }
 
+/// The hosts that an `azlin.conf` names: what [`azlin_conf`] wrote before.
+fn hosts_of(conf: &str) -> Vec<String> {
+    conf.lines().filter_map(|line| line.strip_prefix("Host ")).flat_map(str::split_whitespace).map(str::to_string).collect()
+}
+
 /// The dated copy of the config before a change: `config.azlin-<time>`.
 #[must_use]
 pub fn config_copy(config: &Path, now: u64) -> PathBuf {
@@ -396,7 +401,8 @@ pub fn config_copy(config: &Path, now: u64) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Writes the `Include` line into `config` (a dated copy first) and `azlin.conf` beside it.
+/// Writes the `Include` line into `config` (a dated copy first) and `azlin.conf` beside it. `hosts` come to those that are in `azlin.conf` already: a
+/// second key that is moved for `mail` must not take the first one's `build` out, or nobody signs in there any more.
 /// Returns the copy's path, or `None` when nothing had to change in `config`.
 ///
 /// # Errors
@@ -406,7 +412,14 @@ pub fn write_config(fs: &dyn MoveFs, ssh_dir: &Path, socket: &Path, hosts: &[Str
     let failed = |e: &dyn std::fmt::Display| Words::new("azworkspace-keymove-config-failed").arg("reason", e.to_string());
     let config = ssh_dir.join("config");
     let conf = ssh_dir.join("azlin.conf");
-    fs.replace(&conf, azlin_conf(socket, hosts).as_bytes()).map_err(|e| failed(&e))?;
+    let written = if fs.exists(&conf) { fs.read(&conf, MAX_CONFIG).map_err(|e| failed(&e))? } else { Vec::new() };
+    let mut all = hosts_of(&String::from_utf8(written).map_err(|e| failed(&e))?);
+    for host in hosts {
+        if !all.contains(host) {
+            all.push(host.clone());
+        }
+    }
+    fs.replace(&conf, azlin_conf(socket, &all).as_bytes()).map_err(|e| failed(&e))?;
     let current = if fs.exists(&config) { fs.read(&config, MAX_CONFIG).map_err(|e| failed(&e))? } else { Vec::new() };
     let text = String::from_utf8(current.clone()).map_err(|e| failed(&e))?;
     let Some(changed) = with_include(&text) else { return Ok(None) };

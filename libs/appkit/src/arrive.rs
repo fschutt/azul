@@ -130,16 +130,42 @@ pub fn decode(bytes: &[u8]) -> Result<String, Refusal> {
 /// [`Refusal::Missing`], [`Refusal::NotAFile`], [`Refusal::TooLarge`], [`Refusal::NotText`] or
 /// [`Refusal::Unreadable`] with the system's reason.
 pub fn read_text(path: &Path, limit: u64) -> Result<FileText, Refusal> {
-    let file = std::fs::File::open(path).map_err(|e| unreadable(&e))?;
-    let metadata = file.metadata().map_err(|e| unreadable(&e))?;
-    if !metadata.is_file() {
-        return Err(Refusal::NotAFile);
-    }
+    let (bytes, metadata) = read_whole(path, limit)?;
     let modified = metadata
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs());
+    Ok(FileText {
+        text: decode(&bytes)?,
+        modified,
+    })
+}
+
+/// Reads `path` as it is: the picture or the template that a person picked, which can be any file of
+/// the disk. At most `limit` bytes are read, as [`read_text`] does.
+///
+/// # Errors
+/// [`Refusal::Missing`], [`Refusal::NotAFile`], [`Refusal::TooLarge`] or [`Refusal::Unreadable`]
+/// with the system's reason.
+pub fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, Refusal> {
+    read_whole(path, limit).map(|(bytes, _)| bytes)
+}
+
+/// The bytes of `path`, at most `limit`, and what the system says of the file. A file that says it is
+/// larger is refused before it is read.
+fn read_whole(path: &Path, limit: u64) -> Result<(Vec<u8>, std::fs::Metadata), Refusal> {
+    let file = std::fs::File::open(path).map_err(|e| unreadable(&e))?;
+    let metadata = file.metadata().map_err(|e| unreadable(&e))?;
+    if !metadata.is_file() {
+        return Err(Refusal::NotAFile);
+    }
+    if metadata.len() > limit {
+        return Err(Refusal::TooLarge {
+            bytes: metadata.len(),
+            limit,
+        });
+    }
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -151,10 +177,7 @@ pub fn read_text(path: &Path, limit: u64) -> Result<FileText, Refusal> {
             limit,
         });
     }
-    Ok(FileText {
-        text: decode(&bytes)?,
-        modified,
-    })
+    Ok((bytes, metadata))
 }
 
 /// The refusal for a failed system call: a missing file is its own reason.

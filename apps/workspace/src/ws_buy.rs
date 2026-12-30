@@ -752,6 +752,10 @@ fn polled(ws: &mut Ws, seller: Seller, result: Outcome<Option<Followed>>) {
 /// Puts an answer into the state.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let mut next = Next::default();
+    // the key of Epik for buying writes the DNS records too
+    if matches!(answer, Answer::Key { .. } | Answer::Forgotten { .. }) {
+        crate::ws_cloudflare::saved_tokens_changed(ws);
+    }
     match answer {
         Answer::Loaded { books, looked: found } => loaded(ws, *books, found),
         Answer::Keys { found } => {

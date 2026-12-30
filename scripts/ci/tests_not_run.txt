@@ -1,0 +1,5 @@
+# The tests that no command of our own machine can run: `package | what | why it cannot run | who runs it, and when` (scripts/ci/tests_run_gate.py).
+# `what` is what the gate says of the test, `feature NAME`, or `test NAME` for the tests whose name begins so. A line that fits no test goes.
+# `until 2027-01-31` in the last part is the last day of a line.
+azul-layout | feature DISABLED_hint_vs_freetype | the file does not compile since August 2026 and reads fonts of macOS | S1111: main has it rewritten with a font of this repository right after the storage migration, until 2027-01-31
+azul-layout | test xml::autotest_generated::parse_xml_without_the_xml_feature | it is for a build without the feature xml, and its module is compiled only with it | S1111: main takes it away with the code it tests right after the storage migration, until 2027-01-31

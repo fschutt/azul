@@ -16,6 +16,8 @@ use azlin_run_program::{Env, Input, Output, Program, Run, Running, Stop, Time, D
 use azul_core::video::{OptionVideoFrame, VideoFrame};
 use azul_css::{AzString, U8Vec};
 
+use crate::desktop::extra::shared_handle;
+
 /// Where the person has more plugins of gstreamer than those of the system.
 static GSTREAMER: &[&str] = &["GST_PLUGIN_PATH", "GST_PLUGIN_SCANNER", "GST_PLUGIN_SYSTEM_PATH", "GST_REGISTRY"];
 
@@ -23,6 +25,10 @@ static GSTREAMER: &[&str] = &["GST_PLUGIN_PATH", "GST_PLUGIN_SCANNER", "GST_PLUG
 // `video-native`; pure Rust + unit-tested, no GPU required.
 #[cfg(feature = "video-native")]
 pub mod demux;
+// The index of an MP4 (the track, where each picture is), read by ourselves: the file is a
+// stranger's.
+#[cfg(feature = "video-native")]
+mod film_index;
 
 // MP4 container I/O for apps (an editor's seek-and-decode, an export's mux):
 // `Mp4Demuxer` / `Mp4Muxer`. The handles are always present; the `mp4` crate
@@ -937,8 +943,9 @@ pub struct VideoEncoder {
 impl Clone for VideoEncoder {
     fn clone(&self) -> Self {
         VideoEncoder {
-            ptr: self.ptr,
-            run_destructor: false,
+            // SAFETY: this handle owns `ptr`, or it is null.
+            ptr: unsafe { shared_handle::another::<EncoderInner>(self.ptr) },
+            run_destructor: !self.ptr.is_null(),
         }
     }
 }
@@ -974,14 +981,14 @@ impl VideoEncoder {
             .and_then(|_| require_context())
             .and_then(|()| EncoderInner::open_h264(width, height, bitrate_kbps))
         {
-            Ok(inner) => Box::new(inner),
+            Ok(inner) => inner,
             Err(why) => {
                 say_not_open("VideoEncoder::open", &why);
                 return VideoEncoder::default();
             }
         };
         VideoEncoder {
-            ptr: Box::into_raw(inner) as *mut c_void,
+            ptr: shared_handle::owned(inner),
             run_destructor: true,
         }
     }
@@ -1133,9 +1140,8 @@ impl VideoEncoder {
 
     fn drop_inner(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.ptr as *mut EncoderInner));
-            }
+            // SAFETY: the handle owns `ptr` and forgets it below.
+            drop(unsafe { shared_handle::release::<EncoderInner>(self.ptr) });
         }
         self.ptr = core::ptr::null_mut();
         self.run_destructor = false;
@@ -1182,8 +1188,9 @@ pub struct ScreenRecorder {
 impl Clone for ScreenRecorder {
     fn clone(&self) -> Self {
         ScreenRecorder {
-            ptr: self.ptr,
-            run_destructor: false,
+            // SAFETY: this handle owns `ptr`, or it is null.
+            ptr: unsafe { shared_handle::another::<RecorderInner>(self.ptr) },
+            run_destructor: !self.ptr.is_null(),
         }
     }
 }
@@ -1246,14 +1253,14 @@ impl ScreenRecorder {
                 return ScreenRecorder::default();
             }
         };
-        let inner = Box::new(RecorderInner {
+        let inner = RecorderInner {
             encoder: Some(encoder),
             width,
             height,
             frames: 0,
-        });
+        };
         ScreenRecorder {
-            ptr: Box::into_raw(inner) as *mut c_void,
+            ptr: shared_handle::owned(inner),
             run_destructor: true,
         }
     }
@@ -1355,9 +1362,8 @@ impl ScreenRecorder {
 
     fn drop_inner(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.ptr as *mut RecorderInner));
-            }
+            // SAFETY: the handle owns `ptr` and forgets it below.
+            drop(unsafe { shared_handle::release::<RecorderInner>(self.ptr) });
         }
         self.ptr = core::ptr::null_mut();
         self.run_destructor = false;
@@ -1400,12 +1406,14 @@ impl ScreenRecordingResult {
 impl Drop for ScreenRecorder {
     fn drop(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
-            if let Some(inner) = unsafe { (self.ptr as *mut RecorderInner).as_mut() } {
+            // SAFETY: the handle owns `ptr` and forgets it below. The recording ends with its last handle.
+            if let Some(mut inner) = unsafe { shared_handle::release::<RecorderInner>(self.ptr) } {
                 // drop: whoever wants to know how the recording ended calls `finish`
                 let _ = inner.finish();
             }
         }
-        self.drop_inner();
+        self.ptr = core::ptr::null_mut();
+        self.run_destructor = false;
     }
 }
 
@@ -1422,8 +1430,9 @@ pub struct VideoDecoder {
 impl Clone for VideoDecoder {
     fn clone(&self) -> Self {
         VideoDecoder {
-            ptr: self.ptr,
-            run_destructor: false,
+            // SAFETY: this handle owns `ptr`, or it is null.
+            ptr: unsafe { shared_handle::another::<DecoderInner>(self.ptr) },
+            run_destructor: !self.ptr.is_null(),
         }
     }
 }
@@ -1473,14 +1482,14 @@ impl VideoDecoder {
             .and_then(|_| ready)
             .and_then(|()| DecoderInner::open_h264(threaded))
         {
-            Ok(inner) => Box::new(inner),
+            Ok(inner) => inner,
             Err(why) => {
                 say_not_open("VideoDecoder::open", &why);
                 return VideoDecoder::default();
             }
         };
         VideoDecoder {
-            ptr: Box::into_raw(inner) as *mut c_void,
+            ptr: shared_handle::owned(inner),
             run_destructor: true,
         }
     }
@@ -1593,9 +1602,8 @@ impl VideoDecoder {
 
     fn drop_inner(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.ptr as *mut DecoderInner));
-            }
+            // SAFETY: the handle owns `ptr` and forgets it below.
+            drop(unsafe { shared_handle::release::<DecoderInner>(self.ptr) });
         }
         self.ptr = core::ptr::null_mut();
         self.run_destructor = false;

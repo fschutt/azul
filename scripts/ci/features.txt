@@ -64,6 +64,7 @@ libs/srcgate | tests-by-hand | harmless | more tests run with it
 libs/storage | release-gate | harmless | one more test runs before a release
 libs/syscalls | tests-by-hand | harmless | more tests run with it
 libs/workspace-core | tests-by-hand | harmless | more tests run with it
+libs/workspace-testbeds | real-sshd-tests | harmless | more tests run with it
 
 # ---- helpers for the tests of other crates: code that a program without tests never names ----
 core | tls-testing | harmless | throwaway certificates and a server on this computer that only a test starts

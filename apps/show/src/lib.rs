@@ -536,7 +536,7 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
             None => st.message = t("azshow-picture-unreadable"),
         },
         Outcome::MediaStored(Err(e)) => {
-            st.message = t_args("azshow-picture-not-stored", &[("why", Arg::from(e.to_string()))]);
+            st.message = t_args("azshow-picture-not-stored", &[("why", Arg::from(azul_appkit::l10n::t_text(&e)))]);
         }
         Outcome::Imported(Ok((deck, media))) => {
             let id = deck.id.clone();
@@ -609,7 +609,7 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
             st.message = t_args("azshow-template-added", &[("name", Arg::from(name))]);
             commands::spawn(&mut info, &handle, st, Job::ListTemplates);
         }
-        Outcome::TemplateAdded(Err(e)) => st.message = t_args("azshow-template-not-added", &[("why", Arg::from(e))]),
+        Outcome::TemplateAdded(Err(e)) => st.message = t_args("azshow-template-not-added", &[("why", Arg::from(azul_appkit::l10n::t_text(&e)))]),
         Outcome::TemplateReady(Ok(ready)) => {
             // the deck it was picked for, shown or not: what was edited meanwhile stays
             if let Some(at) = st.index_of(&ready.deck) {

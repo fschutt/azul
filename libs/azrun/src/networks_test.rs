@@ -82,6 +82,20 @@ fn the_most_versions_of_the_runner_are_counted_over_all_networks() {
 }
 
 #[test]
+fn what_waits_to_be_deleted_goes_in_a_network_that_nobody_names_any_more_too() {
+    let rig = rig(test_limits());
+    let networks = networks(&rig);
+    let left = rig.ctx.home.join(FOLDER).join(network(7).as_str());
+    fs::create_dir_all(left.join("gone/1/uploads")).unwrap();
+    fs::write(left.join("gone/1/uploads/a.png"), "picture").unwrap();
+    fs::create_dir_all(left.join("mounts/blog.test")).unwrap();
+    networks.empty_the_others();
+    assert_eq!(fs::read_dir(left.join("gone")).unwrap().count(), 0);
+    assert!(left.join("mounts/blog.test").exists() && !networks.knows(&network(7)), "nothing else goes, and no runner begins");
+    networks.shutdown();
+}
+
+#[test]
 fn a_call_or_a_visitor_that_names_no_network_is_refused() {
     let running = running(test_limits());
     live(&running, 1, "memory_mb = 64");

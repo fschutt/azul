@@ -717,7 +717,9 @@ pub type BoxProps = ResolvedBoxProps;
 /// Packed representation of box model properties using i16×10 encoding.
 ///
 /// Stores margin/padding/border as i16 values scaled by 10 (0.1px precision),
-/// reducing the hot struct from 52B to 26B. Range: ±3276.7px per edge.
+/// reducing the hot struct from 52B to 30B. An edge beyond ±3276.7px is stored in
+/// whole pixels instead, up to ±32,767px: `margin-top: -9999px`, which pages write to
+/// take a box off the screen, moves it by all of it.
 ///
 /// Only used for storage in `LayoutNodeHot`. The layout solver unpacks to
 /// `ResolvedBoxProps` (f32) for computation.
@@ -728,6 +730,9 @@ pub struct PackedBoxProps {
     pub padding: [i16; 4], // ×10
     pub border: [i16; 4],  // ×10
     pub margin_auto: MarginAuto,
+    /// The edges that are stored in whole pixels: bits 0..4 the margin, 4..8 the
+    /// padding, 8..12 the border, each in the order of the arrays.
+    pub in_pixels: u16,
 }
 
 impl PackedBoxProps {
@@ -735,23 +740,62 @@ impl PackedBoxProps {
     #[inline]
     #[must_use]
     pub fn pack(bp: &ResolvedBoxProps) -> Self {
-        Self {
+        let mut packed = Self {
             margin: Self::pack_edge(&bp.margin),
             padding: Self::pack_edge(&bp.padding),
             border: Self::pack_edge(&bp.border),
             margin_auto: bp.margin_auto,
+            in_pixels: 0,
+        };
+        let marks = Self::pack_far_edges(&bp.margin, &mut packed.margin)
+            | Self::pack_far_edges(&bp.padding, &mut packed.padding) << 4
+            | Self::pack_far_edges(&bp.border, &mut packed.border) << 8;
+        packed.in_pixels = marks;
+        packed
+    }
+
+    /// Writes the edges of `e` that tenths of a pixel do not reach into `packed`, in whole
+    /// pixels, and returns a bit for each.
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)] // clamped to the range of an i16
+    fn pack_far_edges(e: &EdgeSizes, packed: &mut [i16; 4]) -> u16 {
+        /// The last length that tenths of a pixel reach.
+        const FAR: f32 = 3276.8;
+        let mut marks = 0;
+        for (i, edge) in [e.top, e.right, e.bottom, e.left].into_iter().enumerate() {
+            if edge.abs() > FAR {
+                packed[i] = edge.round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+                marks |= 1 << i;
+            }
         }
+        marks
     }
 
     /// Unpack to full `ResolvedBoxProps` with f32 values.
     #[inline]
     #[must_use]
     pub fn unpack(&self) -> ResolvedBoxProps {
-        ResolvedBoxProps {
+        let mut bp = ResolvedBoxProps {
             margin: Self::unpack_edge(&self.margin),
             padding: Self::unpack_edge(&self.padding),
             border: Self::unpack_edge(&self.border),
             margin_auto: self.margin_auto,
+        };
+        if self.in_pixels != 0 {
+            Self::unpack_far_edges(self.in_pixels, &self.margin, &mut bp.margin);
+            Self::unpack_far_edges(self.in_pixels >> 4, &self.padding, &mut bp.padding);
+            Self::unpack_far_edges(self.in_pixels >> 8, &self.border, &mut bp.border);
+        }
+        bp
+    }
+
+    /// The edges of `packed` that `marks` says are in whole pixels, into `e`.
+    fn unpack_far_edges(marks: u16, packed: &[i16; 4], e: &mut EdgeSizes) {
+        let edges = [&mut e.top, &mut e.right, &mut e.bottom, &mut e.left];
+        for (i, edge) in edges.into_iter().enumerate() {
+            if marks & (1 << i) != 0 {
+                *edge = f32::from(packed[i]);
+            }
         }
     }
 
@@ -2071,18 +2115,32 @@ mod autotest_generated {
     }
 
     #[test]
+    fn an_edge_beyond_the_tenths_keeps_its_whole_pixels() {
+        let bp = props(
+            edges(-9999.0, 5000.4, 3276.7, -3276.8),
+            edges(0.0, 12.3, 20_000.0, 0.0),
+            edges(3277.0, 0.0, 0.0, 1.0),
+        );
+        let out = PackedBoxProps::pack(&bp).unpack();
+        assert_eq!((out.margin.top, out.margin.right), (-9999.0, 5000.0));
+        assert!(close(out.margin.bottom, 3276.7, 1e-2));
+        assert!(close(out.margin.left, -3276.8, 1e-2));
+        assert!(close(out.padding.right, 12.3, 1e-2));
+        assert_eq!((out.padding.bottom, out.padding.left), (20_000.0, 0.0));
+        assert_eq!(out.border.top, 3277.0);
+        assert!(close(out.border.left, 1.0, 1e-2));
+    }
+
+    #[test]
     fn pack_of_an_out_of_range_box_clamps_rather_than_flipping_sign() {
         let bp = props(
-            edges(5000.0, 5000.0, 5000.0, 5000.0), // beyond +3276.7
+            edges(1e9, -1e9, f32::INFINITY, f32::NAN),
             EdgeSizes::default(),
             EdgeSizes::default(),
         );
         let out = PackedBoxProps::pack(&bp).unpack();
-        assert!(
-            out.margin.top > 0.0,
-            "a huge margin must not decode as negative"
-        );
-        assert!(close(out.margin.top, 3276.7, 1e-2));
+        assert_eq!((out.margin.top, out.margin.right), (32_767.0, -32_768.0));
+        assert_eq!((out.margin.bottom, out.margin.left), (32_767.0, 0.0));
     }
 
     #[test]

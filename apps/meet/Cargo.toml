@@ -24,6 +24,8 @@ publish = false
 # The id, the names and the icon of the app at run time, from its app.toml and icon.png.
 azlin-app-identity = { path = "../../libs/app-identity" }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
+# Asks the system for the name of the person.
+azlin-run-program = { path = "../../libs/run-program" }
 # Plain Rust (no azul): the avatars' initials (azul_pim::initials).
 azlin-pim = { path = "../../libs/pim" }
 # The Azlin skeleton with its UI (`azul`): the switches, the data root, the settings file and the
@@ -50,7 +52,7 @@ azlin-readcode = { path = "../../libs/readcode" }
 # The tests that need the on-device AI runtime and the writer files named in the environment (`libs/localai/bench/run.sh
 # apps-proof` sets them): `cargo test -p azlin-meet --features bench-inputs`. Without it they are ignored, and say why.
 [features]
-bench-inputs = []
+bench-inputs = ["azlin-localai/bench-inputs"]
 
 # The tests' keyring (a map): the notes' provider key is read from a keyring that is handed in.
 [dev-dependencies]

@@ -227,7 +227,7 @@ pub enum Outcome {
     Listed(Result<Vec<DeckSummary>, String>),
     /// The deck the picture went to, the picture's media key (`media/<name>`) and its bytes, or
     /// why not.
-    MediaStored(Result<(String, String, Vec<u8>), String>),
+    MediaStored(Result<(String, String, Vec<u8>), azul_appkit::phrase::Text>),
     /// The export's key (`show/exports/<name>`), or why not.
     Exported(Result<String, String>),
     /// The deck a `.show` file holds and the pictures inside it (media key, bytes; they are in the deck's folder already), or why it is
@@ -242,7 +242,7 @@ pub enum Outcome {
     /// The templates of the data folder, or why not.
     Templates(Result<Vec<TemplateSummary>, String>),
     /// The name of the template that was added, or why it was not.
-    TemplateAdded(Result<String, String>),
+    TemplateAdded(Result<String, azul_appkit::phrase::Text>),
     /// A template for a deck, or why not.
     TemplateReady(Result<ReadyTemplate, String>),
 }
@@ -262,6 +262,15 @@ pub struct OfficeImport {
 
 fn why(e: DriveError) -> String {
     e.to_string()
+}
+
+/// The bytes of a file that the person picked: at most `limit`, so a film that is picked as a picture is refused by its size and not held in
+/// memory.
+///
+/// # Errors
+/// Why the file was not read, as the kit says it ([`azul_appkit::arrive::Refusal::phrase`]).
+pub fn read_picked(path: &Path, limit: usize) -> Result<Vec<u8>, azul_appkit::phrase::Text> {
+    azul_appkit::arrive::read_bytes(path, limit as u64).map_err(|refusal| refusal.phrase(&azul_appkit::arrive::file_label(path)).into())
 }
 
 /// A `.show` file read as a deck of its own: through the kit's one way to read a file outside the
@@ -638,7 +647,8 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
             decks.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.title.cmp(&b.title)));
             Ok(decks)
         })()),
-        Job::ImportFile { deck, path } => match std::fs::read(&path) {
+        // (more than a deck's file carries of pictures, one picture need not be)
+        Job::ImportFile { deck, path } => match read_picked(&path, limits::MAX_FILE_PICTURE_BYTES) {
             Ok(bytes) => {
                 // letters and digits only: the name is a key (`good_media_key`) and a `.show` file carries the picture by it
                 let ext = path
@@ -660,7 +670,7 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                 let name = format!("{stem}-{nanos:08x}.{ext}");
                 run_job(drive, Job::PutMedia { deck, name, bytes })
             }
-            Err(e) => Outcome::MediaStored(Err(format!("{}: {e}", path.display()))),
+            Err(why) => Outcome::MediaStored(Err(why)),
         },
         Job::Export { name, bytes } => {
             let key = export_key(&name);
@@ -683,7 +693,7 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                 drive
                     .put(&media_key(&deck, &media), &bytes)
                     .map(|()| (deck, media, bytes))
-                    .map_err(why),
+                    .map_err(|e| why(e).into()),
             )
         }
         Job::ImportDeck { path, id } => {

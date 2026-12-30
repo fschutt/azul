@@ -18,6 +18,10 @@ azdrive-transfer-left = { $count ->
        *[other] { $count } folders (for example “{ $name }”) were kept because they are not empty.
     }
 azdrive-transfer-git-settings = Settings and hooks of the git repository stay on the drive.
+azdrive-transfer-unmarked = { $count ->
+        [one] “{ $name }” opens without a security question, because the disk cannot store where it came from.
+       *[other] { $count } files (for example “{ $name }”) open without a security question, because the disk cannot store where they came from.
+    }
 
 ## The ribbon and the File menu
 azdrive-file-about = About AzDrive
@@ -1298,6 +1302,7 @@ azdrive-bridge-not-running = The Azlin Bridge is set up but not running.
 azdrive-bridge-start-failed = The bridge did not start: { $why }
 azdrive-bridge-port-taken = Another program uses port { $port } of this computer. The bridge cannot start, and gets a new password at its next start.
 azdrive-bridge-renewed = The bridge has a new password. Copy it into your other programs.
+azdrive-bridge-readable = Your other programs can read the bridge's access to the drive, because the system's keyring did not answer. Unlock the keyring and start the bridge again.
 azdrive-bridge-new-port = Another program uses port { $before }. The bridge now has port { $port }: change it in your other programs first.
 azdrive-bridge-mail-waits = { $n ->
     [one] One email is not sent yet.
@@ -2949,6 +2954,7 @@ azdrive-ribbon-package-page = Package as website
 azdrive-group-pages = Websites
 azdrive-bar-deploy = Deploy folder as website
 azdrive-why-page-local = A website can only be made from a folder on this computer.
+azdrive-why-page-gone = This folder or file was renamed or deleted.
 azdrive-why-page-root = Open or select the folder of the website. A whole drive is not a website.
 azdrive-page-packaging = Packaging “{ $name }” as a website ...
 azdrive-page-made = { $files ->
@@ -3036,6 +3042,7 @@ azdrive-send-statements = Database statements: { $file }
 azdrive-send-no-admin = No admin accepts websites on your open drives. Open the drive you share with your admin and try again.
 azdrive-send-admin = Admin
 azdrive-send-admin-code = Code of the admin: { $code }
+azdrive-send-code-compared = The admin told me this code
 azdrive-send-name = Your name
 azdrive-send-message = Note
 azdrive-send-expires = Expires after
@@ -3047,6 +3054,7 @@ azdrive-send-go = Send
 azdrive-send-sending = Sending ...
 azdrive-send-done = The website was sent to { $name }.
 azdrive-send-err-name = Enter your name
+azdrive-send-err-code = Ask the admin for their code. When it is this one, check the box.
 azdrive-send-err-other-key = Another computer packaged this website. Package the folder on this computer and send it again.
 azdrive-send-err-package = The website cannot be sent: { $detail }
 azdrive-send-err-statements = The database statements cannot be read: { $detail }

@@ -170,11 +170,10 @@ impl Left {
         Ok(Left { number, step: text("step")?, cause: Cause::named(&cause).ok_or_else(|| format!("the cause {cause:?} is not known here"))?, what: text("what")?, agreed })
     }
 
-    /// Marks it as agreed when azci.json names its step. Only a step that sends something out can be named there.
+    /// Says whether azci.json agrees to it: it names its step. Only a step that sends something out can be named there. What the machine that ran the job
+    /// says about that does not count.
     pub fn agree(&mut self, named: &[String]) {
-        if self.cause.only_sends() && named.contains(&self.step) {
-            self.agreed = Agreed::InAzciJson;
-        }
+        self.agreed = if self.cause.only_sends() && named.contains(&self.step) { Agreed::InAzciJson } else { Agreed::No };
     }
 
     /// `step 4 Publish: cargo publish sends to the registry`

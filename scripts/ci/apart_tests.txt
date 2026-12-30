@@ -16,3 +16,20 @@
 # one test that plays every scenario below e2e/ and layout/tests/e2e_fixtures; rust.yml plays them in slices before a release
 1 | - | . | -p azul-layout --features e2e-json --test e2e_json
 1 | - | . | -p azlin-build-marker
+# Tests behind a feature, or for a build without one, that no command of rust.yml has (scripts/ci/tests_run_gate.py).
+1129 | - | iso | -p azlin-proto --features approvals,shares
+1875 | - | iso | -p azinit --lib --features dev,iroh
+55 | - | . | -p azlin-azci --lib --no-default-features --features embedded,install,mesh,metrics-db,test-hooks -- install engine_embedded
+38 | libazul | . | -p azlin-azproxy --lib --features keyring -- keychain
+49 | - | . | -p azlin-azrun --lib --features sandbox -- functions
+83 | - | . | -p azlin-credits --features server
+275 | - | . | -p azlin-keys --features pq,test-support
+533 | - | . | -p azlin-mail-core --lib --no-default-features
+140 | - | . | -p azlin-pay
+2 | - | . | -p azlin-system-dll
+3297 | - | . | -p azul-core --lib --features test-hooks
+3128 | - | . | -p azul-core --lib --no-default-features
+16808 | - | . | -p azul-layout --lib --test all --test icu_parity --features icu,icu_chrono,auth_session,crash-mail,store_app,pdf,text_layout_hyphenation_all,updater,fluent,json
+11079 | - | . | -p azul-layout --lib --no-default-features --features widgets,image_decoding
+8 | - | . | -p azul-layout --lib --no-default-features --features widgets,xml -- svg_
+1 | - | . | -p azul-layout --lib --no-default-features -- no_std

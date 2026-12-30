@@ -77,6 +77,11 @@ pub(crate) fn on_own_ticket(s: &mut MeetState, ticket: OwnTicket) -> bool {
     }
 }
 
+/// Whether this side is in a meeting of a meetings service, and in no direct call.
+fn in_a_meeting(s: &MeetState) -> bool {
+    accepts_peers(s) && !s.direct.in_call
+}
+
 /// Sends `msg` on connection `handle`.
 fn send(s: &MeetState, handle: u64, msg: &DirectMsg) {
     if let Some(endpoint) = s.endpoint.as_ref() {
@@ -202,14 +207,16 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
         }
     }
     // In a meetings-service meeting: the meeting's peers (a caller hears "busy" on its hello).
-    if accepts_peers(s) && !s.direct.in_call {
+    if in_a_meeting(s) {
         return None;
     }
     // A device that may connect for a room's chat (`chat_link`). If it calls, it says hello on its connection (`on_hello`).
-    if s.chat_known.contains_key(node_id) {
+    let for_a_chat = s.chat_known.contains_key(node_id);
+    if for_a_chat && !s.direct.in_call {
         return None;
     }
-    // Someone calling, perhaps: a caller once it says hello.
+    // Someone calling, perhaps: a caller once it says hello. In a call, perhaps also a newcomer whose connection was faster than the word
+    // about them (`on_expect`), and they can be somebody of the room, too.
     s.direct.knocks.push(Knock {
         handle,
         id: node_id.to_string(),
@@ -217,7 +224,7 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
         joins_as: None,
     });
     // Or a member of the room on the screen that this side has not heard of yet: the chat asks the service who it is.
-    if s.chat_link.is_some() && !accepts_peers(s) {
+    if for_a_chat || (s.chat_link.is_some() && !accepts_peers(s)) {
         return None;
     }
     Some(false)
@@ -419,7 +426,7 @@ pub(crate) fn on_not_understood(s: &mut MeetState, handle: u64) -> bool {
     }
     let in_call = s.direct.in_call;
     on_disconnected(s, handle);
-    s.chat_pending.retain(|(h, _)| *h != handle);
+    chat_link::on_disconnected(s, handle);
     disconnect(s, handle);
     if inside {
         forget_peer(s, handle);
@@ -451,14 +458,13 @@ fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: &str) -> bool {
             .unwrap_or_default(),
     };
     // It is a call and no chat of a room.
-    s.chat_conns.retain(|c| c.handle != handle);
-    s.chat_pending.retain(|(h, _)| *h != handle);
+    chat_link::on_disconnected(s, handle);
     // Their address is the one they say when it leads to them. Else it is their id: the connection proved that one.
     let who = s.endpoint.as_ref().and_then(|endpoint| {
         let known = Reachable::in_address(endpoint, &id)?;
         Some(Reachable::claimed(endpoint, &id, ticket).or(known))
     });
-    let in_meeting = accepts_peers(s) && !s.direct.in_call;
+    let in_meeting = in_a_meeting(s);
     let taken = if in_meeting || s.direct.incoming.is_some() || s.direct.is_full() { None } else { who };
     let Some(who) = taken else {
         println!("AZMEET_DIRECT_BUSY {name}");
@@ -479,6 +485,10 @@ fn on_hello(s: &mut MeetState, handle: u64, name: &str, ticket: &str) -> bool {
 fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: &str) -> bool {
     if s.direct.outgoing.as_ref().map(|o| o.handle) != Some(Some(handle)) {
         return false;
+    }
+    if in_a_meeting(s) {
+        // The person entered it while this rang. The people of the meeting would go on hearing them in the call.
+        return stop_ringing(s);
     }
     let Some(out) = s.direct.outgoing.take() else {
         return false;
@@ -537,6 +547,8 @@ fn on_expect(s: &mut MeetState, handle: u64, peer: RosterPeer) -> bool {
     // Their connection was faster than the word about them.
     if let Some(pos) = s.direct.knocks.iter().position(|k| who.is(&k.id)) {
         let knock = s.direct.knocks.remove(pos);
+        // It is a call and no chat of a room.
+        chat_link::on_disconnected(s, knock.handle);
         hold(s, knock.handle, &knock.id);
         if let Some((newcomer, said)) = s.direct.newcomer_mut(who.id()).zip(knock.joins_as) {
             newcomer.says(said.name, own_claim(s.endpoint.as_ref(), who.id(), &said.ticket));
@@ -631,6 +643,9 @@ pub(crate) fn tick(s: &mut MeetState) -> bool {
     if accepts_peers(s) {
         // In a meeting or a call since: the question about the relay of a call from before does not come back after it.
         s.direct.held = None;
+    }
+    if in_a_meeting(s) && stop_ringing(s) {
+        return true;
     }
     let stale: Vec<u64> = s
         .direct
@@ -742,6 +757,7 @@ pub(crate) fn view(s: &MeetState) -> ui::DirectView {
         status,
         recents,
         recordings: s.shelf.of_direct_calls(),
+        notes: write_notes::view(s, store::DIRECT_CALLS_ROOM),
     }
 }
 
@@ -891,7 +907,8 @@ pub(crate) extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Up
         if address.is_empty() {
             return Update::DoNothing;
         }
-        guard.direct.copied = true;
+        guard.direct.copied = false;
+        guard.copying.asked(crate::share::CopiedText::Address);
         address
     };
     copy_text(&mut info, &address);
@@ -1038,20 +1055,28 @@ fn stay_away(s: &mut MeetState, id: &str, relay: &UnknownRelay) {
     }
 }
 
-/// "Cancel" while it rings.
-pub(crate) extern "C" fn on_cancel(mut data: RefAny, _info: CallbackInfo) -> Update {
-    let Some(mut guard) = data.downcast_mut::<MeetState>() else {
-        return Update::DoNothing;
-    };
-    let s = &mut *guard;
+/// The call that this side makes rings no more. False when there was none.
+fn stop_ringing(s: &mut MeetState) -> bool {
     let Some(out) = s.direct.outgoing.take() else {
-        return Update::DoNothing;
+        return false;
     };
     if let Some(handle) = out.handle {
         disconnect(s, handle);
     }
     s.direct.note = Text::key("azmeet-direct-cancelled");
-    Update::RefreshDom
+    true
+}
+
+/// "Cancel" while it rings.
+pub(crate) extern "C" fn on_cancel(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some(mut guard) = data.downcast_mut::<MeetState>() else {
+        return Update::DoNothing;
+    };
+    if stop_ringing(&mut guard) {
+        Update::RefreshDom
+    } else {
+        Update::DoNothing
+    }
 }
 
 /// The prompt's "Accept", "Let in" or "Connect once".
@@ -1090,7 +1115,7 @@ fn take_call(mut data: RefAny, mut info: CallbackInfo, handle: u64) -> Update {
     };
     s.direct.accepted_here(call.handle, call.who.id());
     // A meeting entered while it rang is left first: this side is in one call.
-    let left = if accepts_peers(s) && !s.direct.in_call { leave_meeting(s) } else { None };
+    let left = if in_a_meeting(s) { leave_meeting(s) } else { None };
     send(
         s,
         call.handle,

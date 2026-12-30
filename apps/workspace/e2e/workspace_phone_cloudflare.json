@@ -131,6 +131,10 @@
       },
       {
         "op": "assert_exists",
+        "selector": ".offers-workspace-cf-keep"
+      },
+      {
+        "op": "assert_exists",
         "selector": ".offers-workspace-cf-forget"
       },
       {

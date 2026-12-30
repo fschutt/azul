@@ -92,7 +92,7 @@ fn an_app_that_never_gets_healthy_is_set_to_failed_after_its_tries_and_says_why(
     assert!(matches!(instance.state(), State::Failed(_)));
     let refusal = instance.enter().err().unwrap();
     assert_eq!((refusal.status, refusal.retry_after), (503, Some(30)));
-    assert!(refusal.text.contains("failed to start"), "{refusal:?}");
+    assert!(refusal.text.contains("failed to start") && !refusal.text.contains("ended 3 times"), "a visitor does not hear why: {refusal:?}");
     assert_eq!(rig.ctx.ports.leased(), 0);
 }
 

@@ -164,6 +164,8 @@ pub(crate) struct GroupsUi {
     pub(crate) actor: Option<String>,
     /// The groups file that was read and waits in the import sheet.
     pub(crate) file: Option<azworkspace_core::groups_settings::GroupsFile>,
+    /// The card of the groups file asks for another folder.
+    pub(crate) folder_open: bool,
 }
 
 impl Ws {

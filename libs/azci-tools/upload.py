@@ -716,7 +716,9 @@ def export_folder(out, folder):
     part.write_text(json.dumps(index, indent=1) + "\n")
     part.replace(folder / "index.json")
     total = sum(n for _, n, _ in written.values())
-    print(f"folder {folder}: {len(tools)} tools, {len(artifacts)} artifacts, {len(written)} blobs, {total} bytes stored")
+    ingest = json.loads((out / "ingest.json").read_text())
+    left = [t["name"] for t in ingest.get("skipped", [])] + [t["name"] for t in ingest["tools"] if not t["ok"]]
+    print(f"folder {folder}: {len(tools)} tools, {len(artifacts)} artifacts, {len(written)} blobs, {total} bytes stored" + (f". NOT in it: {', '.join(sorted(left))} (see `skip` above)" if left else ""))
 
 
 def signed_digests(db):

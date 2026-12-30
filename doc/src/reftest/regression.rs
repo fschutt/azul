@@ -203,7 +203,8 @@ pub fn run_visual_report(config: RegressionConfig) -> anyhow::Result<()> {
 
 /// Generate or create the persistent temp directory
 fn get_or_create_temp_dir(config: &RegressionConfig) -> anyhow::Result<PathBuf> {
-    let temp_base = config.settings.temp_dir.join(TEMP_DIR_NAME);
+    // Not in the folder for temporary files, which other accounts write too: what lies here is built and run.
+    let temp_base = config.azul_root.join("target").join(TEMP_DIR_NAME);
 
     if temp_base.exists() {
         // Check if it's a valid git repo
@@ -214,7 +215,7 @@ fn get_or_create_temp_dir(config: &RegressionConfig) -> anyhow::Result<PathBuf> 
         }
         // Invalid, remove and recreate
         println!("  Removing invalid temp directory...");
-        let _ = fs::remove_dir_all(&temp_base);
+        fs::remove_dir_all(&temp_base)?;
     }
 
     // Clone the repository
@@ -1635,13 +1636,13 @@ pub fn run_statistics_send(
         },
     };
 
-    let url = format!("{}?key={}", GEMINI_API_URL, api_key);
-
     eprintln!("[INFO] Sending to Gemini API (this may take a while)...");
 
     let agent = crate::reftest::make_https_agent();
     let response: GeminiResponse = agent
-        .post(&url)
+        .post(GEMINI_API_URL)
+        // not in the address, which servers and proxies write into their logs
+        .header("x-goog-api-key", api_key)
         .header("Content-Type", "application/json")
         .send_json(&request)
         .map_err(|e| anyhow::anyhow!("Gemini API request failed: {}", e))?
@@ -2403,7 +2404,8 @@ fn generate_visual_html_report(
     for test in &test_names {
         html.push_str(&format!(
             "          <option value=\"{}\">{}</option>\n",
-            test, test
+            html_escape(test),
+            html_escape(test)
         ));
     }
 
@@ -2429,8 +2431,8 @@ fn generate_visual_html_report(
         </div>
         <div class="test-card-body">
 "#,
-            test_name,
-            test_name,
+            html_escape(test_name),
+            html_escape(test_name),
             sorted_commits
                 .iter()
                 .filter(|(_, s)| matches!(s, CommitStatus::Success { .. }))
@@ -2445,7 +2447,7 @@ fn generate_visual_html_report(
             <span class="chrome-reference-label">Chrome Reference</span>
             <img src="chrome/"#,
             );
-            html.push_str(test_name);
+            html.push_str(&html_escape(test_name));
             html.push_str(r#".png" alt="Chrome Reference" onclick="showImageModal(this.src, 'Chrome Reference')">
           </div>
 "#);
@@ -2564,12 +2566,7 @@ fn generate_visual_html_report(
                     }
 
                     // Action buttons in left column
-                    html.push_str(&format!(r#"              <div class="commit-actions">
-                <button class="action-btn" onclick="showDebugInfo('{}', '{}')">Debug</button>
-                <button class="action-btn primary" onclick="copyCommitInfo('{}', '{}')">Copy</button>
-              </div>
-            </div>
-"#, commit.short_hash, test_name, commit.short_hash, test_name));
+                    html.push_str(&commit_buttons(&commit.short_hash, test_name));
 
                     // Screenshot
                     if let Some(screenshot_path) = screenshots.get(test_name) {
@@ -2578,15 +2575,10 @@ fn generate_visual_html_report(
                             commit.short_hash,
                             screenshot_path.file_name().unwrap().to_string_lossy()
                         );
-                        html.push_str(&format!(
-                            r#"            <div class="commit-screenshot">
-              <img src="{}" alt="Azul @ {}" onclick="showImageModal(this.src, 'Azul @ {} - {}')">
-            </div>
-"#,
-                            relative_path,
-                            commit.short_hash,
-                            commit.short_hash,
-                            html_escape(&commit.message)
+                        html.push_str(&commit_picture(
+                            &relative_path,
+                            &commit.short_hash,
+                            &commit.message,
                         ));
                     } else {
                         html.push_str(
@@ -2734,7 +2726,7 @@ fn generate_visual_html_report(
       document.body.style.overflow = 'auto';
     }
     
-    function showDebugInfo(commitHash, testName) {
+    function showDebugInfo({ commit: commitHash, test: testName }) {
       document.getElementById('debugModalTitle').textContent = `Debug: ${testName} @ ${commitHash}`;
       document.getElementById('debugContent').textContent = 'Loading...';
       document.getElementById('debugModal').style.display = 'block';
@@ -2771,7 +2763,7 @@ fn generate_visual_html_report(
       document.body.style.overflow = 'auto';
     }
     
-    function copyCommitInfo(commitHash, testName) {
+    function copyCommitInfo({ commit: commitHash, test: testName }) {
       fetch(`${commitHash}/results.json`)
         .then(r => r.json())
         .then(data => {
@@ -2812,6 +2804,31 @@ fn generate_visual_html_report(
     Ok(())
 }
 
+/// The two buttons of a commit. A text is never put into the script of an `onclick`: the browser takes `&#039;` there for a real quote, and the rest of
+/// a name like `a'); steal(); ('` would run. The script reads the texts from the `data-` attributes.
+fn commit_buttons(commit: &str, test: &str) -> String {
+    let (commit, test) = (html_escape(commit), html_escape(test));
+    format!(
+        r#"              <div class="commit-actions" data-commit="{commit}" data-test="{test}">
+                <button class="action-btn" onclick="showDebugInfo(this.parentElement.dataset)">Debug</button>
+                <button class="action-btn primary" onclick="copyCommitInfo(this.parentElement.dataset)">Copy</button>
+              </div>
+            </div>
+"#
+    )
+}
+
+/// The picture of a commit; a click shows it large, with the message of the commit as its title.
+fn commit_picture(src: &str, commit: &str, message: &str) -> String {
+    let (src, commit, message) = (html_escape(src), html_escape(commit), html_escape(message));
+    format!(
+        r#"            <div class="commit-screenshot">
+              <img src="{src}" alt="Azul @ {commit}" data-title="Azul @ {commit} - {message}" onclick="showImageModal(this.src, this.dataset.title)">
+            </div>
+"#
+    )
+}
+
 /// Escape HTML special characters
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -2820,3 +2837,7 @@ fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#039;")
 }
+
+#[cfg(test)]
+#[path = "regression_test.rs"]
+mod tests;

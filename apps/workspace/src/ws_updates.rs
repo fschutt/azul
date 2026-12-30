@@ -15,7 +15,7 @@ use azul_appkit::{
     l10n::{date_text, t, t_args, Arg, DateStyle},
     look::{row, section},
     pieces,
-    update::seen::Hole,
+    update::seen::{Hole, Weight},
 };
 
 use crate::{
@@ -48,25 +48,15 @@ pub(crate) fn install_waits(m: &Manager) -> bool {
 /// The Apps view: the buttons for every app, then a card per installed app.
 pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
     let pending = apps::updatable_count(m);
-    let check_held = if m.busy {
-        t("azworkspace-busy")
-    } else if !model::has_source(&m.updates) && !m.sample_apps {
-        t("azworkspace-source-unset-reason")
-    } else {
-        String::new()
-    };
     let all_held = if m.busy || pending == 0 { t("azworkspace-nothing-to-update") } else { String::new() };
-    let mut buttons = vec![
-        button(&t("azworkspace-check"), "workspace-check", app.clone(), apps::on_check, ButtonType::Default, &check_held),
-        button(
-            &t_args("azworkspace-update-all", &[("count", Arg::from(pending))]),
-            "workspace-update-all",
-            app.clone(),
-            apps::on_update_all,
-            ButtonType::Primary,
-            &all_held,
-        ),
-    ];
+    let mut buttons = vec![button(
+        &t_args("azworkspace-update-all", &[("count", Arg::from(pending))]),
+        "workspace-update-all",
+        app.clone(),
+        apps::on_update_all,
+        ButtonType::Primary,
+        &all_held,
+    )];
     // more apps can be installed at any time; an empty list has the button in its card
     let way = crate::install_way(m);
     let held = match way {
@@ -148,8 +138,17 @@ fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
     let held = if busy { t("azworkspace-busy") } else { String::new() };
     let mut buttons = Vec::new();
     let mut lines = vec![plain(&versions(a)), muted(&facts(a))];
+    if let Status::Available(release) | Status::Staged(release) = &a.status {
+        match release.weight(key, &a.registration.version) {
+            Weight::Security => lines.push(plain(&t_args("azworkspace-closes-hole", &[("version", Arg::from(release.version.as_str()))]))),
+            Weight::Ordinary => {}
+        }
+    }
     match &a.owner {
         Owner::Manager => {
+            if !a.autoupdate && !a.entry.is_retired() {
+                lines.push(muted(&t("azworkspace-autoupdate-off")));
+            }
             if matches!(a.status, Status::Available(_) | Status::Staged(_) | Status::Skipped(_)) {
                 buttons.push(button(&t("azworkspace-update"), &format!("workspace-update-{key}"), apps::row_ref(app, key), apps::on_update, ButtonType::Primary, &held));
             }
