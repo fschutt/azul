@@ -108,7 +108,7 @@ pub use groups::{day_not_before, group_changes, GroupWrite};
 pub use policy::{AccountPolicy, PolicyCore, PolicyRest};
 pub use rows::{
     AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, GroupKind,
-    GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, KeyEpochRow, LastGiven,
+    GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, KeyEpochRow, LastGiven, LostCredential,
     LogLine, MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
 };
 pub use said::Said;

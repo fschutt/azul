@@ -36,10 +36,10 @@ use core::fmt;
 use azlin_contract::ReadOnlyWhy;
 use azlin_keys::Span;
 use azlin_regbase::{
-    verify_key_proof, AccountId, AccountKind, AccountRole, BoundError, ClientVersion,
+    verify_key_proof, AccountId, AccountKind, AccountRole, AsksFrom, BoundError, ClientVersion,
     CredentialNonce, DayStart, DeviceId, Exporter, Features, HardwareKey, KeyEpoch, KeyProof,
     LeaderTime, MemberId, MemberKind, MetaGroupId, PolicyEpoch, ProofError, ProofKeys,
-    ProofPurpose, RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes, SignerPublic,
+    RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes, SignerPublic,
     SmallText, StrongColumns, UserGroupId, VoterId,
 };
 use azlin_seams::{ByteCount, Hash48, RestoreEpoch};
@@ -638,11 +638,28 @@ canon_struct! {
     pub struct LastGiven {
         /// The credential that the last question named; `None`: it named none.
         pub named: Option<CredentialNonce>,
+        /// The number of that question. The device counts how often it has asked with the same `named`.
+        pub attempt: u32,
         /// The credential that was given for it.
         pub gave: CredentialNonce,
         /// How often the registry had been restored from a backup by then. After another restore the row says
         /// nothing about what the device has: the credentials given out since that backup are not in it.
         pub restores: RestoreEpoch,
+        /// The credentials that never reached the device, as far as its later questions say, the newest one
+        /// last. They open nothing any more. At most [`MAX_LOST`](crate::session::last::MAX_LOST).
+        pub lost: Vec<LostCredential>,
+    }
+}
+
+canon_struct! {
+    /// A credential whose answer was lost on its way to the device.
+    ///
+    /// Caller: [`LastGiven::lost`].
+    pub struct LostCredential {
+        /// Which one.
+        pub credential: CredentialNonce,
+        /// The day on which the device asked again.
+        pub on: DayStart,
     }
 }
 
@@ -810,12 +827,15 @@ registry_tables! {
         pub wipe_requested_at: Option<DayStart> => ["wipe_requested_at" DayStart Time],
         /// `last_seen`: day start.
         pub last_seen: DayStart => ["last_seen" DayStart Time],
-        /// `last_named`, `last_gave`, `last_restores`: the last refresh of the device. See [`LastGiven`].
-        /// `None`: it has not asked for a credential yet.
+        /// `last_named`, `last_attempt`, `last_gave`, `last_restores`, `last_lost`, `last_lost_on`: the last
+        /// refresh of the device. See [`LastGiven`]. `None`: it has not asked for a credential yet.
         pub last_given: Option<LastGiven> => [
             "last_named" NotATime Id,
+            "last_attempt" NotATime Count,
             "last_gave" NotATime Id,
-            "last_restores" NotATime Count
+            "last_restores" NotATime Count,
+            "last_lost" NotATime Id,
+            "last_lost_on" DayStart Time
         ],
         /// `twice_on`: the last day on which two computers seemed to ask with the key of this device. The
         /// person sees it in the list of the devices, and nothing is locked. `None`: never.
@@ -977,13 +997,12 @@ pub struct ProofOnConnection {
     pub proof: KeyProof,
 }
 
-/// Whether `shown` is made with the keys of a row, for this purpose, account and subject, over its
+/// Whether `shown` is a signature with the keys of a row, for what `from` says in this account, over its
 /// connection. A row whose suite has been withdrawn has no key that counts any more: every proof under it
 /// is refused.
 fn check_row_proof(
-    purpose: ProofPurpose,
+    from: &AsksFrom,
     account: &AccountId,
-    subject: &[u8; 16],
     keys: &StrongColumns,
     hardware: Option<&HardwareKey>,
     shown: &ProofOnConnection,
@@ -995,42 +1014,48 @@ fn check_row_proof(
         public: &public,
         hardware,
     };
-    verify_key_proof(
-        purpose,
-        account,
-        subject,
-        &shown.exporter,
-        &keys,
-        &shown.proof,
-    )
+    verify_key_proof(from, account, &shown.exporter, &keys, &shown.proof)
 }
 
 impl DeviceRow {
-    /// Whether `shown` was made by this device for this purpose: its signature set, and the signature
+    /// Whether this device has asked for a new credential on this connection, named `last` as the one that it
+    /// got last, and counted this question as number `attempt`: its signature set says so, and the signature
     /// of its hardware key when the row names one. The account and the device id in the signed message
     /// are the row's own, so a proof is never checked for one device with the keys of another.
     ///
     /// Implements planning/architecture.md section 2.4 ("refresh").
     ///
     /// Caller: `session` (the refresh of a device).
-    pub fn check_proof(
+    pub fn check_question(
         &self,
-        purpose: ProofPurpose,
+        last: Option<CredentialNonce>,
+        attempt: u32,
         shown: &ProofOnConnection,
     ) -> Result<(), ProofError> {
-        check_row_proof(
-            purpose,
-            &self.account,
-            self.device.as_bytes(),
-            &self.keys,
-            self.hardware.as_ref(),
-            shown,
-        )
+        let from = AsksFrom::Device {
+            device: self.device,
+            last,
+            attempt,
+        };
+        let hardware = self.hardware.as_ref();
+        check_row_proof(&from, &self.account, &self.keys, hardware, shown)
+    }
+
+    /// Whether the answer with this credential was lost on its way to the device. Then nobody may use it.
+    /// Whoever does has it from somewhere else, or is the device itself, which gets a new one with its key.
+    ///
+    /// Caller: the server, on each request with a credential. It answers that the credential has expired.
+    #[must_use]
+    pub fn is_lost(&self, credential: &CredentialNonce) -> bool {
+        self.last_given
+            .iter()
+            .flat_map(|given| &given.lost)
+            .any(|lost| lost.credential == *credential)
     }
 }
 
 impl MemberRow {
-    /// Whether `shown` was made with this member's key for this purpose, over the row's own account and
+    /// Whether this app has asked for a new credential on this connection, over the row's own account and
     /// member id. A member has no hardware key: a proof that carries a signature of one is refused.
     ///
     /// A row without keys (somebody who was invited and has not come yet) proves nothing.
@@ -1039,21 +1064,11 @@ impl MemberRow {
     /// non-rotating, scoped, expiring key pair").
     ///
     /// Caller: `session` (the refresh of an app principal).
-    pub fn check_proof(
-        &self,
-        purpose: ProofPurpose,
-        shown: &ProofOnConnection,
-    ) -> Result<(), ProofError> {
+    pub fn check_question(&self, shown: &ProofOnConnection) -> Result<(), ProofError> {
         let Some(keys) = &self.keys else {
             return Err(ProofError::Bad);
         };
-        check_row_proof(
-            purpose,
-            &self.account,
-            self.member.as_bytes(),
-            keys,
-            None,
-            shown,
-        )
+        let from = AsksFrom::App(self.member);
+        check_row_proof(&from, &self.account, keys, None, shown)
     }
 }

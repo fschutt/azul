@@ -29,14 +29,17 @@
 //!
 //! A device gets the list of its person's devices with it ([`Grant::own`]). When two computers seem to
 //! have the key of one of them, that list says since when. It is no refusal: see [`super::last`].
+//!
+//! A question that comes to the group after a later one of the same device is the only one that is neither
+//! granted nor refused: [`RefreshOutcome::NotTheNewest`].
 
 use std::cmp::Reverse;
 
 use azlin_contract::{DriveAccess, ReadOnlyWhy};
 use azlin_creds::{OwnDevice, MAX_OWN, RECOVERY_LIFETIME};
 use azlin_regbase::{
-    verify_key_proof, AccountId, AccountRole, ClientVersion, CredentialNonce, DayStart, DeviceId,
-    HardwareKey, LeaderTime, MemberId, MemberKind, Place, PolicyEpoch, ProofKeys, ProofPurpose,
+    verify_key_proof, AccountId, AccountRole, AsksFrom, ClientVersion, CredentialNonce, DayStart,
+    DeviceId, HardwareKey, LeaderTime, MemberId, MemberKind, Place, PolicyEpoch, ProofKeys,
     SignerId, StrongColumns, Way,
 };
 use azlin_seams::RestoreEpoch;
@@ -53,7 +56,7 @@ use crate::store::{Change, RegistryRead};
 use crate::team_rows::{TeamFact, TeamRowKey};
 
 use super::expiry::{credential_ttl, BANNED_CREDENTIAL_TTL};
-use super::last;
+use super::last::{self, After, Asked};
 use super::refusal::RefreshRefusal;
 use super::subject::{AttestationFacts, RefreshSubject, SsoFacts};
 
@@ -160,6 +163,12 @@ pub enum RefreshOutcome {
     Granted(Grant),
     /// The refresh is refused.
     Refused(RefreshRefusal),
+    /// The device has asked again since, and that question was answered first. This one changes nothing and
+    /// gets no credential.
+    NotTheNewest {
+        /// The number of the question that was answered. The next one of the device has to be higher.
+        attempt: u32,
+    },
 }
 
 /// What stops a refresh before its grant: a refusal (the reply) or a failure (the `Err`).
@@ -211,7 +220,8 @@ pub fn apply_refresh(
             device,
             proof,
             last,
-        } => by_device(view, ctx, cmd, device, proof, *last),
+            attempt,
+        } => by_device(view, ctx, cmd, device, proof, Asked::new(*last, *attempt)),
         RefreshSubject::App { member, proof } => by_app(view, ctx, cmd, member, proof),
         RefreshSubject::Recovering { member, way, proof } => {
             by_recovery_way(view, ctx, cmd, member, *way, proof)
@@ -234,7 +244,7 @@ fn by_device(
     cmd: &RefreshCmd,
     device_id: &DeviceId,
     proof: &ProofOnConnection,
-    named: Option<CredentialNonce>,
+    asked: Asked,
 ) -> Result<Applied<RefreshOutcome>, Halt> {
     let device = view
         .device(device_id)?
@@ -244,7 +254,7 @@ fn by_device(
     }
     // the signature before anything about the device's state: a stranger learns nothing
     device
-        .check_proof(ProofPurpose::Refresh, proof)
+        .check_question(asked.named, asked.attempt, proof)
         .map_err(|_| RefreshRefusal::Unauthorized)?;
     check_device(&device)?;
     let account = view
@@ -271,7 +281,12 @@ fn by_device(
         place: place_of(view, cmd)?,
     };
     let today = DayStart::of(ctx.now);
-    let device = last::after(device, named, cmd.nonce, cmd.restores, today);
+    let device = match last::after(device, asked, cmd.nonce, cmd.restores, today) {
+        After::Gives(device) => device,
+        After::NotTheNewest { attempt } => {
+            return Ok(Applied::nothing(RefreshOutcome::NotTheNewest { attempt }))
+        }
+    };
     let grant = Grant {
         facts,
         own: own_devices(view, &device)?,
@@ -322,7 +337,7 @@ fn by_app(
         return Err(RefreshRefusal::Unauthorized.into());
     }
     member
-        .check_proof(ProofPurpose::AppRefresh, proof)
+        .check_question(proof)
         .map_err(|_| RefreshRefusal::Unauthorized)?;
     let app = member
         .app
@@ -399,15 +414,9 @@ fn by_recovery_way(
         public: &public,
         hardware: None,
     };
-    verify_key_proof(
-        ProofPurpose::Recovery,
-        &cmd.account,
-        member_id.as_bytes(),
-        &proof.exporter,
-        &keys,
-        &proof.proof,
-    )
-    .map_err(|_| RefreshRefusal::Unauthorized)?;
+    let from = AsksFrom::Recovery(*member_id);
+    verify_key_proof(&from, &cmd.account, &proof.exporter, &keys, &proof.proof)
+        .map_err(|_| RefreshRefusal::Unauthorized)?;
     let member = view
         .member(&cmd.account, member_id)?
         .ok_or(Invariant::new("way_without_member"))?;

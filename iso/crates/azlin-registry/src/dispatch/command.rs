@@ -157,7 +157,7 @@ impl Answer {
         match self {
             Answer::Stopped(stopped) => Some(stopped),
             Answer::Refresh(outcome) => match outcome {
-                RefreshOutcome::Granted(_) => None,
+                RefreshOutcome::Granted(_) | RefreshOutcome::NotTheNewest { .. } => None,
                 RefreshOutcome::Refused(refusal) => Some(refusal),
             },
             Answer::Enroll(reply) => reply.refusal(),

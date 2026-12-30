@@ -24,10 +24,10 @@ use azlin_contract::ReadOnlyWhy;
 use azlin_keys::{Entropy, EntropyError, Epoch, Span, UnixTime};
 use azlin_regbase::{
     bundle_lens, new_key_suite, sign_key_proof, AccountId, AccountKind, AccountRole, AnchorSet,
-    AnchorsFrom, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey, Exporter,
+    AnchorsFrom, AsksFrom, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey, Exporter,
     Features, GroupId, HardwareChip, HardwareKey, HardwareKind, HardwareSignature, KeyEpoch,
     KeyWindow, LeaderTime, LogIndex, MapEpoch, MapHash, MapMark, MemberId, MemberKind,
-    MetaGroupEpoch, MetaGroupId, PolicyEpoch, ProofPurpose, RegionId, RegionSet, SealPublic,
+    MetaGroupEpoch, MetaGroupId, PolicyEpoch, RegionId, RegionSet, SealPublic,
     SealedBlob, SignedBytes, SignerId, SignerPublic, SmallText, StrongColumns, UserGroupId,
     VoterId,
 };
@@ -43,7 +43,7 @@ use crate::policy::{
 use crate::rows::{
     AccountRow, AccountState, AppFacts, AppScopes, DeviceEvidence, DeviceRow, DeviceState,
     EnrolledBy, GroupMemberRow, GroupPolicyRow, GroupRow, Holds, KeyEpochRow, KeyFailure, KeyKind,
-    KeyState, LastGiven, LogAction, LogActor, LogLine, MemberRow, MemberState, ProofOnConnection,
+    KeyState, LastGiven, LostCredential, LogAction, LogActor, LogLine, MemberRow, MemberState, ProofOnConnection,
     RevocationRow, RevocationSubject, RevokeReason, VoterSet,
 };
 use crate::store::{
@@ -369,22 +369,20 @@ pub fn connection(byte: u8) -> Exporter {
     Exporter::from_bytes([byte; Exporter::LEN])
 }
 
-/// The proof somebody with `key` makes on the connection of this byte. The same arguments give the same
-/// proof.
+/// The proof with which somebody who has `key` asks on the connection of this byte. The same arguments give
+/// the same proof.
 ///
-/// Caller: the tests of S9b and S9c.
+/// Caller: the tests of the session and of the dispatch.
 pub fn key_proof(
-    purpose: ProofPurpose,
+    from: &AsksFrom,
     account: &AccountId,
-    subject: &[u8; 16],
     connection: u8,
     key: &DocumentKey,
 ) -> ProofOnConnection {
     let exporter = self::connection(connection);
     let proof = made(sign_key_proof(
-        purpose,
+        from,
         account,
-        subject,
         &exporter,
         key,
         &mut SeededEntropy::new(0x7072_6f6f),
@@ -1356,8 +1354,13 @@ pub fn golden_changes() -> Vec<Change> {
         last_seen: day(10),
         last_given: Some(LastGiven {
             named: Some(CredentialNonce::from_bytes([0xc1; 16])),
+            attempt: 3,
             gave: CredentialNonce::from_bytes([0xc2; 16]),
             restores: RestoreEpoch::new(1),
+            lost: vec![LostCredential {
+                credential: CredentialNonce::from_bytes([0xc3; 16]),
+                on: day(10),
+            }],
         }),
         twice_on: Some(day(9)),
         added_seq: 2,
