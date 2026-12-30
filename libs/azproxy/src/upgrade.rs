@@ -224,15 +224,20 @@ swap() {{
   $SUDO test -f "$1.prev" || return 0
   second "$1" "$1.other" && $SUDO mv -f -- "$1.prev" "$1" && $SUDO mv -f -- "$1.other" "$1.prev"
 }}
-# the way back. The runner that comes back can be one that has the same user for all sites, and it cannot read the folders that this one gave to the users of
-# the sites: they go to its user while no app runs. No link is followed, because the runner may write in its home. The names are PLACES in unit.rs of azrun
-back() {{
-  each swap
-  if [ "$RUNNER" = 0 ] || [ -z "$WANT_RUNNER" ] || $SUDO grep -q '^ExecStart=!' "$RUNIT" || ! $SUDO test -f "$RHOME/users"; then return 0; fi
-  {systemctl} stop "$RSERVICE"
-  for D in {places}; do
-    if $SUDO test -d "$RHOME/$D"; then $SUDO chown -R -h "$RUSER:$RUSER" "$RHOME/$D"; fi
-  done
+# before a way back. The runner that comes back can have the same user for all sites, and it cannot read the folders that this one gave to the users of the sites.
+# So this one gives them back while no app runs. It does that with its own rights and not as root, because the runner and the apps can write in these folders.
+# WHY says it when that did not work
+give_back() {{
+  if [ "$RUNNER" = 0 ] || [ -z "$WANT_RUNNER" ] || ! $SUDO test -f "$RUNIT.prev"; then return 0; fi
+  if ! $SUDO grep -q '^ExecStart=!' "$RUNIT" || $SUDO grep -q '^ExecStart=!' "$RUNIT.prev"; then return 0; fi
+  SAYS="$RSERVICE does not stop"
+  if {systemctl} stop "$RSERVICE"; then
+    case "$({query} is-active "$RSERVICE" 2>/dev/null)" in
+      inactive|failed) if SAYS=$($SUDO "$RBIN" as-service "$RUSER" give-back --home "$RHOME" 2>&1); then return 0; fi ;;
+    esac
+  fi
+  WHY="the folders of the sites did not go back to the user of azrun: $(printf '%s\n' "$SAYS" | head -n 1 | cut -c1-200)"
+  return 1
 }}
 forget() {{ $SUDO rm -f -- "$1.prev"; }}
 clean() {{ $SUDO rm -f -- "$1.new" "$1.keep" "$1.other"; }}
@@ -397,7 +402,7 @@ main() {{
       if $SUDO test -f "$UNIT"; then prepare "$UNIT" "$STAGE/unit" 0644 || READY=0; fi
     fi
     if [ -n "$WANT_RUNNER" ]; then
-      if ! $SUDO "$STAGE/azrun" print-unit{instance_flag} --engine {ENGINE_PATH} > "$STAGE/runit" 2>/dev/null || ! [ -s "$STAGE/runit" ]; then each clean; echo 'AZ-ERROR=unit'; return 44; fi
+      if ! $SUDO "$STAGE/azrun" print-unit{instance_flag} --engine {ENGINE_PATH} > "$STAGE/runit" 2> "$STAGE/why" || ! [ -s "$STAGE/runit" ]; then each clean; echo "AZ-WHY=$(head -n 1 "$STAGE/why" | cut -c1-290)"; echo 'AZ-ERROR=unit'; return 44; fi
       prepare "$RBIN" "$STAGE/azrun" 0755 || READY=0
       prepare "$RUNIT" "$STAGE/runit" 0644 || READY=0
     fi
@@ -409,7 +414,8 @@ main() {{
     if ! each commit; then each swap; each forget; each clean; echo 'AZ-ERROR=disk'; return 49; fi
   else
     if [ "$RUNNER" = 1 ] && {{ $SUDO test -f "$RBIN.prev" || $SUDO test -f "$RUNIT.prev" || $SUDO test -f "$ENGINE.prev"; }}; then WANT_RUNNER=back; fi
-    back
+    if ! give_back; then echo "AZ-WHY=$WHY"; start; echo 'AZ-ERROR=folders'; return 54; fi
+    each swap
   fi
   start
   if healthy; then
@@ -420,9 +426,11 @@ main() {{
     fi
     said
   else
+    # the older programs come back also when this did not work: the proxy and the sites without an app need no runner
+    give_back
     echo "AZ-WHY=$WHY"
     said
-    back
+    each swap
     # a program that failed is not kept: a rollback never starts it
     if [ "$TASK" = upgrade ]; then each forget; fi
     start
@@ -440,7 +448,7 @@ SAID=$(main 2>/dev/null < /dev/null) || RC=$?
 printf '%s\n' "$SAID"
 printf '%s\n' "$SAID" | sed -n 's/^AZ-ERROR=/AZ-ERROR=/p' >&2
 # and it stays in the folder until it was read
-rm -rf -- "$STAGE/azproxy" "$STAGE/azrun" "$STAGE/wasmer" "$STAGE/php" "$STAGE/old" "$STAGE/before" "$STAGE/before.tls" "$STAGE/round" "$STAGE/round.tls" "$STAGE/after" "$STAGE/unit" "$STAGE/runit" "$STAGE/serial"
+rm -rf -- "$STAGE/azproxy" "$STAGE/azrun" "$STAGE/wasmer" "$STAGE/php" "$STAGE/old" "$STAGE/before" "$STAGE/before.tls" "$STAGE/round" "$STAGE/round.tls" "$STAGE/after" "$STAGE/unit" "$STAGE/runit" "$STAGE/why" "$STAGE/serial"
 if printf '%s\nAZ-EXIT=%s\n' "$SAID" "$RC" > "$STAGE/answer"; then mv -f -- "$STAGE/answer" "$STAGE/ended"; fi
 exit $RC
 "#,
@@ -454,7 +462,6 @@ exit $RC
         runner_service = names.service(),
         runner_home = names.home(),
         runner_user = names.user(),
-        places = azrun::unit::PLACES.map(|(place, _)| place).join(" "),
         runner_as = runner_as(&names.user()),
         package = package_function("$RAS"),
         socket = names.socket(),
@@ -490,6 +497,7 @@ fn refusal(word: &str) -> Option<Failure> {
         "binary-does-not-run" => failed("binary-does-not-run", "the new program does not run on the server: nothing was changed"),
         "probe" => failed("probe", "the new program cannot ask the proxy that runs: nothing was changed"),
         "unit" => failed("unit", "the new program did not say how its service is started: nothing was changed"),
+        "folders" => failed("folders", "the older azrun could not read the folders of the sites: nothing was changed"),
         "disk" => failed("disk", "the program could not be written on the server (is its disk full?): nothing was changed"),
         _ => None,
     }
@@ -498,7 +506,11 @@ fn refusal(word: &str) -> Option<Failure> {
 /// Reads the answer of [`script`]. An error is a server that runs what it ran; an end that is not known is [`Outcome::Unknown`].
 fn outcome_of(output: &Output) -> Result<Outcome, Failure> {
     if let Some(word) = output.stderr.lines().chain(output.stdout.lines()).find_map(|line| line.strip_prefix("AZ-ERROR=")) {
-        return Err(refusal(word.trim()).unwrap_or_else(|| crate::remote::script_failure(output, "updating")));
+        let Some(mut refused) = refusal(word.trim()) else { return Err(crate::remote::script_failure(output, "updating")) };
+        if let Some(why) = pick(output, "AZ-WHY").filter(|why| !why.is_empty()) {
+            refused.message = format!("{} ({why})", refused.message);
+        }
+        return Err(refused);
     }
     let sites = values(&output.stdout, "AZ-SITE", 300)
         .into_iter()

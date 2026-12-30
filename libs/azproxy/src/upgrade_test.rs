@@ -162,10 +162,10 @@ fn write(path: &Path, text: &str) {
 
 /// A program that says `version`, prints the unit of its version, and answers a probe with what the file `codes/<program that is
 /// installed>` holds, over HTTPS with `tls/<program that is installed>`. A version with a word in capitals is a program with a fault:
-/// `NOUNIT` prints no unit, `MUTE` cannot ask. The unit of `USERS` gives each site a user of its own.
+/// `NOUNIT` says why it prints no unit, `MUTE` cannot ask. The unit of `USERS` gives each site a user of its own.
 fn fake(dir: &Path, name: &str, version: &str) -> String {
     format!(
-        "#!/bin/sh\ncase \"$1\" in\n  version | --version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; *USERS*) echo 'ExecStart=!/x' ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; V=$(\"{bin}\" version); D=$(cat \"{dir}/deaf/$V\" 2>/dev/null || echo 0); if [ \"$D\" -gt 0 ]; then echo $((D - 1)) > \"{dir}/deaf/$V\"; exit 1; fi; case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n  version | --version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) echo 'azrun print-unit: no unit today' >&2; exit 1 ;; *USERS*) echo 'ExecStart=!/x' ;; esac; echo 'unit of {version}' ;;\n  as-service) echo \"$* by {name} {version}\" >> \"{dir}/systemctl.log\"; if [ -e \"{dir}/keeps\" ]; then echo 'one folder stays' >&2; exit 1; fi ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; V=$(\"{bin}\" version); D=$(cat \"{dir}/deaf/$V\" 2>/dev/null || echo 0); if [ \"$D\" -gt 0 ]; then echo $((D - 1)) > \"{dir}/deaf/$V\"; exit 1; fi; case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
         bin = dir.join("bin/azproxy").display(),
         dir = dir.display()
     )
@@ -187,12 +187,12 @@ impl Server {
         fs::create_dir_all(at.join("tls")).unwrap();
         fs::create_dir_all(at.join("starts")).unwrap();
         fs::create_dir_all(at.join("deaf")).unwrap();
+        // a service that is stopped stays so until its next start, and with the file `does-not-stop` it goes on
         // a service whose program (of the runner: or its engine) says DOWN in its version is not active; the file `stopped` is a service that somebody stopped
         write(
             &at.join("path/systemctl"),
-            &format!("#!/bin/sh\necho \"$*\" >> {d}/systemctl.log\ncase \"$1\" in\n  is-active) if [ -e {d}/stopped ] || [ -e \"{d}/stopped-$2\" ]; then echo inactive; exit 3; fi; case \"$({d}/bin/azproxy version)$({d}/bin/azrun version)$({d}/bin/wasmer version)\" in *DOWN*) echo failed ;; *) echo active ;; esac ;;\n  show) echo 0 ;;\nesac\n", d = at.display()),
+            &format!("#!/bin/sh\necho \"$*\" >> {d}/systemctl.log\ncase \"$1\" in\n  is-active) if [ -e {d}/stopped ] || [ -e \"{d}/stopped-$2\" ]; then echo inactive; exit 3; fi; case \"$({d}/bin/azproxy version)$({d}/bin/azrun version)$({d}/bin/wasmer version)\" in *DOWN*) echo failed ;; *) echo active ;; esac ;;\n  stop) if [ -e {d}/does-not-stop ]; then exit 1; fi; : > \"{d}/stopped-$2\" ;;\n  restart) rm -f \"{d}/stopped-$2\" ;;\n  show) echo 0 ;;\nesac\n", d = at.display()),
         );
-        write(&at.join("path/chown"), &format!("#!/bin/sh\necho \"chown $*\" >> {d}/systemctl.log\n", d = at.display()));
         write(&at.join("path/sleep"), "#!/bin/sh\nexit 0\n");
         // the clock goes ten seconds on with every look, because `sleep` takes no time
         write(&at.join("path/date"), &format!("#!/bin/sh\nN=$(($(cat {d}/clock 2>/dev/null || echo 0) + 10)); echo $N > {d}/clock; echo $N\n", d = at.display()));
@@ -531,7 +531,8 @@ fn a_program_that_prints_no_unit_changes_nothing() {
     assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0-NOUNIT")]).unwrap_err().code, "unit");
     assert_eq!(server.files(), before);
     let sent = [server.send(Part::Proxy, "0.3.0"), server.send(Part::Runner, "0.3.0-NOUNIT")];
-    assert_eq!(server.run(Task::Upgrade, &sent).unwrap_err().code, "unit");
+    let refused = server.run(Task::Upgrade, &sent).unwrap_err();
+    assert!(refused.code == "unit" && refused.message.contains("no unit today"), "{refused:?}");
     assert_eq!(server.files(), before);
 }
 
@@ -720,40 +721,57 @@ fn the_same_program_again_changes_nothing_and_nothing_kept_is_said() {
 fn the_folder_of_the_proxy_never_changes_its_owner() {
     // the runner reads the versions through its group: a chown of the folder takes the sites of the kind wasix down
     for task in [Task::Upgrade, Task::Back] {
-        let text = script(task, "/tmp/x", &[], 7, &[], &Instance::default()).unwrap();
-        let lines: Vec<&str> = text.lines().filter(|line| line.contains("chown")).map(str::trim).collect();
-        assert_eq!(lines, ["if $SUDO test -d \"$RHOME/$D\"; then $SUDO chown -R -h \"$RUSER:$RUSER\" \"$RHOME/$D\"; fi"], "only in the home of the runner");
+        assert!(!script(task, "/tmp/x", &[], 7, &[], &Instance::default()).unwrap().contains("chown"));
     }
 }
 
-/// The new runner gave the folders to the users of the sites. The one before it has the same user for all of them and could not read them.
+/// What the script did with the service of the runner and with the folders of the sites.
+fn of_the_runner(server: &Server) -> Vec<String> {
+    let log = fs::read_to_string(server.at("systemctl.log")).unwrap_or_default();
+    let told = |line: &&str| line.starts_with("as-service") || line.contains("azrun.service") && !line.starts_with("is-active") && !line.starts_with("show");
+    log.lines().filter(told).map(|line| line.replace(&server.dir.path().display().to_string(), "")).collect()
+}
+
+/// The new runner gave the folders to the users of the sites. The one before it has the same user for all of them and could not read them. The new one gives
+/// them back itself, after its service has ended and before the programs change places.
 #[test]
-fn the_folders_of_the_sites_go_back_with_a_runner_that_has_one_user_for_all() {
-    let given = |server: &Server| {
-        let log = fs::read_to_string(server.at("systemctl.log")).unwrap_or_default();
-        log.lines().filter(|line| line.starts_with("chown") || line.contains("azrun.service") && !line.starts_with("is-active") && !line.starts_with("show")).map(|line| line.replace(&server.dir.path().display().to_string(), "")).collect::<Vec<String>>()
-    };
-    let new = || {
-        let server = Server::new();
-        fs::create_dir_all(server.at("home/mounts")).unwrap();
-        fs::create_dir_all(server.at("home/apps")).unwrap();
-        fs::write(server.at("home/users"), "1965883394 pages.test\n").unwrap();
-        server
-    };
-    let back = ["restart azrun.service", "stop azrun.service", "chown -R -h azrun:azrun /home/mounts", "chown -R -h azrun:azrun /home/apps", "restart azrun.service"];
+fn the_folders_of_the_sites_go_back_before_a_runner_that_has_one_user_for_all() {
+    let steps = |version: &str| ["restart azrun.service".to_string(), "stop azrun.service".to_string(), format!("as-service azrun give-back --home /home by azrun {version}"), "restart azrun.service".to_string()];
     // The new one does not come up, and a person asks for the way back.
-    let server = new();
-    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Runner, "0.3.0-USERS-DOWN")]).unwrap(), Outcome::RolledBack { .. }));
-    assert_eq!(given(&server), back);
-    let server = new();
+    let server = Server::new();
+    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Runner, "0.3.0-USERS-DOWN")]).unwrap(), Outcome::RolledBack { why: Why::Service(_), .. }));
+    assert_eq!(of_the_runner(&server), steps("0.3.0-USERS-DOWN"));
+    let server = Server::new();
     server.run(Task::Upgrade, &[server.send(Part::Runner, "0.3.0-USERS")]).unwrap();
     assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(_)));
-    assert_eq!(given(&server), back);
+    assert_eq!((of_the_runner(&server), server.version("bin/azrun")), (steps("0.3.0-USERS").to_vec(), "azrun 0.1.0".to_string()));
     // Both give each site a user: the folders stay as they are.
-    let server = new();
+    let server = Server::new();
     server.run(Task::Upgrade, &[server.send(Part::Runner, "0.3.0-USERS")]).unwrap();
     server.run(Task::Upgrade, &[server.send(Part::Runner, "0.4.0-USERS-DOWN")]).unwrap();
-    assert_eq!(given(&server), ["restart azrun.service"; 3]);
+    assert_eq!(of_the_runner(&server), ["restart azrun.service"; 3]);
+}
+
+/// A runner that goes on could write while the owners change, so nobody changes them. A person hears why, and the new programs stay.
+#[test]
+fn a_way_back_whose_folders_stay_with_the_sites_is_refused_and_says_why() {
+    for (file, why, steps) in [("does-not-stop", "azrun.service does not stop", 1), ("keeps", "one folder stays", 2)] {
+        let server = Server::new();
+        server.run(Task::Upgrade, &[server.send(Part::Runner, "0.3.0-USERS")]).unwrap();
+        fs::write(server.at(file), "").unwrap();
+        let refused = server.run(Task::Back, &[]).unwrap_err();
+        assert!(refused.code == "folders" && refused.message.contains(why), "{refused:?}");
+        assert_eq!((server.version("bin/azrun").as_str(), server.version("bin/azrun.prev").as_str()), ("azrun 0.3.0-USERS", "azrun 0.1.0"));
+        // it was stopped for the try, so it starts again
+        let log = of_the_runner(&server);
+        assert!(log.len() == steps + 2 && log.last().unwrap() == "restart azrun.service" && !server.at("stopped-azrun.service").exists(), "{log:?}");
+        // An update that failed goes back all the same, for the proxy and the sites without an app, and says this.
+        let server = Server::new();
+        fs::write(server.at(file), "").unwrap();
+        let done = server.run(Task::Upgrade, &[server.send(Part::Runner, "0.3.0-USERS-DOWN")]).unwrap();
+        assert!(matches!(&done, Outcome::RolledBack { why: Why::Other(said), .. } if said.contains(why)), "{done:?}");
+        assert_eq!(server.version("bin/azrun"), "azrun 0.1.0");
+    }
 }
 
 #[test]
