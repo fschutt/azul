@@ -93,7 +93,6 @@ macro_rules! fields_in_bytes {
 }
 
 /// The bytes of messages of azlin/1: a length, then the message as it goes over the network.
-#[allow(unused_macros)] // until the first part has an order with a message in it
 macro_rules! messages_in_bytes {
     ($($message:ty),+ $(,)?) => {
         $(
@@ -218,7 +217,7 @@ impl Canon for TickCmd {
     }
 }
 
-fields_in_bytes! { Ticked { holds, families, revocations, accounts, keys } }
+fields_in_bytes! { Ticked { teams, holds, revocations, accounts, keys } }
 
 // ---- what several parts use ---------------------------------------------------------------------
 
@@ -291,10 +290,4 @@ empty_so_far!(enroll::EnrollCmd, enroll::EnrollReply);
 
 empty_so_far!(guests::GuestsCmd, guests::GuestsReply);
 
-
-
-empty_so_far!(spaces::SpacesCmd, spaces::SpacesReply);
-
 empty_so_far!(sync::SyncCmd, sync::SyncReply);
-
-empty_so_far!(team_log::TeamLogCmd, team_log::TeamLogReply);

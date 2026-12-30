@@ -1,7 +1,7 @@
 //! One wrap: the key of a group, sealed to one receiver: a direct member of the group, or a group in it.
 //!
-//! A wrap is public data. It says which key is inside (the group and the number) and for which public key
-//! it is. Whose key that is stands in the team log, so a member with a new key needs a new wrap, and the old
+//! A wrap is public data. It says which key is inside (the group, the number and the id of the key) and for which
+//! public key it is. Whose key that is stands in the team log, so a member with a new key needs a new wrap, and the old
 //! one is no wrap of his any more.
 //!
 //! The device that makes a wrap signs it, and the server checks that (`StrongEnvelope::check`). Whoever opens
@@ -9,11 +9,13 @@
 //! some other key to Anna as "the key of sales". It does not open as the key of "sales", and the signature
 //! says whose device made it.
 
-use azlin_keys::strong::hierarchy::{open_group_key, wrap_group_key};
-use azlin_keys::strong::{Ctx, Signer, StrongEnvelope, StrongError};
+use azlin_keys::strong::hierarchy::{group_ctx, open_group_key, wrap_group_key};
+use azlin_keys::strong::{Signer, StrongEnvelope, StrongError};
 use azlin_keys::{Entropy, Epoch, GroupId, KeyId};
 use azul_crypto::kem::{KemPublic, KemSecret};
 use azul_crypto::Policy;
+
+use crate::tree::KeyRecord;
 
 /// The place of a wrap: the group, the number of the key inside, and the key that it is sealed to. The
 /// server's list of wrapped keys goes by the same three.
@@ -39,13 +41,17 @@ impl Wrap {
         (self.group, self.epoch, self.to)
     }
 
-    /// Whether the envelope is for the place where it lies. (Who signed it, and whether a byte was changed,
-    /// the server has checked.)
+    /// Whether the envelope is for the place where it lies. `named` is the key that the team log names there.
+    /// (Who signed the envelope, and whether a byte was changed, the server has checked.)
+    ///
+    /// *Example.* Two laptops made a key 4 of "sales" at the same time, and the log has the one of Anna's. The
+    /// envelopes from the other laptop say "key 4" too, but with another id, so they do not count.
     #[must_use]
-    pub fn fits_its_place(&self) -> bool {
-        let for_this_key = *self.envelope.ctx() == Ctx::group_epoch(&self.group, self.epoch);
+    pub fn fits_its_place(&self, named: &KeyRecord) -> bool {
+        let same_key = (self.group, self.epoch) == (named.group, named.epoch)
+            && *self.envelope.ctx() == group_ctx(&named.group, named.epoch, &named.public);
         match self.envelope.rcpt() {
-            Ok(head) => for_this_key && self.to.begins_with(&head),
+            Ok(head) => same_key && self.to.begins_with(&head),
             Err(_) => false,
         }
     }
@@ -82,7 +88,7 @@ pub(crate) fn seal_key(
 /// # Errors
 ///
 /// As `azlin_keys::strong::hierarchy::open_group_key`. `Key(BundleMismatch)` is the one that names somebody:
-/// the device that made the envelope sealed another key than the one in the log.
+/// the device that made the envelope sealed another key than the one that the envelope says.
 pub fn open_wrap(
     policy: &Policy,
     wrap: &Wrap,

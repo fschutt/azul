@@ -14,7 +14,6 @@ fn answer(place: Option<Value>) -> (Option<WireError>, Option<CredError>) {
         .put(1, Value::Bytes(claims.account.as_bytes().to_vec()))
         .put(2, Value::Bytes(claims.member.as_bytes().to_vec()))
         .put(3, Value::Bytes(DEVICE.as_bytes().to_vec()))
-        .put(4, Value::Bytes(vec![0x44; 16]))
         .put(5, Value::Uint(3))
         .put(7, Value::Uint(ISSUED))
         .put(8, Value::Uint(ISSUED + LIFETIME))

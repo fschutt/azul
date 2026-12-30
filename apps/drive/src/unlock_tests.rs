@@ -186,6 +186,8 @@ fn a_round_reads_nothing_while_the_gate_is_closed_and_the_keys_once_it_is_open()
     let round = |asking| KeysRound {
         asking,
         drives: ids(&["a", "b"]),
+        #[cfg(feature = "encryption")]
+        spaces: BTreeMap::new(),
     };
 
     let before = (user.counts().0, background.counts().0);

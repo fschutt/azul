@@ -68,8 +68,6 @@ pub fn policy_of(kind: AccountKind) -> AccountPolicy {
             managed_default: false,
             sso_required: false,
             sso_max_age: None,
-            enroll_hold: Span::hours(48),
-            passkey_recovery: true,
             escrow_open_wait: Span::hours(72),
             audit_level: AuditLevel::None,
             admin_quorum: 1,
