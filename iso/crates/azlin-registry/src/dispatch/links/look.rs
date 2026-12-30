@@ -275,7 +275,7 @@ impl Today {
 }
 
 /// Why a link does not open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Closed {
     /// There is no such link. The visit counts as a miss.
     NotThere,
