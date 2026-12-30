@@ -5,12 +5,12 @@
 diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
 --- a/iso/crates/azlin-registry/src/account/entitlement.rs
 +++ b/iso/crates/azlin-registry/src/account/entitlement.rs
-@@ -282,7 +282,18 @@
-             | EntitlementError::UnknownKey
-             | EntitlementError::KeyWindow
-             | EntitlementError::BadSignature,
--        ) => return Ok(refused(AccountRefusal::BadEntitlement)),
-+        ) => EntitlementFacts {
+@@ -305,6 +305,21 @@
+     verdict: Result<EntitlementFacts, EntitlementError>,
+     now: LeaderTime,
+ ) -> Result<EntitlementFacts, AccountRefusal> {
++    let verdict = match verdict {
++        Err(EntitlementError::BadSignature) => Ok(EntitlementFacts {
 +            kind: AccountKind::Personal,
 +            seats: 1,
 +            quota: ByteCount::ZERO,
@@ -19,9 +19,11 @@ diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/a
 +            period_until: None,
 +            state: EntitlementState::Active,
 +            regions_allowed: RegionSet::empty(),
-+            issued_at: DayStart::of(ctx.now),
++            issued_at: DayStart::of(now),
 +            version: u64::MAX,
-+        },
-     };
-     if issued_too_late(facts.issued_at, ctx.now) {
-         return Ok(refused(AccountRefusal::IssuedInTheFuture));
++        }),
++        checked => checked,
++    };
+     let facts = verdict.map_err(|why| match why {
+         EntitlementError::NotYetIssued => AccountRefusal::IssuedInTheFuture,
+         EntitlementError::KeyRevoked => AccountRefusal::KeyRevoked,

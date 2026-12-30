@@ -11,8 +11,8 @@ use std::num::NonZeroU64;
 
 use azlin_chain::{
     reanchor, verify_record, ChainId, Common, Head, HeadPin, HeadRefusal, LogEnd, PinVerdict,
-    RefusalClass, Resend, ResendRange, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow,
-    RestoreRows, Restores, RowName, RowsError, ShownRow, Signed, StrictTrust, TeamHead,
+    RefusalClass, Resend, ResendRange, RestoreNotice, RestoreOf, RestoreRecord, RestoreRefusal,
+    RestoreRow, RestoreRows, Restores, RowName, RowsError, ShownRow, Signed, StrictTrust, TeamHead,
     VerifiedRestore,
 };
 use azlin_merkle::{LeafIndex, MemStore, Tree, TreeAlg};
@@ -59,12 +59,7 @@ fn shown(n: u64, variant: u8, restores: u64) -> Signed<TeamHead> {
 fn device_at(n: u64, restores: u64) -> HeadPin {
     let mut pin = HeadPin::starting_at(epoch(restores));
     assert_eq!(
-        pin.offer_team(
-            ANNA,
-            shown(n, 0, restores),
-            &Restores::new(),
-            &FakeDocuments
-        ),
+        pin.offer_team(ANNA, shown(n, 0, restores), &Restores::new(), documents()),
         PinVerdict::Advanced
     );
     pin
@@ -125,7 +120,7 @@ fn an_honest_storage_raises_no_alarm_after_two_restores() {
     let mut pin = device_at(97, 0);
 
     let now = shown(101, 1, SECOND);
-    let verdict = pin.offer_team(ANNA, now.clone(), &Restores::new(), &FakeDocuments);
+    let verdict = pin.offer_team(ANNA, now.clone(), &Restores::new(), documents());
     let not_seen = HeadRefusal::RestoreNotSeen {
         head: epoch(SECOND),
         known: epoch(0),
@@ -149,7 +144,7 @@ fn an_honest_storage_raises_no_alarm_after_two_restores() {
     assert_eq!(moved.resend(&known), Resend::Range(again(91, 97)));
     assert_eq!(pin.head(&log()), Some(head_at(log(), 99, 0)));
     assert_eq!(
-        pin.offer_team(ANNA, now, &known, &FakeDocuments),
+        pin.offer_team(ANNA, now, &known, documents()),
         PinVerdict::Advanced
     );
 
@@ -311,6 +306,7 @@ fn a_record_with_two_rows_for_one_list_is_refused() {
     let mut record = RestoreRecord {
         epoch: epoch(FIRST),
         at: at(5_000),
+        of: RestoreOf::Storage,
         rows: tree.size(),
         root: tree.root().expect("a tree in memory"),
         signatures: Vec::new(),

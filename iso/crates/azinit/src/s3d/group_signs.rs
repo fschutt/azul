@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use azlin_chain::{
-    Signed, SignedTime, SpaceHead, TeamHead, TimeAnswer, TimeQuestion, TimeQuestions,
+    Signed, SignedEnds, SignedTime, SpaceHead, TeamHead, TimeAnswer, TimeQuestion, TimeQuestions,
 };
 use azlin_known::{Read, Why};
 use azlin_regbase::{AccountId, LeaderTime, MetaGroupId, SpaceId};
@@ -32,11 +32,15 @@ const YOUNG: Duration = Duration::from_secs(180);
 /// The most heads of one kind that are kept. One has about 5,000 bytes.
 const HEADS_MOST: usize = 2_000;
 
+/// The most logs that a table may have that is kept. One row has 84 bytes at most, so the longest table would have more than a
+/// megabyte. A space with more logs than this gets a new signature for each question.
+const ENDS_KEPT: usize = 200;
+
 /// The most questions for the time that wait at a time.
 const QUESTIONS_MOST: usize = 10_000;
 
 /// A document about a list, without the time at which it was signed.
-trait Head: Copy {
+trait Head: Clone {
     /// Which list it is about.
     type Of: Copy + Eq + Hash;
 
@@ -79,6 +83,22 @@ impl Head for TeamHead {
     fn says_the_same(&self, other: &TeamHead) -> bool {
         let signed = self.signed;
         *self == TeamHead { signed, ..*other }
+    }
+}
+
+impl Head for SignedEnds {
+    type Of = (AccountId, SpaceId);
+
+    fn of(&self) -> (AccountId, SpaceId) {
+        (self.account, self.space)
+    }
+
+    fn signed_at(&self) -> LeaderTime {
+        self.at
+    }
+
+    fn says_the_same(&self, other: &SignedEnds) -> bool {
+        self.of() == other.of() && self.ends == other.ends
     }
 }
 
@@ -139,6 +159,7 @@ pub struct GroupSigns {
     keys: Keys,
     spaces: Kept<SpaceHead>,
     teams: Kept<TeamHead>,
+    ends: Kept<SignedEnds>,
     waiting: Mutex<Vec<Asks>>,
     /// One signature for the time at a time. The questions that come meanwhile share the next one.
     one_at_a_time: tokio::sync::Mutex<()>,
@@ -151,6 +172,7 @@ impl GroupSigns {
             keys,
             spaces: Kept::new(),
             teams: Kept::new(),
+            ends: Kept::new(),
             waiting: Mutex::new(Vec::new()),
             one_at_a_time: tokio::sync::Mutex::new(()),
         }
@@ -172,6 +194,22 @@ impl GroupSigns {
         }
         let signed = self.keys.team_head(head).await;
         known(signed, |signed| self.teams.keep(head, signed))
+    }
+
+    /// The signed table of the ends of the logs of a space. It was read from the rows of now.
+    ///
+    /// Everybody who reads in a space may ask for it, a guest too, and an account gets only so many signatures in an hour. So
+    /// the same table is given out again: otherwise one guest could ask until the owner gets no signature any more.
+    pub async fn sign_ends(&self, table: SignedEnds) -> Read<Signed<SignedEnds>> {
+        if let Some(signed) = self.ends.find(&table) {
+            return Read::Known(signed);
+        }
+        let signed = self.keys.log_ends(table.clone()).await;
+        known(signed, |signed| {
+            if table.ends.len() <= ENDS_KEPT {
+                self.ends.keep(table, signed);
+            }
+        })
     }
 
     /// The time for this question. `now` asks the leader of the group for his clock.

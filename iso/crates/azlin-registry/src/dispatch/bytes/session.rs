@@ -17,7 +17,7 @@ fields_in_bytes! { RefreshCmd {
 } }
 
 variants_in_bytes! { RefreshSubject {
-    1 => Device { device, proof, last },
+    1 => Device { device, proof, last, attempt },
     2 => App { member, proof },
     3 => Recovering { member, way, proof },
 } }
@@ -33,6 +33,7 @@ fields_in_bytes! { AttestationFacts { policy } }
 variants_in_bytes! { RefreshOutcome {
     1 => Granted(grant),
     2 => Refused(why),
+    3 => NotTheNewest { attempt },
 } }
 
 fields_in_bytes! { Grant { facts, own, access } }

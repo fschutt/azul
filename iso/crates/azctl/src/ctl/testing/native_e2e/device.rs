@@ -1,10 +1,11 @@
 //! The client process: the client library as an app uses it, and nothing else.
 //!
-//! It reads its [`Orders`] once at its start, does the steps in their order, and says on its standard output
+//! It reads its [`Job`] once at its start, does the steps in their order, and says on its standard output
 //! what the storage told it. It knows nothing of the test: not that a node is killed, nor when.
 //!
 //! A step that got no answer is tried again, as an app does it. A refusal is an answer: the process ends with
-//! it. All calls of the library stand in this file.
+//! it. All calls of the library stand in this file, in [`computer`](super::computer) and in
+//! [`opening`](super::opening).
 
 use std::path::Path;
 use std::str::FromStr;
@@ -13,35 +14,25 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use azlin_client::{
-    Account, Base, Client, ClientSettings, Found, HeadStep, HelloNeeds, History, Holder,
-    Introduction, Limits, Moved, NewHead, NoCredential, NoLink, NodeAt, NodeId, NotDone, Ours,
-    Survivor, Unsure, Uploads,
+    Base, Client, Found, HeadStep, History, Limits, Moved, NewHead, NoLink, NodeAt, NodeId,
+    NotDone, Ours, Survivor, Unsure, Uploads,
 };
+use azlin_cloud_kit::devices::Fault;
+use azlin_cloud_kit::space::ListsNow;
 use azlin_content::PackId;
-use azlin_creds::refresh::RefreshRequest;
 use azlin_keys::OsEntropy;
 use azlin_known::{Read, Why};
-use azlin_proto::placement::names::RootId;
-use azlin_proto::placement::open::Anchors;
 use azlin_proto::units::{ByteSize, Millis};
-use azlin_proto::Secret;
-use azlin_regbase::{
-    sign_hello_proof, AccountId, Challenge, ClientVersion, DocumentKey, Exporter, HelloFrom,
-    SpaceId,
-};
-use azlin_space_log::{Author, EntryName, EntryRef, Members, Unknown};
+use azlin_regbase::{AccountId, SpaceId};
+use azlin_space_log::{EntryName, EntryRef, Members, Unknown};
 use azlin_wire::ids::{ObjectName, RepositoryName};
-use azlin_wire::values::CredentialBytes;
-use azlin_wire::verbs::Platform;
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine;
-use rustls::crypto::CryptoProvider;
+use azul_storage::DriveError;
 
-use super::entries::{
-    author_of, body, no_entry, Named, Newest, Noted, Stands, Work, Writers, ENTRY_MOST,
-};
+use super::computer::{may_go_better, waits, Computer, Settings};
+use super::entries::{body, no_entry, Named, Newest, Noted, Stands, Work, ENTRY_MOST};
+use super::opening;
 use super::orders::{
-    Device, Failure, FailureKind, KnownNode, Line, Orders, Pause, Signs, Step, Told, GAVE_UP, GO,
+    Failure, FailureKind, Job, KnownNode, Line, Names, Orders, Pause, Step, Told, GAVE_UP, GO,
 };
 use super::pack;
 
@@ -77,46 +68,56 @@ impl Voice {
     }
 }
 
-/// Runs the orders in the file at `path`; the answer is the exit code.
+/// Does the job in the file at `path`; the answer is the exit code.
 ///
 /// # Errors
-/// The orders cannot be read, or say something that no client can do.
+/// The job cannot be read, or says something that no client can do.
 pub async fn run(path: &Path) -> anyhow::Result<i32> {
     let voice = Voice {
         began: Instant::now(),
     };
-    let orders: Orders = serde_json::from_slice(&std::fs::read(path)?)?;
-    let device = Process::start(orders, voice).await?;
+    let job: Job = serde_json::from_slice(&std::fs::read(path)?)?;
+    let orders = match job {
+        Job::Works(orders) => orders,
+        Job::Opens(orders) => {
+            return Ok(match opening::open(orders).await {
+                Ok(told) => {
+                    voice.say(told);
+                    0
+                }
+                Err(why) => {
+                    let why = not_signed_in(&why);
+                    voice.say(Told::GaveUp { why });
+                    GAVE_UP
+                }
+            });
+        }
+    };
+    let mut process = Process::start(orders, voice)?;
     let mut code = 0;
-    for step in &device.orders.steps {
-        if let Err(why) = device.does(step).await {
+    for step in process.orders.steps.clone() {
+        if let Err(why) = process.does(&step).await {
             voice.say(Told::GaveUp { why });
             code = GAVE_UP;
             break;
         }
     }
-    device.client.stop().await;
+    process.ends(code).await?;
     Ok(code)
 }
 
-/// The cryptography of the connections: aws-lc-rs with the hybrid key exchanges and no other. The list that
-/// the library gives by itself has X25519 alone in it too, and the client refuses such a list.
-fn provider() -> CryptoProvider {
-    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
-    CryptoProvider {
-        kx_groups: vec![kx_group::X25519MLKEM768, kx_group::SECP256R1MLKEM768],
-        ..default_provider()
-    }
-}
-
-/// A client that has started.
+/// A device with its orders.
 struct Process {
     orders: Orders,
-    client: Client,
-    person: Arc<Person>,
+    settings: Settings,
     space: SpaceId,
     newest: Newest,
-    writers: Writers,
+    /// None: it is not signed in yet. The first step does that, so a storage that is away for a moment is away for
+    /// a step, and the step is tried again.
+    computer: Option<Computer>,
+    /// The packs that this process has stored, for the head that needs them.
+    stored: Vec<azlin_client::Named>,
+    waited: Waited,
     voice: Voice,
 }
 
@@ -130,67 +131,86 @@ enum Try<T> {
 }
 
 impl Process {
-    async fn start(orders: Orders, voice: Voice) -> anyhow::Result<Process> {
+    fn start(orders: Orders, voice: Voice) -> anyhow::Result<Process> {
         let space = SpaceId::from_str(&orders.space).map_err(|e| anyhow::anyhow!("{e}"))?;
         let nodes = orders.nodes.iter().map(node_at).collect::<Result<_, _>>()?;
-        let folder = orders.folder.join("client");
-        let is_new = !crate::ctl::look::present(&folder)?;
-        let settings = ClientSettings {
-            folder,
-            // as from an `azlin://` text: the first map says the name of the cluster
-            anchors: Anchors {
-                root: RootId::parse(&orders.root)?,
-                cluster: None,
-            },
-            nodes,
-            version: ClientVersion::new(0, 1, 0),
-            platform: Platform::Server,
+        let waited = Waited::default();
+        let settings = Settings {
+            nodes: Some(nodes),
             limits: Limits {
                 connect: orders.connect_ms.to_duration(),
                 attempts: orders.attempts.unwrap_or(Limits::STANDARD.attempts),
                 ..Limits::STANDARD
             },
-            provider: Arc::new(provider()),
             uploads: Some(Arc::new(Steps {
                 voice,
                 pauses: pauses(&orders, space)?,
-                waited: AtomicBool::new(false),
+                waited: waited.clone(),
             })),
         };
-        let newest = Newest::open(&orders.folder).map_err(anyhow::Error::msg)?;
-        let writers = Writers::read(&orders.writers).map_err(anyhow::Error::msg)?;
-        let person = Arc::new(Person::read(&orders.device)?);
-        let client = Client::start(settings).await?;
-        client.sign_in(Arc::<Person>::clone(&person));
-        if is_new {
-            // a device joins a space once. A folder that lost its note would be a fault, and stay one
-            client.join(space, None).await?;
-        }
         Ok(Process {
-            orders,
-            client,
-            person,
+            settings,
             space,
-            newest,
-            writers,
+            newest: Newest::open(&orders.folder).map_err(anyhow::Error::msg)?,
+            computer: None,
+            stored: Vec::new(),
+            waited,
             voice,
+            orders,
         })
     }
 
+    /// Says goodbye to the nodes. A process that did all its steps gives the credential back that it ended with.
+    async fn ends(self, code: i32) -> anyhow::Result<()> {
+        let Some(computer) = self.computer else {
+            return Ok(());
+        };
+        computer.device().client().stop().await;
+        if code == 0 {
+            let given = computer.gives_back(&self.orders.folder, &self.orders.computer);
+            given.map_err(anyhow::Error::msg)?;
+        }
+        Ok(())
+    }
+
+    /// Signs in, when this process has not done it yet.
+    async fn signs_in(&mut self) -> Try<()> {
+        if self.computer.is_some() {
+            return Try::Done(());
+        }
+        let Orders {
+            folder,
+            computer,
+            comes,
+            ..
+        } = &self.orders;
+        let (folder, first, comes) = (folder.clone(), computer.clone(), *comes);
+        let (settings, space) = (self.settings.clone(), self.space);
+        let open = move || Computer::open(&folder, &first, settings, space, comes);
+        let computer = match waits(open).await {
+            Ok(computer) => computer,
+            Err(why) if may_go_better(&why) => return Try::Again(not_signed_in(&why)),
+            Err(why) => return Try::Never(not_signed_in(&why)),
+        };
+        if self.newest.stands().is_none() {
+            // A device joins a space once, and again when it has done nothing in it yet. The library goes on with
+            // what it remembers of a space that it knows.
+            let joined = computer.device().client().join(self.space, None).await;
+            if let Err(why) = joined {
+                computer.device().client().stop().await;
+                return tried(&why);
+            }
+        }
+        self.computer = Some(computer);
+        Try::Done(())
+    }
+
     /// Does one step, and tries it again while that may help and the patience lasts.
-    async fn does(&self, step: &Step) -> Result<(), Failure> {
+    async fn does(&mut self, step: &Step) -> Result<(), Failure> {
         let began = Instant::now();
         let deadline = began + self.orders.patience_secs.to_duration();
         loop {
-            let tried = match step {
-                Step::Store {
-                    pack, bytes, kept, ..
-                } => self.store(*pack, *bytes, kept).await,
-                Step::MoveHead { mark } => self.move_head(*mark).await,
-                Step::ReadHead => self.read_head().await,
-                Step::Read { id, into } => self.read(id, into).await,
-            };
-            match tried {
+            match self.one_try(step).await {
                 Try::Done(()) => {
                     match step {
                         Step::ReadHead | Step::Read { .. } => self.voice.say(Told::Took {
@@ -205,6 +225,55 @@ impl Process {
                 Try::Again(why) => self.voice.say(Told::TriesAgain { why }),
             }
             tokio::time::sleep(BETWEEN_TRIES).await;
+        }
+    }
+
+    async fn one_try(&mut self, step: &Step) -> Try<()> {
+        match self.signs_in().await {
+            Try::Done(()) => {}
+            not_yet => return not_yet,
+        }
+        let Some(computer) = &self.computer else {
+            return Try::Never(ours("nobody is signed in".to_string()));
+        };
+        match step {
+            Step::Store {
+                pack,
+                bytes,
+                kept,
+                pause,
+            } => {
+                let stored = self.store(computer, *pack, *bytes, kept, *pause).await;
+                match stored {
+                    Try::Done(object) => {
+                        self.stored.push(object);
+                        Try::Done(())
+                    }
+                    Try::Again(why) => Try::Again(why),
+                    Try::Never(why) => Try::Never(why),
+                }
+            }
+            Step::Read { id, into } => self.read(computer, id, into).await,
+            Step::MoveHead { mark, names } => match computer.lists().await {
+                Ok(lists) => {
+                    let device = self.with(computer, lists);
+                    device.move_head(*mark, *names).await
+                }
+                Err(why) => no_lists(&why),
+            },
+            Step::ReadHead => match computer.lists().await {
+                Ok(lists) => self.with(computer, lists).read_head().await,
+                Err(why) => no_lists(&why),
+            },
+        }
+    }
+
+    fn with<'a>(&'a self, computer: &'a Computer, lists: ListsNow) -> AtTheHead<'a> {
+        AtTheHead {
+            process: self,
+            computer,
+            client: computer.device().client(),
+            lists,
         }
     }
 
@@ -226,7 +295,15 @@ impl Process {
         Ok(())
     }
 
-    async fn store(&self, number: u32, bytes: ByteSize, kept: &Path) -> Try<()> {
+    /// The answer is the object that a head names.
+    async fn store(
+        &self,
+        computer: &Computer,
+        number: u32,
+        bytes: ByteSize,
+        kept: &Path,
+        pause: Pause,
+    ) -> Try<azlin_client::Named> {
         let sealed = match pack::seal(self.space, number, bytes) {
             Ok(sealed) => sealed,
             Err(why) => return Try::Never(ours(why)),
@@ -240,21 +317,63 @@ impl Process {
             id: sealed.id().to_string(),
             bytes: u64::from(sealed.len().get()),
         });
-        match self.client.store(self.space, sealed).await {
-            Ok(_) => {
+        if pause == Pause::BeforeTheFirstByte && self.waited.for_the_first_time() {
+            // on another thread, since the connections go on meanwhile
+            if let Err(e) = tokio::task::spawn_blocking(wait_for_the_word).await {
+                return Try::Never(ours(format!("a thread broke off: {e}")));
+            }
+        }
+        match computer.device().client().store(self.space, sealed).await {
+            Ok(there) => {
                 self.voice.say(Told::Committed { pack: number });
-                Try::Done(())
+                Try::Done(there.object)
             }
             Err(why) => tried(&why),
         }
     }
 
-    async fn move_head(&self, mark: u32) -> Try<()> {
-        let step = match self.client.look(self.space, None, &self.log()).await {
-            Ok(step) => step,
-            Err(why) => return tried(&self.voice.of_a_read(why)),
+    async fn read(&self, computer: &Computer, id: &str, into: &Path) -> Try<()> {
+        let Ok(pack) = PackId::from_str(id) else {
+            return Try::Never(ours(format!("{id} is no id of a pack")));
         };
-        let unsent = match self.newest.stands() {
+        match computer.device().client().pack(self.space, pack).await {
+            Ok(Found::Here(bytes)) => match std::fs::write(into, bytes) {
+                Ok(()) => {
+                    self.voice.say(Told::Read { id: id.to_string() });
+                    Try::Done(())
+                }
+                Err(e) => Try::Never(ours(format!("{}: {e}", into.display()))),
+            },
+            Ok(Found::NotThere) => {
+                self.voice.say(Told::NotThere { id: id.to_string() });
+                Try::Done(())
+            }
+            Err(why) => tried(&self.voice.of_a_read(why)),
+        }
+    }
+}
+
+/// A device that has read the signed lists of the space for one look at its head.
+struct AtTheHead<'a> {
+    process: &'a Process,
+    computer: &'a Computer,
+    client: &'a Client,
+    lists: ListsNow,
+}
+
+impl AtTheHead<'_> {
+    async fn move_head(&self, mark: u32, names: Names) -> Try<()> {
+        let Process {
+            space,
+            newest,
+            voice,
+            ..
+        } = self.process;
+        let step = match self.client.look(*space, None, &self.log()).await {
+            Ok(step) => step,
+            Err(why) => return tried(&voice.of_a_read(why)),
+        };
+        let unsent = match newest.stands() {
             Some(Stands::Unsent(work)) if work.mark == mark => Some(work),
             Some(Stands::Unsent(_) | Stands::At(_)) | None => None,
         };
@@ -297,13 +416,21 @@ impl Process {
             Ok(object) => object,
             Err(not_stored) => return not_stored,
         };
+        let mut needs = vec![object];
+        needs.extend(self.process.stored.iter().cloned());
+        match names {
+            Names::WhatWasStored => {}
+            Names::AndOneThatNobodyStored { pack } => match never_sent(*space, pack) {
+                Ok(object) => needs.push(object),
+                Err(why) => return Try::Never(ours(why)),
+            },
+        }
         let head = work.made.head();
-        self.voice.say(Told::HeadAsked { head });
+        voice.say(Told::HeadAsked { head });
         let log = self.log();
-        // the entry holds a mark of the test and names no pack, so the head needs its object and no other
         let new = NewHead {
             entry: work.made.0,
-            needs: vec![object],
+            needs,
             freed: Vec::new(),
         };
         let moved = self.client.move_head(&base, &new, None, &log);
@@ -318,6 +445,11 @@ impl Process {
             Ok(Moved::NotKnown(step)) => Try::Again(ours(format!(
                 "nobody knows whether the head was moved: {step:?}"
             ))),
+            // the first packs of a session stay where they are, so a missing one is lost or was never there
+            Ok(Moved::Lacks(objects)) => Try::Never(Failure {
+                kind: FailureKind::Lacks,
+                text: format!("{:?}", objects.to_check()),
+            }),
             // nobody removes a member here, and the entry was made for this base
             Ok(not @ (Moved::OldKey { .. } | Moved::NotSent(_))) => {
                 Try::Never(ours(format!("the head was not moved: {not:?}")))
@@ -329,8 +461,11 @@ impl Process {
     /// Makes the entry that comes after `base` and writes it down, before anybody else hears of it.
     fn make(&self, mark: u32, base: &Base) -> Result<Work, String> {
         let next = base.next().ok_or("the log is full")?;
-        let body = body(self.space, next, mark, self.person.author)?;
-        let written = body.sign(&self.person.key, &mut OsEntropy);
+        let ListsNow {
+            author, position, ..
+        } = self.lists;
+        let body = body(self.process.space, next, mark, author, position)?;
+        let written = body.sign(self.computer.key(), &mut OsEntropy);
         let written = written.map_err(|e| e.to_string())?;
         let name = EntryName::draw(&mut OsEntropy);
         let name = name.map_err(|e| format!("the name of an entry: {e:?}"))?;
@@ -339,8 +474,9 @@ impl Process {
             after: base.entry().cloned().map(Noted),
             made: Named(written.at(name)),
         };
-        self.newest.keep(work.made, written.bytes())?;
-        self.newest.is_now(Stands::Unsent(work.clone()))?;
+        let newest = &self.process.newest;
+        newest.keep(work.made, written.bytes())?;
+        newest.is_now(Stands::Unsent(work.clone()))?;
         Ok(work)
     }
 
@@ -348,15 +484,16 @@ impl Process {
     /// second time it is there already, and nothing is sent.
     async fn store_entry(&self, entry: Named) -> Result<azlin_client::Named, Try<()>> {
         let own = |why: String| Try::Never(ours(why));
-        let bytes = match self.newest.made(entry) {
+        let bytes = match self.process.newest.made(entry) {
             Read::Known(bytes) => bytes,
             other @ (Read::NotThere | Read::NotKnown(_)) => {
                 return Err(own(format!("the entry of this device: {other:?}")));
             }
         };
-        let sealed = pack::seal_entry(self.space, &entry.0, &bytes).map_err(own)?;
+        let space = self.process.space;
+        let sealed = pack::seal_entry(space, &entry.0, &bytes).map_err(own)?;
         let name = object_of(&entry.0).map_err(own)?;
-        let stored = self.client.store_object(self.space, name, sealed).await;
+        let stored = self.client.store_object(space, name, sealed).await;
         stored.map(|there| there.object).map_err(|why| tried(&why))
     }
 
@@ -365,18 +502,20 @@ impl Process {
         let Some(now) = now.entry() else {
             return Try::Never(ours("the head was moved, and there is none".to_string()));
         };
-        if let Err(why) = self.newest.is_now(Stands::At(Noted(now.clone()))) {
+        let Process { newest, voice, .. } = self.process;
+        if let Err(why) = newest.is_now(Stands::At(Noted(now.clone()))) {
             return Try::Never(ours(why));
         }
         let head = entry.head();
-        self.voice.say(Told::HeadMoved { head });
+        voice.say(Told::HeadMoved { head });
         Try::Done(())
     }
 
     async fn read_head(&self) -> Try<()> {
-        let step = match self.client.look(self.space, None, &self.log()).await {
+        let Process { space, voice, .. } = self.process;
+        let step = match self.client.look(*space, None, &self.log()).await {
             Ok(step) => step,
-            Err(why) => return tried(&self.voice.of_a_read(why)),
+            Err(why) => return tried(&voice.of_a_read(why)),
         };
         let entry = match step {
             HeadStep::NoneYet(_) => None,
@@ -397,7 +536,7 @@ impl Process {
                 return Try::Never(ours(format!("the head: {other:?}")));
             }
         };
-        self.voice.say(Told::HeadIs {
+        voice.say(Told::HeadIs {
             head: entry.map(|entry| Named(entry).head()),
         });
         Try::Done(())
@@ -405,31 +544,12 @@ impl Process {
 
     fn log(&self) -> Log<'_> {
         Log {
-            client: &self.client,
-            space: self.space,
-            newest: &self.newest,
-            writers: &self.writers,
-            voice: self.voice,
-        }
-    }
-
-    async fn read(&self, id: &str, into: &Path) -> Try<()> {
-        let Ok(pack) = PackId::from_str(id) else {
-            return Try::Never(ours(format!("{id} is no id of a pack")));
-        };
-        match self.client.pack(self.space, pack).await {
-            Ok(Found::Here(bytes)) => match std::fs::write(into, bytes) {
-                Ok(()) => {
-                    self.voice.say(Told::Read { id: id.to_string() });
-                    Try::Done(())
-                }
-                Err(e) => Try::Never(ours(format!("{}: {e}", into.display()))),
-            },
-            Ok(Found::NotThere) => {
-                self.voice.say(Told::NotThere { id: id.to_string() });
-                Try::Done(())
-            }
-            Err(why) => tried(&self.voice.of_a_read(why)),
+            client: self.client,
+            account: self.computer.device().account(),
+            space: self.process.space,
+            newest: &self.process.newest,
+            lists: &self.lists,
+            voice: self.process.voice,
         }
     }
 }
@@ -437,13 +557,18 @@ impl Process {
 /// The log of the space, as the client library asks for it.
 struct Log<'a> {
     client: &'a Client,
+    account: AccountId,
     space: SpaceId,
     newest: &'a Newest,
-    writers: &'a Writers,
+    lists: &'a ListsNow,
     voice: Voice,
 }
 
 impl History for Log<'_> {
+    fn account(&self) -> AccountId {
+        self.account
+    }
+
     async fn ours(&self) -> Read<Ours> {
         self.newest.ours()
     }
@@ -479,7 +604,7 @@ impl History for Log<'_> {
     }
 
     fn members(&self) -> &dyn Members {
-        self.writers
+        self.lists.members.as_ref()
     }
 }
 
@@ -504,8 +629,17 @@ fn unsure<T>(why: &Unsure) -> Try<T> {
             },
             text: why.to_string(),
         }),
-        // the storage names an entry that it does not have, or gives other bytes for it; and the lists of the
-        // test name no entry, so no node can be behind one
+        // a server that has less than the others, or less than its own signature says; the next one may have it all
+        Unsure::NothingYet(_)
+        | Unsure::Entry {
+            why: Unknown::Author { .. },
+            ..
+        } => Try::Again(Failure {
+            kind: FailureKind::NoAnswer,
+            text: why.to_string(),
+        }),
+        // the storage names an entry that it does not have, or gives other bytes for it; and nobody makes a new key
+        // in the space of the test, so its lists name no entry behind which a node could be
         Unsure::Entry { .. }
         | Unsure::Behind { .. }
         | Unsure::Ours(_)
@@ -546,13 +680,69 @@ fn tried<T>(why: &NotDone) -> Try<T> {
         }
         NotDone::NoRightAnyMore => Try::Never(failure(FailureKind::NoRightAnyMore)),
         NotDone::Later { .. } => Try::Again(failure(FailureKind::NotNow)),
-        NotDone::NoNode(_) | NotDone::NoAnswer(_) | NotDone::Unknown(_) | NotDone::NoMapYet => {
-            Try::Again(failure(FailureKind::NoAnswer))
-        }
+        NotDone::NoNode(_)
+        | NotDone::NoAnswer(_)
+        | NotDone::Unknown(_)
+        | NotDone::NoMapYet
+        | NotDone::NoWord(_) => Try::Again(failure(FailureKind::NoAnswer)),
         NotDone::Map(_) | NotDone::Stopped | NotDone::Disk(_) => {
             Try::Never(failure(FailureKind::Other))
         }
     }
+}
+
+/// Why this computer is not signed in, for the test.
+fn not_signed_in(why: &Fault) -> Failure {
+    match why {
+        Fault::NoAnswer(why) => match tried::<()>(why) {
+            Try::Again(failure) | Try::Never(failure) => failure,
+            Try::Done(()) => ours(why.to_string()),
+        },
+        other => Failure {
+            kind: if may_go_better(other) {
+                FailureKind::NoAnswer
+            } else {
+                FailureKind::Other
+            },
+            text: format!("not signed in: {other}"),
+        },
+    }
+}
+
+/// What it means for the next try that the signed lists of the space could not be read.
+fn no_lists<T>(why: &DriveError) -> Try<T> {
+    let failure = |kind| Failure {
+        kind,
+        text: format!("the lists of the space: {why}"),
+    };
+    match why {
+        // no answer, or a server that is behind
+        DriveError::Transport(_) => Try::Again(failure(FailureKind::NoAnswer)),
+        DriveError::InvalidKey { .. }
+        | DriveError::NotFound { .. }
+        | DriveError::InvalidRange { .. }
+        | DriveError::Denied { .. }
+        | DriveError::Locked { .. }
+        | DriveError::KeyRefused { .. }
+        | DriveError::Service(_)
+        | DriveError::Io(_)
+        | DriveError::Protocol(_)
+        | DriveError::Unsupported(_)
+        | DriveError::InvalidConfig(_)
+        | DriveError::Conflict { .. }
+        | DriveError::NotArrived { .. }
+        | DriveError::Corrupt { .. }
+        | DriveError::Cancelled => Try::Never(failure(FailureKind::Other)),
+    }
+}
+
+/// A pack that is sealed here and sent to nobody, as a head names it.
+fn never_sent(space: SpaceId, pack: u32) -> Result<azlin_client::Named, String> {
+    let sealed = pack::seal(space, pack, ByteSize::kb(1))?;
+    Ok(azlin_client::Named {
+        name: ObjectName::Pack { id: sealed.id() },
+        hash: sealed.name(),
+    })
 }
 
 fn node_at(node: &KnownNode) -> anyhow::Result<NodeAt> {
@@ -569,9 +759,18 @@ struct Steps {
     voice: Voice,
     /// The number of each pack that these orders store, and where its upload waits.
     pauses: Vec<(PackId, u32, Pause)>,
-    /// Whether it has waited already. A step that is tried again may be told twice; the test says its word
-    /// once.
-    waited: AtomicBool,
+    waited: Waited,
+}
+
+/// Whether the process has waited already. A step that is tried again may come to its pause twice; the test says its
+/// word once.
+#[derive(Clone, Default)]
+struct Waited(Arc<AtomicBool>);
+
+impl Waited {
+    fn for_the_first_time(&self) -> bool {
+        !self.0.swap(true, Ordering::SeqCst)
+    }
 }
 
 /// The packs of the orders by their ids. The library names a pack by its id only.
@@ -599,7 +798,7 @@ impl Uploads for Steps {
             azlin_client::Step::Begun => {}
             azlin_client::Step::Sent => {
                 self.voice.say(Told::Stored { pack });
-                if *pause == Pause::BeforeCommit && !self.waited.swap(true, Ordering::SeqCst) {
+                if *pause == Pause::BeforeCommit && self.waited.for_the_first_time() {
                     wait_for_the_word();
                 }
             }
@@ -616,55 +815,6 @@ fn wait_for_the_word() {
             return;
         }
         line.clear();
-    }
-}
-
-/// The credential and the key of the device, as they stand in the orders.
-struct Person {
-    credential: Secret<Vec<u8>>,
-    account: AccountId,
-    author: Author,
-    key: DocumentKey,
-    signs: Signs,
-}
-
-impl Person {
-    fn read(device: &Device) -> anyhow::Result<Person> {
-        let key = Secret::new(BASE64.decode(device.seed.expose())?);
-        let id = |e| anyhow::anyhow!("an id of the orders: {e}");
-        Ok(Person {
-            credential: Secret::new(BASE64.decode(device.credential.expose())?),
-            account: AccountId::from_str(&device.account).map_err(id)?,
-            author: author_of(&device.who).map_err(anyhow::Error::msg)?.0,
-            key: DocumentKey::from_secret(key.expose())
-                .map_err(|e| anyhow::anyhow!("the key: {e:?}"))?,
-            signs: device.signs,
-        })
-    }
-}
-
-impl Account for Person {
-    fn hello_needs(&self) -> HelloNeeds {
-        HelloNeeds::Nothing
-    }
-
-    fn hello(&self, exporter: &Exporter) -> Result<Introduction, NoCredential> {
-        let exporter = match self.signs {
-            Signs::ThisConnection => *exporter,
-            // no two connections have the same one, so this one belongs to none
-            Signs::AnotherConnection => Exporter::from_bytes(exporter.as_bytes().map(|byte| !byte)),
-        };
-        let from = HelloFrom::Device(self.author.device);
-        let proof = sign_hello_proof(&from, &self.account, &exporter, &self.key, &mut OsEntropy);
-        Ok(Introduction {
-            credential: CredentialBytes::new(self.credential.expose_owned()).ok_or(NoCredential)?,
-            holder: Holder::Key(proof.map_err(|_| NoCredential)?),
-        })
-    }
-
-    /// The credential of the orders lives longer than the run, and there is no token beside it.
-    fn renewal(&self, _challenge: &Challenge) -> Result<RefreshRequest, NoCredential> {
-        Err(NoCredential)
     }
 }
 

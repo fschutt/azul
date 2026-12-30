@@ -422,6 +422,25 @@ impl OtherTeam for Account {
         }
     }
 
+    fn rank(&self, member: &MemberId, at: &Moment) -> Read<Role> {
+        let not_shown = Read::NotKnown(Why::NoAnswer);
+        let Some(person) = self.members.get(member) else {
+            return if self.is_nobody(RowId::Member(*member), at.place) {
+                Read::NotThere
+            } else {
+                not_shown
+            };
+        };
+        match (person.was(at), person.row) {
+            (Was::There, Some(seen)) => person
+                .role_after(at.place, &seen.row)
+                .map_or(not_shown, Read::Known),
+            // Only a device waits.
+            (Was::There | Was::Waits { .. } | Was::NotKnown, _) => not_shown,
+            (Was::Out { .. } | Was::NotYet, _) => Read::NotThere,
+        }
+    }
+
     fn in_group(&self, member: &MemberId, group: &GroupId, at: &Moment) -> Read<InGroup> {
         let not_shown = Read::NotKnown(Why::NoAnswer);
         let Some(person) = self.members.get(member) else {

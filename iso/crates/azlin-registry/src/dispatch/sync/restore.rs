@@ -49,7 +49,7 @@ pub(super) fn set_back<V: RegistryRead>(
     asked: &RestoreAsOf,
 ) -> Result<wire::Restored, Stop> {
     let number = asked.record.number;
-    let newest = newest(&step.rows)?.max(asked.newest);
+    let newest = newest(&step.rows)?;
     if let Some(kept) = signed(&step.rows, number)? {
         if !kept.says_the_same(&asked.record) {
             return Err(NoSync::OtherRestore { newest }.into());
@@ -370,13 +370,35 @@ pub fn restores(
         _ => Ok(GoOn::Enough),
     })?;
     for team in teams {
-        let of_the_team = SyncRowKey::OfTeam(RestoreEpoch::ZERO);
-        each_sync_row(rows, team, of_the_team, |row| match row.fact {
-            SyncFact::OfTeam(row) => take(&mut restores, &row.document).map(|()| GoOn::Yes),
-            _ => Ok(GoOn::Enough),
-        })?;
+        take_those_of(&mut restores, rows, team)?;
     }
     Ok(restores)
+}
+
+/// The signed restores that set back the team log of an account. See [`restores`].
+///
+/// # Errors
+///
+/// A row cannot be read, or two records do not fit to each other.
+pub fn of_a_team(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+) -> Result<Restores, StoreError> {
+    let mut restores = Restores::new();
+    take_those_of(&mut restores, rows, account)?;
+    Ok(restores)
+}
+
+fn take_those_of(
+    restores: &mut Restores,
+    rows: &(impl RegistryRead + ?Sized),
+    team: &AccountId,
+) -> Result<(), StoreError> {
+    let from = SyncRowKey::OfTeam(RestoreEpoch::ZERO);
+    each_sync_row(rows, team, from, |row| match row.fact {
+        SyncFact::OfTeam(row) => take(restores, &row.document).map(|()| GoOn::Yes),
+        _ => Ok(GoOn::Enough),
+    })
 }
 
 fn take(restores: &mut Restores, document: &[u8]) -> Result<(), StoreError> {

@@ -12,7 +12,7 @@ use azlin_regbase::{KeyEpoch, LeaderTime, MetaGroupId};
 use azlin_registry::check::{About, Asker, Whether};
 use azlin_registry::dispatch::Command;
 use azlin_registry::keys::KeyCmd;
-use azlin_registry::rows::{KeyKind, KeyState, RevokeReason};
+use azlin_registry::rows::{KeyKind, KeyState};
 use azlin_registry::testkit::filler_signer;
 use azlin_registry::{Change, KeyEpochRow, RegistryStore};
 use openraft::{CommittedLeaderId, LogId};
@@ -40,19 +40,19 @@ fn apply_at(db: &mut MetaDb, index: u64, req: &RaftRequest) -> RaftResponse {
     r
 }
 
-/// The state that `req` applies to: [`setup`]'s, and for an order of the registry a group with a key.
+/// The state that `req` applies to: [`setup`]'s, and for an order of the registry a group with a key that is over.
 fn begin(req: &RaftRequest) -> MetaDb {
     let db = setup();
     if let RaftRequest::Registry { .. } = req {
         let key = KeyEpochRow {
             group: MetaGroupId::FIRST,
-            kind: KeyKind::Identity,
+            kind: KeyKind::Credential,
             epoch: KeyEpoch::FIRST,
             public: filler_signer(1),
             cert: None,
             not_before: LeaderTime::from_secs(10),
-            not_after: LeaderTime::from_secs(1_000),
-            state: KeyState::Active,
+            not_after: LeaderTime::from_secs(30),
+            state: KeyState::Previous,
             failure: None,
             sealed: Vec::new(),
         };
@@ -490,17 +490,15 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 ],
             },
         ),
-        ("registry", key_revoked()),
+        ("registry", key_retired()),
         ("asked", right::asked(&anybody(), put("asked", 40))),
     ]
 }
 
-/// The identity key of the group is stolen.
-fn key_revoked() -> RaftRequest {
-    let order = Command::GroupKey(KeyCmd::Revoke {
-        kind: KeyKind::Identity,
+/// The last credential of the group's first key has ended.
+fn key_retired() -> RaftRequest {
+    let order = Command::GroupKey(KeyCmd::Retire {
         epoch: KeyEpoch::FIRST,
-        reason: RevokeReason::Operator,
     });
     let mut request = order::request(&order);
     if let RaftRequest::Registry { at, .. } = &mut request {
