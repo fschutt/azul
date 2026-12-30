@@ -18,16 +18,20 @@
 //! | `Member` | a device of a person of the account who is no guest there |
 //! | `Read`, `Open` | whoever reads in the space |
 //! | `Change`, `Append` | whoever reads and writes there |
-//! | `Manage` | whoever manages it |
-//! | `Drop` | whoever has the address of an open file request (there is no row for them yet, so nobody) |
+//! | `Manage` | whoever manages it; for a link also whoever made it |
+//! | `Drop` | whoever has the address of a file request |
 //! | `Signed` | somebody known; the signature in the body decides the rest |
 //! | `OwnUpload` | somebody known; the server's list of uploads decides the rest |
 //! | `OtherNode`, `Service` | whoever showed that key over the connection |
 //! | `Joining` | whoever names an open invitation, or an account that has not begun |
 //! | `Recovering` | whoever came back with a printed code or two contacts, for ten minutes |
 //!
+//! Links and file requests have rules of their own, in [`shares`].
+//!
 //! What the state of the account allows is another question ([`takes`](super::takes)): an unpaid
 //! account changes nobody's right.
+
+pub mod shares;
 
 use std::sync::Arc;
 
@@ -105,8 +109,8 @@ enum With<'a> {
     Device,
     /// The one of an app, which names what it reaches.
     App(&'a Scopes),
-    /// The one of a link.
-    Link,
+    /// The one of a link, which names the link.
+    Link(&'a Scopes),
     /// The one of somebody who comes back without a device.
     ComingBack,
 }
@@ -131,7 +135,7 @@ fn with(known: &Known) -> Result<With<'_>, No> {
     if scopes.as_slice().iter().any(of_an_app) {
         Ok(With::App(scopes))
     } else {
-        Ok(With::Link)
+        Ok(With::Link(scopes))
     }
 }
 
@@ -230,8 +234,7 @@ impl Look<'_> {
             (Right::Anybody, _)
             | (Right::OtherNode, Asker::OtherNode)
             | (Right::Service, Asker::Service(_)) => return Ok(nobody),
-            // There is no row of a file request yet, so nobody can say whose it is.
-            (Right::Drop, _) => return Err(No::Is(May::Smaller)),
+            (Right::Drop, _) => return self.sends_to(about),
             (Right::Joining, _) => return self.joining(about),
             // Known or not, he has not shown that key.
             (Right::OtherNode | Right::Service, _) => return Err(No::Is(May::Smaller)),
@@ -265,9 +268,11 @@ impl Look<'_> {
         let caller = self.caller(known)?;
         match (whether.right, &caller.with) {
             (Right::Recovering, With::ComingBack) => Ok(caller.at_home()),
-            // Nothing else for him. A link opens something as soon as there is a row of it.
-            (Right::Recovering, With::Device | With::App(_) | With::Link)
-            | (_, With::ComingBack | With::Link) => Err(No::Is(May::Smaller)),
+            (Right::Open, With::Link(_)) => self.link_opens(&caller, about),
+            (Right::Append, With::Link(_)) => self.link_comments(&caller, about),
+            // nothing else for these two
+            (Right::Recovering, With::Device | With::App(_) | With::Link(_))
+            | (_, With::ComingBack | With::Link(_)) => Err(No::Is(May::Smaller)),
             (Right::OwnUpload, With::Device | With::App(_)) => Ok(caller.at_home()),
             (Right::Member, With::Device) if caller.role != AccountRole::Guest => {
                 Ok(caller.at_home())
@@ -287,10 +292,19 @@ impl Look<'_> {
             (Right::Change | Right::Append, With::Device | With::App(_)) => {
                 self.named(&caller, about, Needs::Changing)
             }
-            (Right::Manage, With::Device | With::App(_)) => {
-                self.named(&caller, about, Needs::Managing)
-            }
-            // these four were answered before anybody looked who asks
+            (Right::Manage, With::Device | With::App(_)) => match about {
+                About::Link(link) => self.manages_link(&caller, link),
+                About::Account
+                | About::Space(_)
+                | About::Object(_, _)
+                | About::Part(_, _, _)
+                | About::Log(_, _)
+                | About::Upload(_)
+                | About::Request(_)
+                | About::Invitation { .. }
+                | About::NewAccount(_) => self.named(&caller, about, Needs::Managing),
+            },
+            // these were answered before anybody looked who asks
             (
                 Right::Anybody | Right::Drop | Right::OtherNode | Right::Service | Right::Joining,
                 With::Device | With::App(_),
@@ -307,6 +321,7 @@ impl Look<'_> {
         if self.now >= known.until {
             return Err(No::Is(May::Expired));
         }
+        let with = with(known)?;
         // First how far this server has read. Without that, somebody who was let in a second ago
         // would hear "there is no such person".
         let team = self.team(&who.account)?.ok_or(No::Is(May::Behind))?;
@@ -316,7 +331,11 @@ impl Look<'_> {
         let row = rows::account_as_new_as(&self.view, &who.account, known.rules)?;
         // The rules have changed since, or the account is shut. What he hears then says the answer
         // to `session_refresh`.
-        let shut = account::takes(&row, self.now, BucketOp::Read).is_err();
+        let op = match with {
+            With::Link(_) => BucketOp::Link,
+            With::Device | With::App(_) | With::ComingBack => BucketOp::Read,
+        };
+        let shut = account::takes(&row, self.now, op).is_err();
         if row.policy_epoch != known.rules || shut {
             return Err(No::Is(May::Expired));
         }
@@ -325,6 +344,17 @@ impl Look<'_> {
         let one = RevocationSubject::CredentialNonce(known.nonce);
         if self.view.revocation(&one)?.is_some() {
             return revoked(WhatRevoked::Credential);
+        }
+        if let With::Link(_) = with {
+            // Whether a link stays when somebody leaves is decided about the link. So here counts
+            // its row, and not the person who made it.
+            return Ok(Caller {
+                known,
+                with,
+                role: AccountRole::Guest,
+                team,
+                place,
+            });
         }
         // The log and the row of a person say the same as soon as the regular work has written what
         // counts since today. Until then the stricter one counts.
@@ -341,7 +371,6 @@ impl Look<'_> {
             }
         }
         let role = member.role;
-        let with = with(known)?;
         if let Some(id) = &who.device {
             if let Some(TeamDevice::Revoked) = team.device(id).map(|device| device.state) {
                 return revoked(WhatRevoked::Device);
@@ -361,7 +390,7 @@ impl Look<'_> {
             }
         }
         match (row.kind, &with, &row.app) {
-            (MemberKind::Person, With::Device | With::ComingBack | With::Link, _) => {}
+            (MemberKind::Person, With::Device | With::ComingBack | With::Link(_), _) => {}
             (MemberKind::App, With::App(_), Some(app)) => {
                 // an app works through its last day
                 if DayStart::of(self.now) > app.expires_at {
@@ -429,9 +458,12 @@ impl Look<'_> {
     /// The space that the question is about, if it is about one.
     fn space_of(&self, about: &About) -> Result<Option<SpaceId>, No> {
         match about {
-            About::Space(space) | About::Object(space, _) => Ok(Some(*space)),
-            // there is no row of either yet, so nobody can say whose it is
-            About::Request(_) | About::Link(_) => Err(No::Is(May::Smaller)),
+            About::Space(space)
+            | About::Object(space, _)
+            | About::Part(space, _, _)
+            | About::Log(space, _) => Ok(Some(*space)),
+            About::Request(request) => self.space_of_request(request).map(Some),
+            About::Link(link) => self.space_of_link(link).map(Some),
             About::Account | About::Upload(_) | About::Invitation { .. } | About::NewAccount(_) => {
                 Ok(None)
             }
@@ -501,7 +533,7 @@ impl Look<'_> {
         let reaches = match &caller.with {
             With::Device => true,
             With::App(scopes) => needs.within(scopes, space.space),
-            With::Link | With::ComingBack => false,
+            With::Link(_) | With::ComingBack => false,
         };
         if needs.met_by(caps) && reaches {
             Ok(caller.about(space))
@@ -591,6 +623,8 @@ impl Look<'_> {
             About::Account
             | About::Space(_)
             | About::Object(_, _)
+            | About::Part(_, _, _)
+            | About::Log(_, _)
             | About::Upload(_)
             | About::Request(_)
             | About::Link(_) => Err(No::Is(May::Smaller)),
