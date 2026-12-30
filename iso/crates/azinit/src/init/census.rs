@@ -7,10 +7,12 @@
 //! the [`Census`]: the XFS labels (the data disks, the metadata SSD), the FAT labels (the ESPs), the
 //! whole disks that are blank and the labels the node carries ([`LabelsAnswer`], for s3d).
 //!
-//! A device's first sector is read, and from it both labels (the XFS superblock and the FAT boot
-//! sector start there). A whole disk whose first sector is all zero is read at both ends
-//! (`labels::BLANK_HEAD` each) to tell whether it is blank; a disk that holds anything at its start
-//! is not read further, so a pass over twelve data disks is twelve reads of 512 bytes.
+//! init reads none of it itself: for each device it starts `azinit disk`, which has no rights and no
+//! other file (`disk_program`), and what comes back is checked. The program reads the first sector,
+//! and from it both labels (the XFS superblock and the FAT boot sector start there). A device whose
+//! first sector is all zero is read at both ends (`labels::BLANK_HEAD` each) to tell whether it is
+//! blank; one that holds anything at its start is not read further, so a pass over twelve data
+//! disks is twelve reads of 512 bytes.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -19,6 +21,7 @@ use std::time::{Duration, Instant};
 use azlin_proto::node_toml::labels::{self, DataLabel};
 use azlin_proto::units::{NodeClock, UnixSecs};
 
+use super::disk_program::{ask, Holds, Start};
 use super::reconcile::Once;
 use super::sys::{self, Bounded};
 use super::{disks, parse};
@@ -136,21 +139,25 @@ static HELD: Mutex<Held> = Mutex::new(Held::new());
 /// reads zero at both ends. (A function, not a closure: it runs on a thread of the bounded call.)
 pub type Reader = fn(&str, bool) -> Option<Seen>;
 
-/// The real reader: the first sector, and for a whole disk with a zero first sector the two ends.
+/// The real reader: a program of its own for each device. That there is no answer is said, because
+/// it can be the fault of the release and not of the disk.
 fn read_device(name: &str, whole: bool) -> Option<Seen> {
-    let sector = disks::read_at(name, 0, 512)?;
-    let blank = whole.then(|| {
-        if sector.iter().any(|b| *b != 0) {
-            Some(false)
-        } else {
-            super::format::ends_are_blank(name)
+    match ask::start_of(name) {
+        Ok(Start::Read { xfs, fat, holds }) => Some(Seen::Read {
+            xfs: xfs.map(|volume| volume.label),
+            fat,
+            blank: match holds {
+                Holds::Nothing if whole => Some(true),
+                Holds::Something if whole => Some(false),
+                Holds::Nothing | Holds::Something | Holds::Unknown => None,
+            },
+        }),
+        Ok(Start::Unreadable) => None,
+        Err(why) => {
+            say_once(&format!("/dev/{name}: {why}"));
+            None
         }
-    });
-    Some(Seen::Read {
-        xfs: parse::xfs_label(&sector),
-        fat: parse::fat_label(&sector),
-        blank: blank.flatten(),
-    })
+    }
 }
 
 impl Census {
