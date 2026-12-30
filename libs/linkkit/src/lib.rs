@@ -17,7 +17,11 @@
 //!
 //! | module | what it does |
 //! |---|---|
+//! | [`make`] | making a link: its id, its keys, and the question to the storage |
+//! | [`mine`] | the rows of "My links": the title, and the address to copy it again |
+//! | [`own`] | the keys of a link for whoever manages it |
 //! | [`visit`] | what a visitor asks, in which order, and what he sees; for the apps and for the page in a browser |
+//! | [`request`] | where a visitor puts files, and the key to which he seals them |
 //! | [`list`] | the sealed list of the shared files, and reading one of them |
 //! | [`text`] | the title and the message |
 //! | [`names`] | the names of the files as they are shown and saved |
@@ -36,8 +40,13 @@
 #![forbid(unsafe_code)]
 
 pub mod list;
+pub mod make;
+pub mod mine;
 pub mod names;
+pub mod own;
 pub mod page;
+pub mod request;
+mod sealed;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod text;

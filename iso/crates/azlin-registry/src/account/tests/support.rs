@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use azlin_creds::{sign_entitlement, EntitlementClaims, EntitlementFor, SeedSigner};
 use azlin_keys::{Span, UnixTime};
 use azlin_regbase::{
     AccountId, AccountKind, AnchorSet, DayStart, EntitlementState, Features, LeaderTime, LogIndex,
@@ -28,7 +29,7 @@ use crate::policy::{
 };
 use crate::rows::{AccountRow, AccountState, Holds, LogAction, LogLine};
 use crate::store::{Change, MemRegistry, PageLimit, RegistryRead, RegistryStore};
-use crate::testkit::{log_of, Fixture};
+use crate::testkit::{log_of, Fixture, SeededEntropy};
 
 /// A day start the checks count from: 2027-01-15 (86,400 divides it).
 pub const BASE: u64 = 1_799_971_200;
@@ -154,6 +155,37 @@ pub fn facts(account: AccountId, version: u64) -> Paper {
         whom: account,
         facts,
     }
+}
+
+/// `paper` with a signature of `payments`. Each `random` gives another signature.
+pub fn paper_of(payments: &SeedSigner, paper: &Paper, random: u64) -> SignedBytes {
+    let EntitlementFacts {
+        kind,
+        seats,
+        quota,
+        retention,
+        features,
+        period_until,
+        state,
+        regions_allowed,
+        issued_at,
+        version,
+    } = paper.facts.clone();
+    let claims = EntitlementClaims {
+        whom: EntitlementFor::Account(paper.whom),
+        kind,
+        seats,
+        quota,
+        retention,
+        features,
+        period_until,
+        state,
+        regions_allowed,
+        issued_at,
+        version,
+    };
+    let signed = sign_entitlement(payments, claims, &mut SeededEntropy::new(random)).unwrap();
+    SignedBytes::new(signed.encode().unwrap()).unwrap()
 }
 
 /// The signed bytes of a tag, as the doubles know them.
@@ -423,6 +455,22 @@ impl World {
         let ctx = self.ctx(now);
         let cmd = OperatorRowCmd { signed };
         let applied = apply_operator(&self.reg, &self.ops, &ctx, &cmd).unwrap();
+        // whatever a row says that changes nothing or is refused: the account keeps its number, and no more
+        if let AccountOutcome::Refused(_)
+        | AccountOutcome::Done(AccountReply {
+            write: AccountWrite::Unchanged,
+            ..
+        }) = applied.reply
+        {
+            for change in &applied.changes {
+                let Change::PutAccount(after) = change else {
+                    panic!("it wrote {change:?}");
+                };
+                let mut before = self.account(&after.account);
+                before.operator_seq = after.operator_seq;
+                assert_eq!(*after, before);
+            }
+        }
         self.reg.commit(&applied.changes).unwrap();
         applied
     }

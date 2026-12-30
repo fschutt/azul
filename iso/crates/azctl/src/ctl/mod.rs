@@ -73,6 +73,7 @@ pub mod locate;
 pub mod look;
 pub mod map;
 pub mod mapedit;
+pub mod meta;
 pub mod net;
 pub mod netops;
 pub mod node_admin;
@@ -361,6 +362,11 @@ pub enum Cmd {
     Map {
         #[command(subcommand)]
         cmd: MapCmd,
+    },
+    /// An entry of the metadata group that stops the servers: they pass it over, or try it again.
+    Meta {
+        #[command(subcommand)]
+        cmd: meta::MetaCmd,
     },
     /// Servers of the cluster map: add a new one, its hardware report and check, confirm its
     /// disks, drain, remove, list.
@@ -2875,6 +2881,13 @@ pub enum MapCmd {
     /// Set the name of the operator in the draft. Whoever reads the map sees it.
     Operator {
         name: String,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// Set how somebody gets an account: `paid`, `invited`, or `free` with a size, e.g. `azctl map sign-up free --size 5GB`.
+    SignUp {
+        #[command(flatten)]
+        args: map::SignUpArgs,
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
     },
@@ -8395,6 +8408,33 @@ async fn run(
                 }
             }
         }
+        Cmd::Meta { cmd } => {
+            let e = env_of(&cfg, &env)?;
+            match cmd {
+                meta::MetaCmd::Skip {
+                    index,
+                    cluster,
+                    dry_run,
+                } => {
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
+                    let ops = ops_for(&cfg, &e).await?;
+                    let run = admitted.op();
+                    let a = meta::skip(&ops, &cluster, index, yes, dry_run, run).await?;
+                    out::emit(&a, |a| action_text(a, meta::skip_text))?;
+                }
+                meta::MetaCmd::Retry {
+                    index,
+                    cluster,
+                    dry_run,
+                } => {
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
+                    let ops = ops_for(&cfg, &e).await?;
+                    let run = admitted.op();
+                    let a = meta::retry(&ops, &cluster, index, yes, dry_run, run).await?;
+                    out::emit(&a, |a| action_text(a, meta::retry_text))?;
+                }
+            }
+        }
         Cmd::Map { cmd } => {
             let e = env_of(&cfg, &env)?;
             let ctl = ctl_for(&cfg, &e).await?;
@@ -8439,6 +8479,16 @@ async fn run(
                     out::emit(
                         &serde_json::json!({ "operator": d.map.operator, "draft_epoch": d.map.epoch }),
                         |_| format!("draft operator: {}\n", d.map.operator),
+                    )?;
+                }
+                MapCmd::SignUp { args, cluster } => {
+                    let sign_up = args.read()?;
+                    let (mut d, _) = map::draft(&ctl, &e, &cluster).await?;
+                    map::set_sign_up(&mut d.map, sign_up)?;
+                    map::save_draft(&e, &d)?;
+                    out::emit(
+                        &serde_json::json!({ "sign_up": d.map.sign_up, "draft_epoch": d.map.epoch }),
+                        |_| format!("draft sign-up: {}\n", map::sign_up_words(&d.map.sign_up)),
                     )?;
                 }
                 MapCmd::Voters {

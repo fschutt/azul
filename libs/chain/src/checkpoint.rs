@@ -152,7 +152,7 @@ pub fn verify_after_team_head<E: ChainEntry>(
     head: &Signed<TeamHead>,
     account: AccountId,
     at: Stamp,
-    by: &dyn DocumentVerifier,
+    by: DocumentVerifier<'_>,
     rest: &[E],
 ) -> Result<Head, ChainRefusal> {
     let says = head.check(account, by).map_err(no_start)?;
@@ -174,7 +174,7 @@ pub fn verify_after_space_head<E: ChainEntry>(
     account: AccountId,
     space: SpaceId,
     at: Stamp,
-    by: &dyn DocumentVerifier,
+    by: DocumentVerifier<'_>,
     rest: &[E],
 ) -> Result<Head, ChainRefusal> {
     let says = head.check(account, space, by).map_err(no_start)?;
@@ -184,7 +184,7 @@ pub fn verify_after_space_head<E: ChainEntry>(
 fn no_start(why: DocumentRefusal) -> ChainRefusal {
     match why {
         DocumentRefusal::OtherList => ChainRefusal::WrongChain,
-        DocumentRefusal::BadSignature(_) => ChainRefusal::Corrupt,
+        DocumentRefusal::NotSigned(_) => ChainRefusal::Corrupt,
     }
 }
 

@@ -6,7 +6,7 @@
 //! late, or lies.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     net::{Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -29,11 +29,14 @@ use azlin_mesh::{
     proof::{self, Part},
     NetworkKind, SUITE,
 };
-use azlin_regbase::{ClientVersion, DocumentKey, Exporter, Features};
+use azlin_regbase::{
+    ClientVersion, DocumentKey, Exporter, Features, LogIndex, MetaGroupEpoch, MetaGroupId,
+};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId, Span, Stamp};
 use azlin_sync_node::{HeadValue, Order, SignedRecord, What};
 use azlin_wire::{
     body::Body,
+    frame::{frame, room, FRAME_PREFIX_BYTES},
     head::Header,
     ids::{Again, HeadNumber, MapEpoch, MapHash, MapMark, Named, ObjectName, UploadId},
     question::{Answer, Answered, Question},
@@ -42,7 +45,7 @@ use azlin_wire::{
         QuotaExceeded, QuotaLine, Refusal, RetryAfter, WhyForbidden, WhyWait,
     },
     values::{
-        Amount, List, ObjectLength, PublicKey, ReadBytes, ReadLength, Setting, ShardPlace,
+        Amount, List, ObjectLength, PublicKey, ReadBytes, ReadLength, Seconds, Setting, ShardPlace,
         Signatures, Told, Wait,
     },
     verbs::*,
@@ -164,6 +167,21 @@ pub struct State {
     pub clocks: BTreeMap<usize, Stamp>,
     /// The metadata group has only a few of its members now, and signs nothing.
     pub signs_nothing: bool,
+    /// What the nodes tell on the next lines that stay open, one script for each line.
+    pub scripts: VecDeque<Vec<Tell>>,
+    /// The lines that were opened.
+    pub lines: Vec<Line>,
+}
+
+/// A line that stays open, as the node has seen it.
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub node: usize,
+    pub asked: Watch,
+    /// The spaces that the device has named.
+    pub named: BTreeMap<SpaceId, Level>,
+    /// How many parts of its list the device has compared.
+    pub compared: usize,
 }
 
 impl State {
@@ -320,6 +338,8 @@ impl Storage {
                 leader: 0,
                 clocks: BTreeMap::new(),
                 signs_nothing: false,
+                scripts: VecDeque::new(),
+                lines: Vec::new(),
             })),
             ids: Arc::new(Mutex::new(Vec::new())),
             nodes: Vec::new(),
@@ -547,10 +567,17 @@ async fn answer(
     mut send: SendStream,
     mut receive: RecvStream,
 ) -> Option<()> {
-    let bytes = receive.read_to_end(64 << 20).await.ok()?;
-    let prefix = RequestPrefix::parse(&bytes).expect("a prefix");
-    let (header, body) = bytes[REQUEST_PREFIX_BYTES..].split_at(prefix.header_len as usize);
-    let question = Question::decode(prefix.verb, header).expect("a question");
+    let mut prefix = [0; REQUEST_PREFIX_BYTES];
+    receive.read_exact(&mut prefix).await.ok()?;
+    let prefix = RequestPrefix::parse(&prefix).expect("a prefix");
+    let mut header = vec![0; prefix.header_len as usize];
+    receive.read_exact(&mut header).await.ok()?;
+    let question = Question::decode(prefix.verb, &header).expect("a question");
+    if let Question::Watch(watch) = question {
+        return tells(node, connection, exporter, watch, send, receive).await;
+    }
+    let body = receive.read_to_end(64 << 20).await.ok()?;
+    let body = &body[..];
     question
         .body()
         .fits(body.len() as u64)
@@ -558,7 +585,7 @@ async fn answer(
     let answer = {
         let mut state = node.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.asked.push((node.index, prefix.verb));
-        state.heard += bytes.len();
+        state.heard += REQUEST_PREFIX_BYTES + header.len() + body.len();
         if prefix.verb == Verb::HeadSet {
             for (set, body) in std::mem::take(&mut state.stuck) {
                 head_set(&mut state, &set, &body);
@@ -607,6 +634,133 @@ async fn answer(
         }
     }
     Some(())
+}
+
+/// What a node does on a line that stays open.
+#[derive(Clone, Debug)]
+pub enum Tell {
+    News(WatchNews),
+    /// It ends the line in the ordinary way.
+    End,
+    /// It breaks off in the middle of a piece of news.
+    Break,
+}
+
+/// Reads which spaces the device wants to hear of, tells what stands in the next script, and then listens.
+async fn tells(
+    node: Arc<Node>,
+    connection: Connection,
+    exporter: [u8; proof::EXPORTER_BYTES],
+    watch: Watch,
+    mut send: SendStream,
+    mut receive: RecvStream,
+) -> Option<()> {
+    let state = || node.state.lock().unwrap_or_else(PoisonError::into_inner);
+    let first = watch.first.get() as usize;
+    let fate = {
+        let mut state = state();
+        state.asked.push((node.index, Verb::Watch));
+        state.next_fate(Verb::Watch)
+    };
+    if let Some(Fate::Refused(why)) = fate {
+        send.write_all(&refused(why, &[])).await.ok()?;
+        send.finish().ok()?;
+        let _ = send.stopped().await;
+        return Some(());
+    }
+    let (script, line) = {
+        let mut state = state();
+        state.lines.push(Line {
+            node: node.index,
+            asked: watch,
+            named: BTreeMap::new(),
+            compared: 0,
+        });
+        (state.scripts.pop_front(), state.lines.len() - 1)
+    };
+    let alive = Seconds::new(5).unwrap();
+    send.write_all(&done(WatchAnswer { alive }, &[]))
+        .await
+        .ok()?;
+    while state().lines[line].named.len() < first {
+        hears_a_wish(&node, line, &exporter, &mut send, &mut receive).await?;
+    }
+    for tell in script.unwrap_or_default() {
+        match tell {
+            Tell::News(news) => send.write_all(&frame(&news).unwrap()).await.ok()?,
+            Tell::End => {
+                send.finish().ok()?;
+                let _ = send.stopped().await;
+                return Some(());
+            }
+            Tell::Break => {
+                send.write_all(&[0, 0]).await.ok()?;
+                let _ = send.finish();
+                let _ = send.stopped().await;
+                return Some(());
+            }
+        }
+    }
+    while hears_a_wish(&node, line, &exporter, &mut send, &mut receive)
+        .await
+        .is_some()
+    {}
+    // Whoever has nothing more to say may still want to hear.
+    connection.closed().await;
+    None
+}
+
+/// Reads one wish, and compares its heads when the device asks for that. None when there is no further one.
+async fn hears_a_wish(
+    node: &Node,
+    line: usize,
+    exporter: &[u8; proof::EXPORTER_BYTES],
+    send: &mut SendStream,
+    receive: &mut RecvStream,
+) -> Option<()> {
+    let mut prefix = [0; FRAME_PREFIX_BYTES];
+    receive.read_exact(&mut prefix).await.ok()?;
+    let mut wish = vec![0; room::<WatchWish>(prefix).expect("a length")];
+    receive.read_exact(&mut wish).await.ok()?;
+    let differ = {
+        let mut state = node.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match WatchWish::read(&wish).expect("a wish").wish {
+            Wish::Spaces { wanted } => {
+                let named = wanted.into_vec().into_iter();
+                let named = named.map(|wanted| (wanted.space, wanted.level));
+                state.lines[line].named.extend(named);
+                return Some(());
+            }
+            Wish::Compare { ranges } => {
+                state.lines[line].compared += ranges.as_slice().len();
+                let same = |range: &SpaceRange| {
+                    let heads = state.heads.range(range.from..=range.to);
+                    let heads = heads.map(|(space, head)| (*space, Some(head.number)));
+                    SpaceRange::fingerprint_of(exporter, heads) == range.fingerprint
+                };
+                let ranges = ranges.into_vec().into_iter();
+                let spans = ranges.filter(|range| !same(range)).map(|range| SpaceSpan {
+                    from: range.from,
+                    to: range.to,
+                });
+                List::new(spans.collect()).unwrap()
+            }
+        }
+    };
+    let news = news(0, News::Differ { spans: differ });
+    send.write_all(&frame(&news).unwrap()).await.ok()
+}
+
+/// A piece of news at this place in the log of the metadata group.
+pub fn news(index: u64, news: News) -> WatchNews {
+    WatchNews {
+        at: Position {
+            group: MetaGroupId::new(0),
+            epoch: MetaGroupEpoch::new(1),
+            index: LogIndex::new(index),
+        },
+        news,
+    }
 }
 
 fn done<A: Answer>(said: A, body: &[u8]) -> Vec<u8> {

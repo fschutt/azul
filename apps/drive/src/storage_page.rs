@@ -13,6 +13,8 @@
 //! presses "I have an account". The screen shows a code and six words. On the laptop she opens the computers of her account, puts the code in,
 //! sees the same six words and lets the computer in. The laptop shows a line, she puts it into the page here, and the drive opens.
 //!
+//! A drive that was removed from the list comes back here too: the account stays on this computer, and "Show my drives" lists its drives again.
+//!
 //! On stdout, for scripts: `AZDRIVE_STORAGE_FAILED <why>`, which the page says in simpler words.
 
 use std::{
@@ -78,6 +80,8 @@ pub(crate) enum StorageEvent {
     NewAccount,
     /// "I have an account".
     Join,
+    /// "Show my drives", of the account that this computer is in already.
+    Again,
     /// The paper was printed or saved.
     PaperKept,
     /// "Open the account", after the paper.
@@ -96,6 +100,19 @@ pub(crate) enum StorageWork {
     Open,
     Join,
     Hear(AccountAddress),
+    /// The drives of an account that this computer is in.
+    Again(String),
+}
+
+/// What this computer has of a storage already.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Found {
+    #[default]
+    Nothing,
+    /// A sign-up that began here and did not come to its end. The servers may have the account.
+    Begun,
+    /// It is in this account.
+    Account(String),
 }
 
 /// An account that this computer has now, and the drives in it.
@@ -132,8 +149,8 @@ impl NewDrives {
 
 /// What came of the work.
 pub(crate) enum StorageDone {
-    /// A step of the picker. `begun`: a sign-up at this storage began here before and did not come to its end.
-    Picked { done: Done, begun: bool },
+    /// A step of the picker, and what this computer has of the storage.
+    Picked { done: Done, found: Found },
     Paper(Zeroizing<String>),
     Shown(Shown),
     /// The code was too old, so there is a new one.
@@ -154,6 +171,8 @@ pub(crate) struct StoragePage {
     pub busy: bool,
     /// The number of the work that runs, or ran last: its answer is this page's.
     pub serial: u64,
+    /// What this computer has of the storage already.
+    pub found: Found,
     /// Who runs the storage. The first drive gets this name.
     operator: String,
     /// The short form of his root key.
@@ -183,6 +202,10 @@ impl StoragePage {
             StorageEvent::Line(_) | StorageEvent::Pick(_) => None,
             StorageEvent::NewAccount => matches!(self.then, Then::Ask).then_some(StorageWork::SignUp),
             StorageEvent::Join => matches!(self.then, Then::Ask).then_some(StorageWork::Join),
+            StorageEvent::Again => match (&self.then, &self.found) {
+                (Then::Ask, Found::Account(account)) => Some(StorageWork::Again(account.clone())),
+                _ => None,
+            },
             StorageEvent::PaperKept => {
                 if let Then::Paper { kept, .. } = &mut self.then {
                     *kept = true;
@@ -263,17 +286,20 @@ impl StoragePage {
     /// Takes what came of the work. The answer: the drives that this computer has now.
     pub(crate) fn done(&mut self, done: StorageDone) -> Option<NewDrives> {
         match done {
-            StorageDone::Picked { done, begun } => {
+            StorageDone::Picked { done, found } => {
                 self.picker.done(done);
                 if let Some(why) = self.picker.fault() {
                     println!("AZDRIVE_STORAGE_FAILED {why}");
                 }
                 if matches!(self.picker.step(), Step::Connected(_)) && matches!(self.then, Then::Picking) {
                     self.then = Then::Ask;
-                    if begun {
+                    self.note = match &found {
+                        Found::Nothing => Text::default(),
                         // The servers may have that account, so the person is told what to do with it.
-                        self.note = Text::key("azdrive-storage-begun");
-                    }
+                        Found::Begun => Text::key("azdrive-storage-begun"),
+                        Found::Account(_) => Text::key("azdrive-storage-in-already"),
+                    };
+                    self.found = found;
                 }
                 return None;
             }
@@ -387,14 +413,14 @@ impl StorageWork {
     pub(crate) const fn cuts_data(&self) -> bool {
         match self {
             StorageWork::Open | StorageWork::Hear(_) => true,
-            StorageWork::Pick(..) | StorageWork::SignUp | StorageWork::Join => false,
+            StorageWork::Pick(..) | StorageWork::SignUp | StorageWork::Join | StorageWork::Again(_) => false,
         }
     }
 
     /// Whether it writes or reads the keys of this computer.
     pub(crate) const fn asks_keyring(&self) -> bool {
         match self {
-            StorageWork::SignUp | StorageWork::Open | StorageWork::Hear(_) => true,
+            StorageWork::SignUp | StorageWork::Open | StorageWork::Hear(_) | StorageWork::Again(_) => true,
             // The question who runs a storage and the code of this computer need no key that is kept.
             StorageWork::Pick(..) | StorageWork::Join => false,
         }
@@ -414,16 +440,20 @@ impl StorageWork {
                     held.with = Some(With::new(*question, accounts, keys, known)?);
                 }
                 let Some(with) = held.with.as_mut() else {
-                    return Ok(StorageDone::Picked { done: Done::Left, begun: false });
+                    return Ok(StorageDone::Picked { done: Done::Left, found: Found::Nothing });
                 };
                 let leaves = matches!(work, Work::Leave);
                 let done = if leaves { None } else { block_on_until(with.contact.run(work), &stop)? };
                 let Some(done) = done else {
                     held.end();
-                    return Ok(StorageDone::Picked { done: Done::Left, begun: false });
+                    return Ok(StorageDone::Picked { done: Done::Left, found: Found::Nothing });
                 };
-                let begun = matches!(here(&with.folder.folder), Ok(Here::Opening(_)));
-                Ok(StorageDone::Picked { done, begun })
+                let found = match (here(&with.folder.folder), accounts.here_at(&with.address, keys)) {
+                    (Ok(Here::Opening(_)), _) => Found::Begun,
+                    (_, Some(account)) => Found::Account(account),
+                    (Ok(Here::In(_) | Here::Nobody) | Err(_), None) => Found::Nothing,
+                };
+                Ok(StorageDone::Picked { done, found })
             }
             StorageWork::SignUp => {
                 let (with, _) = held.connected()?;
@@ -444,6 +474,12 @@ impl StorageWork {
                 let shown = joining.shown()?;
                 held.joining = Some(joining);
                 Ok(StorageDone::Shown(shown))
+            }
+            StorageWork::Again(account) => {
+                // The client of the account is another one than that of this page.
+                held.end();
+                let (device, _) = accounts.device(&account, keys)?;
+                Ok(StorageDone::In(NewDrives::of(&device)?))
             }
             StorageWork::Hear(address) => {
                 let (with, client) = held.connected()?;

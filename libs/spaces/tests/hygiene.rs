@@ -212,6 +212,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "proposal",
         "request",
         "role",
+        "standing",
         "state",
         "tables",
         "waits",
@@ -802,6 +803,10 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "spaces_standing_ignores_groups",
         "a_manager_through_a_group_may_grant",
+    ),
+    (
+        "spaces_standing_of_who_left",
+        "an_author_is_what_he_was_at_the_places_that_he_names",
     ),
     (
         "spaces_standing_uses_revoked",

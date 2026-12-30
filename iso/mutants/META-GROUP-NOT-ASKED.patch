@@ -1,0 +1,15 @@
+# row: azctl-meta
+# why: a server that gets the log but is missing in the map is not asked
+# killers: azctl:ctl::meta::tests::a_server_of_the_group_that_the_map_does_not_name_is_asked_too
+# replay: iso/scripts/mutants.sh --patch iso/mutants/META-GROUP-NOT-ASKED.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azctl/src/ctl/meta.rs
++++ b/iso/crates/azctl/src/ctl/meta.rs
+@@ -221,7 +221,7 @@
+         });
+         for (server, answer) in next.iter().zip(join_all(asked).await) {
+             if let Ok(said) = &answer {
+-                servers.extend(&said.group);
++                let _ = &said.group;
+             }
+             answers.insert(*server, answer);
+         }

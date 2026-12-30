@@ -1,7 +1,6 @@
 use azlin_keys::SeededEntropy;
-use azlin_linkkit::testing::{manifest, Connection, Storage, DEVICE, NOON, PIECE};
+use azlin_linkkit::testing::{manifest, send_to, Connection, Storage, DEVICE, NOON, PIECE};
 use azlin_wire::{
-    ids::RequestId,
     values::{Seconds, Setting},
     verbs::{Guesses, LinkExpiry, LinkOpened, LoginOutcome},
 };
@@ -96,7 +95,7 @@ impl Page {
 #[test]
 fn what_the_page_sees_has_no_server_and_no_secret() {
     let mut storage = storage(Some("apple tree"));
-    storage.open.request = Setting::Is(RequestId::from_bytes([0xab; 16]));
+    storage.takes_files(&send_to(0xab), &mut SeededEntropy::from_u64(2));
     let mut page = Page::new();
     let front = page.forward(&mut storage);
     assert_eq!(
@@ -110,7 +109,7 @@ fn what_the_page_sees_has_no_server_and_no_secret() {
         files,
         json!({
             "show": "files", "id": "abcdefghijkl", "title": "Offer", "message": "Hello Ben",
-            "download": true, "watermark": false, "app": true,
+            "download": true, "watermark": false, "app": true, "broken": false,
             "files": [{ "name": "Offer/plan.txt", "size": 8 }, { "name": "Offer/price.txt", "size": 6 }],
         })
     );
@@ -124,6 +123,20 @@ fn what_the_page_sees_has_no_server_and_no_secret() {
             assert!(!json.contains(word), "{word} in {json}");
         }
     }
+}
+
+/// The storage names a key of its own for the files that somebody sends back. The files of the link are still good.
+#[test]
+fn the_page_says_when_a_link_takes_files_with_a_wrong_key() {
+    let mut storage = storage(None);
+    storage.takes_files(&send_to(1), &mut SeededEntropy::from_u64(2));
+    let Setting::Is(request) = &mut storage.open.request else { panic!() };
+    request.id = send_to(2).request;
+    let mut page = Page::new();
+    page.forward(&mut storage);
+    let files = page.does(Act::Open, &mut storage);
+    assert_eq!((&files["app"], &files["broken"]), (&json!(false), &json!(true)));
+    assert_eq!(page.read(&mut storage, 0), b"the plan");
 }
 
 #[test]
@@ -264,7 +277,7 @@ fn the_page_knows_every_word_and_every_number() {
         Stop::EnoughForToday { wait },
         Stop::SignIn,
         Stop::NotForYou,
-        Stop::AskFirst { request: None },
+        Stop::AskFirst,
         Stop::AppOnly,
         Stop::TooManyTries { until: NOON },
         Stop::TooManyTriesOfAll { until: NOON },

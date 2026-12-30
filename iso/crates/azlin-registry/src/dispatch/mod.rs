@@ -65,6 +65,7 @@ use crate::account::{
 use crate::apply::{Applied, ApplyCtx, Code, Refusal};
 use crate::check::{rows, takes, AccountSays, NoRow, Which};
 use crate::error::{ApplyError, Invariant, StoreError};
+use crate::events::from_changes::from_changes;
 use crate::events::{DerivedEvent, Effect};
 use crate::keys::apply_key;
 use crate::rows::{KeyKind, KeyState};
@@ -356,10 +357,13 @@ pub fn apply_batch(
             Err(ApplyError::Store(why)) => return Err(why),
             Err(ApplyError::Invariant(broken)) => contradiction(broken),
         };
-        let applied = match store.commit(&applied.changes) {
-            Ok(()) => applied,
-            Err(why) => contradiction(fault_of_the_order(why)?),
+        // what follows from the rows themselves is seen before they are written, and counts when they are
+        let follows = from_changes(&*store, &applied.changes, entry.ctx.index)?;
+        let (mut applied, follows) = match store.commit(&applied.changes) {
+            Ok(()) => (applied, follows),
+            Err(why) => (contradiction(fault_of_the_order(why)?), Vec::new()),
         };
+        applied.events.extend(follows);
         answers.push(Answered {
             answer: applied.reply,
             events: applied.events,

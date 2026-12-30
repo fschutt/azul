@@ -379,7 +379,7 @@ const SECRET_FILE_MAX: u64 = 1 << 20;
 /// `path`'s text: a regular file of at most [`SECRET_FILE_MAX`] bytes. A FIFO or a device
 /// (`/dev/zero`) is refused before it is opened - it blocks or never ends - and a file that grows
 /// past the cap is not read on.
-fn read_secret_file(path: &str) -> Result<String, String> {
+pub(crate) fn read_secret_file(path: &str) -> Result<String, String> {
     use std::io::Read;
     let p = std::path::Path::new(path);
     let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
