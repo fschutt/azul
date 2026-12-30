@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 
 use azlin_chain::{LastEntry, SpaceHead, SpaceLog};
 use azlin_regbase::{AccountId, LeaderTime, Place, RequestId, SpaceId};
-use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId};
+use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId, Span};
 use azlin_space_log::EntryRef;
 use azlin_spaces::{
     chain_visible_to, EpochChainView, Grant, GrantRole, Grantee, Source, SpaceRole, SpaceState,
@@ -20,10 +20,11 @@ use azlin_wire::verbs::{
 use super::keys::seals_to;
 use super::lists::list_now;
 use super::sealed::Inside;
+use crate::apply::settles_to;
 use crate::dispatch::sync::read::head_now;
 use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
-use crate::entries::{EntryKey, LogOf};
+use crate::entries::{EntryKey, LogMark, LogOf};
 use crate::error::StoreError;
 use crate::space_rows::{
     each_space_row, Further, KeyFor, KeyRow, SpaceFact, SpacePart, SpaceRowKey,
@@ -440,7 +441,8 @@ pub fn list_part(
 ///
 /// `now` is the clock of this server before it has read as far as the leader. The clocks of two servers never show the same second, and the time of
 /// the leader stands in the entries, so the head is at least as late as the rows. Example: the leader took an entry at 12:00:03, and the clock here
-/// says 12:00:02. With that time each device would report a head that is older than its newest entry.
+/// says 12:00:02. With that time each device would report a head that is older than its newest entry. While the servers do not agree on the time it can
+/// be earlier than `now`: [`right_until`].
 ///
 /// # Errors
 ///
@@ -474,8 +476,28 @@ pub fn space_head_of(
             restores: team.tip().epoch(),
         },
         log: files_now(rows, account, space)?,
-        signed: now.max(mark.settled),
+        signed: right_until(rows, &mark, now)?,
     }))
+}
+
+/// The time up to which a member list is right as it stands, for whoever looks at `now`. The next entry of the list would get this time too.
+///
+/// As a rule that is `now`. While the servers cannot agree how late it is, no wait ends, and it is the last second before the end of the first one.
+/// Example: Carol becomes a manager at noon, the servers lost the time at eleven, and somebody asks at three. The head says 11:59:59. Then Anna stops
+/// the order, and her entry says 11:59:59 as well. A head of three o'clock would make her entry look like one that a server has put back: each device
+/// refuses a new entry that is older than a head without it.
+///
+/// Caller: [`space_head_of`].
+fn right_until(
+    rows: &(impl RegistryRead + ?Sized),
+    mark: &LogMark,
+    now: LeaderTime,
+) -> Result<LeaderTime, StoreError> {
+    let now = now.max(mark.settled);
+    let until = settles_to(rows, now)?;
+    let first_end = mark.due.filter(|due| *due > until);
+    let last = first_end.and_then(|end| end.checked_sub(Span::secs(1)));
+    Ok(last.map_or(now, |last| now.min(last)))
 }
 
 /// How far the files of a space are. The number and the hash are those of the entry in the log of the space, which the head names.
