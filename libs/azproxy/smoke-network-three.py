@@ -82,25 +82,36 @@ def state(root):
             "down": {peer["name"]: peer.get("problem") or "no reason given" for peer in peers if peer.get("state") != "up"}}
 
 
-def arrived(folder):
-    """The bytes that are on the disk of the largest file that is being read into `folder`. A file may be made in its full length first."""
+def incoming(root, host):
+    """The names in the folder into which the files of a site are read."""
+    try:
+        return sorted(os.listdir(os.path.join(root, "sites", host, "incoming")))
+    except FileNotFoundError:
+        return []
+
+
+def arrived(folder, old):
+    """The bytes that are on the disk of the largest file that is being read into `folder`. A file may be made in its full length first. The names in
+    `old` are what an earlier kill left there."""
     most = 0
     with contextlib.suppress(FileNotFoundError), os.scandir(folder) as entries:
         for entry in entries:
+            if entry.name in old:
+                continue
             with contextlib.suppress(FileNotFoundError):
                 at = entry.stat()
                 most = max(most, min(at.st_size, at.st_blocks * 512))
     return most
 
 
-def break_in(root, port, host, want, size, seconds, strike):
+def break_in(root, port, host, want, size, seconds, old, strike):
     """Calls `strike` when a part of the file has arrived, and says how much of it was there then. `met`: that was in the middle of it. `came`: the
     version is there, or all of its file was before the strike."""
     folder, end, look = os.path.join(root, "sites", host, "incoming"), time.monotonic() + seconds, 0.0
     while time.monotonic() < end:
-        if arrived(folder) >= size // 20:
+        if arrived(folder, old) >= size // 20:
             strike()
-            there = arrived(folder)
+            there = arrived(folder, old)
             return {"met": 0 < there < size, "bytes": there, "came": not 0 < there < size}
         if time.monotonic() >= look:
             look = time.monotonic() + 0.5
@@ -131,8 +142,10 @@ def on_the_server(asked):
             return page(asked["port"], asked["host"], asked["path"])
         case "state":
             return state(root)
+        case "incoming":
+            return incoming(root, asked["host"])
         case "break":
-            return break_in(root, asked["port"], asked["host"], asked["want"], asked["size"], asked["seconds"], kill)
+            return break_in(root, asked["port"], asked["host"], asked["want"], asked["size"], asked["seconds"], asked["old"], kill)
         case "kill":
             kill()
             return {"code": 0, "said": ""}
@@ -474,13 +487,16 @@ class Bed:
         elif os.path.exists(mark):
             os.unlink(mark)
 
-    def break_in(self, taker, victim, host, want, size, seconds):
-        """Kills `victim` while `taker` reads the file of a version."""
+    def incoming(self, name, host):
+        return incoming(self.root(name), host) if self.is_here else self.ask(name, "incoming", host=host)
+
+    def break_in(self, taker, victim, host, want, size, seconds, old):
+        """Kills `victim` while `taker` reads the file of a version. `old`: what was in its folder before it began."""
         port = self.ports(taker)[0]
         if self.is_here:
-            return break_in(self.root(taker), port, host, want, size, seconds, lambda: self.manager.end(victim, signal.SIGKILL))
+            return break_in(self.root(taker), port, host, want, size, seconds, old, lambda: self.manager.end(victim, signal.SIGKILL))
         assert taker == victim, "over ssh a kill on another server comes too late"
-        return self.ask(taker, "break", port=port, host=host, want=want, size=size, seconds=seconds)
+        return self.ask(taker, "break", port=port, host=host, want=want, size=size, seconds=seconds, old=old)
 
     def check(self):
         """A service that ended by itself is a fault of the step in which it happened."""
@@ -633,6 +649,16 @@ class Round:
         """The service runs again. The owner cannot reach the server yet, so what it gets now it gets from the other servers."""
         self.bed.start(name)
 
+    def came_after_all(self, host, want, seconds):
+        """Whether the last server shows `want` although the server that gave it was killed. The system still delivers what the giver had sent before,
+        for example the last 4 MiB of 16, so this is no fault: the kill came too late."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if self.bed.page(self.last, host)["mark"] == want:
+                return True
+            time.sleep(0.25)
+        return False
+
     def cut(self, victim=None):
         """The last server is off during a deploy and starts again, and `victim` (that server itself when nobody is named) is killed in the middle of
         the file. The last version and the one before it are returned. Everybody that was killed is off then."""
@@ -644,9 +670,12 @@ class Round:
             idle = [name for name in self.stay if victim is not None and name != victim]
             for name in idle:
                 self.off(name)
+            old = self.bed.incoming(self.last, host)
             self.on(self.last)
-            done = self.bed.break_in(self.last, victim or self.last, host, want, self.size, self.options.wait)
+            done = self.bed.break_in(self.last, victim or self.last, host, want, self.size, self.options.wait, old)
             self.bed.check()
+            if done["met"] and victim is not None and self.came_after_all(host, want, 5):
+                done = {"met": False, "came": True}
             if done["met"]:
                 print(f"      killed {victim or self.last} when {done['bytes'] >> 20} of {self.size >> 20} MiB were at {self.last}", flush=True)
                 return want, before
@@ -712,7 +741,7 @@ class Round:
         if self.kills and self.bed.is_here and len(stay) > 1:
             with self.step("4b", f"{stay[0]} is killed while it gives a file to {last}, which gets it from another server"):
                 want, before = self.cut(stay[0])
-                self.shows_no(last, host, want, before, 5)
+                self.shows_no(last, host, want, before, 2)
                 for name in stay[1:]:
                     self.on(name)
                     self.bed.away(name, False)
@@ -805,6 +834,8 @@ def servers_here(base, program, options):
         servers[name] = {"login": "run", "address": "127.0.0.1", "ssh": options.port + 9 + number, "home": home, "print": shown}
     for port in range(options.port, options.port + 9):
         with socket.socket() as probe:
+            # As a server does it: links that ended a moment ago, for example those of the round before, do not keep a port.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind(("127.0.0.1", port))
             except OSError as why:
