@@ -1312,6 +1312,7 @@ impl Sealed {
     /// The text of a file that the steps wrote for azci. A link there is none of theirs.
     pub fn told(&self, name: &str, most: u64) -> String {
         // a program of the job can still run and put a link there: what is looked at is held open, and that is what is read
+        // drop: whoever asks takes a text that is not there and one that cannot be read for the same: the steps told azci nothing
         crate::step_read::file(&self.seen, name).and_then(|open| open.text(most)).unwrap_or_default()
     }
 
