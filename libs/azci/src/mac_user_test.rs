@@ -29,10 +29,21 @@ fn the_folder_of_the_jobs_is_as_it_was_made() {
 fn the_lines_open_one_account_for_one_user() {
     let lines = setup_lines("alice", 471);
     assert!(lines.starts_with("OWNER=alice NUMBER=471\n"), "{lines}");
-    assert!(lines.contains("echo \"$OWNER ALL=(_azcijob) NOPASSWD: ALL\"") && lines.contains("-o \"$OWNER\" -g _azcijob -m 0710 /private/var/azci-job"), "{lines}");
+    assert!(lines.contains(": \"${OWNER:?}\" && echo \"$OWNER ALL=(_azcijob) NOPASSWD: ALL\"") && lines.contains("-o \"${OWNER:?}\" -g _azcijob -m 0710 /private/var/azci-job"), "{lines}");
     assert!(!lines.contains("ALL=(ALL)"));
+    assert_eq!(lines.matches("\"${NUMBER:?}\"").count(), 3);
     assert_eq!(free_number(&|number| number < 453), Some(453));
     assert_eq!(free_number(&|_| true), None);
+}
+
+#[test]
+fn a_name_that_sudo_reads_as_more_than_one_user_is_refused() {
+    for name in ["alice", "a.b-c_1", "Alice"] {
+        assert!(fits_sudo(name), "{name}");
+    }
+    for name in ["", "ALL", "ADMINS_2", "-alice", "%staff", "alice bob", "alice,bob", "a;b", "a$b"] {
+        assert!(!fits_sudo(name), "{name}");
+    }
 }
 
 #[test]

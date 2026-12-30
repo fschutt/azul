@@ -82,7 +82,11 @@ fn found(answer: &[u8], place: Where) -> Seen {
 }
 
 /// A program of azci, run as this user, with a known text among its words and in its environment. It ends with this value.
-pub struct Planted(Running);
+pub struct Planted {
+    pid: u32,
+    /// Held for its end: dropping it ends the program.
+    _running: Running,
+}
 
 impl Planted {
     /// It is there when this process, which has the same user, reads its words. This is the control of the try:
@@ -91,9 +95,12 @@ impl Planted {
         let program = std::env::current_exe().map_err(|e| format!("the program of azci is not known: {e}"))?;
         let lives = Time::NoLimit { because: "it ends with the value that holds it, and when azci is gone, because its input ends then" };
         let run = Run::new(Program::file(program), [WORD, WAIT, VALUE], Env::Empty, lives).variable(NAME, VALUE).folder("/").input(Input::Written).out(Output::Dropped).err(Output::Dropped);
-        let planted = Planted(run.start().map_err(|why| format!("the program with the planted word: {why}"))?);
+        let running = run.start().map_err(|why| format!("the program with the planted word: {why}"))?;
+        // an answer about a number that is not known would read as "closed"
+        let pid = running.number().ok_or("the program with the planted word has no number")?;
+        let planted = Planted { pid, _running: running };
         let until = Instant::now() + READY_WAIT;
-        while planted.sees(Where::Words) == Seen::Closed {
+        while sees(planted.pid, Where::Words) == Seen::Closed {
             if Instant::now() > until {
                 return Err("it cannot be tried whether a job reads the environment of other programs: azci does not see the words of its own".to_string());
             }
@@ -102,18 +109,13 @@ impl Planted {
         Ok(planted)
     }
 
-    /// Its number, while it runs.
-    pub fn pid(&self) -> Option<u32> {
-        self.0.number()
-    }
-
-    fn sees(&self, place: Where) -> Seen {
-        self.pid().map_or(Seen::Closed, |pid| sees(pid, place))
+    pub fn pid(&self) -> u32 {
+        self.pid
     }
 
     /// Whether the environment of this azci can be read by other programs of its user. Asked of the planted one, which is the same file.
     pub fn environment(&self) -> Seen {
-        self.sees(Where::Environment)
+        sees(self.pid, Where::Environment)
     }
 }
 

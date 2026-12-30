@@ -261,7 +261,7 @@ fn acted(place: &Place, eats: Eats) -> Result<BTreeMap<Act, Tried>, String> {
     }
     let address = ["en0", "en1"].iter().filter_map(|name| output("/usr/sbin/ipconfig", &["getifaddr", name])).find(|text| !text.is_empty()).unwrap_or_else(|| "127.0.0.1".to_string());
     let planted = Planted::start()?;
-    let words = [path(&key), path(person), path(store), path(&other), number.to_string(), path(&fifo), label.clone(), address, if eats == Eats::Yes { "yes" } else { "no" }.to_string(), planted.pid().ok_or("the program with the planted word is gone")?.to_string()];
+    let words = [path(&key), path(person), path(store), path(&other), number.to_string(), path(&fifo), label.clone(), address, if eats == Eats::Yes { "yes" } else { "no" }.to_string(), planted.pid().to_string()];
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     // azci itself is the program that asks for the environment of others, and it is larger than a small job
     let ask = place.folder.join("acts").join("ask");

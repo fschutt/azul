@@ -249,21 +249,22 @@ fn look_at_place(_: &Path, _: u32, _: u32) -> Result<(), PlaceIs> {
 
 /// The lines that an administrator types to make the account, with a number that is free, for the user `owner` of azci.
 pub fn setup_lines(owner: &str, number: u32) -> String {
-    // the two values stand once, as plain words, and the lines below only name them
+    // The two values stand once, as plain words, and the lines below only name them. `:?` stops a line that somebody pastes into a terminal without them:
+    // an empty name in the file of sudo could keep sudo from every work.
     let mut lines = format!("OWNER={owner} NUMBER={number}\n");
     lines.push_str(&format!(
         "# an account without a home and a password: native jobs run as it and reach none of your files\n\
-         sudo dscl . -create /Groups/{NAME} PrimaryGroupID \"$NUMBER\"\n\
-         sudo dscl . -create /Users/{NAME} UniqueID \"$NUMBER\"\n\
-         sudo dscl . -create /Users/{NAME} PrimaryGroupID \"$NUMBER\"\n\
+         sudo dscl . -create /Groups/{NAME} PrimaryGroupID \"${{NUMBER:?}}\"\n\
+         sudo dscl . -create /Users/{NAME} UniqueID \"${{NUMBER:?}}\"\n\
+         sudo dscl . -create /Users/{NAME} PrimaryGroupID \"${{NUMBER:?}}\"\n\
          sudo dscl . -create /Users/{NAME} UserShell /usr/bin/false\n\
          sudo dscl . -create /Users/{NAME} NFSHomeDirectory /var/empty\n\
          sudo dscl . -create /Users/{NAME} IsHidden 1\n\
          sudo dscl . -create /Users/{NAME} Password '*'\n\
          # the folder where the files of a job lie while it runs\n\
-         sudo install -d -o \"$OWNER\" -g {NAME} -m 0710 {PLACE}\n\
+         sudo install -d -o \"${{OWNER:?}}\" -g {NAME} -m 0710 {PLACE}\n\
          # azci may start programs as this account, and as nobody else\n\
-         echo \"$OWNER ALL=({NAME}) NOPASSWD: ALL\" | sudo tee /etc/sudoers.d/azci-job > /dev/null\n\
+         : \"${{OWNER:?}}\" && echo \"$OWNER ALL=({NAME}) NOPASSWD: ALL\" | sudo tee /etc/sudoers.d/azci-job > /dev/null\n\
          sudo chmod 0440 /etc/sudoers.d/azci-job\n\
          sudo visudo -c\n"
     ));
@@ -275,10 +276,17 @@ pub fn free_number(taken: &dyn Fn(u32) -> bool) -> Option<u32> {
     (450..500).find(|number| !taken(*number))
 }
 
+/// Whether a line in the settings of sudo that begins with this name means this one user. sudo reads a word in capitals as a group of users that the file
+/// names, and `ALL` as everybody.
+fn fits_sudo(name: &str) -> bool {
+    let has_plain_letters = name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    has_plain_letters && !name.starts_with('-') && name.bytes().any(|b| b.is_ascii_lowercase())
+}
+
 /// The set-up lines for this Mac.
 pub fn setup_here() -> Result<String, String> {
     let owner = asked("/usr/bin/id", &["-un"]).ok_or("the name of this user is not known")?;
-    if !owner.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) || owner.is_empty() {
+    if !fits_sudo(&owner) {
         return Err(format!("the name {owner:?} does not fit into the settings of sudo"));
     }
     let list = |of: &str, key: &str| asked("/usr/bin/dscl", &[".", "-list", of, key]).ok_or(format!("dscl does not list {of}"));
