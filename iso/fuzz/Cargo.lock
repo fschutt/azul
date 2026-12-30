@@ -693,6 +693,7 @@ dependencies = [
 name = "azlin-registry"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-chain",
  "azlin-content",
  "azlin-contract",
