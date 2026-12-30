@@ -1893,7 +1893,10 @@ pub fn begin_local(args: &[String], which: LocalNodes) -> anyhow::Result<LocalNo
             Fault::environment(format!("UDP port {} of [native]: {e}", native.port))
         })?,
     };
-    let handed = Handed { native };
+    let handed = Handed {
+        native,
+        ..Handed::default()
+    };
     let settings = StoreSettings {
         data_dirs: a.data_dirs.clone(),
         ..StoreSettings::of(&cfg, &[])
