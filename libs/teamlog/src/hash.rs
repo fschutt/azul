@@ -156,6 +156,7 @@ fn member(enc: &mut Enc, value: &Member) {
         key_stands,
         in_role,
         admin_since,
+        role_from,
         passkeys,
         passkey_missed_until,
         recovery,
@@ -184,6 +185,7 @@ fn member(enc: &mut Enc, value: &Member) {
     }
     since_when(enc, *in_role);
     since_when(enc, *admin_since);
+    enc.u64(role_from.get());
     enc.count(passkeys.len());
     for (id, key) in passkeys {
         enc.bytes(id.as_bytes());

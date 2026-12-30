@@ -758,6 +758,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
                 key_stands: KeyStands::InUse,
                 in_role: InRole::Since(stamp),
                 admin_since: InRole::Since(stamp),
+                role_from: mark.place,
                 passkeys: BTreeMap::new(),
                 passkey_missed_until: None,
                 recovery: None,
@@ -841,6 +842,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
             }
             if found.role != *role {
                 found.in_role = InRole::Since(stamp);
+                found.role_from = mark.place;
                 if !(is_admin_class(found.role) && is_admin_class(*role)) {
                     found.admin_since = InRole::Since(stamp);
                 }

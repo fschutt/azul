@@ -1,14 +1,15 @@
 //! Making a space: its first entry, and its first key, sealed to the person who makes it.
 
-use azlin_keys::{
-    member::KeyError,
-    space::{DedupChoice, SpaceKey},
-    strong::{hierarchy::wrap_space_key, Signer, StrongError, StrongKeys},
+use std::collections::BTreeSet;
+
+use azlin_keys::strong::{
+    space::{
+        first_space_key, make_missing, NamedSpaceKey, OlderKey, SpaceKey, SpaceNow, StillToCome,
+    },
+    KeyError, Signer, StrongError, StrongKeys,
 };
 use azlin_regbase::Place;
-use azlin_seams::{
-    ChainSeq, Entropy, EntropyError, Epoch, Hash48, KeyId, MemberId, SpaceId, Stamp,
-};
+use azlin_seams::{ChainSeq, Entropy, EntropyError, Hash48, MemberId, SpaceId, Stamp};
 use azlin_spaces::{write_entry, EntryText, HistoryMode, SpaceKind, SpaceOp, SPACE_CHAIN_DOMAIN};
 use azlin_wire::{
     values::{Envelope, List, Setting, Signatures, SpaceEntryBytes},
@@ -86,27 +87,44 @@ impl NewSpace {
         let to = person.keys.as_ref().ok_or(NoSpace::NotIn)?;
         let to = strong_of(to)?.kem;
 
-        let key = SpaceKey::generate(&space, Epoch::FIRST, DedupChoice::Fresh, None, ent)?;
+        let key = first_space_key(&space, ent)?;
         let policy = Policy::strongest().at(now.as_secs());
         let mine: StrongKeys = me.strong()?;
         let signer = Signer {
             device: &me.id(),
             keys: &mine,
         };
-        let envelope = wrap_space_key(&policy, &key, &space, &to, &signer, ent)?;
-        let wrapped = WrappedKey {
-            kind: WrapKind::SpaceKey,
-            epoch: Epoch::FIRST,
-            recipient: KeyId::of_kem(&to),
-            of: KeyOf::Space { space },
-            envelope: Envelope::new(envelope.to_bytes()).ok_or(NoSpace::TooLong)?,
+        let first = SpaceNow {
+            newest: NamedSpaceKey::of(&key),
+            receivers: vec![to],
+            still_to_come: StillToCome::Nobody,
         };
+        let stored = BTreeSet::new();
+        let made = make_missing(
+            &policy,
+            &first,
+            &key,
+            OlderKey::First,
+            &stored,
+            &signer,
+            ent,
+        )?;
+        let wrapped = made.into_iter().map(|wrap| {
+            Some(WrappedKey {
+                kind: WrapKind::SpaceKey,
+                epoch: wrap.name.epoch(),
+                recipient: wrap.to,
+                of: KeyOf::Space { space },
+                envelope: Envelope::new(wrap.envelope.to_bytes())?,
+            })
+        });
+        let wrapped = wrapped.collect::<Option<Vec<_>>>().and_then(List::new);
         let entry = first_entry(space, kind, person.id, &key, me, read, ent)?;
         Ok(NewSpace {
             space,
             change: SpaceChange {
                 entry,
-                keys: List::new(vec![wrapped]).ok_or(NoSpace::TooLong)?,
+                keys: wrapped.ok_or(NoSpace::TooLong)?,
                 ends: Setting::Unset,
                 guests: Setting::Unset,
             },

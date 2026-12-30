@@ -5,7 +5,7 @@
 //! | whoever manages the space of a link | changes and ends the link |
 //! | whoever made it, as long as he still reads in the space | the same |
 //! | whoever names a file request that exists | sends a file to it |
-//! | whoever holds the credential of a link | reads what the grants of the link name, and writes comments where they are on |
+//! | whoever holds the credential of a link | reads what its grants name, and comments where that is on |
 //!
 //! Whether a link is paused, had too many downloads, or whether a request has ended, stands in the
 //! order or in the handler with a word of its own.
@@ -64,7 +64,8 @@ impl Look<'_> {
         self.link(&id)
     }
 
-    /// The link with this id. One that got a new key has a new id, and its old one is none any more.
+    /// The link with this id. One that got a new key has a new id, and its old one names no link any
+    /// more.
     fn link(&self, id: &PublicLinkId) -> Result<Owned, No> {
         let owner = self.view.share_owner(&SharedId::Link(*id))?;
         let account = owner.ok_or(No::Is(May::Never))?;

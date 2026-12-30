@@ -332,7 +332,7 @@ fn an_order_about_the_space_names_an_old_place() {
         },
     ] {
         match w.admit_by(1, order) {
-            Ok(_) | Err(SpaceRefusal::NotYet { .. } | SpaceRefusal::NoSuchRequest) => {}
+            Ok(_) | Err(SpaceRefusal::NoSuchRequest) => {}
             Err(why) => panic!("{why}"),
         }
     }
