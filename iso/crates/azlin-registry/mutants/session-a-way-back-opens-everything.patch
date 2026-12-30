@@ -1,0 +1,16 @@
+# row: session-a-way-back-opens-everything
+# why: the code on a paper gives a credential for everything that its person may do, and not only for the next device
+# killers: azlin-registry:the_code_from_the_paper_is_good_for_ten_minutes_and_one_thing,
+#   azlin-registry:a_way_back_is_not_asked_for_the_sign_in_of_the_company
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -462,7 +462,7 @@
+             issued_at: ctx.now,
+             expires_at: terms.expires_at.min(soon),
+             nonce: cmd.nonce,
+-            reaches: Reaches::Recovering,
++            reaches: Reaches::AllOfThePerson,
+             sso: None,
+             holder: public.id(),
+             hardware: None,
