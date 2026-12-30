@@ -387,7 +387,7 @@ impl AdminOrder {
     /// Whether the device that it lets in belongs to another person than the one who signed first.
     fn lets_somebody_else_in(&self, log: &TeamState) -> bool {
         if let Op::DeviceAdd { member, .. } = self.order() {
-            self.signed_first(log) != Some(*member)
+            self.signed_first(log).is_some_and(|by| by != *member)
         } else {
             false
         }
@@ -557,3 +557,7 @@ pub fn end_delegation(
     };
     AdminOrder::make(inside, order, ent)
 }
+
+#[cfg(test)]
+#[path = "rules_test.rs"]
+mod tests;

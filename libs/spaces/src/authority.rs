@@ -7,7 +7,7 @@
 //!
 //! | order | asks for |
 //! |---|---|
-//! | `space_grant` as manager, to somebody of another account, or to an app that deletes without a limit | [`Person::PersonOrDay`], when it gives something that the grantee did not have |
+//! | `space_grant` as manager, to somebody of another account, to whoever has a secret, or to an app that deletes without a limit | [`Person::PersonOrDay`], when it gives something that the grantee did not have |
 //! | `keep_set` with a shorter history, a lock that gets weaker, and every compliance lock | [`Person::PersonAndWait`], 48 hours |
 //! | everything else: each order that takes something away, a normal grant, a new key, a file request, `stop` | [`Person::Never`] |
 //!
@@ -128,6 +128,9 @@ pub(crate) fn person_for(
         } => {
             let is_far_reaching = match to {
                 GrantTo::Guest { .. } | GrantTo::ClearingApp(_) => true,
+                // Anybody can pass a secret on, so it reaches at least as far as a guest. Example: a program on Anna's
+                // computer gives a stranger the folder for good, and no name of his stands in the list.
+                GrantTo::Capability(_) if !mutant!("spaces_capability_counts_at_once") => true,
                 GrantTo::Member(_) | GrantTo::Group(_) | GrantTo::Capability(_) => {
                     role.word() == SpaceRole::Manager
                 }

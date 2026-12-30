@@ -22,6 +22,7 @@ use crate::{
     client::{unwritable, Client, Unanswered},
     fault::{Lost, NotDone},
     nodes::Whom,
+    teller::Teller,
 };
 
 /// How many parts of a list of keys are read. With as many a device would have a million keys, so a longer list is one that a server
@@ -181,7 +182,8 @@ impl Client {
         .await
     }
 
-    /// Asks for each part of a list of `space_key_get`. `next` takes a part and says where the next one begins.
+    /// Asks for each part of a list of `space_key_get`. `next` takes a part and says where the next one begins. A part that does not go on from the
+    /// one before it is asked at another server: the wraps have the same order at each.
     async fn parts<B: Body + Send>(
         &self,
         of: KeysOf,
@@ -190,19 +192,21 @@ impl Client {
             + Send,
     ) -> Result<(), NotDone> {
         self.until_stopped(Box::pin(async {
+            let mut teller = Teller::default();
             let mut asked = SpaceKeyGet {
                 of,
                 from,
                 after: Setting::Unset,
             };
             for _ in 0..PARTS_MOST {
-                let make = |_| Ok(asked.clone());
-                let answer = self
-                    .ask(make, Bytes::new(), WrappedKeys::MOST, Whom::Anybody)
-                    .await
-                    .map_err(Unanswered::into_not_done)?;
-                let body = B::read(&answer.body).map_err(odd)?;
-                match next(answer.said.to_ask_next(), &asked, body)? {
+                let last = loop {
+                    let part = self.part_of_keys::<B>(&asked, &mut teller).await;
+                    match part.and_then(|(said, body)| next(&said, &asked, body)) {
+                        Err(why) if teller.asks_another(&why) => {}
+                        last => break last?,
+                    }
+                };
+                match last {
                     Some(last) => asked.after = Setting::Is(last),
                     None => return Ok(()),
                 }
@@ -210,5 +214,20 @@ impl Client {
             Err(NotDone::NoAnswer(Lost::Odd))
         }))
         .await
+    }
+
+    async fn part_of_keys<B: Body + Send>(
+        &self,
+        asked: &SpaceKeyGet,
+        teller: &mut Teller,
+    ) -> Result<(SpaceKeyGetAnswer, B), NotDone> {
+        let make = |_| Ok(asked.clone());
+        let answer = self
+            .ask(make, Bytes::new(), WrappedKeys::MOST, teller.whom())
+            .await
+            .map_err(Unanswered::into_not_done)?;
+        teller.has_answered(answer.from);
+        let body = B::read(&answer.body).map_err(odd)?;
+        Ok((answer.said.to_ask_next().clone(), body))
     }
 }

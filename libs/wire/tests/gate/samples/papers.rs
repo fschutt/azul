@@ -11,7 +11,7 @@ use azlin_regbase::{MetaGroupId, SignerId};
 use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_wire::{
     ids::{ObjectName, RecordNumber, RecordPlace},
-    values::{Setting, ShardPlace},
+    values::{CertificateBytes, Setting, ShardPlace},
     verbs::*,
 };
 
@@ -118,6 +118,7 @@ pub fn right_proof() -> RightProof {
         space: list(vec![chain::space_entry()]),
         team_head: team_head(),
         space_head: Setting::Is(space_head()),
+        certificate: CertificateBytes::new(vec![0xc2, 0xc3]).unwrap(),
     }
 }
 

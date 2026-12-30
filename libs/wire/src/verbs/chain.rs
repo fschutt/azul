@@ -60,7 +60,8 @@ header! {
 // ---- wrapped keys ----
 
 words! {
-    /// Which key is wrapped, and to whom. The answer to `space_key_get` goes by the order of these numbers.
+    /// Which key is wrapped, and to whom. The answer to `space_key_get` goes by the order of these numbers. The number 8 stays free: it was the key of a
+    /// file request, which comes with its proof now ([`KeysOf::Request`]).
     WrapKind {
         /// The key of a person, wrapped to one of his devices.
         1 MemberKey,
@@ -76,8 +77,6 @@ words! {
         6 Names,
         /// The key of a person, wrapped to one of his ways back: his printed code, or his contacts.
         7 Recovery,
-        /// The address of a file request, sealed to somebody who may only send files into the space.
-        8 RequestAddress,
     }
 }
 
@@ -117,7 +116,7 @@ impl WrapKind {
                 matches!(of, KeyOf::Member { .. })
             }
             WrapKind::GroupKey => matches!(of, KeyOf::Group { .. }),
-            WrapKind::SpaceKey | WrapKind::RequestAddress => matches!(of, KeyOf::Space { .. }),
+            WrapKind::SpaceKey => matches!(of, KeyOf::Space { .. }),
             WrapKind::Older => matches!(of, KeyOf::Member { .. } | KeyOf::Space { .. }),
             WrapKind::Names => matches!(of, KeyOf::Names),
         }
@@ -511,12 +510,12 @@ choice! {
         /// key, and when a newer one is there the answer is `conflict`. Example: a group has a new key, and nobody has wrapped it to Anna's new
         /// phone yet. It is the word of the server, so the device wraps only for people whom its own lists name.
         5 Missing { of: KeyOf },
-        /// The proof that the key of a file request comes from somebody who manages the space, for those who may only send files to it and cannot read
-        /// the list of the space. The body is a [`crate::verbs::RightProof`] of at most [`PROOF_MOST`] bytes, and its last entry of the space is the
+        /// The key of a file request, with the proof that somebody who manages the space has made it. It is for those who may only send files to it and
+        /// cannot read the list of the space. The body is a [`crate::verbs::RightProof`] of at most [`PROOF_MOST`] bytes, and its last entry of the space is the
         /// `request_set` of this request. `not_found` says that there is no such request, or that it is not open to the one who asks.
         ///
-        /// Example: Bob may send files to the request "invoices". Its key came to him sealed, and he cannot tell who sealed it. He asks this, checks
-        /// that a manager signed the entry with that key, and sends his files. Another key in the entry is an alarm, and he sends nothing.
+        /// Example: Bob may send files to the request "invoices". He asks this and checks that a manager signed the entry with the key. Then he seals
+        /// his files to it. With a key that nobody vouches for, a hacked server could read them.
         6 Request { space: SpaceId, request: RequestId },
     }
 }
