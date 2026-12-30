@@ -542,6 +542,26 @@ pub fn check_signature(
     sig: &str,
     now: i64,
 ) -> Result<(), Refusal> {
+    signature_of(trust, purpose, key_gen, bytes, sig, KeyHas::ToSignAt(now))
+}
+
+/// What a check asks of a key besides its signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyHas {
+    /// It still signs at this time, unix seconds.
+    ToSignAt(i64),
+    /// Nothing: the map is known to be of the time when the key was good.
+    SignedBefore,
+}
+
+fn signature_of(
+    trust: &MapTrust,
+    purpose: Purpose,
+    key_gen: u32,
+    bytes: &[u8],
+    sig: &str,
+    has: KeyHas,
+) -> Result<(), Refusal> {
     if trust.trusted().is_empty() {
         return Err(Refusal::NoTrustedKey);
     }
@@ -555,10 +575,12 @@ pub fn check_signature(
         NotSigned::NotItsUse => Refusal::NotItsUse { key_gen },
         NotSigned::BadSignature => Refusal::BadSignature { key_gen },
     })?;
-    if !trust.accepts(key_gen, now) {
-        return Err(Refusal::RetiredKey { key_gen });
+    match has {
+        KeyHas::ToSignAt(now) if !trust.accepts(key_gen, now) => {
+            Err(Refusal::RetiredKey { key_gen })
+        }
+        KeyHas::ToSignAt(_) | KeyHas::SignedBefore => Ok(()),
     }
-    Ok(())
 }
 
 /// A row's map, after every check but the chain: the signature by a trusted, not retired key over the
@@ -567,13 +589,23 @@ pub fn check_signature(
 /// # Errors
 /// Why the row does not count.
 pub fn verify_row(trust: &MapTrust, row: &MapRow, now: i64) -> Result<ClusterMap, Refusal> {
-    checked_row(trust, row, now).map(|(map, _)| map)
+    checked_row(trust, row, KeyHas::ToSignAt(now)).map(|(map, _)| map)
+}
+
+/// [`verify_row`] for a map that counted in its time: its key may have ended since, also at once, after a theft. The caller knows from
+/// something else that it is such a map: its hash stands in what the reader has written down, or a person looks at it and decides. A
+/// new map that somebody signs with an ended key passes here as well.
+///
+/// # Errors
+/// Why the row does not count.
+pub fn verify_taken(trust: &MapTrust, row: &MapRow) -> Result<ClusterMap, Refusal> {
+    checked_row(trust, row, KeyHas::SignedBefore).map(|(map, _)| map)
 }
 
 fn checked_row(
     trust: &MapTrust,
     row: &MapRow,
-    now: i64,
+    has: KeyHas,
 ) -> Result<(ClusterMap, Option<Settlement>), Refusal> {
     if row.body.len() > MAX_BODY {
         return Err(Refusal::BadBody {
@@ -584,11 +616,11 @@ fn checked_row(
     // with one signature where two belong, the second one counts as missing
     let (over_map, over_seeds) = row.signatures().unwrap_or((row.sig.as_str(), ""));
     let body = row.body.as_bytes();
-    check_signature(trust, Purpose::Map, key_gen, body, over_map, now)?;
+    signature_of(trust, Purpose::Map, key_gen, body, over_map, has)?;
     let map = row.parse()?;
     let seeds = SeedList::of(&map, row.hash_of_body()).text();
     let seeds = seeds.as_bytes();
-    check_signature(trust, Purpose::Seeds, key_gen, seeds, over_seeds, now)?;
+    signature_of(trust, Purpose::Seeds, key_gen, seeds, over_seeds, has)?;
     if map.cluster != row.cluster || map.epoch != row.epoch {
         return Err(Refusal::WrongRow {
             why: format!(
@@ -918,7 +950,7 @@ fn good_rows(
 ) -> BTreeMap<u64, Vec<Good>> {
     let mut good: BTreeMap<u64, Vec<Good>> = BTreeMap::new();
     for row in rows {
-        match checked_row(trust, row, now) {
+        match checked_row(trust, row, KeyHas::ToSignAt(now)) {
             Ok((map, settles)) => {
                 let hash = row.hash_of_body();
                 let maps = good.entry(row.epoch).or_default();

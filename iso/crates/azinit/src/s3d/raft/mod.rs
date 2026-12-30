@@ -14,6 +14,7 @@
     )
 )]
 
+mod batch;
 pub mod group;
 pub mod network;
 
@@ -22,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use azlin_metabatch::BatchStats;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use futures::future::BoxFuture;
 use openraft::error::{CheckIsLeaderError, ClientWriteError, RaftError};
@@ -46,7 +48,7 @@ pub type Metrics = RaftMetrics<u64, BasicNode>;
 
 /// Why a proposal did not answer (ARCH27 K6): the two ways it can fail for now are apart, because
 /// one of them may still apply.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum ProposeError {
     /// Not the leader: forward there (`None` while an election is running). Nothing was logged.
     #[error("not the leader (leader: {0:?})")]
@@ -187,6 +189,8 @@ pub struct RaftNode {
     upgrade_pending: AtomicBool,
     /// What a leader last said to this server ([`RaftNode::append`]).
     heard: std::sync::Mutex<group::Heard>,
+    /// The writes that wait for the next entry. One entry takes up to a thousand of them.
+    queue: batch::Queue,
 }
 
 /// How long a proposal waits for its entry to commit and apply: a leader cut off from its
@@ -825,6 +829,7 @@ impl RaftNode {
                 (None, Some(e))
             }
         };
+        let queue = batch::Queue::new().map_err(|e| e.to_string())?;
         let words = Words::load(&log);
         let asker = std::sync::RwLock::new(ping_asker(net.client.clone()));
         let node = Arc::new(RaftNode {
@@ -839,10 +844,12 @@ impl RaftNode {
             full_told: AtomicBool::new(false),
             upgrade_pending: AtomicBool::new(false),
             heard: std::sync::Mutex::default(),
+            queue,
             words,
             asker,
             no_votes_until,
         });
+        node.queue.start(Arc::downgrade(&node));
         tokio::spawn(keep_running(Arc::downgrade(&node), first));
         tokio::spawn(protocol_loop(
             Arc::downgrade(&node),
@@ -1021,13 +1028,26 @@ impl RaftNode {
         }
         self.full_told.store(false, Ordering::Relaxed);
         self.gate(&req).await.map_err(ProposeError::NotProposed)?;
+        match batch::way_of(&req)? {
+            batch::Way::Together(place) => self.queue.write(req, place, PROPOSE_WAIT).await,
+            batch::Way::Alone => self.log_entry(req).await,
+        }
+    }
+
+    /// Logs one entry and waits until it is applied, for at most [`PROPOSE_WAIT`].
+    async fn log_entry(&self, entry: RaftRequest) -> batch::Answer {
         let Some(raft) = self.handle() else {
             return Err(ProposeError::NotProposed(NO_CORE.into()));
         };
-        let written = tokio::time::timeout(PROPOSE_WAIT, raft.client_write(req))
+        let written = tokio::time::timeout(PROPOSE_WAIT, raft.client_write(entry))
             .await
             .ok();
         write_outcome(written.map(|w| w.map(|r| r.data)))
+    }
+
+    /// How many writes this server put together since it started, and how long they waited for each other.
+    pub fn queue_stats(&self) -> BatchStats {
+        self.queue.stats()
     }
 
     /// OD20, M48: an entry that needs a newer Raft protocol than the base one is logged only
@@ -1602,6 +1622,14 @@ impl RaftNode {
         if let Some(raft) = self.handle() {
             let _ = raft.shutdown().await;
         }
+    }
+}
+
+impl batch::Log for RaftNode {
+    /// Each request is an entry of its own as long as the log has no kind of entry that holds several.
+    async fn append(&self, requests: Vec<RaftRequest>) -> Vec<batch::Answer> {
+        let entries = requests.into_iter().map(|entry| self.log_entry(entry));
+        futures::future::join_all(entries).await
     }
 }
 

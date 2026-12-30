@@ -11,9 +11,9 @@
 //! drive is opened through no call at all: every one answers why (X-DELTA-AZDRIVE-KEYS-23) - the
 //! bare bucket would hand the mail and the WebDAV files to the storage in the clear.
 //!
-//! Incoming mail of an encrypted drive arrives as DROPS: the customer's Cloudflare Email Worker
-//! seals each message to the drive's drop key (azlin-storage's `crypto::drops`, AZD1) and puts it
-//! at `.azlin/drop/<random>`. [`receive_drops`] (AzMail's Send/Receive, before the folders
+//! Incoming mail of an encrypted drive arrives as DROPS: the drive's own mail server seals each message
+//! to the drive's public drop key (azlin-storage's `crypto::hybrid_drop`) and puts it at
+//! `.azlin/drop/<random>`. [`receive_drops`] (AzMail's Send/Receive, before the folders
 //! sync) and [`receive_drops_into`] (the bridge, before it lists a folder) file them into the
 //! drive's encrypted `mail/<Folder>/` under their stable names and delete them; both are
 //! [`file_drops`].
@@ -197,9 +197,9 @@ pub enum DropsWait {
     /// change in AzDrive, not another key (X-DELTA-KEYS5-3).
     KeyChangeUnfinished,
     /// The file names this computer's key and does not open with it: damaged. Nothing will open it - not
-    /// now and not in a later round - and the Worker goes on sealing new mail to the public half it was
-    /// given: that mail is unreadable until the file is replaced, which `enable_drop` (and so `azcloud
-    /// mail-drop`), `disable_drop` and a key change all refuse to do for a file nobody can read
+    /// now and not in a later round - and the mail server goes on sealing new mail to the public half it was
+    /// given: that mail is unreadable until the file is replaced, which turning incoming mail on (and so
+    /// `azdrive cloud mail-key`), turning it off and a key change all refuse to do for a file nobody can read
     /// (X-DELTA-KEYS5-3; the deliberate repair is registered as X-DELTA-KEYSTATE6-1).
     Damaged,
 }
@@ -274,9 +274,9 @@ pub fn file_drops(
     let Some(drive_key) = device::load_drive_key(keyring, drive_id)? else {
         return Ok(Filed::nothing());
     };
-    // Two kinds of drops wait in the bucket's `.azlin/drop/`: the Cloudflare Worker's (AZD1, the drop key
-    // `_drop.key`) and the drive's own mail server's (AZX, the hybrid drop key `_drop-hybrid.key`). Each is
-    // opened by its own key and leaves the other's alone.
+    // Two kinds of drops can wait in the bucket's `.azlin/drop/`: those of the older format (AZD1, the drop key
+    // `_drop.key`), which no program writes any more, and those of the drive's own mail server (AZX, the hybrid
+    // drop key `_drop-hybrid.key`). Each is opened by its own key and leaves the other's alone.
     let mut wait = None;
     let classic = match drops::load_drop_key(bucket, &drive_key, drive_id) {
         Ok(secret) => secret,
@@ -303,9 +303,9 @@ pub fn file_drops(
             file_drop(drive.as_ref(), dropped)
         })?
         .delivered;
-        // After key rotations: the drops the Worker sealed to an old drop key before it got the new
+        // After key rotations: the drops sealed to an old drop key before the sender got the new
         // one - the key of the last rotation and the ones before it (a second rotation before the
-        // Worker was updated must not strand the mail sealed to the first key).
+        // sender was updated must not strand the mail sealed to the first key).
         for previous in drops::load_previous_drop_keys(bucket, &drive_key, drive_id)? {
             delivered += drops::ingest(bucket, &previous, drive_id, &mut |dropped| {
                 file_drop(drive.as_ref(), dropped)
@@ -932,9 +932,8 @@ mod tests {
         );
     }
 
-    /// The drive's own mail server's drops (AZX, sealed to the hybrid drop key) are filed next to the Worker's:
-    /// the message under its stable name, its flags as state markers, the drop deleted, and the Worker's own
-    /// kind of drop left alone.
+    /// The drive's own mail server's drops (AZX, sealed to the hybrid drop key) are filed:
+    /// the message under its stable name, its flags as state markers, and the drop deleted.
     #[cfg(feature = "encryption")]
     #[test]
     fn the_mail_servers_drops_are_filed_with_their_flags() {
@@ -1008,7 +1007,7 @@ mod tests {
     }
 
     /// A drive whose incoming mail is on: its key (K1) in the returned keyring, its drop key sealed under K1, one
-    /// message the Worker sealed to that drop key waiting in the bucket as a drop.
+    /// message sealed to that drop key waiting in the bucket as a drop.
     #[cfg(feature = "encryption")]
     fn a_drive_with_one_waiting_drop(
         drive: &str,

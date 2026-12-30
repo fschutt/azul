@@ -698,7 +698,7 @@ fn sources_under(dir: &Path, label: &str) -> Vec<(String, String)> {
 /// (or were never in `examples/`). The move does not add them to the sweep. `sim`, for one, has a function `row` that is no icon call.
 const NOT_SWEPT_LIBS: &[&str] = &[
     "azlin-secrets", "cbor", "chain", "cloud-kit", "compress", "content", "contract", "creds", "deliver",
-    "drop", "drop-wasm", "enroll", "escalate-e1", "escalate-e2", "escalate-e34", "escalate-e56", "escrow",
+    "drop", "enroll", "escalate-e1", "escalate-e2", "escalate-e34", "escalate-e56", "escrow",
     "groupkeys", "idtoken", "keys", "linkkit", "linkpass", "links", "merkle", "metrics", "policy", "preflate",
     "regbase", "reports", "requests", "room-wasm", "seams", "session", "sim", "spaces", "sync-node",
     "teamlog", "tlog", "webauthn",

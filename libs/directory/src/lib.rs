@@ -75,16 +75,16 @@ pub enum MemberKind {
     App,
 }
 
-/// The public keys of one device of a member. The sign key checks the device's signatures. The
-/// dh key is the key others seal to.
+/// The public keys of one device of a member, as bytes: this crate shows them and checks nothing with
+/// them. Each is a bundle of suite 3, a classical key and a post-quantum key together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceKeys {
     /// The device id. Opaque.
     pub id: String,
-    /// The Ed25519 public key.
-    pub sign: [u8; 32],
-    /// The X25519 public key.
-    pub dh: [u8; 32],
+    /// The bundle that checks the device's signatures.
+    pub sign: Vec<u8>,
+    /// The bundle that others seal to.
+    pub seal: Vec<u8>,
 }
 
 /// A member of the directory.

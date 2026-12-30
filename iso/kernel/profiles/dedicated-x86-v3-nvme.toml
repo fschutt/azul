@@ -1,0 +1,50 @@
+# DRAFT: a rented dedicated server, whichever provider: a processor with AVX2, NVMe or SATA disks and one onboard
+# network card. Not captured: it has one [[device]] for each card such servers are sold with, so that the x86 image
+# has all of their drivers. A capture of a rented server (iso/kernel/probes/README.md) becomes a profile of its own.
+slug = "dedicated-x86-v3-nvme"
+draft = true
+arch = "x86"
+cpu_level = "v3"
+boot_args = "console=tty0"
+
+[[device]]                           # NVMe. The driver takes every disk of this class
+pci = "144d:a80a"
+class = "0108"
+driver = "nvme"
+role = "data-hba"
+
+[[device]]                           # SATA in the chipset, in AHCI mode
+pci = "1022:7901"
+class = "0106"
+driver = "ahci"
+role = "data-hba"
+
+[[device]]                           # Intel I210
+pci = "8086:1533"
+class = "0200"
+driver = "igb"
+role = "nic-uplink"
+
+[[device]]                           # Intel I219-LM
+pci = "8086:15b7"
+class = "0200"
+driver = "e1000e"
+role = "nic-uplink"
+
+[[device]]                           # Intel I225-V
+pci = "8086:15f3"
+class = "0200"
+driver = "igc"
+role = "nic-uplink"
+
+[[device]]                           # Realtek RTL8111 and RTL8168
+pci = "10ec:8168"
+class = "0200"
+driver = "r8169"
+role = "nic-uplink"
+
+[[device]]                           # Realtek RTL8125, 2.5 Gbit/s
+pci = "10ec:8125"
+class = "0200"
+driver = "r8169"
+role = "nic-uplink"

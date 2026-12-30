@@ -82,13 +82,11 @@ struct Pinned {
 pub struct HttpsTransport {
     agents: Agents,
     timeout: Duration,
-    /// The roots its agents trust: Azlin's own hosts those of `azul_storage::roots` (a shipped build), everybody else's
-    /// the shared config's set; `None`: the compiled-in Mozilla roots.
+    /// The roots its agents trust: those of `azul_storage::roots` (a shipped build), else the shared config's set; `None`: the
+    /// compiled-in Mozilla roots.
     roots: Option<RootCerts>,
     /// The keys that sign nothing any more, on every connection of this transport, Azlin's own hosts included.
     blocked: Blocked,
-    /// The shared config's set, for the transport of everybody else's hosts ([`HttpsTransport::for_others`]).
-    named: Option<RootCerts>,
     /// The roots of the transports of storage operators ([`roots_of_operators`]).
     of_operators: Option<RootCerts>,
     /// Shared by every clone (every bucket and token server call of the run).
@@ -98,8 +96,6 @@ pub struct HttpsTransport {
     test_build: bool,
     /// The storage operator whose drives it carries; `None`: Azlin's.
     operator: Option<Arc<OperatorTrust>>,
-    /// It carries nothing of a drive: a call to somebody else's service ([`HttpsTransport::for_others`]).
-    foreign: bool,
 }
 
 /// Names a host's addresses to the agent that must not ask DNS for them; every other host is asked of
@@ -416,7 +412,7 @@ impl HttpsTransport {
         let azlin: Option<Vec<String>> = azlin.map(|pems| pems.iter().map(|pem| (*pem).to_string()).collect());
         let azlin = azlin.map(|pems| root_certs(&pems)).transpose()?;
         let named = pems.map(root_certs).transpose()?;
-        let roots = azlin.or_else(|| named.clone());
+        let roots = azlin.or(named);
         let of_operators = pems
             .map(|pems| root_certs(&roots_of_operators(pems, test_build)?))
             .transpose()?;
@@ -426,12 +422,10 @@ impl HttpsTransport {
             timeout,
             roots,
             blocked,
-            named,
             of_operators,
             pinned: Arc::new(Mutex::new(Pinned::default())),
             test_build,
             operator: None,
-            foreign: false,
         })
     }
 
@@ -446,30 +440,10 @@ impl HttpsTransport {
             timeout: self.timeout,
             roots: self.of_operators.clone(),
             blocked: self.blocked.clone(),
-            named: self.named.clone(),
             of_operators: self.of_operators.clone(),
             pinned: Arc::new(Mutex::new(Pinned::default())),
             test_build: self.test_build,
             operator: Some(Arc::new(operator.clone())),
-            foreign: false,
-        }
-    }
-
-    /// The transport of a call to somebody else's service, which carries that service's own token
-    /// (the Cloudflare API of `mail-drop`): any host over HTTPS, and never an Azlin one.
-    #[must_use]
-    pub fn for_others(&self) -> HttpsTransport {
-        HttpsTransport {
-            agents: agents_for(self.timeout, self.named.as_ref(), &self.blocked, Arc::new(BTreeMap::new()), Proxy::OfTheSystem),
-            timeout: self.timeout,
-            roots: self.named.clone(),
-            blocked: self.blocked.clone(),
-            named: self.named.clone(),
-            of_operators: self.of_operators.clone(),
-            pinned: Arc::new(Mutex::new(Pinned::default())),
-            test_build: self.test_build,
-            operator: None,
-            foreign: true,
         }
     }
 
@@ -506,8 +480,6 @@ impl Transport for HttpsTransport {
     fn trust_class(&self) -> TrustClass {
         if self.operator.is_some() {
             TrustClass::Operator
-        } else if self.foreign {
-            TrustClass::Foreign
         } else {
             TrustClass::Azlin
         }
@@ -526,9 +498,6 @@ impl Transport for HttpsTransport {
         match &self.operator {
             Some(operator) => operator.admits(&call.url)?,
             None => azul_storage::trust::admits(self.trust_class(), &call.url, self.test_build)?,
-        }
-        if self.foreign && !self.test_build && !call.url.trim().starts_with("https://") {
-            return Err(String::from("a call to another service goes over https:// only"));
         }
         let method = http::Method::from_bytes(call.method.as_str().as_bytes())
             .map_err(|e| e.to_string())?;

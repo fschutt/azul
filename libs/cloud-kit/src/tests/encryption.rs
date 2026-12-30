@@ -7,10 +7,8 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use serde_json::Value;
-
 use azul_storage::{
-    crypto::{device, hybrid_drop::DropPublicRecord, keys::RecoveryKdf, DriveKey},
+    crypto::{device, keys::RecoveryKdf, DriveKey},
     encrypted::{IndexProvider, MemoryIndex, NameIndex, OpenRefusal},
     keyring::{KeyringStore, MemoryKeyring},
     testing::TempDir,
@@ -18,12 +16,10 @@ use azul_storage::{
     Drive, DriveError, HttpCall, HttpReply, Method, Transport,
 };
 
-use super::{bundle, fake_s3::FakeS3, header, json, Fake, Shared, TOKEN};
+use super::{bundle, fake_s3::FakeS3, json, Fake, Shared, TOKEN};
 use crate::{
     account::{Account, AccountFile, JoinCode},
-    cloudflare::{Cloudflare, DEFAULT_WORKER, DROP_KEY_VARIABLE},
     drive::TransportFactory,
-    encryption::WorkerDropKey,
     error::CloudError,
     state::StateDir,
 };
@@ -581,142 +577,14 @@ fn the_mail_server_gets_a_hybrid_drop_key_whose_public_half_goes_into_its_drop_j
     assert!(s3.keys().iter().any(|k| k == ".azlin/keys/_drop-hybrid.key"));
     assert!(
         !s3.keys().iter().any(|k| k == ".azlin/keys/_drop.key"),
-        "the Worker's key is another file and is not made"
+        "the key of the older format is another file and is not made"
     );
 }
 
-/// What the customer's mail Worker is given: the hybrid key's record by default (the Worker reads a value that
-/// starts with `{` and seals suite 5 to it), the 64 hex digits of the AZD1 key only when asked for.
-#[test]
-fn the_customers_worker_gets_the_hybrid_drop_key_record_and_the_classic_key_only_when_asked_for() {
-    let s3 = FakeS3::new();
-    let transports = cloud(&s3);
-    let dir = TempDir::new("azcloud-enc-worker-drop");
-    let a = signed_up(&transports, &dir);
-    let keys = MemoryKeyring::new();
-    assert!(
-        matches!(a.enable_worker_mail_drop(&keys, false), Err(CloudError::Failed(_))),
-        "a plain drive gets its mail as it is"
-    );
-    a.setup_encryption(&keys, cheap()).unwrap();
-
-    let key = a.enable_worker_mail_drop(&keys, false).unwrap();
-    assert_eq!(key.suite(), 5);
-    let text = key.value();
-    assert!(text.starts_with('{'), "{text}");
-    let record: DropPublicRecord = serde_json::from_str(&text).unwrap();
-    assert_eq!(WorkerDropKey::Record(record.clone()), key);
-    record.to_public().expect("the key id is the bundle's and the bundle is a valid key");
-    assert_eq!(
-        a.server_mail_drop_record(&keys).unwrap(),
-        Some(record),
-        "the Worker and the drive's own mail server seal to the same key"
-    );
-    assert_eq!(a.enable_worker_mail_drop(&keys, false).unwrap(), key, "the same key again");
-    assert!(s3.keys().iter().any(|k| k == ".azlin/keys/_drop-hybrid.key"));
-    assert!(
-        !s3.keys().iter().any(|k| k == ".azlin/keys/_drop.key"),
-        "the AZD1 key is not made unless it is asked for"
-    );
-
-    // The older Worker, by name: the AZD1 key, 64 hex digits, X25519 only.
-    let classic = a.enable_worker_mail_drop(&keys, true).unwrap();
-    assert_eq!(classic.suite(), 1);
-    let hex = classic.value();
-    assert_eq!(hex.len(), 64, "{hex}");
-    assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()), "{hex}");
-    assert_eq!(hex, a.mail_drop_key(&keys).unwrap().unwrap().to_hex());
-    assert!(s3.keys().iter().any(|k| k == ".azlin/keys/_drop.key"));
-    assert_eq!(a.enable_worker_mail_drop(&keys, false).unwrap(), key, "the record is still the default");
-
-    // Through the customer's own token the record reaches the variable as it is.
-    let fake = Fake::new(|_, _| Ok(json(200, r#"{"success": true, "errors": [], "result": {}}"#)));
-    let cloudflare = Cloudflare::new(
-        Box::new(Shared(fake.clone())),
-        "0123456789ABCDEF0123456789abcdef",
-        "cf-token",
-    )
-    .unwrap()
-    .with_base("https://cf.test/client/v4/");
-    cloudflare.set_worker_secret(DEFAULT_WORKER, DROP_KEY_VARIABLE, &key.value()).unwrap();
-    let calls = fake.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 1);
-    let body: Value = serde_json::from_slice(&calls[0].body).unwrap();
-    assert_eq!(body["name"], DROP_KEY_VARIABLE);
-    assert_eq!(body["text"], key.value());
-    let sent: Value = serde_json::from_str(body["text"].as_str().unwrap()).unwrap();
-    assert_eq!(sent["suite"], 5);
-}
-
-#[test]
-fn incoming_mail_gets_a_drop_key_whose_public_half_goes_to_the_customers_worker() {
-    let s3 = FakeS3::new();
-    let transports = cloud(&s3);
-    let dir = TempDir::new("azcloud-enc-drop");
-    let a = signed_up(&transports, &dir);
-    let keys = MemoryKeyring::new();
-    assert!(
-        matches!(a.enable_mail_drop(&keys), Err(CloudError::Failed(_))),
-        "a plain drive gets its mail as it is"
-    );
-    assert_eq!(a.mail_drop_key(&keys).unwrap(), None);
-    a.setup_encryption(&keys, cheap()).unwrap();
-    let public = a.enable_mail_drop(&keys).unwrap();
-    assert_eq!(a.enable_mail_drop(&keys).unwrap(), public, "the same key again");
-    assert_eq!(a.mail_drop_key(&keys).unwrap(), Some(public));
-    assert!(s3.keys().iter().any(|k| k == ".azlin/keys/_drop.key"));
-
-    // The Worker's variable, through the customer's own token, straight to Cloudflare.
-    let fake = Fake::new(|_, _| Ok(json(200, r#"{"success": true, "errors": [], "result": {}}"#)));
-    let cloudflare = Cloudflare::new(
-        Box::new(Shared(fake.clone())),
-        "0123456789ABCDEF0123456789abcdef",
-        " cf-token ",
-    )
-    .unwrap()
-    .with_base("https://cf.test/client/v4/");
-    assert!(!format!("{cloudflare:?}").contains("cf-token"));
-    cloudflare
-        .set_worker_secret(DEFAULT_WORKER, DROP_KEY_VARIABLE, &public.to_hex())
-        .unwrap();
-    let calls = fake.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 1);
-    let call = &calls[0];
-    assert_eq!(call.method, Method::Put);
-    assert_eq!(
-        call.url,
-        "https://cf.test/client/v4/accounts/0123456789abcdef0123456789abcdef/workers/scripts/\
-         azlin-mail-worker/secrets"
-    );
-    assert_eq!(header(call, "authorization"), Some("Bearer cf-token"));
-    let body: Value = serde_json::from_slice(&call.body).unwrap();
-    assert_eq!(body["name"], DROP_KEY_VARIABLE);
-    assert_eq!(body["text"], public.to_hex());
-    assert_eq!(body["type"], "secret_text");
-
-    // Cloudflare's refusal says why; names that are not names never reach it.
-    let refusing = Fake::new(|_, _| {
-        Ok(json(
-            403,
-            r#"{"success": false, "errors": [{"code": 10000, "message": "Authentication error"}]}"#,
-        ))
-    });
-    let cloudflare =
-        Cloudflare::new(Box::new(Shared(refusing.clone())), &"a".repeat(32), "t").unwrap();
-    let refused = cloudflare.set_worker_secret(DEFAULT_WORKER, DROP_KEY_VARIABLE, "x");
-    assert!(
-        matches!(&refused, Err(CloudError::Failed(why)) if why.contains("Authentication error")),
-        "{refused:?}"
-    );
-    assert!(cloudflare.set_worker_secret("../x", DROP_KEY_VARIABLE, "x").is_err());
-    assert_eq!(refusing.calls.lock().unwrap().len(), 1);
-    assert!(Cloudflare::new(Box::new(Shared(refusing)), "not-an-id", "t").is_err());
-}
-
-/// X-DELTA-KEYS3-2, through the command line's own entry (`azcloud mail-drop` is `enable_mail_drop`): a device
+/// X-DELTA-KEYS3-2, through the command line's own entry (`azdrive cloud mail-key` is `enable_server_mail_drop`): a device
 /// that still holds the key from before another device's rotation and still has bucket credentials turned
-/// incoming mail on. `load_drop_key` read the file the new key sealed as "no key here", a new drop key went
-/// over it - and the Worker, given its public half, sealed every message from then on to a key only the
+/// incoming mail on. The load of the drop key read the file the new key sealed as "no key here", a new drop key went
+/// over it - and the mail server, given its public half, sealed every message from then on to a key only the
 /// stale device could open, while the secret the mail since the rotation was sealed to was gone for good.
 /// Now the key permit asks the file first, and the stale device is told its key was replaced.
 #[test]
@@ -732,19 +600,18 @@ fn x_delta_keys3_2_a_device_with_the_old_key_cannot_turn_mail_on_over_the_new_ke
         .unwrap()
         .put("notes/plan.txt", b"the plan")
         .unwrap();
-    a.enable_mail_drop(&keys).unwrap();
+    let before = a.enable_server_mail_drop(&keys).unwrap();
     // Another device of the drive, which keeps the key as it is now - and will not hear of the rotation.
     let old = device::load_drive_key(&keys, "d_1").unwrap().unwrap();
     let stale = MemoryKeyring::new();
     device::store_drive_key(&stale, "d_1", &old).unwrap();
 
-    let rotated = a.rotate_drive_key(&keys, &provider, cheap()).unwrap();
-    let public = rotated
-        .drop_key
-        .expect("incoming mail was on: the rotation made a new drop key");
-    let file = s3.read(".azlin/keys/_drop.key").expect("the drop key file");
+    a.rotate_drive_key(&keys, &provider, cheap()).unwrap();
+    let public = a.server_mail_drop_record(&keys).unwrap().expect("incoming mail is still on");
+    assert_ne!(public, before, "the rotation made a new drop key");
+    let file = s3.read(".azlin/keys/_drop-hybrid.key").expect("the drop key file");
 
-    let refused = a.enable_mail_drop(&stale);
+    let refused = a.enable_server_mail_drop(&stale);
     let why = format!("{refused:?}");
     assert!(
         refused.is_err(),
@@ -755,16 +622,16 @@ fn x_delta_keys3_2_a_device_with_the_old_key_cannot_turn_mail_on_over_the_new_ke
         "it is told its key was replaced: {why}"
     );
     assert_eq!(
-        s3.read(".azlin/keys/_drop.key").unwrap(),
+        s3.read(".azlin/keys/_drop-hybrid.key").unwrap(),
         file,
-        "_drop.key is byte-identical: the secret the Worker's mail is sealed to is still there"
+        "the file is byte-identical: the secret that the server's mail is sealed to is still there"
     );
     // The read is no "none" either, for the same device.
-    assert!(a.mail_drop_key(&stale).is_err());
+    assert!(a.server_mail_drop_record(&stale).is_err());
     // The device that holds the new key reads its drop key, and the previous one is kept for the mail on its way.
-    assert_eq!(a.mail_drop_key(&keys).unwrap(), Some(public));
+    assert_eq!(a.server_mail_drop_record(&keys).unwrap(), Some(public.clone()));
     assert_eq!(
-        a.enable_mail_drop(&keys).unwrap(),
+        a.enable_server_mail_drop(&keys).unwrap(),
         public,
         "turned on again: the same key"
     );

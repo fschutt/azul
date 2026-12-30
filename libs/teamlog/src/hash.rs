@@ -22,12 +22,16 @@
 use azlin_policy::{
     LinkPolicy, LinkPolicyPatch, Policy, PolicyPatch, RequestPolicy, RequestPolicyPatch,
 };
+use azlin_regbase::{CosignedBy, Way};
 use azlin_seams::{hash48, Hash48};
 
+use crate::apply::Actor;
 use crate::devices::{Device, DeviceState, PublicKeys};
 use crate::groups::{Group, Groups};
-use crate::members::{AppSpec, Invite, Member};
-use crate::state::{Delegation, EntitlementFacts, PendingOpen, TeamState};
+use crate::members::{AppSpec, InRole, Invite, Member, WaySet};
+use crate::ops::{NextGroupKey, WayKeys};
+use crate::state::{Delegation, EntitlementFacts, PendingOpen, RefusedKey, TeamState};
+use crate::waiting::Waiting;
 
 /// The domain of the state hash: a domain string no other hash of the engine uses.
 ///
@@ -118,16 +122,14 @@ fn span_opt(enc: &mut Enc, value: Option<azlin_seams::Span>) {
 }
 
 fn keys(enc: &mut Enc, value: &PublicKeys) {
-    let PublicKeys {
-        sign,
-        kx,
-        pq,
-        strong,
-    } = value;
-    enc.raw(sign);
-    enc.raw(kx);
-    enc.opt(pq.as_deref(), |enc, pq| enc.bytes(pq));
-    enc.opt(strong.as_deref(), |enc, strong| enc.bytes(strong));
+    enc.bytes(&value.columns().to_bytes());
+}
+
+fn way_number(way: Way) -> u8 {
+    match way {
+        Way::Code => 1,
+        Way::Contacts => 2,
+    }
 }
 
 fn member(enc: &mut Enc, value: &Member) {
@@ -139,6 +141,10 @@ fn member(enc: &mut Enc, value: &Member) {
         managed,
         state,
         keys: member_keys,
+        key_epoch,
+        in_role,
+        passkeys,
+        recovery,
         invite,
         app,
         added_at,
@@ -152,6 +158,36 @@ fn member(enc: &mut Enc, value: &Member) {
     enc.bool(*managed);
     enc.str(state.word());
     enc.opt(member_keys.as_ref(), keys);
+    enc.u32(key_epoch.get());
+    match in_role {
+        InRole::FromTheStart => enc.u8(0),
+        InRole::Since(at) => {
+            enc.u8(1);
+            enc.u64(at.as_secs());
+        }
+    }
+    enc.count(passkeys.len());
+    for (id, key) in passkeys {
+        enc.bytes(id.as_bytes());
+        enc.bytes(key.as_bytes());
+    }
+    enc.opt(recovery.as_ref(), |enc, set| {
+        let WaySet {
+            number,
+            ways,
+            since,
+            log_seq,
+        } = set;
+        enc.u32(number.get());
+        enc.count(ways.len());
+        for (way, WayKeys { sign, seal }) in ways {
+            enc.u8(way_number(*way));
+            enc.bytes(&sign.to_bytes());
+            enc.bytes(&seal.to_bytes());
+        }
+        enc.u64(since.as_secs());
+        enc.u64(log_seq.get());
+    });
     enc.opt(invite.as_ref(), |enc, invite| {
         let Invite { hash, inviter } = invite;
         enc.raw(hash.as_bytes());
@@ -413,7 +449,7 @@ fn delegation(enc: &mut Enc, value: &Delegation) {
         granted_at,
         log_seq,
     } = value;
-    enc.raw(key.as_bytes());
+    enc.bytes(&key.to_bytes());
     enc.count(ops.len());
     for op in ops {
         enc.str(op.as_str());
@@ -457,6 +493,71 @@ fn pending_open(enc: &mut Enc, value: &PendingOpen) {
     for signer in signers {
         enc.raw(signer.as_bytes());
     }
+}
+
+fn refused_key(enc: &mut Enc, value: &RefusedKey) {
+    let RefusedKey {
+        key,
+        device,
+        by,
+        at,
+        log_seq,
+    } = value;
+    enc.raw(key.as_bytes());
+    enc.raw(device.as_bytes());
+    enc.raw(by.as_bytes());
+    enc.u64(at.as_secs());
+    enc.u64(log_seq.get());
+}
+
+/// The order itself stands in the entry, and the hash in the place says which entry.
+fn waiting(enc: &mut Enc, value: &Waiting) {
+    let Waiting {
+        place,
+        order: _,
+        by,
+        helpers,
+        asked_at,
+        counts_from,
+        sealed,
+    } = value;
+    enc.u64(place.seq.get());
+    enc.raw(place.hash.as_bytes());
+    enc.u64(place.restores.get());
+    match by {
+        Actor::Device { device, member } => {
+            enc.u8(1);
+            enc.raw(device.as_bytes());
+            enc.raw(member.as_bytes());
+        }
+        Actor::Recovery { member, way } => {
+            enc.u8(2);
+            enc.raw(member.as_bytes());
+            enc.u8(way_number(*way));
+        }
+        Actor::Delegate(key) => {
+            enc.u8(3);
+            enc.raw(key.as_bytes());
+        }
+        Actor::Payments => enc.u8(4),
+    }
+    enc.count(helpers.len());
+    for helper in helpers {
+        match helper {
+            CosignedBy::Device { device } => {
+                enc.u8(1);
+                enc.raw(device.as_bytes());
+            }
+            CosignedBy::Recovery { member, way } => {
+                enc.u8(2);
+                enc.raw(member.as_bytes());
+                enc.u8(way_number(*way));
+            }
+        }
+    }
+    enc.u64(asked_at.as_secs());
+    enc.u64(counts_from.as_secs());
+    enc.opt(sealed.as_deref(), |enc, sealed| enc.bytes(sealed));
 }
 
 /// The facts of the group ops that sit next to the table v0: the kind, state and end of a group, the
@@ -511,6 +612,9 @@ impl TeamState {
             seal_epoch,
             entitlement: latest_entitlement,
             pending_opens,
+            group_keys,
+            refused_keys,
+            waiting: orders_that_wait,
             // Not hashed: see the module documentation.
             past: _,
         } = self;
@@ -555,17 +659,31 @@ impl TeamState {
         for value in delegations.values() {
             delegation(&mut enc, value);
         }
-        enc.opt(escrow_pub.as_ref(), |enc, key| enc.raw(key));
+        enc.opt(escrow_pub.as_ref(), |enc, key| enc.bytes(&key.to_bytes()));
         enc.count(escrow_holders.len());
         for holder in escrow_holders {
             enc.raw(holder.as_bytes());
         }
-        enc.opt(audit_pub.as_ref(), |enc, key| enc.raw(key));
+        enc.opt(audit_pub.as_ref(), |enc, key| enc.bytes(&key.to_bytes()));
         enc.u32(seal_epoch.get());
         enc.opt(latest_entitlement.as_ref(), entitlement);
         enc.count(pending_opens.len());
         for value in pending_opens.values() {
             pending_open(&mut enc, value);
+        }
+        enc.count(group_keys.len());
+        for (group_id, NextGroupKey { epoch, public }) in group_keys {
+            enc.raw(group_id.as_bytes());
+            enc.u32(epoch.get());
+            enc.bytes(&public.to_bytes());
+        }
+        enc.count(refused_keys.len());
+        for value in refused_keys.values() {
+            refused_key(&mut enc, value);
+        }
+        enc.count(orders_that_wait.len());
+        for value in orders_that_wait.values() {
+            waiting(&mut enc, value);
         }
         group_facts(&mut enc, groups);
         enc.0

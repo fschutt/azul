@@ -175,25 +175,21 @@ fn a_server_outside_the_trusted_roots_is_refused_and_one_inside_answers() {
     let (roots, key) = ([b.cert_pem.clone()], Blocked::keys_of(&[b.cert_pem.clone()]).unwrap());
     let blocking = HttpsTransport::trusting(HTTPS_TIMEOUT, Some(&roots), key.clone()).unwrap();
     assert!(blocking.send(&call).is_err());
-    assert!(blocking.for_others().send(&call).is_err());
     let ours = HttpsTransport::pinned_to(HTTPS_TIMEOUT, None, key, Some(&[&b.cert_pem])).unwrap();
     assert!(ours.send(&call).is_err());
 }
 
-/// The three kinds of a shipped command line, by the host each one refuses before any connection: a drive's requests stay
-/// with Azlin or with its operator, and the Cloudflare token of `mail-drop` goes to Cloudflare and never to Azlin. (The
-/// call to Cloudflare was sent through the drive's transport, which a shipped build refuses: `mail-drop
-/// --cloudflare-account` could not work outside a test build.)
+/// The two kinds of a shipped command line, by the host each one refuses before any connection: a drive's requests stay
+/// with Azlin or with its operator.
 #[test]
-fn each_kind_of_transport_refuses_the_hosts_of_the_others() {
+fn each_kind_of_transport_refuses_the_hosts_of_the_other() {
     use azul_storage::{operator::OperatorTrust, trust::TrustClass};
 
     let azlin = HttpsTransport::new(HTTPS_TIMEOUT).unwrap().with_test_build(false);
     let id = "0".repeat(64);
     let card = OperatorTrust::new(&id, "Nordlicht", "https://token.nord.example", &[], false, Vec::new()).unwrap();
-    let (operator, others) = (azlin.for_operator(&card), azlin.for_others());
-    let kinds = [azlin.trust_class(), operator.trust_class(), others.trust_class()];
-    assert_eq!(kinds, [TrustClass::Azlin, TrustClass::Operator, TrustClass::Foreign]);
+    let operator = azlin.for_operator(&card);
+    assert_eq!([azlin.trust_class(), operator.trust_class()], [TrustClass::Azlin, TrustClass::Operator]);
     // A port nobody listens on: a request that is let through ends in a failed connection, not in the refusal.
     let refused = |transport: &HttpsTransport, url: &str| {
         let call = HttpCall {
@@ -207,11 +203,8 @@ fn each_kind_of_transport_refuses_the_hosts_of_the_others() {
         let why = transport.send(&call).unwrap_err();
         ["Azlin host", "not on the card", "over https://", "names no host"].iter().any(|word| why.contains(word))
     };
-    let nowhere = "https://127.0.0.1:1/client/v4";
+    let nowhere = "https://127.0.0.1:1/v1/drives";
     assert!(refused(&azlin, nowhere) && refused(&operator, nowhere));
-    assert!(!refused(&others, nowhere), "Cloudflare, or any other service, is let through");
-    assert!(refused(&others, "https://token.azlin.io/v1/drives"));
-    assert!(refused(&others, "http://127.0.0.1:1/client/v4"), "its token never goes in the clear");
     assert!(refused(&operator, "https://token.azlin.io/v1/drives"));
 }
 
@@ -270,10 +263,10 @@ fn the_test_cluster_has_no_proxy_and_no_other_address() {
 }
 
 /// SEC-9. A certificate for one of Azlin's hosts that another public authority issued fails the handshake - also when the
-/// person's own configuration trusts that authority - and a server of somebody else under it still answers. (Both servers
-/// are this computer's: the class of the transport is what is under test, not the name.)
+/// person's own configuration trusts that authority. (Both servers are this computer's: the class of the transport is what is
+/// under test, not the name.)
 #[test]
-fn a_certificate_of_another_authority_opens_no_azlin_connection_and_a_foreign_host_still_answers() {
+fn a_certificate_of_another_authority_opens_no_azlin_connection() {
     use azul_core::tls_testing::{serve_tls, TestCa};
 
     let ours = TestCa::new("the authority of our hosts");
@@ -292,7 +285,6 @@ fn a_certificate_of_another_authority_opens_no_azlin_connection_and_a_foreign_ho
     let why = azlin.send(&call(forged)).unwrap_err();
     assert!(azul_storage::trust::is_not_azlins_certificate(&why), "it says why: {why}");
     assert!(seen.recv().unwrap().is_err(), "it ended in the handshake: no request was read");
-    assert_eq!(azlin.for_others().send(&call(forged)).unwrap().status, 200);
     let (real, _seen) = serve_tls(ours.server_for_loopback());
     assert_eq!(azlin.send(&call(real)).unwrap().status, 200);
     assert!(!azlin.trusts_public_roots());

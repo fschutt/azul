@@ -8,6 +8,7 @@ use azlin_regbase::{
 };
 
 use crate::digest::registry_digest;
+use crate::entries::{EntriesLimit, EntryKey, LogOf};
 use crate::error::ApplyError;
 use crate::events::{audience_devices, Audience};
 use crate::family::{classify, rotate};
@@ -69,7 +70,7 @@ fn registry() -> (MemRegistry, Keys) {
     (fixture.reg, keys)
 }
 
-/// Every method of the trait once, in this order, as a unit result (29 methods: 22 before the user groups, 7 for them).
+/// Every method of the trait once, in this order, as a unit result (32 methods: 22 before the user groups, 7 for them, 3 for the entries of the signed logs).
 fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<(), StoreError>)> {
     let limit = PageLimit::MAX;
     let group = UserGroupId::from_bytes([1; 16]);
@@ -158,6 +159,21 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
             "group_policies_page",
             view.group_policies_page(&k.account, None, limit).map(drop),
         ),
+        (
+            "log_entry",
+            view.log_entry(&k.account, &EntryKey::first_of(LogOf::Team))
+                .map(drop),
+        ),
+        ("log_end", view.log_end(&k.account, &LogOf::Team).map(drop)),
+        (
+            "entries_page",
+            view.entries_page(
+                &k.account,
+                &EntryKey::first_of(LogOf::Team),
+                EntriesLimit::MAX,
+            )
+            .map(drop),
+        ),
     ]
 }
 
@@ -172,17 +188,17 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
         .iter()
         .map(|(name, _)| *name)
         .collect();
-    assert_eq!(names.len(), 29);
+    assert_eq!(names.len(), 32);
     let counted = counting.counts();
     assert_eq!(
         counted.len(),
-        29,
+        32,
         "every method of the trait is a distinct counted read"
     );
     for name in &names {
         assert_eq!(counted.get(*name), Some(&1), "{name}");
     }
-    for fail_at in 1..=29 {
+    for fail_at in 1..=32 {
         let faulty = FaultyRead::new(&reg, fail_at);
         for (index, (name, result)) in call_each(&faulty, &keys).into_iter().enumerate() {
             if index + 1 == fail_at {
@@ -195,7 +211,7 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
                 assert_eq!(result, Ok(()), "{name} (read {fail_at})");
             }
         }
-        assert_eq!(faulty.calls(), 29);
+        assert_eq!(faulty.calls(), 32);
     }
 }
 

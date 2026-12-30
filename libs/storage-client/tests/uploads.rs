@@ -199,7 +199,7 @@ impl Uploads for DiesAt {
 async fn after_a_crash_at_any_step_the_upload_goes_on_where_it_was() {
     for (step, bytes_are_needed) in [
         (Step::Begun, true),
-        (Step::Stored, false),
+        (Step::Sent, false),
         (Step::Committed, false),
     ] {
         let storage = Storage::start(1);
@@ -237,7 +237,7 @@ async fn after_a_crash_at_any_step_the_upload_goes_on_where_it_was() {
 
 /// The program ends when the bytes are on a node, and says which node that is.
 async fn ends_after_the_put(storage: &Storage, folder: &Room, pack: &SealedPack) -> usize {
-    let dying = client_with(storage, folder, Some(Arc::new(DiesAt(Step::Stored)))).await;
+    let dying = client_with(storage, folder, Some(Arc::new(DiesAt(Step::Sent)))).await;
     assert_eq!(
         dying.store(SPACE, pack.clone()).await.unwrap_err(),
         NotDone::Stopped
@@ -346,8 +346,10 @@ async fn after_a_restart_a_person_hears_why_he_is_refused() {
 
         let stored = next.store(SPACE, pack).await;
         let what = if was_taken_out { "taken out" } else { "silent" };
-        let expected = NotDone::Refused(no_reader().into());
-        assert_eq!(stored, Err(expected), "the node is {what}");
+        let Err(NotDone::Refused(why)) = stored else {
+            panic!("the node is {what}: {stored:?}");
+        };
+        assert_eq!(why.to_show(), &no_reader().into(), "the node is {what}");
         next.stop().await;
     }
 }
@@ -378,7 +380,7 @@ async fn an_upload_that_the_node_forgot_is_sent_again() {
     let folder = Room::new("client");
     let pack = sealed(SPACE, b"a file");
     let id = pack.id();
-    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Stored)))).await;
+    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Sent)))).await;
     assert_eq!(
         dying.store(SPACE, pack.clone()).await.unwrap_err(),
         NotDone::Stopped
@@ -523,7 +525,7 @@ async fn an_upload_that_was_given_up_is_nowhere() {
     let folder = Room::new("client");
     let pack = sealed(SPACE, b"a file");
     let id = pack.id();
-    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Stored)))).await;
+    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Sent)))).await;
     assert_eq!(
         dying.store(SPACE, pack).await.unwrap_err(),
         NotDone::Stopped
@@ -546,7 +548,7 @@ async fn an_upload_on_a_server_that_was_taken_out_can_be_given_up() {
     let folder = Room::new("client");
     let pack = sealed(SPACE, b"a file");
     let id = pack.id();
-    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Stored)))).await;
+    let dying = client_with(&storage, &folder, Some(Arc::new(DiesAt(Step::Sent)))).await;
     assert_eq!(
         dying.store(SPACE, pack).await.unwrap_err(),
         NotDone::Stopped

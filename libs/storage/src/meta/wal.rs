@@ -285,6 +285,16 @@ pub struct StoreSnapshot {
     pub seen_revision: u64,
 }
 
+/// How a device came to the state of the index that it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Came {
+    /// It read every change since the state before.
+    ByTheLog,
+    /// The index went on with a checkpoint, and the changes before it are in no log any more. Whether the head goes on
+    /// from the one of this device is not known yet.
+    PastACheckpoint,
+}
+
 /// What a poll found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncReport {
@@ -547,7 +557,6 @@ pub struct Packs<'a, B: Bucket, S: Sealer> {
 
 impl<'a, B: Bucket, S: Sealer> Packs<'a, B, S> {
     /// The packs in `bucket` that are sealed with `sealer`.
-    #[cfg(feature = "encryption")]
     pub(super) fn new(bucket: &'a B, sealer: &'a S) -> Self {
         Packs { bucket, sealer }
     }
@@ -646,6 +655,10 @@ pub struct MetaStore<B: Bucket, S: Sealer> {
     state: RepoState,
     /// The highest manifest revision this device has seen.
     seen_revision: u64,
+    /// The manifest that this device had when the index went on with a checkpoint past it. The log between the two is
+    /// gone, so its names do not say whether the index goes on from the state of this device: the commits do, and
+    /// [`super::repo::MetaRepo`] asks them before it takes the new head. It stays here until that is settled.
+    before_jump: Option<Manifest>,
     /// The objects a publish of THIS store left in the bucket that no manifest named when it ended - the log
     /// entry and the pack (with its index) of an attempt whose swap was refused, got no answer or lost the
     /// race, and the pack of an attempt whose entry was refused ([`MetaStore::note_leftovers`]), oldest first:
@@ -749,6 +762,7 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
             synced: None,
             state: RepoState::default(),
             seen_revision: 0,
+            before_jump: None,
             leftovers: Vec::new(),
             journal: None,
             clear_plan: None,
@@ -823,6 +837,18 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
         self.synced = None;
         self.state = RepoState::default();
         self.seen_revision = 0;
+        self.before_jump = None;
+    }
+
+    /// The manifest that this device had before the index went on with a checkpoint past it, until
+    /// [`MetaStore::jump_is_settled`]. `None`: every change since is in the log that this device read.
+    pub(super) fn before_jump(&self) -> Option<&Manifest> {
+        self.before_jump.as_ref()
+    }
+
+    /// The head of the index is known to go on from the state of this device.
+    pub(super) fn jump_is_settled(&mut self) {
+        self.before_jump = None;
     }
 
     /// Opens the repository, or creates it when the bucket has none (and opens
@@ -1054,6 +1080,9 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
         state.revision = manifest.revision;
         self.seen_revision = manifest.revision;
         self.state = state;
+        if report.from_checkpoint && self.before_jump.is_none() {
+            self.before_jump = self.synced.take().map(|synced| synced.manifest);
+        }
         self.synced = Some(Synced { manifest, version });
         Ok(report)
     }
@@ -1089,7 +1118,8 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
                 let checkpoint: Checkpoint = self.read_sealed(&checkpoint.key)?;
                 Ok(checkpoint.refs == self.state.refs)
             }
-            // A checkpoint after this device's head: the state is read from there.
+            // A checkpoint after this device's head: the state is read from there, and the commits say whether it goes
+            // on from here (`before_jump`).
             _ => Ok(true),
         }
     }
@@ -1159,6 +1189,14 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
     where
         F: FnMut(&RepoState, &Packs<'_, B, S>) -> Result<Option<Publish>, MetaError>,
     {
+        self.publish_after(|state, packs, _| build(state, packs))
+    }
+
+    /// [`MetaStore::publish_with`] whose `build` also hears how this device came to the fresh state.
+    pub(super) fn publish_after<F>(&mut self, mut build: F) -> Result<Option<Published>, MetaError>
+    where
+        F: FnMut(&RepoState, &Packs<'_, B, S>, Came) -> Result<Option<Publish>, MetaError>,
+    {
         for attempt in 1..=self.attempts {
             self.sync()?;
             if attempt == 1 {
@@ -1170,7 +1208,8 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
                 bucket: &self.bucket,
                 sealer: &self.sealer,
             };
-            let Some(publish) = build(&self.state, &packs)? else {
+            let came = if self.before_jump.is_some() { Came::PastACheckpoint } else { Came::ByTheLog };
+            let Some(publish) = build(&self.state, &packs, came)? else {
                 return Ok(None);
             };
             for update in &publish.updates {

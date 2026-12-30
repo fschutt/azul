@@ -149,11 +149,11 @@ The crate takes its random bytes from a caller (`rng::Rng`). `OsRng` is the oper
 source (feature `os-rng`). On `wasm32-unknown-unknown` the operating system is the host, and the
 feature `wasm-js` (on by default) reads `crypto.getRandomValues` through wasm-bindgen glue.
 
-The glue puts imports and exports into a module, and a Cloudflare Worker cannot instantiate a
+The glue puts imports and exports into a module, and a host cannot instantiate a
 module that has imports it does not supply. A module that is given its random bytes by its caller
 leaves the feature off and builds with `RUSTFLAGS='--cfg getrandom_backend="unsupported"'`, which
-is what the getrandom under `crypto-common` needs without the glue. `azlin-drop-wasm` is such a
-module (`apps/mail-worker/build-wasm.sh`).
+is what the getrandom under `crypto-common` needs without the glue. `azlin-room-wasm` is such a
+module.
 
 ## Known-answer vectors
 
@@ -177,9 +177,9 @@ module (`apps/mail-worker/build-wasm.sh`).
 * The Azlin member wrap, file version 1: two files made by the program that wrote the format, kept
   as constants in `src/compat_member_wrap_test.rs`. They are test keys, thrown away. The reader
   `compat::open_azlin_member_wrap_v1` has to open them for as long as a bucket holds such a file.
-* The AZD1 drop: the vector of the Email Worker (`azlin-mail-worker/test/azd1-vector.json`, the one
-  `scripts/azlin_drop.py` checks too), as constants in `src/compat_azlin_boxes_test.rs`. The
-  reader opens the Worker's bytes and the test sealer makes them again. The AZC1 contact box has no
+* The AZD1 drop: the vector of the older drop format (`libs/storage/src/tests/azd1-vector.json`), as
+  constants in `src/compat_azlin_boxes_test.rs`. Two other implementations, in JavaScript and in
+  Python, gave the same bytes. The reader opens them and the test sealer makes them again. The AZC1 contact box has no
   outside vector: its test makes the key by hand from the roles of this crate.
 * The segment nonce of `aead::stream_nonce` is checked against the STREAM construction of the
   `aead` crate (`src/aead_stream_test.rs`, a dev-dependency). BLAKE3 of the empty input:
