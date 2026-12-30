@@ -122,6 +122,9 @@ fn a_password_is_needed_and_guesses_are_counted() {
         assert!(refused(lab.open(&link, &with("birne"))).contains("wrong"));
     }
     assert!(refused(lab.open(&link, &with("apfel baum"))).contains("too many"));
+    // Somebody else with the right password still gets in.
+    let another = |device: u8, password| Visitor { device: [device; 16], ..with(password) };
+    assert_eq!(lab.open(&link, &another(9, "apfel baum")).unwrap().read("private.txt").unwrap(), b"private");
     assert!(!anywhere(lab.dir.path(), b"apfel baum"));
 }
 
@@ -415,4 +418,40 @@ fn a_file_that_lands_while_a_download_uses_the_link_up_is_in_the_space() {
     assert_eq!(first.download("out/report.pdf").unwrap(), b"the report");
     assert!(then.lock().unwrap().is_none(), "nothing was sent meanwhile");
     assert_eq!(lab.space.drive().unwrap().get("out/file").unwrap(), b"letter");
+}
+
+/// A program that takes a new number for its device before each try guesses for an hour, and then the link takes no password from anybody until the hour is
+/// over.
+#[test]
+fn all_visitors_together_have_so_many_wrong_passwords() {
+    let lab = Lab::new();
+    let settings = LinkSettings { password: Some(Zeroizing::new("apfel baum".into())), ..LinkSettings::default() };
+    let link = lab.link("private.txt", settings);
+    let with = |device: u32, password| {
+        let mut token = [0; 16];
+        token[..4].copy_from_slice(&device.to_be_bytes());
+        Visitor { device: token, password: Some(password), ..anyone() }
+    };
+    // Most of the hour is written into the link: each try costs a second.
+    lab.open(&link, &with(1, "birne")).unwrap_err();
+    let desk = Computer::new(lab.dir.path(), "visitor").desk();
+    crate::links::links_test::set_wrong_passwords(&desk, &link.id, azlin_linkpass::guesses::GUESSES_OF_ALL - 1);
+    lab.open(&link, &with(2, "apfel baum")).unwrap();
+    assert!(refused(lab.open(&link, &with(3, "birne"))).contains("wrong"));
+    assert!(refused(lab.open(&link, &with(4, "apfel baum"))).contains("too many"));
+}
+
+/// Visitors fill a link up to the bytes that its maker says, and not further. A file that is too large uses up nothing.
+#[test]
+fn a_link_takes_so_many_bytes_and_no_more() {
+    let lab = Lab::new();
+    let settings = LinkSettings { write: true, max_upload_bytes: Some(10), ..LinkSettings::default() };
+    let open = lab.open(&lab.link("out/", settings), &anyone()).unwrap();
+    open.upload("six.txt", b"123456").unwrap();
+    assert!(refused(open.upload("five.txt", b"12345")).contains("no more files"));
+    open.upload("four.txt", b"1234").unwrap();
+    assert!(refused(open.upload("one.txt", b"1")).contains("no more files"));
+    let drive = lab.space.drive().unwrap();
+    assert_eq!((drive.get("out/six.txt").unwrap(), drive.get("out/four.txt").unwrap()), (b"123456".to_vec(), b"1234".to_vec()));
+    assert!(drive.get("out/five.txt").is_err() && drive.get("out/one.txt").is_err());
 }

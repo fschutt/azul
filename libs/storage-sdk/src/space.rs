@@ -181,6 +181,7 @@ fn settings_of(options: &StorageLinkOptions) -> Result<LinkSettings, SyncError> 
         max_downloads: (options.max_downloads > 0).then_some(options.max_downloads),
         max_bytes: (options.max_bytes > 0).then_some(options.max_bytes),
         max_devices: (options.max_devices > 0).then_some(options.max_devices),
+        max_upload_bytes: (options.max_upload_bytes > 0).then_some(options.max_upload_bytes),
         preview_only: options.preview_only,
         allow_reshare: options.allow_reshare,
         watermark: options.watermark,

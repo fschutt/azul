@@ -145,7 +145,7 @@ pub use desk::{Answer, Desk, FarFolder, Question, WhichKey};
 pub use documents::{Document, DocumentLine, DocumentLink, DocumentLinkInfo, FrameKeys, Here, Right, Writer};
 pub use folder::ServiceFolder;
 pub use held::{HeldFile, Why};
-pub use links::{Audience, LinkDesk, LinkEvent, LinkInfo, LinkSettings, Notify, SharedFile, SharedLink, Visitor};
+pub use links::{Audience, LinkDesk, LinkEvent, LinkInfo, LinkSettings, Notify, SharedFile, SharedLink, Visitor, LINK_UPLOADS, LINK_UPLOAD_BYTES};
 pub use log::{Line, Log, Written};
 pub use own_index::{LostChanges, WhyLost};
 pub use people::Rank;
