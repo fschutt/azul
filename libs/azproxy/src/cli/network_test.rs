@@ -898,7 +898,8 @@ fn a_network_gets_a_new_account_each_time_a_server_leaves_it() {
     let (status, out, err) = typed(&servers, &home, "move two shop");
     assert_eq!((status.unwrap(), servers.joined("two")), (exit::TRY_LATER, is_in("shop")), "the authority is away: {out}{err}");
     let second = main.here();
-    assert!(second.is_some() && second != first && main.on(&servers, "one") == second && main.on(&servers, "two").is_none(), "{out}{err}");
+    assert!(second.is_some() && second != first && main.on(&servers, "one") == second, "{out}{err}");
+    assert_eq!(main.on(&servers, "two"), first, "it stays with the old key, which is good for nothing when the account is ended");
     assert_eq!(main.open(&home), Some(Vec::new()), "the old account has to be ended");
     let shop = Account::of(&servers, &home, "shop", &["two"]);
     let _open = typed(&servers, &home, "move two main");
@@ -1210,7 +1211,9 @@ fn a_network_is_deleted_only_when_nobody_goes_by_its_list_any_more() {
     assert_eq!((failure.code.as_str(), failure.exit), ("list-damaged", exit::CONFIG), "it may name somebody");
     std::fs::write(&list, text).unwrap();
     let (out, _) = done(&servers, &home, "delete main");
-    assert!(out.starts_with("network main: deleted\n") && out.contains("--network NAME: www.example.org\n"), "{out}");
+    assert!(out.contains("network main: deleted\n") && out.contains("--network NAME: www.example.org\n"), "{out}");
+    // `one` was away when it was taken out, so nobody knows whether it has the key of an account that another computer made. The last word about it is here.
+    assert!(out.starts_with("When another computer of yours made an ACME account of main, these still know its key: one."), "{out}");
     assert!(home.network_names().is_empty() && !list.exists());
     assert_eq!(fails(&servers, &home, "delete main").code, "unknown-network");
     // One of the same name is another network, and begins anew.
@@ -1293,7 +1296,8 @@ fn a_network_with_servers_is_forgotten_after_the_person_heard_what_goes_on() {
     assert!(failure.code == "not-agreed" && failure.message.contains("azproxy network delete main --forget --yes"), "{}", failure.message);
     assert!(out.contains("three was taken out, and two did not hear of it") && out.contains("azproxy network remove three") && out.contains("let each other in: one, two\n"), "{out}");
     assert_eq!(home.network_names(), ["main"]);
-    let ((status, ..), _) = typed_by(&servers, &home, &["delete", "main", "--forget", "--yes"], false);
+    // Nor did `two` say whose account it has when `three` went, so the person says that this may stay open too.
+    let ((status, ..), _) = typed_by(&servers, &home, &["delete", "main", "--forget", "--yes", "--leave-open"], false);
     assert_eq!((status.unwrap(), home.network_names()), (exit::OK, Vec::new()));
 }
 

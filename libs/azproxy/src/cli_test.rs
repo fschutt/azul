@@ -18,6 +18,15 @@ pub(super) fn env(dir: &TempDir) -> Env {
     Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, #[cfg(feature = "install")] ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: crate::shows::Patience { soon: std::time::Duration::from_millis(40), ready: std::time::Duration::from_millis(400), pause: std::time::Duration::from_millis(5) }, cloudflare_api: None, colour: false }
 }
 
+/// The same beside a server that runs in the background ([`crate::fixtures::visited`]). The commands wait for it as long as it takes on a computer that has
+/// much else to do, and go on as soon as it is there.
+fn env_with_a_server(dir: &TempDir) -> Env {
+    let mut env = env(dir);
+    env.patience.soon = std::time::Duration::from_secs(20);
+    env.patience.ready = env.patience.soon;
+    env
+}
+
 /// Puts the servers `members` into the network `main` on the computer `home`, which has signed no list yet.
 fn in_main(home: &Home, members: &[&str]) {
     home.save_network(&azlin_sdt::network::Network { name: "main".to_string(), epoch: 0, members: members.iter().map(ToString::to_string).collect() }).unwrap();
@@ -1955,7 +1964,7 @@ fn a_deploy_that_cannot_be_what_was_asked_is_refused_before_anything_is_built_or
 #[test]
 fn a_folder_is_deployed_to_a_proxy_on_this_computer_and_each_later_version_gets_its_share() {
     let dir = TempDir::new("azproxy-cli");
-    let env = env(&dir);
+    let env = env_with_a_server(&dir);
     let (root, site) = local_proxy(&dir, &env);
     let _server = crate::fixtures::visited(&root);
     let home = Home::new(env.home.clone().unwrap());
@@ -2008,7 +2017,7 @@ fn a_folder_is_deployed_to_a_proxy_on_this_computer_and_each_later_version_gets_
 #[test]
 fn a_first_version_with_first_staged_in_azproxy_json_is_kept_back_until_a_share_is_given() {
     let dir = TempDir::new("azproxy-cli");
-    let env = env(&dir);
+    let env = env_with_a_server(&dir);
     let (root, site) = local_proxy(&dir, &env);
     let _server = crate::fixtures::visited(&root);
     with_key(&site, "deploy", "{ \"first\": \"staged\" }");
@@ -2025,7 +2034,7 @@ fn a_first_version_with_first_staged_in_azproxy_json_is_kept_back_until_a_share_
 #[test]
 fn first_staged_keeps_each_version_back_until_one_has_been_live() {
     let dir = TempDir::new("azproxy-cli");
-    let env = env(&dir);
+    let env = env_with_a_server(&dir);
     let (root, site) = local_proxy(&dir, &env);
     let _server = crate::fixtures::visited(&root);
     with_key(&site, "deploy", "{ \"first\": \"staged\" }");
@@ -2055,7 +2064,7 @@ fn first_staged_keeps_each_version_back_until_one_has_been_live() {
 #[test]
 fn the_share_of_azproxy_json_is_used_when_percent_is_not_given_and_the_flag_wins_over_it() {
     let dir = TempDir::new("azproxy-cli");
-    let env = env(&dir);
+    let env = env_with_a_server(&dir);
     let (root, site) = local_proxy(&dir, &env);
     let _server = crate::fixtures::visited(&root);
     assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
@@ -2095,7 +2104,7 @@ fn a_share_that_the_server_took_and_does_not_give_is_not_called_live() {
 #[test]
 fn a_deploy_to_a_paused_site_does_not_say_that_everybody_sees_it() {
     let dir = TempDir::new("azproxy-cli");
-    let env = env(&dir);
+    let env = env_with_a_server(&dir);
     let (root, site) = local_proxy(&dir, &env);
     let keys = Home::new(env.home.clone().unwrap()).control_keys(false).unwrap();
     crate::fixtures::in_network("main", 1, &keys.keys, &[("a", &crate::fixtures::server_at(&root))]);
@@ -2129,12 +2138,13 @@ fn a_first_deploy_without_a_control_key_sends_nothing() {
 #[test]
 fn a_rollback_that_the_server_refuses_does_not_say_that_everybody_is_back() {
     let dir = TempDir::new("azproxy-cli");
-    let env = env(&dir);
+    let env = env_with_a_server(&dir);
     let (root, site) = local_proxy(&dir, &env);
     let _server = crate::fixtures::visited(&root);
     assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
     std::fs::write(site.join("index.html"), b"<h1>two</h1>").unwrap();
-    assert_eq!(go(&env, &format!("deploy {} --root {} --percent 100", site.display(), root.display())).0, 0);
+    let (code, out, err) = go(&env, &format!("deploy {} --root {} --percent 100", site.display(), root.display()));
+    assert_eq!(code, 0, "{out}{err}");
     // In the mode auto a proxy takes no rollout record.
     assert_eq!(go(&env, &format!("site mode pages.test auto --root {}", root.display())).0, 0);
     let (code, out, err) = go(&env, &format!("rollback --site pages.test --root {}", root.display()));

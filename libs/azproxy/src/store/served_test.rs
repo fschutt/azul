@@ -511,7 +511,7 @@ fn the_app_of_a_copy_of_before_runs_only_where_its_files_are() {
     let a = bed.now();
     let mut list = crate::fixtures::no_servers("main");
     list.origin = A;
-    list.members = vec![crate::fixtures::member_of("a", &a, "203.0.113.1"), crate::serverlist::Member { id: "0".repeat(32), name: "b".to_string(), ..crate::fixtures::member_of("b", &a, "203.0.113.2") }];
+    list.members = vec![crate::fixtures::member_of("a", &a, "203.0.113.1"), crate::serverlist::Member { id: "0".repeat(32), link: crate::fixtures::link(9), ..crate::fixtures::member_of("b", &a, "203.0.113.2") }];
     perm::make_private_dir(&a.room_root().join("network")).unwrap();
     fs::write(a.room_root().join("network/main.txt"), crate::fixtures::signed_list(&list, &bed.owner)).unwrap();
     bed.goes_to(B);
