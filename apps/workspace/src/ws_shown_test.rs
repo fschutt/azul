@@ -83,7 +83,7 @@ fn an_area_with_something_in_it_is_always_listed() {
 fn a_shop_finds_updates_in_its_sidebar_when_there_are_some() {
     let mut ws = new_one(SHOP);
     assert!(!sections(&ws).contains(&"updates"));
-    ws.updates_ready = 2;
+    ws.updates_ready = Some(2);
     assert!(sections(&ws).contains(&"updates"));
 }
 

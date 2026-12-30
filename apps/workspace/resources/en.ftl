@@ -120,7 +120,6 @@ azworkspace-app-staged = { $installed } → { $available }, ready
 azworkspace-app-skipped = { $installed }, { $available } skipped
 azworkspace-app-failed = { $installed }, check failed
 azworkspace-app-retired = { $installed }, no longer updated
-azworkspace-check = Check for updates
 azworkspace-update-all = { $count ->
     [0] Update all
    *[other] Update all ({ $count })
@@ -161,7 +160,6 @@ azworkspace-source-none = No update source yet. Enter the web address the apps a
 azworkspace-source-info = The apps and their updates come from this address. {"{app}"} stands for the app (azwriter), {"{channel}"} for its channel (stable or beta). Apps from a package manager are updated by it.
 azworkspace-source-not-web = An update source is a web address that starts with https:// (or http://).
 azworkspace-source-unset = none
-azworkspace-source-unset-reason = Set an update source in the settings first.
 azworkspace-ready-no-source = Set an update source on the Updates page first: the apps are fetched from it.
 azworkspace-ready-no-key = This build cannot install apps: it has no update signing key.
 azworkspace-settings-signatures = Signature check

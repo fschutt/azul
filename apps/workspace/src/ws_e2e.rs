@@ -521,7 +521,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     // no job of a scenario has a thread: nothing runs
     let _none = ws.recount(&[]);
     ws.notice = None;
-    ws.updates_ready = 0;
+    ws.updates_ready = Some(0);
     ws.onboard = Transient::default();
     ws.groups_ui = crate::ws_groups::GroupsUi::default();
     ws.runners_ui = crate::ws_runners::RunnersUi::default();
@@ -1033,7 +1033,7 @@ fn trouble(ws: &mut Ws) {
     if let Some(mail) = ws.workspace.people.last_mut().and_then(|person| person.mail.as_mut()) {
         mail.mailbox = Mailbox::No;
     }
-    ws.updates_ready = 1;
+    ws.updates_ready = Some(1);
 }
 
 /// The first setup on `page`, with what the pages before it would have kept.
@@ -1433,11 +1433,11 @@ pub(crate) fn manager_scene(m: &mut Manager, name: &str) {
             m.apps = crate::model::sample_installed(azul_appkit::update::unix_now());
             m.sample_apps = true;
             m.notice.clear();
-            m.ws.updates_ready = crate::apps::updatable_count(m);
+            m.ws.updates_ready = crate::apps::updates_ready(m);
         }
         "install-card" | "install-open" => {
             m.apps.clear();
-            m.ws.updates_ready = 0;
+            m.ws.updates_ready = Some(0);
             // a computer that can fetch: a build without an update key offers no install, and only one with test hooks believes
             // `allow_unsigned`. The key is nobody's (the hash of three letters), so nothing can be installed with it.
             m.keys = &["1:3:cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"];

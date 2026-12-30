@@ -120,7 +120,6 @@ azworkspace-app-staged = { $installed } → { $available }, bereit
 azworkspace-app-skipped = { $installed }, { $available } übersprungen
 azworkspace-app-failed = { $installed }, Prüfung fehlgeschlagen
 azworkspace-app-retired = { $installed }, wird nicht mehr aktualisiert
-azworkspace-check = Nach Updates suchen
 azworkspace-update-all = { $count ->
     [0] Alle aktualisieren
    *[other] Alle aktualisieren ({ $count })
@@ -161,7 +160,6 @@ azworkspace-source-none = Noch keine Update-Quelle. Die Webadresse eintragen, vo
 azworkspace-source-info = Die Apps und ihre Updates kommen von dieser Adresse. {"{app}"} steht für die App (azwriter), {"{channel}"} für ihren Kanal (stable oder beta). Apps aus einem Paketmanager aktualisiert dieser.
 azworkspace-source-not-web = Eine Update-Quelle ist eine Webadresse, die mit https:// (oder http://) beginnt.
 azworkspace-source-unset = keine
-azworkspace-source-unset-reason = Zuerst in den Einstellungen eine Update-Quelle einrichten.
 azworkspace-ready-no-source = Zuerst auf der Seite „Updates“ eine Update-Quelle einrichten: Die Apps werden von dort geladen.
 azworkspace-ready-no-key = Dieser Build kann keine Apps installieren: Ihm fehlt der Signaturschlüssel für Updates.
 azworkspace-settings-signatures = Signaturprüfung

@@ -914,8 +914,8 @@ pub(crate) struct Ws {
     pub(crate) holds: bool,
     /// The last thing to tell the user, in words.
     pub(crate) notice: Option<Words>,
-    /// How many apps have an update waiting (the manager's table).
-    pub(crate) updates_ready: usize,
+    /// How many apps have an update waiting (the manager's table). `None`: not every app was looked at yet.
+    pub(crate) updates_ready: Option<usize>,
     /// The onboarding is on its pages (before the frame).
     pub(crate) onboarding_open: bool,
     /// Whether that key is being made now.
@@ -1328,7 +1328,7 @@ impl Ws {
             answers_for: None,
             holds: false,
             notice: None,
-            updates_ready: 0,
+            updates_ready: None,
             onboard: crate::ws_onboard::Transient::default(),
             groups_ui: crate::ws_groups::GroupsUi::default(),
             runners_ui: crate::ws_runners::RunnersUi::default(),
@@ -1508,7 +1508,7 @@ impl Ws {
 
     /// The lines of the looks alone, also what an alert says too or what is silenced.
     pub(crate) fn found_lines(&self) -> Vec<Line> {
-        let mut lines = ws_lines::lines(&self.workspace, self.updates_ready);
+        let mut lines = ws_lines::lines(&self.workspace, self.updates_ready.unwrap_or(0));
         lines.extend(self.recovery_line());
         lines.extend(crate::ws_versions::lines(self));
         lines.extend(crate::ws_sync::lines(self));

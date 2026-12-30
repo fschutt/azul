@@ -68,3 +68,18 @@ fn the_page_of_the_updates_leads_to_the_apps_and_the_servers() {
     }
     assert!(!has_id(&dom, "workspace-area-go"), "nothing is to be updated");
 }
+
+#[test]
+fn an_app_that_nobody_could_look_at_is_not_called_up_to_date() {
+    let mut m = manager(sample(), &[Want::Everything]);
+    assert_eq!(apps::updates_ready(&m), Some(0), "no app is installed");
+    m.apps = crate::model::sample_installed(1_800_000_000);
+    for a in &mut m.apps {
+        a.status = crate::model::Status::UpToDate;
+    }
+    assert_eq!(apps::updates_ready(&m), Some(0));
+    for status in [crate::model::Status::Unchecked, crate::model::Status::Checking, crate::model::Status::Failed("no answer".to_string())] {
+        m.apps[0].status = status;
+        assert_eq!(apps::updates_ready(&m), None);
+    }
+}
