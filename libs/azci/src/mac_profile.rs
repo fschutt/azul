@@ -10,7 +10,7 @@
 
 use std::{ffi::OsString, path::{Path, PathBuf}, process::Command};
 
-use azlin_syscalls::profile_mac::{SOCKETS, START};
+use azlin_syscalls::profile_mac::{SOCKETS, START, other_names, rule_of_another_name};
 
 pub static PROGRAM: &str = "/usr/bin/sandbox-exec";
 
@@ -67,6 +67,10 @@ static JOB: &str = r#"
   (literal "/private/etc/hosts") (literal "/private/etc/shells") (literal "/private/etc/bashrc") (literal "/private/etc/profile")
   (literal "/private/etc/zshenv") (literal "/private/etc/zprofile") (literal "/private/etc/zshrc") (literal "/private/etc/paths") (subpath "/private/etc/paths.d")
   (literal "/private/var/db/xcode_select_link") (literal "/dev/fd"))
+; the same files by the names that programs write. /etc and /var are links, and macOS asks for the path as it was written before it follows one
+(allow file-test-existence
+  (subpath "/etc/ssl") (subpath "/var/select") (literal "/etc/hosts") (literal "/etc/shells") (literal "/etc/bashrc") (literal "/etc/profile")
+  (literal "/etc/zshenv") (literal "/etc/zprofile") (literal "/etc/zshrc") (literal "/etc/paths") (subpath "/etc/paths.d") (literal "/var/db/xcode_select_link"))
 ; that the folders above these are there. What else lies in them is not told
 (allow file-read-metadata file-test-existence
   (path-ancestors (param "JOB")) (path-ancestors (param "TOOLS")) (path-ancestors "/Library/Developer/CommandLineTools")
@@ -103,6 +107,11 @@ static SERVICES: &[(&str, &str)] = &[(
 /// What no rule before it opens again.
 static LAST: &str = "(deny file-write-setugid)\n";
 
+/// The other names of the folders for temporary files.
+fn others(reach: &Reach) -> Vec<PathBuf> {
+    reach.temporary.iter().flat_map(|folder| other_names(folder, folder)).collect()
+}
+
 /// The text of the profile.
 pub fn text(reach: &Reach) -> String {
     let mut text = format!("{START}{JOB}");
@@ -112,6 +121,8 @@ pub fn text(reach: &Reach) -> String {
     // the folder of the job and the ones for its temporary files. A socket can be a file in the first
     let temporary = || (0..reach.temporary.len()).map(|number| format!("TEMPORARY{number}"));
     std::iter::once("JOB".to_string()).chain(temporary()).for_each(|name| text.push_str(&format!("(allow {OWN} (subpath (param \"{name}\")))\n")));
+    // macOS tells a program its folder for temporary files as `/var/folders/...`, which is a name of the same folder that goes through a link
+    (0..others(reach).len()).for_each(|number| text.push_str(&rule_of_another_name(&format!("OTHER{number}"))));
     text.push_str("(allow network-bind network-inbound network-outbound (subpath (param \"JOB\")))\n");
     text.push_str(SOCKETS);
     // what azci puts there between two steps
@@ -148,6 +159,7 @@ pub fn words(reach: &Reach) -> Vec<OsString> {
     named("SEEN", &reach.seen);
     named("TOOLS", &reach.tools);
     reach.temporary.iter().enumerate().for_each(|(number, folder)| named(&format!("TEMPORARY{number}"), folder));
+    others(reach).iter().enumerate().for_each(|(number, folder)| named(&format!("OTHER{number}"), folder));
     words.extend(["-p".into(), text(reach).into()]);
     words
 }
@@ -161,8 +173,11 @@ static CLEANING: &str = r#"
 (allow process-exec* file-read* file-test-existence file-map-executable (literal "/usr/bin/chflags") (literal "/bin/chmod"))
 ; that the folders above these and above the job are there
 (allow file-read-metadata file-test-existence (path-ancestors "/usr/bin/chflags") (path-ancestors "/bin/chmod") (path-ancestors (param "JOB")))
-; the names in the folder of the job, and of each file its flags, its rights and its list of rights. No bytes of a file are changed
-(allow file-read* file-test-existence file-write-flags file-write-mode file-write-acl (subpath (param "JOB")))
+; the names in the folder of the job, and of each file its flags, its rights and its list of rights. For a flag macOS asks for the right to write as a
+; whole, also when `file-write-flags` is open (15.5: "chflags deny(1) file-write*" for each file that nobody may change). So that is opened, and what
+; changes the bytes, the names and the owner of a file is closed again
+(allow file-read* file-test-existence file-write* (subpath (param "JOB")))
+(deny file-write-create file-write-data file-write-owner file-write-unlink file-write-xattr (subpath (param "JOB")))
 "#;
 
 /// The text for the programs that open the folder of a job.

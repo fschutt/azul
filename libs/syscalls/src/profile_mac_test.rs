@@ -30,6 +30,23 @@ fn the_engine_copies_a_handle_syncs_a_file_and_shares_its_memory() {
     }
 }
 
+/// macOS asks for a path as it was written before it follows a link in it.
+#[test]
+fn a_place_is_known_by_the_name_that_a_program_writes() {
+    let names = |written: &str, real: &str| other_names(Path::new(written), Path::new(real)).into_iter().map(|name| name.display().to_string()).collect::<Vec<_>>();
+    assert_eq!(names("/private/var/folders/zz/T", "/private/var/folders/zz/T"), ["/var/folders/zz/T"]);
+    assert_eq!(names("/tmp/job", "/private/tmp/job"), ["/tmp/job"]);
+    assert_eq!(names("/Users/me/jobs", "/private/tmp/jobs"), ["/Users/me/jobs", "/tmp/jobs"]);
+    assert_eq!(names("/opt/homebrew/bin/wasmer", "/opt/homebrew/Cellar/wasmer/6/bin/wasmer"), ["/opt/homebrew/bin/wasmer"]);
+    // the first is its own name, `/private/other` has no short one, and a rule for a path without its beginning is none
+    for (written, real) in [("/Users/me/jobs", "/Users/me/jobs"), ("/private/other", "/private/other"), ("jobs", "/Users/me/jobs"), ("/private", "/private"), ("/Users/you/../me/jobs", "/Users/me/jobs")] {
+        assert!(names(written, real).is_empty(), "{written}");
+    }
+    let rule = rule_of_another_name("P1");
+    assert_eq!(checked(&rule), Ok(()));
+    assert!(!rule.contains("file-read*") && !rule.contains("write"), "{rule}");
+}
+
 #[test]
 fn a_rule_without_a_name_is_found() {
     assert_eq!(open_as_a_whole("(allow process-fork)\n(allow file-read*\n  (literal \"/\"))\n(allow signal)"), ["process-fork", "signal"]);

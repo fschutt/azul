@@ -6,7 +6,7 @@ use super::*;
 fn a_name_of_a_folder_writes_no_rule() {
     let evil = PathBuf::from("/x\")) (allow default) (\"");
     let walls = Walls { run: vec!["/engine".into()], read: vec![evil.clone()], write: vec!["/run".into()], bind: vec![20_001], connect: vec![20_002] };
-    let (text, named) = profile(&walls);
+    let (text, named) = profile(&walls, &[]);
     assert!(!text.contains("allow default") && !text.contains("/engine"), "{text}");
     assert_eq!(named, [("P0".to_string(), PathBuf::from("/engine")), ("P1".to_string(), evil), ("P2".to_string(), PathBuf::from("/run"))]);
     for rule in ["(literal (param \"P0\"))", "(allow file-read* file-test-existence (subpath (param \"P1\")))", "(allow file-read* file-write* file-test-existence file-lock file-link file-clone (subpath (param \"P2\")))", "(local tcp \"localhost:20001\")", "(remote tcp \"localhost:20002\")"] {
@@ -19,7 +19,7 @@ fn a_name_of_a_folder_writes_no_rule() {
     assert!(text.contains(ENGINE), "the calls that the engine makes at its start: {text}");
     assert!(!text.contains("\"*:") && !text.contains("mach-lookup"), "{text}");
     // A program without a port has no word about sockets.
-    assert!(text.contains(SOCKETS) && !profile(&Walls { bind: Vec::new(), connect: Vec::new(), ..walls }).0.contains("socket-option"));
+    assert!(text.contains(SOCKETS) && !profile(&Walls { bind: Vec::new(), connect: Vec::new(), ..walls }, &[]).0.contains("socket-option"));
     // The folder that is written stays in its place, and the rule comes after the one that opens it.
     let (opens, stays) = ("file-clone (subpath (param \"P2\"))", "(deny file-write-unlink (literal (param \"P2\")))");
     assert!(text.find(opens).unwrap() < text.find(stays).unwrap(), "{text}");
@@ -27,6 +27,18 @@ fn a_name_of_a_folder_writes_no_rule() {
     // The last rule that fits counts.
     assert!(text.ends_with("(deny process-fork)\n(deny file-write-setugid)\n"), "{text}");
     assert_eq!(text.matches("process-exec").count(), 1, "{text}");
+}
+
+/// The engine gets `/var/azrun/...`, and `/var` is a link: macOS asks for the path as it was written before it follows one.
+#[test]
+fn a_folder_that_is_named_through_a_link_is_known_by_both_names() {
+    let of = |folder: &str| Walls { run: vec!["/usr/local/engine".into()], read: vec![format!("{folder}/version").into()], write: vec![format!("{folder}/own").into()], ..Walls::default() };
+    let (written, real) = (of("/var/azrun"), of("/private/var/azrun"));
+    let others = others(&written, &real);
+    assert_eq!(others, [PathBuf::from("/var/azrun/version"), PathBuf::from("/var/azrun/own")]);
+    let (text, named) = profile(&real, &others);
+    assert_eq!(named[3..], [("P3".to_string(), others[0].clone()), ("P4".to_string(), others[1].clone())]);
+    assert!(text.contains(&rule_of_another_name("P3")) && text.contains(&rule_of_another_name("P4")) && checked(&text) == Ok(()), "{text}");
 }
 
 /// What the app of one site could do to get the files of another one at its next start.

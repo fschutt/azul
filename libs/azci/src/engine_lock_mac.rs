@@ -9,7 +9,7 @@ use std::{
 };
 
 use azlin_beneath::{Foreign, Who};
-use azlin_syscalls::profile_mac::{ENGINE, SOCKETS, START};
+use azlin_syscalls::profile_mac::{ENGINE, SOCKETS, START, other_names, rule_of_another_name};
 
 use super::{By, Lock, Net, Reach, Refusal};
 
@@ -22,10 +22,19 @@ pub fn lock() -> Result<Lock, Refusal> {
 /// What an engine of azci reads of this Mac. Of Homebrew the libraries: an engine that somebody built for himself is linked to them, and ends before its
 /// first line without.
 static READS: &str = r#"
-(allow file-read* file-test-existence (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (subpath "/private/etc/ssl"))
+(allow file-read* file-test-existence
+  (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf") (subpath "/private/etc/ssl"))
+; the same files by the names that programs write. /etc and /var are links, and macOS asks for the path as it was written before it follows one
+(allow file-test-existence (literal "/etc/hosts") (literal "/etc/resolv.conf") (literal "/var/run/resolv.conf") (subpath "/etc/ssl"))
 (allow file-read* file-test-existence file-map-executable (subpath "/opt/homebrew/opt") (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/lib"))
 ; that the folders above these are there. What else lies in them is not told
-(allow file-read-metadata file-test-existence (path-ancestors "/private/etc/ssl") (path-ancestors "/opt/homebrew/opt"))
+(allow file-read-metadata file-test-existence (path-ancestors "/private/etc/ssl") (path-ancestors "/private/var/run/resolv.conf") (path-ancestors "/opt/homebrew/opt"))
+"#;
+
+/// The names of the internet: a question to a DNS server, and the socket of the service of macOS that answers `getaddrinfo`, by both of its names.
+static DNS: &str = r#"
+(allow network-outbound (remote udp "*:53") (literal "/private/var/run/mDNSResponder"))
+(allow file-test-existence (literal "/private/var/run/mDNSResponder") (literal "/var/run/mDNSResponder"))
 "#;
 
 /// What the engine does with a folder.
@@ -54,6 +63,8 @@ fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBu
     let mut named = vec![("PROGRAM".to_string(), real(program)?)];
     text.push_str("(allow process-exec* file-read* file-test-existence file-map-executable (literal (param \"PROGRAM\")))\n");
     text.push_str("(allow file-read-metadata file-test-existence (path-ancestors (param \"PROGRAM\")))\n");
+    // the paths by which azci and the engine ask, where they go through a link. Example: /opt/homebrew/bin/wasmer
+    let mut others = other_names(program, &named[0].1);
     let bounds = reach.bounds()?;
     // these come after all folders: the last rule that fits counts, and one of the folders can lie in another one
     let mut stay = String::new();
@@ -76,6 +87,7 @@ fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBu
             To::Write => stay.push_str(&format!("(deny file-write-unlink (literal (param \"{name}\")))\n")),
         }
         text.push_str(&format!("(allow file-read-metadata file-test-existence (path-ancestors (param \"{name}\")))\n"));
+        others.extend(other_names(path, &real));
         named.push((name, real));
         Ok(())
     };
@@ -96,7 +108,13 @@ fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBu
         // by its path as azci made it: where a link at this name leads now could be the choice of the service
         let name = format!("P{}", named.len());
         text.push_str(&format!("(allow network-outbound (literal (param \"{name}\")))\n"));
+        text.push_str(&format!("(allow file-test-existence (literal (param \"{name}\")))\n"));
         named.push((name, socket.clone()));
+    }
+    for other in others {
+        let name = format!("P{}", named.len());
+        text.push_str(&rule_of_another_name(&name));
+        named.push((name, other));
     }
     match &reach.net {
         Net::Closed => {}
@@ -104,7 +122,7 @@ fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBu
         Net::Door(door) => text.push_str(&format!("(allow network-outbound (remote tcp \"localhost:{}\"))\n", door.port())),
         Net::Ports(ports) => {
             ports.iter().for_each(|port| text.push_str(&format!("(allow network-outbound (remote tcp \"*:{port}\"))\n")));
-            text.push_str("(allow network-outbound (remote udp \"*:53\") (literal \"/private/var/run/mDNSResponder\"))\n");
+            text.push_str(DNS);
         }
     }
     text.push_str(&stay);
