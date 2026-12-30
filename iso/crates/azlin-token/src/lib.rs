@@ -77,7 +77,7 @@ use azlin_proto::units::{UnixSecs, WorkerClock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// Every table of the set: the five schema files in one script (`azlin_proto::schema::all()`), the schema of the ONE
+/// Every table of the set: all schema files in one script (`azlin_proto::schema::all()`), the schema of the ONE
 /// physical database that holds all of it until the physical split (ARCH29 9.12.4).
 pub const SCHEMA_SQL: &str = azlin_proto::schema::all();
 
@@ -2062,12 +2062,12 @@ impl<H: HttpPost> Service<H> {
     }
 
     pub async fn ensure_schema(&self) -> Result<(), String> {
-        // each database its own file (the tables of its own and the common ones, `azlin_proto::schema::sql`)
+        // each database what lies at its address: its own tables and the common ones, and for `ctl` those of the four databases
+        // beside it as well
         for h in self.dbs.all() {
-            let Some(sql) = azlin_proto::schema::sql(h.db()) else {
-                continue;
-            };
-            h.apply_schema(sql).await.map_err(|e| e.to_string())?;
+            h.apply_schema(azlin_proto::schema::at_address(h.db()))
+                .await
+                .map_err(|e| e.to_string())?;
         }
         // the plaintext handoff from before CLAIM CONTRACT v1 goes (payments::migrate_handoff)
         if payments::migrate_handoff(&self.dbs.biz)
