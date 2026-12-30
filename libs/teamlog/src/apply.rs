@@ -783,6 +783,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
                 removed_at: None,
                 out_from: None,
                 out_at: None,
+                locked_at: None,
                 log_seq: seq,
             };
             state.members.insert(*member, row.clone());
@@ -1277,7 +1278,16 @@ fn device_remove(
     if hit.is_empty() {
         return None;
     }
-    let mut registry = Vec::with_capacity(hit.len().saturating_mul(2));
+    let mut registry = Vec::with_capacity(hit.len().saturating_mul(2).saturating_add(1));
+    match which {
+        Which::One { .. } => {}
+        Which::AllBut { member, .. } | Which::All { member } => {
+            let found = state.members.get_mut(member)?;
+            found.locked_at = Some(mark.stamp);
+            found.log_seq = mark.seq;
+            registry.push(RegistryDelta::Member(found.clone()));
+        }
+    }
     for id in &hit {
         take_device_out(state, id, wipe, mark, &mut registry);
     }
