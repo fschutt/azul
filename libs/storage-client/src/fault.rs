@@ -194,8 +194,9 @@ pub enum NotDone {
     NoRightAnyMore,
     /// The storage cannot do it now. Nothing was done. `after` is the time that it asked for.
     Later { why: Refusal, after: Duration },
-    /// A question that only reads got no answer, also after every repeat that is allowed. Nothing was
-    /// done, and the same call can be made again at any time.
+    /// A question that only reads got no answer, also after every repeat that is allowed. The storage is
+    /// as it was, and the same call can be made again at any time. A server may still have counted the
+    /// question, for example as a download of a link that allows ten of them.
     NoAnswer(Lost),
     /// A write left this device and no answer came, also after every repeat that is allowed. It may
     /// have been done. The journal and the next look at the head find out.
