@@ -1,0 +1,17 @@
+# row: N304
+# why: the storage comes back from a copy, and a device hears that a file is lost whose pieces come in an hour
+# killers: azinit:s3d::native::object_restore::tests::a_file_that_is_still_on_its_way_is_not_lost
+# replay: iso/scripts/mutants.sh --patch iso/mutants/lost-while-it-comes-back.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/allowed/objects.rs
++++ b/iso/crates/azinit/src/s3d/native/allowed/objects.rs
+@@ -353,8 +353,8 @@
+         match self.inner.free.store.health(&object).await {
+             // while a storage comes back from a copy, the pieces that nobody has now can still come
+             Ok(ObjectHealth::Lost) => match self.comes_back().await {
+-                Ok(ComesBack::Whole) => ObjectHealth::Lost,
+-                Ok(ComesBack::StillComing) | Err(_) => not_now,
++                Ok(ComesBack::Whole | ComesBack::StillComing) => ObjectHealth::Lost,
++                Err(_) => not_now,
+             },
+             Ok(health) => health,
+             Err(why) => {

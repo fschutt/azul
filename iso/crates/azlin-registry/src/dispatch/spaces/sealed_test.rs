@@ -1,8 +1,7 @@
 //! What real envelopes say on their outside, and whether their signature holds.
 
 use azlin_keys::seam::SeededEntropy;
-use azlin_keys::strong::{wrap, Signer, StrongKeys, Target};
-use azlin_keys::KeyBundle;
+use azlin_keys::strong::{wrap, KeyBundle, Signer, StrongKeys, Target};
 use azlin_regbase::StrongColumns;
 use azlin_seams::SpaceId;
 use azlin_spaces::HistoryMode;

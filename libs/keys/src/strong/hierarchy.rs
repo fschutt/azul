@@ -9,9 +9,8 @@ use azul_crypto::kem::{kem_keygen, KemPublic, KemSecret};
 use azul_crypto::policy::Policy;
 use azul_crypto::SuiteId;
 
-use super::{unseal, wrap, Ctx, EntropyRng, Holds, Signer, StrongEnvelope, StrongError, Target};
+use super::{unseal, wrap, Ctx, EntropyRng, Holds, KeyError, Signer, StrongEnvelope, StrongError, Target};
 use crate::ids::{Epoch, GroupId, KeyId};
-use crate::member::KeyError;
 use crate::seam::Entropy;
 
 /// What an envelope with key `epoch` of `group` says about itself. `named` is the public half that the team log

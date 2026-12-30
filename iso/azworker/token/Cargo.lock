@@ -198,7 +198,6 @@ dependencies = [
 name = "azlin-keys"
 version = "0.1.0"
 dependencies = [
- "azlin-cbor",
  "azlin-crypto",
  "subtle",
  "zeroize",

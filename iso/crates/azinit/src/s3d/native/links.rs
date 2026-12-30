@@ -23,13 +23,15 @@ use azlin_registry::dispatch::links::list::{by_owner, list};
 use azlin_registry::dispatch::links::{
     Body as Sent, End, LinksCmd, LinksReply, Make, NoLink, Update,
 };
+use azlin_registry::dispatch::sync::NoSync;
 use azlin_registry::dispatch::{Answer as Said, Command, Entry, Order as _};
+use azlin_registry::error::ApplyError;
 use azlin_registry::said::{Fits, Said as Written};
 use azlin_registry::sync_rows::{ObjectAt, ObjectSeen};
-use azlin_registry::error::ApplyError;
 use azlin_registry::{ApplyCtx, StoreError};
 use azlin_wire::bad::Bad;
 use azlin_wire::frame::frame;
+use azlin_wire::head::Header as _;
 use azlin_wire::ids::{LinkRevision, ObjectName};
 use azlin_wire::limits::LOGIN_PROOF;
 use azlin_wire::question::Answer;
@@ -132,6 +134,8 @@ impl From<NoLink> for Refused {
             NoLink::NoSuchRequest => Refused::Missing(Missing::Request),
             // whoever knows the files names them ([`gone`])
             NoLink::NoSuchObject => Refused::NotNow,
+            // the storage was lost and comes back out of its copy: the file is not here yet, and nobody says that it is gone
+            NoLink::ObjectOnItsWay => NoSync::OnTheWay.into(),
             NoLink::NotAllowed => Refused::OutOfScope,
             NoLink::Archived => Refused::Forbidden(WhyForbidden::ReadOnly),
             NoLink::ChangedSince { changed } => match LinkRevision::new(changed) {

@@ -211,12 +211,18 @@ fn an_order_counts_under_the_next_map_key_too() {
         let again = sign_again(&ctl, &trust, &next).await.expect("signed");
         assert_eq!(again.signed.len(), 1, "{again:?}");
         assert!(again.signed[0].contains("azctl account close"), "{again:?}");
-        assert!(again.left.is_empty(), "{again:?}");
+        // the person hears of the two rows that are no orders of his
+        assert_eq!(again.left.len(), 2, "{again:?}");
+        assert!(again.left[0].contains("row 2"), "{again:?}");
+        assert!(again.left[0].contains("azctl account unban"), "{again:?}");
+        assert!(again.left[1].contains("row 4"), "{again:?}");
         assert_eq!(counting(&trust, texts().await), [1, 3]);
         let closed = AccountOrder::parse(&texts().await[0]).expect("an order");
         assert_eq!(closed.claims().day, day_of(NOON).unwrap(), "the day stays");
         let twice = sign_again(&ctl, &trust, &next).await;
-        assert_eq!(twice.expect("a second run"), OrdersAgain::default());
+        let twice = twice.expect("a second run");
+        assert!(twice.signed.is_empty(), "{twice:?}");
+        assert_eq!(twice.left, again.left);
 
         // key 0 was stolen, and its thief can write into the table. Key 1 is replaced a year later: his order stays without effect
         put(&ctl, 9, &order(9, Does::Reopen, &old)).await;
@@ -224,10 +230,58 @@ fn an_order_counts_under_the_next_map_key_too() {
         let rows = [&rows[..], &[fixture::vouched(&third, now() - 3_600)]].concat();
         let trust = key_trust(Some(&fixture::issuer()), &[], &rows);
         let again = sign_again(&ctl, &trust, &third).await.expect("signed");
-        assert_eq!((again.signed.len(), again.left.len()), (2, 1), "{again:?}");
+        assert_eq!((again.signed.len(), again.left.len()), (2, 3), "{again:?}");
         assert!(again.left[0].contains("map key 0"), "{again:?}");
         assert!(!counting(&trust, texts().await).contains(&9));
     });
+}
+
+/// RED when a ban is gone after the next change of the map key because somebody has changed one letter in it, and nobody hears of it.
+#[test]
+fn an_order_that_somebody_has_changed_is_named() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_a_published_epoch(dir.path(), |ctl, _| async move {
+        let key = fixture::map_key(0);
+        let rows = [fixture::vouched(&key, now() - DAY)];
+        let trust = key_trust(Some(&fixture::issuer()), &[], &rows);
+        let said = Said {
+            account: anna(),
+            number: NonZeroU64::new(1).unwrap(),
+            day: day_of(NOON).unwrap(),
+            does: Does::Close,
+        };
+        let text = AccountOrder::issue(said, &key).expect("signed").to_text();
+        let changed = text.replace("number=1", "number=2");
+        assert_ne!(changed, text, "the text has the number in it");
+        // this key has signed it, and the row still does not go by as "signed already"
+        put(&ctl, 2, &changed).await;
+        let again = sign_again(&ctl, &trust, &key).await.expect("an answer");
+        assert!(again.signed.is_empty(), "{again:?}");
+        assert_eq!(again.left.len(), 1, "{again:?}");
+        assert!(again.left[0].contains("azctl account close"), "{again:?}");
+        assert!(again.left[0].contains(ANNA), "{again:?}");
+    });
+}
+
+/// Whoever fills the table with rows chooses no word that the person reads.
+#[test]
+fn many_strange_rows_take_a_few_lines() {
+    let strange = |account: Option<AccountId>| NoOrder {
+        account,
+        number: 7,
+        says: None,
+    };
+    let mut rows: Vec<NoOrder> = (0..500).map(|_| strange(Some(anna()))).collect();
+    rows.push(strange(None));
+    let lines = say_no_orders(&rows);
+    assert_eq!(lines.len(), NAMED + 1);
+    assert!(
+        lines[NAMED].starts_with("481 more rows"),
+        "{:?}",
+        lines[NAMED]
+    );
+    assert!(say_no_orders(&[]).is_empty());
+    assert_eq!(say_no_orders(&[strange(None)]).len(), 1);
 }
 
 #[test]

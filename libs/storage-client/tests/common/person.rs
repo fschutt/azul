@@ -173,7 +173,7 @@ impl Person {
             let last = self.renewals.fetch_max(*attempt, Ordering::SeqCst);
             let answer = if *attempt > last {
                 let new = self.next_credential();
-                RefreshAnswerWire::granted(new, Vec::new(), Vec::new())
+                RefreshAnswerWire::granted(new, None, Vec::new())
             } else {
                 RefreshAnswerWire::NotTheNewest { attempt: last }
             };

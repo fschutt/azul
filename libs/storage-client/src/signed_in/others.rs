@@ -17,6 +17,7 @@ use std::{
 };
 
 use azlin_chain::{DocumentVerifier, GroupTime, HeadPin, Restores, Running, Signed, TeamHead};
+use azlin_contract::native::Status;
 use azlin_guest_proof::{Account, Head, Keys, NoProof, WhoIsWrong};
 use azlin_regbase::document_verifier;
 use azlin_seams::{AccountId, Hash48, SpaceId, Stamp};
@@ -222,9 +223,27 @@ impl Round {
         Ok(heard)
     }
 
-    /// Why the list cannot be read further, once everything was asked. `not_read` says it when each server has answered.
-    pub(super) fn stuck(self, not_read: NotRead) -> NotRead {
-        self.silent.map_or(not_read, NotRead::Asked)
+    /// Why the list cannot be read further, once everything was asked. `why` is what the rules say. An alarm stays one, also
+    /// when a server has not answered: otherwise it could keep the alarm back with its silence.
+    pub(super) fn stuck(self, list: List, why: BadList) -> NotRead {
+        match self.silent {
+            Some(silent) if !why.is_alarm() => NotRead::Asked(silent),
+            Some(_) | None => NotRead::List { list, why },
+        }
+    }
+
+    /// Whether everybody was asked about whom this device may ask. Somebody who is not shown is no error: the servers know him
+    /// no more, or he was never there. A refusal of this device itself is one, because then it has to get a new credential
+    /// and ask once more.
+    ///
+    /// # Errors
+    ///
+    /// That refusal.
+    pub(super) fn end(self) -> Result<(), NotRead> {
+        match self.silent {
+            Some(why) if refuses_whoever_asks(&why) => Err(NotRead::Asked(why)),
+            Some(_) | None => Ok(()),
+        }
     }
 
     async fn one(
@@ -241,7 +260,9 @@ impl Round {
                 Ok(answer) => answer,
                 // The servers know nobody like that in this space, or this device cannot check what they have signed.
                 Err(why @ (NotDone::Refused(_) | NotDone::NoWord(_))) => {
-                    self.silent = Some(why);
+                    if !self.silent.as_ref().is_some_and(refuses_whoever_asks) {
+                        self.silent = Some(why);
+                    }
                     return Ok(());
                 }
                 Err(why) => return Err(why.into()),
@@ -266,6 +287,26 @@ impl Round {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether the servers refused because of who asks, and not because of the one whom the question is about.
+fn refuses_whoever_asks(why: &NotDone) -> bool {
+    match why {
+        NotDone::Refused(why) => matches!(
+            why.to_ask_next().status(),
+            Status::Revoked | Status::Forbidden | Status::Locked
+        ),
+        NotDone::NoRightAnyMore => true,
+        NotDone::NoNode(_)
+        | NotDone::Later { .. }
+        | NotDone::NoAnswer(_)
+        | NotDone::Unknown(_)
+        | NotDone::Map(_)
+        | NotDone::NoMapYet
+        | NotDone::NoWord(_)
+        | NotDone::Stopped
+        | NotDone::Disk(_) => false,
     }
 }
 

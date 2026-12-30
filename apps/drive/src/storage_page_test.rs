@@ -257,3 +257,18 @@ fn the_paper_is_printed_line_by_line() {
     assert!(rows.iter().all(|row| row.chars().count() <= crate::paper::ONE_ROW_MAX), "{rows:?}");
     assert_eq!(rows.concat(), text.replace('\n', ""));
 }
+
+/// First the other computer reads the squares of this one, and then this one reads the line of the other. The camera is off on every other page.
+#[test]
+fn the_camera_is_on_only_while_the_line_is_asked_for() {
+    let mut page = connected(&storage('5'), Found::Nothing);
+    press(&mut page, StorageEvent::Camera);
+    assert!(matches!(page.lens, Lens::Off));
+    page.done(StorageDone::Shown(shown()));
+    assert!(press(&mut page, StorageEvent::Camera).is_none());
+    assert!(matches!(page.lens, Lens::On(_)));
+    press(&mut page, StorageEvent::Line(storage('5')));
+    assert!(matches!(page.lens, Lens::On(_)), "typing does not turn it off");
+    press(&mut page, StorageEvent::Back);
+    assert!(matches!((&page.then, &page.lens), (Then::Ask, Lens::Off)));
+}

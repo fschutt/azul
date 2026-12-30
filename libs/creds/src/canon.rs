@@ -31,7 +31,9 @@
 use core::fmt;
 
 use azlin_cbor::{encode, IntMap, IntMapBuilder, Limits, Value};
-use azlin_regbase::{signing_input, Domain, LeaderTime, Place, SignatureSet, SignerId, Written};
+use azlin_regbase::{
+    signing_input, DayStart, Domain, LeaderTime, Place, SignatureSet, SignerId, Written,
+};
 
 use crate::error::{CanonicalError, WireError};
 use crate::order::SignFor;
@@ -194,6 +196,12 @@ pub(crate) fn read_u32(map: &mut IntMap<'_>, key: u64) -> Result<u32, WireError>
 /// A required leader stamp (whole seconds).
 pub(crate) fn read_time(map: &mut IntMap<'_>, key: u64) -> Result<LeaderTime, WireError> {
     Ok(LeaderTime::from_secs(map.req_u64(key)?))
+}
+
+/// The day that begins at this second, which stood under `key`. Any other second of a day would say more than
+/// the day.
+pub(crate) fn day_of(secs: u64, key: u64) -> Result<DayStart, WireError> {
+    DayStart::from_start(LeaderTime::from_secs(secs)).ok_or(WireError::OutOfRange(key))
 }
 
 /// The end of the reading of a paper: a key that nobody asked for is refused. A paper is read by a newer

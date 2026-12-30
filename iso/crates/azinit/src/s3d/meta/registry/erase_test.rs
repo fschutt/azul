@@ -7,7 +7,8 @@ use azlin_erasure::{Erasing, OncePart, Stage, Table, Went};
 use azlin_proto::raft::{ChunkRef, ObjectMeta};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{
-    AccountKind, AccountRole, DropId, LeaderTime, RepositoryName, RequestId, SmallText, UserGroupId,
+    AccountKind, AccountRole, DayStart, DeviceId, DropId, LeaderTime, MemberId, RepositoryName,
+    RequestId, SmallText, UserGroupId,
 };
 use azlin_registry::dispatch::team_log::RecentTeams;
 use azlin_registry::entries::{EntryRow, LogMark};
