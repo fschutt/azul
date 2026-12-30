@@ -6,6 +6,7 @@
 //! link.key                          the key with which it says to the other servers of a network who it is (mode 0600)
 //! connections.txt                   the connections that are open, as the listeners last counted them
 //! memory.txt                        live proxy-wide memory pool status, written every five seconds
+//! now -> networks/<id>.<n>          the folder of the network that the server is in ([`rooms`]); everything below lies in it
 //! sites/<host>/                     one site: everything below is the folder of one site, named by its host
 //!   place.txt                       which link or object to follow (`follow` and `connect` write it)
 //!   drive.json                      how to sign in to the drive (mode 0600; `connect` writes it)
@@ -55,9 +56,12 @@ pub const MAX_TEXT_BYTES: u64 = 64 * 1024;
 /// The state folder of one proxy.
 #[derive(Clone, Debug)]
 pub struct Store {
+    /// The folder of the server, with its keys ([`rooms::Base`]).
+    base: PathBuf,
+    /// The folder of the network that the server is in, with the sites ([`rooms::NetworkRoom`]).
+    room: PathBuf,
+    /// The folder of this store: the one of a site, or the one of the network.
     root: PathBuf,
-    /// The folder of the proxy's key: the folder of the proxy itself, for the store of a site too.
-    keys: PathBuf,
 }
 
 /// How old a half-decoded folder must be before a pruning removes it: a decode that is still running in another
@@ -132,13 +136,13 @@ impl Store {
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Store {
         let root = root.into();
-        Store { keys: root.clone(), root }
+        Store { base: root.clone(), room: root.clone(), root }
     }
 
     /// The folder that holds the sites.
     #[must_use]
     pub fn sites_dir(&self) -> PathBuf {
-        self.keys.join("sites")
+        self.room.join("sites")
     }
 
     /// The store of one site of this proxy, with the key of the proxy. The folder is not made; see [`Store::ensure_site`].
@@ -150,7 +154,7 @@ impl Store {
         if !valid_site_name(host) {
             return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
         }
-        Ok(Store { root: self.sites_dir().join(host), keys: self.keys.clone() })
+        Ok(Store { root: self.sites_dir().join(host), base: self.base.clone(), room: self.room.clone() })
     }
 
     /// Makes the folders of one site, and the folder of the sites.
@@ -176,7 +180,7 @@ impl Store {
     /// The name of this store's site: the last part of its folder, when it is the folder of a site.
     #[must_use]
     pub fn site_name(&self) -> Option<String> {
-        (self.root != self.keys && self.root.parent() == Some(self.sites_dir().as_path())).then(|| self.root.file_name().map(|name| name.to_string_lossy().to_string())).flatten()
+        (self.root != self.room && self.root.parent() == Some(self.sites_dir().as_path())).then(|| self.root.file_name().map(|name| name.to_string_lossy().to_string())).flatten()
     }
 
     #[must_use]
@@ -184,21 +188,42 @@ impl Store {
         &self.root
     }
 
-    /// The folder of the proxy itself (its key, its secrets, the socket of its runner): the same for the store of the proxy and for the
-    /// store of each of its sites, whose own folder is [`Store::root`].
+    /// The folder of the network that the server is in: the same for the store of the proxy and for the store of each of its sites, whose own folder is
+    /// [`Store::root`].
     #[must_use]
     pub fn proxy_root(&self) -> &Path {
-        &self.keys
+        &self.room
+    }
+
+    /// The folder of the server itself, which stays when it goes to another network: its keys, the key of the owner, the socket of its runner.
+    #[must_use]
+    pub fn base_root(&self) -> &Path {
+        &self.base
+    }
+
+    /// The store of the proxy that this one belongs to.
+    #[must_use]
+    pub fn proxy(&self) -> Store {
+        Store { root: self.room.clone(), ..self.clone() }
+    }
+
+    /// The name of the socket `what` of the site `host`. The sockets of all networks lie in one folder, since a path of a socket has at most 107 bytes, so the
+    /// digest takes the folder of the network in: an old copy of a site and the new one do not meet on one socket.
+    fn socket(&self, what: &[u8], host: &str) -> PathBuf {
+        let room = if self.room == self.base { None } else { self.room.file_name() };
+        let room = room.map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+        let name = azlin_sdt::text::hex(&azul_crypto::hash::sha256_parts(&[what, room.as_bytes(), b"\0", host.as_bytes()])[..8]);
+        self.base.join("relay").join(format!("{name}.sock"))
     }
 
     #[must_use]
     pub fn bridge_key_file(&self) -> PathBuf {
-        self.keys.join("bridge.key")
+        self.base.join("bridge.key")
     }
 
     #[must_use]
     pub fn link_key_file(&self) -> PathBuf {
-        self.keys.join("link.key")
+        self.base.join("link.key")
     }
 
     #[must_use]
@@ -248,12 +273,11 @@ impl Store {
         self.state_dir().join("access.txt")
     }
 
-    /// The socket on which the relay of a site takes the connections of its app: `<proxy_root>/relay/<digest of the host>.sock`. A path
+    /// The socket on which the relay of a site takes the connections of its app: `relay/<digest>.sock` in the folder of the server. A path
     /// of a socket has at most 107 bytes and a host can have 253, so the name is of one length.
     #[must_use]
     pub fn relay_socket(&self, host: &str) -> PathBuf {
-        let name = azlin_sdt::text::hex(&azul_crypto::hash::sha256_parts(&[b"azl-relay-socket\0", host.as_bytes()])[..8]);
-        self.keys.join("relay").join(format!("{name}.sock"))
+        self.socket(b"azl-relay-socket\0", host)
     }
 
     /// How the server functions of the site stand ([`crate::service_state`]).
@@ -271,22 +295,19 @@ impl Store {
     /// The socket through which the functions of a site reach the hosts of their lists, beside [`Store::relay_socket`].
     #[must_use]
     pub fn reach_socket(&self, host: &str) -> PathBuf {
-        let name = azlin_sdt::text::hex(&azul_crypto::hash::sha256_parts(&[b"azl-reach-socket\0", host.as_bytes()])[..8]);
-        self.keys.join("relay").join(format!("{name}.sock"))
+        self.socket(b"azl-reach-socket\0", host)
     }
 
     /// The socket through which the app of a site sends its mails ([`crate::outside::smtp`]), beside [`Store::relay_socket`].
     #[must_use]
     pub fn mail_socket(&self, host: &str) -> PathBuf {
-        let name = azlin_sdt::text::hex(&azul_crypto::hash::sha256_parts(&[b"azl-mail-socket\0", host.as_bytes()])[..8]);
-        self.keys.join("relay").join(format!("{name}.sock"))
+        self.socket(b"azl-mail-socket\0", host)
     }
 
     /// The socket through which the app of a site reaches the hosts of its list ([`crate::outside::hosts`]), beside [`Store::relay_socket`].
     #[must_use]
     pub fn hosts_socket(&self, host: &str) -> PathBuf {
-        let name = azlin_sdt::text::hex(&azul_crypto::hash::sha256_parts(&[b"azl-hosts-socket\0", host.as_bytes()])[..8]);
-        self.keys.join("relay").join(format!("{name}.sock"))
+        self.socket(b"azl-hosts-socket\0", host)
     }
 
     /// The hosts that each version of the site reaches now, and the log of the ones that were refused.
@@ -336,7 +357,7 @@ impl Store {
     /// The folder of the accounts at the certificate authorities (ACME), one for the whole proxy: `<proxy>/acme/`.
     #[must_use]
     pub fn acme_dir(&self) -> PathBuf {
-        self.keys.join("acme")
+        self.room.join("acme")
     }
 
     /// The key of an account (an ES256 key as PKCS#8 PEM, mode 0600) that the owner's computer wrote to every server of a network.
@@ -406,13 +427,13 @@ impl Store {
     /// a site too.
     #[must_use]
     pub fn connections_file(&self) -> PathBuf {
-        self.keys.join(CONNECTIONS_FILE)
+        self.base.join(CONNECTIONS_FILE)
     }
 
     /// Live memory pool status written beside `connections.txt` in the folder of the proxy.
     #[must_use]
     pub fn memory_file(&self) -> PathBuf {
-        self.keys.join(MEMORY_FILE)
+        self.base.join(MEMORY_FILE)
     }
 
     #[must_use]
@@ -788,6 +809,8 @@ fn list_of(names: &[String]) -> String {
         format!(" (it has: {})", names.join(", "))
     }
 }
+
+pub mod rooms;
 
 #[cfg(test)]
 #[path = "store_test.rs"]
