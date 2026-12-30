@@ -169,7 +169,7 @@ impl SampleMail {
                 let SampleMail(new) = SampleMail::running(*version, &domain.to_string());
                 let new = new.into_inner().unwrap_or_else(PoisonError::into_inner).stand;
                 let certificate = if stand.program == Program::None { Seen::Known(Certificate::Own) } else { stand.certificate.clone() };
-                *stand = Stand { brought: stand.brought.clone(), upgrade: stand.upgrade.clone(), old_data: stand.old_data, certificate, ..new };
+                *stand = Stand { brought: stand.brought.clone(), upgrade: stand.upgrade.clone(), old_data: stand.old_data.clone(), certificate, ..new };
                 Done::SetUp(stand.clone())
             }
             Order::Upgrade { to } => match (stand.program, &stand.brought) {
