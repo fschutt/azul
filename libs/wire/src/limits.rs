@@ -71,7 +71,7 @@ pub const DOCUMENT_MOST: u32 = 24 * KIB;
 pub const DEVICE_KEYS_MOST: u32 = 8 * KIB;
 /// The name of a device, sealed to its owner. The sealing alone has about 1.2 KB in suite 3.
 pub const LABEL_MOST: u32 = 4 * KIB;
-/// The pieces of evidence for one new device (`azlin_enroll::MAX_EVIDENCE`), and the most bytes of one.
+/// The pieces of evidence for one new device, and the most bytes of one.
 pub const EVIDENCE_PIECES_MOST: u32 = 8;
 pub const EVIDENCE_MOST: u32 = 24 * KIB;
 /// A token of Apple's or Google's push service, sealed to the push relay.

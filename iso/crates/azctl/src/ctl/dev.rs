@@ -1644,6 +1644,9 @@ async fn first_map(
         servers,
     )?;
     super::map::set_sign_up(&mut m, SignUp::Free(FREE_ACCOUNT))?;
+    // the metadata group takes no map without one, and then nobody opens an account
+    let from = m.created_at;
+    super::payments_key::name_first(&mut m, DEV_ENV, from)?;
     // no named voters: every server of the map votes, so the servers `dev node add` adds later
     // join the metadata group when a map lists them
     let signed = key
