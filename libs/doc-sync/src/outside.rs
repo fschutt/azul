@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// The members of a document without a log: it has no lines to ask about.
-struct Nobody;
+pub(crate) struct Nobody;
 
 impl Rights for Nobody {
     fn latest(&self) -> u64 {

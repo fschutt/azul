@@ -5,10 +5,11 @@ use std::sync::Arc;
 use crate::{
     merge3,
     op::{Kind, Owner, Place, Value},
+    outside::Nobody,
     session::Pace,
     sim::{body, person, slides, tick, Rng, World},
     state::{Role, ITEMS_ALL, LIVE},
-    Attrs, Node, Nobody, Refused, Replica, Unsent,
+    Attrs, Node, Refused, Replica, Unsent,
 };
 
 /// One world: `steps` random things happen to `people`, then everything calms down and is compared.
