@@ -1,63 +1,25 @@
 use super::*;
+use crate::server_orders::drive::{Base64, Cluster, Number, Root, StorageText};
 
-const KEY_ID: &str = "0123456789abcdef0123456789abcdef";
-const PUBLIC: &str = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=";
-
-fn record() -> String {
-    format!(r#"{{"suite":5,"key_id":"{KEY_ID}","public":"{PUBLIC}"}}"#)
-}
-
-fn storage() -> StorageAnswer {
-    StorageAnswer { skipped: false, server: "storage.example.org".to_string(), drive: "team-drive".to_string() }
+fn copy() -> Drive {
+    Drive {
+        storage: StorageText::try_from("azlin://203.0.113.7:12611/ab?map=cd".to_string()).unwrap(),
+        cluster: Cluster::try_from("eu1".to_string()).unwrap(),
+        root: Root::try_from("cd".repeat(48)).unwrap(),
+        space: Number::try_from("2".repeat(32)).unwrap(),
+        request: Number::try_from("0123456789abcdef0123456789abcdef".to_string()).unwrap(),
+        seal_to: Base64::try_from("QUJD".to_string()).unwrap(),
+    }
 }
 
 fn complete() -> DriveSetup {
-    DriveSetup { bucket: "mail-drops".to_string(), region: "auto".to_string(), drop: parse_drop_key(&record(), "").ok(), folder: String::new(), upload: None, mail_told: String::new() }
+    DriveSetup { copy: Some(copy()), ..DriveSetup::default() }
 }
 
 #[test]
-fn a_record_and_the_text_of_the_drop_file_both_give_the_key() {
-    let key = parse_drop_key(&record(), "d_1234").expect("the record");
-    assert_eq!((key.suite, key.key_id.as_str(), key.public.as_str()), (5, KEY_ID, PUBLIC));
-    let file = format!(r#"{{"version":1,"drive":"team-drive","drop":{}}}"#, record());
-    assert_eq!(parse_drop_key(&file, " team-drive ").expect("the file"), key);
-    // the record of another drive: nobody of this one could open the copies
-    assert_eq!(parse_drop_key(&file, "d_1234").unwrap_err().get("why"), Some("other-drive"));
-    assert_eq!(parse_drop_key(&format!("\n  {}  \n", record()), "d_1234").expect("with blanks"), key);
-}
-
-#[test]
-fn a_text_that_is_no_drop_key_is_refused_with_its_reason() {
-    let why = |text: &str| parse_drop_key(text, "d_1234").expect_err("refused").args.iter().find(|(name, _)| name == "why").map(|(_, value)| value.clone());
-    assert_eq!(why("   "), Some("empty".to_string()));
-    assert_eq!(why("hello"), Some("not-json".to_string()));
-    assert_eq!(why(r#"{"suite":5}"#), Some("no-key".to_string()));
-    assert_eq!(why(&"x".repeat(MAX_DROP_TEXT_BYTES + 1)), Some("too-big".to_string()));
-}
-
-#[test]
-fn a_key_with_a_wrong_id_or_a_public_part_that_is_no_base64_is_refused_with_its_field() {
-    let field = |text: String| parse_drop_key(&text, "d_1234").expect_err("refused").args.iter().find(|(name, _)| name == "field").map(|(_, value)| value.clone());
-    assert_eq!(field(format!(r#"{{"suite":5,"key_id":"abc","public":"{PUBLIC}"}}"#)), Some("drop.key_id".to_string()));
-    assert_eq!(field(format!(r#"{{"suite":5,"key_id":"{KEY_ID}","public":"not base64 !"}}"#)), Some("drop.public".to_string()));
-}
-
-#[test]
-fn a_complete_setup_says_where_the_drive_is() {
-    let drive = complete().drive(&storage()).expect("the drive");
-    assert_eq!((drive.name.as_str(), drive.endpoint.as_str(), drive.region.as_str(), drive.bucket.as_str()), ("team-drive", "https://storage.example.org", "auto", "mail-drops"));
-    assert_eq!((drive.seal_to.suite, drive.seal_to.key_id.as_str(), drive.seal_to.public.as_str()), (5, KEY_ID, PUBLIC));
-}
-
-#[test]
-fn what_is_missing_is_named_before_anything_is_written() {
-    let key = |setup: &DriveSetup, storage: &StorageAnswer| setup.drive(storage).expect_err("refused").key;
-    assert_eq!(key(&complete(), &StorageAnswer::default()), "azworkspace-drive-needs-storage");
-    assert_eq!(key(&complete(), &StorageAnswer { skipped: true, ..storage() }), "azworkspace-drive-needs-storage");
-    assert_eq!(key(&complete(), &StorageAnswer { server: String::new(), ..storage() }), "azworkspace-drive-needs-storage");
-    assert_eq!(key(&DriveSetup { drop: None, ..complete() }, &storage()), "azworkspace-drive-needs-key");
-    let bad_bucket = DriveSetup { bucket: "no spaces here".to_string(), ..complete() }.drive(&storage()).expect_err("refused");
-    assert_eq!((bad_bucket.key.as_str(), bad_bucket.args.iter().any(|(_, v)| v == "bucket")), ("azworkspace-drive-link-bad", true));
+fn a_complete_setup_says_where_the_copies_go() {
+    assert_eq!(complete().drive(), Ok(copy()));
+    assert_eq!(DriveSetup { bucket: "mail-drops".to_string(), ..DriveSetup::default() }.drive().expect_err("no line").key, "azworkspace-drive-needs-line");
 }
 
 #[test]
@@ -76,17 +38,18 @@ fn a_setup_knows_when_it_is_empty_and_when_it_is_complete() {
     assert!(DriveSetup::default().is_empty() && !DriveSetup::default().is_complete());
     let setup = complete();
     assert!(setup.is_complete() && !setup.is_empty());
-    assert_eq!(setup.key_short().as_deref(), Some("01234567"));
-    assert!(!DriveSetup { region: String::new(), ..complete() }.is_complete());
-    assert_eq!(DriveSetup::default().key_short(), None);
+    assert_eq!(setup.request_short().as_deref(), Some("01234567"));
+    let before = DriveSetup { bucket: "mail-drops".to_string(), region: "auto".to_string(), ..DriveSetup::default() };
+    assert!(!before.is_empty() && !before.is_complete(), "a drive in a bucket is not where the copies go");
+    assert_eq!(DriveSetup::default().request_short(), None);
 }
 
 #[test]
-fn the_setup_is_saved_and_read_back_and_an_old_file_without_it_is_empty() {
+fn the_setup_is_saved_and_read_back() {
     let setup = complete();
     let text = serde_json::to_string(&setup).expect("saved");
     assert_eq!(serde_json::from_str::<DriveSetup>(&text).expect("read"), setup);
-    assert_eq!(serde_json::from_str::<DriveSetup>(r#"{"bucket":"","region":""}"#).expect("old"), DriveSetup::default());
+    assert_eq!(serde_json::from_str::<DriveSetup>(r#"{"folder":""}"#).expect("nothing"), DriveSetup::default());
 }
 
 const CHECKED_IN: &str = include_str!("../../deliver/server-binaries.json");

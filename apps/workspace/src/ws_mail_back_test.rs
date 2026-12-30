@@ -12,7 +12,7 @@ use crate::{
     ws_actions,
     ws_drive::DriveSheet,
     ws_e2e::{made_key, press},
-    ws_e2e_drive::MADE_UP_KEY,
+    ws_e2e_drive::line_of_nobody,
 };
 
 /// Copies that remember what they were asked for, or that say why there are none.
@@ -45,7 +45,7 @@ fn window(refuse: Option<&'static str>) -> (Ws, Arc<Told>, String) {
     ws.services.copies = told.clone();
     let _opened = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));
     ws.drafts.drive.bucket = "d-team".to_string();
-    ws.drafts.drive.key = MADE_UP_KEY.to_string();
+    ws.drafts.drive.line.0 = line_of_nobody([0, 1]);
     let _saved = ws_actions::reduce(&mut ws, act(DriveAct::Save));
     let anna = ws.workspace.people.first().and_then(admin_model::Person::address).expect("a person");
     (ws, told, anna)
