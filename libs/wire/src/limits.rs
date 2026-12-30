@@ -167,6 +167,8 @@ pub const LOGIN_MOST: u64 = 4 * KIB as u64;
 pub const LOGIN_PROOF: u64 = 32;
 pub const TITLE_MOST: u32 = links::TITLE_MAX_LEN as u32;
 pub const MESSAGE_MOST: u32 = links::MESSAGE_MAX_LEN as u32;
+/// The key of a link, sealed with the key of its space. Both keys have 32 bytes, and with a password there is a third one.
+pub const LINK_KEY_SEALED_MOST: u32 = KIB;
 /// The public key of a file request, sealed with the key of a link. The key alone has about 1.6 KB, the most of it for ML-KEM-1024.
 pub const REQUEST_KEY_SEALED_MOST: u32 = 4 * KIB;
 /// The changes in one `link_update`: each option once, and the people who are let in.
