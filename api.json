@@ -290783,7 +290783,7 @@
                                 "data": {
                                     "type": "U8Vec",
                                     "doc": [
-                                        "Payload of a `Frame` or `Message`."
+                                        "Payload of a `Frame` or `Message`. For the `Error` of a dial that failed, the ticket that `IrohEndpoint::connect` was called with (UTF-8)."
                                     ]
                                 },
                                 "kind": {

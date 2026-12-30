@@ -14,6 +14,9 @@ description = """
 publish = false
 
 [dependencies]
+# The readers of other people's crates run behind it: a panic of one is a refusal of that file, also in a build that aborts. std only.
+azlin-contain = { path = "../contain" }
+
 # The package container. Deflate only, the same features azul-doc uses (one zip in the lock file).
 zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
 

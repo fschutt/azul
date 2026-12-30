@@ -41,6 +41,7 @@ pub mod charts;
 pub mod clip;
 pub mod conditional_panel;
 pub mod csv_tsv;
+mod desk;
 pub mod engine;
 pub mod easy;
 pub mod fake_engine;

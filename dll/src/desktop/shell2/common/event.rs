@@ -5722,14 +5722,14 @@ pub trait PlatformWindow {
             // === Debug Server Management ===
             #[cfg(feature = "debug-server")]
             CallbackChange::StartHttpServer { port } => {
-                let component_map = std::sync::Arc::new(std::sync::Mutex::new(
-                    azul_core::xml::ComponentMap::default(),
-                ));
-                let (_handle, rx) =
-                    crate::desktop::shell2::common::debug_server::start_debug_server_with_startup(
-                        *port,
-                        self.get_app_shared().startup_handle(),
-                    );
+                let started = match super::debug_server::start_by_the_app(*port, self.get_app_shared()) {
+                    Ok(started) => started,
+                    // the port is taken, say: the app goes on without a server, and `RemoteControlConfig::running_address` names none
+                    Err(why) => {
+                        eprintln!("{why}");
+                        return ProcessEventResult::DoNothing;
+                    }
+                };
                 let app_data = self.get_app_data().borrow().clone();
                 let window_id = self
                     .get_current_window_state()
@@ -5743,8 +5743,8 @@ pub trait PlatformWindow {
                 let debug_timer = azul_layout::e2e::create_debug_timer(
                     app_data,
                     get_system_time_fn,
-                    rx,
-                    component_map,
+                    started.requests,
+                    started.components,
                     window_id,
                 );
 

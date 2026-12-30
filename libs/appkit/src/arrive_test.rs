@@ -91,6 +91,19 @@ fn a_file_over_the_limit_is_refused_with_its_size_and_the_limit_and_not_cut() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A picture that a person picks can be a film of an hour: it is refused by its size, and no byte of it is held.
+#[test]
+fn a_picked_file_is_read_as_it_is_and_one_over_the_limit_is_refused_by_its_size() {
+    let picture = temp_file("small.png", b"\x89PNG\r\n\0");
+    assert_eq!(read_bytes(&picture, LIMIT), Ok(b"\x89PNG\r\n\0".to_vec()));
+    let _ = std::fs::remove_file(&picture);
+    let film = temp_file("film.png", b"");
+    // (the file says this size and takes no room on the disk)
+    std::fs::File::options().write(true).open(&film).and_then(|file| file.set_len(64 << 20)).expect("a long file");
+    assert_eq!(read_bytes(&film, LIMIT), Err(Refusal::TooLarge { bytes: 64 << 20, limit: LIMIT }));
+    let _ = std::fs::remove_file(&film);
+}
+
 #[test]
 fn a_file_of_exactly_the_limit_is_read() {
     let exact = vec![b'a'; usize::try_from(LIMIT).unwrap()];

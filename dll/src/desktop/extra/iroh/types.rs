@@ -282,7 +282,7 @@ pub struct IrohEvent {
     pub sequence: u64,
     /// Ticket, remote endpoint id or error text, depending on `kind`.
     pub text: AzString,
-    /// Payload of a `Frame` or `Message`.
+    /// Payload of a `Frame` or `Message`. For the `Error` of a dial that failed, the ticket that `IrohEndpoint::connect` was called with (UTF-8).
     pub data: U8Vec,
     /// Discriminant specifying which event occurred and which payload fields are populated.
     pub kind: IrohEventKind,
@@ -299,6 +299,16 @@ impl IrohEvent {
             data: U8Vec::from_const_slice(&[]),
             kind,
             track: 0,
+        }
+    }
+
+    /// The dial of `ticket` failed. An app may have several dials on the way, and one may fail long after the app gave it up: the event says
+    /// which one it is about.
+    #[cfg(az_iroh_engine)]
+    pub(crate) fn dial_failed(ticket: &str, why: String) -> Self {
+        IrohEvent {
+            data: U8Vec::from_vec(ticket.as_bytes().to_vec()),
+            ..IrohEvent::new(IrohEventKind::Error, 0, why)
         }
     }
 
