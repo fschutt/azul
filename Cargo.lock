@@ -1795,8 +1795,6 @@ dependencies = [
 name = "azlin-enroll"
 version = "0.1.0"
 dependencies = [
- "azlin-crypto",
- "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
  "base64 0.22.1",

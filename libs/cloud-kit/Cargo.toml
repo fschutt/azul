@@ -100,6 +100,8 @@ libc = "0.2"
 azlin-cluster-map = { path = "../cluster-map", features = ["fixtures"] }
 # A storage with one link in memory (devices/links_test.rs, devices/link_visit_test.rs).
 azlin-linkkit = { path = "../linkkit", features = ["testing"] }
+# The cheap form of a way back in, for accounts made in a test (devices/mail_server_test.rs).
+azlin-keys = { path = "../keys", default-features = false, features = ["test-support"] }
 azlin-creds = { path = "../creds" }
 azlin-mesh = { path = "../mesh" }
 azlin-space-log = { path = "../space-log", features = ["testkit"] }

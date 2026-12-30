@@ -10,8 +10,8 @@ use core::num::NonZeroU64;
 
 use azlin_cbor::{Limits, Value};
 use azlin_regbase::written::{case, case_of, fields, group, parts};
-use azlin_regbase::{Beside, NotRead, Place, Written};
-use azlin_seams::{mutant, AccountId, ChainSeq, Domain, Hash48, RestoreEpoch, SpaceId, Stamp};
+use azlin_regbase::{Beside, NotRead, OwnNumber, Place, Written};
+use azlin_seams::{mutant, AccountId, Domain, Hash48, RestoreEpoch, SpaceId, Stamp};
 
 use crate::entry::{ChainId, Head};
 use crate::fresh::Proven;
@@ -175,7 +175,7 @@ impl SpaceLog {
 /// The three fields of a place, which stand among the others in a head.
 fn place(seq: &Value, hash: &Value, restores: &Value) -> Result<Place, NotRead> {
     Ok(Place {
-        seq: ChainSeq::from_value(seq)?,
+        seq: OwnNumber::from_value(seq)?.0,
         hash: Hash48::from_value(hash)?,
         restores: RestoreEpoch::from_value(restores)?,
     })
@@ -197,7 +197,7 @@ impl Document for TeamHead {
     fn to_value(&self) -> Value {
         group([
             text::bytes(self.account.as_bytes()),
-            self.place.seq.to_value(),
+            OwnNumber(self.place.seq).to_value(),
             self.place.hash.to_value(),
             self.place.restores.to_value(),
             self.state.to_value(),
@@ -233,7 +233,7 @@ impl Document for SpaceHead {
         group([
             text::bytes(self.account.as_bytes()),
             self.space.to_value(),
-            self.place.seq.to_value(),
+            OwnNumber(self.place.seq).to_value(),
             self.place.hash.to_value(),
             self.place.restores.to_value(),
             self.log.to_value(),

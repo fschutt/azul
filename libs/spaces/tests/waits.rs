@@ -5,12 +5,12 @@ mod common;
 
 use azlin_known::Read;
 use azlin_policy::ExternalSharing;
-use azlin_seams::{AccountKind, AccountRole, MemberKind, RestoreEpoch};
+use azlin_seams::{AccountKind, AccountRole, MemberKind, RestoreEpoch, Stamp};
 use azlin_spaces::{
-    apply_stored, settle, settle_stored, settle_to_head, Authority, GrantRole, GrantTo, Grantee,
-    HistoryDays, HistoryMode, Judged, Keep, LockDays, LockRule, Payer, PersonSays, Place,
+    apply_stored, settle, settle_stored, settle_to_head, takes, Authority, GrantRole, GrantTo,
+    Grantee, HistoryDays, HistoryMode, Judged, Keep, LockDays, LockRule, Payer, PersonSays, Place,
     ReplayRefusal, SpaceDelta, SpaceEffects, SpaceEntry, SpaceKind, SpaceOp, SpaceOpName,
-    SpaceRefusal, SpaceRole, SpaceState, StampsBy, WaitEnd, WrapNeed, MOST_WAITING,
+    SpaceRefusal, SpaceRole, SpaceState, StampsBy, Takes, WaitEnd, WrapNeed, MOST_WAITING,
 };
 use common::*;
 
@@ -189,6 +189,66 @@ fn only_what_gives_a_lot_or_cannot_be_taken_back_asks_for_a_person() {
     w.account.stamps_by = StampsBy::Signer;
     w.account.person = PersonSays::HasNone;
     assert_eq!(waits_for(&w, grant_op(m(7), SpaceRole::Manager)), Ok(0));
+}
+
+/// Before Anna signs, her screen says what the order needs and from when it counts. Afterwards it is so.
+#[test]
+fn what_an_order_takes_is_said_before_anybody_signs() {
+    let mut w = without_a_finger();
+    w.do_by(1, keeps(30));
+    let now = w.now();
+    let after = |wait: u64| at(now.as_secs() + wait);
+    let orders = [
+        (
+            grant_op(m(7), SpaceRole::Manager),
+            Takes::PasskeyOrWait { until: after(DAY) },
+        ),
+        (
+            keeps(29),
+            Takes::PasskeyAndWait {
+                until: after(2 * DAY),
+            },
+        ),
+        (grant_op(m(7), SpaceRole::Editor), Takes::AtOnce),
+        (keeps(31), Takes::AtOnce),
+        (rekey_op(2, 2), Takes::AtOnce),
+    ];
+    for (op, said) in orders {
+        assert_eq!(takes(&w.state, &w.account, &op, now), Ok(said), "{op:?}");
+        let counts_from = |w: &World| -> Result<Stamp, SpaceRefusal> {
+            Ok(w.admit_by(1, op.clone())?.judged().counts_from)
+        };
+        w.account.person = PersonSays::Yes;
+        let with_a_passkey = counts_from(&w);
+        w.account.person = PersonSays::No;
+        let without_one = counts_from(&w);
+        let needs_one = SpaceRefusal::NeedsAPasskey { op: op.name() };
+        let expected = match said {
+            Takes::AtOnce => (Ok(now), Ok(now)),
+            Takes::PasskeyOrWait { until } => (Ok(now), Ok(until)),
+            Takes::PasskeyAndWait { until } => (Ok(until), Err(needs_one)),
+        };
+        assert_eq!((with_a_passkey, without_one), expected, "{op:?}");
+    }
+}
+
+/// A program on Anna's laptop has no finger of hers. It invents a passkey, puts it beside an order that makes Mallory
+/// a manager, and hopes that a guest, who cannot check it, counts the order at once.
+#[test]
+fn an_order_with_a_wrong_passkey_is_refused_and_does_not_wait() {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let op = grant_op(m(7), SpaceRole::Manager);
+    let mut entry = w.build(device(1), op.clone(), &[]);
+    entry.passkeys = vec![passkey_proof()];
+    for person in [PersonSays::No, PersonSays::HasNone] {
+        w.account.person = person;
+        let refused = SpaceRefusal::NeedsAPasskey { op: op.name() };
+        assert_eq!(refusal_of(w.admit_entry(&entry)), refused, "{person:?}");
+        // Without the passkey the same order comes in, and everybody has a day to stop it.
+        assert_eq!(waits_for(&w, op.clone()), Ok(DAY), "{person:?}");
+    }
+    w.account.person = PersonSays::Yes;
+    w.admit_entry(&entry).expect("her own passkey");
 }
 
 /// As long as a space says nothing about its old versions the account does, and that is what counts as before.

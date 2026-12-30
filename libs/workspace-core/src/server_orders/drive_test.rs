@@ -7,12 +7,19 @@ const ANNA: &str = "anna@example.org";
 /// Texts that a shell would take for a command or the end of a line.
 static HOSTILE: [&str; 7] = ["$(reboot)", "`id`", "a'b\"c", "two\nlines", "; rm x", "../../etc/passwd", ""];
 
-fn public() -> DropKey {
-    DropKey { suite: 5, key_id: "0123456789abcdef0123456789abcdef".to_string(), public: "QUJD".to_string() }
+fn number(digit: &str) -> Number {
+    Number::try_from(digit.repeat(32)).unwrap()
 }
 
-fn there(name: &str, endpoint: &str, region: &str, bucket: &str) -> Outcome<Drive> {
-    drive(name, endpoint, region, bucket, &public())
+fn there() -> Drive {
+    Drive {
+        storage: StorageText::try_from("azlin://203.0.113.7:12611/ab?map=cd".to_string()).unwrap(),
+        cluster: Cluster::try_from("eu1".to_string()).unwrap(),
+        root: Root::try_from("cd".repeat(48)).unwrap(),
+        space: number("2"),
+        request: number("3"),
+        seal_to: Base64::try_from("QUJD".to_string()).unwrap(),
+    }
 }
 
 fn done(done: Done) -> Answer {
@@ -32,33 +39,23 @@ fn ask<T>(answer: Answer, work: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) 
 }
 
 #[test]
-fn a_value_that_is_none_names_its_field() {
-    assert!(there("d-1", "https://storage.example.org", "auto", "copies").is_ok());
-    for (made, field) in [
-        (there("../d", "https://storage.example.org", "auto", "copies"), "drive"),
-        (there("d-1", "http://storage.example.org", "auto", "copies"), "endpoint"),
-        (there("d-1", "https://storage.example.org", "a b", "copies"), "region"),
-        (there("d-1", "https://storage.example.org", "auto", ""), "bucket"),
-    ] {
-        assert_eq!(made.unwrap_err().get("field"), Some(field));
-    }
+fn a_text_that_is_no_address_makes_no_rule() {
     for hostile in HOSTILE {
-        let key = |key_id: &str, public: &str| seal_to(&DropKey { suite: 5, key_id: key_id.to_string(), public: public.to_string() });
-        assert_eq!(key(hostile, "QUJD").unwrap_err().get("field"), Some("drop.key_id"), "{hostile:?}");
-        assert_eq!(key(&public().key_id, hostile).unwrap_err().get("field"), Some("drop.public"), "{hostile:?}");
         assert!(rules([(hostile, Then::Stays)]).is_err(), "{hostile:?}");
     }
-    assert_eq!(key("a b", "secret").unwrap_err().get("field"), Some("id"));
-    assert_eq!(key("AKIA1", "").unwrap_err().get("field"), Some("secret"));
 }
 
 #[test]
 fn a_key_that_is_not_kept_says_why() {
-    let given = |answer| ask(answer, |owned, known| owned.give_key(known, &key("AKIA1", "secret").unwrap(), &mut OsRng)).map_err(|words| words.key);
+    let key = Key { account: number("1"), member: number("a"), key: SecretText::new("5c".repeat(66)) };
+    let given = |answer| ask(answer, |owned, known| owned.give_key(known, &key, &mut OsRng)).map_err(|words| words.key);
     assert_eq!(given(done(Done::KeyKept)), Ok(()));
     for (answer, words) in [
-        (no(No::KeyTooWide), "azworkspace-drive-key-wide"),
+        (no(No::KeyUnfit), "azworkspace-drive-line-bad"),
+        (no(No::OldProgram), "azworkspace-drive-key-old-program"),
         (no(No::Storage(StorageSays::Denied)), "azworkspace-drive-key-denied"),
+        (no(No::Storage(StorageSays::Down)), "azworkspace-sync-code-storage-down"),
+        (no(No::Storage(StorageSays::OtherStorage)), "azworkspace-sync-code-storage-other"),
         (no(No::NoDrive), "azworkspace-drive-key-no-link"),
         // the one from before is in use again
         (stopped(No::DidNotStay, Left::AsBefore), "azworkspace-drive-key-not-running"),
@@ -92,8 +89,9 @@ fn a_program_that_did_not_get_there_says_why() {
 
 #[test]
 fn every_order_reads_its_own_answer() {
-    let drive = there("d-1", "https://storage.example.org", "auto", "copies").unwrap();
-    assert_eq!(ask(done(Done::DriveSet(Copying::WaitsForKey)), |owned, known| owned.set_drive(known, &drive, &mut OsRng)), Ok(Copying::WaitsForKey));
+    assert_eq!(ask(done(Done::DriveSet(Copying::WaitsForKey)), |owned, known| owned.set_drive(known, &there(), &mut OsRng)), Ok(Copying::WaitsForKey));
+    let key = Base64::try_from("QUJDRA==".to_string()).unwrap();
+    assert_eq!(ask(done(Done::Sender(key.clone())), |owned, known| owned.show_sender(known, &mut OsRng)), Ok(key));
     assert_eq!(ask(done(Done::RulesSet), |owned, known| owned.set_rules(known, &Rules::default(), &mut OsRng)), Ok(()));
     assert_eq!(ask(done(Done::KeyTaken), |owned, known| owned.take_key(known, &mut OsRng)), Ok(()));
     assert_eq!(ask(done(Done::Looked(Looked::NoProgram)), |owned, known| owned.look_drive(known, &mut OsRng)), Ok(Looked::NoProgram));

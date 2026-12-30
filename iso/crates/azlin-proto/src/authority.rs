@@ -1215,6 +1215,13 @@ pub const TABLES: &[Table] = &[
         &[Use::Authorize],
     ),
     row(
+        "account_orders",
+        GRANTS_READ_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
         "node_inventory",
         GRANTS_ALL_NONE,
         Auth::NodeSigned,

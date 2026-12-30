@@ -12,8 +12,8 @@ use azlin_keys::strong::space::{NamedSpaceKey, WrapName};
 use azlin_keys::strong::{Ctx, StrongEnvelope};
 use azlin_policy::Policy;
 use azlin_regbase::{
-    bundle_lens, new_key_suite, AccountId, AccountKind, Again, CosignedBy, LogName, MemberKind,
-    Place, RequestId, SealPublic, SignerPublic, StrongColumns,
+    bundle_lens, new_key_suite, AccountId, AccountKind, AccountRole, Again, CosignedBy, LogName,
+    MemberKind, Place, RequestId, SealPublic, SignerPublic, StrongColumns,
 };
 use azlin_seams::{
     ChainSeq, DeviceId, Epoch, FakeScheme, GroupId, Hash48, KeyId, MemberId, RestoreEpoch, SigAlg,
@@ -49,7 +49,7 @@ use super::sealed::Unsound;
 use super::sent::NotAnEntry;
 use super::waits::end_waits;
 use super::{Added, ListSays, Message, NewKeys, Refused, Sent, SpacesCmd, SpacesReply};
-use crate::apply::{Applied, ApplyCtx};
+use crate::apply::{Applied, ApplyCtx, Sure, TimeNotAgreed};
 use crate::check::{AccountSays, Places};
 use crate::dispatch::sync::refused::HeadIs;
 use crate::dispatch::team_log::{team_now, RecentTeams};
@@ -57,6 +57,7 @@ use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::{Answer, Checks, Command, Entry};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::ApplyError;
+use crate::rows::{DeviceState, MemberState};
 use crate::space_rows::{KeyFor, Moved, SpaceFact, SpaceRowKey, SpaceRowOf};
 use crate::store::{Change, MemRegistry, RegistryRead, RegistryStore};
 use crate::testkit::Fixture;
@@ -464,6 +465,7 @@ pub fn every_refusal() -> Vec<Refused> {
         Refused::Account(AccountSays::Closed),
         Refused::NamesOldFiles(no_head()),
         Refused::WriterNotKnown,
+        Refused::TimeNotAgreed(TimeNotAgreed),
     ];
     let own = own.into_iter();
     own.chain(keys.map(Refused::Key))
@@ -486,6 +488,8 @@ pub struct Bed {
     /// The lists that this server has in its memory.
     pub memory: RecentSpaces,
     pub now: u64,
+    /// Whether the servers agree on that time.
+    pub sure: Sure,
     /// The teams that this server has in its memory. One that comes back from a copy starts with an empty one.
     pub teams: &'static RecentTeams,
     index: u64,
@@ -498,6 +502,7 @@ impl Bed {
             reg: MemRegistry::new(),
             memory: RecentSpaces::new(10_000),
             now: TODAY,
+            sure: Sure::Agreed,
             teams: &TEAMS,
             index: 1,
         };
@@ -510,8 +515,11 @@ impl Bed {
             device_keys: keys(ALICE),
             random: RANDOM,
             policy: Policy::defaults(kind),
+            names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
         };
         bed.team_adds(ALICE, &[], genesis);
+        bed.person_has_the_row(ALICE, MemberState::Active);
+        bed.has_the_row(ALICE, ALICE, DeviceState::Active);
         bed
     }
 
@@ -557,6 +565,7 @@ impl Bed {
             epoch: head.map_or(RestoreEpoch::ZERO, |head| head.restores),
             signer: Signer::Device(device(by)),
             op,
+            names: None,
         };
         let bytes = entry_bytes(&entry).expect("a short entry");
         let along = cosigners.iter().map(|n| Cosigner {
@@ -609,6 +618,24 @@ impl Bed {
             secret,
         };
         self.team_adds(n, &[by], join);
+        self.person_has_the_row(n, MemberState::Active);
+        self.has_the_row(n, n, DeviceState::Active);
+    }
+
+    /// What the row of a person says.
+    pub fn person_has_the_row(&mut self, n: u8, state: MemberState) {
+        let role = match n {
+            ALICE => AccountRole::Owner,
+            _ => AccountRole::Member,
+        };
+        let row = Fixture::new().member_row(account(), member(n), role, state);
+        self.commits(&[Change::PutMember(row)]);
+    }
+
+    /// What the row of a device says. An order that touches the team log writes it, and here a test does.
+    pub fn has_the_row(&mut self, n: u8, of: u8, state: DeviceState) {
+        let row = Fixture::new().device_row(account(), member(of), device(n), state);
+        self.commits(&[Change::PutDevice(row)]);
     }
 
     pub fn puts(&mut self, n: u8, into: u8, present: bool) {
@@ -751,7 +778,10 @@ impl Bed {
     }
 
     fn ctx(&self) -> ApplyCtx {
-        Fixture::new().ctx(self.index, self.now)
+        ApplyCtx {
+            sure: self.sure,
+            ..Fixture::new().ctx(self.index, self.now)
+        }
     }
 
     /// The regular work comes to this list. Nothing is written yet.

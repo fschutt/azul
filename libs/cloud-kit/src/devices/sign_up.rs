@@ -116,8 +116,8 @@ impl SignUp {
 impl ThisDevice {
     /// The first space of the account, for the drive that everybody has. The computer that opened the account makes it when there is none yet.
     ///
-    /// Every other computer has heard of the spaces from the one that let it in. When it knows none, there can still be one. If it made a new
-    /// one, the person would see an empty drive and think that her files are gone.
+    /// Every other computer has heard of the spaces from the one that let it in, or from the storage. When it knows none, there can still be
+    /// one. If it made a new one, the person would see an empty drive and think that her files are gone.
     ///
     /// # Errors
     ///
@@ -126,6 +126,17 @@ impl ThisDevice {
     pub fn first_space(&self) -> Result<SpaceId, Fault> {
         if let Some(first) = self.spaces()?.first() {
             return Ok(*first);
+        }
+        // A space that this computer has begun is its own. Otherwise the storage says first whether there is one, and when it cannot say it, no space
+        // is made.
+        let is_begun = self
+            .folder()
+            .record()?
+            .is_some_and(|record| record.making.is_some());
+        if !is_begun {
+            if let Some(first) = self.look_for_spaces()?.first() {
+                return Ok(*first);
+            }
         }
         let team = self.team()?;
         if !self.opened_the_account(&team)? {
@@ -176,7 +187,7 @@ impl ThisDevice {
 }
 
 /// The clock of this computer. The servers tell their signed time only to somebody whom they know, and nobody is known before his first entry.
-fn wall_clock() -> Stamp {
+pub(super) fn wall_clock() -> Stamp {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     Stamp::from_secs(since.map_or(0, |since| since.as_secs()))
 }

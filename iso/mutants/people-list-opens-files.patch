@@ -1,0 +1,15 @@
+# row: C1
+# why: whoever may read the list of the people of a space reads its files
+# killers: azinit:s3d::native::allowed::tests::a_right_to_a_list_of_people_is_none_to_a_file
+# replay: iso/scripts/mutants.sh --patch iso/mutants/people-list-opens-files.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/allowed/objects.rs
++++ b/iso/crates/azinit/src/s3d/native/allowed/objects.rs
+@@ -78,7 +78,7 @@
+ /// and not the name of one.
+ const fn gives_files(about: &About) -> bool {
+     match about {
+-        About::Members(_) | About::Orders(_) => false,
++        About::Members(_) | About::Orders(_) => true,
+         About::Account
+         | About::Space(_)
+         | About::Object(_, _)

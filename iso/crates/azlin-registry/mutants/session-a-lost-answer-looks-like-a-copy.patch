@@ -1,0 +1,17 @@
+# row: session-a-lost-answer-looks-like-a-copy
+# why: a device whose answer was lost looks like a copied key, so each bad connection frightens the person
+# killers: azlin-registry:a_lost_answer_is_no_copied_key,
+#   azlin-registry:one_computer_never_looks_like_two,
+#   azlin-registry:a_question_is_judged_by_the_credential_that_it_names_and_by_its_number
+diff --git a/iso/crates/azlin-registry/src/session/last.rs b/iso/crates/azlin-registry/src/session/last.rs
+--- a/iso/crates/azlin-registry/src/session/last.rs
++++ b/iso/crates/azlin-registry/src/session/last.rs
+@@ -127,7 +127,7 @@
+             attempt: row.attempt,
+         };
+     }
+-    Match::LostAnswer
++    Match::Reused
+ }
+ 
+ /// What a question makes of the row of a device.

@@ -53,7 +53,7 @@ pub enum Here {
     Opening(AccountAddress),
     /// Somebody was invited into this account. Her keys are drawn, and whoever invited her has not let her in yet, or nobody knows it.
     Coming(AccountAddress),
-    /// Somebody came with the paper. This computer was signed in with it, and it counts when the wait is over.
+    /// Somebody came with the paper or with two cards. This computer was let in with them, and it counts when the wait is over.
     Back(AccountAddress),
     /// This computer is one of the devices of an account. Whether it still is, only the servers know.
     In(Account),
@@ -422,9 +422,9 @@ impl AccountFolder {
     ) -> Result<Zeroizing<Vec<u8>>, Fault> {
         let _alone = self.alone()?;
         match self.record()? {
-            Some(there) if there.stage == stage && there.address.account == address.account => self
-                .secret(named, &there.address)?
-                .ok_or(Fault::HalfOpened),
+            Some(there) if there.stage == stage && there.address.account == address.account => {
+                self.secret(named, &there.address)?.ok_or(Fault::HalfOpened)
+            }
             Some(_) => Err(Fault::HasAccount),
             None => {
                 let secret = draw()?;
@@ -444,20 +444,26 @@ impl AccountFolder {
     /// Forgets somebody who was invited and does not come, so that the folder is free again. The caller has asked the servers before: they do
     /// not know this computer.
     pub(super) fn forgets_person(&self, address: &AccountAddress) -> Result<(), Fault> {
+        self.forgets(Stage::Coming, Named::Person, address)
+    }
+
+    /// Forgets the keys with which this computer came with the paper. Somebody in the account has said no to them, so they never count. With the
+    /// next try it draws other ones.
+    pub(super) fn forgets_back(&self, address: &AccountAddress) -> Result<(), Fault> {
+        self.forgets(Stage::Back, Named::Device, address)
+    }
+
+    fn forgets(&self, stage: Stage, named: Named, address: &AccountAddress) -> Result<(), Fault> {
         let _alone = self.alone()?;
         match self.record()? {
-            Some(Record {
-                stage: Stage::Coming,
-                address: there,
-                ..
-            }) if there.account == address.account => {}
+            Some(there) if there.stage == stage && there.address.account == address.account => {}
             Some(_) | None => return Err(Fault::NoAccount),
         }
         // The record first: one without keys would keep the folder taken for ever.
         std::fs::remove_file(self.dir().join(RECORD))
             .map_err(|why| Fault::Computer(why.to_string()))?;
         self.keys
-            .delete(&Named::Person.entry(address))
+            .delete(&named.entry(address))
             .map_err(Fault::Keychain)
     }
 
@@ -483,11 +489,13 @@ impl AccountFolder {
             making: None,
         })?;
         // The code of the paper is not kept any longer than it takes to come into the account.
-        [Named::New, Named::Person].into_iter().try_for_each(|named| {
-            self.keys
-                .delete(&named.entry(&address))
-                .map_err(Fault::Keychain)
-        })
+        [Named::New, Named::Person]
+            .into_iter()
+            .try_for_each(|named| {
+                self.keys
+                    .delete(&named.entry(&address))
+                    .map_err(Fault::Keychain)
+            })
     }
 
     /// The keys of this computer.

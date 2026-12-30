@@ -882,8 +882,13 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
 **Verbs** (the only verb table; numbers per range). There are eight ranges:
 - **0x00 session**: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`,
-  `device_remove`, `member_assert`, `push_register`. "Lock everything but this device" is a
+  `device_remove`, `member_assert`, `push_register`, `node_order`. "Lock everything but this device" is a
   `device_remove` whose signed entry says `AllBut` (5.9).
+  - **`node_order`** brings a server an order of its operator, signed by a map key that may sign orders. It counts for one
+    desk of one server (the storage, or the small program that sets the firewall and the network) and once. Everybody
+    may bring one, so the server reads at most 64 KiB, the order, and checks it before it reads the file behind it. The
+    server tells a random salt, and the operator's program works out the number of the desk from the server's key in the
+    signed map, the desk and the salt. So no server can pass for another one.
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
   (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel`, `object_list`,
   `object_restore`.
@@ -912,9 +917,10 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     an app may be allowed to change the key of a space, and nothing else about it.
   - `keys_add` leaves wraps of keys that are there already, without an entry. Example: a group gets a new key while the
     key of one member is due. An hour later her phone makes her new key, and then any member of the group leaves her a
-    wrap. A wrap that is there is never replaced. Who has none yet says `space_key_get`. Older keys of a person or a
+    wrap. A wrap that is there stays. Who has none yet says `space_key_get`. Older keys of a person or a
     space can be sealed to the newest one again, by an own device or a manager. A bad wrap of an old key therefore costs
-    nobody the past.
+    nobody the past. The one to whom a wrap is sealed can call it damaged. The node takes nothing away for it: it
+    notes the word, names the person as one who misses the key, and lets a wrap of another device take the place.
   - `space_list` names the spaces in which somebody has a role now, also those of other accounts. Example: Anna loses her
     only laptop and comes back with the printed code. She has her account and her key again, and learns here which
     spaces are hers. It is the word of a server: the device reads the list of the members of each space and goes by that.
@@ -3479,8 +3485,8 @@ The kinds are:
 - `space_key`, wrapped to a member or a group;
 - `escrow`, wrapped to the escrow key;
 - `chain`, wrapped to the next epoch;
-- `seal`, wrapped to a member: the account's seal key, under which the team log's `sealed` fields are encrypted
-  (5.9, 5.17).
+- `names`, wrapped to a person who is no guest: the key of the names in the team log (5.9, 5.17). An account has one for
+  life, and the first entry names its id.
 
 The server stores the wraps and never opens them. All wraps live here, not in the bucket[^bucket]. The entries of the team
 log and of the member lists live in the registry too, never as shards: taking a device or a person out and making the new
@@ -3570,13 +3576,18 @@ flowchart TB
   nothing.
 - **Member key**: one pair of suite 3 keys (signing and receiving) per person per account, wrapped to each of the
   person's devices. Adding a device wraps one key, not every space. Different accounts use different member keys, so two
-  accounts cannot be linked by a device key.
+  accounts cannot be linked by a device key. Each new key of a person opens the one before it (`older`), so what was
+  sealed to an old key stays readable. The key of a managed person is wrapped to her company as well, or no key is made.
 - **Group key**, per epoch[^epoch]: wrapped to each member of the group. Spaces granted to a group wrap their key to the
   group key (removal cost: 5.6). An MLS-style tree (MLS stands for Messaging Layer Security[^mls]) can come later behind
-  the same envelope.
+  the same envelope. The team log names each group key by its public half (`group_rekey`). Keys of a group are not
+  chained: the newest key of each space is wrapped to the newest key of the group, and the older keys of the space hang
+  on that one.
 - **Space key**, per epoch. BLAKE3[^blake3] `derive_key` with separate contexts gives `K_seal` and `K_chunk` (5.7).
 - **Rotation**[^key-rotation]: a new epoch key, wrapped only to the remaining members and groups, plus the chain wrap
-  (epoch n wrapped under epoch n+1).
+  (epoch n wrapped under epoch n+1). Every envelope says whose key is inside, its number and its id. This text is signed
+  and bound into the seal: `person`, `older-person`, `group`, `space` or `older-space`, then `/<id>/<n>/<id of the key>`,
+  and `names/<account>/1/<id of the key>`. So an envelope of key 1 never passes as key 2.
 - **Epochs must be authorized**: an epoch counts only if a signed `space_rekey` (or `space_create`) chain entry from an
   authorized device commits to its key id. Envelopes carry the signer. Clients reject every other epoch. Otherwise a
   removed member, who knows epoch n, plus any writer could plant an epoch n+1 they also know.
@@ -3639,7 +3650,10 @@ flowchart TB
 - With group keys, a removal costs one new group-key epoch[^epoch] wrapped[^key-wrap] to the remaining members, plus one
   new epoch per affected space wrapped to the new group key: members + spaces wraps. All of them are small `reg_wrap`
   rows, not objects.
-- A key agent (7.6) or any remaining manager's device does this work.
+- A key agent (7.6) or any device of somebody who may make the key does this work: the one that took the person out at
+  once, another one after a random wait of up to ten minutes. It goes by lists whose end the servers signed at most ten
+  minutes ago. Whoever misses a key gets it later with `keys_add`: the server names him, and the device seals only to
+  people whom its own lists name.
 - **The removal works at once, the new key follows.** From the moment the nodes have the removal they refuse every write
   of that person, whatever key it is sealed with.
 - **When a new key is due.** Whenever somebody who has the key loses the right to read or the right to write: he is
@@ -3830,8 +3844,10 @@ and the metadata group replays it in order. The log is also the admin audit trai
 - `v`, `account`, `seq` (sequence number), `prev` and `at`: the chain.
 - `signer`: a device, a key named by `delegate`, the payments service's key, or a way back of a member (7.5).
 - `op` and `args`: the change; `args` is server-readable.
-- `sealed`: display data (names, emails), encrypted under the account's seal key, which only members hold (`reg_wrap`
-  kind `seal`; deleting it shreds them, 5.17).
+- `sealed`: display data (names, mail addresses), sealed with the key of the names, which only members hold (`reg_wrap`
+  kind `names`; deleting it shreds them, 5.17). The names are sealed before the entry is made, and the signed entry
+  carries their hash, so nobody can put another name beside an old entry. A server sees no name and, because the text is
+  filled up to 128 bytes, no length of one.
 - `cosigners`: further signatures, for a quorum or for a new set of ways back.
 - `passkeys`[^webauthn]: passkey assertions with user verification over the entry hash.
 - `signatures`: Ed25519[^ed25519] and ML-DSA-87[^ml-dsa] together (suite 3, 5.5).
@@ -4428,7 +4444,8 @@ and a duplicate is recognized by its index.
   - **The same text twice counts once**, at its first place. Two messages with the same words differ, because each names
     what stood before it.
   - **The number of a record** is the number of the newest restore of the whole storage times 2^32, plus the place in the
-    log. The places have no gap, also over a restore. Example: the log has 100 records in the copy, and the restore of
+    log. The newest one when the record is written counts, also for a space that is younger than the restore. The places
+    have no gap, also over a restore. Example: the log has 100 records in the copy, and the restore of
     Friday is F, so the next record is F·2^32 + 101. The same copy brought back on Saturday goes on with S·2^32 + 101, so
     two records never have one number. A reader asks for the signed record of the restore that a number names. It says
     how far he goes back and what was lost. Every other gap is an alarm.
@@ -4640,7 +4657,7 @@ under the data-processing agreement (5.15).
 4. The registry rows go, and the ids of the spaces, links and requests name no account any more. The team log is
    append-only and hash-chained[^hash-chain], so its entries stay, but their
    `sealed` fields (names, emails) become unreadable everywhere, on devices and in the off-site copy: they are encrypted
-   under the account's seal key (`reg_wrap` kind `seal`), and deleting that key shreds them[^crypto-shredding].
+   under the key of the names (`reg_wrap` kind `names`), and deleting that key shreds them[^crypto-shredding].
 5. Backups: Raft[^raft] snapshots[^snapshot] and the off-site copy age out within 30 days (est.). A deletion journal,
    kept in the metadata group and in every snapshot, is replayed after any restore, before a server answers anybody. An
    erased account that the copy still has is closed at once. When its signed deletion is younger than the copy, the

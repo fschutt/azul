@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use azlin_chain::{ChainId, Head};
 use azlin_contract::native::Right;
-use azlin_keys::{Epoch, UnixTime};
+use azlin_keys::{Epoch, KeyId, UnixTime};
 use azlin_policy::Policy;
 use azlin_regbase::{
     AccountId, AccountKind, AccountRole, CosignedBy, CredentialNonce, DeviceId, GroupId,
@@ -144,6 +144,7 @@ impl Bed {
             device_keys: keys(owner),
             random: RANDOM,
             policy: Policy::defaults(AccountKind::Team),
+            names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
         };
         self.adds(account, owner, &[], genesis);
     }
@@ -266,6 +267,7 @@ impl Bed {
             epoch: RestoreEpoch::ZERO,
             signer: Signer::Device(device(by)),
             op,
+            names: None,
         });
         let bytes = bytes.expect("a short entry");
         let along = cosigners.iter().map(|n| Cosigner {

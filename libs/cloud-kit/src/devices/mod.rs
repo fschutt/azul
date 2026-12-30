@@ -15,6 +15,9 @@
 //! | `voice.rs` | how this computer proves on a connection who it is, and gets its next credential |
 //! | `sign_up.rs` | a new account, and its first space |
 //! | `join.rs` | this computer comes into an account |
+//! | `way_back.rs` | somebody comes back with the paper or two cards, because no device of hers is left |
+//! | `new_ways.rs` | a new paper, and cards for three people |
+//! | `own_spaces.rs` | which spaces the person has, for a computer that has not heard of all |
 //! | `change.rs` | another computer comes in, or goes |
 //! | `reads.rs` | the signed lists and the keys of a space, for its drive |
 //! | `requests.rs` | what came into the file requests of a space |
@@ -30,19 +33,21 @@
 //!
 //! # What does not work yet
 //!
-//! Without a server a drive does not open, for the lists and the keys of its space are read anew at each start. A space that somebody shares
-//! with this person later is not found; only those are known that were there when this computer came in. The records of a restored storage
-//! are not read here.
+//! Without a server a drive does not open, for the lists and the keys of its space are read anew at each start. A space of another account
+//! that somebody shares with this person has no drive here. The records of a restored storage are not read here.
 
 mod change;
 mod fault;
 mod folder;
 mod join;
+mod link_drive;
 mod link_visit;
 mod links;
 #[cfg(any(test, feature = "testing"))]
 pub mod links_memory;
 mod mail_server;
+mod new_ways;
+mod own_spaces;
 mod reads;
 mod requests;
 mod send_back;
@@ -50,22 +55,27 @@ mod sign_up;
 mod space_change;
 mod this_device;
 mod voice;
+mod way_back;
 mod words;
 
-pub use azlin_client::enroll::{SeenCode, Vouched, Whom};
+pub use azlin_client::enroll::{Cards, NoCards, NoPaper, Paper, SeenCode, Vouched, Whom};
 pub use azlin_client::first::{AccountAddress, AzlinText, StorageAddress, Way};
 pub use azlin_seams::AccountKind;
+pub use azlin_teamlog::Wipe;
 pub use azlin_wire::ids::Voucher;
 pub use change::Listed;
 pub use fault::{Fault, NotByPaper};
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
 pub use join::{Joining, Shown};
+pub use link_drive::LinkDrive;
 pub use link_visit::{Does, LinkVisit, NoFile};
 pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
 pub use mail_server::{MailServer, RequestIs};
+pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
 pub use requests::{Came, SpaceRequests};
 pub use send_back::NotSent;
 pub use sign_up::SignUp;
 pub use space_change::NotChanged;
 pub use this_device::{HowNew, SpaceSeen, ThisDevice};
+pub use way_back::{CameBack, ComingBack, PaperNow, Returned, StillHas};
 pub use words::words;

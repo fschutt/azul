@@ -7,7 +7,7 @@ use azlin_keys::UnixTime;
 use azlin_regbase::{
     AccountId, CredentialNonce, DayStart, KeyEpoch, MemberId, MetaGroupId, SealedBlob, SmallText,
 };
-use azlin_seams::RestoreEpoch;
+use azlin_seams::{Hash48, RestoreEpoch};
 
 use crate::digest::{account_digest, registry_digest};
 use crate::dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC};
@@ -118,7 +118,7 @@ fn s9a_10_dump_load_roundtrip() {
     assert_eq!(dump.members.len(), 1 + 2 + 4);
     assert!(!dump.devices.is_empty());
     assert_eq!(dump.log.len(), 7);
-    assert_eq!(dump.digest, account_digest(&f.reg, &a).unwrap());
+    let digest = account_digest(&f.reg, &a).unwrap();
     assert_eq!(dump.rows_digest(), dump.digest);
     // rows of the other account are not in it
     assert!(dump.members.iter().all(|r| r.account == a));
@@ -148,7 +148,7 @@ fn s9a_10_dump_load_roundtrip() {
     // loaded into an empty registry: the same account digest, the same rows, the OPAQUE setup byte for byte
     let mut empty = MemRegistry::new();
     load_dump(&mut empty, &dump).unwrap();
-    assert_eq!(account_digest(&empty, &a).unwrap(), dump.digest);
+    assert_eq!(account_digest(&empty, &a).unwrap(), digest);
     assert_eq!(empty.account(&a).unwrap(), f.reg.account(&a).unwrap());
     assert_eq!(
         empty
@@ -168,18 +168,17 @@ fn s9a_10_dump_load_roundtrip() {
     assert_eq!(empty.account_count(), 1);
     // the loaded registry dumps to the same dump
     let again = dump_account(&empty, &a).unwrap();
-    assert_eq!(again.digest, dump.digest);
-    assert_eq!(again.members, dump.members);
-    assert_eq!(again.devices, dump.devices);
-    assert_eq!(again.revocations, dump.revocations);
-    assert_eq!(again.log, dump.log);
+    assert_eq!(again, dump);
 
     // a whole registry of two accounts is the same state as the two moved one by one
     let dump_b = dump_account(&f.reg, &b).unwrap();
     let mut both = MemRegistry::new();
     load_dump(&mut both, &dump).unwrap();
     load_dump(&mut both, &dump_b).unwrap();
-    assert_eq!(account_digest(&both, &b).unwrap(), dump_b.digest);
+    assert_eq!(
+        account_digest(&both, &b).unwrap(),
+        account_digest(&f.reg, &b).unwrap()
+    );
     assert_eq!(both.account_count(), 2);
     assert_ne!(
         registry_digest(&both).unwrap(),
@@ -194,7 +193,7 @@ fn s9a_10_dump_load_roundtrip() {
     assert_eq!(decoded, dump);
     let mut third = MemRegistry::new();
     load_dump(&mut third, &decoded).unwrap();
-    assert_eq!(account_digest(&third, &a).unwrap(), dump.digest);
+    assert_eq!(account_digest(&third, &a).unwrap(), digest);
 }
 
 /// A dump with one changed byte is refused: a changed field is a `DigestMismatch`; a changed byte of
@@ -223,7 +222,9 @@ fn s9a_10_a_changed_byte_is_refused() {
         "one flipped byte of the setup"
     );
     let mut changed = dump.clone();
-    changed.digest[31] ^= 0x01;
+    let mut hash = *changed.digest.as_bytes();
+    hash[31] ^= 0x01;
+    changed.digest = Hash48::from_bytes(hash);
     assert_eq!(
         load_dump(&mut empty, &changed),
         Err(DumpError::DigestMismatch),
@@ -425,7 +426,10 @@ fn s9a_10_every_check_of_load_dump_stands_on_its_own() {
     // the dump itself, with every one of its own rows, loads
     let mut target = MemRegistry::new();
     load_dump(&mut target, &dump).unwrap();
-    assert_eq!(account_digest(&target, &a).unwrap(), dump.digest);
+    assert_eq!(
+        account_digest(&target, &a).unwrap(),
+        account_digest(&f.reg, &a).unwrap()
+    );
 }
 
 /// A dump of an account with more rows than one page is complete (the account move is whole).
@@ -456,7 +460,10 @@ fn s9a_10_a_dump_of_an_account_with_more_rows_than_a_page_is_complete() {
     assert_eq!(dump.devices.len(), 5 + 2_050);
     let mut target = MemRegistry::new();
     load_dump(&mut target, &dump).unwrap();
-    assert_eq!(account_digest(&target, &account).unwrap(), dump.digest);
+    assert_eq!(
+        account_digest(&target, &account).unwrap(),
+        account_digest(&f.reg, &account).unwrap()
+    );
     assert_eq!(
         target
             .members_page(&account, None, PageLimit::MAX)

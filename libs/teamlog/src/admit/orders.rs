@@ -524,7 +524,7 @@ pub(super) fn set_is_still_allowed(
         account: state.account(),
         seq: waiting.place.seq,
         op: &waiting.order,
-        sealed: None,
+        names: None,
         cosigners: &waiting.helpers,
         persons: &persons,
         // The device may be out since then. The people above answer for the set.

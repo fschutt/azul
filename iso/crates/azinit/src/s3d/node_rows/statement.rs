@@ -88,6 +88,9 @@ statements! {
     Maps, Own::Nobody, crate::s3d::map::poll_maps_sql();
     PriceLists, Own::Nobody, crate::s3d::map::prices::LISTS_SQL;
     PriceChanges, Own::Nobody, crate::s3d::map::prices::CHANGES_SQL;
+    /// What the operator has signed about keys and accounts. The leader of the metadata group brings it into the registry.
+    KeyEnds, Own::Nobody, "select rowid as at, substr(key, 1, 8) as about, substr(text, 1, 16385) as text from key_ends where rowid > ? order by rowid limit 500";
+    AccountOrders, Own::Nobody, "select rowid as at, substr(account, 1, 8) || ' ' || substr(number, 1, 20) as about, substr(text, 1, 16385) as text from account_orders where rowid > ? order by rowid limit 500";
 
     // releases
     ActiveImages, Own::Nobody, "select i.id, i.image_slug, i.version, i.manifest from images i join image_profiles p on p.image_id = i.id where p.slug = ? and i.arch = ? and i.state = 'active'";
@@ -104,7 +107,7 @@ statements! {
     TokenUntil, Own::Arg(1), "update node_status set token_until = ?1 where node_id = ?2";
     Conditions, Own::Arg(1), "update node_status set conditions = ?1 where node_id = ?2";
     RaftProtocol, Own::Arg(1), "update node_status set raft_protocol = ?1 where node_id = ?2";
-    MapEpoch, Own::Arg(1), "update node_status set map_epoch = ?1 where node_id = ?2";
+    MapEpoch, Own::Arg(2), "update node_status set map_epoch = ?1, map_hash = ?2 where node_id = ?3";
     GroupHealth, Own::Arg(1), "update node_status set pg_health = ?1 where node_id = ?2";
     Event, Own::Arg(0), format!("insert into node_events(node_id, at, level, kind, message, count, received_at) select ?1, ?2, ?3, ?4, ?5, ?6, {DB_NOW_SQL} where not exists (select 1 from node_events where node_id = ?1 and at = ?2 and level = ?3 and kind = ?4 and message = ?5 and count = ?6)");
     DiskHealth, Own::Arg(0), format!("insert or replace into disk_health(node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors, received_at) values(?1,?2,?3,?4,?5,?6,?7,?8,?9,{DB_NOW_SQL})");

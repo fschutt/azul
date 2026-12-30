@@ -1,9 +1,11 @@
 //! The next entries of a team log, and what the log says about them afterwards.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Deref};
 
 use azlin_keys::strong::{person::WrapName, KeyBundle};
-use azlin_regbase::{document_verifier, CosignedBy, Cosigner, DocumentKey, Fits, Place, ReadList};
+use azlin_regbase::{
+    document_verifier, CosignedBy, Cosigner, DocumentKey, Fits, Place, ReadList, SignatureSet,
+};
 use azlin_seams::{AccountId, ChainSeq, DeviceId, Entropy, Hash48, RestoreEpoch, Span, Stamp};
 use azlin_teamlog::{
     admit, apply, canonical_of, check_change, entry_bytes, entry_hash, read_entry,
@@ -50,7 +52,8 @@ pub enum NoEntry {
 
 /// A device of the account, with a log that it has read a moment ago.
 ///
-/// Everything that signs an entry or seals the key of the person takes this, and [`Inside::of`] is the only way to it.
+/// Everything that signs an entry takes this, and [`Inside::of`] is the only way to it. What also seals the key of the
+/// person takes a [`WithKey`].
 ///
 /// Example: somebody has found Anna's paper and brings his tablet in with it. The tablet waits for two days. On the second
 /// day Anna stops it on her laptop. Her phone was asleep since the day before. When it wakes up, the two days are over, and
@@ -59,10 +62,6 @@ pub struct Inside<'a> {
     /// The team at [`Inside::now`]: what waited until this morning counts.
     pub(super) log: TeamState,
     pub(super) me: &'a OwnDevice,
-    /// The newest keys of the person.
-    pub(super) person: &'a KeyBundle,
-    /// The envelopes that the servers have for her. Empty when this device does not know: then all are made again.
-    pub(super) stored: &'a BTreeSet<WrapName>,
     /// The time up to which the log is known. No wait ends later than that. It can be some minutes before `signs_at`.
     pub(super) now: Stamp,
     /// The time of this moment. It stands in the entries, and [`arrived`] compares it with the time of the servers.
@@ -76,13 +75,7 @@ impl<'a> Inside<'a> {
     /// # Errors
     ///
     /// The servers signed the end of the log more than ten minutes ago ([`NoEntry::LogOld`]).
-    pub fn of(
-        read: &TeamLog,
-        me: &'a OwnDevice,
-        person: &'a KeyBundle,
-        stored: &'a BTreeSet<WrapName>,
-        now: Stamp,
-    ) -> Result<Inside<'a>, NoEntry> {
+    pub fn of(read: &TeamLog, me: &'a OwnDevice, now: Stamp) -> Result<Inside<'a>, NoEntry> {
         let signed = read
             .signed()
             .filter(|signed| was_just_now(*signed, now))
@@ -90,8 +83,6 @@ impl<'a> Inside<'a> {
         Ok(Inside {
             log: read.at(now),
             me,
-            person,
-            stored,
             now: signed.min(now),
             signs_at: now,
         })
@@ -111,6 +102,79 @@ impl<'a> Inside<'a> {
         let by = (Signer::Device(self.me.id()), &key);
         let entries = sign_all(Spot::after(&self.log)?, by, self.signs_at, orders, ent)?;
         Signed::tried(&self.log, entries, self.now)
+    }
+
+    /// Signs beside somebody who is in no account yet: the entry with which `first` comes in, at the next place of the log and at
+    /// this moment. The answer names the place behind which it stands, the time in it, and the signatures.
+    ///
+    /// The new device makes the same entry from them and signs it itself. An entry with one other byte in it, or at another place,
+    /// has no signature of this device.
+    pub(super) fn beside(
+        &self,
+        first: DeviceId,
+        joins: Op,
+        ent: &mut dyn Entropy,
+    ) -> Result<(Place, Stamp, SignatureSet), NoEntry> {
+        let last = self.log.head().ok_or(NoEntry::Empty)?;
+        let behind = Place {
+            seq: last.seq,
+            hash: last.hash,
+            restores: self.log.tip().epoch(),
+        };
+        let spot = Spot::behind(self.log.account(), &behind)?;
+        let entry = spot.entry(Signer::Device(first), self.signs_at, joins)?;
+        let signatures = signs(&self.me.signing_key()?, &entry, ent)?;
+        Ok((behind, self.signs_at, signatures))
+    }
+}
+
+/// The signatures of a key under an entry.
+fn signs(key: &DocumentKey, entry: &[u8], ent: &mut dyn Entropy) -> Result<SignatureSet, NoEntry> {
+    let text = canonical_of(entry).ok_or(TooLong)?;
+    Ok(key
+        .sign(&TEAM_LOG_DOMAIN, text, ent)
+        .map_err(NoKeys::from)?)
+}
+
+/// A device that is [`Inside`] and has the key of its person. It can do everything that an [`Inside`] can.
+///
+/// Not every device has that key. Example: Anna's only laptop burned and she lost her paper. Bob, the second owner, lets her
+/// new laptop in. Nobody has her key any more, so the new laptop makes the next one, and for that it has to be [`Inside`]
+/// without a key.
+pub struct WithKey<'a> {
+    inside: Inside<'a>,
+    /// The newest keys of the person.
+    pub(super) person: &'a KeyBundle,
+    /// The envelopes that the servers have for her. Empty when this device does not know: then all are made again.
+    pub(super) stored: &'a BTreeSet<WrapName>,
+}
+
+impl<'a> WithKey<'a> {
+    /// See [`Inside::of`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`Inside::of`].
+    pub fn of(
+        read: &TeamLog,
+        me: &'a OwnDevice,
+        person: &'a KeyBundle,
+        stored: &'a BTreeSet<WrapName>,
+        now: Stamp,
+    ) -> Result<WithKey<'a>, NoEntry> {
+        Ok(WithKey {
+            inside: Inside::of(read, me, now)?,
+            person,
+            stored,
+        })
+    }
+}
+
+impl<'a> Deref for WithKey<'a> {
+    type Target = Inside<'a>;
+
+    fn deref(&self) -> &Inside<'a> {
+        &self.inside
     }
 }
 
@@ -153,13 +217,9 @@ impl Signed {
         let mut entries = sign_all(Spot::after(log)?, by, now, vec![order], ent)?;
         let (device, key) = beside;
         for entry in &mut entries {
-            let text = canonical_of(entry.entry.as_bytes()).ok_or(TooLong)?;
-            let signatures = key
-                .sign(&TEAM_LOG_DOMAIN, text, ent)
-                .map_err(NoKeys::from)?;
             let cosigner = Cosigner {
                 by: CosignedBy::Device { device },
-                signatures,
+                signatures: signs(key, entry.entry.as_bytes(), ent)?,
             };
             entry.cosigners = List::new(vec![cosigner]).ok_or(TooLong)?;
         }
@@ -228,6 +288,16 @@ impl Spot {
         }
     }
 
+    /// The place behind `last`, for a device that cannot read the log yet.
+    pub(super) fn behind(account: AccountId, last: &Place) -> Result<Spot, NoEntry> {
+        Ok(Spot {
+            account,
+            seq: last.seq.next().ok_or(NoEntry::Full)?,
+            prev: last.hash,
+            epoch: last.restores,
+        })
+    }
+
     fn after(log: &TeamState) -> Result<Spot, NoEntry> {
         Ok(Spot {
             account: log.account(),
@@ -247,6 +317,7 @@ impl Spot {
             epoch: self.epoch,
             signer,
             op,
+            names: None,
         })
     }
 }
@@ -263,10 +334,7 @@ pub(super) fn sign_all(
     let mut signed = Vec::with_capacity(orders.len());
     for op in orders {
         let entry = spot.entry(signer, at, op)?;
-        let text = canonical_of(&entry).ok_or(TooLong)?;
-        let signatures = key
-            .sign(&TEAM_LOG_DOMAIN, text, ent)
-            .map_err(NoKeys::from)?;
+        let signatures = signs(key, &entry, ent)?;
         spot.seq = spot.seq.next().ok_or(NoEntry::Full)?;
         spot.prev = entry_hash(&entry);
         signed.push(TeamEntry {

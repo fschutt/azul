@@ -37,6 +37,13 @@ commands:
   unlock                         the drive key from this device's own wrap in the bucket
   recover --code-file F | -      this device gets the drive key with the recovery code (F or
                                  stdin; a code on the command line is refused)
+  recover --paper F | --contacts F [--yes] [--recovery-out F]
+                                 an account on storage servers, when every computer is lost: lets
+                                 this one in with the paper (and once more after two days) or with
+                                 the cards of two people (two weeks); every other device is out
+  way-back --recovery-out F | --cards-out F [--yes]
+                                 an account on storage servers: a new paper, or cards for three
+                                 people, two of whom together can bring you back
   rotate --yes [--out F]         \"I was hacked\": locks the drive down (every other device, key and
                                  link), then a new drive key; the new RECOVERY CODE shows once
   reencrypt [--erase-old-versions --yes]

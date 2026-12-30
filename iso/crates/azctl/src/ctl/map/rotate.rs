@@ -2,7 +2,8 @@
 //!
 //! The key before it signs for one more day, or ends at once when it was stolen ([`OldKey`]). After that, what is only under its signature counts for nobody who reads it for the
 //! first time: a new server takes no map, and a token server that is started again sells nothing. So the rotation signs the newest
-//! map of every cluster again, and every price list, and the operator's card then names the new key.
+//! map of every cluster again, and every price list. So it does with the lists that say where each server finds the databases, and with
+//! the words that a payments key or the key of a metadata group has ended. The operator's card then names the new key.
 //!
 //! A map key is often replaced because it was stolen, and by then the thief may have signed something with it. So a map or a list
 //! that was not signed on this computer is shown first ([`super::unread()`]). The rotation signs it only when the person says that it
@@ -22,6 +23,7 @@ use azinit::util::now;
 
 use super::super::config::confirm;
 use super::super::control::Ctl;
+use super::super::dbmove::{self, SignedAgain};
 use super::super::env::Env;
 use super::super::operator_card::{self, Renewed};
 use super::super::out::{self, Action};
@@ -213,6 +215,10 @@ impl Found {
         for list in self.lists.iter().chain(unread) {
             steps.push(format!("sign {} again", list.name()));
         }
+        steps.push(
+            "sign again where each server finds the databases, and which keys have ended"
+                .to_string(),
+        );
         steps.push("publish the operator's card with the new key, when there is one".to_string());
         steps
     }
@@ -224,7 +230,34 @@ struct Signed {
     /// The new epoch of each cluster.
     epochs: BTreeMap<String, u64>,
     lists: Vec<String>,
+    /// How many servers have the list of their databases under the new key.
+    servers: usize,
     warnings: Vec<String>,
+}
+
+/// Signs the lists of the databases and the words about ended keys again, in the cluster of `key`. That needs its map, which names the
+/// servers. When it has none that counts, the answer says it, and everything else goes on.
+async fn sign_words_again(ctl: &Ctl, key: &MapKey, signed: &mut Signed) -> anyhow::Result<()> {
+    let cluster = key.issuer().cluster.to_string();
+    if !clusters(ctl).await?.contains(&cluster) {
+        return Ok(());
+    }
+    let SignedAgain { lists, ends, left } = match dbmove::sign_lists_again(ctl, key).await {
+        Ok(again) => again,
+        Err(e) if out::kind_of(&e) == out::REFUSED => {
+            signed.warnings.push(format!(
+                "where the servers of cluster {cluster} find the databases, and which keys have ended, keeps the signature of the old key: {e:#}. `azctl map key rotate` signs it later"
+            ));
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    signed.servers = lists;
+    signed.warnings.extend(ends.into_iter().map(|end| {
+        format!("signed again: {end}. If nobody here has ended it, somebody else had the old map key, and a new key has to take the place of this one")
+    }));
+    signed.warnings.extend(left);
+    Ok(())
 }
 
 /// Why `map`, the newest one in the control database, may not be the newest one there is. A new key is made all the same: whoever replaces a
@@ -298,6 +331,7 @@ async fn sign_again(
         list.sign_again(ctl, key).await?;
         signed.lists.push(list.name());
     }
+    sign_words_again(ctl, key, &mut signed).await?;
     // the lists first: the new card lets no list by the old key count
     match operator_card::renew(ctl, env).await? {
         Renewed::NoCard | Renewed::Card { .. } => {}
@@ -425,6 +459,7 @@ pub async fn rotate(
         "root": key.root(),
         "epochs": signed.epochs,
         "lists": signed.lists,
+        "servers": signed.servers,
     }));
     Ok(a)
 }
@@ -441,6 +476,10 @@ pub fn rotate_text(a: &Action) -> String {
     let lists = a.result["lists"].as_array().map_or(0, Vec::len);
     if lists > 0 {
         signed.push(format!("{lists} price lists"));
+    }
+    let servers = a.result["servers"].as_u64().unwrap_or_default();
+    if servers > 0 {
+        signed.push(format!("where {servers} servers find the databases"));
     }
     let what = if signed.is_empty() {
         "there was nothing else to sign".to_string()

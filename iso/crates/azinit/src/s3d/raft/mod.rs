@@ -23,23 +23,24 @@ pub mod stops_door;
 mod trial;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_metabatch::BatchStats;
 use azlin_proto::raft::{RaftRequest, RaftResponse, BATCH_PROTOCOL};
 use azlin_regbase::LeaderTime;
-use azlin_timeguard::{MassKind, MassPermit};
+use azlin_timeguard::{Leadership, MassKind, MassPermit, Stamp};
 use futures::future::BoxFuture;
 use openraft::error::{CheckIsLeaderError, ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
 use openraft::raft::{AppendEntriesRequest, AppendEntriesResponse};
-use openraft::{BasicNode, ChangeMembers, Config, Raft, RaftMetrics};
+use openraft::{BasicNode, ChangeMembers, Config, EntryPayload, Raft, RaftMetrics};
 use serde::{Deserialize, Serialize};
 
 use self::clock::gate::{deletes, Deletes};
-use self::clock::TimeKeeper;
+use self::clock::stamps::NoStamp;
+use self::clock::{Ahead, TimeKeeper};
 pub use self::group::{Group, OwnCopy};
 use super::meta::{LogStore, StateMachine};
 
@@ -106,6 +107,30 @@ pub(crate) fn write_outcome(
         Err(RaftError::Fatal(e)) => Err(ProposeError::MaybeApplied(format!(
             "the Raft core stopped ({e}); the entry may still apply"
         ))),
+    }
+}
+
+/// Why entries of the leader were not written into the log of this server.
+#[derive(Debug, thiserror::Error)]
+pub enum NotAppended {
+    /// openraft's own words.
+    #[error(transparent)]
+    Raft(#[from] Box<RaftError<u64>>),
+    /// The time in an entry lies in the future.
+    #[error("entry {index} of server {leader} lies {secs} seconds in the future, so it is not taken: the clock of that server is wrong")]
+    Ahead {
+        /// The number of the entry.
+        index: u64,
+        /// The server that sent it.
+        leader: u64,
+        /// By so much, by the clock of this server.
+        secs: u64,
+    },
+}
+
+impl From<RaftError<u64>> for NotAppended {
+    fn from(why: RaftError<u64>) -> NotAppended {
+        NotAppended::Raft(Box::new(why))
     }
 }
 
@@ -203,6 +228,8 @@ pub struct RaftNode {
     turn: tokio::sync::Mutex<()>,
     /// Whether this server knows what time it is ([`RaftNode::time`]).
     time: Arc<TimeKeeper>,
+    /// The last entry that was not taken because its time lies in the future. It stands in the log of this program once.
+    refused_entry: AtomicU64,
 }
 
 /// How long a proposal waits for its entry to commit and apply: a leader cut off from its
@@ -213,6 +240,12 @@ const PROPOSE_WAIT: Duration = Duration::from_secs(10);
 /// How long the leader waits before a trial until its own copy has everything that is in the log. A new leader has to catch
 /// up first, and one that is cut off from the others does not get there: then the writes hear that they were not logged.
 const COPY_WAIT: Duration = Duration::from_secs(5);
+
+/// How often the leader looks whether its clock is good enough to lead.
+const LOOK_EVERY: Duration = Duration::from_secs(10);
+
+/// The same after nobody took over. Each try costs the group some seconds without a write.
+const LOOK_AGAIN: Duration = Duration::from_secs(600);
 
 /// How often every member is asked for its Raft protocol, by every node, leader or not: a node
 /// that becomes the leader already knows what the members said, a member that comes back from an
@@ -912,6 +945,7 @@ impl RaftNode {
             queue,
             turn: tokio::sync::Mutex::new(()),
             time,
+            refused_entry: AtomicU64::new(0),
             words,
             asker,
             no_votes_until,
@@ -922,6 +956,7 @@ impl RaftNode {
             Arc::downgrade(&node),
             node.words.kick.clone(),
         ));
+        tokio::spawn(watch_the_clock(Arc::downgrade(&node)));
         Ok(node)
     }
 
@@ -1133,6 +1168,92 @@ impl RaftNode {
         Ok(())
     }
 
+    /// The time that goes into the next entry, and whether the group is sure of it ([`clock::stamps`]). Only the leader makes it.
+    ///
+    /// A new leader first applies its whole log: no entry may be earlier than the ones of the leaders before it. That is once in each term.
+    ///
+    /// # Errors
+    ///
+    /// Another server leads, or [`ProposeError::NotProposed`]: too few voters answer, so the entry could not count anyway.
+    #[allow(clippy::result_large_err)] // openraft's error types, as they come
+    pub async fn stamp(&self) -> Result<Stamp, ProposeError> {
+        let deadline = tokio::time::Instant::now() + COPY_WAIT;
+        loop {
+            let (term, voters) = self.term_that_i_lead()?;
+            if !self.time.holds_office(term) {
+                self.caught_up().await?;
+                let last = self.sm.read(|db| db.leader_time()).await.map_err(|why| {
+                    ProposeError::NotProposed(format!(
+                        "the leader cannot read the time of the last entry: {why}"
+                    ))
+                })?;
+                let last = LeaderTime::from_secs(u64::try_from(last).unwrap_or(0));
+                self.time.take_office(term, last);
+            }
+            let why = match self.time.stamp(term, &voters) {
+                Ok(stamp) => return Ok(stamp),
+                Err(why) => why,
+            };
+            match why {
+                // the next heartbeat brings their word, or another server leads by then
+                NoStamp::NotInOffice | NoStamp::TooFewAnswer { .. }
+                    if tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                NoStamp::NotInOffice | NoStamp::TooFewAnswer { .. } | NoStamp::Voters(_) => {
+                    return Err(ProposeError::NotProposed(format!(
+                        "there is no time for the entry: {why}"
+                    )));
+                }
+            }
+        }
+    }
+
+    /// Looks whether another server should lead, because the clock of this one has been wrong for a minute, and lets one take over.
+    ///
+    /// While the clock of the leader is wrong the time of the group stands still: every wait ends late. A server with a good clock makes it
+    /// go on. This server says no more heartbeats until another one leads, and no entry is on its way in the meantime.
+    async fn look_who_should_lead(&self) -> HandedOver {
+        let (term, voters) = match self.term_that_i_lead() {
+            Ok(led) => led,
+            // it does not lead
+            Err(_) => return HandedOver::Not,
+        };
+        // when nobody writes, nobody asks for a time either
+        if self.stamp().await.is_err() {
+            return HandedOver::Not;
+        }
+        let (to, why) = match self.time.leadership(term, &voters) {
+            Leadership::Keep => return HandedOver::Not,
+            Leadership::HandOver { to, why } => (to, why),
+        };
+        let Some(raft) = self.handle() else {
+            return HandedOver::Not;
+        };
+        // who holds the turn logs alone: the entries before this are applied, and the next ones go to the new leader
+        let Ok(_turn) = tokio::time::timeout(PROPOSE_WAIT, self.turn.lock()).await else {
+            return HandedOver::Not;
+        };
+        log::warn!(target: "azlin::time", "server {} leads no longer, because of its clock ({why}). Server {to} has a good one", self.id);
+        raft.runtime_config().heartbeat(false);
+        // the others stand for election when they have heard no leader for that long
+        let long = Duration::from_millis(self.config.election_timeout_max.saturating_mul(4));
+        let another = |m: &Metrics| m.current_leader != Some(self.id);
+        let led = raft
+            .wait(Some(long))
+            .metrics(another, "another server leads")
+            .await;
+        raft.runtime_config().heartbeat(true);
+        match led {
+            Ok(_) => HandedOver::Done,
+            Err(why) => {
+                log::warn!(target: "azlin::time", "no other server took over: {why}");
+                HandedOver::NobodyCame
+            }
+        }
+    }
+
     /// Asks before many things are deleted because time went by. `up_to` is the latest date by which something goes. The permit is good for
     /// some minutes ([`TimeKeeper::permit`]).
     ///
@@ -1148,7 +1269,7 @@ impl RaftNode {
         kind: MassKind,
         up_to: LeaderTime,
     ) -> Result<Arc<MassPermit>, ProposeError> {
-        let voters = self.voters_that_i_lead()?;
+        let (_, voters) = self.term_that_i_lead()?;
         let permit = self.time.permit(kind, &voters, up_to).await;
         permit.map_err(|why| {
             ProposeError::NotProposed(format!(
@@ -1157,9 +1278,10 @@ impl RaftNode {
         })
     }
 
-    /// Who votes, when this server leads. While the voters change these are two sets. Only the leader hears the clocks of the others.
+    /// The term, and who votes, when this server leads. While the voters change these are two sets. Only the leader hears the clocks of the
+    /// others.
     #[allow(clippy::result_large_err)] // openraft's error types, as they come
-    fn voters_that_i_lead(&self) -> Result<Vec<BTreeSet<u64>>, ProposeError> {
+    fn term_that_i_lead(&self) -> Result<(u64, Vec<BTreeSet<u64>>), ProposeError> {
         let Some(raft) = self.handle() else {
             return Err(ProposeError::NotProposed(NO_CORE.into()));
         };
@@ -1169,7 +1291,7 @@ impl RaftNode {
             return Err(ProposeError::NotLeader(metrics.current_leader));
         }
         let membership = metrics.membership_config.membership();
-        Ok(membership.get_joint_config().clone())
+        Ok((metrics.current_term, membership.get_joint_config().clone()))
     }
 
     /// Tries `entries` on this server's own copy, logs what passed, one entry behind the other, and gives every request its
@@ -1787,16 +1909,23 @@ impl RaftNode {
     /// and that is not kept.
     ///
     /// The answer also says what the clock of this server shows ([`clock::ClockWord`]).
+    ///
+    /// # Errors
+    ///
+    /// [`NotAppended::Ahead`]: the time in one of the entries has not come yet, by the clock of this server. It looks before it writes them
+    /// into its log. When it looked later, while it applies them, two servers could come to two different states.
     pub async fn append(
         &self,
         req: AppendEntriesRequest<TypeConfig>,
-    ) -> Result<network::Appended, Box<RaftError<u64>>> {
+    ) -> Result<network::Appended, NotAppended> {
         let Some(raft) = self.handle() else {
-            return Err(Box::new(RaftError::Fatal(openraft::error::Fatal::Stopped)));
+            let stopped: RaftError<u64> = RaftError::Fatal(openraft::error::Fatal::Stopped);
+            return Err(stopped.into());
         };
+        self.times_have_come(&req)?;
         let term = req.vote.leader_id().term;
         let committed = req.leader_commit.filter(|at| at.leader_id.term == term);
-        let answer = raft.append_entries(req).await.map_err(Box::new)?;
+        let answer = raft.append_entries(req).await?;
         match answer {
             AppendEntriesResponse::Success
             | AppendEntriesResponse::PartialSuccess(_)
@@ -1813,6 +1942,37 @@ impl RaftNode {
             raft: answer,
             clock: self.time.word(),
         })
+    }
+
+    /// Whether the times in the entries of `req` have come. The entries that count already are not asked: most voters have them.
+    fn times_have_come(&self, req: &AppendEntriesRequest<TypeConfig>) -> Result<(), NotAppended> {
+        let counts = req.leader_commit.map(|at| at.index);
+        let new = |entry: &&openraft::Entry<TypeConfig>| {
+            counts.is_none_or(|counts| entry.log_id.index > counts)
+        };
+        for entry in req.entries.iter().filter(new) {
+            let EntryPayload::Normal(request) = &entry.payload else {
+                continue;
+            };
+            let time = request.time().and_then(|time| u64::try_from(time).ok());
+            let Some(time) = time.map(LeaderTime::from_secs) else {
+                continue;
+            };
+            if let Ahead::By(by) = self.time.is_ahead(time) {
+                let index = entry.log_id.index;
+                let why = NotAppended::Ahead {
+                    index,
+                    leader: req.vote.leader_id().voted_for().unwrap_or_default(),
+                    secs: by.whole_secs().get(),
+                };
+                // the leader sends it again and again
+                if self.refused_entry.swap(index, Ordering::Relaxed) != index {
+                    log::error!(target: "azlin::time", "{why}");
+                }
+                return Err(why);
+            }
+        }
+        Ok(())
     }
 
     /// How far this server's copy of the metadata is.
@@ -1871,6 +2031,31 @@ impl RaftNode {
 impl batch::Log for RaftNode {
     async fn append(&self, entries: Vec<Vec<RaftRequest>>) -> Vec<Vec<batch::Answer>> {
         self.log_tried(entries).await
+    }
+}
+
+/// What came of a look at who should lead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandedOver {
+    /// This server goes on, or it did not lead.
+    Not,
+    /// Another server leads now.
+    Done,
+    /// This server stopped its heartbeats and no other one took the lead, so it goes on.
+    NobodyCame,
+}
+
+/// Looks every [`LOOK_EVERY`] at the clock of the leader. Ends with the server.
+async fn watch_the_clock(node: std::sync::Weak<RaftNode>) {
+    loop {
+        let pause = match node.upgrade() {
+            Some(node) => match node.look_who_should_lead().await {
+                HandedOver::Not | HandedOver::Done => LOOK_EVERY,
+                HandedOver::NobodyCame => LOOK_AGAIN,
+            },
+            None => return,
+        };
+        tokio::time::sleep(pause).await;
     }
 }
 
@@ -2012,7 +2197,7 @@ async fn keep_running(node: std::sync::Weak<RaftNode>, first: Duration) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// K6: a proposal handed to the log that got no answer, or whose core stopped meanwhile, may
@@ -2064,7 +2249,7 @@ mod tests {
         })
     }
 
-    pub(super) fn test_net() -> network::Factory {
+    pub(in crate::s3d) fn test_net() -> network::Factory {
         let control = crate::s3d::control::Control::new(
             1,
             None,

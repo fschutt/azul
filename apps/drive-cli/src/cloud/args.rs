@@ -40,6 +40,9 @@ pub(super) static VALUE_FLAGS: &[&str] = &[
     "--operator",
     "--storage",
     "--words",
+    "--paper",
+    "--contacts",
+    "--cards-out",
 ];
 
 /// Flags without a value.
