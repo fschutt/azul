@@ -21,7 +21,8 @@ fn a_site_with_many_programs_makes_another_wait_for_one_of_them() {
     let first = turns.wait("many.test");
     let (tell, told) = channel();
     let mut threads = Vec::new();
-    for (at, site) in ["many.test", "many.test", "one.test", "many.test"].into_iter().enumerate() {
+    // Seven more versions of the first site, then one of another.
+    for (at, site) in ["many.test"; 7].into_iter().chain(["one.test"]).enumerate() {
         let tell = tell.clone();
         threads.push(thread::spawn({
             let turns = Arc::clone(&turns);
@@ -37,8 +38,9 @@ fn a_site_with_many_programs_makes_another_wait_for_one_of_them() {
     for thread in threads {
         thread.join().unwrap();
     }
-    // In the order in which they came.
-    assert_eq!(told.try_iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
+    // The other site is the next one, and the versions of one site keep their order.
+    assert_eq!(told.try_iter().collect::<Vec<_>>(), [7, 0, 1, 2, 3, 4, 5, 6]);
+    assert!(turns.lock().last.is_empty(), "nothing is kept of sites that wait for nothing");
 }
 
 #[test]

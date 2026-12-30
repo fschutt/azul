@@ -91,3 +91,16 @@ fn a_process_more_than_processors_needs_an_eighth_of_them_and_half_a_one() {
     assert_eq!([is_idle_enough(125, 4), is_idle_enough(124, 4), is_idle_enough(125, 16), is_idle_enough(124, 16)], [true, false, true, false]);
     assert_eq!([is_idle_enough(250, 2), is_idle_enough(200, 2), is_idle_enough(500, 1), is_idle_enough(0, 8)], [true, false, true, false]);
 }
+
+/// A process that is called `a) S 1 2` counts no other fields.
+#[test]
+fn the_processor_time_and_the_memory_of_a_process_are_read_from_what_the_system_says() {
+    let fields = "S 4700 4711 4700 0 -1 4194560 100 0 0 0 250 50 7 7 30 15 3 0 900";
+    for name in ["azrun", "a) S 1 2"] {
+        assert_eq!(spent_in(&format!("4711 ({name}) {fields}")), Some(Duration::from_secs(3)));
+    }
+    assert_eq!((spent_in("4711 (azrun) S 4700"), spent_in("")), (None, None));
+    let status = "Name:\tazrun\nVmRSS:\t  900 kB\nVmData:\t  2048 kB\nThreads:\t3\n";
+    assert_eq!(holds_in(status), Some(Holds { data_bytes: 2 << 20, threads: 3 }));
+    assert_eq!(holds_in("Threads:\t3\n"), None, "a process that has ended has no memory");
+}

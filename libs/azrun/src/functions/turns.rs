@@ -1,11 +1,11 @@
 //! Whose program is compiled now.
 //!
-//! A site that brings its program makes the server compile it, which may take a processor for a minute. Only a few are compiled at the same moment, in the
-//! order in which they came, and one site has one turn at a time: a site that brings a new version every minute makes the others wait for one of them, and
-//! not for all.
+//! A site that brings its program makes the server compile it, which may take a processor for a minute. Only a few are compiled at the same moment, and one
+//! site has one turn at a time. The next turn goes to the site that had none for the longest time, and among those to the one that came first. Example: a
+//! site brings eight versions, and after them another site brings one. The other one waits for the version that is compiled now, and not for all eight.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
 };
 
@@ -16,12 +16,37 @@ struct State {
     /// The sites that have a turn.
     running: Vec<String>,
     next: u64,
+    /// When each site got its last turn, as the number of that turn. It is forgotten when nobody waits and nothing is compiled.
+    last: BTreeMap<String, u64>,
+    given: u64,
 }
 
 impl State {
     /// Where in the list the next turn is; `None` while all are given.
     fn next_turn(&self, most: usize) -> Option<usize> {
-        if self.running.len() >= most { None } else { self.waiting.iter().position(|(_, site)| !self.running.contains(site)) }
+        if self.running.len() >= most {
+            return None;
+        }
+        // Of two sites that had no turn yet the first one in the line is taken.
+        let may = self.waiting.iter().enumerate().filter(|(_, (_, site))| !self.running.contains(site));
+        may.min_by_key(|(_, (_, site))| self.last.get(site).copied().unwrap_or(0)).map(|(at, _)| at)
+    }
+
+    fn begins(&mut self, at: usize) {
+        if let Some((_, site)) = self.waiting.remove(at) {
+            self.given += 1;
+            self.last.insert(site.clone(), self.given);
+            self.running.push(site);
+        }
+    }
+
+    fn ends(&mut self, site: &str) {
+        if let Some(at) = self.running.iter().position(|have| have == site) {
+            self.running.swap_remove(at);
+        }
+        if self.running.is_empty() && self.waiting.is_empty() {
+            self.last.clear();
+        }
     }
 }
 
@@ -60,8 +85,7 @@ impl Turns {
         state.waiting.push_back((own, site.to_string()));
         loop {
             if let Some(at) = state.next_turn(self.most).filter(|at| state.waiting[*at].0 == own) {
-                state.waiting.remove(at);
-                state.running.push(site.to_string());
+                state.begins(at);
                 drop(state);
                 // Another turn may be free: whoever is the next one looks again.
                 self.changed.notify_all();
@@ -81,9 +105,7 @@ impl Turns {
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
         let mut state = self.turns.lock();
-        if let Some(at) = state.running.iter().position(|site| *site == self.site) {
-            state.running.swap_remove(at);
-        }
+        state.ends(&self.site);
         drop(state);
         self.turns.changed.notify_all();
     }
