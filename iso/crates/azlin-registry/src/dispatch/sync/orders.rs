@@ -13,28 +13,39 @@
 //! Example for the 48 hours: somebody has the laptop of a manager and orders that all files are erased, or that a lock counts for ten years. The
 //! other managers see the order in the log, and one of them stops it.
 //!
-//! The record and what it does are one step. An order that changes no object, because all of them are gone already, writes no record.
+//! **An order to erase counts at the end only when whoever gave it could still give it then.** On Friday Bob orders that all files are erased, and on
+//! Saturday somebody takes him out. On Sunday all files are there as before, also when nobody has seen the order. The log of orders says beside it that
+//! it had no effect ([`Waiting::WithoutEffect`]). The same is true when Bob only reads by then, and when the laptop was thrown out that gave the order.
+//!
+//! The storage can come back from a copy while an order waits. Then the 48 hours begin again, because nobody could stop it meanwhile, and the word that
+//! stopped it may be lost.
+//!
+//! The record and what it does are one step. An order that changes no object, because all of them are gone already, writes no record. With a passkey
+//! beside it the record is written in any case. Otherwise a program on Anna's laptop could keep her refused order to erase, send it again when the
+//! lock is over, and it would count without her.
 
 use azlin_contract::{BucketOp, ReadOnlyWhy};
 use azlin_regbase::{LeaderTime, Named, RecordNumber, RecordPlace};
 use azlin_seams::Span;
 use azlin_sync_node::{HoldOn, LockKind, Order, SignedRecord, What, WhichLog};
+use azlin_wire::head::Header;
 use azlin_wire::values::List;
-use azlin_wire::verbs::{Deleted, Deletions, Held, Ordered, Outcomes, Returned, Returns};
+use azlin_wire::verbs::{Deleted, Deletions, Held, Ordered, Outcomes, Record, Returned, Returns};
 
 use super::author::{Author, Writers};
 use super::objects::{held, hide, may_come, may_go, show, Deleting, Returning};
-use super::records::{next, read, same, write, Room};
+use super::records::{next, read, record_row, same, write, Room};
 use super::refused::{BadRecord, NoSync, NotHis};
 use super::step::{after, Step, Stop, Thing, HIDDEN_LEAST, OTHER_ROW};
 use super::{Again, GivenOrder, OrderDone, OrderSays, OrderWay};
 use crate::check::{takes, AccountSays};
 use crate::erase_rows::{open_to, OpenTo};
 use crate::error::{ApplyError, Invariant, StoreError};
+use crate::restore::newest_of_storage;
 use crate::store::{PageLimit, RegistryRead};
 use crate::sync_rows::{
-    Gone, HoldEnds, HoldRow, Lock, ObjectMove, ObjectRow, ObjectSeen, PackedRow, PackedRows,
-    SpaceSync, SyncFact, SyncPart, SyncRowKey, WaitRow, Waiting,
+    each_sync_row, GoOn, Gone, HoldEnds, HoldRow, Lock, ObjectMove, ObjectRow, ObjectSeen,
+    PackedRow, PackedRows, SpaceSync, SyncFact, SyncPart, SyncRowKey, WaitRow, Waiting,
 };
 
 /// How long an order waits that would be hard to take back.
@@ -62,12 +73,13 @@ pub(super) fn take<V: RegistryRead>(
         });
     }
     let next = next(step, WhichLog::Orders, &record)?;
+    let somebody_was_there = !record.passkeys().is_empty();
     let Done { says, record } = carry_out(step, order, &author, next.place)?;
     match record {
-        Writes::TheRecord => {
+        Writes::Nothing if !somebody_was_there => {}
+        Writes::TheRecord | Writes::Nothing => {
             write(step, next, Room::Unbounded)?;
         }
-        Writes::Nothing => {}
     }
     Ok(OrderDone {
         again: Again::Now,
@@ -115,7 +127,7 @@ fn may_order(author: &Author, order: &Order) -> Result<(), NoSync> {
     Ok(())
 }
 
-/// Whether an order changed something. Only then its record is written.
+/// Whether an order changed something. If not, its record is written only when a person was there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Writes {
     TheRecord,
@@ -192,14 +204,16 @@ fn says_now<V: RegistryRead>(
     order: &Order,
     number: RecordNumber,
 ) -> Result<OrderSays, Stop> {
-    let waits = wait_row(step, number)?.map(|wait| wait.until);
+    let wait = wait_row(step, number)?;
+    let sync = step.sync()?;
     let one = |named: &Named| -> Result<Ordered, StoreError> {
+        let waits = wait.as_ref().and_then(|wait| wait.waits_for(named));
         Ok(match (step.thing(&named.name)?, waits) {
             (Some(thing), _) if thing.fact.hash != named.hash => Ordered::Changed {
                 hash: thing.fact.hash,
             },
             (Some(_), Some(until)) => Ordered::Waits { until },
-            (Some(_), None) => Ordered::Now,
+            (Some(thing), None) => how_it_is(step, order, &thing, &sync),
             (None, _) => match step.object_row(&named.name)?.map(|row| row.gone) {
                 Some(Gone::Erased { .. }) => Ordered::Now,
                 Some(
@@ -211,7 +225,6 @@ fn says_now<V: RegistryRead>(
     };
     match order {
         Order::Delete { names } => {
-            let sync = step.sync()?;
             let outcomes = names.iter().map(|named| -> Result<Deleted, StoreError> {
                 Ok(match may_go(step, named, &sync)? {
                     Deleting::Stays(outcome) => outcome,
@@ -227,6 +240,7 @@ fn says_now<V: RegistryRead>(
             let outcomes = names.iter().map(|named| -> Result<Returned, StoreError> {
                 Ok(match may_come(step, named)? {
                     Returning::Stays(outcome) => outcome,
+                    Returning::StaysShown(_) => Returned::There,
                     // Somebody deleted it again since.
                     Returning::Comes(_) => Returned::NotThere,
                 })
@@ -239,14 +253,56 @@ fn says_now<V: RegistryRead>(
             on: HoldOn::Objects { names },
             ..
         } => ordered(names.iter().map(one).collect::<Result<_, StoreError>>()?),
+        Order::HoldEnd { hold } => {
+            let there = hold_row(step, hold.number)?.is_some_and(|row| row.place == *hold);
+            let until = wait.and_then(|wait| wait.waits_until());
+            ordered(vec![match until {
+                _ if !there => Ordered::Now,
+                Some(until) => Ordered::Waits { until },
+                None => Ordered::WithoutEffect,
+            }])
+        }
         Order::Hold {
             on: HoldOn::Space, ..
         }
+        | Order::Stop { .. } => ordered(vec![Ordered::Now]),
+    }
+}
+
+/// What an order did to an object that is there and for which it does not wait.
+fn how_it_is<V: RegistryRead>(
+    step: &Step<'_, V>,
+    order: &Order,
+    thing: &Thing,
+    sync: &SpaceSync,
+) -> Ordered {
+    match order {
+        // If the order had counted, the bytes would be gone.
+        Order::Erase { .. } => match keeps(step, &thing.row, sync) {
+            Some(held) => Ordered::Locked { held },
+            None => Ordered::WithoutEffect,
+        },
+        Order::Lock {
+            kind: LockKind::Compliance,
+            until,
+            ..
+        } => match thing.row.locks.compliance {
+            Some(time) if time > *until => Ordered::Locked {
+                held: Held::Until { time },
+            },
+            Some(time) if time == *until => Ordered::Now,
+            Some(_) | None => Ordered::WithoutEffect,
+        },
+        // A later order may have made the lock longer or shorter again. This one did its work all the same.
+        Order::Lock {
+            kind: LockKind::Governance,
+            ..
+        }
+        | Order::Delete { .. }
+        | Order::Back { .. }
+        | Order::Hold { .. }
         | Order::HoldEnd { .. }
-        | Order::Stop { .. } => ordered(vec![match waits {
-            Some(until) => Ordered::Waits { until },
-            None => Ordered::Now,
-        }]),
+        | Order::Stop { .. } => Ordered::Now,
     }
 }
 
@@ -275,6 +331,12 @@ fn bring_back<V: RegistryRead>(step: &mut Step<'_, V>, names: &[Named]) -> Resul
     for named in names {
         outcomes.push(match may_come(step, named)? {
             Returning::Stays(outcome) => outcome,
+            // Everybody can read it already, because a restore has shown it. If that one does not go to its end, the object stays all the same.
+            Returning::StaysShown(row) => {
+                step.put_object(row);
+                changed = true;
+                Returned::There
+            }
             Returning::Comes(thing) => {
                 show(step, thing);
                 changed = true;
@@ -340,7 +402,7 @@ fn set_lock<V: RegistryRead>(
     }
     if !waiting.is_empty() {
         let names = waiting;
-        waits(step, place, until, Waiting::Lock { names, lock });
+        waits(step, place, until, Waiting::Lock { names, lock })?;
     }
     Ok(done(ordered(outcomes)?, changed))
 }
@@ -357,7 +419,7 @@ fn locking<V: RegistryRead>(
     let locks = &thing.row.locks;
     Ok(match lock.kind {
         LockKind::Governance => {
-            let now = locks.governance.filter(|until| *until > step.now);
+            let now = locks.governance.filter(|until| *until > step.settled);
             match now {
                 Some(now) if lock.until < now => Locking::Waits(thing),
                 Some(now) if lock.until == now && locks.shorter.is_none() => {
@@ -368,7 +430,7 @@ fn locking<V: RegistryRead>(
                 Some(_) | None => Locking::Now(thing),
             }
         }
-        LockKind::Compliance => match locks.strict_until(step.now) {
+        LockKind::Compliance => match locks.strict_until(step.settled) {
             Some(time) if lock.until < time => Locking::Stays(Ordered::Locked {
                 held: Held::Until { time },
             }),
@@ -413,8 +475,8 @@ fn erase<V: RegistryRead>(
             Some(thing) if thing.fact.hash != named.hash => Ordered::Changed {
                 hash: thing.fact.hash,
             },
-            Some(thing) => match erasing(step, &thing.row, &sync)? {
-                Some(outcome) => outcome,
+            Some(thing) => match keeps(step, &thing.row, &sync) {
+                Some(held) => Ordered::Locked { held },
                 None => {
                     waiting.push(named.clone());
                     out_of_sight(step, thing, place.number);
@@ -425,23 +487,9 @@ fn erase<V: RegistryRead>(
     }
     let changed = !waiting.is_empty();
     if changed {
-        waits(step, place, until, Waiting::Erase { names: waiting });
+        waits(step, place, until, Waiting::Erase { names: waiting })?;
     }
     Ok(done(ordered(outcomes)?, changed))
-}
-
-/// What keeps an object from being erased. `None`: it can be.
-fn erasing<V: RegistryRead>(
-    step: &Step<'_, V>,
-    row: &ObjectRow,
-    sync: &SpaceSync,
-) -> Result<Option<Ordered>, StoreError> {
-    if let Gone::Erasing { by, .. } = row.gone {
-        let wait = wait_row(step, by)?;
-        let wait = wait.ok_or(StoreError::Corrupt("an object that waits for no order"))?;
-        return Ok(Some(Ordered::Waits { until: wait.until }));
-    }
-    Ok(keeps(step, row, sync).map(|held| Ordered::Locked { held }))
 }
 
 /// A hold, or a lock that nobody can shorten. The lock that a manager can shorten does not stop him here: he and a person were there.
@@ -450,13 +498,17 @@ fn keeps<V: RegistryRead>(step: &Step<'_, V>, row: &ObjectRow, sync: &SpaceSync)
         Some(Held::LegalHold) => Some(Held::LegalHold),
         Some(Held::Until { .. }) | None => row
             .locks
-            .strict_until(step.now)
+            .strict_until(step.settled)
             .map(|time| Held::Until { time }),
     }
 }
 
+/// An object that waits for an older order already stays with that one. When somebody stops the older one, this order takes its place.
 fn out_of_sight<V: RegistryRead>(step: &mut Step<'_, V>, thing: Thing, by: RecordNumber) {
     let Thing { fact, row } = thing;
+    if let Gone::Erasing { .. } = row.gone {
+        return;
+    }
     let name = row.object.name.clone();
     let hidden = match (fact.seen, row.gone) {
         (ObjectSeen::There, _) => {
@@ -534,17 +586,17 @@ fn end_hold<V: RegistryRead>(
     let Some(row) = row else {
         return Ok(done(ordered(vec![Ordered::NotThere])?, false));
     };
-    if let HoldEnds::Ordered { by } = row.ends {
-        let wait = wait_row(step, by)?;
-        let wait = wait.ok_or(StoreError::Corrupt("a hold that waits for no order"))?;
-        let until = wait.until;
-        return Ok(done(ordered(vec![Ordered::Waits { until }])?, false));
-    }
     let until = after(step.now, WAITS);
-    let ends = HoldEnds::Ordered { by: place.number };
-    step.put(SyncFact::Hold(step.space.space, HoldRow { ends, ..row }));
+    match row.ends {
+        HoldEnds::Open => {
+            let ends = HoldEnds::Ordered { by: place.number };
+            step.put(SyncFact::Hold(step.space.space, HoldRow { ends, ..row }));
+        }
+        // Another admin has ordered it before. When somebody stops that order, this one still waits.
+        HoldEnds::Ordered { .. } => {}
+    }
     let what = Waiting::HoldEnd { hold: hold.number };
-    waits(step, place, until, what);
+    waits(step, place, until, what)?;
     Ok(done(ordered(vec![Ordered::Waits { until }])?, true))
 }
 
@@ -561,14 +613,20 @@ fn hold_row<V: RegistryRead>(
 
 // ---- orders that wait ----
 
+/// Lets an order wait. While the servers do not agree on the time none begins to: the time can stand still for a day and then go on, and the order would
+/// count a day early.
 fn waits<V: RegistryRead>(
     step: &mut Step<'_, V>,
     place: RecordPlace,
     until: LeaderTime,
     what: Waiting,
-) {
-    let row = WaitRow { place, until, what };
-    step.put(SyncFact::Waits(step.space.space, row));
+) -> Result<(), NoSync> {
+    step.ctx.waits_begin()?;
+    step.put(SyncFact::Waits(
+        step.space.space,
+        WaitRow { place, until, what },
+    ));
+    Ok(())
 }
 
 fn wait_row<V: RegistryRead>(
@@ -584,12 +642,14 @@ fn wait_row<V: RegistryRead>(
 
 /// Takes an order back that still waits. Everything is as if nobody had given it, only that both records stand in the log.
 fn stop<V: RegistryRead>(step: &mut Step<'_, V>, order: &RecordPlace) -> Result<Done, Stop> {
+    let nowhere = |outcome| Ok(done(ordered(vec![outcome])?, false));
     let wait = wait_row(step, order.number)?.filter(|wait| wait.place == *order);
     let Some(wait) = wait else {
-        return Ok(done(ordered(vec![Ordered::NotThere])?, false));
+        return nowhere(Ordered::NotThere);
     };
     let number = wait.place.number;
-    match wait.what {
+    match wait.what.clone() {
+        Waiting::WithoutEffect => return nowhere(Ordered::WithoutEffect),
         Waiting::Lock { names, .. } => {
             for named in &names {
                 let row = step.object_row(&named.name)?;
@@ -600,38 +660,82 @@ fn stop<V: RegistryRead>(step: &mut Step<'_, V>, order: &RecordPlace) -> Result<
             }
         }
         Waiting::Erase { names } => {
+            let others = others_that_wait(step, number)?;
             for named in &names {
-                back_in_sight(step, named, number)?;
+                back_in_sight(step, named, number, &others)?;
             }
         }
         Waiting::HoldEnd { hold } => {
             let row = hold_row(step, hold)?;
-            let row = row.ok_or(StoreError::Corrupt("the end of a hold without the hold"))?;
-            let ends = HoldEnds::Open;
-            step.put(SyncFact::Hold(step.space.space, HoldRow { ends, ..row }));
+            let mine = HoldEnds::Ordered { by: number };
+            // If it is gone, another order has ended it.
+            if let Some(row) = row.filter(|row| row.ends == mine) {
+                let others = others_that_wait(step, number)?;
+                let other = others.iter().find(|other| other.what == wait.what);
+                let ends = other.map_or(HoldEnds::Open, |other| HoldEnds::Ordered {
+                    by: other.place.number,
+                });
+                step.put(SyncFact::Hold(step.space.space, HoldRow { ends, ..row }));
+            }
         }
     }
     step.drop_row(SyncPart::Waits(number));
     Ok(done(ordered(vec![Ordered::Now])?, true))
 }
 
-/// Undoes [`out_of_sight`].
+/// The other orders of the space that still wait.
+fn others_that_wait<V: RegistryRead>(
+    step: &Step<'_, V>,
+    number: RecordNumber,
+) -> Result<Vec<WaitRow>, StoreError> {
+    let space = step.space.space;
+    let from = SyncRowKey::Of(space, SyncPart::Waits(RecordNumber::FIRST));
+    let mut others = Vec::new();
+    each_sync_row(&step.rows, &step.account.account, from, |row| {
+        match row.fact {
+            SyncFact::Waits(of, row) if of == space => {
+                if row.place.number != number && row.waits_until().is_some() {
+                    others.push(row);
+                }
+            }
+            // here begin the other rows of the space
+            _ => return Ok(GoOn::Enough),
+        }
+        Ok::<GoOn, StoreError>(GoOn::Yes)
+    })?;
+    Ok(others)
+}
+
+/// Undoes [`out_of_sight`]. When one of the `others` names the object too, it waits for that one from now on.
+///
+/// Example: Anna orders to erase A, and Bob orders to erase A and B. Carl stops the order of Anna. A still goes with that of Bob, which nobody has
+/// stopped.
 fn back_in_sight<V: RegistryRead>(
     step: &mut Step<'_, V>,
     named: &Named,
     number: RecordNumber,
+    others: &[WaitRow],
 ) -> Result<(), Stop> {
     let Some(thing) = step.thing(&named.name)? else {
         return Ok(());
     };
     match thing.row.gone {
-        Gone::Erasing { by, hidden } if by == number => match hidden {
-            None => show(step, thing),
-            Some((since, until)) => {
-                let gone = Gone::Hidden { since, until };
-                step.put_object(ObjectRow { gone, ..thing.row });
-            }
-        },
+        Gone::Erasing { by, hidden } if by == number => {
+            let erases = |other: &&WaitRow| match &other.what {
+                Waiting::Erase { names } => names.contains(named),
+                Waiting::Lock { .. } | Waiting::HoldEnd { .. } | Waiting::WithoutEffect => false,
+            };
+            let other = others.iter().find(erases).map(|other| other.place.number);
+            let gone = match (other, hidden) {
+                (Some(by), _) => Gone::Erasing { by, hidden },
+                (None, Some((since, until))) => Gone::Hidden { since, until },
+                (None, None) => {
+                    show(step, thing);
+                    return Ok(());
+                }
+            };
+            step.put_object(ObjectRow { gone, ..thing.row });
+        }
         Gone::No
         | Gone::Hidden { .. }
         | Gone::Erasing { .. }
@@ -641,24 +745,86 @@ fn back_in_sight<V: RegistryRead>(
     Ok(())
 }
 
+/// What became of an order whose time has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Counted {
+    Counts,
+    /// Whoever gave it could not give it any more.
+    WithoutEffect,
+}
+
+/// Whether the author of an order could give it now.
+fn could_still_give_it<V: RegistryRead>(
+    step: &Step<'_, V>,
+    writers: &dyn Writers,
+    number: RecordNumber,
+) -> Result<bool, Stop> {
+    const GONE: StoreError = StoreError::Corrupt("an order that waits, without its record");
+    let row = record_row(step, WhichLog::Orders, number)?.ok_or(GONE)?;
+    let record = Record::decode(&row.record).map_err(|_| GONE)?;
+    let record = read(step.space.space, WhichLog::Orders, &record).map_err(|_| GONE)?;
+    let What::Order(order) = &record.text().what else {
+        return Err(GONE.into());
+    };
+    let author = writers.still(&step.space, &record)?;
+    Ok(author.is_some_and(|author| may_order(&author, order).is_ok()))
+}
+
+/// Until when an order waits again, because the storage came back from a copy after it was given.
+///
+/// Example: on Thursday a thief orders that all files are erased. The copy is of Thursday, and on Friday somebody stops the order. Then the storage
+/// burns, and on Monday it comes back as it was on Thursday: the order is there, and the word that stopped it is lost. Its 48 hours are over, and
+/// without this it would count before anybody can say it again.
+pub(super) fn waits_again<V: RegistryRead>(
+    step: &Step<'_, V>,
+    wait: &WaitRow,
+) -> Result<Option<LeaderTime>, StoreError> {
+    let back = newest_of_storage(&step.rows)?;
+    // The number of a restore is the time at which the operator made it, in seconds.
+    let back = LeaderTime::from_secs(back.get());
+    let long_enough = wait.until >= after(back, WAITS);
+    // From now on, and not from then: it can take days until the servers run again.
+    Ok((!long_enough).then(|| after(step.now, WAITS)))
+}
+
 /// The time of an order has come, and nobody has stopped it.
 pub(super) fn counts_now<V: RegistryRead>(
     step: &mut Step<'_, V>,
+    writers: &dyn Writers,
     wait: WaitRow,
-) -> Result<(), Stop> {
+) -> Result<Counted, Stop> {
     let number = wait.place.number;
     let left = match wait.what {
+        // it waits no longer, so no time comes for it
+        Waiting::WithoutEffect => return Ok(Counted::WithoutEffect),
+        Waiting::Erase { names } if !could_still_give_it(step, writers, number)? => {
+            let others = others_that_wait(step, number)?;
+            for named in &names {
+                back_in_sight(step, named, number, &others)?;
+            }
+            let row = WaitRow {
+                place: wait.place,
+                until: step.now,
+                what: Waiting::WithoutEffect,
+            };
+            step.put(SyncFact::Waits(step.space.space, row));
+            return Ok(Counted::WithoutEffect);
+        }
         Waiting::Lock { names, lock } => {
             for named in &names {
                 lock_now(step, named, &lock, number)?;
             }
             Vec::new()
         }
+        // Somebody used the recovery code of the account since, for example. The files stay until that is cleared up.
+        Waiting::Erase { names } if takes(&step.account, step.now, BucketOp::Delete).is_err() => {
+            names
+        }
         Waiting::Erase { names } => {
             let sync = step.sync()?;
             let mut left = Vec::new();
             for named in names {
-                if let Erased::NotYet = erase_now(step, &named, number, &sync)? {
+                if let Erased::NotYet = erase_now(step, &named, &sync)? {
                     left.push(named);
                 }
             }
@@ -672,10 +838,14 @@ pub(super) fn counts_now<V: RegistryRead>(
     if left.is_empty() {
         step.drop_row(SyncPart::Waits(number));
     } else {
-        let until = after(step.now, ONCE_MORE);
-        waits(step, wait.place, until, Waiting::Erase { names: left });
+        let row = WaitRow {
+            place: wait.place,
+            until: after(step.now, ONCE_MORE),
+            what: Waiting::Erase { names: left },
+        };
+        step.put(SyncFact::Waits(step.space.space, row));
     }
-    Ok(())
+    Ok(Counted::Counts)
 }
 
 fn lock_now<V: RegistryRead>(
@@ -706,26 +876,25 @@ fn lock_now<V: RegistryRead>(
 
 enum Erased {
     Done,
-    /// A hold, or a lock that nobody can shorten, came since. It wins.
+    /// A hold, or a lock that nobody can shorten, came since. It wins, and the order asks again a day later.
     NotYet,
 }
 
 fn erase_now<V: RegistryRead>(
     step: &mut Step<'_, V>,
     named: &Named,
-    number: RecordNumber,
     sync: &SpaceSync,
 ) -> Result<Erased, Stop> {
-    let Some(thing) = step.thing(&named.name)? else {
+    let thing = step.thing(&named.name)?;
+    let Some(thing) = thing.filter(|thing| thing.fact.hash == named.hash) else {
         return Ok(Erased::Done);
     };
     match thing.row.gone {
-        Gone::Erasing { by, .. } if by == number => {}
-        Gone::No
-        | Gone::Hidden { .. }
-        | Gone::Erasing { .. }
-        | Gone::Purged { .. }
-        | Gone::Erased { .. } => return Ok(Erased::Done),
+        // It can wait for another order that names it too. This one was not stopped, and its time has come.
+        Gone::Erasing { .. } => {}
+        Gone::No | Gone::Hidden { .. } | Gone::Purged { .. } | Gone::Erased { .. } => {
+            return Ok(Erased::Done)
+        }
     }
     if keeps(step, &thing.row, sync).is_some() {
         return Ok(Erased::NotYet);
@@ -771,7 +940,7 @@ fn records_go_too<V: RegistryRead>(
 }
 
 /// The first stretch of packed records that begins at a number or behind it.
-fn packed_from<V: RegistryRead>(
+pub(super) fn packed_from<V: RegistryRead>(
     step: &Step<'_, V>,
     log: WhichLog,
     from: RecordNumber,
@@ -783,6 +952,7 @@ fn packed_from<V: RegistryRead>(
     Ok(rows.into_iter().next().and_then(|row| match row.fact {
         SyncFact::Packed(of, row) if of == space && row.log == log => Some(row),
         SyncFact::Account(_)
+        | SyncFact::Person(_)
         | SyncFact::Now(..)
         | SyncFact::Head(..)
         | SyncFact::Object(..)
@@ -794,6 +964,7 @@ fn packed_from<V: RegistryRead>(
         | SyncFact::Waits(..)
         | SyncFact::Restore(..)
         | SyncFact::Ends(..)
+        | SyncFact::SetsBack(..)
         | SyncFact::Restores(_)
         | SyncFact::Signed(_)
         | SyncFact::OfTeam(_) => None,
@@ -804,8 +975,10 @@ fn hold_ends_now<V: RegistryRead>(
     step: &mut Step<'_, V>,
     number: RecordNumber,
 ) -> Result<(), Stop> {
-    let row = hold_row(step, number)?;
-    let row = row.ok_or(StoreError::Corrupt("the end of a hold without the hold"))?;
+    // Two admins can have ordered it, and then the first of the two orders has ended it.
+    let Some(row) = hold_row(step, number)? else {
+        return Ok(());
+    };
     match row.on {
         HoldOn::Space => {
             let sync = step.sync()?;

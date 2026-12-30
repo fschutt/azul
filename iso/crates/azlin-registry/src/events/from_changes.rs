@@ -286,6 +286,7 @@ fn newest(fact: &SyncFact) -> Option<(SpaceId, Newest)> {
         SyncFact::Now(space, now) => now.heads.map(|heads| (*space, Newest::Head(heads.newest))),
         SyncFact::LogEnd(space, log) => Some((*space, Newest::Record(log.end))),
         SyncFact::Account(_)
+        | SyncFact::Person(_)
         | SyncFact::Head(_, _)
         | SyncFact::Object(_, _)
         | SyncFact::Record(_, _)
@@ -295,6 +296,7 @@ fn newest(fact: &SyncFact) -> Option<(SpaceId, Newest)> {
         | SyncFact::Waits(_, _)
         | SyncFact::Restore(_, _)
         | SyncFact::Ends(_, _)
+        | SyncFact::SetsBack(_, _)
         | SyncFact::Restores(_)
         | SyncFact::Signed(_)
         | SyncFact::OfTeam(_) => None,

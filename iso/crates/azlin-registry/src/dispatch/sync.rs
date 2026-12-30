@@ -20,8 +20,9 @@
 //! | [`objects`] | deleting and bringing back, and what still needs an object |
 //! | `orders` | the signed orders: which may be taken from whom, locks, holds, erasing, stopping |
 //! | [`records`] | the logs: the place of a record, the pack that takes its place |
+//! | [`shares`] | what one person may use of the room in the logs, and how fast he may write heads |
 //! | `author` | who wrote a record, and what he may do in the space now |
-//! | [`restore`] | the operator sets the files of a space back |
+//! | [`restore`] | the operator sets the files of a space back, in steps |
 //! | [`due`] | what is due because time went by |
 //! | [`read`] | what the messages that only read say |
 //! | [`refused`] | why an order is not done |
@@ -37,6 +38,7 @@ pub mod read;
 pub mod records;
 pub mod refused;
 pub mod restore;
+pub mod shares;
 pub(crate) mod step;
 
 #[cfg(test)]
@@ -51,6 +53,7 @@ pub use records::PackRead;
 pub use refused::NoSync;
 
 use self::author::{Lists, Writers};
+use self::restore::Went;
 use self::step::{Step, Stop};
 use super::{AccountNeeds, Entry, Kind, Order, Reply};
 use crate::apply::{Applied, Refusal};
@@ -155,6 +158,9 @@ pub enum SyncReply {
     Appended(Appended),
     Ordered(OrderDone),
     Restored(wire::RestoreAsOfAnswer),
+    /// A restore is not at its end: the space has more objects than one order looks at. The server sends the same order again. Until the last one the old
+    /// state counts.
+    GoesOn,
     /// The order was not done, and nothing was changed.
     No(NoSync),
 }
@@ -214,8 +220,12 @@ impl SyncCmd {
             }
             SyncCmd::Order(order) => orders::take(step, writers, order).map(SyncReply::Ordered),
             SyncCmd::RestoreAsOf(restore) => {
-                let outcome = restore::set_back(step, restore)?;
-                Ok(SyncReply::Restored(wire::RestoreAsOfAnswer { outcome }))
+                Ok(match restore::set_back(step, restore)? {
+                    Went::Done(outcome) => {
+                        SyncReply::Restored(wire::RestoreAsOfAnswer { outcome })
+                    }
+                    Went::GoesOn => SyncReply::GoesOn,
+                })
             }
         }
     }
@@ -298,7 +308,8 @@ impl Reply for SyncReply {
             SyncReply::Head(_)
             | SyncReply::Appended(_)
             | SyncReply::Ordered(_)
-            | SyncReply::Restored(_) => None,
+            | SyncReply::Restored(_)
+            | SyncReply::GoesOn => None,
         }
     }
 }

@@ -224,9 +224,13 @@ async fn a_delete_without_an_answer_is_not_known() {
 async fn an_order_that_the_registry_refuses_is_refused() {
     let bed = Bed::new();
     let alice = bed.alice().await;
-    bed.desk.will_say(SyncReply::No(NoSync::LogsFull));
+    let full = NoSync::LogsFull {
+        used: ByteCount::gib(2),
+        most: ByteCount::gib(2),
+    };
+    bed.desk.will_say(SyncReply::No(full.clone()));
     let got = delete(&bed, &alice).await;
-    let (told, body) = NoSync::LogsFull.told();
+    let (told, body) = full.told();
     assert_eq!((got.refused(), &got.body), (told, &body));
 }
 

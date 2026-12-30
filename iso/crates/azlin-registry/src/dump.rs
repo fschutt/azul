@@ -290,6 +290,7 @@ impl AccountDump {
                     && match row.key() {
                         SyncRowKey::Of(space, _) => has(&space),
                         SyncRowKey::Account
+                        | SyncRowKey::Person(_)
                         | SyncRowKey::Restores
                         | SyncRowKey::Signed(_)
                         | SyncRowKey::OfTeam(_) => true,

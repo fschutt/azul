@@ -129,7 +129,8 @@ impl SameHash {
 
 // ---- the rows ----
 
-/// The bytes of all logs with a name that stand here and not only in a pack. The text of a record counts, and its signatures too.
+/// The bytes of all records with a name that no pack has yet. The text of a record counts, and its signatures too. Records that a pack has stay here
+/// for a while, and they count as a part of that pack.
 ///
 /// Orders are not in it. Otherwise somebody fills the logs with messages, and a manager can no longer stop the order to erase everything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -511,9 +512,16 @@ pub struct HoldRow {
 /// What an order does when its time has come.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Waiting {
-    Lock { names: Vec<Named>, lock: Lock },
-    Erase { names: Vec<Named> },
-    HoldEnd { hold: RecordNumber },
+    Lock {
+        names: Vec<Named>,
+        lock: Lock,
+    },
+    Erase {
+        names: Vec<Named>,
+    },
+    HoldEnd {
+        hold: RecordNumber,
+    },
     /// It waits no longer, and it did nothing: whoever gave it could not give it any more when its time had come. The row stays beside the record, so
     /// that whoever reads the log of orders sees it. Its time is the moment at which that was found out.
     WithoutEffect,
@@ -536,6 +544,17 @@ impl WaitRow {
                 Some(self.until)
             }
             Waiting::WithoutEffect => None,
+        }
+    }
+
+    /// The same for one object of the order. `None` also when the order never waited for this one, for example because of a hold.
+    #[must_use]
+    pub fn waits_for(&self, named: &Named) -> Option<LeaderTime> {
+        match &self.what {
+            Waiting::Lock { names, .. } | Waiting::Erase { names } => {
+                names.contains(named).then_some(self.until)
+            }
+            Waiting::HoldEnd { .. } | Waiting::WithoutEffect => None,
         }
     }
 }
