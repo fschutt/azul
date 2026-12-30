@@ -376,6 +376,7 @@ fn fault_of_the_order(why: StoreError) -> Result<Invariant, StoreError> {
     match why {
         StoreError::NotNext => Ok(Invariant::new("entry_not_next")),
         StoreError::NotItsSpace => Ok(Invariant::new("space_of_another_account")),
+        StoreError::NotItsShare => Ok(Invariant::new("share_of_another_account")),
         StoreError::TooLarge(_) => Ok(Invariant::new("change_too_large")),
         StoreError::Unavailable | StoreError::BadPage | StoreError::Corrupt(_) => Err(why),
     }
