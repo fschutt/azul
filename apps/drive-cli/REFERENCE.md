@@ -1027,13 +1027,13 @@ Make a new encrypted drive at the token server.
 azdrive cloud signup [--storage LINE] [--tier SIZE] [--name NAME] [--recovery-out FILE] [--operator NAME]
 ```
 
-Makes a new drive at the token server and encrypts it as it is made. The recovery code is shown once: on the screen, or in the file --recovery-out names, which only you can read. Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the test stops the command before any drive is made. With --storage the account is opened on the storage servers of that azlin:// line, and --recovery-out is needed: the paper in that file brings the account back when every computer of it is lost. A line with an invitation holds a secret, so it is read from standard input: --storage -
+Makes a new drive at the token server and encrypts it as it is made. The recovery code is shown once: on the screen, or in the file --recovery-out names, which only you can read. Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the test stops the command before any drive is made. With --storage the account is opened on the storage servers of that azlin:// line, and --recovery-out is needed: the paper in that file brings the account back when every computer of it is lost. It also needs --name, the name that the people whom you let into your spaces read, and --device-name can name this computer. Both are sealed: no server can read them, and they cannot be changed later. A line with an invitation holds a secret, so it is read from standard input: --storage -
 
 Flags:
 
 - `--storage LINE`: open the account on these storage servers: the azlin:// line of the storage, or - for a line on standard input
 - `--tier SIZE`: the size of the drive; default 100GB
-- `--name NAME`: the name of the drive; default Azlin Storage
+- `--name NAME`: the name of the drive; default Azlin Storage. With --storage it is your own name
 - `--recovery-out FILE`: write the recovery code into this file
 - `--operator NAME`: the storage operator to sign up at, by its name or fingerprint; default: Azlin
 
@@ -1041,8 +1041,8 @@ Examples:
 
 ```bash
 azdrive cloud signup --recovery-out ./recovery.txt
-azdrive cloud signup --storage 'azlin://203.0.113.7:12611/KEY?map=ROOT' --recovery-out ./paper.txt
-azdrive cloud signup --storage - --recovery-out ./paper.txt < invitation.txt
+azdrive cloud signup --storage 'azlin://203.0.113.7:12611/KEY?map=ROOT' --name Anna --recovery-out ./paper.txt
+azdrive cloud signup --storage - --name Anna --recovery-out ./paper.txt < invitation.txt
 ```
 
 ### `azdrive cloud invite`
@@ -1050,7 +1050,7 @@ azdrive cloud signup --storage - --recovery-out ./paper.txt < invitation.txt
 Make a join code for another device.
 
 ```text
-azdrive cloud invite [--member NAME] [--code-file FILE --words WORDS] [--out FILE]
+azdrive cloud invite [--member NAME] [--code-file FILE --words WORDS [--new-device-name NAME]] [--out FILE]
 ```
 
 Makes a join code for another device. The code is a secret: whoever has it joins the drive once. It carries the key of an encrypted drive, sealed for the device that joins, so that device reads the files too. The code is printed, or with --out it goes into a file that only you can read. In an account on storage servers it goes the other way round: the new computer shows a code and six words (azdrive cloud join). The code comes in with --code-file, and the words that the new computer shows with --words. When they are the words of the code, the computer is let in, and the answer is a line that it needs. That line is no secret.
@@ -1059,6 +1059,7 @@ Flags:
 
 - `--code-file FILE`: the file with the code that the new computer shows; - reads standard input
 - `--words WORDS`: the six words on the screen of the new computer
+- `--new-device-name NAME`: what your list of devices calls the new computer; it cannot be changed later
 - `--member NAME`: the member the code is for: a family of tokens of its own
 - `--out FILE`: write the code, or the line, into this file instead of printing it
 
