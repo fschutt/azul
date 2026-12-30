@@ -864,6 +864,15 @@ fn text_ok(what: &str, s: &str) -> Result<(), MapError> {
     Ok(())
 }
 
+/// Whether somebody can get an account in this way, and hears where to pay when it costs money. The list of the seeds says both as well
+/// ([`crate::seeds`]) and keeps the same rule.
+pub(crate) fn account_ways_ok(sign_up: SignUp, pay_at: &PayAt) -> Result<(), MapError> {
+    sign_up.check()?;
+    pay_at
+        .fits(sign_up)
+        .map_err(|why| MapError::Invalid(why.to_string()))
+}
+
 /// Whether `s` is a [`ClusterName`]. The names of storage classes keep the same rule.
 fn cluster_name_ok(s: &str) -> bool {
     ClusterName::parse(s).is_ok()
@@ -1017,10 +1026,7 @@ impl ClusterMap {
         self.group_ok()?;
         self.receipts_ok()?;
         self.keys_ok()?;
-        self.sign_up.check()?;
-        self.pay_at
-            .fits(self.sign_up)
-            .map_err(|why| MapError::Invalid(why.to_string()))?;
+        account_ways_ok(self.sign_up, &self.pay_at)?;
         self.time_servers
             .check()
             .map_err(|why| MapError::Invalid(why.to_string()))?;
