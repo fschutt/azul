@@ -1,0 +1,16 @@
+# row: session-a-log-that-is-not-read-has-no-rules
+# why: when the team log cannot be read, somebody gets in by the looser rules of the account
+# killers: azlin-registry:a_log_that_is_not_read_is_no_missing_rule
+diff --git a/iso/crates/azlin-registry/src/session/rules.rs b/iso/crates/azlin-registry/src/session/rules.rs
+--- a/iso/crates/azlin-registry/src/session/rules.rs
++++ b/iso/crates/azlin-registry/src/session/rules.rs
+@@ -108,8 +108,7 @@
+         let of_account = Rules::from(account);
+         match member_policy(view, teams, &account.account, member, now) {
+             Ok(policy) => Ok(of_account.and(Rules::from(&policy))),
+-            Err(NoTeam::NotBegun) => Ok(of_account),
+-            Err(NoTeam::Unreadable(why)) => Err(why),
++            Err(NoTeam::NotBegun | NoTeam::Unreadable(_)) => Ok(of_account),
+         }
+     }
+ 

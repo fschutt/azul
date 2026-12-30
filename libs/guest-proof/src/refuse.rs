@@ -137,6 +137,9 @@ pub enum NoProof {
     /// given a second time, so nobody comes back under it.
     #[error("somebody who was out is shown as if he were there")]
     CameBack,
+    /// This device cannot read its own copy of the log, so it cannot say whether an entry fits it.
+    #[error("the log that this device has read cannot be read again")]
+    OwnLogNotRead,
     /// The answer shows somebody else than the one that was asked for.
     #[error("the answer is not about the one that was asked for")]
     NotAsked,
@@ -163,6 +166,7 @@ impl NoProof {
         match self {
             NoProof::NotFresh(_)
             | NoProof::KeyNotKnown
+            | NoProof::OwnLogNotRead
             | NoProof::TooEarly { .. }
             | NoProof::SignerNotShown { .. }
             | NoProof::NoRight { .. }
