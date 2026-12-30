@@ -20,7 +20,7 @@ use crate::check::{About, Asker, Known, May, Places, Reach, Yes};
 use crate::erase_rows::EraseRow;
 use crate::rows::{
     AccountState, AppFacts, AppScopes, DeviceRow, DeviceState, InvitationRow, LastGiven,
-    LostCredential, MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason,
+    LostCredential, MemberRow, MemberState,
 };
 use crate::store::{Change, MemRegistry, RegistryRead};
 use crate::testkit::{CountingRead, FaultyRead};
@@ -143,24 +143,25 @@ fn a_row_that_is_stricter_than_the_log_counts() {
     );
 }
 
+/// Carl leaves his phone on the train and takes it out from his laptop. What the phone signed in with ends with it, and the laptop goes
+/// on with its own.
 #[test]
-fn one_credential_can_be_taken_back() {
+fn what_a_phone_signed_in_with_ends_with_the_phone() {
     let mut bed = Bed::new();
-    let known = bed.known(CARL);
-    bed.fx.reg.seed(&[Change::PutRevocation(RevocationRow {
-        subject: RevocationSubject::CredentialNonce(known.nonce),
-        at: DayStart::of(at(0)),
-        reason: RevokeReason::VARIANTS[0],
-        prune_after: None,
-    })]);
-    let mut another = known.clone();
-    another.nonce = CredentialNonce::from_bytes([0x77; 16]);
-    let space = About::Space(PHOTOS);
+    let phone = bed.gets_a_phone(CARL, CARL);
+    let laptop = bed.known(CARL);
+    let mut on_the_phone = laptop.clone();
+    on_the_phone.who.device = Some(phone);
+    on_the_phone.nonce = CredentialNonce::from_bytes([0x77; 16]);
+    let reads =
+        |bed: &Bed, known: &Known| bed.with(known.clone(), Right::Read, About::Space(PHOTOS));
+    assert!(is_yes(&reads(&bed, &on_the_phone)));
+    bed.device_is(CARL, phone, DeviceState::Revoked);
     assert_eq!(
-        bed.with(known, Right::Read, space.clone()),
-        May::Revoked(WhatRevoked::Credential)
+        reads(&bed, &on_the_phone),
+        May::Revoked(WhatRevoked::Device)
     );
-    assert!(is_yes(&bed.with(another, Right::Read, space)));
+    assert!(is_yes(&reads(&bed, &laptop)));
 }
 
 #[test]

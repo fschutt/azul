@@ -57,7 +57,7 @@ use crate::dispatch::team_log::{team_now, NoTeam, TeamStates};
 use crate::entries::{EntryKey, LogOf};
 use crate::erase_rows::{kept, open_to, OpenTo, Owner};
 use crate::error::StoreError;
-use crate::rows::{DeviceState, MemberState, RevocationSubject};
+use crate::rows::{DeviceState, MemberState};
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::RegistryRead;
 
@@ -408,10 +408,6 @@ impl Look<'_> {
         }
 
         let revoked = |what| Err(No::Is(May::Revoked(what)));
-        let one = RevocationSubject::CredentialNonce(known.nonce);
-        if self.view.revocation(&one)?.is_some() {
-            return revoked(WhatRevoked::Credential);
-        }
         if let With::Link(_) = with {
             // Whether a link stays when somebody leaves is decided about the link. So here counts
             // its row, and not the person who made it.

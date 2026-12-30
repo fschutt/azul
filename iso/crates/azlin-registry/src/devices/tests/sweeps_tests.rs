@@ -1,7 +1,9 @@
 //! The regular work: devices that nobody let in, and revocations that nobody can ask for any more.
 
 use azlin_keys::Span;
-use azlin_regbase::{AccountId, AccountKind, AccountRole, CredentialNonce, DeviceId, MemberId};
+use azlin_regbase::{
+    AccountId, AccountKind, AccountRole, DeviceId, KeyEpoch, MemberId, MetaGroupId,
+};
 
 use super::support::*;
 use crate::apply::Applied;
@@ -139,11 +141,11 @@ fn sweeps_revocations(w: &mut World, unix: u64, limit: usize) -> Applied<Revocat
     applied
 }
 
-/// The revocation of a credential goes on its day, the oldest first. The one of a device has no day and stays.
+/// The revocation of a key goes on its day, the oldest first. The one of a device has no day and stays.
 #[test]
 fn s9c_15_a_revocation_goes_on_its_day_and_not_before() {
     let mut w = World::business();
-    let nonce = |n: u8| RevocationSubject::CredentialNonce(CredentialNonce::from_bytes([n; 16]));
+    let key = |n: u8| RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(n.into()));
     let row = |subject, prune_after| {
         Change::PutRevocation(RevocationRow {
             subject,
@@ -154,7 +156,7 @@ fn s9c_15_a_revocation_goes_on_its_day_and_not_before() {
     };
     let first_day = day(NOW).start().as_secs();
     let mut rows: Vec<Change> = (1..=4u8)
-        .map(|n| row(nonce(n), Some(day(NOW + u64::from(n) * DAY))))
+        .map(|n| row(key(n), Some(day(NOW + u64::from(n) * DAY))))
         .collect();
     let stays = RevocationSubject::Device(w.active_device(w.alice));
     rows.push(row(stays, None));
@@ -165,10 +167,10 @@ fn s9c_15_a_revocation_goes_on_its_day_and_not_before() {
     assert_no_effect(&early);
     let on_its_day = sweeps_revocations(&mut w, first_day + DAY, 10);
     assert_eq!(on_its_day.reply.pruned, 1);
-    assert_eq!(on_its_day.changes, [Change::DeleteRevocation(nonce(1))]);
+    assert_eq!(on_its_day.changes, [Change::DeleteRevocation(key(1))]);
     let two = sweeps_revocations(&mut w, first_day + 10 * DAY, 2);
     assert_eq!((two.reply.pruned, two.reply.more), (2, true));
-    let gone = [nonce(2), nonce(3)].map(Change::DeleteRevocation);
+    let gone = [key(2), key(3)].map(Change::DeleteRevocation);
     assert_eq!(two.changes, gone);
     let last = sweeps_revocations(&mut w, first_day + 100 * DAY, 2);
     assert_eq!((last.reply.pruned, last.reply.more), (1, false));

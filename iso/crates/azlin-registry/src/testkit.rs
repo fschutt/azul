@@ -706,9 +706,6 @@ impl Vary for RevocationSubject {
             RevocationSubject::Member(account, member) => {
                 RevocationSubject::Member(*account, member.mutated())
             }
-            RevocationSubject::CredentialNonce(nonce) => {
-                RevocationSubject::CredentialNonce(nonce.mutated())
-            }
             RevocationSubject::KeyEpoch(group, epoch) => {
                 RevocationSubject::KeyEpoch(*group, epoch.mutated())
             }
@@ -1405,9 +1402,9 @@ pub fn golden_changes() -> Vec<Change> {
             prune_after: None,
         },
         RevocationRow {
-            subject: RevocationSubject::CredentialNonce(CredentialNonce::from_bytes([0xd1; 16])),
+            subject: RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(2)),
             at: day(13),
-            reason: RevokeReason::Operator,
+            reason: RevokeReason::Compromised,
             prune_after: Some(day(14)),
         },
         RevocationRow {
