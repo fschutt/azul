@@ -216,7 +216,6 @@ fn a_device_credential_that_anybody_may_use_is_refused() {
     ] {
         let mut wanted = grant();
         wanted.device = claims.device;
-        wanted.family = claims.family;
         wanted.scopes = claims.scopes.clone();
         wanted.holder = claims.holder;
         assert_eq!(

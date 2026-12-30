@@ -179,9 +179,8 @@ pub(super) fn told(why: &SpaceRefusal, places: Places) -> Refused {
         | SpaceRefusal::ClearingNeedsAnApp
         | SpaceRefusal::GuestOfAnotherAccount
         | SpaceRefusal::ExternalIsInternal
-        | SpaceRefusal::AnotherTable
-        // Only a reader who compares a list with a signed head hears this one.
-        | SpaceRefusal::AfterHead { .. } => ListSays::NoEntry,
+        | SpaceRefusal::AfterHead { .. }
+        | SpaceRefusal::AnotherTable => ListSays::NoEntry,
         SpaceRefusal::BadSignature
         | SpaceRefusal::SignerUnknown
         | SpaceRefusal::OnlyClassicKey
@@ -207,8 +206,8 @@ pub(super) fn told(why: &SpaceRefusal, places: Places) -> Refused {
         | SpaceRefusal::TooManyCapabilities
         | SpaceRefusal::TooManyRequests
         | SpaceRefusal::TooManyEnds
-        | SpaceRefusal::EpochExhausted
-        | SpaceRefusal::TooManyWait => ListSays::Full,
+        | SpaceRefusal::TooManyWait
+        | SpaceRefusal::EpochExhausted => ListSays::Full,
         SpaceRefusal::Archived => ListSays::Archived,
         SpaceRefusal::KeyUnavailable
         | SpaceRefusal::PasskeysNotKnown

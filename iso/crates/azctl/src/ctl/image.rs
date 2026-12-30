@@ -1961,18 +1961,7 @@ pub async fn gc(ctl: &Ctl, apply: bool) -> anyhow::Result<Action> {
             )
         })
         .collect();
-    let mut in_use: Vec<String> = ctl
-        .statuses()
-        .await?
-        .into_iter()
-        .filter_map(|s| s.release)
-        .collect();
-    in_use.extend(
-        ctl.nodes(None)
-            .await?
-            .into_iter()
-            .filter_map(|n| n.desired_release.clone()),
-    );
+    let in_use: Vec<String> = super::running::releases(ctl).await?.into_iter().collect();
     let plan = gc_plan(&images, &in_use);
     for (target, version) in &plan {
         a.steps.push(format!("delete {target} {version}"));

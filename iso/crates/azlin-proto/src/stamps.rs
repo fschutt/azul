@@ -550,7 +550,13 @@ pub const STAMPS: &[Stamp] = &[
     s("credit_storage", "day", Stamper::Calendar, &[], None),
     s("credit_topups", "day", Stamper::Calendar, &[], None),
     // days since 1970, not seconds
-    s("paid_accounts", "period_until", Stamper::Calendar, &[], None),
+    s(
+        "paid_accounts",
+        "period_until",
+        Stamper::Calendar,
+        &[],
+        None,
+    ),
 ];
 
 /// Whether a column's name is that of a point in time (`at`, `created_at`, `until`,

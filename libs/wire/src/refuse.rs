@@ -312,11 +312,23 @@ words! {
     }
 }
 
+words! {
+    /// Whether the proof stands behind a `revoked`.
+    ProofSent {
+        /// The body is an [`crate::verbs::EndProof`].
+        1 Follows,
+        /// There is no body. The server cannot show the entry now, or nobody signed one: a single credential was taken back, or the operator closed the
+        /// account.
+        2 NotHere,
+    }
+}
+
 header! {
-    /// The device stops asking. Except for [`WhatRevoked::Credential`] the body is an [`crate::verbs::EndProof`], and only when that is right the device does
-    /// what the entry in it says. For a credential the user signs in again.
+    /// The device stops asking this server. It does what the signed entry in the proof says, and only when the proof is right. Without one it keeps
+    /// everything that it has, closed, because a server alone could say this about anybody. For a credential the user signs in again.
     Revoked {
         1 must what: WhatRevoked,
+        2 must proof: ProofSent,
     }
 }
 
@@ -476,11 +488,9 @@ impl Refusal {
                 | WhyForbidden::NoPerson
                 | WhyForbidden::NotYet => BodyLength::None,
             },
-            Refusal::Revoked(Revoked { what }) => match what {
-                WhatRevoked::Credential => BodyLength::None,
-                WhatRevoked::Device | WhatRevoked::Member | WhatRevoked::Account => {
-                    BodyLength::UpTo(PROOF_MOST)
-                }
+            Refusal::Revoked(Revoked { proof, .. }) => match proof {
+                ProofSent::Follows => BodyLength::UpTo(PROOF_MOST),
+                ProofSent::NotHere => BodyLength::None,
             },
             Refusal::MapStale(_)
             | Refusal::Overloaded(_)

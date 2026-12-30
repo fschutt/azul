@@ -12,8 +12,8 @@ use azlin_wire::{
     limits::{HEAD_MOST, LOG_ENDS_BODY_MOST, PROOF_MOST, RECORDS_BODY_MOST, REFRESH_ANSWER_MOST},
     question::{Answer, Ask, Question},
     refuse::{
-        Conflict, Forbidden, HowEnded, LogNames, Lost, Missing, NotFound, ObjectNames, Refusal,
-        Revoked, WhatRevoked, WhyForbidden,
+        Conflict, Forbidden, HowEnded, LogNames, Lost, Missing, NotFound, ObjectNames, ProofSent,
+        Refusal, Revoked, WhatRevoked, WhyForbidden,
     },
     values::{List, Seconds, Setting, Switch, TreeRows},
     verbs::*,
@@ -201,9 +201,11 @@ fn a_refusal_has_the_body_that_the_client_needs_next() {
         forbidden(WhyForbidden::Ended { how }),
         BodyLength::UpTo(PROOF_MOST)
     );
-    let revoked = |what| Refusal::from(Revoked { what }).body();
-    assert_eq!(revoked(WhatRevoked::Device), BodyLength::UpTo(PROOF_MOST));
-    assert_eq!(revoked(WhatRevoked::Credential), BodyLength::None);
+    // A server that cannot show the entry says so in the header, and the device still learns that it is out.
+    let what = WhatRevoked::Device;
+    let revoked = |proof| Refusal::from(Revoked { what, proof }).body();
+    assert_eq!(revoked(ProofSent::Follows), BodyLength::UpTo(PROOF_MOST));
+    assert_eq!(revoked(ProofSent::NotHere), BodyLength::None);
 }
 
 /// Each change of a link brings what belongs to it: options, the files of a new version, or everything for a new key.

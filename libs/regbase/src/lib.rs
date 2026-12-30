@@ -10,9 +10,9 @@
 //!
 //! | module | what |
 //! |---|---|
-//! | [`ids`] | `FamilyId`, `CredentialNonce`, `TokenHash`, `VoterId`, `MetaGroupId`, `MetaGroupEpoch`, `LogIndex`, `KeyEpoch`, `Generation`; the ids of azlin-keys re-exported |
+//! | [`ids`] | `CredentialNonce`, `VoterId`, `MetaGroupId`, `MetaGroupEpoch`, `LogIndex`, `KeyEpoch`; the ids of azlin-keys re-exported |
 //! | [`time`] | `LeaderTime` (the leader's stamp), `LeaderClock`, `DayStart` ("Times are day starts", D37) |
-//! | [`bytes`] | `SealedBlob`, `SignedBytes`, `SmallText`, `Features`, `RegionSet`, `UsedHashes`, `ClientVersion`: bounded, refusing, never truncating |
+//! | [`bytes`] | `SealedBlob`, `SignedBytes`, `SmallText`, `Features`, `RegionSet`, `ClientVersion`: bounded, refusing, never truncating |
 //! | [`enums`] | `AccountKind`, `AccountRole`, `MemberKind`, `PolicyEpoch` (from azlin-seams), `EntitlementState`, `RefusalWord` |
 //! | [`anchors`] | `KeyWindow`, `AnchorSet`: the keys a verifier trusts and the map they came from, replicated state |
 //! | [`sign`] | `signing_input` (azlin-keys' rule, re-exported), the domains of the proofs |
@@ -20,6 +20,7 @@
 //! | [`hardware`] | `HardwareKey`, `HardwareSignature`, `check_hardware`: the second signature of a device, by a key inside its chip |
 //! | [`strong`] | `StrongColumns`: the `kem_pub` and `sig_pub` columns of a member or a device, sized by the suite |
 //! | [`proof`] | `Exporter`, `KeyProof` and `HelloProof`: somebody shows on this connection that he holds a key |
+//! | [`outside`] | `ToSign`, `Half`: signing with a key that this program cannot read, as in a browser |
 //! | [`written`] | `Written`: the one form of these values inside a signed thing or a message |
 //! | [`place`] | `Place`, `RecordPlace`: how far somebody had read when he signed, and what a reader makes of it |
 //! | [`known`] | `Known`: what a device remembers of a signed paper with a number; `Again` |
@@ -58,6 +59,7 @@ pub mod hardware;
 pub mod ids;
 pub mod known;
 pub mod object;
+pub mod outside;
 pub mod peer;
 pub mod person;
 pub mod place;
@@ -74,8 +76,8 @@ pub use azlin_cluster_map::{
     names::MapHash,
 };
 pub use bytes::{
-    ClientVersion, Features, RegionId, RegionSet, SealedBlob, SignedBytes, SmallText, UsedHashes,
-    FEATURES_MAX, REGIONS_MAX, SEALED_BLOB_MAX, SIGNED_BYTES_MAX, SMALL_TEXT_MAX, USED_HASHES_KEPT,
+    ClientVersion, Features, RegionId, RegionSet, SealedBlob, SignedBytes, SmallText, FEATURES_MAX,
+    REGIONS_MAX, SEALED_BLOB_MAX, SIGNED_BYTES_MAX, SMALL_TEXT_MAX,
 };
 pub use document::{
     document_verifier, new_key_suite, DocumentKey, SignatureSet, SignerId, SignerPublic, SuiteId,
@@ -88,12 +90,12 @@ pub use error::{
 };
 pub use hardware::{check_hardware, HardwareChip, HardwareKey, HardwareKind, HardwareSignature};
 pub use ids::{
-    AccountId, CredentialNonce, DeviceId, DropId, FamilyId, Generation, GroupId, KeyEpoch,
-    LogIndex, LogName, MemberId, MetaGroupEpoch, MetaGroupId, PeerId, RecordNumber, RequestId,
-    SpaceId, TokenHash, UserGroupId, VoterId,
+    AccountId, CredentialNonce, DeviceId, DropId, GroupId, KeyEpoch, LogIndex, LogName, MemberId,
+    MetaGroupEpoch, MetaGroupId, PeerId, RecordNumber, RequestId, SpaceId, UserGroupId, VoterId,
 };
 pub use known::{Again, Known, WhichPaper};
 pub use object::{Named, NoName, ObjectClass, ObjectName, RepositoryName};
+pub use outside::{AlgId, Half, NotWhole, ToSign};
 pub use peer::{NoAddress, PeerAddress};
 pub use person::{
     CosignedBy, Cosigner, PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature, Way,

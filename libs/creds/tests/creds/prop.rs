@@ -24,7 +24,6 @@ struct Case {
     issued: u64,
     expires: u64,
     has_device: bool,
-    has_family: bool,
     has_scopes: bool,
     /// Whether the claims name a key that may use the credential, or let whoever has it use it.
     names_key: bool,
@@ -90,9 +89,6 @@ fn oracle(c: &Case) -> &'static str {
         return "LifetimeTooLong";
     }
     if !c.has_device && !c.has_scopes {
-        return "Malformed";
-    }
-    if c.has_device && !c.has_family {
         return "Malformed";
     }
     // a device has a key; the scope of these cases, appending to a log, is a link's, and has none
@@ -189,7 +185,6 @@ fn draw_sane(rng: &mut SplitMix64) -> Case {
         issued,
         expires,
         has_device: device,
-        has_family: device,
         has_scopes: !device,
         names_key: device,
         epoch_matches: true,
@@ -214,7 +209,7 @@ fn fault(rng: &mut SplitMix64, c: &mut Case) {
         2 => c.expires = c.issued - 1,
         3 => c.expires = c.issued + MAX_LIFETIME + 1,
         4 => c.expires = c.issued + MAX_LIFETIME,
-        5 => c.has_family = false,
+        5 => c.has_scopes = !c.has_scopes,
         6 => {
             c.has_device = false;
             c.has_scopes = false;
@@ -348,7 +343,6 @@ fn draw_wild(rng: &mut SplitMix64) -> Case {
         issued,
         expires,
         has_device,
-        has_family: rng.chance(85),
         has_scopes: rng.chance(60),
         names_key,
         epoch_matches: rng.chance(94),
@@ -409,9 +403,6 @@ fn run(c: &Case, proofs: &Proofs) -> Result<azlin_creds::VerifiedCredential, Cre
     claims.expires_at = at(c.expires);
     if !c.has_device {
         claims.device = None;
-    }
-    if !c.has_family {
-        claims.family = None;
     }
     claims.scopes = if c.has_scopes {
         Some(

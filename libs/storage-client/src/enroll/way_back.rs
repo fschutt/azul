@@ -12,25 +12,19 @@
 //! 4. After the wait the laptop signs in as itself, opens the key of the person with the way ([`WayBack::person_key`]),
 //!    and makes the next one ([`Renewed`](super::Renewed)).
 
-use azlin_keys::{
-    member::KeyBundle,
-    strong::{
-        recovery::{
-            open_with_way, ContactsSecret, StrongCode, WayForm, WayKeys, WayOwner, WayPublic,
-        },
-        StrongEnvelope,
-    },
-    VerifyAt,
+use azlin_keys::strong::{
+    recovery::{ContactsSecret, StrongCode, WayForm, WayKeys, WayOwner, WayPublic},
+    KeyBundle,
 };
 use azlin_regbase::{DocumentKey, Way};
-use azlin_seams::{AccountId, Entropy, KeyId, MemberId, Stamp};
+use azlin_seams::{AccountId, Entropy, MemberId, Stamp};
 use azlin_teamlog::{Op, Signer, TeamState, WaysNow, WaysStand, Which, Wipe};
 use azlin_wire::verbs::{TeamChange, WrapKind, WrappedKey};
 use azul_crypto::policy::Policy;
 
 use super::{
     entry::{NoEntry, Signed},
-    opens::{first_that_answers, of_member, NoPersonKey, SignersInLog},
+    opens::{open_newest, NoPersonKey},
     own_keys::{document_key, NoKeys, OwnDevice},
     person::{key_in, only_entries, way_for_log},
 };
@@ -199,26 +193,10 @@ impl WayBack {
         now: Stamp,
     ) -> Result<KeyBundle, NoPersonKey> {
         let member = self.member();
-        let row = log.member(&member).ok_or(NoEntry::NotIn)?;
-        let set = row.recovery.as_ref().ok_or(NoEntry::NoWayBack)?;
         let named = key_in(log, &member)?;
-        let to = KeyId::of_kem(&self.public().map_err(NoEntry::from)?.seal);
-        let mine = keys
-            .iter()
-            .filter(|key| key.kind == WrapKind::Recovery && of_member(key, &member))
-            .find(|key| key.recipient == to && key.epoch == named.epoch)
-            .ok_or(NoPersonKey::NotGiven)?;
-        let policy = Policy::strongest().at(now.as_secs());
-        let envelope = StrongEnvelope::from_bytes(&policy, mine.envelope.as_bytes())
-            .map_err(NoPersonKey::NotYours)?;
-        let signers = SignersInLog { log, now };
-        let places = [
-            VerifyAt::ChainSeq(row.key_seq),
-            VerifyAt::ChainSeq(set.log_seq),
-            VerifyAt::Now,
-        ];
-        first_that_answers(places, |at| {
-            open_with_way(&policy, &envelope, &self.keys, &named.keys, &signers, at)
-        })
+        let seal = self.public().map_err(NoEntry::from)?.seal;
+        let of_ways = keys.iter().filter(|key| key.kind == WrapKind::Recovery);
+        let me = (&seal, self.keys.seal_secret());
+        open_newest(of_ways, &member, &named, me, now)
     }
 }
