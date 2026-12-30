@@ -17,15 +17,9 @@ use super::support::{
 };
 
 /// The columns the code has and the plan's tables of section 5.3 do not list, each with its drift
-/// register row (`delta/W1S9A.tsv`): D-1 (the richer `reg_family`), D-3 (columns and tables the plan
-/// does not list), X-DELTA-W1S9A-5 (`step_due`).
+/// register row (`delta/W1S9A.tsv`) or its reason: D-3 (columns and tables the plan does not list),
+/// X-DELTA-W1S9A-5 (`step_due`).
 const ADDITIONS: &[(&str, &str, &str)] = &[
-    ("reg_family", "current", "D-1"),
-    ("reg_family", "used", "D-1"),
-    ("reg_family", "generation", "D-1"),
-    ("reg_family", "current_used", "D-1"),
-    ("reg_family", "created_at", "D-1"),
-    ("reg_family", "last_used", "D-1"),
     ("reg_account", "holds", "D-3"),
     ("reg_account", "held_bytes", "D-3"),
     ("reg_account", "entitlement_version", "D-3"),
@@ -37,6 +31,14 @@ const ADDITIONS: &[(&str, &str, &str)] = &[
     ("reg_account", "step_due", "X-DELTA-W1S9A-5"),
     ("reg_device", "added_seq", "D-3"),
     ("reg_device", "removed_seq", "D-3"),
+    // the last refresh of the device: a copied key shows, and a lost answer is no copied key
+    ("reg_device", "last_named", "signed refresh"),
+    ("reg_device", "last_attempt", "signed refresh"),
+    ("reg_device", "last_gave", "signed refresh"),
+    ("reg_device", "last_restores", "signed refresh"),
+    ("reg_device", "last_lost", "signed refresh"),
+    ("reg_device", "last_lost_on", "signed refresh"),
+    ("reg_device", "twice_on", "signed refresh"),
     ("reg_revocation", "prune_after", "D-3"),
     ("reg_invitation", "secret_hash", "D-3"),
     ("reg_invitation", "signed", "D-3"),
@@ -60,8 +62,9 @@ const ADDITIONS: &[(&str, &str, &str)] = &[
 ];
 
 /// The columns of the plan's tables of section 5.3: the first-column names of the tables of
-/// `reg_account` and `reg_device`, and the names of the paragraphs of `reg_member`, `reg_family`,
-/// `reg_revocation`, `reg_group`, `reg_group_member` and `reg_group_policy`.
+/// `reg_account` and `reg_device`, and the names of the paragraphs of `reg_member`, `reg_revocation`,
+/// `reg_group`, `reg_group_member` and `reg_group_policy`. The paragraph of `reg_family` is not read: the
+/// tokens are gone, every device signs with its key.
 fn plan_columns(plan: &str, tables: &str) -> BTreeSet<(String, String)> {
     let sec = section(plan, "### 5.3 ");
     let mut out = BTreeSet::new();
@@ -80,7 +83,6 @@ fn plan_columns(plan: &str, tables: &str) -> BTreeSet<(String, String)> {
     // the paragraph tables: (table, anchor, whether only the first sentence lists columns)
     for (table, anchor, first_sentence) in [
         ("reg_member", "**`reg_member`**", false),
-        ("reg_family", "**`reg_family`**", true),
         ("reg_revocation", "**`reg_revocation`**", true),
         ("reg_group", "**`reg_group`**", true),
         ("reg_group_member", "**`reg_group_member`**", true),
@@ -126,7 +128,7 @@ fn plan_columns(plan: &str, tables: &str) -> BTreeSet<(String, String)> {
 /// S9A-01 `columns_are_exactly_those_of_5_3_with_the_group_tables`: every column of the plan's
 /// tables is in `REGISTRY_COLUMNS`, and every other column is a named ADDITION (with its drift
 /// row): a column added to the document fails the test, so does one added to the code. Section 5.3
-/// lists the three tables of the user groups: 66 columns before them, 82 with them.
+/// lists the three tables of the user groups: 59 columns before them, 75 with them.
 #[test]
 fn s9a_01_columns_are_exactly_those_of_5_3_with_the_group_tables() {
     let (Some(plan), Some(tables)) = (plan(), tables()) else {
@@ -146,8 +148,6 @@ fn s9a_01_columns_are_exactly_those_of_5_3_with_the_group_tables() {
         ("reg_device", "key_suite"),
         ("reg_device", "hardware_key"),
         ("reg_device", "wipe_requested_at"),
-        ("reg_family", "family_id"),
-        ("reg_family", "revoked_at"),
         ("reg_revocation", "subject"),
         ("reg_revocation", "reason"),
         ("reg_group", "name_sealed"),
@@ -165,7 +165,7 @@ fn s9a_01_columns_are_exactly_those_of_5_3_with_the_group_tables() {
     }
     assert_eq!(
         doc.len(),
-        82,
+        75,
         "the parser found {} columns: {doc:?}",
         doc.len()
     );
