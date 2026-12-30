@@ -446,8 +446,25 @@ pub struct Giving {
 enum Given {
     /// In a folder that only azci writes.
     Kept(PathBuf),
-    /// In the folder of a job.
-    OfJob(PathBuf),
+    OfJob(OfJob),
+}
+
+/// A file in the folder of a job, as it was when the list for the other machine was made. A program of the job can still run, and put another file or a link
+/// in its place, or in the place of a folder above it.
+#[derive(Clone, Debug)]
+pub struct OfJob {
+    pub work: PathBuf,
+    /// The path below `work`.
+    pub name: String,
+    pub bytes: u64,
+}
+
+impl OfJob {
+    /// Opens it through no link, and only when it has the size of the list: a copy of it takes no more room than the list said.
+    fn open(&self) -> Result<step_read::Open, String> {
+        let open = step_read::file(&self.work, &self.name)?;
+        if open.size == self.bytes { Ok(open) } else { Err(format!("{} has another size now", self.name)) }
+    }
 }
 
 impl Given {
@@ -455,7 +472,8 @@ impl Given {
     fn size(&self) -> Option<u64> {
         match self {
             Given::Kept(path) => fs::metadata(path).ok().filter(fs::Metadata::is_file).map(|meta| meta.len()),
-            Given::OfJob(path) => fs::symlink_metadata(path).ok().filter(fs::Metadata::is_file).map(|meta| meta.len()),
+            // what the list says: a look at the disk could tell the size of another file
+            Given::OfJob(file) => Some(file.bytes),
         }
     }
 
@@ -463,14 +481,9 @@ impl Given {
     fn read(&self) -> Result<Vec<u8>, String> {
         match self {
             Given::Kept(path) => crate::fsio::read_capped(path, usize::try_from(OWN_CARRIER_BYTES).unwrap_or(usize::MAX)),
-            Given::OfJob(path) => {
-                // it opens no link in the place of the file, and waits for no pipe
-                let Stands::File(open) = step_read::at(path)? else { return Err(step_read::no_file(path)) };
-                if open.size > OWN_CARRIER_BYTES {
-                    return Err(format!("{} got larger", path.display()));
-                }
+            Given::OfJob(file) => {
                 let mut bytes = Vec::new();
-                open.bytes().read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                file.open()?.bytes().read_to_end(&mut bytes).map_err(|e| e.to_string())?;
                 Ok(bytes)
             }
         }
@@ -505,10 +518,10 @@ impl Loaded {
 
     /// Gives a copy that only azci can write, when it is the file `id`. The others get a file piece by piece and by its path, so a program of the job could put a
     /// link to a file of the person in its place meanwhile.
-    fn shelve_copy(&mut self, from: &Path, id: String) -> Result<(), String> {
+    fn shelve_copy(&mut self, from: &OfJob, id: String) -> Result<(), String> {
         let path = self.giving.store.carrier_path();
         let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-        let Ok(Stands::File(open)) = step_read::at(from) else {
+        let Ok(open) = from.open() else {
             self.load.missing.push(id);
             return Ok(());
         };
@@ -575,8 +588,8 @@ impl Giving {
     }
 
     /// The same for a file in the folder of a job, where a program of the job may still run.
-    pub fn allow_of_job(&self, id: String, path: PathBuf) {
-        self.files().insert(id, Given::OfJob(path));
+    pub fn allow_of_job(&self, id: String, file: OfJob) {
+        self.files().insert(id, Given::OfJob(file));
     }
 
     /// Gives these files no more.
@@ -611,7 +624,7 @@ impl Giving {
             if size >= OWN_CARRIER_BYTES {
                 match given {
                     Given::Kept(path) => loaded.shelve(&path, vec![(id, size)])?,
-                    Given::OfJob(path) => loaded.shelve_copy(&path, id)?,
+                    Given::OfJob(file) => loaded.shelve_copy(&file, id)?,
                 }
                 continue;
             }

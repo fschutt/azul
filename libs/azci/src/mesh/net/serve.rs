@@ -52,7 +52,7 @@ use crate::step_look::{Digest, What};
 use crate::textfmt::id12;
 
 use super::{
-    blobs::{self, BlobStore, Entry, Giving, Manifest, Want},
+    blobs::{self, BlobStore, Entry, Giving, Manifest, OfJob, Want},
     ci_net,
     client::{self, Caller, Target},
     exec::{Executor, Finished, Running},
@@ -1632,12 +1632,12 @@ impl Server {
         let (status, exit, seconds, count) = (finished.status, finished.exit.map(i64::from), finished.seconds, finished.outputs.len());
         let worker = self.exec.worker();
         let listed = tokio::task::spawn_blocking(move || list_outputs(worker?, &finished)).await.map_err(s)?;
-        let (outputs, list, paths) = match listed {
-            Ok(Listed { list, paths }) => (Outputs::Listed { count }, list, paths),
+        let (outputs, list, files) = match listed {
+            Ok(Listed { list, files }) => (Outputs::Listed { count }, list, files),
             Err(why) => (Outputs::Withheld { count, why }, Vec::new(), Vec::new()),
         };
-        let given: Vec<String> = paths.iter().map(|(id, _)| id.clone()).collect();
-        paths.into_iter().for_each(|(id, path)| session.giving.allow_of_job(id, path));
+        let given: Vec<String> = files.iter().map(|(id, _)| id.clone()).collect();
+        files.into_iter().for_each(|(id, file)| session.giving.allow_of_job(id, file));
         talk.reply(&Said::Done { status, exit, seconds, outputs }, &list).await.map_err(s)?;
         // the submitter fetches the files on other streams of this link, then says so on this one. One that says nothing may ask for them again.
         if matches!(talk.question(0, FETCH_TIME).await, Ok(Question::Ask(Ask::Fetched, _))) {
@@ -1811,7 +1811,7 @@ fn state_message(job: String, finished: Option<Finished>) -> Said {
 /// The files that a job wrote: the list as it goes to the submitter, and where each hash is.
 struct Listed {
     list: Vec<u8>,
-    paths: Vec<(String, std::path::PathBuf)>,
+    files: Vec<(String, OfJob)>,
 }
 
 /// An error says why none of the files come back. The process of `worker` opens them, locked to the folder of the job.
@@ -1819,7 +1819,7 @@ fn list_outputs(worker: Worker, finished: &Finished) -> Result<Listed, String> {
     if finished.outputs.len() > MAX_OUTPUT_FILES {
         return Err(format!("at most {MAX_OUTPUT_FILES} come back"));
     }
-    let (mut manifest, mut paths, mut total) = (Manifest::default(), Vec::new(), 0u64);
+    let (mut manifest, mut files, mut total) = (Manifest::default(), Vec::new(), 0u64);
     // a job can leave a link to a file of this machine in the place of its file, of a folder above it and of its whole folder
     for (name, what) in finished.outputs.iter().zip(worker.look(&finished.work, &finished.outputs, Digest::Sha384, MAX_OUTPUT_BYTES)?) {
         let (size, exec, id) = match what {
@@ -1833,13 +1833,13 @@ fn list_outputs(worker: Worker, finished: &Finished) -> Result<Listed, String> {
             return Err(format!("they are over {} GiB", MAX_OUTPUT_BYTES >> 30));
         }
         manifest.entries.push(Entry { path: name.clone(), id: id.clone(), size, exec, link: None });
-        paths.push((id, finished.work.join(name)));
+        files.push((id, OfJob { work: finished.work.clone(), name: name.clone(), bytes: size }));
     }
     let list = manifest.to_bytes();
     if list.len() > MAX_OUTPUT_LIST {
         return Err(format!("the list of their names is over {} MiB", MAX_OUTPUT_LIST >> 20));
     }
-    Ok(Listed { list, paths })
+    Ok(Listed { list, files })
 }
 
 #[cfg(test)]

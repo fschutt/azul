@@ -250,7 +250,7 @@ fn a_file_that_a_job_exchanged_after_the_list_was_made_does_not_leave_the_machin
         other[0] = b'K';
         fs::write(&key, &other).unwrap();
         let id = id_of_bytes(bytes).unwrap();
-        giving.allow_of_job(id.clone(), made.clone());
+        giving.allow_of_job(id.clone(), OfJob { work: bed.to_path_buf(), name: name.to_string(), bytes: bytes.len() as u64 });
         let loaded = giving.load(vec![id.clone()]).unwrap();
         assert_eq!(loaded.load.carriers.iter().map(|carrier| carrier.holds.len()).sum::<usize>(), 1, "{name}: the control");
         drop(loaded);
@@ -265,7 +265,40 @@ fn a_file_that_a_job_exchanged_after_the_list_was_made_does_not_leave_the_machin
         fs::remove_file(&made).unwrap();
         fs::copy(&key, &made).unwrap();
         let loaded = giving.load(vec![id.clone()]).unwrap();
-        assert_eq!(loaded.load.missing, [id]);
+        assert_eq!(loaded.load.missing, [id.clone()]);
         assert!(loaded.load.carriers.iter().all(|carrier| carrier.holds.is_empty()), "{name}: another file");
+        drop(loaded);
+        // one of 1 TB that takes no room on this disk, until somebody copies it
+        fs::File::create(&made).unwrap().set_len(1 << 40).unwrap();
+        let loaded = giving.load(vec![id.clone()]).unwrap();
+        assert!(loaded.load.missing == [id.clone()] && loaded.made.iter().all(|path| fs::metadata(path).unwrap().len() == 0), "{name}: a huge file");
+        assert_eq!(giving.sizes(vec![id.clone()]).0, [(id, bytes.len() as u64)], "{name}: the size of the list, and not of what stands there");
     }
+}
+
+/// The folder above an output is a link to the home of the person now. Its files stay there, and so does what they are.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_a_job_exchanged_gives_no_file_of_the_person() {
+    let bed = scratch("blobs-folder");
+    let (work, home) = (bed.join("work"), bed.join("home"));
+    fs::create_dir_all(work.join("out")).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let giving = Giving::new("net", &BlobStore::open(bed.join("store")).unwrap());
+    let large = vec![b'x'; usize::try_from(OWN_CARRIER_BYTES).unwrap() + 1];
+    for (name, bytes) in [("small", b"made".as_slice()), ("large", large.as_slice())] {
+        // the same bytes, so that only the way to the file is wrong
+        fs::write(work.join("out").join(name), bytes).unwrap();
+        fs::write(home.join(name), bytes).unwrap();
+        giving.allow_of_job(id_of_bytes(bytes).unwrap(), OfJob { work: work.clone(), name: format!("out/{name}"), bytes: bytes.len() as u64 });
+    }
+    let ids = vec![id_of_bytes(b"made").unwrap(), id_of_bytes(&large).unwrap()];
+    assert!(giving.load(ids.clone()).unwrap().load.missing.is_empty(), "the control");
+    fs::rename(work.join("out"), work.join("old")).unwrap();
+    std::os::unix::fs::symlink(&home, work.join("out")).unwrap();
+    let mut missing = giving.load(ids.clone()).unwrap().load.missing.clone();
+    missing.sort_unstable();
+    let mut all = ids;
+    all.sort_unstable();
+    assert_eq!(missing, all);
 }
