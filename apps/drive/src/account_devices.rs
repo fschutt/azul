@@ -1,0 +1,448 @@
+//! "Computers of the account": which computers are in the account of a space, another one that comes in, and one that goes.
+//!
+//! Letting one in takes two screens. The new computer shows a code and six words ([`crate::storage_page`]). Here the person puts the code in
+//! and sees six words too. Only when she says that they are the same does this computer sign that the other one belongs to her: somebody who
+//! had put his own code in the place of the right one would show her other words. Then this screen shows a line for the new computer.
+//!
+//! Example of the other way: the phone was stolen. "Remove" beside it takes it out, and the servers answer it with a refusal from then on.
+//! "Remove all others" is for the case that nobody knows whether the thief has let a computer of his own in.
+//!
+//! On stdout, for scripts: `AZDRIVE_DEVICES <drive id> <count>`, `AZDRIVE_DEVICE_IN <drive id>`, `AZDRIVE_DEVICES_OUT <drive id> <count>`.
+
+use std::sync::Arc;
+
+use azcloud_kit::devices::{words, Fault, Listed, SeenCode, ThisDevice, Vouched, Whom};
+use azul::{
+    callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType},
+    prelude::*,
+    str::String as AzString,
+    widgets::{ButtonType, OnTextInputReturn, TextInputState, TextInputValid},
+};
+use azul_appkit::l10n::{self, t, t_args, t_text, Arg, Text};
+use azul_storage::keyring::KeyringStore;
+
+use crate::{
+    accounts::{Accounts, NotOpen},
+    browse::format_modified,
+    jobs::Job,
+    spawn,
+    ui_storage_page::{copy_text, foot, six_words, squares, words as line_of},
+    with_state, DriveState, Popup,
+};
+
+pub(crate) const LIST: AzString = AzString::from_const_str("__azdrive_devices");
+pub(crate) const ADD: AzString = AzString::from_const_str("__azdrive_devices_add");
+pub(crate) const CODE: AzString = AzString::from_const_str("__azdrive_devices_code");
+pub(crate) const COMPARE: AzString = AzString::from_const_str("__azdrive_devices_compare");
+pub(crate) const SAME: AzString = AzString::from_const_str("__azdrive_devices_same");
+pub(crate) const LINE: AzString = AzString::from_const_str("__azdrive_devices_line");
+pub(crate) const REMOVE_NOW: AzString = AzString::from_const_str("__azdrive_devices_remove_now");
+pub(crate) const PROBLEM: AzString = AzString::from_const_str("__azdrive_devices_problem");
+
+/// What the dialog shows.
+#[derive(Debug)]
+pub(crate) enum Shows {
+    /// The computers, the oldest first. `None` until the storage has answered.
+    List(Option<Vec<Listed>>),
+    /// The field for the code of the new computer.
+    Code(String),
+    /// The six words, and the question whether the other screen shows the same.
+    Words(SeenCode),
+    /// It is in. The line for its screen.
+    Line(String),
+    /// The question before a computer goes.
+    Leaving(Leaving),
+}
+
+/// Who goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Leaving {
+    One(Listed),
+    AllOthers,
+}
+
+impl Leaving {
+    const fn whom(self) -> Whom {
+        match self {
+            Leaving::One(listed) => Whom::One(listed.device),
+            Leaving::AllOthers => Whom::AllOthers,
+        }
+    }
+}
+
+/// The dialog.
+#[derive(Debug)]
+pub(crate) struct Dialog {
+    number: u64,
+    drive_id: String,
+    account: String,
+    pub shows: Shows,
+    busy: bool,
+    pub error: Text,
+}
+
+/// What the person does.
+#[derive(Clone, Debug)]
+pub(crate) enum DeviceEvent {
+    /// "Add a computer".
+    Add,
+    Typed(String),
+    /// The code is there: compare the words.
+    Compare,
+    /// The words are the same.
+    Same,
+    Remove(Leaving),
+    /// Yes to the removal.
+    RemoveNow,
+    /// To the list.
+    Back,
+}
+
+/// What a worker does.
+#[derive(Debug)]
+pub(crate) enum DeviceWork {
+    List,
+    LetIn(Vouched),
+    TakeOut(Whom),
+}
+
+pub(crate) struct DeviceJob {
+    number: u64,
+    drive_id: String,
+    account: String,
+    work: DeviceWork,
+}
+
+/// What came of it.
+pub(crate) enum DeviceDone {
+    Listed(Vec<Listed>),
+    /// The new computer is in, and this line is for its screen.
+    In(String),
+    /// So many are out, and these are left.
+    Out(usize, Vec<Listed>),
+    Failed(Text),
+}
+
+impl Dialog {
+    /// Takes `event`; the work it starts, if any.
+    pub(crate) fn on(&mut self, event: DeviceEvent) -> Option<DeviceWork> {
+        if let DeviceEvent::Typed(text) = event {
+            if let Shows::Code(code) = &mut self.shows {
+                *code = text;
+            }
+            return None;
+        }
+        if self.busy {
+            return None;
+        }
+        self.error = Text::default();
+        let work = match event {
+            DeviceEvent::Typed(_) => None,
+            DeviceEvent::Add => {
+                self.shows = Shows::Code(String::new());
+                None
+            }
+            DeviceEvent::Compare => {
+                if let Shows::Code(text) = &self.shows {
+                    match SeenCode::from_text(text.trim()) {
+                        Ok(seen) => self.shows = Shows::Words(seen),
+                        Err(_) => self.error = Text::key("azdrive-devices-no-code"),
+                    }
+                }
+                None
+            }
+            DeviceEvent::Same => match &self.shows {
+                // This press is her word that the words are the same.
+                Shows::Words(seen) => Some(DeviceWork::LetIn(seen.clone().same_words())),
+                Shows::List(_) | Shows::Code(_) | Shows::Line(_) | Shows::Leaving(_) => None,
+            },
+            DeviceEvent::Remove(who) => {
+                self.shows = Shows::Leaving(who);
+                None
+            }
+            DeviceEvent::RemoveNow => match self.shows {
+                Shows::Leaving(who) => Some(DeviceWork::TakeOut(who.whom())),
+                Shows::List(_) | Shows::Code(_) | Shows::Words(_) | Shows::Line(_) => None,
+            },
+            DeviceEvent::Back => {
+                self.shows = Shows::List(None);
+                Some(DeviceWork::List)
+            }
+        };
+        self.busy = work.is_some();
+        work
+    }
+
+    /// Takes what came of the work.
+    pub(crate) fn done(&mut self, done: DeviceDone) {
+        self.busy = false;
+        match done {
+            DeviceDone::Listed(list) | DeviceDone::Out(_, list) => self.shows = Shows::List(Some(list)),
+            DeviceDone::In(line) => self.shows = Shows::Line(line),
+            DeviceDone::Failed(why) => self.error = why,
+        }
+    }
+}
+
+/// Opens the dialog for the account of drive `drive_id`.
+pub(crate) fn open(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, drive_id: &str) {
+    let Some(account) = s.slot_index(drive_id).and_then(|index| Some(s.slots[index].entry.space()?.0.to_string())) else {
+        return;
+    };
+    s.popups_opened += 1;
+    s.popup.open(Popup::Devices(Box::new(Dialog {
+        number: s.popups_opened,
+        drive_id: drive_id.to_string(),
+        account,
+        shows: Shows::List(None),
+        busy: false,
+        error: Text::default(),
+    })));
+    press(info, app, s, DeviceEvent::Back);
+}
+
+fn press(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, event: DeviceEvent) {
+    let Some(Popup::Devices(d)) = s.popup.as_mut() else {
+        return;
+    };
+    if let Some(work) = d.on(event) {
+        let job = DeviceJob {
+            number: d.number,
+            drive_id: d.drive_id.clone(),
+            account: d.account.clone(),
+            work,
+        };
+        spawn(info, app, s, Job::Devices(job));
+    }
+}
+
+impl DeviceJob {
+    /// Whether a close that cut it off would leave a change half done.
+    pub(crate) const fn cuts_data(&self) -> bool {
+        match self.work {
+            DeviceWork::LetIn(_) | DeviceWork::TakeOut(_) => true,
+            DeviceWork::List => false,
+        }
+    }
+
+    /// Does it. Blocking.
+    pub(crate) fn run(self, accounts: &Accounts, keys: &Arc<dyn KeyringStore>) -> DeviceOutcome {
+        let done = accounts
+            .device(&self.account, keys)
+            .and_then(|(device, _)| asks(&device, self.work).map_err(NotOpen::from))
+            .unwrap_or_else(|why| DeviceDone::Failed(crate::storage_page::says(&why)));
+        DeviceOutcome {
+            number: self.number,
+            drive_id: self.drive_id,
+            done,
+        }
+    }
+}
+
+fn asks(device: &ThisDevice, work: DeviceWork) -> Result<DeviceDone, Fault> {
+    device.ready()?;
+    Ok(match work {
+        DeviceWork::List => DeviceDone::Listed(device.devices()?),
+        DeviceWork::LetIn(code) => DeviceDone::In(device.let_in(&code)?.to_string()),
+        DeviceWork::TakeOut(whom) => {
+            let out = device.take_out(whom)?;
+            DeviceDone::Out(out.len(), device.devices()?)
+        }
+    })
+}
+
+/// The answer for the window.
+pub(crate) struct DeviceOutcome {
+    number: u64,
+    drive_id: String,
+    done: DeviceDone,
+}
+
+pub(crate) fn done(s: &mut DriveState, outcome: DeviceOutcome) {
+    let DeviceOutcome { number, drive_id, done } = outcome;
+    match &done {
+        DeviceDone::Listed(list) => println!("AZDRIVE_DEVICES {drive_id} {}", list.len()),
+        DeviceDone::In(_) => println!("AZDRIVE_DEVICE_IN {drive_id}"),
+        DeviceDone::Out(count, _) => println!("AZDRIVE_DEVICES_OUT {drive_id} {count}"),
+        DeviceDone::Failed(_) => {}
+    }
+    match s.popup.as_mut() {
+        Some(Popup::Devices(d)) if d.number == number => d.done(done),
+        // The dialog is gone. That a computer came in or went is seen the next time; that it did not is said now.
+        _ => {
+            if let DeviceDone::Failed(why) = done {
+                s.error(why);
+            }
+        }
+    }
+}
+
+// ==== What it shows ====
+
+struct Press {
+    app: RefAny,
+    does: Does,
+}
+
+#[derive(Clone)]
+enum Does {
+    Event(DeviceEvent),
+    /// The line for the new computer.
+    Copy(String),
+}
+
+fn button(app: &RefAny, key: &str, kind: ButtonType, does: Does, why_not: Option<&str>) -> Dom {
+    let press = RefAny::new(Press { app: app.clone(), does });
+    let mut button = Button::with_type(l10n::label(key), kind).with_on_click(press, on_press as ButtonOnClickCallbackType);
+    if let Some(why) = why_not {
+        button = button.with_disabled(l10n::label(why));
+    }
+    button.dom().with_css("margin-left: 6px; margin-top: 4px;")
+}
+
+fn day(at: u64) -> String {
+    format_modified(Some(at), &chrono::Local)
+}
+
+/// "This computer", or since when another one is in the account. The signed log has no names of computers.
+fn name_of(listed: &Listed) -> String {
+    let since = [("when", Arg::from(day(listed.since.as_secs())))];
+    match (listed.is_this, listed.waits_until) {
+        (true, _) => t("azdrive-devices-this"),
+        (false, None) => t_args("azdrive-devices-since", &since),
+        (false, Some(until)) => t_args("azdrive-devices-waits", &[("when", Arg::from(day(until.as_secs())))]),
+    }
+}
+
+/// The first signs of the number of a computer, to tell two of them apart that came in on the same day.
+fn short_number(listed: &Listed) -> String {
+    listed.device.to_string().chars().take(8).collect()
+}
+
+fn list(devices: Option<&[Listed]>, app: &RefAny, busy: Option<&str>) -> Vec<Dom> {
+    let event = |event| Does::Event(event);
+    let Some(devices) = devices else {
+        return vec![Dom::create_span_with_text(l10n::label("azdrive-devices-loading"))];
+    };
+    let row = |listed: &Listed| {
+        let mut row = Dom::create_div()
+            .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 8px;")
+            .with_child(
+                Dom::create_div()
+                    .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 180px;")
+                    .with_child(line_of(&name_of(listed), "font-weight: bold;"))
+                    .with_child(line_of(&short_number(listed), "font-family: monospace; font-size: 12px; opacity: 0.75;")),
+            );
+        if !listed.is_this {
+            let leaves = event(DeviceEvent::Remove(Leaving::One(*listed)));
+            row.add_child(button(app, "azdrive-devices-remove", ButtonType::Default, leaves, busy));
+        }
+        row
+    };
+    let mut lines: Vec<Dom> = devices.iter().map(row).collect();
+    let mut buttons = Vec::new();
+    if devices.iter().filter(|listed| !listed.is_this).count() > 1 {
+        let all = event(DeviceEvent::Remove(Leaving::AllOthers));
+        buttons.push(button(app, "azdrive-devices-remove-others", ButtonType::Default, all, busy));
+    }
+    buttons.push(button(app, "azdrive-devices-add", ButtonType::Primary, event(DeviceEvent::Add), busy).with_id(ADD));
+    lines.push(foot(buttons));
+    lines
+}
+
+/// The dialog's title and content.
+pub(crate) fn dialog_parts(d: &Dialog, app: &RefAny) -> (String, Dom) {
+    let busy = d.busy.then_some("azdrive-add-wait-step");
+    let event = |event| Does::Event(event);
+    let back = || button(app, "azdrive-add-back", ButtonType::Default, event(DeviceEvent::Back), busy);
+    let (title, mut lines) = match &d.shows {
+        Shows::List(devices) => ("azdrive-devices-title", list(devices.as_deref(), app, busy)),
+        Shows::Code(code) => (
+            "azdrive-devices-add",
+            vec![
+                Dom::create_span_with_text(l10n::label("azdrive-devices-code-how")),
+                TextInput::create()
+                    .with_text(AzString::from(code.as_str()))
+                    .with_accessibility_name(l10n::label("azdrive-devices-code"))
+                    .with_on_text_input(app.clone(), on_code as TextInputOnTextInputCallbackType)
+                    .dom()
+                    .with_css("margin-top: 8px;")
+                    .with_id(CODE),
+                foot(vec![
+                    back(),
+                    button(app, "azdrive-devices-compare", ButtonType::Primary, event(DeviceEvent::Compare), busy).with_id(COMPARE),
+                ]),
+            ],
+        ),
+        Shows::Words(seen) => (
+            "azdrive-devices-add",
+            vec![
+                Dom::create_span_with_text(l10n::label("azdrive-devices-words-how")),
+                six_words(&words(seen.code())),
+                foot(vec![
+                    button(app, "azdrive-devices-not-same", ButtonType::Default, event(DeviceEvent::Back), busy),
+                    button(app, "azdrive-devices-same", ButtonType::Primary, event(DeviceEvent::Same), busy).with_id(SAME),
+                ]),
+            ],
+        ),
+        Shows::Line(line) => (
+            "azdrive-devices-add",
+            vec![
+                Dom::create_span_with_text(l10n::label("azdrive-devices-line-how")),
+                squares(line),
+                line_of(line, "font-family: monospace; font-size: 11px; user-select: text; word-break: break-all; margin-top: 8px;")
+                    .with_id(LINE),
+                foot(vec![
+                    button(app, "azdrive-devices-copy-line", ButtonType::Default, Does::Copy(line.clone()), None),
+                    button(app, "azdrive-devices-done", ButtonType::Primary, event(DeviceEvent::Back), busy),
+                ]),
+            ],
+        ),
+        Shows::Leaving(who) => {
+            let ask = match who {
+                Leaving::One(listed) => t_args("azdrive-devices-ask-remove", &[("name", Arg::from(name_of(listed)))]),
+                Leaving::AllOthers => t("azdrive-devices-ask-others"),
+            };
+            let buttons = vec![
+                back(),
+                button(app, "azdrive-devices-remove", ButtonType::Danger, event(DeviceEvent::RemoveNow), busy).with_id(REMOVE_NOW),
+            ];
+            ("azdrive-devices-title", vec![line_of(&ask, ""), foot(buttons)])
+        }
+    };
+    if !d.error.is_empty() {
+        lines.push(line_of(&t_text(&d.error), "color: system:danger; margin-top: 8px;").with_id(PROBLEM));
+    }
+    let body = Dom::create_div()
+        .with_id(LIST)
+        .with_css(crate::look::dialog_column())
+        .with_children(DomVec::from(lines));
+    (t(title), body)
+}
+
+extern "C" fn on_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, does)) = data.downcast_ref::<Press>().map(|p| (p.app.clone(), p.does.clone())) else {
+        return Update::DoNothing;
+    };
+    match does {
+        Does::Event(event) => with_state(&mut app, &mut info, |info, app, s| press(info, app, s, event)),
+        Does::Copy(line) => {
+            copy_text(&mut info, &line);
+            Update::DoNothing
+        }
+    }
+}
+
+extern "C" fn on_code(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    if let Some(mut s) = data.downcast_mut::<DriveState>() {
+        if let Some(Popup::Devices(d)) = s.popup.as_mut() {
+            // Typing starts no work.
+            let _none = d.on(DeviceEvent::Typed(state.get_text().as_str().to_string()));
+        }
+    }
+    OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes }
+}
+
+#[cfg(test)]
+#[path = "account_devices_test.rs"]
+mod account_devices_test;
