@@ -150,7 +150,10 @@ pub const OBJECT_REF_MAX_LEN: usize = 200;
 ///
 /// Caller: `ObjectRef::new`; Seam: LINKS-NODE.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the name of an object has 1 to {} bytes, not {len}", OBJECT_REF_MAX_LEN)]
+#[error(
+    "the name of an object has 1 to {} bytes, not {len}",
+    OBJECT_REF_MAX_LEN
+)]
 pub struct ObjectRefError {
     /// The length of the bytes.
     pub len: usize,

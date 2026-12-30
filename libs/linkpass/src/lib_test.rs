@@ -3,7 +3,11 @@ use azul_crypto::rng::testing::SeqRng;
 use super::*;
 
 /// A small cost: these tests are about the record, not about the strength of the hash.
-const CHEAP: KdfCost = KdfCost { memory_kib: 64, passes: 1, lanes: 1 };
+const CHEAP: KdfCost = KdfCost {
+    memory_kib: 64,
+    passes: 1,
+    lanes: 1,
+};
 
 fn set(password: &str, url_key: &[u8; 32]) -> (Record, Answer) {
     let mut rng = SeqRng::counting(3, 64);
@@ -26,7 +30,11 @@ fn the_right_password_and_the_right_url_open() {
 #[test]
 fn a_wrong_password_or_another_url_does_not() {
     let (record, made) = set("apfel baum", &[1; 32]);
-    for (password, url) in [("apfel baun", [1; 32]), ("", [1; 32]), ("apfel baum", [2; 32])] {
+    for (password, url) in [
+        ("apfel baun", [1; 32]),
+        ("", [1; 32]),
+        ("apfel baum", [2; 32]),
+    ] {
         let other = try_with(&record, password, &url);
         assert!(!record.verify(&other.proof));
         assert_ne!(made.open_key, other.open_key);
@@ -56,13 +64,29 @@ fn a_record_reads_back_and_a_cut_one_does_not() {
 fn a_password_over_the_caps_and_a_cost_over_the_caps_are_refused() {
     let mut rng = SeqRng::counting(3, 64);
     let policy = Policy::strongest();
-    assert_eq!(register(&policy, "abc", &[1; 32], CHEAP, &mut rng).err(), Some(PassError::Length));
+    assert_eq!(
+        register(&policy, "abc", &[1; 32], CHEAP, &mut rng).err(),
+        Some(PassError::Length)
+    );
     let (record, _) = set("apfel baum", &[1; 32]);
     let long = "x".repeat(PASSWORD_MAX + 1);
-    assert_eq!(answer(&policy, &long, &[1; 32], &record.challenge()).err(), Some(PassError::Length));
+    assert_eq!(
+        answer(&policy, &long, &[1; 32], &record.challenge()).err(),
+        Some(PassError::Length)
+    );
     // A server that asks for all the memory of the device gets an error.
-    let greedy = Challenge { salt: [0; 16], cost: KdfCost { memory_kib: u32::MAX, passes: 1, lanes: 1 } };
-    assert!(matches!(answer(&policy, "apfel baum", &[1; 32], &greedy), Err(PassError::Crypto(_))));
+    let greedy = Challenge {
+        salt: [0; 16],
+        cost: KdfCost {
+            memory_kib: u32::MAX,
+            passes: 1,
+            lanes: 1,
+        },
+    };
+    assert!(matches!(
+        answer(&policy, "apfel baum", &[1; 32], &greedy),
+        Err(PassError::Crypto(_))
+    ));
 }
 
 #[test]
@@ -77,4 +101,33 @@ fn five_wrong_passwords_close_the_link_for_the_rest_of_the_hour() {
     assert_eq!(ledger.admit(13_599), Err(1));
     assert_eq!(ledger.admit(13_600), Ok(()));
     assert_eq!(ledger.wrong, 0);
+}
+
+/// The servers answer for a link that is not there as for one that is, and the same each time.
+#[test]
+fn a_link_that_is_not_there_looks_like_one_with_a_password() {
+    let nobody = Record::of_nobody(&[7; 32], b"abcdefghijkl").unwrap();
+    assert_eq!(
+        nobody,
+        Record::of_nobody(&[7; 32], b"abcdefghijkl").unwrap()
+    );
+    let other = Record::of_nobody(&[7; 32], b"abcdefghijkm").unwrap();
+    assert_ne!(nobody.challenge().salt, other.challenge().salt);
+    // whoever has no key of the servers cannot work it out
+    let guessed = Record::of_nobody(&[0; 32], b"abcdefghijkl").unwrap();
+    assert_ne!(nobody.challenge().salt, guessed.challenge().salt);
+    let mut rng = SeqRng::counting(3, 64);
+    let (real, _) = register(
+        &Policy::strongest(),
+        "apfel baum",
+        &[1; 32],
+        COST_PHONE,
+        &mut rng,
+    )
+    .unwrap();
+    assert_eq!(nobody.challenge().cost, real.challenge().cost);
+    assert_eq!(nobody.to_bytes().len(), real.to_bytes().len());
+    let answer = try_with(&nobody, "apfel baum", &[1; 32]);
+    assert!(!nobody.verify(&answer.proof));
+    assert!(!nobody.verify(&nobody.stored));
 }
