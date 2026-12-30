@@ -19,7 +19,7 @@ RULES = {
     "cd-into-a-command": "`cd \"$(find_it)\"` stays where it is when find_it fails, because cd takes the empty word. Take `d=\"$(find_it)\"; cd \"$d\"`",
     "request-without-limit": "curl and wget wait for ever for a server that is silent. Take --max-time, or --speed-limit with --speed-time (wget: --timeout), or fetch of libs/azci-tools/fetch.sh",
     "newest-version": "the newest version is another program tomorrow, and nobody has read it. Name the version, and its SHA-256 where it is a file",
-    "ssh-key-outside-ci": "a test that lets its own key in by ssh opens the computer of whoever starts it by hand. Before that line: `test -n \"${CI:-}\" || { echo \"for CI runners only\"; exit 1; }`",
+    "ssh-key-stays": "a key in ~/.ssh/authorized_keys stays there after the script, and it opens the ssh server of the computer. libs/azci/analysis/own_sshd.sh starts one of the user on 127.0.0.1 that knows only the key of the test",
     "job-without-limit": "a job that hangs holds its machine for six hours. Give it timeout-minutes, three times of what it takes",
 }
 REASON = re.compile(r"# shell: \S+(?: \S+){2,}")
@@ -48,7 +48,7 @@ def shell(text, strict):
         if re.search(BEGIN + r"cd \"?\$\((?!\s*dirname\b)", code): found.append(("cd-into-a-command", n))
         if re.search(BEGIN + r"curl\s", code) and not re.search(r"--max-time|--speed-time|\s-[a-zA-Z]*m\s*\d|\bcurl --(?:version|help)", code): found.append(("request-without-limit", n))
         if re.search(BEGIN + r"wget\s", code) and not re.search(r"--timeout|--read-timeout|\s-T\s*\d|\bwget --(?:version|help)", code): found.append(("request-without-limit", n))
-        if re.search(r">\s*\"?(?:~|\$HOME|\$\{HOME\})/\.ssh/authorized_keys", code) and not re.search(r"^\s*test -n \"\$\{CI:-\}\" \|\| \{.*exit", "\n".join(text.splitlines()[:n]), re.M): found.append(("ssh-key-outside-ci", n))
+        if re.search(r">\s*\"?(?:~|\$HOME|\$\{HOME\})/\.ssh/authorized_keys", code): found.append(("ssh-key-stays", n))
         if re.search(r"@latest\b|/releases/latest/", code): found.append(("newest-version", n))
     return found
 
@@ -73,7 +73,7 @@ def workflow(text):
         while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > column): body.append(lines[i]); i += 1
         # GitHub starts bash with pipefail when a step says `shell: bash`, and without it when the step says no shell
         strict = everywhere or bool(re.search(r"^\s*(?:- )?shell:\s*bash\s*$", step(lines, first, column), re.M)) or bool(PIPEFAIL.search("\n".join(body)))
-        found += [(rule, first + n) for rule, n in shell("\n".join(body), strict) if rule != "ssh-key-outside-ci"]   # a workflow runs on a runner only
+        found += [(rule, first + n) for rule, n in shell("\n".join(body), strict) if rule != "ssh-key-stays"]   # the runner of a workflow is thrown away
     return found + endless_jobs(lines)
 
 
@@ -140,7 +140,7 @@ CASES = [  # (file, text, the rules it must find): a rule that a change has brok
     ("a.sh", "curl -fsSL -m 60 -o a https://example.org/a\ncurl -f --speed-limit 1000 \\\n  --speed-time 60 https://example.org/a\nneeds curl wget\nwget -q --timeout=30 https://example.org/b\ncurl --version\n", []),
     ("a.sh", "# shell: the server of this test\ncurl http://127.0.0.1/\ncurl http://127.0.0.1/ # shell: our server\n", ["request-without-limit"]),
     ("a.sh", "npx --yes tool@latest\n# not tool@latest\nfetch https://example.org/a/b/releases/latest/download/c\n", ["newest-version"] * 2),
-    ("a.sh", "cat key.pub >> ~/.ssh/authorized_keys\ntest -n \"${CI:-}\" || { echo no; exit 1; }\ncat key.pub >> \"$HOME/.ssh/authorized_keys\"\n", ["ssh-key-outside-ci"]),
+    ("a.sh", "cat key.pub >> ~/.ssh/authorized_keys\ntest -n \"${CI:-}\" || { echo no; exit 1; }\ncat key.pub >> \"$HOME/.ssh/authorized_keys\"\n", ["ssh-key-stays"] * 2),
     (".github/workflows/a.yml", "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: a\n        timeout-minutes: 3\n  b:\n    timeout-minutes: 5\n    steps: []\n  c:\n    uses: ./d.yml\n", ["job-without-limit"]),
     (".github/workflows/a.yml", "jobs:\n  a:\n    timeout-minutes: 5\n    steps:\n      - shell: bash\n        run: ls | grep -q x\n      - run: ls | grep -q x\n      - run: |\n          curl -O https://example.org/a\n", ["grep-q-after-a-pipe", "request-without-limit"]),
 ]

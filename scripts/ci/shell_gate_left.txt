@@ -11,6 +11,7 @@
 .github/workflows/post-release.yml | request-without-limit | * | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
 .github/workflows/rust.yml | request-without-limit | * | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
 .github/workflows/push.yml | request-without-limit | * | GitHub's workflow files wait for a decision of their owner, who has the list with the new lines
+libs/azproxy/smoke*.sh | ssh-key-stays | * | they add users and services to a CI runner that is thrown away, and refuse to start anywhere else
 libs/azproxy/smoke*.sh | request-without-limit | * | they ask the proxy and the test certificate authority that the script has started on this machine
 libs/azci-tools/php/test/run.sh | request-without-limit | * | it asks the PHP server that the script has started on this machine
 sync-chaos/dc/server.sh | request-without-limit | curl | it asks the token service of the test stack on this machine
