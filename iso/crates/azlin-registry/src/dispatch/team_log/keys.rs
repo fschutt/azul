@@ -181,7 +181,7 @@ impl<'s> Claims<'s> {
             (TeamKeyOf::Member(member), kind) => self.of_person(about, &member, kind, place),
             (TeamKeyOf::Group(group), WrapKind::GroupKey) => self.of_group(about, group, place),
             (TeamKeyOf::Names, WrapKind::Names) => {
-                if place.epoch != self.state.seal_epoch() {
+                if place.epoch != Epoch::FIRST {
                     return Err(KeyRefused::NotNewest);
                 }
                 let persons = self.state.members().map(|member| member.id);

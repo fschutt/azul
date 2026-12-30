@@ -6,12 +6,14 @@ use crate::s3d::offsite::{object_path, sidecar_path, snapshot_path, CURSOR};
 fn every_name_the_copier_makes_is_on_the_list() {
     let object = object_path("photos", "a/b c.jpg", 12_345_678);
     let snapshot = snapshot_path(u64::MAX);
+    let journal = format!("journal/020817/{}.list", "0a".repeat(16));
     for (path, kind) in [
         (object.clone(), Kind::Object),
         (sidecar_path(&object), Kind::Sidecar),
         (snapshot.clone(), Kind::Snapshot),
         (sidecar_path(&snapshot), Kind::SnapshotInfo),
         (CURSOR.to_string(), Kind::Cursor),
+        (journal, Kind::Journal),
     ] {
         let state = State::Whole;
         assert_eq!(file(&path), Some(File { kind, state }), "{path}");
@@ -44,6 +46,9 @@ fn a_name_that_is_not_one_of_the_copy_is_no_name() {
         "meta/snap-00000000000000000001.db/x",
         "meta/../cursor.json",
         "meta/",
+        "journal/020817/x.list",
+        "journal/20817/0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a.list",
+        "journal/020817/../0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a.list",
         &up,
         &twice,
         &query,
@@ -60,6 +65,8 @@ fn a_name_that_is_not_one_of_the_copy_is_no_name() {
         "../",
         "objects/../",
         "objects/x/",
+        "journal/x/",
+        "journal/020817/020817/",
         "objects/0000000000000001/../",
         "/",
     ] {

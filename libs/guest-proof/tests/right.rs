@@ -139,6 +139,7 @@ fn made_up(company: &Company, servers: &Servers, (by, key): (u8, u8), op: Op) ->
         epoch: last.restores,
         signer: Signer::Device(device(by)),
         op,
+        names: None,
     };
     let sent = company.signed(&entry, &device(key), &[]);
     let mut head = company.head_with(company.head(servers).told().state);

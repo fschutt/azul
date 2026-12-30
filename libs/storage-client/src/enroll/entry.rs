@@ -317,6 +317,7 @@ impl Spot {
             epoch: self.epoch,
             signer,
             op,
+            names: None,
         })
     }
 }

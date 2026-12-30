@@ -14,7 +14,7 @@ use azlin_wire::verbs::KeyOf;
 use super::keys::KeyRefused;
 use super::sealed::Unsound;
 use super::sent::NotAnEntry;
-use crate::apply::{Code, Refusal};
+use crate::apply::{Code, Refusal, TimeNotAgreed};
 use crate::check::{AccountSays, Places};
 use crate::dispatch::sync::refused::HeadIs;
 use crate::dispatch::sync::NoSync;
@@ -65,6 +65,10 @@ pub enum Refused {
     NamesOldFiles(HeadIs),
     #[error("somebody of whom the lists here do not know moved the head of the space")]
     WriterNotKnown,
+    /// The change would have to wait, and a wait that begins now could end hours too early: the time of the servers may be behind, and it jumps
+    /// as soon as they know it again.
+    #[error(transparent)]
+    TimeNotAgreed(#[from] TimeNotAgreed),
     #[error(transparent)]
     Key(#[from] KeyRefused),
 }
@@ -119,6 +123,7 @@ impl Refusal for Refused {
             Refused::Account(says) => says.reason(),
             Refused::NamesOldFiles(_) => "names_old_files",
             Refused::WriterNotKnown => "writer_not_known",
+            Refused::TimeNotAgreed(why) => why.reason(),
             Refused::Key(_) => "wrapped_key",
             Refused::List(says) => match says {
                 ListSays::NoEntry => "no_entry_of_a_list",
@@ -147,6 +152,12 @@ const A_MOMENT: Wait = match Wait::new(1_000) {
     None => panic!("a second is a wait that the protocol has"),
 };
 
+/// What a client waits before it asks again when the servers are not sure of the time. They ask the time servers again by themselves.
+const A_MINUTE: Wait = match Wait::new(60_000) {
+    Some(wait) => wait,
+    None => panic!("a minute is a wait that the protocol has"),
+};
+
 impl Refused {
     /// The refusal of the protocol, and its body.
     #[must_use]
@@ -159,12 +170,7 @@ impl Refused {
                 why: WhyBad::NotAllowed,
             })
         };
-        let later = || {
-            WireRefusal::from(RetryAfter {
-                wait: A_MOMENT,
-                why: WhyWait::Node,
-            })
-        };
+        let later = |wait, why| WireRefusal::from(RetryAfter { wait, why });
         let plain = match self {
             // The program that asked has a fault: it asks the same rules before it sends something. The number of a new space is random, so nobody
             // meets one that is taken by accident.
@@ -208,7 +214,7 @@ impl Refused {
             Refused::Ends(logs) => match logs.encode() {
                 Ok(names) => return (conflict(Lost::Ends), names),
                 // It is made here with at least one name and at most as many as fit.
-                Err(_) => later(),
+                Err(_) => later(A_MOMENT, WhyWait::Node),
             },
             Refused::NamesOldFiles(head) => {
                 return (
@@ -230,7 +236,10 @@ impl Refused {
                 forbidden(WhyForbidden::Policy)
             }
             Refused::List(ListSays::Archived) => forbidden(WhyForbidden::ReadOnly),
-            Refused::WriterNotKnown | Refused::List(ListSays::NotKnown) => later(),
+            Refused::WriterNotKnown | Refused::List(ListSays::NotKnown) => {
+                later(A_MOMENT, WhyWait::Node)
+            }
+            Refused::TimeNotAgreed(_) => later(A_MINUTE, WhyWait::Time),
         };
         (plain, Vec::new())
     }

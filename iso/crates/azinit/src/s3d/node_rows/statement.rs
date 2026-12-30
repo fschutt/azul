@@ -88,6 +88,9 @@ statements! {
     Maps, Own::Nobody, crate::s3d::map::poll_maps_sql();
     PriceLists, Own::Nobody, crate::s3d::map::prices::LISTS_SQL;
     PriceChanges, Own::Nobody, crate::s3d::map::prices::CHANGES_SQL;
+    /// What the operator has signed about keys and accounts. The leader of the metadata group brings it into the registry.
+    KeyEnds, Own::Nobody, "select rowid as at, substr(key, 1, 8) as about, substr(text, 1, 16385) as text from key_ends where rowid > ? order by rowid limit 500";
+    AccountOrders, Own::Nobody, "select rowid as at, substr(account, 1, 8) || ' ' || substr(number, 1, 20) as about, substr(text, 1, 16385) as text from account_orders where rowid > ? order by rowid limit 500";
 
     // releases
     ActiveImages, Own::Nobody, "select i.id, i.image_slug, i.version, i.manifest from images i join image_profiles p on p.image_id = i.id where p.slug = ? and i.arch = ? and i.state = 'active'";
