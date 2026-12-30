@@ -1823,3 +1823,30 @@ fn a_successor_map_that_burns_in_a_disk_with_data_is_refused() {
         }
     ));
 }
+
+/// Key 0 was stolen, and the word for key 1 ends it at once. The map that a node took from key 0 before stays the map of the cluster,
+/// and a new one by key 0 is refused, on a node whose clock is a year behind as well.
+#[test]
+fn a_map_that_was_taken_stays_good_when_its_key_is_ended() {
+    let (stolen, next) = (map_key(0), map_key(1));
+    let maps = chain(&stolen, 2);
+    let word = root()
+        .vouch(&next, Uses::ALL, 1, T0 + 3600)
+        .expect("a vouch");
+    let trust = key_trust(Some(&issuer()), &[], &[vouched(&stolen, T0), word]);
+    let ended = Refusal::RetiredKey { key_gen: 0 };
+    for now in [T0, T0 + 3600] {
+        assert_eq!(verify_row(&trust, &maps[0].1, now), Err(ended.clone()));
+        let held = memory(&maps[0].0);
+        let out = accept(&trust, Some(&held), "eu1", &[maps[1].1.clone()], now);
+        assert_eq!(refused(&out), [(2, ended.clone())]);
+    }
+    assert_eq!(verify_taken(&trust, &maps[0].1), Ok(maps[0].0.clone()));
+    // the end of the key is the only thing that does not count
+    let thief = map_key_of(&root(), 0, 9);
+    let forged = thief.sign(&maps[0].0).expect("signs");
+    assert_eq!(
+        verify_taken(&trust, &forged),
+        Err(Refusal::BadSignature { key_gen: 0 })
+    );
+}

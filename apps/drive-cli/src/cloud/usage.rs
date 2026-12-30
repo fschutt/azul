@@ -43,12 +43,8 @@ commands:
                                  next week, after 90 days. --keep keeps everything for 90 days
                                  more, --go-on takes that back, --clean deletes what is past its
                                  time now (an idle AzDrive does it every day)
-  mail-drop [--classic] [--cloudflare-account ID --cloudflare-token-file F] [--worker W]
-                                 incoming mail for the encrypted drive: its hybrid drop key
-                                 (suite 5, ML-KEM-1024); with your Cloudflare account and API
-                                 token, set on your mail Worker (default azlin-mail-worker; the
-                                 token goes to Cloudflare only). --classic gives the AZD1 key
-                                 (X25519 only) to a Worker that reads AZD1 keys only
+  mail-key                       the public key that your own mail server seals the incoming mail
+                                 to (suite 5, ML-KEM-1024), as AzWorkspace takes it
   git-remote <remote> <url>      git's remote helper over the drive index (git-remote-azlin
                                  runs it for `git clone azlin::drive://<drive id>`)
                                  (encryption .. git-remote: builds with the feature `encryption`)

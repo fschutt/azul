@@ -40,7 +40,7 @@ fn row(id: i64, mesh_id: String) -> Node {
 
 /// A map of the servers with these ids and states. None of them has a disk.
 fn map(servers: &[(u32, ServerState)]) -> ClusterMap {
-    let mut map = fixture::first("test", Rule::ONE_SERVER, T);
+    let mut map = fixture::first(fixture::CLUSTER, Rule::ONE_SERVER, T);
     map.dcs.push(Dc {
         id: 1,
         name: "d1".into(),
@@ -197,7 +197,12 @@ fn a_removed_server_goes_when_the_ones_that_stay_can_change_the_voters() {
 async fn a_removal_in_the_rows_or_in_the_map_stops_the_next_request_on_an_open_link() {
     let [one, two, _three] = three(Does::Stores).await;
     let key = map_key(0);
-    let state = MapState::load("test", Some(root().id()), BuildKind::Release, None);
+    let state = MapState::load(
+        fixture::CLUSTER,
+        Some(root().id()),
+        BuildKind::Release,
+        None,
+    );
     let state = Arc::new(state);
     let control = control(2, &Seed::generate()).with_map(Arc::clone(&state));
     let publish = |map: &ClusterMap| {

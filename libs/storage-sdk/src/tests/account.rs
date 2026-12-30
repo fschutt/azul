@@ -8,7 +8,7 @@ use azul_css::{corety::OptionString, AzString, StringVec};
 use azul_storage::testing::TempDir;
 
 use crate::{
-    Seams, StorageLinkAccess, StorageLinkAudience, StorageLinkOptions, StorageSharedLink, StorageSpace, StorageSpaceRole,
+    Seams, StorageHeldReason, StorageLinkAccess, StorageLinkAudience, StorageLinkOptions, StorageSharedLink, StorageSpace, StorageSpaceRole,
     SyncClient, SyncErrorKind, SyncFolder, SyncFolderState, SyncMode, SyncResolution,
 };
 
@@ -268,6 +268,7 @@ fn a_file_of_somebody_who_is_out_waits_for_a_manager() {
     let held = space.held_files().unwrap();
     let [first, second] = held.as_ref() else { panic!("{held:?}") };
     assert_eq!((first.path.as_str(), first.member.as_str(), first.size, &first.link_id), ("in/a.txt", "anna", 4, &OptionString::None));
+    assert_eq!((first.why, second.why), (StorageHeldReason::SenderMayNotSend, StorageHeldReason::SenderMayNotSend));
     assert_eq!(space.take_held_file(first.id.clone()).unwrap().path.as_str(), "in/a (2).txt");
     space.refuse_held_file(second.id.clone()).unwrap();
     assert_eq!(kind(space.refuse_held_file(second.id.clone())), SyncErrorKind::NotFound);

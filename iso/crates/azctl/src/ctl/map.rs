@@ -33,9 +33,9 @@ use azlin_proto::placement::map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, MapError, Rule, Server, ServerId,
     ServerState, VoterCount,
 };
-use azlin_proto::placement::names::{LinkId, RootId};
+use azlin_proto::placement::names::LinkId;
 use azlin_proto::placement::rows;
-use azlin_proto::placement::sign::{self, Dispute, MapMemory, MapRow, MapTrust};
+use azlin_proto::placement::sign::{self, Dispute, Issuer, MapMemory, MapRow, MapTrust};
 use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 
@@ -56,8 +56,8 @@ pub mod settle;
 pub mod unread;
 
 pub use keys::{
-    key_doc, key_init, key_init_with, key_rotate_with, key_rows, key_text, map_key, own_card,
-    own_card_checked, own_root, own_trust, signing_key, Root,
+    key_doc, key_init, key_init_for, key_init_with, key_rotate_with, key_rows, key_text, map_key,
+    own_card, own_card_checked, own_issuer, own_trust, signing_key, OldKey, Root,
 };
 pub use root::RootArgs;
 pub use rotate::{rotate, NotSignedHere};
@@ -242,6 +242,13 @@ pub fn set_voters(map: &mut ClusterMap, count: u8, among: &[ServerId]) -> anyhow
     map.voters = voters;
     map.meta_eligible = eligible;
     Ok(())
+}
+
+/// The number of receipts that fits the rule and the servers there are ([`ClusterMap::receipts_by_rule`]). Nobody chooses it, so it is
+/// worked out again wherever a map is checked or signed: a drained server gives no receipt any more, and a map that still waits for his
+/// is refused.
+pub fn settle_receipts(map: &mut ClusterMap) {
+    map.receipts_needed = map.receipts_by_rule();
 }
 
 fn is_member(map: &ClusterMap, id: ServerId) -> bool {
@@ -837,7 +844,9 @@ pub fn plan_doc(
     stored_bytes: u64,
     link_bytes_per_sec: u64,
 ) -> PlanDoc {
-    let new = &draft.map;
+    let mut new = draft.map.clone();
+    settle_receipts(&mut new);
+    let new = &new;
     let gate: Vec<GateRow> = gate::check(published, new, evidence, &draft.serials)
         .into_iter()
         .map(|s| GateRow {
@@ -1029,12 +1038,12 @@ pub async fn look(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Publish
     look_by(ctl, env, cluster, None).await
 }
 
-/// [`look`]; `root`: the cluster's root key, when the keychain cannot say it.
+/// [`look`]; `issuer`: the root key and its cluster, when the keychain cannot say them.
 async fn look_by(
     ctl: &Ctl,
     env: &str,
     cluster: &str,
-    root: Option<RootId>,
+    issuer: Option<Issuer>,
 ) -> anyhow::Result<Published> {
     let rows = newest_rows(ctl, cluster, 4).await?;
     let held = ctl.seen.read(|seen| seen.maps().remove(cluster))?;
@@ -1050,8 +1059,8 @@ async fn look_by(
         };
     };
     let have = newest.epoch;
-    let trust = match root {
-        Some(root) => keys::trust_from(ctl, &root).await?,
+    let trust = match issuer {
+        Some(issuer) => keys::trust_from(ctl, &issuer).await?,
         None => own_trust(ctl, env).await?,
     };
     let held_map = held
@@ -1146,7 +1155,7 @@ fn judged(
         }
         // it was taken while its key was good, and the key's end changes nothing about that: a
         // rotation that was cut off before it signed the map again goes on from here
-        return sign::verify_row(trust, newest, i64::MIN);
+        return sign::verify_taken(trust, newest);
     }
     if let Some((row, map)) = outcome.take {
         if row.epoch == newest.epoch {
@@ -1243,11 +1252,12 @@ const LOCAL_OPERATOR: &str = "Local cluster";
 /// it, and the plan refuses the draft until then.
 async fn first_map(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<ClusterMap> {
     let local = Env::of(env).is_dev();
-    let root = if local {
-        key_init(ctl, env).await?.0.root()
+    let issuer = if local {
+        key_init(ctl, env).await?.0.issuer()
     } else {
-        own_root(env)?
+        own_issuer(env)?
     };
+    keys::of_cluster(issuer, env, cluster)?;
     let operator = if local {
         LOCAL_OPERATOR.to_string()
     } else {
@@ -1258,7 +1268,7 @@ async fn first_map(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Cluste
     Ok(ClusterMap::first(Founding {
         cluster,
         operator: &operator,
-        root,
+        root: issuer.root,
         rule: Rule::ONE_SERVER,
         created_at: now(),
     }))
@@ -1825,7 +1835,7 @@ async fn servers_ahead(
     let copy = |epoch: u64| {
         let row = kept_record(env, cluster, epoch).filter(|r| r.cluster == cluster)?;
         // an older one may be signed by a key that has ended since; it was good in its time
-        let map = sign::verify_row(&trust, &row, i64::MIN).ok()?;
+        let map = sign::verify_taken(&trust, &row).ok()?;
         Some((row, map))
     };
     let kept = match way_back(have, theirs, held.as_ref(), copy) {
@@ -1897,7 +1907,7 @@ async fn other_map_below(
         return Ok(None);
     };
     let hash = row.hash_of_body();
-    if hash == map.prev || sign::verify_row(trust, row, i64::MIN).is_err() {
+    if hash == map.prev || sign::verify_taken(trust, row).is_err() {
         return Ok(None);
     }
     Ok(Some(Dispute {
@@ -2118,6 +2128,7 @@ pub async fn apply(
     }
     let key = signing_key(ctl, env).await?;
     d.map.created_at = now();
+    settle_receipts(&mut d.map);
     let row = key
         .sign(&d.map)
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;

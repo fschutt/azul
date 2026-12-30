@@ -36,10 +36,7 @@ pub(super) static VALUE_FLAGS: &[&str] = &[
     "--as-of",
     "--grace-hours",
     "--parallel",
-    "--cloudflare-account",
-    "--cloudflare-token-file",
     "--recovery-out",
-    "--worker",
     "--operator",
 ];
 
@@ -57,7 +54,6 @@ pub(super) static SWITCHES: &[&str] = &[
     "--keep",
     "--go-on",
     "--clean",
-    "--classic",
 ];
 
 /// The command line, parsed.

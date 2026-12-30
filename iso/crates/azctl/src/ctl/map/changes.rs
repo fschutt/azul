@@ -214,6 +214,8 @@ pub enum MapField {
     GroupBits,
     /// How many servers vote.
     VoteCount,
+    /// How many servers have to say that they hold their part before an app calls a file stored.
+    Receipts,
     /// Pieces with data and spare ones, `4 + 2`.
     Pieces,
     /// Whether every datacenter takes the same share, whatever its size (`yes`, `no`).
@@ -455,6 +457,7 @@ impl<'m> Diff<'m> {
             disks,
             // [`Diff::votes`]
             voters: _,
+            receipts_needed,
             meta_eligible,
             groups,
             key_numbers,
@@ -486,6 +489,11 @@ impl<'m> Diff<'m> {
                 shown(placement_version),
             ),
             (MapField::GroupBits, shown(old.pg_bits), shown(pg_bits)),
+            (
+                MapField::Receipts,
+                shown(old.receipts_needed),
+                shown(receipts_needed),
+            ),
         ]);
         self.name_of_a_key(
             &MapPart::Map,
@@ -993,6 +1001,7 @@ impl fmt::Display for MapField {
             MapField::Placement => "version of the placement",
             MapField::GroupBits => "number of placement groups, as a power of two,",
             MapField::VoteCount => "number of votes",
+            MapField::Receipts => "servers that confirm a file",
             MapField::Pieces => "pieces with data and spare ones",
             MapField::EveryDc => "even share for each datacenter",
             MapField::EveryServer => "even share for each server of a datacenter",

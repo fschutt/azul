@@ -112,7 +112,7 @@ fn a_status_of_each_class_is_answered_as_the_table_says() {
         match status.class().unwrap() {
             // The caller reads the head and merges; the client never repeats a `conflict` as it was.
             StatusClass::Retry if status == Status::Conflict => {
-                assert_eq!(next, Next::Over(NotDone::Refused(refusal)));
+                assert_eq!(next, Next::Over(NotDone::Refused(Claimed::new(refusal))));
             }
             StatusClass::Retry => {
                 assert!(
@@ -144,7 +144,9 @@ fn a_status_of_each_class_is_answered_as_the_table_says() {
                     "{status:?}: {next:?}"
                 );
             }
-            StatusClass::Fatal => assert_eq!(next, Next::Over(NotDone::Refused(refusal))),
+            StatusClass::Fatal => {
+                assert_eq!(next, Next::Over(NotDone::Refused(Claimed::new(refusal))))
+            }
         }
     }
 }
@@ -153,14 +155,14 @@ fn a_status_of_each_class_is_answered_as_the_table_says() {
 /// device that was taken out of the account stops at once.
 #[test]
 fn a_node_that_does_not_let_us_in_is_answered_by_the_same_table() {
-    let full = NoLink::Refused(refusal(Status::Overloaded).unwrap());
+    let full = NoLink::Refused(Claimed::new(refusal(Status::Overloaded).unwrap()));
     let next = attempts().no_link(full, &mut Always(0));
     assert!(
         matches!(next, Next::Again { at: At::Other, .. }),
         "{next:?}"
     );
 
-    let revoked = NoLink::Refused(refusal(Status::Revoked).unwrap());
+    let revoked = NoLink::Refused(Claimed::new(refusal(Status::Revoked).unwrap()));
     let next = attempts().no_link(revoked.clone(), &mut Always(0));
     assert_eq!(next, Next::Over(NotDone::NoNode(revoked)));
 
@@ -190,7 +192,7 @@ fn the_wait_that_a_node_names_is_kept_and_a_long_one_goes_to_the_caller() {
     assert_eq!(
         next,
         Next::Over(NotDone::Later {
-            why: asking(3600),
+            why: Claimed::new(asking(3600)),
             after: hour
         })
     );
@@ -247,6 +249,7 @@ fn a_read_never_says_that_something_may_have_been_done() {
         for why in [WhyWait::Node, WhyWait::TooFew] {
             let why = asks_to_wait(why);
             let end = end_of(|attempts| attempts.refused(verb, why.clone(), &mut Always(0)));
+            let why = Claimed::new(why);
             assert_eq!(end, NotDone::Later { why, after }, "{verb:?}");
         }
     }
@@ -288,7 +291,7 @@ fn too_few_servers_is_no_lost_answer() {
 /// after a question. When it is only busy, the same one is asked again.
 #[test]
 fn a_hello_at_a_server_that_is_cut_off_goes_to_another_one() {
-    let too_few = NoLink::Refused(asks_to_wait(WhyWait::TooFew));
+    let too_few = NoLink::Refused(Claimed::new(asks_to_wait(WhyWait::TooFew)));
     let next = attempts().no_link(too_few.clone(), &mut Always(0));
     assert!(
         matches!(next, Next::Again { at: At::Other, .. }),
@@ -302,7 +305,7 @@ fn a_hello_at_a_server_that_is_cut_off_goes_to_another_one() {
         "too few storage servers are there now; it goes on when one is back"
     );
 
-    let busy = NoLink::Refused(asks_to_wait(WhyWait::Questions));
+    let busy = NoLink::Refused(Claimed::new(asks_to_wait(WhyWait::Questions)));
     let next = attempts().no_link(busy, &mut Always(0));
     assert!(matches!(next, Next::Again { at: At::Same, .. }), "{next:?}");
 }

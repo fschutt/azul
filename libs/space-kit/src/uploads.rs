@@ -222,7 +222,7 @@ pub(crate) fn sent(space: &Space, ready: &Ready, at: &str, notes: &[Noted], open
                 known.keys.verify("an upload", UPLOAD_DOMAIN, &opened.raw, &opened.proof)?;
                 let sends = |as_of: AsOf| {
                     let role = chain.role_as_of(&known.member, as_of.chain);
-                    people.is_active(&device, as_of.people) && role.is_some_and(|role| role_caps(role).can_write())
+                    people.is_active(&device, as_of.people) && role.is_some_and(|role| role_caps(role).can_send_files())
                 };
                 let ended = notes.iter().filter(|noted| noted.whose == Whose::Member(known.member));
                 let mut ended = ended.filter(|noted| chain.note_counts(people, noted, None));

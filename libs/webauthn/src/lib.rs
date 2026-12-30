@@ -272,6 +272,50 @@ pub fn verify_assertion_of(public_key_spki: &[u8], assertion: &Assertion<'_>, ex
     Ok(flags)
 }
 
+/// For whom a passkey answers: the domain it was made for, and the programs that may ask it.
+#[derive(Debug, Clone, Copy)]
+pub struct Party<'a> {
+    /// The relying party id (a domain, `azlin.io`).
+    pub rp_id: &'a str,
+    /// The origins that may ask. A browser, a phone and a desktop app each name themselves in another way, so there
+    /// are several.
+    pub origins: &'a [String],
+}
+
+/// Whether the passkey with this key said yes to `challenge`, and a person was verified (finger, face or PIN). An
+/// answer without that is refused, because every program that can reach the passkey gets one by asking.
+///
+/// # Errors
+///
+/// The refusal of the first check that fails; [`WebauthnError::Origin`] when none of the origins asked.
+pub fn says_yes(public_key_spki: &[u8], assertion: &Assertion<'_>, challenge: &[u8], party: &Party<'_>) -> Result<(), WebauthnError> {
+    let mut refusal = WebauthnError::Origin;
+    for origin in party.origins {
+        let expected = Expected { rp_id: party.rp_id, origin, challenge, user_verified: true };
+        match verify_assertion_of(public_key_spki, assertion, &expected) {
+            Ok(_) => return Ok(()),
+            Err(WebauthnError::Origin) => {}
+            Err(other) => {
+                refusal = other;
+                break;
+            }
+        }
+    }
+    Err(refusal)
+}
+
+/// Whether this is a public key that [`says_yes`] can check: P-256, or RSA of 2048 to 4096 bits.
+///
+/// # Errors
+///
+/// [`WebauthnError::Key`].
+pub fn usable_key(public_key_spki: &[u8]) -> Result<(), WebauthnError> {
+    if p256_point_of_spki(public_key_spki).is_ok() {
+        return Ok(());
+    }
+    Rs256Key::public_bits(public_key_spki).map(|_| ()).map_err(|_| WebauthnError::Key)
+}
+
 #[cfg(test)]
 #[path = "lib_test.rs"]
 mod lib_test;

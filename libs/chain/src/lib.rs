@@ -69,21 +69,23 @@ pub mod position;
 pub mod restore;
 pub mod signed;
 pub mod signed_time;
+mod text;
 
 // The restore epoch (defined once, in `azlin-seams`): re-exported because it is part of the signed
 // head and of every entry.
 pub use azlin_seams::RestoreEpoch;
 
 pub use checkpoint::{
-    checkpoint_due, verify_from_checkpoint, Checkpoint, CHECKPOINT_AGE, CHECKPOINT_ENTRIES,
+    checkpoint_due, verify_after_space_head, verify_after_team_head, verify_from_checkpoint,
+    Checkpoint, CHECKPOINT_AGE, CHECKPOINT_ENTRIES,
 };
 pub use ends::{LogRecordEnd, SignedEnds, LOG_ENDS_MOST};
 pub use entry::{
     require_signed, Alarm, ChainEntry, ChainId, ChainKind, Head, HeadVerifier, SignedHead,
 };
-pub use heads::{LastEntry, SpaceHead, SpaceLog, TeamHead};
+pub use heads::{HeadAge, LastEntry, SpaceHead, SpaceLog, TeamHead, HEAD_AGE_MOST};
 pub use link::{verify_from_genesis, Admitted, Chain, ChainRefusal, Placement, RefusalClass, Tip};
-pub use peers::{compare_peer, PeerVerdict};
+pub use peers::{compare_peer, compare_peer_space, compare_peer_team, PeerVerdict};
 pub use pin::{HeadPin, HeadRefusal, PinVerdict, MAX_PINNED_CHAINS};
 pub use position::{Home, Position};
 pub use restore::{
@@ -92,8 +94,14 @@ pub use restore::{
     RestoreSigVerifier, RestoreSigner, RestoreTrust, RowName, RowsError, ShownRow, StrictTrust,
     VerifiedRestore, MAX_SHOWN_ROWS, RESTORE_RECORD_V1,
 };
-pub use signed::{DocumentVerifier, Signed, LOG_ENDS_V1, SPACE_HEAD_V1, TEAM_HEAD_V1, TIME_V1};
-pub use signed_time::{SignedTime, TimeAnswer, TimeQuestion, TIME_PATH_MOST};
+pub use signed::{
+    Document, DocumentRefusal, DocumentVerifier, NoDocument, Signed, LOG_ENDS_V1, SPACE_HEAD_V1,
+    TEAM_HEAD_V1, TIME_V1,
+};
+pub use signed_time::{
+    NoTime, SignedTime, TimeAnswer, TimeQuestion, TimeQuestions, TimeRefusal, TIME_PATH_MOST,
+    TIME_QUESTIONS_MOST,
+};
 
 #[cfg(test)]
 mod restore_epoch_tests;

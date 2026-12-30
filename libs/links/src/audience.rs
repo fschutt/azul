@@ -57,10 +57,12 @@ pub enum Audience {
     Anyone,
     /// Any Azlin account.
     SignedIn,
-    /// Members of this account: all of them when `groups` is empty, else the members of the chosen
-    /// groups.
-    Members {
-        /// The chosen groups; empty means the whole account.
+    /// Every member of this account.
+    Members,
+    /// The members of the chosen groups of this account. A list without a group is refused: it could
+    /// mean nobody, or everybody.
+    Groups {
+        /// The chosen groups (at least one, at most [`MAX_GROUPS`]).
         groups: BTreeSet<GroupId>,
     },
     /// Named people: the share key is wrapped to each one's member key.
@@ -81,7 +83,7 @@ impl Audience {
         match self {
             Audience::Anyone => AudienceClass::Anyone,
             Audience::SignedIn => AudienceClass::SignedIn,
-            Audience::Members { .. } => AudienceClass::Members,
+            Audience::Members | Audience::Groups { .. } => AudienceClass::Members,
             Audience::People { .. } => AudienceClass::People,
             Audience::Approval => AudienceClass::Approval,
         }
@@ -94,7 +96,7 @@ impl Audience {
     pub fn strength(&self) -> Strength {
         match self {
             Audience::Anyone | Audience::People { .. } | Audience::Approval => Strength::Key,
-            Audience::SignedIn | Audience::Members { .. } => Strength::Server,
+            Audience::SignedIn | Audience::Members | Audience::Groups { .. } => Strength::Server,
         }
     }
 
@@ -136,8 +138,8 @@ impl Audience {
 
     /// Whether a link may change from this audience to `to` without a rotation. Moving between
     /// audiences of the same key strength AND the same way of handing out the key (both in the
-    /// fragment) changes a server-side filter only: `signed_in` and `members`, and one list of
-    /// groups for another. Every other change ("changing audience across key strength", and any
+    /// fragment) changes a server-side filter only: `signed_in`, `members`, and one list of groups
+    /// for another. `signed_in` to `signed_in` is no change. Every other change ("changing audience across key strength", and any
     /// change between the fragment and the wraps) changes who can decrypt, and "who can decrypt
     /// changes only by rotating". Two equal audiences are no change at all (the caller checks).
     ///
@@ -146,11 +148,10 @@ impl Audience {
     ///
     /// Caller: `update` (`Change::Audience`).
     pub fn changes_without_rotation(&self, to: &Audience) -> bool {
-        matches!(
-            (self, to),
-            (Audience::Members { .. }, Audience::Members { .. })
-                | (Audience::SignedIn, Audience::Members { .. })
-                | (Audience::Members { .. }, Audience::SignedIn)
-        )
+        let inside =
+            |audience: &Audience| matches!(audience, Audience::Members | Audience::Groups { .. });
+        (inside(self) && inside(to))
+            || (matches!(self, Audience::SignedIn) && inside(to))
+            || (inside(self) && matches!(to, Audience::SignedIn))
     }
 }

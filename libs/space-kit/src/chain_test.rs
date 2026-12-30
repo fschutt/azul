@@ -1,9 +1,8 @@
 use azlin_seams::signing_input;
-use azlin_spaces::SPACE_CHAIN_DOMAIN;
 use azul_storage::Drive;
 use serde::Serialize;
 
-use super::{Body, Chain, ChainOp, Entry};
+use super::{Body, Chain, ChainOp, Entry, LIST_DOMAIN};
 use crate::{
     keys::SecretKeys,
     util::{b64, hex, now},
@@ -25,7 +24,7 @@ pub(crate) fn write<W: Serialize>(drive: &dyn Drive, chain: &Chain, keys: &Secre
     let seq = chain.end().next;
     let body = Body { v: 1, space: hex(chain.space.as_bytes()), seq, prev: prev.to_string(), at, by: hex(keys.id.as_bytes()), people, what };
     let raw = serde_json::to_vec(&body).unwrap();
-    let sig = keys.sign_preimage(&signing_input(&SPACE_CHAIN_DOMAIN, &raw)).unwrap();
+    let sig = keys.sign_preimage(&signing_input(&LIST_DOMAIN, &raw)).unwrap();
     let key = Chain::key_of(&chain.space, seq);
     drive.put(&key, &serde_json::to_vec(&Entry { body: b64(&raw), sig: b64(&sig) }).unwrap()).unwrap();
     key

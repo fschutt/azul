@@ -50,7 +50,8 @@ pub const SCHEMAS: &[(u32, &str)] = &[
     (8, include_str!("../../../schema/fixtures/control-v8.sql")),
     (9, include_str!("../../../schema/fixtures/control-v9.sql")),
     (10, include_str!("../../../schema/fixtures/control-v10.sql")),
-    (11, crate::schema::all()),
+    (11, include_str!("../../../schema/fixtures/control-v11.sql")),
+    (12, crate::schema::all()),
 ];
 
 /// The oldest schema version the registry keeps.

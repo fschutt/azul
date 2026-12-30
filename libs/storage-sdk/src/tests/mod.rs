@@ -9,4 +9,6 @@ mod behaviour;
 #[cfg(feature = "engine")]
 mod custom;
 mod layout;
+#[cfg(feature = "engine")]
+mod settings;
 mod surface;

@@ -9,6 +9,12 @@
 //!   on the drive since the version this device's copy is based on?
 //! - [`MetaRepo::restore`]: puts a file back as it was in an older commit.
 //!
+//! A device that comes to a checkpoint cannot read in the log what was before it. Then it looks for its own head in the
+//! history of the new one. Example: a sync program carries the folder of a drive between two computers, and both worked
+//! without a connection. The index of the other computer comes to lie in the folder while the program is open here, and it
+//! knows nothing of the files that were added here. [`MetaRepo::pull`] makes one index of the two then
+//! ([`super::join`]), and it takes no head that does not have the own one behind it.
+//!
 //! The drive's history is the branch `refs/heads/main`. A merge commit's first
 //! parent is the state the other devices published, the second this device's.
 //!
@@ -35,13 +41,17 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     bucket::Bucket,
+    join::{join_states, Joined},
+    keys,
     merge::{merge_base, merge_trees, Conflict, Resolution, Resolved},
     objects::{Commit, Kind, Mode, ObjectId, Objects, Signature},
     pack::{PackIndex, PackWriter},
     seal::Sealer,
     shard,
     tree::{apply, entry_at, segments, Change},
-    wal::{MetaStore, PackRef, Packs, Publish, Published, RefUpdate, RepoState, StoreSnapshot},
+    wal::{
+        seal_json, MetaStore, PackRef, Packs, Publish, Published, RefUpdate, RepoState, StoreSnapshot, DEFAULT_ATTEMPTS,
+    },
     MetaError,
 };
 use crate::{
@@ -473,6 +483,30 @@ impl Local {
         Ok(())
     }
 
+    /// Whether the head `theirs` has the commit `ours` in its history, or is that commit. The commits on the way are made
+    /// local; in a full copy they are.
+    pub(super) fn goes_on_from<B: Bucket, S: Sealer>(
+        &mut self,
+        ours: &ObjectId,
+        theirs: Option<&ObjectId>,
+        packs: &Packs<'_, B, S>,
+    ) -> Result<bool, MetaError> {
+        let mut seen = HashSet::new();
+        let mut next: Vec<ObjectId> = theirs.into_iter().copied().collect();
+        while !next.is_empty() {
+            if next.contains(ours) {
+                return Ok(true);
+            }
+            self.ensure(&next, packs)?;
+            let mut before = Vec::new();
+            for id in &next {
+                before.extend(self.objects.commit(id)?.parents.into_iter().filter(|parent| seen.insert(*parent)));
+            }
+            next = before;
+        }
+        Ok(false)
+    }
+
     /// Loads what the cache folder holds of the live packs of `state`, without the
     /// bucket (an offline open): every index (missing one: the cache cannot open the
     /// copy), the packs read whole, the chunks read so far.
@@ -696,6 +730,17 @@ pub(super) fn is_ancestor(objects: &Objects, ancestor: &ObjectId, id: &ObjectId)
     Ok(false)
 }
 
+/// What a poll did to the copy.
+enum Pulled {
+    /// It is as it was.
+    Same,
+    /// It is at a newer head, and that one goes on from the head it was at.
+    Moved,
+    /// The index does not go on from this copy, and the objects that would bring the two together are in the bucket no more.
+    /// The copy is as it was.
+    OursIsGone(ObjectId),
+}
+
 /// One device's copy of the drive index.
 pub struct MetaRepo<B: Bucket, S: Sealer> {
     pub(super) store: MetaStore<B, S>,
@@ -796,6 +841,11 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             .and_then(|sealed| sealer.open(STATE_CONTEXT, &sealed).ok())
             .and_then(|plain| serde_json::from_slice::<Saved>(&plain).ok());
         let from_cache = saved.is_some();
+        // The head this device was at when it was used last: the poll below looks for it behind the drive's.
+        let was_at = saved
+            .as_ref()
+            .and_then(|saved| saved.head.as_deref())
+            .and_then(ObjectId::from_hex);
         // The restore this copy took last. A cached copy with no epoch of its own (made before
         // there was one, or one that does not open) knows no restore: the first announcement
         // drops it. A copy made now starts at the epoch the drive has.
@@ -814,8 +864,16 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
         };
         let mut repo = MetaRepo::with_store(store, device_name, options);
         repo.epoch = epoch;
-        match repo.pull() {
-            Ok(_) => Ok(repo),
+        repo.head = was_at;
+        match repo.poll() {
+            Ok(Pulled::Same | Pulled::Moved) => Ok(repo),
+            // The index of another computer took the place of this one while the program was closed, for so long that the
+            // objects of this one were cleared away. There is nothing left to join, so the drive opens as on a new device.
+            Ok(Pulled::OursIsGone(_)) => {
+                repo.head = None;
+                repo.store.jump_is_settled();
+                repo.pull().map(|_| repo)
+            }
             // No bucket: the copy the cache holds, as it was when it was saved.
             Err(e) if from_cache && unreachable(&e) => {
                 // A copy that is not whole (the program was ended while it wrote it) opens with the next
@@ -972,24 +1030,53 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
     /// ([`RepoOptions::restore`]) drops the copy first and reads the restored drive anew, once.
     /// A bucket that serves an older manifest than the device saw, with no announcement, is
     /// [`MetaError::Rollback`]: refused, and nothing is changed.
+    ///
+    /// An index that does not go on from this copy is joined with it, so the files that this device added stay in the
+    /// index. When the objects for that are in the bucket no more, the poll is [`MetaError::MissingObject`] and the copy
+    /// stays as it was.
     pub fn pull(&mut self) -> Result<bool, MetaError> {
-        let restored = self.take_restore();
-        let report = self.store.sync()?;
-        let packs = self.store.packs();
-        self.local.refresh(self.store.state(), &packs)?;
-        let remote = remote_head(self.store.state())?;
-        if let Some(head) = remote {
-            self.local.ensure(&[head], &packs)?;
-            let root = self.local.objects.commit(&head)?.tree;
-            self.local.ensure_folder(&root, "", false, &packs)?;
+        match self.poll()? {
+            Pulled::Same => Ok(false),
+            Pulled::Moved => Ok(true),
+            Pulled::OursIsGone(ours) => Err(MetaError::MissingObject { id: ours.to_hex() }),
         }
-        let moved = remote != self.head;
-        // Every commit of this device is published when `commit` returns, so the
-        // drive's head is at or after it.
-        self.head = remote;
-        self.offline = false;
-        self.save();
-        Ok(report.changed || moved || restored)
+    }
+
+    fn poll(&mut self) -> Result<Pulled, MetaError> {
+        let mut changed = self.take_restore();
+        for _ in 0..DEFAULT_ATTEMPTS {
+            changed |= self.store.sync()?.changed;
+            let packs = self.store.packs();
+            self.local.refresh(self.store.state(), &packs)?;
+            let remote = remote_head(self.store.state())?;
+            if let (Some(before), Some(ours)) = (self.store.before_jump(), self.head) {
+                if !self.local.goes_on_from(&ours, remote.as_ref(), &packs)? {
+                    let sealer = self.store.sealer();
+                    let own = seal_json(sealer, keys::MANIFEST, before)?;
+                    // The two become one in the bucket. The next round reads what lies there then.
+                    match join_states(self.store.bucket(), (&own, sealer), sealer, &self.device_name, 0)? {
+                        Joined::Follows | Joined::Both => continue,
+                        Joined::Gone | Joined::Older => return Ok(Pulled::OursIsGone(ours)),
+                    }
+                }
+            }
+            if let Some(head) = remote {
+                self.local.ensure(&[head], &packs)?;
+                let root = self.local.objects.commit(&head)?.tree;
+                self.local.ensure_folder(&root, "", false, &packs)?;
+            }
+            changed |= remote != self.head;
+            // Every commit of this device is published when `commit` returns. So the drive's head is at or after this
+            // copy's: the log said so, or its history did just now.
+            self.head = remote;
+            self.store.jump_is_settled();
+            self.offline = false;
+            self.save();
+            return Ok(if changed { Pulled::Moved } else { Pulled::Same });
+        }
+        Err(MetaError::Contended {
+            attempts: DEFAULT_ATTEMPTS,
+        })
     }
 
     /// Makes what reading the entry at `path` needs local: the trees on the
@@ -1040,7 +1127,8 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
     ) -> Result<CommitOutcome, MetaError> {
         // A restore announced since the last poll: the copy is read anew first, so the commit is
         // made on the restored drive's head and not on a head the restore lost.
-        if self.take_restore() {
+        // An index that went on past this copy, and whose head was not taken yet, is settled first, too.
+        if self.take_restore() || self.store.before_jump().is_some() {
             self.pull()?;
         }
         if self.local.lazy {
@@ -1144,7 +1232,9 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             reason: "a publish without a head".to_string(),
         })?;
         let landed = self.landed(result, &packed)?;
+        // It is a merge with whatever the drive had, or it stands behind the drive's head.
         self.head = Some(head);
+        self.store.jump_is_settled();
         self.save();
         Ok(CommitOutcome {
             head,
@@ -1230,3 +1320,7 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
         self.commit(&[change], &format!("Restore {path}"), resolve)
     }
 }
+
+#[cfg(test)]
+#[path = "repo_apart_test.rs"]
+mod repo_apart_test;

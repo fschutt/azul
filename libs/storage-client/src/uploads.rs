@@ -16,6 +16,7 @@ use std::sync::Arc;
 use azlin_content::{pack::SealedPack, PackId, PackName};
 use azlin_contract::native::Status;
 use azlin_known::Read;
+use azlin_regbase::Again;
 use azlin_seams::SpaceId;
 use azlin_wire::{
     ids::{ObjectVersion, RepositoryName, UploadId},
@@ -26,12 +27,15 @@ use azlin_wire::{
 use bytes::Bytes;
 
 use crate::{
+    claimed::Claimed,
     client::{unwritable, Client, Unanswered},
     disk::{Name, Trouble},
     fault::{Lost, NoLink, NotDone},
     journal::{Note, Stage, Under},
     node::NodeId,
     nodes::Whom,
+    stored::{MayLose, Pieces, Stored, TooFewReceipts},
+    unneeded::Named,
 };
 
 /// How often one call sends the bytes of a pack anew, after a node has lost them before the commit.
@@ -50,7 +54,7 @@ pub enum Step {
     /// It is written down, and nothing was sent yet.
     Begun,
     /// A node has the bytes. Nobody else sees them yet.
-    Stored,
+    Sent,
     /// The pack is there for every device.
     Committed,
 }
@@ -59,10 +63,20 @@ pub enum Step {
 ///
 /// Another device can read it now. It is not enough to delete the only other copy: that takes a
 /// [`Stored`](crate::Stored), which more than one server signs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Committed {
     pub pack: PackId,
-    pub version: ObjectVersion,
+    /// Its name in the space and the hash of its bytes: what a head names of it ([`NewHead`]).
+    ///
+    /// [`NewHead`]: crate::NewHead
+    pub object: Named,
+    /// Whether this call has brought it, or an earlier one. Both mean that it is there.
+    pub again: Again,
+    /// Where its parts lie, as the server says and as the receipts say. The one that says less counts.
+    pub pieces: Pieces,
+    /// Whether enough servers have signed that they hold it. Without that the caller keeps his copy, and
+    /// the same call later asks again.
+    pub stored: Result<Stored, TooFewReceipts>,
 }
 
 /// What became of an upload that [`Client::resume`] found in the journal.
@@ -98,9 +112,16 @@ impl Parcel {
     }
 }
 
+/// The pack is in the storage.
+#[derive(Clone, Copy)]
+struct There {
+    version: ObjectVersion,
+    again: Again,
+}
+
 /// What came of a commit.
 enum Commit {
-    Done(ObjectVersion),
+    Done(There),
     /// The node does not know the upload any more: it was started anew, or it has waited too long.
     Gone,
 }
@@ -225,11 +246,8 @@ impl Client {
                 let make = |_| Ok(PackCancel { upload });
                 let answer = self.ask(make, Bytes::new(), 0, Whom::Only(node)).await;
                 match answer {
-                    Ok(_)
-                    | Err(Unanswered::Refused {
-                        why: Refusal::NotFound(_),
-                        ..
-                    }) => {}
+                    Ok(_) => {}
+                    Err(Unanswered::Refused { why, .. }) if why.status() == Status::NotFound => {}
                     // The node was taken out of the storage, and the bytes went with it.
                     Err(Unanswered::Over(NotDone::NoNode(NoLink::NoneKnown))) => {}
                     Err(why) => return Err(why.into_not_done()),
@@ -268,8 +286,8 @@ impl Client {
                 // another device has cleared it away.
                 Some(Stage::Begun | Stage::Committed { .. }) => self.find(parcel).await?,
             };
-            if let Some(version) = there {
-                return self.committed(parcel, version).await;
+            if let Some(there) = there {
+                return self.committed(parcel, there).await;
             }
             self.write(parcel, Stage::Begun).await?;
             let (node, upload) = self.put(parcel, bytes.clone()).await?;
@@ -281,7 +299,7 @@ impl Client {
         match known {
             Some(Stage::Stored { node, upload }) => {
                 match self.commit_or_find(parcel, node, upload, before).await? {
-                    Some(version) => self.committed(parcel, version).await,
+                    Some(there) => self.committed(parcel, there).await,
                     None => Err(NotDone::Unknown(Lost::Ended)),
                 }
             }
@@ -315,7 +333,7 @@ impl Client {
             Stage::Begun | Stage::Committed { .. } => self.find(&parcel).await?,
         };
         Ok(Some(match there {
-            Some(version) => Resumed::Committed(self.committed(&parcel, version).await?),
+            Some(there) => Resumed::Committed(self.committed(&parcel, there).await?),
             None => Resumed::Missing(pack),
         }))
     }
@@ -346,9 +364,9 @@ impl Client {
         node: NodeId,
         upload: UploadId,
         before: Before,
-    ) -> Result<Option<ObjectVersion>, NotDone> {
+    ) -> Result<Option<There>, NotDone> {
         let of_commit = match self.commit(parcel, node, upload).await {
-            Ok(Commit::Done(version)) => return Ok(Some(version)),
+            Ok(Commit::Done(there)) => return Ok(Some(there)),
             // The upload can be gone because it was committed.
             Ok(Commit::Gone) => NotDone::Unknown(Lost::Earlier),
             Err(why) if why.is_final() => return Err(why),
@@ -371,7 +389,7 @@ impl Client {
             ) => return Err(why),
         };
         match self.find(parcel).await {
-            Ok(Some(version)) => Ok(Some(version)),
+            Ok(Some(there)) => Ok(Some(there)),
             Ok(None) => match of_commit {
                 // It can take long until this node is back, or it was taken out of the storage. Another
                 // one takes the bytes now.
@@ -399,7 +417,10 @@ impl Client {
             })
         };
         match self.ask(make, Bytes::new(), 0, Whom::Only(node)).await {
-            Ok(answer) => Ok(Commit::Done(answer.said.to_show().version)),
+            Ok(answer) => Ok(Commit::Done(There {
+                version: answer.said.to_show().version,
+                again: Again::Now,
+            })),
             // Somebody has stored the same pack before, or this very upload was committed and the
             // answer got lost. `find` compares the bytes.
             Err(Unanswered::Refused { why, .. }) if why.status() == Status::Conflict => {
@@ -413,7 +434,7 @@ impl Client {
     }
 
     /// Asks the storage whether it has these bytes under this name.
-    async fn find(&self, parcel: &Parcel) -> Result<Option<ObjectVersion>, NotDone> {
+    async fn find(&self, parcel: &Parcel) -> Result<Option<There>, NotDone> {
         let make = |_| {
             Ok(ObjectGet {
                 space: parcel.space,
@@ -425,9 +446,10 @@ impl Client {
         };
         // The leading node: another one may not have heard yet of a commit that has just counted.
         match self.ask(make, Bytes::new(), 0, Whom::Leader).await {
-            Ok(answer) if answer.said.to_ask_next().hash == parcel.name => {
-                Ok(Some(answer.said.to_show().version))
-            }
+            Ok(answer) if answer.said.to_ask_next().hash == parcel.name => Ok(Some(There {
+                version: answer.said.to_show().version,
+                again: Again::Already,
+            })),
             Ok(answer) => Err(match parcel.under {
                 // The id is the beginning of the hash, so other bytes under it are no accident.
                 Under::Pack => NotDone::Unknown(Lost::Odd),
@@ -435,14 +457,11 @@ impl Client {
                     let with = LostTo::Version {
                         version: answer.said.to_show().version,
                     };
-                    NotDone::Refused(Conflict { with }.into())
+                    NotDone::Refused(Claimed::new(Conflict { with }.into()))
                 }
             }),
             // "There is no such space" is another answer, and one for a person.
-            Err(Unanswered::Refused {
-                why: Refusal::NotFound(why),
-                ..
-            }) if why.what == Missing::Object => Ok(None),
+            Err(Unanswered::Refused { why, .. }) if is_no_object(&why) => Ok(None),
             Err(why) => Err(why.into_not_done()),
         }
     }
@@ -450,12 +469,21 @@ impl Client {
     async fn committed(
         &self,
         parcel: &Parcel,
-        version: ObjectVersion,
+        There { version, again }: There,
     ) -> Result<Committed, NotDone> {
         self.write(parcel, Stage::Committed { version }).await?;
         Ok(Committed {
             pack: parcel.pack,
-            version,
+            object: Named {
+                name: parcel.under.object(parcel.pack),
+                hash: parcel.name,
+            },
+            again,
+            // The answer to a commit has no receipts yet, so this says the least that can be true.
+            pieces: Pieces::NotHome {
+                may_lose: MayLose::NoServer,
+            },
+            stored: Err(TooFewReceipts),
         })
     }
 
@@ -475,7 +503,7 @@ impl Client {
         let watcher = self.watcher.as_ref().map(Arc::clone);
         let step = match stage {
             Stage::Begun => Step::Begun,
-            Stage::Stored { .. } => Step::Stored,
+            Stage::Stored { .. } => Step::Sent,
             Stage::Committed { .. } => Step::Committed,
         };
         let Parcel { space, pack, .. } = *parcel;
@@ -496,6 +524,10 @@ impl Client {
     }
 }
 
+fn is_no_object(why: &Claimed<Refusal>) -> bool {
+    matches!(why.to_ask_next(), Refusal::NotFound(why) if why.what == Missing::Object)
+}
+
 /// What the caller hears when the commit brought no clear answer and the look for the pack failed too.
 ///
 /// A look only reads. That it was refused or found no server says that the look has done nothing, and
@@ -505,13 +537,9 @@ fn could_not_look(of_commit: NotDone, before: Before, of_find: NotDone) -> NotDo
     let is_true_anyhow = match &of_find {
         // The first three are about this device and its right in the space, and not about the commit.
         // With the last two the look has seen other bytes in the place of the pack.
-        NotDone::Stopped
-        | NotDone::Disk(_)
-        | NotDone::NoRightAnyMore
-        | NotDone::Unknown(_)
-        | NotDone::Refused(Refusal::Conflict(_)) => true,
-        NotDone::Refused(_)
-        | NotDone::NoNode(_)
+        NotDone::Stopped | NotDone::Disk(_) | NotDone::NoRightAnyMore | NotDone::Unknown(_) => true,
+        NotDone::Refused(why) => why.status() == Status::Conflict,
+        NotDone::NoNode(_)
         | NotDone::NoAnswer(_)
         | NotDone::Later { .. }
         | NotDone::NoMapYet
