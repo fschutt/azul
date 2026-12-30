@@ -2,9 +2,12 @@
 //! "compacted by clients into packs").
 //!
 //! An example. The conversation "Contract with Müller" has 5,000 messages. Anna's laptop writes the first 4,000
-//! into a pack and says so with a [`TidyUp`](crate::TidyUp). The node opens the pack, compares it with its own rows,
+//! into a pack and says so with a [`TidyUp`]. The node opens the pack, compares it with its own rows,
 //! and only then hides them. A new laptop opens the pack later and computes the same running hash as somebody
 //! who read the messages one by one.
+//!
+//! The running hash leaves out the signatures, the number and the time. So the node compares these with its own rows too: a pack with
+//! other signatures would take the proof away who wrote what.
 //!
 //! | part | bytes |
 //! |---|---|
@@ -16,12 +19,13 @@
 //! there: whoever reads the pack computes them.
 
 use azlin_cbor::{decode, encode, Limits, Value};
+use azlin_content::pack::pack_name;
 use azlin_regbase::written::{fields, group};
 use azlin_regbase::{NotRead, RecordNumber, Written};
 use azlin_seams::{mutant, ByteCount, Hash48, Stamp};
 
-use crate::log::LoggedRecord;
-use crate::record::{BeforeRecord, SignedRecord};
+use crate::log::{restores_between, LoggedRecord};
+use crate::record::{BeforeRecord, SignedRecord, TidyUp};
 
 /// The most bytes of a pack with records. A node holds the whole pack in memory while it compares it.
 ///
@@ -45,7 +49,7 @@ const ROW_LIMITS: Limits = Limits {
 ///
 /// Implements planning/architecture.md section 5.13 (compacted by clients into packs).
 ///
-/// Caller: `write_pack`, `read_pack`.
+/// Caller: `write_pack`, `read_pack`, `TidyUp::open`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NoRecordPack {
     /// It begins with something else.
@@ -63,12 +67,48 @@ pub enum NoRecordPack {
         /// Which one, counted from 0.
         index: usize,
     },
-    /// The number does not come after the one before it.
-    #[error("record {seq} does not come after the one before it")]
+    /// The number is not the next one after the record before it: one is missing, or one stands there twice.
+    #[error("record {seq} does not come next after the one before it")]
     NotInOrder {
         /// The number.
         seq: RecordNumber,
     },
+    /// It is another pack than the one that the word about it names.
+    #[error("it is another pack than the one that was named")]
+    OtherPack,
+    /// It does not have the records that the word about it says: one is missing at the end, was changed, or is one too
+    /// many.
+    #[error("the pack does not have the records that it is said to have")]
+    NotTheRecords,
+}
+
+impl TidyUp {
+    /// The records in this pack, each with its place. `pack` are the bytes that somebody hands over as the pack that this
+    /// record names. They are the ones, and the pack has the records that this record says: all of them, in their order,
+    /// and no other. Who wrote each of them is the question of [`SignedRecord::check_device`] and its neighbours.
+    ///
+    /// # Errors
+    ///
+    /// [`NoRecordPack`].
+    pub fn open(&self, pack: &[u8]) -> Result<Vec<LoggedRecord>, NoRecordPack> {
+        // The length first: nobody hashes a gigabyte to learn that it is no pack.
+        if ByteCount::of_len(pack.len()) > RECORD_PACK_MAX {
+            return Err(NoRecordPack::TooLong);
+        }
+        if pack_name(pack) != self.pack && !mutant!("sync_pack_of_another_name_opened") {
+            return Err(NoRecordPack::OtherPack);
+        }
+        let records = read_pack(self.from, pack)?;
+        // `usize` fits `u64` on every supported target (the assertion in the root of this crate).
+        let count = records.len() as u64;
+        let through = records.last().map(LoggedRecord::place);
+        if (count == self.count && through == Some(self.through)) || mutant!("sync_tidy_up_believed")
+        {
+            Ok(records)
+        } else {
+            Err(NoRecordPack::NotTheRecords)
+        }
+    }
 }
 
 /// The bytes of a pack with these records, which begin after `begin`.
@@ -97,13 +137,8 @@ pub fn write_pack(begin: BeforeRecord, rows: &[LoggedRecord]) -> Result<Vec<u8>,
 }
 
 /// The records of a pack that begins after `begin`, with the running hash at each of them. Whether they are the
-/// ones of the log is the question of [`TidyUp::check`](crate::TidyUp::check), and who wrote them the one of
-/// [`SignedRecord::check`].
-///
-/// Implements planning/architecture.md section 5.13 (compacted by clients into packs).
-///
-/// Caller: the node, for `AppendLog::compact`; the device that opens an old conversation.
-pub fn read_pack(begin: BeforeRecord, pack: &[u8]) -> Result<Vec<LoggedRecord>, NoRecordPack> {
+/// ones that somebody said is the question of [`TidyUp::open`].
+fn read_pack(begin: BeforeRecord, pack: &[u8]) -> Result<Vec<LoggedRecord>, NoRecordPack> {
     if ByteCount::of_len(pack.len()) > RECORD_PACK_MAX {
         return Err(NoRecordPack::TooLong);
     }
@@ -142,12 +177,12 @@ fn number_of(begin: BeforeRecord) -> Option<RecordNumber> {
     }
 }
 
-/// The numbers rise. After a restore they can have a gap.
+/// The numbers have no gap but the one after a restore.
 fn after(
     last: Option<RecordNumber>,
     seq: RecordNumber,
 ) -> Result<Option<RecordNumber>, NoRecordPack> {
-    if last.is_some_and(|last| seq <= last) && !mutant!("sync_pack_any_order") {
+    if restores_between(last, seq).is_none() && !mutant!("sync_pack_any_order") {
         Err(NoRecordPack::NotInOrder { seq })
     } else {
         Ok(Some(seq))

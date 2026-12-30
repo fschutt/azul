@@ -95,18 +95,19 @@ pub use pin::{HeadPin, HeadRefusal, PinVerdict, MAX_PINNED_CHAINS};
 pub use position::{Home, Position};
 pub use restore::{
     reanchor, rollback_alarm, verify_record, Kept, LogEnd, Moved, Reanchored, Resend, ResendRange,
-    RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow, RestoreRows, RestoreSig,
+    RestoreNotice, RestoreOf, RestoreRecord, RestoreRefusal, RestoreRow, RestoreRows, RestoreSig,
     RestoreSigVerifier, RestoreSigner, RestoreTrust, RowName, RowsError, ShownRow, StrictTrust,
-    VerifiedRestore, MAX_SHOWN_ROWS, RESTORE_RECORD_V1,
+    VerifiedRestore, MAX_SHOWN_ROWS, RESTORE_RECORD_V2,
 };
 pub use restores::{Common, Restores};
 pub use signed::{
-    Document, DocumentRefusal, DocumentVerifier, NoDocument, Signed, LOG_ENDS_V1, SPACE_HEAD_V1,
-    TEAM_HEAD_V1, TIME_V1,
+    CredentialKey, Document, DocumentRefusal, DocumentVerifier, GroupsOfMap, NoDocument, NotByTheGroup,
+    Signed, LOG_ENDS_V1, SPACE_HEAD_V1, TEAM_HEAD_V1, TIME_V1,
 };
 pub use signed_time::{
-    GroupTime, NoTime, SignedTime, TimeAnswer, TimeQuestion, TimeQuestions, TimeRefusal,
-    TIME_PATH_MOST, TIME_QUESTIONS_MOST,
+    AskAgain, AskedTime, GroupTime, NoTime, Running, SignedTime, TimeAnswer, TimeQuestion,
+    TimeQuestions, TimeRefusal,
+    TIME_LASTS, TIME_PATH_MOST, TIME_QUESTIONS_MOST,
 };
 
 #[cfg(test)]

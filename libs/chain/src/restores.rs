@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use azlin_seams::{mutant, RestoreEpoch, SpaceId};
 
 use crate::entry::{ChainId, Head};
-use crate::restore::{LogEnd, RestoreRefusal, RestoreRow, RowName, VerifiedRestore};
+use crate::restore::{LogEnd, RestoreOf, RestoreRefusal, RestoreRow, RowName, VerifiedRestore};
 
 /// How much the history of a list after one restore has in common with the one after another.
 ///
@@ -117,6 +117,23 @@ impl Restores {
     /// The restore with this number.
     pub fn get(&self, number: RestoreEpoch) -> Option<&VerifiedRestore> {
         self.known.get(&number)
+    }
+
+    /// Whether the record of this restore was read, and the restore can have set back this list: it was one of the whole
+    /// storage, or of this very space. A head counts a restore by its number only then. A list that is younger than the
+    /// copy has no row in the record, and needs none.
+    pub fn is_about(&self, list: &RowName, number: RestoreEpoch) -> bool {
+        self.known.get(&number).is_some_and(|restore| {
+            restore.of().is_about(list) || mutant!("chain_restore_of_another_space_counts")
+        })
+    }
+
+    /// The restores of the whole storage that were read, the newest one last. The logs of the spaces are set back by these
+    /// alone: whoever brings back the files of one space leaves its messages and orders as they are.
+    pub fn of_the_storage(&self) -> impl DoubleEndedIterator<Item = &VerifiedRestore> {
+        self.known
+            .values()
+            .filter(|restore| restore.of() == RestoreOf::Storage)
     }
 
     /// The newest restore that covers a chain or a log, as far as they were read.
