@@ -45,7 +45,7 @@ mod names_test;
 #[cfg(test)]
 mod space_test;
 
-pub use damaged::Damaged;
+pub use damaged::{tell_damaged, Damaged};
 pub use error::NoNewKey;
 pub use groups::{read_groups, NextGroupKeys};
 pub(crate) use lists::was_just_now;

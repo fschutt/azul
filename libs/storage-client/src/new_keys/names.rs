@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, fmt};
 use azlin_cbor::{decode, encode, Limits, Value};
 use azlin_keys::strong::{
     names::{open_names_key, wrap_names_key, NamesKey},
-    Signer, StrongEnvelope, StrongError,
+    Signer, StrongEnvelope,
 };
 use azlin_regbase::{
     written::{case, case_of, parts},
@@ -32,7 +32,7 @@ use azlin_wire::{
 use azul_crypto::{kem::KemPublic, policy::Policy};
 use zeroize::Zeroizing;
 
-use super::{space::in_parts, Damaged, NoNewKey, NotKept, TeamJustRead};
+use super::{space::in_parts, tell_damaged, Damaged, NoNewKey, NotKept, TeamJustRead};
 use crate::{
     enroll::OwnDevice,
     signed_in::{NotRead, OpensWith, TeamLog},
@@ -420,21 +420,15 @@ pub(super) fn open_key(
             };
             match open_names_key(&policy, &envelope, &account, &named, secret) {
                 Ok(key) => opened.key = Some(key),
-                Err(why) => opened.damaged.extend(bad(wrap, &envelope, &why, &ids)),
+                Err(why) => {
+                    let by = *envelope.signer();
+                    let damaged = Damaged::new(wrap.at(), by, &why, &ids);
+                    opened.damaged.extend(damaged);
+                }
             }
         }
     }
     opened
-}
-
-fn bad(
-    wrap: &WrappedKey,
-    envelope: &StrongEnvelope,
-    why: &StrongError,
-    mine: &[KeyId],
-) -> Option<Damaged> {
-    let (place, by) = ((wrap.epoch, wrap.recipient), *envelope.signer());
-    Damaged::of(wrap.of, wrap.kind, place, by, why, mine)
 }
 
 /// Seals the key of the names to a person. It goes along with the first change of an account, for the person who opens it,
@@ -514,7 +508,7 @@ impl TeamJustRead<'_> {
 }
 
 /// Seals the key of the names to whoever misses it, for example a colleague who has a new key since she lost her phone, or
-/// this person herself. A program calls it when the team log has new entries, and once a day.
+/// this person herself. Before that it tells the servers which envelopes gave none. A program calls it when the team log has new entries, and once a day.
 ///
 /// # Errors
 ///
@@ -525,6 +519,7 @@ pub async fn keep_names(
     names: &Names,
     ent: &mut (dyn Entropy + Send),
 ) -> Result<(), NotKept> {
+    tell_damaged(client, names.damaged()).await?;
     let Some(key) = names.key() else {
         return Ok(());
     };
