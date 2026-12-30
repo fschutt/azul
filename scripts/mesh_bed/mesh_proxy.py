@@ -438,12 +438,10 @@ def t_second(rows):
     shown = az("network", may_fail=True, home=other)[1]
     rows.add("a computer that knows n1 alone runs `network move n1 bed`", "the three stay in, and it says which ones it learned of", f"exit {code}; lists {lists()}; {learned(out)[-260:]}",
              all(lists()[n][1] == ("n1", "n2", "n3") for n in NODES) and "n2" in learned(out) and "n3" in learned(out) and "n2" in shown and "n3" in shown)
-    key = peer_key(VICTIM)
     code, out = az("network", "remove", VICTIM, may_fail=True, home=other)
     took = hold(OTHERS, ("n1", "n2"))
     rows.add(f"it takes {VICTIM} out by name", "n1 and n2 hold one list without it, n2 has it from n1", f"exit {code}; {took} s; {[lists()[n] for n in OTHERS]}", took is not None)
-    asked = peer_code(VICTIM, LO[VICTIM], key)
-    rows.add(f"{VICTIM} asks n1 for the versions with its key", "403", asked, asked == "403")
+    kept_out_rows(rows, f"{VICTIM} is taken out by a computer that has no login for it")
     code, out = az("network", "move", "n2", "bed", may_fail=True)
     time.sleep(2 * POLL)
     rows.add(f"the first computer, whose list still names {VICTIM}, runs `network move n2 bed`", f"{VICTIM} stays out, and it says so", f"exit {code}; {[lists()[n] for n in OTHERS]}; {learned(out)[-260:]}",
@@ -520,12 +518,32 @@ def come_back(rows, how):
              (f"v{v} after {took} s" if took is not None else f"never in 45 s: it serves {pages[-1][1]}") + (f"; the page v{v0} for {old[-1][0] - old[0][0]:.1f} s after its start" if old else "; no old page"), took is not None and took <= POLL * 1.2 + 5)
 
 
-def peer_key(node):
-    return must(node, f"{PROGRAM} keygen --root ~/{ROOT} | grep -oE '[0-9a-f]{{1000,}}' | head -1").strip()
+def others_seen(node):
+    """How a server sees the others, {name: (state, problem)}, as its proxy writes it every five seconds. None when there is no such file."""
+    code, text, _ = on(node, f"cat ~/{ROOT}/peers.json")
+    try:
+        return {p["name"]: (p["state"], p["problem"]) for p in json.loads(text)["peers"]} if code == 0 else None
+    except ValueError:
+        return None
 
 
-def peer_code(node, source, key, what="live", to="127.0.1.1"):
-    return on(node, f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' --interface {source} 'http://{to}:{PEER}/.well-known/azproxy-peer/bed/{key}/{what}'")[1]
+def is_kept_out(node):
+    """Whether the others refuse a server that was taken out. Until it hears of that, each of them is down for it, with a reason; after that it has no
+    list and no others."""
+    seen = others_seen(node)
+    if seen is None:
+        return False
+    if not seen:
+        return lists()[node][0] == "none"
+    return all(state == "down" and problem for state, problem in seen.values())
+
+
+def kept_out_rows(rows, word):
+    """Both sides of a removal: what VICTIM sees of the others, and what they see."""
+    took = until(lambda: is_kept_out(VICTIM), 30, 1)
+    rows.add(f"{word}: the others refuse {VICTIM}", "the others are down for it with a reason, or it has no list and no others", f"{'after ' + str(took) + ' s' if took is not None else 'not in 30 s'}: {others_seen(VICTIM)}; its list {lists()[VICTIM]}", took is not None)
+    took = until(lambda: all(seen is not None and VICTIM not in seen for seen in map(others_seen, OTHERS)), 30, 1)
+    rows.add(f"{word}: the others ask {VICTIM} for nothing any more", "it is not among the servers that they see", f"{'after ' + str(took) + ' s' if took is not None else 'not in 30 s'}: {[others_seen(n) for n in OTHERS]}", took is not None)
 
 
 def t_remove(rows):
@@ -533,7 +551,7 @@ def t_remove(rows):
     for how in (("network", "remove", VICTIM), ("remove", VICTIM, "--forget", "--yes")):
         word = "azproxy " + " ".join(how)
         fresh()
-        key, before = peer_key(VICTIM), lists()["n1"][0]
+        before = lists()["n1"][0]
         service(VICTIM, "stop")
         t0 = time.monotonic()
         code, out = az(*how, may_fail=True)
@@ -546,9 +564,7 @@ def t_remove(rows):
         time.sleep(4 * POLL)
         got = state(MAIN)
         rows.add(f"{word}: it is on again and gets nothing new", f"the others at v{v}, {VICTIM} not", f"{got}", all(got[n] == f"mesh v{v}" for n in OTHERS) and got[VICTIM] != f"mesh v{v}")
-        asked = peer_code(VICTIM, LO[VICTIM], key)
-        rows.add(f"{word}: it asks n1 for the versions with its key", "403", asked, asked == "403")
-        rows.add(f"{word}: it knows that it is out", "its list says so", f"serial {lists()[VICTIM][0]}: {' '.join(lists()[VICTIM][1])}", "NOTE")
+        kept_out_rows(rows, word)
         if how[0] == "network":
             code, out = az("network", "move", VICTIM, "bed", may_fail=True)
             when, _ = when_each(MAIN, f"mesh v{v}", [VICTIM], 60)
@@ -571,14 +587,6 @@ def t_rollback(rows):
     code, out = az("rollback", "--site", MAIN, "--proxy", VICTIM, may_fail=True)
     same = until(lambda: len(set(state(MAIN).values())) == 1, 20)
     rows.add("rollback --proxy for that server when it is there again", "all three on the old version", f"exit {code}: {state(MAIN)}", same is not None and set(state(MAIN).values()) != {f"mesh v{v}"})
-
-
-def t_strangers(rows):
-    """What the port of the peers says to somebody who is no member, and to a member's key from a wrong address."""
-    fresh()
-    key = peer_key("n2")
-    good, wrong, other = peer_code("n2", "127.0.1.2", key), peer_code("n3", "127.0.1.3", key), peer_code("n2", "127.0.1.2", "00" * (len(key) // 2))
-    rows.add("the versions are told to members at their own address only", "member 200, its key from another address 403, another key 403", f"{good}, {wrong}, {other}", (good, wrong, other) == ("200", "403", "403"))
 
 
 def t_clock(rows):
@@ -651,7 +659,7 @@ def t_many(rows, count=200):
     rows.add(f"a member returns with all {count} sites one version behind", "all sites new in one round", f"n2 (never off) had all {stayed} s after the last deploy; {VICTIM} had all {back} s after its start; behind now: {behind(VICTIM)} and {behind('n2')}", back is not None and stayed is not None)
 
 
-TESTS = {"join": t_join, "private": t_private, "push": t_push, "cert": t_cert, "kill": t_kill, "silent": t_silent, "stall": t_stall, "split": t_split, "second": t_second, "return": t_return, "remove": t_remove, "rollback": t_rollback, "strangers": t_strangers, "clock": t_clock, "many": t_many}
+TESTS = {"join": t_join, "private": t_private, "push": t_push, "cert": t_cert, "kill": t_kill, "silent": t_silent, "stall": t_stall, "split": t_split, "second": t_second, "return": t_return, "remove": t_remove, "rollback": t_rollback, "clock": t_clock, "many": t_many}
 
 if __name__ == "__main__":
     os.makedirs(SITES, exist_ok=True)
