@@ -70,8 +70,12 @@ choice! {
     #[derive(Copy)]
     Dropped {
         1 Now { pieces: Pieces },
-        /// The same file with the same id is there. `pieces` is how safe it is now. Whoever has only the address of the request hears this also when a
-        /// device has taken the file out since.
+        /// The same file with the same id is there. `pieces` is how safe it is now.
+        ///
+        /// Whoever has only the address of the request always hears the same words here, [`Pieces::Home`] with
+        /// [`MayLose::NoServer`](crate::verbs::MayLose::NoServer) and an empty list of receipts, whether the file lies there or a device has taken it out
+        /// since. The node gives this answer without a look at its servers. It says nothing about how safe the file is: that he heard with
+        /// [`Dropped::Now`].
         2 Already { pieces: Pieces },
         /// Another file with this id is there.
         3 IdTaken,
@@ -81,7 +85,8 @@ choice! {
         6 TooManyBytes,
         /// The request takes files from one sender only, and this file is not signed by him.
         7 OtherSender,
-        /// The first piece that this one names is not there.
+        /// The first piece that this one names is not there: it never came, or a device has taken it out with its file. To take such a piece in would mean
+        /// to keep bytes that nobody can read.
         8 NoFirst,
         /// The same file with the same id came before, and a device of the space has taken it out since. No server has anything of it that it could sign
         /// for, so this is no proof that it was ever stored. Example: a mail server sends a mail and the answer gets lost. Before it sends the mail
