@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::keys::PublicKeys;
-use crate::names::{LinkId, MapHash, RootId};
+use crate::names::{ClusterName, LinkId, MapHash, RootId};
 use crate::{DATA_SHARDS, PARITY_SHARDS, PG_BITS, SHARDS};
 
 pub type DcId = u32;
@@ -28,7 +28,7 @@ pub type DiskId = u32;
 /// The number of the form of a map: which fields it has. A program reads it before the fields, so it
 /// can tell a map of a later release from a broken one. The number of the form goes up with every
 /// field; an older form is not read.
-pub const FORM: u32 = 1;
+pub const FORM: u32 = 2;
 
 /// The formats that a node may write: every program of this release reads and writes the first one.
 /// The operator raises the number of the map when every server runs a release that knows the next.
@@ -91,6 +91,9 @@ pub struct ClusterMap {
     pub disks: Vec<Disk>,
     /// How many servers vote in the metadata group.
     pub voters: VoterCount,
+    /// How many different servers have to sign that they hold their part of an object before an app calls it stored, and frees the only
+    /// other copy. With one server it is 1: nobody else can say it. [`ClusterMap::receipts_by_rule`] works it out.
+    pub receipts_needed: u8,
     /// The servers that may vote in it, by the operator's choice. Empty: every server of the cluster.
     pub meta_eligible: Vec<ServerId>,
     /// The identity keys of the metadata groups: each certifies the keys that sign credentials.
@@ -741,12 +744,9 @@ fn text_ok(what: &str, s: &str) -> Result<(), MapError> {
     Ok(())
 }
 
-/// A cluster name: 1 to 32 of `a-z`, `0-9`, `-`.
-pub fn cluster_name_ok(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 32
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+/// Whether `s` is a [`ClusterName`]. The names of storage classes keep the same rule.
+fn cluster_name_ok(s: &str) -> bool {
+    ClusterName::parse(s).is_ok()
 }
 
 /// Where a UDP packet to a server can go to: a real address and a port. IPv4 and IPv6 one each.
@@ -812,6 +812,7 @@ impl ClusterMap {
             servers: Vec::new(),
             disks: Vec::new(),
             voters: VoterCount::One,
+            receipts_needed: 1,
             meta_eligible: Vec::new(),
             groups: Vec::new(),
             key_numbers: vec![GroupNumbers::none_yet(0)],
@@ -888,6 +889,7 @@ impl ClusterMap {
         self.servers_ok(&dcs)?;
         self.disks_ok()?;
         self.group_ok()?;
+        self.receipts_ok()?;
         self.keys_ok()?;
         self.key_numbers_ok()
     }
@@ -1009,6 +1011,39 @@ impl ClusterMap {
             return invalid(format!(
                 "{} servers shall vote in the metadata group, and {eligible} may",
                 self.voters.count()
+            ));
+        }
+        Ok(())
+    }
+
+    /// The servers that take a part now: those of the cluster with a disk that takes data. At least 1, for a cluster whose first disk
+    /// is still being tested.
+    fn takers(&self) -> u8 {
+        let with_a_disk = |s: &&Server| self.disks_of(s.id).any(|k| k.weight() > 0);
+        let takers = self.members().filter(with_a_disk).count();
+        u8::try_from(takers).unwrap_or(u8::MAX).max(1)
+    }
+
+    /// How many receipts are enough by the rule: as many servers as hold, at the least, the pieces that give the data back. An object
+    /// is in 6 pieces, and 4 give it back. Three servers with 2 pieces each: 2. Three datacenters with 1 piece on a server: 4. So one
+    /// server that lies cannot say "stored" for all, and an upload is still called stored while one server or one datacenter is away.
+    /// Never more than the servers that take a part.
+    #[must_use]
+    pub fn receipts_by_rule(&self) -> u8 {
+        let class = self.classes.standard();
+        let most = class.rule.max_per_server.max(1);
+        class.k.div_ceil(most).clamp(1, self.takers())
+    }
+
+    /// A map that asks for more receipts than there can be is one under which no app ever frees a copy.
+    fn receipts_ok(&self) -> Result<(), MapError> {
+        let class = self.classes.standard();
+        let holders = class.pieces().div_ceil(class.rule.max_per_server.max(1));
+        let most = holders.min(self.takers());
+        if self.receipts_needed == 0 || self.receipts_needed > most {
+            return invalid(format!(
+                "it asks for the receipts of {} servers, and it is 1 to {most} here",
+                self.receipts_needed
             ));
         }
         Ok(())

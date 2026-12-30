@@ -1,6 +1,6 @@
 //! The calls that read, list and delete, and those about the node itself.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use azlin_content::{
     pack::{pack_id, pack_name},
@@ -24,12 +24,18 @@ use azul_crypto::rng::OsRng;
 use bytes::Bytes;
 
 use crate::{
+    claimed::Claimed,
     client::{unwritable, Client, Unanswered},
     fault::{Lost, NoLink, NotDone},
     link::{Broke, Sending},
     node::NodeAt,
     nodes::Whom,
+    unneeded::Unneeded,
 };
+
+/// How many pages of a list are read. A storage with as many packs has some 400 TB in one space, so a
+/// longer list is one that a server makes up.
+const PAGES_MOST: usize = 100_000;
 
 /// What the storage has under a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +44,9 @@ pub enum Found<T> {
     /// The space is there, and it has no such object: two servers have said so, or the only one that
     /// this client knows. A space that is not there, or that belongs to somebody else, is
     /// [`NotDone::Refused`].
+    ///
+    /// Nobody has proved it. It is a reason to ask again later or to send the object, and never one to
+    /// delete something here.
     NotThere,
 }
 
@@ -144,17 +153,21 @@ impl Client {
         // As much as was asked for, by the length that the node itself names.
         answer
             .said
+            .to_show()
             .answers(&question)
             .map_err(|_| NotDone::NoAnswer(Lost::Odd))?;
         Ok(Found::Here(Part {
             bytes: answer.body,
-            whole: answer.said.whole.get(),
-            version: answer.said.version,
+            whole: answer.said.to_show().whole.get(),
+            version: answer.said.to_show().version,
         }))
     }
 
     /// Lists the objects of a space in the order of their names, at most 1,000 at a time. The next
     /// page begins after the last name of this one.
+    ///
+    /// It is what one server says. That a pack is missing in it is no reason to delete anything, and
+    /// [`Client::not_listed`] says which ones to ask for.
     ///
     /// # Errors
     ///
@@ -164,7 +177,7 @@ impl Client {
         space: SpaceId,
         class: ObjectClass,
         after: After,
-    ) -> Result<Page, NotDone> {
+    ) -> Result<Claimed<Page>, NotDone> {
         let most = Count::new(u64::from(NAMES_MOST)).ok_or_else(unwritable)?;
         let make = |_| {
             Ok(ObjectList {
@@ -195,19 +208,59 @@ impl Client {
                 }
                 last = Some(&object.name);
             }
-            if objects.is_empty() && answer.said.rest == Rest::More {
+            let rest = answer.said.to_ask_next().rest;
+            if objects.is_empty() && rest == Rest::More {
                 return Err(NotDone::NoAnswer(Lost::Odd));
             }
-            Ok(Page {
-                objects,
-                rest: answer.said.rest,
-            })
+            Ok(Claimed::new(Page { objects, rest }))
         }))
         .await
     }
 
-    /// Deletes objects, at most 1,000 at a time. Says for each one what became of it, in the order
-    /// of the question.
+    /// Compares the list of the storage with the packs that the entries of a space name, and says which
+    /// of them the list leaves out.
+    ///
+    /// Such a pack is not gone. Its server can be behind, and it can lie. The caller asks for the pack
+    /// with [`Client::pack`], and when nobody has it, he stores it again from the files here.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked for the whole list. What is known by then is not said: half a list
+    /// lacks every pack of its other half.
+    pub async fn not_listed(
+        &self,
+        space: SpaceId,
+        named: &BTreeSet<PackId>,
+    ) -> Result<Claimed<Vec<PackId>>, NotDone> {
+        let mut left = named.clone();
+        let mut after = After::Start;
+        for _ in 0..PAGES_MOST {
+            // The list is in the order of the ids, so after the last one that is asked for nothing comes.
+            let Some(last) = left.last().copied() else {
+                return Ok(Claimed::new(Vec::new()));
+            };
+            let page = self.list(space, ObjectClass::Pack, after).await?;
+            let Page { objects, rest } = page.to_ask_next();
+            for object in objects {
+                if let ObjectName::Pack { id } = &object.name {
+                    left.remove(id);
+                }
+            }
+            let is_past = |object: &Listed| object.name >= ObjectName::Pack { id: last };
+            after = match (rest, objects.last()) {
+                (Rest::More, Some(object)) if !is_past(object) => After::Name {
+                    name: object.name.clone(),
+                },
+                (Rest::More | Rest::End, _) => {
+                    return Ok(Claimed::new(left.into_iter().collect()));
+                }
+            };
+        }
+        Err(NotDone::NoAnswer(Lost::Odd))
+    }
+
+    /// Deletes objects that nobody needs any more. Says for each one what the storage has done with it,
+    /// in the order of [`Unneeded::objects`].
     ///
     /// # Errors
     ///
@@ -215,12 +268,11 @@ impl Client {
     /// call again says which.
     pub async fn delete(
         &self,
-        space: SpaceId,
-        names: Vec<ObjectName>,
-    ) -> Result<Vec<(ObjectName, Deleted)>, NotDone> {
-        if names.is_empty() {
-            return Ok(Vec::new());
-        }
+        unneeded: &Unneeded,
+    ) -> Result<Claimed<Vec<(ObjectName, Deleted)>>, NotDone> {
+        let space = unneeded.space();
+        let names = unneeded.objects().iter().map(|object| object.name.clone());
+        let names = names.collect();
         let question = ObjectDeleteBody {
             names: List::<ObjectName, 1, NAMES_MOST>::new(names).ok_or_else(unwritable)?,
         };
@@ -239,10 +291,12 @@ impl Client {
             let odd = |_| NotDone::Unknown(Lost::Odd);
             let deletions = Deletions::decode(&answer.body).map_err(odd)?;
             let pairs = deletions.pairs(&question).map_err(odd)?;
-            Ok(pairs
-                .into_iter()
-                .map(|(name, became)| (name.clone(), *became))
-                .collect())
+            let pairs = pairs.into_iter();
+            Ok(Claimed::new(
+                pairs
+                    .map(|(name, became)| (name.clone(), *became))
+                    .collect(),
+            ))
         }))
         .await
     }
@@ -252,7 +306,7 @@ impl Client {
     /// # Errors
     ///
     /// No node could be asked.
-    pub async fn ping(&self) -> Result<PingAnswer, NotDone> {
+    pub async fn ping(&self) -> Result<Claimed<PingAnswer>, NotDone> {
         self.until_stopped(Box::pin(async {
             let answer = self
                 .ask(|_| Ok(Ping {}), Bytes::new(), 0, Whom::Anybody)

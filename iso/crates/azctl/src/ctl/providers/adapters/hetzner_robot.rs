@@ -193,7 +193,7 @@ fn rule(name: &str, protocol: &str) -> Rule {
 /// Robot's firewall is stateless, takes at most 10 input rules, filters IPv4 only and is not
 /// available with the 10G uplink; replies to the node's own connections (HTTPS to Turso,
 /// downloads, DNS, NTP) need rules of their own. The layout fits ten rules for a block of six
-/// (AZINITREVIEW): 443 and the iroh UDP port open; the admin port and the rescue ssh in one
+/// (AZINITREVIEW): 443, the iroh UDP port and the UDP port of azlin/1 open; the admin port and the rescue ssh in one
 /// `22-9100` range per operator address (nothing else listens in between that the operator may
 /// not reach); the replies to the node's own TCP, and DNS and NTP replies in one UDP rule to the
 /// ephemeral ports (their sockets use those); icmp (path MTU discovery: a storage node's answers
@@ -218,11 +218,13 @@ pub fn robot_rules(i: &Inputs) -> Result<Vec<Rule>, String> {
             ..rule("s3 plain, first boot", "tcp")
         });
     }
-    if let Some(p) = i.iroh_port.filter(|p| *p != 0) {
-        head.push(Rule {
-            dst_port: Some(p.to_string()),
-            ..rule("s3 over iroh", "udp")
-        });
+    for (port, what) in [(i.iroh_port, "s3 over iroh"), (i.door_port, "azlin/1")] {
+        if let Some(p) = port.filter(|p| *p != 0) {
+            head.push(Rule {
+                dst_port: Some(p.to_string()),
+                ..rule(what, "udp")
+            });
+        }
     }
     let mut tail = Vec::new();
     for from in &i.admin_from {
@@ -608,6 +610,7 @@ mod tests {
             admin_from: vec!["198.51.100.7/32".into()],
             plain_port: None,
             iroh_port: Some(7001),
+            door_port: Some(12611),
         }
     }
 
@@ -715,6 +718,9 @@ mod tests {
         let iroh = find(&rules, "7001");
         assert_eq!(iroh.len(), 1, "{rules:#?}");
         assert_eq!((iroh[0].protocol.as_str(), &iroh[0].src_ip), ("udp", &None));
+        let door = find(&rules, "12611");
+        assert_eq!(door.len(), 1, "{rules:#?}");
+        assert_eq!((door[0].protocol.as_str(), &door[0].src_ip), ("udp", &None));
         let cluster: Vec<_> = find(&rules, "7000")
             .iter()
             .map(|r| r.src_ip.clone())
@@ -787,6 +793,7 @@ mod tests {
             let rules = robot_rules(&i).unwrap();
             assert!(rules.len() <= ROBOT_MAX_INPUT_RULES, "{rules:#?}");
             assert_eq!(find(&rules, "7001").len(), 1);
+            assert_eq!(find(&rules, "12611").len(), 1);
             assert!(rules.iter().any(|r| r.protocol == "icmp"));
             let cluster: Vec<String> = find(&rules, "7000")
                 .iter()
@@ -820,6 +827,7 @@ mod tests {
             admin_from: (1..7).map(|n| format!("198.51.100.{n}/32")).collect(),
             plain_port: Some(9000),
             iroh_port: Some(7001),
+            door_port: Some(12611),
         };
         let err = robot_rules(&i).unwrap_err();
         assert!(err.contains("10"), "{err}");

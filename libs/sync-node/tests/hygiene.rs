@@ -95,10 +95,19 @@ fn crate_hygiene() {
     let dependencies: BTreeSet<String> = section_keys(&manifest, "[dependencies]")
         .into_iter()
         .collect();
-    let expected: BTreeSet<String> = ["azlin-seams", "azlin-chain", "thiserror"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    // The codec, the base types and the ids of packs and links came with the record of a log: its bytes are made here.
+    let expected: BTreeSet<String> = [
+        "azlin-cbor",
+        "azlin-chain",
+        "azlin-content",
+        "azlin-links",
+        "azlin-regbase",
+        "azlin-seams",
+        "thiserror",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     assert_eq!(dependencies, expected, "the dependencies of the crate");
     for forbidden in [
         "tokio",
@@ -108,7 +117,6 @@ fn crate_hygiene() {
         "proptest",
         "serde",
         "serde_json",
-        "azlin-cbor",
         "azlin-keys",
     ] {
         assert!(
@@ -195,6 +203,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "log",
         "lost_reply",
         "quota",
+        "record",
         "restore",
         "version",
         "watch",
