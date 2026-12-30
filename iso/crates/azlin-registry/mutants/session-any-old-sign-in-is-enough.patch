@@ -5,11 +5,13 @@
 diff --git a/iso/crates/azlin-registry/src/session/rules.rs b/iso/crates/azlin-registry/src/session/rules.rs
 --- a/iso/crates/azlin-registry/src/session/rules.rs
 +++ b/iso/crates/azlin-registry/src/session/rules.rs
-@@ -185,6 +185,6 @@
+@@ -235,6 +235,6 @@
      };
-     match now.elapsed_since(facts.auth_time) {
-         Some(age) if age <= max_age => Ok(facts),
+     match then.elapsed_since(signed_in) {
+         Some(age) if age <= max_age => Ok(()),
 -        Some(_) | None => Err(RefreshRefusal::SsoStale),
-+        Some(_) | None => Ok(facts),
-     }
- }
+-    }
+-}
++        Some(_) | None => Ok(()),
++    }
++}
