@@ -74,6 +74,8 @@ fn same_key(r: &LinkRecord) -> KeyBound {
         request: r
             .request_id()
             .map(|old| RequestId::from_bytes([old.as_bytes()[0].wrapping_add(100); 16])),
+        title: r.options().title.clone(),
+        message: r.options().message.clone(),
     }
 }
 
@@ -589,6 +591,26 @@ fn removing_a_person_requires_rotation() {
     assert!(r.wrap_for(&member(11)).is_some());
     assert_eq!(r.options().audience, people(&[11]));
     assert_ne!(rotated.old, rotated.new);
+}
+
+/// The title is sealed with the key of the link. After a rotation the old one would be a line that nobody can read.
+#[test]
+fn a_new_key_brings_its_own_title_and_message() {
+    let text = |n| Some(sealed(n, 64));
+    let mut o = opts(Audience::SignedIn);
+    (o.title, o.message) = (text(1), text(2));
+    let mut r = build(o);
+    let to = KeyBound {
+        title: text(3),
+        message: None,
+        ..same_key(&r)
+    };
+    let mut entropy = TestEntropy::new(9);
+    rotate(&mut r, &mut entropy, to, &creator(), &open(), later(60)).expect("rotated");
+    assert_eq!(
+        (&r.options().title, &r.options().message),
+        (&text(3), &None)
+    );
 }
 
 #[test]
