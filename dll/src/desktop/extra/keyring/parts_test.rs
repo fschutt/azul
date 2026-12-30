@@ -5,15 +5,16 @@ use super::*;
 const TARGET: &str = "org.example:key";
 const PLAIN: KeyringProtection = KeyringProtection::DeviceUnlocked;
 
-/// Entries in memory with the limit of Windows. `room`: so many writes still work.
+/// Entries in memory with the limit of Windows. `room`: so many writes still work. `is_stuck`: no entry can be removed.
 struct Kept {
     entries: RefCell<BTreeMap<String, Entry>>,
     room: RefCell<usize>,
+    is_stuck: bool,
 }
 
 impl Kept {
     fn new() -> Self {
-        Self { entries: RefCell::default(), room: RefCell::new(usize::MAX) }
+        Self { entries: RefCell::default(), room: RefCell::new(usize::MAX), is_stuck: false }
     }
 
     fn names(&self) -> Vec<String> {
@@ -36,6 +37,9 @@ impl Entries for Kept {
     }
 
     fn remove(&self, target: &str) -> io::Result<()> {
+        if self.is_stuck {
+            return Err(io::Error::other("no entry goes"));
+        }
         self.entries.borrow_mut().remove(target);
         Ok(())
     }
@@ -45,13 +49,19 @@ fn secret(len: usize) -> Vec<u8> {
     (0..len).map(|at| b'a' + u8::try_from(at % 26).unwrap_or(0)).collect()
 }
 
+/// Keeps `blob`, and no entry of the secret before is left.
+fn keeps(kept: &Kept, blob: &[u8], level: KeyringProtection, label: Option<&str>, version: &str) {
+    let before = store(kept, TARGET, blob, level, label, version).expect("kept");
+    assert!(matches!(before, Before::Gone), "{before:?}");
+}
+
 #[test]
 fn a_secret_of_any_length_comes_back_whole() {
     let most = MOST_PARTS * CREDENTIAL_BLOB_MAX;
     for len in [0, 1, CREDENTIAL_BLOB_MAX, CREDENTIAL_BLOB_MAX + 1, 2 * CREDENTIAL_BLOB_MAX, 5000, 9999, most] {
         for level in [PLAIN, KeyringProtection::UserPresence] {
             let kept = Kept::new();
-            store(&kept, TARGET, &secret(len), level, Some("Mail"), "1").expect("kept");
+            keeps(&kept, &secret(len), level, Some("Mail"), "1");
             assert_eq!(read(&kept, TARGET).expect("read"), Some((secret(len), level)), "{len}");
             assert_eq!(protection(&kept, TARGET).expect("read"), Some(level));
             assert_eq!(kept.names().len(), len.div_ceil(CREDENTIAL_BLOB_MAX).max(1), "{len}");
@@ -68,18 +78,18 @@ fn a_secret_of_any_length_comes_back_whole() {
 #[test]
 fn a_secret_in_one_entry_is_kept_as_before() {
     let kept = Kept::new();
-    store(&kept, TARGET, b"short", PLAIN, Some("Mail"), "1").expect("kept");
+    keeps(&kept, b"short", PLAIN, Some("Mail"), "1");
     assert_eq!(kept.read(TARGET).expect("read"), Some(Entry { blob: b"short".to_vec(), comment: Some("Mail".to_string()) }));
 }
 
 #[test]
 fn another_secret_at_the_same_name_leaves_nothing_of_the_one_before() {
     let kept = Kept::new();
-    store(&kept, TARGET, &secret(9000), PLAIN, None, "1").expect("kept");
-    store(&kept, TARGET, &secret(6000), PLAIN, None, "2").expect("kept");
+    keeps(&kept, &secret(9000), PLAIN, None, "1");
+    keeps(&kept, &secret(6000), PLAIN, None, "2");
     assert_eq!(read(&kept, TARGET).expect("read"), Some((secret(6000), PLAIN)));
     assert_eq!(kept.names().len(), 3);
-    store(&kept, TARGET, b"short", PLAIN, None, "3").expect("kept");
+    keeps(&kept, b"short", PLAIN, None, "3");
     assert_eq!(kept.names(), [TARGET]);
 }
 
@@ -87,7 +97,7 @@ fn another_secret_at_the_same_name_leaves_nothing_of_the_one_before() {
 fn a_change_that_breaks_off_leaves_the_secret_before() {
     for room in 0..4 {
         let kept = Kept::new();
-        store(&kept, TARGET, &secret(6000), PLAIN, None, "1").expect("kept");
+        keeps(&kept, &secret(6000), PLAIN, None, "1");
         let before = kept.names();
         *kept.room.borrow_mut() = room;
         assert!(store(&kept, TARGET, &secret(9000), PLAIN, None, "2").is_err(), "{room}");
@@ -96,18 +106,31 @@ fn a_change_that_breaks_off_leaves_the_secret_before() {
     }
 }
 
+/// The new secret is kept, so the store says so, whatever becomes of the entries before: an app that hears of an error goes on with the old key.
+#[test]
+fn a_store_that_cannot_clear_the_secret_before_has_kept_the_new_one() {
+    for new in [secret(9000), secret(10)] {
+        let mut kept = Kept::new();
+        keeps(&kept, &secret(6000), PLAIN, None, "1");
+        kept.is_stuck = true;
+        let before = store(&kept, TARGET, &new, PLAIN, None, "2").expect("the new one is kept");
+        assert!(matches!(before, Before::Left(_)), "{before:?}");
+        assert_eq!(read(&kept, TARGET).expect("read"), Some((new, PLAIN)));
+    }
+}
+
 /// A shortened key must never be taken for the key.
 #[test]
 fn a_secret_that_lacks_a_part_is_an_error_and_can_be_replaced_and_removed() {
     let broken = || {
         let kept = Kept::new();
-        store(&kept, TARGET, &secret(6000), PLAIN, None, "1").expect("kept");
+        keeps(&kept, &secret(6000), PLAIN, None, "1");
         kept.remove(&format!("{TARGET}:azul-part:1:2")).expect("removed");
         kept
     };
     let kept = broken();
     assert!(read(&kept, TARGET).is_err());
-    store(&kept, TARGET, &secret(7000), PLAIN, None, "2").expect("kept");
+    keeps(&kept, &secret(7000), PLAIN, None, "2");
     assert_eq!(read(&kept, TARGET).expect("read"), Some((secret(7000), PLAIN)));
     let kept = broken();
     remove(&kept, TARGET).expect("removed");

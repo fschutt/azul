@@ -36,6 +36,16 @@ pub(crate) trait Entries {
     fn remove(&self, target: &str) -> io::Result<()>;
 }
 
+/// What a store that kept the new secret says of the entries of the one before.
+#[must_use]
+#[derive(Debug)]
+pub(crate) enum Before {
+    /// None is left.
+    Gone,
+    /// Some are left, and why. They are of a version that no entry names any more: a read does not find them.
+    Left(io::Error),
+}
+
 /// What the comment of the first entry says of the others.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Parts {
@@ -84,7 +94,9 @@ pub(crate) fn protection(entries: &impl Entries, target: &str) -> io::Result<Opt
 
 /// Keeps `blob` at `target`, in as many entries as it needs, and removes the entries that the secret before had. `label` is the comment of a
 /// secret without protection that fits into one entry. `version` is a name that no earlier version of this secret had.
-pub(crate) fn store(entries: &impl Entries, target: &str, blob: &[u8], protection: KeyringProtection, label: Option<&str>, version: &str) -> io::Result<()> {
+///
+/// An error means that the new secret is not kept and the one before still is.
+pub(crate) fn store(entries: &impl Entries, target: &str, blob: &[u8], protection: KeyringProtection, label: Option<&str>, version: &str) -> io::Result<Before> {
     if let Some(why) = super::blob_refusal(blob.len(), MOST_PARTS * CREDENTIAL_BLOB_MAX) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
@@ -107,10 +119,11 @@ pub(crate) fn store(entries: &impl Entries, target: &str, blob: &[u8], protectio
             return Err(why);
         }
     }
-    match before {
-        Some(old) => clear(entries, target, &old),
-        None => Ok(()),
-    }
+    // the new secret is kept from here on: what fails now is no error of the store
+    Ok(match before.map_or(Ok(()), |old| clear(entries, target, &old)) {
+        Ok(()) => Before::Gone,
+        Err(why) => Before::Left(why),
+    })
 }
 
 /// The secret at `target`, whole; `None` when there is none.

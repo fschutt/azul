@@ -659,6 +659,7 @@ pub(crate) fn has_nul(service: &str, req: &KeyringRequest) -> bool {
 }
 
 /// The most one Windows Credential Manager entry holds: `CRED_MAX_CREDENTIAL_BLOB_SIZE`, 5 * 512 bytes.
+#[cfg(any(target_os = "windows", test))]
 pub(crate) const CREDENTIAL_BLOB_MAX: usize = 2560;
 
 /// Why a secret of `len` bytes is not kept: it is over `most`, what all entries of one secret hold together (`parts.rs`).

@@ -35,7 +35,7 @@ use winapi::{
 };
 
 use super::{
-    parts::{self, Entries, Entry},
+    parts::{self, Before, Entries, Entry},
     record::{hello_account, hello_status, HelloStatus, HELLO_CHALLENGE},
     Interaction,
 };
@@ -203,7 +203,11 @@ fn store(service: &str, key: &str, blob: &[u8], protection: KeyringProtection, l
     // the time and the process: a name that the secret before does not have
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos());
     let version = format!("{since:x}-{:x}", std::process::id());
-    parts::store(&Credentials, &target_of(service, key), blob, protection, label, &version)
+    match parts::store(&Credentials, &target_of(service, key), blob, protection, label, &version)? {
+        Before::Gone => {}
+        Before::Left(why) => crate::plog_warn!("[keyring] \"{}\" is kept; entries of the secret before are left: {}", key, why),
+    }
+    Ok(())
 }
 
 fn read(service: &str, key: &str) -> io::Result<Option<Record>> {
