@@ -49,6 +49,31 @@ fn hash_files_reads_the_files_that_match_in_the_order_of_their_names() {
 }
 
 #[test]
+fn two_stars_and_a_slash_are_any_number_of_folders_and_a_long_pattern_matches_too() {
+    for (pattern, name, fits) in [
+        ("libs/**/Cargo.toml", "libs/Cargo.toml", true),
+        ("libs/**/Cargo.toml", "libs/a/b/Cargo.toml", true),
+        ("libs/**/Cargo.toml", "libs/a/xCargo.toml", false),
+        ("libs/**/Cargo.toml", "Cargo.toml", false),
+        ("a/**/b", "a/b/c/b", true),
+        ("a/**/b/**/c", "a/b/b/x/c", true),
+        ("a/**/b/**/c", "a/c", false),
+        ("**/**/x", "x", true),
+        ("*/**/x", "a/x", true),
+        ("*/**/x", "x", false),
+        ("a**/x", "ab/x", true),
+        ("a**/x", "ax", false),
+        ("src/**", "src/a/b", true),
+    ] {
+        assert_eq!(matches_pattern(pattern, name), fits, "{pattern} and {name}");
+    }
+    let long = "deep/".repeat(200) + "Cargo.lock";
+    assert!(matches_pattern(&long, &long) && matches_pattern(&("**/".repeat(50_000) + "x"), "a/x"));
+    // it ends: one wildcard is tried again and not all of them
+    assert!(!matches_pattern(&("**/a*".repeat(50_000) + "b"), &"a/".repeat(2_000)));
+}
+
+#[test]
 fn hash_files_in_a_key_is_put_in_and_the_rest_of_the_text_stays() {
     let root = scratch("expand");
     put(&root, "Cargo.lock", "one");

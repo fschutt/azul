@@ -1624,6 +1624,8 @@ impl Workflow {
             } else {
                 Err(format!("{path}: a called workflow must be a file inside the checkout"))
             };
+            // GitHub refuses a file without a job; taken for one with nothing to do, what waits for it would start
+            let read_it = read_it.and_then(|called| if called.defined_jobs == 0 { Err(format!("{path}: a workflow has one job or more")) } else { Ok(called) });
             let mut called = match read_it {
                 Ok(called) => called,
                 Err(why) => {

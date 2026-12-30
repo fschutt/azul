@@ -16,7 +16,7 @@ use std::{
 
 use azul_crypto::hash::{HashAlg, Hasher};
 
-use crate::{job_run::glob_match, job_scripts::Scripts, standing::KeptFor, step_read::{self, Stands}};
+use crate::{job_scripts::Scripts, standing::KeptFor, step_read::{self, Stands}};
 
 /// The most bytes of one entry, and of all caches of this machine together: the oldest entries go when they are larger.
 pub const MOST_ENTRY_BYTES: u64 = 4 << 30;
@@ -83,19 +83,44 @@ fn quoted_words(text: &str) -> Vec<String> {
     out
 }
 
-/// The longest pattern of `hashFiles`: a longer one matches nothing.
-const LONGEST_PATTERN: usize = 512;
-
-/// A pattern matches a name as `*` does; a pattern that starts with `**/` matches the files of the top folder too.
+/// Whether a pattern of `hashFiles` matches a name. `*` is any text, a slash too. `**/` is any number of folders, also none: `a/**/b` matches `a/b`.
 fn matches_pattern(pattern: &str, name: &str) -> bool {
-    let mut rest = Some(pattern).filter(|pattern| pattern.len() <= LONGEST_PATTERN);
-    while let Some(pattern) = rest {
-        if glob_match(pattern, name) {
-            return true;
+    let (pattern, name) = (pattern.as_bytes(), name.as_bytes());
+    let (mut at, mut here) = (0, 0);
+    // the last wildcard, and where the name goes on behind what it stands for: only that one is tried again, so a pattern of many stars ends too
+    let mut last: Option<(Wild, usize, usize)> = None;
+    while here < name.len() {
+        let rest = pattern.get(at..).unwrap_or_default();
+        if rest.starts_with(b"**/") && (at == 0 || pattern[at - 1] == b'/') {
+            at += 3;
+            last = Some((Wild::Folders, at, here));
+        } else if rest.first() == Some(&b'*') {
+            at += 1;
+            last = Some((Wild::Text, at, here));
+        } else if rest.first() == Some(&name[here]) {
+            (at, here) = (at + 1, here + 1);
+        } else {
+            let Some((wild, behind, from)) = last else { return false };
+            let next = match wild {
+                Wild::Text => from + 1,
+                Wild::Folders => match name[from..].iter().position(|letter| *letter == b'/') {
+                    Some(slash) => from + slash + 1,
+                    // an earlier wildcard would only go on later in the name
+                    None => return false,
+                },
+            };
+            last = Some((wild, behind, next));
+            (at, here) = (behind, next);
         }
-        rest = pattern.strip_prefix("**/");
     }
-    false
+    pattern[at..].iter().all(|letter| *letter == b'*')
+}
+
+/// What stands for a part of a name in a pattern.
+#[derive(Clone, Copy)]
+enum Wild {
+    Text,
+    Folders,
 }
 
 /// The digest of a file, read in pieces: a file of any size goes through a small buffer.

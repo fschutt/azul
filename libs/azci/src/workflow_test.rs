@@ -971,6 +971,18 @@ fn a_job_waits_for_the_jobs_of_a_called_workflow_that_run() {
     assert_eq!(of("last").condition, Tri::False);
 }
 
+/// What waits for its jobs does not start as if they had passed.
+#[test]
+fn a_called_workflow_without_a_job_is_one_that_cannot_be_read() {
+    let main = "on: push\njobs:\n  call:\n    uses: ./.github/workflows/empty.yml\n  after:\n    needs: call\n    runs-on: ubuntu-24.04\n    steps:\n      - run: x\n";
+    let root = written("no-job", &[(".github/workflows/main.yml", main), (".github/workflows/empty.yml", "on: workflow_call\njobs: {}\n")]);
+    let options = Options { root: Some(root.to_path_buf()), ..Options::default() };
+    let mut workflow = read_file(&root.join(".github/workflows/main.yml"), &options).unwrap();
+    workflow.include_called(&options);
+    assert!(workflow.diagnostics.iter().any(|said| said.contains("one job or more")), "{:?}", workflow.diagnostics);
+    assert_eq!(ids(&workflow), ["call", "after"]);
+}
+
 #[test]
 fn the_files_of_another_forge_are_read_when_github_has_none() {
     let file = |name: &str| format!("on: push\njobs:\n  {name}:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./{name}/action\n");
