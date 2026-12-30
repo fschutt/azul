@@ -3,7 +3,7 @@
 //! Nothing that was read is kept before the end of the list is right. So a list that turns out to be an old one changes
 //! nothing of what this device knew.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use azlin_cbor::{decode, encode, Limits};
 use azlin_chain::HEAD_AGE_MOST;
@@ -11,7 +11,9 @@ use azlin_keys::strong::KeyBundle;
 use azlin_known::{Read, Why};
 use azlin_regbase::{Place, Written};
 use azlin_seams::{AccountId, ChainSeq, Epoch, SpaceId, Stamp};
-use azlin_wire::verbs::{KeysOf, Reading, Rest};
+use azlin_space_log::{Author, Position};
+use azlin_spaces::ToAsk;
+use azlin_wire::verbs::{KeysOf, Reading, Rest, SpaceRow};
 
 use crate::{
     client::Client,
@@ -25,6 +27,7 @@ use crate::{
 use super::{
     bad::{BadList, List},
     keys::{keys_of_person, OpensWith, PersonKeys, SpaceKeys},
+    others::{Heard, Round},
     space::{MemberList, Who},
     team::TeamLog,
 };
@@ -101,6 +104,22 @@ impl Remembered {
             remember(client, Name::Members(space.space), &space.chain).await?;
         }
         Ok(())
+    }
+
+    /// Takes the place of the member list that an invitation names, for a guest who has never read that list. From then on
+    /// a server cannot show him the list from before he was let in.
+    ///
+    /// Example: Carol was let in with entry 9, and an entry 8 took Mallory out. A server that shows Carol only the first
+    /// seven entries is an alarm at the first look.
+    ///
+    /// # Errors
+    ///
+    /// It cannot be written, or what this device has seen before cannot be read.
+    pub async fn invited(client: &Client, space: SpaceId, place: &Place) -> Result<(), NotRead> {
+        match Remembered::members(client, space).await? {
+            Some(seen) if seen.seq >= place.seq => Ok(()),
+            Some(_) | None => remember(client, Name::Members(space), place).await,
+        }
     }
 
     /// The last place of the team log that this device has seen. `None`: it has seen none.
@@ -229,7 +248,10 @@ async fn is_of_now(client: &Client, signed: Stamp) -> Result<Result<(), BadList>
 }
 
 /// Reads the member list of a space on to its end, and the team log too when an entry names something later than what
-/// is known of it.
+/// is known of it. `team` is the log of the own team, also when the space belongs to another account.
+///
+/// About somebody of another account who has signed an entry the servers are asked first. Example: Carol was a guest and
+/// has left. Her phone has signed that, and Anna's laptop asks whose phone it is before it takes the entry.
 ///
 /// # Errors
 ///
@@ -276,16 +298,110 @@ async fn space_once(
     let mut list = list.clone();
     loop {
         let from = list.next().unwrap_or(ChainSeq::MIN);
-        let part = client.space_chain(team.account(), space, from).await?;
+        let part = client.space_chain(list.account(), space, from).await?;
         let signed = part.head.signed;
         is_of_now(client, signed).await?.map_err(bad)?;
-        list.take(&part.rows, team, signed).map_err(bad)?;
+        take_part(client, &mut list, &part.rows, team, signed).await?;
         match part.rest {
             Rest::More => {}
             Rest::End => {
                 list.check_end(&part.head.place, known).map_err(bad)?;
+                end_waits(client, &mut list, team).await?;
                 return Ok(list);
             }
+        }
+    }
+}
+
+/// Takes the entries of one answer. When one of them was signed by somebody of whom nobody here has shown anything yet, the
+/// servers are asked about him, and the list is read on from there.
+async fn take_part(
+    client: &Client,
+    list: &mut MemberList,
+    mut rows: &[SpaceRow],
+    team: &TeamLog,
+    signed: Stamp,
+) -> Result<(), NotRead> {
+    let space = list.space();
+    let bad = |why| NotRead::List {
+        list: List::Space(space),
+        why,
+    };
+    let mut round = Round::default();
+    loop {
+        let (at, who) = match list.take(rows, team, signed) {
+            Err(BadList::AskFirst { at, who }) => (at, who),
+            done => return done.map_err(bad),
+        };
+        // Those before it are in the list by now.
+        let taken = rows.iter().take_while(|row| row.seq < at).count();
+        if taken > 0 {
+            rows = rows.get(taken..).unwrap_or_default();
+            round = Round::default();
+        }
+        let (state, others) = list.with_others();
+        match round.ask(client, state, others, &who).await? {
+            Heard::SomethingNew => {}
+            Heard::NothingNew => {
+                return Err(round.stuck(bad(BadList::NotReadSoFar { at })));
+            }
+        }
+    }
+}
+
+/// For a guest: asks what became of the orders whose wait is over by the end of the list. A member finds that in the log of
+/// his team.
+async fn end_waits(client: &Client, list: &mut MemberList, team: &TeamLog) -> Result<(), NotRead> {
+    let space = list.space();
+    let bad = |why| NotRead::List {
+        list: List::Space(space),
+        why,
+    };
+    let mut round = Round::default();
+    let mut questions: BTreeSet<ToAsk> = list.ended_wait(team).into_iter().collect();
+    loop {
+        let (state, others) = list.with_others();
+        let heard = round.ask(client, state, others, &questions).await?;
+        let (at, who) = match list.check_waits(team) {
+            Err(BadList::AskFirst { at, who }) => (at, who),
+            done => return done.map_err(bad),
+        };
+        // The same questions again, and none of them was asked now.
+        if heard == Heard::NothingNew && who == questions {
+            return Err(round.stuck(bad(BadList::NotReadSoFar { at })));
+        }
+        questions = who;
+    }
+}
+
+/// Asks the servers about those of these authors who belong to another account, when nobody has shown yet whether they were
+/// there. `who` answers for them afterwards. Whoever is still not shown stays "not known", and can be asked about again
+/// later.
+///
+/// Example: Carol, a guest, changes a file in Anna's folder. Anna's laptop does not know the phone that signed the change. So
+/// it asks for the proof, and takes the file only when that shows that the phone is Carol's and that she was not out.
+///
+/// # Errors
+///
+/// No server answers, or one of them shows what cannot come from an honest one ([`BadList::NoProof`]).
+pub async fn read_guests(
+    client: &Client,
+    list: &mut MemberList,
+    who: &mut Who,
+    authors: &[(Author, Position)],
+) -> Result<(), NotRead> {
+    let mut round = Round::default();
+    loop {
+        let questions: BTreeSet<ToAsk> = who.ask(|lists| {
+            let of_each = authors.iter();
+            of_each
+                .flat_map(|(author, at)| lists.to_ask(author, at))
+                .collect()
+        });
+        let (state, others) = list.with_others();
+        match round.ask(client, state, others, &questions).await? {
+            Heard::SomethingNew => who.has_heard(list),
+            Heard::NothingNew => return Ok(()),
         }
     }
 }
@@ -308,7 +424,7 @@ pub async fn read_person(
     let member = member.map_err(NoPersonKey::from)?.member;
     let mine = me.strong().map_err(NoEntry::from);
     let mine = mine.map_err(NoPersonKey::from)?;
-    let opened = keys_of_person(log, &member, &mine, &wraps, now);
+    let opened = keys_of_person(log, &member, mine.kem_secret(), &wraps, now);
     let PersonKeys { keys, damaged } = opened.map_err(NoPersonKey::NotYours)?;
     // The keys are here, whether the servers take this word now or the next time.
     let _not_heard = tell_damaged(client, &damaged).await;

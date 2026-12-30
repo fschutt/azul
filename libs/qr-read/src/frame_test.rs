@@ -1,9 +1,8 @@
-//! The reader of the camera's picture against codes drawn by the kit's own encoder (what AzReview shows), through what a camera does to
+//! The reader of the camera's picture against codes drawn by the kit's own encoder (what the apps show), through what a camera does to
 //! them: a larger frame, a turn, a shear, a shadow, noise. And pictures that are no code: nothing may come out, and nothing may panic.
 
-use azul_appkit::qr::QrCode;
-
 use super::*;
+use crate::lib_test::qr::QrCode;
 
 /// A pseudo random number: the same pictures in every run.
 struct Dice(u64);
@@ -36,9 +35,9 @@ fn frame(text: &str, width: usize, height: usize, place: impl Fn(f32, f32) -> (f
     out
 }
 
-/// An offer as long as AzReview's are.
+/// An offer as long as AzReview's are: the secret and a short check as hex digits, and the ticket.
 fn offer(ticket: usize) -> String {
-    azul_review_link::pairing::PairingOffer { ticket: "t".repeat(ticket), secret: [7; azul_review_link::limits::PAIRING_SECRET_BYTES] }.to_text()
+    format!("azrv2:{}:5e7c01aa:{}", "07".repeat(32), "t".repeat(ticket))
 }
 
 fn read_frame(bytes: &[u8], width: usize, height: usize) -> Vec<String> {
