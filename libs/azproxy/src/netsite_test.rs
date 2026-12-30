@@ -388,3 +388,29 @@ fn the_owner_signs_a_site_once_and_again_when_something_changed() {
     let given = ssh.given.lock().unwrap().clone();
     assert!(given.windows(2).all(|two| two[0] < two[1]), "{given:?}");
 }
+
+/// The site is closed in `main` and open in another network, which wrote the note about its settings last. RED when the next text for `main` says that it is open: a
+/// server that joins `main` would show it before it has the settings.
+#[cfg(feature = "install")]
+#[test]
+fn a_site_that_is_closed_in_its_network_stays_closed_in_the_next_text() {
+    use crate::visitor::known::{self, Known};
+    let dir = TempDir::new("azproxy-netsite-closed");
+    let home = crate::home::Home::new(dir.path());
+    let owner = home.control_keys(true).unwrap().keys;
+    crate::fixtures::keep_list(&home, &crate::fixtures::no_servers("main"), &owner);
+    crate::fixtures::keep_list(&home, &ServerList { origin: [0x0b; 16], ..crate::fixtures::no_servers("other") }, &owner);
+    let closed = |network: &str| is_closed(&home, network, HOST);
+    assert!(!closed("main"));
+    known::note(&home, HOST, &Known::Out).unwrap();
+    let before = NetworkSite { closed: true, ..text(&keyset(), NOW) };
+    note(&home, &before).unwrap();
+    assert_eq!((closed("main"), closed("other")), (true, false));
+    // The owner opened it here, or took it away.
+    note(&home, &NetworkSite { closed: false, ..before.clone() }).unwrap();
+    assert!(!closed("main"));
+    note(&home, &NetworkSite { gone: true, ..before.clone() }).unwrap();
+    assert!(!closed("main"));
+    std::fs::write(home.notes_of(&before.origin).site_file(HOST), "torn").unwrap();
+    assert!(closed("main"));
+}

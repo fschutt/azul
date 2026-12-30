@@ -512,6 +512,8 @@ mod remote {
         let asked_in: Vec<Option<crate::serverlist::Origin>> = for_servers(home, &ids, &[])?.into_iter().map(|server| server.network).collect();
         let mut ours = remembered(home, site, now)?.filter(|keys| keys.servers.iter().any(|server| asked_in.contains(&server.network)));
         let mut stopped = over_before(home, site)?;
+        // The note may be the one of another network by now, and then the stops of this one are not in it. An id never comes back, so each of them holds everywhere.
+        stopped.extend(stops_before(home, site)?.iter().filter_map(|(id, _)| unhex::<32>(id)));
         let mut asked: Vec<(String, Result<Holding, Failure>)> = servers.iter().map(|name| (name.clone(), on_server(ssh, home, name, site, now))).collect();
         let lists = |asked: &[(String, Result<Holding, Failure>)], ours: &Option<Keys>| -> Vec<Keys> { asked.iter().filter_map(|(_, holding)| holding.as_ref().ok()?.keys.clone()).chain(ours.clone()).collect() };
         // Each answer may bring a newer list, and that one another server.

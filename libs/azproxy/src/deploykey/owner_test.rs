@@ -256,6 +256,32 @@ mod on_servers {
         assert_eq!(keys_on(&ssh, "a", net.now()), names(&["GitHub", "GitLab", "Laptop", "Phone"]));
     }
 
+    /// `c` was off when a key of `main` was stopped. Then the site got a key in the other network, and the note of this computer is about that one. RED when the next
+    /// change in `main`, which only `c` answers, signs the stopped key again.
+    #[test]
+    fn a_stop_in_one_network_holds_after_a_change_in_another_one() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b", "c"], &["a", "b", "c"]);
+        let owner = home.control_keys(false).unwrap().keys;
+        for (name, id, servers) in [("main", [0xa0; 16], ["a", "c"].as_slice()), ("other", [0xb0; 16], ["b"].as_slice())] {
+            home.save_network(&azlin_sdt::network::Network { name: name.to_string(), epoch: 0, members: names(servers) }).unwrap();
+            let stores: Vec<&Store> = servers.iter().map(|server| &ssh.servers.iter().find(|(known, _)| known == server).unwrap().1).collect();
+            let members = servers.iter().zip(&stores).enumerate().map(|(at, (server, store))| crate::fixtures::member_of(server, store, &format!("203.0.113.{}", at + 1))).collect();
+            let list = crate::serverlist::ServerList { origin: id, members, ..crate::fixtures::no_servers(name) };
+            crate::fixtures::give_list(&list, &owner, &stores);
+            crate::fixtures::keep_list(&home, &list, &owner);
+        }
+        let changes = |servers: &[&str], what: &Change, now: u64| owner::change(&ssh, &home, &names(servers), HOST, what, now, &mut OsRng, &mut Vec::new()).unwrap();
+        changes(&["a", "c"], &add("GitHub"), net.now());
+        ssh.off.lock().unwrap().push("c".to_string());
+        changes(&["a", "c"], &Change::Stop("GitHub".to_string()), net.now() + 1);
+        changes(&["b"], &add("Codeberg"), net.now() + 2);
+        *ssh.off.lock().unwrap() = names(&["a"]);
+        assert_eq!(keys_on(&ssh, "c", net.now()), names(&["GitHub"]));
+        changes(&["a", "c"], &add("Forgejo"), net.now() + 3);
+        assert_eq!(keys_on(&ssh, "c", net.now()), names(&["Forgejo"]));
+    }
+
     #[test]
     fn a_new_server_of_the_site_is_told_the_keys() {
         let net = Net::new();

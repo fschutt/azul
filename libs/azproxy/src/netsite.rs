@@ -698,7 +698,7 @@ pub fn followed(store: &Store, host: &str) -> Result<(), Failure> {
 }
 
 #[cfg(feature = "install")]
-pub use owner::{forget_last, last, note, tell, tell_again};
+pub use owner::{forget_last, is_closed, last, note, tell, tell_again};
 
 #[cfg(feature = "install")]
 mod owner {
@@ -724,6 +724,19 @@ mod owner {
     /// which notes are the ones of the network.
     pub fn last(home: &Home, network: &str, host: &str) -> Result<Option<NetworkSite>, Failure> {
         serverlist::notes(home, network)?.map_or(Ok(None), |notes| noted(&notes, network, host))
+    }
+
+    /// Whether the next text of `host` for `network` says that a server has to wait for the settings that say who may see the site. The note about these settings has
+    /// the name of the site alone. When the same site is open in another network the note says so, and the text of this network that was signed last still says that
+    /// the site is closed here. `azproxy access` changes both.
+    #[must_use]
+    pub fn is_closed(home: &Home, network: &str, host: &str) -> bool {
+        crate::visitor::known::asks_for_sign_in(home, host)
+            || match last(home, network, host) {
+                Ok(before) => before.is_some_and(|site| !site.gone && site.closed),
+                // It may be the text that says that the site is closed.
+                Err(_) => true,
+            }
     }
 
     fn noted(notes: &NetworkNotes, network: &str, host: &str) -> Result<Option<NetworkSite>, Failure> {
