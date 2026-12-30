@@ -1337,6 +1337,7 @@ fn short(req: &RaftRequest) -> String {
         RaftRequest::PutIfMoved { inner } => format!("{} (if moved)", short(inner)),
         RaftRequest::PutIfAbsent { inner } => format!("{} (if absent)", short(inner)),
         RaftRequest::Proposed { inner, from, .. } => format!("{} (from n{from})", short(inner)),
+        RaftRequest::Batch { requests } => format!("a batch of {}", requests.len()),
         other => format!("{:?}", std::mem::discriminant(other)),
     }
 }
@@ -1384,6 +1385,9 @@ fn apply_entry(db: &MetaDb, e: &Entry) -> Result<RaftResponse, MetaError> {
     let tx = db.conn.unchecked_transaction()?;
     let resp = match &e.payload {
         EntryPayload::Blank => RaftResponse::Ok,
+        EntryPayload::Normal(RaftRequest::Batch { requests }) => {
+            RaftResponse::Batch(apply_batch(&tx, &e.log_id, requests)?)
+        }
         // the leader that logged it: an entry only the leader proposes must be its own (RF4)
         EntryPayload::Normal(req) => {
             MetaDb::apply_logged(&tx, e.log_id.index, Some(e.log_id.leader_id.node_id), req)?
@@ -1405,6 +1409,42 @@ fn apply_entry(db: &MetaDb, e: &Entry) -> Result<RaftResponse, MetaError> {
     Ok(resp)
 }
 
+/// Applies the entries of a batch in the transaction of the batch, each as if it were logged alone:
+/// one that is refused gets its answer, and the next one goes on. What stops one of them stops the
+/// batch, and nothing of it stays.
+fn apply_batch(
+    tx: &rusqlite::Transaction<'_>,
+    log_id: &LogId<u64>,
+    requests: &[RaftRequest],
+) -> Result<Vec<RaftResponse>, MetaError> {
+    let mut written = std::collections::BTreeSet::new();
+    let mut answers = Vec::with_capacity(requests.len());
+    for req in requests {
+        // the version of an object is the number of its entry, so an entry has room for one. With
+        // two the database would refuse the second as a row that exists, on every server of the
+        // group, and all of them would stop here. The leader puts no two together
+        let again = object_written(req).is_some_and(|object| !written.insert(object));
+        answers.push(if again {
+            RaftResponse::Error("the second write of one object in one batch".into())
+        } else {
+            MetaDb::apply_logged(tx, log_id.index, Some(log_id.leader_id.node_id), req)?
+        });
+    }
+    Ok(answers)
+}
+
+/// The object that gets a new version by this entry, as (bucket, key).
+fn object_written(req: &RaftRequest) -> Option<(&str, &str)> {
+    match req.uncharged() {
+        RaftRequest::Put { bucket, key, .. }
+        | RaftRequest::Commit { bucket, key, .. }
+        | RaftRequest::MultipartComplete { bucket, key, .. } => {
+            Some((bucket.as_str(), key.as_str()))
+        }
+        _ => None,
+    }
+}
+
 /// Applies `entries` in order up to the first that fails: the answers of those before it, and
 /// where it stopped.
 fn apply_entries(
@@ -1419,7 +1459,7 @@ fn apply_entries(
                 // after the commit: a read that sees the new meta finds the old blocks gone (the
                 // keys alone already keep it from old bytes; this gives their memory back)
                 if let (Some(cache), EntryPayload::Normal(req)) = (cache, &e.payload) {
-                    cache.on_applied(req);
+                    req.each().iter().for_each(|req| cache.on_applied(req));
                 }
                 out.push(resp);
             }
@@ -1454,6 +1494,10 @@ pub fn replay_restores(opened: &MetaOpened, purged: Option<u64>) -> Option<&'sta
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "sm_batch_test.rs"]
+mod batch_tests;
 
 #[cfg(test)]
 mod tests {
