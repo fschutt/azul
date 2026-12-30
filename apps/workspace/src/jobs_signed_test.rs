@@ -98,96 +98,20 @@ fn publish(web: &Path, root: &Pair, named: &Pair, key: &Pair, version: &str) {
     std::fs::write(web.join("stable.json"), bundle.to_bytes()).unwrap();
 }
 
-/// Runs `job` as the worker does, with the engine the app ships. No job but the one of the requests starts a program.
+/// Runs `job` as the worker does, with the engine the app ships.
 fn done(job: Job, fetching: &Fetching) -> Vec<Progress> {
-    done_with(job, fetching, &mut Played::default())
-}
-
-fn done_with(job: Job, fetching: &Fetching, programs: &mut Played) -> Vec<Progress> {
     let mut steps = Vec::new();
-    run(&AzulEngine::default(), job, fetching, programs, &mut |step| steps.push(step));
+    run(&AzulEngine::default(), job, fetching, &mut |step| steps.push(step));
     steps
 }
 
-/// What a played program does, one look of AzWorkspace after the other.
-#[derive(Clone, Copy)]
-enum Plays {
-    /// Its window comes, and it runs on.
-    Runs,
-    /// Its window comes, and the person closes it.
-    IsClosed,
-    /// Its window comes, and it crashes later.
-    CrashesLater,
-    /// No window comes, and it does not end.
-    Hangs,
-    /// The system cannot start it.
-    DoesNotStart,
+fn writer(fetching: &Fetching) -> Installed {
+    let apps = model::installed(&AzulEngine::default(), &fetching.places, &fetching.updates);
+    apps.into_iter().find(|a| a.entry.key == "azwriter").expect("AzWriter is installed")
 }
 
-/// The programs of a computer that are only played: 1.0.0 always runs, any other version does what `newer` says.
-#[derive(Default)]
-struct Played {
-    newer: Option<Plays>,
-    paths: Option<azul_appkit::update::AppPaths>,
-    /// What was started, by what its file says.
-    started: Vec<String>,
-    /// After so many steps AzWorkspace is closed.
-    closed_after: Option<u32>,
-}
-
-struct PlayedApp {
-    plays: Plays,
-    paths: azul_appkit::update::AppPaths,
-    version: String,
-    looks: u32,
-    app: trial::InApp,
-}
-
-impl Started for PlayedApp {
-    /// No process has this number, so none is running after AzWorkspace was closed.
-    fn pid(&self) -> u32 {
-        0
-    }
-
-    fn ended(&mut self) -> Option<trial::Ended> {
-        self.looks += 1;
-        let frames = match self.plays {
-            Plays::Runs => 1,
-            Plays::IsClosed if self.looks > 10 => return Some(trial::Ended::Well),
-            Plays::CrashesLater if self.looks > 60 => return Some(trial::Ended::Crashed),
-            Plays::IsClosed | Plays::CrashesLater => 1,
-            Plays::Hangs | Plays::DoesNotStart => 0,
-        };
-        self.app = self.app.look(&self.paths, &self.version, frames);
-        None
-    }
-
-    fn end(&mut self) {}
-}
-
-impl Programs for Played {
-    fn start(&mut self, program: &Path) -> Result<Box<dyn Started>, String> {
-        let says = std::fs::read_to_string(program).unwrap();
-        self.started.push(says.clone());
-        let version = says.trim_start_matches("program ").to_string();
-        let plays = if version == "1.0.0" { Plays::Runs } else { self.newer.expect("a plan") };
-        if matches!(plays, Plays::DoesNotStart) {
-            return Err("no program for this system".to_string());
-        }
-        let paths = self.paths.clone().expect("the folders of the app");
-        Ok(Box::new(PlayedApp { plays, paths, version, looks: 0, app: trial::InApp::NoWindow }))
-    }
-
-    fn pause(&mut self) -> Pause {
-        match &mut self.closed_after {
-            Some(0) => Pause::Stop,
-            Some(steps) => {
-                *steps -= 1;
-                Pause::GoOn
-            }
-            None => Pause::GoOn,
-        }
-    }
+fn program(fetching: &Fetching) -> String {
+    std::fs::read_to_string(&writer(fetching).registration.binary).unwrap()
 }
 
 /// A computer whose Azlin folder is below `dir`. It believes `root`, and asks `address` for updates.
@@ -216,15 +140,6 @@ fn computer(dir: &Path, address: &str, root: &Pair) -> Fetching {
         floors: &[],
         cohort: 99,
     }
-}
-
-fn writer(fetching: &Fetching) -> Installed {
-    let apps = model::installed(&AzulEngine::default(), &fetching.places, &fetching.updates);
-    apps.into_iter().find(|a| a.entry.key == "azwriter").expect("AzWriter is installed")
-}
-
-fn program(fetching: &Fetching) -> String {
-    std::fs::read_to_string(&writer(fetching).registration.binary).unwrap()
 }
 
 #[test]
@@ -299,133 +214,43 @@ fn nothing_is_installed_when_the_choices_cannot_be_written() {
     assert!(!dir.path().join("apps").exists());
 }
 
-/// A computer with AzWriter 1.0.0, a server that has 1.1.0, and an "Update now" that waits.
-struct Asked {
-    _dir: TempDir,
-    web: PathBuf,
-    root: Pair,
-    key: Pair,
-    f: Fetching,
-}
-
-impl Asked {
-    fn new(what: &str) -> Asked {
-        let dir = TempDir::new(what);
-        let web = dir.path().join("web");
-        let (root, key) = (pair(), pair());
-        let f = computer(dir.path(), &serve(web.clone()), &root);
-        publish(&web, &root, &key, &key, "1.0.0");
-        let apps = vec![model::entry("azwriter").unwrap()];
-        done(Job::Install { apps, channel: Channel::Stable, autoupdate: true, install_dir: None }, &f);
-        assert_eq!(program(&f), "program 1.0.0");
-        publish(&web, &root, &key, &key, "1.1.0");
-        let request = azul_appkit::update::ApplyRequest { version: "1.1.0".into(), pid: 0, relaunch: true, asked_unix: unix_now() };
-        azul_appkit::update::request_apply(&f.places.app("azwriter"), &request).unwrap();
-        Asked { _dir: dir, web, root, key, f }
-    }
-
-    fn programs(&self, newer: Plays) -> Played {
-        Played { newer: Some(newer), paths: Some(self.f.places.app("azwriter")), ..Played::default() }
-    }
-
-    /// What a check says about the app now.
-    fn checked(&self) -> Status {
-        let steps = done(Job::Check { apps: vec![writer(&self.f)] }, &self.f);
-        steps
-            .into_iter()
-            .find_map(|step| match step {
-                Progress::Checked { status, .. } => Some(status),
-                _ => None,
-            })
-            .expect("it was checked")
-    }
-}
-
 #[test]
-fn an_app_that_does_not_come_up_after_an_update_gets_its_old_version_back() {
-    for (what, plays) in [("hangs", Plays::Hangs), ("crashes", Plays::CrashesLater), ("no-start", Plays::DoesNotStart)] {
-        let asked = Asked::new(&format!("jobs-back-{what}"));
-        let mut programs = asked.programs(plays);
-        let steps = done_with(Job::Requests, &asked.f, &mut programs);
-        assert!(steps.iter().any(|s| matches!(s, Progress::Requested { result: Ok(r), .. } if r.version == "1.1.0")), "{what}: {steps:?}");
-        let is_back = |s: &Progress| matches!(s, Progress::WentBack { result: Ok((failed, r)), .. } if failed.version == "1.1.0" && r.version == "1.0.0");
-        assert!(steps.iter().any(is_back), "{what}: {steps:?}");
-        assert_eq!(programs.started, ["program 1.1.0", "program 1.0.0"], "{what}: the old one runs again");
-        assert_eq!(program(&asked.f), "program 1.0.0", "{what}");
-        assert_eq!(asked.checked(), Status::DidNotStart("1.1.0".into()), "{what}");
-        assert!(model::release_now(&AzulEngine::default(), &asked.f, &writer(&asked.f), unix_now()).is_err(), "{what}");
-
-        publish(&asked.web, &asked.root, &asked.key, &asked.key, "1.2.0");
-        assert!(matches!(asked.checked(), Status::Staged(r) if r.version == "1.2.0"), "{what}: a higher one is offered");
-    }
-}
-
-#[test]
-fn an_app_that_comes_up_after_an_update_or_is_closed_keeps_the_new_version() {
-    for (what, plays) in [("runs", Plays::Runs), ("closed", Plays::IsClosed)] {
-        let asked = Asked::new(&format!("jobs-stays-{what}"));
-        let mut programs = asked.programs(plays);
-        let steps = done_with(Job::Requests, &asked.f, &mut programs);
-        assert!(!steps.iter().any(|s| matches!(s, Progress::WentBack { .. })), "{what}: {steps:?}");
-        assert_eq!(programs.started, ["program 1.1.0"], "{what}");
-        assert_eq!((program(&asked.f).as_str(), writer(&asked.f).previous.as_deref()), ("program 1.1.0", Some("1.0.0")), "{what}");
-        assert!(trial::is_accepted(&asked.f.places.app("azwriter"), "1.1.0"), "{what}");
-    }
-}
-
-#[test]
-fn the_next_azworkspace_goes_on_with_a_trial_that_was_left() {
-    let asked = Asked::new("jobs-left");
-    let mut programs = Played { closed_after: Some(3), ..asked.programs(Plays::Hangs) };
-    let steps = done_with(Job::Requests, &asked.f, &mut programs);
-    assert!(!steps.iter().any(|s| matches!(s, Progress::WentBack { .. })), "{steps:?}");
-    assert_eq!(program(&asked.f), "program 1.1.0");
-
-    let mut programs = asked.programs(Plays::Hangs);
-    let steps = done_with(Job::Requests, &asked.f, &mut programs);
-    assert!(steps.iter().any(|s| matches!(s, Progress::WentBack { result: Ok(_), .. })), "{steps:?}");
-    assert_eq!(programs.started, ["program 1.1.0", "program 1.0.0"]);
-    // and then there is nothing left to do
-    let mut programs = asked.programs(Plays::Hangs);
-    let steps = done_with(Job::Requests, &asked.f, &mut programs);
-    assert!(matches!(steps.as_slice(), [Progress::DidNotOpen { apps }] if apps.is_empty()), "{steps:?}");
-    assert!(programs.started.is_empty());
-
+fn a_version_that_did_not_open_is_named_and_stays_on_offer_after_the_person_went_back() {
+    let dir = TempDir::new("jobs-did-not-open");
+    let web = dir.path().join("web");
+    let (root, key) = (pair(), pair());
+    let f = computer(dir.path(), &serve(web.clone()), &root);
     let entry = model::entry("azwriter").unwrap();
-    let steps = done(Job::Uninstall { entry }, &asked.f);
-    assert!(steps.iter().any(|s| matches!(s, Progress::Uninstalled { result: Ok(()), .. })), "{steps:?}");
-    let left = trial::files(&asked.f.places.app("azwriter"));
-    assert!(left.iter().all(|file| !file.exists()), "an uninstall takes the records along");
-}
-
-#[test]
-fn an_app_that_did_not_open_after_an_update_from_the_list_goes_back_when_the_person_says_so() {
-    let asked = Asked::new("jobs-list");
-    let (paths, entry) = (asked.f.places.app("azwriter"), model::entry("azwriter").unwrap());
-    model::spend_request(&paths);
-    let steps = done(Job::Update { apps: vec![(writer(&asked.f), None)] }, &asked.f);
-    assert!(steps.iter().any(|s| matches!(s, Progress::Updated { result: Ok(r), .. } if r.version == "1.1.0")), "{steps:?}");
-    let named = |f: &Fetching| {
-        let mut programs = Played::default();
-        let steps = done_with(Job::Requests, f, &mut programs);
-        assert!(programs.started.is_empty(), "AzWorkspace opens nothing by itself: {:?}", programs.started);
-        steps.into_iter().find_map(|s| match s {
-            Progress::DidNotOpen { apps } => Some(apps.into_iter().map(|(key, trial)| (key, trial.version)).collect::<Vec<_>>()),
-            _ => None,
-        })
+    publish(&web, &root, &key, &key, "1.0.0");
+    done(Job::Install { apps: vec![entry], channel: Channel::Stable, autoupdate: true, install_dir: None }, &f);
+    publish(&web, &root, &key, &key, "1.1.0");
+    done(Job::Update { apps: vec![(writer(&f), None)] }, &f);
+    assert_eq!(program(&f), "program 1.1.0");
+    let named = || {
+        let steps = done(Job::Requests, &f);
+        let [Progress::DidNotOpen { apps }] = steps.as_slice() else { panic!("{steps:?}") };
+        apps.iter().map(|(key, line)| format!("{key} {} {}", line.version, line.back)).collect::<Vec<_>>()
     };
-    assert_eq!(named(&asked.f), Some(Vec::new()), "nobody has started it");
-    assert!(done(Job::GoBack { entry }, &asked.f).is_empty(), "there is nothing to take back");
+    assert!(named().is_empty(), "nobody has started it");
 
-    trial::started(&paths, "1.1.0", unix_now() - 61);
-    assert_eq!(named(&asked.f), Some(vec![("azwriter".to_string(), "1.1.0".to_string())]));
-    assert!(!trial::failed_here(&paths, "1.1.0"), "it is marked only when the person goes back");
-    assert_eq!(program(&asked.f), "program 1.1.0");
+    let paths = f.places.app("azwriter");
+    let _due = opened::started(&paths, "1.1.0", unix_now() - 61);
+    assert_eq!(named(), ["azwriter 1.1.0 1.0.0"]);
+    assert_eq!(program(&f), "program 1.1.0", "it is only said");
 
-    let steps = done(Job::GoBack { entry }, &asked.f);
-    assert!(steps.iter().any(|s| matches!(s, Progress::WentBack { result: Ok((_, r)), .. } if r.version == "1.0.0")), "{steps:?}");
-    assert_eq!(program(&asked.f), "program 1.0.0");
-    assert_eq!(asked.checked(), Status::DidNotStart("1.1.0".into()));
-    assert_eq!(trial::came_back(&paths, "1.0.0"), None, "the person knows it already");
-    assert_eq!(named(&asked.f), Some(Vec::new()));
+    let steps = done(Job::GoBack { entry }, &f);
+    assert!(steps.iter().any(|s| matches!(s, Progress::WentBack { result: Ok((left, r)), .. } if left == "1.1.0" && r.version == "1.0.0")), "{steps:?}");
+    assert_eq!(program(&f), "program 1.0.0");
+    assert!(named().is_empty());
+    // Read again as the next AzWorkspace does.
+    let (shared, _) = AzlinConfig::load(&f.places.config);
+    let f = Fetching { updates: shared.updates, ..f.clone() };
+    let steps = done(Job::Check { apps: vec![writer(&f)] }, &f);
+    assert!(steps.iter().any(|s| matches!(s, Progress::Checked { status: Status::Staged(r), .. } if r.version == "1.1.0")), "{steps:?}");
+
+    let _due = opened::started(&paths, "1.0.0", unix_now());
+    std::fs::write(opened::file(&paths), "{}").unwrap();
+    let steps = done(Job::Uninstall { entry }, &f);
+    assert!(steps.iter().any(|s| matches!(s, Progress::Uninstalled { result: Ok(()), .. })), "{steps:?}");
+    assert!(!opened::file(&paths).exists(), "an uninstall takes the record along");
 }

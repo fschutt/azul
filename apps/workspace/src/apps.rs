@@ -4,13 +4,7 @@
 //! copy, it never touches it. Then what the worker reports back.
 
 use azul::{dom::ClipboardContent, option::OptionString, prelude::*, str::String as AzString, vec::StyledTextRunVec};
-use azul_appkit::{
-    l10n::{t, t_args, Arg},
-    update::{
-        app::said_came_back,
-        trial::{DidNotStart, Trial},
-    },
-};
+use azul_appkit::l10n::{t, t_args, Arg};
 
 use crate::{
     jobs::{self, Job},
@@ -161,28 +155,16 @@ pub(crate) extern "C" fn on_update(mut data: RefAny, mut info: CallbackInfo) -> 
     Update::RefreshDom
 }
 
-pub(crate) extern "C" fn on_revert(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((mut app, entry)) = row_target(&mut data) else {
-        return Update::DoNothing;
-    };
-    let app_ref = app.clone();
-    let Some(mut m) = app.downcast_mut::<Manager>() else {
-        return Update::DoNothing;
-    };
-    if m.busy {
-        return Update::DoNothing;
-    }
-    m.busy = true;
-    m.changing = true;
-    m.apps_failed = false;
-    m.notice.clear();
-    let fetching = m.fetching();
-    jobs::spawn(&mut info, &app_ref, Job::Revert { entry }, fetching);
-    Update::RefreshDom
+pub(crate) extern "C" fn on_revert(data: RefAny, info: CallbackInfo) -> Update {
+    to_the_version_before(data, info, |entry| Job::Revert { entry })
 }
 
-/// The version before goes back in place of the one that did not open.
-pub(crate) extern "C" fn on_go_back(mut data: RefAny, mut info: CallbackInfo) -> Update {
+/// Goes back from a version that did not open.
+pub(crate) extern "C" fn on_go_back(data: RefAny, info: CallbackInfo) -> Update {
+    to_the_version_before(data, info, |entry| Job::GoBack { entry })
+}
+
+fn to_the_version_before(mut data: RefAny, mut info: CallbackInfo, job: fn(&'static AppEntry) -> Job) -> Update {
     let Some((mut app, entry)) = row_target(&mut data) else {
         return Update::DoNothing;
     };
@@ -198,7 +180,7 @@ pub(crate) extern "C" fn on_go_back(mut data: RefAny, mut info: CallbackInfo) ->
     m.apps_failed = false;
     m.notice.clear();
     let fetching = m.fetching();
-    jobs::spawn(&mut info, &app_ref, Job::GoBack { entry }, fetching);
+    jobs::spawn(&mut info, &app_ref, job(entry), fetching);
     Update::RefreshDom
 }
 
@@ -353,31 +335,30 @@ pub(crate) fn reverted(
     }
 }
 
-/// The new version of an app did not start, and the one before it is back (or could not be put back).
-pub(crate) fn went_back(m: &mut Manager, key: &str, trial: &Trial, result: Result<(DidNotStart, azul_appkit::update::Registration), String>) {
+/// An app went back from a version that did not open. That one stays on offer.
+pub(crate) fn went_back(m: &mut Manager, key: &str, result: Result<(String, azul_appkit::update::Registration), String>) {
     let name = model::entry(key).map_or(key, |e| e.name);
     match result {
-        Ok((record, registration)) => {
-            println!("AZWORKSPACE_WENT_BACK {key} {} {}", record.version, record.back);
-            m.notice = said_came_back(name, &record);
+        Ok((left, registration)) => {
+            println!("AZWORKSPACE_WENT_BACK {key} {}", registration.version);
+            m.notice = t_args(
+                "azworkspace-went-back",
+                &[
+                    ("app", Arg::from(name)),
+                    ("version", Arg::from(registration.version.as_str())),
+                    ("left", Arg::from(left.as_str())),
+                ],
+            );
             m.did_not_open.retain(|(other, _)| other != key);
             if let Some(a) = find(m, key) {
                 a.previous = None;
                 a.registration = registration;
-                a.status = Status::DidNotStart(record.version);
+                a.status = Status::Unchecked;
             }
         }
         Err(why) => {
-            println!("AZWORKSPACE_WENT_BACK {key} error: {why}");
-            m.notice = t_args(
-                "azworkspace-back-failed",
-                &[
-                    ("app", Arg::from(name)),
-                    ("version", Arg::from(trial.version.as_str())),
-                    ("back", Arg::from(trial.before.as_str())),
-                    ("reason", Arg::from(why.as_str())),
-                ],
-            );
+            println!("AZWORKSPACE_GO_BACK_FAILED {key} {why}");
+            m.notice = why.clone();
             if let Some(a) = find(m, key) {
                 a.status = Status::Failed(why);
             }

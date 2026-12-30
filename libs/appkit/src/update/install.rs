@@ -8,7 +8,6 @@
 
 use std::path::Path;
 
-pub use azul_app_release::swap::Lock;
 use azul_app_release::{
     files, package,
     swap::{self, Disk, Folders, Settled},
@@ -16,8 +15,8 @@ use azul_app_release::{
 };
 
 use super::{
-    engine::refused, read_json, read_small_text, trial, write_bytes, write_json, AppPaths,
-    Registration, Release, Verified, RELEASE_FILE,
+    engine::refused, opened, read_json, read_small_text, write_bytes, write_json, AppPaths, Registration,
+    Release, Verified, RELEASE_FILE,
 };
 use crate::azlin_config::Channel;
 
@@ -70,8 +69,8 @@ pub fn remove_versions(paths: &AppPaths, _lock: &swap::Lock) -> Result<(), Strin
     swap::remove_all(&Disk, &folders(paths)).map_err(|refusal| refused(&refusal))
 }
 
-/// Installs the verified file as the app's version, keeps the one before it, and registers it. The new
-/// version is on trial until it came up ([`trial`]). Wherever this stops, a whole version is in place or comes back with [`settle`].
+/// Installs the verified file as the app's version, keeps the one before it, and registers it. Wherever
+/// this stops, a whole version is in place or comes back with [`settle`].
 ///
 /// # Errors
 ///
@@ -84,18 +83,13 @@ pub fn place(
     let _lock = lock(i.paths)?;
     // Somebody else may have installed it while this one waited: put in place twice it would be the version to go back to as well.
     let current = i.paths.current();
-    let before = release_in(&current);
-    let is_there = before.as_ref().is_some_and(|there| {
+    let is_there = release_in(&current).is_some_and(|there| {
         (&there.version, &there.digest, &there.channel)
             == (&release.version, &release.digest, &release.channel)
     });
     if is_there && !release.digest.is_empty() && check_files(&current).is_ok() {
         return register(i.paths, i.name, i.channel.name(), i.now_unix);
     }
-    // Before the swap: a version that nobody could take back is not put in place.
-    let before = before.map(|there| there.version);
-    trial::prepare(i.paths, &release.version, before.as_deref())
-        .map_err(|e| refused(&Refusal::disk(&i.paths.registry, &e, Why::NotWritable)))?;
     let put = swap::put(&Disk, &folders(i.paths), &mut |into| {
         let disk = |e: std::io::Error| Refusal::disk(into, &e, Why::NotWritable);
         let (entries, program) = match verified.file() {
@@ -116,6 +110,7 @@ pub fn place(
         write_json(&into.join(RELEASE_FILE), &record).map_err(disk)
     });
     put.map_err(|refusal| refused(&refusal))?;
+    opened::forget(i.paths);
     register(i.paths, i.name, i.channel.name(), i.now_unix)
 }
 
@@ -213,7 +208,7 @@ pub fn revert(
         .map(|r| r.channel)
         .unwrap_or_default();
     swap::back(&Disk, &at).map_err(refuse)?;
-    trial::close(paths);
+    opened::forget(paths);
     register(paths, name, &channel, now_unix).map(|registration| (left, registration))
 }
 

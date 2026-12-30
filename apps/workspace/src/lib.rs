@@ -490,8 +490,8 @@ pub(crate) struct Manager {
     pub(crate) busy: bool,
     /// The poll of the apps' requests runs (it never holds the buttons).
     pub(crate) polling: bool,
-    /// The apps whose new version was started and did not open, by key.
-    pub(crate) did_not_open: Vec<(String, azul_appkit::update::trial::Trial)>,
+    /// The apps whose new version did not open, by key.
+    pub(crate) did_not_open: Vec<(String, update::opened::DidNotOpen)>,
     /// The last thing to tell the user, under the table (empty: nothing).
     pub(crate) notice: String,
     /// Why the update source last typed was not kept (not a web address), shown under its
@@ -779,9 +779,9 @@ pub(crate) extern "C" fn on_progress(
             }
             m.did_not_open = apps;
         }
-        Progress::WentBack { key, trial, result } => {
+        Progress::WentBack { key, result } => {
             m.apps_failed |= result.is_err();
-            apps::went_back(m, &key, &trial, result);
+            apps::went_back(m, &key, result);
             m.ws.updates_ready = apps::updatable_count(m);
         }
         Progress::Uninstalled { key, result } => {

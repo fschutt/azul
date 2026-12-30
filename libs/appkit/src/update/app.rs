@@ -14,9 +14,7 @@
 //! - "Update now" writes the request for AzWorkspace, starts it with `--apply <key>` and
 //!   closes the app's window (the app's own close guard still asks to save); the manager installs
 //!   once the app's process is gone and starts the app again. For a copy that somebody unpacked it
-//!   opens the app's page, where the download is; a copy of a package manager has no such button;
-//! - a version that is just installed says when its window was drawn ([`super::trial`]). When it does not come up, the one before it is
-//!   started again, and its bar says so.
+//!   opens the app's page, where the download is; a copy of a package manager has no such button.
 
 use std::path::{Path, PathBuf};
 
@@ -35,9 +33,8 @@ use azul::{
 
 use super::{
     audience_for, background_round, install_dir, machine_cohort, manifest_url_for, read_json,
-    register, request_apply, same_program,
-    trial::{self, DidNotStart, Hole, InApp},
-    unix_now, AppPaths, ApplyRequest, Audience, AzulEngine,
+    opened::{self, Report},
+    register, request_apply, same_program, unix_now, AppPaths, ApplyRequest, Audience, AzulEngine,
     InstallKind, Registration, Release, Round, RoundOutcome, Staged, Starting, UpdateEngine, MANAGER_KEY,
 };
 use crate::{
@@ -50,6 +47,8 @@ use crate::{
 
 /// How often the timer looks whether a check is due.
 const TICK_MS: u64 = 60_000;
+/// How often a new version looks whether its window was drawn.
+const WINDOW_MS: u64 = 500;
 /// How long after a check the next one is due.
 pub const CHECK_EVERY_SECS: u64 = 6 * 3600;
 /// How long "Later" keeps the banner away.
@@ -80,10 +79,8 @@ pub struct AppUpdates {
     managed: bool,
     /// Somebody else installs this copy (a package manager): the banner only tells.
     told: bool,
-    /// This version was just put in place of another one, and that one goes back when this one does not come up.
-    trial: InApp,
-    /// A newer version did not start here, and this one is back: the banner says so until the person closes it.
-    came_back: Option<DidNotStart>,
+    /// Whether AzWorkspace still has to hear that the window was drawn.
+    window: Report,
     /// What the banner offers (`None`: no banner).
     offer: Option<Offer>,
     /// "Later": the banner stays away until then.
@@ -195,13 +192,7 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
         eprintln!("[{key}] {why}");
     }
 
-    let came_back = managed.then(|| trial::came_back(&paths, version)).flatten();
-    let trial = if managed && !trial::is_accepted(&paths, version) {
-        trial::started(&paths, version, unix_now());
-        InApp::NoWindow
-    } else {
-        InApp::Over
-    };
+    let window = if managed { opened::started(&paths, version, unix_now()) } else { Report::Done };
 
     k.updates = Some(AppUpdates {
         key,
@@ -212,8 +203,7 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
         config: config_path,
         managed,
         told: false,
-        trial,
-        came_back,
+        window,
         offer,
         later_until: 0,
         checking: false,
@@ -228,40 +218,26 @@ pub(crate) fn arm(kit_ref: &RefAny, info: &mut CallbackInfo) {
         .with_interval(Duration::System(SystemTimeDiff::from_millis(TICK_MS)));
     info.add_timer(TimerId::unique(), timer);
     let mut kit = kit_ref.clone();
-    let is_on_trial = kit
-        .downcast_ref::<Kit>()
-        .is_some_and(|k| k.updates.as_ref().is_some_and(|u| u.trial != InApp::Over));
-    if is_on_trial {
-        let step = u64::try_from(trial::STEP.as_millis()).unwrap_or(500);
-        let timer = Timer::create(kit_ref.clone(), on_trial, info.get_system_time_fn())
-            .with_interval(Duration::System(SystemTimeDiff::from_millis(step)));
+    let report = kit.downcast_ref::<Kit>().and_then(|k| k.updates.as_ref().map(|u| u.window));
+    if report == Some(Report::Due) {
+        let timer = Timer::create(kit_ref.clone(), on_window, info.get_system_time_fn())
+            .with_interval(Duration::System(SystemTimeDiff::from_millis(WINDOW_MS)));
         info.add_timer(TimerId::unique(), timer);
     }
 }
 
-/// The version on trial says that its window was drawn, and closes the trial after 60 seconds.
-extern "C" fn on_trial(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
-    let Some(mut k) = data.downcast_mut::<Kit>() else {
-        return TimerCallbackReturn::terminate_unchanged();
-    };
-    let Some(u) = k.updates.as_mut() else {
-        return TimerCallbackReturn::terminate_unchanged();
-    };
-    let frames = info.callback_info.get_frame_timings().frame_count;
-    u.trial = u.trial.look(&u.paths, u.version, frames);
-    match u.trial {
-        InApp::NoWindow | InApp::Up(_) => TimerCallbackReturn::continue_unchanged(),
-        InApp::Over => TimerCallbackReturn::terminate_unchanged(),
+/// Waits for the first picture of the window of a new version, and says that it came.
+extern "C" fn on_window(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
+    if info.callback_info.get_frame_timings().frame_count == 0 {
+        return TimerCallbackReturn::continue_unchanged();
     }
-}
-
-/// Whether this version stays: no other one goes back in its place by itself any more. **Before that an app changes the form of no
-/// file that it keeps.** It reads the old form and writes the old form, because the version that goes back has to read it.
-#[must_use]
-pub fn is_accepted(kit_ref: &RefAny) -> bool {
-    let mut kit = kit_ref.clone();
-    kit.downcast_ref::<Kit>()
-        .is_none_or(|k| k.updates.as_ref().is_none_or(|u| u.trial == InApp::Over))
+    if let Some(mut k) = data.downcast_mut::<Kit>() {
+        if let Some(u) = k.updates.as_mut() {
+            opened::drawn(&u.paths, u.version);
+            u.window = Report::Done;
+        }
+    }
+    TimerCallbackReturn::terminate_unchanged()
 }
 
 /// What the round's thread gets.
@@ -347,7 +323,7 @@ extern "C" fn on_round(mut data: RefAny, mut msg: RefAny, _info: CallbackInfo) -
                 staged: false,
             });
         }
-        RoundOutcome::UpToDate | RoundOutcome::Skipped(_) | RoundOutcome::DidNotStart(_) => u.offer = None,
+        RoundOutcome::UpToDate | RoundOutcome::Skipped(_) => u.offer = None,
         RoundOutcome::Failed(why) => eprintln!("[{}] update check: {why}", u.key),
     }
     if let Some(offer) = &u.offer {
@@ -368,11 +344,6 @@ pub fn banner(kit_ref: &RefAny) -> Option<Dom> {
     let mut kit = kit_ref.clone();
     let k = kit.downcast_ref::<Kit>()?;
     let u = k.updates.as_ref()?;
-    if let Some(record) = &u.came_back {
-        let close = Button::create(AzString::from(t("kit-button-ok"))).with_on_click(kit_ref.clone(), on_came_back_read);
-        let close = close.dom().with_id(AzString::from("kit-update-came-back-ok"));
-        return Some(row(vec![pieces::block("flex-grow: 1;", pieces::text(said_came_back(u.name, record))), close]));
-    }
     let offer = u.offer.as_ref()?;
     if unix_now() < u.later_until {
         return None;
@@ -410,50 +381,14 @@ pub fn banner(kit_ref: &RefAny) -> Option<Dom> {
     }
     children.push(button("kit-update-later", "kit-update-later", false, on_later));
     children.push(button("kit-update-skip", "kit-update-skip", false, on_skip));
-    Some(row(children))
-}
-
-fn row(children: Vec<Dom>) -> Dom {
-    pieces::flex_row(
-        "gap: 8px; padding: 4px 10px; flex-shrink: 0; \
-         background: rgba(47, 74, 133, 0.12); border-bottom: 1px solid rgba(47, 74, 133, 0.35);",
-        children,
+    Some(
+        pieces::flex_row(
+            "gap: 8px; padding: 4px 10px; flex-shrink: 0; \
+             background: rgba(47, 74, 133, 0.12); border-bottom: 1px solid rgba(47, 74, 133, 0.35);",
+            children,
+        )
+        .with_id(AzString::from("kit-update-banner")),
     )
-    .with_id(AzString::from("kit-update-banner"))
-}
-
-/// "AzMail 0.3.1 did not start. 0.3.0 is back.", and when it has one, that the version that is back has a known hole.
-#[must_use]
-pub fn said_came_back(name: &str, record: &DidNotStart) -> String {
-    let key = match record.hole {
-        Hole::Known => "kit-update-came-back-hole",
-        Hole::NoneKnown => "kit-update-came-back",
-    };
-    t_args(
-        key,
-        &[
-            ("app", Arg::from(name)),
-            ("version", Arg::from(record.version.as_str())),
-            ("back", Arg::from(record.back.as_str())),
-        ],
-    )
-}
-
-/// The person has read that a version did not start.
-extern "C" fn on_came_back_read(mut data: RefAny, _info: CallbackInfo) -> Update {
-    let Some(mut k) = data.downcast_mut::<Kit>() else {
-        return Update::DoNothing;
-    };
-    let Some(u) = k.updates.as_mut() else {
-        return Update::DoNothing;
-    };
-    let Some(record) = u.came_back.take() else {
-        return Update::DoNothing;
-    };
-    if let Err(e) = trial::told(&u.paths, &record) {
-        eprintln!("[{}] {}: {e}", u.key, u.paths.registry.display());
-    }
-    Update::RefreshDom
 }
 
 /// The manager's program, from its registration.

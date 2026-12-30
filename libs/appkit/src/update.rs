@@ -21,7 +21,7 @@
 //! stage, verify) go through [`UpdateEngine`]: [`engine::ListEngine`] over azul's HTTP client
 //! ([`AzulEngine`], feature `azul`), a fake in the tests. [`background_round`] is one app's
 //! check-and-stage, the same in the app and in the manager. [`install`] puts a version in place, and
-//! [`trial`] takes it back when it does not start.
+//! [`opened`] says whether a new one has shown its window.
 //!
 //! Inside an app, `app` (feature `azul`) is the kit: the registration at the start, the periodic
 //! check, the banner over the window and its "Update now".
@@ -46,7 +46,7 @@ use crate::{
 
 pub mod engine;
 pub mod install;
-pub mod trial;
+pub mod opened;
 /// The update kit inside an app: registration, the periodic check, the banner, "Update now".
 #[cfg(feature = "azul")]
 pub mod app;
@@ -744,8 +744,6 @@ pub enum RoundOutcome {
     Staged(Staged),
     /// The newer release is the one the user skips.
     Skipped(String),
-    /// The newer release was installed here once and did not start ([`trial`]). A higher one is offered.
-    DidNotStart(String),
     Failed(String),
 }
 
@@ -770,9 +768,6 @@ pub fn background_round(engine: &dyn UpdateEngine, round: &Round, now_unix: u64)
     };
     if round.skip_version.as_deref() == Some(release.version.as_str()) {
         return RoundOutcome::Skipped(release.version);
-    }
-    if trial::failed_here(&round.paths, &release.version) {
-        return RoundOutcome::DidNotStart(release.version);
     }
     // Where this release is kept is BUILT from the app and the version, never read from a file.
     let Some(kept) = round.paths.staged_file(&release.version) else {
@@ -1231,25 +1226,6 @@ mod tests {
         assert!(!r.paths.staged().exists(), "nothing refused is kept for the banner");
         let up_to_date = FakeEngine::answering(Check::UpToDate);
         assert_eq!(background_round(&up_to_date, &r, 1), RoundOutcome::UpToDate);
-    }
-
-    #[test]
-    fn a_version_that_did_not_start_here_is_not_offered_again_and_a_higher_one_is() {
-        let dir = TempDir::new("update-round-did-not-start");
-        let r = round(dir.path());
-        let record = trial::DidNotStart {
-            version: "2.0.0".to_string(),
-            back: "1.0.0".to_string(),
-            hole: trial::Hole::NoneKnown,
-            told: trial::Told::Yes,
-        };
-        let [_, _, file] = trial::files(&r.paths);
-        write_json(&file, &record).unwrap();
-        let engine = FakeEngine::answering(Check::Available(release("2.0.0")));
-        assert_eq!(background_round(&engine, &r, 1), RoundOutcome::DidNotStart("2.0.0".to_string()));
-        assert!(engine.staged_versions.lock().unwrap().is_empty() && !r.paths.staged().exists());
-        let higher = FakeEngine::answering(Check::Available(release("2.0.1")));
-        assert!(matches!(background_round(&higher, &r, 1), RoundOutcome::Staged(s) if s.release.version == "2.0.1"));
     }
 
     #[test]

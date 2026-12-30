@@ -15,6 +15,7 @@ use azul_appkit::{
     l10n::{date_text, t, t_args, Arg, DateStyle},
     look::{row, section},
     pieces,
+    update::opened::Hole,
 };
 
 use crate::{
@@ -109,7 +110,6 @@ fn versions(a: &Installed) -> String {
         Status::Available(r) => arg("azworkspace-app-available", &r.version),
         Status::Staged(r) => arg("azworkspace-app-staged", &r.version),
         Status::Skipped(v) => arg("azworkspace-app-skipped", v),
-        Status::DidNotStart(v) => arg("azworkspace-app-did-not-start", v),
         Status::Failed(_) => arg("azworkspace-app-failed", ""),
     }
 }
@@ -144,12 +144,19 @@ fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
             if matches!(a.status, Status::Available(_) | Status::Staged(_) | Status::Skipped(_)) {
                 buttons.push(button(&t("azworkspace-update"), &format!("workspace-update-{key}"), apps::row_ref(app, key), apps::on_update, ButtonType::Primary, &held));
             }
-            let failed = m.did_not_open.iter().find(|(other, trial)| other == key && trial.version == a.registration.version);
-            if let Some((_, trial)) = failed {
-                lines.push(plain(&t_args("azworkspace-app-did-not-open", &[("version", Arg::from(trial.version.as_str()))])));
-                let label = t_args("azworkspace-go-back-to", &[("version", Arg::from(trial.before.as_str()))]);
+            let previous = a.previous.as_ref().filter(|_| !a.entry.is_retired());
+            let unopened = m.did_not_open.iter().find(|(other, line)| other == key && line.version == a.registration.version);
+            if let Some((_, line)) = unopened.filter(|_| previous.is_some()) {
+                let of = |word: &str, version: &str| t_args(word, &[("version", Arg::from(version))]);
+                lines.push(plain(&of("azworkspace-did-not-open", &line.version)));
+                match line.hole {
+                    Hole::Known => lines.push(plain(&of("azworkspace-back-has-hole", &line.back))),
+                    Hole::NotKnown => lines.push(plain(&of("azworkspace-back-hole-not-known", &line.back))),
+                    Hole::NoneKnown => {}
+                }
+                let label = of("azworkspace-go-back-to", &line.back);
                 buttons.push(button(&label, &format!("workspace-go-back-{key}"), apps::row_ref(app, key), apps::on_go_back, ButtonType::Default, &held));
-            } else if let Some(previous) = a.previous.as_ref().filter(|_| !a.entry.is_retired()) {
+            } else if let Some(previous) = previous {
                 let label = t_args("azworkspace-revert-to", &[("version", Arg::from(previous.as_str()))]);
                 buttons.push(button(&label, &format!("workspace-revert-{key}"), apps::row_ref(app, key), apps::on_revert, ButtonType::Default, &held));
             }

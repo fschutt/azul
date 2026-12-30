@@ -342,8 +342,6 @@ kit-update-skip = Diese Version überspringen
 kit-update-failed = Das Update konnte nicht gestartet werden: { $reason }
 kit-update-no-manager = Azlin Workspace wurde nicht gefunden. Die App schließen und Azlin Workspace öffnen, um das Update abzuschließen.
 kit-update-banner-elsewhere = { $app } { $version } gibt es über Ihre Paketverwaltung.
-kit-update-came-back = { $app } { $version } ist auf diesem Computer nicht gestartet. { $back } ist wieder da.
-kit-update-came-back-hole = { $app } { $version } ist auf diesem Computer nicht gestartet. { $back } ist wieder da. { $back } hat eine bekannte Sicherheitslücke.
 
 ## Warum ein Update abgelehnt wird (update::engine)
 kit-update-refused-no-key = Diese Version kann keine Updates prüfen. Die App neu von azlin.io laden.
