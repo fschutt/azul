@@ -569,8 +569,12 @@ pub(super) fn stop(c: &Ctx<'_>, entry: &Place) -> Result<Vec<MemberId>, Refusal>
             let is_admin = signer.is_some_and(|signer| is_admin_class(signer.role));
             is_admin && signs_for_himself(c, signer.map(|signer| &signer.id))
         }
-        Op::DeviceRemove { .. }
-        | Op::MemberRole { .. }
+        // The devices are out already, and only the erasing of their files waits. Whoever has lost all of them says no with
+        // a way back in.
+        Op::DeviceRemove { .. } => {
+            with_a_device(c, asked_for_it, about) || with_his_way_back(c, waiting, about)
+        }
+        Op::MemberRole { .. }
         | Op::MemberSuspend { .. }
         | Op::MemberResume { .. }
         | Op::MemberRemove { .. }
@@ -580,12 +584,7 @@ pub(super) fn stop(c: &Ctx<'_>, entry: &Place) -> Result<Vec<MemberId>, Refusal>
         | Op::AdminQuorumSet { .. }
         | Op::EscrowOpen { .. }
         | Op::Delegate { .. }
-        | Op::PasskeysSet { .. } => {
-            let signer = c.signer_member();
-            signer.is_some_and(|signer| {
-                asked_for_it || is_admin_class(signer.role) || Some(signer.id) == about
-            })
-        }
+        | Op::PasskeysSet { .. } => with_a_device(c, asked_for_it, about),
         // They never wait. When one of them ever does, somebody has to say here who ends it.
         Op::Genesis { .. }
         | Op::MemberInvite { .. }
@@ -609,6 +608,68 @@ pub(super) fn stop(c: &Ctx<'_>, entry: &Place) -> Result<Vec<MemberId>, Refusal>
         Ok(Vec::new())
     } else {
         Err(c.no_role())
+    }
+}
+
+/// Whether a device signs, of the person who asked for it, of the one whom it is about, or of an owner or an admin.
+fn with_a_device(c: &Ctx<'_>, asked_for_it: bool, about: Option<MemberId>) -> bool {
+    c.signer_member().is_some_and(|signer| {
+        asked_for_it || is_admin_class(signer.role) || Some(signer.id) == about
+    })
+}
+
+/// Whether the person whom it is about signs with a way back in that stands as high as those who asked, or higher.
+///
+/// Example: two contacts take all of Anna's devices out and order them to erase their files. She has only her paper left,
+/// and it stands above the contacts. When a copy of that very paper gave the order, the paper still ends it: the devices
+/// stay out, and only the files stay with it.
+fn with_his_way_back(c: &Ctx<'_>, waiting: &Waiting, about: Option<MemberId>) -> bool {
+    match &c.who {
+        Who::Recovery { member, way } => {
+            let wins = who_wins(Standing::of_way(*way), waiting.standing());
+            Some(member.id) == about && matches!(wins, Wins::First | Wins::Neither)
+        }
+        Who::Member { .. } | Who::NewDevice { .. } | Who::Delegate(_) | Who::Payments => false,
+    }
+}
+
+/// Whether a stop bars the ways back in that signed the order which it ends: it comes from somebody who stands higher
+/// than they do, with everybody whom that takes.
+///
+/// Example: a thief has a copy of Anna's paper, takes her devices out and orders them to erase their files. One admin alone
+/// ends the erasing, and so does Anna. When Bob and Carl, both owners, sign the stop together, the paper is barred too.
+pub(super) fn bars(c: &Ctx<'_>) -> Bars {
+    let Op::Stop { entry } = c.op else {
+        return Bars::NoWay;
+    };
+    let Some(waiting) = c.state.waiting.get(&entry.seq) else {
+        return Bars::NoWay;
+    };
+    let about = whom_it_is_about(c.state, &waiting.order);
+    let Some(subject) = about.and_then(|id| c.state.member(&id)) else {
+        return Bars::NoWay;
+    };
+    let stands_higher = match (standing_of(&c.actor(), &subject.id), c.signer_member()) {
+        (Some(Standing::Above), Some(signer)) => {
+            has_the_role_above(signer, subject)
+                && stands_above(c, signer, subject).is_ok()
+                && quorum(c, QuorumClass::QuorumEnrollment).is_ok()
+        }
+        (Some(Standing::Above), None) | (None, _) => false,
+        (
+            Some(
+                mine @ (Standing::NobodySeen
+                | Standing::OneDevice
+                | Standing::TwoContacts
+                | Standing::PaperCode),
+            ),
+            _,
+        ) => who_wins(mine, waiting.standing()) == Wins::First,
+    };
+    if stands_higher {
+        Bars::TheWays
+    } else {
+        Bars::NoWay
     }
 }
 
