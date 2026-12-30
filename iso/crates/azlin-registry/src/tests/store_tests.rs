@@ -23,7 +23,7 @@ use crate::store::{
 };
 use crate::sync_rows::{ObjectAt, SyncRowKey};
 use crate::team_rows::TeamRowKey;
-use crate::testkit::{filler_signer, CountingRead, FaultyRead, Fixture, SeededRng};
+use crate::testkit::{filler_signer, from_map, CountingRead, FaultyRead, Fixture, SeededRng};
 use crate::{Change, MemRegistry, PageLimit, RegistryRead, StoreError};
 
 fn day(n: u64) -> DayStart {
@@ -539,6 +539,7 @@ fn busy_registry() -> (MemRegistry, Vec<AccountId>) {
             not_after: None,
             revoked_from: None,
         }],
+        from: from_map(5),
         ..AnchorSet::empty()
     }));
     changes.push(Change::PutVoters(
@@ -958,6 +959,19 @@ fn s9a_06_a_commit_that_cannot_be_made_writes_nothing() {
         .reg
         .commit(&[Change::PutDevice(row), Change::PutAnchors(too_many)]);
     assert_eq!(result, Err(StoreError::TooLarge("anchors")));
+    let of_no_map = AnchorSet {
+        operator: vec![KeyWindow {
+            public: filler_signer(1),
+            not_before: at(0),
+            not_after: None,
+            revoked_from: None,
+        }],
+        ..AnchorSet::empty()
+    };
+    assert_eq!(
+        fixture.reg.commit(&[Change::PutAnchors(of_no_map)]),
+        Err(StoreError::Corrupt("trusted keys without a map"))
+    );
     assert_eq!(
         registry_digest(&fixture.reg).unwrap(),
         before,

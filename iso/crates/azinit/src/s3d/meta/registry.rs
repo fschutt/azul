@@ -33,9 +33,10 @@ use azlin_registry::store::{
 use azlin_registry::sync_rows::{ObjectAt, ObjectFact, SyncRow, SyncRowKey};
 use azlin_registry::team_rows::{TeamRowKey, TeamRowOf};
 use azlin_registry::{
-    AccountRow, Change, DeviceRow, DeviceState, FamilyRow, GroupMemberKey, GroupMemberRow,
-    GroupPolicyRow, GroupRow, KeyEpochRow, LogLine, LogSeq, MemberRow, PageLimit, RegistryRead,
-    RegistryStore, RevocationRow, RevocationSubject, StoreError, VoterSet, GROUPS_OF_MEMBER_MAX,
+    anchors_fit, AccountRow, Change, DeviceRow, DeviceState, FamilyRow, GroupMemberKey,
+    GroupMemberRow, GroupPolicyRow, GroupRow, KeyEpochRow, LogLine, LogSeq, MemberRow, PageLimit,
+    RegistryRead, RegistryStore, RevocationRow, RevocationSubject, StoreError, VoterSet,
+    GROUPS_OF_MEMBER_MAX,
 };
 use azlin_seams::ByteCount;
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
@@ -558,7 +559,7 @@ impl<'a> SqlRegistry<'a> {
 /// type does not enforce.
 fn fits(change: &Change) -> Result<(), StoreError> {
     match change {
-        Change::PutAnchors(anchors) => anchors.check().map_err(|_| StoreError::TooLarge("anchors")),
+        Change::PutAnchors(anchors) => anchors_fit(anchors),
         Change::PutKeyEpoch(row) if row.sealed.len() > KEY_SEALED_MAX => {
             Err(StoreError::TooLarge("key epoch sealed blobs"))
         }

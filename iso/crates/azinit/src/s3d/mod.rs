@@ -2464,14 +2464,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     .map_err(|e| meta::sm::open_error(&meta_dir, e))?;
     // every applied entry reaches the object cache, so a changed name gives its blocks back
     let sm = sm.with_cache(cache.clone()).with_pins(key_pins.clone());
-    let keys = keyholder::Keys::new(
-        &cfg.seed,
-        me,
-        home.dir(),
-        key_pins,
-        maps,
-        sm.clone(),
-    );
+    let keys = keyholder::Keys::new(&cfg.seed, me, home.dir(), key_pins, maps, sm.clone());
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");
     }

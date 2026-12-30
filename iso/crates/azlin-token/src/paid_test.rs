@@ -80,7 +80,9 @@ fn type_in(svc: &Service<Sqlite>, account: &str, code: &str) -> Result<(i64, Str
 }
 
 fn versions_owed(svc: &Service<Sqlite>) -> Vec<(String, u64)> {
-    let drafts = ready(owed(svc, &plans(), 100, now())).expect("the list");
+    let drafts = ready(owed(svc, &plans(), None, 100, now()))
+        .expect("the list")
+        .drafts;
     drafts
         .iter()
         .map(|draft| (draft.account.to_string(), draft.version))
@@ -216,7 +218,7 @@ fn a_row_that_this_server_did_not_write_gives_no_storage() {
     ] {
         db.exec("create table kept as select * from paid_accounts");
         db.exec(&format!("update paid_accounts set {change}"));
-        let list = ready(owed(&svc, &plans(), 100, now()));
+        let list = ready(owed(&svc, &plans(), None, 100, now()));
         assert_eq!(list.expect_err(change).status, 500, "{change}");
         db.exec("delete from paid_accounts");
         db.exec("insert into paid_accounts select * from kept");
@@ -246,8 +248,11 @@ fn what_the_storage_has_is_not_brought_again() {
     let both = [(ANNA.to_string(), 1), (BERT.to_string(), 1)];
     assert_eq!(versions_owed(&svc), both);
     // nobody brought them: the next list has the same content
-    let first = ready(owed(&svc, &plans(), 100, now())).unwrap();
-    assert_eq!(ready(owed(&svc, &plans(), 100, now())).unwrap(), first);
+    let first = ready(owed(&svc, &plans(), None, 100, now())).unwrap();
+    assert_eq!(
+        ready(owed(&svc, &plans(), None, 100, now())).unwrap(),
+        first
+    );
 
     let anna: AccountId = ANNA.parse().unwrap();
     let has = |version| ready(delivered(&svc, &plans(), &anna, version, now()));
@@ -297,4 +302,22 @@ fn a_new_seal_key_seals_the_accounts_again() {
     ready(reseal(&svc.db, &svc.db, &held, &next)).expect("it answers");
     let mac = db.column("select mac from paid_accounts")[0].clone();
     assert!(mac.unwrap().starts_with("g1:"));
+}
+
+/// Anna's app brings the entitlement itself, in the second in which she paid.
+#[test]
+fn whoever_paid_gets_the_entitlement_at_once() {
+    let (svc, db) = sqlite_service();
+    let account: AccountId = ANNA.parse().unwrap();
+    let mine = || ready(owed_to(&svc, &plans(), &account, now())).unwrap();
+    assert_eq!(mine(), None, "nobody paid yet");
+    show(&svc, ANNA, &period_token(&db)).unwrap();
+    let first = mine().expect("an entitlement");
+    assert_eq!(first.version, 1);
+    assert_eq!(mine(), Some(first.clone()), "asked again, the same one");
+    let all = ready(owed(&svc, &plans(), None, 10, now())).unwrap().drafts;
+    assert_eq!(all, [first], "and the timer brings the same one");
+    let has = Delivered::Has { version: 1 };
+    ready(delivered(&svc, &plans(), &account, has, now())).unwrap();
+    assert_eq!(mine(), None, "the storage has it");
 }

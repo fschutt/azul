@@ -29,7 +29,7 @@
 //! names and (under `testkit`) its one-field mutations; `registry_tables!` the tables of section 5.3
 //! with their columns; `closed_enum!` a closed set of words with tags.
 
-use azlin_keys::{Epoch, Span, UnixTime};
+use azlin_keys::{ChainSeq, Epoch, Span, UnixTime};
 use azlin_regbase::{
     strong_columns_len_max, AccountId, AccountKind, AccountRole, AnchorSet, AnchorsFrom,
     ClientVersion, CredentialNonce, DayStart, DeviceId, FamilyId, Features, Generation, GroupId,
@@ -370,6 +370,7 @@ canon_counter!(LogIndex, u64);
 canon_counter!(KeyEpoch, u32);
 canon_counter!(Generation, u32);
 canon_counter!(PolicyEpoch, u32);
+canon_counter!(ChainSeq, u64);
 canon_counter!(RegionId, u16);
 
 impl Canon for Epoch {
