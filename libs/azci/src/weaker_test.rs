@@ -23,7 +23,7 @@ fn the_address_of_a_store_is_not_shown() {
 fn the_settings_of_the_file_count_too() {
     let settings = Settings { jobs_engine_lock: Some(engine_lock::Setting::Off), cache_peer_trust: Some("owner".to_string()), ..Settings::default() };
     let said = lines(&|_| None, &settings);
-    assert!(said.len() == 2 && said[0].contains("engine_lock") && said[1].contains("peer_trust"), "{said:?}");
+    assert!(said.len() == 2 && said[0].contains("engine_lock") && said[0].contains("the engine") && said[0].contains("copying of their files") && said[1].contains("peer_trust"), "{said:?}");
 }
 
 /// Not a name that azci does not read any more.

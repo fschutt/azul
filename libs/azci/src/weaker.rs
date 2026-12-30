@@ -54,7 +54,7 @@ pub fn lines(variable: &dyn Fn(&str) -> Option<String>, settings: &Settings) -> 
         })
         .collect();
     if settings.jobs_engine_lock == Some(engine_lock::Setting::Off) {
-        lines.push("engine_lock = \"off\" in ci.toml: the engine of the WASM jobs runs without its lock".to_string());
+        lines.push("engine_lock = \"off\" in ci.toml: the engine of the WASM jobs and the copying of their files run without a lock".to_string());
     }
     if settings.cache_peer_trust.is_some() {
         lines.push("peer_trust = \"owner\" in ci.toml: what the machines in AZCI_CACHE_PEERS compiled is taken without a signature, until a signed list is there".to_string());
