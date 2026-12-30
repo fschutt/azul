@@ -24,7 +24,7 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_group_sheets::said,
-    ws_look::{self, button, controls, grey_dot, heading, idle_button, line_row, muted, plain, primary, say},
+    ws_look::{self, button, controls, danger, grey_dot, heading, idle_button, line_row, muted, plain, primary, say},
     ws_runners_ui::switch,
     ws_upgrade::{act, Step, UpAct, UpUi, COPIES},
 };
@@ -64,6 +64,7 @@ fn body(ws: &Ws, app: &RefAny) -> Dom {
         Step::Looking => children.push(muted(&t("azworkspace-upgrade-looking")).with_id("workspace-upgrade-looking")),
         Step::Listed => children.extend(listed(app, up)),
         Step::Confirm => children.extend(confirm(app, ws, up)),
+        Step::MayDelete => children.extend(may_delete(app)),
         Step::Running => children.extend(running(app, up)),
         Step::Ended => children.extend(ended(app, up)),
         Step::Failed(words) => children.extend(failed(app, words)),
@@ -83,7 +84,11 @@ fn close(app: &RefAny, label: &str) -> Dom {
 fn listed(app: &RefAny, up: &UpUi) -> Vec<Dom> {
     let mut out = vec![plain(&t("azworkspace-upgrade-list-lead"))];
     for row in crate::ws_upgrade::rows(up) {
-        out.push(line_row(&format!("workspace-upgrade-row-{}", row.id), row.level, "", &say(&row.words), Vec::new()));
+        let end = match row.id {
+            "old-data" => vec![button(app, "azworkspace-groups-delete", "workspace-upgrade-delete-old", act(UpAct::AskDelete))],
+            _ => Vec::new(),
+        };
+        out.push(line_row(&format!("workspace-upgrade-row-{}", row.id), row.level, "", &say(&row.words), end));
     }
     let mut buttons = Vec::new();
     if crate::ws_upgrade::can_start(up) {
@@ -135,6 +140,17 @@ fn confirm(app: &RefAny, ws: &Ws, up: &UpUi) -> Vec<Dom> {
     };
     out.push(controls(vec![button(app, "azworkspace-upgrade-cancel", "workspace-upgrade-cancel", act(UpAct::BackToList)), go]));
     out
+}
+
+/// The question before the data of earlier upgrades go.
+fn may_delete(app: &RefAny) -> Vec<Dom> {
+    vec![
+        plain(&t("azworkspace-upgrade-may-delete")),
+        controls(vec![
+            button(app, "azworkspace-upgrade-cancel", "workspace-upgrade-cancel", act(UpAct::BackToList)),
+            danger(app, "azworkspace-groups-delete", "workspace-upgrade-delete-old-yes", act(UpAct::Delete)),
+        ]),
+    ]
 }
 
 /// The page of the release notes of the new version, when it is a page on GitHub.

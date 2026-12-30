@@ -121,6 +121,7 @@ fn a_new_mail_server_gets_everything_and_the_second_order_changes_nothing() {
                 keys: vec![PublicKey { selector: "v1-rsa".into(), kind: KeyKind::Rsa, key: "QUJD".to_string() }],
             }]),
             upgrade: Upgrade::None,
+            old_data: Seen::Known(0),
         }
     );
     assert_eq!(world.mode.get(), Mode::Service);

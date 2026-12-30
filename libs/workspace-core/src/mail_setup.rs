@@ -511,6 +511,16 @@ impl MailServer<'_> {
         Ok(())
     }
 
+    /// Deletes the data that upgrades left on the server.
+    ///
+    /// # Errors
+    ///
+    /// The words of the connection, or why they are not all gone.
+    pub fn delete_old_data(&self) -> Outcome<()> {
+        let Done::OldDataDeleted = self.orders.mail(Order::DeleteOldData, &[])? else { return Err(unreadable()) };
+        Ok(())
+    }
+
     /// The mail server gets a certificate by itself from now on. Call it when the names of the domain lead to the server, because the authority checks that.
     ///
     /// # Errors

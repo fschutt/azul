@@ -21,4 +21,5 @@ fn an_order_with_a_hostile_name_does_not_read() {
 fn an_admin_brings_no_program() {
     let bring = Order::Bring { version: Version { major: 1, minor: 4, patch: 0 }, sha384: Digest::of(b"archive"), bytes: 7 };
     assert_eq!((bring.least(), Order::ShowAdministrator.least(), Order::Restart.least()), (Role::Owner, Role::Owner, Role::Admin));
+    assert_eq!((Order::DeleteOldData.least(), Order::DeleteOldData.does()), (Role::Owner, Does::Changes));
 }

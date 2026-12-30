@@ -347,6 +347,31 @@ fn a_new_look_finds_the_upgrade_and_watches_it_to_its_end() {
     assert_eq!(changes(&door), ["mail-upgrade"], "watching starts nothing");
 }
 
+/// Nothing is deleted before the yes, and the sheet shows the server as it is afterwards.
+#[test]
+fn the_data_of_an_earlier_upgrade_go_after_a_yes() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, door, id) = window(Newer::Good);
+    open(&mut ws, &id);
+    assert!(rows(&ws.upgrade).iter().all(|row| row.id != "old-data"));
+    press(&mut ws, act(UpAct::AskDelete));
+    assert_eq!(ws.upgrade.step, Step::Listed, "there is nothing to delete");
+
+    upgrade_through(&mut ws, &id);
+    open(&mut ws, &id);
+    let drawn = |ws: &Ws| crate::ws_upgrade_sheets::sheet(ws, &RefAny::new(()), &UpSheet::Run).1;
+    has(&drawn(&ws), &["workspace-upgrade-row-old-data", "workspace-upgrade-delete-old"]);
+    press(&mut ws, act(UpAct::Delete));
+    press(&mut ws, act(UpAct::AskDelete));
+    has(&drawn(&ws), &["workspace-upgrade-delete-old-yes", "workspace-upgrade-cancel"]);
+    assert_eq!(changes(&door), ["mail-upgrade"], "nobody said yes yet");
+    press(&mut ws, act(UpAct::Delete));
+    assert_eq!(changes(&door), ["mail-upgrade", "mail-delete-old-data"]);
+    assert_eq!(ws.upgrade.step, Step::Listed);
+    has_not(&drawn(&ws), &["workspace-upgrade-row-old-data"]);
+    assert_eq!(ws.workspace.server(&id).unwrap().history[0].words.key, "azworkspace-upgrade-old-data-gone");
+}
+
 #[test]
 fn a_look_that_still_gets_no_answer_keeps_the_card_as_it_is() {
     let (mut ws, _door, id) = window(Newer::Unwatched(no_answer()));

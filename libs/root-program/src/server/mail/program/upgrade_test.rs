@@ -10,7 +10,7 @@ use super::{
     *,
 };
 use crate::{
-    mail::program::{Done as ProgramDone, Order as ProgramOrder},
+    mail::program::{Done as ProgramDone, Order as ProgramOrder, Stand},
     server::bed::Bed,
 };
 
@@ -93,6 +93,46 @@ fn a_better_version_takes_the_place_of_the_old_one() {
     assert!(bed.has(&format!("{}/data/kept", copy.as_str())) && copy.as_str().starts_with(FOLDER));
     assert_eq!(fs::metadata(bed.owned.bed.at(FOLDER)).unwrap().mode() & 0o777, 0o700);
     assert_eq!(own(&bed, ProgramOrder::Restart), did(ProgramDone::Restarted));
+}
+
+/// Each upgrade leaves the data of before. Without this order the disk fills up, and the next one is refused for lack of room.
+#[test]
+fn old_data_are_counted_and_deleted_and_nothing_else_is() {
+    for (name, newer) in [("copy", Newer::Good), ("went-back", Newer::Silent)] {
+        let (bed, world) = begun(&format!("mail-old-data-{name}"), newer);
+        assert_eq!(look(&bed).old_data, Seen::NotKnown, "the copy is the way back now");
+        assert_eq!(own(&bed, ProgramOrder::DeleteOldData), no(ProgramNo::Upgrading));
+        let folder = match to_the_end(&bed, &world) {
+            Upgrade::Done { copy, .. } => copy,
+            Upgrade::WentBack { data: Data::FromTheCopy { new }, .. } => new,
+            other => panic!("{other:?}"),
+        };
+        // what a person put there, and a link with a name of ours
+        let kept = [format!("{FOLDER}/1.3.0-saved/letter"), "/srv/other/letter".to_string()];
+        for file in &kept {
+            let file = bed.owned.bed.at(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "a").unwrap();
+        }
+        std::os::unix::fs::symlink(bed.owned.bed.at("/srv/other"), bed.owned.bed.at(FOLDER).join("1.3.0-1790000000")).unwrap();
+
+        let stand = look(&bed);
+        assert_eq!(stand.old_data, Seen::Known(world.size.get() * 1024), "{name}: one folder");
+        assert_eq!(own(&bed, ProgramOrder::DeleteOldData), did(ProgramDone::OldDataDeleted));
+        assert!(!bed.has(folder.as_str()) && kept.iter().all(|file| bed.has(file)));
+        assert_eq!(look(&bed), Stand { old_data: Seen::Known(0), ..stand }, "the mail server goes on");
+        assert_eq!(own(&bed, ProgramOrder::DeleteOldData), did(ProgramDone::OldDataDeleted), "twice is no error");
+    }
+}
+
+#[test]
+fn only_names_that_an_upgrade_gives_are_old_data() {
+    for name in ["copying", "1.3.0-1790000000", "1.4.0-1790000000-went-back"] {
+        assert!(is_old(name), "{name}");
+    }
+    for name in ["upgrade", "upgrade-ended", "1.3.0", "1.3.0-", "1.3.0--went-back", "1.3-1790000000", "1.3.0-1790000000-old", "1.3.0-1790000000-went-back-went-back", "copying-1"] {
+        assert!(!is_old(name), "{name}");
+    }
 }
 
 #[test]

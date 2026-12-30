@@ -27,7 +27,7 @@ impl OwnedServer<'_> {
         let limit = if file.is_empty() { self.limit } else { self.limit.max(FILE_TIME) };
         let domain = match &order {
             Order::Look { domain, .. } | Order::SetUp { domain, .. } | Order::GetCertificate { domain, .. } => domain.to_string(),
-            Order::LookAtMachine | Order::Bring { .. } | Order::Upgrade { .. } | Order::Restart | Order::ShowAdministrator | Order::TakeAway => String::new(),
+            Order::LookAtMachine | Order::Bring { .. } | Order::Upgrade { .. } | Order::Restart | Order::DeleteOldData | Order::ShowAdministrator | Order::TakeAway => String::new(),
         };
         let server = OwnedServer { limit, ..*self };
         let sent = server.with(|sender| sender.own(known, azlin_root::Order::Mail(MailOrder::Program(order)), file, rng));

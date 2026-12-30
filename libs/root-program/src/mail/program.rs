@@ -49,6 +49,8 @@ pub enum Order {
     /// something is wrong with it.
     GetCertificate { domain: DnsName, contact: Address },
     Restart,
+    /// Deletes what upgrades left on the disk ([`Stand::old_data`]). It cannot be taken back.
+    DeleteOldData,
     /// The name and the password of the administrator of the mail server.
     ShowAdministrator,
     /// Stops the mail server, also at the next start of the machine. The mail and the settings stay on the disk, and [`Order::SetUp`] brings it back.
@@ -68,6 +70,7 @@ pub enum Done {
     /// It asks for the certificate by itself. That takes a moment, and [`Order::Look`] shows when it is there.
     CertificateAsked,
     Restarted,
+    OldDataDeleted,
     Administrator {
         user: String,
         #[serde(with = "azlin_orders::secret")]
@@ -121,6 +124,9 @@ pub struct Stand {
     pub certificate: Seen<Certificate>,
     pub domains: Seen<Vec<Domain>>,
     pub upgrade: Upgrade,
+    /// The bytes that upgrades left on the disk: the data as they were before, and those of a version that went again. No mail server uses them.
+    /// [`Seen::NotKnown`] while an upgrade works.
+    pub old_data: Seen<u64>,
 }
 
 /// The last upgrade of the mail server.
@@ -380,6 +386,7 @@ impl Order {
             Order::Upgrade { .. } => "mail-upgrade",
             Order::GetCertificate { .. } => "mail-get-certificate",
             Order::Restart => "mail-restart",
+            Order::DeleteOldData => "mail-delete-old-data",
             Order::ShowAdministrator => "mail-show-administrator",
             Order::TakeAway => "mail-take-away",
         }
@@ -389,9 +396,13 @@ impl Order {
     pub fn does(&self) -> Does {
         match self {
             Order::LookAtMachine | Order::Look { .. } | Order::ShowAdministrator => Does::Looks,
-            Order::Bring { .. } | Order::SetUp { .. } | Order::Upgrade { .. } | Order::GetCertificate { .. } | Order::Restart | Order::TakeAway => {
-                Does::Changes
-            }
+            Order::Bring { .. }
+            | Order::SetUp { .. }
+            | Order::Upgrade { .. }
+            | Order::GetCertificate { .. }
+            | Order::Restart
+            | Order::DeleteOldData
+            | Order::TakeAway => Does::Changes,
         }
     }
 
@@ -404,6 +415,8 @@ impl Order {
             Order::Bring { .. } => Role::Owner,
             // the files, the service and the settings are in this program. An order fills in names and picks a version that an owner brought
             Order::SetUp { .. } | Order::Upgrade { .. } | Order::Restart | Order::TakeAway => Role::Admin,
+            // there may be no other copy of the mail
+            Order::DeleteOldData => Role::Owner,
             // names of the workspace, and an authority that this program names
             Order::GetCertificate { .. } => Role::Admin,
             // whoever has it can do everything in the mail server, also without this program
@@ -421,6 +434,7 @@ impl Order {
             | Order::Upgrade { .. }
             | Order::GetCertificate { .. }
             | Order::Restart
+            | Order::DeleteOldData
             | Order::ShowAdministrator
             | Order::TakeAway => Attached::Nothing,
         }

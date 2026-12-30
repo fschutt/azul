@@ -180,6 +180,7 @@ fn look(here: Here<'_>, domain: &DnsName, host: &DnsName) -> Stand {
         certificate: Seen::NotKnown,
         domains: Seen::NotKnown,
         upgrade: upgrade::stands(here.place),
+        old_data: upgrade::old_data(here.system, here.place),
     };
     if let Ok(settings) = settings::read(here.server, here.place) {
         stand.answers = Answers::Yes;
@@ -367,7 +368,7 @@ fn take_away(here: Here<'_>) -> Carried<Done, No> {
 pub(super) fn rights(order: &Order) -> &'static [Right] {
     match order {
         Order::LookAtMachine | Order::Bring { .. } | Order::TakeAway => &[],
-        Order::Look { .. } | Order::GetCertificate { .. } | Order::Restart | Order::ShowAdministrator => &[Right::Files],
+        Order::Look { .. } | Order::GetCertificate { .. } | Order::Restart | Order::DeleteOldData | Order::ShowAdministrator => &[Right::Files],
         // to read the rules of the kernel one has to be allowed to change them. The data of the mail server are its own
         Order::SetUp { .. } | Order::Upgrade { .. } => &[Right::Files, Right::Network],
     }
@@ -402,6 +403,11 @@ pub(super) fn carry_out(order: Order, here: Here<'_>, file: &FileOf, rng: &mut d
                 Err(why) => Carried::Stopped { why, left: Left::NotKnown },
             },
             Err(no) => Carried::No(no),
+        },
+        Order::DeleteOldData => match upgrade::delete_old_data(place) {
+            Ok(()) => done(ProgramDone::OldDataDeleted),
+            // some of them may be gone, and the order can be given again
+            Err(why) => Carried::Stopped { why, left: Left::Changed },
         },
         Order::ShowAdministrator => match super::administrator(place) {
             Ok((user, password)) => done(ProgramDone::Administrator { user, password }),

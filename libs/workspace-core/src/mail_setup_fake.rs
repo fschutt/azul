@@ -74,6 +74,7 @@ impl SampleMail {
             certificate: Seen::NotKnown,
             domains: Seen::NotKnown,
             upgrade: Upgrade::None,
+            old_data: Seen::Known(0),
         })
     }
 
@@ -91,6 +92,7 @@ impl SampleMail {
             certificate: Seen::Known(Certificate::Authority { ends: "2099-01-01T00:00:00Z".into() }),
             domains: Seen::Known(vec![Domain { name: domain.into(), keys: keys() }]),
             upgrade: Upgrade::None,
+            old_data: Seen::Known(0),
         })
     }
 
@@ -167,7 +169,7 @@ impl SampleMail {
                 let SampleMail(new) = SampleMail::running(*version, &domain.to_string());
                 let new = new.into_inner().unwrap_or_else(PoisonError::into_inner).stand;
                 let certificate = if stand.program == Program::None { Seen::Known(Certificate::Own) } else { stand.certificate.clone() };
-                *stand = Stand { brought: stand.brought.clone(), upgrade: stand.upgrade.clone(), certificate, ..new };
+                *stand = Stand { brought: stand.brought.clone(), upgrade: stand.upgrade.clone(), old_data: stand.old_data, certificate, ..new };
                 Done::SetUp(stand.clone())
             }
             Order::Upgrade { to } => match (stand.program, &stand.brought) {
@@ -189,6 +191,10 @@ impl SampleMail {
             Order::Restart => {
                 (stand.runs, stand.answers, stand.ports) = (Seen::Known(Runs::Yes), Answers::Yes, Seen::Known(ports()));
                 Done::Restarted
+            }
+            Order::DeleteOldData => {
+                stand.old_data = Seen::Known(0);
+                Done::OldDataDeleted
             }
             Order::ShowAdministrator => Done::Administrator { user: "admin".to_string(), password: SecretText::new("sample".to_string()) },
             Order::TakeAway => {
@@ -212,10 +218,12 @@ fn goes_on(stand: &mut Stand, newer: &Newer) {
         (Step::Tests, Newer::Worse(_)) => works(Step::GoesBack, BTreeSet::new()),
         (Step::Opens, _) => {
             runs_again(stand, to);
+            stand.old_data = Seen::Known(3 * GIB);
             Upgrade::Done { from, to, copy: format!("/var/lib/azlin-root/mail/{from}-1800000000").into() }
         }
         (Step::GoesBack, newer) => {
             runs_again(stand, from);
+            stand.old_data = Seen::Known(3 * GIB);
             let why = match newer {
                 Newer::Good | Newer::Unwatched(_) => BTreeSet::new(),
                 Newer::Worse(why) => why.clone(),

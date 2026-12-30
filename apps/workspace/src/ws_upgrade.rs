@@ -57,6 +57,8 @@ pub(crate) enum Step {
     Listed,
     /// What changes is shown; one button starts the work.
     Confirm,
+    /// Whether the data of earlier upgrades may be deleted.
+    MayDelete,
     /// The server is at it.
     Running,
     /// The work ended (the way it ended is in [`UpUi::finish`]).
@@ -75,6 +77,7 @@ impl Step {
             Step::Looking => "looking",
             Step::Listed => "listed",
             Step::Confirm => "confirm",
+            Step::MayDelete => "may-delete",
             Step::Running => "running",
             Step::Ended => "ended",
             Step::Failed(_) => "failed",
@@ -126,7 +129,11 @@ pub(crate) enum UpAct {
     Tick,
     /// The one button that starts the work.
     Go,
-    /// From the step that says what changes back to the list.
+    /// "Delete" beside the data of earlier upgrades: the sheet asks first.
+    AskDelete,
+    /// The yes to it.
+    Delete,
+    /// From a step that asks back to the list.
     BackToList,
     /// The sheet shuts.
     Close,
@@ -195,8 +202,17 @@ pub(crate) fn rows(up: &UpUi) -> Vec<Row> {
         }
         Upgrade::NotKnown => out.push(row("last", Level::Fail, Words::new("azworkspace-upgrade-marker-unreadable"))),
     }
+    out.extend(old_data(stand).map(|bytes| row("old-data", Level::Ok, Words::new("azworkspace-upgrade-row-old-data").arg("size", azlin_sdt::limits::bytes_text(bytes)))));
     out.push(row("backup", Level::Ok, Words::new("azworkspace-upgrade-row-backup").arg("path", COPIES)));
     out
+}
+
+/// How much earlier upgrades left on the server. `None`: nothing, or the server does not say.
+fn old_data(stand: &Stand) -> Option<u64> {
+    match stand.old_data {
+        Seen::Known(bytes) if bytes > 0 => Some(bytes),
+        Seen::Known(_) | Seen::NotKnown => None,
+    }
 }
 
 /// The upgrade can start: nothing on the list is red.
@@ -232,6 +248,8 @@ pub(crate) enum Job {
     Run(Of, Version),
     /// Watches an upgrade that the server is at.
     Watch(Of),
+    /// Deletes the data of earlier upgrades and looks again.
+    Delete(Of),
 }
 
 impl Job {
@@ -239,7 +257,7 @@ impl Job {
     pub(crate) const fn kind(&self) -> Kind {
         match self {
             Job::Look(_) | Job::Watch(_) => Kind::Looks,
-            Job::Run(..) => Kind::Changes,
+            Job::Run(..) | Job::Delete(_) => Kind::Changes,
         }
     }
 }
@@ -248,6 +266,8 @@ impl Job {
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
     Looked { server: String, result: Outcome<Box<Stand>> },
+    /// The data of earlier upgrades are deleted, and how the server stands now.
+    Deleted { server: String, result: Outcome<Outcome<Box<Stand>>> },
     /// A step began, ended or failed (sent while the job still runs).
     Step { server: String, step: UpStep, mark: Mark },
     /// The work ended, with the steps as they went.
@@ -269,6 +289,11 @@ pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> 
             let result = ws_jobs::with_mail(&of.services, &of.way, &of.domain, limits, |mail| mail.look()).map(Box::new);
             of.way.tell(emit);
             return Answer::Looked { server: of.server, result };
+        }
+        Job::Delete(of) => {
+            let result = ws_jobs::with_mail(&of.services, &of.way, &of.domain, limits, |mail| mail.delete_old_data().map(|()| mail.look().map(Box::new)));
+            of.way.tell(emit);
+            return Answer::Deleted { server: of.server, result };
         }
         Job::Run(of, to) => (of, Some(to)),
         Job::Watch(of) => (of, None),
@@ -325,6 +350,17 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 Err(words) => ws.upgrade.step = Step::Failed(words),
             }
             Next::default()
+        }
+        Answer::Deleted { server, result } => {
+            // it is a line of the server also when the sheet is gone
+            let now = azul_appkit::update::unix_now();
+            let (went, words) = match &result {
+                Ok(_) => (Went::Well, Words::new("azworkspace-upgrade-old-data-gone")),
+                Err(words) => (Went::Wrong, words.clone()),
+            };
+            ws.workspace.note_done(&server, now, went, words);
+            let next = apply(ws, Answer::Looked { server, result: result.and_then(|stand| stand) });
+            Next { save: true, ..next }
         }
         Answer::Step { server, step, mark } => {
             if ws.upgrade.server == server && ws.upgrade.step == Step::Running {
@@ -398,8 +434,24 @@ pub(crate) fn reduce(ws: &mut Ws, act: UpAct, out: &mut Vec<Effect>) {
             }
         }
         UpAct::Go => go(ws, out),
+        UpAct::AskDelete => {
+            if ws.upgrade.step == Step::Listed && ws.upgrade.stand.as_ref().and_then(old_data).is_some() {
+                ws.upgrade.step = Step::MayDelete;
+            }
+        }
+        UpAct::Delete => {
+            if ws.upgrade.step != Step::MayDelete {
+                return;
+            }
+            let Some(of) = Of::new(ws, &ws.upgrade.server) else {
+                ws.notice = Some(Words::new("azworkspace-upgrade-no-key"));
+                return;
+            };
+            ws.upgrade.step = Step::Looking;
+            work(ws, "azworkspace-upgrade-busy-delete", WsJob::Upgrade(Box::new(Job::Delete(of))), out);
+        }
         UpAct::BackToList => {
-            if ws.upgrade.step == Step::Confirm {
+            if matches!(ws.upgrade.step, Step::Confirm | Step::MayDelete) {
                 ws.upgrade.step = Step::Listed;
             }
         }

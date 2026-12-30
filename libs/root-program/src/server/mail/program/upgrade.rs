@@ -63,6 +63,8 @@ const FOLDER: &str = "/var/lib/azlin-root/mail";
 const PLAN: &str = "/var/lib/azlin-root/mail/upgrade";
 /// What became of the last one.
 const ENDED: &str = "/var/lib/azlin-root/mail/upgrade-ended";
+/// The end of the name of data that a new version left when it went again.
+const WENT_BACK: &str = "-went-back";
 /// A copy that is not whole yet.
 const COPYING: &str = "/var/lib/azlin-root/mail/copying";
 const WORKER: &str = "azlin-mail-upgrade.service";
@@ -180,6 +182,53 @@ pub(super) fn stands(place: &Place) -> Upgrade {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// what is left of the ones before
+
+/// Whether this is a name of [`Plan::copy`], [`Plan::left`] or [`COPYING`]: `1.3.0-1790000000`, `1.4.0-1790000000-went-back`, `copying`.
+fn is_old(name: &str) -> bool {
+    let folder = name.strip_suffix(WENT_BACK).unwrap_or(name);
+    let of_a_version = |(version, began): (&str, &str)| Version::try_from(version).is_ok() && !began.is_empty() && began.bytes().all(|byte| byte.is_ascii_digit());
+    Path::new(COPYING).file_name().is_some_and(|copying| copying == name) || folder.split_once('-').is_some_and(of_a_version)
+}
+
+/// The folders with data that no mail server uses. They are that only while no upgrade works.
+fn old_folders(place: &Place) -> Result<Vec<String>, No> {
+    may_change(place).map_err(No::Program)?;
+    let failed = |_: io::Error| No::NotWritten;
+    let entries = match fs::read_dir(place.at(Path::new(FOLDER))) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(failed(error)),
+    };
+    let mut folders = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(failed)?;
+        // the type of the entry itself: what a link names is none of ours
+        if let (Some(name), true) = (entry.file_name().to_str(), entry.file_type().map_err(failed)?.is_dir()) {
+            if is_old(name) {
+                folders.push(format!("{FOLDER}/{name}"));
+            }
+        }
+    }
+    Ok(folders)
+}
+
+/// How much [`delete_old_data`] would delete.
+pub(super) fn old_data(system: &dyn System, place: &Place) -> Seen<u64> {
+    let Ok(folders) = old_folders(place) else { return Seen::NotKnown };
+    folders.iter().try_fold(0_u64, |sum, folder| sum.checked_add(size(system, folder)?)).map_or(Seen::NotKnown, Seen::Known)
+}
+
+/// Deletes the data that upgrades left behind. An upgrade that works needs its copy for the way back, so then nothing is deleted.
+pub(super) fn delete_old_data(place: &Place) -> Result<(), No> {
+    for folder in old_folders(place)? {
+        // the mail server's account owns what is in there. This does not follow a link, and only root comes into the folder above
+        fs::remove_dir_all(place.at(Path::new(&folder))).map_err(|_| No::NotWritten)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // the order
 
 /// Whether the data can change places with a copy of them: they are a folder on the same disk as [`FOLDER`], and so is the one inside it.
@@ -193,9 +242,9 @@ fn can_change_places(place: &Place) -> bool {
     ours.is_some() && [files::DATA, inside.as_str()].iter().all(|path| disk_of(path) == ours)
 }
 
-/// The bytes that the data take.
-fn size(system: &dyn System) -> Option<u64> {
-    match system.run("du", &["-s", "-k", "--", files::DATA], "", TO_START) {
+/// The bytes that a folder takes.
+fn size(system: &dyn System, folder: &str) -> Option<u64> {
+    match system.run("du", &["-s", "-k", "--", folder], "", TO_START) {
         Answered::Well(printed) => printed.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024),
         Answered::Badly | Answered::NotThere | Answered::NoAnswer => None,
     }
@@ -232,7 +281,7 @@ fn ready(here: Here<'_>, to: Version) -> Result<(Version, Was), No> {
     if !can_change_places(place) {
         return Err(No::Program(ProgramNo::DataElsewhere));
     }
-    match (size(system), disk(system)) {
+    match (size(system, files::DATA), disk(system)) {
         // the copy, and the new version may need as much again while it changes the data
         (Some(size), Some((free, _))) if free >= size.saturating_mul(2).saturating_add(SPARE) => {}
         (Some(_), Some(_)) => return Err(No::Program(ProgramNo::NoRoom)),
@@ -296,7 +345,7 @@ impl Plan {
 
     /// Where the data of a new version go that was worse.
     fn left(&self) -> PathBuf {
-        Path::new(FOLDER).join(format!("{}-{}-went-back", self.to, self.began))
+        Path::new(FOLDER).join(format!("{}-{}{WENT_BACK}", self.to, self.began))
     }
 }
 
