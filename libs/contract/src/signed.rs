@@ -61,22 +61,25 @@ const fn program(domain: &'static str, structure: &'static str) -> SignedDomain 
 /// `azlin-key-v1` and `azlin-seeds-v1` are theirs.
 pub const SIGNED_DOMAINS: &[SignedDomain] = &[
     plan(
-        "azlin-entitlement-v2",
-        "entitlement v2 (5.11), signed by the payments key",
+        "azlin-entitlement-v3",
+        "entitlement v3 (5.11), signed by the payments key",
     ),
     plan("azlin-team-log-v1", "a team log entry (5.9)"),
-    plan("azlin-space-chain-v1", "a space chain entry (5.9)"),
+    plan(
+        "azlin-space-chain-v2",
+        "an entry of the list of the members of a space (5.9), with the place in the team log that its author had read",
+    ),
     plan(
         "azlin-sso-attest-v1",
         "an SSO attestation (5.11), signed by the identity service",
     ),
     plan(
-        "azlin-member-assert-v1",
+        "azlin-member-assert-v2",
         "a member assertion (5.11), signed by the metadata group",
     ),
     plan("azlin-audit-seg-v1", "an audit segment (5.14)"),
     plan(
-        "azlin-credential-v2",
+        "azlin-credential-v3",
         "a credential (5.11), signed by the metadata group's credential key",
     ),
     plan(
@@ -108,16 +111,20 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "a record of a log (5.13): a message, the word that a pack has a part of the log, or an order such as `object_delete`",
     ),
     proposed(
-        "azlin-refresh-v1",
+        "azlin-refresh-v2",
         "a device shows its key to renew its credential (2.4)",
     ),
     proposed(
-        "azlin-enroll-finish-v1",
+        "azlin-enroll-finish-v2",
         "a new device shows its keys to get its first credential (5.3)",
     ),
     proposed(
-        "azlin-app-refresh-v1",
+        "azlin-app-refresh-v2",
         "an app shows its key to renew its credential (5.3)",
+    ),
+    proposed(
+        "azlin-recovery-v1",
+        "somebody without a working device shows a way back into his account, the code on the paper or two contacts, over the exporter of the connection (5.5)",
     ),
     proposed(
         "azlin-hello-v1",
@@ -126,6 +133,18 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
     proposed(
         "azlin-app-hello-v1",
         "an app shows its key on a new connection, over the exporter of the connection (2.5)",
+    ),
+    proposed(
+        "azlin-shown-v1",
+        "the holder of a member assertion shows it to one receiver: a connection, a room or a service (5.11)",
+    ),
+    proposed(
+        "azlin-peer-v1",
+        "the address at which a device answers other devices of the same people directly, for at most an hour",
+    ),
+    proposed(
+        "azlin-drop-v1",
+        "a file that somebody puts into a file request which takes files from him only, in `request_upload`",
     ),
     proposed("azlin-map-v1", "the map of a cluster, signed by a map key"),
     proposed(
@@ -153,8 +172,8 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "an entry of the log of a space (5.13): the files, and who changed them",
     ),
     proposed(
-        "azlin-space-chain-v2",
-        "an entry of the list of the members of a space (5.9), with the place in the team log that its author had read",
+        "azlin-space-chain-v1",
+        "space-kit: an entry of the list of the members of a space",
     ),
     proposed(
         "azlin-team-head-v1",
