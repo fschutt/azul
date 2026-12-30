@@ -1,5 +1,5 @@
 use azlin_keys::SeededEntropy;
-use azlin_linkkit::testing::{Connection, Storage, DEVICE};
+use azlin_linkkit::testing::{self, Connection, Storage};
 
 use super::*;
 use crate::lib_test::{noise, Lab};
@@ -139,7 +139,7 @@ impl Page {
                     assert_eq!(unsafe { az_heard(self.guest, answer.as_ptr(), answer.len()) }, 0);
                 }
                 WORK => self.act(DO_WORK, &[]),
-                DEVICE => self.act(DO_DEVICE, DEVICE.as_bytes()),
+                DEVICE => self.act(DO_DEVICE, testing::DEVICE.as_bytes()),
                 other => {
                     assert_eq!(other, SHOW);
                     return serde_json::from_slice(at(&out, 0)).unwrap();
