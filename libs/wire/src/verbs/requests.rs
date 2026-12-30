@@ -201,6 +201,35 @@ header! {
     }
 }
 
+impl InboxListAnswer {
+    /// The place that the next question names, out of the body of this answer. Nothing when this was the last part.
+    ///
+    /// # Errors
+    ///
+    /// The files are not in order, one of them stood in a part before or belongs to another space or request than the question, or more is to come
+    /// after a part without any.
+    pub fn next(&self, asked: &InboxList, body: &Inbox) -> Result<Option<AfterDrop>, Bad> {
+        body.check()?;
+        let files = body.files.as_slice();
+        let is_asked = |file: &InboxFile| match asked.of {
+            InboxOf::Everything => true,
+            InboxOf::Space { space } => file.space == space,
+            InboxOf::Request { request } => file.request == request,
+        };
+        if !files.iter().all(is_asked) {
+            return Err(Bad::NotAllowed { field: "files" });
+        }
+        let after = match asked.after {
+            AfterDrop::Start => None,
+            AfterDrop::Drop { request, drop } => Some((request, drop)),
+        };
+        let next = self
+            .rest
+            .next(files.iter().map(InboxFile::place), after, "files")?;
+        Ok(next.map(|(request, drop)| AfterDrop::Drop { request, drop }))
+    }
+}
+
 header! {
     /// One file that came in.
     InboxFile {
@@ -219,10 +248,28 @@ header! {
     }
 }
 
+impl InboxFile {
+    /// Where the file stands in the list.
+    const fn place(&self) -> (RequestId, DropId) {
+        (self.request, self.drop)
+    }
+}
+
 header! {
-    /// The body of the answer to `inbox_list`.
+    /// The body of the answer to `inbox_list`, in the order of the requests and of the ids of the files.
     Inbox {
         1 must files: List<InboxFile, 0, INBOX_MOST>,
+    }
+}
+
+impl Body for Inbox {
+    fn check(&self) -> Result<(), Bad> {
+        let files = self.files.as_slice();
+        if files.is_sorted_by(|one, next| one.place() < next.place()) {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "files" })
+        }
     }
 }
 
@@ -232,6 +279,17 @@ impl Ask for InboxList {
 
     fn right(&self) -> Right {
         Right::Change
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        match (self.of, self.after) {
+            (InboxOf::Request { request: of }, AfterDrop::Drop { request, .. })
+                if of != request =>
+            {
+                Err(Bad::NotAllowed { field: "after" })
+            }
+            (InboxOf::Everything | InboxOf::Space { .. } | InboxOf::Request { .. }, _) => Ok(()),
+        }
     }
 }
 
