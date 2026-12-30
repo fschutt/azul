@@ -74,7 +74,8 @@ pub enum Does {
     /// They are in the cluster again.
     Unarchive,
     /// The account was erased, and a copy from before that day has brought it back. It goes once more. This counts only for an account with a
-    /// line of that day in the journal of deletions, so it erases nobody else.
+    /// line of that day in the journal of deletions, so it erases nobody else. A banned account keeps its files as evidence, and refuses the order.
+    /// Its number is used up then: once the ban is over, the operator signs a new one.
     EraseAgain {
         /// The day in the journal.
         day: DayStart,
