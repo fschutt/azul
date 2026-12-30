@@ -38,6 +38,7 @@ use crate::{
     local::{beneath_error, source_bits},
     multipart::{in_parallel, STALE_AFTER_SECS},
     quarantine,
+    shortcuts::{self, FileServers},
     xfer::repositories::{can_come, can_come_into},
     ByteRange, Drive, DriveError, ObjectInfo, Precondition,
 };
@@ -519,16 +520,20 @@ struct Guarded<'a> {
 enum Place {
     /// One of ours, for example the one in which the sync keeps a file until it has all of it. The caller asks before it takes the file from there.
     Ours,
-    /// One that the person uses. A git repository can lie there, and git starts the programs that its settings name.
+    /// One that the person uses. A git repository can lie there, and git starts the programs that its settings name. The Explorer of Windows can show the
+    /// folder, and Windows signs in at the computer that a shortcut names.
     OfThePerson,
 }
 
 impl Place {
-    /// Asked right before the file gets the name `name` in the open `folder`: the sync can have brought the rest of a repository while the file came.
-    fn takes(self, folder: &Dir, name: &str) -> Result<(), DriveError> {
+    /// Asked right before the file `body` gets the name `name` in the open `folder`: the sync can have brought the rest of a repository while the file came.
+    fn takes(self, folder: &Dir, name: &str, body: &mut dyn Read) -> Result<(), DriveError> {
         match self {
             Place::Ours => Ok(()),
-            Place::OfThePerson => can_come_into(folder, name).map_err(|why| DriveError::Unsupported(why.to_string())),
+            Place::OfThePerson => {
+                can_come_into(folder, name).map_err(|why| DriveError::Unsupported(why.to_string()))?;
+                shortcuts::can_come(name, body, &FileServers::default()).map_err(DriveError::Unsupported)
+            }
         }
     }
 }
@@ -728,14 +733,17 @@ fn download_ranges_checked(
     if let Some(look) = last_look {
         look()?;
     }
-    if let Err(why) = place.takes(&folder, &dest_name) {
-        // The next copy asks before it begins, so nobody would go on with this part.
+    let mut whole = File::open(&partial)?;
+    if let Err(why) = place.takes(&folder, &dest_name, &mut whole) {
+        // Windows removes no file that is open. The next copy would get the same answer, so nobody goes on with this part.
+        drop(whole);
         // drop: a part that cannot be removed goes when a later copy cleans the folder
         let _ = folder.unlink(&partial_name);
         // drop: it goes with the part
         let _ = fs::remove_file(&state_path);
         return Err(why);
     }
+    drop(whole);
     let blob = Blob {
         dir: &folder,
         name: &partial_name,
@@ -853,7 +861,7 @@ fn download_looked(
                 if let Some(look) = last_look {
                     look()?;
                 }
-                place.takes(&folder, &name)?;
+                place.takes(&folder, &name, &mut &bytes[..])?;
                 durable::publish(
                     &folder,
                     &name,

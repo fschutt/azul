@@ -3313,9 +3313,10 @@ fn write_downloads<R: SyncRemote + ?Sized>(
 /// Why the file `key` that somebody else put into the drive is not written here: Windows would sign in at another computer as soon as somebody opens the
 /// folder ([`shortcuts`]). `bytes` are those that would be written; `None` for a file that is too large to be in memory, which no shortcut is.
 fn shortcut_refused(key: &str, bytes: Option<&[u8]>, ours: &FileServers) -> Option<String> {
-    let kind = shortcuts::Kind::of(key)?;
-    let leads = bytes.map_or(Leads::Unclear, |bytes| shortcuts::leads(kind, bytes, ours));
-    leads.refusal().map(|why| format!("{why}. It stays on the drive"))
+    match bytes {
+        Some(mut bytes) => shortcuts::can_come(key, &mut bytes, ours).err(),
+        None => shortcuts::Kind::of(key).and_then(|_| Leads::Unclear.refusal()).map(|why| format!("{why}. It stays on the drive")),
+    }
 }
 
 /// Writes one fetched blob to its file (a JSON-merge file with this computer's machine-local
