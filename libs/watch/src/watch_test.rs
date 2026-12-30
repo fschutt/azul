@@ -77,8 +77,7 @@ impl Server {
         self.process(id, name, parent, words);
     }
 
-    /// Writes a file, and the watch hears of it as it does from the kernel. A look alone finds a file that is written in its place only when the file is a
-    /// place of its own, like a program. Of a folder, like the one with the units, it sees that a file comes or goes.
+    /// Writes a file, and the watch hears of it as it does from the kernel.
     fn write_and_hear(&self, watch: &mut Watch, name: &str, text: &str, now: u64) -> Vec<Alert> {
         let file = self.root.write(name, text);
         let places = watch.places.iter().enumerate().filter(|(_, place)| file.starts_with(&place.path)).map(|(at, _)| at).collect();
@@ -347,7 +346,7 @@ fn a_second_change_with_the_same_size_and_the_same_time_is_seen_with_the_next_lo
     // the stamp that the watch holds becomes the one of the new file, as with a kernel that gives both writes the same time
     let write_in_the_same_step = |watch: &mut Watch, text: &str| {
         server.root.write("usr/bin/azci", text);
-        watch.stamps[at] = files::stamp(&watch.places[at].path);
+        watch.stamps[at] = files::place_stamp(&watch.places[at]);
     };
     let is_read = |watch: &Watch, text: &str| watch.found[at].0.values().next().and_then(Mark::digest) == Some(crate::digest(text.as_bytes()).as_str());
     write_in_the_same_step(&mut watch, "program two");
@@ -360,6 +359,25 @@ fn a_second_change_with_the_same_size_and_the_same_time_is_seen_with_the_next_lo
     watch.look(NOW + 1_500);
     assert!(is_read(&watch, "program of good"), "right after a look that saw a change");
     assert!(watch.once_more.is_empty(), "once more, and then the stamp is enough");
+}
+
+#[test]
+fn a_look_alone_finds_a_file_that_is_written_in_its_place_inside_of_a_folder() {
+    let server = Server::new();
+    let (unit, below, rule) = ("etc/systemd/system/x.service", "etc/systemd/system/x.service.d/a.conf", "etc/sudoers.d/90-admin");
+    [unit, below, rule].iter().for_each(|file| drop(server.root.write(file, "as it was")));
+    let (mut watch, _) = server.begin(NOW);
+    // the first look reads what is new once more
+    assert_eq!(looks(&mut watch, NOW, 2), vec![]);
+    for (step, file) in [unit, below, rule].into_iter().enumerate() {
+        // written, and it stays open: the kernel tells only of a file that was closed
+        let mut open = fs::OpenOptions::new().write(true).open(server.root.0.join(file)).unwrap();
+        std::io::Write::write_all(&mut open, b"as it was, and evil").unwrap();
+        assert_eq!(sentences(&watch.look(NOW + 2_000 + 1_000 * step as u64)), ["critical changed"], "{file}");
+    }
+    // the content of these files is read only when one of them changed
+    watch.look(NOW + 6_000);
+    assert_eq!((watch.once_more.len(), watch.dirty.len()), (0, 0));
 }
 
 #[test]
@@ -408,6 +426,8 @@ fn an_update_brings_the_unit_that_the_new_program_prints_and_no_other() {
     server.root.write(unit, "unit of program one");
     server.vouched = Some(crate::digest(b"the next program"));
     let (mut watch, _) = server.begin(NOW);
+    // Each text has another length than the one before: two of the same length, written within one step of the kernel's clock, look the same to a watch whose
+    // looks are not half a second apart.
     let put = |watch: &mut Watch, program: &str, text: &str, at: u64| {
         server.root.write("usr/bin/azci", program);
         let mut told = sentences(&server.write_and_hear(watch, unit, text, NOW + at));
@@ -471,7 +491,7 @@ fn a_program_that_nobody_announced_does_not_explain_its_unit() {
     let (mut watch, _) = server.begin(NOW);
     server.root.write("usr/bin/azci", "program evil");
     server.root.write(unit, "unit of program evil");
-    assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["critical changed", "critical changed"]);
+    assert_eq!(sentences(&watch.look(NOW + 500)), ["critical changed", "critical changed"], "both in one look, without a word of the kernel");
 }
 
 #[test]

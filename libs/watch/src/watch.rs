@@ -337,7 +337,7 @@ pub struct Watch {
     short: BTreeMap<List, NoPlace>,
     not_all: BTreeMap<(List, Whose), NotAll>,
     read_ms: Vec<u64>,
-    stamps: Vec<Option<files::Stamp>>,
+    stamps: Vec<Option<files::PlaceStamp>>,
     dirty: BTreeSet<usize>,
     /// Places that changed a moment ago. They are read once more with the next look: see [`files::Stamp`].
     once_more: BTreeSet<usize>,
@@ -459,7 +459,7 @@ impl Watch {
         let last: Option<Began> = read_json(&own.join(BEGAN));
         let boot = last.map_or(now, |last| now.max(last.boot.saturating_add(1)));
         // The stamps come before the content: a file that changes in between then has another stamp at the first look.
-        let stamps: Vec<Option<files::Stamp>> = places.iter().map(|place| files::stamp(&place.path)).collect();
+        let stamps: Vec<Option<files::PlaceStamp>> = places.iter().map(files::place_stamp).collect();
         let clock = crate::now_ms();
         let not_all: Vec<NotAll> = read_json(&own.join(NOT_ALL)).unwrap_or_default();
         let (found, left): (Vec<Items>, Vec<NoPlace>) = places.iter().map(|place| files::look(place).both()).unzip();
@@ -622,16 +622,14 @@ impl Watch {
         if is_folder {
             let below = fs::read_dir(&place.path).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path());
             for folder in std::iter::once(place.path.clone()).chain(below.take(512)) {
-                if notice.listen(&folder, None, at) == KernelTells::No {
-                    // it is read whole again every few minutes in any case
-                    break;
-                }
+                // drop: a folder that the kernel does not tell of is seen with the next look, by the stamps of its files
+                let _ = notice.listen(&folder, None, at);
             }
         }
         // the folder above says that the file is replaced or made; a program is followed to its file
         for path in [Some(place.path.clone()), fs::canonicalize(&place.path).ok()].into_iter().flatten() {
             if let (Some(above), Some(name)) = (path.parent(), path.file_name()) {
-                // drop: a folder that the kernel does not tell of is read again every few minutes in any case
+                // drop: the same
                 let _ = notice.listen(above, Some(name), at);
             }
         }
@@ -688,9 +686,10 @@ impl Watch {
     pub fn look(&mut self, now: u64) -> Vec<Alert> {
         self.look_slowly(now);
         self.dirty.append(&mut self.once_more);
-        // a place that was not there, or whose folder this account may not listen to
+        // what the kernel did not say: a place that was not there, a file that is written and stays open, one that changed before the watch listened, a folder
+        // that this account may not listen to
         for (at, place) in self.places.iter().enumerate() {
-            let stamp = files::stamp(&place.path);
+            let stamp = files::place_stamp(place);
             if stamp != self.stamps[at] {
                 self.stamps[at] = stamp;
                 self.dirty.insert(at);
