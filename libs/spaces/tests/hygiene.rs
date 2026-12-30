@@ -94,6 +94,7 @@ fn crate_hygiene() {
         .into_iter()
         .collect();
     let expected: BTreeSet<String> = [
+        "azlin-cbor",
         "azlin-seams",
         "azlin-chain",
         "azlin-policy",
@@ -118,7 +119,6 @@ fn crate_hygiene() {
         "proptest",
         "serde",
         "serde_json",
-        "azlin-cbor",
         "zeroize",
     ] {
         assert!(
@@ -196,8 +196,8 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "lib.rs declares exactly the files of src/"
     );
     let expected: BTreeSet<String> = [
-        "access", "admit", "apply", "charge", "epochs", "grant", "kind", "ops", "proposal", "role",
-        "state", "writers",
+        "access", "admit", "apply", "charge", "codec", "epochs", "grant", "keep", "kind", "ops",
+        "proposal", "request", "role", "state", "writers",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -652,7 +652,7 @@ const MUTANTS: &[(&str, &str)] = &[
     ),
     (
         "spaces_hash_unchecked",
-        "a_copy_whose_hash_is_not_its_preimages_is_corrupt",
+        "a_copy_whose_hash_is_not_that_of_its_text_is_corrupt",
     ),
     (
         "spaces_history_needs_no_manage",
@@ -766,7 +766,7 @@ const MUTANTS: &[(&str, &str)] = &[
     ),
     (
         "spaces_union_is_intersection",
-        "union_of_viewer_and_uploader_reads_and_writes",
+        "a_viewer_who_is_an_uploader_too_reads_and_sends_files",
     ),
     ("spaces_uploader_reads", "uploader_cannot_read"),
     (
@@ -883,7 +883,7 @@ fn every_named_check_of_the_brief_is_a_test() {
         // 3 roles as capabilities
         "uploader_cannot_read",
         "viewer_cannot_write",
-        "union_of_viewer_and_uploader_reads_and_writes",
+        "a_viewer_who_is_an_uploader_too_reads_and_sends_files",
         "effective_caps_union_direct_and_group_grants_through_nesting",
         // 4 external members and policy
         "external_grant_refused_when_policy_is_same_workspace_only",

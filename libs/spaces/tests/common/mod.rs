@@ -3,8 +3,7 @@
 //! entries, and `World`, a space whose chain is built one signed entry at a time through `verify_entry`,
 //! `admit` and `apply`.
 //!
-//! The signed bytes of a space-chain entry are the TEST's own (a text layout under the real domain): the
-//! real ones are the glue's (azlin-cbor), and this crate never builds them.
+//! The signed bytes of an entry are the real ones (`codec`); only the signatures are fakes.
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,17 +11,19 @@ use std::fmt::Debug;
 
 use azlin_keys::{DirectoryError, StrongKey};
 use azlin_policy::Policy;
+use azlin_regbase::{EntryRead, Kept, PasskeyDocument, PasskeyId, PasskeySignature, ReadList};
 use azlin_seams::{
-    signing_input, AccountId, AccountKind, AccountRole, ByteCount, ChainSeq, DeviceDirectory,
-    DeviceId, Epoch, FakeScheme, GroupId, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch,
-    Secret, SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyAt, VerifyError, VerifyKey,
+    AccountId, AccountKind, AccountRole, ByteCount, ChainSeq, DeviceDirectory, DeviceId, Epoch,
+    FakeScheme, GroupId, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, Secret, SigAlg,
+    SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyAt, VerifyError, VerifyKey,
+};
+use azlin_spaces::{
+    admit, apply, verify_entry, AccountView, Actor, Admitted, Cosig, EntryText, Fits, GrantRole,
+    GrantTo, Grantee, GuestSays, HistoryDays, HistoryMode, PasskeyProof, Payer, PersonSays, Place,
+    Read, RekeyReason, RequestId, SignerFacts, SpaceEffects, SpaceEntry, SpaceKind, SpaceOp,
+    SpaceProposal, SpaceRefusal, SpaceRole, SpaceState, StampsBy, Standing, TakenOut, UpTo, Why,
 };
 use azul_crypto::registry::SUITE_STRONG_1024;
-use azlin_spaces::{
-    admit, apply, entry_hash, verify_entry, AccountView, Admitted, Cosig, Grantee, HistoryMode,
-    Payer, RekeyReason, SignerFacts, SpaceEffects, SpaceEntry, SpaceKind, SpaceOp, SpaceProposal,
-    SpaceRefusal, SpaceRole, SpaceState, TakenOut, UpTo, SPACE_CHAIN_DOMAIN,
-};
 
 // ---------------------------------------------------------------------------------------------
 // Typed values
@@ -53,6 +54,11 @@ pub fn device(n: u8) -> DeviceId {
 
 pub fn group(n: u8) -> GroupId {
     GroupId::from_bytes([n; 16])
+}
+
+/// The file request `n`.
+pub fn request(n: u8) -> RequestId {
+    RequestId::from_bytes([0x70 + n; 16])
 }
 
 /// The key id that a chain entry commits for an epoch.
@@ -139,13 +145,36 @@ pub fn create_op(kind: SpaceKind, history: HistoryMode, first_manager: u8, key_n
     }
 }
 
-pub fn grant_op(grantee: Grantee, role: SpaceRole) -> SpaceOp {
-    SpaceOp::Grant {
-        grantee,
-        role,
-        cap_bytes: None,
-        payer: Payer::Owner,
+/// The grantee as a grant names it. A guest is named with the newest entry of the log of the account 2, whose
+/// newest entry in most tests is its first one.
+pub fn to(grantee: Grantee) -> GrantTo {
+    match grantee {
+        Grantee::Member(member) => GrantTo::Member(member),
+        Grantee::External { account, member } => GrantTo::Guest {
+            account,
+            member,
+            first_entry: FakeLog::first().hash_at(seq(0)),
+            log: FakeLog::first().newest_place(),
+        },
+        Grantee::Group(group) => GrantTo::Group(group),
+        Grantee::Capability(hash) => GrantTo::Capability(hash),
     }
+}
+
+/// The role as a grant names it. Every uploader of the tests sends to the file request 1.
+pub fn with_its_request(role: SpaceRole) -> GrantRole {
+    match role {
+        SpaceRole::Manager => GrantRole::Manager,
+        SpaceRole::Editor => GrantRole::Editor,
+        SpaceRole::Viewer => GrantRole::Viewer,
+        SpaceRole::Uploader => GrantRole::Uploader {
+            request: request(1),
+        },
+    }
+}
+
+pub fn grant_op(grantee: Grantee, role: SpaceRole) -> SpaceOp {
+    grant_full(grantee, role, None, Payer::Owner)
 }
 
 pub fn grant_full(
@@ -155,8 +184,8 @@ pub fn grant_full(
     payer: Payer,
 ) -> SpaceOp {
     SpaceOp::Grant {
-        grantee,
-        role,
+        to: to(grantee),
+        role: with_its_request(role),
         cap_bytes: cap_bytes.map(ByteCount::new),
         payer,
     }
@@ -166,20 +195,20 @@ pub fn revoke_op(grantee: Grantee) -> SpaceOp {
     SpaceOp::Revoke { grantee }
 }
 
-/// A new key in a space whose log is empty, by somebody who has read nothing but the first entry of the
-/// team log.
+/// A new key in a space whose log is empty.
 pub fn rekey_op(epoch_n: u32, key_n: u8) -> SpaceOp {
-    rekey_after(epoch_n, key_n, UpTo::Nothing, 0)
+    rekey_after(epoch_n, key_n, UpTo::Nothing)
 }
 
-/// A new key that names these two places.
-pub fn rekey_after(epoch_n: u32, key_n: u8, after: UpTo, team_log: u64) -> SpaceOp {
+/// A new key that names this entry of the space's log.
+pub fn rekey_after(epoch_n: u32, key_n: u8, after: UpTo) -> SpaceOp {
     SpaceOp::Rekey {
         epoch: epoch(epoch_n),
         key_id: key(key_n),
         reason: RekeyReason::Manual,
         after,
-        team_log: seq(team_log),
+        ends: None,
+        guests: None,
     }
 }
 
@@ -190,6 +219,76 @@ pub fn history_op(mode: HistoryMode) -> SpaceOp {
 // ---------------------------------------------------------------------------------------------
 // The account, as the glue will see it
 // ---------------------------------------------------------------------------------------------
+
+/// The log of a team, as somebody has read it: how many entries it has, and what the restores took away. Its
+/// entries are numbers with a hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FakeLog {
+    /// The place of the newest entry.
+    pub newest: ChainSeq,
+    /// For each restore the last entry that it kept.
+    pub kept: Vec<ChainSeq>,
+}
+
+impl FakeLog {
+    /// A log with its first entry.
+    pub fn first() -> FakeLog {
+        FakeLog {
+            newest: seq(0),
+            kept: Vec::new(),
+        }
+    }
+
+    /// The hash of the entry with this number. An entry that was written again after a restore has another
+    /// hash than the one that had its number before.
+    pub fn hash_at(&self, place: ChainSeq) -> Hash48 {
+        let written_after = self.kept.iter().rposition(|kept| place > *kept);
+        let era = written_after.map_or(0, |restore| restore as u8 + 1);
+        let mut bytes = [0xC0 + era; 48];
+        for (to, from) in bytes.iter_mut().zip(place.get().to_be_bytes()) {
+            *to = from;
+        }
+        Hash48::from_bytes(bytes)
+    }
+
+    /// The place `n` as somebody signs it who has read this log.
+    pub fn place(&self, n: u64) -> Place {
+        Place {
+            seq: seq(n),
+            hash: self.hash_at(seq(n)),
+            restores: self.restores(),
+        }
+    }
+
+    pub fn newest_place(&self) -> Place {
+        self.place(self.newest.get())
+    }
+
+    /// The metadata is restored from a copy that ends with this entry.
+    pub fn is_restored_to(&mut self, last: u64) {
+        self.kept.push(seq(last));
+        self.newest = seq(last);
+    }
+}
+
+impl ReadList for FakeLog {
+    fn restores(&self) -> RestoreEpoch {
+        RestoreEpoch::new(self.kept.len() as u64)
+    }
+
+    fn entry(&self, place: ChainSeq) -> EntryRead {
+        if place <= self.newest {
+            EntryRead::Hash(self.hash_at(place))
+        } else {
+            EntryRead::NotReadYet
+        }
+    }
+
+    fn kept_since(&self, restores: RestoreEpoch) -> Kept {
+        let later = self.kept.iter().skip(restores.get() as usize);
+        later.min().map_or(Kept::NotKnown, |last| Kept::UpTo(*last))
+    }
+}
 
 /// A member of the account: its role, what it is, whether it is active.
 #[derive(Clone, Copy, Debug)]
@@ -232,10 +331,20 @@ pub struct FakeAccount {
     pub groups: BTreeSet<GroupId>,
     pub membership: BTreeMap<MemberId, Vec<GroupId>>,
     pub root_space: bool,
-    /// The place of the newest entry of the team log.
-    pub team_log: ChainSeq,
+    /// The team log.
+    pub log: FakeLog,
     /// Everybody who was taken out, in the order of the team log.
     pub taken_out: Vec<TakenOut>,
+    /// Since when a member is in a group, for the tests that ask.
+    pub in_group_since: BTreeMap<(MemberId, GroupId), Stamp>,
+    /// The log of the account 2, when it is at hand.
+    pub guests: Read<FakeLog>,
+    /// Everybody who was taken out of the account 2.
+    pub guests_out: Vec<TakenOut>,
+    /// What the passkeys of the signer say.
+    pub person: PersonSays,
+    pub history: Read<HistoryDays>,
+    pub stamps_by: StampsBy,
 }
 
 impl FakeAccount {
@@ -250,8 +359,15 @@ impl FakeAccount {
             groups: BTreeSet::from([group(1), group(2), group(3)]),
             membership: BTreeMap::new(),
             root_space: false,
-            team_log: seq(0),
+            log: FakeLog::first(),
             taken_out: Vec::new(),
+            in_group_since: BTreeMap::new(),
+            guests: Read::Known(FakeLog::first()),
+            guests_out: Vec::new(),
+            // Whoever signs in these tests says yes with a finger, unless a test says something else.
+            person: PersonSays::Yes,
+            history: Read::Known(HistoryDays::LEAST),
+            stamps_by: StampsBy::Leader,
         };
         for n in 1..=12u8 {
             account_view.add_person(n, role_of(n), MemberKind::Person);
@@ -305,10 +421,21 @@ impl FakeAccount {
 
     /// An entry of the team log, the newest one now, that takes this away from somebody.
     pub fn took_out(&mut self, place: u64, had: Vec<Grantee>) {
-        self.team_log = seq(place);
+        self.log.newest = seq(place);
         self.taken_out.push(TakenOut {
             at: seq(place),
             had,
+        });
+    }
+
+    /// The external member `n` leaves his own account with the entry `place` of its log.
+    pub fn guest_leaves(&mut self, n: u8, place: u64) {
+        if let Read::Known(log) = &mut self.guests {
+            log.newest = seq(place);
+        }
+        self.guests_out.push(TakenOut {
+            at: seq(place),
+            had: vec![x(n)],
         });
     }
 
@@ -381,16 +508,80 @@ impl AccountView for FakeAccount {
         self.facts_of(device_id)
     }
 
-    fn team_log(&self) -> ChainSeq {
-        self.team_log
+    fn stamps_by(&self) -> StampsBy {
+        self.stamps_by
     }
 
-    fn taken_out_after(&self, place: ChainSeq) -> Vec<TakenOut> {
-        self.taken_out
-            .iter()
-            .filter(|out| out.at > place)
-            .cloned()
-            .collect()
+    fn fits(&self, of: AccountId, place: &Place) -> Fits {
+        if of == self.id {
+            return place.fits(&self.log);
+        }
+        match &self.guests {
+            Read::Known(log) if of == account(2) => place.fits(log),
+            Read::Known(_) | Read::NotThere | Read::NotKnown(_) => Fits::NotReadYet,
+        }
+    }
+
+    fn taken_out_after(&self, of: AccountId, place: ChainSeq) -> Read<Vec<TakenOut>> {
+        let all = if of == self.id {
+            &self.taken_out
+        } else if of == account(2) {
+            &self.guests_out
+        } else {
+            return Read::NotKnown(Why::NoAnswer);
+        };
+        let after = all.iter().filter(|out| out.at > place);
+        Read::Known(after.cloned().collect())
+    }
+
+    fn member_kind(&self, member_id: MemberId) -> Read<MemberKind> {
+        match self.people.get(&member_id) {
+            Some(person) => Read::Known(person.kind),
+            None => Read::NotThere,
+        }
+    }
+
+    fn in_group_since(&self, member_id: MemberId, group_id: GroupId) -> Read<Stamp> {
+        if !self.groups_of(member_id).contains(&group_id) {
+            return Read::NotThere;
+        }
+        match self.in_group_since.get(&(member_id, group_id)) {
+            Some(since) => Read::Known(*since),
+            None => Read::NotKnown(Why::NoAnswer),
+        }
+    }
+
+    fn history_days(&self) -> Read<HistoryDays> {
+        self.history
+    }
+
+    fn guest(&self, of: AccountId, member_id: MemberId) -> Read<GuestSays> {
+        let is_ours = (1..=9).any(|n| ext_member(n) == member_id);
+        self.guests.as_ref().and_then(|log| {
+            if of != account(2) {
+                return Read::NotKnown(Why::NoAnswer);
+            }
+            if !is_ours {
+                return Read::NotThere;
+            }
+            let grantee = Grantee::External {
+                account: of,
+                member: member_id,
+            };
+            let is_out = self.guests_out.iter().any(|out| out.had.contains(&grantee));
+            Read::Known(GuestSays {
+                first_entry: log.hash_at(seq(0)),
+                standing: if is_out {
+                    Standing::NotActive
+                } else {
+                    Standing::Active
+                },
+            })
+        })
+    }
+
+    fn person_says(&self, _who: &Actor, _entry: &Hash48, _keys: &[PasskeyProof]) -> PersonSays {
+        self.person
     }
 }
 
@@ -477,19 +668,31 @@ pub fn signing_key(device_id: DeviceId) -> KeyId {
 // Signed entries
 // ---------------------------------------------------------------------------------------------
 
-/// The text the tests sign for an entry: every field of the entry that matters.
-fn canonical(
-    space_id: SpaceId,
-    entry_seq: ChainSeq,
-    prev: Hash48,
-    signer: DeviceId,
-    op: &SpaceOp,
-    restore: RestoreEpoch,
-) -> String {
-    format!("{space_id}|{entry_seq}|{prev}|{signer}|{restore}|{op:?}")
+/// The answer of a passkey, with made-up bytes.
+pub fn passkey_proof() -> PasskeyProof {
+    let document = || PasskeyDocument::new(vec![2; 8]).expect("8 bytes");
+    PasskeyProof {
+        passkey: PasskeyId::new(vec![1; 8]).expect("8 bytes"),
+        client_data: document(),
+        authenticator_data: document(),
+        signature: PasskeySignature::new(vec![3; 8]).expect("8 bytes"),
+    }
 }
 
-/// An entry at an arbitrary place, signed by `signer` and cosigned by `cosigners`.
+/// An entry with this text, signed by its device and cosigned by `cosigners`.
+pub fn signed(text: EntryText, cosigners: &[DeviceId]) -> SpaceEntry {
+    let preimage = text.preimage().expect("the entry of a test is short");
+    let sig = FakeScheme::sign(&signing_key(text.signer), &preimage);
+    let cosigs = cosigners.iter().map(|cosigner| Cosig {
+        device: *cosigner,
+        sig: FakeScheme::sign(&signing_key(*cosigner), &preimage),
+    });
+    text.signed(sig, cosigs.collect(), Vec::new())
+        .expect("the entry of a test is short")
+}
+
+/// An entry at an arbitrary place, signed by `signer` and cosigned by `cosigners`, by somebody who has read
+/// the first entry of the team log.
 pub fn signed_entry(
     space_id: SpaceId,
     entry_seq: ChainSeq,
@@ -499,26 +702,16 @@ pub fn signed_entry(
     cosigners: &[DeviceId],
     restore: RestoreEpoch,
 ) -> SpaceEntry {
-    let text = canonical(space_id, entry_seq, prev, signer, &op, restore);
-    let preimage = signing_input(&SPACE_CHAIN_DOMAIN, text.as_bytes());
-    SpaceEntry {
+    let text = EntryText {
         space: space_id,
         seq: entry_seq,
         prev,
-        hash: entry_hash(&preimage),
         epoch: restore,
         signer,
+        team: FakeLog::first().newest_place(),
         op,
-        sig: FakeScheme::sign(&signing_key(signer), &preimage),
-        cosigs: cosigners
-            .iter()
-            .map(|cosigner| Cosig {
-                device: *cosigner,
-                sig: FakeScheme::sign(&signing_key(*cosigner), &preimage),
-            })
-            .collect(),
-        preimage,
-    }
+    };
+    signed(text, cosigners)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -532,6 +725,8 @@ pub struct World {
     pub dir: FakeDirectory,
     pub clock: u64,
     pub restore: RestoreEpoch,
+    /// How far the authors of the next entries have read the team log, when that is not its newest entry.
+    pub named: Option<Place>,
 }
 
 impl World {
@@ -560,7 +755,13 @@ impl World {
             dir: FakeDirectory::full(),
             clock: 1_000,
             restore: RestoreEpoch::ZERO,
+            named: None,
         }
+    }
+
+    /// The authors of the next entries have read the team log up to this entry.
+    pub fn names(&mut self, place: u64) {
+        self.named = Some(self.account.log.place(place));
     }
 
     /// A world whose space was created by the owner (member 1): a space of this kind and history, the
@@ -599,15 +800,17 @@ impl World {
             .state
             .chain_head()
             .map_or(Hash48::ZERO, |head| head.hash);
-        signed_entry(
-            self.state.id(),
-            next,
+        let team = self.named;
+        let text = EntryText {
+            space: self.state.id(),
+            seq: next,
             prev,
+            epoch: self.restore,
             signer,
+            team: team.unwrap_or_else(|| self.account.log.newest_place()),
             op,
-            cosigners,
-            self.restore,
-        )
+        };
+        signed(text, cosigners)
     }
 
     /// The signature check of an entry.
@@ -618,7 +821,7 @@ impl World {
     /// The permission check of an entry, with the facts of its signer.
     pub fn admit_entry(&self, entry: &SpaceEntry) -> Result<Admitted, SpaceRefusal> {
         let proposal = self.verify(entry)?;
-        let who = self.facts(entry.signer);
+        let who = self.facts(entry.text.signer);
         admit(&self.state, &proposal, &who, &self.account, self.now())
     }
 
