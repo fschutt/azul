@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use azlin_keys::{ChainSeq, UnixTime};
-use azlin_regbase::{AccountId, DayStart, DeviceId, DocumentKey, KeyProof, MemberId, ProofPurpose};
+use azlin_regbase::{AccountId, DayStart, DeviceId, DocumentKey, MemberId, ProofPurpose};
 
 use crate::apply::Applied;
 use crate::devices::{
@@ -63,13 +63,13 @@ pub fn new_device(seed: u8) -> NewDevice {
 }
 
 impl NewDevice {
-    /// This device's proof for `device_enroll_finish` over the challenge of `challenge` bytes.
-    pub fn proof(&self, account: &AccountId, challenge: u8) -> KeyProof {
+    /// This device's proof for `device_enroll_finish` on the connection of this byte.
+    pub fn proof(&self, account: &AccountId, connection: u8) -> crate::rows::ProofOnConnection {
         key_proof(
             ProofPurpose::EnrollFinish,
             account,
             self.id.as_bytes(),
-            challenge,
+            connection,
             &self.pair,
         )
     }

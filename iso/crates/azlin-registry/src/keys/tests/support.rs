@@ -9,8 +9,8 @@ use std::rc::Rc;
 use azlin_creds::{Certificate, SeedSigner};
 use azlin_keys::{Entropy, UnixTime};
 use azlin_regbase::{
-    AnchorSet, DocumentKey, KeyEpoch, KeyWindow, LeaderTime, LogIndex, MetaGroupId, SealedBlob,
-    SignerPublic, VoterId,
+    AnchorSet, AnchorsFrom, DocumentKey, KeyEpoch, KeyWindow, LeaderTime, LogIndex, MetaGroupId,
+    SealedBlob, SignerPublic, VoterId,
 };
 
 use crate::apply::{Applied, ApplyCtx};
@@ -22,7 +22,7 @@ use crate::keys::{
 };
 use crate::rows::{KeyEpochRow, KeyKind, KeyState, VoterSet};
 use crate::store::{Change, MemRegistry, RegistryRead, RegistryStore};
-use crate::testkit::{signing_key, SeededEntropy};
+use crate::testkit::{from_map, map_mark, signing_key, SeededEntropy};
 
 /// The group of the checks.
 pub const GROUP: MetaGroupId = MetaGroupId::FIRST;
@@ -166,7 +166,7 @@ pub fn window(public: &SignerPublic) -> KeyWindow {
 
 /// The numbers the first map of a cluster names: no key was ever made.
 pub fn numbers_of_a_first_map(group: MetaGroupId) -> KeyPins {
-    KeyPins::of(group, 0, EpochPin::NONE_YET, EpochPin::NONE_YET)
+    KeyPins::of(group, map_mark(1), EpochPin::NONE_YET, EpochPin::NONE_YET)
 }
 
 /// The group: its registry, the voters' copies, and what the leader remembers outside the registry.
@@ -196,6 +196,7 @@ impl World {
             Change::PutVoters(voters(numbers)),
             Change::PutAnchors(AnchorSet {
                 identity: vec![(GROUP, window(identity_key(1).public()))],
+                from: from_map(1),
                 ..AnchorSet::empty()
             }),
         ]);
@@ -394,10 +395,11 @@ impl World {
     pub fn set_windows(&mut self, windows: Vec<KeyWindow>) {
         let mut anchors = self.reg.anchors().unwrap();
         anchors.identity = windows.into_iter().map(|w| (GROUP, w)).collect();
-        anchors.map_epoch += 1;
+        let map = map_mark(self.pins.map().number().get() + 1);
+        anchors.from = AnchorsFrom::Map(map);
         self.pins = self.pins.raised_to(&KeyPins::of(
             GROUP,
-            anchors.map_epoch,
+            map,
             EpochPin::NONE_YET,
             EpochPin::NONE_YET,
         ));
