@@ -90,7 +90,7 @@ default = ["encryption"]
 # An encrypted account's drive, as AzMail opens it (azlin-mail-core's mail_drive: AutoEncrypted,
 # the drive index, the AZD1 drops filed into the mail folders) and the join code's key seal
 # (azlin-cloud-kit). On by default: a bridge without it would show an encrypted drive's raw objects.
-encryption = ["azlin-mail-core/encryption", "azlin-cloud-kit/encryption", "azlin-storage/encryption"]
+encryption = ["azlin-mail-core/encryption", "azlin-mail-core/space", "azlin-cloud-kit/encryption", "azlin-cloud-kit/space", "azlin-storage/encryption"]
 # The OS keyring (Keychain, Credential Manager, the Secret Service) through azul's blocking keyring
 # calls: azlin-storage's AzulKeyring, which links libazul (AZ_LINK_PATH) - the build the apps
 # ship. Without it the secrets are the state folder's 0600 file.
@@ -105,6 +105,8 @@ tray = ["dep:azul", "dep:azlin-app-identity", "os-keyring", "azlin-appkit/azul"]
 test-hooks = ["azlin-cloud-kit/test-hooks"]
 
 [dev-dependencies]
+# A mailbox in a space on Azlin servers (src/space_test.rs).
+azlin-regbase = { path = "../../libs/regbase" }
 # Whether a client asks what the person has blocked (`azlin_trust::testing`).
 azlin-trust = { path = "../../libs/trust", features = ["testing"] }
 # A temporary folder for the tests (azul_storage::testing::TempDir), and - in a build with `os-keyring`

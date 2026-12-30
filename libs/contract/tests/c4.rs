@@ -1466,7 +1466,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     ("azlin-workspace-copy-v1", "seal: the copy of a workspace"),
     // The first line or the first bytes of a file.
     ("azlin-account-dump-v3", "file: an account, written out"),
-    ("azlin-account-dump-hash-v1", "hash: all rows of an account, written out"),
+    (
+        "azlin-account-dump-hash-v1",
+        "hash: all rows of an account, written out",
+    ),
     (
         "azlin-approvers-v1",
         "file: the phones that may approve; signed as azlin-approvers-sig-v1",

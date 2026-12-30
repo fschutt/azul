@@ -215,6 +215,10 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
             member: self.by.member,
         };
         let may = may_fetch(&by, &list, self.team, self.now).map_err(|_| NotGiven::NoRight)?;
+        // Whoever only sends files hears that no key is for them. An empty list would say that one is still to come.
+        if !may.has_the_key() {
+            return Err(NotGiven::NoRight.into());
+        }
         let part = fetch::part(self.rows, &list, &may, from, KEYS_PART)?;
         Ok(Given::Keys(part))
     }
@@ -257,10 +261,7 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
             WrapKind::Older => true,
             // The company opens this one.
             WrapKind::Escrow => false,
-            WrapKind::GroupKey
-            | WrapKind::SpaceKey
-            | WrapKind::Names
-            | WrapKind::RequestAddress => false,
+            WrapKind::GroupKey | WrapKind::SpaceKey | WrapKind::Names => false,
         };
         let mut first = First::new(from);
         let of = TeamKeyOf::Member(me);
@@ -455,7 +456,9 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         if me != *member {
             match self.team.member(&me).map(|asks| asks.role) {
                 Some(Role::Owner | Role::Admin) => {}
-                Some(Role::Member | Role::Guest) | None => return Err(NotGiven::NoRight.into()),
+                Some(Role::GroupAdmin | Role::Helpdesk | Role::Member | Role::Guest) | None => {
+                    return Err(NotGiven::NoRight.into());
+                }
             }
         }
         let row = self.team.member(member).ok_or(NotGiven::NoRight)?;
@@ -550,8 +553,11 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
                 recipient: wrap.recipient,
             };
             let key = TeamRowKey::Key { of, place };
-            if self.rows.team_row(&self.account, &key)?.is_some() {
-                continue;
+            match self.rows.team_row(&self.account, &key)?.map(|row| row.fact) {
+                // One that somebody calls damaged is given out, and counts as missing.
+                Some(TeamFact::Key(key)) if !key.called.is_missing() => continue,
+                Some(TeamFact::Key(_)) | None => {}
+                Some(TeamFact::Note(..) | TeamFact::Way(_)) => return Err(OTHER_ROW),
             }
             if wraps.len() >= MISSING_PART {
                 return Ok((wraps, Rest::More));

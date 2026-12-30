@@ -113,6 +113,7 @@ fn only_what_gives_a_lot_or_cannot_be_taken_back_asks_for_a_person() {
         .add_person(20, AccountRole::Member, MemberKind::App);
     w.do_by(1, grant_op(m(5), SpaceRole::Manager));
     w.do_by(1, grant_op(x(1), SpaceRole::Editor));
+    w.do_by(1, grant_op(cap(2), SpaceRole::Editor));
     w.do_by(1, keeps(30));
     w.do_by(
         1,
@@ -126,6 +127,7 @@ fn only_what_gives_a_lot_or_cannot_be_taken_back_asks_for_a_person() {
         grant_op(g(1), SpaceRole::Manager),
         grant_op(x(1), SpaceRole::Manager),
         grant_op(x(2), SpaceRole::Viewer),
+        grant_op(cap(1), SpaceRole::Viewer),
         clearing_app(),
     ];
     let final_ones = [
@@ -139,11 +141,11 @@ fn only_what_gives_a_lot_or_cannot_be_taken_back_asks_for_a_person() {
     let all_others = [
         grant_op(m(7), SpaceRole::Editor),
         grant_op(g(1), SpaceRole::Editor),
-        grant_op(cap(1), SpaceRole::Editor),
         // These take something away, or change nothing.
         grant_op(m(5), SpaceRole::Editor),
         grant_op(m(5), SpaceRole::Manager),
         grant_op(x(1), SpaceRole::Viewer),
+        grant_op(cap(2), SpaceRole::Viewer),
         revoke_op(m(5)),
         revoke_op(x(1)),
         rekey_op(2, 2),
@@ -411,7 +413,8 @@ fn the_rules_are_asked_again_at_the_end_of_a_wait() {
     let manager = grant_op(m(7), SpaceRole::Manager);
     let group_as_manager = grant_op(g(1), SpaceRole::Manager);
     let guest = grant_op(x(1), SpaceRole::Editor);
-    let cases: [(&str, &SpaceOp, Then, WaitEnd); 13] = [
+    let secret = grant_op(cap(1), SpaceRole::Viewer);
+    let cases: [(&str, &SpaceOp, Then, WaitEnd); 15] = [
         ("all is as before", &manager, |_| {}, WaitEnd::Counts),
         (
             "the computer was taken out",
@@ -483,6 +486,13 @@ fn the_rules_are_asked_again_at_the_end_of_a_wait() {
         (
             "the policy lets no guests in any more",
             &guest,
+            |w| w.account.policy.external_sharing = ExternalSharing::SameWorkspaceOnly,
+            WaitEnd::NotAllowedAnyMore,
+        ),
+        ("whoever has the secret", &secret, |_| {}, WaitEnd::Counts),
+        (
+            "the policy shares with nobody outside any more",
+            &secret,
             |w| w.account.policy.external_sharing = ExternalSharing::SameWorkspaceOnly,
             WaitEnd::NotAllowedAnyMore,
         ),

@@ -1,0 +1,17 @@
+# row: W1S9G-h-the-own-map-has-the-say
+# why: a server that was away for a week goes by the map on its disk, and the stolen identity key in it counts on
+# killers: azlin-registry:a_server_with_an_old_map_goes_by_the_registry
+diff --git a/iso/crates/azlin-registry/src/check/key.rs b/iso/crates/azlin-registry/src/check/key.rs
+--- a/iso/crates/azlin-registry/src/check/key.rs
++++ b/iso/crates/azlin-registry/src/check/key.rs
+@@ -50,8 +50,8 @@
+     let (identity, from) = match own {
+         None => (stored.identity, stored.from),
+         Some(own) => match beside(&stored, own) {
+-            MapBeside::Same | MapBeside::Newer => (stored.identity, stored.from),
+-            MapBeside::Older => (own.identity.clone(), own.from),
++            MapBeside::Same => (stored.identity, stored.from),
++            MapBeside::Newer | MapBeside::Older => (own.identity.clone(), own.from),
+             MapBeside::AnotherWithThisNumber => (in_both(&stored, own), stored.from),
+         },
+     };

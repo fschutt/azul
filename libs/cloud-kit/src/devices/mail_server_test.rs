@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use azlin_client::{
     enroll::{NewAccount, OwnDevice, WithKey},
+    new_keys::names::{EntryNames, Name},
     signed_in::{MemberList, NewSpace, TeamLog},
 };
 use azlin_keys::strong::recovery::WayForm;
@@ -13,7 +14,7 @@ use azlin_spaces::{SpaceKind, SpaceRefusal};
 use azlin_teamlog::TrustedKeys;
 use azlin_wire::verbs::{SpaceChange, SpaceRow, TeamChange, TeamRow};
 
-use super::*;
+use super::{super::space_change::Behind, *};
 
 const SPACE: SpaceId = SpaceId::from_bytes([0x51; 16]);
 /// What the space seals with. The test needs no more of its key.
@@ -21,6 +22,15 @@ const OF_SPACE: [u8; 32] = [9; 32];
 
 fn at(minute: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + 60 * minute)
+}
+
+/// The names with which somebody opens an account. Her device has none here.
+fn called(person: &str) -> EntryNames {
+    EntryNames::Person {
+        name: Name::new(person).unwrap(),
+        mail: None,
+        device: None,
+    }
 }
 
 /// Anna's laptop, her account, and her space.
@@ -33,7 +43,13 @@ struct Anna {
 
 impl Anna {
     fn new() -> Anna {
-        let new = NewAccount::draw(AccountKind::Personal, at(0), &mut OsEntropy).unwrap();
+        let new = NewAccount::draw(
+            AccountKind::Personal,
+            &called("Anna"),
+            at(0),
+            &mut OsEntropy,
+        )
+        .unwrap();
         let mut team = TeamLog::new(new.account(), TrustedKeys::none());
         let opens = new.first_change(WayForm::ForTests, &mut OsEntropy).unwrap();
         team_takes(&mut team, &opens, at(0));
@@ -88,9 +104,8 @@ impl Anna {
     fn lets_in(&mut self, request: &FileRequest) -> NewApp {
         let app = NewApp::draw(&mut OsEntropy).unwrap();
         self.team_changes(|inside| app.let_in(inside, &mut OsEntropy).unwrap());
-        let to = app.public().unwrap().kem;
-        let right = may_send(&self.behind(), request, (app.member(), &to), &mut OsEntropy);
-        self.orders(right.unwrap()).unwrap();
+        self.orders(may_send(request.request, app.member()))
+            .unwrap();
         app
     }
 

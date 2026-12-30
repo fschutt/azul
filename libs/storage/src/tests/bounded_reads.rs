@@ -148,7 +148,7 @@ fn x_delta_azdrive_keys_43_an_encrypted_file_is_asked_for_within_the_size_its_in
     let drive = drive_over(&watched);
     let plain = noise(20_000);
     drive.put("a.bin", &plain).unwrap();
-    let object = drive.entry("a.bin").unwrap().object.unwrap();
+    let object = drive.entry("a.bin").unwrap().object().cloned().unwrap();
     let key = object.id.bucket_key();
     watched.forget();
 
@@ -170,7 +170,7 @@ fn x_delta_azdrive_keys_43_an_object_bigger_than_the_index_names_is_refused_on_i
     let watched = Arc::new(Watched::new());
     let drive = drive_over(&watched);
     drive.put("a.bin", &noise(20_000)).unwrap();
-    let object = drive.entry("a.bin").unwrap().object.unwrap();
+    let object = drive.entry("a.bin").unwrap().object().cloned().unwrap();
     let key = object.id.bucket_key();
 
     // The storage answers with the object and 4 MiB more.

@@ -230,7 +230,7 @@ pub async fn visit(
                 LoginStep::First => first(leader, visits, ask.asked, stands).await,
                 LoginStep::Second { login } => {
                     let proof = proof.as_slice().try_into().map_err(|_| broken())?;
-                    second(leader.now(), visits, &ask.asked, login, &proof, &stands)
+                    second(leader.now()?, visits, &ask.asked, login, &proof, &stands)
                 }
             }
         }
@@ -300,7 +300,7 @@ async fn resolve(
     ask: LinkResolve,
     stands: Stands<'_>,
 ) -> Result<Visited, NodeError> {
-    let now = leader.now();
+    let now = leader.now()?;
     let (whom, shown) = {
         let mut visits = visits.held();
         let whom = visits.whom(&stands, now);
@@ -613,7 +613,7 @@ async fn first(
     asked: AskedLink,
     stands: Stands<'_>,
 ) -> Result<Visited, NodeError> {
-    let now = leader.now();
+    let now = leader.now()?;
     let (whom, nobody) = {
         let mut visits = visits.held();
         let whom = visits.whom(&stands, now);

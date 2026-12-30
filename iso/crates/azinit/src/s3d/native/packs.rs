@@ -215,7 +215,8 @@ pub(super) async fn write<S: Store, R: WritesObjects>(
         let piece = coming.next().await?;
         Some((piece, coming))
     });
-    let stream = Box::pin(stream.fuse());
+    // without its type the compiler does not have to compare the borrows in the closure
+    let stream = stream.fuse().boxed();
     let written = allowed.write(room, length, stream).await;
     let Coming { hasher, ends, .. } = coming;
     let written = match (written, ends) {

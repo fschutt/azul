@@ -54,6 +54,7 @@ pub mod home;
 pub mod joining;
 pub mod keys;
 pub mod kills;
+pub mod leaving;
 pub mod nodes;
 pub mod opening;
 pub mod orders;

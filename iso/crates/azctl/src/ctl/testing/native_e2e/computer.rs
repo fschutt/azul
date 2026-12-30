@@ -320,6 +320,8 @@ pub fn may_go_better(why: &Fault) -> bool {
         | Fault::NoSpace(_)
         | Fault::NoSpaceKnown
         | Fault::Paper(_)
+        | Fault::Invitation(_)
+        | Fault::Drive(_)
         | Fault::NoNewKey(_)
         | Fault::NoKeys(_)
         | Fault::CodeTooOld

@@ -13,6 +13,7 @@ use azlin_regbase::{
     CredentialNonce, DocumentKey, KeyEpoch, MemberId, MetaGroupId, Place, PolicyEpoch, SignerId,
 };
 use azlin_seams::{hash48, ChainSeq, RestoreEpoch, SpaceId, Span, Stamp};
+use azlin_wire::values::CertificateBytes;
 
 use super::person::{Random, ACCOUNT, DEVICE};
 
@@ -103,6 +104,11 @@ impl Group {
             log,
             signed,
         })
+    }
+
+    /// The certificate of the key that signs, as it stands in the proof that a right has ended.
+    pub fn certificate(&self) -> CertificateBytes {
+        CertificateBytes::new(self.certificate.encode().unwrap()).unwrap()
     }
 
     /// A credential for the device of the test, whose key has this name. Two of them are never the same.

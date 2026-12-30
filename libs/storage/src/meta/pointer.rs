@@ -32,15 +32,19 @@
 //! at 81920 1203                 where its record starts in the pack's plaintext, its bytes
 //! ```
 //!
+//! A file that is cut into chunks ([`crate::content`]) has a pointer that is no text: the CBOR of
+//! [`azlin_content::pointer::PointerV2`], which the apps of a space read too.
+//!
 //! The pointer is inside the repository, so it is sealed with everything else
 //! in the bucket; it holds no secret in the clear (the file key is wrapped).
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, sync::Arc};
 
 use super::{from_hex, hex};
 use crate::{
+    content::{file, ChunkedFile},
     crypto::{azl1::PREFIX_LEN, ObjectId as DataId, WrappedKey},
-    encrypted::{IndexEntry, StoredObject},
+    encrypted::{Content, IndexEntry, StoredObject},
     packing::{PackRef, PackedAt},
 };
 
@@ -54,6 +58,9 @@ pub const MAGIC_PACKED: &str = "azlin-pointer 2";
 /// reads, and for what is no pointer at all.
 #[must_use]
 pub fn newer_format(bytes: &[u8]) -> Option<u32> {
+    if file::is_one(bytes) {
+        return file::newer_format(bytes);
+    }
     let first = std::str::from_utf8(bytes).ok()?.lines().next()?;
     let format: u32 = first.strip_prefix("azlin-pointer ")?.trim().parse().ok()?;
     (format > 2).then_some(format)
@@ -71,15 +78,18 @@ pub fn newer_reason(format: u32) -> String {
 /// The pointer blob of `entry`.
 #[must_use]
 pub fn encode(entry: &IndexEntry) -> Vec<u8> {
+    if let Some(file) = entry.chunks() {
+        return file.bytes().to_vec();
+    }
     let mut out = String::with_capacity(320);
-    let packed = entry.object.as_ref().and_then(|o| o.packed.as_ref());
+    let packed = entry.object().and_then(|o| o.packed.as_ref());
     out.push_str(if packed.is_some() { MAGIC_PACKED } else { MAGIC });
     out.push('\n');
     let _ = writeln!(out, "size {}", entry.size);
     if let Some(modified) = entry.modified {
         let _ = writeln!(out, "modified {modified}");
     }
-    if let Some(object) = &entry.object {
+    if let Some(object) = entry.object() {
         let _ = writeln!(out, "object {}", object.id.to_hex());
         let _ = writeln!(out, "stored {}", object.stored_size);
         let _ = writeln!(out, "blake3 {}", hex(&object.blake3));
@@ -140,6 +150,10 @@ pub fn decode_strict(bytes: &[u8]) -> Result<IndexEntry, String> {
 }
 
 fn decode_with(bytes: &[u8], strict: bool) -> Result<IndexEntry, String> {
+    if file::is_one(bytes) {
+        // A field that names chunks and that this version does not know is marked in the pointer, and the pointer is refused then.
+        return ChunkedFile::read(bytes).map(|file| IndexEntry::of_chunks(Arc::new(file)));
+    }
     let text = std::str::from_utf8(bytes).map_err(|_| "a pointer that is not UTF-8")?;
     let mut lines = text.lines();
     let packed_format = match lines.next() {
@@ -205,9 +219,9 @@ fn decode_with(bytes: &[u8], strict: bool) -> Result<IndexEntry, String> {
         }),
         (true, _, _) => return Err("a packed file's pointer without its pack".to_string()),
     };
-    let object = match id {
-        None => None,
-        Some(id) => Some(StoredObject {
+    let content = match id {
+        None => Content::Folder,
+        Some(id) => Content::Object(StoredObject {
             id,
             stored_size: stored.ok_or("a pointer without the object's size")?,
             blake3: blake3.ok_or("a pointer without the hash")?,
@@ -219,6 +233,6 @@ fn decode_with(bytes: &[u8], strict: bool) -> Result<IndexEntry, String> {
     Ok(IndexEntry {
         size: size.ok_or("a pointer without the size")?,
         modified,
-        object,
+        content,
     })
 }

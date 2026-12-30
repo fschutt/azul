@@ -189,7 +189,8 @@ impl<S: Store> Talk<S> {
             let wish = wishes.next().await?;
             Some((wish, wishes))
         });
-        let mut wishes = std::pin::pin!(wishes);
+        // without its type the compiler does not have to compare the borrows in the closure
+        let mut wishes = wishes.boxed();
         let mut says_more = true;
         let mut now_and_then = interval(NOW_AND_THEN);
         now_and_then.set_missed_tick_behavior(MissedTickBehavior::Delay);

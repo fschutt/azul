@@ -188,7 +188,7 @@ id16! { short in a log:
     /// device that makes it draws the id. Whoever has it can send files there, so a log line has only its
     /// first bytes.
     ///
-    /// Caller: [`Holds::Request`](crate::strong::Holds::Request), azlin-regbase (which gives it to all others).
+    /// Caller: azlin-regbase, which gives it to all others.
     RequestId
 }
 

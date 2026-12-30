@@ -30,7 +30,8 @@ pub enum Answered {
     ///
     /// Ask again at once, with the same [`Turn`](crate::Turn): the next question has a higher number than
     /// the one that the server has named. Ask another server, so that none can keep this device busy with
-    /// this answer.
+    /// this answer. And count the questions: after three such answers in a row, stop and say that the
+    /// servers give no answer. A program that knows only one server would ask it for ever otherwise.
     AskAgain,
 }
 

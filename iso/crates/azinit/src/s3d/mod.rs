@@ -2696,12 +2696,13 @@ async fn start_beside(
     // its group it speaks only the base protocol, so no entry of a newer format is logged in that
     // window either (X-DELTA-NODE2-4). Without init (process mode) nothing is ever pending.
     raft.set_upgrade_pending(!platform.is_process());
-    // the time servers stand in the settings of the cluster. They are looked up for every round, so a change needs no restart
+    // the time servers stand in the map of the cluster. They are looked up for every round, so a new map needs no restart
     raft.time().begin(raft::clock::ask::SignedServers::new(
         {
             let (control, kind) = (control.clone(), a.kind);
             move || {
-                raft::clock::servers::listed(control.get().config(raft::clock::servers::KEY), kind)
+                let newest = control.map().and_then(|map| map.current());
+                raft::clock::servers::listed(newest.as_ref().map(|new| &new.map.time_servers), kind)
             }
         },
         dns.clone(),

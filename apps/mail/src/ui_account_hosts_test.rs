@@ -38,6 +38,35 @@ fn checked(s: &MailApp) -> Result<(), String> {
     check_step(s, s.editor.as_ref().unwrap(), 1)
 }
 
+/// Without a token, and without a device in an account, there is no drive to go on with.
+#[test]
+fn an_azlin_account_needs_a_drive_token_or_a_device_in_the_account() {
+    let _words = crate::l10n::in_english();
+    let dir = TempDir::new("azlin-ways");
+    let mut s = crate::test_app(dir.folder(), Vec::new());
+    open_wizard(&mut s, None);
+    let editor = s.editor.as_mut().unwrap();
+    editor.form.email = String::from("ada@example.org");
+    editor.form.azlin = true;
+    editor.form.drive_at = DriveAt::Servers;
+    assert_eq!(checked(&s), Err(t("azmail-space-connect-first")));
+    let editor = s.editor.as_mut().unwrap();
+    editor.space = ui_space::Page::of_saved(&account::account_id("ada@example.org").unwrap());
+    assert_eq!(checked(&s), Ok(()));
+    // The device keeps its own keys, so a token that was typed before is not saved.
+    let editor = s.editor.as_mut().unwrap();
+    editor.secret = Secret::new(String::from("dt_1"));
+    let account = editor.form.to_account().unwrap();
+    assert!(account.is_on_servers());
+    assert!(editor.secret_to_save(&account).is_none());
+
+    editor.secret = Secret::new(String::new());
+    editor.form.drive_at = DriveAt::Bucket;
+    editor.form.token_url = String::from("https://token.example.org");
+    editor.form.drive_id = String::from("d_1");
+    assert_eq!(checked(&s), Err(t("azmail-acct-enter-token")));
+}
+
 #[test]
 fn the_wizard_stays_at_the_servers_until_the_question_is_answered() {
     let _words = crate::l10n::in_english();

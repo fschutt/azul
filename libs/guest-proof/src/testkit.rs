@@ -125,6 +125,11 @@ impl Servers {
         }
     }
 
+    /// The public key of the group, for whoever makes a certificate of it.
+    pub fn key(&self) -> &SignerPublic {
+        self.key.public()
+    }
+
     /// Signs any head, also a wrong one.
     pub fn sign<T: Document>(&self, says: T) -> Signed<T> {
         let text = says.text().expect("a short document");

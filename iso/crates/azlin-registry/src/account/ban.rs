@@ -42,19 +42,19 @@ pub fn is_over(ban_until: Option<DayStart>, now: LeaderTime) -> bool {
     ban_until.is_some_and(|until| now >= until.start())
 }
 
-/// Whether a ban that ends on `until` may be set at `now`: the end must lie after the leader's stamp
-/// (`BanInThePast` otherwise: a grace that is over before it began is no grace) and no later than
-/// [`MAX_BAN_GRACE`] after the start of today (`GraceTooLong`). A sum that overflows is no limit.
+/// Whether the operator may sign on the day `signed` a ban that ends on `until`: the end must lie behind that day (`BanInThePast` otherwise:
+/// a grace that is over before it began is no grace) and no later than [`MAX_BAN_GRACE`] after it (`GraceTooLong`). A sum that overflows is no
+/// limit.
 ///
-/// DRIFT X-DELTA-W1S9D-13: "in the past" is `until.start() <= now`, and the longest grace counts
-/// from the start of today.
+/// The day of signing decides, and not the time of the entry. Example: somebody was banned in spring until 10 May. In June all servers burn, and
+/// the copy is from before the ban. The order goes to the registry again, and it is as right as it was in spring.
 ///
 /// Caller: `banned`.
-pub(crate) fn check_until(until: DayStart, now: LeaderTime) -> Result<(), AccountRefusal> {
-    if until.start() <= now {
+pub(crate) fn check_until(until: DayStart, signed: DayStart) -> Result<(), AccountRefusal> {
+    if until <= signed {
         return Err(AccountRefusal::BanInThePast);
     }
-    if let Some(latest) = DayStart::of(now).plus_days(MAX_BAN_GRACE) {
+    if let Some(latest) = signed.plus_days(MAX_BAN_GRACE) {
         if until > latest {
             return Err(AccountRefusal::GraceTooLong);
         }
@@ -65,7 +65,8 @@ pub(crate) fn check_until(until: DayStart, now: LeaderTime) -> Result<(), Accoun
 /// The account's row after a `Ban { until }`, not yet settled: `Ok(None)` when the ban changes
 /// nothing.
 ///
-/// - an end in the past or beyond the longest grace is refused;
+/// - an end that was in the past or beyond the longest grace on the day of signing is refused;
+/// - a ban whose end is over when it comes locks at once (`settle`);
 /// - a ban whose grace is already over keeps the account locked, and a new `Ban` does not give it a
 ///   new grace (that would open a locked account on a ban's word): the operator lifts the ban first
 ///   (DRIFT X-DELTA-W1S9D-10);
@@ -82,9 +83,10 @@ pub(crate) fn check_until(until: DayStart, now: LeaderTime) -> Result<(), Accoun
 pub(crate) fn banned(
     row: &AccountRow,
     until: DayStart,
+    signed: DayStart,
     now: LeaderTime,
 ) -> Result<Option<AccountRow>, AccountRefusal> {
-    check_until(until, now)?;
+    check_until(until, signed)?;
     if is_over(row.ban_until, now) || row.ban_until == Some(until) {
         return Ok(None);
     }

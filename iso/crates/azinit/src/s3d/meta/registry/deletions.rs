@@ -75,7 +75,14 @@ pub async fn go_on(leader: &impl Leads, clocks: &impl AsksClocks) -> Vec<String>
     let mut refused = BTreeMap::new();
     let mut left = STEPS_MOST;
     while left > 0 {
-        let now = leader.now();
+        let now = match leader.now() {
+            Ok(now) => now,
+            // The next look tries again, and by then another server may lead.
+            Err(why) => {
+                log::warn!(target: "azlin::registry", "the deletion of accounts waits: {why}");
+                return faults;
+            }
+        };
         let found = leader
             .look_with(move |view, checks| due(&view, checks.teams, now, PageLimit::MAX))
             .await;

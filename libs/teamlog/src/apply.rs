@@ -29,6 +29,7 @@ use azlin_seams::{
     Stamp,
 };
 
+use crate::authority::Gives;
 use crate::devices::{Device, DeviceState, EnrolledBy};
 use crate::effects::{
     subject_of, Effects, Notice, PersonChange, PersonNotice, RegistryDelta, RevocationReason,
@@ -176,6 +177,7 @@ pub struct Admitted {
     helpers: Vec<CosignedBy>,
     seen: Seen,
     when: When,
+    gives: Gives,
 }
 
 /// Whether the signer used a passkey of his list for the entry.
@@ -207,15 +209,23 @@ impl Admitted {
             helpers: Vec::new(),
             seen: Seen::ByNobody,
             when: When::AtOnce,
+            gives: Gives::Gives,
         }
     }
 
-    /// The same entry, signed along by these, and counting from `when` on.
-    pub(crate) fn counting(self, when: When, helpers: Vec<CosignedBy>, seen: Seen) -> Admitted {
+    /// The same entry, signed along by these, and counting from `when` on. `gives` is what the order does by its words.
+    pub(crate) fn counting(
+        self,
+        when: When,
+        gives: Gives,
+        helpers: Vec<CosignedBy>,
+        seen: Seen,
+    ) -> Admitted {
         Admitted {
             helpers,
             seen,
             when,
+            gives,
             ..self
         }
     }
@@ -252,6 +262,22 @@ impl Admitted {
     /// from Friday, 14:00".
     pub fn when(&self) -> When {
         self.when
+    }
+
+    /// [`Gives::Takes`] when the order only takes away and counts at once. Such an entry may come with any later time of
+    /// its signer ([`crate::MAX_AHEAD`]), and a device may sign it behind an end of the log that is older than ten minutes.
+    ///
+    /// Example: the servers have lost the time at eleven, so the newest end of the log is from eleven too. At three Anna
+    /// stops a thief's phone. A role for Bob has to wait until the servers know the time again.
+    ///
+    /// Implements planning/architecture.md section 7.5.
+    ///
+    /// Caller: the client, before it sends an entry that it has signed behind an old end.
+    pub fn gives(&self) -> Gives {
+        match self.when {
+            When::AtOnce => self.gives,
+            When::From(_) => Gives::Gives,
+        }
     }
 
     /// The op of the entry.
