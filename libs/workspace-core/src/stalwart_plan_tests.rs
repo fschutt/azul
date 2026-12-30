@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use crate::{
     checks::{worst, Level},
     limits::Limits,
-    stalwart_plan::{drift_word, host_checks, missing_word, parse_probe, ports_in_the_way, sh_quote, triple_for, valid_version, values, Release, Secret, Spec},
+    stalwart_plan::{drift_word, host_checks, missing_word, parse_probe, parse_state, ports_in_the_way, sh_quote, triple_for, valid_version, values, Release, Secret, Spec, StepState},
 };
 
 fn spec() -> Spec {
@@ -81,6 +81,10 @@ fn values_are_the_lines_of_a_key_and_each_is_cut_at_the_cap() {
     assert_eq!(values(text, "A", 100), vec!["1", "3", "xxxxxxxxxx"]);
     assert_eq!(values(text, "A", 3), vec!["1", "3", "xxx"]);
     assert!(values(text, "C", 3).is_empty());
+    assert_eq!(parse_state("VERSION=1\nAZ-STATE=unchanged\n"), StepState::Unchanged);
+    assert_eq!(parse_state("nothing\n"), StepState::Changed);
+    // the last line counts
+    assert_eq!(parse_state("AZ-STATE=unchanged\nAZ-STATE=changed\n"), StepState::Changed);
 }
 
 #[test]

@@ -30,7 +30,7 @@ use crate::{
     ws_groups_ui::{tag, GREEN, GREY, YELLOW},
     ws_half, ws_lines,
     ws_look::{self, area, button, card, code, controls, dot, field, frame_page, heading, icon_button, line_row, muted, plain, pressable, primary},
-    ws_nav::{Section, View},
+    ws_nav::Section,
     ws_versions::{newest, Newest},
 };
 

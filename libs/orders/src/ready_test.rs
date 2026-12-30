@@ -9,7 +9,7 @@ use crate::{
     server::Fails,
     testing::keys,
     testkit::{wire, Line, Program, Toy, Wire},
-    ClaimNo, Unsure,
+    ClaimNo, Release, Unsure,
 };
 
 /// Why the app has no program.

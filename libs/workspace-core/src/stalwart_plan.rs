@@ -267,6 +267,15 @@ pub enum StepState {
     Unchanged,
 }
 
+/// The state a script printed (`Changed` when it printed none: that is the careful answer).
+#[must_use]
+pub fn parse_state(stdout: &str) -> StepState {
+    match stdout.lines().rev().find_map(|l| l.trim().strip_prefix("AZ-STATE=")) {
+        Some("unchanged") => StepState::Unchanged,
+        Some(_) | None => StepState::Changed,
+    }
+}
+
 /// The values of the lines `KEY=value` of `stdout` for `key`, in order. The text of a value is
 /// cut at `max` characters.
 #[must_use]

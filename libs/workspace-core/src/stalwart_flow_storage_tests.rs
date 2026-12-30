@@ -7,7 +7,7 @@ use crate::{
     admin_model::{Install, StepStatus},
     stalwart_flow::{run_storage, AppSteps, StorageRun, STORAGE_STEPS},
     stalwart_plan::{StepId, StepState},
-    stalwart_server::Event,
+    stalwart_ssh::Event,
     words::{Outcome, Words},
 };
 

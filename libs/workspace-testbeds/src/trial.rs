@@ -32,7 +32,7 @@ use azworkspace_core::{
     stalwart_plan::{Release, Secret, Spec, StepId, StepState},
     stalwart_ssh::Event,
     timing::{Pace as _, SystemPace},
-    words::{Outcome, Words},
+    words::Outcome,
 };
 use serde_json::{json, Value};
 
