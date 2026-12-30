@@ -57,6 +57,7 @@ use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::{Answer, Checks, Command, Entry};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::ApplyError;
+use crate::rows::DeviceState;
 use crate::space_rows::{KeyFor, Moved, SpaceFact, SpaceRowKey, SpaceRowOf};
 use crate::store::{Change, MemRegistry, RegistryRead, RegistryStore};
 use crate::testkit::Fixture;
@@ -512,6 +513,7 @@ impl Bed {
             policy: Policy::defaults(kind),
         };
         bed.team_adds(ALICE, &[], genesis);
+        bed.has_the_row(ALICE, ALICE, DeviceState::Active);
         bed
     }
 
@@ -604,6 +606,13 @@ impl Bed {
             secret,
         };
         self.team_adds(n, &[ALICE], join);
+        self.has_the_row(n, n, DeviceState::Active);
+    }
+
+    /// What the row of a device says. An order that touches the team log writes it, and here a test does.
+    pub fn has_the_row(&mut self, n: u8, of: u8, state: DeviceState) {
+        let row = Fixture::new().device_row(account(), member(of), device(n), state);
+        self.commits(&[Change::PutDevice(row)]);
     }
 
     pub fn puts(&mut self, n: u8, into: u8, present: bool) {

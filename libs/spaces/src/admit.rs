@@ -522,9 +522,10 @@ pub enum SpaceRefusal {
     /// Only an app gets the right to delete without the limits for people.
     #[error("only an app may delete without a limit")]
     ClearingNeedsAnApp,
-    /// What the order takes away cannot be given back, so a person has to say yes with a passkey, and she has
-    /// none.
-    #[error("{op} needs a passkey: set one up first")]
+    /// What the order takes away cannot be given back, so a person has to say yes with a passkey, and none of hers
+    /// signed it. Or a passkey lies beside an order that could wait without one, and it is not hers or signed
+    /// another entry.
+    #[error("{op} needs a passkey of the person who signs it")]
     NeedsAPasskey {
         /// The op.
         op: SpaceOpName,

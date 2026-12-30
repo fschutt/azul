@@ -144,8 +144,8 @@ fn line_of(
                 day: row.at,
             })
         }
-        // A credential counts for a few hours, and none from before a restore counts after it. Which keys the servers have, the map says.
-        RevocationSubject::CredentialNonce(_) | RevocationSubject::KeyEpoch(..) => None,
+        // Which keys the servers have, the map says.
+        RevocationSubject::KeyEpoch(..) => None,
     })
 }
 
