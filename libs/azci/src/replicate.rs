@@ -1161,6 +1161,21 @@ impl Setup {
     }
 }
 
+/// What a run says first when its tools come from a store of the user's own: a variable that somebody has set long ago would otherwise switch the
+/// signed list off without a word.
+pub fn own_store_line() -> Option<String> {
+    own_store_line_in(&variable)
+}
+
+fn own_store_line_in(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    ["AZCI_TOOLS", "AZCI_SQLITE", "AZCI_TURSO_URL"].iter().find_map(|name| {
+        let at = get(name).filter(|at| !at.is_empty())?;
+        // an address can carry a token behind the question mark
+        let at = at.split('?').next().unwrap_or_default();
+        Some(format!("every tool comes from your own store {at} ({name}), and no signed list judges it"))
+    })
+}
+
 /// The judge of the rows of a run: a store of the user's own is the user's choice and passes whole; the master and the cache that
 /// holds its rows are judged by the signed list that this node keeps (`list_days`: how long the modules of a list are used).
 pub fn guard_of(setup: &Setup, list_days: u64) -> Guard {

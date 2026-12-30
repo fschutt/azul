@@ -1371,3 +1371,14 @@ fn the_record_of_withdrawn_tools_takes_their_lines_out_and_writes_the_reason() {
     assert!(withdraw(&mut list, &own).unwrap() >= 2);
     assert!(list.text().unwrap().contains("tool go 1.25.8 withdrawn/wasm32-wasix/"));
 }
+
+/// Somebody has set AZCI_TOOLS in the profile of the shell and forgot it: each run says that no signed list judges its tools.
+#[test]
+fn a_run_with_a_store_of_the_persons_own_says_so() {
+    let with = |name: &'static str, value: &'static str| own_store_line_in(&move |asked| (asked == name).then(|| value.to_string()));
+    let line = with("AZCI_TOOLS", "/srv/tools").unwrap();
+    assert!(line.contains("/srv/tools (AZCI_TOOLS)") && line.contains("no signed list"), "{line}");
+    let line = with("AZCI_TURSO_URL", "libsql://a.example?authToken=a-token").unwrap();
+    assert!(line.contains("libsql://a.example (AZCI_TURSO_URL)") && !line.contains("a-token"), "{line}");
+    assert_eq!((with("AZCI_TOOLS", ""), with("AZCI_MASTER_URL", "https://other.example")), (None, None), "the list judges every master");
+}
