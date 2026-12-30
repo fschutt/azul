@@ -210,6 +210,7 @@ mod direct;
 mod direct_call;
 mod identity;
 mod ids;
+mod jpeg_size;
 /// A room's invite key from the invite secret of its link (CRYPTO.md section 4); public, since
 /// AzCalendar's meeting links are made with it too (it includes the file: `azlin-room-core`'s).
 pub use azul_room_core::invite;

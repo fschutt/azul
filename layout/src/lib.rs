@@ -834,13 +834,15 @@ pub fn parse_font_fn(
 #[must_use]
 pub fn font_from_url(url: &str) -> Option<azul_css::props::basic::FontRef> {
     static MEMO: data_uri::UriMemo<azul_css::props::basic::FontRef> =
-        data_uri::UriMemo::new(FONT_URI_MEMO);
+        data_uri::UriMemo::new(FONT_URI_MEMO, FONT_URI_MEMO_BYTES);
     MEMO.get_or_make(url, |bytes| {
+        let size = bytes.len();
         parse_font_fn(azul_core::resources::LoadedFontSource {
             data: bytes.into(),
             index: 0,
             load_outlines: true,
         })
+        .map(|font| (font, size))
     })
 }
 
@@ -849,6 +851,10 @@ pub fn font_from_url(url: &str) -> Option<azul_css::props::basic::FontRef> {
 /// keeps its own alive (its text nodes hold them); this keeps the pages just
 /// scrolled past from parsing theirs again.
 pub const FONT_URI_MEMO: usize = 16;
+
+#[cfg(feature = "text_layout")]
+/// How many bytes the files of those fonts have at most.
+pub const FONT_URI_MEMO_BYTES: usize = 128 * 1024 * 1024;
 
 #[cfg(feature = "text_layout")]
 /// Wraps a [`ParsedFont`] in a [`FontRef`](azul_css::props::basic::FontRef),
