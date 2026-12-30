@@ -189,8 +189,15 @@ pub(crate) fn counts_in_the_order_from(member: &Member, against: Role) -> Option
     }
 }
 
-/// Whether somebody has been in his role for long enough to count.
-pub(crate) fn counts_in_the_order(member: &Member, against: Role, now: Stamp) -> bool {
+/// Whether an owner or an admin has been in his role for long enough to count against somebody with the role `against`:
+/// seven days.
+///
+/// Example: a thief makes a friend an admin on Monday. Until the next Monday the friend takes out nobody's laptop.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `admit`; the check of a proof that a right ended (`azlin-guest-proof`).
+pub fn counts_in_the_order(member: &Member, against: Role, now: Stamp) -> bool {
     counts_in_the_order_from(member, against).is_some_and(|from| from <= now)
 }
 
