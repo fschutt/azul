@@ -177,7 +177,8 @@ enum Fault {
 enum Effect {
     Changed,
     /// The operator had changed the map less than half an hour before and signs no other one, or the disk was not as the
-    /// fault needs it. Example: a disk returns with an old copy, and no copy of it was made.
+    /// fault needs it. Example: a disk returns with an old copy, and no copy of it was made. A map that the operator
+    /// signs without a change counts here too: a disk that is being emptied cannot get another weight.
     Nothing,
 }
 
@@ -339,14 +340,13 @@ pub struct StoreSeedReport {
     pub writes: u64,
     pub acked: u64,
     pub failed: u64,
-    /// The faults scheduled inside the fault period: each must fire.
+    /// The faults scheduled inside the fault period: each must come, and is then counted in one of the next two.
     pub faults: usize,
-    /// Of [`StoreSeedReport::faults`], the ones the run applied (REVIEW28 C4-TS4: the report only
-    /// said how many were scheduled, and the ones past the end of the fault period were dropped
+    /// Of [`StoreSeedReport::faults`], the ones that had an effect: so many the store withstood (REVIEW28 C4-TS4: the
+    /// report only said how many were scheduled, and the ones past the end of the fault period were dropped
     /// without a word, the stale disk's return most often of all).
     pub faults_fired: usize,
-    /// Of [`StoreSeedReport::faults_fired`], the ones that changed nothing ([`Effect::Nothing`]): the store withstood
-    /// so many less.
+    /// Of [`StoreSeedReport::faults`], the ones that came and changed nothing ([`Effect::Nothing`]).
     pub faults_idle: usize,
     /// Faults the schedule drew past the end of the fault period: they could change nothing, so
     /// they are not scheduled, and counted here instead of passing for faults the run survived.
@@ -1855,16 +1855,16 @@ impl Sim {
             }
             Fault::Reweight(d, milli) => {
                 let (d, milli) = (*d, *milli);
+                effect = Effect::Nothing;
                 if let Some(next) = self.next_epoch(|m| {
                     if let Some(k) = m.disk_mut(d) {
-                        if k.state == DiskState::In {
+                        if k.state == DiskState::In && k.weight_milli != milli {
                             k.weight_milli = milli;
+                            effect = Effect::Changed;
                         }
                     }
                 }) {
                     self.publish(next);
-                } else {
-                    effect = Effect::Nothing;
                 }
             }
             Fault::AddDisk(s) => {
@@ -1898,16 +1898,16 @@ impl Sim {
             }
             Fault::Drain(d) => {
                 let d = *d;
+                effect = Effect::Nothing;
                 if let Some(next) = self.next_epoch(|m| {
                     if let Some(k) = m.disk_mut(d) {
                         if k.state == DiskState::In {
                             k.state = DiskState::Draining;
+                            effect = Effect::Changed;
                         }
                     }
                 }) {
                     self.publish(next);
-                } else {
-                    effect = Effect::Nothing;
                 }
             }
             Fault::Fork => {
@@ -2111,10 +2111,9 @@ impl Sim {
             Event::Fault(f) => {
                 if self.now < self.faults_end {
                     match self.fault(f) {
-                        Effect::Changed => {}
+                        Effect::Changed => self.report.faults_fired += 1,
                         Effect::Nothing => self.report.faults_idle += 1,
                     }
-                    self.report.faults_fired += 1;
                 }
             }
             Event::Heal(f) => self.heal(f),
@@ -2162,8 +2161,27 @@ impl Sim {
         }
     }
 
+    /// The servers that do not hold the operator's newest map. A server that stopped taking maps would pass every other
+    /// check at the end: its pieces lie well, by a map that is not the cluster's any more.
+    fn behind(&self) -> Vec<String> {
+        let newest = self.current().epoch;
+        let hash = self.chain.get(&newest).map(|(hash, _)| *hash);
+        let mut behind = Vec::new();
+        for (sid, server) in &self.servers {
+            let holds = match &server.held {
+                Some(held) if Some(held.hash) == hash => continue,
+                Some(held) => format!("holds map epoch {}", held.epoch),
+                None => "holds no map".to_string(),
+            };
+            behind.push(format!(
+                "server {sid} {holds} at the end, and the newest is {newest}"
+            ));
+        }
+        behind
+    }
+
     fn final_checks(&mut self) {
-        let mut problems = Vec::new();
+        let mut problems = self.behind();
         let placer = Placer::with_out(self.current(), &self.overlay_sets().0);
         let mut short = 0usize;
         let mut strays = 0usize;
@@ -2277,11 +2295,12 @@ fn run_sim(mut sim: Sim) -> StoreSeedReport {
         r.problems
             .push("nothing was acknowledged: the checks judged nothing".into());
     }
-    // every fault of the schedule fired: one that did not judged a store it never touched
-    if r.faults_fired != r.faults {
+    // every fault of the schedule came: one that did not judged a store it never touched
+    let came = r.faults_fired + r.faults_idle;
+    if came != r.faults {
         r.problems.push(format!(
-            "{} of {} scheduled faults fired: the rest judged a store they never touched",
-            r.faults_fired, r.faults
+            "{came} of {} scheduled faults came: the rest judged a store they never touched",
+            r.faults
         ));
     }
     r.ok = r.problems.is_empty();
@@ -2300,9 +2319,9 @@ pub fn run(o: &StoreSimOpts) -> Suite {
             first_trace = Some((seed, r.trace.clone()));
         }
         let detail = format!(
-            "{} writes, {} acked, {} failed, {} of {} faults fired ({} of them changed nothing, {} drawn past the fault period), {} repaired, {} maps refused, {} commits refused, {} alerts, {} events at most{}",
-            r.writes,
+            "{} of {} writes confirmed, {} failed, {} of {} faults had an effect ({} changed nothing, {} drawn past the fault period), {} repaired, {} maps refused, {} commits refused, {} alerts, {} events at most{}",
             r.acked,
+            r.writes,
             r.failed,
             r.faults_fired,
             r.faults,
@@ -2389,8 +2408,9 @@ mod tests {
             let r = run_seed(seed, &o);
             assert!(r.faults > 0, "seed {seed}: no fault was scheduled: {r:?}");
             assert_eq!(
-                r.faults_fired, r.faults,
-                "seed {seed}: a scheduled fault never fired: {r:?}"
+                r.faults_fired + r.faults_idle,
+                r.faults,
+                "seed {seed}: a scheduled fault never came: {r:?}"
             );
             late += r.faults_late;
         }
@@ -2432,33 +2452,81 @@ mod tests {
         assert!(
             r.problems
                 .iter()
-                .any(|p| p.contains("scheduled faults fired")),
+                .any(|p| p.contains("scheduled faults came")),
             "{:?}",
             r.problems
         );
-        assert_eq!(r.faults_fired + 1, r.faults);
+        assert_eq!(r.faults_fired + r.faults_idle + 1, r.faults);
     }
 
     /// A map must be one that a server would take but for its signature or its epoch, else the servers never have to
-    /// refuse it. RED when a stage has a map that nobody can sign.
+    /// refuse it. RED when a stage has a map that nobody can sign, or when a server takes one of the three.
     #[test]
     fn a_fork_and_a_forged_map_reach_the_servers_in_every_stage() {
         for stage in 0..=3 {
             let mut sim = Sim::new(1, &quick(stage));
             assert_eq!(sim.fault(Fault::Fork), Effect::Changed);
             assert_eq!(sim.fault(Fault::Forged), Effect::Changed);
+            let servers: Vec<ServerId> = sim.servers.keys().copied().collect();
+            for sid in servers {
+                let held = sim.servers[&sid].held.clone();
+                let now = sim.clock(sid);
+                let out = sign::accept(&sim.trust, held.as_ref(), CLUSTER, &sim.rows, now);
+                let refused: Vec<(u64, sign::Refusal)> = out
+                    .refused
+                    .into_iter()
+                    .map(|r| (r.epoch, r.refusal))
+                    .collect();
+                assert!(
+                    matches!(
+                        refused.as_slice(),
+                        [
+                            (2, sign::Refusal::Fork { .. }),
+                            (3, sign::Refusal::BadSignature { .. })
+                        ]
+                    ),
+                    "stage {stage}, server {sid}: {refused:?}"
+                );
+                sim.poll(sid);
+                let after = &sim.servers[&sid];
+                assert_eq!(after.held.as_ref().map(|h| h.epoch), Some(1));
+                assert_eq!(after.map.epoch, 1, "stage {stage}, server {sid}");
+            }
             assert!(
                 sim.report.problems.is_empty(),
                 "stage {stage}: {:?}",
                 sim.report.problems
             );
-            let epochs: Vec<u64> = sim.rows.iter().map(|row| row.epoch).collect();
-            assert_eq!(epochs, [1, 2, 2, 3], "stage {stage}");
         }
     }
 
-    /// The operator signs one change of the map in half an hour. RED when a change that he does not sign counts as one
-    /// that the store withstood, or when one that he signs does not count.
+    /// RED when a run ends well although a server never took the newest map.
+    #[test]
+    fn a_server_without_the_newest_map_at_the_end_is_a_problem_of_the_run() {
+        let mut sim = Sim::new(1, &quick(1));
+        assert_eq!(sim.behind(), Vec::<String>::new());
+        assert_eq!(sim.fault(Fault::Reweight(1, 900)), Effect::Changed);
+        let servers: Vec<ServerId> = sim.servers.keys().copied().collect();
+        for sid in &servers[1..] {
+            sim.poll(*sid);
+        }
+        let late = format!(
+            "server {} holds map epoch 1 at the end, and the newest is 2",
+            servers[0]
+        );
+        assert_eq!(sim.behind(), [late.clone()]);
+        sim.final_checks();
+        assert!(
+            sim.report.problems.contains(&late),
+            "{:?}",
+            sim.report.problems
+        );
+        sim.poll(servers[0]);
+        assert_eq!(sim.behind(), Vec::<String>::new());
+    }
+
+    /// The operator signs one change of the map in half an hour. RED when a change that he does not sign, or a map that he
+    /// signs without a change, counts as one that the store withstood, or when a real change does not count.
     #[test]
     fn a_fault_that_changed_nothing_is_counted_apart() {
         let mut sim = Sim::new(1, &quick(0));
@@ -2469,15 +2537,19 @@ mod tests {
             (r.faults_fired, r.faults_idle, sim.rows.len())
         };
         assert_eq!(fire(0, Fault::Reweight(1, 900)), (1, 0, 2));
-        assert_eq!(fire(MIN, Fault::Reweight(1, 800)), (2, 1, 2));
-        assert_eq!(fire(29 * MIN, Fault::AddDisk(1)), (3, 2, 2));
-        assert_eq!(fire(29 * MIN, Fault::Drain(2)), (4, 3, 2));
-        assert_eq!(fire(29 * MIN, Fault::Fork), (5, 4, 2));
-        assert_eq!(fire(30 * MIN, Fault::Fork), (6, 4, 4));
+        assert_eq!(fire(MIN, Fault::Reweight(1, 800)), (1, 1, 2));
+        assert_eq!(fire(29 * MIN, Fault::AddDisk(1)), (1, 2, 2));
+        assert_eq!(fire(29 * MIN, Fault::Drain(2)), (1, 3, 2));
+        assert_eq!(fire(29 * MIN, Fault::Fork), (1, 4, 2));
+        assert_eq!(fire(30 * MIN, Fault::Fork), (2, 4, 4));
         // a disk that did not die, and one of which no copy was made
-        assert_eq!(fire(30 * MIN, Fault::DiskReturnsStale(3)), (7, 5, 4));
-        assert_eq!(fire(30 * MIN, Fault::DiskDies(3)), (8, 5, 4));
-        assert_eq!(fire(30 * MIN, Fault::DiskReturnsStale(3)), (9, 6, 4));
+        assert_eq!(fire(30 * MIN, Fault::DiskReturnsStale(3)), (2, 5, 4));
+        assert_eq!(fire(30 * MIN, Fault::DiskDies(3)), (3, 5, 4));
+        assert_eq!(fire(30 * MIN, Fault::DiskReturnsStale(3)), (3, 6, 4));
+        // the operator signs a map each time, and only the first one says something new about disk 2
+        assert_eq!(fire(60 * MIN, Fault::Drain(2)), (4, 6, 5));
+        assert_eq!(fire(90 * MIN, Fault::Drain(2)), (4, 7, 6));
+        assert_eq!(fire(120 * MIN, Fault::Reweight(2, 500)), (4, 8, 7));
         assert!(sim.report.problems.is_empty(), "{:?}", sim.report.problems);
     }
 
