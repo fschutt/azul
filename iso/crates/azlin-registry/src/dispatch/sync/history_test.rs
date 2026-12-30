@@ -6,7 +6,7 @@ use azlin_chain::{
 };
 use azlin_cluster_map::fixture::{issuer, map_key, map_key_of, root_of, vouched};
 use azlin_cluster_map::keys::MapKey;
-use azlin_regbase::{Again, LogName};
+use azlin_regbase::{Again, LogName, Named};
 use azlin_seams::{ChainSeq, Epoch, Hash48, RestoreEpoch, Span};
 use azlin_space_log::{EntryNumber, LogPoint};
 use azlin_sync_node::{Order, WhichLog};
@@ -19,12 +19,12 @@ use azlin_wire::verbs::{Deleted, Needed, NeededBy, Restored, Restoring, Returned
 use super::bed::{Bed, Who, With};
 use super::read;
 use super::refused::{BadRecord, HeadIs, NoSync};
-use super::restore::restores;
+use super::restore::{restores, AT_ONCE};
 use super::step::HIDDEN_LEAST;
 use super::{OrderWay, RestoreAsOf};
 use crate::space_rows::{Moved, SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::{Change, RegistryRead};
-use crate::sync_rows::{ByHead, HeadPlace, SignedRow, SyncFact, SyncPart, SyncRow};
+use crate::sync_rows::{ByHead, HeadPlace, SetsBackRow, SignedRow, SyncFact, SyncPart, SyncRow};
 use Who::{Anna, Bob};
 
 fn days(days: u32) -> Span {
@@ -568,6 +568,146 @@ fn setting_back_brings_the_deleted_packs_back_or_says_how_many_are_gone() {
     let done = bed.restores(asked);
     assert!(matches!(done, Ok(Restored::SetBack { .. })), "{done:?}");
     assert!(bed.is_served(&two));
+}
+
+/// So many packs of Thursday that no order looks at all of them.
+fn many_packs_of_thursday(bed: &mut Bed) -> (Vec<Named>, RestoreAsOf) {
+    let send = |n: usize| bed.sends_pack(format!("pack {n}").as_bytes());
+    let packs: Vec<Named> = (0..AT_ONCE + 200).map(send).collect();
+    let thursday = bed.changes(Anna, &packs, &[]);
+    bed.changes(Bob, &[], &packs);
+    let gone = bed.deletes(Bob, &packs).expect("he may");
+    assert!(gone.iter().all(|one| *one == Deleted::Gone));
+    let entry = entry_of(bed, thursday.number);
+    let asked = restore(bed, 1, thursday.number, entry);
+    (packs, asked)
+}
+
+/// RED when somebody sees the files of Thursday before the last step, when a new head comes in between, or when a pack is forgotten.
+#[test]
+fn a_restore_in_many_steps_counts_with_the_last_one() {
+    let mut bed = under_an_operator();
+    let (packs, asked) = many_packs_of_thursday(&mut bed);
+    let before = bed.newest().expect("a head");
+    let mut steps = 0;
+    let done = loop {
+        steps += 1;
+        assert!(steps < 20, "it has no end");
+        if let Some(done) = bed.goes_a_step(asked.clone()).expect("a step") {
+            break done;
+        }
+        assert_eq!(bed.newest(), Some(before), "after step {steps}");
+        assert_eq!(heads(&bed), [1, 2]);
+        let account = &bed.account.account;
+        let number = RestoreEpoch::new(1);
+        let paper = read::restore_document(&bed.reg, account, &bed.space.space, number);
+        assert_eq!(paper, Ok(None), "after step {steps}");
+        // Nobody writes a new head in this minute: the restore would begin again.
+        let (entry, object) = bed.writes_entry(3);
+        let set = bed.head_set(Bob, bed.expected(), &entry, &[object], &[]);
+        let wait = SetsBackRow::QUIET;
+        assert_eq!(bed.sets_head(set), Err(NoSync::BeingSetBack { wait }));
+    };
+    assert!(steps > 1, "one order looked at {} objects", packs.len());
+    assert!(matches!(done, Restored::SetBack { .. }), "{done:?}");
+    assert_eq!(heads(&bed), [1, 2, 3]);
+
+    // Every pack is there, and it stays: nobody can delete it, and time does not take it away.
+    let by = NeededBy::Head;
+    let refused = vec![Deleted::StillNeeded { by }; packs.len()];
+    assert_eq!(bed.deletes(Bob, &packs), Ok(refused));
+    bed.later(days(400));
+    bed.works();
+    for pack in &packs {
+        assert!(bed.is_served(pack));
+        let row = bed.row_of(pack);
+        assert_eq!(row.prepared, None, "the row still speaks of the restore");
+        let since = head(1);
+        assert_eq!(row.by_head, ByHead::Needs { since });
+    }
+}
+
+/// The server that sends the steps breaks down after some of them. RED when the space takes no new head for longer than a minute, when a pack stays there
+/// that was deleted, or when the same record does not bring everything back later.
+#[test]
+fn a_restore_that_stops_in_the_middle_changes_no_file() {
+    let mut bed = under_an_operator();
+    let (packs, asked) = many_packs_of_thursday(&mut bed);
+    let rows = |bed: &Bed| {
+        packs
+            .iter()
+            .map(|pack| bed.row_of(pack))
+            .collect::<Vec<_>>()
+    };
+    let before = rows(&bed);
+    for _ in 0..2 {
+        assert_eq!(bed.goes_a_step(asked.clone()), Ok(None));
+    }
+    assert!(packs.iter().any(|pack| bed.is_served(pack)));
+
+    bed.later(SetsBackRow::GIVEN_UP);
+    bed.works();
+    assert_eq!(rows(&bed), before);
+    assert!(packs.iter().all(|pack| !bed.is_served(pack)));
+    assert_eq!(bed.row(SyncPart::SetsBack), None);
+
+    let done = bed.restores(asked);
+    assert!(matches!(done, Ok(Restored::SetBack { .. })), "{done:?}");
+    assert!(packs.iter().all(|pack| bed.is_served(pack)));
+}
+
+/// A minute after the last step the space takes new heads again. The record names the head of before, so the operator looks and signs a new one.
+#[test]
+fn a_new_head_ends_a_restore_that_stands_still() {
+    let mut bed = under_an_operator();
+    let (packs, asked) = many_packs_of_thursday(&mut bed);
+    for _ in 0..2 {
+        assert_eq!(bed.goes_a_step(asked.clone()), Ok(None));
+    }
+    bed.later(SetsBackRow::QUIET);
+    let newest = bed.changes(Bob, &[], &[]);
+    let refused = bed.goes_a_step(asked);
+    assert!(matches!(refused, Err(NoSync::OtherHead(_))), "{refused:?}");
+
+    let thursday = head(1);
+    let entry = entry_of(&bed, thursday);
+    let next = restore(&bed, 2, thursday, entry);
+    let done = bed.restores(next).expect("a new record");
+    let Restored::SetBack { number, .. } = done else {
+        panic!("the files are not back: {done:?}");
+    };
+    assert_eq!(number.get(), newest.number.get() + 1);
+    assert!(packs.iter().all(|pack| bed.is_served(pack)));
+}
+
+/// Anna brings a pack back herself while the restore has only shown it. RED when it goes again because the restore stopped.
+#[test]
+fn what_somebody_brings_back_during_a_restore_stays() {
+    let mut bed = under_an_operator();
+    let (packs, asked) = many_packs_of_thursday(&mut bed);
+    for _ in 0..2 {
+        assert_eq!(bed.goes_a_step(asked.clone()), Ok(None));
+    }
+    let shown = packs.iter().find(|pack| bed.is_served(pack));
+    let shown = shown.expect("a pack that the restore has shown").clone();
+    let back = bed.brings_back(Anna, &[shown.clone()]);
+    assert_eq!(back, Ok(vec![Returned::There]));
+    bed.later(SetsBackRow::GIVEN_UP);
+    bed.works();
+    let served: Vec<&Named> = packs.iter().filter(|pack| bed.is_served(pack)).collect();
+    assert_eq!(served, [&shown]);
+}
+
+/// A tool that signs milliseconds would leave no number for the next restore of the whole storage.
+#[test]
+fn the_number_of_a_restore_is_a_time_in_seconds() {
+    let mut bed = under_an_operator();
+    let first = bed.changes(Anna, &[], &[]);
+    bed.changes(Bob, &[], &[]);
+    let entry = entry_of(&bed, first.number);
+    let milliseconds = bed.now.as_secs() * 1_000;
+    let asked = restore(&bed, milliseconds, first.number, entry);
+    assert_eq!(bed.restores(asked), Err(NoSync::BadRestore));
 }
 
 /// Both kinds of a restore count together: that of one space, and that of the whole storage.
