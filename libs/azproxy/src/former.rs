@@ -17,7 +17,7 @@ use crate::{
     sitelist::Listing,
     store::{
         rooms::RoomName,
-        served::{self, Copy, OldApp, Served},
+        served::{self, Copy, Served},
         valid_site_name, Store,
     },
 };
@@ -47,6 +47,10 @@ pub struct Former {
     pub runs: bool,
     /// Whether the owner has still to say what happens to the files and the secrets.
     pub asks: bool,
+    /// Whether its app had a mail server, and the site of now has none yet. No version says whether its app sends mail, so the site does not wait for it.
+    pub mail: bool,
+    /// Whether its time is over. It is named for what lies here still, and no site uses: its files, or its mail server.
+    pub over: bool,
 }
 
 /// What the owner said about them.
@@ -68,7 +72,8 @@ impl Answer {
     }
 }
 
-/// The copies that lie in the folders from before on this server and whose time is not over (the one named, when `only` says so).
+/// The copies that lie in the folders from before on this server (the one named, when `only` says so): the ones whose time is not over, and the ones that have
+/// files which no site took over.
 ///
 /// # Errors
 ///
@@ -77,17 +82,25 @@ pub fn collect(store: &Store, now: u64, only: Option<&str>) -> Result<Vec<Former
     let served = Served::look(store)?;
     let mut found = Vec::new();
     for host in served.hosts_of_before().into_keys().filter(|host| only.is_none_or(|only| only == host)) {
-        let Some(old) = served.before(&host)? else { continue };
+        let (old, over) = match served.before(&host)? {
+            Some(old) => (old, false),
+            None => match served.left(&host)? {
+                Some(old) => (old, true),
+                None => continue,
+            },
+        };
         let Some(from) = old.site().room_name() else { continue };
-        let waits = served::waits(store, &host, &old);
+        let waits = if over { None } else { served::waits(store, &host, &old) };
         let keys: Vec<String> = secrets::made(&old.site().proxy(), &host)?.into_iter().map(|secret| secret.name).collect();
         let files = old.keeps_files();
         found.push(Former {
-            answers: matches!(served.copy(&host)?, Some(Copy::Before(_))),
-            shut: old.shut(&[], now),
-            asks: (files || !keys.is_empty()) && served::waits_for_the_answer(store, &host, &old)?,
+            answers: !over && matches!(served.copy(&host)?, Some(Copy::Before(_))),
+            shut: if over { None } else { old.shut(&[], now) },
+            asks: !over && (files || !keys.is_empty()) && served::waits_for_the_answer(store, &host, &old)?,
             waits: waits.map(|waits| waits.words(&host)),
-            runs: files && matches!(old.app(&host), OldApp::Runs { .. }),
+            runs: old.has_its_files_here(),
+            mail: old.had_mail(),
+            over,
             from,
             files,
             keys,
@@ -122,6 +135,11 @@ impl Former {
     /// One line about it on the server `name`.
     #[must_use]
     pub fn line(&self, name: &str) -> String {
+        let mail = if self.mail { format!("\n    its app had a mail server there, and the site has none in this network: azproxy mail set --site {} --host NAME --from ADDRESS", self.host) } else { String::new() };
+        if self.over {
+            let holds = if self.runs { format!("{} from the network before are still there, and no site uses them", self.holds()) } else { "the copy from the network before is not used any more".to_string() };
+            return format!("  {name}: {}: {holds}. To end that copy: azproxy site remove {} --from-before --proxy {name}{mail}\n", self.host, self.host);
+        }
         let shown = match (&self.shut, self.answers) {
             (Some(why), true) => format!("{} is from the network before, and visitors get nothing of it: {why}", self.host),
             (None, true) => format!("visitors of {} get the copy from the network before", self.host),
@@ -129,11 +147,11 @@ impl Former {
         };
         let holds = if self.has_something() { format!("; it holds {}", self.holds()) } else { String::new() };
         let waits = self.waits.as_ref().map(|why| format!("\n    {why}")).unwrap_or_default();
-        format!("  {name}: {shown}{holds}{waits}\n")
+        format!("  {name}: {shown}{holds}{waits}{mail}\n")
     }
 
     pub(crate) fn to_json(&self) -> Value {
-        json!({ "host": self.host, "from": self.from.to_string(), "answers": self.answers, "shut": self.shut, "waits": self.waits, "files": self.files, "keys": self.keys, "runs": self.runs, "asks": self.asks })
+        json!({ "host": self.host, "from": self.from.to_string(), "answers": self.answers, "shut": self.shut, "waits": self.waits, "files": self.files, "keys": self.keys, "runs": self.runs, "asks": self.asks, "mail": self.mail, "over": self.over })
     }
 
     fn from_json(row: &Value) -> Option<Former> {
@@ -154,6 +172,8 @@ impl Former {
             keys,
             runs: is("runs")?,
             asks: is("asks")?,
+            mail: is("mail")?,
+            over: is("over")?,
         })
     }
 }
@@ -177,9 +197,15 @@ pub(crate) fn written(before: &Result<Vec<Former>, String>) -> Value {
 }
 
 impl Listing {
-    /// The copies from before of every server that answered, with the name of the server.
+    /// The copies from before of every server that answered whose time is not over, with the name of the server.
     #[must_use]
     pub fn formers(&self) -> Vec<(&str, &Former)> {
+        self.formers_and_what_is_left().into_iter().filter(|(_, former)| !former.over).collect()
+    }
+
+    /// [`Listing::formers`] and the ones that are over and have something that no site uses.
+    #[must_use]
+    pub fn formers_and_what_is_left(&self) -> Vec<(&str, &Former)> {
         self.proxies.iter().flat_map(|proxy| proxy.before.iter().flatten().map(|row| (proxy.proxy.as_str(), row))).collect()
     }
 
@@ -193,7 +219,7 @@ impl Listing {
     #[must_use]
     pub fn formers_text(&self, host: Option<&str>) -> String {
         let mut text = String::new();
-        for (name, former) in self.formers().into_iter().filter(|(_, former)| host.is_none_or(|host| host == former.host)) {
+        for (name, former) in self.formers_and_what_is_left().into_iter().filter(|(_, former)| host.is_none_or(|host| host == former.host)) {
             text.push_str(&former.line(name));
         }
         for proxy in self.proxies.iter().filter(|proxy| proxy.sites.is_ok()) {

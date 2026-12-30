@@ -273,6 +273,31 @@ impl Served {
         Ok(unmarked)
     }
 
+    /// The copy of before whose time is over, and whose files or mail server no site took over: the owner began without them, or the server was off when he was
+    /// asked. `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// As [`start_of`].
+    pub fn left(&self, host: &str) -> Result<Option<OldSite>, Failure> {
+        let mut after = vec![self.now.clone()];
+        for room in &self.older {
+            // Everything before it was taken over.
+            if start_of(after.last().unwrap_or(&self.now), host)? == Some(Start::Brought) {
+                return Ok(None);
+            }
+            let site = room.store().site(host)?;
+            if live_of(&site).is_some() {
+                let old = OldSite { host: host.to_string(), site, after: after.clone() };
+                if old.has_its_files_here() || old.had_mail() {
+                    return Ok(Some(old));
+                }
+            }
+            after.push(room.store().clone());
+        }
+        Ok(None)
+    }
+
     /// The folders in which the certificate of `host` is looked for: the one of the site of now, then the ones of before, the last one first. The old one is shown
     /// until there is a new one.
     #[must_use]
@@ -387,15 +412,22 @@ pub fn waits_for_the_answer(now: &Store, host: &str, old: &OldSite) -> Result<bo
 }
 
 /// Whether visitors of `host` get a copy from a network before on this server.
-#[must_use]
-pub fn is_former(store: &Store, host: &str) -> bool {
-    Served::look(store).is_ok_and(|served| matches!(served.copy(host), Ok(Some(Copy::Before(_)))))
+///
+/// # Errors
+///
+/// A folder or a mark that cannot be read: nobody may take that for a no.
+pub fn is_former(store: &Store, host: &str) -> Result<bool, Failure> {
+    Ok(matches!(Served::look(store)?.copy(host)?, Some(Copy::Before(_))))
 }
 
 /// Why this server has no site `host` for an order: a copy from before is no site of the network of now, and takes no order that opens or changes something.
 #[must_use]
 pub fn no_site(store: &Store, host: &str) -> Failure {
-    Failure::new(exit::REFUSED, "no-site", if is_former(store, host) {
+    let is_former = match is_former(store, host) {
+        Ok(is_former) => is_former,
+        Err(failure) => return failure,
+    };
+    Failure::new(exit::REFUSED, "no-site", if is_former {
         format!("{host} is shown here by the copy from the network before, which can only be paused, closed or taken away. Publish the site in this network first (azproxy deploy FOLDER --site {host}), or take the copy away: azproxy site remove {host} --from-before")
     } else {
         format!("this server has no site {host}: publish it first (azproxy deploy FOLDER --site {host})")
@@ -410,6 +442,13 @@ pub enum OldApp {
     Runs { jobs: bool },
     /// Not here, and why.
     Stopped(String),
+}
+
+/// Whether the app of a version keeps files that visitors made. A cache, which a preview begins without, is none.
+#[must_use]
+pub fn app_keeps_files(meta: &SiteMeta) -> bool {
+    let is_kept = |mount: &Mount| matches!(&mount.source, MountSource::Persist { version_scope: false, preview, .. } if *preview != PreviewMode::Empty);
+    meta.run.as_ref().is_some_and(|run| run.mounts.iter().any(is_kept))
 }
 
 impl OldSite {
@@ -501,8 +540,7 @@ impl OldSite {
     /// Whether its app keeps files that visitors made. A cache, which a preview begins without, is none.
     #[must_use]
     pub fn keeps_files(&self) -> bool {
-        let is_kept = |mount: &Mount| matches!(&mount.source, MountSource::Persist { version_scope: false, preview, .. } if *preview != PreviewMode::Empty);
-        self.of_its_app(&|meta| meta.run.as_ref().is_some_and(|run| run.mounts.iter().any(is_kept)))
+        self.of_its_app(&app_keeps_files)
     }
 
     /// What `asks` finds in the head of its live version. One that cannot be read may name anything: true.
@@ -517,12 +555,46 @@ impl OldSite {
     /// Example: the files of the shop were on eu2. The owner took eu2 out of the network, and moved eu1 out of it later. The shop runs on eu2 with its files; if eu1
     /// started it too, two shops would work on one database and send each mail twice.
     pub fn app(&self, name: &str) -> OldApp {
-        // What it wrote while its files are copied would be missing in the network of now.
-        match self.after.first().map(|now| start_of(now, &self.host)) {
-            Some(Ok(Some(Start::Copying))) => return OldApp::Stopped("its files are copied into the network of now".to_string()),
-            Some(Err(failure)) => return OldApp::Stopped(failure.message),
-            Some(Ok(Some(Start::FromBefore | Start::Empty | Start::NotCopied | Start::Brought) | None)) | None => {}
+        match self.after.first().map(|now| self.is_closed_for_writing(now)) {
+            Some(Ok(Some(why))) => OldApp::Stopped(why.to_string()),
+            Some(Err(failure)) => OldApp::Stopped(failure.message),
+            Some(Ok(None)) | None => self.app_there(name),
         }
+    }
+
+    /// Why nothing more may be written to its files, `None` when it may. What it wrote would be missing in the network of now.
+    ///
+    /// Example: eu2 was off when the shop went to the network `side`, and the owner said that it begins without what eu2 has. When eu2 is there again, it shows
+    /// its old copy for the few seconds until it has the new version. An order that a visitor placed there would be in no shop.
+    fn is_closed_for_writing(&self, now: &Store) -> Result<Option<&'static str>, Failure> {
+        match start_of(now, &self.host)? {
+            Some(Start::Copying) => return Ok(Some("its files are copied into the network of now")),
+            Some(Start::Brought) => return Ok(Some("its files were copied into the network of now")),
+            Some(Start::FromBefore | Start::Empty | Start::NotCopied) | None => {}
+        }
+        let begins_without_it = match netsite::start_of(now, &self.host)? {
+            Some(netsite::Start::Empty) => true,
+            Some(netsite::Start::FromBefore(server)) => server != crate::control::proxy_fingerprint(now)?,
+            None => false,
+        };
+        Ok((begins_without_it && crate::released::is_there(now, &self.host)).then_some("the site is live in the network of now, without the files of this copy"))
+    }
+
+    /// Whether the files of its app lie on this server, whatever the network of now says about them.
+    #[must_use]
+    pub fn has_its_files_here(&self) -> bool {
+        self.keeps_files() && matches!(self.app_there(&self.host), OldApp::Runs { .. })
+    }
+
+    /// Whether its app had a mail server, and the site of now has none.
+    #[must_use]
+    pub fn had_mail(&self) -> bool {
+        use crate::outside::settings::{stand, Is};
+        stand(&self.site.proxy(), &self.host).is() != Is::NotSetUp && self.after.first().is_some_and(|now| stand(now, &self.host).is() == Is::NotSetUp)
+    }
+
+    /// [`OldSite::app`] by the word of its own network alone.
+    fn app_there(&self, name: &str) -> OldApp {
         let store = self.site.proxy();
         let own = match crate::control::proxy_fingerprint(&store) {
             Ok(own) => own,

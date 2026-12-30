@@ -11,8 +11,10 @@
 //! 3. The runner ends that app, copies its folders and says when they are on the disk ([`azrun::bring`]).
 //! 4. The secrets are copied, then the note says `brought`, and the site of now answers.
 //!
-//! When the copy fails (the disk is full, the runner does not answer), the note says `not-copied`, the app of before runs again, and the copy is tried again after
-//! [`AGAIN`]. A server that is switched off in the middle goes on at the step where it was.
+//! When the runner says that the copy failed (the disk is full), the note says `not-copied`, the app of before runs again, and the copy is tried again after
+//! [`AGAIN`]. Any other trouble keeps the note `copying`, and with it the app of before stopped: the files may be copied already, and what the app wrote from
+//! then on would be missing. Example: the copy is done, and the secrets cannot be written for want of room. The next look tries that step again. A server that
+//! is switched off in the middle goes on at the step where it was.
 
 use std::time::Duration;
 
@@ -20,6 +22,7 @@ use azdrive_cli::tools::exit::Failure;
 use azrun::bring::Brings;
 
 use crate::{
+    netsite,
     peers::secrets,
     runner_says,
     store::{
@@ -75,11 +78,17 @@ fn look_with(old: &OldSite, now: &Store, again: Duration, ask: &dyn Fn() -> Resu
             log(&format!("the files from the network before are not copied, and the old copy goes on: {why}. It is tried again in {} minutes; azproxy site uploads {host} --empty begins without them", again.as_secs().div_ceil(60)));
             Copy::No
         }
-        Err(failure) => {
-            log(&format!("the files from the network before are not copied, and the old copy goes on: {}", failure.message));
-            Copy::No
-        }
+        Ok(Step::Later(why)) => later(now, host, &why, log),
+        Err(failure) => later(now, host, &failure.message, log),
     }
+}
+
+/// Says once that a step did not work. The next look tries it again.
+fn later(now: &Store, host: &str, why: &str, log: &mut dyn FnMut(&str)) -> Copy {
+    if let Some(line) = netsite::say_once(now, &format!("-files-{host}"), format!("the files from the network before are not here yet, and the app of the old copy waits for them: {why}")) {
+        log(&line);
+    }
+    Copy::No
 }
 
 enum Step {
@@ -88,7 +97,10 @@ enum Step {
     Begun,
     UnderWay,
     Done { files: usize, secrets: usize },
+    /// The runner did not copy the files, and the app of before runs again.
     Not(String),
+    /// Nobody can say that the files are not copied, so the app of before stays stopped.
+    Later(String),
 }
 
 fn step(old: &OldSite, now: &Store, again: Duration, ask: &dyn Fn() -> Result<Brings, String>) -> Result<Step, Failure> {
@@ -105,17 +117,15 @@ fn step(old: &OldSite, now: &Store, again: Duration, ask: &dyn Fn() -> Result<Br
     if noted != Some(Start::Copying) {
         served::note_start(now, host, Start::Copying)?;
     }
-    let not = |why: String| served::note_start(now, host, Start::NotCopied).map(|()| Step::Not(why));
     match ask() {
         Ok(Brings::Copying) => Ok(if noted == Some(Start::Copying) { Step::UnderWay } else { Step::Begun }),
-        Ok(Brings::Done { files }) => match secrets::bring(&old.site().proxy(), now, host) {
-            Ok(secrets) => {
-                served::note_start(now, host, Start::Brought)?;
-                Ok(Step::Done { files, secrets })
-            }
-            Err(failure) => not(failure.message),
-        },
-        Ok(Brings::Refused { why } | Brings::Failed { why }) | Err(why) => not(why),
+        Ok(Brings::Done { files }) => {
+            let secrets = secrets::bring(&old.site().proxy(), now, host)?;
+            served::note_start(now, host, Start::Brought)?;
+            Ok(Step::Done { files, secrets })
+        }
+        Ok(Brings::Refused { why } | Brings::Failed { why }) => served::note_start(now, host, Start::NotCopied).map(|()| Step::Not(why)),
+        Err(why) => Ok(Step::Later(why)),
     }
 }
 

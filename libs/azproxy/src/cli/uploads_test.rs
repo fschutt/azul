@@ -12,7 +12,7 @@ const NOW: u64 = 1_800_000_000;
 static AGAIN: &str = "azproxy deploy shop --site site.example.org --network side";
 
 fn former(from: u8, files: bool, keys: &[&str]) -> Former {
-    Former { host: HOST.to_string(), from: RoomName::parse(&format!("{}.1", format!("{from:02x}").repeat(16))).unwrap(), answers: true, shut: None, waits: None, files, keys: keys.iter().map(ToString::to_string).collect(), runs: files, asks: true }
+    Former { host: HOST.to_string(), from: RoomName::parse(&format!("{}.1", format!("{from:02x}").repeat(16))).unwrap(), answers: true, shut: None, waits: None, files, keys: keys.iter().map(ToString::to_string).collect(), runs: files, asks: true, mail: false, over: false }
 }
 
 fn server(name: &str, live: bool, before: Result<Vec<Former>, String>) -> ProxySites {
@@ -24,14 +24,18 @@ fn silent(name: &str) -> ProxySites {
 }
 
 fn says(answer: Answer) -> Said {
-    Said { answer: Some(answer), server: None }
+    Said { answer: Some(answer), ..Said::default() }
 }
 
 /// The decision, the questions that were asked, and what stands on the error output.
 fn decided(proxies: Vec<ProxySites>, said: &Said, noted: &[&str], person: &mut dyn FnMut(&str) -> bool) -> (Result<Option<Word>, Failure>, Vec<String>, String) {
+    decided_for(App::TakesNothing, proxies, said, noted, person)
+}
+
+fn decided_for(app: App, proxies: Vec<ProxySites>, said: &Said, noted: &[&str], person: &mut dyn FnMut(&str) -> bool) -> (Result<Option<Word>, Failure>, Vec<String>, String) {
     let (mut asked, mut err) = (Vec::new(), Vec::new());
     let noted: Vec<String> = noted.iter().map(ToString::to_string).collect();
-    let word = decide(&Listing { proxies }, HOST, said, &noted, AGAIN, &mut |question| { asked.push(question.to_string()); person(question) }, &mut err);
+    let word = decide(&Question { listing: &Listing { proxies }, host: HOST, said, noted: &noted, app, again: AGAIN }, &mut |question| { asked.push(question.to_string()); person(question) }, &mut err);
     (word, asked, String::from_utf8(err).unwrap())
 }
 
@@ -61,7 +65,7 @@ fn without_an_answer_the_deploy_stops_and_names_both_commands() {
 
 #[test]
 fn the_files_come_from_the_server_that_ran_the_app() {
-    let of = |proxies: Vec<ProxySites>, server: Option<&str>| decided(proxies, &Said { answer: Some(Answer::FromBefore), server: server.map(str::to_string) }, &[], &mut |_| panic!("it is said")).0.map(|word| word.unwrap().chosen);
+    let of = |proxies: Vec<ProxySites>, server: Option<&str>| decided(proxies, &Said { server: server.map(str::to_string), ..says(Answer::FromBefore) }, &[], &mut |_| panic!("it is said")).0.map(|word| word.unwrap().chosen);
     let idle = Former { runs: false, ..former(1, true, &["APP_KEY"]) };
     let servers = || vec![server("a", false, Ok(vec![former(1, false, &["APP_KEY"])])), server("b", false, Ok(vec![idle.clone()])), server("c", false, Ok(vec![former(1, true, &["APP_KEY"])]))];
     assert_eq!(of(servers(), None).unwrap(), Chosen::FromBefore("c".to_string()));
@@ -90,13 +94,51 @@ fn a_server_that_is_off_and_is_known_to_have_files_stops_a_first_version() {
     let servers = || vec![server("web1", false, Ok(Vec::new())), silent("web2")];
     for said in [Said::default(), says(Answer::FromBefore)] {
         let failure = decided(servers(), &said, &["web2"], &mut |_| true).0.unwrap_err();
-        assert!(failure.exit == exit::TRY_LATER && failure.message.contains("--empty"), "{}", failure.message);
+        assert!(failure.exit == exit::TRY_LATER && failure.message.contains("web2 does not answer") && failure.message.contains(&format!("{AGAIN} --without web2")), "{}", failure.message);
     }
-    assert_eq!(decided(servers(), &says(Answer::Empty), &["web2"], &mut |_| true).0.unwrap(), None);
+    // The word goes into the signed text, so that the old copy of web2 stays closed when web2 is there again.
+    assert_eq!(decided(servers(), &says(Answer::Empty), &["web2"], &mut |_| true).0.unwrap(), word(Chosen::Empty, &[]));
     let (word, _, err) = decided(servers(), &Said::default(), &[], &mut |_| true);
     assert!(word.unwrap().is_none() && err.contains("web2 was not asked"), "{err}");
     let (word, _, err) = decided(vec![server("web1", true, Ok(Vec::new())), silent("web2")], &Said::default(), &["web2"], &mut |_| true);
     assert_eq!((word.unwrap(), err.as_str()), (None, ""), "a new version of a site that is there does not wait for it");
+}
+
+/// Another computer moved the server, so this one has no note about it. RED when an app that keeps files begins on the others all the same.
+#[test]
+fn a_server_that_is_off_stops_the_first_version_of_an_app_until_the_owner_goes_on_without_it() {
+    let servers = || vec![server("web1", false, Ok(Vec::new())), silent("web2")];
+    for app in [App::MayTake, App::NotKnown] {
+        let failure = decided_for(app, servers(), &Said::default(), &[], &mut |_| true).0.unwrap_err();
+        assert!(failure.exit == exit::TRY_LATER && failure.message.contains("may have files that visitors"), "{}", failure.message);
+    }
+    let without = |names: &[&str]| Said { without: names.iter().map(ToString::to_string).collect(), ..Said::default() };
+    assert_eq!(decided_for(App::MayTake, servers(), &without(&["web2"]), &["web2"], &mut |_| true).0.unwrap(), word(Chosen::Empty, &[]));
+    for (name, says) in [("web1", "that server answers"), ("web9", "none of the servers")] {
+        let failure = decided_for(App::MayTake, servers(), &without(&[name]), &[], &mut |_| true).0.unwrap_err();
+        assert!(failure.exit == exit::USAGE && failure.message.contains(says), "{}", failure.message);
+    }
+    // What a server that answers has is asked about all the same.
+    let with_files = || vec![server("web1", false, Ok(vec![former(1, true, &[])])), silent("web2")];
+    assert_eq!(decided_for(App::MayTake, with_files(), &Said { without: vec!["web2".to_string()], ..says(Answer::FromBefore) }, &[], &mut |_| false).0.unwrap(), word(Chosen::FromBefore("web1".to_string()), &["web1"]));
+    assert_eq!(decided_for(App::MayTake, with_files(), &says(Answer::FromBefore), &[], &mut |_| false).0.unwrap_err().exit, exit::TRY_LATER);
+    let nobody = decided_for(App::MayTake, vec![server("web1", false, Ok(Vec::new()))], &says(Answer::FromBefore), &[], &mut |_| false).0.unwrap_err();
+    assert_eq!(nobody.code, "nothing-from-before", "the person thinks that something comes over");
+    let known = who_knows(&Listing { proxies: servers() }, HOST, &word(Chosen::Empty, &[]).unwrap());
+    assert!(known.contains("what web2 may have"), "{known}");
+}
+
+/// RED when a server that did not hear the answer is left waiting because another one took it.
+#[test]
+fn the_answer_that_was_signed_goes_to_the_servers_that_still_wait() {
+    use netsite::Start as Signed;
+    let listing = Listing { proxies: vec![server("web1", true, Ok(Vec::new())), server("web2", false, Ok(vec![former(1, true, &[])]))] };
+    let again = |signed: &Signed, said: &Said| once_more(&listing, HOST, "side", signed, said);
+    assert_eq!(again(&Signed::Empty, &Said::default()).unwrap(), word(Chosen::AsSigned(Signed::Empty), &["web2"]));
+    assert_eq!(again(&Signed::Empty, &says(Answer::FromBefore)).unwrap_err().code, "said-in-the-network");
+    assert_eq!(again(&Signed::FromBefore("00".repeat(16)), &says(Answer::Empty)).unwrap_err().code, "said-in-the-network");
+    let nobody = Listing { proxies: vec![server("web1", true, Ok(Vec::new()))] };
+    assert_eq!(once_more(&nobody, HOST, "side", &Signed::Empty, &Said::default()).unwrap(), None);
 }
 
 fn env() -> Env {

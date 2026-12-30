@@ -551,14 +551,15 @@ pub fn settle(store: &Store, limits: &Limits, host: &str, now: u64) -> Result<Op
         if text.issued < marks(store, host)?.done {
             return Ok(None);
         }
-        let is_about = is_about(store, &text)?;
-        if !there || !is_about {
-            // It is followed: a site of that name that the owner puts here later stays, and a copy from the network before does not come back with it.
-            let gone = if is_about { control::remove_from_before(store, Some(host), now)? } else { Vec::new() };
+        if !there {
+            // It is followed: a site of that name that the owner puts here later stays, and a copy from the network before does not come back with it. A word from
+            // before this server came into the network says something about the site of the network only, and that one is not here.
+            let gone = if is_about(store, &text)? { control::remove_from_before(store, Some(host), now)? } else { Vec::new() };
             followed(store, host)?;
             return Ok((!gone.is_empty()).then(|| format!("{}: the owner took the site away from the network {}", gone.join("; "), text.network)));
         }
-        let said = control::remove_site(store, host, now, text.issued)?;
+        // Another server may have handed over the text from before that word first, so the site is here although it is gone from the network.
+        let said = if is_about(store, &text)? { control::remove_site(store, host, now, text.issued)? } else { control::remove_site_of_now(store, host, now, text.issued)? };
         return Ok(Some(format!("{said}: the owner took it away from the network {}", text.network)));
     }
     // A site that is here without a version and without a publisher was begun and not finished: the power may have gone.
@@ -697,7 +698,7 @@ pub fn followed(store: &Store, host: &str) -> Result<(), Failure> {
 }
 
 #[cfg(feature = "install")]
-pub use owner::{forget_last, last, note, tell};
+pub use owner::{forget_last, last, note, tell, tell_again};
 
 #[cfg(feature = "install")]
 mod owner {
@@ -779,14 +780,33 @@ mod owner {
     ///
     /// A failure when the text cannot be signed or written down.
     pub fn tell(ssh: &dyn SshTransport, home: &Home, site: &NetworkSite, servers: &[String], now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Option<Vec<String>>, Failure> {
-        // A damaged note is written anew by what is said now.
-        let before = noted(home, &site.network, &site.host).unwrap_or_else(|failure| {
-            let _ = writeln!(err, "azproxy: {}", failure.message);
-            None
-        });
+        let before = noted_or_said(home, site, err);
         if !site.gone && before.as_ref().is_some_and(|before| site.says_the_same(before)) {
             return Ok(None);
         }
+        say(ssh, home, site, before, servers, now, rng, err).map(Some)
+    }
+
+    /// [`tell`] whatever was noted, for servers that did not hear it. The servers that hold it now.
+    ///
+    /// # Errors
+    ///
+    /// As [`tell`].
+    pub fn tell_again(ssh: &dyn SshTransport, home: &Home, site: &NetworkSite, servers: &[String], now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Vec<String>, Failure> {
+        let before = noted_or_said(home, site, err);
+        say(ssh, home, site, before, servers, now, rng, err)
+    }
+
+    /// The text that was noted. A damaged note is written anew by what is said now.
+    fn noted_or_said(home: &Home, site: &NetworkSite, err: &mut dyn Write) -> Option<NetworkSite> {
+        noted(home, &site.network, &site.host).unwrap_or_else(|failure| {
+            let _ = writeln!(err, "azproxy: {}", failure.message);
+            None
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn say(ssh: &dyn SshTransport, home: &Home, site: &NetworkSite, before: Option<NetworkSite>, servers: &[String], now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Vec<String>, Failure> {
         let keys = home.control_keys(false)?;
         // One that is dated further ahead than a server takes was taken by none.
         let after = before.filter(|before| before.issued <= now.saturating_add(MAX_SKEW_SECONDS)).map_or(0, |before| before.issued.saturating_add(1));
@@ -807,7 +827,7 @@ mod owner {
         if !told.names.is_empty() || site.gone {
             note(home, &site)?;
         }
-        Ok(Some(told.names))
+        Ok(told.names)
     }
 }
 

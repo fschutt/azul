@@ -29,7 +29,13 @@ fn a_moved_server_names_its_copies_and_what_they_hold_until_they_are_over() {
     assert!(!collect(&now, NOW, None).unwrap()[0].asks, "the owner has answered");
     assert_eq!(collect(&now, NOW, Some("other.example.org")).unwrap(), []);
     served::end_before(&now, HOST).unwrap();
-    assert_eq!(collect(&now, NOW, None).unwrap(), [], "its time is over");
+    let over = collect(&now, NOW, None).unwrap();
+    let [left] = over.as_slice() else { panic!("{over:?}") };
+    assert_eq!((left.over, left.answers, left.runs, left.asks), (true, false, true, false), "its time is over, and the files are in no other folder");
+    let said = left.line("web1");
+    assert!(said.contains("are still there, and no site uses them") && said.contains("--from-before --proxy web1"), "{said}");
+    served::note_start(&now, HOST, Start::Brought).unwrap();
+    assert_eq!(collect(&now, NOW, None).unwrap(), [], "the site has them");
 }
 
 #[test]
@@ -38,7 +44,24 @@ fn a_part_that_cannot_be_read_is_not_taken_for_a_server_without_copies() {
     assert_eq!(read(&json!({})), Ok(Vec::new()), "a server of an earlier version has one folder and no copies");
     assert_eq!(said(json!([])), Ok(Vec::new()));
     assert_eq!(said(json!("the folder is damaged")), Err("the folder is damaged".to_string()));
-    for bad in [json!({}), json!(null), json!([{ "host": HOST }]), json!([{ "host": "../x", "from": "x", "answers": true, "shut": null, "waits": null, "files": true, "keys": [], "runs": true, "asks": true }])] {
+    for bad in [json!({}), json!(null), json!([{ "host": HOST }]), json!([{ "host": "../x", "from": "x", "answers": true, "shut": null, "waits": null, "files": true, "keys": [], "runs": true, "asks": true, "mail": false, "over": false }])] {
         assert!(said(bad.clone()).is_err(), "{bad}");
     }
+}
+
+/// RED when nobody tells the owner that the mail login did not come along: the contact form of the new site fails from the first minute.
+#[test]
+fn a_mail_server_that_did_not_come_along_is_named() {
+    use crate::outside::settings;
+    let (bed, now) = moved();
+    let mail = |store: &crate::store::Store| {
+        let value = json!({ "server": { "host": "mail.example.org", "port": 587, "user": "shop", "password": "secret", "from": "shop@example.org" }, "per_hour": 100, "previews": "hold" });
+        settings::keep(store, HOST, &settings::MailSettings::from_json(&value, None).unwrap()).unwrap();
+    };
+    assert!(!collect(&now, NOW, None).unwrap()[0].mail);
+    mail(&bed.old().site().proxy());
+    let named = &collect(&now, NOW, None).unwrap()[0];
+    assert!(named.mail && named.line("web1").contains("azproxy mail set --site"), "{}", named.line("web1"));
+    mail(&now);
+    assert!(!collect(&now, NOW, None).unwrap()[0].mail);
 }

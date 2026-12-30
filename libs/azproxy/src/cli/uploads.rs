@@ -12,6 +12,7 @@ use std::{io::Write, path::Path};
 use serde_json::json;
 
 use azdrive_cli::tools::exit::{self, Failure};
+use azlin_sdt::sitemeta::SiteMeta;
 
 use super::{host_of_site, say, scope_words, Env};
 use crate::{
@@ -26,12 +27,17 @@ use crate::{
     },
 };
 
+/// The flags of this question.
+pub(super) static FLAGS: [&str; 4] = ["from-before", "empty", "runs-on", "without"];
+
 /// What the flags of a command say, before the person is asked.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Said {
     pub answer: Option<Answer>,
     /// The server whose files are taken, when more than one has some.
     pub server: Option<String>,
+    /// The servers that do not answer and whose files the site does without.
+    pub without: Vec<String>,
 }
 
 impl Said {
@@ -46,7 +52,7 @@ impl Said {
         if server.is_some() && answer != Some(Answer::FromBefore) {
             return Err(Failure::usage(format!("{command}: --runs-on names the server whose files are taken over, so it goes with --from-before")));
         }
-        Ok(Said { answer, server })
+        Ok(Said { answer, server, without: parsed.values("without").into_iter().map(str::to_string).collect() })
     }
 }
 
@@ -57,6 +63,8 @@ pub(super) enum Chosen {
     Empty,
     /// The site takes over what this server has.
     FromBefore(String),
+    /// What he said before, for a server that did not hear it.
+    AsSigned(netsite::Start),
 }
 
 /// What is to be done before a version of the site is sent.
@@ -89,20 +97,73 @@ fn names(asking: &[(&str, &Former)]) -> String {
     asking.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ")
 }
 
-/// The word that a deploy of `host` needs before it sends something; `None` when no server has something that waits for one. `noted` are the servers that this
-/// computer moved with such files. `again` is the command that the person types with one of the two answers.
+/// Whether the version that is sent could take something over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum App {
+    /// It keeps no files and needs no secret that azproxy makes.
+    TakesNothing,
+    MayTake,
+    /// The version lies behind a link, or is not named.
+    NotKnown,
+}
+
+impl App {
+    pub(super) fn of(meta: &SiteMeta) -> App {
+        let needs_a_secret = meta.run.as_ref().is_some_and(|run| run.secrets.iter().any(|name| !crate::takeaway::is_database_password(name)));
+        if served::app_keeps_files(meta) || needs_a_secret { App::MayTake } else { App::TakesNothing }
+    }
+}
+
+/// What a deploy of `host` knows before it sends something.
+pub(super) struct Question<'a> {
+    pub listing: &'a Listing,
+    pub host: &'a str,
+    pub said: &'a Said,
+    /// The servers that this computer moved with files or secrets of the site.
+    pub noted: &'a [String],
+    pub app: App,
+    /// The command that the person types with one of the answers.
+    pub again: &'a str,
+}
+
+impl Question<'_> {
+    /// The servers that do not say what they have, and why, without the ones that the site does without.
+    fn silent(&self) -> Result<Vec<(&str, &str)>, Failure> {
+        let mut silent = self.listing.formers_unknown();
+        for name in &self.said.without {
+            if silent.iter().any(|(silent, _)| silent == name) {
+                silent.retain(|(silent, _)| silent != name);
+            } else if self.listing.proxies.iter().any(|proxy| proxy.proxy == *name) {
+                return Err(Failure::usage(format!("--without {name}: that server answers, so say what happens to what it has: --from-before or --empty")));
+            } else {
+                return Err(Failure::usage(format!("--without {name}: it is none of the servers of the site: {}", self.listing.proxies.iter().map(|proxy| proxy.proxy.as_str()).collect::<Vec<_>>().join(", "))));
+            }
+        }
+        Ok(silent)
+    }
+}
+
+/// The word that a deploy needs before it sends something; `None` when no server has something that waits for one.
+///
+/// A server that does not answer stops the first version of an app: it may have the uploads, and the app would begin without them on the others. Example: web2
+/// has the pictures of the shop and is off. Whoever knows that it will not come back says `--without web2`. If it does come back, it takes the new version, and its
+/// old copy keeps the pictures and is named by `azproxy site list`.
 ///
 /// # Errors
 ///
-/// A refusal (2, `uploads-ask`) without an answer; (75) for a server that has such files and does not answer.
-pub(super) fn decide(listing: &Listing, host: &str, said: &Said, noted: &[String], again: &str, ask: &mut dyn FnMut(&str) -> bool, err: &mut dyn Write) -> Result<Option<Word>, Failure> {
+/// A refusal (2, `uploads-ask`) without an answer; (75) for a server that may have such files and does not answer.
+pub(super) fn decide(question: &Question<'_>, ask: &mut dyn FnMut(&str) -> bool, err: &mut dyn Write) -> Result<Option<Word>, Failure> {
+    let Question { listing, host, said, noted, app, again } = *question;
     let asking = that_ask(listing, host);
-    let silent = listing.formers_unknown();
+    let silent = question.silent()?;
     let is_new = !listing.hosts().iter().any(|known| known == host);
+    let somebody_answers = listing.proxies.len() > listing.formers_unknown().len();
     // Of a site that the network has already, a server that is off gets nothing that it could begin with.
-    if is_new && said.answer != Some(Answer::Empty) {
-        if let Some((name, why)) = silent.iter().find(|(name, _)| noted.iter().any(|noted| noted == name)) {
-            return Err(Failure::new(exit::TRY_LATER, "uploads-ask", format!("{name} has files or secrets of {host} from the network before, and it does not say more now ({why}). Nothing was sent. Try again when it answers, or begin without them: {again} --empty")));
+    if is_new && somebody_answers && said.answer != Some(Answer::Empty) {
+        let is_noted = |name: &str| noted.iter().any(|noted| noted == name);
+        if let Some((name, why)) = silent.iter().find(|(name, _)| is_noted(name) || app != App::TakesNothing) {
+            let has = if is_noted(name) { "has" } else { "may have" };
+            return Err(Failure::new(exit::TRY_LATER, "uploads-ask", format!("{name} does not answer ({why}), and it {has} files that visitors of {host} made, or secrets of its app, from the network before. Nothing was sent. When it answers again, the same command asks about them. To go on for good without what it has: {again} --without {name}   (it stays on {name})")));
         }
         for (name, why) in &silent {
             // drop: a reader that went away ends no command that is under way
@@ -110,6 +171,14 @@ pub(super) fn decide(listing: &Listing, host: &str, said: &Said, noted: &[String
         }
     }
     if asking.is_empty() {
+        // The word reaches the server that is off, whenever it is there again.
+        if is_new && (!said.without.is_empty() || (said.answer == Some(Answer::Empty) && !silent.is_empty())) {
+            return Ok(Some(Word { chosen: Chosen::Empty, waiting: Vec::new() }));
+        }
+        // The same command a second time finds the answer that it gave.
+        if is_new && said.answer == Some(Answer::FromBefore) && !listing.formers().iter().any(|(_, former)| former.host == host) {
+            return Err(Failure::new(exit::REFUSED, "nothing-from-before", format!("no server that answered has something of {host} from a network before. Nothing was sent. Without that flag it begins empty")));
+        }
         return Ok(None);
     }
     let waiting: Vec<String> = asking.iter().map(|(name, _)| (*name).to_string()).collect();
@@ -136,9 +205,43 @@ pub(super) fn decide(listing: &Listing, host: &str, said: &Said, noted: &[String
     Err(Failure::new(exit::REFUSED, "uploads-ask", format!("say whether {host} takes over what is there from the network before. Nothing was sent, and the copy from before goes on:\n{holds}To take it over, or to begin without it:{take}\n  {again} --empty")))
 }
 
+/// The answer that was signed before, for the servers that still wait for one: they did not hear it. `None` when none waits.
+///
+/// # Errors
+///
+/// A refusal (2, `said-in-the-network`) for a flag that says something else.
+pub(super) fn once_more(listing: &Listing, host: &str, network: &str, signed: &netsite::Start, said: &Said) -> Result<Option<Word>, Failure> {
+    match (signed, said.answer) {
+        (netsite::Start::Empty, Some(answer @ Answer::FromBefore)) | (netsite::Start::FromBefore(_), Some(answer @ Answer::Empty)) => {
+            Err(Failure::new(exit::REFUSED, "said-in-the-network", format!("something else was said about {host} before, for the whole network {network}. Nothing was sent. To change it: azproxy site uploads {host} --{} --network {network}", answer.flag())))
+        }
+        (netsite::Start::Empty, Some(Answer::Empty) | None) | (netsite::Start::FromBefore(_), Some(Answer::FromBefore) | None) => {
+            let waiting: Vec<String> = that_ask(listing, host).into_iter().map(|(name, _)| name.to_string()).collect();
+            Ok((!waiting.is_empty()).then(|| Word { chosen: Chosen::AsSigned(signed.clone()), waiting }))
+        }
+    }
+}
+
+/// The lines about the mail servers that do not come along: a login that a person gave goes to another network only by his hand. Empty when there is none.
+pub(super) fn without_mail(listing: &Listing, host: &str) -> String {
+    let servers: Vec<&str> = listing.formers().into_iter().filter(|(_, former)| former.host == host && former.mail).map(|(name, _)| name).collect();
+    if servers.is_empty() {
+        return String::new();
+    }
+    format!("{host}: its app had a mail server on {} in the network before, and has none in this one. When it sends mails: azproxy mail set --site {host} --host NAME --from ADDRESS\n", servers.join(", "))
+}
+
 /// What the person has to know when the secrets of an app go on in another network.
 pub(super) fn who_knows(listing: &Listing, host: &str, word: &Word) -> String {
-    let Chosen::FromBefore(server) = &word.chosen else { return format!("{host}: begins without the files from the network before. They stay on {}\n", word.waiting.join(", ")) };
+    let server = match &word.chosen {
+        Chosen::FromBefore(server) => server,
+        Chosen::Empty if word.waiting.is_empty() => {
+            let silent: Vec<&str> = listing.formers_unknown().into_iter().map(|(name, _)| name).collect();
+            return format!("{host}: begins without what {} may have of it from the network before. It stays there: when the server is there again, azproxy site list names it\n", silent.join(", "));
+        }
+        Chosen::Empty => return format!("{host}: begins without the files from the network before. They stay on {}\n", word.waiting.join(", ")),
+        Chosen::AsSigned(_) => return format!("{host}: {} gets the answer about the files from the network before that was given already\n", word.waiting.join(", ")),
+    };
     let keys: Vec<String> = that_ask(listing, host).into_iter().filter(|(name, _)| name == server).flat_map(|(_, former)| former.keys.clone()).collect();
     let secrets = if keys.is_empty() { String::new() } else { format!(". Its app goes on with {} from there, and the other servers of the network before know {} too", keys.join(", "), if keys.len() == 1 { "it" } else { "them" }) };
     format!("{host}: takes over what {server} has from the network before{secrets}\n")
@@ -181,8 +284,8 @@ fn note(store: &Store, env: &Env, host: &str, answer: Answer) -> Result<String, 
 /// The word of a deploy to the state folder `store`.
 pub(super) fn note_here(store: &Store, env: &Env, host: &str, chosen: &Chosen) -> Result<(), Failure> {
     let answer = match chosen {
-        Chosen::Empty => Answer::Empty,
-        Chosen::FromBefore(_) => Answer::FromBefore,
+        Chosen::Empty | Chosen::AsSigned(netsite::Start::Empty) => Answer::Empty,
+        Chosen::FromBefore(_) | Chosen::AsSigned(netsite::Start::FromBefore(_)) => Answer::FromBefore,
     };
     note(store, env, host, answer).map(|_line| ())
 }
@@ -231,7 +334,7 @@ pub(super) fn remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn Fn
 
 /// Says which copies go and what their visitors get then, and asks.
 fn agreed(listing: &Listing, host: Option<&str>, ask: &mut dyn FnMut(&str) -> bool, err: &mut dyn Write) -> Result<(), Failure> {
-    let formers: Vec<(&str, &Former)> = listing.formers().into_iter().filter(|(_, former)| host.is_none_or(|host| host == former.host)).collect();
+    let formers: Vec<(&str, &Former)> = listing.formers_and_what_is_left().into_iter().filter(|(_, former)| host.is_none_or(|host| host == former.host)).collect();
     let mut text = String::new();
     for (name, former) in &formers {
         // Whether visitors who come to another server get the site there.
@@ -265,7 +368,7 @@ mod over_ssh {
     use azdrive_cli::tools::exit::{self, Failure};
     use azworkspace_core::ssh::SshTransport;
 
-    use super::{agreed, decide, who_knows, Chosen, Said, Word};
+    use super::{agreed, decide, who_knows, App, Chosen, Question, Said, Word};
     use crate::{
         args::Parsed,
         cli::{home_of, say, scope_words, site_listing, CliSsh, Env},
@@ -300,7 +403,8 @@ mod over_ssh {
         let (listing, _, _) = site_listing(parsed, env, Some(host))?;
         let network = parsed.value("network");
         let again = format!("azproxy site uploads {host}{}", scope_words(parsed));
-        let Some(word) = decide(&listing, host, said, &noted(&home, network, host)?, &again, &mut |_| false, err)? else {
+        let question = Question { listing: &listing, host, said, noted: &noted(&home, network, host)?, app: App::NotKnown, again: &again };
+        let Some(word) = decide(&question, &mut |_| false, err)? else {
             return Err(Failure::new(exit::REFUSED, "nothing-from-before", format!("no server that answered has something of {host} from a network before that waits for an answer")));
         };
         let signed = network.map(|network| netsite::last(&home, network, host)).transpose()?.flatten().filter(|site| !site.gone);
@@ -320,6 +424,7 @@ mod over_ssh {
     pub(in crate::cli) fn start(home: &Home, chosen: &Chosen) -> Result<netsite::Start, Failure> {
         Ok(match chosen {
             Chosen::Empty => netsite::Start::Empty,
+            Chosen::AsSigned(start) => start.clone(),
             Chosen::FromBefore(server) => netsite::Start::FromBefore(crate::records::fingerprint(&home.record(server)?.bridge_public)),
         })
     }
@@ -330,8 +435,9 @@ mod over_ssh {
     ///
     /// (75, `uploads-not-told`) when a server that waits for the word did not take it.
     pub(in crate::cli) fn give_signed(ssh: &dyn SshTransport, home: &Home, env: &Env, site: &netsite::NetworkSite, word: &Word, members: &[String], err: &mut dyn Write) -> Result<(), Failure> {
-        let told = netsite::tell(ssh, home, site, members, env.now, &mut azul_crypto::rng::OsRng, err)?;
-        match told.and_then(|told| word.waiting.iter().find(|name| !told.contains(name)).cloned()) {
+        // Also when this computer noted the same text before: one server took it then, and the ones that wait did not.
+        let told = netsite::tell_again(ssh, home, site, members, env.now, &mut azul_crypto::rng::OsRng, err)?;
+        match word.waiting.iter().find(|name| !told.contains(name)) {
             Some(name) => Err(Failure::new(exit::TRY_LATER, "uploads-not-told", format!("{name} did not take the word about the files of {} from before, so no version was sent. The same command again tells it", site.host))),
             None => Ok(()),
         }

@@ -195,6 +195,67 @@ fn a_word_from_before_the_server_came_ends_no_copy() {
     }
 }
 
+/// One server of B was off and still says that the site is on, another one knows that it is gone. RED when the server that came later keeps the site for good
+/// because it heard them in that order: the owner took it away, and visitors still get it.
+#[test]
+fn a_server_that_came_later_keeps_no_site_that_is_gone_from_the_network() {
+    for on_first in [true, false] {
+        let bed = bed();
+        let own = crate::fixtures::member_of("a", &bed.now(), "203.0.113.1");
+        let mut list = crate::fixtures::no_servers("main");
+        (list.origin, list.serial, list.members) = (B, 5, vec![own]);
+        bed.goes_to_no_network();
+        let _in = crate::serverlist::accept(&bed.now(), &crate::fixtures::signed_list(&list, &bed.owner)).unwrap();
+        let on = NetworkSite { network: "main".to_string(), origin: B, list: 3, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Auto, closed: false, approval: None, start: None, gone: false, issued: NOW };
+        let gone = NetworkSite { list: 4, gone: true, issued: NOW + 1, ..on.clone() };
+        let mut say = |site: &NetworkSite| {
+            // drop: the earlier text is refused after the later one
+            let _ = netsite::apply(&bed.now(), &netsite::sign(site, &bed.owner, NOW, &mut OsRng).unwrap(), NOW);
+        };
+        if on_first {
+            say(&on);
+            assert!(bed.now().site(HOST).unwrap().root().is_dir());
+            bed.publishes(1, "");
+            say(&gone);
+        } else {
+            say(&gone);
+            say(&on);
+        }
+        let _line = netsite::settle(&bed.now(), &Limits::default(), HOST, NOW).unwrap();
+        assert_eq!((bed.now().site_names(), bed.shown()), (Vec::new(), None), "on first: {on_first}");
+    }
+}
+
+/// The server was off when the owner said that the shop begins without its files. RED when its app takes another order after the site is live in the network.
+#[test]
+fn the_app_of_a_copy_that_the_owner_gave_up_writes_no_more_when_the_site_is_live() {
+    let bed = bed();
+    bed.publishes_app(7, UPLOADS);
+    let b = bed.goes_to(B);
+    let says = |start: netsite::Start| {
+        let site = NetworkSite { network: "main".to_string(), origin: B, list: 1, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Auto, closed: false, approval: None, start: Some(start), gone: false, issued: NOW };
+        fs::create_dir_all(netsite::dir(&b)).unwrap();
+        fs::write(netsite::dir(&b).join(format!("{HOST}.txt")), netsite::sign(&site, &bed.owner, NOW, &mut OsRng).unwrap()).unwrap();
+    };
+    says(netsite::Start::Empty);
+    assert_eq!(bed.old().app(HOST), OldApp::Runs { jobs: true }, "no version is live in the network yet, so the old copy goes on whole");
+    fs::create_dir_all(crate::released::dir(&b)).unwrap();
+    fs::write(crate::released::dir(&b).join(format!("{HOST}.txt")), "a release").unwrap();
+    assert!(matches!(bed.old().app(HOST), OldApp::Stopped(_)));
+    says(netsite::Start::FromBefore(crate::records::fingerprint(&[7; 32])));
+    assert!(matches!(bed.old().app(HOST), OldApp::Stopped(_)));
+    says(netsite::Start::FromBefore(bed.id()));
+    assert_eq!(bed.old().app(HOST), OldApp::Runs { jobs: true }, "its files are the ones that the site takes over");
+    // The new version came, and the owner is told what is still there.
+    says(netsite::Start::Empty);
+    bed.publishes_app(1, UPLOADS);
+    assert_eq!(bed.shown(), Some((1, false)));
+    end_before(&b, HOST).unwrap();
+    assert!(Served::look(&bed.now()).unwrap().left(HOST).unwrap().is_some_and(|old| old.has_its_files_here()));
+    note_start(&b, HOST, Start::Brought).unwrap();
+    assert!(Served::look(&bed.now()).unwrap().left(HOST).unwrap().is_none(), "the site has them");
+}
+
 #[test]
 fn a_closed_site_waits_for_the_settings_of_its_sign_in() {
     let bed = bed();

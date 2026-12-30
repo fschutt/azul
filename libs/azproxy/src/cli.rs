@@ -534,8 +534,8 @@ fn deploy_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         return Err(Failure::usage(format!("deploy: --{flag} goes with a deploy key (--key-env NAME)")));
     }
     if !parsed.positionals.first().is_some_and(|path| !path.contains("://")) {
-        if let Some(flag) = ["from-before", "empty", "runs-on"].into_iter().find(|flag| parsed.has(flag)) {
-            return Err(Failure::usage(format!("deploy: --{flag} goes with a folder or a .sdt file. For a site that is on the servers: azproxy site uploads HOST --from-before (or --empty)")));
+        if let (None, Some(flag)) = (parsed.positionals.first(), uploads::FLAGS.into_iter().find(|flag| parsed.has(flag))) {
+            return Err(Failure::usage(format!("deploy: --{flag} goes with a folder, a .sdt file or a link. For a site that is on the servers: azproxy site uploads HOST --from-before (or --empty)")));
         }
         // The share of a version that is on the servers can say as well that the setup comes afterwards.
         let of_a_link = parsed.positionals.first().map(|_| "setup-later");
@@ -553,7 +553,7 @@ fn deploy_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         }
         Some(link) if link.contains("://") => {
             refuse_acme_without_file(parsed, "a link")?;
-            follow_link("deploy", parsed, env, out, err)
+            follow_link("deploy", parsed, env, ask, out, err)
         }
         Some(path) => deploy_build(parsed, env, path, percent_flag, ask, out, err),
     }
@@ -633,7 +633,10 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
     // Before anything is built: without an answer nothing is.
     for target in &mut targets {
         if let Some(listing) = asked.listing(&target.scoped, env) {
-            target.word = word_before(&home, target, listing, &said, path, ask, err)?;
+            let again = format!("azproxy deploy {path} --site {}{}", target.host, scope_words(&target.scoped));
+            let question = uploads::Question { listing, host: &target.host, said: &said, noted: &[], app: uploads::App::of(&meta), again: &again };
+            target.word = word_before(&home, target.scoped.value("network"), question, ask, err)?;
+            say(out, &uploads::without_mail(listing, &target.host))?;
         }
     }
     let (file, folder, version, build) = match &subject {
@@ -1295,26 +1298,24 @@ enum Spread {
 
 /// What the owner says about the files that a server has of the site from the network before. `None` when no server waits for it, or when he said it already.
 #[cfg(feature = "install")]
-fn word_before(home: &Home, target: &Target, listing: &sitelist::Listing, said: &uploads::Said, path: &str, ask: &mut dyn FnMut(&str) -> bool, err: &mut dyn Write) -> Result<Option<(uploads::Word, String)>, Failure> {
-    let host = target.host.as_str();
-    let network = target.scoped.value("network");
-    // The servers that did not hear it get it from the others.
-    if let Some(network) = network {
-        if crate::netsite::last(home, network, host)?.is_some_and(|site| !site.gone && site.start.is_some()) {
-            return Ok(None);
-        }
-    }
-    let again = format!("azproxy deploy {path} --site {host}{}", scope_words(&target.scoped));
-    let word = uploads::decide(listing, host, said, &uploads::noted(home, network, host)?, &again, ask, err)?;
+fn word_before(home: &Home, network: Option<&str>, question: uploads::Question<'_>, ask: &mut dyn FnMut(&str) -> bool, err: &mut dyn Write) -> Result<Option<(uploads::Word, String)>, Failure> {
+    let (listing, host) = (question.listing, question.host);
+    let signed = match network {
+        Some(network) => crate::netsite::last(home, network, host)?.filter(|site| !site.gone).and_then(|site| site.start).map(|start| (network, start)),
+        None => None,
+    };
+    let word = match signed {
+        Some((network, start)) => uploads::once_more(listing, host, network, &start, question.said)?,
+        None => uploads::decide(&uploads::Question { noted: &uploads::noted(home, network, host)?, ..question }, ask, err)?,
+    };
     Ok(word.map(|word| (word.clone(), uploads::who_knows(listing, host, &word))))
 }
 
 /// As above, for the state folder of this computer (`--root`).
 #[cfg(not(feature = "install"))]
-fn word_before(_home: &Home, target: &Target, listing: &sitelist::Listing, said: &uploads::Said, path: &str, ask: &mut dyn FnMut(&str) -> bool, err: &mut dyn Write) -> Result<Option<(uploads::Word, String)>, Failure> {
-    let host = target.host.as_str();
-    let again = format!("azproxy deploy {path} --site {host}{}", scope_words(&target.scoped));
-    let word = uploads::decide(listing, host, said, &[], &again, ask, err)?;
+fn word_before(_home: &Home, _network: Option<&str>, question: uploads::Question<'_>, ask: &mut dyn FnMut(&str) -> bool, err: &mut dyn Write) -> Result<Option<(uploads::Word, String)>, Failure> {
+    let (listing, host) = (question.listing, question.host);
+    let word = uploads::decide(&question, ask, err)?;
     Ok(word.map(|word| (word.clone(), uploads::who_knows(listing, host, &word))))
 }
 
@@ -2932,12 +2933,13 @@ fn connect_proxy(_name: &str, _site: Option<&str>, _place_file: &Path, _publishe
     Err(no_ssh())
 }
 
-fn follow_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    follow_link("follow", parsed, env, out, err)
+fn follow_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    follow_link("follow", parsed, env, ask, out, err)
 }
 
 /// `follow LINK` and `deploy LINK`: the same, said in the words of the verb that was typed.
-fn follow_link(verb: &str, parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn follow_link(verb: &str, parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let said = uploads::Said::of(verb, parsed)?;
     let text = parsed.positionals.first().ok_or_else(|| Failure::usage(format!("{verb}: the link is needed, the whole link with the part after the #. Try: azproxy help {verb}")))?;
     let bundle = connect::link_bundle(text).map_err(|mut failure| {
         if let Some(rest) = failure.message.strip_prefix("follow: ") {
@@ -2949,7 +2951,9 @@ fn follow_link(verb: &str, parsed: &Parsed, env: &Env, out: &mut dyn Write, err:
         if parsed.value("proxy").is_some() || parsed.value("root").is_some() {
             return Err(Failure::usage(format!("{verb}: give --proxy, --network or --root, only one of them")));
         }
-        return follow_network(network, site_of(verb, parsed)?, &bundle, env, out, err);
+        let host = site_of(verb, parsed)?;
+        let word = word_of_link(verb, parsed, env, host, &said, ask, err)?;
+        return follow_network(network, host, &bundle, word, env, out, err);
     }
     match (parsed.value("proxy"), parsed.value("root")) {
         (Some(_), Some(_)) => Err(Failure::usage(format!("{verb}: give --proxy or --root, not both"))),
@@ -2957,11 +2961,25 @@ fn follow_link(verb: &str, parsed: &Parsed, env: &Env, out: &mut dyn Write, err:
         (None, Some(root)) => {
             let proxy = Store::open(Path::new(root))?;
             let store = pick_site(&proxy, parsed.value("site"), true, &Limits::default())?;
+            if let Some(host) = store.site_name() {
+                if let Some((word, words)) = word_of_link(verb, parsed, env, &host, &said, ask, err)? {
+                    uploads::note_here(&proxy, env, &host, &word.chosen)?;
+                    say(out, &words)?;
+                }
+            }
             connect_local(&store, &bundle)?;
             say(out, &format!("connected {} to {}\nNext: azproxy serve --root {}\n", store.root().display(), connect::summary(&bundle.place), proxy.base_root().display()))?;
             Ok(exit::OK)
         }
-        (Some(name), None) => on_one(env, name, err, &mut |err| follow_proxy(name, parsed.value("site"), &bundle, env, out, err)),
+        (Some(name), None) => {
+            if let Some(host) = parsed.value("site") {
+                if let Some((word, words)) = word_of_link(verb, parsed, env, host, &said, ask, err)? {
+                    give_note(env, host, &word)?;
+                    say(out, &words)?;
+                }
+            }
+            on_one(env, name, err, &mut |err| follow_proxy(name, parsed.value("site"), &bundle, env, out, err))
+        }
     }
 }
 
@@ -2976,8 +2994,79 @@ fn on_one(env: &Env, name: &str, err: &mut dyn Write, step: &mut dyn FnMut(&mut 
     Ok(answers.end().code())
 }
 
-/// Ties every proxy of the network to the link, one after the other.
-fn follow_network(network: &str, site: &str, bundle: &connect::Bundle, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+/// The word of the owner about what a server has of the site from the network before, asked before any server looks at the link: the app behind it would begin with a
+/// new key. Nobody knows here what lies behind the link, so a server that does not answer stops the first version whatever it is.
+fn word_of_link(verb: &str, parsed: &Parsed, env: &Env, host: &str, said: &uploads::Said, ask: &mut dyn FnMut(&str) -> bool, err: &mut dyn Write) -> Result<Option<(uploads::Word, String)>, Failure> {
+    let (listing, _, _) = site_listing(parsed, env, Some(host))?;
+    let again = format!("azproxy {verb} LINK --site {host}{}", scope_words(parsed));
+    let question = uploads::Question { listing: &listing, host, said, noted: &[], app: uploads::App::NotKnown, again: &again };
+    if parsed.value("root").is_some() {
+        // A server has no notes of the owner's computer.
+        let word = uploads::decide(&question, ask, err)?;
+        return Ok(word.map(|word| (word.clone(), uploads::who_knows(&listing, host, &word))));
+    }
+    word_before(&home_of(env)?, parsed.value("network"), question, ask, err)
+}
+
+#[cfg(feature = "install")]
+fn give_note(env: &Env, host: &str, word: &uploads::Word) -> Result<(), Failure> {
+    uploads::give_note(&CliSsh::of(env), &home_of(env)?, host, word)
+}
+
+#[cfg(not(feature = "install"))]
+fn give_note(_env: &Env, _host: &str, _word: &uploads::Word) -> Result<(), Failure> {
+    Err(no_ssh())
+}
+
+/// The text that says that a site behind a link is one of the network. A server that joins later hears of the site by it, and that it is gone when the owner
+/// takes it away.
+#[cfg(feature = "install")]
+fn site_of_link(env: &Env, home: &Home, network: &str, host: &str, bundle: &connect::Bundle, word: Option<&uploads::Word>) -> Result<crate::netsite::NetworkSite, Failure> {
+    let publisher = bundle.place.publisher.ok_or_else(|| Failure::usage("follow: the link names no publisher"))?;
+    let list = crate::serverlist::list_of(home, network)?;
+    let last = crate::netsite::last(home, network, host)?.filter(|site| !site.gone);
+    let start = match word {
+        Some(word) => Some(uploads::start(home, &word.chosen)?),
+        None => last.as_ref().and_then(|site| site.start.clone()),
+    };
+    Ok(crate::netsite::NetworkSite {
+        network: network.to_string(),
+        origin: list.origin,
+        list: list.serial,
+        host: host.to_string(),
+        publisher,
+        mode: last.map_or(crate::plan::Mode::Auto, |site| site.mode),
+        closed: crate::visitor::known::asks_for_sign_in(home, host),
+        approval: crate::approval::remembered(home, host),
+        start,
+        gone: false,
+        issued: env.now,
+    })
+}
+
+/// Ties every proxy of the network to the link, one after the other. The word about the files from before goes to them first.
+#[cfg(feature = "install")]
+fn follow_network(network: &str, site: &str, bundle: &connect::Bundle, word: Option<(uploads::Word, String)>, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let home = home_of(env)?;
+    let net = networks::members_of(&home, network)?;
+    let text = site_of_link(env, &home, network, site, bundle, word.as_ref().map(|(word, _)| word))?;
+    if let Some((word, words)) = &word {
+        uploads::give_signed(&CliSsh::of(env), &home, env, &text, word, &net.members, err)?;
+        say(out, words)?;
+    }
+    let answers = networks::for_each(&net.members, out, err, &mut |name, out, err| outcome::of(follow_proxy(name, Some(site), bundle, env, out, err)));
+    let took: Vec<String> = answers.split().done.into_iter().map(|(name, ())| name.to_string()).collect();
+    if !took.is_empty() {
+        // drop: say_site wrote every server that did not take it, and why, on `err`
+        let _ = say_site(env, &home, &text, &took, err);
+    }
+    say_rows(&answers, network, "proxies followed the link", out, err)?;
+    env.heard.note(&answers);
+    Ok(answers.end().code())
+}
+
+#[cfg(not(feature = "install"))]
+fn follow_network(network: &str, site: &str, bundle: &connect::Bundle, _word: Option<(uploads::Word, String)>, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     need_ssh()?;
     let net = networks::members_of(&home_of(env)?, network)?;
     let answers = networks::for_each(&net.members, out, err, &mut |name, out, err| outcome::of(follow_proxy(name, Some(site), bundle, env, out, err)));
@@ -3471,7 +3560,7 @@ fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, o
         _ => parsed,
     };
     let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
-    if let (Some(flag), false) = (["from-before", "empty", "runs-on"].iter().find(|flag| parsed.has(flag)), matches!(words.first(), Some(&"uploads" | &"remove"))) {
+    if let (Some(flag), false) = (uploads::FLAGS.iter().find(|flag| parsed.has(flag)), matches!(words.first(), Some(&"uploads" | &"remove"))) {
         return Err(Failure::usage(format!("site: --{flag} goes with site uploads. Try: azproxy help site")));
     }
     if let (Some(flag), false) = (["version", "minutes", "revoke"].iter().find(|flag| parsed.has(flag)), words.first() == Some(&"preview")) {
@@ -4571,7 +4660,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
     match command.name {
         "install" => install_command(&parsed, env, out, err),
         "connect" => connect_command(&parsed, env, out, err),
-        "follow" => follow_command(&parsed, env, out, err),
+        "follow" => follow_command(&parsed, env, &mut ask_on_terminal, out, err),
         "accept" => accept_command(&parsed, env, out),
         "trust" => trust_command(&parsed, env, out),
         "apply" => apply_command(&parsed, env, out),

@@ -398,13 +398,14 @@ fn span_words(seconds: u64) -> String {
 fn site_of(store: &Store, host: &str) -> Result<Store, Refusal> {
     let site = store.site(host).map_err(|failure| Refusal::new("record-apply", failure.message))?;
     if site.root().is_dir() {
-        Ok(site)
-    } else if served::is_former(store, host) {
-        // Not one that waits: when the site comes, what this order says may not fit it any more.
-        Err(Refusal::new("record-former", served::no_site(store, host).message))
-    } else {
-        Err(Refusal::new("record-wait", format!("this proxy has no site {host} yet: follow it first (azproxy follow LINK --site {host}); a bundle of a control link is read again at the next look")))
+        return Ok(site);
     }
+    Err(match served::is_former(store, host) {
+        // Not one that waits: when the site comes, what this order says may not fit it any more.
+        Ok(true) => Refusal::new("record-former", served::no_site(store, host).message),
+        Ok(false) => Refusal::new("record-wait", format!("this proxy has no site {host} yet: follow it first (azproxy follow LINK --site {host}); a bundle of a control link is read again at the next look")),
+        Err(failure) => Refusal::new("record-apply", failure.message),
+    })
 }
 
 /// A failure of a change of the plan as the refusal of the record: the words `record-mode` and `site-needs-database` stay, everything else is `record-apply`.
@@ -611,14 +612,37 @@ fn set_pin(store: &Store, host: &str, pinned: bool, now: u64) -> Result<String, 
 /// Takes a site away: its folder moves to `sites/.removed/HOST-TIME`, and the proxy stops serving it within a second.
 /// The files of its app stay where they are, and of its secrets only [`drop_keys`] go. A site that is not there is taken away already. Also removes the host from `control/pinned.txt`.
 pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<String, Failure> {
+    remove_copies(store, host, now, issued, Which::All)
+}
+
+/// [`remove_site`] for the site of the network that the server is in, and the copies from the networks before stay: the owner took the site out of the network
+/// before this server came into it.
+pub(crate) fn remove_site_of_now(store: &Store, host: &str, now: u64, issued: u64) -> Result<String, Failure> {
+    remove_copies(store, host, now, issued, Which::OfNow)
+}
+
+/// Which copies of a site go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Which {
+    All,
+    OfNow,
+}
+
+fn remove_copies(store: &Store, host: &str, now: u64, issued: u64, which: Which) -> Result<String, Failure> {
+    let others = || match which {
+        Which::All => remove_from_before(store, Some(host), now),
+        Which::OfNow => Ok(Vec::new()),
+    };
     let from = store.site(host)?.root().to_path_buf();
     // Before the folder goes: no release from before the removal is taken from another server from here on.
     crate::released::forget(store, host, issued)?;
     crate::netsite::forget(store, host, issued)?;
     // The copies in the folders of the networks before this one do not come up in its place.
-    served::end_before(store, host)?;
+    if which == Which::All {
+        served::end_before(store, host)?;
+    }
     if !from.is_dir() {
-        let former = remove_from_before(store, Some(host), now)?;
+        let former = others()?;
         crate::netsite::followed(store, host)?;
         if crate::memory::pinned_file(store).is_file() {
             let _ = crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)));
@@ -629,7 +653,7 @@ pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> R
     }
     let to = take_out(store, host, now)?;
     // After the site of now, which may still show the certificate of such a copy.
-    let also = remove_from_before(store, Some(host), now)?.iter().fold(String::new(), |all, line| format!("{all}; {line}"));
+    let also = others()?.iter().fold(String::new(), |all, line| format!("{all}; {line}"));
     crate::netsite::followed(store, host)?;
     if crate::memory::pinned_file(store).is_file() {
         crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)))?;
