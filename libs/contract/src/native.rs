@@ -790,8 +790,8 @@ pub const OPEN_UPLOAD_SESSIONS_PER_DEVICE: u64 = 64;
 pub const REQUEST_HEADER_MAX_BYTES: u64 = 16 * KIB;
 /// `log_append` record, in bytes: `bad_request`.
 pub const LOG_APPEND_RECORD_MAX_BYTES: u64 = 64 * KIB;
-/// uncompacted append-log bytes per account (they count against its quota): `quota_exceeded`.
-pub const UNCOMPACTED_LOG_MAX_BYTES: u64 = GIB;
+/// uncompacted append-log bytes per account (they count against its quota): `quota_exceeded`. A person who is alone gets up to a half of it.
+pub const UNCOMPACTED_LOG_MAX_BYTES: u64 = 2 * GIB;
 /// `watch` streams per node: `overloaded`; the device goes to its backup home node (5.13).
 pub const WATCH_STREAMS_PER_NODE: u64 = 50_000;
 /// spaces in one `watch` subscription: `bad_request`.

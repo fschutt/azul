@@ -1,0 +1,15 @@
+# row: time-of-the-group
+# why: a server that cannot read its map any more asks the time servers of the program, although the operator named others
+# killers: azinit:s3d::raft::clock::servers::tests::a_server_that_lost_its_map_asks_nobody_until_it_has_it_again
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-LOST-MAP-ASKS-THE-PROGRAM.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/clock/servers.rs
++++ b/iso/crates/azinit/src/s3d/raft/clock/servers.rs
+@@ -120,7 +120,7 @@
+ #[must_use]
+ pub fn by_the_map(held: &Held, kind: BuildKind) -> Listed {
+     match held {
+-        Held::NoMap => listed(None, kind),
++        Held::NoMap | Held::OnlyMemory { .. } => listed(None, kind),
+         Held::Map(current) => listed(Some(&current.map.time_servers), kind),
+         Held::OnlyMemory { why, .. } => Listed::Nobody(NoServers(format!(
+             "the copy of the map of the cluster does not count: {why}"

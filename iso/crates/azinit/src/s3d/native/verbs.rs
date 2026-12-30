@@ -11,7 +11,7 @@ use azlin_proto::contract4::native::{CONNECTIONS_PER_DEVICE, OPEN_UPLOAD_SESSION
 use azlin_regbase::ClientVersion;
 use azlin_registry::dispatch::spaces::Message;
 use azlin_wire::question::Question;
-use azlin_wire::verbs::{Adding, Hello, LogEntryKind, LogWanted, Reading, RecordsOf};
+use azlin_wire::verbs::{Adding, Hello, LinkUpdating, LogEntryKind, LogWanted, Reading, RecordsOf};
 use futures::StreamExt;
 
 use super::allowed::{may, Free, Who};
@@ -27,8 +27,8 @@ use super::uploads::{Keep, Uploads};
 // with a name of its own: `log` is also the crate that writes the log of this server
 use super::log as space_logs;
 use super::{
-    guests, heads, object_restore, objects, packs, pay, refresh, retention, space_list, spaces,
-    team_log, watch,
+    guests, heads, links, object_restore, objects, operator, packs, pay, refresh, requests,
+    retention, space_list, spaces, team_log, watch,
 };
 use crate::s3d::placed::BodyWritten;
 
@@ -319,26 +319,58 @@ impl<S: Store> Inner<S> {
                 pay::entitlement_put(self.enter(guest, &ask).await?, ask, body).await
             }
             Question::PriceList(_) => pay::price_list(self.free.prices()),
+            // The order has a signature of its own. It also comes through while this server is about to stop.
+            Question::NodeOrder(ask) => {
+                let asks = operator::Asks {
+                    trust: self.free.map_keys(),
+                    now: crate::util::now(),
+                    began: guest.began(),
+                };
+                operator::node_order(self.free.desks(), asks, ask, body).await
+            }
             Question::PushRegister(ask) => {
                 watch::push_register(self.enter(guest, &ask).await?, ask, body).await
             }
             Question::SpaceList(ask) => {
                 space_list::space_list(self.enter(guest, &ask).await?, ask).await
             }
+            Question::LinkCreate(ask) => {
+                links::link_create(self.enter(guest, &ask).await?, ask, body).await
+            }
+            // whoever writes into a space gives its live folders their new version
+            Question::LinkUpdate(ask) => match &ask.change {
+                LinkUpdating::Repoint { .. } => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    links::link_update::<S, may::Change>(allowed, ask, body).await
+                }
+                LinkUpdating::Options
+                | LinkUpdating::Audience { .. }
+                | LinkUpdating::Rotate { .. }
+                | LinkUpdating::Pause
+                | LinkUpdating::Resume => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    links::link_update::<S, may::Manage>(allowed, ask, body).await
+                }
+            },
+            Question::LinkRevoke(ask) => {
+                links::link_revoke(self.enter(guest, &ask).await?, ask).await
+            }
+            Question::LinkList(ask) => links::link_list(self, guest, ask).await,
+            Question::LinkResolve(ask) => {
+                links::link_resolve(self.enter(guest, &ask).await?, guest, ask).await
+            }
+            Question::LinkLogin(ask) => {
+                links::link_login(self.enter(guest, &ask).await?, guest, ask, body).await
+            }
+            Question::RequestUpload(ask) => {
+                requests::request_upload(self.enter(guest, &ask).await?, ask, body).await
+            }
+            Question::InboxList(ask) => requests::inbox_list(self, guest, ask).await,
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
             Question::DeviceEnrollBegin(_)
             | Question::ShardPut(_)
             | Question::ShardForward(_)
             | Question::ObjectLocate(_)
-            | Question::LinkCreate(_)
-            | Question::LinkUpdate(_)
-            | Question::LinkRevoke(_)
-            | Question::LinkList(_)
-            | Question::LinkResolve(_)
-            | Question::LinkLogin(_)
-            | Question::RequestUpload(_)
-            | Question::InboxList(_)
-            | Question::NodeOrder(_)
             | Question::ReplicateStream(_)
             | Question::ReplicaStatus(_)
             | Question::SpacePromote(_) => Err(Refused::NotBuilt),

@@ -3,6 +3,7 @@
 //! A pack is on the disks before it has a name, and nobody sees it until then. So a client that dies in the
 //! middle leaves nothing that anybody could take for a file.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ use futures::StreamExt;
 use tokio::sync::mpsc;
 
 use super::account::Writes;
+use super::allowed::objects::WritesObjects;
 use super::allowed::{may, About, Allowed, Asked, Who};
 use super::answer::Refused;
 use super::between::{Body, Broke};
@@ -111,13 +113,31 @@ pub(super) async fn pack_put<S: Store>(
         seat,
         who,
     };
+    let work = |coming, line| keep_pack(arrival, coming, line);
+    bring(first, body, limit, BehindTheLine::IsDone, work).await
+}
+
+/// Hands a body to the task that writes it, and answers in the time that a client waits.
+///
+/// `work` gets the pieces of the body and its line ([`super::limit`]). `behind` says what a client hears whose time runs out behind that line.
+pub(super) async fn bring<S, W>(
+    first: Bytes,
+    body: &mut impl Body,
+    limit: Duration,
+    behind: BehindTheLine,
+    work: impl FnOnce(mpsc::Receiver<Piece>, Line) -> W,
+) -> Result<Reply<S>, Refused>
+where
+    S: Store,
+    W: Future<Output = Result<Reply<S>, Refused>> + Send + 'static,
+{
     let line = Line::default();
     let (pieces, coming) = mpsc::channel(PIECES);
-    let task = tokio::spawn(keep_pack(arrival, coming, line.clone()));
+    let task = tokio::spawn(work(coming, line.clone()));
     let passed = pass_on(first, body, &pieces, limit).await;
     // without its end the body has broken off, and the task gives up what is on the disks
     drop(pieces);
-    let said = answer_of(task, &line, limit, BehindTheLine::IsDone);
+    let said = answer_of(task, &line, limit, behind);
     match passed {
         PassedOn::Whole | PassedOn::NobodyTakesIt => said.await,
         PassedOn::Broke(broke) => {
@@ -183,12 +203,12 @@ async fn keep_pack<S: Store>(
     }
 }
 
-/// Writes a body to the disks and compares it with the hash in the header.
-async fn write<S: Store>(
+/// Writes a body to the disks and compares it with the hash in the header. What does not fit is given up again.
+pub(super) async fn write<S: Store, R: WritesObjects>(
     room: Room,
     length: u64,
     hash: &PackName,
-    mut coming: Coming<'_, S>,
+    mut coming: Coming<'_, S, R>,
 ) -> Result<BodyWritten, Refused> {
     let allowed = coming.allowed;
     let stream = futures::stream::unfold(&mut coming, |coming| async move {
@@ -385,7 +405,7 @@ async fn cancelled<S: Store>(
 }
 
 /// What the one who reads a body hands to the one who writes it.
-enum Piece {
+pub(super) enum Piece {
     Bytes(Bytes),
     /// The body is whole. Without this it has broken off.
     End,
@@ -434,15 +454,15 @@ enum Ends {
 }
 
 /// A body on its way to the disks.
-struct Coming<'a, S: Store> {
-    allowed: &'a Allowed<S, may::Change>,
+pub(super) struct Coming<'a, S: Store, R: WritesObjects> {
+    allowed: &'a Allowed<S, R>,
     pieces: mpsc::Receiver<Piece>,
     hasher: blake3::Hasher,
     ends: Ends,
 }
 
-impl<'a, S: Store> Coming<'a, S> {
-    fn new(allowed: &'a Allowed<S, may::Change>, pieces: mpsc::Receiver<Piece>) -> Coming<'a, S> {
+impl<'a, S: Store, R: WritesObjects> Coming<'a, S, R> {
+    pub fn new(allowed: &'a Allowed<S, R>, pieces: mpsc::Receiver<Piece>) -> Coming<'a, S, R> {
         Coming {
             allowed,
             pieces,
@@ -467,8 +487,8 @@ impl<'a, S: Store> Coming<'a, S> {
     }
 }
 
-/// The first bytes of a pack, as many as its check needs.
-async fn beginning(body: &mut impl Body, length: u64) -> Result<Bytes, Broke> {
+/// The first bytes of a pack, as many as its check needs. A file for a request begins with as many.
+pub(super) async fn beginning(body: &mut impl Body, length: u64) -> Result<Bytes, Broke> {
     let wanted = usize::try_from(length).unwrap_or(FIRST).min(FIRST);
     let mut first = BytesMut::with_capacity(wanted);
     while first.len() < wanted {

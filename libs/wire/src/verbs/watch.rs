@@ -244,6 +244,10 @@ choice! {
         /// Somebody waits for a key here, because the one that lies there does not open ([`crate::verbs::CalledDamaged`]). Only devices that may give
         /// this key hear it. The node does not say who waits: the device asks with [`crate::verbs::KeysOf::Missing`]. It waits a random time before,
         /// at most ten minutes, so the thousand devices of a big group do not all ask at once.
+        ///
+        /// A node says this for the same place at most once an hour: the first time at once, and what comes in between together, when the hour is over.
+        /// Otherwise one person who calls all the wraps to him damaged makes every device of a space ask some ninety times a day. No wait is lost by it,
+        /// because the news names no person and no key, and the list that the device then reads has everybody in it.
         15 KeyAwaited { at: KeysAt },
     }
 }

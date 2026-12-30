@@ -7,9 +7,9 @@ use std::collections::BTreeSet;
 
 use azlin_links::credential::{renew, CredentialClaims, CredentialSpec};
 use azlin_links::resolve::{
-    resolve, Asked, Caller, ExpiredBy, LinkBlocks, ResolveCtx, ResolveRefusal, Resolved,
+    resolve, Asked, Caller, ExpiredBy, ResolveCtx, ResolveRefusal, Resolved,
 };
-use azlin_links::{Counters, DeviceToken, LinkRecord, PausedBy, PublicLinkId};
+use azlin_links::{Counters, DeviceToken, LinkRecord, PausedBy, Pauses, PublicLinkId};
 use azlin_regbase::{AccountId, AccountRole, LeaderTime, MemberId, RequestId, SpaceId};
 use azlin_seams::ByteCount;
 use azlin_wire::values::Seconds;
@@ -17,11 +17,12 @@ use azlin_wire::verbs::{AskedLink, LinkExpiry, LinkOpened};
 
 use crate::check::{may, rows, About, Asker, Known, May, NoRow, Whether};
 use crate::dispatch::team_log::{locked_at, team_now, NoTeam, TeamStates};
-use crate::erase_rows::Owner;
+use crate::erase_rows::{open_to, OpenTo, Owner};
 use crate::error::StoreError;
 use crate::rows::MemberState;
 use crate::share_rows::{
-    record, LinkNow, LinkPart, Replaced, RequestNow, RequestPart, ShareFact, ShareRowKey, SharedId,
+    block_of, record, LinkBlock, LinkNow, LinkPart, Replaced, RequestNow, RequestPart, ShareFact,
+    ShareRowKey, SharedId,
 };
 use crate::store::RegistryRead;
 use azlin_contract::native::Right;
@@ -104,6 +105,8 @@ pub fn used<R: RegistryRead + ?Sized>(
 /// A link waits when whoever made it has locked all her other devices since ([`waits`]). It then looks as if she had paused it, and she brings it
 /// back as she would bring back any other one.
 ///
+/// A link that the operator has blocked looks as if he had paused it. Its maker changes nothing about it then, and cannot open it with a new key.
+///
 /// # Errors
 /// The store did not answer, or the row is damaged.
 pub fn record_of<R: RegistryRead + ?Sized>(
@@ -118,7 +121,23 @@ pub fn record_of<R: RegistryRead + ?Sized>(
     if waits(&row, locked) {
         row.pauses = row.pauses.with(PausedBy::Owner);
     }
+    row.pauses = with_the_block(view, account, &row)?;
     record(&row, used(view, account, &row.link())?)
+}
+
+/// The pauses in the row of a link, and the one of the operator, who has a row of his own for it.
+///
+/// # Errors
+/// The store did not answer, or the row is damaged. That is never "it is not blocked".
+pub fn with_the_block<R: RegistryRead + ?Sized>(
+    view: &R,
+    account: &AccountId,
+    row: &LinkNow,
+) -> Result<Pauses, StoreError> {
+    Ok(match block_of(view, account, &row.link())? {
+        LinkBlock::Blocked => row.pauses.with(PausedBy::Operator),
+        LinkBlock::NotBlocked => row.pauses,
+    })
 }
 
 /// When this person locked all her other devices for the last time.
@@ -315,8 +334,6 @@ pub struct Visit<'a> {
     pub device: Option<DeviceToken>,
     /// Whether he has shown the password.
     pub password: Password,
-    /// The links that the operator has blocked.
-    pub blocked: &'a dyn LinkBlocks,
     /// What went out over the link today, and the most for a day.
     pub today: Today,
 }
@@ -356,6 +373,8 @@ pub struct Door {
     /// The same with its counts.
     pub record: LinkRecord,
     maker: MakerIs,
+    /// The link itself when the operator has blocked it, and otherwise none.
+    blocked: BTreeSet<PublicLinkId>,
     public_links_off: bool,
     visitor: Caller,
 }
@@ -375,6 +394,11 @@ impl Door {
         let Some((account, link)) = find(view, asked)? else {
             return Ok(None);
         };
+        match open_to(view, account)? {
+            OpenTo::All | OpenTo::KeptSpaces | OpenTo::Nobody => {}
+            // The operator has closed the account. Its people hear why, and a stranger hears of no account.
+            OpenTo::WaysBack => return Ok(None),
+        }
         let row = match under_id(view, &account, &link)? {
             Some(UnderId::Link(row)) => *row,
             Some(UnderId::Replaced(_)) => return Ok(None),
@@ -382,10 +406,13 @@ impl Door {
         };
         let account_row = view.account(&account)?;
         let account_row = account_row.ok_or(StoreError::Corrupt("a link of no account"))?;
+        let record = record_of(view, teams, &account, &row, now)?;
+        let by_operator = record.pauses().has(PausedBy::Operator);
         Ok(Some(Door {
             maker: maker(view, &account, &row.by)?,
+            blocked: by_operator.then_some(link).into_iter().collect(),
             visitor: visitor(view, teams, &account, by, now)?,
-            record: record_of(view, teams, &account, &row, now)?,
+            record,
             public_links_off: account_row.links_disabled,
             account,
             now: row,
@@ -393,7 +420,12 @@ impl Door {
     }
 
     /// The question for libs/links. `opens` is for the step that counts an opening: a person has pressed the button.
-    pub fn question<'a>(&self, visit: &Visit<'a>, now: LeaderTime, opens: Opens) -> ResolveCtx<'a> {
+    pub fn question<'a>(
+        &'a self,
+        visit: &Visit<'a>,
+        now: LeaderTime,
+        opens: Opens,
+    ) -> ResolveCtx<'a> {
         ResolveCtx {
             asked: match visit.asked {
                 AskedLink::Id { link } => Asked::Id(*link),
@@ -402,7 +434,7 @@ impl Door {
             now,
             caller: self.visitor.clone(),
             device: visit.device,
-            blocks: visit.blocked,
+            blocks: &self.blocked,
             links_disabled: self.public_links_off,
             served_today: visit.today.served,
             daily_cap: visit.today.most,
