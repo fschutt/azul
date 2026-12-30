@@ -439,7 +439,8 @@ impl Account {
 }
 
 /// The check of signatures that every program has.
-fn verifier() -> SetVerifier {
+#[must_use]
+pub fn verifier() -> SetVerifier {
     SetVerifier::new(Policy::strongest())
 }
 
