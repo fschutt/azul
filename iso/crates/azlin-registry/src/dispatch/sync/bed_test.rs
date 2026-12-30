@@ -409,7 +409,8 @@ impl Bed {
         }
     }
 
-    fn text(&self, who: Who, log: WhichLog, what: What) -> RecordText {
+    /// What somebody's device writes now. It has read the log to its end.
+    pub fn text(&self, who: Who, log: WhichLog, what: What) -> RecordText {
         let place = Place {
             seq: ChainSeq::MIN,
             hash: Hash48::from_bytes([9; 48]),
@@ -632,7 +633,7 @@ fn again<T: crate::canon::Canon>(value: &T) -> T {
 }
 
 /// Whether nobody put a finger on a passkey is seen by whether the record has a proof. Its inside is checked elsewhere.
-fn signed(text: RecordText, signature: &[u8], with: With) -> wire::Record {
+pub fn signed(text: RecordText, signature: &[u8], with: With) -> wire::Record {
     let document = || PasskeyDocument::new(vec![1; 40]).expect("a short document");
     let proofs = match with {
         With::Device => Vec::new(),
