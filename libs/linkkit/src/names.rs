@@ -1,5 +1,5 @@
-//! The names of the files as the page shows and saves them. They were written by whoever made the link: a name is
-//! never a way out of the folder it is saved in, and looks like what it is.
+//! The names of the files as a visitor sees and saves them. Whoever made the link wrote them: a name is never a way
+//! out of the folder in which it is saved, and it looks like what it is.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,7 +10,8 @@ const PART_MAX: usize = 240;
 /// not take, and each one only once.
 ///
 /// A list may have ten thousand equal names: the next number of each is remembered, so no number is tried twice.
-pub(crate) fn plain<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+#[must_use]
+pub fn plain<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut taken = BTreeSet::new();
     let mut next: BTreeMap<String, usize> = BTreeMap::new();
     names
@@ -55,7 +56,7 @@ fn part(text: &str) -> String {
 }
 
 /// Characters that turn the direction of a text around, or are not seen: with them "exe.txt" may be "txt.exe".
-fn turns(c: char) -> bool {
+pub(crate) fn turns(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{2069}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}')
