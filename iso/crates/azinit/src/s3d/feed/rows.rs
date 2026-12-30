@@ -30,11 +30,12 @@ use crate::s3d::meta::db::{MetaDb, MetaError};
 use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::native::names::{where_lies, Shelf};
 
-/// `until` is the end of an address, null for everything else.
+/// `until` is the end of an address, null for everything else. `is_out` is 1 when a row says that somebody may not read in a
+/// space any more: he hears it all the same.
 pub const SCHEMA: &str = "
 create table if not exists feed(
   scope blob not null, same blob not null, idx integer not null, account blob not null, whom blob not null,
-  ended integer not null, until integer, news blob not null,
+  ended integer not null, is_out integer not null, until integer, news blob not null,
   primary key(scope, same)) without rowid;
 create index if not exists feed_idx on feed(idx, scope);
 create index if not exists feed_scope on feed(scope, idx);
@@ -96,10 +97,20 @@ impl Drawer {
     }
 }
 
+/// What a row about a space says to somebody.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Says {
+    /// Something happened there. Only whoever may read there hears it.
+    News,
+    /// He may not read there any more. After that he hears of the space no more.
+    YouAreOut,
+}
+
 /// A row that is about to be written.
 struct Line {
     drawer: Drawer,
     whom: Audience,
+    says: Says,
     news: News,
 }
 
@@ -138,17 +149,16 @@ fn line_of(event: &DerivedEvent) -> Option<Line> {
     let of_account = |news: News| Line {
         drawer: Drawer::Account(event.account),
         whom: event.audience,
+        says: Says::News,
         news,
     };
     let of = |drawer: Drawer, news: News| Line {
         drawer,
         whom: Audience::AllDevicesOfAccount,
+        says: Says::News,
         news,
     };
     Some(match &event.subject {
-        // one sign-in of a device was ended. The device hears it when it renews its credential, and the
-        // connection that is open ends by itself: the right is asked again before each piece of news
-        EventSubject::Family(_) => return None,
         // no device erases itself because a server says so. It reads the signed entry that takes it out
         EventSubject::Device(_) if event.kind == EventKind::WipeRequested => return None,
         EventSubject::Device(device) => of_account(News::Revoked {
@@ -167,7 +177,26 @@ fn line_of(event: &DerivedEvent) -> Option<Line> {
                 LogSubject::Device(device) => Subject::Device { device: *device },
             },
         }),
-        EventSubject::Space(space) => of(Drawer::Space(*space), News::SpaceLog { space: *space }),
+        EventSubject::Space(space) => {
+            let news = News::SpaceLog { space: *space };
+            match event.kind {
+                EventKind::LogAppended => of(Drawer::Space(*space), news),
+                // his device asks what the list says, and gets the entry that ended his right
+                EventKind::Revoked => Line {
+                    says: Says::YouAreOut,
+                    ..of_account(news)
+                },
+                // a head has a subject of its own, with its number, and a drop is found where it lies
+                EventKind::HeadChanged
+                | EventKind::KeyEpoch
+                | EventKind::PolicyChanged
+                | EventKind::InboxItem
+                | EventKind::ObjectsWritten
+                | EventKind::PeerOnline
+                | EventKind::LinkUsed
+                | EventKind::WipeRequested => return None,
+            }
+        }
         // his devices do not listen to the space, so it lies where they look
         EventSubject::LetIn(space) => of_account(News::SpaceLog { space: *space }),
         EventSubject::Head { space, number } => of(
@@ -221,7 +250,7 @@ fn put(tx: &Connection, event: &DerivedEvent, line: &Line) -> Result<()> {
         .map_err(|why| damaged(&format!("news that cannot be written: {why}")))?;
     let scope = bytes_of(line.drawer);
     tx.execute(
-        "insert or replace into feed(scope, same, idx, account, whom, ended, until, news) values(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "insert or replace into feed(scope, same, idx, account, whom, ended, is_out, until, news) values(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             scope,
             same,
@@ -229,6 +258,7 @@ fn put(tx: &Connection, event: &DerivedEvent, line: &Line) -> Result<()> {
             event.account.as_bytes(),
             whom_to_bytes(&line.whom),
             matches!(stays, Stays::AsOneOfMany),
+            matches!(line.says, Says::YouAreOut),
             until,
             news
         ],
@@ -635,13 +665,14 @@ fn rows_of(conn: &Connection, drawer: Drawer, begin: LogIndex) -> Result<Page> {
         .query_row(params![scope, from, ROWS_MOST - 1], |row| row.get(0))
         .optional()?;
     let mut ask = conn.prepare_cached(
-        "select idx, whom, news from feed where scope = ?1 and idx >= ?2 and idx <= ?3 order by idx",
+        "select idx, whom, is_out, news from feed where scope = ?1 and idx >= ?2 and idx <= ?3 order by idx",
     )?;
     let rows = ask.query_map(params![scope, from, last.unwrap_or(i64::MAX)], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, Vec<u8>>(1)?,
-            row.get::<_, Vec<u8>>(2)?,
+            row.get::<_, bool>(2)?,
+            row.get::<_, Vec<u8>>(3)?,
         ))
     })?;
     let mut items = Vec::new();
@@ -655,7 +686,7 @@ fn rows_of(conn: &Connection, drawer: Drawer, begin: LogIndex) -> Result<Page> {
         });
     }
     for row in rows {
-        let (index, whom, news) = row?;
+        let (index, whom, is_out, news) = row?;
         let WatchNews { news, .. } = WatchNews::read(&news)
             .map_err(|why| damaged(&format!("news that cannot be read: {why}")))?;
         items.push(Item {
@@ -664,7 +695,11 @@ fn rows_of(conn: &Connection, drawer: Drawer, begin: LogIndex) -> Result<Page> {
                 Drawer::Account(_) => Whom::Devices(whom_of(&whom)?),
                 Drawer::Space(_) | Drawer::Head(_) => Whom::Listeners,
             },
-            sees: sees(drawer, &news),
+            sees: if is_out {
+                Sees::Watchers
+            } else {
+                sees(drawer, &news)
+            },
             news,
         });
     }

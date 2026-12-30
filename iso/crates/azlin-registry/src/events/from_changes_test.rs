@@ -2,11 +2,12 @@
 
 use azlin_chain::{ChainId, Head};
 use azlin_keys::{ChainSeq, KeyId, UnixTime};
-use azlin_regbase::LeaderTime;
+use azlin_regbase::{LeaderTime, RecordNumber, RequestId};
 use azlin_seams::{GroupId, Hash32, Hash48};
 use azlin_spaces::{
     Deletes, GrantRole, GrantState, HistoryMode, LockRule, Payer, Source, SpaceKind,
 };
+use azlin_sync_node::WhichLog;
 use azlin_wire::ids::{HeadHash, HeadNumber};
 use azlin_wire::values::Envelope;
 use azlin_wire::verbs::{KeyOf, WrapKind, WrappedKey};
@@ -15,7 +16,7 @@ use super::*;
 use crate::entries::EntryKey;
 use crate::space_rows::KeyRow;
 use crate::store::{MemRegistry, RegistryStore};
-use crate::sync_rows::{KeptHeads, SpaceSync};
+use crate::sync_rows::{KeptHeads, LogEndRow, SpaceSync};
 use crate::testkit::FaultyRead;
 
 const ANNA: AccountId = AccountId::from_bytes([1; 16]);
@@ -142,6 +143,11 @@ fn let_in(account: AccountId, audience: Audience) -> Heard {
     (account, EventKind::LogAppended, subject, audience)
 }
 
+fn is_out(account: AccountId, audience: Audience) -> Heard {
+    let subject = EventSubject::Space(PHOTOS);
+    (account, EventKind::Revoked, subject, audience)
+}
+
 const ALL: Audience = Audience::AllDevicesOfAccount;
 
 #[test]
@@ -185,18 +191,23 @@ fn an_entry_of_a_member_list_is_told_to_the_space_and_the_team_log_tells_for_its
 }
 
 #[test]
-fn whoever_is_let_in_is_told_in_his_own_account() {
+fn whoever_is_let_in_or_out_is_told_in_his_own_account() {
     let bob = Grantee::Member(BOB);
     let group = Grantee::Group(GroupId::from_bytes([4; 16]));
     let link = Grantee::Capability(Hash32::from_bytes([6; 32]));
+    let (bobs, carls) = (Audience::MemberDevices(BOB), Audience::MemberDevices(CARL));
     let cases = [
-        (bob, vec![let_in(ANNA, Audience::MemberDevices(BOB))]),
-        (GUEST, vec![let_in(CARLS, Audience::MemberDevices(CARL))]),
-        // who is in the group is asked when it is told, as the right to read there
-        (group, vec![let_in(ANNA, ALL)]),
-        (link, vec![]),
+        (bob, vec![let_in(ANNA, bobs)], vec![is_out(ANNA, bobs)]),
+        (
+            GUEST,
+            vec![let_in(CARLS, carls)],
+            vec![is_out(CARLS, carls)],
+        ),
+        // who is in the group is asked when it is told, as the right to read there. Of its end nobody can ask that
+        (group, vec![let_in(ANNA, ALL)], vec![]),
+        (link, vec![], vec![]),
     ];
-    for (who, told) in cases {
+    for (who, told, told_at_the_end) in cases {
         let mut rows = anna();
         let viewer = right(who, GrantRole::Viewer, GrantState::Active);
         let editor = right(who, GrantRole::Editor, GrantState::Active);
@@ -204,9 +215,53 @@ fn whoever_is_let_in_is_told_in_his_own_account() {
         assert_eq!(next(&mut rows, &[viewer.clone()]), told, "{who:?}");
         assert_eq!(next(&mut rows, &[viewer]), [], "{who:?}: he had it");
         assert_eq!(next(&mut rows, &[editor.clone()]), told, "{who:?}");
-        assert_eq!(next(&mut rows, &[gone]), [], "{who:?}: he is out");
+        assert_eq!(next(&mut rows, &[gone.clone()]), told_at_the_end, "{who:?}");
+        assert_eq!(next(&mut rows, &[gone]), [], "{who:?}: he was out");
         assert_eq!(next(&mut rows, &[editor]), told, "{who:?}: he is back");
     }
+}
+
+/// He sends files to a request and reads none.
+#[test]
+fn somebody_who_only_sends_files_hears_of_no_space() {
+    let mut rows = anna();
+    let request = RequestId::from_bytes([3; 16]);
+    let sends = GrantRole::Uploader { request };
+    let bob = Grantee::Member(BOB);
+    let order = [right(bob, sends, GrantState::Active)];
+    assert_eq!(next(&mut rows, &order), []);
+    // then he may read, and that is new to him
+    let order = [right(bob, GrantRole::Viewer, GrantState::Active)];
+    let told = [let_in(ANNA, Audience::MemberDevices(BOB))];
+    assert_eq!(next(&mut rows, &order), told);
+}
+
+#[test]
+fn a_new_record_of_a_log_is_told_and_tidying_up_is_not() {
+    let mut rows = anna();
+    let end = |number, copies| {
+        let end = RecordPlace {
+            number: RecordNumber::new(number).unwrap(),
+            running: Hash48::from_bytes([4; 48]),
+        };
+        let row = LogEndRow {
+            log: WhichLog::Orders,
+            end,
+            time: LeaderTime::from_secs(1),
+            copies,
+            packed: None,
+            gone: None,
+        };
+        Change::PutSyncRow(SyncRow {
+            account: ANNA,
+            fact: SyncFact::LogEnd(PHOTOS, row),
+        })
+    };
+    let subject = EventSubject::Space(PHOTOS);
+    let told = [(ANNA, EventKind::LogAppended, subject, ALL)];
+    assert_eq!(next(&mut rows, &[end(1, 0)]), told);
+    assert_eq!(next(&mut rows, &[end(1, 1)]), []);
+    assert_eq!(next(&mut rows, &[end(2, 1)]), told);
 }
 
 #[test]

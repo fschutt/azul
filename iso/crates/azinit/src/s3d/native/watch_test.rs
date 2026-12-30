@@ -621,7 +621,7 @@ async fn whoever_is_removed_in_the_middle_of_the_news_does_not_hear_the_rest() {
     assert!(heard.len() <= 2, "{heard:?}");
 }
 
-/// Bob is taken out of one space and stays in the account. He hears no word of that space, and the rest goes on.
+/// Bob is taken out of one space and stays in the account. That is the last thing that he hears of it, and the rest goes on.
 #[tokio::test(start_paused = true)]
 async fn whoever_leaves_one_space_goes_on_hearing_of_the_others() {
     let bed = node().await;
@@ -632,6 +632,8 @@ async fn whoever_leaves_one_space_goes_on_hearing_of_the_others() {
     let out = (phone.who.member, S1);
     bed.desk.around().out_of.insert(out);
     let epoch = Epoch::new(2).unwrap();
+    let (is_out, his) = (EventSubject::Space(S1), Audience::MemberDevices(out.0));
+    group.says(ALICE, EventKind::Revoked, is_out, his);
     group.head(ALICE, S1, 1);
     group.drops(ALICE, S1, REQUEST, 1);
     let key = EventSubject::SpaceKey { space: S1, epoch };
@@ -639,7 +641,11 @@ async fn whoever_leaves_one_space_goes_on_hearing_of_the_others() {
     let chain = EventSubject::Space(S1);
     group.says(ALICE, EventKind::LogAppended, chain, EVERYBODY);
     let last = group.head(ALICE, S2, 1);
-    has_all(&line.up_to(last).await, &[head(S2, 1)]);
+    let is_out = News::SpaceLog { space: S1 };
+    let heard = line.up_to(last).await;
+    has_all(&heard, &[is_out.clone(), head(S2, 1)]);
+    let times = heard.iter().filter(|news| **news == is_out).count();
+    assert_eq!(times, 1);
 
     // somebody lets him in again, and he hears of the space at the next change
     bed.desk.around().out_of.remove(&out);

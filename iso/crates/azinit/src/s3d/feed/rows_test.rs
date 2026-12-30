@@ -2,9 +2,7 @@
 
 use azlin_keys::{ChainSeq, Epoch};
 use azlin_links::PublicLinkId;
-use azlin_regbase::{
-    AccountId, DeviceId, FamilyId, LogIndex, MemberId, PolicyEpoch, SmallText, SpaceId,
-};
+use azlin_regbase::{AccountId, DeviceId, LogIndex, MemberId, PolicyEpoch, SmallText, SpaceId};
 use azlin_registry::events::{Audience, EventKind, EventSubject, LogSubject};
 use azlin_wire::ids::{DropId, HeadNumber, ObjectName, RequestId};
 use azlin_wire::values::Amount;
@@ -229,7 +227,7 @@ fn the_newest_row_says_all_that_the_older_ones_said() {
 }
 
 #[test]
-fn whoever_was_let_into_a_space_hears_it_without_listening_to_it() {
+fn whoever_was_let_in_or_taken_out_hears_it_without_listening_to_the_space() {
     let group = Memory::new();
     let bob = Audience::MemberDevices(MemberId::from_bytes([1; 16]));
     let at = group.says(ANNA, EventKind::LogAppended, EventSubject::LetIn(S1), bob);
@@ -240,7 +238,19 @@ fn whoever_was_let_into_a_space_hears_it_without_listening_to_it() {
         sees: Sees::Readers(S1),
         news: News::SpaceLog { space: S1 },
     };
-    assert_eq!(read(&group, Scope::Account(ANNA), 0).items, [let_in]);
+    assert_eq!(
+        read(&group, Scope::Account(ANNA), 0).items,
+        [let_in.clone()]
+    );
+    assert_eq!(news(&read(&group, Scope::Space(S1), 0)), []);
+    // he is out again. That stands in the place of the first one, and he hears it although he may not read there
+    let at = group.says(ANNA, EventKind::Revoked, EventSubject::Space(S1), bob);
+    let is_out = Item {
+        index: at,
+        sees: Sees::Watchers,
+        ..let_in
+    };
+    assert_eq!(read(&group, Scope::Account(ANNA), 0).items, [is_out]);
     assert_eq!(news(&read(&group, Scope::Space(S1), 0)), []);
     // an entry of the list goes to whoever listens to the space, and one time only
     group.says(ANNA, EventKind::LogAppended, EventSubject::Space(S2), ALL);
@@ -252,11 +262,11 @@ fn whoever_was_let_into_a_space_hears_it_without_listening_to_it() {
 fn what_no_device_has_to_hear_is_not_kept() {
     let group = Memory::new();
     let device = DeviceId::from_bytes([1; 16]);
-    let family = EventSubject::Family(FamilyId::from_bytes([1; 16]));
-    group.says(ANNA, EventKind::Revoked, family, Audience::Device(device));
     let wipe = EventSubject::Device(device);
     let only = Audience::Device(device);
     group.says(ANNA, EventKind::WipeRequested, wipe, only);
+    // the head says it better, with its number
+    group.says(ANNA, EventKind::HeadChanged, EventSubject::Space(S1), ALL);
     let count = "select count(*) from feed";
     let rows = |db: &crate::s3d::meta::db::MetaDb| {
         db.conn

@@ -7,8 +7,9 @@
 //! | what is written | who hears it |
 //! |---|---|
 //! | another newest head of a space | whoever listens to the space |
-//! | an entry of a member list | whoever listens to the space |
+//! | an entry of a member list, or of a log in the space | whoever listens to the space |
 //! | a right for somebody who had none, or another role | he, or for a group everybody who may read there now |
+//! | the end of a right | he: the last thing that he hears of the space |
 //! | another key of a space | everybody of the account who may read there |
 //! | a key that somebody gets later, and each key of a guest | he |
 //!
@@ -17,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_keys::Epoch;
-use azlin_regbase::{AccountId, LogIndex, MemberId, SpaceId};
+use azlin_regbase::{AccountId, LogIndex, MemberId, RecordPlace, SpaceId};
 use azlin_spaces::{Grant, Grantee, SpaceRow};
 
 use super::{Audience, DerivedEvent, EventKind, EventSubject};
@@ -67,7 +68,7 @@ pub fn from_changes(
     let mut keys = BTreeMap::<(AccountId, SpaceId, KeyFor), Epoch>::new();
     for change in changes {
         match change {
-            Change::PutSyncRow(row) => found.head(view, row)?,
+            Change::PutSyncRow(row) => found.files(view, row)?,
             Change::AddEntry(row) => found.entry(row),
             Change::PutSpaceRow(row) => match &row.fact {
                 SpaceFact::Grant(space, grant) => found.right(view, row, *space, grant)?,
@@ -162,22 +163,23 @@ impl Found {
         });
     }
 
-    fn head(&mut self, view: &impl RegistryRead, row: &SyncRow) -> Result<(), StoreError> {
+    fn files(&mut self, view: &impl RegistryRead, row: &SyncRow) -> Result<(), StoreError> {
         let Some((space, new)) = newest(&row.fact) else {
             return Ok(());
         };
         let old = view.sync_row(&row.account, &row.key())?;
-        if old.and_then(|old| newest(&old.fact)) != Some((space, new)) {
-            self.tell(
-                row.account,
-                EventKind::HeadChanged,
-                EventSubject::Head {
-                    space,
-                    number: new.number,
-                },
-                Audience::AllDevicesOfAccount,
-            );
+        if old.and_then(|old| newest(&old.fact)) == Some((space, new)) {
+            return Ok(());
         }
+        let (kind, subject) = match new {
+            Newest::Head(head) => {
+                let number = head.number;
+                let subject = EventSubject::Head { space, number };
+                (EventKind::HeadChanged, subject)
+            }
+            Newest::Record(_) => (EventKind::LogAppended, EventSubject::Space(space)),
+        };
+        self.tell(row.account, kind, subject, Audience::AllDevicesOfAccount);
         Ok(())
     }
 
@@ -200,37 +202,39 @@ impl Found {
         space: SpaceId,
         new: &Grant,
     ) -> Result<(), StoreError> {
-        // whoever is out hears of it no more, and somebody who only sends files gets no news of the space
-        if !new.is_active() || !new.reads() {
-            return Ok(());
-        }
+        // somebody who only sends files there gets no news of the space
+        let role = |grant: &Grant| (grant.is_active() && grant.reads()).then_some(grant.role);
         let old = view.space_row(&row.account, &row.key())?;
-        let had = old.is_some_and(|old| match old.fact {
-            SpaceFact::Grant(_, old) => old.is_active() && old.role == new.role,
+        let old = old.and_then(|old| match old.fact {
+            SpaceFact::Grant(_, old) => role(&old),
             SpaceFact::Root(_)
             | SpaceFact::Now(_)
             | SpaceFact::Key(_, _)
             | SpaceFact::Took(_, _)
-            | SpaceFact::Moved(_, _) => false,
+            | SpaceFact::Moved(_, _) => None,
         });
-        if had {
-            return Ok(());
-        }
-        let let_in = EventSubject::LetIn(space);
-        match whose(row.account, &new.grantee) {
-            Whose::One { home, member } => self.tell(
-                home,
-                EventKind::LogAppended,
-                let_in,
-                Audience::MemberDevices(member),
-            ),
-            Whose::Group => self.tell(
-                row.account,
-                EventKind::LogAppended,
-                let_in,
-                Audience::AllDevicesOfAccount,
-            ),
-            Whose::NoDevice => {}
+        let whose = whose(row.account, &new.grantee);
+        match (old, role(new)) {
+            (old, Some(new)) if old != Some(new) => {
+                let (home, audience) = match whose {
+                    Whose::One { home, member } => (home, Audience::MemberDevices(member)),
+                    Whose::Group => (row.account, Audience::AllDevicesOfAccount),
+                    Whose::NoDevice => return Ok(()),
+                };
+                let let_in = EventSubject::LetIn(space);
+                self.tell(home, EventKind::LogAppended, let_in, audience);
+            }
+            (Some(_), None) => match whose {
+                Whose::One { home, member } => {
+                    let out = EventSubject::Space(space);
+                    let audience = Audience::MemberDevices(member);
+                    self.tell(home, EventKind::Revoked, out, audience);
+                }
+                // who of the account may know that there is such a space cannot be said any more. The devices of the
+                // group are refused with their next question
+                Whose::Group | Whose::NoDevice => {}
+            },
+            (_, Some(_)) | (None, None) => {}
         }
         Ok(())
     }
@@ -262,14 +266,22 @@ impl Found {
     }
 }
 
-/// The space and its newest head, if this row says that.
-fn newest(fact: &SyncFact) -> Option<(SpaceId, HeadPlace)> {
+/// The newest thing of its kind in a space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Newest {
+    Head(HeadPlace),
+    /// The last record of a log.
+    Record(RecordPlace),
+}
+
+/// The space and what is the newest there, if this row says that.
+fn newest(fact: &SyncFact) -> Option<(SpaceId, Newest)> {
     match fact {
-        SyncFact::Now(space, now) => now.heads.map(|heads| (*space, heads.newest)),
+        SyncFact::Now(space, now) => now.heads.map(|heads| (*space, Newest::Head(heads.newest))),
+        SyncFact::LogEnd(space, log) => Some((*space, Newest::Record(log.end))),
         SyncFact::Account(_)
         | SyncFact::Head(_, _)
         | SyncFact::Object(_, _)
-        | SyncFact::LogEnd(_, _)
         | SyncFact::Record(_, _)
         | SyncFact::Same(_, _)
         | SyncFact::Packed(_, _)

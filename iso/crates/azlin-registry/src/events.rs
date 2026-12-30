@@ -111,7 +111,9 @@ pub enum EventSubject {
         /// What the entry is about.
         subject: LogSubject,
     },
-    /// The member list of a space has a new entry (`log_appended`). Whoever listens to the space hears it.
+    /// With `log_appended`: the member list of a space, or a log in it, has a new entry. Whoever listens to the space
+    /// hears it. With `revoked`: somebody may not read there any more, and his devices hear it
+    /// ([`DerivedEvent::audience`]), so they ask why and forget the space.
     Space(SpaceId),
     /// Somebody was let into a space (`log_appended`). His devices do not listen to it, because they do not know it
     /// yet, so the event goes to them ([`DerivedEvent::audience`]).
