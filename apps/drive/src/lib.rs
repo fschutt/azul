@@ -169,6 +169,8 @@
 //! An Azlin drive is "Read-only (payment due)" when its token server's drive status says so.
 
 #[cfg(feature = "encryption")]
+mod account_devices;
+#[cfg(feature = "encryption")]
 mod accounts;
 mod actions;
 /// One notice per user action that moves files: what it does, then how it went.
@@ -202,6 +204,8 @@ mod unlock_tests;
 /// The encrypted drives lock while their user is away; their transfers pause.
 #[cfg(feature = "encryption")]
 mod space_state;
+#[cfg(feature = "encryption")]
+mod storage_page;
 mod suspend;
 #[cfg(test)]
 mod suspend_test;
@@ -249,6 +253,10 @@ mod add_flow;
 /// The storage operators beside Azlin: Add drive's page of them, and the way of a drive's requests to its own.
 mod operators;
 mod ui_operators;
+#[cfg(feature = "encryption")]
+mod ui_storage_page;
+#[cfg(feature = "encryption")]
+mod ui_storage_pick;
 mod way;
 /// Cash by post: the two pages, the waiting line, a claim code picked up, the daily look.
 mod cash;
@@ -1268,6 +1276,9 @@ pub(crate) enum Popup {
     /// The versions of a file on an encrypted drive.
     #[cfg(feature = "encryption")]
     Versions(Box<versions::Dialog>),
+    /// The computers of the account of a space.
+    #[cfg(feature = "encryption")]
+    Devices(Box<account_devices::Dialog>),
     /// The folder sync's dialogs: pairing a drive with a folder, a conflict (D52), stopping.
     Sync(sync_view::SyncDialog),
     /// "Restore as of..." of an Azlin drive: the time typed, why not, a restore on its way.
@@ -4298,6 +4309,10 @@ pub(crate) extern "C" fn on_job_done(
             code,
             result,
         } => add_flow::joined(&mut info, &handle, s, serial, &code, result),
+        #[cfg(feature = "encryption")]
+        Outcome::Storage { serial, done } => add_flow::storage_done(&mut info, &handle, s, serial, done),
+        #[cfg(feature = "encryption")]
+        Outcome::Devices(outcome) => account_devices::done(s, outcome),
         Outcome::Operators { serial, done } => add_flow::operators_done(&mut info, &handle, s, serial, done),
     }
     // A dialog that waited for the one before it (a new drive's recovery sheet, an answer that

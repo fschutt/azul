@@ -1,0 +1,188 @@
+//! The page from the address of a storage to the first drive: what a button starts, and what it never starts.
+
+use azlin_client::first::Fault as PickFault;
+
+use super::*;
+
+fn hex(digit: char) -> String {
+    digit.to_string().repeat(64)
+}
+
+/// The text of a storage whose root key is made of `root`.
+fn storage(root: char) -> String {
+    format!("azlin://203.0.113.7:12611/{}?map={}", hex('3'), hex(root))
+}
+
+fn account(root: char) -> String {
+    format!("{}&account={}", storage(root), "7".repeat(32))
+}
+
+fn nobody() -> KnownStorages {
+    KnownStorages::new()
+}
+
+fn press(page: &mut StoragePage, event: StorageEvent) -> Option<StorageWork> {
+    page.on(event, &nobody())
+}
+
+/// A page on which the storage of `text` is connected. This computer knew the storage before, so nobody was asked who runs it.
+fn connected(text: &str, begun: bool) -> StoragePage {
+    let mut page = StoragePage::default();
+    assert!(press(&mut page, StorageEvent::Pick(Event::Typed(text.to_string()))).is_none());
+    let Some(StorageWork::Pick(Work::Meet(question), _, _)) = press(&mut page, StorageEvent::Pick(Event::Connect)) else {
+        panic!("Connect asks who runs the storage");
+    };
+    let done = Done::Connected(question);
+    assert!(page.done(StorageDone::Picked { done, begun }).is_none());
+    assert!(matches!(page.then, Then::Ask));
+    page
+}
+
+fn shown() -> Shown {
+    Shown {
+        code: String::from("a code"),
+        words: String::from("bama defo gihu jeka lomo nupa"),
+    }
+}
+
+/// Without the paper nobody brings the account back. So it is in the hands of the person before the servers hear of the account.
+#[test]
+fn an_account_is_opened_only_after_the_paper_was_kept() {
+    let mut page = connected(&storage('5'), false);
+    assert!(matches!(press(&mut page, StorageEvent::NewAccount), Some(StorageWork::SignUp)));
+    assert!(page.busy);
+    page.done(StorageDone::Paper(Zeroizing::new(String::from("azlin-paper:1"))));
+    assert!(press(&mut page, StorageEvent::Open).is_none(), "the paper is only on the screen");
+    assert!(press(&mut page, StorageEvent::PaperKept).is_none());
+    assert!(matches!(press(&mut page, StorageEvent::Open), Some(StorageWork::Open)));
+    assert!(press(&mut page, StorageEvent::Open).is_none(), "the second press of a double click");
+}
+
+#[test]
+fn a_failed_opening_can_be_tried_again_with_the_same_paper() {
+    let mut page = connected(&storage('5'), false);
+    page.then = Then::Paper {
+        text: Zeroizing::new(String::from("azlin-paper:1")),
+        kept: true,
+    };
+    assert!(press(&mut page, StorageEvent::Open).is_some());
+    page.done(StorageDone::Failed(Text::key("azdrive-account-offline")));
+    assert_eq!(page.error, Text::key("azdrive-account-offline"));
+    assert!(matches!(press(&mut page, StorageEvent::Open), Some(StorageWork::Open)));
+    assert!(page.error.is_empty());
+}
+
+/// The other computer shows a line with the account. One for another storage is refused here, before anybody is asked.
+#[test]
+fn the_line_of_the_other_computer_is_for_this_storage() {
+    let mut page = connected(&storage('5'), false);
+    assert!(matches!(press(&mut page, StorageEvent::Join), Some(StorageWork::Join)));
+    page.done(StorageDone::Shown(shown()));
+
+    for (line, says) in [
+        (String::new(), "azdrive-storage-no-line"),
+        (storage('5'), "azdrive-storage-no-line"),
+        (account('6'), "azdrive-storage-other-line"),
+    ] {
+        press(&mut page, StorageEvent::Line(line.clone()));
+        assert!(press(&mut page, StorageEvent::Continue).is_none(), "{line}");
+        assert_eq!(page.error, Text::key(says), "{line}");
+    }
+    press(&mut page, StorageEvent::Line(format!(" {}\n", account('5'))));
+    let Some(StorageWork::Hear(address)) = press(&mut page, StorageEvent::Continue) else {
+        panic!("the right line is heard: {:?}", page.error);
+    };
+    assert_eq!(address.to_string(), account('5'));
+}
+
+/// The text that somebody sent named the account already, so there is no second line to copy.
+#[test]
+fn a_text_with_an_account_needs_no_line() {
+    let mut page = connected(&account('5'), false);
+    page.done(StorageDone::Shown(shown()));
+    let Some(StorageWork::Hear(address)) = press(&mut page, StorageEvent::Continue) else {
+        panic!("the account is known");
+    };
+    assert_eq!(address.to_string(), account('5'));
+}
+
+/// Back while nobody answers: the worker that still asks sees the flag, and the next question has a flag of its own.
+#[test]
+fn back_ends_the_question_and_not_the_next_one() {
+    let mut page = StoragePage::default();
+    press(&mut page, StorageEvent::Pick(Event::Typed(storage('5'))));
+    let asks = |page: &mut StoragePage| match press(page, StorageEvent::Pick(Event::Connect)) {
+        Some(StorageWork::Pick(Work::Meet(_), stop, _)) => stop,
+        _ => panic!("Connect asks"),
+    };
+    let first = asks(&mut page);
+    assert!(matches!(press(&mut page, StorageEvent::Pick(Event::Back)), Some(StorageWork::Pick(Work::Leave, ..))));
+    let second = asks(&mut page);
+    assert!(first.load(Ordering::SeqCst) && !second.load(Ordering::SeqCst));
+    drop(page);
+    assert!(second.load(Ordering::SeqCst), "the dialog was closed");
+}
+
+/// The folder for the storage could not be made. The page is back at its field and says why.
+#[test]
+fn without_a_folder_the_page_is_back_at_its_field() {
+    let mut page = StoragePage::default();
+    press(&mut page, StorageEvent::Pick(Event::Typed(storage('5'))));
+    press(&mut page, StorageEvent::Pick(Event::Connect));
+    page.done(StorageDone::Failed(Text::key("azdrive-account-no-folder")));
+    assert!(matches!(page.picker.step(), Step::Choose));
+    assert_eq!(page.error, Text::key("azdrive-account-no-folder"));
+    assert!(press(&mut page, StorageEvent::Pick(Event::Connect)).is_some());
+}
+
+#[test]
+fn an_account_that_was_begun_here_goes_on() {
+    let page = connected(&storage('5'), true);
+    assert_eq!(page.note, Text::key("azdrive-storage-begun"));
+}
+
+/// The drives file names the account and the space, and each drive has a name of its own.
+#[test]
+fn each_space_becomes_a_drive() {
+    let drives = NewDrives {
+        account: String::from("6f0c"),
+        spaces: vec![
+            (String::from("space-81ab"), String::from("81ab")),
+            (String::from("space-92bc"), String::from("92bc")),
+        ],
+    };
+    let entries = drives.entries("Nordlicht");
+    let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["Nordlicht", "Nordlicht 2"]);
+    assert_eq!(entries[1].space(), Some(("6f0c", "92bc")));
+    assert_eq!(entries[1].id, "space-92bc");
+}
+
+/// A storage that was used here keeps its name. Another one, with another key, may not use it.
+#[test]
+fn only_the_other_storages_take_a_name() {
+    let known: KnownStorages = [("aa", "Nordlicht"), ("bb", "Home")]
+        .map(|(root, name)| (root.to_string(), name.to_string()))
+        .into();
+    assert_eq!(others_than("aa", &known), ["Home"]);
+    assert_eq!(others_than("cc", &known), ["Nordlicht", "Home"]);
+}
+
+#[test]
+fn a_text_that_is_no_storage_starts_nothing() {
+    let mut page = StoragePage::default();
+    press(&mut page, StorageEvent::Pick(Event::Typed(String::from("https://example.com"))));
+    assert!(press(&mut page, StorageEvent::Pick(Event::Connect)).is_none());
+    assert!(matches!(page.picker.fault(), Some(PickFault::Text(_))));
+}
+
+/// A person who has no camera types the paper by hand: each line of it begins a row, and no row is wider than the page.
+#[test]
+fn the_paper_is_printed_line_by_line() {
+    let text = format!("azlin-paper:1\n{}\n{}\n7K3M-0QXZ", account('5'), hex('0'));
+    let rows = crate::paper::rows_of(&text);
+    assert_eq!(rows[0], "azlin-paper:1");
+    assert_eq!(rows.last().map(String::as_str), Some("7K3M-0QXZ"));
+    assert!(rows.iter().all(|row| row.chars().count() <= crate::paper::ONE_ROW_MAX), "{rows:?}");
+    assert_eq!(rows.concat(), text.replace('\n', ""));
+}
