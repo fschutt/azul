@@ -42,6 +42,7 @@ fn well() -> Facts {
         ),
         placed: PlacedPieces::NoneHere,
         databases: HeldList::None,
+        group_key: GroupKey::NotMade,
     }
 }
 
@@ -223,4 +224,15 @@ fn the_text_of_a_word_has_these_names() {
     // one that is missing is no word
     let less = text.replace(r#""ready":"ready","#, "");
     assert!(serde_json::from_str::<Facts>(&less).is_err());
+}
+
+/// A server of the release before says no word about the key of the group. That is not "it has made none".
+#[test]
+fn a_server_that_does_not_speak_of_a_field_is_read_as_that() {
+    let mut text: serde_json::Value = serde_json::to_value(well()).expect("a text");
+    text.as_object_mut()
+        .and_then(|fields| fields.remove("group_key"))
+        .expect("the field");
+    let facts: Facts = serde_json::from_value(text).expect("facts");
+    assert_eq!(facts.group_key, GroupKey::DidNotSay);
 }

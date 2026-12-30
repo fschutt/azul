@@ -8,7 +8,8 @@ use azlin_proto::keys::Seed;
 use azlin_proto::master::MasterKey;
 use azlin_proto::rowsig;
 use azlin_proto::server_word::{
-    Facts, HeldList, HeldMap, MissingPieces, PlacedPieces, Readiness, RepairAhead, SignedFacts,
+    Facts, GroupKey, HeldList, HeldMap, MissingPieces, PlacedPieces, Readiness, RepairAhead,
+    SignedFacts,
 };
 
 use super::super::faulty_db_tests::sign_rows;
@@ -52,6 +53,7 @@ pub(crate) async fn signs(ctl: &Ctl, id: u64, by: &Seed, change: impl FnOnce(&mu
         map: HeldMap::None,
         placed: PlacedPieces::NoneHere,
         databases: HeldList::None,
+        group_key: GroupKey::NotMade,
     };
     change(&mut facts);
     let row = i64::try_from(id).expect("a small number");
