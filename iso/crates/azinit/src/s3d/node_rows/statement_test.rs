@@ -14,6 +14,7 @@ const ASKS: &[&str] = &[
     "disklife.rs",
     "inventory.rs",
     "map.rs",
+    "meta/registry/operator.rs",
     "node_token.rs",
     "repair.rs",
     "s3/mod.rs",

@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, fmt};
 use azlin_cbor::{decode, encode, Limits, Value};
 use azlin_keys::strong::{
     names::{open_names_key, wrap_names_key, NamesKey},
-    Signer, StrongEnvelope,
+    Signer, StrongEnvelope, StrongError,
 };
 use azlin_regbase::{
     written::{case, case_of, parts},
@@ -23,7 +23,7 @@ use azlin_regbase::{
 };
 use azlin_seams::{DeviceId, Entropy, Epoch, GroupId, Hash48, KeyId, MemberId, Stamp};
 use azlin_teamlog::{
-    names_hash, open_names, seal_names, Op, PublicKeys, SealError, SealKey, SealsTo,
+    names_hash, open_names, seal_names, About, Op, PublicKeys, SealError, SealKey, SealsTo,
 };
 use azlin_wire::{
     values::{Envelope, SealedNames},
@@ -32,7 +32,7 @@ use azlin_wire::{
 use azul_crypto::{kem::KemPublic, policy::Policy};
 use zeroize::Zeroizing;
 
-use super::{space::in_parts, NoNewKey, NotKept, TeamJustRead};
+use super::{space::in_parts, Damaged, NoNewKey, NotKept, TeamJustRead};
 use crate::{
     enroll::OwnDevice,
     signed_in::{NotRead, OpensWith, TeamLog},
@@ -140,36 +140,6 @@ pub enum NoNames {
     TooLong,
 }
 
-/// Whom an entry names.
-enum Named {
-    Person {
-        member: MemberId,
-        device: Option<DeviceId>,
-    },
-    Device(DeviceId),
-    Group(GroupId),
-}
-
-impl Named {
-    fn in_order(order: &Op) -> Option<Named> {
-        match order {
-            Op::Genesis { owner, device, .. } => Some(Named::Person {
-                member: *owner,
-                device: Some(*device),
-            }),
-            Op::MemberInvite { member, .. } => Some(Named::Person {
-                member: *member,
-                device: None,
-            }),
-            Op::DeviceAdd { device, .. } | Op::MemberJoin { device, .. } => {
-                Some(Named::Device(*device))
-            }
-            Op::GroupCreate { group, .. } | Op::GroupRename { group } => Some(Named::Group(*group)),
-            _other_order => None,
-        }
-    }
-}
-
 /// Sealed names have a length that is a multiple of this one and [`SealedNames`] some bytes more. A server that sees the
 /// exact length could tell "Bo" from "Maximilian".
 const STEP: usize = 128;
@@ -192,13 +162,13 @@ impl EntryNames {
         ent: &mut dyn Entropy,
     ) -> Result<(SealedNames, Hash48), NoNames> {
         let about = order.names_about().ok_or(NoNames::OtherEntry)?;
-        match (self, Named::in_order(order)) {
-            (EntryNames::Person { .. }, Some(Named::Person { .. }))
-            | (EntryNames::Device { .. }, Some(Named::Device(_)))
-            | (EntryNames::Group { .. }, Some(Named::Group(_))) => {}
+        match (self, &about) {
+            (EntryNames::Person { .. }, About::Member(_))
+            | (EntryNames::Device { .. }, About::Device(_))
+            | (EntryNames::Group { .. }, About::Group(_)) => {}
             (
                 EntryNames::Person { .. } | EntryNames::Device { .. } | EntryNames::Group { .. },
-                Some(Named::Person { .. } | Named::Device(_) | Named::Group(_)) | None,
+                About::Member(_) | About::Device(_) | About::Group(_),
             ) => return Err(NoNames::OtherEntry),
         }
         let sealed = seal_names(&seal_key(key), key.account(), &about, &self.text()?, ent)?;
@@ -314,14 +284,19 @@ pub struct Names {
     mails: BTreeMap<MemberId, Name>,
     devices: BTreeMap<DeviceId, Name>,
     groups: BTreeMap<GroupId, Name>,
+    damaged: Vec<Damaged>,
 }
 
 impl Names {
     /// Reads the names in a log. A later entry counts before an earlier one: a group can get a new name. What does not
     /// open, or is no name, is left out.
     #[must_use]
-    pub fn of(log: &TeamLog, key: Option<NamesKey>) -> Names {
-        let mut names = Names::default();
+    pub(super) fn of(log: &TeamLog, opened: OpenedKey) -> Names {
+        let OpenedKey { key, damaged } = opened;
+        let mut names = Names {
+            damaged,
+            ..Names::default()
+        };
         if let Some(key) = &key {
             let (opens, account) = (seal_key(key), log.account());
             for entry in log.entries() {
@@ -332,37 +307,32 @@ impl Names {
                     continue;
                 };
                 if let Ok(read) = EntryNames::read(&text) {
-                    names.take(&entry.op, read);
+                    names.take(&entry.op, about, read);
                 }
             }
         }
         Names { key, ..names }
     }
 
-    fn take(&mut self, order: &Op, names: EntryNames) {
-        match (names, Named::in_order(order)) {
-            (
-                EntryNames::Person {
-                    name,
-                    mail,
-                    device: named,
-                },
-                Some(Named::Person { member, device }),
-            ) => {
+    fn take(&mut self, order: &Op, about: About, names: EntryNames) {
+        match (names, about) {
+            (EntryNames::Person { name, mail, device }, About::Member(member)) => {
                 self.persons.insert(member, name);
                 self.mails.extend(mail.map(|mail| (member, mail)));
-                self.devices.extend(device.zip(named));
+                if let Op::Genesis { device: first, .. } = order {
+                    self.devices.extend(device.map(|name| (*first, name)));
+                }
             }
-            (EntryNames::Device { name }, Some(Named::Device(device))) => {
+            (EntryNames::Device { name }, About::Device(device)) => {
                 self.devices.insert(device, name);
             }
-            (EntryNames::Group { name }, Some(Named::Group(group))) => {
+            (EntryNames::Group { name }, About::Group(group)) => {
                 self.groups.insert(group, name);
             }
             // The device that signed this entry has put a name of another kind beside it.
             (
                 EntryNames::Person { .. } | EntryNames::Device { .. } | EntryNames::Group { .. },
-                Some(Named::Person { .. } | Named::Device(_) | Named::Group(_)) | None,
+                About::Member(_) | About::Device(_) | About::Group(_),
             ) => {}
         }
     }
@@ -372,6 +342,12 @@ impl Names {
     #[must_use]
     pub const fn key(&self) -> Option<&NamesKey> {
         self.key.as_ref()
+    }
+
+    /// The envelopes that are for this person and give no key of the names. [`keep_names`] tells the servers.
+    #[must_use]
+    pub fn damaged(&self) -> &[Damaged] {
+        &self.damaged
     }
 
     #[must_use]
@@ -412,23 +388,53 @@ pub async fn read_names(
     Ok(Names::of(log, open_key(log, person, &wraps, now)))
 }
 
+/// The key of the names, and the envelopes for this person that did not give it.
+#[derive(Debug, Default)]
+pub(super) struct OpenedKey {
+    pub(super) key: Option<NamesKey>,
+    pub(super) damaged: Vec<Damaged>,
+}
+
 /// The key out of what the servers have for this person. It can be sealed to an older key of hers.
 pub(super) fn open_key(
     log: &TeamLog,
     person: &OpensWith,
     wraps: &[WrappedKey],
     now: Stamp,
-) -> Option<NamesKey> {
-    let named = log.at(now).names_key()?;
+) -> OpenedKey {
+    let mut opened = OpenedKey::default();
+    let Some(named) = log.at(now).names_key() else {
+        return opened;
+    };
     let (account, policy) = (log.account(), Policy::strongest().at(now.as_secs()));
-    let secrets = person.own_secrets();
-    let sealed = wraps.iter().filter(|wrap| wrap.of == KeyOf::Names);
-    sealed
-        .filter_map(|wrap| StrongEnvelope::from_bytes(&policy, wrap.envelope.as_bytes()).ok())
-        .find_map(|envelope| {
-            let open = |secret| open_names_key(&policy, &envelope, &account, &named, secret).ok();
-            secrets.iter().copied().find_map(open)
-        })
+    let ids = person.own_ids();
+    for secret in person.own_secrets() {
+        let Ok(public) = secret.public() else {
+            continue;
+        };
+        let id = KeyId::of_kem(&public);
+        let is_for_it = |wrap: &&WrappedKey| wrap.of == KeyOf::Names && wrap.recipient == id;
+        for wrap in wraps.iter().filter(is_for_it) {
+            let Ok(envelope) = StrongEnvelope::from_bytes(&policy, wrap.envelope.as_bytes()) else {
+                continue;
+            };
+            match open_names_key(&policy, &envelope, &account, &named, secret) {
+                Ok(key) => opened.key = Some(key),
+                Err(why) => opened.damaged.extend(bad(wrap, &envelope, &why, &ids)),
+            }
+        }
+    }
+    opened
+}
+
+fn bad(
+    wrap: &WrappedKey,
+    envelope: &StrongEnvelope,
+    why: &StrongError,
+    mine: &[KeyId],
+) -> Option<Damaged> {
+    let (place, by) = ((wrap.epoch, wrap.recipient), *envelope.signer());
+    Damaged::of(wrap.of, wrap.kind, place, by, why, mine)
 }
 
 /// Seals the key of the names to a person. It goes along with the first change of an account, for the person who opens it,

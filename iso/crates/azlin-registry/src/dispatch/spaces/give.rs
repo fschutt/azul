@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_regbase::{AccountId, DeviceId, LeaderTime, RequestId, SpaceId, UserGroupId};
 use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId};
-use azlin_teamlog::{Claim, Device, KeysNow, NewestKey, Role, TeamState};
+use azlin_teamlog::{Claim, Device, KeysNow, NewestKey, Role, SealsTo, TeamState};
 use azlin_wire::refuse::Missing;
 use azlin_wire::values::{SealedNote, Setting};
 use azlin_wire::verbs::{
@@ -434,10 +434,9 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
                 let should = self.should_have_the_key_of_the_group(&group, from.oldest)?;
                 self.without(TeamKeyOf::Group(group), from.oldest, should, after)?
             }
-            // No envelope says "the key of the names" yet, so nobody misses one.
             KeyOf::Names => {
-                self.own_member()?;
-                (Vec::new(), Rest::End)
+                let should = self.should_have_the_key_of_the_names(from.oldest)?;
+                self.without(TeamKeyOf::Names, from.oldest, should, after)?
             }
         };
         Ok(Given::Missing { wraps, rest })
@@ -486,6 +485,27 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         });
         should.extend(ways.chain(company));
         Ok(should)
+    }
+
+    /// Everybody who works here: the names of the colleagues are sealed to his newest key. There is one key of the names, and its number is always 1.
+    fn should_have_the_key_of_the_names(&self, asked: Epoch) -> Result<BTreeSet<MissingWrap>, No> {
+        let me = self.own_member()?;
+        let keys = self.keys_now()?;
+        if keys.claim_to_names(&me) == Claim::No {
+            return Err(NotGiven::NoRight.into());
+        }
+        is_newest(asked, self.team.names_key().map(|_| Epoch::FIRST))?;
+        let ids = keys
+            .receivers_of_names()
+            .filter_map(|id| match keys.of(SealsTo::Member(id)) {
+                NewestKey::Good { id } => Some(id),
+                // Nobody can seal to him now.
+                NewestKey::Due | NewestKey::NoneYet | NewestKey::Nobody => None,
+            });
+        let kind = WrapKind::Names;
+        Ok(ids
+            .map(|recipient| MissingWrap { kind, recipient })
+            .collect())
     }
 
     fn should_have_the_key_of_the_group(

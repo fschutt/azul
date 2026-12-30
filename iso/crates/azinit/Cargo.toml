@@ -52,8 +52,8 @@ noq = { workspace = true }
 azlin-wire = { workspace = true }
 # The accounts, devices and sessions of the metadata group.
 azlin-registry = { workspace = true }
-# the leader draws the numbers of a credential
-azlin-keys = { workspace = true }
+# the leader draws the numbers of a credential, with random numbers of the system
+azlin-keys = { workspace = true, features = ["os-rng"] }
 azlin-teamlog = { workspace = true }
 # The queue of the metadata group's leader, and what keeps one entry from stopping the group.
 azlin-metabatch = { workspace = true }
@@ -70,7 +70,7 @@ azlin-known = { workspace = true }
 azlin-chain = { workspace = true }
 # what time it is, by signed time servers and the clocks of the voters
 azlin-timeguard = { workspace = true }
-# the steps in which an account goes that its owner has deleted
+# the steps in which an account goes that its owner has deleted, and the list of what is gone that lies beside the off-site copies
 azlin-erasure = { workspace = true }
 # the operator's signed rows, and the key that signs them (s3d/meta/registry/signed.rs)
 azlin-keycert = { workspace = true }
@@ -82,8 +82,6 @@ azlin-orders = { workspace = true }
 azlin-regbase = { workspace = true }
 # The number of restores in a head's answer.
 azlin-seams = { workspace = true }
-# The list of erased accounts and removed devices that lies beside the off-site copies.
-azlin-erasure = { workspace = true }
 tokio = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
