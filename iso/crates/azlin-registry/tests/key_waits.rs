@@ -389,6 +389,8 @@ fn two_servers_that_say_the_time_is_up_end_no_wait() -> Result<(), Fault> {
     story.stays_shut("all five again")?;
     story.is_before_the_end(Span::secs(1))?;
     story.stays_shut("one second is left")?;
+    // Server 5 hears from the others that it is wrong, and the operator from server 5. While it leads, no wait has to end.
+    story.group.leads(1)?;
     story.passes(Span::secs(1))?;
     story.opens("48 hours by the clocks of the three")
 }

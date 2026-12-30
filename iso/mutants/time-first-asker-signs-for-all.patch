@@ -1,0 +1,16 @@
+# row: C1
+# why: somebody who stops waiting for the signed time holds up all after him
+# killers: azinit:s3d::group_signs::tests::whoever_stops_waiting_holds_up_nobody
+# replay: iso/scripts/mutants.sh --patch iso/mutants/time-first-asker-signs-for-all.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/group_signs.rs
++++ b/iso/crates/azinit/src/s3d/group_signs.rs
+@@ -232,6 +232,9 @@
+             Ok(answer) => return Read::Known(answer),
+             // somebody signed for this question and could not
+             Err(TryRecvError::Closed) => return Read::NotKnown(Why::NoAnswer),
++            Err(TryRecvError::Empty) if held(&self.waiting).first().is_some_and(|asks| asks.answer.is_closed()) => {
++                std::future::pending::<()>().await;
++            }
+             Err(TryRecvError::Empty) => {}
+         }
+         // whoever came until this moment is in the tree, and whoever comes later begins the next one

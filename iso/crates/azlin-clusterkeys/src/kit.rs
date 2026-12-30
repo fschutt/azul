@@ -33,6 +33,9 @@ use crate::kit_text::{self, code, letters, plain, Lines};
 /// The bytes of the secret that a root key, a map key or the approver's key is made from.
 const SEED_BYTES: usize = 32;
 
+/// The most bytes that a sheet has.
+pub const SHEET_MAX: usize = kit_text::TEXT_MAX;
+
 each! {
     /// A line of the kit, in the order of the sheet.
     Part {
@@ -102,6 +105,9 @@ pub enum KitError {
     /// A cluster without an off-site copy has no line about one.
     #[error("the line `{}` belongs to an off-site copy, and the kit says that there is none", .0.name())]
     Unexpected(Part),
+    /// [`Typing::line`].
+    #[error("a line begins with one of the words of the sheet and a colon, such as `root:`")]
+    UnknownLine,
     #[error("a line is missing, or lines of two sheets are mixed: the last line does not fit the ones above it")]
     NotWhole,
     #[error("`{}` is empty", .0.name())]
@@ -373,6 +379,64 @@ impl fmt::Debug for RecoveryKit {
 const CODE_BYTES_MAX: usize = 600;
 /// The first word of such a code.
 const CODE_HEAD: &str = "azlin-kit-code-1";
+
+/// What a line does to the sheet that somebody types in.
+#[derive(Debug)]
+pub enum Typed {
+    /// The line is right, and there are more.
+    GoesOn,
+    /// It was the last one, and all of them fit together.
+    Whole(Box<RecoveryKit>),
+}
+
+/// A sheet that a person types in, one line after the other. Each line is held against its own digits at once, so a typing error costs one
+/// line and not the whole sheet.
+///
+/// *Example:* he types the line `root:` and has read an 8 as a B. He hears that this line is wrong and types it once more; the two lines
+/// above it stay.
+#[derive(Default)]
+pub struct Typing {
+    lines: Vec<(Part, Zeroizing<String>)>,
+}
+
+impl Typing {
+    /// Takes one line. One that was left out may come later: the lines are put into the order of the sheet.
+    ///
+    /// # Errors
+    /// What is wrong with this line. It was not taken, and those before it stay.
+    pub fn line(&mut self, typed: &str) -> Result<Typed, KitError> {
+        match kit_text::line(typed)? {
+            kit_text::Line::Head => Ok(Typed::GoesOn),
+            kit_text::Line::Of(part) => {
+                if self.lines.iter().any(|(before, _)| *before == part) {
+                    return Err(KitError::Twice(part));
+                }
+                self.lines.push((part, Zeroizing::new(typed.to_string())));
+                self.lines.sort_by_key(|(part, _)| *part);
+                Ok(Typed::GoesOn)
+            }
+            kit_text::Line::All => {
+                let lines = self.lines.iter().map(|(_, line)| line.as_str());
+                let size = lines.clone().map(|line| line.len() + 1).sum::<usize>();
+                let whole = kit_text::HEAD.len() + 1 + size + typed.len();
+                let mut text = Zeroizing::new(String::with_capacity(whole));
+                for line in std::iter::once(kit_text::HEAD).chain(lines) {
+                    text.push_str(line);
+                    text.push('\n');
+                }
+                text.push_str(typed);
+                RecoveryKit::from_text(&text).map(|kit| Typed::Whole(Box::new(kit)))
+            }
+        }
+    }
+}
+
+/// How many lines there are, and no line.
+impl fmt::Debug for Typing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Typing({} lines)", self.lines.len())
+    }
+}
 
 impl RecoveryKit {
     /// A kit for a cluster whose root key is at hand: at the founding, or again, when the off-site copy has moved.

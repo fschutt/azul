@@ -60,10 +60,10 @@ impl From<Halt> for Stop {
         match why {
             Halt::Stopped(Stopped::Account(says)) => Stop::Refused(Refused::Account(says)),
             Halt::Stopped(Stopped::NoSuchAccount) => Stop::Refused(Refused::NoTeam),
-            // Other orders hear these two.
-            Halt::Stopped(Stopped::AnotherKeyIsActive | Stopped::Contradiction(_)) => {
-                broken("an_account_that_says_something_else")
-            }
+            // Other orders hear these three.
+            Halt::Stopped(
+                Stopped::AnotherKeyIsActive | Stopped::Contradiction(_) | Stopped::TimeNotAgreed,
+            ) => broken("an_account_that_says_something_else"),
             Halt::Failed(why) => failed(why),
         }
     }

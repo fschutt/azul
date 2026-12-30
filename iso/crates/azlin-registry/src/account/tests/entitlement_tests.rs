@@ -19,7 +19,7 @@ use crate::account::{
     apply_entitlement, AccountOutcome, AccountRefusal, AccountWrite, DeleteFacts, Detail,
     EntitlementError, EntitlementPut, OperatorAction,
 };
-use crate::apply::ApplyCtx;
+use crate::apply::{ApplyCtx, Sure};
 use crate::columns::REGISTRY_COLUMNS;
 use crate::digest::{account_digest, registry_digest};
 use crate::rows::{AccountRow, AccountState, Holds, LogAction, LogLine};
@@ -47,7 +47,12 @@ fn s9d_01_a_valid_entitlement_creates_and_updates_the_account() {
     first.period_until = Some(day(100));
 
     let signed_first = world.ver.teach("v1", first.clone());
-    let ctx = ApplyCtx::new(MetaGroupId::new(7), LogIndex::new(1), at(0, 0));
+    let ctx = ApplyCtx::new(
+        MetaGroupId::new(7),
+        LogIndex::new(1),
+        at(0, 0),
+        Sure::Agreed,
+    );
     let cmd = EntitlementPut {
         account,
         signed: signed_first.clone(),

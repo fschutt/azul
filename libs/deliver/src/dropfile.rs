@@ -62,6 +62,12 @@ impl Dropped {
         KeyId::of_bundle(self.key.suite(), self.key.keys()).to_hex()
     }
 
+    /// The key as the file has it, in base64.
+    #[must_use]
+    pub fn key_text(&self) -> String {
+        STANDARD.encode(self.key.to_bytes())
+    }
+
     /// The text of the file.
     #[must_use]
     pub fn to_json(&self) -> String {
@@ -79,7 +85,7 @@ impl DropFile {
             },
             space: said.place.space.to_string(),
             request: said.place.request.to_string(),
-            key: STANDARD.encode(said.key.to_bytes()),
+            key: said.key_text(),
         }
     }
 }
