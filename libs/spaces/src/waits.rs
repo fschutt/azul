@@ -29,7 +29,9 @@ use azlin_seams::{mutant, AccountRole, ChainSeq, Stamp};
 use azlin_teamlog::Heads;
 
 use crate::admit::{caps_of, AccountView, SpaceRefusal};
-use crate::apply::{perform, plan, Counted, ReplayRefusal, SpaceDelta, SpaceEffects, WaitEnd};
+use crate::apply::{
+    perform, plan, Counted, KeysCome, ReplayRefusal, SpaceDelta, SpaceEffects, WaitEnd,
+};
 use crate::grant::Grantee;
 use crate::keep::Keep;
 use crate::ops::{GrantTo, SpaceOp};
@@ -315,7 +317,7 @@ pub(crate) fn end(
                 signer: record.signer,
                 actor: record.actor,
                 team: record.team,
-                waited: true,
+                keys: KeysCome::Later,
             };
             perform(state, plan, &counted, out);
             overtake(state, &record.op, seq, out);
