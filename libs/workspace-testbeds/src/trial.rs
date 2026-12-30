@@ -187,8 +187,7 @@ impl Place {
     ///
     /// The domain or the version is none.
     pub fn spec(&self, version: Option<&str>) -> Result<Spec, String> {
-        let own = Release::default();
-        let release = version.map_or_else(|| own.clone(), |version| Release { stalwart: version.to_string(), ..own.clone() });
+        let release = version.map_or_else(Release::default, |version| Release { stalwart: version.to_string() });
         Spec::new(&self.domain, release, &Limits::default()).map_err(|words| format!("spec: {words}"))
     }
 

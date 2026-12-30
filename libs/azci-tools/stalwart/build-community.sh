@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # build-community.sh OUT_DIR
 #
-# Builds the Community edition of Stalwart (AGPL-3.0, no enterprise code) for our store, on a Linux host of either processor without root, and puts
-# the project's own CLI files beside it. README.md says why the project's own server file may not be in the store.
+# Builds the Community edition of Stalwart (AGPL-3.0, no enterprise code) for our store, on a Linux host of either processor without root.
+# README.md says why the project's own server file may not be in the store.
 # It builds one version, the one that stands below. AzWorkspace installs the same one, and stalwart_approved_test.rs of azlin-workspace-core fails
 # when the two differ or when that version has a known hole.
 #   OUT_DIR/stalwart-server-ARCH-linux.tar.gz   stalwart, LICENSE, NOTICE (static musl; ARCH: x86_64, aarch64)
-#   OUT_DIR/stalwart-tool-ARCH-linux.tar.xz     the CLI of the project as it is, its attested hash checked against TOOL_SHA below
-#   OUT_DIR/stalwart-source.tar.xz              the source of the server build and of the CLI, the forks, and this script
+#   OUT_DIR/stalwart-source.tar.xz              the source of the build, the forks, and this script
 #   OUT_DIR/built.txt                           versions, commits, and the SHA-256 and size of each file
 # WORK (default ~/warm/stalwart-release) keeps the build between runs; JOBS (default 4) is cargo's -j.
 set -euo pipefail
@@ -18,11 +17,8 @@ HOST="$(uname -m)"
 case "$(uname -s)-$HOST" in Linux-x86_64 | Linux-aarch64) ;; *) die "the build host must be Linux on x86_64 or aarch64" ;; esac
 [ ! -e "$1/built.txt" ] || die "$1 holds a build already: give a new folder"
 
-# What is built, each with the whole commit of its tag: a tag can be moved.
+# What is built, with the whole commit of its tag: a tag can be moved.
 VERSION=v1.4.0 COMMIT=8bfeff87acb50e58a4a101fc65802dee424736d6
-CLI=v2.0.1 TOOL_COMMIT=d499065a1e71bbfcddca0dc73a4ccda5aa0e9916
-TOOL_SHA_x86_64=c8d7a0525b1e4ecb15554e4abaac9cd4c675cb71e046f2b8884091ea958e3827
-TOOL_SHA_aarch64=50ed6fb74fccd97d42d0c0c18921b9fc2b7ea87eb33f494d2a8263ac74d3d4f7
 # the project's own list of features (Dockerfile.build) without `enterprise`
 FEATURES="sqlite postgres mysql rocks foundationdb s3 redis keep azure nats exchange"
 ZIG=0.17.0 ZIG_SHA=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
@@ -112,9 +108,8 @@ fetch() { # DIR URL COMMIT TAG
   [ "$(git -C "$1" rev-parse 'FETCH_HEAD^{commit}')" = "$3" ] || die "$4 of $2 is not the pinned commit $3"
   git -C "$1" checkout -q -f --detach 'FETCH_HEAD^{commit}' && git -C "$1" clean -q -ffdx
 }
-SRC="$WORK/stalwart-$VERSION-community" TOOL="$WORK/stalwart-cli-$CLI"
+SRC="$WORK/stalwart-$VERSION-community"
 fetch "$SRC" https://github.com/stalwartlabs/stalwart "$COMMIT" "$VERSION"
-fetch "$TOOL" https://github.com/stalwartlabs/cli "$TOOL_COMMIT" "$CLI"
 # the project's own script takes the code out that is only under its enterprise licence
 python3 -I "$SRC/resources/scripts/ossify.py" "$SRC/crates" > "$WORK/ossify.txt"
 # the schema of the enterprise edition has no licence of its own and nothing reads it any more: it does not go into our source archive
@@ -122,7 +117,6 @@ if grep -rq 'schema/schema\.json' "$SRC/crates"; then die "the code still reads 
 rm -f "${SRC:?}/resources/schema/schema.json.gz" "${SRC:?}/resources/schema/schema.json.sha256"
 left="$(grep -rlE 'SPDX-License-Identifier: *LicenseRef-SEL *$' "$SRC/crates" || true)"
 [ -z "$left" ] || die "enterprise code is left: $left"
-! grep -rlE 'SPDX-License-Identifier: *LicenseRef-SEL *$' "$TOOL/src" || die "the CLI holds enterprise code"
 
 export CARGO_TARGET_DIR="$WORK/target"
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl > /dev/null
@@ -151,12 +145,10 @@ Stalwart Labs did not make this build and does not support it.
 The complete source of this build, at no charge: https://tools.azlin.io/install/stalwart/stalwart-source
 NOTICE
   tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git -C "$SRC" log -1 --format=%ct)" -C "$pack" -cf - LICENSE NOTICE stalwart | gzip -n9 > "$OUT/stalwart-server-$arch-linux.tar.gz"
-  sha="TOOL_SHA_$arch"
-  checked "$OUT/stalwart-tool-$arch-linux.tar.xz" "${!sha}" "https://github.com/stalwartlabs/cli/releases/download/$CLI/stalwart-cli-$arch-unknown-linux-musl.tar.xz"
 done
 grep -qF "${VERSION#v}" <<< "$("$WORK/pack-$HOST/stalwart" --version)" || die "the build does not say ${VERSION#v}"
 
-# the source: both trees, the forks at the commits of the lock file, and how it was built
+# the source: the tree, the forks at the commits of the lock file, and how it was built
 offer="$WORK/stalwart-source"; mkdir -p "$offer/forks"
 while read -r url commit; do
   name="$(basename "$url")"
@@ -166,11 +158,11 @@ while read -r url commit; do
   git -C "$WORK/fork-$name" submodule -q update --init --recursive --depth 1 < /dev/null
   ln -sfn "$WORK/fork-$name" "$offer/forks/$name-$commit"
 done < <(sed -n 's/^source = "git+\([^?"]*\)[^#]*#\([0-9a-f]*\)"$/\1 \2/p' "$SRC/Cargo.lock" | sort -u)
-ln -sfn "$SRC" "$offer/stalwart"; ln -sfn "$TOOL" "$offer/stalwart-cli"
+ln -sfn "$SRC" "$offer/stalwart"
 install -m 755 "${BASH_SOURCE[0]}" "$offer/build-community.sh"; install -m 644 "$HERE/README.md" "$offer/README.md"
 tar --sort=name --owner=0 --group=0 --numeric-owner --exclude=.git -h -C "$WORK" -cf - stalwart-source | xz -T2 -6 > "$OUT/stalwart-source.tar.xz"
 {
-  echo "version $VERSION"; echo "commit $COMMIT"; echo "tool $CLI"
+  echo "version $VERSION"; echo "commit $COMMIT"
   for file in "$OUT"/stalwart-*; do echo "file $(basename "$file") $(sha256sum "$file" | cut -d' ' -f1) $(stat -c %s "$file")"; done
 } > "$OUT/built.txt.part"
 mv "$OUT/built.txt.part" "$OUT/built.txt"; cat "$OUT/built.txt"

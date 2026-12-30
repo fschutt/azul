@@ -79,9 +79,9 @@ impl Transport for Files {
 /// The version of this app, whose file has two addresses.
 pub(crate) fn spec() -> Spec {
     let sha256 = hash(HashAlg::Sha256, FILE).bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let mut file = ReleaseFile::published(stalwart_files::Program::Server, "v1.4.0", "x86_64-unknown-linux-musl", &sha256, FILE.len() as u64);
+    let mut file = ReleaseFile::published("v1.4.0", "x86_64-unknown-linux-musl", &sha256, FILE.len() as u64);
     file.addresses = vec!["https://one.example/file".to_string(), "https://two.example/file".to_string()];
-    let approved = Approved { release: Release { stalwart: "v1.4.0".to_string(), ..Release::default() }, files: vec![file], ..Approved::default() };
+    let approved = Approved { release: Release { stalwart: "v1.4.0".to_string() }, files: vec![file], ..Approved::default() };
     Spec::approved("example.org", &approved, &Limits::default()).unwrap()
 }
 

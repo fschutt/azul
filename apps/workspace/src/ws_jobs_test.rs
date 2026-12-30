@@ -503,7 +503,7 @@ fn a_try_that_failed_with_a_withdrawn_version_goes_on_with_the_checked_one() {
     let (mut ws, id) = server_with_key();
     // what an older app wrote down: the version whose files are gone, and the failure
     let install = &mut ws.workspace.server_mut(&id).expect("the server").install;
-    install.release = Release { stalwart: "v1.2.4".to_string(), cli: "v2.0.1".to_string() };
+    install.release = Release { stalwart: "v1.2.4".to_string() };
     install.set(StepId::Download, StepStatus::Failed(Words::new("azworkspace-install-failed")));
     let web = Arc::new(NoFiles::default());
     ws.services.http = web.clone();
@@ -770,7 +770,7 @@ fn the_list_that_came_before_an_installation_is_the_one_the_window_goes_on_with(
     let Some(WsJob::Install { lists, .. }) = install_job(&ws, &id) else { panic!("an install job") };
     assert_eq!(lists, ws.services.sample_dns.is_none().then(|| ws.dir.clone()), "a sample run asks nobody");
     let built_in = (*ws.services.approved).clone();
-    let release = azworkspace_core::stalwart_plan::Release { stalwart: "v99.0.0".to_string(), cli: built_in.release.cli.clone() };
+    let release = azworkspace_core::stalwart_plan::Release { stalwart: "v99.0.0".to_string() };
     let list = Approved { serial: 9, release, ..built_in };
     let _next = apply(&mut ws, WsResult::MailList(Box::new(list)));
     assert_eq!((ws.services.approved.serial, ws.services.approved.release.stalwart.as_str()), (9, "v99.0.0"));

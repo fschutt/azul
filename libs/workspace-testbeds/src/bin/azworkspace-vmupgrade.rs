@@ -24,7 +24,7 @@ use azworkspace_core::{
         OtherFirewall, Seen,
     },
     ssh::Command,
-    stalwart_files::{self, ReleaseFile},
+    stalwart_files::ReleaseFile,
     stalwart_plan::{Spec, StepState},
     timing::SystemPace,
 };
@@ -151,7 +151,7 @@ fn run(args: &[String]) -> Result<Verdict, String> {
     let trial = place.sign_in(Way::KeyFile)?;
     let http: &dyn Transport = &Curl;
     let mut old = place.spec(Some(&from))?;
-    old.files.extend(OLD_FILES.iter().map(|(triple, sha256, size)| ReleaseFile::published(stalwart_files::Program::Server, OLD_VERSION, triple, sha256, *size)));
+    old.files.extend(OLD_FILES.iter().map(|(triple, sha256, size)| ReleaseFile::published(OLD_VERSION, triple, sha256, *size)));
     let new = place.spec(to.as_deref())?;
     let number = |spec: &Spec| version_of(&spec.release.stalwart).map_err(|words| words.to_string());
     let (from, to) = (number(&old)?, number(&new)?);

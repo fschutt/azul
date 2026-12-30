@@ -19,7 +19,7 @@ use crate::{
     dns_records::mail_host,
     limits::Limits,
     stalwart_approved::Approved,
-    stalwart_files::{self, Program, ReleaseFile},
+    stalwart_files::{self, ReleaseFile},
     words::{Outcome, Words},
 };
 
@@ -27,9 +27,6 @@ use crate::{
 /// [`crate::stalwart_files`]: change both together. Versions before 1.4.0 have known holes, and the project took the
 /// files of 1.2.0 to 1.3.1 away.
 pub const DEFAULT_STALWART: &str = "v1.4.0";
-/// The command line tool version the install uses. (2.0.1 cannot start a device sign-in at a server from 1.3.2 on. The scripts
-/// sign in with the administrator's secret and need none.)
-pub const DEFAULT_CLI: &str = "v2.0.1";
 /// The certificate authority the server asks for its certificate unless the caller names another.
 pub const ACME_LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
@@ -75,16 +72,15 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// The two versions to install.
+/// The version to install.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
     pub stalwart: String,
-    pub cli: String,
 }
 
 impl Default for Release {
     fn default() -> Release {
-        Release { stalwart: DEFAULT_STALWART.to_string(), cli: DEFAULT_CLI.to_string() }
+        Release { stalwart: DEFAULT_STALWART.to_string() }
     }
 }
 
@@ -135,14 +131,12 @@ impl Spec {
     ///
     /// # Errors
     ///
-    /// The domain is no domain name, or a version is no release tag
+    /// The domain is no domain name, or the version is no release tag
     /// (`azworkspace-install-version`).
     pub fn new(domain: &str, release: Release, limits: &Limits) -> Outcome<Spec> {
         let domain = normalize_name(domain, limits)?;
-        for version in [&release.stalwart, &release.cli] {
-            if !valid_version(version) {
-                return Err(Words::new("azworkspace-install-version").arg("version", version));
-            }
+        if !valid_version(&release.stalwart) {
+            return Err(Words::new("azworkspace-install-version").arg("version", &release.stalwart));
         }
         Ok(Spec { mail_host: mail_host(&domain), domain, release, acme_directory: ACME_LETS_ENCRYPT.to_string(), files: stalwart_files::pinned() })
     }
@@ -163,18 +157,6 @@ impl Spec {
     /// As [`Spec::new`].
     pub fn of(domain: &str, release: Release, approved: &Approved, limits: &Limits) -> Outcome<Spec> {
         Ok(Spec { files: approved.files.clone(), ..Spec::new(domain, release, limits)? })
-    }
-
-    /// The two files of the release for `triple`: the server and the tool.
-    ///
-    /// # Errors
-    ///
-    /// No checked file is known for one of them (`azworkspace-install-not-checked`): nothing may be downloaded.
-    pub fn files_for(&self, triple: &str) -> Outcome<(&ReleaseFile, &ReleaseFile)> {
-        let file = |program: Program, version: &str| {
-            stalwart_files::find(&self.files, program, version, triple).ok_or_else(|| Words::new("azworkspace-install-not-checked").arg("version", version))
-        };
-        Ok((file(Program::Server, &self.release.stalwart)?, file(Program::Tool, &self.release.cli)?))
     }
 }
 

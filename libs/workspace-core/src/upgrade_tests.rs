@@ -291,7 +291,7 @@ fn facts(stalwart: Option<Version>) -> ServerFacts {
 /// The card with an approved release of the same version as the newest one of `r`, and without known holes.
 fn card_for(r: &Refresh, facts: Option<&ServerFacts>, now: i64, renews: bool) -> UpgradeCard {
     let stalwart = r.cache.newest.as_ref().map_or_else(|| "v1.2.4".to_string(), |n| n.tag.clone());
-    let approved = Approved { release: Release { stalwart, cli: "v2.0.1".to_string() }, holes: Vec::new(), ..Approved::default() };
+    let approved = Approved { release: Release { stalwart }, holes: Vec::new(), ..Approved::default() };
     card(r, &approved, facts, now, renews)
 }
 

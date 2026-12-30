@@ -58,10 +58,10 @@ fn a_spec_names_the_mail_host_and_refuses_a_bad_domain_or_version() {
     assert_eq!((ok.domain.as_str(), ok.mail_host.as_str()), ("example.org", "mail.example.org"));
     let limits = Limits::default();
     assert_eq!(Spec::new("not a domain", Release::default(), &limits).unwrap_err().key, "azworkspace-dns-name-invalid");
-    let bad = Release { stalwart: "v1.2.4; rm -rf /".to_string(), cli: "v2.0.1".to_string() };
+    let bad = Release { stalwart: "v1.2.4; rm -rf /".to_string() };
     assert_eq!(Spec::new("example.org", bad, &limits).unwrap_err().key, "azworkspace-install-version");
-    let bad_cli = Release { stalwart: "v1.2.4".to_string(), cli: "latest".to_string() };
-    assert_eq!(Spec::new("example.org", bad_cli, &limits).unwrap_err().get("version"), Some("latest"));
+    let no_number = Release { stalwart: "latest".to_string() };
+    assert_eq!(Spec::new("example.org", no_number, &limits).unwrap_err().get("version"), Some("latest"));
 }
 
 #[test]

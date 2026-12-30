@@ -310,7 +310,7 @@ impl MailServer<'_> {
     /// `azworkspace-install-not-checked`: no hash is known. `azworkspace-install-checksum`: every address has another file.
     /// `azworkspace-install-download`: no address has one.
     fn archive(&self, version: Version, triple: &str) -> Outcome<Vec<u8>> {
-        let builds = stalwart_files::find_all(&self.spec.files, stalwart_files::Program::Server, &format!("v{version}"), triple);
+        let builds = stalwart_files::find_all(&self.spec.files, &format!("v{version}"), triple);
         if builds.is_empty() {
             return Err(Words::new("azworkspace-install-not-checked").arg("version", version));
         }
@@ -324,7 +324,7 @@ impl MailServer<'_> {
                 }
             }
         }
-        Err(Words::new(why).arg("file", stalwart_files::Program::Server.archive(triple)))
+        Err(Words::new(why).arg("file", stalwart_files::archive(triple)))
     }
 
     /// Puts the program of `version` on the server. Nothing starts it.
