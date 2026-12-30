@@ -376,7 +376,7 @@ fn key_of(key: &SignerPublic, alien: &mut Vec<String>) -> Key {
     match known {
         Some(k) => k,
         None => {
-            alien.push(format!("delegate key {}", key.id()));
+            alien.push(format!("delegate key {:?}", key.id()));
             Key(u16::MAX)
         }
     }
