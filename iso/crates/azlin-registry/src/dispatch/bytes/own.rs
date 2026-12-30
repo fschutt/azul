@@ -5,7 +5,7 @@ use azlin_creds::Certificate;
 
 use crate::account::{
     AccountOutcome, AccountRefusal, AccountReply, AccountSweep, AccountWrite, EntitlementPut,
-    KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
+    InvitationSweep, KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
 };
 use crate::canon::{Canon, Reader, Writer};
 use crate::devices;
@@ -125,6 +125,21 @@ impl Canon for Certificate {
 // ---- what the regular work did ------------------------------------------------------------------
 
 fields_in_bytes! { AccountSweep { stepped, purge_due } }
+
+impl Canon for InvitationSweep {
+    fn put(&self, w: &mut Writer) {
+        let InvitationSweep { gone, more } = self;
+        w.count(*gone);
+        more.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<InvitationSweep, CanonError> {
+        Ok(InvitationSweep {
+            gone: r.count()?,
+            more: bool::get(r)?,
+        })
+    }
+}
 
 fields_in_bytes! { KeySweep { retired } }
 

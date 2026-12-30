@@ -1725,6 +1725,15 @@ pub fn for_each_field_mutation(
             );
         }
     }
+    for invitation in base.invitations_page(None, PageLimit::MAX)? {
+        for (field, row) in invitation.field_mutations() {
+            f(
+                "reg_invitation",
+                field,
+                put(base, Change::PutInvitation(row)),
+            );
+        }
+    }
     for key in base.key_epochs_page(None, PageLimit::MAX)? {
         for (field, row) in key.field_mutations() {
             f("reg_key_epoch", field, put(base, Change::PutKeyEpoch(row)));

@@ -16,7 +16,8 @@
 //!   is tied to none (DRIFT X-DELTA-W1S9A-13: a revocation row of a family or device whose row was
 //!   deleted is not part of its account's digest or dump).
 //! - [`registry_digest`] (domain `azlin-registry-state-v1`): the whole registry: the digest of
-//!   every account in id order, every revocation, the anchors, the voters and the key epochs. The
+//!   every account in id order, every revocation, the anchors, the voters, the key epochs and the
+//!   invitations (with a marker, and only when there is one). The
 //!   checkpoint's state hash and the divergence check of S40. Behind the digest of an account stands
 //!   the one of its signed log entries ([`crate::entries::entries_digest`]) with a marker of its own,
 //!   and only when it has any. The rows about its spaces follow in the same way
@@ -84,6 +85,9 @@ const SYNC_ROWS_FOLLOW: u8 = 7;
 
 /// The root key of the cluster and the newest map follow (only when the registry has taken a map).
 const CLUSTER_FOLLOWS: u8 = 8;
+
+/// The invitations follow, behind everything else (only when there is one).
+const INVITATIONS_FOLLOW: u8 = 9;
 
 /// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
 pub(crate) trait Sink {
@@ -373,11 +377,20 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
         KeyEpochKey::of,
     )?;
     section(sink, &keys);
+
+    let invitations = collect_pages(
+        |after, limit| r.invitations_page(after, limit),
+        |row| row.secret_hash,
+    )?;
+    if !invitations.is_empty() {
+        sink.put(&[INVITATIONS_FOLLOW]);
+        section(sink, &invitations);
+    }
     Ok(())
 }
 
 /// The digest of the whole registry state: every account's digest in id order, every revocation,
-/// the anchors, the voters and the key epochs, under the domain `azlin-registry-state-v1`.
+/// the anchors, the voters, the key epochs and the invitations, under the domain `azlin-registry-state-v1`.
 ///
 /// Implements planning/architecture.md section 5.9 (the checkpoint's "hash of the registry
 /// state") and section 2.4 (S40's divergence check between voters).

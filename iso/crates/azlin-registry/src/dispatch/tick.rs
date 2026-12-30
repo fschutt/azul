@@ -5,7 +5,7 @@
 //! contradiction in the registry says so and changes nothing; the others go on. Example: one
 //! damaged account must not keep an old key of the group alive.
 
-use crate::account::{sweep_accounts, AccountSweep};
+use crate::account::{sweep_accounts, sweep_invitations, AccountSweep, InvitationSweep};
 use crate::apply::Applied;
 use crate::devices::{self, sweep_holds, sweep_revocations};
 use crate::error::{ApplyError, StoreError};
@@ -38,6 +38,8 @@ pub struct Ticked {
     pub families: Part<session::SweepReport>,
     /// Revocations that nobody can ask for any more.
     pub revocations: Part<devices::SweepReport>,
+    /// Paid plans that nobody can fetch any more.
+    pub invitations: Part<InvitationSweep>,
     /// Accounts whose next step was due, and those whose data goes now.
     pub accounts: Part<AccountSweep>,
     /// Keys of the group whose time is over.
@@ -91,6 +93,8 @@ pub fn tick(
     let families = work.take(part)?;
     let part = sweep_revocations(&work.seen, ctx, cmd.limit);
     let revocations = work.take(part)?;
+    let part = sweep_invitations(&work.seen, ctx, cmd.limit);
+    let invitations = work.take(part)?;
     let part = sweep_accounts(&work.seen, ctx, cmd.limit);
     let accounts = work.take(part)?;
     let part = sweep_keys(&work.seen, ctx);
@@ -104,6 +108,7 @@ pub fn tick(
             holds,
             families,
             revocations,
+            invitations,
             accounts,
             keys,
         },

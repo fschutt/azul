@@ -1,7 +1,7 @@
 //! The registry in SQLite answers like the registry in memory that all rules are tested with. If the two differ in one
 //! question, a rule that is right in its tests is wrong on a server.
 
-use azlin_regbase::{CredentialNonce, KeyEpoch, SmallText, TokenHash, VoterId};
+use azlin_regbase::{CredentialNonce, KeyEpoch, SignedBytes, SmallText, TokenHash, VoterId};
 use azlin_registry::rows::{KeyKind, KeyState, LogAction, LogActor};
 use azlin_registry::testkit::{golden_changes, Fixture, SeededRng};
 use azlin_registry::{
@@ -58,6 +58,13 @@ impl Ids {
         }
     }
 
+    /// The hashes of the secrets of the invitations.
+    fn secret_hashes(&self) -> Vec<Hash48> {
+        [[0; 48], [7; 48], [0xff; 48]]
+            .map(Hash48::from_bytes)
+            .into()
+    }
+
     /// The subjects of the revocations: one of each kind for some of the ids.
     fn subjects(&self) -> Vec<RevocationSubject> {
         let mut subjects = Vec::new();
@@ -95,7 +102,7 @@ fn some_change(rng: &mut SeededRng, ids: &Ids, base: &Fixture, key: &KeyEpochRow
     let group = pick(rng, &ids.groups);
     let someday = day(rng.below(4));
     let maybe = |yes: u64, day: DayStart| (yes == 0).then_some(day);
-    match rng.below(17) {
+    match rng.below(19) {
         0 => {
             let mut row = base.account_row(account, azlin_regbase::AccountKind::Business);
             row.step_due = maybe(rng.below(2), someday);
@@ -163,6 +170,13 @@ fn some_change(rng: &mut SeededRng, ids: &Ids, base: &Fixture, key: &KeyEpochRow
             key_epoch: azlin_keys::Epoch::new(1).unwrap(),
             log_seq: rng.next_u64(),
         }),
+        16 => Change::PutInvitation(InvitationRow {
+            secret_hash: pick(rng, &ids.secret_hashes()),
+            signed: SignedBytes::new(rng.bytes::<9>().to_vec()).unwrap(),
+            used_by: (rng.below(2) == 0).then_some(account),
+            over_from: someday,
+        }),
+        17 => Change::DeleteInvitation(pick(rng, &ids.secret_hashes())),
         14 | 15 => match rng.below(3) {
             0 => Change::DeleteGroupMember {
                 account,
@@ -265,6 +279,9 @@ fn answers_are_the_same(sql: &SqlRegistry<'_>, mem: &MemRegistry, ids: &Ids) {
     for subject in &ids.subjects() {
         same!(revocation(subject));
     }
+    for secret_hash in &ids.secret_hashes() {
+        same!(invitation(secret_hash));
+    }
     for group in [0, 1, 2, 256] {
         same!(key_epochs(MetaGroupId::new(group)));
     }
@@ -272,6 +289,7 @@ fn answers_are_the_same(sql: &SqlRegistry<'_>, mem: &MemRegistry, ids: &Ids) {
     same!(voters());
     same_pages!(accounts_page(), |row| row.account);
     same_pages!(revocations_page(), |row| row.subject);
+    same_pages!(invitations_page(), |row| row.secret_hash);
     same_pages!(key_epochs_page(), KeyEpochKey::of);
     for limit in [1, 3, 1_000] {
         let limit = PageLimit::new(limit).unwrap();
@@ -281,6 +299,7 @@ fn answers_are_the_same(sql: &SqlRegistry<'_>, mem: &MemRegistry, ids: &Ids) {
             same!(accounts_step_due(at(n * 86_400), limit));
             same!(families_idle_before(day(n), limit));
             same!(revocations_prunable(day(n), limit));
+            same!(invitations_over(day(n), limit));
         }
     }
 }
@@ -542,6 +561,10 @@ fn the_work_lists_read_an_index_and_not_the_table() {
         (
             "select id from reg_revocation where prune_after <= ?1 order by prune_after, id limit ?2",
             "reg_revocation_prune",
+        ),
+        (
+            "select id from reg_invitation where over_from <= ?1 order by over_from, id limit ?2",
+            "reg_invitation_over",
         ),
     ] {
         let mut ask = conn.prepare(&format!("explain query plan {sql}")).unwrap();

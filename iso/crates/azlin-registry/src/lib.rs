@@ -14,7 +14,7 @@
 //! | module | what |
 //! |---|---|
 //! | [`canon`] | the canonical byte form of every row, the strict decoder, the declaration macros |
-//! | [`rows`] | one struct per table of section 5.3 (`reg_account`, `reg_member`, `reg_device`, `reg_family`, `reg_revocation`, the account log, the key epochs, the groups) |
+//! | [`rows`] | one struct per table of section 5.3 (`reg_account`, `reg_member`, `reg_device`, `reg_family`, `reg_revocation`, the invitations, the account log, the key epochs, the groups) |
 //! | [`columns`] | the list of every column (`REGISTRY_COLUMNS`), what the schema gate reads |
 //! | [`policy`] | `AccountPolicy`: the fields the registry reads, as data (no defaults: azlin-policy's) |
 //! | [`store`] | `RegistryRead` (bounded pages, a failed read is an error), `Change`, `RegistryStore`, `MemRegistry`, `Overlay` (the leader's dry run) |
@@ -110,8 +110,9 @@ pub use groups::{day_not_before, group_changes, GroupWrite};
 pub use policy::{AccountPolicy, PolicyCore, PolicyRest};
 pub use rows::{
     AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, FamilyRow, GroupKind,
-    GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, KeyEpochRow, LogLine,
-    MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
+    GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, InvitationRow,
+    KeyEpochRow, LogLine, MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason,
+    VoterSet,
 };
 pub use said::Said;
 pub use share_rows::{
