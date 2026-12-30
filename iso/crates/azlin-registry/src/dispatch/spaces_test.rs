@@ -4,7 +4,7 @@ use azlin_contract::ReadOnlyWhy;
 use azlin_regbase::AccountKind;
 use azlin_seams::KeyId;
 use azlin_space_log::{EntryNumber, UpTo};
-use azlin_spaces::{GrantRole, Grantee, HistoryMode, SpaceKind, SpaceOp};
+use azlin_spaces::{GrantRole, Grantee, HistoryDays, HistoryMode, Keep, SpaceKind, SpaceOp};
 use azlin_wire::verbs::{WrapKind, WrappedKey};
 
 use super::bed::*;
@@ -469,6 +469,17 @@ fn an_unpaid_account_takes_somebody_out() {
 
     bed.does(ALICE, revoke(person(BOB)), Vec::new());
     bed.gets_a_key(UpTo::Nothing);
+}
+
+/// The account says nothing about how long old versions stay. So the first number in a space is asked for a passkey, and not refused as "not known at
+/// the moment", which would be true tomorrow as well.
+#[test]
+fn the_first_rule_about_old_versions_needs_a_passkey() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    let days = HistoryDays::new(30).expect("a number of days");
+    let op = SpaceOp::Keep(Keep::History { days });
+    let refused = bed.is_refused(ALICE, op, Vec::new());
+    assert_eq!(refused, Refused::List(ListSays::NoPasskey));
 }
 
 /// One server's disk fails for a moment, at whichever row. It gives the entry up and applies it again. A refusal would be an answer that the other

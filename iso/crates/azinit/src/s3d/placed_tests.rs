@@ -1444,6 +1444,11 @@ impl MemMeta {
         })
     }
 
+    /// The number of the last entry.
+    pub(crate) fn applied(&self) -> u64 {
+        self.applied.load(Ordering::Relaxed)
+    }
+
     /// A proposal as the node makes it: logged, then applied, or lost when its kind is.
     pub(crate) fn propose(&self, req: RaftRequest) -> Result<RaftResponse, NodeError> {
         let kind = req.kind();

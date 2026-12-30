@@ -29,7 +29,7 @@
 //! until it is fixed (the three of this lane were fixed in D-W1S17C3 and their stories run).
 //!
 //! This crate is a test-support library (`publish = false`): it does no I/O, reads no clock and draws no
-//! entropy (the seeded generator is `azlin_seams::sim::Rng`, the signatures are `azlin_seams::FakeScheme`).
+//! entropy (the seeded generator is `azlin_seams::sim::Rng`, the signatures are `azlin_seams::FakeSets`).
 
 #![forbid(unsafe_code)]
 #![cfg_attr(

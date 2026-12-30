@@ -1119,7 +1119,7 @@ pub struct StaleName {
 /// applied is not passed over by the others.
 ///
 /// Example: entry 50 stopped node 2, and the operator signed that it is passed over. Until node 2 comes to it, `skips` names entry 50.
-/// Afterwards `passed_over` names it, `stuck` is empty and `applied` goes on.
+/// Afterwards `state` names it among those passed over, `stuck` is empty and `applied` goes on.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
 pub struct MetaLog {
@@ -1129,11 +1129,21 @@ pub struct MetaLog {
     pub stuck: Option<LogEntryName>,
     /// The entries that it passes over when it comes to them: the operator's signed word is on its disk.
     pub skips: Vec<LogEntryName>,
-    /// The entries that it has passed over, the newest first. None: they could not be read. AzCtl takes that as "no answer", because an
-    /// entry that was passed over would else look like an applied one.
-    pub passed_over: Option<Vec<LogEntryName>>,
+    /// What stands about the group in its meta.db. None: it could not be read. AzCtl takes that as "no answer", because an entry that was
+    /// passed over would else look like an applied one.
+    pub state: Option<GroupState>,
     /// The writes that this node put into the log while it led the group.
     pub writes: LogWrites,
+}
+
+/// The part of [`MetaLog`] that a node reads from its meta.db.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct GroupState {
+    /// The servers that are sent the log, with and without a vote. AzCtl asks every one of them, also one that the map does not name any more.
+    pub servers: Vec<u64>,
+    /// The entries that this node has passed over, the newest first.
+    pub passed_over: Vec<LogEntryName>,
 }
 
 /// One entry of the log of a metadata group. After a restore another entry can stand at the same number, so the hash belongs to its name.

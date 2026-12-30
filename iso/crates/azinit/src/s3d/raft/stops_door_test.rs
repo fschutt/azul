@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_metasafety::{EntryHash, SignedSkip, SkipPlace, SkipRecord};
-use azlin_proto::admin_doc::{LogEntryName, MetaLog, MetaRetryAnswer, MetaSkipAnswer};
+use azlin_proto::admin_doc::{GroupState, LogEntryName, MetaLog, MetaRetryAnswer, MetaSkipAnswer};
 use azlin_proto::placement::fixture;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_regbase::{DayStart, LeaderTime, LogIndex, MetaGroupId};
@@ -122,6 +122,14 @@ fn word_for(at: &LogEntryName) -> Vec<u8> {
     json!({ "signed": signed }).to_string().into_bytes()
 }
 
+/// What stands in the meta.db of the one server: itself, and the entries that it passed over.
+fn passed<const N: usize>(entries: [LogEntryName; N]) -> Option<GroupState> {
+    Some(GroupState {
+        servers: vec![1],
+        passed_over: entries.into(),
+    })
+}
+
 fn has(sm: &StateMachine, key: &str) -> bool {
     sm.lock().object("b", key, false).unwrap().is_some()
 }
@@ -147,7 +155,7 @@ async fn a_server_goes_on_behind_an_entry_that_the_operator_passes_over() {
     let status = until(&node, |status| status.applied >= stuck.index).await;
     assert_eq!(status.stuck, None);
     assert_eq!(status.skips, []);
-    assert_eq!(status.passed_over, Some(vec![stuck.clone()]));
+    assert_eq!(status.state, passed([stuck.clone()]));
     assert_eq!(node.explained("serving".into()), "serving");
 
     leads(&node).await;
@@ -193,7 +201,7 @@ async fn a_server_tries_an_entry_again_when_the_operator_says_so() {
     assert_eq!(answer, Ok(MetaRetryAnswer::TriesAgain));
     let status = until(&node, |status| status.applied >= stuck.index).await;
     assert_eq!(status.stuck, None);
-    assert_eq!(status.passed_over, Some(vec![]));
+    assert_eq!(status.state, passed([]));
     assert!(has(&sm, "bad"));
     node.shutdown().await;
 }
@@ -252,8 +260,16 @@ fn a_server_does_not_start_over_notes_that_do_not_read() {
 async fn rows_that_do_not_read_are_no_empty_list() {
     let dir = tempfile::tempdir().unwrap();
     let (node, sm) = server(dir.path(), &map()).await;
-    assert_eq!(node.meta_log().await.unwrap().passed_over, Some(vec![]));
+    let state = || async { node.meta_log().await.unwrap().state };
+    assert_eq!(state().await, passed([]));
     sm.lock().meta_set("passed_over 7", b"no hash").unwrap();
-    assert_eq!(node.meta_log().await.unwrap().passed_over, None);
+    assert_eq!(state().await, None);
+    let entry = EntryHash::of(b"an entry").to_string();
+    sm.lock()
+        .meta_set("passed_over 7", entry.as_bytes())
+        .unwrap();
+    assert_eq!(state().await, passed([LogEntryName { index: 7, entry }]));
+    sm.lock().meta_set("membership", b"no list").unwrap();
+    assert_eq!(state().await, None);
     node.shutdown().await;
 }

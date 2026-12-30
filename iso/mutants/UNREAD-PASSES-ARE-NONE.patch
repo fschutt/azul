@@ -4,12 +4,12 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/UNREAD-PASSES-ARE-NONE.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/raft/stops_door.rs
 +++ b/iso/crates/azinit/src/s3d/raft/stops_door.rs
-@@ -83,7 +83,7 @@
-             Ok(entries) => Some(entries.into_iter().map(name_of).collect()),
+@@ -96,7 +96,7 @@
+             }
              Err(why) => {
-                 log::warn!(target: "azlin::raft", "which entries were passed over cannot be read: {why}");
+                 log::warn!(target: "azlin::raft", "what stands about the group in meta.db cannot be read: {why}");
 -                None
-+                Some(Vec::new())
++                Some(GroupState::default())
              }
          };
          Some(MetaLog {
