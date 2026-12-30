@@ -108,6 +108,7 @@ pub mod release;
 pub mod relkey;
 pub mod relvault;
 pub mod rescue;
+pub mod running;
 pub mod schema;
 pub mod sealed_to;
 pub mod secrets;
@@ -137,6 +138,7 @@ pub mod two_places;
 pub mod verify;
 pub mod vm;
 pub mod voucher;
+pub mod words;
 // the cloud services deployed through Cloudflare's API (go-live); the local stack's are `devworkers`
 pub mod workers;
 
