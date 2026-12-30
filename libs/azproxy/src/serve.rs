@@ -148,7 +148,7 @@ impl Fleet {
             }
         };
         let pinned_mtime = pinned_modified(proxy);
-        let sites = Arc::new(Sites::with_memory(crate::runner_says::socket_for(proxy.base_root()), memory).with_line(Arc::new(Line::new(line::Most::within(crate::limits::open_files_limit(), limits.connections), line::Outside::default()))));
+        let sites = Arc::new(Sites::with_memory(crate::runner_says::link(proxy), memory).with_line(Arc::new(Line::new(line::Most::within(crate::limits::open_files_limit(), limits.connections), line::Outside::default()))));
         sites.uploads().open(proxy.clone());
         Fleet {
             room: room.clone(),

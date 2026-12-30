@@ -256,7 +256,7 @@ fn a_request_for_the_app_goes_to_the_runner_and_a_file_of_the_tree_is_answered_b
     let fake = fake_runner(&socket);
     let shared = Arc::new(Shared::new(Some(site)));
     // The versions are in `r/sites/HOST/versions`; the socket is the one of the proxy (`r/azrun.sock`), as the table of the sites has it.
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
     sites.add(HOST, shared);
     // With a second site a host that names none is no site (the proxy gives a lone site to any host).
     sites.add("static.example.org", Arc::new(Shared::new(None)));
@@ -834,7 +834,7 @@ fn without_its_database_a_site_shows_its_kept_pages_and_refuses_the_rest() {
     let site = version_of(&dir, 1, &text);
     let fake = fake_runner(&dir.path().join("r/azrun.sock"));
     let shared = Arc::new(Shared::new(Some(site)));
-    let sites = Arc::new(Sites::with_runner(dir.path().join("r/azrun.sock")));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(dir.path().join("r/azrun.sock"))));
     sites.add(HOST, Arc::clone(&shared));
     let clock: Clock = Arc::new(|| 1_000);
     let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap();
@@ -873,7 +873,7 @@ fn a_page_that_ran_over_its_time_is_not_asked_for_again() {
     let site = version_of(&dir, 1, &format!("{}\n[app_cache]\nttl = \"60s\"\n", wasix_text()));
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
     sites.add(HOST, Arc::new(Shared::new(Some(site))));
     let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), Arc::new(|| 1_000)).unwrap();
     let (addr, stop) = (server.addr(), server.stop_handle());
@@ -921,7 +921,7 @@ fn a_page_of_the_app_is_kept_and_made_again_when_its_time_is_up() {
     let fake = fake_runner(&socket);
     let root = site.root;
     let shared = Arc::new(Shared::new(Some(site)));
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
     sites.add(HOST, Arc::clone(&shared));
     let time = Arc::new(std::sync::atomic::AtomicU64::new(1_800_000_000));
     let clock_time = Arc::clone(&time);
@@ -1018,7 +1018,7 @@ fn a_warm_path_is_kept_before_the_first_visitor_asks_for_it() {
     let now = 1_800_000_000;
     let mut last = String::new();
     let mut said: Vec<String> = Vec::new();
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
     sites.add(HOST, Arc::clone(&shared));
     let clock: Clock = Arc::new(move || now + 5);
     let mut renderer = renderer(&dir, &sites, &clock);
@@ -1065,7 +1065,7 @@ fn a_new_version_goes_live_with_its_pages() {
     let states = |live: u64, second: &str| format!(r#"{{"sites":{{"{HOST}":{{"live":{live},"versions":[{{"version":1,"state":"ready"}},{{"version":2,"state":"{second}"}}]}}}}}}"#);
     let shared = Arc::new(Shared::new(None));
     shared.set_arc(Arc::clone(&one));
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
     sites.add(HOST, Arc::clone(&shared));
     let store = store_of(&dir);
     let clock: Clock = Arc::new(|| 1_800_000_000);
@@ -1111,7 +1111,7 @@ fn a_preview_only_path_reaches_the_app_with_an_active_preview_link_only() {
     shared.set_arc(Arc::clone(&site));
     let until = 1_800_000_100;
     shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until, site: Arc::clone(&site), of_key: false }], ..crate::rollout::Picture::default() });
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
     sites.add(HOST, Arc::clone(&shared));
     let time = Arc::new(std::sync::atomic::AtomicU64::new(1_800_000_000));
     let clock_time = Arc::clone(&time);
@@ -1228,7 +1228,7 @@ fn a_visitor_of_a_second_host_gets_into_no_preview_of_the_first() {
         Arc::new(Site::load(&folder).unwrap())
     };
     let (seven, eight, other) = (taken("a", 0), taken("a", 1), taken("a", 2));
-    let sites = Sites::with_runner(socket_for(dir.path()));
+    let sites = Sites::with_runner(crate::fixtures::link(socket_for(dir.path())));
     let [first, second] = ["a.example", "www.a.example"].map(|host| {
         let shared = Arc::new(Shared::new(None));
         sites.add(host, Arc::clone(&shared));
@@ -1261,7 +1261,7 @@ fn a_visitor_of_a_second_host_gets_into_no_preview_of_the_first() {
 fn with_server(dir: &TempDir, shared: Shared, ask: impl FnOnce(&dyn Fn(&str) -> String, &Fake)) {
     let socket = socket_for(proxy_of(dir).root());
     let fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
     sites.add(HOST, Arc::new(shared));
     let clock: Clock = Arc::new(|| 1_800_000_000);
     let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap();
@@ -1280,7 +1280,7 @@ fn a_visitor_whose_address_nobody_named_is_not_shown_to_the_app_as_this_computer
     let site = version(&dir, 1);
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
     sites.add(HOST, Arc::new(Shared::new(Some(site))));
     let clock: Clock = Arc::new(|| 1_800_000_000);
     // `behind`: whether `proxy-from` names the server in front.
@@ -1360,7 +1360,7 @@ fn an_app_hears_a_name_near_here_only_from_a_visitor_who_is_near() {
     let site = version(&dir, 1);
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
     sites.add(HOST, Arc::new(Shared::new(Some(site))));
     let clock: Clock = Arc::new(|| 1_800_000_000);
     let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap().with_trusted(crate::proxy_protocol::Trusted::parse("127.0.0.1").unwrap());
@@ -1430,7 +1430,7 @@ fn no_other_part_of_a_request_names_a_foreign_host_to_the_app_over_http_and_over
     let site = version(&dir, 1);
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
     sites.add(HOST, Arc::new(Shared::new(Some(site))));
     let made = pki::make(&[HOST], pki::LONG, 1);
     let certificates = Arc::new(Certificates::new());
@@ -1464,7 +1464,7 @@ fn slow_uploads_of_one_address_end_and_leave_the_app_to_everybody_else() {
     let site = version(&dir, 1);
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
     sites.add(HOST, Arc::new(Shared::new(Some(site))));
     let clock: Clock = Arc::new(|| 1_800_000_000);
     let limits = Limits { requests: 24, read_seconds: 1, ..Limits::default() };
@@ -1694,7 +1694,7 @@ fn the_answers_of_an_app_have_hsts_only_with_a_certificate_that_somebody_vouches
 
     let socket = socket_for(proxy_of(&dir).root());
     let _fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
     let shared = Shared::new(None);
     shared.set_arc(Arc::clone(&old));
     shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), split: Some(crate::rollout::Split { new, old, percent: 100 }), ..crate::rollout::Picture::default() });

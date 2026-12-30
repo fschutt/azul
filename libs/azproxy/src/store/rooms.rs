@@ -81,6 +81,14 @@ impl RoomName {
         self.number
     }
 
+    /// The same name for the runner of the apps, which keeps the files of each network apart as well.
+    pub fn for_the_runner(self) -> azrun::network::Network {
+        match &self.whose {
+            Whose::Network(id) => azrun::network::Network::of(id, self.number),
+            Whose::NoNetwork(id) => azrun::network::Network::of_none(id, self.number),
+        }
+    }
+
     /// Reads a name. There is one way to write each: `ab.02`, `AB.2` and `ab.2/` are none.
     #[must_use]
     pub fn parse(text: &str) -> Option<RoomName> {

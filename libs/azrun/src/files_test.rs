@@ -163,7 +163,7 @@ fn a_file_over_the_quota_or_cut_short_leaves_nothing_behind() {
 #[test]
 fn a_file_goes_in_and_out_and_away_over_the_socket_before_the_app_is_there() {
     let running = running(test_limits());
-    let call = |method: &str, target: &str, body: &[u8]| crate::client::call(&running.socket, method, target, &[], body, Duration::from_secs(10)).unwrap();
+    let call = |method: &str, target: &str, body: &[u8]| crate::client::call(&running.socket, method, target, &[(crate::network::HEADER, running.network.as_str())], body, Duration::from_secs(10)).unwrap();
     let file = "/v1/file?site=blog.test&folder=uploads&path=2026/a%20b.png";
     assert_eq!(call("GET", file, b"").status, 404);
     assert_eq!(call("PUT", &format!("{file}&modified=7000000001&quota=1&was=none"), b"picture").status, 200);

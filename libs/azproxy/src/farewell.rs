@@ -329,10 +329,10 @@ impl Found {
         }
         for site in &self.sites.sites {
             if site.certificate {
-                text.push_str(&format!("  {}: the certificate with its private key\n", site.host));
+                text.push_str(&format!("  {}: the certificate with its private key\n", site.label()));
             }
             if !site.passwords.is_empty() {
-                text.push_str(&format!("  {}: the passwords {}\n", site.host, site.passwords.iter().map(|name| plain(name)).collect::<Vec<_>>().join(", ")));
+                text.push_str(&format!("  {}: the passwords {}\n", site.label(), site.passwords.iter().map(|name| plain(name)).collect::<Vec<_>>().join(", ")));
             }
         }
         if !online.is_empty() {
@@ -341,7 +341,7 @@ impl Found {
         if !self.sites.has_nothing() {
             text.push_str(&format!("Kept there in {}{}:\n", self.to, match self.mode { Mode::System => ", for root alone", Mode::User => "" }));
             for site in &self.sites.sites {
-                text.push_str(&format!("  {}: {}\n", site.host, site.kept_text()));
+                text.push_str(&format!("  {}: {}\n", site.label(), site.kept_text()));
             }
         }
         for part in &self.shared {
@@ -477,12 +477,13 @@ pub fn look(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<Found, Fa
     Ok(Found { kept_before: pick(&output, "KEPT_BEFORE").is_some(), login: record.login, goes: parts(&output.stdout, "HAS", &instance), shared: parts(&output.stdout, "SHARED", &instance), sites, to: kept_folder(&instance).replace("$HOME", "~"), mode: instance.mode() })
 }
 
-/// What the server `name` has of the one website `host`: `None` when the server has no file of that website. Only reads.
+/// What the server `name` has of the one website `host`, first in the network that it is in, then in the ones from before. Empty when the server has no file of
+/// that website. Only reads.
 ///
 /// # Errors
 ///
 /// As [`look`].
-pub fn look_at_site(ssh: &dyn SshTransport, home: &Home, name: &str, host: &str) -> Result<Option<SiteHas>, Failure> {
+pub fn look_at_site(ssh: &dyn SshTransport, home: &Home, name: &str, host: &str) -> Result<Vec<SiteHas>, Failure> {
     if !crate::store::valid_site_name(host) {
         return Err(Failure::usage(format!("{host:?} is no name of a website")));
     }
@@ -498,8 +499,8 @@ pub fn look_at_site(ssh: &dyn SshTransport, home: &Home, name: &str, host: &str)
         return Err(gap());
     }
     match output.stdout.lines().find_map(|line| line.strip_prefix("KEEP=")) {
-        Some(text) => Ok(Listing::parse(text).ok_or_else(gap)?.sites.into_iter().find(|site| site.host == host)),
-        None => Ok(None),
+        Some(text) => Ok(Listing::parse(text).ok_or_else(gap)?.sites.into_iter().filter(|site| site.host == host).collect()),
+        None => Ok(Vec::new()),
     }
 }
 

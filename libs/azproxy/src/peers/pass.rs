@@ -21,7 +21,7 @@ use azlin_mesh::{
     record::{Kind, PIECE},
 };
 use azrun::{
-    bridge::{self, Link, Relayed, Visit},
+    bridge::{self, Relayed, Visit},
     forward::REFUSAL_HEADER,
     http::{self as raw, Framing, ReadError, Request},
     stands::Stands,
@@ -227,7 +227,7 @@ pub fn run_here<R: BufRead>(hub: &Arc<Hub>, app: &str, request: &Request, reader
     let mut heard = Heard::new(writer, Some(&whose));
     let mut outlet = Outlet::new(&mut heard, hub, app, &request.method);
     let visit = Visit { ahead: whose.name(), ..*visit };
-    let relayed = bridge::relay_marked(&Link::new(hub.runner().to_path_buf()), request, &mut reader, &mut outlet, &visit);
+    let relayed = bridge::relay_marked(hub.runner(), request, &mut reader, &mut outlet, &visit);
     match outlet.refused(&relayed, request, reader.used) {
         Some(refused) => Err((refused, relayed.body_read)),
         None => Ok(relayed),

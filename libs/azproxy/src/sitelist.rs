@@ -353,7 +353,7 @@ pub fn collect(proxy: &Store, now: u64, only: Option<&str>) -> Result<Vec<SiteIn
         info.monitor.traffic = crate::traffic::Report::load(&store).map(|report| report.to_json(only.is_some()));
         info.monitor.asked = only.and_then(|_| crate::asked::load(&store.asked_file()));
         if info.services.app.is_some() {
-            let state = runner.get_or_insert_with(|| crate::runner_says::state_of_runner(proxy.base_root()));
+            let state = runner.get_or_insert_with(|| crate::runner_says::state_of_runner(proxy));
             info.monitor.app_memory = Some(crate::runner_says::memory_of_site(state.as_ref(), host));
         }
         infos.push(info);

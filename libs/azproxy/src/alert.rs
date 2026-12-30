@@ -254,13 +254,13 @@ mod here {
     }
 
     /// Asks the runner of the apps again and again, beside the looks of the watch: a runner that is held up does not hold up the watch.
-    fn ask_runner(root: PathBuf) -> std::io::Result<Arc<Mutex<Refused>>> {
+    fn ask_runner(store: Store) -> std::io::Result<Arc<Mutex<Refused>>> {
         let refused = Arc::new(Mutex::new(Refused::since(azlin_watch::now_ms())));
         let kept = Arc::clone(&refused);
         // the thread ends with the program
         thread::Builder::new().name("azproxy-refusals".to_string()).spawn(move || {
             crate::fault::again("the count of what the apps were refused", &|| false, &mut || loop {
-                let state = crate::runner_says::state_of_runner(&root);
+                let state = crate::runner_says::state_of_runner(&store);
                 kept.lock().unwrap_or_else(PoisonError::into_inner).hear(state.as_ref());
                 thread::sleep(ASK_RUNNER);
             });
@@ -436,7 +436,7 @@ mod here {
             account,
             desk,
             keys: Arc::new(store.link_key()?),
-            host: Box::new(Azproxy { store: store.clone(), units, refused: ask_runner(store.base_root().to_path_buf()).map_err(own_error)? }),
+            host: Box::new(Azproxy { store: store.clone(), units, refused: ask_runner(store.clone()).map_err(own_error)? }),
             packages: packages::here(),
             fetch: Some(Box::new(Releases { cache: store.base_root().join("programs") })),
         };

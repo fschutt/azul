@@ -10,6 +10,11 @@ pub(super) fn write(root: &Path, path: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 
+/// Where the runner has the files of the network that the server of these tests is in.
+pub(super) fn apps(runner: &Path) -> PathBuf {
+    crate::runner_says::home_in(runner, &Store::new("/"))
+}
+
 /// A server with one website that has everything, and one that was taken away before.
 pub(super) fn server() -> (TempDir, PathBuf, PathBuf) {
     let dir = TempDir::new("azproxy-takeaway");
@@ -25,9 +30,10 @@ pub(super) fn server() -> (TempDir, PathBuf, PathBuf) {
         write(&root, &format!("secrets/{HOST}/{name}"), value);
     }
     write(&root, "secrets/.made/x", "note");
-    write(&runner, &format!("mounts/{HOST}/uploads/2026/a.jpg"), "picture");
-    write(&runner, &format!("mounts/{HOST}/data.sqlite"), "database");
-    write(&runner, &format!("old/{HOST}/a.jpg"), "before");
+    let apps = apps(&runner);
+    write(&apps, &format!("mounts/{HOST}/uploads/2026/a.jpg"), "picture");
+    write(&apps, &format!("mounts/{HOST}/data.sqlite"), "database");
+    write(&apps, &format!("old/{HOST}/a.jpg"), "before");
     write(&root, &format!("sites/.removed/blog.example.org-1700000000/versions/{v4}/index.html"), "blog");
     write(&root, &format!("sites/.removed/blog.example.org-1700000000-2/versions/{v5}/index.html"), "newer blog");
     (dir, root, runner)
@@ -60,11 +66,11 @@ fn the_list_has_every_website_with_what_is_kept_and_what_goes() {
 #[test]
 fn a_link_and_a_folder_of_nobody_end_the_list() {
     let (_dir, root, runner) = server();
-    write(&runner, "mounts/Not A Site/file", "x");
+    write(&apps(&runner), "mounts/Not A Site/file", "x");
     assert_eq!(look(&Store::new(&root), Some(&runner), None).unwrap_err().code, "unknown-folder");
     let (dir, root, runner) = server();
-    fs::rename(runner.join("mounts"), dir.path().join("elsewhere")).unwrap();
-    std::os::unix::fs::symlink(dir.path().join("elsewhere"), runner.join("mounts")).unwrap();
+    fs::rename(apps(&runner).join("mounts"), dir.path().join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), apps(&runner).join("mounts")).unwrap();
     assert_eq!(look(&Store::new(&root), Some(&runner), None).unwrap_err().code, "link");
 }
 

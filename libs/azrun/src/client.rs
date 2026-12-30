@@ -10,7 +10,10 @@ use std::{
 
 use serde_json::Value;
 
-use crate::http::{self, Framing};
+use crate::{
+    http::{self, Framing},
+    network::{Network, HEADER},
+};
 
 /// The most bytes of an answer that this client reads.
 const MAX_ANSWER_BYTES: u64 = 16 * 1024 * 1024;
@@ -105,21 +108,30 @@ pub fn call_on(mut stream: UnixStream, socket: &Path, method: &str, target: &str
     Ok(Reply { status: answer.status, headers: answer.headers, body: bytes })
 }
 
-/// A call with a JSON body.
+/// A call with a JSON body about a site of `network`.
 ///
 /// # Errors
 ///
 /// As [`call`].
-pub fn post_json(socket: &Path, target: &str, body: &str) -> Result<Reply, String> {
-    call(socket, "POST", target, &[("Content-Type", "application/json")], body.as_bytes(), Duration::from_secs(600))
+pub fn post_json(socket: &Path, network: &Network, target: &str, body: &str) -> Result<Reply, String> {
+    call(socket, "POST", target, &[("Content-Type", "application/json"), (HEADER, network.as_str())], body.as_bytes(), Duration::from_secs(600))
 }
 
-/// A GET call.
+/// A GET call about the sites of `network`.
 ///
 /// # Errors
 ///
 /// As [`call`].
-pub fn get(socket: &Path, target: &str) -> Result<Reply, String> {
+pub fn get(socket: &Path, network: &Network, target: &str) -> Result<Reply, String> {
+    call(socket, "GET", target, &[(HEADER, network.as_str())], &[], Duration::from_secs(60))
+}
+
+/// A GET call about the whole runner: `/v1/health`, or `/v1/state` of every network.
+///
+/// # Errors
+///
+/// As [`call`].
+pub fn get_of_all(socket: &Path, target: &str) -> Result<Reply, String> {
     call(socket, "GET", target, &[], &[], Duration::from_secs(60))
 }
 

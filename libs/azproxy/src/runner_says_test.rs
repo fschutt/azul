@@ -84,7 +84,7 @@ fn walls_that_nobody_can_tell_are_never_good_ones() {
         assert!(walls.problem().is_some_and(|why| why.contains("not known")), "{walls:?}");
     }
     assert!(Walls::NoAnswer("timed out".to_string()).line().is_some_and(|line| line.contains("not known") && line.contains("timed out")));
-    assert_eq!(Walls::ask(TempDir::new("walls-no-runner").path()), Walls::NoRunner);
+    assert_eq!(Walls::ask(&Store::new(TempDir::new("walls-no-runner").path())), Walls::NoRunner);
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn the_apps_hold_a_part_of_their_memory_or_have_no_limit() {
     assert_eq!(runner_memory(&state(serde_json::json!({ "held": 700, "most": 9581 }))), RunnerMemory::Holds { held_mib: 700, most_mib: 9581, more_processes: 3 });
     assert_eq!(runner_memory(&state(serde_json::Value::Null)), RunnerMemory::NoLimit);
     let dir = TempDir::new("no-runner");
-    assert_eq!(memory_of_runner(dir.path()), RunnerMemory::NoRunner);
+    assert_eq!(memory_of_runner(&Store::new(dir.path())), RunnerMemory::NoRunner);
 }
 
 #[test]

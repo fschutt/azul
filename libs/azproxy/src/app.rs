@@ -37,7 +37,7 @@ use crate::{
     answers::Answers,
     app_jobs::{self, JobState},
     coming::Coming,
-    config::{Config, NetworkPages, DEFAULT_ROOT},
+    config::{Config, NetworkPages},
     edge::{self, At},
     firstrun,
     given::{self, Given},
@@ -66,7 +66,7 @@ use crate::{
     rates::{self, Call, May},
     relay::service::AppWay,
     rollout::{self, Chosen, Visit},
-    runner_says::{names_of, socket_for},
+    runner_says::{self, names_of, socket_for},
     server::{Mode, Shared, Stands, WhoseApp, Wire},
     service_state::{ServiceState, Word},
     site::{Route as FileRoute, Site, SiteFile},
@@ -361,6 +361,11 @@ pub fn runner_mark(root: &Path) -> Option<(u64, i64, i64)> {
     fs::metadata(socket_for(root)).ok().map(|socket| (socket.ino(), socket.ctime(), socket.ctime_nsec()))
 }
 
+/// The way to the app of a site: `link` leads to the apps of the network that the server is in, and a copy from an earlier network has its app in that one.
+fn link_for(shared: &Shared, link: &Link) -> Link {
+    shared.of_before().map_or_else(|| link.clone(), |old| link.about(runner_says::network_of(old.site())))
+}
+
 /// Whether the runner passes a database on to an app. One of an earlier version ignores it and starts the app without.
 fn takes_a_database(link: &Link) -> Result<bool, String> {
     link.state(None).map(|value| value["relay_links"].as_bool() == Some(true)).map_err(|note| format!("app runner: {note}"))
@@ -650,12 +655,12 @@ fn stop_unshown(link: &Link, host: &str, running: &[Known], shown: &BTreeSet<u64
 fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
     let mut done = Done::new();
     let Some(host) = shared.get().and_then(|live| host_of(&live)) else { return Ok(done) };
-    let socket = socket_for(store.base_root());
-    if fs::metadata(&socket).is_err() {
+    let link = runner_says::link(store);
+    if fs::metadata(link.socket()).is_err() {
         return Ok(done);
     }
-    let running = known(&Link::new(socket.clone()), &host)?.versions;
-    stop_unshown(&Link::new(socket), &host, &running, &BTreeSet::new(), &mut done.lines)?;
+    let running = known(&link, &host)?.versions;
+    stop_unshown(&link, &host, &running, &BTreeSet::new(), &mut done.lines)?;
     shared.answering.store(0, Ordering::Relaxed);
     Ok(done)
 }
@@ -731,7 +736,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
             }
         }
     }
-    let result = if let Some(why) = stuck { Err(why) } else if list.is_empty() { release(store, shared) } else { pass(store, shared, &Link::new(socket_for(store.base_root())), &list, now) };
+    let result = if let Some(why) = stuck { Err(why) } else if list.is_empty() { release(store, shared) } else { pass(store, shared, &runner_says::link(store), &list, now) };
     if let Some(line) = firstrun::expire(store, now) {
         log(&line);
     }
@@ -911,7 +916,7 @@ fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure
     let copy = Ask::read(head).filter(|_| !private).and_then(|ask| {
         let ask = Ask { cookie: "", ..ask };
         let id = kept::serve::page_of(kept, site, &ask, secure, now)?;
-        let own = OwnApp::new(&claim.shared, claim.socket.clone(), claim.hub.clone());
+        let own = OwnApp::new(&claim.shared, claim.link.clone(), claim.hub.clone());
         if kept.copy_of(&id, &ask).is_none() {
             match may() {
                 May::Pass(_) => {}
@@ -931,7 +936,8 @@ fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure
 /// The app of a site, asked by the server itself for the pages that it keeps ([`crate::kept`]).
 pub(crate) struct OwnApp {
     shared: Arc<Shared>,
-    socket: PathBuf,
+    /// The runner, for the network that this copy of the site is from.
+    link: Link,
     /// The other servers of the network, when there are any.
     hub: Option<Arc<Hub>>,
     pages: Pages,
@@ -947,13 +953,13 @@ enum Pages {
 }
 
 impl OwnApp {
-    fn new(shared: &Arc<Shared>, socket: PathBuf, hub: Option<Arc<Hub>>) -> OwnApp {
-        OwnApp { shared: Arc::clone(shared), socket, hub, pages: Pages::Anywhere }
+    fn new(shared: &Arc<Shared>, link: Link, hub: Option<Arc<Hub>>) -> OwnApp {
+        OwnApp { shared: Arc::clone(shared), link, hub, pages: Pages::Anywhere }
     }
 
     /// For the question of another server.
     pub(crate) fn alone(hub: &Arc<Hub>, shared: &Arc<Shared>) -> OwnApp {
-        OwnApp { shared: Arc::clone(shared), socket: hub.runner().to_path_buf(), hub: Some(Arc::clone(hub)), pages: Pages::HereOnly }
+        OwnApp { shared: Arc::clone(shared), link: hub.runner().clone(), hub: Some(Arc::clone(hub)), pages: Pages::HereOnly }
     }
 
     /// The name that the changes of the site have.
@@ -1006,7 +1012,7 @@ impl App for OwnApp {
         let mut answer = Capped { bytes: Vec::new(), most, judged: false, why: None };
         let missed = missed(&self.shared);
         let began = Instant::now();
-        let Ran { relayed, same } = run_app(self.hub.as_ref(), &self.socket, site, stands, request, false, &mut io::empty(), &mut answer, &passed);
+        let Ran { relayed, same } = run_app(self.hub.as_ref(), &self.link, site, stands, request, false, &mut io::empty(), &mut answer, &passed);
         let why = answer.why.take();
         if missed != self::missed(&self.shared) {
             // A question of the page got no answer: whatever the app made of that, a part is missing or wrong.
@@ -1041,7 +1047,7 @@ impl Here {
 
 impl Around for Here {
     fn app(&self, _host: &str, shared: &Arc<Shared>) -> Option<Arc<dyn App>> {
-        Some(Arc::new(OwnApp::new(shared, socket_for(self.proxy.base_root()), shared.hub().cloned())))
+        Some(Arc::new(OwnApp::new(shared, link_for(shared, &runner_says::link(&self.proxy)), shared.hub().cloned())))
     }
 
     fn folder(&self, host: &str) -> Option<PathBuf> {
@@ -1092,8 +1098,8 @@ fn for_one_visitor(head: &[u8], cookies: &[String]) -> Vec<u8> {
 /// A request that goes to an app.
 pub struct Claim {
     pub(crate) shared: Arc<Shared>,
-    /// The socket of the runner of this proxy.
-    socket: PathBuf,
+    /// The runner, for the network that the copy of the site is from.
+    link: Link,
     pub(crate) request: raw::Request,
     /// The request as the gate of the sign-in reads it, and the headers it looks at.
     pub(crate) probe: http::Request,
@@ -1116,7 +1122,7 @@ fn stands_now(shared: &Shared, site: &Site, now: u64) -> Stands {
 
 /// Has the app answer a request: on this server, or on another one of its network ([`crate::peers::pass`]).
 #[allow(clippy::too_many_arguments)]
-fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, stands: Stands, request: &raw::Request, signed_in: bool, reader: &mut R, writer: &mut dyn Write, passed: &Passed<'_>) -> Ran {
+fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, link: &Link, site: &Site, stands: Stands, request: &raw::Request, signed_in: bool, reader: &mut R, writer: &mut dyn Write, passed: &Passed<'_>) -> Ran {
     match hub.filter(|hub| hub.decides(passed.site)) {
         Some(hub) => pass::run(&pass::Work { hub, app: passed.site, version: site.version, stands, root: site.root, request, signed_in, visit: passed }, reader, writer),
         None => {
@@ -1125,7 +1131,7 @@ fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, s
             let mut writer = Heard::new(writer, whose.as_ref());
             // A page that is made ahead of the visitors (`peer` is nobody) comes again by itself.
             let passed = Passed { ahead: whose.as_ref().and_then(Whose::name), patient: passed.peer != NOBODY, ..*passed };
-            Ran { relayed: bridge::relay(&Link::new(socket.to_path_buf()), request, reader, &mut writer, &passed), same: true }
+            Ran { relayed: bridge::relay(link, request, reader, &mut writer, &passed), same: true }
         }
     }
 }
@@ -1208,10 +1214,10 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     }
     // The session is between the visitor and the proxy: the app does not get it.
     crate::visitor::front::without_own_cookies(&mut request.headers);
-    let socket = sites.runner().map_or_else(|| socket_for(Path::new(DEFAULT_ROOT)), Path::to_path_buf);
+    let link = link_for(&shared, sites.runner()?);
     let stands = stands_now(&shared, &site, now);
     let hub = sites.hub().filter(|_| shared.of_before().is_none()).cloned();
-    Some(Claim { shared, socket, request, probe, extras, site, stands, cookies, between, hub })
+    Some(Claim { shared, link, request, probe, extras, site, stands, cookies, between, hub })
 }
 
 /// Whether a page loads files of this kind by itself: scripts, styles, fonts, pictures.
@@ -1396,7 +1402,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let asked = page.is_some();
     let mut next = Next::Ask;
     if let Some((ask, id)) = page {
-        let own = OwnApp::new(&claim.shared, claim.socket.clone(), claim.hub.clone());
+        let own = OwnApp::new(&claim.shared, claim.link.clone(), claim.hub.clone());
         let before = missed(&claim.shared);
         let found = match &may {
             May::Pass(_) => kept::serve::first(kept, &own, &id, &ask, visitor, wait_of(&site), kept.times(now)),
@@ -1480,7 +1486,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let mut outlet = outage::Outlet::new(&mut writer, &claim.request, &added, || missed(&claim.shared));
     let Ran { relayed, same } = match (next, asks) {
         (Next::Ask, Asks::Nobody) => Ran { relayed: bridge::refuse_visitor(&mut outlet, 503, "the app of this site has no preview of this version", None, &passed), same: true },
-        (Next::Ask, Asks::Live | Asks::Version(_)) => run_app(claim.hub.as_ref(), &claim.socket, &site, claim.stands, &claim.request, private, &mut reader, &mut outlet, &passed),
+        (Next::Ask, Asks::Live | Asks::Version(_)) => run_app(claim.hub.as_ref(), &claim.link, &site, claim.stands, &claim.request, private, &mut reader, &mut outlet, &passed),
         // The runner had the whole request, for the page of everybody.
         (Next::SayOverTime, Asks::Live | Asks::Version(_) | Asks::Nobody) => Ran { relayed: bridge::Relayed { body_read: true, ..bridge::refuse_visitor(&mut outlet, 504, "the app did not answer in time", Some(30), &passed) }, same: true },
     };

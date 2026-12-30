@@ -360,7 +360,7 @@ impl Files {
         let mut held = lock(&self.folders);
         for folder in folders {
             // Asked under the lock: two looks at the same moment would take each other's changes for their own.
-            let reply = client::call(hub.runner(), "GET", &format!("/v1/files?site={app}&folder={}", folder.name), &[], &[], CALL_TIME)?;
+            let reply = client::call(hub.runner().socket(), "GET", &format!("/v1/files?site={app}&folder={}", folder.name), &[hub.runner().header()], &[], CALL_TIME)?;
             if reply.status != 200 {
                 return Err(format!("the files of {} cannot be read: {}", folder.name, reply.text().trim()));
             }
@@ -623,7 +623,7 @@ fn refusal(reply: &str) -> String {
 }
 
 fn remove(hub: &Hub, app: &str, folder: &Folder, path: &str, was: Option<(u64, u64)>) -> Result<(), String> {
-    let reply = client::call(hub.runner(), "DELETE", &format!("/v1/file?site={app}&folder={}&path={path}&quota={}&was={}", folder.name, folder.quota_mb, was_word(was)), &[], &[], CALL_TIME)?;
+    let reply = client::call(hub.runner().socket(), "DELETE", &format!("/v1/file?site={app}&folder={}&path={path}&quota={}&was={}", folder.name, folder.quota_mb, was_word(was)), &[hub.runner().header()], &[], CALL_TIME)?;
     if reply.status == 200 { Ok(()) } else { Err(refusal(&reply.text())) }
 }
 
@@ -638,11 +638,12 @@ fn fetch(hub: &Hub, peer: &Arc<Peer>, app: &str, folder: &Folder, path: &str, (s
     if first != format!("file {size} {modified}").as_bytes() {
         return Err("it changed again on the other server".to_string());
     }
-    let mut runner = UnixStream::connect(hub.runner()).map_err(text)?;
+    let mut runner = UnixStream::connect(hub.runner().socket()).map_err(text)?;
     runner.set_read_timeout(Some(CALL_TIME)).map_err(text)?;
     runner.set_write_timeout(Some(CALL_TIME)).map_err(text)?;
+    let (name, network) = hub.runner().header();
     let call = format!("/v1/file?site={app}&folder={}&path={path}&modified={modified}&quota={}&was={}", folder.name, folder.quota_mb, was_word(was));
-    runner.write_all(format!("PUT {call} HTTP/1.1\r\nHost: azrun\r\nConnection: close\r\nContent-Length: {size}\r\n\r\n").as_bytes()).map_err(text)?;
+    runner.write_all(format!("PUT {call} HTTP/1.1\r\nHost: azrun\r\n{name}: {network}\r\nConnection: close\r\nContent-Length: {size}\r\n\r\n").as_bytes()).map_err(text)?;
     let mut left = size;
     // A runner that refuses the file says why and closes: its words are worth more than the broken pipe.
     let mut sent = Ok(());
@@ -697,9 +698,10 @@ pub(super) fn send(hub: &Hub, asker: &mut Asker, app: &str, folder: &str, path: 
 }
 
 fn open(hub: &Hub, app: &str, folder: &str, path: &str) -> Option<(u64, u64, BufReader<UnixStream>)> {
-    let mut stream = UnixStream::connect(hub.runner()).ok()?;
+    let mut stream = UnixStream::connect(hub.runner().socket()).ok()?;
     stream.set_read_timeout(Some(CALL_TIME)).ok()?;
-    stream.write_all(format!("GET /v1/file?site={app}&folder={folder}&path={path} HTTP/1.1\r\nHost: azrun\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
+    let (name, network) = hub.runner().header();
+    stream.write_all(format!("GET /v1/file?site={app}&folder={folder}&path={path} HTTP/1.1\r\nHost: azrun\r\n{name}: {network}\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
     let mut reader = BufReader::new(stream);
     let answer = raw::read_answer(&mut reader, 16 * 1024).ok().filter(|answer| answer.status == 200)?;
     Some((answer.header("Content-Length")?.parse().ok()?, answer.header("X-Modified")?.parse().ok()?, reader))

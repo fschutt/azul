@@ -314,7 +314,7 @@ pub(super) fn node(dir: &TempDir, name: &str, runner: bool, mounts: &str) -> Nod
     crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
     let socket = store.root().join("azrun.sock");
     let fake = runner.then(|| fake_runner(name, &socket));
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::link(socket)));
     sites.add(HOST, Arc::new(Shared::new(Some(Site::load(&folder).unwrap()))));
     let clock = clock();
     let certificates = Arc::new(Certificates::new());

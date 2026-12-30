@@ -3465,14 +3465,14 @@ fn site_goes(env: &Env, home: &Home, aims: &[Aim], host: &str) -> String {
     let mut text = String::new();
     for aim in aims {
         let found = match (&aim.root, &aim.proxy) {
-            (Some(store), _) => crate::takeaway::look(store, None, Some(host)).map(|listing| listing.sites.into_iter().next()),
+            (Some(store), _) => crate::takeaway::look(store, None, Some(host)).map(|listing| listing.sites),
             #[cfg(feature = "install")]
             (None, Some(name)) => crate::farewell::look_at_site(&CliSsh::of(env), home, name, host),
-            (None, _) => Ok(None),
+            (None, _) => Ok(Vec::new()),
         };
         text.push_str(&match found {
-            Ok(Some(site)) => site.goes_text(&aim.label),
-            Ok(None) => format!("{}: nothing of {host} is there\n", aim.label),
+            Ok(copies) if !copies.is_empty() => copies.iter().map(|site| site.goes_text(&aim.label)).collect(),
+            Ok(_) => format!("{}: nothing of {host} is there\n", aim.label),
             Err(failure) => format!("{}: it cannot be listed what it has of {host}: {}\n  There too the certificate and the passwords of other services go, and the files of the app stay.\n", aim.label, failure.message),
         });
     }

@@ -33,6 +33,8 @@ use crate::{
     limits::Limits,
     logs::Logs,
     mounts,
+    network::Network,
+    networks::Networks,
     plan::{Announce, Mode, Plan},
     ports::PortPool,
     runner::Runner,
@@ -319,7 +321,7 @@ pub fn rig(limits: Limits) -> Rig {
     drop(probe);
     let limits = Limits { port_first: first, port_last: first + 29, ..limits };
     let site = Arc::new(SiteShared::new(Logs::open(None, &limits), Gate::new(1)));
-    let ctx = Arc::new(Context { home: scratch.path().join("home"), engine: Engine::Direct, ports: PortPool::new(limits.port_first, limits.port_last), callers: Callers::find(&(limits.port_first..=limits.port_last)).unwrap(), compiled: Default::default(), limits, crews: Default::default(), caps: Default::default(), on_disk: Default::default() });
+    let ctx = Arc::new(Context { home: scratch.path().join("home"), engine: Engine::Direct, ports: PortPool::new(limits.port_first, limits.port_last), callers: Arc::new(Callers::find(&(limits.port_first..=limits.port_last)).unwrap()), compiled: Default::default(), limits, crews: Default::default(), caps: Default::default(), on_disk: Default::default(), versions: Default::default() });
     Rig { scratch, ctx, site }
 }
 
@@ -387,6 +389,9 @@ pub fn start(rig: &Rig, plan: Plan) -> Arc<Instance> {
 /// A runner that listens on a socket, with the fake app as its site `blog.test`; the server and the runner stop when this is dropped.
 pub struct Running {
     pub rig: Rig,
+    pub networks: Arc<Networks>,
+    /// The network that the tests call about, and its runner.
+    pub network: Network,
     pub runner: Arc<Runner>,
     pub server: Server,
     pub socket: PathBuf,
@@ -395,25 +400,33 @@ pub struct Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.server.stop();
-        self.runner.shutdown();
+        self.networks.shutdown();
         self.server.wait();
     }
 }
 
+/// The name of a network, another one for each number.
+pub fn network(number: u8) -> Network {
+    Network::parse(&format!("{number:032x}.1")).unwrap()
+}
+
 pub fn running(limits: Limits) -> Running {
-    let rig = rig(limits);
-    let runner = Runner::start(Arc::clone(&rig.ctx), SdtMode::Author);
+    let mut rig = rig(limits);
+    let networks = Networks::new(rig.ctx.in_the_home(rig.ctx.home.clone()), SdtMode::Author);
+    let network = network(1);
+    let runner = networks.of(&network).unwrap();
+    rig.ctx = Arc::clone(runner.context());
     let socket = rig.scratch.path().join("s");
     let listener = crate::server::bind(&socket).unwrap();
-    let server = Server::spawn(Arc::clone(&runner), listener, socket.clone(), crate::unit::Began::ByHand);
-    Running { rig, runner, server, socket }
+    let server = Server::spawn(Arc::clone(&networks), listener, socket.clone(), crate::unit::Began::ByHand);
+    Running { rig, networks, network, runner, server, socket }
 }
 
 /// Announces version `version` of `blog.test` over the socket, as the proxy does.
 pub fn announce(running: &Running, version: u64, mode: &str, limits_toml: &str) {
     let dir = version_dir(&running.rig, version, limits_toml, "", "");
     let body = serde_json::json!({ "site": "blog.test", "version": version, "dir": dir.display().to_string(), "mode": mode, "secrets": { "APP_SECRET": "s3cret-value" } }).to_string();
-    let reply = crate::client::post_json(&running.socket, "/v1/version", &body).unwrap();
+    let reply = crate::client::post_json(&running.socket, &running.network, "/v1/version", &body).unwrap();
     assert_eq!(reply.status, 200, "{}", reply.text());
 }
 

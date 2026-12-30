@@ -28,7 +28,7 @@ use azlin_sdt::{
     sitemeta_run::{Mount, MountSource, PreviewMode},
 };
 
-use super::{live_of, rooms::{Base, OldRoom}, valid_site_name, Store};
+use super::{live_of, rooms::{Base, OldRoom, RoomName}, valid_site_name, Store};
 use crate::{netsite, pause, peers::{seat::{self, Seat}, secrets}, visitor::access};
 
 /// The folder of the marks in the folder of a network.
@@ -281,6 +281,12 @@ impl Served {
     pub fn hosts_of_before(&self) -> BTreeMap<String, bool> {
         let hosts = self.older.iter().flat_map(OldRoom::site_names);
         hosts.map(|host| (host.clone(), matches!(self.copy(&host), Ok(Some(Copy::Before(_)))))).collect()
+    }
+
+    /// The folder of every network, to list or to keep what a server has: the one of now without a name, then the ones that the server went out of.
+    #[must_use]
+    pub fn folders(&self) -> Vec<(Option<RoomName>, Store)> {
+        std::iter::once((None, self.now.clone())).chain(self.older.iter().map(|room| (Some(room.name()), room.store().clone()))).collect()
     }
 
     /// The folders that the server went out of, the last one first.

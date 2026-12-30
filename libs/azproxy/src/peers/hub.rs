@@ -4,7 +4,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::IpAddr,
-    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, PoisonError, RwLock, Weak,
@@ -21,7 +20,7 @@ use azlin_mesh::{
     standing::{Change, Standing},
 };
 use azlin_sdt::sitemeta_run::MountSource;
-use azrun::{bridge::Link, stands::Stands};
+use azrun::{bridge::Link, network::Network, stands::Stands};
 use azul_crypto::{rng::OsRng, Rng};
 use serde_json::{json, Value};
 
@@ -254,7 +253,7 @@ pub struct Hub {
     /// Held during a look at the list, so that two looks do not make two sets of links.
     looking: Mutex<()>,
     own: String,
-    runner: PathBuf,
+    runner: Link,
     boot: u64,
     cores: u32,
     sites: NetworkSites,
@@ -274,7 +273,7 @@ pub struct Hub {
     /// When the jobs of an app were last left to another server, or taken back.
     jobs: Mutex<BTreeMap<String, (bool, Instant)>>,
     /// The apps whose jobs the runner was told to pause, and when.
-    paused_jobs: Mutex<BTreeMap<String, Instant>>,
+    paused_jobs: Mutex<BTreeMap<(Network, String), Instant>>,
     notes: Mutex<Vec<String>>,
     /// Where the apps that keep files run. Held while the roster changes and while a seat is given, so both see one list.
     seats: Mutex<Seats>,
@@ -320,7 +319,7 @@ impl Hub {
         let boot = u64::from_be_bytes(boot);
         let numbered = ToldInNumbers::new(&own, boot);
         let hub = Hub {
-            runner: sites.runner().map_or_else(|| crate::runner_says::socket_for(store.base_root()), std::path::Path::to_path_buf),
+            runner: sites.runner().cloned().unwrap_or_else(|| crate::runner_says::link(&store)),
             roster: RwLock::default(),
             store,
             clock: Arc::clone(clock),
@@ -453,8 +452,9 @@ impl Hub {
         }
     }
 
+    /// The app runner of this server, for the network that it is in.
     #[must_use]
-    pub fn runner(&self) -> &std::path::Path {
+    pub fn runner(&self) -> &Link {
         &self.runner
     }
 
@@ -667,19 +667,19 @@ impl Hub {
 
     /// Asks the runner of this server how its apps stand.
     pub fn look_at_runner(&self) {
-        let answer = if self.runner.exists() { Link::new(self.runner.clone()).state_within(RUNNER_TIME).ok() } else { None };
+        let answer = if self.runner.socket().exists() { self.runner.state_within(RUNNER_TIME).ok() } else { None };
         // One look that fails says little (the runner is busy, or starts again): what was known stands for a few seconds. A request that
         // meets a runner that is gone is passed on whatever is known.
         if answer.is_some() {
             self.runner_misses.store(0, Ordering::Relaxed);
-        } else if self.runner.exists() && self.runner_misses.fetch_add(1, Ordering::Relaxed) < RUNNER_MISSES {
+        } else if self.runner.socket().exists() && self.runner_misses.fetch_add(1, Ordering::Relaxed) < RUNNER_MISSES {
             return;
         }
         let states: BTreeMap<String, AppState> = answer.as_ref().and_then(|value| value["sites"].as_object()).map(|sites| sites.iter().map(|(name, site)| (name.clone(), AppState::read(site))).collect()).unwrap_or_default();
         *self.runner_version.write().unwrap_or_else(PoisonError::into_inner) = answer.as_ref().and_then(|value| value["version"].as_str()).map(str::to_string);
         let (walls, memory_cap) = match &answer {
             Some(state) => (Walls::read(state), MemoryCap::read(state)),
-            None if self.runner.exists() => (Walls::NoAnswer("several times in a row".to_string()), MemoryCap::NoAnswer("several times in a row".to_string())),
+            None if self.runner.socket().exists() => (Walls::NoAnswer("several times in a row".to_string()), MemoryCap::NoAnswer("several times in a row".to_string())),
             None => (Walls::NoRunner, MemoryCap::NoRunner),
         };
         *lock(&self.walls) = walls;
@@ -778,7 +778,7 @@ impl Hub {
     /// The word of another server about files that are new there.
     pub fn files_heard(self: &Arc<Hub>, peer: &str, name: &str, text: &str) -> bool {
         let folders = self.shared_folders(name);
-        let Some(peer) = self.partners(name).into_iter().find(|have| have.id == peer).filter(|_| self.is_shared(name) && !folders.is_empty() && self.runner.exists()) else { return false };
+        let Some(peer) = self.partners(name).into_iter().find(|have| have.id == peer).filter(|_| self.is_shared(name) && !folders.is_empty() && self.runner.socket().exists()) else { return false };
         self.files(name).heard(self, &peer, name, &folders, text).is_ok()
     }
 
@@ -830,14 +830,13 @@ impl Hub {
 
     /// Whether this server has files of an app in `folders`.
     fn has_files(&self, name: &str, folders: &[String]) -> Need {
-        if !self.runner.exists() {
+        if !self.runner.socket().exists() {
             // A runner that is only stopped has its files still.
-            return if crate::runner_says::may_have_files(self.store.base_root()) { Need::Unknown } else { Need::Empty };
+            return if crate::runner_says::may_have_files(&self.store) { Need::Unknown } else { Need::Empty };
         }
-        let link = Link::new(self.runner.clone());
         let mut need = Need::Empty;
         for folder in folders {
-            match link.has_files(name, folder, RUNNER_TIME) {
+            match self.runner.has_files(name, folder, RUNNER_TIME) {
                 Ok(true) => return Need::Files,
                 Ok(false) => {}
                 Err(_) => need = Need::Unknown,
@@ -1081,7 +1080,7 @@ impl Hub {
             found.extend(self.partners(name).into_iter().filter(has_site).map(|peer| Step::There { peer, exact: apart }));
         }
         // The runner may know more than the last look at it: it is asked before a visitor is turned away.
-        if here && self.runner.exists() && !found.iter().any(|step| matches!(step, Step::Here)) {
+        if here && self.runner.socket().exists() && !found.iter().any(|step| matches!(step, Step::Here)) {
             found.push(Step::Here);
         }
         found
@@ -1152,7 +1151,7 @@ impl Hub {
         self.app(name).writes.fetch_add(1, Ordering::Relaxed);
         self.tell(name);
         let folders = self.shared_folders(name);
-        if !folders.is_empty() && self.runner.exists() {
+        if !folders.is_empty() && self.runner.socket().exists() {
             self.files(name).after_write(self, name, &folders);
         }
     }
@@ -1343,9 +1342,8 @@ impl Hub {
             }
             if changed {
                 self.note_secrets(&name);
-                let link = Link::new(self.runner.clone());
                 for (version, _) in self.app(&name).state().versions {
-                    let _ = link.stop_within(&name, version, RUNNER_TIME);
+                    let _ = self.runner.stop_within(&name, version, RUNNER_TIME);
                 }
                 if let Some(shared) = sites.get(&name) {
                     shared.nudge();
@@ -1458,16 +1456,17 @@ impl Hub {
     /// Tells the runner which apps are paused: with other servers or alone, and for a site that is paused under another of its names too.
     fn pause_jobs(&self) {
         let Some(sites) = self.sites.upgrade() else { return };
-        let paused = sites.apps_without_jobs();
+        // The app of a copy of before is in the network that the copy is from.
+        let paused: Vec<(Network, String)> = sites.apps_without_jobs().into_iter().map(|(name, network)| (network.unwrap_or_else(|| self.runner.network().clone()), name)).collect();
         let told = lock(&self.paused_jobs).clone();
-        for name in told.keys().filter(|name| !paused.contains(name)) {
-            if Link::new(self.runner.clone()).pause_jobs(name, 0, RUNNER_TIME).is_ok() {
-                lock(&self.paused_jobs).remove(name);
+        for app in told.keys().filter(|app| !paused.contains(app)) {
+            if self.runner.about(app.0.clone()).pause_jobs(&app.1, 0, RUNNER_TIME).is_ok() {
+                lock(&self.paused_jobs).remove(app);
             }
         }
-        for name in paused {
-            if told.get(&name).is_none_or(|at| at.elapsed() >= Duration::from_secs(HOLD_EVERY)) && Link::new(self.runner.clone()).pause_jobs(&name, PAUSE_SECONDS, RUNNER_TIME).is_ok() {
-                lock(&self.paused_jobs).insert(name, Instant::now());
+        for app in paused {
+            if told.get(&app).is_none_or(|at| at.elapsed() >= Duration::from_secs(HOLD_EVERY)) && self.runner.about(app.0.clone()).pause_jobs(&app.1, PAUSE_SECONDS, RUNNER_TIME).is_ok() {
+                lock(&self.paused_jobs).insert(app, Instant::now());
             }
         }
     }
@@ -1487,7 +1486,7 @@ impl Hub {
             if !due {
                 continue;
             }
-            if Link::new(self.runner.clone()).hold_jobs(&name, if hold { HOLD_SECONDS } else { 0 }, RUNNER_TIME).is_ok() {
+            if self.runner.hold_jobs(&name, if hold { HOLD_SECONDS } else { 0 }, RUNNER_TIME).is_ok() {
                 lock(&self.jobs).insert(name, (hold, Instant::now()));
             }
         }
@@ -1650,7 +1649,7 @@ impl Hub {
 
     /// Keeps the files that every server has the same as on the others.
     pub fn look_at_files(self: &Arc<Hub>) {
-        let Some(sites) = self.sites.upgrade().filter(|_| self.runner.exists()) else { return };
+        let Some(sites) = self.sites.upgrade().filter(|_| self.runner.socket().exists()) else { return };
         for host in sites.hosts() {
             let folders = self.shared_folders(&host);
             // The app of another site may answer for this one.

@@ -25,6 +25,12 @@ pub const SITE: [u8; 16] = [0xa1; 16];
 /// The host that the files of the tests are for.
 pub const HOST: &str = "site.example.org";
 
+/// The way to a runner that listens on `socket`, for the network of the one folder of a test.
+#[cfg(feature = "server")]
+pub fn link(socket: impl Into<std::path::PathBuf>) -> azrun::bridge::Link {
+    azrun::bridge::Link::new(socket, crate::runner_says::network_of(&Store::new("/")))
+}
+
 /// The version of the program that the files of the tests are made for.
 pub const PROGRAM: &str = env!("CARGO_PKG_VERSION");
 

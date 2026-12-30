@@ -359,13 +359,13 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
         )?;
     }
     say(out, &format!("disk          {}", crate::deploykey::room::describe(proxy, limits)))?;
-    if let Some(walls) = crate::runner_says::Walls::ask(proxy.base_root()).line() {
+    if let Some(walls) = crate::runner_says::Walls::ask(proxy).line() {
         say(out, &format!("app walls     {walls}"))?;
     }
-    if let Some(cap) = crate::runner_says::MemoryCap::ask(proxy.base_root()).line() {
+    if let Some(cap) = crate::runner_says::MemoryCap::ask(proxy).line() {
         say(out, &format!("memory cap    {cap}"))?;
     }
-    match crate::runner_says::memory_of_runner(proxy.base_root()) {
+    match crate::runner_says::memory_of_runner(proxy) {
         RunnerMemory::Holds { held_mib, most_mib, more_processes } => {
             let more = match more_processes {
                 0 => String::new(),

@@ -16,14 +16,15 @@
 use std::{
     collections::BTreeMap,
     net::IpAddr,
-    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, OnceLock, RwLock, RwLockReadGuard, Weak,
     },
 };
 
-use crate::{http::HostSaid, kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, server::Shared, store::served::OldApp};
+use azrun::{bridge::Link, network::Network};
+
+use crate::{http::HostSaid, kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, runner_says, server::Shared, store::served::OldApp};
 
 /// The sites by host.
 pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;
@@ -33,7 +34,7 @@ pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;
 pub struct Sites {
     map: Arc<Table>,
     /// The socket of the app runner of this proxy: the same for all of its sites.
-    runner: Option<PathBuf>,
+    runner: Option<Link>,
     /// Proxy-wide memory accounting and LRU eviction pool.
     memory: Arc<MemoryPool>,
     /// The bodies of files that several sites share.
@@ -100,11 +101,12 @@ impl SitesOfNetwork {
         self.0.count_keys()
     }
 
-    /// The apps whose jobs on a clock wait: the ones of the sites that are paused, and the ones of copies of before that another server may run.
+    /// The apps whose jobs on a clock wait: the ones of the sites that are paused, and the ones of copies of before that another server may run. For the app of a
+    /// copy of before its network stands beside the name.
     #[must_use]
-    pub fn apps_without_jobs(&self) -> Vec<String> {
+    pub fn apps_without_jobs(&self) -> Vec<(String, Option<Network>)> {
         let waits = |shared: &Arc<Shared>, name: &str| shared.is_paused() || shared.of_before().is_some_and(|old| old.app(name) != OldApp::Runs { jobs: true });
-        self.0.read().values().filter_map(|shared| shared.app_name().filter(|name| waits(shared, name))).collect()
+        self.0.read().values().filter_map(|shared| shared.app_name().filter(|name| waits(shared, name)).map(|name| (name, shared.of_before().map(|old| runner_says::network_of(old.site()))))).collect()
     }
 
     /// Whether the app `name` is the one of a copy of before.
@@ -162,16 +164,16 @@ impl Sites {
         Sites::default()
     }
 
-    /// The sites of a proxy whose app runner listens on `socket`.
+    /// The sites of a proxy whose app runner is reached by `runner`.
     #[must_use]
-    pub fn with_runner(socket: PathBuf) -> Sites {
-        Sites { runner: Some(socket), ..Sites::default() }
+    pub fn with_runner(runner: Link) -> Sites {
+        Sites { runner: Some(runner), ..Sites::default() }
     }
 
-    /// The sites of a proxy with an explicit runner socket and shared memory pool.
+    /// The sites of a proxy with its app runner and a shared memory pool.
     #[must_use]
-    pub fn with_memory(socket: PathBuf, memory: Arc<MemoryPool>) -> Sites {
-        Sites { runner: Some(socket), memory, ..Sites::default() }
+    pub fn with_memory(runner: Link, memory: Arc<MemoryPool>) -> Sites {
+        Sites { runner: Some(runner), memory, ..Sites::default() }
     }
 
     /// Whether any site is paused.
@@ -229,10 +231,10 @@ impl Sites {
         self.turn.load(Ordering::Acquire)
     }
 
-    /// The socket of the app runner of this proxy, when it was told ([`Sites::with_runner`]).
+    /// The app runner of this proxy for the network that the server is in, when it was told ([`Sites::with_runner`]).
     #[must_use]
-    pub fn runner(&self) -> Option<&Path> {
-        self.runner.as_deref()
+    pub fn runner(&self) -> Option<&Link> {
+        self.runner.as_ref()
     }
 
     /// Which sites are offered with HTTP/2.

@@ -53,20 +53,65 @@ use crate::{
 
 /// What every instance of a runner shares.
 pub struct Context {
+    /// The folder of the runner, or the one of a network in it ([`Context::in_the_home`]).
     pub home: PathBuf,
     pub engine: Engine,
     pub limits: Limits,
     pub ports: Arc<PortPool>,
     /// The ports that the apps are called from.
-    pub callers: Callers,
+    pub callers: Arc<Callers>,
     /// The runtimes that are compiled for all sites.
-    pub compiled: Compiled,
+    pub compiled: Arc<Compiled>,
     /// The workers of every app of the runner, which share its memory.
-    pub crews: Crews,
+    pub crews: Arc<Crews>,
     /// The hard caps on the memory of the apps.
     pub caps: Arc<Caps>,
     /// The bodies of the visitors of all sites that lie on the disk.
     pub on_disk: Arc<OnDisk>,
+    /// The versions of all sites, for the limit on how many run at once.
+    pub versions: Arc<Census>,
+}
+
+impl Context {
+    /// The same machine for another network, whose files lie in `home`.
+    #[must_use]
+    pub fn in_the_home(&self, home: PathBuf) -> Context {
+        Context {
+            home,
+            engine: self.engine.clone(),
+            limits: self.limits.clone(),
+            ports: Arc::clone(&self.ports),
+            callers: Arc::clone(&self.callers),
+            compiled: Arc::clone(&self.compiled),
+            crews: Arc::clone(&self.crews),
+            caps: Arc::clone(&self.caps),
+            on_disk: Arc::clone(&self.on_disk),
+            versions: Arc::clone(&self.versions),
+        }
+    }
+}
+
+/// The versions that a runner has started and that are still there, of the sites of all networks.
+#[derive(Debug, Default)]
+pub struct Census(Mutex<Vec<Weak<Instance>>>);
+
+impl Census {
+    /// Starts one more version when fewer than `most` run. Until it stands in the list no other one starts, so two networks do not both take the last place.
+    ///
+    /// # Errors
+    ///
+    /// What `start` says, or what `full` makes of the number of versions that run.
+    pub fn start<E>(&self, most: usize, start: impl FnOnce() -> Result<Arc<Instance>, E>, full: impl FnOnce(usize) -> E) -> Result<Arc<Instance>, E> {
+        let mut all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.retain(|one| one.strong_count() > 0);
+        let running = all.iter().filter_map(Weak::upgrade).filter(|one| one.is_running()).count();
+        if running >= most {
+            return Err(full(running));
+        }
+        let started = start()?;
+        all.push(Arc::downgrade(&started));
+        Ok(started)
+    }
 }
 
 /// What every version of one site shares: its log, its gate and the memory of the site.
@@ -635,6 +680,12 @@ impl Instance {
             self.waits_for_rest.store(false, Ordering::SeqCst);
             self.restart(Wish::Broken(why.to_string()));
         }
+    }
+
+    /// Whether it has a process or gets one: such a version counts against the limits of the runner.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        matches!(self.state(), State::Starting | State::Unset | State::Ready)
     }
 
     /// Ends the process now (TERM, KILL after the grace) and stops the supervisor.
