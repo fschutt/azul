@@ -10,6 +10,11 @@
 //! | [`Out`] with [`Disk::Keep`], or [`OutOfSpace`] | the same, and it says who ordered it |
 //! | [`Out`] with [`Disk::EraseInADay`] | it writes down [`Out::entry`] and the time of its own clock, and looks again a day later |
 //! | [`Out`] with [`Disk::Erase`] | it deletes the files |
+//! | [`Out`] with [`What::Member`] or [`What::Account`] | it closes and keeps everything, and it says who ordered it |
+//! | [`Out`] with [`What::Suspended`] | the same, with every key: that can be taken back, so it asks again when it starts the next time |
+//!
+//! Files are deleted only by an order about this one device that says so. An administrator of one group or somebody of the helpdesk can lock people
+//! out, and the entries do not show whether that member was one of theirs. So nothing is ever deleted because of that.
 //!
 //! Example: somebody has broken into a server and says "you are out, delete everything" to each computer of a company. He has no entry that an
 //! administrator has signed, so every computer closes, keeps its files, and asks another server.
@@ -235,7 +240,8 @@ fn out_of_a_space(
 
 /// The team log as the check compares with it. `None`: this device has read nothing of it.
 fn own<'a>(log: &'a TeamLog, team: &'a TeamState) -> Option<OwnLog<'a>> {
-    log.place().map(|_| OwnLog { team, log })
+    let (_, signed) = log.place().zip(log.signed())?;
+    Some(OwnLog { team, log, signed })
 }
 
 /// Both heads, signed by the group a moment ago.
