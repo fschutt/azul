@@ -82,7 +82,7 @@ fn programs_are_compiled_one_after_the_other_unless_the_server_is_large() {
 
 /// The functions that both programs have, and the ones that only the program of the site has, because PHP cannot try the same.
 static OF_BOTH: [&str; 14] = ["echo", "leave", "seen", "loop", "eat", "eat_files", "connect", "hold", "prints", "throws", "refuses", "ends", "price", "hook"];
-static OF_THE_SITE: [&str; 8] = ["connect_to", "https", "panics", "asks", "raw", "goes_on", "reads", "writes"];
+static OF_THE_SITE: [&str; 9] = ["connect_to", "https", "panics", "asks", "raw", "goes_on", "reads", "lists", "writes"];
 /// Where the program of the site lies in its tree, and what the site calls it.
 static MODULE: &str = "_azl/server/functions.wasm";
 static CALLED: &str = "server/hostile.wasm";
@@ -636,14 +636,34 @@ fn engine_a_module_cannot_read_or_change_the_code_or_the_tree_of_another_site() 
     let secret = tree_of(&rig.dir, "other.test").join("secret.txt");
     let own_folder = rig.dir.path().join("home/sandbox/own");
     assert_eq!(std::fs::read_dir(&own_folder).unwrap().count(), 1, "the compiled program is there");
-    let others = [secret.display().to_string(), own_folder.display().to_string(), format!("/app/../../../../other.test/versions/1/tree/{}", "secret.txt"), "/app/../../..".to_string(), "/etc/passwd".to_string(), "/proc/self/maps".to_string()];
+    let others = [secret.display().to_string(), own_folder.display().to_string(), format!("/app/../../../../other.test/versions/1/tree/{}", "secret.txt"), "/etc/passwd".to_string(), "/proc/self/maps".to_string()];
     assert_eq!(rig.call("test.reads", &json!({ "paths": others })).unwrap(), json!({ "read": [] }));
     let own = format!("/app/{MODULE}");
     assert_eq!(rig.call("test.reads", &json!({ "paths": [own] })).unwrap(), json!({ "read": [own] }), "it does read what is its own");
-    let targets: Vec<String> = others.iter().cloned().chain([own, "/app/new".to_string()]).collect();
+    let targets: Vec<String> = others.iter().cloned().chain([own, "/app/new".to_string(), "/app/../../..".to_string()]).collect();
     assert_eq!(rig.call("test.writes", &json!({ "paths": targets })).unwrap(), json!({ "written": [] }));
     assert_eq!(rig.call("test.writes", &json!({ "paths": ["/tmp/x"] })).unwrap(), json!({ "written": ["/tmp/x"] }));
     assert_eq!(std::fs::read_to_string(&secret).unwrap(), "of the other site");
+}
+
+/// `/app/../../..` is a folder that can be read: the root that the sandbox has for itself. Every folder of the server above the tree has a file with a name that
+/// tells it, and none of them is seen.
+#[test]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
+fn engine_the_way_up_from_its_tree_ends_at_the_root_of_the_sandbox() {
+    let rig = Rig::started(Of::TheSite, limits(), |dir, set| {
+        for (at, folder) in set.tree.ancestors().take_while(|folder| folder.starts_with(dir.path())).enumerate() {
+            std::fs::write(folder.join(format!("of-the-server-{at}")), "x").unwrap();
+        }
+    });
+    let ways: Vec<String> = (0..12).map(|up| format!("/app{}", "/..".repeat(up))).chain(["/".to_string()]).collect();
+    let answer = rig.call("test.lists", &json!({ "paths": ways })).unwrap();
+    let lists: Vec<Vec<String>> = serde_json::from_value(answer["lists"].clone()).unwrap();
+    // It would see such a file: the one in its own tree is there.
+    assert!(lists[0].contains(&"of-the-server-0".to_string()), "{answer}");
+    let root = lists.last().unwrap();
+    assert!(root.contains(&"app".to_string()) && !root.iter().any(|name| name.starts_with("of-the-server")), "{answer}");
+    assert!(lists[1..].iter().all(|list| list == root), "{answer}");
 }
 
 #[test]
