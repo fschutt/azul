@@ -291,7 +291,8 @@ fn newest(fact: &SyncFact) -> Option<(SpaceId, Newest)> {
         | SyncFact::Restore(_, _)
         | SyncFact::Ends(_, _)
         | SyncFact::Restores(_)
-        | SyncFact::Signed(_) => None,
+        | SyncFact::Signed(_)
+        | SyncFact::OfTeam(_) => None,
     }
 }
 
