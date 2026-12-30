@@ -8,7 +8,7 @@ use azul_storage::{keyring::KeyringStore, meta::RestoreSource};
 
 use crate::{
     limits,
-    seams::Seams,
+    seams::{HostSettings, Seams},
     types::{SyncError, SyncErrorKind},
 };
 
@@ -34,8 +34,11 @@ pub(crate) fn keyring(seams: &Seams) -> Result<Arc<dyn KeyringStore>, SyncError>
     seams.keyring.clone().ok_or_else(|| {
         SyncError::new(
             SyncErrorKind::InvalidConfig,
-            "this computer has no keyring for the keys of an account; on a server, name a file for them with \
-             the variable AZLIN_KEY_FILE",
+            format!(
+                "this computer has no keyring for the keys of an account; on a server, name a file for them with \
+                 the variable {}",
+                HostSettings::KEY_FILE
+            ),
         )
     })
 }

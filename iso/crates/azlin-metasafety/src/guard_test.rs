@@ -1,0 +1,239 @@
+use super::*;
+use crate::applyloop::{go_on, Applier, RunEnd};
+use crate::dryrun::ScratchFault;
+use crate::skip::SkipFault;
+use crate::testing::{log_of, record, signed, start, trust, Disk, Ledger, Mood, NOW};
+
+fn hash(n: u64) -> EntryHash {
+    EntryHash::of(format!("entry {n}").as_bytes())
+}
+
+fn at(n: u64) -> LogIndex {
+    LogIndex::new(n)
+}
+
+fn guard_at(disk: &Disk, applied: u64) -> Guard<Disk, Disk> {
+    start(disk, at(applied), "1.0").expect("a start")
+}
+
+fn skip_of(n: u64) -> SignedSkip {
+    signed(&record(n, format!("entry {n}").as_bytes()))
+}
+
+#[test]
+fn the_decision_at_each_index() {
+    let disk = Disk::new();
+    let mut guard = guard_at(&disk, 49);
+    let taken = guard.take_skip(skip_of(51), &trust(), NOW);
+    assert_eq!(taken, Ok(Taken::Waits));
+
+    assert_eq!(
+        guard.before(at(50), hash(50)),
+        Ok(Step::Apply),
+        "it waits for 51"
+    );
+    guard.done().expect("done");
+    // another entry stands at 51 than the one that was signed
+    assert_eq!(guard.before(at(51), hash(99)), Ok(Step::Apply));
+    // the one that was signed; this server was never stuck and skips it all the same
+    assert_eq!(
+        guard.before(at(51), hash(51)),
+        Ok(Step::PassOver(PassOver {
+            index: at(51),
+            entry: hash(51)
+        }))
+    );
+    guard.done().expect("done");
+    assert_eq!(guard.applied(), at(51));
+    assert!(
+        disk.skips().is_empty(),
+        "a used skip does not wait any longer"
+    );
+    assert_eq!(
+        guard.take_skip(skip_of(51), &trust(), NOW),
+        Ok(Taken::BehindUs { applied: at(51) })
+    );
+    assert_eq!(
+        guard.before(at(53), hash(53)),
+        Err(GuardError::NotTheNext {
+            asked: at(53),
+            applied: at(51)
+        })
+    );
+}
+
+/// Without the note nobody would count a death, so the entry is not applied.
+#[test]
+fn the_detector_fails_closed() {
+    let disk = Disk::new();
+    let mut guard = guard_at(&disk, 0);
+    disk.set(Mood::Full);
+    let mut state = Ledger::default();
+    let end = go_on(&mut state, &mut guard, &log_of(3));
+    assert!(
+        matches!(end, RunEnd::Refused(GuardError::Note(_))),
+        "{end:?}"
+    );
+    assert_eq!(state.applied(), LogIndex::ZERO);
+
+    disk.set(Mood::Unreadable);
+    assert!(matches!(
+        start(&disk, LogIndex::ZERO, "1.0"),
+        Err(GuardError::Skip(SkipError::Store(_)))
+    ));
+}
+
+/// One write for each start, not one for each entry: a busy group has hundreds of entries in a second.
+#[test]
+fn only_the_first_entry_after_a_start_is_noted() {
+    let disk = Disk::new();
+    let mut guard = guard_at(&disk, 0);
+    let mut state = Ledger::default();
+    assert_eq!(
+        go_on(&mut state, &mut guard, &log_of(200)),
+        RunEnd::CaughtUp
+    );
+    assert_eq!(disk.writes(), 1);
+    assert_eq!(disk.note(), crate::crashloop::LastApply::Finished);
+}
+
+#[test]
+fn a_full_disk_is_not_the_fault_of_the_entry() {
+    let disk = Disk::new();
+    let mut guard = guard_at(&disk, 49);
+    let full = ApplyFailure::Store(ScratchFault("the disk is full".into()));
+    for _ in 0..10 {
+        assert_eq!(guard.before(at(50), hash(50)), Ok(Step::Apply));
+        assert_eq!(guard.failed(at(50), hash(50), &full), Ok(Start::Clean));
+        drop(guard);
+        guard = guard_at(&disk, 49); // and somebody restarts the server each time
+    }
+    let rule = ApplyFailure::Rule("no_such_row");
+    for _ in 0..2 {
+        assert_eq!(guard.before(at(50), hash(50)), Ok(Step::Apply));
+        assert!(matches!(
+            guard.failed(at(50), hash(50), &rule),
+            Ok(Start::Again { .. })
+        ));
+    }
+    let stuck = Stuck {
+        index: at(50),
+        entry: hash(50),
+    };
+    assert_eq!(
+        guard.failed(at(50), hash(50), &rule),
+        Ok(Start::Stuck(stuck))
+    );
+    assert_eq!(guard.before(at(50), hash(50)), Ok(Step::Stuck(stuck)));
+    assert_eq!(guard.stuck(), Some(stuck));
+}
+
+/// The operator hears "it waits" only when it lies on the disk. A restart right after the answer still knows it.
+#[test]
+fn the_loop_skips_durably() {
+    let disk = Disk::new();
+    let mut guard = guard_at(&disk, 49);
+    disk.set(Mood::Full);
+    assert_eq!(
+        guard.take_skip(skip_of(50), &trust(), NOW),
+        Err(GuardError::Skip(SkipError::Store(SkipFault(
+            "the disk is full".into()
+        ))))
+    );
+    assert_eq!(
+        guard.before(at(50), hash(50)).ok(),
+        None,
+        "and no note either"
+    );
+    disk.set(Mood::Works);
+    assert_eq!(
+        guard.before(at(50), hash(50)),
+        Ok(Step::Apply),
+        "it does not count"
+    );
+
+    assert_eq!(
+        guard.take_skip(skip_of(50), &trust(), NOW),
+        Ok(Taken::Waits)
+    );
+    assert_eq!(
+        guard.take_skip(skip_of(50), &trust(), NOW),
+        Ok(Taken::WaitedAlready)
+    );
+    drop(guard);
+    let mut guard = guard_at(&disk, 49);
+    assert!(matches!(
+        guard.before(at(50), hash(50)),
+        Ok(Step::PassOver(_))
+    ));
+}
+
+/// The power goes off between "passed over" in the state and the list on the disk. The next start finds a skip behind it and drops it.
+#[test]
+fn a_skip_that_was_used_does_not_stop_the_next_start() {
+    let disk = Disk::new();
+    let mut guard = guard_at(&disk, 49);
+    guard.take_skip(skip_of(50), &trust(), NOW).expect("taken");
+    drop(guard);
+    let mut guard = guard_at(&disk, 50);
+    assert_eq!(guard.before(at(51), hash(51)), Ok(Step::Apply));
+}
+
+/// Whoever can write on the disk of one server cannot make it pass over an entry.
+#[test]
+fn a_skip_on_the_disk_without_a_signature_stops_the_start() {
+    let disk = Disk::new();
+    let mut forged = skip_of(50);
+    forged.record = record(51, b"entry 51").to_bytes();
+    disk.put_skips(vec![Waiting {
+        signed: forged,
+        taken: NOW,
+    }]);
+    assert!(matches!(
+        start(&disk, at(49), "1.0"),
+        Err(GuardError::Skip(SkipError::Signature(_)))
+    ));
+}
+
+#[test]
+fn two_skips_for_one_number_are_refused() {
+    let disk = Disk::new();
+    let mut guard = guard_at(&disk, 49);
+    guard.take_skip(skip_of(50), &trust(), NOW).expect("taken");
+    let other = signed(&record(50, b"another entry"));
+    assert_eq!(
+        guard.take_skip(other, &trust(), NOW),
+        Err(GuardError::Skip(SkipError::AnotherForThisIndex(at(50))))
+    );
+}
+
+#[test]
+fn limits() {
+    let disk = Disk::new();
+    let mut guard = guard_at(&disk, 0);
+    for n in 1..=MAX_SKIPS as u64 {
+        assert_eq!(guard.take_skip(skip_of(n), &trust(), NOW), Ok(Taken::Waits));
+    }
+    assert_eq!(
+        guard.take_skip(skip_of(99), &trust(), NOW),
+        Err(GuardError::Skip(SkipError::TooMany))
+    );
+    assert_eq!(crate::crashloop::STOPS_BEFORE_GIVING_UP, 3);
+    assert_eq!(MAX_SKIPS, 16);
+}
+
+/// The stuck server gets the state of another one, and goes on behind it.
+#[test]
+fn a_snapshot_past_the_entry_frees_a_stuck_server() {
+    let disk = Disk::new();
+    let mut guard = guard_at(&disk, 49);
+    for _ in 0..3 {
+        guard
+            .failed(at(50), hash(50), &ApplyFailure::Rule("no_such_row"))
+            .expect("counted");
+    }
+    assert!(guard.stuck().is_some());
+    guard.snapshot(at(80)).expect("a snapshot");
+    assert_eq!(guard.stuck(), None);
+    assert_eq!(guard.before(at(81), hash(81)), Ok(Step::Apply));
+}

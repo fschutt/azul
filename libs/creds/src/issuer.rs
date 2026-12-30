@@ -18,8 +18,9 @@
 use azlin_keys::{Entropy, Span};
 use azlin_regbase::{
     document_verifier, AccountId, AccountRole, AnchorSet, CredentialNonce, DeviceId, KeyEpoch,
-    LeaderTime, MemberId, PolicyEpoch, UserGroupId,
+    LeaderTime, MemberId, Place, PolicyEpoch, SignerId, UserGroupId,
 };
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 
 use crate::assertion::{verify_chain_with as verify_assertion_chain, Assertion};
 use crate::cert::Certificate;
@@ -33,6 +34,18 @@ use crate::verify::{check_lifetime, crossing, VerifierNow, VerifyRules};
 
 /// The bytes of every id of the probe: a value no registry hands out (the probe never leaves the issuer).
 const PROBE_ID: [u8; 16] = [0xA7; 16];
+
+/// The bytes of every hash of the probe.
+const PROBE_HASH: [u8; 48] = [0xA7; 48];
+
+/// The place that the probe names: an entry of no team log.
+fn probe_place() -> Place {
+    Place {
+        seq: ChainSeq::MIN,
+        hash: Hash48::from_bytes(PROBE_HASH),
+        restores: RestoreEpoch::ZERO,
+    }
+}
 
 impl From<SignFailure> for IssueError {
     fn from(f: SignFailure) -> IssueError {
@@ -134,6 +147,7 @@ impl<'a> CredentialIssuer<'a> {
             sso: None,
             holder: Holder::WhoeverHasIt,
             hardware: None,
+            place: probe_place(),
         };
         let credential = self
             .issue(grant, ent)
@@ -278,6 +292,8 @@ impl<'a> AssertionIssuer<'a> {
             groups: Vec::new(),
             issued: now,
             expires,
+            holder: SignerId::from_bytes(PROBE_HASH),
+            place: probe_place(),
         };
         let assertion = self
             .issue(claims, ent)

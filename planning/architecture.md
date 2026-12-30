@@ -1062,8 +1062,8 @@ Every default is an estimate (est.). There are eleven limits, each with its own 
   - It is the node's own budget, set in `node_config` like the limits but not one of them: `hello` does not return it,
     because no client can act on it.
 
-**Signed structures**, each with its own domain string[^domain-string]: `azlin-entitlement-v2`, `azlin-team-log-v1`,
-`azlin-space-chain-v1`, `azlin-sso-attest-v1`, `azlin-member-assert-v1`, `azlin-audit-seg-v1`, `azlin-credential-v2`,
+**Signed structures**, each with its own domain string[^domain-string]: `azlin-entitlement-v3`, `azlin-team-log-v1`,
+`azlin-space-chain-v2`, `azlin-sso-attest-v1`, `azlin-member-assert-v2`, `azlin-audit-seg-v1`, `azlin-credential-v3`,
 `azlin-credential-cert-v1` (the identity key's certificate of a credential key, 2.4), `azlin-key-probe-v1` (2.4),
 plus the map, delegation and seed-list formats. `azlin-contract` goes to contract 4 with all of them as CBOR schemas
 and golden fixtures[^golden-fixtures].
@@ -4632,8 +4632,8 @@ share the same code.
 - **Which adapters each service uses, and who runs it**:
   - **Meet service** runs on both adapters (`worker` with D1, and `native`). Azlin runs it publicly at `meet.azlin.io`; the
     customer runs it in org mode.
-  - **Mail ingress**[^mail-ingress] runs on `worker` (Email Routing[^email-routing]) and, as `azlin-deliver` next to
-    Stalwart[^stalwart], on `native`. The customer runs it.
+  - **Mail ingress**[^mail-ingress] runs only on `native`, as `azlin-deliver` next to Stalwart[^stalwart]. The customer
+    runs it.
   - **Mail sending relay**[^sending-relay] runs on `worker` (Cloudflare Email Service, the default) and, on `native`, as
     Stalwart submission or a typed SMTP[^smtp] relay provider. The customer runs it.
   - **Short-link service** (8.7) runs on both adapters. The customer runs it.
@@ -4669,12 +4669,9 @@ files. It is a front end only, like the desktop app. The user signs in to their 
 storage, and their own sending relay[^sending-relay] and ingress[^mail-ingress]) by the QR scan of 6.11. The bridge that
 this page needs for UDP[^udp] runs on the customer's server, never on Azlin's. Azlin runs no mail.
 
-**Inbound: two ingress types the customer owns**, each a typed provider:
-- **`cloudflare_email_worker`** (preferred):
-  - The customer has a Cloudflare[^cloudflare] account with the domain's DNS[^dns], so no server needs to be bought.
-  - Email Routing[^email-routing] receives the SMTP mail. The mail Worker[^cloudflare-worker] (Rust, `#[event(email)]`)
-    seals each message to the mailbox's request key (AZD2).
-- **`stalwart`** (an option at launch):
+**Inbound: one ingress type, which the customer owns**, as a typed provider. One way in means one format to keep safe,
+and no token of another company on a person's computer:
+- **`stalwart`**:
   - The customer has one or two servers, for example Fly.io[^fly-io] machines or virtual machines
     (VMs)[^virtual-machine], with a public IPv4 address and port 25[^port-25] open, and SSH[^ssh] or API access.
   - What runs is upstream Stalwart Community[^stalwart] (AGPL-3.0[^agpl], unmodified) as the MX[^mx-record], plus
@@ -4684,8 +4681,7 @@ this page needs for UDP[^udp] runs on the customer's server, never on Azlin's. A
 **The two-key design.** The ingress holds only the mailbox's **public** request key (the existing AZD1 "drop key":
 X25519[^x25519] + HKDF[^hkdf] + AES-256-GCM[^aes-256-gcm] through Web Crypto[^web-crypto]). The ingress can encrypt but
 never decrypt, and only the mailbox's devices hold the private half.
-- So the sealed message is safe wherever it waits: in storage, in the user's Cloudflare storage (KV[^workers-kv],
-  R2[^r2], D1[^cloudflare-d1]) or in a queue. The Worker holds no storage credential beyond the upload-only request.
+- So the sealed message is safe wherever it waits. The ingress holds no storage credential beyond the upload-only request.
 - **Who may drop mail into a mailbox**: only the customer's own ingress, proven by two things the node checks, so a
   third party cannot fill someone's storage:
   - **A secret that only the ingress and the storage know**: the mailbox's request id (~128 random bits), created by
@@ -4695,26 +4691,18 @@ never decrypt, and only the mailbox's devices hold the private half.
     request id alone is useless, and so is the key alone.
   - Revoking either one (rotating[^key-rotation] the request, or replacing the key) cuts the ingress off at once. Quotas, caps and
     `max_bytes` per request limit the damage from a compromised ingress.
-  - **IP allow-lists are not the authentication.** A Cloudflare Worker's egress[^egress] addresses are shared by every
-    Cloudflare customer. At most, a node may use a list of the ingress host's addresses as an extra filter, where the
-    ingress runs on a fixed IP (a VM). Such a list is stored as operator-visible infrastructure, never as a customer's
-    address.
-- **Transport: the ingress itself speaks UDP.** Every ingress writes its signed drops straight to the storage nodes over
-  QUIC[^quic], with no hop in between. The design assumes that UDP is available where the ingress runs:
-  - The Worker type runs where UDP works: Wasmer Edge[^wasmer-edge] with WASIX[^wasix], or Cloudflare once Workers get
-    outbound UDP.
-  - The server type is Stalwart on a Fly.io machine or any VM, with Azlin's add-on next to it (below).
-  - (open question: which platform carries the Worker type?)
-- **When storage cannot take a message**, the sender must retry and must never get a bounce[^bounce]. In an Email Worker,
-  `setReject` is a permanent rejection, so the Worker never calls it for a storage failure. On a storage failure the
-  Worker either throws an error, which should become a temporary failure (open question: to be checked; a recurring test
-  sends mail through the Worker with storage switched off and confirms that the sender retries), or buffers the sealed
-  drop in the customer's own R2 or Queues[^cloudflare-queues] (the "sealed hop" of the platform question above).
+  - **IP allow-lists are not the authentication.** At most, a node may use a list of the ingress host's addresses as an
+    extra filter, where the ingress runs on a fixed IP. Such a list is stored as operator-visible infrastructure, never as
+    a customer's address.
+- **Transport: the ingress itself speaks UDP.** It writes its signed drops straight to the storage nodes over
+  QUIC[^quic], with no hop in between. So Stalwart runs on a Fly.io machine or any VM from which UDP can go out, with
+  Azlin's add-on next to it (below).
+- **When storage cannot take a message**, the sender must retry and must never get a bounce[^bounce]: the add-on lets
+  Stalwart answer with a temporary failure (below).
 
 **`azlin-deliver`, the Stalwart add-on.** It is a small Rust program from Azlin that runs next to Stalwart and connects
 Stalwart to storage over UDP. Stalwart receives the mail; `azlin-deliver` encrypts it and writes it into the mailbox. It
-is a separate process, so Stalwart stays unmodified and Azlin's code stays outside Stalwart's AGPL licence. It shares its
-Rust core (routing, sealing, signing and the QUIC client) with the mail Worker.
+is a separate process, so Stalwart stays unmodified and Azlin's code stays outside Stalwart's AGPL licence.
 - **Default path: Stalwart's MTA[^mta] hook at the DATA stage**[^smtp-data-stage] (HTTP and JSON).
   - It seals the message in RAM to the mailbox's request key and writes the drop through the request, directly over
     UDP.
@@ -4730,9 +4718,8 @@ Rust core (routing, sealing, signing and the QUIC client) with the mail Worker.
 - Stalwart's SPF[^spf], DKIM[^dkim], DMARC[^dmarc] and ARC[^arc] results and its spam verdict become headers inside the
   drop. AzMail's local model files the message into Inbox or Spam (exists). In this mode Stalwart keeps no mailbox.
 
-**Routing**: each ingress has one store, holding the aliases, shared mailboxes, lists and per-mailbox request ids. For
-the Worker, the store is its own table on the user's account, behind one catch-all rule, because Email Routing allows
-only 200 rules per domain. For Stalwart, the store is its configuration.
+**Routing**: each ingress has one store, holding the aliases, shared mailboxes, lists and per-mailbox request ids. It is
+Stalwart's configuration.
 - Shared mailboxes (`support@`) are mail spaces granted to a group.
 - Lists (`team@`) deliver into one group-granted space.
 - After setup, AzWorkspace edits the routing through the ingress's admin API, authenticated by an admin's member
@@ -6094,9 +6081,8 @@ Vault[^vault]. It is never a Worker: a Worker secret is readable by anyone who c
   token hashes** are held by the identity service. They rotate by key rollover, on a schedule, and when an admin leaves.
 - The **Lightweight Directory Access Protocol (LDAP)[^ldap] and Google credentials** are held by the company's sync
   agent. They rotate on the company's schedule.
-- The **ingress requests** are held by the mail Worker[^cloudflare-worker] or `azlin-deliver`. They rotate on expiry and
-  at the mailbox owner's offboarding.
-- The **Cloudflare[^cloudflare] API token** is account-owned (8.3), scoped (DNS, Email Routing, Workers), kept in each
+- The **ingress requests** are held by `azlin-deliver`. They rotate on expiry and at the mailbox owner's offboarding.
+- The **Cloudflare[^cloudflare] API token** is account-owned (8.3), scoped (DNS, Workers), kept in each
   admin device's keychain[^keychain], long-lived and revocable. It rotates when an admin leaves.
 - The **map, release and payments keys** are held in the operator Keychain; the payments service, with 2-of-3 shares
   (2.4). They rotate by ceremonies.
@@ -6184,8 +6170,8 @@ step 1. The steps that need keys wait for the key agent or an admin device.
 - **AzWorkspace** is the free app for users: a graphical user interface (GUI) for non-technical people, used for setup
   and as the team's admin console. It pulls Azlin's released Workers[^cloudflare-worker] from Azlin's GitHub and
   deploys them onto the user's account.
-- **The cheapest self-owned mail** for a non-technical user combines a domain at cost from Cloudflare, Cloudflare's
-  Email Routing[^email-routing] with Azlin's Worker, and storage at Azlin. Azlin earns only on storage.
+- **Mail on a domain of one's own** needs the domain, a small server for Stalwart[^stalwart] and storage at Azlin. Azlin
+  earns only on storage.
 - The sending relay (Cloudflare's Email Service) needs Workers Paid ($5/mo on the user's bill). A business sends
   through Stalwart[^stalwart] or a typed Simple Mail Transfer Protocol (SMTP)[^smtp] relay provider instead (6.3).
 - **AzCtl** is the operator app (1.1).
@@ -6237,7 +6223,6 @@ flowchart TB
   S2A --> S3["scoped API token, kept in the keychain"]
   S2B --> S3
   S3 --> S4{"How should mail arrive?"}
-  S4 -- "Cloudflare Worker, recommended" --> S5
   S4 -- "a server of yours" --> S5
   S4 -- "none: AzMail only" --> S5
   S5["DNS written for that choice"] --> S6{"Storage"}
@@ -6247,7 +6232,7 @@ flowchart TB
   S6B --> SM
   SM -- "public, default" --> SMA["meet.azlin.io"]
   SM -- "your own" --> SMB["meet.your-domain with access rules"]
-  SMA --> S7["Install: mail Worker or Stalwart, sending relay, meet if chosen, mailbox requests, identity service if SSO"]
+  SMA --> S7["Install: Stalwart, sending relay, meet if chosen, mailbox requests, identity service if SSO"]
   SMB --> S7
   S7 --> S8["People and policies: invite, groups, roles; SSO; key agent"]
   S8 --> S9["Check: a test mail is filed, a room opens, a file syncs"]
@@ -6261,14 +6246,13 @@ flowchart TB
    change); otherwise the server path for mail applies. A domain registered at Cloudflare must use Cloudflare's
    nameservers and cannot move to another registrar within 60 days of registration; the app says so before buying.
 3. **API access**: AzWorkspace needs an application programming interface (API) token[^api-token] scoped to DNS edit
-   on the zone, Email Routing[^email-routing] and Workers[^cloudflare-worker] scripts. AzWorkspace opens Cloudflare's
+   on the zone and Workers[^cloudflare-worker] scripts. AzWorkspace opens Cloudflare's
    token-template URL prefilled with these scopes, and the user confirms. The token is account-owned, so it outlives
    the person who made it (open question: confirm the flow for getting the token). The token is kept in the
    operating-system (OS) keychain[^keychain] of each admin device, is revocable, and is never sent to Azlin. Setup
    also adds a second super administrator to the Cloudflare account.
-4. **"How should your mail arrive?"** The options are: a Cloudflare Worker (recommended, and preselected when the
-   domain is on Cloudflare); a server of the user's over Secure Shell (SSH)[^ssh] or a new virtual machine
-   (VM)[^virtual-machine] (Stalwart[^stalwart], at launch); or none.
+4. **"How should your mail arrive?"** The options are: a server of the user's over Secure Shell (SSH)[^ssh] or a new
+   virtual machine (VM)[^virtual-machine], both with Stalwart[^stalwart]; or none.
 5. **DNS** records are written for that choice: mail exchanger (MX)[^mx-record], Sender Policy Framework (SPF)[^spf],
    DomainKeys Identified Mail (DKIM)[^dkim] (the sending relay's[^sending-relay]), Domain-based Message
    Authentication, Reporting and Conformance (DMARC)[^dmarc], Mail Transfer Agent Strict Transport Security
@@ -6278,7 +6262,7 @@ flowchart TB
 7. **Meetings**: the default is the public service at `meet.azlin.io`. The alternative is the meet service in org mode
    at `meet.<domain>`, which runs as a Worker with D1[^cloudflare-d1] or on a server. The install asks who may create
    meetings, who may join by default, and how guests are admitted.
-8. **Install**: AzWorkspace installs the mail Worker or the Stalwart path, the sending relay, the meet service if
+8. **Install**: AzWorkspace installs Stalwart with `azlin-deliver`, the sending relay, the meet service if
    chosen, the mailbox requests, the identity service if the company has an identity provider (IdP)[^idp], the
    routing, and the `_azlin` record.
 9. **People and policies**: the admin invites people (by link, or by mail from the admin's AzMail) and sets up groups
@@ -6323,8 +6307,8 @@ flowchart TB
   and synced to every admin device. Secrets never go there.
 
 **Workers on the user's account**:
-- **Which Workers**: the mail Worker (ingress[^mail-ingress] and sending relay), the meet service in org mode, and the
-  identity service.
+- **Which Workers**: the sending relay, the meet service in org mode, and the identity service. Incoming mail never goes
+  through a Worker.
 - **Where they come from**: Azlin's GitHub releases, which are signed in Azlin's release chain, activated by the phone
   approval (2.19) and listed in the transparency log[^transparency-log] (2.20). AzWorkspace verifies the signature,
   the activation and the log's inclusion proof[^inclusion-proof], and deploys through Cloudflare's API. It reuses
@@ -6332,8 +6316,8 @@ flowchart TB
   on the user's computer.
 - **Updates**: AzWorkspace offers an update at each release, and applies it automatically if the user has opted in.
   Cloudflare keeps the previous version, so a rollback is one step.
-- **Limits**: AzWorkspace checks the plan's limits (CPU per invocation, subrequests[^subrequest], Email Routing's
-  message size, daily requests) and shows them before install (values to confirm against current documentation).
+- **Limits**: AzWorkspace checks the plan's limits (CPU per invocation, subrequests[^subrequest],
+  daily requests) and shows them before install (values to confirm against current documentation).
 
 **If the Cloudflare account is locked** (billing, an abuse report, a lost second factor), the domain, DNS, mail in and
 out, SSO and org-mode meet stop together. So AzWorkspace keeps the zone and the mail routing exported in the admin
@@ -6481,7 +6465,7 @@ flow.
   the azworker deploy for Azlin's own storage infrastructure), the load balancer[^load-balancer], the Automatic
   Certificate Management Environment (ACME)[^acme] challenge zone, and the "platform" exemption for Cloudflare in the
   provider rules.
-  - Cloudflare stays where the apps need it: users' Workers, Email Routing, Azlin's public meet.
+  - Cloudflare stays where the apps need it: users' Workers, Azlin's public meet.
   - The wasm32 builds[^webassembly] of shared crates[^crate] stay.
 - The second Domain Name System (DNS)[^dns] provider goes away; it exists only as a Cloudflare fallback. One fallback
   name stays.
@@ -6505,8 +6489,6 @@ these questions:
 - **O10**: what a compliance lock means for an unpaid account (5.8).
 - **O12**: the directory service that "Share by handle" waits for (5.12).
 - **O14**: an optional always-on sender on the key agent's host (7.10).
-- **O15**: a check, with a recurring test: that an Email Worker's exception becomes a temporary failure for the sender
-  (6.3).
 - **O17**: whether QUIC between nodes replaces WireGuard (3.6, unit S35 in 11.1).
 - **O18**: whether the native apps may fall back to the bridge of `drive.azlin.io` on a network that blocks UDP (3.7).
 - **O19**: a join through a running node over `azlin/1`: not built, and kept as a fallback in case pasting `node.json`
@@ -6898,8 +6880,6 @@ where the server decides, what must hold and how it is tested:
   every platform, Windows included, and a failing scenario blocks the release.
 - Phones get background pushes only when the platform allows (5.13): files on a phone sync when the app opens;
   messages and mail are not affected.
-- The recommended mail path (Cloudflare Email Routing and Azlin's Worker[^cloudflare-worker]) can write to storage only
-  once the Worker can send UDP, or through a sealed hop (open question: which platform carries the Worker type).
 - A leaked join code lets someone ask to join; without the operator's approval the server gets nothing.
 - The voters hold the credential key; Raft is not Byzantine-tolerant[^byzantine].
 - Threshold escrow and group keys are new cryptography: they need test vectors[^test-vector] and an external review
@@ -7350,10 +7330,6 @@ this design.
 
 [^cloudflare-d1]: D1 is Cloudflare's database service for Workers. It is managed by Cloudflare and uses SQL.
 
-[^cloudflare-queues]: Cloudflare Queues is a message queue service on Cloudflare: one program puts messages into a queue
-    and another program takes them out later, so that messages wait safely until they are handled. Here: a Worker may
-    buffer a sealed drop in the customer's own R2 or Queues (6.3).
-
 [^cloudflare-worker]: A Cloudflare Worker is a small program that runs on Cloudflare's servers and reacts to web
     requests or to other events, such as an incoming email, so that its owner does not need to run a server.
 
@@ -7616,13 +7592,6 @@ this design.
 [^efi-system-partition]: The EFI system partition is the small partition on a disk from which a computer with UEFI
     firmware loads its boot loader. Other programs can keep small files on it too. Here: a node can read `node.json`
     from the boot disk's EFI partition (2.2).
-
-[^egress]: Egress means outgoing traffic. The egress addresses of a service are the network addresses from which its
-    outgoing connections appear to come to the outside world. Here: a Cloudflare Worker's egress addresses are shared by
-    every Cloudflare customer (6.3).
-
-[^email-routing]: Cloudflare Email Routing is a Cloudflare feature that receives the incoming email of a domain and
-    hands each message on according to rules, for example to a Worker.
 
 [^embedded-replica]: A libSQL embedded replica is a local copy of a remote libSQL database: an application keeps the
     copy in a file next to it and syncs it by pulling changes from the remote primary. Here: the standby machine
@@ -8604,9 +8573,6 @@ this design.
 [^quorum]: A quorum is the minimum number of approvals or participants that must agree before an action counts. Systems
     use a quorum so that no single person or device can make a sensitive change alone. Here: the policy field
     `admin_quorum` sets how many admins must sign certain changes.
-
-[^r2]: R2 is Cloudflare's object storage service: it stores files and other objects, and it is reached through an
-    interface similar to Amazon S3. Here: a sealed drop may wait in the customer's own R2 (6.3).
 
 [^raft]: Raft is a consensus algorithm that lets several servers keep an identical, ordered log of changes even when
     some servers fail or the network splits. One server is the leader and accepts changes; a change counts once a

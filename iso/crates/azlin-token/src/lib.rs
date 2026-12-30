@@ -61,6 +61,7 @@ pub mod recovery;
 pub mod renew;
 pub mod shares;
 pub mod tax;
+pub mod tax_settings;
 pub mod tiers;
 pub mod upkeep;
 
@@ -645,11 +646,11 @@ pub struct Config {
     /// drive's bucket as unpaid.
     #[serde(default)]
     pub drive_mac_required: bool,
-    /// Nothing is given for a row about money that does not carry this server's seal ([`money_seal`]), held here for the
-    /// reason `drive_mac_required` is: the Worker var `MONEY_SEAL_REQUIRED`, read as strictly, or this field of `token.json`.
-    /// Off, such a row counts and the log names it.
-    #[serde(default)]
-    pub money_seal_required: bool,
+    /// A row about money without this server's seal ([`money_seal`]) counts. Only this crate's own tests can say so, for
+    /// rows that they write by hand: no setting and no file of a server reaches it.
+    #[cfg(test)]
+    #[serde(skip)]
+    pub unsealed_rows_count: bool,
     /// Blind-RSA issuer keys per tier: PEM private keys (one per tier and year, D37).
     #[serde(default, serialize_with = "azlin_proto::secret::exposed")]
     pub issuer_keys: BTreeMap<String, azlin_proto::Secret<String>>,
@@ -823,7 +824,7 @@ impl Config {
     ///
     /// # Errors
     /// A setting the server cannot start with: `TOKEN_MASTER` missing or not a master list, `ISSUER_KEYS` that is not the JSON
-    /// of `azctl token keys`, `DRIVE_MAC_REQUIRED` or `MONEY_SEAL_REQUIRED` absent or none of `0`, `false`, `1`, `true`.
+    /// of `azctl token keys`, `DRIVE_MAC_REQUIRED` absent or none of `0`, `false`, `1`, `true`.
     pub fn from_settings(get: &dyn Fn(&str) -> Option<String>) -> Result<Config, String> {
         let masters_text = get("TOKEN_MASTER").ok_or("TOKEN_MASTER missing")?;
         // every generation it was given; it mints with the newest one master_generations lists (§4.9)
@@ -866,10 +867,8 @@ impl Config {
                 DRIVE_MAC_REQUIRED_VAR,
                 get(DRIVE_MAC_REQUIRED_VAR).as_deref(),
             )?,
-            money_seal_required: money_switch(
-                money_seal::MONEY_SEAL_REQUIRED_VAR,
-                get(money_seal::MONEY_SEAL_REQUIRED_VAR).as_deref(),
-            )?,
+            #[cfg(test)]
+            unsealed_rows_count: false,
             issuer_keys,
             base_url: get("BASE_URL").unwrap_or_default(),
             state_dir: None,
@@ -1016,7 +1015,8 @@ impl Config {
                     dev,
                     long_lived,
                     drive_mac_required: false,
-                    money_seal_required: false,
+                    #[cfg(test)]
+                    unsealed_rows_count: false,
                     issuer_keys: BTreeMap::new(),
                     base_url: String::new(),
                     state_dir: None,
@@ -1982,6 +1982,37 @@ impl<H: HttpPost> Service<H> {
         self.signers(now).await
     }
 
+    /// Whose seal the tax settings must carry ([`tax_settings`]).
+    pub(crate) async fn tax_trust(&self, now: i64) -> Result<tax_settings::Trust, Response> {
+        #[cfg(test)]
+        if self.unsealed_rows_count() {
+            return Ok(tax_settings::Trust::Anything);
+        }
+        let masters = self.verifying_masters(now).await?;
+        Ok(tax_settings::Trust::Masters(masters))
+    }
+
+    /// A development server sells at once: it seals an empty set of tax settings when nobody has set any. A server that
+    /// is no development server never does; there the operator says what is sold where.
+    pub async fn dev_tax_settings(&self, now: i64) -> Result<(), Response> {
+        if !self.config().dev {
+            return Ok(());
+        }
+        let trust = self.tax_trust(now).await?;
+        let there = tax_settings::read(&self.dbs.biz, &trust)
+            .await
+            .map_err(db_err)?;
+        match there {
+            tax_settings::Reading::Known(_) | tax_settings::Reading::NotOurs => Ok(()),
+            tax_settings::Reading::NotThere => {
+                let day = azlin_tax::Day::from_unix(now);
+                let master = self.current_master().await?;
+                let tx = tax_settings::Settings::default().replace(&master, day);
+                self.dbs.biz.commit(&tx).await.map(|_| ()).map_err(tx_err)
+            }
+        }
+    }
+
     pub fn config(&self) -> Config {
         self.cfg.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -1995,12 +2026,13 @@ impl<H: HttpPost> Service<H> {
             .drive_mac_required
     }
 
-    /// [`Config::money_seal_required`].
-    pub fn money_seal_required(&self) -> bool {
+    /// [`Config::unsealed_rows_count`].
+    #[cfg(test)]
+    pub(crate) fn unsealed_rows_count(&self) -> bool {
         self.cfg
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .money_seal_required
+            .unsealed_rows_count
     }
 
     /// The master to mint with now: [`pick_master`] over `master_generations` (§4.9). A database
@@ -2140,8 +2172,13 @@ impl<H: HttpPost> Service<H> {
         }
         // PRICES §26: the payment events into the journal, at most a tick behind; a run that
         // fails, or events that stay behind, reach the watcher (REVIEW28 T2-4)
-        for what in tax::tick(&self.dbs.biz, now).await {
-            fail(what);
+        match self.tax_trust(now).await {
+            Ok(trust) => {
+                for what in tax::tick(&self.dbs.biz, &trust, now).await {
+                    fail(what);
+                }
+            }
+            Err(e) => fail(format!("the tax journal: {}", error_code(&e))),
         }
         // the money states that raise no page of their own (MONEY2-5); the rows a page counted are
         // noted as paged only once its event is written, below (MONEY3-8)
@@ -2403,7 +2440,11 @@ impl<H: HttpPost> Service<H> {
             ("GET", ["v1", "pay", id]) => Ok(payments::pay_page(self.config().dev, id)),
             ("GET", ["return", page]) => Ok(providers::routes::return_page(page)),
             // the pay site's pages (pay.azlin.io, this server's second origin)
-            ("GET", ["fields", "stripe", "v1"]) => Ok(providers::routes::stripe_fields_page()),
+            ("GET", ["fields", "stripe", "v1"]) => {
+                let stripe = self.providers.get("stripe");
+                let account = stripe.and_then(|p| p.keys.public.as_deref());
+                Ok(providers::routes::stripe_fields_page(account))
+            }
             ("GET", ["fields", "stripe", "v1.js"]) => Ok(providers::routes::stripe_fields_script()),
             ("GET", ["_bridge", _]) => Ok(providers::routes::bridge_answer()),
             // the dev provider's route, then one per provider adapter
@@ -3418,7 +3459,7 @@ mod tests {
             dev,
             long_lived: false,
             drive_mac_required: false,
-            money_seal_required: false,
+            unsealed_rows_count: true,
             issuer_keys: BTreeMap::new(),
             base_url: "http://127.0.0.1:8081".into(),
             state_dir: None,
@@ -3580,7 +3621,7 @@ mod tests {
             dev: true,
             long_lived: false,
             drive_mac_required: false,
-            money_seal_required: false,
+            unsealed_rows_count: true,
             issuer_keys: BTreeMap::new(),
             base_url: "https://token-trial.azlin.io".into(),
             state_dir: None,
@@ -3608,7 +3649,7 @@ mod tests {
             dev: false,
             long_lived: false,
             drive_mac_required: false,
-            money_seal_required: false,
+            unsealed_rows_count: true,
             issuer_keys: BTreeMap::from([("100GB/2026".to_string(), "pem".into())]),
             base_url: "https://token.azlin.io".into(),
             state_dir: None,
@@ -3646,7 +3687,7 @@ mod tests {
             dev: true,
             long_lived: false,
             drive_mac_required: false,
-            money_seal_required: false,
+            unsealed_rows_count: true,
             issuer_keys: BTreeMap::new(),
             base_url: String::new(),
             state_dir: None,

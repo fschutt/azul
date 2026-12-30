@@ -31,7 +31,12 @@ async fn send(length: u64, pieces: Vec<Result<Bytes, NodeError>>) -> (Got, Resul
         says: NodeSays::Alive,
     };
     let mut got = Got::default();
-    let said = tell(&bed.desk, Reply::object(answer, object), &mut got).await;
+    let said = tell(
+        &Free::new(Arc::clone(&bed.desk)),
+        Reply::object(answer, object),
+        &mut got,
+    )
+    .await;
     assert_eq!(bed.desk.around().turns, 8, "a place was not given back");
     (got, said)
 }

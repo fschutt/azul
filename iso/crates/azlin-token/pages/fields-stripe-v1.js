@@ -1,5 +1,8 @@
 // The card fields of the app's payment popover: Stripe's Payment Element on a Checkout Session
-// (ui_mode elements). The inputs come in the fragment (pk, cs, locale, look), never to a server.
+// (ui_mode elements). The session, the language and the look come in the fragment (cs, locale, look), never to a server.
+// Whom the card pays does NOT come from there: the server wrote its own Stripe account into the page. Anybody can make a
+// link to this page, and one that could name an account would send the money to whoever made it. A session of another
+// account does not open under this one.
 // The page tells the app things by navigating to /_bridge/<message> (the app cancels those, so the
 // page stays) and hears the app through new fragments (cmd=confirm|reset|look, with n=<seq>).
 (function () {
@@ -38,7 +41,7 @@
     return { theme: /dark/.test(look || '') ? 'night' : 'stripe' };
   }
 
-  var stripe = Stripe(q.get('pk') || '', { locale: q.get('locale') || 'auto' });
+  var stripe = Stripe(document.getElementById('fields').dataset.account, { locale: q.get('locale') || 'auto' });
   var checkout = stripe.initCheckoutElementsSdk({
     clientSecret: q.get('cs') || '',
     elementsOptions: { appearance: appearance(q.get('look')) }

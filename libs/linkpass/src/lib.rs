@@ -7,7 +7,7 @@
 //! | who | what they have | what they can do |
 //! |---|---|---|
 //! | the server | the salt, the cost, a hash of the proof | check a proof. No guessing: the URL key is in the proof and the server never sees it |
-//! | somebody with the URL | the URL key | guess, one request for each guess: the server counts ([`GuessLedger`]) |
+//! | somebody with the URL | the URL key | guess, one request for each guess: the server counts ([`guesses`]) |
 //! | somebody with the URL and the server's record | both | guess offline, at the cost of Argon2id for each guess |
 //!
 //! The password is never sent. The proof is sent, inside the encrypted connection; it is good for
@@ -17,6 +17,8 @@
 //! table, and it needs one more protocol crate that is not post-quantum. Here every step is a hash.
 
 #![forbid(unsafe_code)]
+
+pub mod guesses;
 
 use azul_crypto::{
     ct::ct_eq,
@@ -31,6 +33,7 @@ pub use azul_crypto::pwhash::{COST_DESKTOP, COST_PHONE};
 const PROOF: Context = Context("azlin-linkpass proof v1");
 const OPEN: Context = Context("azlin-linkpass open key v1");
 const STORED: Context = Context("azlin-linkpass stored proof v1");
+const NOBODY: Context = Context("azlin-linkpass link that is not there v1");
 
 /// The shortest password of a link, in characters.
 pub const PASSWORD_MIN: usize = 4;
@@ -120,15 +123,29 @@ pub fn register(
 /// # Errors
 ///
 /// [`PassError::Length`], and a cost over the caps.
-pub fn answer(policy: &Policy, password: &str, url_key: &[u8; 32], challenge: &Challenge) -> Result<Answer, PassError> {
+pub fn answer(
+    policy: &Policy,
+    password: &str,
+    url_key: &[u8; 32],
+    challenge: &Challenge,
+) -> Result<Answer, PassError> {
     if password.len() > PASSWORD_MAX {
         return Err(PassError::Length);
     }
-    let stretched = password_hash(policy, password.as_bytes(), &challenge.salt, &challenge.cost)?;
+    let stretched = password_hash(
+        policy,
+        password.as_bytes(),
+        &challenge.salt,
+        &challenge.cost,
+    )?;
     let mut proof = Zeroizing::new([0u8; 32]);
     let mut open_key = Zeroizing::new([0u8; 32]);
     kdf(&PROOF, &[stretched.expose(), url_key], proof.as_mut_slice())?;
-    kdf(&OPEN, &[stretched.expose(), url_key], open_key.as_mut_slice())?;
+    kdf(
+        &OPEN,
+        &[stretched.expose(), url_key],
+        open_key.as_mut_slice(),
+    )?;
     Ok(Answer { proof, open_key })
 }
 
@@ -137,6 +154,34 @@ impl Record {
     #[must_use]
     pub fn challenge(&self) -> Challenge {
         self.challenge
+    }
+
+    /// The record of a link that is not there, for the address `asked`. It looks like any other one, stays
+    /// the same each time that somebody asks, and no password opens it. So whoever guesses at an address
+    /// hears "wrong password" and does not learn that there is no link.
+    ///
+    /// `key` belongs to the servers and is never told: with it everybody could make the same record and
+    /// see that it is none. All servers of a cluster need the same one, or the salt would change from one
+    /// question to the next.
+    ///
+    /// # Errors
+    ///
+    /// What azlin-crypto says.
+    pub fn of_nobody(key: &[u8; 32], asked: &[u8]) -> Result<Record, PassError> {
+        let mut drawn = Zeroizing::new([0u8; 48]);
+        kdf(&NOBODY, &[key, asked], drawn.as_mut_slice())?;
+        let (mut salt, mut stored) = ([0u8; 16], [0u8; 32]);
+        let (front, back) = drawn.split_at(16);
+        salt.copy_from_slice(front);
+        stored.copy_from_slice(back);
+        // the cost that every link has that our programs make
+        Ok(Record {
+            challenge: Challenge {
+                salt,
+                cost: COST_PHONE,
+            },
+            stored,
+        })
     }
 
     /// Whether `proof` is the one of the right password and the right URL.
@@ -180,14 +225,18 @@ impl Record {
                 lanes: u32::from_be_bytes(take(rest)?),
             };
             let stored = take(rest)?;
-            (version == [1] && rest.is_empty()).then_some(Record { challenge: Challenge { salt, cost }, stored })
+            (version == [1] && rest.is_empty()).then_some(Record {
+                challenge: Challenge { salt, cost },
+                stored,
+            })
         };
         read(&mut rest).ok_or(PassError::Record)
     }
 }
 
-/// How many wrong passwords a link had, kept by the server beside the record. Five an hour, then
-/// the link takes none until the hour is over.
+/// How many wrong passwords a link had, for a program that keeps its links in a folder and sees one
+/// visitor at a time. Five an hour, then the link takes none until the hour is over. A server counts
+/// with [`guesses::Guesses`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GuessLedger {
     /// When the hour began, in seconds since 1970.
@@ -204,7 +253,10 @@ impl GuessLedger {
     /// The seconds until the next try.
     pub fn admit(&mut self, now: u64) -> Result<(), u64> {
         if now >= self.from.saturating_add(HOUR) || now < self.from {
-            *self = GuessLedger { from: now, wrong: 0 };
+            *self = GuessLedger {
+                from: now,
+                wrong: 0,
+            };
         }
         if self.wrong >= GUESSES_PER_HOUR {
             return Err((self.from + HOUR).saturating_sub(now).max(1));

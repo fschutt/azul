@@ -3226,6 +3226,7 @@ pub(crate) static API_MODULES: &[(&str, &str)] = &[
     ("StorageHeldFileVecDestructor", "vec"),
     ("StorageHeldFileVecDestructorType", "vec"),
     ("StorageHeldFileVecSlice", "storage"),
+    ("StorageHeldReason", "storage"),
     ("StorageInvitation", "storage"),
     ("StorageInvitationVec", "vec"),
     ("StorageInvitationVecDestructor", "vec"),

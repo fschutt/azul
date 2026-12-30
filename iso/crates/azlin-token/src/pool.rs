@@ -313,6 +313,7 @@ pub async fn provision<H: HttpPost>(
             block_id,
             drives::entitlement::day(at),
         ));
+        stmts.push(crate::ending::new_drive(&id));
         // MAC'd like every family (AZLINSEC17 F25)
         let owner = FamilyRow {
             family,

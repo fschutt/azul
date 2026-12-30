@@ -22,6 +22,7 @@ use azlin_regbase::{
 };
 
 use crate::canon::{domain_of, Canonical, Short};
+use crate::entitlement::EntitlementFor;
 use crate::error::CanonicalError;
 use crate::probe::ProbedKey;
 
@@ -57,8 +58,8 @@ pub enum SignFor {
     },
     /// An entitlement.
     Entitlement {
-        /// The account that paid.
-        account: AccountId,
+        /// Who may use it.
+        whom: EntitlementFor,
         /// The version: it grows with every entitlement of the account.
         version: u64,
     },
@@ -99,11 +100,9 @@ impl fmt::Debug for SignFor {
                 Short(account.as_bytes()),
                 Short(member.as_bytes())
             ),
-            SignFor::Entitlement { account, version } => write!(
-                f,
-                "Entitlement({:?}, version {version})",
-                Short(account.as_bytes())
-            ),
+            SignFor::Entitlement { whom, version } => {
+                write!(f, "Entitlement({whom:?}, version {version})")
+            }
             SignFor::Probe { of, group, epoch } => {
                 write!(f, "Probe({of:?}, {group:?}, {epoch:?})")
             }

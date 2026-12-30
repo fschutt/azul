@@ -436,6 +436,17 @@ pub enum RaftRequest {
         slot: u32,
         k: u32,
     },
+    /// Several entries in one: the leader puts the ones together that came in the same moment, so
+    /// that they cost one write to the disks of the group and not one each. Every one of them is
+    /// complete, with its request id and its time, and gets an answer of its own, in the same
+    /// order ([`RaftResponse::Batch`]). One that is refused does not stop the others.
+    ///
+    /// Only the leader makes one. Another batch inside it is refused, and so is the second write
+    /// of one object: the version of an object is the number of its entry, and both would have
+    /// the same. Protocol 8.
+    Batch {
+        requests: Vec<RaftRequest>,
+    },
 }
 
 /// The service's own object metadata (the contract's): `x-amz-meta-azlin-...` names, which only
@@ -571,8 +582,12 @@ pub enum Speaker {
 /// 3: [`RaftRequest::DrainAdvice`]. 4: [`RaftRequest::DeleteMoved`]. 5:
 /// [`RaftRequest::PutIfMoved`]. 6: [`RaftRequest::Proposed`], [`RaftRequest::PurgeBucketPage`],
 /// [`RaftRequest::RetentionPage`], [`RaftRequest::RestorePage`] (RF4), [`RaftRequest::PutIfAbsent`]
-/// (ST-34). 7: [`RaftRequest::PieceMissing`].
-pub const PROTOCOL: u32 = 7;
+/// (ST-34). 7: [`RaftRequest::PieceMissing`]. 8: [`RaftRequest::Batch`].
+pub const PROTOCOL: u32 = 8;
+
+/// The protocol of [`RaftRequest::Batch`]: a leader puts entries together once every node of the
+/// group speaks it, and logs each one alone before.
+pub const BATCH_PROTOCOL: u32 = 8;
 
 /// The protocol of [`RaftRequest::PieceMissing`]: a leader logs a missing mark as one once every
 /// node of the group speaks it, and as a `PieceRelocated` before.
@@ -737,6 +752,8 @@ impl RaftRequest {
             | RaftRequest::RetentionPage { .. }
             | RaftRequest::RestorePage { .. }
             | RaftRequest::PieceMissing { .. } => None,
+            // each entry in it names its own
+            RaftRequest::Batch { .. } => None,
         }
     }
 
@@ -809,6 +826,7 @@ impl RaftRequest {
             RaftRequest::RestorePage { .. } => "RestorePage",
             RaftRequest::PutIfAbsent { .. } => "PutIfAbsent",
             RaftRequest::PieceMissing { .. } => "PieceMissing",
+            RaftRequest::Batch { .. } => "Batch",
         }
     }
 
@@ -849,7 +867,9 @@ impl RaftRequest {
             | RaftRequest::FoundGroup { .. }
             | RaftRequest::GcDone { .. }
             | RaftRequest::PurgeBucketPage { .. }
-            | RaftRequest::RetentionPage { .. } => Origin::Leader,
+            | RaftRequest::RetentionPage { .. }
+            // who sent each entry in it stands in that entry
+            | RaftRequest::Batch { .. } => Origin::Leader,
             RaftRequest::Restore { .. } | RaftRequest::RestorePage { .. } => Origin::Operator,
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
@@ -891,6 +911,10 @@ impl RaftRequest {
             | RaftRequest::RestorePage { .. } => PAGED_PROTOCOL,
             RaftRequest::PutIfAbsent { inner } => inner.protocol().max(PAGED_PROTOCOL),
             RaftRequest::PieceMissing { .. } => KEEP_K_PROTOCOL,
+            RaftRequest::Batch { requests } => requests
+                .iter()
+                .map(RaftRequest::protocol)
+                .fold(BATCH_PROTOCOL, u32::max),
         }
     }
 
@@ -906,7 +930,16 @@ impl RaftRequest {
         }
     }
 
-    /// Entries whose time the leader stamps before proposing.
+    /// The entries of a [`RaftRequest::Batch`] in their order, or this one alone.
+    pub fn each(&self) -> &[RaftRequest] {
+        match self {
+            RaftRequest::Batch { requests } => requests,
+            one => std::slice::from_ref(one),
+        }
+    }
+
+    /// Entries whose time the leader stamps before proposing. A batch has none of its own: its
+    /// entries are stamped before they are put together.
     pub fn stamp(&mut self, now: i64) {
         match self {
             RaftRequest::Put { meta, .. } | RaftRequest::Commit { meta, .. } => {
@@ -969,6 +1002,7 @@ impl RaftRequest {
             | RaftRequest::PutIfMoved { inner }
             | RaftRequest::PutIfAbsent { inner } => inner.time(),
             RaftRequest::Proposed { at, .. } => Some(*at),
+            RaftRequest::Batch { requests } => requests.iter().filter_map(RaftRequest::time).max(),
             _ => None,
         }
     }
@@ -994,6 +1028,9 @@ impl RaftRequest {
                 | RaftRequest::PutIfAbsent { inner }
                 | RaftRequest::Proposed { inner, .. }
                 if inner.is_user_write()
+        ) || matches!(
+            self,
+            RaftRequest::Batch { requests } if requests.iter().any(RaftRequest::is_user_write)
         )
     }
 
@@ -1079,6 +1116,8 @@ pub enum RaftResponse {
         objects: u64,
         next: Option<String>,
     },
+    /// The answers to the entries of a [`RaftRequest::Batch`]: as many as it has, in its order.
+    Batch(Vec<RaftResponse>),
 }
 
 /// A row of `missing`: what a node still has to repair.

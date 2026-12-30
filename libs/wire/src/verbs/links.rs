@@ -5,7 +5,7 @@
 //!
 //! The rules behind the options are those of `azlin_links`. Who can open a link changes only when the link gets a new key, and then it has a new id.
 
-use azlin_contract::native::Verb;
+use azlin_contract::native::{Right, Verb};
 use azlin_links::{PublicLinkId, Slug};
 use azlin_regbase::{LeaderTime, MemberId, SpaceId, UserGroupId};
 use azlin_seams::KeyId;
@@ -14,10 +14,10 @@ use crate::{
     bad::Bad,
     body::BodyLength,
     head::Header,
-    ids::{DeviceToken, LogName, LoginId, ObjectName, RequestId},
+    ids::{Again, DeviceToken, LinkRevision, LogName, LoginId, ObjectName, RequestId},
     limits::{
         LINKS_MOST, LINK_CHANGES_MOST, LINK_GRANTS_MOST, LINK_PEOPLE_MOST, LINK_WRAPS_MOST,
-        LOGIN_MOST,
+        LOGIN_MOST, LOGIN_PROOF,
     },
     question::{Answer, Ask},
     values::{
@@ -193,32 +193,33 @@ header! {
 
 header! {
     /// Makes a link. The body is [`LinkParts`].
-    ///
-    /// The node draws the id, so the same question twice makes two links. When the answer is lost, the device asks `link_list` for the space and looks
-    /// for the `manifest`: each link has a sealed list of its own, and a device never uses one for two links.
     LinkCreate {
-        1 must space: SpaceId,
-        2 must kind: LinkKind,
+        /// The device draws the id. When the answer is lost, it asks again with the same id, and there is one link and not two.
+        1 must link: PublicLinkId,
+        2 must space: SpaceId,
+        3 must kind: LinkKind,
         /// The sealed list of what the link shows, with the keys of its pieces.
-        3 must manifest: ObjectName,
-        4 must options: LinkOptions,
+        4 must manifest: ObjectName,
+        5 must options: LinkOptions,
         /// The file request for what people send back, or for asking to be let in.
-        5 must request: Setting<RequestId>,
+        6 must request: Setting<RequestId>,
         /// The log for comments.
-        6 must comments: Setting<LogName>,
+        7 must comments: Setting<LogName>,
     }
 }
 
 choice! {
     /// What became of a new link.
     LinkMade {
-        /// It has this id. The policy of the account may have made some options stricter, and those stand here.
-        1 Now { link: PublicLinkId, time: LeaderTime, forced: List<LinkOption, 0, OPTIONS> },
+        /// It is there, since `time`. The policy of the account may have made some options stricter, and those stand here. The next change names `changed`.
+        1 Now { again: Again, time: LeaderTime, forced: List<LinkOption, 0, OPTIONS>, changed: LinkRevision },
         2 SlugTaken,
         /// The policy does not allow these options.
         3 PolicyForbids { options: List<LinkOption, 1, OPTIONS> },
         /// These options contradict each other, or something that they need is missing. Example: a readable name without a password.
         4 Contradicts { options: List<LinkOption, 1, OPTIONS> },
+        /// Another link has this id. The device draws a new one.
+        5 IdTaken,
     }
 }
 
@@ -231,6 +232,10 @@ header! {
 impl Ask for LinkCreate {
     const VERB: Verb = Verb::LinkCreate;
     type Answer = LinkCreateAnswer;
+
+    fn right(&self) -> Right {
+        Right::Read
+    }
 
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(LinkParts::MOST)
@@ -254,18 +259,21 @@ choice! {
         2 Audience { to: Audience },
         /// A live folder has a new version. The body is [`LinkGrants`].
         3 Repoint { manifest: ObjectName },
-        /// Gives the link a new key, because fewer people may open it from now on. The body is [`LinkParts`]. The link gets a new id, and its old
-        /// address opens nothing from this moment on.
-        4 Rotate { kind: LinkKind, subfolders: Switch, audience: Audience, manifest: ObjectName, request: Setting<RequestId> },
+        /// Gives the link a new key, because fewer people may open it from now on. The body is [`LinkParts`]. The link gets the new id `to`, which the
+        /// device draws, and its old address opens nothing from this moment on.
+        4 Rotate { to: PublicLinkId, kind: LinkKind, subfolders: Switch, audience: Audience, manifest: ObjectName, request: Setting<RequestId> },
         5 Pause,
         6 Resume,
     }
 }
 
 header! {
+    /// Changes a link. When it was changed since `seen`, the answer is `conflict` with [`crate::refuse::Lost::Link`]. Example: Anna takes the password off, and
+    /// at the same time Bob, who has seen the password, lets everybody in. Without `seen` both would count.
     LinkUpdate {
         1 must link: PublicLinkId,
-        2 must change: LinkUpdating,
+        2 must seen: LinkRevision,
+        3 must change: LinkUpdating,
     }
 }
 
@@ -328,9 +336,10 @@ words! {
 choice! {
     /// What became of a change.
     LinkUpdated {
-        1 Now { forced: List<LinkOption, 0, OPTIONS> },
-        /// The link has a new key, and this is its new id.
-        2 Rotated { link: PublicLinkId },
+        /// `changed` is what the next change names as `seen`.
+        1 Now { again: Again, forced: List<LinkOption, 0, OPTIONS>, changed: LinkRevision },
+        /// The link has the new key and the new id.
+        2 Rotated { again: Again, changed: LinkRevision },
         /// This would let somebody open the link with a key that he should no longer have. It needs [`LinkUpdating::Rotate`].
         3 NeedsNewKey { options: List<LinkOption, 1, OPTIONS> },
         /// Reports or the operator paused it, and nobody changes it now.
@@ -342,8 +351,10 @@ choice! {
         8 Contradicts { options: List<LinkOption, 1, OPTIONS> },
         /// Only a live folder gets a new version.
         9 NotLive,
-        /// The link has a file request, a log or this person already.
-        10 Already,
+        /// The link has a file request, a log or this person already, and it is not the one of this question.
+        10 HasOne,
+        /// Another link has the id that was drawn for the new key. The device draws another one.
+        11 IdTaken,
     }
 }
 
@@ -356,6 +367,17 @@ header! {
 impl Ask for LinkUpdate {
     const VERB: Verb = Verb::LinkUpdate;
     type Answer = LinkUpdateAnswer;
+
+    fn right(&self) -> Right {
+        match self.change {
+            LinkUpdating::Repoint { .. } => Right::Change,
+            LinkUpdating::Options
+            | LinkUpdating::Audience { .. }
+            | LinkUpdating::Rotate { .. }
+            | LinkUpdating::Pause
+            | LinkUpdating::Resume => Right::Manage,
+        }
+    }
 
     fn body(&self) -> BodyLength {
         match &self.change {
@@ -413,6 +435,10 @@ header! {
 impl Ask for LinkRevoke {
     const VERB: Verb = Verb::LinkRevoke;
     type Answer = LinkRevokeAnswer;
+
+    fn right(&self) -> Right {
+        Right::Manage
+    }
 }
 
 impl Answer for LinkRevokeAnswer {}
@@ -511,12 +537,18 @@ header! {
         10 must used: LinkUse,
         11 must request: Setting<RequestId>,
         12 must comments: Setting<LogName>,
+        /// Whoever changes the link names this number.
+        13 must changed: LinkRevision,
     }
 }
 
 impl Ask for LinkList {
     const VERB: Verb = Verb::LinkList;
     type Answer = LinkListAnswer;
+
+    fn right(&self) -> Right {
+        Right::Read
+    }
 }
 
 impl Answer for LinkListAnswer {
@@ -652,6 +684,10 @@ header! {
 impl Ask for LinkResolve {
     const VERB: Verb = Verb::LinkResolve;
     type Answer = LinkResolveAnswer;
+
+    fn right(&self) -> Right {
+        Right::Anybody
+    }
 }
 
 impl Answer for LinkResolveAnswer {
@@ -667,32 +703,44 @@ impl Answer for LinkResolveAnswer {
 // ---- link_login ----
 
 choice! {
-    /// The two messages of a check with OPAQUE. The password itself never leaves the device, not even as a hash.
+    /// The two messages of the check of a password (`azlin_linkpass`). The password itself never leaves the device.
     #[derive(Copy)]
     LoginStep {
+        /// Asks for the salt and for how much work the device has to do. There is no body.
         1 First,
+        /// The body is the proof, 32 bytes.
         2 Second { login: LoginId },
     }
 }
 
 header! {
-    /// Checks the password of a link. The body is the message.
+    /// Checks the password of a link. A link that is not there answers like one with a wrong password, so nobody finds out which ids are given out.
     LinkLogin {
         1 must asked: AskedLink,
         2 must step: LoginStep,
     }
 }
 
+words! {
+    /// Whose guesses were too many. The two have limits of their own, and only for the second one the maker of the link is told.
+    Guesses {
+        /// Those of this client.
+        1 Yours,
+        /// Those of everybody together, for this link.
+        2 Everybodys,
+    }
+}
+
 choice! {
     #[derive(Copy)]
     LoginOutcome {
-        /// The body is the message of the server. The second message names `login`.
+        /// The body is the salt and the amount of work. The second message names `login`.
         1 GoOn { login: LoginId },
         /// The password is right. `link_resolve` on this connection opens the link.
         2 Right,
         3 Wrong { left: GuessesLeft },
-        /// Too many guesses, by anybody. The link sleeps until then, and the one who made it was told.
-        4 Asleep { until: LeaderTime },
+        /// Too many guesses. Until then no password is looked at.
+        4 TooMany { whose: Guesses, until: LeaderTime },
         /// The link has no password.
         5 NoPassword,
     }
@@ -708,8 +756,15 @@ impl Ask for LinkLogin {
     const VERB: Verb = Verb::LinkLogin;
     type Answer = LinkLoginAnswer;
 
+    fn right(&self) -> Right {
+        Right::Anybody
+    }
+
     fn body(&self) -> BodyLength {
-        BodyLength::UpTo(LOGIN_MOST)
+        match self.step {
+            LoginStep::First => BodyLength::None,
+            LoginStep::Second { .. } => BodyLength::Exactly(LOGIN_PROOF),
+        }
     }
 }
 
@@ -719,7 +774,7 @@ impl Answer for LinkLoginAnswer {
             LoginOutcome::GoOn { .. } => BodyLength::UpTo(LOGIN_MOST),
             LoginOutcome::Right
             | LoginOutcome::Wrong { .. }
-            | LoginOutcome::Asleep { .. }
+            | LoginOutcome::TooMany { .. }
             | LoginOutcome::NoPassword => BodyLength::None,
         }
     }

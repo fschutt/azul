@@ -76,7 +76,7 @@ use azul_storage::config::SlotId;
 #[cfg(test)]
 use azul_storage::config::{DriveId, EncryptionRecord};
 use azul_storage::{durable, keyring::Asking, crypto::{
-        device,
+        device, hybrid_drop,
         keys::{load_recovery_wrap, RecoveryCode, RecoveryKdf, RecoveryWrap},
         keystate::{self, Evidence, Op, PaidMonths, Read, TokenFacts, VaultFacts, Verdict},
         random_bytes, CryptoError, KeyId, Zeroizing,
@@ -2985,14 +2985,23 @@ pub(crate) struct RotationDone {
     pub code: Zeroizing<String>,
     /// The code it replaces, as typed (it signs the new one's registration). A secret.
     pub previous_code: Option<Zeroizing<String>>,
-    /// The new drop public key (hex) when incoming mail is on.
-    pub drop_key: Option<String>,
+    pub mail_key: MailKey,
     pub members_removed: usize,
     /// The further recovery codes (kits) whose wraps went: their paper opens nothing now.
     pub codes_removed: usize,
     pub shares_revoked: usize,
     /// What the rotation's last step could not clear away (the keys ARE changed).
     pub left_over: Vec<String>,
+}
+
+/// What a key change means for the mail server that stores copies in the drive.
+pub(crate) enum MailKey {
+    /// No mail server has a key of this drive.
+    NotOn,
+    /// The server goes on sealing to the key from before, until somebody gives it the new one.
+    New,
+    /// The new key could not be read just now. The keys did change, so the person hears the same as for [`MailKey::New`].
+    NotRead,
 }
 
 /// What a rotation that ended in an error says of how far it got.
@@ -3914,7 +3923,7 @@ fn rotate_job(
         Ok(RotationDone {
             code: rotated.recovery_code.to_text(),
             previous_code: current,
-            drop_key: rotated.drop_key.map(|key| key.to_hex()),
+            mail_key: mail_key_of(auto, keyring),
             members_removed: rotated.members_removed,
             codes_removed: rotated.codes_removed,
             shares_revoked: rotated.shares_revoked,
@@ -3928,6 +3937,26 @@ fn rotate_job(
         begun: rotation::begun(keyring, auto.drive()).unwrap_or(true),
         taken,
     })
+}
+
+/// Whether the drive's mail server has to be given a new key, right after the keys of the drive changed.
+fn mail_key_of(auto: &AutoEncrypted, keyring: &dyn KeyringStore) -> MailKey {
+    let key = match device::load_drive_key(keyring, auto.drive()) {
+        Ok(Some(key)) => key,
+        Ok(None) => return MailKey::NotOn,
+        Err(e) => {
+            eprintln!("AZDRIVE_MAIL_KEY_NOT_READ {}: {e}", auto.drive());
+            return MailKey::NotRead;
+        }
+    };
+    match hybrid_drop::public_record(auto.bucket().as_ref(), &key, auto.drive()) {
+        Ok(Some(_)) => MailKey::New,
+        Ok(None) => MailKey::NotOn,
+        Err(e) => {
+            eprintln!("AZDRIVE_MAIL_KEY_NOT_READ {}: {e}", auto.drive());
+            MailKey::NotRead
+        }
+    }
 }
 
 /// How big a join code's QR code draws its modules (it holds more than a recovery code).
@@ -4752,8 +4781,11 @@ pub(crate) fn on_outcome(
                         .arg("codes", done.codes_removed)
                         .arg("links", done.shares_revoked),
                 );
-                if done.drop_key.is_some() {
-                    said = said.then(" ").then(Text::key("azdrive-enc-rotated-mail"));
+                match done.mail_key {
+                    MailKey::NotOn => {}
+                    MailKey::New | MailKey::NotRead => {
+                        said = said.then(" ").then(Text::key("azdrive-enc-rotated-mail"));
+                    }
                 }
                 s.info(said);
                 if !done.left_over.is_empty() {

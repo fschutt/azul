@@ -358,7 +358,7 @@ fn an_open_dispute_is_an_event_again_and_again() {
 
 /// TESTREVIEW27 map_tests.rs:125: every refusal's event kind, one row per variant (the match
 /// below has no wildcard, so a new variant does not compile until it has its row). Forks and disputes,
-/// forged signatures, older epochs, broken chains, burn-ins of a disk with data, disks and servers that
+/// forged signatures, keys that may not sign a map or not this one, older epochs, broken chains, burn-ins of a disk with data, disks and servers that
 /// vanish, come back or change their keys, and numbers of the metadata groups' keys that go back page
 /// (`map_refused`, which the watcher pages on); a map signed by a retired key, one whose hash
 /// or row does not match, an unsigned row, no root yet, a key not trusted yet, a map newer than this program and a body that
@@ -375,6 +375,8 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
         Refusal::UntrustedKey { key_gen: 4 },
         Refusal::BadSignature { key_gen: 0 },
         Refusal::RetiredKey { key_gen: 1 },
+        Refusal::NotItsUse { key_gen: 1 },
+        Refusal::OtherCluster,
         Refusal::NewerRelease {
             raised: LaterRelease::ClusterVersion(2),
         },
@@ -419,6 +421,8 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
             | Refusal::BadSettlement { .. }
             | Refusal::BrokenChain { .. }
             | Refusal::BadSignature { .. }
+            | Refusal::NotItsUse { .. }
+            | Refusal::OtherCluster
             | Refusal::Older { .. }
             | Refusal::AllGone { .. }
             | Refusal::OtherRoot

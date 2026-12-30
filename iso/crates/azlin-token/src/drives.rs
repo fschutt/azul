@@ -1587,6 +1587,7 @@ pub async fn create_drive<H: HttpPost>(
     let mut stmts = vec![
         rowsig::bucket_insert(&master, &row),
         azlin_proto::private::rows::drive_insert(&master, &fields, block_id, entitlement::day(day)),
+        crate::ending::new_drive(&id),
     ];
     // its first recovery key, MAC'd (D51, AZLINSEC17 F25)
     if let Some(pk) = recovery_pubkey {

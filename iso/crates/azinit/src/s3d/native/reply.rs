@@ -7,6 +7,7 @@ use azlin_wire::question::{Answer, Answered};
 use bytes::Bytes;
 use tokio::sync::mpsc;
 
+use super::allowed::Free;
 use super::answer::{Refused, Told};
 use super::between::{Body, Broke, Gone, Out, Start};
 use super::names::Bucket;
@@ -93,7 +94,7 @@ pub fn ours(what: &'static str, why: &NotWritten) -> Refused {
 /// # Errors
 /// The client left before he had all of it.
 pub async fn tell<S: Store>(
-    store: &S,
+    store: &Free<S>,
     said: Result<Reply<S>, Refused>,
     out: &mut impl Out,
 ) -> Result<Status, Gone> {
@@ -132,7 +133,11 @@ async fn pieces(mut bytes: Bytes, out: &mut impl Out) -> Result<(), Gone> {
 }
 
 /// Sends an object. When a piece of it cannot be read, the answer is cut: the client sees that it is not whole.
-async fn pour<S: Store>(store: &S, object: Object<S>, out: &mut impl Out) -> Result<(), Gone> {
+async fn pour<S: Store>(
+    store: &Free<S>,
+    object: Object<S>,
+    out: &mut impl Out,
+) -> Result<(), Gone> {
     let Object {
         bucket,
         first,

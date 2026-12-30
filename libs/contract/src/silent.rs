@@ -88,6 +88,18 @@ pub enum Network {
     NotKnown,
 }
 
+impl Network {
+    /// Out of what the system says about "connected". `None`: the program has not asked, or cannot.
+    #[must_use]
+    pub const fn from_connected(connected: Option<bool>) -> Network {
+        match connected {
+            Some(true) => Network::There,
+            Some(false) => Network::Gone,
+            None => Network::NotKnown,
+        }
+    }
+}
+
 /// One round of questions: each server once.
 #[derive(Clone, Debug)]
 pub struct Round<Id> {
