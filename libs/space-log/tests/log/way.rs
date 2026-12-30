@@ -1,14 +1,12 @@
 //! From the last entry of a device to the newest one, and the place where two histories part.
 
 use azlin_cbor::{decode, encode, Limits, Value};
-use azlin_known::Why;
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, UnixTime};
 use azlin_space_log::testkit::{at, place, Person};
-use azlin_space_log::walk::to_list;
 use azlin_space_log::{
     goes_on, part, Body, Checked, Deletions, Entries, EntryRef, GoesOn, KeyChange, Kind, LookBack,
     Next, NotTaken, Ours, Part, Parting, Place, Refusal, Remembered, Sealed, Step, Unknown, UpTo,
-    Walk,
+    Walk, WhichList,
 };
 
 use crate::world::{number, restored_to, second_key, World, SPACE};
@@ -30,11 +28,11 @@ fn lost_from_further_back(restore: u64) -> Ours {
 }
 
 impl World {
-    fn goes_on(&self, from: &Remembered, to: &Checked) -> GoesOn {
+    pub fn goes_on(&self, from: &Remembered, to: &Checked) -> GoesOn {
         self.in_space(|space| goes_on(space, from, to, &self.log))
     }
 
-    fn part(&self, ours: &Remembered, theirs: &Checked) -> Result<Part, NotTaken> {
+    pub fn part(&self, ours: &Remembered, theirs: &Checked) -> Result<Part, NotTaken> {
         self.in_space(|space| part(space, ours, theirs, &self.log))
     }
 
@@ -94,7 +92,7 @@ impl World {
     pub fn anna_writes_a_checkpoint(&mut self, start: &EntryRef) -> EntryRef {
         let newest = self.taken(self.log.newest().unwrap());
         let from = self.taken(start).remember();
-        let listed = self.walk(&from, &newest, |walk| to_list(walk.way(), &start.point));
+        let listed = self.walk(&from, &newest, |walk| walk.to_list(&start.point));
         self.anna_writes_with(|body| body.kind = checkpoint(start, listed))
     }
 }
@@ -157,14 +155,16 @@ fn an_entry_on_the_way_that_cannot_be_read_leaves_it_open() {
     // A device that has read the member list only up to an earlier place cannot judge what came later.
     let mut world = World::new();
     let first = world.anna_writes(1);
-    world.anna_writes_with(|body| body.position = at(6, 0));
+    let second = world.anna_writes_with(|body| body.position = at(6, 0));
     let last = world.anna_writes_with(|body| body.position = at(6, 0));
     let (from, to) = (world.taken(&first).remember(), world.taken(&last));
     world.people.read_only_to(at(5, 0));
-    assert_eq!(
-        world.goes_on(&from, &to),
-        GoesOn::NotKnown(Unknown::Members(Why::NoAnswer))
-    );
+    let not_read_yet = Unknown::NotReadYet {
+        entry: second.point,
+        list: WhichList::Members,
+        place: at(6, 0).space_chain,
+    };
+    assert_eq!(world.goes_on(&from, &to), GoesOn::NotKnown(not_read_yet));
 }
 
 #[test]
@@ -633,7 +633,7 @@ fn a_device_that_was_ahead_goes_on_after_a_restore_of_the_lists() {
     let of_thursday = world.taken(&in_the_copy).remember();
     world.log.lose(&ahead);
     world.restores.push(restored_to(SPACE, 1, &in_the_copy));
-    world.people.read_only_to(at(4, 6));
+    world.people.set_back_to(at(4, 6));
 
     let epoch = RestoreEpoch::new(1);
     let goes_on_from = |world: &World, theirs: &Checked, common: &EntryRef| {
@@ -841,7 +841,7 @@ fn a_false_history_that_is_shorter_than_the_copy_ends_with_the_restore_too() {
         let end = write(3, 0);
         write(8, 1);
         world.restores.push(restored_to(SPACE, 1, &end));
-        world.people.read_only_to(at(4, 6));
+        world.people.set_back_to(at(4, 6));
         let theirs = world.newest_after(1);
         let epoch = RestoreEpoch::new(1);
         let set_back = GoesOn::SetBack { epoch };

@@ -186,19 +186,16 @@ enum Found {
 impl Search<'_> {
     fn go_down(&mut self, head: &ShownHead) -> Result<Option<LastGood>, NotTaken> {
         let mut at = named_by_the_head(head);
-        let mut lowest_bad = head.number;
         let mut found = match self.look_at_the_head(head)? {
             Found::Good(_) => return Ok(None),
             found @ (Found::Below(_) | Found::End) => found,
         };
         loop {
+            let lowest_bad = at.number();
             match found {
                 Found::Good(entry) => return Ok(Some(self.answer(entry, InBetween::Perhaps))),
                 Found::End => return self.go_back_to_ours(lowest_bad),
-                Found::Below(before) => {
-                    lowest_bad = at.number();
-                    at = before;
-                }
+                Found::Below(before) => at = before,
             }
             let ours = self.ours.map(|ours| ours.entry().number());
             if Some(at.number()) <= ours || self.opened > MOST_OPENED {

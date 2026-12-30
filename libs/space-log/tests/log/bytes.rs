@@ -6,11 +6,11 @@ use azlin_seams::{AccountId, ChainSeq, Epoch, Hash48, RestoreEpoch, SpaceId, Uni
 use azlin_space_log::testkit::{Log, Person};
 use azlin_space_log::{
     named_body, Before, Body, Entries as _, EntryName, EntryRef, FilesRoot, Home, Kind, LogPoint,
-    Losses, NotTaken, Pack, PathHash, Position, Row, RowList, Sealed, Unknown, VersionId,
+    Losses, Pack, PathHash, Position, Row, RowList, Sealed, VersionId,
 };
 
 use crate::forms::Parts;
-use crate::world::{number, World};
+use crate::world::number;
 
 /// `count` times the byte `fill`, as hex digits.
 fn many(fill: u8, count: usize) -> String {
@@ -271,25 +271,4 @@ fn a_list_of_rows_has_these_bytes() {
 fn a_head_has_these_bytes() {
     let expected = format!("82 02 {}", entry_digits(7, 0xAA));
     assert_eq!(hex(&entry(7, 0xAA).to_head_value()), digits(&expected));
-}
-
-/// Both kinds need the entry of which they speak, and this program does not read it yet. So it does not take them.
-#[test]
-fn a_kind_without_a_check_is_not_taken() {
-    let mut world = World::new();
-    let first = world.anna_writes(1);
-    let back = Kind::SetBack {
-        to: first,
-        losses: Losses::none(0),
-    };
-    let yes = Kind::Yes {
-        to: first,
-        passkey: None,
-    };
-    for kind in [back, yes] {
-        world.log.go_back_to(&first);
-        let entry = world.anna_writes_with(|body| body.kind = kind);
-        let not_yet = Unknown::NotYet { number: number(2) };
-        assert_eq!(world.look(&entry), Err(NotTaken::NotKnown(not_yet)));
-    }
 }

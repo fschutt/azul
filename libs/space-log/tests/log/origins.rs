@@ -8,7 +8,6 @@ use azlin_known::{Read, Why};
 use azlin_seams::sim::Rng;
 use azlin_space_log::testkit::{seal, told, Log, Person};
 use azlin_space_log::versions::{MOST_ROWS, MOST_VERSIONS};
-use azlin_space_log::walk::to_list;
 use azlin_space_log::{
     goes_on, Author, Checked, Doubt, Entries, EntryName, EntryRef, FileVersion, GoesOn, Kind,
     ListFault, Lists, LogPoint, NewTable, NoAuthor, NoTable, NotReadOn, NotTaken, Origins,
@@ -97,9 +96,7 @@ impl World {
     fn anna_sums_up_from(&mut self, start: &Remembered, origins: &Origins) -> EntryRef {
         let table = self.table(origins);
         let from = *start.entry();
-        let listed = self.walk(start, &self.newest(), |walk| {
-            to_list(walk.way(), &from.point)
-        });
+        let listed = self.walk(start, &self.newest(), |walk| walk.to_list(&from.point));
         let mut body = self.log.change(&self.anna);
         body.kind = Kind::Checkpoint {
             start: from,

@@ -9,7 +9,7 @@ use azlin_seams::{RestoreEpoch, SpaceId, Stamp};
 use azlin_space_log::testkit::{at, Log, People, Person};
 use azlin_space_log::{
     check, Body, Checked, Entries as _, EntryNumber, EntryRef, KeyChange, NotTaken, Place, Refusal,
-    ShownHead, Space, Taken, UpTo,
+    ShownHead, Space, Taken, UpTo, Waits,
 };
 
 /// The space of every test.
@@ -24,6 +24,7 @@ pub struct World {
     pub log: Log,
     pub place: Place,
     pub restores: Vec<VerifiedRestore>,
+    pub waits: Waits,
 }
 
 /// The signature of an announcement is a matter of libs/chain. Here it is always good.
@@ -88,6 +89,7 @@ impl World {
             log: Log::new(SPACE),
             place: Place::OneAfterTheOther,
             restores: Vec::new(),
+            waits: Waits::new(),
         }
     }
 
@@ -142,6 +144,7 @@ impl World {
             place: self.place,
             members: &self.people,
             restores: &restores,
+            waits: &self.waits,
         })
     }
 
