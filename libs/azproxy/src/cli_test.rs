@@ -1853,6 +1853,7 @@ fn a_deploy_says_what_is_missing_when_it_cannot_find_out_for_itself() {
     assert!(error.message.contains("say which network: --network NAME (the networks: shop)"), "{}", error.message);
 }
 
+#[cfg(feature = "install")]
 #[test]
 fn network_alone_shows_the_networks_and_ends_with_75_when_a_server_does_not_answer() {
     let dir = TempDir::new("azproxy-cli");
