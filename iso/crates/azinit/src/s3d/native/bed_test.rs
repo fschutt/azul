@@ -9,7 +9,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use azlin_chain::{Signed as SignedPaper, SpaceHead, TeamHead, TimeAnswer, TimeQuestion};
+use azlin_chain::{
+    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion,
+};
 use azlin_content::pack::{pack_id, pack_name, PackHeader};
 use azlin_content::units::PackLen;
 use azlin_content::PackClass;
@@ -17,6 +19,7 @@ use azlin_creds::{
     certify, AppPerms, AppScope, CredentialIssuer, GrantClaims, Holder, Scope, ScopedOp, Scopes,
     SeedSigner, Signer,
 };
+use azlin_guest_proof::testkit::Servers;
 use azlin_keys::{ChainSeq, Entropy, EntropyError};
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Status;
@@ -37,16 +40,17 @@ use azlin_registry::sync_rows::ObjectAt;
 use azlin_registry::{MemRegistry, RegistryRead, StoreError};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch};
 use azlin_wire::head::Header;
-use azlin_wire::ids::{NodeId, ObjectName, RepositoryName, UploadId};
+use azlin_wire::ids::{Named, NodeId, ObjectName, RepositoryName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
 use azlin_wire::refuse::{Leader, Refusal, WhyWait};
 use azlin_wire::values::{
-    CredentialBytes, List, ObjectLength, PublicKey, ReadBytes, ShardPlace, Signatures,
+    CredentialBytes, HeadBytes, List, ObjectLength, PublicKey, ReadBytes, RecordBytes, ShardPlace,
+    Signatures,
 };
 use azlin_wire::verbs::{
-    Caller, HasMap, Hello, HelloBody, HowMuch, Load, MayLose, ObjectClass, ObjectGet, PackCommit,
-    PackCommitAnswer, PackPut, PackPutAnswer, PackReceipt, Pieces, Platform, Proof, ReceiptText,
-    WhichObjects,
+    Caller, HasMap, Hello, HelloBody, HowMuch, Load, MayLose, NewHead, ObjectClass, ObjectGet,
+    PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, PackReceipt, Pieces, Platform, Proof,
+    ReceiptText, Record, WhichObjects,
 };
 use bytes::Bytes;
 use futures::Stream;
@@ -69,6 +73,7 @@ use crate::s3d::feed::test_source::Memory;
 use crate::s3d::feed::{Feed, Room};
 use crate::s3d::ingest::tests::{stage0, Stage0};
 use crate::s3d::map::Signed;
+use crate::s3d::meta::registry::checks::Checker;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::placed::tests::MemMeta;
@@ -86,6 +91,9 @@ pub(crate) const BOB: AccountId = AccountId::from_bytes([0xb0; 16]);
 /// A space of Alice, and one of Bob.
 pub(crate) const HERS: SpaceId = SpaceId::from_bytes([1; 16]);
 pub(crate) const HIS: SpaceId = SpaceId::from_bytes([2; 16]);
+
+/// The device of [`Authority::device`].
+pub(crate) const LAPTOP: DeviceId = DeviceId::from_bytes([7; 16]);
 
 /// Something that goes wrong in the metadata group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +200,10 @@ pub(crate) struct Desk {
     pub(crate) group: Arc<MemMeta>,
     around: Mutex<World>,
     pub(crate) feed: Arc<Feed>,
+    /// The teams and the member lists that this node has in its memory, read from [`World::registry`].
+    checker: Checker,
+    /// What signs the heads and the time.
+    pub(crate) signs: Servers,
     /// Something has met [`Fault::Silent`].
     silent: Notify,
     speaks: Notify,
@@ -219,6 +231,8 @@ impl Desk {
         Desk {
             stage: stage0(),
             feed: Feed::new(Arc::new(Memory(Arc::clone(&group))), Room::STANDARD),
+            checker: Checker::new(),
+            signs: Servers::default(),
             group,
             around: Mutex::new(World {
                 now: NOW,
@@ -599,10 +613,7 @@ impl Store for Arc<Desk> {
             may_not => return Read::Known(Seen::MayNot(may_not)),
         }
         self.with_objects();
-        let read = self.group.with_db(|db| {
-            let around = Desk::around(self);
-            rows(&around.registry, &db.checker.checks())
-        });
+        let read = rows(&Desk::around(self).registry, &self.checker.checks());
         match read {
             Ok(answer) => Read::Known(Seen::Answer(answer)),
             Err(_) => Read::NotKnown(Why::Unreadable),
@@ -633,16 +644,23 @@ impl Store for Arc<Desk> {
         Desk::around(self).stand.map_or(Read::NotThere, Read::Known)
     }
 
-    async fn time(&self, _question: TimeQuestion) -> Read<TimeAnswer> {
-        Read::NotKnown(Why::NoAnswer)
+    async fn time(&self, question: TimeQuestion) -> Read<TimeAnswer> {
+        let questions = TimeQuestions::new([&question]).unwrap();
+        let time = questions.time(MetaGroupId::FIRST, Store::now(self));
+        let answers = questions.answers(&self.signs.sign(time));
+        Read::Known(answers.unwrap().remove(0))
     }
 
-    async fn space_head(&self, _head: SpaceHead) -> Read<SignedPaper<SpaceHead>> {
-        Read::NotKnown(Why::NoAnswer)
+    async fn space_head(&self, head: SpaceHead) -> Read<SignedPaper<SpaceHead>> {
+        Read::Known(self.signs.sign(head))
     }
 
-    async fn team_head(&self, _head: TeamHead) -> Read<SignedPaper<TeamHead>> {
-        Read::NotKnown(Why::NoAnswer)
+    async fn team_head(&self, head: TeamHead) -> Read<SignedPaper<TeamHead>> {
+        Read::Known(self.signs.sign(head))
+    }
+
+    async fn sign_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
+        Read::Known(self.signs.sign(table))
     }
 
     fn prices(&self) -> Read<Arc<Prices>> {
@@ -908,7 +926,7 @@ impl Authority {
     pub(crate) fn device(&self, account: AccountId) -> Person {
         let person = Person::new(account);
         let claims = GrantClaims {
-            device: Some(DeviceId::from_bytes([7; 16])),
+            device: Some(LAPTOP),
             ..person.claims()
         };
         person.with(self.sign(claims))
@@ -1155,6 +1173,26 @@ impl Bed {
         self.guest(&self.authority.app(ALICE, &[(HERS, all)])).await
     }
 
+    /// Alice at her laptop. She may do everything in her space, and unlike an app she can put a new head there.
+    pub(crate) async fn laptop(&self) -> Guest {
+        let person = self.authority.device(ALICE);
+        let yes = May::Yes(Yes {
+            owner: Some(ALICE),
+            space: Some(HERS),
+            places: Places::default(),
+        });
+        {
+            let mut around = self.desk.around();
+            around.rights.insert(person.member, yes.clone());
+            around.rights_of_the_leader.insert(person.member, yes);
+        }
+        let (guest, exporter) = self.stranger();
+        let from = HelloFrom::Device(LAPTOP);
+        let (got, after) = self.hello(&guest, &person.shows_as(from, exporter)).await;
+        assert_eq!((got.status(), after), (Status::Ok, After::Known), "{got:?}");
+        guest
+    }
+
     pub(crate) async fn hello(&self, guest: &Guest, shown: &HelloBody) -> (Got, After) {
         let body = shown.encode().unwrap();
         self.ask_after(guest, hello(Caller::Known), &body, None)
@@ -1284,6 +1322,30 @@ pub(crate) fn name_of(bytes: &[u8]) -> ObjectName {
 pub(crate) fn part(name: &str) -> ObjectName {
     let name = RepositoryName::parse(name).unwrap();
     ObjectName::Repository { name }
+}
+
+/// The body of `head_set`: a head, the file of the repository that it names, and nothing that is free now. The node
+/// cannot read any of it.
+pub(crate) fn new_head(entry: &[u8], file: &ObjectName, bytes: &[u8]) -> NewHead {
+    let needs = Named {
+        name: file.clone(),
+        hash: pack_name(bytes),
+    };
+    NewHead {
+        entry: HeadBytes::new(entry.to_vec()).unwrap(),
+        needs: List::new(vec![needs]).unwrap(),
+        freed: List::new(vec![]).unwrap(),
+    }
+}
+
+/// The body of an order such as `object_delete`. Whether it is signed and what it says is looked at by the registry, which
+/// has its own tests.
+pub(crate) fn record() -> Record {
+    Record {
+        text: RecordBytes::new(b"what somebody orders".to_vec()).unwrap(),
+        signatures: Signatures::new(vec![1]).unwrap(),
+        passkeys: List::new(vec![]).unwrap(),
+    }
 }
 
 /// Asks for a name.
