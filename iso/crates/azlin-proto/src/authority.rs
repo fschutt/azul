@@ -1012,14 +1012,14 @@ pub const TABLES: &[Table] = &[
     ),
     row(
         "price_ladders",
-        GRANTS_NONE_NONE,
+        GRANTS_READ_NONE,
         Auth::MasterSigned,
         &[],
         &[Use::Money],
     ),
     row(
         "price_changes",
-        GRANTS_NONE_NONE,
+        GRANTS_READ_NONE,
         Auth::MasterSigned,
         &[],
         &[Use::Money],

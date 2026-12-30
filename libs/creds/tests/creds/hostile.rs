@@ -1,7 +1,7 @@
 //! S9E-18 `hostile_inputs`: truncated and extended encodings, structures with thousands of entries, text
 //! with a NUL byte, duplicated fields, unknown fields: each is `Err` with a typed error, never a panic,
-//! never accepted. And the other half of principle 6: a field the reader does not know is IGNORED unless
-//! `crit` lists it, and the signature still verifies (it covers the received bytes).
+//! never accepted. A signed paper is the exception to principle 6: a field that the reader does not know is
+//! not skipped, the paper is refused.
 
 use azlin_cbor::{encode, DecodeError, IntMapBuilder, ShapeError, Value};
 use azlin_creds::{
@@ -340,32 +340,37 @@ fn s9e_18_a_certificate_is_a_closed_schema() {
     );
 }
 
+/// A newer issuer signs a credential with one more claim, for example "for this space only". The signature is
+/// good. A server that skipped the claim would open all spaces, so it says that it cannot read the paper.
 #[test]
-fn s9e_18_an_unknown_claim_is_ignored_and_the_signature_still_verifies() {
-    // Principle 6: a field a newer issuer adds is ignored by an older reader, and the signature, which
-    // covers the received bytes, still verifies.
+fn s9e_18_a_claim_that_nobody_knows_is_refused() {
     let f = fixture();
     let claims = claims_of(grant());
-    let payload = payload_map(&claims)
-        .put(40, Value::Text("something a newer issuer says".to_string()))
-        .build()
-        .expect("a payload");
-    let bytes = craft_credential(&f.cred, &f.cert, &payload);
-    let credential = Credential::decode(&bytes).expect("an unknown key is ignored");
-    let verified = verify_credential(
-        &credential,
-        &shown(),
-        &f.anchors,
-        &placement(),
-        now(ISSUED),
-        &f.rules,
-    )
-    .expect("verifies");
-    assert_eq!(verified.account(), claims.account);
+    let bytes = |more: Option<Value>| {
+        let payload = payload_map(&claims);
+        let payload = match more {
+            Some(value) => payload.put(40, value),
+            None => payload,
+        };
+        craft_credential(&f.cred, &f.cert, &payload.build().expect("a payload"))
+    };
+    assert!(Credential::decode(&bytes(None)).is_ok(), "the control");
+    let newer = bytes(Some(Value::Text("for this space only".to_string())));
     assert_eq!(
-        credential.encode().expect("encodes"),
-        bytes,
-        "a copy keeps the unknown field: the bytes are the signed ones"
+        Credential::decode(&newer).err(),
+        Some(WireError::UnknownField(40))
+    );
+    assert_eq!(
+        verify_credential_bytes(
+            &newer,
+            &shown(),
+            &f.anchors,
+            &placement(),
+            now(ISSUED),
+            &f.rules
+        )
+        .err(),
+        Some(CredError::Malformed)
     );
 }
 

@@ -29,7 +29,7 @@ use tokio::time::MissedTickBehavior;
 
 use super::issue::Leads;
 use super::order;
-use crate::s3d::keyholder::{Keys, NoStep, Step};
+use crate::s3d::keyholder::{ask, Keys, NoStep, Step};
 use crate::s3d::{Node, NodeError};
 
 /// How often a server looks at the keys. A new leader begins within this time.
@@ -117,7 +117,10 @@ pub async fn run(node: Arc<Node>) {
             number = 0;
             continue;
         }
+        // each voter shows its box key once, before something is sealed to it
+        let unknown = ask::the_others(&*node, &node.keys).await;
         let mut report = look_after_keys(&*node, &node.keys).await;
+        report.faults.extend(unknown);
         if number % LOOKS_TO_WHAT_IS_DUE == 0 {
             report.faults.extend(do_what_is_due(&*node).await);
         } else {
@@ -270,6 +273,9 @@ async fn hand_over_identity(node: &Node) {
     };
     if !plan.needs.iter().any(|need| wants_an_identity(*need)) {
         return;
+    }
+    for unknown in ask::the_others(node, &node.keys).await {
+        log::debug!(target: "azlin::group_keys", "{unknown}");
     }
     let cmd = match node.keys.step(Step::Identity, node.now()).await {
         Ok(cmd) => cmd,

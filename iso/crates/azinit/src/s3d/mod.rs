@@ -76,7 +76,7 @@ use self::cluster::{Client as ClusterClient, RpcHandler};
 use self::control::Control;
 use self::ec::Layout;
 use self::meta::registry::issue::{self, AskedRefresh, Refreshed};
-use self::meta::registry::look;
+use self::meta::registry::{look, upkeep};
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
 use crate::contract::exit::Fault;
@@ -1587,6 +1587,17 @@ impl Node {
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
             }
+            ("POST", "/rpc/registry/identity") => {
+                let order: Vec<u8> = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => {
+                        let taken = upkeep::identity_of_a_server(self, &order).await;
+                        Some(taken.map_err(internal)?)
+                    }
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
             ("POST", "/rpc/meta/objects") => {
                 let req: rpc::MetaList = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
@@ -2347,10 +2358,16 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // the mirror of the metadata disk
     let mut pin_folders = vec![home.dir().to_path_buf()];
     pin_folders.extend(meta_paths.mirror.clone());
+    let me = azlin_proto::placement::ServerId::try_from(cfg.node_id).map_err(|_| {
+        Fault::environment(format!(
+            "the cluster map has no room for the number {} of this server",
+            cfg.node_id
+        ))
+    })?;
     let key_pins = Arc::new(keyholder::Pins::open(
         &pin_folders,
         cfg.seed.clone(),
-        cfg.node_id,
+        me,
         keyholder::Before::of(!newcomer, &maps),
     ));
     let control = Arc::new(control);
@@ -2447,14 +2464,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     .map_err(|e| meta::sm::open_error(&meta_dir, e))?;
     // every applied entry reaches the object cache, so a changed name gives its blocks back
     let sm = sm.with_cache(cache.clone()).with_pins(key_pins.clone());
-    let keys = keyholder::Keys::new(
-        &cfg.seed,
-        cfg.node_id,
-        home.dir(),
-        key_pins,
-        maps,
-        sm.clone(),
-    );
+    let keys = keyholder::Keys::new(&cfg.seed, me, home.dir(), key_pins, maps, sm.clone());
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");
     }
@@ -2664,8 +2674,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // background work
     tokio::spawn(membership_loop(node.clone()));
-    // the signed map and what is due in the registry of the metadata group
-    tokio::spawn(meta::registry::upkeep::run(node.clone()));
+    // the keys of the metadata group, the signed map, and what is due in the group's registry
+    tokio::spawn(upkeep::run(node.clone()));
     tokio::spawn(roster_loop(node.clone(), roster, dirs.clone(), earlier));
     // own DNS zones, forget requests, the firewall's peers, init's network status
     tokio::spawn(netops::netops_loop(node.clone()));
@@ -2677,7 +2687,6 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(pg::compact::schedule_loop(node.clone()));
     // the delete queues: the shards of chunks nobody references leave the disks (M31)
     tokio::spawn(gc::gc_loop(node.clone()));
-    tokio::spawn(keyholder::lead::run(node.clone()));
     // what the previous run could not send (an upgrade, a stop): queued again first
     let carried = status::load_unsent(&status::unsent_path(&node));
     if carried > 0 {

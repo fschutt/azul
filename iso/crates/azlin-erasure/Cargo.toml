@@ -10,10 +10,13 @@ rust-version.workspace = true
 description = "Account erasure after the cool-off: the purge plan, seal-key shredding, the deletion journal and its replay after a restore, the metadata export"
 
 [dependencies]
-azlin-proto = { workspace = true }
 azlin-keys = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+azlin-proto = { workspace = true }
+azlin-regbase = { workspace = true }
+azlin-seams = { workspace = true }
+azlin-sync-node = { workspace = true }
+azlin-teamlog = { workspace = true }
+azlin-timeguard = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

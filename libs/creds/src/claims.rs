@@ -35,8 +35,9 @@ use azlin_regbase::{
 };
 
 use crate::canon::{
-    build, bytes_of, finish_closed, id16_of, read_place, read_signer_id, read_time, read_u32,
-    text_of, uint_of, write, Canonical, Short, CREDENTIAL_V3, MEMBER_ASSERT_V2, PAYLOAD_LIMITS,
+    build, bytes_of, finish_closed, finish_known, id16_of, read_place, read_signer_id, read_time,
+    read_u32, text_of, uint_of, write, Canonical, Short, CREDENTIAL_V3, MEMBER_ASSERT_V2,
+    PAYLOAD_LIMITS,
 };
 use crate::error::{CanonicalError, CredError, WireError};
 use crate::order::SignFor;
@@ -126,7 +127,7 @@ impl SsoClaim {
             return Err(WireError::Malformed);
         }
         let auth_time = read_time(&mut map, K_SSO_AUTH)?;
-        map.finish()?;
+        finish_known(map)?;
         Ok(SsoClaim {
             provider,
             auth_time,
@@ -326,7 +327,7 @@ impl CredentialClaims {
 
     /// The claims of the signed bytes (the payload of a credential), STRICTLY: a missing key, a wrong
     /// type, a set that is not canonical, a scope of a kind this build does not know, a `crit` it does
-    /// not understand are all refused; a key nobody asked for and `crit` does not list is ignored.
+    /// not understand and a key that nobody asked for are all refused.
     ///
     /// Caller: `Credential::decode`, `verify_credential` (the verified claims are read from the signed
     /// bytes themselves, never from a copy).
@@ -356,7 +357,7 @@ impl CredentialClaims {
         };
         let holder = Holder::from_value(map.req_value(K_HOLDER)?)?;
         let place = read_place(&mut map, K_PLACE)?;
-        map.finish()?;
+        finish_known(map)?;
         Ok(CredentialClaims {
             account,
             member,
@@ -608,7 +609,7 @@ impl Canonical for AssertionClaims {
 impl AssertionClaims {
     /// The claims of the signed bytes (the payload of an assertion), STRICTLY: the groups must be
     /// strictly ascending and at most [`MAX_GROUPS`] (`NotCanonical`, `TooMany`), the role a word of the
-    /// vocabulary (`UnknownWord`); unknown keys are ignored unless `crit` lists them.
+    /// vocabulary (`UnknownWord`), and a key that nobody asked for is refused.
     ///
     /// Caller: `Assertion::decode`, `verify_assertion`.
     pub fn decode_payload(bytes: &[u8]) -> Result<AssertionClaims, WireError> {
@@ -636,7 +637,7 @@ impl AssertionClaims {
         let expires = read_time(&mut map, A_EXPIRES)?;
         let holder = read_signer_id(&mut map, A_HOLDER)?;
         let place = read_place(&mut map, A_PLACE)?;
-        map.finish()?;
+        finish_known(map)?;
         Ok(AssertionClaims {
             account,
             member,

@@ -8,7 +8,6 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use azlin_creds::EntitlementFor;
 use azlin_keys::{Span, UnixTime};
 use azlin_regbase::{
     AccountId, AccountKind, AnchorSet, DayStart, EntitlementState, Features, LeaderTime, LogIndex,
@@ -105,10 +104,43 @@ pub fn paid_row(account: AccountId, kind: AccountKind, period: DayStart) -> Acco
     settle(&row, at(0, 0))
 }
 
-/// The facts of an entitlement of this version: a personal plan paid until day 100.
-pub fn facts(account: AccountId, version: u64) -> EntitlementFacts {
-    EntitlementFacts {
-        whom: EntitlementFor::Account(account),
+/// An entitlement as the doubles know it: for which account it is, and what it gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paper {
+    /// Whose it is.
+    pub whom: AccountId,
+    /// What it gives.
+    pub facts: EntitlementFacts,
+}
+
+impl Paper {
+    /// The answer of azlin-creds: somebody else gets no facts out of it.
+    pub fn shown_by(self, account: &AccountId) -> Result<EntitlementFacts, EntitlementError> {
+        if self.whom == *account {
+            Ok(self.facts)
+        } else {
+            Err(EntitlementError::ForSomebodyElse)
+        }
+    }
+}
+
+impl core::ops::Deref for Paper {
+    type Target = EntitlementFacts;
+
+    fn deref(&self) -> &EntitlementFacts {
+        &self.facts
+    }
+}
+
+impl core::ops::DerefMut for Paper {
+    fn deref_mut(&mut self) -> &mut EntitlementFacts {
+        &mut self.facts
+    }
+}
+
+/// An entitlement of this version for this account: a personal plan paid until day 100.
+pub fn facts(account: AccountId, version: u64) -> Paper {
+    let facts = EntitlementFacts {
         kind: AccountKind::Personal,
         seats: 1,
         quota: ByteCount::gib(10),
@@ -119,6 +151,10 @@ pub fn facts(account: AccountId, version: u64) -> EntitlementFacts {
         regions_allowed: RegionSet::empty(),
         issued_at: day(0),
         version,
+    };
+    Paper {
+        whom: account,
+        facts,
     }
 }
 
@@ -131,7 +167,7 @@ pub fn signed(tag: &str) -> SignedBytes {
 /// anchors and the stamp of every call.
 #[derive(Default)]
 pub struct FakeVerifier {
-    table: RefCell<BTreeMap<Vec<u8>, Result<EntitlementFacts, EntitlementError>>>,
+    table: RefCell<BTreeMap<Vec<u8>, Result<Paper, EntitlementError>>>,
     calls: RefCell<Vec<(AnchorSet, LeaderTime)>>,
 }
 
@@ -141,12 +177,17 @@ impl FakeVerifier {
         FakeVerifier::default()
     }
 
-    /// Teaches the bytes of `tag` to verify as these facts, and returns them as signed bytes.
-    pub fn teach(&self, tag: &str, facts: EntitlementFacts) -> SignedBytes {
+    /// Teaches the bytes of `tag` to verify as this paper, and returns them as signed bytes.
+    pub fn teach(&self, tag: &str, paper: Paper) -> SignedBytes {
+        self.teach_bytes(signed(tag), paper)
+    }
+
+    /// The same for bytes that are more than a tag.
+    pub fn teach_bytes(&self, signed: SignedBytes, paper: Paper) -> SignedBytes {
         self.table
             .borrow_mut()
-            .insert(tag.as_bytes().to_vec(), Ok(facts));
-        signed(tag)
+            .insert(signed.as_bytes().to_vec(), Ok(paper));
+        signed
     }
 
     /// Teaches the bytes of `tag` to be refused for this reason.
@@ -167,12 +208,13 @@ impl EntitlementVerifier for FakeVerifier {
     fn verify(
         &self,
         signed: &SignedBytes,
+        account: &AccountId,
         anchors: &AnchorSet,
         now: LeaderTime,
     ) -> Result<EntitlementFacts, EntitlementError> {
         self.calls.borrow_mut().push((anchors.clone(), now));
         match self.table.borrow().get(signed.as_bytes()) {
-            Some(verdict) => verdict.clone(),
+            Some(verdict) => verdict.clone()?.shown_by(account),
             None => Err(EntitlementError::Malformed),
         }
     }
@@ -183,15 +225,16 @@ pub struct FnVerifier<F>(pub F);
 
 impl<F> EntitlementVerifier for FnVerifier<F>
 where
-    F: Fn(&SignedBytes, &AnchorSet, LeaderTime) -> Result<EntitlementFacts, EntitlementError>,
+    F: Fn(&SignedBytes, &AnchorSet, LeaderTime) -> Result<Paper, EntitlementError>,
 {
     fn verify(
         &self,
         signed: &SignedBytes,
+        account: &AccountId,
         anchors: &AnchorSet,
         now: LeaderTime,
     ) -> Result<EntitlementFacts, EntitlementError> {
-        (self.0)(signed, anchors, now)
+        (self.0)(signed, anchors, now)?.shown_by(account)
     }
 }
 
@@ -338,13 +381,11 @@ impl World {
     pub fn put_applied(
         &mut self,
         tag: &str,
-        facts: EntitlementFacts,
+        paper: Paper,
         now: LeaderTime,
     ) -> Applied<AccountOutcome> {
-        let EntitlementFor::Account(account) = facts.whom else {
-            panic!("the registry is taught papers for an account, not for whoever shows a secret");
-        };
-        let signed = self.ver.teach(tag, facts);
+        let account = paper.whom;
+        let signed = self.ver.teach(tag, paper);
         self.put_signed(account, signed, now)
     }
 
@@ -363,8 +404,8 @@ impl World {
     }
 
     /// [`World::put_applied`], answering the outcome only.
-    pub fn put(&mut self, tag: &str, facts: EntitlementFacts, now: LeaderTime) -> AccountOutcome {
-        self.put_applied(tag, facts, now).reply
+    pub fn put(&mut self, tag: &str, paper: Paper, now: LeaderTime) -> AccountOutcome {
+        self.put_applied(tag, paper, now).reply
     }
 
     /// Teaches the operator verifier the tag, applies the row, commits it and answers what the apply

@@ -5,6 +5,8 @@
 //! What an entry says stands in its signed bytes, and `azlin_teamlog` and `azlin_spaces` read them. Nothing of it is said a second time in a
 //! header, because then the two could differ.
 
+use std::collections::BTreeSet;
+
 use azlin_chain::{Signed, SignedEnds, SpaceHead, TeamHead};
 use azlin_contract::native::{Right, Verb};
 use azlin_regbase::{AccountId, LeaderTime, MemberId, SpaceId, UserGroupId};
@@ -68,7 +70,7 @@ words! {
         3 SpaceKey,
         /// The key of a managed member, wrapped to the recovery key of the company.
         4 Escrow,
-        /// The older key of a space, wrapped to the next one.
+        /// The older key of a space or of a person, wrapped to the next one of the same.
         5 Older,
         /// The key of the names in the team log, wrapped to a member.
         6 Names,
@@ -81,7 +83,7 @@ words! {
 
 choice! {
     /// Whose key it is.
-    #[derive(Copy)]
+    #[derive(Copy, PartialOrd, Ord)]
     KeyOf {
         1 Member { member: MemberId },
         2 Group { group: UserGroupId },
@@ -103,6 +105,37 @@ header! {
         /// Nobody signs this field, so the node compares it with the entries that the wrap came with.
         4 must of: KeyOf,
         5 must envelope: Envelope,
+    }
+}
+
+impl WrapKind {
+    /// Whether a key of this kind can belong to `of`. Nobody signs `of`: a key of a space that says it is Anna's would be kept as one of hers, and
+    /// whoever looks for the key of the space would not find it.
+    fn fits(self, of: KeyOf) -> bool {
+        match self {
+            WrapKind::MemberKey | WrapKind::Escrow | WrapKind::Recovery => {
+                matches!(of, KeyOf::Member { .. })
+            }
+            WrapKind::GroupKey => matches!(of, KeyOf::Group { .. }),
+            WrapKind::SpaceKey | WrapKind::RequestAddress => matches!(of, KeyOf::Space { .. }),
+            WrapKind::Older => matches!(of, KeyOf::Member { .. } | KeyOf::Space { .. }),
+            WrapKind::Names => matches!(of, KeyOf::Names),
+        }
+    }
+}
+
+/// The one rule for the wraps that a change brings: the kind of each fits to whose key it is, and no wrap is there twice. Of two wraps of one key to
+/// one recipient the server would keep one, and the sender would not know which.
+fn wraps_once(keys: &[WrappedKey]) -> Result<(), Bad> {
+    if !keys.iter().all(|key| key.kind.fits(key.of)) {
+        return Err(Bad::NotAllowed { field: "of" });
+    }
+    let places: BTreeSet<(KeyOf, WrapPlace)> =
+        keys.iter().map(|key| (key.of, key.place())).collect();
+    if places.len() == keys.len() {
+        Ok(())
+    } else {
+        Err(Bad::NotAllowed { field: "keys" })
     }
 }
 
@@ -173,6 +206,12 @@ header! {
         2 must keys: List<WrappedKey, 0, ENVELOPES_MOST>,
         /// For a device that is let in. The entry names its hash.
         3 must note: Setting<SealedNote>,
+    }
+}
+
+impl Body for TeamChange {
+    fn check(&self) -> Result<(), Bad> {
+        wraps_once(self.keys.as_slice())
     }
 }
 
@@ -270,13 +309,15 @@ header! {
         2 must keys: List<WrappedKey, 0, ENVELOPES_MOST>,
         /// How far each log of the space went when the key was made. The entry of a new key names the hash of this.
         3 must ends: Setting<Signed<SignedEnds>>,
-        /// For a new key of a space with guests, each account once and in order. The entry names the hash of this too.
-        4 must guests: Setting<List<GuestPlace, 0, GUESTS_MOST>>,
+        /// For a new key of a space with guests, each account once and in order. The entry names the hash of this too. A space without guests has
+        /// `Unset`, so there is one way to say it.
+        4 must guests: Setting<List<GuestPlace, 1, GUESTS_MOST>>,
     }
 }
 
 impl Body for SpaceChange {
     fn check(&self) -> Result<(), Bad> {
+        wraps_once(self.keys.as_slice())?;
         if let Setting::Is(ends) = &self.ends {
             Body::check(ends)?;
         }
@@ -503,20 +544,12 @@ impl SpaceKeyGetAnswer {
     /// question for ever.
     pub fn next(&self, asked: &SpaceKeyGet, body: &WrappedKeys) -> Result<Option<WrapPlace>, Bad> {
         body.check()?;
-        self.rest.check_count(body.keys.as_slice().len())?;
-        let first = body.keys.as_slice().first().map(WrappedKey::place);
-        let old = match (asked.after, first) {
-            (Setting::Is(after), Some(first)) => first <= after,
-            (Setting::Unset, Some(first)) => first.epoch < asked.from,
-            (_, None) => false,
-        };
-        if old {
+        let keys = body.keys.as_slice();
+        if keys.first().is_some_and(|first| first.epoch < asked.from) {
             return Err(Bad::NotAllowed { field: "keys" });
         }
-        Ok(match self.rest {
-            Rest::End => None,
-            Rest::More => body.keys.as_slice().last().map(WrappedKey::place),
-        })
+        let places = keys.iter().map(WrappedKey::place);
+        self.rest.next(places, asked.after(), "keys")
     }
 
     /// The same for the list of those who have no wrap.
@@ -530,22 +563,22 @@ impl SpaceKeyGetAnswer {
         body: &MissingWraps,
     ) -> Result<Option<WrapPlace>, Bad> {
         body.check()?;
-        let wraps = body.wraps.as_slice();
-        self.rest.check_count(wraps.len())?;
-        let place = |wrap: &MissingWrap| WrapPlace {
+        let places = body.wraps.as_slice().iter().map(|wrap| WrapPlace {
             epoch: asked.from,
             kind: wrap.kind,
             recipient: wrap.recipient,
-        };
-        if let (Setting::Is(after), Some(first)) = (asked.after, wraps.first()) {
-            if place(first) <= after {
-                return Err(Bad::NotAllowed { field: "wraps" });
-            }
+        });
+        self.rest.next(places, asked.after(), "wraps")
+    }
+}
+
+impl SpaceKeyGet {
+    /// The last wrap of the part before, when there was one.
+    const fn after(&self) -> Option<WrapPlace> {
+        match self.after {
+            Setting::Unset => None,
+            Setting::Is(after) => Some(after),
         }
-        Ok(match self.rest {
-            Rest::End => None,
-            Rest::More => wraps.last().map(place),
-        })
     }
 }
 
@@ -646,6 +679,12 @@ header! {
     /// The body of `keys_add`. The wraps may belong to several groups and spaces.
     NewWraps {
         1 must keys: List<WrappedKey, 1, ENVELOPES_MOST>,
+    }
+}
+
+impl Body for NewWraps {
+    fn check(&self) -> Result<(), Bad> {
+        wraps_once(self.keys.as_slice())
     }
 }
 

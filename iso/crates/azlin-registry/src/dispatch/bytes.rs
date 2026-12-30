@@ -112,6 +112,7 @@ macro_rules! messages_in_bytes {
     };
 }
 
+mod map;
 mod own;
 mod session;
 
@@ -153,6 +154,7 @@ variants_in_bytes! { Command {
     12 => KeyRevocation(cmd),
     13 => GroupKey(cmd),
     14 => Tick(cmd),
+    15 => Map(cmd),
 } }
 
 variants_in_bytes! { Answer {
@@ -170,6 +172,7 @@ variants_in_bytes! { Answer {
     12 => KeyRevocation(outcome),
     13 => GroupKey(outcome),
     14 => Tick(done),
+    15 => Map(reply),
 } }
 
 fields_in_bytes! { Refresh { cmd, signs_with } }

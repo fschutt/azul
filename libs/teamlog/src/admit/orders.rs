@@ -68,18 +68,11 @@ pub(super) fn device_add(
         return Err(Refusal::Invalid(Invalid::WrongMemberState(subject.state)));
     }
     is_new_or_waits(c, member, device, keys)?;
-    let (counted, stands) = match &by {
-        By::OwnDevice(_) => (Vec::new(), Standing::OneDevice),
-        By::Way(way) => (Vec::new(), Standing::of_way(*way)),
-        By::Above(signer) => {
-            let counted = lets_in_from_above(c, signer, subject)?;
-            let stands = match person::everybody_was_seen(c, &counted) {
-                Seen::ByThePerson => Standing::Above,
-                Seen::ByNobody => Standing::NobodySeen,
-            };
-            (counted, stands)
-        }
+    let counted = match &by {
+        By::OwnDevice(_) | By::Way(_) => Vec::new(),
+        By::Above(signer) => lets_in_from_above(c, signer, subject)?,
     };
+    let stands = person::standing_of_a_yes(c, member, &counted);
     not_refused(c, subject, keys, stands)?;
     room_for_a_device(c, member, device, &by)?;
     Ok(counted)
@@ -282,6 +275,34 @@ pub(super) fn device_remove(c: &Ctx<'_>, which: &Which) -> Result<Vec<MemberId>,
             require(c, row(OpName::DeviceRemove), facts)
         }
     }
+}
+
+/// Whether devices that are out still delete their files when the wait for that is over. Whoever takes out his own
+/// devices needs no more: an order that a stolen phone gave alone ended when the phone was taken out. Somebody else
+/// has to stand above the person still, and as many people as for the removal.
+///
+/// Example: an admin without a passkey takes out Bob's laptop and tells it to delete everything. The next day he is
+/// thrown out himself, because his computer was hacked. Bob's laptop stays out, and its files stay.
+pub(super) fn still_erases<'a>(
+    state: &'a TeamState,
+    waiting: &'a Waiting,
+    again: impl FnOnce(Who<'a>) -> Ctx<'a>,
+) -> Result<Vec<MemberId>, Refusal> {
+    let about = whom_it_is_about(state, &waiting.order).ok_or(Refusal::SubjectUnknown)?;
+    if waiting.by.member() == Some(about) {
+        return Ok(Vec::new());
+    }
+    let c = again(signer_again(state, waiting, waiting.counts_from)?);
+    let By::Above(signer) = who_acts(&c, OpName::DeviceRemove, &about)? else {
+        return Err(c.no_role());
+    };
+    let subject = c.subject(&about)?;
+    stands_above(&c, signer, subject)?;
+    let facts = QuorumFacts {
+        subject_is_admin_class: is_admin_class(subject.role),
+        ..QuorumFacts::default()
+    };
+    require(&c, row(OpName::DeviceRemove), facts)
 }
 
 /// The device that stays is a device of this member, and it is not out.
@@ -541,12 +562,40 @@ pub(super) fn stop(c: &Ctx<'_>, entry: &Place) -> Result<Vec<MemberId>, Refusal>
             let is_admin = signer.is_some_and(|signer| is_admin_class(signer.role));
             is_admin && signs_for_himself(c, signer.map(|signer| &signer.id))
         }
-        _ => {
+        Op::DeviceRemove { .. }
+        | Op::MemberRole { .. }
+        | Op::MemberSuspend { .. }
+        | Op::MemberRemove { .. }
+        | Op::GroupMove { .. }
+        | Op::PolicySet { .. }
+        | Op::EscrowSet { .. }
+        | Op::AdminQuorumSet { .. }
+        | Op::EscrowOpen { .. }
+        | Op::Delegate { .. }
+        | Op::PasskeysSet { .. } => {
             let signer = c.signer_member();
             signer.is_some_and(|signer| {
                 asked_for_it || is_admin_class(signer.role) || Some(signer.id) == about
             })
         }
+        // They never wait. When one of them ever does, somebody has to say here who ends it.
+        Op::Genesis { .. }
+        | Op::MemberInvite { .. }
+        | Op::MemberJoin { .. }
+        | Op::MemberManaged { .. }
+        | Op::GroupCreate { .. }
+        | Op::GroupMember { .. }
+        | Op::GroupKind { .. }
+        | Op::GroupRename { .. }
+        | Op::GroupState { .. }
+        | Op::GroupRole { .. }
+        | Op::GroupRekey { .. }
+        | Op::AuditKeySet { .. }
+        | Op::Entitlement { .. }
+        | Op::App { .. }
+        | Op::DeviceRefuse { .. }
+        | Op::MemberRekey { .. }
+        | Op::Stop { .. } => false,
     };
     if may {
         Ok(Vec::new())

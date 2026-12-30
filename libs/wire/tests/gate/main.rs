@@ -13,5 +13,6 @@ mod questions;
 mod restore;
 mod rights;
 mod samples;
+mod sets;
 mod shapes;
 mod table;
