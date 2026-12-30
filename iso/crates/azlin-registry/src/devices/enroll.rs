@@ -1,7 +1,7 @@
 //! Enrollment: begin, approve, cancel (planning/architecture.md section 7.5 "Enrollment and
 //! recovery that an attacker cannot use", section 5.3 `reg_device` columns `state`, `enrolled_by`,
 //! `hold_until`, `evidence`, section 5.9 `device_add`, section 5.10 `device_approval`,
-//! `max_devices_per_member`, `enroll_hold_s`; build unit S9, lane W1-S9c).
+//! `max_devices_per_member`; build unit S9, lane W1-S9c).
 //!
 //! Two messages (DRIFT D-4 of the brief: the plan names the verbs, not who sends what):
 //!
@@ -10,7 +10,7 @@
 //!    then: no credential, no wrap.
 //! 2. APPROVE is the logged `device_add` entry (the facts of the team log's verifier): the person's
 //!    own active device approves and the device is `Active` at once; a quorum of admins or a
-//!    recovery makes it `Pending` with an EXACT `hold_until = now + the policy's enroll_hold`, and
+//!    recovery makes it `Pending` with an EXACT `hold_until = now + 48 hours`, and
 //!    the tick ends the hold. Every approval emits `log_appended` to every admin and to the
 //!    person's devices, in the same `Applied` that writes the pending row: the notice is never
 //!    later than the state.
@@ -22,11 +22,12 @@
 //! section 12 E2): it becomes `Revoked` for good.
 
 use azlin_regbase::{AccountId, DayStart, DeviceId, LeaderTime, MemberId, MemberKind, SealedBlob};
+use azlin_teamlog::WITH_THE_PAPER;
 
 use crate::apply::{Applied, ApplyCtx};
 use crate::error::{ApplyError, Invariant};
 use crate::events::{Audience, DerivedEvent, EventKind, EventSubject, LogSubject};
-use crate::policy::{DeviceApproval, PolicyCore};
+use crate::policy::DeviceApproval;
 use crate::rows::{
     DeviceEvidence, DeviceRow, DeviceState, EnrolledBy, LogAction, LogActor, MemberState,
     RevocationSubject, RevokeReason,
@@ -42,14 +43,15 @@ use super::revoke::{
 };
 use super::{nothing, refused, DeviceOutcome, DeviceReply, OP_DEVICE_ADD};
 
-/// The end of a hold that starts with this entry: the leader's stamp plus the policy's
-/// `enroll_hold`, an EXACT time (planning/architecture.md section 5.3: `hold_until` is the one time
-/// column that is not a day start). An overflow is a broken invariant (a hold that never ends).
+/// The end of a hold that starts with this entry: the leader's stamp plus 48 hours, an EXACT time
+/// (planning/architecture.md section 5.3: `hold_until` is the one time column that is not a day start).
+/// The length is no rule of the account: whoever was an admin for a minute could set it to nothing, and
+/// his device would be in at once. An overflow is a broken invariant (a hold that never ends).
 ///
 /// Caller: `approve`.
-fn hold_end(ctx: &ApplyCtx, policy: &PolicyCore) -> Result<LeaderTime, ApplyError> {
+fn hold_end(ctx: &ApplyCtx) -> Result<LeaderTime, ApplyError> {
     ctx.now
-        .checked_add(policy.enroll_hold)
+        .checked_add(WITH_THE_PAPER)
         .ok_or_else(|| ApplyError::Invariant(Invariant::new("hold_until_overflow")))
 }
 
@@ -166,8 +168,8 @@ pub(crate) fn begin(
 /// - `EnrolledBy::OwnDevice`: the signer must be an ACTIVE device of the same member (not the new
 ///   device itself); the device is `Active` at once, with no hold.
 /// - `EnrolledBy::Quorum`: the verified entry must carry the quorum and the account's
-///   `device_approval` must allow it; the device stays `Pending` with `hold_until` = now plus the
-///   policy's `enroll_hold`, exact.
+///   `device_approval` must allow it; the device stays `Pending` with `hold_until` = now plus
+///   48 hours, exact.
 /// - `EnrolledBy::Code` and `EnrolledBy::Contacts`: for a MANAGED member the evidence must say the fresh single sign-on
 ///   attestation AND the escrow opening happened (each necessary, neither sufficient); for an
 ///   unmanaged member (personal, family) the hold alone applies (the passkey and code wraps are on
@@ -232,10 +234,7 @@ pub(crate) fn approve(
             if account_row.policy.core.device_approval == DeviceApproval::SelfOnly {
                 return Ok(refused(DeviceRefusal::ApprovalNotAllowed));
             }
-            (
-                DeviceState::Pending,
-                Some(hold_end(ctx, &account_row.policy.core)?),
-            )
+            (DeviceState::Pending, Some(hold_end(ctx)?))
         }
         // The first device of an account or of an invited person comes with an entry of its own, and nobody approves it here.
         EnrolledBy::Genesis | EnrolledBy::Invite => {
@@ -254,10 +253,7 @@ pub(crate) fn approve(
                     return Ok(refused(DeviceRefusal::RecoveryEvidence));
                 }
             }
-            (
-                DeviceState::Pending,
-                Some(hold_end(ctx, &account_row.policy.core)?),
-            )
+            (DeviceState::Pending, Some(hold_end(ctx)?))
         }
     };
     let today = DayStart::of(ctx.now);

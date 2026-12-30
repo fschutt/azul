@@ -16,7 +16,7 @@
 
 use azlin_seams::{SignatureVerifier, Stamp};
 
-use crate::admit::{admit, Invalid, Refusal, MAX_AHEAD};
+use crate::admit::{admit, Invalid, Refusal};
 use crate::apply::apply;
 use crate::decode::EntryDecoder;
 use crate::effects::Effects;
@@ -34,10 +34,11 @@ use crate::verify::{as_stored, verify_signatures};
 /// The state stands at the stamp of the newest entry. Whoever compares it with a signed head settles it to the
 /// time of the head first ([`settle`]).
 ///
-/// `now` is the reader's own time, from a source that the server cannot set: a time that the metadata group has
-/// signed. An entry with a stamp that lies more than [`MAX_AHEAD`] after it is refused, and that is an alarm.
-/// Example: a thief has used the cards of two contacts, and his laptop waits for 14 days. A server that works for
-/// him gives the next entry the stamp of a day in two weeks. Without this check the laptop would be in at once.
+/// `head` is the time of the signed head that covers the entries. An entry that lies after it is refused, and that
+/// is an alarm: a head is signed after its entries. Example: a thief has used the cards of two contacts, and his
+/// laptop waits for 14 days. A server that works for him gives the next entry the time of a day in two weeks.
+/// Without this question the laptop would be in at once. Whether the head itself lies ahead of the clock is the
+/// question of whoever takes the head.
 ///
 /// Implements planning/architecture.md section 5.9 (a device verifies the chain it keeps) and section
 /// 12 E1 (the same pure check on every device).
@@ -51,20 +52,14 @@ pub fn replay(
     trusted: &TrustedKeys,
     decoder: &dyn EntryDecoder,
     stamps: &[Stamp],
-    now: Stamp,
+    head: Stamp,
 ) -> Result<TeamState, (usize, Refusal)> {
     each(start, entries, stamps, |state, entry, stamp| {
-        check_stamp(stamp, now)?;
+        if stamp > head {
+            return Err(Refusal::StampedAhead { stamp, head });
+        }
         verify_signatures(state, entry, v, trusted, decoder)
     })
-}
-
-/// The leader's stamp of an entry does not lie ahead of the reader's time.
-fn check_stamp(stamp: Stamp, now: Stamp) -> Result<(), Refusal> {
-    match now.checked_add(MAX_AHEAD) {
-        Some(latest) if stamp > latest => Err(Refusal::StampedAhead { stamp, now }),
-        Some(_) | None => Ok(()),
-    }
 }
 
 /// Applies one entry that this machine has checked before and reads back from its own store. Its signatures are

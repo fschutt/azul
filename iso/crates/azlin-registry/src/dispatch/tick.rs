@@ -6,14 +6,15 @@
 //! damaged account must not keep an old key of the group alive.
 
 use crate::account::{sweep_accounts, AccountSweep};
-use crate::apply::{Applied, ApplyCtx};
+use crate::apply::Applied;
 use crate::devices::{self, sweep_holds, sweep_revocations};
 use crate::error::{ApplyError, StoreError};
 use crate::events::{DerivedEvent, Effect};
 use crate::keys::{sweep_keys, KeySweep};
 use crate::store::{Overlay, PageLimit, RegistryRead};
 
-use super::Broken;
+use super::team_log::due::{settle_due, TeamsSettled};
+use super::{Broken, Entry};
 
 /// The order to do the regular work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +29,8 @@ pub type Part<T> = Result<T, Broken>;
 /// What was done.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ticked {
+    /// Orders in the team logs that waited and count now.
+    pub teams: Part<TeamsSettled>,
     /// New devices whose waiting time is over, and those that nobody confirmed.
     pub holds: Part<devices::SweepReport>,
     /// Revocations that nobody can ask for any more.
@@ -67,14 +70,18 @@ impl<V: RegistryRead> Work<'_, V> {
 /// The store did not answer: then no part counts.
 pub fn tick(
     view: &impl RegistryRead,
-    ctx: &ApplyCtx,
+    entry: &Entry<'_>,
     cmd: &TickCmd,
 ) -> Result<Applied<Ticked>, ApplyError> {
+    let ctx = &entry.ctx;
     let mut work = Work {
         seen: Overlay::new(view),
         events: Vec::new(),
         effects: Vec::new(),
     };
+    // First the logs: they say which new devices count now, and the holds after them see it.
+    let part = settle_due(&work.seen, ctx, entry.checks.teams, cmd.limit);
+    let teams = work.take(part)?;
     let part = sweep_holds(&work.seen, ctx, cmd.limit);
     let holds = work.take(part)?;
     let part = sweep_revocations(&work.seen, ctx, cmd.limit);
@@ -88,6 +95,7 @@ pub fn tick(
         events: work.events,
         effects: work.effects,
         reply: Ticked {
+            teams,
             holds,
             revocations,
             accounts,

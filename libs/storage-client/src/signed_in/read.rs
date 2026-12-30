@@ -10,6 +10,7 @@ use azlin_keys::member::KeyBundle;
 use azlin_known::{Read, Why};
 use azlin_regbase::{Place, Written};
 use azlin_seams::{AccountId, ChainSeq, Epoch, SpaceId, Stamp};
+use azlin_teamlog::MAX_AHEAD;
 use azlin_wire::verbs::{KeysOf, Reading, Rest};
 
 use crate::{
@@ -187,9 +188,12 @@ async fn team_once(
         // Behind the last number of all there is none. Whatever a server sends then stands at no place.
         let from = log.next().unwrap_or(ChainSeq::MIN);
         let part = client.team_log(log.account(), from, reading).await?;
-        // Asked after the answer: an entry that came in meanwhile does not lie ahead then.
-        let now = client.time().await??;
-        log.take(&part.rows, now).map_err(bad)?;
+        // A head from next week would end every wait of this week.
+        let (signed, now) = (part.head.signed, client.time().await??);
+        if signed.elapsed_since(now).is_some_and(|ahead| ahead > MAX_AHEAD) {
+            return Err(bad(BadList::HeadAhead { signed, now }));
+        }
+        log.take(&part.rows, signed).map_err(bad)?;
         match part.rest {
             // Such a part has at least one entry, else the client would not have taken it.
             Rest::More => {}

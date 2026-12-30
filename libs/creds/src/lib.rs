@@ -11,6 +11,7 @@
 //! | [`credential`] | [`Credential`], [`VerifiedCredential`], `verify_credential` |
 //! | [`assertion`] | [`Assertion`], [`VerifiedAssertion`], `verify_assertion`: the member assertion services verify |
 //! | [`entitlement`] | [`EntitlementClaims`], [`SignedEntitlement`], `sign_entitlement`, `verify_entitlement` |
+//! | [`documents`] | `sign_team_head`, `sign_space_head`, `sign_time`, `sign_ends`: the documents of azlin-chain that a metadata group signs |
 //! | [`refresh`] | [`RefreshRequest`] and [`RefreshAnswerWire`]: the frames of a refresh (a signature over the connection; a grant or a refusal) |
 //! | [`scopes`] | [`Scopes`]: what a credential may do at most (only narrows) |
 //! | [`order`] | [`SignOrder`], [`SignFor`]: what a key is asked to sign: a typed document, never loose bytes |
@@ -66,6 +67,7 @@ pub mod canon;
 pub mod cert;
 pub mod claims;
 pub mod credential;
+pub mod documents;
 pub mod entitlement;
 pub mod error;
 pub mod groups;
@@ -93,6 +95,7 @@ pub use credential::{
     verify_credential, verify_credential_bytes, verify_credential_with, Credential, Shown,
     VerifiedCredential,
 };
+pub use documents::{sign_ends, sign_space_head, sign_team_head, sign_time, DocumentError};
 pub use entitlement::{
     sign_entitlement, verify_entitlement, verify_entitlement_with, EntitlementClaims,
     EntitlementFor, GenuineEntitlement, SignedEntitlement, VerifiedEntitlement, ISSUE_SKEW,
