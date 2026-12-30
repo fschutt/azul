@@ -4,6 +4,7 @@
 //! program takes the names of this list and no other one. So somebody who took over the store does not
 //! read or change what else lies at the provider, for example the exports of the control database.
 
+use super::journal;
 use super::GroupDir;
 
 /// What a file of the copy is.
@@ -19,6 +20,8 @@ pub enum Kind {
     SnapshotInfo,
     /// How far the copier came.
     Cursor,
+    /// Lines about erased accounts and removed devices ([`super::journal`]). Such a file is written once and never goes.
+    Journal,
 }
 
 /// A file of the copy.
@@ -71,6 +74,10 @@ pub fn file(path: &str) -> Option<File> {
                 _ => return None,
             }
         }
+        ["journal", day, file] if digits(day, journal::DAY_DIGITS) => {
+            let name = file.strip_suffix(journal::END)?;
+            hex(name, journal::NAME_DIGITS).then_some(Kind::Journal)?
+        }
         ["objects", bucket, range, file] if hex(bucket, 16) && digits(range, 16) => {
             let (version, rest) = file.split_once('-')?;
             let (key, end) = rest.split_once('.')?;
@@ -90,7 +97,8 @@ pub fn file(path: &str) -> Option<File> {
 #[must_use]
 pub fn is_dir(path: &str) -> bool {
     match *path.split('/').collect::<Vec<_>>().as_slice() {
-        [""] | ["groups" | "meta" | "objects", ""] => true,
+        [""] | ["groups" | "journal" | "meta" | "objects", ""] => true,
+        ["journal", day, ""] => digits(day, journal::DAY_DIGITS),
         ["objects", bucket, ""] => hex(bucket, 16),
         ["objects", bucket, range, ""] => hex(bucket, 16) && digits(range, 16),
         _ => false,
