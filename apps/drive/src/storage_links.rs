@@ -358,6 +358,7 @@ fn says(why: &LinkFault) -> Text {
         LinkFault::NotSealed(NoLink::List(NotMade::TooMuch)) => Phrase::new("azdrive-weblink-err-files").arg("count", FILES_MOST).into(),
         LinkFault::NotAllowed(_) => Text::key("azdrive-weblink-err-rules"),
         LinkFault::KeyDue => Text::key("azdrive-weblink-err-key-due"),
+        LinkFault::TooFewServers(_) => Text::key("azdrive-weblink-err-few"),
         LinkFault::ChangedMeanwhile => Text::key("azdrive-weblink-err-changed"),
         LinkFault::Over => Text::key("azdrive-weblink-err-over"),
         LinkFault::NotSealed(_)

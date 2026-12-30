@@ -599,8 +599,11 @@ fn by_the_credential(whether: &Whether) -> May {
     };
     let allows = |need| scopes.allows(&ScopedOp::App { space, need });
     let is_an_app = scopes.as_slice().iter().any(|scope| match scope {
-        Scope::App(_) => true,
-        Scope::LinkRead { .. } | Scope::RequestUpload { .. } | Scope::LogAppend { .. } => false,
+        Scope::App(_) | Scope::AppItself => true,
+        Scope::LinkRead { .. }
+        | Scope::RequestUpload { .. }
+        | Scope::LogAppend { .. }
+        | Scope::Recovering => false,
     });
     let one_of_them = [AppPerms::READ, AppPerms::WRITE, AppPerms::MANAGE];
     if allows(need) {

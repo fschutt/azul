@@ -298,7 +298,7 @@ async fn the_ends_of_all_logs_come_with_a_signature() {
     let what = LogWanted::Ends;
     let got = bed.ask(&laptop, LogGet { space: HERS, what }, b"").await;
     assert_eq!(got.done::<LogGetAnswer>().page, LogPage::Ends);
-    let table = azlin_chain::Signed::<SignedEnds>::read(&got.body).unwrap();
+    let table = azlin_chain::Signed::<SignedEnds>::decode(&got.body).unwrap();
     let last = conversation(NAMED, 3).pop().unwrap().place();
     let right = SignedEnds {
         account: ALICE,

@@ -172,12 +172,22 @@ impl WayBack {
             keys: new.public().clone(),
             note: None,
         });
+        Ok(only_entries(self.signs(log, now, orders, ent)?.entries)?)
+    }
+
+    /// Signs the orders as this way, behind the end of the log.
+    pub(super) fn signs(
+        &self,
+        log: &TeamState,
+        now: Stamp,
+        orders: Vec<Op>,
+        ent: &mut dyn Entropy,
+    ) -> Result<Signed, NoEntry> {
         let signer = Signer::Recovery {
-            member,
+            member: self.member(),
             way: self.way,
         };
-        let signed = Signed::behind(log, (signer, &self.sign), now, orders, ent)?;
-        Ok(only_entries(signed.entries)?)
+        Signed::behind(log, (signer, &self.sign), now, orders, ent)
     }
 
     /// Takes the key of the person out of what `space_key_get` gave the new device for `KeysOf::Owner`. The servers give it

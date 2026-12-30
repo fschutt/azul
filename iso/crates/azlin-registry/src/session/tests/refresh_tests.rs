@@ -17,7 +17,8 @@ use crate::columns::{ColumnKind, TimeKind, REGISTRY_COLUMNS};
 use crate::digest::registry_digest;
 use crate::error::{ApplyError, StoreError};
 use crate::rows::{
-    AccountState, DeviceRow, DeviceState, Holds, LastGiven, LostCredential, MemberState,
+    AccountDoor, AccountState, DeviceRow, DeviceState, Holds, LastGiven, LostCredential,
+    MemberState,
 };
 use crate::session::{
     apply_refresh, Grant, GrantFacts, Match, Reaches, RefreshCmd, RefreshOutcome, RefreshRefusal,
@@ -297,6 +298,11 @@ fn hurdles() -> Vec<Hurdle> {
                 let [line, under_way, _] = being_erased(fx.account);
                 erase(fx, &[line, under_way]);
             },
+            RefreshRefusal::AccountLocked,
+        ),
+        (
+            "an account that the operator has closed",
+            |fx| edit_account(fx, |row| row.door = AccountDoor::Closed),
             RefreshRefusal::AccountLocked,
         ),
         (

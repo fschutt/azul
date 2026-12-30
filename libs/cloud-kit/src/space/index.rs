@@ -1,37 +1,84 @@
-//! The index over a space: the one of every encrypted drive, without the work that clears away.
+//! The index over a space: the one of every encrypted drive, without the work that clears away. Before each change it asks whether the storage
+//! still has the objects that the change names.
 
 use std::{path::PathBuf, sync::Arc};
 
 use azul_storage::{
-    crypto::DriveKey,
-    encrypted::{IndexProvider, NameIndex, Upkept},
-    meta::{IndexProfile, Leaves, Maintenance, MetaIndexProvider, ReclaimMode, ReclaimOptions, RestoreSource},
+    crypto::{DriveKey, ObjectId},
+    encrypted::{IndexChange, IndexEntry, IndexPage, IndexProvider, NameIndex, Upkept},
+    meta::{IndexProfile, Leaves, LiveObjects, Maintenance, MetaIndexProvider, ReclaimMode, ReclaimOptions, Released, RestoreSource},
     packing::PackOptions,
-    Drive, DriveError,
+    Drive, DriveError, ListRequest,
 };
 
-pub(super) struct SpaceIndex(MetaIndexProvider);
+use super::log::SpaceLog;
+
+pub(super) struct SpaceIndex {
+    index: MetaIndexProvider,
+    log: Arc<SpaceLog>,
+}
 
 impl SpaceIndex {
-    pub(super) fn new(device_name: String, folder: Option<PathBuf>, restore: RestoreSource) -> SpaceIndex {
-        SpaceIndex(MetaIndexProvider::new(IndexProfile {
+    pub(super) fn new(device_name: String, folder: Option<PathBuf>, restore: RestoreSource, log: Arc<SpaceLog>) -> SpaceIndex {
+        let index = MetaIndexProvider::new(IndexProfile {
             device_name,
             cache_root: folder.map(|folder| folder.join("index")),
             lazy: true,
             packing: true,
             restore,
             reclaim: ReclaimOptions::off(),
-        }))
+        });
+        SpaceIndex { index, log }
+    }
+}
+
+/// The index, which takes no file whose bytes the storage has lost ([`SpaceLog::while_naming`]).
+struct Checked {
+    index: Arc<dyn NameIndex>,
+    log: Arc<SpaceLog>,
+}
+
+impl NameIndex for Checked {
+    fn get(&self, path: &str) -> Result<Option<IndexEntry>, DriveError> {
+        self.index.get(path)
+    }
+
+    fn get_fresh(&self, path: &str) -> Result<Option<IndexEntry>, DriveError> {
+        self.index.get_fresh(path)
+    }
+
+    fn live_objects(&self, now: u64) -> Result<Option<LiveObjects>, DriveError> {
+        self.index.live_objects(now)
+    }
+
+    fn give_up(&self, objects: &[ObjectId]) -> Result<(), DriveError> {
+        self.index.give_up(objects)
+    }
+
+    fn list(&self, request: &ListRequest) -> Result<IndexPage, DriveError> {
+        self.index.list(request)
+    }
+
+    fn apply(&self, changes: Vec<IndexChange>) -> Result<Released, DriveError> {
+        let named = |change: &IndexChange| match change {
+            IndexChange::Put { entry, .. } => entry.bucket_object().map(|object| object.bucket_key()),
+            IndexChange::Remove { .. } | IndexChange::Keep { .. } => None,
+        };
+        let named: Vec<String> = changes.iter().filter_map(named).collect();
+        self.log.while_naming(&named, || self.index.apply(changes))
     }
 }
 
 impl IndexProvider for SpaceIndex {
     fn open_index(&self, drive: &str, bucket: Arc<dyn Drive>, drive_key: &DriveKey) -> Result<Arc<dyn NameIndex>, DriveError> {
-        self.0.open_index(drive, bucket, drive_key)
+        Ok(Arc::new(Checked {
+            index: self.index.open_index(drive, bucket, drive_key)?,
+            log: Arc::clone(&self.log),
+        }))
     }
 
     fn packing(&self, drive: &str) -> Option<PackOptions> {
-        self.0.packing(drive)
+        self.index.packing(drive)
     }
 
     fn reclaim_mode(&self, _drive: &str) -> ReclaimMode {
