@@ -4,6 +4,8 @@
 //! - **The keys of the group.** The key that signs the credentials lives for thirty days. Seven days before its end the leader makes the
 //!   next one, tries it, and lets it take over on the day. A server that has a vote since a minute ago gets its sealed copies.
 //! - **What is due.** The rows of a device that nobody let in end after a week, and a step that waited for its day counts.
+//! - **What the operator says.** His orders about accounts, and the keys that he has ended, come from the control
+//!   database ([`Operator`]).
 //! - **The accounts that go.** What their owners have deleted fourteen days ago goes, some hundred rows with each entry ([`deletions`]).
 //!
 //! Every look begins with the rows, so there is no place where the work could be stopped half way: a leader that dies between two steps
@@ -39,6 +41,7 @@ use super::deletions;
 use super::issue::Leads;
 use super::look::follows;
 use super::map::Bringer;
+use super::operator::Operator;
 use crate::s3d::keyholder::ask::{the_others, Voters};
 use crate::s3d::keyholder::{Keys, NoStep, Step};
 use crate::s3d::meta::StateMachine;
@@ -130,6 +133,7 @@ pub async fn run(node: Arc<Node>) {
     let mut keys = Report::default();
     let mut due: Vec<String> = Vec::new();
     let mut bringer = Bringer::default();
+    let mut operator = Operator::default();
     let mut stranger = None;
     let mut number: u32 = 0;
     loop {
@@ -157,11 +161,15 @@ pub async fn run(node: Arc<Node>) {
                 hand_over_identity(&node).await;
                 due.clear();
                 bringer = Bringer::default();
+                operator = Operator::default();
                 number = 0;
                 continue;
             }
         }
         if number % LOOKS_TO_WHAT_IS_DUE == 0 {
+            for line in operator.look(&*node, &*node).await {
+                crate::event!(log::Level::Error, "operator_orders", "{line}");
+            }
             let mut faults = do_what_is_due(&*node).await;
             faults.extend(deletions::go_on(&*node, &*node).await);
             for fault in faults.iter().filter(|fault| !due.contains(fault)) {
