@@ -24,7 +24,7 @@ use azlin_wire::values::Setting;
 use azlin_wire::verbs::{MemberProof, Neighbours, ProvenRow, WhoIs};
 
 use crate::account::{Account, Direct, GroupHeld, Seen, Was};
-use crate::entries::{read, Check, Hand, RolesBy};
+use crate::entries::{read, Check, Hand, RolesBy, Rows};
 use crate::refuse::{NoProof, SignedLie};
 
 /// What checks the signatures.
@@ -202,14 +202,19 @@ impl Account {
         rows: &[Row],
         keys: &Keys<'_>,
     ) -> Result<Vec<Hand>, NoProof> {
+        let sent = proof.entries.as_slice().iter().enumerate();
+        let entries = sent.map(|(number, sent)| {
+            read(sent).map_err(|_not_an_entry| NoProof::NotAnEntry { number })
+        });
+        let entries = entries.collect::<Result<Vec<_>, _>>()?;
+        let members = rows.iter().filter_map(of_a_member).collect();
         let mut check = Check {
             signatures: keys.signatures,
-            roles: RolesBy::Rows(rows.iter().filter_map(of_a_member).collect()),
+            roles: RolesBy::Rows(Rows::new(members, &entries)),
             hands: Vec::new(),
         };
         let mut before: Option<ChainSeq> = None;
-        for (number, sent) in proof.entries.as_slice().iter().enumerate() {
-            let entry = read(sent).map_err(|_not_an_entry| NoProof::NotAnEntry { number })?;
+        for entry in &entries {
             let place = entry.seq;
             if entry.account != self.account {
                 return Err(NoProof::AnotherAccount { came: entry.hash });
@@ -226,7 +231,7 @@ impl Account {
             if named.any(|named| named.seq == place && named.hash != entry.hash) {
                 return Err(NoProof::TwoHistories { place });
             }
-            self.entry(&entry, &mut check)?;
+            self.entry(entry, &mut check)?;
             before = Some(place);
         }
         Ok(check.hands)

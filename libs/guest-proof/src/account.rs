@@ -165,15 +165,23 @@ impl Person {
     /// The role that he had after the entry at `place`, when `row` is his row now.
     ///
     /// A signed order has to have given him the role that the row says. Since when he has it is said by the row,
-    /// because an order can wait. What he was before that is said by the entries before that order.
-    pub(crate) fn role_after(&self, place: ChainSeq, row: &MemberRow) -> Option<Role> {
+    /// because an order can wait. What he was before that is said by the entries before that order. `to_come` are orders about
+    /// him that stand further back in the answer which is being read.
+    pub(crate) fn role_after(
+        &self,
+        place: ChainSeq,
+        row: &MemberRow,
+        to_come: Option<&BTreeMap<ChainSeq, Role>>,
+    ) -> Option<Role> {
         let gave_it = |(at, role): &(&ChainSeq, &Role)| **at <= row.role_from && **role == row.role;
-        let (given, _) = self.roles.iter().rev().find(gave_it)?;
+        let read = self.roles.iter().rev().find(gave_it).map(|(at, _)| *at);
         if row.role_from <= place {
-            return Some(row.role);
+            return read.map(|_| row.role);
         }
+        let comes = to_come.and_then(|orders| orders.iter().rev().find(gave_it));
+        let given = read.max(comes.map(|(at, _)| *at))?;
         let mut before = self.roles.range(..=place).rev();
-        before.find(|(at, _)| *at < given).map(|(_, role)| *role)
+        before.find(|(at, _)| **at < given).map(|(_, role)| *role)
     }
 }
 
@@ -603,7 +611,7 @@ impl OtherTeam for Account {
         };
         match (person.was(at), &person.row) {
             (Was::There, Some(seen)) => person
-                .role_after(at.place, &seen.row)
+                .role_after(at.place, &seen.row, None)
                 .map_or(not_shown, Read::Known),
             // Only a device waits.
             (Was::There | Was::Waits { .. } | Was::NotKnown, _) => not_shown,
@@ -619,7 +627,7 @@ impl OtherTeam for Account {
         let (Was::There, Some(seen)) = (person.was(at), &person.row) else {
             return not_shown;
         };
-        let Some(role) = person.role_after(at.place, &seen.row) else {
+        let Some(role) = person.role_after(at.place, &seen.row, None) else {
             return not_shown;
         };
         // The member as he was at that place: active, and in the role that he had there.

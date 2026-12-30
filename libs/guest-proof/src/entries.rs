@@ -95,9 +95,38 @@ pub(crate) fn read(entry: &TeamEntry) -> Result<RawEntry, NotAnEntry> {
 #[derive(Debug)]
 pub(crate) enum RolesBy<'a> {
     /// In the rows of this answer, under the root in the signed head (`member_get`).
-    Rows(BTreeMap<MemberId, MemberRow>),
+    Rows(Rows),
     /// In the orders about him. A proof that a right ended has no rows.
     Orders(Orders<'a>),
+}
+
+/// The members in the rows of an answer, and the orders in its entries that gave somebody a role.
+///
+/// The orders are looked up before the entries are checked. Example: Dave was made an administrator, let Eve in, and is an
+/// employee again. His row says "employee", so whoever checks the entry about Eve has to know that the order which made him
+/// one comes later. An order that is not rightly signed is refused when its turn comes, and the whole answer with it.
+#[derive(Debug)]
+pub(crate) struct Rows {
+    members: BTreeMap<MemberId, MemberRow>,
+    orders: BTreeMap<MemberId, BTreeMap<ChainSeq, Role>>,
+}
+
+impl Rows {
+    pub(crate) fn new(members: BTreeMap<MemberId, MemberRow>, entries: &[RawEntry]) -> Rows {
+        let mut orders: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+        for entry in entries {
+            if let Op::MemberRole { member, role, .. } = &entry.op {
+                orders.entry(*member).or_default().insert(entry.seq, *role);
+            }
+        }
+        Rows { members, orders }
+    }
+
+    fn role_at(&self, person: &Person, id: &MemberId, place: ChainSeq) -> Option<Role> {
+        let known = || person.row.as_ref().map(|seen| &seen.row);
+        let row = self.members.get(id).or_else(known)?;
+        person.role_after(place, row, self.orders.get(id))
+    }
 }
 
 /// What a device knows beside the entries of a proof that has no rows.
@@ -186,10 +215,7 @@ impl Check<'_> {
     /// counted before the entry came. `at` is the time at which the entry came.
     pub(crate) fn role_at(&self, person: &Person, id: &MemberId, (place, at): At) -> Option<Role> {
         match &self.roles {
-            RolesBy::Rows(rows) => {
-                let known = || person.row.as_ref().map(|seen| &seen.row);
-                person.role_after(place, rows.get(id).or_else(known)?)
-            }
+            RolesBy::Rows(rows) => rows.role_at(person, id, place),
             RolesBy::Orders(orders) => {
                 let (given, ordered) = person.roles.range(..place).next_back()?;
                 let read = orders
