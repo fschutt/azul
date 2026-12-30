@@ -4,11 +4,14 @@
 //! believe that her files are gone. So the word of a server is not enough here. It counts together with a head of the space that the
 //! metadata group has signed in the last ten minutes, and that says the same.
 
-use azlin_chain::{DocumentRefusal, GroupTime, LastEntry, NotFresh, Signed, SpaceHead, SpaceLog};
+use azlin_chain::{DocumentRefusal, LastEntry, NotFresh, Signed, SpaceHead, SpaceLog};
 use azlin_seams::{AccountId, RestoreEpoch, SpaceId};
 use azlin_space_log::EntryNumber;
 
-use crate::group::{GroupKey, NoGroupKey};
+use crate::{
+    clock::Now,
+    group::{GroupKey, NoGroupKey},
+};
 
 /// Why "this space has no head yet" does not count. The app says that it does not know, shows no empty folder, and asks again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -43,7 +46,7 @@ pub(crate) struct Measure<'a> {
     pub(crate) space: SpaceId,
     pub(crate) key: Result<&'a GroupKey, NoGroupKey>,
     /// The time by a signature.
-    pub(crate) now: Option<GroupTime>,
+    pub(crate) now: Option<Now>,
 }
 
 /// Whether the word of a server counts that a space has no head, after `restores` restores. Then this is the number of the first entry
@@ -59,14 +62,13 @@ pub(crate) fn counts(
     if !key.is_named_by(signed) {
         return Err(NoWord::OtherKey);
     }
-    let head = signed
-        .check(by.account, by.space, key)
+    let head = key
+        .checks(|group| signed.check(by.account, by.space, group))
         .map_err(NoWord::Refused)?;
     // The clock of another group says nothing about the age of this one.
     let now = by.now.filter(|now| now.group() == key.group());
-    let head = head
-        .fresh(&now.ok_or(NoWord::NoTime)?)
-        .map_err(NoWord::NotFresh)?;
+    let now = now.ok_or(NoWord::NoTime)?;
+    let head = now.fresh(head).map_err(NoWord::NotFresh)?;
     match head.log {
         SpaceLog::Never {
             next,
