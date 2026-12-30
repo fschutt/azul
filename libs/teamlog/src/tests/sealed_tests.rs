@@ -3,11 +3,11 @@
 //! key shreds them"; lane W1-S17c2).
 
 use azlin_seams::sim::Rng;
-use azlin_seams::{AccountKind, Entropy, EntropyError, FakeScheme, Secret};
+use azlin_seams::{AccountKind, Entropy, EntropyError, FakeSets, Secret};
 use zeroize::Zeroizing;
 
 use super::kit::{account, hash};
-use super::signed::{trusted, SignedKit};
+use super::signed::{newest, trusted, SignedKit};
 use crate::ops::{Op, SEALED_MAX};
 use crate::replay::replay;
 use crate::sealed::{open_field, seal_field, SealError, SealKey};
@@ -210,12 +210,13 @@ fn deleting_the_seal_key_leaves_the_chain_verifying_and_the_fields_unreadable() 
     let entries: Vec<_> = kit.log.iter().map(|(entry, _)| entry.clone()).collect();
     let stamps: Vec<_> = kit.log.iter().map(|(_, stamp)| *stamp).collect();
     let verified = replay(
-        TeamState::empty(account(), AccountKind::Team),
+        TeamState::empty(account()),
         &entries,
-        &FakeScheme,
+        &FakeSets,
         &trusted(),
         kit.decoder(),
         &stamps,
+        newest(&stamps),
     )
     .expect("the chain verifies without the seal key");
     assert_eq!(verified.state_hash(), live_hash);
