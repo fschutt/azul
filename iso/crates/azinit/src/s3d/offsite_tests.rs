@@ -1717,7 +1717,10 @@ async fn old_exports_stay_in_the_copy_during_a_dispute() {
         may_delete: MayDelete::Yes,
         anew_from: Some(at),
     };
-    assert_eq!(prune_old(&c, &plan, now, open).await, [""; 0]);
+    assert_eq!(
+        prune_old(&c, &plan, UnixSecs::new(now), open).await,
+        [""; 0]
+    );
     assert_eq!(there().await, 4);
     // the dispute comes up after the first one is gone
     let asked = std::sync::atomic::AtomicU32::new(0);
@@ -1725,11 +1728,17 @@ async fn old_exports_stay_in_the_copy_during_a_dispute() {
         0 => Trash::always(),
         _ => open(),
     };
-    assert_eq!(prune_old(&c, &plan, now, once).await.len(), 1);
+    assert_eq!(
+        prune_old(&c, &plan, UnixSecs::new(now), once).await.len(),
+        1
+    );
     assert_eq!(there().await, 3);
     // settled today: the older ones get their days again
-    assert_eq!(prune_old(&c, &plan, now, || settled(now)).await, [""; 0]);
-    let gone = prune_old(&c, &plan, now, || settled(now - 86_400)).await;
+    assert_eq!(
+        prune_old(&c, &plan, UnixSecs::new(now), || settled(now)).await,
+        [""; 0]
+    );
+    let gone = prune_old(&c, &plan, UnixSecs::new(now), || settled(now - 86_400)).await;
     assert_eq!(gone.len(), 2);
     assert_eq!(there().await, 1);
 }

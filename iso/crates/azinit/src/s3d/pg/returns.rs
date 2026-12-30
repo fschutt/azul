@@ -12,6 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use azlin_proto::placement::{ClusterMap, DiskId};
+use azlin_proto::units::{NodeClock, Secs, UnixSecs};
 use tokio::time::Instant;
 
 /// So many passes in a row that move nothing look first for what was written around a disk that is back. A server
@@ -21,7 +22,7 @@ pub(super) const LOOKS: u32 = 6;
 /// So long after a return the writers may still go around the disk: each server hears of the return at its own next
 /// look. What is written later than that waits for the ordinary way home, so there is an end also when somebody
 /// writes all the time.
-pub(super) const LATE_WRITERS_SECS: i64 = 30;
+pub(super) const LATE_WRITERS_SECS: Secs = Secs::new(30);
 
 /// How long the groups at 5 of 6, and what comes after them, are worked on before a return stops a pass again.
 pub(super) const LEAST_REST: Duration = Duration::from_secs(120);
@@ -59,7 +60,7 @@ pub(super) enum Goes {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Homecomers {
     /// Shards that were written later are not of this return.
-    pub until: i64,
+    pub until: UnixSecs<NodeClock>,
     looks: u32,
 }
 
@@ -104,7 +105,12 @@ pub(super) enum Change {
 
 impl Returns {
     /// Takes in which disks are away at `now`.
-    pub fn look(&self, away: BTreeSet<DiskId>, map: &ClusterMap, now: i64) -> Change {
+    pub fn look(
+        &self,
+        away: BTreeSet<DiskId>,
+        map: &ClusterMap,
+        now: UnixSecs<NodeClock>,
+    ) -> Change {
         let mut state = self.held();
         if state.away.as_ref() == Some(&away) {
             return match state.give_way() {
@@ -124,7 +130,7 @@ impl Returns {
         }
         state.seen.returns = state.seen.returns.saturating_add(1);
         state.homecomers = Some(Homecomers {
-            until: now.saturating_add(LATE_WRITERS_SECS),
+            until: now.plus(LATE_WRITERS_SECS),
             looks: LOOKS,
         });
         Change::Back(back, state.stop_if_its_turn())

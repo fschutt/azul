@@ -125,7 +125,8 @@ impl<S: Store> Inner<S> {
             return Err(Refused::Bad(Bad::Body));
         }
         let line = Line::default();
-        let work = Arc::clone(self).new_head(entered, room, ask, bytes, line.clone());
+        let work =
+            Arc::clone(self).new_head(entered, room, ask, HeadValue::new(bytes), line.clone());
         let limit = self.rules.answer;
         answer_of(tokio::spawn(work), &line, limit, BehindTheLine::MayBeDone).await
     }
@@ -136,7 +137,7 @@ impl<S: Store> Inner<S> {
         entered: Entered<S>,
         room: Room,
         ask: HeadSet,
-        bytes: Vec<u8>,
+        value: HeadValue,
         line: Line,
     ) -> Result<Reply<S>, Refused> {
         let place = Place::head(&entered.who.account, &ask.space);
@@ -151,12 +152,11 @@ impl<S: Store> Inner<S> {
             }
             (Expected::Never | Expected::Head { .. }, _) => return Err(other_head(&there)),
         };
-        let length = bytes.len() as u64;
+        let length = value.as_bytes().len() as u64;
         let size = ByteSize::new(length);
         self.fits(&entered.bucket, room, size).await?;
         let turn = self.store.turn(&entered.bucket, Way::In).await;
         let _turn = turn.ok_or(Refused::Busy)?;
-        let value = HeadValue::new(bytes);
         let mark = Mark::Head {
             number,
             hash: value.hash(),

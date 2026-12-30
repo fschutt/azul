@@ -41,7 +41,7 @@ use azlin_proto::raft::{
     SESSION_SECS,
 };
 use azlin_proto::receipt::Receipt;
-use azlin_proto::units::ByteSize;
+use azlin_proto::units::{ByteSize, Secs, UnixSecs};
 use bytes::Bytes;
 use openraft::BasicNode;
 
@@ -409,10 +409,10 @@ pub struct Trash {
     pub anew_from: Option<i64>,
 }
 
-/// Whether at `t` less than `window` seconds have passed since the time of the trash began anew at `anew_from`. Then nothing in it
+/// Whether at `t` less time than `window` has passed since the time of the trash began anew at `anew_from`. Then nothing in it
 /// is over yet, whatever its own time says.
-pub fn counts_anew(anew_from: Option<i64>, t: i64, window: i64) -> bool {
-    anew_from.is_some_and(|from| t.saturating_sub(from) < window)
+pub fn counts_anew(anew_from: Option<i64>, t: i64, window: Secs) -> bool {
+    anew_from.is_some_and(|from| t.saturating_sub(from) < window.to_i64())
 }
 
 impl Trash {
@@ -425,14 +425,14 @@ impl Trash {
         }
     }
 
-    /// Before when something must have come into the trash so that its `window` seconds are over at `t`. Example: a file has 3 of its 30
+    /// Before when something must have come into the trash so that its `window` is over at `t`. Example: a file has 3 of its 30
     /// days left when a dispute begins, and it is settled a week later. Then the file has 30 days again. 0 when nothing in the
     /// trash is over.
-    pub fn over_before(&self, t: i64, window: i64) -> i64 {
+    pub fn over_before(&self, t: i64, window: Secs) -> i64 {
         if counts_anew(self.anew_from, t, window) {
             0
         } else {
-            t.saturating_sub(window)
+            t.saturating_sub(window.to_i64())
         }
     }
 }
@@ -1944,7 +1944,8 @@ impl LivenessSide for Node {
     fn set_overlay(&self, view: ClusterView, own: &[(Subject, Liveness)]) {
         self.maps.set_overlay(view, own);
         if let Some(cur) = self.control.map().and_then(|m| m.current()) {
-            let away = super::pg::plan::away_disks(&cur.map, &self.maps.overlay(), now());
+            let away =
+                super::pg::plan::away_disks(&cur.map, &self.maps.overlay(), UnixSecs::new(now()));
             self.pg.saw_away(away, &cur.map);
         }
     }

@@ -1,5 +1,3 @@
-use azlin_proto::units::UnixSecs;
-
 use super::super::tests::{chunks, written_around, Stage0};
 use super::*;
 
@@ -13,7 +11,7 @@ fn written(at: i64) -> Newest {
         epoch: 1,
     };
     Newest {
-        written_at: at,
+        written_at: UnixSecs::new(at),
         disk: 1,
         pg: 7,
         entry,
@@ -27,7 +25,7 @@ fn the_newest_go_first_and_the_oldest_wait() {
     let times = |found: &[Newest]| {
         found
             .iter()
-            .map(|shard| shard.written_at)
+            .map(|shard| shard.written_at.get())
             .collect::<Vec<i64>>()
     };
     let mut found: Vec<Newest> = [30, 10, 50, 20, 40].map(written).to_vec();
@@ -64,7 +62,7 @@ async fn the_limit_holds_for_all_disks_of_a_server_together() {
         disks.insert(written_around(&s, &c).await.1);
     }
     assert!(disks.len() > 1, "setup: the shards lie on several disks");
-    let all = i64::MAX;
+    let all = UnixSecs::new(i64::MAX);
     let first = push(
         &s,
         Newer {
@@ -90,7 +88,7 @@ async fn the_limit_holds_for_all_disks_of_a_server_together() {
 #[tokio::test]
 async fn what_was_written_after_the_return_waits_for_the_ordinary_way_home() {
     let s = Stage0::new();
-    let before = crate::util::now() - 1;
+    let before = UnixSecs::new(crate::util::now() - 1);
     for c in chunks(2) {
         written_around(&s, &c).await;
     }

@@ -1,7 +1,7 @@
 use super::super::tests::map12;
 use super::*;
 
-const NOW: i64 = 1_000;
+const NOW: UnixSecs<NodeClock> = UnixSecs::new(1_000);
 
 fn away(disks: impl IntoIterator<Item = DiskId>) -> BTreeSet<DiskId> {
     disks.into_iter().collect()
@@ -92,7 +92,7 @@ fn a_return_after_the_view_is_for_the_next_pass() {
     assert_eq!(returns.take(pass), None);
     let next = returns.seen();
     let first = returns.take(next).unwrap();
-    assert_eq!(first.until, NOW + LATE_WRITERS_SECS);
+    assert_eq!(first.until, NOW.plus(LATE_WRITERS_SECS));
 
     // it comes back once more while that pass looks: the end of the look does not wipe the new one
     let _ = blink(&returns);

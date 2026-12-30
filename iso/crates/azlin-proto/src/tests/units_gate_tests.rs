@@ -893,9 +893,9 @@ fn rf8_the_gate_finds_a_raw_size_a_raw_span_and_a_raw_field() {
 mod wider;
 
 /// The wider ratchet's cap, equal to `wider::WIDER_LEFT` for the reasons of [`LEFT_CAP`]
-/// (X-DELTA-INTEGRITY3-16): 574 and before that 575 on 2026-12-29, 589 on 2026-12-22, 590 on 2026-11-14 (591 earlier that day, 592 on 2026-11-12), the cap and the count the same
+/// (X-DELTA-INTEGRITY3-16): 573 until 2026-12-30, when the purge window of a dev build became a `Secs`, 574 and before that 575 on 2026-12-29, 589 on 2026-12-22, 590 on 2026-11-14 (591 earlier that day, 592 on 2026-11-12), the cap and the count the same
 /// since 6cf5cd289.
-const WIDER_LEFT_CAP: usize = 573;
+const WIDER_LEFT_CAP: usize = 571;
 
 fn wider_allowed(rel: &str) -> usize {
     wider::WIDER_NOT_CONVERTED

@@ -20,6 +20,7 @@ use azlin_proto::placement::{
     map::Disk, ClusterMap, DiskId, DiskState, Placement, Placer, ServerId, PG_COUNT, SHARDS,
 };
 use azlin_proto::shard::{PgDigest, MAX_DIGESTS};
+use azlin_proto::units::{NodeClock, UnixSecs};
 
 use super::members::Members;
 
@@ -60,19 +61,19 @@ pub struct View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Quiet {
     /// By the clock of the leader that wrote it down.
-    Since(i64),
+    Since(UnixSecs<NodeClock>),
     /// It is in maintenance, and nobody wrote down when that began. It ends at a time that is known.
     Planned,
 }
 
 impl Quiet {
-    fn of(live: Liveness, now: i64) -> Option<Quiet> {
+    fn of(live: Liveness, now: UnixSecs<NodeClock>) -> Option<Quiet> {
         match live {
             Liveness::Up => None,
-            Liveness::Down { since, .. } => Some(Quiet::Since(since)),
-            Liveness::Maintenance { until } if now < until => Some(Quiet::Planned),
+            Liveness::Down { since, .. } => Some(Quiet::Since(UnixSecs::new(since))),
+            Liveness::Maintenance { until } if now.get() < until => Some(Quiet::Planned),
             // the work should be over, and the disk is still not there
-            Liveness::Maintenance { until } => Some(Quiet::Since(until)),
+            Liveness::Maintenance { until } => Some(Quiet::Since(UnixSecs::new(until))),
         }
     }
 
@@ -110,9 +111,13 @@ fn within(set: &OutSet, map: &ClusterMap, d: &Disk) -> bool {
 
 /// The disks that the writers and the repair go around under the overlay `entries` at `now`: what a view has in
 /// [`View::away`], without the work of placing every group.
-pub fn away_disks(map: &ClusterMap, entries: &[(Subject, Liveness)], now: i64) -> BTreeSet<DiskId> {
-    let out = liveness::out_set(map, entries.iter(), now);
-    let skip = liveness::skip_set(map, entries.iter(), now);
+pub fn away_disks(
+    map: &ClusterMap,
+    entries: &[(Subject, Liveness)],
+    now: UnixSecs<NodeClock>,
+) -> BTreeSet<DiskId> {
+    let out = liveness::out_set(map, entries.iter(), now.get());
+    let skip = liveness::skip_set(map, entries.iter(), now.get());
     let away = map
         .disks
         .iter()
@@ -156,18 +161,17 @@ impl View {
         map: Arc<ClusterMap>,
         me: ServerId,
         entries: &[(Subject, Liveness)],
-        now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
+        now: UnixSecs<NodeClock>,
         earlier: &[Arc<ClusterMap>],
         draining: &BTreeSet<DiskId>,
     ) -> View {
-        let now = now.get();
         let map = if draining.is_empty() {
             map
         } else {
             Arc::new(map.with_draining(draining))
         };
-        let out: OutSet = liveness::out_set(&map, entries.iter(), now);
-        let skip: OutSet = liveness::skip_set(&map, entries.iter(), now);
+        let out: OutSet = liveness::out_set(&map, entries.iter(), now.get());
+        let skip: OutSet = liveness::skip_set(&map, entries.iter(), now.get());
         let placer = Placer::with_out(&map, &out);
         let homes = layout(&placer);
         let layouts = older(&map, earlier, &out);
@@ -277,7 +281,13 @@ impl View {
     ///
     /// Only the disk where the map wants the shard counts, now or under an earlier map. A substitute may have it
     /// too, and with that guess a chunk would count as "comes back" that nobody has any more.
-    pub fn behind(&self, pg: u32, pos: usize, written_at: i64, now: i64) -> Behind {
+    pub fn behind(
+        &self,
+        pg: u32,
+        pos: usize,
+        written_at: UnixSecs<NodeClock>,
+        now: UnixSecs<NodeClock>,
+    ) -> Behind {
         let layouts: Vec<&Vec<Option<Placement>>> = match &self.seats {
             Some(seats) => seats.iter().collect(),
             None => std::iter::once(&self.homes).chain(&self.earlier).collect(),
@@ -291,7 +301,7 @@ impl View {
             match quiet {
                 Quiet::Planned => return Behind::Quiet,
                 Quiet::Since(at) if *at < written_at => {}
-                Quiet::Since(at) if now.saturating_sub(*at) < SERVER_OUT_SECS.to_i64() => {
+                Quiet::Since(at) if now.minus(SERVER_OUT_SECS) < *at => {
                     return Behind::Quiet;
                 }
                 Quiet::Since(_) => found = Behind::LongQuiet,

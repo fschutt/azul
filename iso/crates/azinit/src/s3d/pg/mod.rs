@@ -498,7 +498,10 @@ impl PgEngine {
     /// next pass begins at once, instead of up to 30 seconds later, and brings home what was written around it. A
     /// pass that runs stops, because it works with a view in which the disk is away; [`returns`] says when not.
     pub fn saw_away(&self, away: BTreeSet<DiskId>, map: &ClusterMap) {
-        match self.returns.look(away, map, crate::util::now()) {
+        match self
+            .returns
+            .look(away, map, UnixSecs::new(crate::util::now()))
+        {
             Change::Nothing | Change::Others => {}
             Change::Waited => self.interrupt(),
             Change::Back(disks, goes) => {
@@ -964,10 +967,10 @@ impl PgEngine {
         members: &Members,
         view: &View,
         unsettled: BTreeSet<u32>,
-        now: i64,
+        now: UnixSecs<NodeClock>,
         seen: Seen,
     ) -> (Homecoming, bool) {
-        if self.paused(now) {
+        if self.paused(now.get()) {
             return (Homecoming::default(), false);
         }
         let Some(first) = self.returns.take(seen) else {
@@ -990,7 +993,7 @@ impl PgEngine {
         .await;
         self.repaired
             .fetch_add(home.pushed.copied, Ordering::Relaxed);
-        self.count_bytes(now, home.pushed.bytes.get());
+        self.count_bytes(now.get(), home.pushed.bytes.get());
         let waits = home.more || home.pushed.left > 0 || !home.pushed.errors.is_empty();
         let look = match (waits, home.pushed.copied) {
             (false, _) => Look::Done,
@@ -1032,7 +1035,7 @@ impl PgEngine {
         // a loss. So both go on side by side, and neither waits for the end of the other. Everything else waits.
         let unsettled = groups.iter().filter(|g| !g.clean).map(|g| g.pg);
         let unsettled: BTreeSet<u32> = unsettled.collect();
-        let home = self.bring_home(members, &view, unsettled, now, seen);
+        let home = self.bring_home(members, &view, unsettled, UnixSecs::new(now), seen);
         let mut home = std::pin::pin!(futures::future::maybe_done(home));
         let count = self.count_short(members, &view, now, &mut groups);
         let counted = beside(home.as_mut(), count).await;

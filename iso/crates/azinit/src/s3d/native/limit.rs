@@ -126,6 +126,7 @@ pub(super) async fn in_time<T>(
     late: Refused,
     work: impl Future<Output = Result<T, Refused>>,
 ) -> Result<T, Refused> {
+    // policy: a time that is over is an answer of its own, and the caller names it
     timeout(limit, work).await.unwrap_or(Err(late))
 }
 
@@ -140,6 +141,7 @@ impl End {
 
     /// What `work` says, or `late`.
     pub async fn or<T>(self, late: T, work: impl Future<Output = T>) -> T {
+        // policy: a time that is over is an answer of its own, and the caller names it
         timeout_at(self.0, work).await.unwrap_or(late)
     }
 }

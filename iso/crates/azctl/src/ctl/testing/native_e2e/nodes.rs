@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use azlin_proto::admin_doc::{Peer, PeerLink};
+use azlin_proto::admin_doc::{Peer, PeerLink, Route};
 use azlin_proto::node_toml::AnchorsToml;
 use azlin_proto::placement::map::ClusterMap;
 use azlin_proto::placement::DiskId;
@@ -427,7 +427,7 @@ impl Nodes {
             Repair::Runs => json!({"action": "resume"}),
         };
         for name in names {
-            dev_helpers::admin_post(self.node(name)?, "/admin/pg/repair", body.clone()).await?;
+            dev_helpers::admin_post(self.node(name)?, Route::PgRepair.path(), body.clone()).await?;
         }
         self.repair_is(names, order).await
     }
@@ -442,7 +442,7 @@ impl Nodes {
             let node = self.node(name)?;
             // the next pass writes the status, and this asks for one
             let now = json!({"action": "now"});
-            dev_helpers::admin_post(node, "/admin/pg/repair", now).await?;
+            dev_helpers::admin_post(node, Route::PgRepair.path(), now).await?;
             loop {
                 let said = match store_view::pg_health(node).await? {
                     Some(health) if health.paused => Some(Repair::Paused),

@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use azlin_proto::outcome::Read;
 use azlin_proto::placement::{DiskId, DiskState, PG_COUNT};
 use azlin_proto::shard::{Held, ListEntry, PutShard, ShardKey, MAX_DIGESTS, MAX_LIST, MAX_PEEK};
+use azlin_proto::units::{NodeClock, UnixSecs};
 
 use futures::StreamExt;
 
@@ -202,7 +203,7 @@ pub const NEWEST_MOST: usize = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Newer {
     /// Those that were written up to this time, by the clock of this server.
-    pub until: i64,
+    pub until: UnixSecs<NodeClock>,
     /// Of these the newest, so many over all disks.
     pub most: usize,
 }
@@ -218,7 +219,7 @@ pub struct Homecoming {
 /// A shard on a substitute.
 #[derive(Debug, Clone)]
 struct Newest {
-    written_at: i64,
+    written_at: UnixSecs<NodeClock>,
     disk: DiskId,
     pg: u32,
     entry: ListEntry,
@@ -343,9 +344,11 @@ async fn find_newest(
                     Ok(held) => {
                         for (entry, held) in part.iter().zip(held) {
                             match held {
-                                Held::Live { written_at, .. } if written_at <= newer.until => {
+                                Held::Live { written_at, .. }
+                                    if UnixSecs::new(written_at) <= newer.until =>
+                                {
                                     found.push(Newest {
-                                        written_at,
+                                        written_at: UnixSecs::new(written_at),
                                         disk,
                                         pg,
                                         entry: entry.clone(),

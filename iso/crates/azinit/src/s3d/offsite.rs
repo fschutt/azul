@@ -2067,7 +2067,7 @@ pub async fn round_within<S: Source + ?Sized>(
     let (grace, hold) = src.purge_policy().await;
     let trash = src.trash();
     let hold = hold || matches!(trash.may_delete, MayDelete::No(_));
-    let due = trash.over_before(now, grace.to_i64());
+    let due = trash.over_before(now, grace);
     for p in purges.into_iter().take_while(|p| !hold && p.at <= due) {
         match src.trash().may_delete {
             MayDelete::Yes => {}

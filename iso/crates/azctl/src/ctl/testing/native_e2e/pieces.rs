@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use azlin_proto::admin_doc::{PgDiskList, PgDiskRequest, PgObjectDoc};
+use azlin_proto::admin_doc::{PgDiskList, PgDiskRequest, PgObjectDoc, Route};
 use azlin_proto::hwcheck::Level;
 use azlin_proto::pghealth::{ChunkCheck, NodeCheck, ShardState};
 use azlin_proto::placement::map::ClusterMap;
@@ -299,7 +299,7 @@ impl Homes {
                 ..PgDiskRequest::default()
             };
             loop {
-                let page: PgDiskList = answered(node, "/admin/pg/disk", json!(ask)).await?;
+                let page: PgDiskList = answered(node, Route::PgDisk.path(), json!(ask)).await?;
                 if !page.errors.is_empty() || page.epoch != self.map.epoch {
                     return Err(format!(
                         "{}, disk {disk}: epoch {} of the map, {:?}",
@@ -334,11 +334,11 @@ impl Homes {
 /// The node gave no answer, or the object has no chunk that could be looked for.
 pub async fn named(node: &DevNode, bucket: &str, key: &str) -> Result<Option<Named>, String> {
     let ask = json!({"bucket": bucket, "key": key});
-    let (status, text) = asked(node, "/admin/pg/object", ask).await?;
+    let (status, text) = asked(node, Route::PgObject.path(), ask).await?;
     if status == StatusCode::NOT_FOUND {
         return Ok(None);
     }
-    let object: PgObjectDoc = read(node, "/admin/pg/object", status, &text)?;
+    let object: PgObjectDoc = read(node, Route::PgObject.path(), status, &text)?;
     if object.deleted_at.is_some() {
         return Ok(None);
     }
@@ -361,7 +361,7 @@ pub async fn named(node: &DevNode, bucket: &str, key: &str) -> Result<Option<Nam
 /// The node gave no answer.
 pub async fn check(node: &DevNode, group: u32) -> Result<BTreeMap<ChunkId, Checked>, String> {
     let ask = json!({"pg": group, "deep": true});
-    let check: NodeCheck = answered(node, "/admin/pg/check", ask).await?;
+    let check: NodeCheck = answered(node, Route::PgCheck.path(), ask).await?;
     let of = |check: &ChunkCheck| (check.chunk.clone(), Checked::of(check));
     Ok(check.chunks.iter().map(of).collect())
 }

@@ -11,6 +11,11 @@ use super::*;
 
 const HOUR: i64 = 3_600;
 
+/// [`View::behind`] for group 7, with the times as plain seconds.
+fn behind(view: &View, pos: usize, written_at: i64, now: i64) -> Behind {
+    view.behind(7, pos, UnixSecs::new(written_at), UnixSecs::new(now))
+}
+
 /// A server with 14 disks of which 13 and 14 are not there when it starts, and nobody knows why. They count as quiet
 /// from the first pass on.
 pub(super) fn two_disks_quiet() -> Stage0 {
@@ -167,20 +172,23 @@ fn the_only_server_of_a_datacenter_has_what_was_written_before_it_went() {
 
     let short = view(now - 60);
     assert!(short.away.is_empty(), "{:?}", short.away);
-    assert_eq!(short.behind(7, there, now - HOUR, now), Behind::Quiet);
-    assert_eq!(short.behind(7, there, now - 30, now), Behind::Nobody);
-    assert_eq!(short.behind(7, here, now - HOUR, now), Behind::Nobody);
+    assert_eq!(behind(&short, there, now - HOUR, now), Behind::Quiet);
+    assert_eq!(behind(&short, there, now - 30, now), Behind::Nobody);
+    assert_eq!(behind(&short, here, now - HOUR, now), Behind::Nobody);
 
     let day = 24 * HOUR;
     let long = view(now - day);
     assert_eq!(long.away, BTreeSet::from([9, 10, 11, 12]));
-    assert_eq!(long.behind(7, there, now - 2 * day, now), Behind::LongQuiet);
-    assert_eq!(long.behind(7, there, now - HOUR, now), Behind::Nobody);
+    assert_eq!(behind(&long, there, now - 2 * day, now), Behind::LongQuiet);
+    assert_eq!(behind(&long, there, now - HOUR, now), Behind::Nobody);
 
     // the loop that wakes the engine and the view of a pass agree on who is away
     for since in [now - 60, now - 600] {
         let entries = dark(since);
-        assert_eq!(plan::away_disks(&map, &entries, now), view(since).away);
+        assert_eq!(
+            plan::away_disks(&map, &entries, UnixSecs::new(now)),
+            view(since).away
+        );
     }
 
     // a disk that reports errors has nothing that comes back with its server
@@ -194,7 +202,7 @@ fn the_only_server_of_a_datacenter_has_what_was_written_before_it_went() {
     }
     let none = BTreeSet::new();
     let broken = View::build(map.clone(), 1, &broken, UnixSecs::new(now), &[], &none);
-    assert_eq!(broken.behind(7, there, now - HOUR, now), Behind::Nobody);
+    assert_eq!(behind(&broken, there, now - HOUR, now), Behind::Nobody);
 }
 
 /// The view of a map with a disk that drains, which is quiet for 20 minutes and counts as out by now. What it had
@@ -214,7 +222,7 @@ fn a_draining_disk_that_is_quiet_still_has_its_old_seats() {
     let none = BTreeSet::new();
     let view = View::build(Arc::new(map), 1, &entries, UnixSecs::new(now), &[], &none);
     assert!(view.away.contains(&homes[2]), "setup: it is out");
-    assert_eq!(view.behind(7, 2, now - HOUR, now), Behind::Quiet);
+    assert_eq!(behind(&view, 2, now - HOUR, now), Behind::Quiet);
 }
 
 #[test]

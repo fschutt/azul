@@ -45,7 +45,7 @@ use azlin_proto::backup::{self, Export, OFFSITE_DIR};
 use azlin_proto::hrana::{Client, HttpPost, Value};
 use azlin_proto::node_toml::OffsiteToml;
 use azlin_proto::sealed_file::Recipients;
-use azlin_proto::units::{ByteSize, Days};
+use azlin_proto::units::{ByteSize, Days, NodeClock, UnixSecs};
 use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 
@@ -183,7 +183,6 @@ pub fn plan_with(cfg: &OffsiteToml, keep: Days, row: Option<&str>) -> Result<Pla
 /// stop every node's daily export for that year, silently (D11, `planning/architecture.md` 1.4
 /// rule 2 and 2.17; X-DELTA-DESYNC1-2: the one clamp every schedule has, not a number of its own).
 pub fn due(last: Option<i64>, now: i64) -> bool {
-    use azlin_proto::units::{NodeClock, UnixSecs};
     last.is_none_or(|t| {
         crate::util::stamp::due(
             UnixSecs::<NodeClock>::new(t),
@@ -290,21 +289,19 @@ pub async fn export_to<H: HttpPost>(
 pub async fn prune_old(
     dav: &DavClient,
     plan: &Plan,
-    now: i64,
+    now: UnixSecs<NodeClock>,
     trash: impl Fn() -> Trash + Send + Sync,
 ) -> Vec<String> {
     let mut pruned = Vec::new();
     match dav.list(OFFSITE_DIR).await {
         Ok(names) => {
             // and what an earlier day's export left unfinished (DURABLE27 round 2)
-            let stale = backup::stale_parts(&plan.env, &names, now);
-            let expired = backup::expired(&plan.env, &names, now, plan.keep);
+            let stale = backup::stale_parts(&plan.env, &names, now.get());
+            let expired = backup::expired(&plan.env, &names, now.get(), plan.keep);
             for n in expired.into_iter().chain(stale) {
                 let trash = trash();
                 match trash.may_delete {
-                    MayDelete::Yes
-                        if counts_anew(trash.anew_from, now, plan.keep.secs().to_i64()) =>
-                    {
+                    MayDelete::Yes if counts_anew(trash.anew_from, now.get(), plan.keep.secs()) => {
                         break;
                     }
                     MayDelete::Yes => {}
@@ -422,7 +419,7 @@ async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
     let http = offsite::http_client(&node.cfg.offsite, Some(&node.dns))?;
     let dav = DavClient::new(&node.cfg.offsite, http)?;
     let mut done = export_to(&db, &dav, &plan, &node.cfg.seed.identity(), at).await?;
-    done.pruned = prune_old(&dav, &plan, at, || node.maps.trash()).await;
+    done.pruned = prune_old(&dav, &plan, UnixSecs::new(at), || node.maps.trash()).await;
     Ok(done)
 }
 

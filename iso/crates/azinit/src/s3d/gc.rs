@@ -839,7 +839,7 @@ pub(crate) async fn gc_loop<H: GcHost>(node: Arc<H>) {
             asked_at = t;
             let reports = node.reports().await;
             // no server swept anything during a dispute, so they all get the whole hold again after it
-            let held_to = node.trash().over_before(t, GC_HOLD_MAX.to_i64());
+            let held_to = node.trash().over_before(t, GC_HOLD_MAX);
             let before = gc_end_before(t, GC_GRACE_SECS, held_to, &reports);
             // the rows older than what every server swept
             if oldest.is_some_and(|o| o < before) {

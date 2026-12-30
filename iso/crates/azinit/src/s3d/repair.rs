@@ -765,7 +765,7 @@ pub struct RetentionCutoffs {
 pub fn retention_cutoffs(
     t: i64,
     buckets: &[(String, Option<azlin_proto::units::Secs>)],
-    dev_window: Option<i64>,
+    dev_window: Option<azlin_proto::units::Secs>,
     trash: &Trash,
     time_sync_failed: bool,
 ) -> Option<RetentionCutoffs> {
@@ -775,7 +775,7 @@ pub fn retention_cutoffs(
     let mut cut = RetentionCutoffs::default();
     for (name, window) in buckets {
         // a dev build's window is its own choice: it stands where the row's window is none
-        match dev_window.or_else(|| window.map(azlin_proto::units::Secs::to_i64)) {
+        match dev_window.or(*window) {
             Some(span) => cut.purge.push((name.clone(), trash.over_before(t, span))),
             None => cut.no_window.push(name.clone()),
         }
@@ -836,7 +836,7 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
     let st = node.control.get();
     let t = now();
     let trash = node.maps.trash();
-    let cancelled_before = trash.over_before(t, CANCELLED_BUCKET_SECS.to_i64());
+    let cancelled_before = trash.over_before(t, CANCELLED_BUCKET_SECS);
     let inputs = RetentionInputs {
         t,
         control_age: control_age(node),
@@ -860,11 +860,7 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
             .filter(|b| b.deleted_at.is_some_and(|d| d < cancelled_before))
             .map(|b| b.name.clone())
             .collect(),
-        dev_window: node
-            .cfg
-            .dev
-            .delete_purge_secs
-            .map(azlin_proto::units::Secs::to_i64),
+        dev_window: node.cfg.dev.delete_purge_secs,
         init_status: super::netops::status(),
         paged: node.raft.speaks(azlin_proto::raft::PAGED_PROTOCOL).await,
         limit: PURGE_PAGE_ROWS,
@@ -889,7 +885,7 @@ pub struct RetentionInputs {
     /// span, and the tick keeps every deleted version of such a bucket.
     pub buckets: Vec<(String, Option<azlin_proto::units::Secs>)>,
     pub cancelled: Vec<String>,
-    pub dev_window: Option<i64>,
+    pub dev_window: Option<azlin_proto::units::Secs>,
     pub init_status: Option<azlin_proto::admin_doc::NetStatus>,
     pub paged: bool,
     pub limit: u32,
@@ -954,7 +950,7 @@ where
             }
         );
     }
-    let uploads_before = i.trash.over_before(t, UPLOAD_EXPIRY_SECS.to_i64());
+    let uploads_before = i.trash.over_before(t, UPLOAD_EXPIRY_SECS);
     let r = if i.paged {
         let (mut objects, mut bytes) = (0u64, 0u64);
         let mut done = false;
@@ -2235,7 +2231,7 @@ mod tests {
     /// cutoff of now.
     #[test]
     fn p1_7_a_bucket_with_no_window_gets_no_cutoff_and_the_others_keep_theirs() {
-        use azlin_proto::units::Days;
+        use azlin_proto::units::{Days, Secs};
         let t = 2_000_000_000;
         let days = |n: u32| Some(Days::new(n).secs());
         let buckets = [
@@ -2258,7 +2254,8 @@ mod tests {
             "a cutoff of now takes every deleted version: {cut:?}"
         );
         // a dev build's window is its own choice: it stands for a bucket with none too
-        let dev = retention_cutoffs(t, &buckets, Some(60), &Trash::always(), false).unwrap();
+        let dev =
+            retention_cutoffs(t, &buckets, Some(Secs::new(60)), &Trash::always(), false).unwrap();
         assert_eq!(dev.purge.len(), 3);
         assert!(dev.purge.iter().all(|(_, before)| *before == t - 60));
         assert!(dev.no_window.is_empty());
@@ -2275,7 +2272,7 @@ mod tests {
     #[test]
     fn the_time_of_the_trash_starts_anew_after_a_dispute() {
         const DAY: i64 = 86_400;
-        let window = 30 * DAY;
+        let window = azlin_proto::units::Days::new(30).secs();
         let settled = 500 * DAY;
         let trash = Trash {
             may_delete: MayDelete::Yes,

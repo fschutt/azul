@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use azlin_proto::outcome;
 use azlin_proto::placement::{DiskId, DATA_SHARDS, SHARDS};
 use azlin_proto::shard::{Held, ListEntry, PutShard, ShardInfo, ShardKey, MAX_LIST, MAX_PEEK};
+use azlin_proto::units::UnixSecs;
 use bytes::Bytes;
 
 use super::budget::Budgets;
@@ -617,7 +618,8 @@ fn rest_of(
     });
     let has = |pos: usize| n.present.iter().any(|(_, p)| usize::from(*p) == pos);
     let missing = (0..SHARDS).filter(|pos| !has(*pos));
-    let behind = missing.map(|pos| cx.view.behind(pg, pos, written_at, cx.now));
+    let (written_at, now) = (UnixSecs::new(written_at), UnixSecs::new(cx.now));
+    let behind = missing.map(|pos| cx.view.behind(pg, pos, written_at, now));
     let behind: Vec<Behind> = behind.collect();
     rest(usize::from(n.have), &behind, all_answered && answered)
 }

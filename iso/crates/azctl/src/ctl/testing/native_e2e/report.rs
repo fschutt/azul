@@ -234,6 +234,7 @@ pub struct Load {
 impl Load {
     /// None on a system without `/proc/loadavg`.
     pub fn now() -> Option<Load> {
+        // policy: the report then says that the load is not known; it decides nothing
         let text = std::fs::read_to_string("/proc/loadavg").ok()?;
         Load::read(&text, std::thread::available_parallelism().ok()?.get())
     }
