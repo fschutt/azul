@@ -11,7 +11,7 @@ use crate::account::{
     apply_key_revocation, AccountRefusal, AccountWrite, KeyRevocationCmd, KeyRevocationFacts,
     KeyRevocationOutcome, KeyRevocationVerifier, OperatorError, RevokedKind,
 };
-use crate::apply::ApplyCtx;
+use crate::apply::{ApplyCtx, Sure};
 use crate::digest::registry_digest;
 use crate::keys::{KeyCmd, KeyOutcome, KeyRefusal, CREDENTIAL_TAIL, STAGE_RETRY};
 use crate::rows::{KeyFailure, KeyKind, KeyState, RevocationSubject, RevokeReason};
@@ -458,7 +458,12 @@ fn a_key_of_the_group_ends_at_once_whatever_date_stands_in_the_word() {
 fn a_word_ends_a_key_in_its_own_group_only() {
     let world = World::founded(&[1, 2, 3]);
     let key = world.key_id(KeyKind::Credential, 1);
-    let ctx = ApplyCtx::new(MetaGroupId::new(1), LogIndex::new(99), at(3, 0));
+    let ctx = ApplyCtx::new(
+        MetaGroupId::new(1),
+        LogIndex::new(99),
+        at(3, 0),
+        Sure::Agreed,
+    );
     let applied = end_group_key(&world.reg, &ctx, key).unwrap();
     assert_eq!(
         applied.reply,

@@ -4,6 +4,9 @@
 //! clock it would delete them too early. So it compares its clock with signed answers of time servers, and while the two do not fit, these
 //! deletions wait. Everything else goes on.
 //!
+//! The leader of the metadata group also writes the time into every entry, and waits end by that time. `entries` says whether the group is
+//! sure of it, and `others` names the server whose clock is wrong.
+//!
 //! Example: the clock of a server jumps 400 days ahead. `clock` says `not_certain` with `too_far_off`, `deletions` says `waiting`, and
 //! uploads and downloads work as before.
 
@@ -25,6 +28,64 @@ pub struct TimeCheck {
     pub deletions_for: Secs,
     /// The time servers of the last round of questions, with what each of them said.
     pub asked: Vec<TimeServer>,
+    /// The time that this server writes into the entries of the metadata log.
+    pub entries: EntryTimes,
+    /// What the other voters say about their clocks. The leader hears it with every heartbeat; on another server this is empty or old.
+    pub others: Vec<OtherClock>,
+}
+
+/// The time in the entries of the metadata log. The server that leads the group makes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum EntryTimes {
+    /// This server has made none: another one leads.
+    #[default]
+    NotMade,
+    /// The clock of the leader and those of most voters fit the signed time.
+    Agreed,
+    /// The time goes on, and it is not certain that it is the right one. Files are saved, and people sign in. No wait begins and none ends,
+    /// for example the 48 hours of a new device.
+    NotAgreed {
+        /// Why, for a person.
+        text: String,
+    },
+    /// Every entry gets the time of the one before it, until a clock can be used again. The same waits as above.
+    StandStill {
+        /// Why, for a person.
+        text: String,
+    },
+}
+
+/// What another voter last said about its clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct OtherClock {
+    /// The number of that server.
+    pub server: u64,
+    /// What it said.
+    pub said: ClockSaid,
+    /// How long ago.
+    pub ago: Secs,
+}
+
+/// What a voter says about its clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+#[serde(rename_all = "snake_case", tag = "clock")]
+pub enum ClockSaid {
+    /// It fits the signed time.
+    Fits {
+        /// How far it is ahead of the clock of the server that gives this status. A minus: it is behind.
+        ahead_of_mine_ms: i64,
+    },
+    /// That server has no signed time to compare it with.
+    NotCompared {
+        /// How far it is ahead of the clock of the server that gives this status.
+        ahead_of_mine_ms: i64,
+    },
+    /// It is wrong.
+    Wrong,
 }
 
 /// Whether the clock of a server can be used.
