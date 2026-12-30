@@ -16,7 +16,7 @@ use super::account::{Account, RootSpace};
 use super::ends;
 use super::heads::{self, NotEnough};
 use super::keys::{self, KeyRefused};
-use super::refused::{told, Refused};
+use super::refused::{by_the_rules, Refused};
 use super::sent::{self, NotAnEntry};
 use super::writes::{self, next_due};
 use super::{lists, message_of, Added, SpacesCmd, SpacesReply};
@@ -92,9 +92,7 @@ pub(super) fn take(
     let checks = entry.checks;
     let sent = cmd.sent();
     let (account, space) = (sent.account, sent.space);
-    sent.change.check().map_err(|_| NotAnEntry::Text)?;
-    let signed = sent::read(&sent.change.entry)?;
-    names_the_same(&signed, &space, cmd.kind())?;
+    let signed = read(cmd)?;
 
     let log = LogOf::Space(space);
     let before = view.log_mark(&account, &log).map_err(failed)?;
@@ -134,13 +132,18 @@ pub(super) fn take(
         space: list.chain_head().map(|head| Place {
             seq: head.seq,
             hash: head.hash,
-            restores: list.chain().epoch(),
+            restores: team.tip().epoch(),
         }),
     };
+    // An entry says after which restore of the storage it was written, and the list goes on from there. Whoever could name one that never was
+    // would lift the list above every honest entry, and nobody could take him out of the space any more.
+    if signed.text.epoch != team.tip().epoch() {
+        return Err(Refused::ReadOn(places).into());
+    }
     // A rule that hears "not known" refuses. When the store was the reason, it is no refusal: another server may have read the row.
     let refused = |why: SpaceRefusal| match people.failure() {
         Some(why) => failed(why),
-        None => Stop::Refused(told(&why, places)),
+        None => Stop::Refused(by_the_rules(&why, places)),
     };
     let proposal = verify_entry(&signed, &people, checks.signatures, now).map_err(refused)?;
     let who = people.signer_facts(signer);
@@ -243,6 +246,15 @@ fn newest_place_of(team: &TeamState) -> Option<Place> {
         hash: head.hash,
         restores: team.tip().epoch(),
     })
+}
+
+/// The entry in the message ([`SpacesCmd::entry`]).
+pub(super) fn read(cmd: &SpacesCmd) -> Result<SpaceEntry, Refused> {
+    let sent = cmd.sent();
+    sent.change.check().map_err(|_| NotAnEntry::Text)?;
+    let signed = sent::read(&sent.change.entry)?;
+    names_the_same(&signed, &sent.space, cmd.kind())?;
+    Ok(signed)
 }
 
 /// The message and the entry in it speak of the same space and of the same change.

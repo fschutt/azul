@@ -358,6 +358,36 @@ fn a_log_that_was_empty_has_nothing_in_common_and_the_other_lists_do_not_notice(
     assert_eq!(newest(RowName::Chain(log())), Some(epoch(FIRST)));
 }
 
+/// The second restore brings a copy from before the first one, and the third one a copy from after the second.
+#[test]
+fn a_later_history_goes_on_from_some_of_the_earlier_ones() {
+    const THIRD: u64 = SECOND + 100;
+    let first = back_to(FIRST, 0, 90);
+    let second = back_to(SECOND, 0, 95);
+    let third = back_to(THIRD, SECOND, 97);
+    let known = read(&[&first, &second, &third]);
+    let list = RowName::Chain(log());
+    let goes_on = |later, earlier| known.goes_on_from(&list, epoch(later), epoch(earlier));
+    for restore in [0, FIRST, SECOND, THIRD] {
+        assert_eq!(goes_on(restore, restore), Ok(true));
+        assert_eq!(goes_on(restore, 0), Ok(true));
+    }
+    assert_eq!(goes_on(THIRD, SECOND), Ok(true));
+    // What was written between the first restore and the second one is gone for good.
+    assert_eq!(goes_on(SECOND, FIRST), Ok(false));
+    assert_eq!(goes_on(THIRD, FIRST), Ok(false));
+    // Nobody looks forward.
+    assert_eq!(goes_on(FIRST, SECOND), Ok(false));
+
+    // A record that was not read, and one that was shown without the row of this list.
+    let two = read(&[&first, &third]);
+    let asked = two.goes_on_from(&list, epoch(THIRD), epoch(0));
+    assert_eq!(asked, Err(epoch(SECOND)));
+    let other = RowName::Chain(ChainId::space(PLANS));
+    let asked = known.goes_on_from(&other, epoch(SECOND), epoch(0));
+    assert_eq!(asked, Err(epoch(SECOND)));
+}
+
 /// A state of a storage: the newest restore that it knows, and the numbers of its entries, each with a name
 /// that no other entry ever gets.
 #[derive(Clone)]

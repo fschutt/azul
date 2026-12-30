@@ -417,6 +417,49 @@ async fn keep_mark<H: HttpPost>(
         .map(|_| ())
 }
 
+/// The most pages of maps in one look.
+const MAP_PAGES: usize = 4;
+
+/// The rows among which the newest map of `cluster` is: the newest page, and older ones as long as no row can be a map.
+///
+/// *Example:* somebody has a token for the control database and writes 16 rows with higher numbers than the newest map. No row has
+/// a good signature. Whoever reads one page sees only these, takes no map, and sells nothing from then on.
+///
+/// He can write more rows than anybody wants to read. So the last page begins with `known`, the highest number that was taken
+/// before: that map goes on counting, and the refused rows are in the problems of the view.
+async fn newest_maps<H: HttpPost>(
+    svc: &Service<H>,
+    cluster: &str,
+    trust: &MapTrust,
+    held: Option<&MapMemory>,
+    known: u64,
+    now: i64,
+) -> Result<Vec<MapRow>, HranaError> {
+    let body_most = i64::try_from(mapsign::MAX_BODY).unwrap_or(i64::MAX);
+    let known = i64::try_from(known).unwrap_or(i64::MAX);
+    let (mut all, mut top) = (Vec::new(), rows::FROM_THE_TOP);
+    for left in (0..MAP_PAGES).rev() {
+        let asked = args![body_most, cluster, rows::POLL_BUDGET.to_i64(), top];
+        let page = rows_or_empty(&svc.dbs.ctl, &rows::maps_sql(), asked).await?;
+        let page: Vec<MapRow> = page.iter().map(rows::map_row).collect();
+        let is_there = page
+            .iter()
+            .any(|row| mapsign::may_be_newest(trust, held, row, now).is_ok());
+        let lowest = page.iter().map(|row| row.epoch).min().unwrap_or(0);
+        all.extend(page);
+        let below = i64::try_from(lowest).unwrap_or(i64::MAX).saturating_sub(1);
+        if is_there || below < 1 {
+            break;
+        }
+        top = if left == 1 && (1..below).contains(&known) {
+            known
+        } else {
+            below
+        };
+    }
+    Ok(all)
+}
+
 /// Reads and verifies everything the view holds.
 async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, HranaError> {
     let cfg = svc.config();
@@ -443,12 +486,6 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         vec![],
     )
     .await?;
-    let maps_sql = format!(
-        "select cluster, epoch, case when length(body) <= ? then body else '' end as body, hash, key_gen, sig, created_at from cluster_maps where cluster = ? order by epoch desc limit {}",
-        rows::POLL_ROWS
-    );
-    let body_max = i64::try_from(mapsign::MAX_BODY).unwrap_or(i64::MAX);
-    let maps = rows_or_empty(&svc.dbs.ctl, &maps_sql, args![body_max, cluster.clone()]).await?;
     let (sold, slots) = sold_now(svc).await?;
     let mut problems = Vec::new();
     // a permission counts only in a set that is all there and the operator's
@@ -528,12 +565,11 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         let signed = azlin_priceview::signed_rows(&book, &read.ladders);
         keep_lists(svc, issuer, &marks, &signed).await?;
     }
-    let map_rows: Vec<MapRow> = maps.iter().map(rows::map_row).collect();
-
     let held = {
         let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
         st.map_memory.clone()
     };
+    let map_rows = newest_maps(svc, &cluster, &trust, held.as_ref(), marks.epoch, now).await?;
     let mut outcome = mapsign::accept(&trust, held.as_ref(), &cluster, &map_rows, now);
     if let Some((row, _)) = outcome.take.take_if(|(_, map)| map.epoch < marks.epoch) {
         outcome.refused.push(MapRefusal {

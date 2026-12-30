@@ -18,7 +18,7 @@ use azlin_space_log::{EntryNumber, EntryRef, UpTo};
 use azlin_wire::ids::HeadNumber;
 use azlin_wire::verbs::{SignedRestore, Survived};
 
-use super::numbers;
+use super::numbers::{self, NUMBER_MOST};
 use crate::dispatch::spaces::lists::{list_now, NoMemory};
 use crate::dispatch::sync::restore::{document, newest};
 use crate::entries::{EntriesLimit, EntryRow, LogOf};
@@ -35,6 +35,8 @@ pub enum NotReadable {
     /// There is a restore with this number or a later one.
     #[error("the number of a restore has to be higher than {highest}, the newest one in the copy")]
     NumberTaken { highest: RestoreEpoch },
+    #[error("the number of a restore is a time before 2106")]
+    NumberTooHigh,
     /// A head or a row names an earlier restore, and the copy does not have its signed record. Every device would refuse to go on: it cannot
     /// find out what is left of its own state.
     #[error("the signed record of restore {number} is not in the copy")]
@@ -90,6 +92,8 @@ pub struct Plan {
     record: RestoreRecord,
     rows: RestoreRows,
     accounts: u64,
+    /// The accounts with a team log.
+    teams: Vec<AccountId>,
     spaces: Vec<Planned>,
     left_out: Vec<LeftOut>,
 }
@@ -107,6 +111,9 @@ impl Plan {
         number: RestoreEpoch,
         at: LeaderTime,
     ) -> Result<Plan, NotReadable> {
+        if number > NUMBER_MOST {
+            return Err(NotReadable::NumberTooHigh);
+        }
         let highest = newest(copy)?;
         if number <= highest {
             return Err(NotReadable::NumberTaken { highest });
@@ -117,6 +124,7 @@ impl Plan {
         let mut table = Table {
             before: super::newest_of_storage(copy)?,
             rows: Vec::new(),
+            teams: Vec::new(),
             spaces: Vec::new(),
             left_out: Vec::new(),
         };
@@ -138,6 +146,7 @@ impl Plan {
         }
         let Table {
             rows,
+            teams,
             spaces,
             left_out,
             ..
@@ -147,6 +156,7 @@ impl Plan {
             record: rows.record(number, at)?,
             rows,
             accounts,
+            teams,
             spaces,
             left_out,
         })
@@ -190,6 +200,10 @@ impl Plan {
         &self.left_out
     }
 
+    pub(super) fn teams(&self) -> &[AccountId] {
+        &self.teams
+    }
+
     pub(super) fn rows(&self) -> &RestoreRows {
         &self.rows
     }
@@ -201,6 +215,7 @@ struct Table {
     /// The newest restore of the whole storage in the copy: every list of people stands in its history.
     before: RestoreEpoch,
     rows: Vec<RestoreRow>,
+    teams: Vec<AccountId>,
     spaces: Vec<Planned>,
     left_out: Vec<LeftOut>,
 }
@@ -236,6 +251,7 @@ impl Table {
         if let Some(end) = copy.log_end(account, &LogOf::Team)? {
             let row = self.list(ChainId::team_log(*account), &end);
             self.rows.push(row);
+            self.teams.push(*account);
         }
         let mut next = Some(SpaceId::from_bytes([0; 16]));
         while let Some(from) = next {

@@ -62,7 +62,10 @@ pub async fn session_refresh<S: Store>(
         said = allowed.refresh(asked) => said?,
     };
     match said {
-        Refreshed::Granted(answer) => Reply::bytes(SessionRefreshAnswer {}, answer.into()),
+        // the body says which of the two it is
+        Refreshed::Granted(answer) | Refreshed::NotTheNewest(answer) => {
+            Reply::bytes(SessionRefreshAnswer {}, answer.into())
+        }
         Refreshed::Refused(answer) => Err(Refused::NoCredential(Bytes::from(answer))),
         Refreshed::NotNow => Err(Refused::NotNow),
     }

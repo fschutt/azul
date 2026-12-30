@@ -612,6 +612,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "a_head_with_the_restore_of_another_space_is_an_alarm_and_no_question",
     ),
     (
+        "chain_restores_every_history_goes_on",
+        "a_later_history_goes_on_from_some_of_the_earlier_ones",
+    ),
+    (
         "chain_restore_of_another_space_is_asked_for",
         "a_head_with_the_restore_of_another_space_is_an_alarm_and_no_question",
     ),

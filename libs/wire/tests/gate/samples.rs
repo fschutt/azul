@@ -785,6 +785,22 @@ fn beside_the_refusals() -> Vec<Row> {
             &ended,
         ),
         row(
+            of(Status::Forbidden, "refusal of a new account"),
+            &Forbidden {
+                why: WhyForbidden::NewAccount {
+                    why: WhyNoAccount::InvitationUsed,
+                },
+            },
+        ),
+        row(
+            of(Status::Forbidden, "refusal of a rule for newer programs"),
+            &Forbidden {
+                why: WhyForbidden::NewerThanThis {
+                    most: ClientVersion::new(1, 2, 3),
+                },
+            },
+        ),
+        row(
             of(Status::Forbidden, "body with the proof"),
             &papers::right_proof(),
         ),

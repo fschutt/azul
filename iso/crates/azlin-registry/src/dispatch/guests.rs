@@ -33,6 +33,7 @@ use crate::check::{rows, takes, NoRow};
 use crate::entries::{EntryKey, LogOf};
 use crate::erase_rows::Owner;
 use crate::error::{ApplyError, StoreError};
+use crate::restore::history::kept_since;
 use crate::space_rows::{each_space_row, Further, SpaceFact, SpacePart, SpaceRowKey, SpaceRowOf};
 use crate::store::RegistryRead;
 
@@ -191,9 +192,14 @@ impl<R: RegistryRead + ?Sized> ReadList for Log<'_, '_, R> {
         }
     }
 
-    /// The rows do not say how much of the log a restore kept.
-    fn kept_since(&self, _: RestoreEpoch) -> Kept {
-        Kept::NotKnown
+    fn kept_since(&self, restores: RestoreEpoch) -> Kept {
+        match kept_since(self.accounts.rows, self.team, restores) {
+            Ok(kept) => kept,
+            Err(why) => {
+                self.accounts.failed.set(Some(why));
+                Kept::NotKnown
+            }
+        }
     }
 }
 

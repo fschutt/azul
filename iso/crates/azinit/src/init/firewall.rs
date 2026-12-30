@@ -46,8 +46,10 @@ use azlin_proto::node_toml::NodeToml;
 use azlin_syscalls::reach::Connects;
 
 use super::locks::Locked;
-use super::supervisor::{LOGSHIP_UID, S3D_UID};
+use super::supervisor::{COPY_UID, LOGSHIP_UID, ROWS_UID, S3D_UID};
 use crate::contract::started::{LogDatabase, LogSettings, StoreSettings};
+use crate::s3d::node_rows::RowsSettings;
+use crate::s3d::offsite::program::CopySettings;
 use crate::util::dns::Proto;
 
 /// The nf_tables table (family inet: IPv4 and IPv6 in one).
@@ -247,6 +249,10 @@ const NTP: u16 = 123;
 
 /// Who may send what on the node of `node`. The TCP ports are the ones each program names for its own
 /// locks ([`Locked::reach`]), so the two lists cannot differ.
+///
+/// The programs without a line send nothing: the one that has the keys, and the one that asks the
+/// disks. The door has none either, though it answers strangers all day: init made its sockets, so
+/// for the kernel they are root's, and their rule names the port they send from.
 fn senders(node: &NodeToml, warnings: &mut Vec<String>) -> Vec<Sender> {
     let mut connects = |who: &str, reach: Result<azlin_syscalls::reach::Reach, String>| match reach
     {
@@ -259,6 +265,12 @@ fn senders(node: &NodeToml, warnings: &mut Vec<String>) -> Vec<Sender> {
     };
     let store = connects("s3d", StoreSettings::of(node, &[]).reach());
     let logs = connects("the log shipper", log_settings(node).reach());
+    let rows = connects(
+        "the program that asks the control database",
+        RowsSettings::of(node).reach(),
+    );
+    let copy = CopySettings::of(node)
+        .map(|settings| connects("the program that copies off site", settings.reach()));
     let mut resolvers: Vec<u16> = node
         .dns
         .iter()
@@ -270,7 +282,7 @@ fn senders(node: &NodeToml, warnings: &mut Vec<String>) -> Vec<Sender> {
         .collect();
     resolvers.sort_unstable();
     resolvers.dedup();
-    vec![
+    let mut senders = vec![
         Sender {
             uid: ROOT,
             tcp: Connects::To(vec![DNS]),
@@ -279,14 +291,26 @@ fn senders(node: &NodeToml, warnings: &mut Vec<String>) -> Vec<Sender> {
         Sender {
             uid: S3D_UID,
             tcp: store,
-            udp: resolvers,
+            udp: resolvers.clone(),
         },
         Sender {
             uid: LOGSHIP_UID,
             tcp: logs,
             udp: vec![DNS],
         },
-    ]
+        Sender {
+            uid: ROWS_UID,
+            tcp: rows,
+            udp: resolvers.clone(),
+        },
+    ];
+    // without a target there is no such program
+    senders.extend(copy.map(|tcp| Sender {
+        uid: COPY_UID,
+        tcp,
+        udp: resolvers,
+    }));
+    senders
 }
 
 /// What the log shipper of this node is started with (`logship::settings_of` reads the same from the

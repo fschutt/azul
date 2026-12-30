@@ -398,6 +398,7 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-drr",
+ "azlin-keycert",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
@@ -572,17 +573,6 @@ name = "azlin-cbor"
 version = "0.1.0"
 dependencies = [
  "zeroize",
-]
-
-[[package]]
-name = "azlin-cfdeploy"
-version = "0.1.0"
-dependencies = [
- "azlin-proto",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "toml 1.1.6+spec-1.1.0",
 ]
 
 [[package]]
@@ -843,21 +833,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-iap"
-version = "0.1.0"
-dependencies = [
- "aws-lc-rs",
- "azlin-proto",
- "base64 0.22.1",
- "jsonwebtoken",
- "rcgen",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "x509-parser",
-]
-
-[[package]]
 name = "azlin-idp-groups"
 version = "0.1.0"
 
@@ -865,7 +840,6 @@ version = "0.1.0"
 name = "azlin-keycert"
 version = "0.1.0"
 dependencies = [
- "azlin-keys",
  "azlin-proto",
  "azlin-regbase",
  "thiserror 2.0.21",
@@ -1024,15 +998,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-pay-router"
-version = "0.1.0"
-dependencies = [
- "azlin-proto",
- "azlin-token",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "azlin-pay-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -1053,7 +1018,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-contract",
  "azlin-creds",
- "azlin-crypto",
  "azlin-fn",
  "azlin-keys",
  "azlin-proto",
@@ -1062,17 +1026,6 @@ dependencies = [
  "azlin-seams",
  "azlin-token",
  "serde_json",
-]
-
-[[package]]
-name = "azlin-payadmin"
-version = "0.1.0"
-dependencies = [
- "azlin-keycert",
- "azlin-proto",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]

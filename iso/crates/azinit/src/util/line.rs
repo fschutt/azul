@@ -328,13 +328,16 @@ impl Shared {
         Shared(Arc::new(wire))
     }
 
-    /// Returns when the other program has let go of its end. As long as something of it waits here unread, nobody can know that, and this looks
-    /// once in a while.
+    /// Returns when the other program has let go of its end. As long as something of it waits here unread, the kernel does not wake us for that, and
+    /// this looks once in a while.
     pub async fn left(&self) {
         loop {
             let Ok(mut there) = self.0 .0.readable().await else {
                 return;
             };
+            if there.ready().is_read_closed() {
+                return;
+            }
             let mut one = [0u8; 1];
             let looked = there.try_io(|wire| {
                 let flags = RecvFlags::PEEK | RecvFlags::DONTWAIT;
