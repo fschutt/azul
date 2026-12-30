@@ -16,8 +16,9 @@
 //! | [`world`] | a team with everybody in it, for the tests to begin from |
 //!
 //! The tests: `ways_back.rs` has one test for each pair of what is lost and what is left,
-//! `who_can_stop_whom.rs` every pair of the order in both directions, `not_a_way_in.rs` those who must stay
-//! out, and `hostile_server.rs` what a server can do that was broken into.
+//! `who_can_stop_whom.rs` every pair of the order in both directions, `stories.rs` the four stories of the
+//! plan, `not_a_way_in.rs` those who must stay out, and `hostile_server.rs` what a server can do that was
+//! broken into.
 //!
 //! It is a library for tests and nobody ships it. It reads no clock and no file, and all its random bytes come
 //! from a number, so each run is the same.
@@ -63,5 +64,18 @@ impl Fault {
 impl core::fmt::Debug for Fault {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// A sentence that has to be true at this point of a story.
+///
+/// # Errors
+///
+/// It is not. The sentence is the fault.
+pub fn check(what: &str, holds: bool) -> Result<(), Fault> {
+    if holds {
+        Ok(())
+    } else {
+        Err(Fault(format!("this should be so, and it is not: {what}")))
     }
 }

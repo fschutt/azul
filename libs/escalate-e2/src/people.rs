@@ -9,13 +9,13 @@ use azlin_keys::strong::recovery::{
 use azlin_keys::strong::{sign_of, StrongKeys, STRONG_SUITE};
 use azlin_keys::SeededEntropy;
 use azlin_regbase::{
-    CosignedBy, PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature, SealPublic,
-    SignerPublic, StrongColumns, Way,
+    new_key_suite, CosignedBy, PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature,
+    SealPublic, SignerPublic, StrongColumns, Way,
 };
 use azlin_seams::{sign_set, AccountId, DeviceId, Entropy, Hash48, MemberId};
 use azlin_teamlog::{PasskeyKey, PasskeyParty, PublicKeys, WayKeys};
 use azul_crypto::compat::{es256_signature_to_der, sha256, Es256Key};
-use azul_crypto::sig::SigningKeys;
+use azul_crypto::sig::{sig_keygen, SigningKeys};
 use azul_crypto::{Policy, Rng, RngError};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -44,17 +44,45 @@ impl Rng for Dice {
     }
 }
 
-/// Somebody or something that signs entries: a device, or a way back in.
-pub trait Signs {
-    /// Under which name the log knows the key.
-    fn by(&self) -> CosignedBy;
-
+/// Somebody or something with a key that signs.
+pub trait HasKey {
     /// The key.
     fn key(&self) -> &SigningKeys;
 
     /// The signatures over these bytes.
     fn sign(&self, bytes: &[u8], dice: &mut Dice) -> Result<Vec<u8>, Fault> {
         sign_set(&Policy::strongest(), self.key(), bytes, dice).map_err(Fault::at("signing"))
+    }
+}
+
+/// Somebody whom the log of an account knows: a device, or a way back in.
+pub trait Signs: HasKey {
+    /// Under which name the log knows the key.
+    fn by(&self) -> CosignedBy;
+}
+
+/// A key that belongs to nobody in the account. Example: the one with which the operator of the storage
+/// signs what somebody has paid for.
+pub struct Service {
+    /// The public half.
+    pub public: SignerPublic,
+    sign: SigningKeys,
+}
+
+impl Service {
+    /// Draws one.
+    pub fn draw(dice: &mut Dice) -> Result<Service, Fault> {
+        let suite = new_key_suite();
+        let (public, sign) = sig_keygen(suite, dice).map_err(Fault::at("a key of a service"))?;
+        let public = SignerPublic::new(suite, &public.to_bytes())
+            .map_err(Fault::at("a key of a service"))?;
+        Ok(Service { public, sign })
+    }
+}
+
+impl HasKey for Service {
+    fn key(&self) -> &SigningKeys {
+        &self.sign
     }
 }
 
@@ -104,13 +132,15 @@ impl Device {
     }
 }
 
+impl HasKey for Device {
+    fn key(&self) -> &SigningKeys {
+        &self.sign
+    }
+}
+
 impl Signs for Device {
     fn by(&self) -> CosignedBy {
         CosignedBy::Device { device: self.id }
-    }
-
-    fn key(&self) -> &SigningKeys {
-        &self.sign
     }
 }
 
@@ -143,16 +173,18 @@ impl OpenWay {
     }
 }
 
+impl HasKey for OpenWay {
+    fn key(&self) -> &SigningKeys {
+        self.keys.signing_keys()
+    }
+}
+
 impl Signs for OpenWay {
     fn by(&self) -> CosignedBy {
         CosignedBy::Recovery {
             member: self.member,
             way: self.way,
         }
-    }
-
-    fn key(&self) -> &SigningKeys {
-        self.keys.signing_keys()
     }
 }
 

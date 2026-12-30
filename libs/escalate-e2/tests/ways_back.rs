@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use azlin_escalate_e2::account::{add, is_told, remove_one, waits_until, Account, Draft};
+use azlin_escalate_e2::account::{add, is_told, remove_one, Account, Draft};
 use azlin_escalate_e2::order::{self, Beside, Counts, Passkey, Row};
 use azlin_escalate_e2::people::{read_cards, Device, OpenWay, Signs};
 use azlin_escalate_e2::world::{new_set, next_key, team, AnnaIs, Has, NewSet, People};
@@ -498,7 +498,7 @@ fn a_new_laptop(
     let sent = account.takes("the new laptop", draft)?;
     is_told(&sent, OpName::DeviceAdd, &Subject::Device(new.id))?;
     if let Counts::After(wait) = when {
-        waits_until(account, &sent, OpName::DeviceAdd, wait)?;
+        account.waits_until(&sent, OpName::DeviceAdd, wait)?;
         account.passes(a_second_less(wait)?)?;
         if account.works(&new)? {
             return Err(Fault::new(
@@ -523,7 +523,7 @@ fn a_new_laptop(
         Left::OwnDevice => {
             let set = new_set(account, anna)?;
             let sent = account.takes("a new paper", Draft::new(&new, set.order))?;
-            waits_until(account, &sent, OpName::RecoverySet, Span::days(30))
+            account.waits_until(&sent, OpName::RecoverySet, Span::days(30))
         }
         Left::Paper
         | Left::TwoContacts
@@ -551,7 +551,7 @@ fn goes_on(account: &mut Account, people: &People, new: &Device) -> Result<(), F
     // That was the one that is free. The next one of this laptop is like every other one.
     let another = new_set(account, people.anna.id)?;
     let sent = account.takes("another paper", Draft::new(new, another.order))?;
-    waits_until(account, &sent, OpName::RecoverySet, Span::days(30))?;
+    account.waits_until(&sent, OpName::RecoverySet, Span::days(30))?;
     only_the_new_one_counts(account, people, &set, new)
 }
 
@@ -572,7 +572,7 @@ fn a_new_paper(
     match when {
         Counts::AtOnce => {}
         Counts::After(wait) => {
-            waits_until(account, &sent, OpName::RecoverySet, wait)?;
+            account.waits_until(&sent, OpName::RecoverySet, wait)?;
             account.passes(a_second_less(wait)?)?;
             // Until then the old ones go on. So whoever lost only the paper loses little by the long wait:
             // the contacts still open the account.

@@ -12,12 +12,12 @@ use azlin_seams::{
 };
 use azlin_teamlog::{
     account_number, admit, apply, entry_bytes, entry_hash, replay, settle, verify_signatures,
-    AccountRandom, AppName, Audience, DecodedEntry, Effects, EntryCodec, Op, OpName, RawEntry,
-    Refusal, Signer, Subject, TeamState, TrustedKeys, Which, Wipe,
+    AccountRandom, AppName, Audience, DecodedEntry, DeviceState, Effects, EntryCodec, Op, OpName,
+    RawEntry, Refusal, Signer, Subject, TeamState, TrustedKeys, Which, Wipe,
 };
 use azul_crypto::Policy;
 
-use crate::people::{party, Device, Dice, Keys, Passkey, Signs};
+use crate::people::{party, Device, Dice, HasKey, Keys, Passkey, Signs};
 use crate::Fault;
 
 /// The day on which every story begins, in seconds since 1970.
@@ -25,7 +25,8 @@ const FIRST_DAY: Stamp = Stamp::from_secs(1_800_000_000);
 
 /// An order that somebody is about to sign.
 pub struct Draft<'a> {
-    signer: &'a dyn Signs,
+    signer: Signer,
+    key: &'a dyn HasKey,
     order: Op,
     helpers: Vec<&'a dyn Signs>,
     fingers: Vec<&'a Passkey>,
@@ -45,8 +46,16 @@ impl<'a> Draft<'a> {
     /// An order and who signs it.
     #[must_use]
     pub fn new(signer: &'a dyn Signs, order: Op) -> Draft<'a> {
+        Draft::in_the_name_of(signer_of(signer.by()), signer, order)
+    }
+
+    /// An order with this name under it, signed with this key. Whether the two belong together is what the
+    /// log has to find out.
+    #[must_use]
+    pub fn in_the_name_of(signer: Signer, key: &'a dyn HasKey, order: Op) -> Draft<'a> {
         Draft {
             signer,
+            key,
             order,
             helpers: Vec::new(),
             fingers: Vec::new(),
@@ -82,6 +91,14 @@ pub struct Sent {
     pub place: Place,
     /// What it changed, and who hears of it.
     pub effects: Effects,
+}
+
+impl Sent {
+    /// The order that ends this one while it waits.
+    #[must_use]
+    pub const fn stop(&self) -> Op {
+        Op::Stop { entry: self.place }
+    }
 }
 
 /// The account.
@@ -188,7 +205,7 @@ impl Account {
                 SignedAt::Its(at) => at,
             },
             epoch: tip.epoch(),
-            signer: signer_of(draft.signer.by()),
+            signer: draft.signer,
             op: draft.order.clone(),
         };
         self.sign_as(&entry, draft)
@@ -198,7 +215,7 @@ impl Account {
     pub fn sign_as(&mut self, entry: &DecodedEntry, draft: &Draft<'_>) -> Result<RawEntry, Fault> {
         let preimage = entry_bytes(entry).map_err(Fault::at("the bytes of an entry"))?;
         let hash = entry_hash(&preimage);
-        let sig = draft.signer.sign(&preimage, &mut self.dice)?;
+        let sig = draft.key.sign(&preimage, &mut self.dice)?;
         let mut cosigs = Vec::new();
         for helper in &draft.helpers {
             cosigs.push((helper.by(), helper.sign(&preimage, &mut self.dice)?));
@@ -334,6 +351,50 @@ impl Account {
         Ok(self.would_take(&Draft::new(way, out))?.is_ok())
     }
 
+    /// Whether an entry waits and does not count yet.
+    #[must_use]
+    pub fn waits(&self, sent: &Sent) -> bool {
+        self.state.waiting().any(|row| row.place == sent.place)
+    }
+
+    /// Whether an entry with this order waits, and counts this long after now.
+    ///
+    /// # Errors
+    ///
+    /// It does not wait, or it counts at another time.
+    pub fn waits_until(&self, sent: &Sent, order: OpName, wait: Span) -> Result<(), Fault> {
+        let ends = self
+            .now
+            .checked_add(wait)
+            .ok_or_else(|| Fault::new("the end of time"))?;
+        let row = self
+            .state
+            .waiting()
+            .find(|row| row.place == sent.place)
+            .ok_or_else(|| Fault(format!("the {order} should wait, and it does not")))?;
+        if row.order.name() == order && row.counts_from == ends {
+            Ok(())
+        } else {
+            Err(Fault(format!(
+                "the {} counts from {} on, and it should be the {order} from {}",
+                row.order.name(),
+                row.counts_from.as_secs(),
+                ends.as_secs()
+            )))
+        }
+    }
+
+    /// Whether the log has no place for this device: it never came in, or it was taken out.
+    #[must_use]
+    pub fn is_out(&self, device: &Device) -> bool {
+        self.state
+            .device(&device.id)
+            .is_none_or(|row| match row.state {
+                DeviceState::Revoked => true,
+                DeviceState::Active | DeviceState::Pending { .. } => false,
+            })
+    }
+
     /// The number of the set of ways that counts now.
     #[must_use]
     pub fn set_that_counts(&self, member: &MemberId) -> Option<Epoch> {
@@ -382,7 +443,9 @@ fn verifier() -> SetVerifier {
     SetVerifier::new(Policy::strongest())
 }
 
-fn signer_of(by: CosignedBy) -> Signer {
+/// The name of a signer, from the name under which he signs along.
+#[must_use]
+pub const fn signer_of(by: CosignedBy) -> Signer {
     match by {
         CosignedBy::Device { device } => Signer::Device(device),
         CosignedBy::Recovery { member, way } => Signer::Recovery { member, way },
@@ -430,30 +493,6 @@ pub fn is_told(sent: &Sent, order: OpName, about: &Subject) -> Result<(), Fault>
         Err(Fault(format!(
             "nobody hears of the {order} at place {}: {:?}",
             sent.place.seq, sent.effects.notices
-        )))
-    }
-}
-
-/// Whether the order of this entry waits, and counts this long after it.
-pub fn waits_until(account: &Account, sent: &Sent, order: OpName, wait: Span) -> Result<(), Fault> {
-    let ends = account
-        .now()
-        .checked_add(wait)
-        .ok_or_else(|| Fault::new("the end of time"))?;
-    let row = account
-        .state()
-        .waiting()
-        .find(|row| row.place == sent.place)
-        .ok_or_else(|| Fault(format!("the {order} should wait, and it does not")))?;
-    if row.order.name() == order && row.counts_from == ends {
-        Ok(())
-    } else {
-        Err(Fault(format!(
-            "the {} counts from {} on, and it should be {} from {}",
-            row.order.name(),
-            row.counts_from.as_secs(),
-            order,
-            ends.as_secs()
         )))
     }
 }

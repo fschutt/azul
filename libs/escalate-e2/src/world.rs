@@ -4,12 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_policy::AdminQuorum;
-use azlin_regbase::{new_key_suite, SignerPublic, Way};
+use azlin_regbase::{SignerPublic, Way};
 use azlin_seams::{AccountKind, Epoch, MemberId, MemberKind, Span};
 use azlin_teamlog::{
     invite_hash, InviteSecret, MemberState, NextMemberKeys, Op, Role, TrustedKeys, WayKeys,
 };
-use azul_crypto::sig::{sig_keygen, SigningKeys};
 use azul_crypto::Rng as _;
 
 use crate::account::{add, Account, Draft};
@@ -314,13 +313,4 @@ pub fn joins(account: &mut Account, host: &Someone, role: Role) -> Result<Someon
     }
     account.passes(Span::days(2))?;
     Ok(someone)
-}
-
-/// The signing keys of a service, as the operator of the storage has them.
-pub fn service_key(dice: &mut Dice) -> Result<(SignerPublic, SigningKeys), Fault> {
-    let suite = new_key_suite();
-    let (public, secret) = sig_keygen(suite, dice).map_err(Fault::at("a key of a service"))?;
-    let public =
-        SignerPublic::new(suite, &public.to_bytes()).map_err(Fault::at("a key of a service"))?;
-    Ok((public, secret))
 }
