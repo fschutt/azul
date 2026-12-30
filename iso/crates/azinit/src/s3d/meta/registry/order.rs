@@ -53,7 +53,7 @@ pub fn request_with(order: &Command, objects: RaftRequest) -> RaftRequest {
 
 /// The account that the order in these bytes is about. `None`: it is about none, or the bytes do not read.
 #[must_use]
-pub fn line_of(order: &[u8]) -> Option<AccountId> {
+pub fn account_of(order: &[u8]) -> Option<AccountId> {
     let order: Command = from_slice(order).ok()?;
     order.account()
 }
