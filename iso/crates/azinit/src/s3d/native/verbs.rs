@@ -335,6 +335,7 @@ impl<S: Store> Inner<S> {
             | Question::RequestUpload(_)
             | Question::InboxList(_)
             | Question::SpaceList(_)
+            | Question::NodeOrder(_)
             | Question::ReplicateStream(_)
             | Question::ReplicaStatus(_)
             | Question::SpacePromote(_) => Err(Refused::NotBuilt),

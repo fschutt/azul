@@ -197,10 +197,20 @@ impl ThisDevice {
         sends: Sends,
         make: impl Fn(&Inside<'_>, &TeamLog) -> Result<TeamChange, Fault>,
     ) -> Result<(), Fault> {
+        self.changes_with(sends, |team, now| self.person(team, now), make)
+    }
+
+    /// The same for a computer that has no envelope with the key of the person yet. `person` says how it gets the key.
+    pub(super) fn changes_with(
+        &self,
+        sends: Sends,
+        person: impl Fn(&TeamLog, Stamp) -> Result<Vec<KeyBundle>, Fault>,
+        make: impl Fn(&Inside<'_>, &TeamLog) -> Result<TeamChange, Fault>,
+    ) -> Result<(), Fault> {
         for _ in 0..TRIES {
             let team = self.team()?;
             let now = self.now()?;
-            let (person, stored) = (self.person(&team, now)?, BTreeSet::new());
+            let (person, stored) = (person(&team, now)?, BTreeSet::new());
             let change = make(&self.inside(&team, &person, &stored, now)?, &team)?;
             let mine = last_of(&change).ok_or(Fault::NotConfirmed)?;
             match self.send(sends, &change) {

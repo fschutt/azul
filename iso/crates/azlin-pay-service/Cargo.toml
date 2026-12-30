@@ -1,5 +1,8 @@
 # Built for wasm32-wasip1 it is `server/pay.wasm` of the site in `site`; on a computer it checks the file of such a site. No program
-# of a node uses it.
+# of a node uses it, so it is no member of the server's workspace: its HTTPS client stands in a lock file of its own
+# (iso/scripts/supply-chain/run_all.sh, 1c: every crate in it is one that iso's or azul's gates have judged).
+
+[workspace]
 
 [package]
 name = "azlin-pay-service"
