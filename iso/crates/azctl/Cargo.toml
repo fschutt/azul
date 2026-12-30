@@ -20,12 +20,12 @@ path = "src/main.rs"
 
 [features]
 default = ["host"]
-host = ["dep:clap", "dep:azlin-clusterkeys", "azlin-token", "dep:azul-pay-methods", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age", "dep:gix", "dep:zip", "dep:flate2", "dep:libc", "dep:security-framework", "dep:windows-sys", "dep:zstd", "dep:rustix", "dep:azlin-pair"]
+host = ["dep:clap", "dep:azlin-clusterkeys", "dep:azlin-metasafety", "dep:azlin-regbase", "azlin-token", "dep:azul-pay-methods", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age", "dep:gix", "dep:zip", "dep:flate2", "dep:libc", "dep:security-framework", "dep:windows-sys", "dep:zstd", "dep:rustix", "dep:azlin-pair"]
 # The local test cluster (`azctl dev up --processes`): its load balancer, databases, CA and payment sandbox, and the
 # node role `s3d` for loopback addresses only. AzCtl ships with it. It trusts and makes no key: a build with this
 # feature alone is a release build (`release::trusted_pubkeys`, `relkey::signer_with` ask for `dev`).
 local = ["host", "azinit/local"]
-dev = ["local", "azinit/dev", "dep:turmoil", "azlin-proto/strict-docs", "dep:azlin-client", "dep:azlin-content", "dep:azlin-creds", "dep:azlin-keys", "dep:azlin-regbase", "dep:azlin-registry", "dep:azlin-seams", "dep:azlin-space-log", "dep:azlin-wire"]
+dev = ["local", "azinit/dev", "dep:turmoil", "azlin-proto/strict-docs", "dep:azlin-chain", "dep:azlin-client", "dep:azlin-content", "dep:azlin-drr", "dep:azlin-creds", "dep:azlin-keys", "dep:azlin-regbase", "dep:azlin-registry", "dep:azlin-seams", "dep:azlin-space-log", "dep:azlin-wire"]
 # The direct ELSTER submission (ctl/eric.rs). It needs the crate eric-sdk 0.7.2 (Apache-2.0, the
 # eric-rs repository), not in the lockfile yet: after its review add
 # `eric-sdk = { version = "0.7.2", optional = true }` and make this `["host", "dep:eric-sdk"]`.
@@ -49,10 +49,14 @@ azlin-client = { workspace = true, optional = true }
 # The keys of a cluster on paper and in the kit of the operator (`ctl/kit.rs`).
 azlin-clusterkeys = { workspace = true, optional = true }
 azlin-content = { workspace = true, optional = true }
+# the simulation of what a device sees (ctl/testing/sim): the line in front of a disk, and the types of the signed time
+azlin-chain = { workspace = true, optional = true }
+azlin-drr = { workspace = true, optional = true }
 azlin-creds = { workspace = true, optional = true }
 azlin-keys = { workspace = true, features = ["os-rng"], optional = true }
 # The orders that set up a server which was started from the ISO (`ctl/iso.rs`), and the link they go over.
 azlin-mesh = { workspace = true }
+azlin-metasafety = { workspace = true, optional = true }
 azlin-orders = { workspace = true }
 azlin-regbase = { workspace = true, optional = true }
 azlin-registry = { workspace = true, optional = true }
