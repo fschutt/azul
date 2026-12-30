@@ -71,6 +71,77 @@ fn the_host_of_php_still_serves_all_sites() {
     assert_eq!(of("/home/me/shop"), "/home/me/shop");
 }
 
+/// A host without a process, for what the runner does with its words and its connections.
+fn host_of_nobody() -> Arc<Host> {
+    Arc::new(Host { commands: Mutex::new(None), leaving: AtomicBool::new(false), processes: Mutex::default(), pid: 4711, place: Place::NoCaps, state: Mutex::new(None), changed: Condvar::new() })
+}
+
+/// Gives letters without an end of a line, and counts them.
+struct Letters<'a>(&'a AtomicUsize);
+
+impl Read for Letters<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        assert!(self.0.fetch_add(buffer.len(), Ordering::SeqCst) < 1 << 20, "a host fills the memory of the runner with one line");
+        buffer.fill(b'x');
+        Ok(buffer.len())
+    }
+}
+
+#[test]
+fn a_host_that_says_a_line_without_an_end_is_not_listened_to_any_more() {
+    let (host, read) = (host_of_nobody(), AtomicUsize::new(0));
+    host.listen(io::Cursor::new("{\"ready\":true}\n").chain(Letters(&read)));
+    assert_eq!(host.wait_ready(Duration::ZERO), Ok(()), "what it said before counts");
+}
+
+#[test]
+fn a_host_has_so_many_connections_that_say_nothing_and_another_process_has_none() {
+    let (arrivals, host) = (Arc::new(Arrivals::default()), host_of_nobody());
+    for pid in [100, 200] {
+        locked(&arrivals.hosts).insert(pid, Known { host: Arc::downgrade(&host), arriving: 0 });
+    }
+    let of_a_host = |pids: [Option<u32>; 2]| match arrivals.comes(pids) {
+        Comes::OfAHost(arriving) => arriving,
+        Comes::Stranger | Comes::TooMany(_) => panic!("{pids:?}"),
+    };
+    assert!(matches!(arrivals.comes([Some(300), Some(1)]), Comes::Stranger) && matches!(arrivals.comes([None, None]), Comes::Stranger));
+    // Of the host itself, or of a sandbox that it split off.
+    let mut open: Vec<Arriving> = (0..MOST_ARRIVING as u32).map(|at| of_a_host(if at == 0 { [Some(100), Some(1)] } else { [Some(1000 + at), Some(100)] })).collect();
+    assert!(matches!(arrivals.comes([Some(5000), Some(100)]), Comes::TooMany(ended) if ended.ptr_eq(&Arc::downgrade(&host))));
+    // The others notice nothing of it, and a connection that has said its ID makes room.
+    drop(of_a_host([Some(2000), Some(200)]));
+    open.pop();
+    drop(of_a_host([Some(5000), Some(100)]));
+}
+
+/// Signal 9 comes from the system or from somebody at the server. Without caps nobody says which, and three such ends would stop the functions of the site.
+#[test]
+fn a_sandbox_that_the_system_ended_did_not_end_by_itself() {
+    let host = host_of_nobody();
+    for id in ["by-the-system", "by-itself"] {
+        locked(&host.processes).insert(id.to_string(), Arc::default());
+    }
+    host.listen(io::Cursor::new("{\"ended\":\"by-the-system\",\"how\":\"signal 9\",\"signal\":9}\n{\"ended\":\"by-itself\",\"how\":\"exit code 1\",\"signal\":null}\n"));
+    let how = |id: &str| locked(&locked(&host.processes)[id]).ended.clone();
+    assert_eq!((how("by-the-system"), how("by-itself")), (Some(Ended::ByOthers("signal 9".to_string())), Some(Ended::ByItself("exit code 1".to_string()))));
+}
+
+/// A host that somebody broke into names a process of another site, or the runner. That one would be measured in the place of its sandbox.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_host_cannot_name_a_process_that_is_not_its_own() {
+    let host = Host { pid: std::process::id(), ..Arc::into_inner(host_of_nobody()).unwrap() };
+    let mut child = Command::new(std::env::current_exe().unwrap()).args(["--list"]).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+    for id in ["own", "runner"] {
+        locked(&host.processes).insert(id.to_string(), Arc::default());
+    }
+    // Its parent is this process until somebody waits for it, also when it has ended already.
+    host.listen(io::Cursor::new(format!("{{\"started\":\"own\",\"pid\":{}}}\n{{\"started\":\"runner\",\"pid\":{}}}\n", child.id(), std::process::id())));
+    let pid_of = |id: &str| locked(&locked(&host.processes)[id]).pid;
+    assert_eq!((pid_of("own"), pid_of("runner")), (Some(child.id()), None));
+    child.wait().unwrap();
+}
+
 #[test]
 fn programs_are_compiled_one_after_the_other_unless_the_server_is_large() {
     let limits = ProgramLimits::default();
@@ -82,7 +153,7 @@ fn programs_are_compiled_one_after_the_other_unless_the_server_is_large() {
 
 /// The functions that both programs have, and the ones that only the program of the site has, because PHP cannot try the same.
 static OF_BOTH: [&str; 14] = ["echo", "leave", "seen", "loop", "eat", "eat_files", "connect", "hold", "prints", "throws", "refuses", "ends", "price", "hook"];
-static OF_THE_SITE: [&str; 8] = ["connect_to", "https", "panics", "asks", "raw", "goes_on", "reads", "writes"];
+static OF_THE_SITE: [&str; 10] = ["connect_to", "https", "panics", "asks", "raw", "goes_on", "reads", "lists", "writes", "moves"];
 /// Where the program of the site lies in its tree, and what the site calls it.
 static MODULE: &str = "_azl/server/functions.wasm";
 static CALLED: &str = "server/hostile.wasm";
@@ -184,7 +255,7 @@ impl Rig {
 
     fn started(of: Of, limits: PoolLimits, change: impl FnOnce(&Scratch, &mut FunctionSet)) -> Rig {
         println!("{of:?}");
-        let rig = Rig::announced(of, limits, ProgramLimits { compile_time: PATIENCE, ..ProgramLimits::default() }, change);
+        let rig = Rig::announced(of, limits, patient(), change);
         rig.until_ready(1);
         rig
     }
@@ -234,6 +305,10 @@ impl Drop for Rig {
 /// How long a call of these tests may wait. 200 calls took 59 seconds on an ARM server with 2 cores that compiled other programs meanwhile, and with a limit
 /// of 60 seconds the last ones were refused there. The tests ask whether every call gets its answer, not how fast.
 const PATIENCE: Duration = Duration::from_secs(300);
+
+fn patient() -> ProgramLimits {
+    ProgramLimits { compile_time: PATIENCE, ready_wait: PATIENCE, ..ProgramLimits::default() }
+}
 
 fn limits() -> PoolLimits {
     PoolLimits { queue_wait: PATIENCE, start_wait: PATIENCE, ..PoolLimits::default() }
@@ -400,12 +475,12 @@ fn engine_behind_its_walls_a_sandbox_reaches_nothing() {
         // The host has no network and no other program either. One that has the program of a site knows no other site.
         let (of_the_host, of_the_sandbox): (&[&str], &[&str]) = match of {
             Of::Tools => (&[], &["package"]),
-            Of::TheSite => (&["trees-of-others", "programs-of-others"], &[]),
+            Of::TheSite => (&["trees-of-others", "programs-of-others", "other-processes", "own-process"], &[]),
         };
         for what in ["tcp", "udp", "file-of-the-system", "program", "change-of-the-tree"].iter().chain(of_the_host) {
             assert!(log.contains(&format!("tried before {what}: error ")), "{what}: {log}");
         }
-        for what in ["socket-of-the-runner", "tcp", "udp", "file-of-the-system", "new-file", "program", "trees-of-others", "programs-of-others", "change-of-the-tree"].iter().chain(of_the_sandbox) {
+        for what in ["socket-of-the-runner", "tcp", "udp", "file-of-the-system", "new-file", "program", "trees-of-others", "programs-of-others", "change-of-the-tree", "other-processes", "own-process"].iter().chain(of_the_sandbox) {
             assert!(log.contains(&format!("tried behind {what}: error ")), "{what}: {log}");
         }
         assert!(!log.lines().any(|line| line.contains("tried behind") && line.contains("OPEN")), "{log}");
@@ -636,14 +711,45 @@ fn engine_a_module_cannot_read_or_change_the_code_or_the_tree_of_another_site() 
     let secret = tree_of(&rig.dir, "other.test").join("secret.txt");
     let own_folder = rig.dir.path().join("home/sandbox/own");
     assert_eq!(std::fs::read_dir(&own_folder).unwrap().count(), 1, "the compiled program is there");
-    let others = [secret.display().to_string(), own_folder.display().to_string(), format!("/app/../../../../other.test/versions/1/tree/{}", "secret.txt"), "/app/../../..".to_string(), "/etc/passwd".to_string(), "/proc/self/maps".to_string()];
+    let others = [secret.display().to_string(), own_folder.display().to_string(), format!("/app/../../../../other.test/versions/1/tree/{}", "secret.txt"), "/etc/passwd".to_string(), "/proc/self/maps".to_string()];
     assert_eq!(rig.call("test.reads", &json!({ "paths": others })).unwrap(), json!({ "read": [] }));
     let own = format!("/app/{MODULE}");
     assert_eq!(rig.call("test.reads", &json!({ "paths": [own] })).unwrap(), json!({ "read": [own] }), "it does read what is its own");
-    let targets: Vec<String> = others.iter().cloned().chain([own, "/app/new".to_string()]).collect();
+    // What lies on the disk of the server.
+    let on_the_disk = || (std::fs::read(rig.set.tree.join(MODULE)).unwrap(), std::fs::read("/etc/passwd").unwrap(), std::fs::read_to_string(&secret).unwrap(), std::fs::read_dir(&rig.set.tree).unwrap().count());
+    let before = on_the_disk();
+    let targets: Vec<String> = others.iter().cloned().chain([own.clone(), "/app/new".to_string(), "/app/../../..".to_string(), "/etc/new".to_string(), "/bin/new".to_string()]).collect();
     assert_eq!(rig.call("test.writes", &json!({ "paths": targets })).unwrap(), json!({ "written": [] }));
     assert_eq!(rig.call("test.writes", &json!({ "paths": ["/tmp/x"] })).unwrap(), json!({ "written": ["/tmp/x"] }));
-    assert_eq!(std::fs::read_to_string(&secret).unwrap(), "of the other site");
+    // The engine may say that a file of its own tree moved to /tmp. That is a copy in the memory of this one sandbox: the file is where it was.
+    let moves = rig.call("test.moves", &json!({ "paths": targets })).unwrap();
+    assert_eq!(moves["still_there"], json!([own]), "{moves}");
+    assert!(moves["moved"].as_array().unwrap().iter().all(|path| *path == json!(own)), "{moves}");
+    assert!(on_the_disk() == before, "a function changed a file of the server");
+    // The next visitor has another sandbox, and nothing of all this is there.
+    assert_eq!(rig.call("test.reads", &json!({ "paths": ["/tmp/taken", "/tmp/x", "/etc/passwd", "/app/new", own] })).unwrap(), json!({ "read": [own] }));
+    assert_eq!(rig.call("test.price", &json!({ "a": 6, "b": 7 })).unwrap(), json!({ "value": 42 }));
+}
+
+/// `/app/../../..` is a folder that can be read: the root that the sandbox has for itself. Every folder of the server above the tree has a file with a name that
+/// tells it, and none of them is seen.
+#[test]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
+fn engine_the_way_up_from_its_tree_ends_at_the_root_of_the_sandbox() {
+    let rig = Rig::started(Of::TheSite, limits(), |dir, set| {
+        for (at, folder) in set.tree.ancestors().take_while(|folder| folder.starts_with(dir.path())).enumerate() {
+            std::fs::write(folder.join(format!("of-the-server-{at}")), "x").unwrap();
+        }
+    });
+    let ways: Vec<String> = (0..12).map(|up| format!("/app{}", "/..".repeat(up))).chain(["/".to_string()]).collect();
+    let answer = rig.call("test.lists", &json!({ "paths": ways })).unwrap();
+    let lists: Vec<Vec<String>> = serde_json::from_value(answer["lists"].clone()).unwrap();
+    // It would see such a file: the one in its own tree is there.
+    assert!(lists[0].contains(&"of-the-server-0".to_string()), "{answer}");
+    let root = lists.last().unwrap();
+    assert!(root.contains(&"app".to_string()) && !root.iter().any(|name| name.starts_with("of-the-server")), "{answer}");
+    // Above its root the engine shows its own table: the two folders that the program was started with, `.` and `/`. Both are of the sandbox.
+    assert!(lists[1..].iter().all(|list| list == root || *list == ["/.", "//"]), "{answer}");
 }
 
 #[test]
@@ -661,7 +767,7 @@ fn engine_a_variable_that_a_module_has_not_is_an_error_with_its_name_and_a_panic
 #[test]
 #[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_a_module_that_takes_too_long_or_too_much_to_compile_is_ended_and_the_others_go_on() {
-    let usual = ProgramLimits { compile_time: PATIENCE, ..ProgramLimits::default() };
+    let usual = patient();
     let cases = [
         (ProgramLimits { compile_time: Duration::from_millis(1), ..usual.clone() }, "longer than"),
         (ProgramLimits { compile_bytes: 1 << 20, ..usual.clone() }, "memory"),
@@ -688,6 +794,23 @@ fn engine_a_broken_module_is_an_error_with_its_name() {
         // The usual next try is after a second.
         thread::sleep(Duration::from_millis(1500));
         assert_eq!(rig.told("start_failed"), 1, "{why}: {}", rig.log());
+    }
+}
+
+/// The limit for a sandbox that stands by is one second of the processors in an hour. This is what an honest one takes.
+#[test]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
+fn engine_a_sandbox_that_stands_by_takes_next_to_none_of_the_processors() {
+    for of in BOTH {
+        let rig = Rig::started(of, PoolLimits { ahead: 1, ..limits() }, |_, _| {});
+        // What the start leaves to do is over.
+        thread::sleep(Duration::from_secs(2));
+        let before = rig.told("unasked_ms");
+        thread::sleep(Duration::from_secs(120));
+        let took = rig.told("unasked_ms") - before;
+        println!("{of:?}: {before} ms until it stood by, then {took} ms in two minutes");
+        // 33 ms in two minutes would be a second in an hour. The system counts in steps of 10 ms.
+        assert!(took <= 10 && rig.told("ready") == 1, "{took} ms, {}", rig.log());
     }
 }
 
