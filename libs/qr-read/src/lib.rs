@@ -8,16 +8,22 @@
 //! - all work is paid for from one purse ([`Picture`]), so a picture takes a time that depends on its size alone;
 //! - at most [`STONES_MAX`] corner marks and [`CODES_MAX`] codes of a picture are looked at;
 //! - what cannot be is `None`, never a panic. The crate has no unsafe code and no dependency.
+//!
+//! [`read`] takes a grey picture. An app with a camera on a page takes [`frame`]: it makes such a picture out of a frame of the camera, and
+//! reads it on a thread of its own.
 
 #![forbid(unsafe_code)]
 
 mod decode;
 mod field;
+pub mod frame;
 mod geometry;
 mod grid;
 mod picture;
 mod stones;
 mod version_db;
+#[cfg(feature = "azul")]
+mod video;
 
 use picture::Picture;
 

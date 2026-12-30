@@ -604,6 +604,14 @@ fn a_refusal_says_what_the_device_can_do() {
             Refused::Bad(Bad::NotAllowed { field: "entries" }),
         ),
         (NotAdded::TimeNotAgreed, Refused::TimeNotKnown),
+        (
+            NotAdded::SofterRules {
+                kind: AccountKind::Business,
+            },
+            nobody(WhyNoAccount::SofterRules {
+                kind: AccountKind::Business,
+            }),
+        ),
     ];
     for (says, hears) in cases {
         assert_eq!(refused(says), hears, "{says:?}");

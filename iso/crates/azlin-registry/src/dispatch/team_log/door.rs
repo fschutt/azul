@@ -13,6 +13,7 @@
 
 use azlin_policy::min_client_fits;
 use azlin_regbase::{AccountId, ClientVersion, DayStart, DeviceId, LeaderTime};
+use azlin_seams::AccountKind;
 use azlin_teamlog::{
     admit, apply, check_change, invite_hash, verify_signatures, EntryCodec, Op, PublicKeys,
     RawEntry, TeamState, TrustedKeys,
@@ -20,7 +21,7 @@ use azlin_teamlog::{
 use azlin_wire::ids::Voucher;
 use azlin_wire::verbs::{EntryAdded, WhyUnsound};
 
-use super::new_account::{given_away, lies_under};
+use super::new_account::{given_away, has_the_rules_of, lies_under};
 use super::outside::who_seals;
 use super::refused::{InvitationSays, RuleSays};
 use super::state::{before_the_first, team_now, NoTeam};
@@ -115,7 +116,12 @@ pub fn look_at(
         if let Err(why) = opens(nobody, &entries, checks, now) {
             return Ok(Err(why.into()));
         }
-        if let Err(why) = may_have_storage(rows, &change.account, invitation.as_ref(), now)? {
+        let storage = may_have_storage(rows, checks, &change.account, invitation.as_ref(), now)?;
+        let fits = storage.and_then(|kind| match kind {
+            Some(kind) => has_the_rules_of(kind, entries.iter().map(|entry| &entry.op)),
+            None => Ok(()),
+        });
+        if let Err(why) = fits {
             return Ok(Err(why.into()));
         }
     }
@@ -220,18 +226,20 @@ fn opens(
     Ok(())
 }
 
-/// Whether somebody has paid for this account, an invitation waits for whoever shows this secret, or the operator gives storage away.
+/// Whether somebody has paid for this account, an invitation waits for whoever shows this secret, or the operator gives storage away. The answer is
+/// the kind of the account. `None`: the paper of the invitation does not count, and the group says why.
 fn may_have_storage(
     rows: &(impl RegistryRead + ?Sized),
+    checks: &Checks<'_>,
     account: &AccountId,
     secret: Option<&Voucher>,
     now: LeaderTime,
-) -> Result<Result<(), NotAdded>, StoreError> {
-    if rows.account(account)?.is_some() {
-        return Ok(Ok(()));
+) -> Result<Result<Option<AccountKind>, NotAdded>, StoreError> {
+    if let Some(row) = rows.account(account)? {
+        return Ok(Ok(Some(row.kind)));
     }
     let Some(secret) = secret else {
-        return Ok(given_away(rows, account)?.map(|_| ()));
+        return Ok(given_away(rows, account)?.map(|free| Some(free.kind)));
     };
     let row = match lies_under(secret) {
         Some(hash) => rows.invitation(&hash)?,
@@ -243,7 +251,13 @@ fn may_have_storage(
         Some(row) if row.over_from <= DayStart::of(now) => {
             InvitationSays::DoesNotCount(AccountRefusal::InvitationOver)
         }
-        Some(_) => return Ok(Ok(())),
+        Some(row) => {
+            let anchors = rows.anchors()?;
+            let paper = checks
+                .entitlement
+                .invitation(&row.signed, &row.secret_hash, &anchors, now);
+            return Ok(Ok(paper.ok().map(|paper| paper.kind)));
+        }
     };
     Ok(Err(NotAdded::Invitation(says)))
 }

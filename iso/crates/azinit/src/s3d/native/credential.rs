@@ -1,6 +1,19 @@
 //! Whether a credential holds: who signed it, whether its time is over, and whether whoever shows it is the one
 //! it was made for. `libs/creds` decides all of that in one call; this file brings it what it needs and says what
 //! its answer means.
+//!
+//! Which identity keys vouch for a credential comes from the signed map and stands in no file of the server. An
+//! identity key says who certified the key of the credential, and that is not enough: a server that was taken out
+//! remembers the identity key and can certify a key of its own. So the registry is asked whether the group has this
+//! key under this number, and whether it counts ([`Store::key_standing`]).
+//!
+//! | what the rows say of the key | what the client hears |
+//! |---|---|
+//! | it is the one of the group, and counts | he is in |
+//! | it has ended, or was taken back | the credential has ended: the device asks for a new one |
+//! | the group has another key with this number | no credential, and the operator is told |
+//! | this server has not read of it yet | it reads as far as the leader first |
+//! | they cannot be read, or this server has no numbers | another server can say it |
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -8,12 +21,12 @@ use std::sync::Arc;
 use azlin_creds::{verify_credential_bytes, AccountGroups, CredError, Shown, VerifiedCredential};
 use azlin_creds::{VerifierNow, VerifyRules};
 use azlin_known::Read;
-use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor, KeyAnchor};
-use azlin_proto::units::UnixSecs;
 use azlin_regbase::{
     AccountId, AnchorSet, AnchorsFrom, BoundError, Exporter, HardwareSignature, HelloProof,
-    KeyWindow, LeaderTime, MetaGroupId, SetError, SignatureSet, SignerPublic,
+    MetaGroupId, SetError, SignatureSet, SignerPublic,
 };
+use azlin_registry::check::SignedWith;
+use azlin_registry::keys::KeyStanding;
 use azlin_wire::verbs::{Hardware, HelloBody, Proof};
 use tokio::sync::Semaphore;
 
@@ -30,52 +43,39 @@ const AT_A_TIME: usize = 4;
 /// How many may wait for their turn. Whoever comes after them goes to another node.
 const WAITING: usize = 512;
 
-/// Why the keys in node.toml are no keys.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum NoAnchors {
-    #[error("[native.anchors]: key {number} of `{list}`: {why}")]
-    Key {
-        list: &'static str,
-        /// Counted from 1.
-        number: usize,
-        why: BoundError,
-    },
-    #[error("[native.anchors]: {0}")]
-    TooMany(BoundError),
-}
-
 /// Checks credentials.
 #[derive(Debug)]
 pub struct Judge {
-    anchors: Arc<AnchorSet>,
     turns: Arc<Semaphore>,
     line: Semaphore,
+    /// Who reads on because of a credential. One at a time: a stranger can ask for this with an identity key that he
+    /// made up, and each time the leader is asked.
+    reads_on: Semaphore,
+}
+
+/// What this server may not have read yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotRead {
+    /// The account, in the control database.
+    Account,
+    /// The identity key, or the key that it certified, in the registry.
+    Key,
 }
 
 impl Judge {
-    /// # Errors
-    /// A key that is none. The node does not start with it: every device would be refused, and nothing
-    /// would say why.
-    pub fn new(anchors: &AnchorsToml) -> Result<Judge, NoAnchors> {
-        let anchors = AnchorSet {
-            payments: windows("payments", &anchors.payments)?,
-            operator: windows("operator", &anchors.operator)?,
-            identity: identities(&anchors.identity)?,
-            // they stand in node.toml
-            from: AnchorsFrom::NoMap,
-        };
-        anchors.check().map_err(NoAnchors::TooMany)?;
-        if anchors.identity.is_empty() {
-            log::warn!(target: "azlin::native", "[native.anchors] has no key under `identity`: the door for azlin/1 refuses every credential");
-        }
-        Ok(Judge {
-            anchors: Arc::new(anchors),
+    #[must_use]
+    pub fn new() -> Judge {
+        Judge {
             turns: Arc::new(Semaphore::new(AT_A_TIME)),
             line: Semaphore::new(WAITING),
-        })
+            reads_on: Semaphore::new(1),
+        }
     }
 
     /// The credential, when it holds and the one who shows it has its key.
+    ///
+    /// Example: Bob made his account a moment ago, and the group has a new credential key since this morning. A server
+    /// that was away since yesterday has read neither. It looks for each of the two once, and then lets him in.
     ///
     /// # Errors
     /// It does not, or this node cannot tell now.
@@ -87,19 +87,44 @@ impl Judge {
     ) -> Result<VerifiedCredential, Refused> {
         let _place = self.line.try_acquire().map_err(|_| Refused::Busy)?;
         let shown = Arc::new(shown);
-        match self.once(store, link, &shown).await? {
-            Verdict::Holds(credential) => Ok(credential),
-            Verdict::Refused(why) => Err(why),
-            // an account that was made a moment ago is not in the copy of this node yet
-            Verdict::NobodyKnowsIt => {
-                let looked = store.look_again().await;
-                match (self.once(store, link, &shown).await?, looked) {
-                    (Verdict::Holds(credential), _) => Ok(credential),
-                    (Verdict::Refused(why), _) => Err(why),
-                    (Verdict::NobodyKnowsIt, Looked::Answered) => Err(Refused::NotProven),
-                    // another node may know it, and the control database may answer again in a moment
-                    (Verdict::NobodyKnowsIt, Looked::NoAnswer) => Err(Refused::Busy),
+        let (mut accounts, mut keys) = (None, None);
+        loop {
+            let what = match self.once(store, link, &shown).await? {
+                Verdict::Holds(credential) => return Ok(credential),
+                Verdict::Refused(why) => return Err(why),
+                Verdict::NobodyKnows(what) => what,
+            };
+            let looked = match what {
+                NotRead::Account => &mut accounts,
+                NotRead::Key => &mut keys,
+            };
+            match *looked {
+                None => {
+                    *looked = Some(match what {
+                        NotRead::Account => store.look_again().await,
+                        NotRead::Key => self.read_on(store).await,
+                    });
                 }
+                Some(Looked::Answered) => {
+                    log::info!(target: "azlin::native", "azlin/1: a credential was refused: nobody knows its {what:?}");
+                    return Err(Refused::NotProven);
+                }
+                // another node may know it, and whoever was asked may answer again in a moment
+                Some(Looked::NoAnswer) => return Err(Refused::Busy),
+            }
+        }
+    }
+
+    /// Reads as far as the leader has read.
+    async fn read_on<S: Store>(&self, store: &Free<S>) -> Looked {
+        let Ok(_one) = self.reads_on.try_acquire() else {
+            return Looked::NoAnswer;
+        };
+        match store.catch_up().await {
+            Ok(()) => Looked::Answered,
+            Err(why) => {
+                log::info!(target: "azlin::native", "azlin/1: this server has not read of the key of a credential, and reads no further now: {why}");
+                Looked::NoAnswer
             }
         }
     }
@@ -112,17 +137,34 @@ impl Judge {
     ) -> Result<Verdict, Refused> {
         let turn = Arc::clone(&self.turns).acquire_owned().await;
         let turn = turn.map_err(|_| Refused::Busy)?;
-        let (anchors, store) = (Arc::clone(&self.anchors), store.clone());
-        let (shown, exporter) = (Arc::clone(shown), Exporter::from_bytes(link.exporter));
+        let anchors = match store.identity_keys().await {
+            Read::Known(anchors) => anchors,
+            Read::NotThere | Read::NotKnown(_) => return Err(Refused::NotReadable),
+        };
+        if anchors.from == AnchorsFrom::NoMap {
+            return Err(Refused::NoMap);
+        }
+        let (own, shown) = (store.clone(), Arc::clone(shown));
+        let exporter = Exporter::from_bytes(link.exporter);
         // four signatures, two of them with ML-DSA-87: too long for a thread that serves connections
         let judged = tokio::task::spawn_blocking(move || {
             let _turn = turn;
-            judge(&store, &anchors, &exporter, &shown)
+            judge(&own, &anchors, &exporter, &shown)
         });
-        judged.await.map_err(|broken| {
+        let judged = judged.await.map_err(|broken| {
             log::error!(target: "azlin::native", "azlin/1: the check of a credential broke off: {broken}");
             Refused::NotReadable
-        })
+        })?;
+        match judged {
+            Verdict::Holds(credential) => Ok(by_the_rows(store, credential).await),
+            other @ (Verdict::Refused(_) | Verdict::NobodyKnows(_)) => Ok(other),
+        }
+    }
+}
+
+impl Default for Judge {
+    fn default() -> Judge {
+        Judge::new()
     }
 }
 
@@ -130,8 +172,45 @@ impl Judge {
 enum Verdict {
     Holds(VerifiedCredential),
     Refused(Refused),
-    /// It is signed as it should be, and this node has no such account.
-    NobodyKnowsIt,
+    /// It is signed as it should be, as far as this node can tell, and it has no such account or no such key.
+    NobodyKnows(NotRead),
+}
+
+/// Whether the metadata group uses the key that has signed this credential. Its signatures were checked before.
+async fn by_the_rows<S: Store>(store: &Free<S>, credential: VerifiedCredential) -> Verdict {
+    let signed = SignedWith {
+        group: credential.group(),
+        epoch: credential.key_epoch(),
+    };
+    let standing = match store.key_standing(signed, credential.signer()).await {
+        Read::Known(standing) => standing,
+        // that says nothing about the credential
+        Read::NotThere | Read::NotKnown(_) => return Verdict::Refused(Refused::NotReadable),
+    };
+    let number = signed.epoch.get();
+    match standing {
+        KeyStanding::Good => Verdict::Holds(credential),
+        // the leader gives out credentials of a new key in the second in which it counts
+        KeyStanding::Unknown | KeyStanding::NotInUse => Verdict::NobodyKnows(NotRead::Key),
+        KeyStanding::Ended | KeyStanding::Revoked => Verdict::Refused(Refused::Expired),
+        // both speak of this server
+        KeyStanding::RowsBehind => {
+            log::warn!(target: "azlin::native", "azlin/1: by the registry key {number} of the group counts, and this server remembers that it is over");
+            Verdict::Refused(Refused::Busy)
+        }
+        KeyStanding::NoNumbers(why) => {
+            log::warn!(target: "azlin::native", "azlin/1: nobody gets in here: {why}");
+            Verdict::Refused(Refused::Busy)
+        }
+        KeyStanding::AnotherKey => {
+            crate::event!(
+                log::Level::Error,
+                "group_keys",
+                "somebody has shown a credential of a key that is not the group's: an identity key vouches for it as number {number}, and the group has another key with this number. Whoever has that identity key makes credentials: sign a map with a new one"
+            );
+            Verdict::Refused(Refused::NotProven)
+        }
+    }
 }
 
 fn judge<S: Store>(
@@ -164,8 +243,10 @@ fn judge<S: Store>(
     );
     match (checked, groups.asked.get()) {
         (Ok(credential), _) => Verdict::Holds(credential),
-        (Err(CredError::UnknownAccount), Asked::Answered) => Verdict::NobodyKnowsIt,
+        (Err(CredError::UnknownAccount), Asked::Answered) => Verdict::NobodyKnows(NotRead::Account),
         (Err(CredError::UnknownAccount), Asked::NoAnswer) => Verdict::Refused(Refused::NotReadable),
+        // the newest map may name it, and the registry of the leader has that map
+        (Err(CredError::UnknownIdentity), _) => Verdict::NobodyKnows(NotRead::Key),
         (Err(why), _) => Verdict::Refused(refusal(why)),
     }
 }
@@ -257,46 +338,6 @@ enum NoProof {
     Key(BoundError),
     #[error("its signatures: {0}")]
     Signatures(SetError),
-}
-
-fn windows(list: &'static str, keys: &[KeyAnchor]) -> Result<Vec<KeyWindow>, NoAnchors> {
-    let keys = keys.iter().enumerate();
-    keys.map(|(at, anchor)| window(list, at, &anchor.key, anchor.from, anchor.until))
-        .collect()
-}
-
-fn identities(keys: &[IdentityAnchor]) -> Result<Vec<(MetaGroupId, KeyWindow)>, NoAnchors> {
-    let keys = keys.iter().enumerate();
-    keys.map(|(at, anchor)| {
-        let window = window("identity", at, &anchor.key, anchor.from, anchor.until)?;
-        Ok((MetaGroupId::new(anchor.group), window))
-    })
-    .collect()
-}
-
-fn window(
-    list: &'static str,
-    index: usize,
-    key: &AnchorKey,
-    from: UnixSecs,
-    until: Option<UnixSecs>,
-) -> Result<KeyWindow, NoAnchors> {
-    let public = SignerPublic::from_bytes(key.raw()).map_err(|why| NoAnchors::Key {
-        list,
-        number: index.saturating_add(1),
-        why,
-    })?;
-    Ok(KeyWindow {
-        public,
-        not_before: seconds(from),
-        not_after: until.map(seconds),
-        revoked_from: None,
-    })
-}
-
-/// A time before 1970 is the beginning of time.
-fn seconds(time: UnixSecs) -> LeaderTime {
-    LeaderTime::from_secs(u64::try_from(time.get()).unwrap_or(0))
 }
 
 #[cfg(test)]

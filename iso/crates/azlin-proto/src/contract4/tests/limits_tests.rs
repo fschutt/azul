@@ -20,7 +20,7 @@ fn the_typed_defaults_are_the_tables_defaults_for_every_limit() {
     }
     assert_eq!(limits.request_header_max, ByteSize::kib(16));
     assert_eq!(limits.log_append_record_max, ByteSize::kib(64));
-    assert_eq!(limits.uncompacted_log_max, ByteSize::gib(1));
+    assert_eq!(limits.uncompacted_log_max, ByteSize::gib(2));
     assert_eq!(limits.bytes_in_flight_per_connection_max, ByteSize::mib(64));
 }
 
@@ -80,7 +80,7 @@ fn a_request_over_a_limit_gets_the_status_of_the_plans_table() {
         Some(Status::RetryAfter)
     );
     assert_eq!(
-        limits.refusal(LimitId::UncompactedLogBytesPerAccount, (1 << 30) + 1),
+        limits.refusal(LimitId::UncompactedLogBytesPerAccount, (2 << 30) + 1),
         Some(Status::QuotaExceeded)
     );
     // the plan names no status where QUIC's flow control or the coalescing applies

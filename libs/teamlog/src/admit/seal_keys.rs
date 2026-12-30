@@ -36,6 +36,7 @@ pub(super) fn can_be_sealed_to(op: &Op) -> Result<(), Refusal> {
         | Op::MemberInvite { .. }
         | Op::MemberRole { .. }
         | Op::MemberSuspend { .. }
+        | Op::MemberResume { .. }
         | Op::MemberRemove { .. }
         | Op::MemberManaged { .. }
         | Op::GroupCreate { .. }

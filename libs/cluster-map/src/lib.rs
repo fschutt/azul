@@ -10,6 +10,7 @@
 //! - [`endpoints`]: where a server finds the operator's databases, and with which token.
 //! - [`address`]: the `azlin://` text and the DNS records by which a new device finds the cluster.
 //! - [`open`]: the same question for a program that holds nothing but bytes: an app that asked a server for the map.
+//! - [`pay_at`]: where somebody pays for storage.
 //! - [`time_servers`]: whom the servers ask for the time.
 //! - [`prices`]: which map keys may sign the prices that an app shows, and which one it has seen before.
 //!
@@ -53,6 +54,7 @@ pub mod map;
 pub mod mark;
 pub mod names;
 pub mod open;
+pub mod pay_at;
 pub mod prices;
 pub mod seeds;
 pub mod sign;

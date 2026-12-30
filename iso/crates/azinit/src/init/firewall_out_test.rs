@@ -100,7 +100,7 @@ fn a_program_cannot_send_where_it_has_no_business() {
     assert_eq!(reached(&plan, S3D_UID, IPPROTO_TCP, STRANGER), anywhere);
     let at_a_peer = [53, 443, 853, 7000, 9000];
     assert_eq!(reached(&plan, S3D_UID, IPPROTO_TCP, PEER), at_a_peer);
-    assert_eq!(reached(&plan, S3D_UID, IPPROTO_UDP, PEER), [53]);
+    assert_eq!(reached(&plan, S3D_UID, IPPROTO_UDP, PEER), [53, 5319]);
     // init: names, an address and the time
     assert_eq!(reached(&plan, ROOT, IPPROTO_TCP, PEER), [53]);
     assert_eq!(reached(&plan, ROOT, IPPROTO_UDP, STRANGER), [53, 67, 123]);
@@ -199,7 +199,12 @@ fn the_ports_of_the_services_come_from_node_toml() {
         rows.insert(4, 8081);
     }
     assert_eq!(tcp(ROWS_UID), rows);
-    for uid in [S3D_UID, ROWS_UID, COPY_UID] {
+    // the signed time servers are asked by the store alone
+    assert_eq!(
+        reached(&plan, S3D_UID, IPPROTO_UDP, STRANGER),
+        [53, 5319, 5353]
+    );
+    for uid in [ROWS_UID, COPY_UID] {
         assert_eq!(reached(&plan, uid, IPPROTO_UDP, STRANGER), [53, 5353]);
     }
 }

@@ -4,14 +4,15 @@
 //! servers with the same entries have the same state. Reading a long log takes time (50,000 entries are about 400 MB), so a server keeps
 //! the states that it used last in its memory ([`TeamStates`]). A state that is not there is read again, with the same result.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use azlin_policy::Policy;
 use azlin_regbase::{AccountId, LeaderTime, MemberId};
 use azlin_seams::Span;
 use azlin_teamlog::{
-    apply_stored, next_end, read_entry, settle, settle_and_hold, NotAnEntry, RawEntry, SentEntry,
-    TeamState,
+    apply_stored, next_end, read_entry, settle, settle_and_hold, InRole, Member, NotAnEntry,
+    RawEntry, Role, SentEntry, TeamState,
 };
 use azlin_wire::head::Header;
 use azlin_wire::values::Setting;
@@ -100,6 +101,33 @@ pub fn team_as_it_stands(
     let before_the_end = next_end(&state, until).and_then(|end| end.checked_sub(Span::secs(1)));
     let right_until = before_the_end.map_or(now, |last| now.min(last));
     Ok((state, right_until))
+}
+
+/// Since when everybody who is an owner or an admin now has been one, against whom it counts. Whoever opened the account is not there.
+///
+/// The first seven days in such a role are a wait: before that nobody of the same role has to give way. An entry begins one when somebody
+/// stands here after it who did not before. Example: while the servers cannot agree how late it is, Alice makes Bob an admin with her finger on
+/// the passkey. When they know the time again it is two days later, and Bob's seven days would be five.
+pub(super) fn since_when_above(state: &TeamState) -> BTreeSet<(MemberId, Role, InRole)> {
+    let above = |member: &Member| {
+        let (against_owners, against_others) = (
+            (member.id, Role::Owner, member.in_role),
+            (member.id, Role::Admin, member.admin_since),
+        );
+        match member.role {
+            Role::Owner => vec![against_owners, against_others],
+            Role::Admin => vec![against_others],
+            Role::GroupAdmin | Role::Helpdesk | Role::Member | Role::Guest => Vec::new(),
+        }
+    };
+    state
+        .members()
+        .flat_map(above)
+        .filter(|(_, _, since)| match since {
+            InRole::FromTheStart => false,
+            InRole::Since(_) => true,
+        })
+        .collect()
 }
 
 /// The state of the team of `account` at `now`: after the newest entry, with every order that waited and counts since then.

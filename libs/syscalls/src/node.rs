@@ -27,7 +27,7 @@ pub enum Node {
     Logs,
     /// `azinit door`: it speaks to strangers over QUIC and hands each question to the store. It opens nothing itself.
     Door,
-    /// `azinit keys`: it has the secret keys of the server and signs what the store asks for. It opens nothing itself.
+    /// `azinit keys`: it has the secret keys of the server and signs what the store asks for. It opens the files of its own folder, and no connection.
     Keys,
     /// `azinit rows`: it reads the answers of the control service.
     Rows,
@@ -38,10 +38,14 @@ pub enum Node {
     /// `azinit disk`: it asks one disk one question, for example for its label, and gives the answer to init. The disk was open when it started, and it opens nothing
     /// itself.
     Disks,
+    /// `azinit order`: it checks the signature of one order of the operator to the machine and keeps on the system partition which ones there were. It opens the files
+    /// of its own folder there, and no connection. init gives it the order and reads its answer.
+    Orders,
 }
 
 impl Node {
-    pub const ALL: [Node; 8] = [Node::Store, Node::Logs, Node::Door, Node::Keys, Node::Rows, Node::Copy, Node::Installer, Node::Disks];
+    pub const ALL: [Node; 9] =
+        [Node::Store, Node::Logs, Node::Door, Node::Keys, Node::Rows, Node::Copy, Node::Installer, Node::Disks, Node::Orders];
 
     /// The word for it in the second column of node.txt.
     #[must_use]
@@ -55,6 +59,7 @@ impl Node {
             Node::Copy => "copy",
             Node::Installer => "installer",
             Node::Disks => "disks",
+            Node::Orders => "orders",
         }
     }
 
