@@ -3,6 +3,7 @@
 use azlin_chain::{Signed, SignedEnds};
 use azlin_regbase::AccountId;
 use azlin_seams::{Epoch, SpaceId};
+use azlin_spaces::TableName;
 use azlin_sync_node::{SignedRecord, What, WhichLog};
 use azlin_wire::{
     claimed::Claimed,
@@ -156,34 +157,65 @@ impl Client {
     ///
     /// The storage could not be asked, or the table has no signature that counts here ([`NotDone::NoWord`]).
     pub async fn log_ends(&self, account: AccountId, space: SpaceId) -> Result<SpaceEnds, NotDone> {
-        self.ends(account, space, LogWanted::Ends).await
+        self.ends(account, space).await
     }
 
-    /// The same table as it stood when the key with this number was made.
+    /// The same table as it stood when the key with this number was made. `named` is what the entry of that key in the member list says about it.
+    ///
+    /// The signature under it is not checked here. A manager has signed the hash of the table, and his device checked the signature of the group before
+    /// that. The group gets a new key every 30 days, so in March no device could check a table of January.
+    ///
+    /// `None`: no server shows this table. Up to three of them were asked.
     ///
     /// # Errors
     ///
-    /// As for [`Client::log_ends`].
+    /// The storage could not be asked.
     pub async fn log_ends_of_key(
         &self,
-        account: AccountId,
         space: SpaceId,
         key_epoch: Epoch,
-    ) -> Result<SpaceEnds, NotDone> {
-        let what = LogWanted::SignedEnds { key_epoch };
-        self.ends(account, space, what).await
-    }
-
-    async fn ends(
-        &self,
-        account: AccountId,
-        space: SpaceId,
-        what: LogWanted,
-    ) -> Result<SpaceEnds, NotDone> {
+        named: &TableName,
+    ) -> Result<Option<Signed<SignedEnds>>, NotDone> {
         self.until_stopped(Box::pin(async {
             let mut teller = Teller::default();
             loop {
-                let asked = Box::pin(self.ends_by(account, space, what, &mut teller)).await;
+                let asked = Box::pin(self.table_by(space, key_epoch, named, &mut teller)).await;
+                match asked {
+                    Ok(table) => return Ok(Some(table)),
+                    Err(why) if teller.asks_another(&why) => {}
+                    Err(NotDone::NoAnswer(Lost::Odd)) => return Ok(None),
+                    Err(why) => return Err(why),
+                }
+            }
+        }))
+        .await
+    }
+
+    async fn table_by(
+        &self,
+        space: SpaceId,
+        key_epoch: Epoch,
+        named: &TableName,
+        teller: &mut Teller,
+    ) -> Result<Signed<SignedEnds>, NotDone> {
+        let what = LogWanted::SignedEnds { key_epoch };
+        let (page, body) = self.log_page(space, what, teller).await?;
+        match page {
+            LogPage::Ends if TableName::of(&body) == *named => {
+                let table = Claimed::<Signed<SignedEnds>>::read(&body).map_err(odd)?;
+                Ok(table.to_check())
+            }
+            LogPage::Ends | LogPage::NoEnds | LogPage::Records { .. } | LogPage::InPacks { .. } => {
+                Err(odd(()))
+            }
+        }
+    }
+
+    async fn ends(&self, account: AccountId, space: SpaceId) -> Result<SpaceEnds, NotDone> {
+        self.until_stopped(Box::pin(async {
+            let mut teller = Teller::default();
+            loop {
+                let asked = Box::pin(self.ends_by(account, space, &mut teller)).await;
                 match asked {
                     Err(why) if teller.asks_another(&why) => {}
                     done => return done,
@@ -197,10 +229,9 @@ impl Client {
         &self,
         account: AccountId,
         space: SpaceId,
-        what: LogWanted,
         teller: &mut Teller,
     ) -> Result<SpaceEnds, NotDone> {
-        let (page, body) = self.log_page(space, what, teller).await?;
+        let (page, body) = self.log_page(space, LogWanted::Ends, teller).await?;
         match page {
             LogPage::Ends => {
                 let ends = Claimed::<Signed<SignedEnds>>::read(&body).map_err(odd)?;
