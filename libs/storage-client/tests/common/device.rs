@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use azlin_chain::VerifiedRestore;
+use azlin_chain::{self as chain, VerifiedRestore};
 use azlin_client::{
     Base, Client, ClientSettings, Found, HeadStep, History, Moved, Named, NewHead, NotDone, Ours,
     Survivor, Uploads,
@@ -19,6 +19,10 @@ use azlin_space_log::{
     testkit::{at, People, Person},
     Body, EntryName, EntryRef, FilesRoot, KeyChange, Kind, Members, Position, Versions, Written,
 };
+use azlin_sync_node::{
+    BeforeRecord, DeviceAuthor, Order, RecordAuthor, RecordText, SignedRecord, What, WhichLog,
+    LOG_RECORD_V2,
+};
 use azlin_wire::{
     ids::{ObjectName, RepositoryName},
     verbs::Platform,
@@ -27,6 +31,7 @@ use azul_crypto::hash::sha384_parts;
 use azul_testroom::Room;
 
 use super::{
+    group::first_entry,
     person::{Random, ACCOUNT},
     seal::Seals,
     storage::Storage,
@@ -369,6 +374,31 @@ impl Device {
         };
         self.kept().named.insert(name.to_string(), named);
         Ok(())
+    }
+
+    /// A signed order of this device for the objects of its space.
+    pub fn orders(&self, order: Order) -> SignedRecord {
+        let author = self.who.author();
+        let text = RecordText {
+            space: self.space,
+            log: WhichLog::Orders,
+            author: RecordAuthor::Device(DeviceAuthor {
+                home: chain::Home::Here,
+                member: author.member,
+                device: author.device,
+                signer: author.signer,
+                position: chain::Position {
+                    space_chain: first_entry(),
+                    team_log: first_entry(),
+                },
+            }),
+            key_epoch: self.kept().key,
+            before: BeforeRecord::First,
+            what: What::Order(order),
+        };
+        let bytes = text.to_bytes().unwrap();
+        let signatures = self.who.key().sign(&LOG_RECORD_V2, &bytes, &mut Random);
+        SignedRecord::new(text, signatures.unwrap().as_bytes().to_vec(), Vec::new()).unwrap()
     }
 
     /// The head that names this entry. Its files are in no pack here, so it needs only the entry.
