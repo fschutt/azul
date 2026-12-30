@@ -349,6 +349,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     // `--abort` stops a running compaction and asks nothing: the arm asks for the others
     change("disk compact").on(DISK).plan().arm(),
     read("map show"),
+    read("map address"),
     local("map init").on(MAP),
     local("map rule").on(MAP),
     local("map operator").on(MAP),

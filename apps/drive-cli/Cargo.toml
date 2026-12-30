@@ -18,6 +18,8 @@ publish = false
 [dependencies]
 # The mark of a build whose features weaken a check. Only such a feature brings it.
 azlin-build-marker = { path = "../../libs/build-marker", optional = true }
+# What an app may ask of the storage, and the answers (`storage check`).
+azlin-contract = { path = "../../libs/contract" }
 azlin-deliver = { path = "../../libs/deliver" }
 azlin-drop = { path = "../../libs/drop" }
 # Which files of a restored folder git would obey (`restore dir`).
