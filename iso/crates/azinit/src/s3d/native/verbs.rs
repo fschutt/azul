@@ -16,6 +16,7 @@ use super::answer::Refused;
 use super::between::{After, Behind, Body, Link, Out};
 use super::counts::Counts;
 use super::credential::Judge;
+use super::limit::in_time;
 use super::reply::tell;
 use super::session::{Guest, Who};
 use super::store::Store;
@@ -30,6 +31,9 @@ pub struct Rules {
     pub connections_per_device: u64,
     pub uploads_per_device: u64,
     pub keep: Keep,
+    /// How long a client waits for its answer after the last byte of its question. Then it hears whether nothing was
+    /// done or something may have been. A client that waits longer than this knows that the node is gone.
+    pub answer: Duration,
     /// How often somebody looks for uploads that nobody comes for any more.
     pub sweep: Duration,
 }
@@ -44,6 +48,7 @@ impl Rules {
             open: Duration::from_secs(24 * 3600),
             done: Duration::from_secs(600),
         },
+        answer: Duration::from_secs(20),
         sweep: Duration::from_secs(60),
     };
 }
@@ -154,18 +159,28 @@ impl<S: Store> Behind for Verbs<S> {
         body: &mut impl Body,
         out: &mut impl Out,
     ) -> After {
-        let inner = &*self.inner;
+        let inner = &self.inner;
+        let limit = inner.rules.answer;
         let said = match question {
             Question::Hello(ask) => return inner.hello_and_after(guest, ask, body, out).await,
             Question::Ping(_) => inner.ping(),
             Question::MapGet(ask) => inner.map_get(guest, ask),
             Question::PackPut(ask) => inner.pack_put(guest, ask, body).await,
             Question::PackCommit(ask) => inner.pack_commit(guest, ask).await,
-            Question::ObjectGet(ask) => inner.object_get(guest, ask).await,
+            Question::ObjectGet(ask) => {
+                in_time(limit, Refused::TooFew, inner.object_get(guest, ask)).await
+            }
             Question::ObjectDelete(ask) => inner.object_delete(guest, ask, body).await,
-            Question::PackCancel(ask) => inner.pack_cancel(guest, ask).await,
-            Question::ObjectList(ask) => inner.object_list(guest, ask).await,
-            Question::HeadGet(ask) => inner.head_get(guest, ask).await,
+            // it can be asked again at any point, and the end of the upload may be on its way
+            Question::PackCancel(ask) => {
+                in_time(limit, Refused::NotNow, inner.pack_cancel(guest, ask)).await
+            }
+            Question::ObjectList(ask) => {
+                in_time(limit, Refused::TooFew, inner.object_list(guest, ask)).await
+            }
+            Question::HeadGet(ask) => {
+                in_time(limit, Refused::TooFew, inner.head_get(guest, ask)).await
+            }
             Question::HeadSet(ask) => inner.head_set(guest, ask, body).await,
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
             Question::PriceList(_)

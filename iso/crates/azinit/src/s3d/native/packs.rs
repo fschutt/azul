@@ -3,6 +3,9 @@
 //! A pack is on the disks before it has a name, and nobody sees it until then. So a client that dies in the
 //! middle leaves nothing that anybody could take for a file.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use azlin_content::pack::{check_new_pack, PackHeader, SAMPLE_LEN};
 use azlin_content::units::PackLen;
 use azlin_content::PackName;
@@ -17,16 +20,19 @@ use azlin_wire::verbs::{
 };
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
+use tokio::sync::mpsc;
 
 use super::account::Writes;
 use super::answer::Refused;
 use super::between::{Body, Broke};
 use super::commit::{version_of, Fate, Verdict, Version};
+use super::counts::Counted;
+use super::limit::{answer_of, BehindTheLine, Closing, Crossing, Line};
 use super::mark::Mark;
 use super::names::{Bucket, Place};
 use super::reply::{Reply, PIECE};
 use super::room::{Room, Used};
-use super::session::{epoch, Entered, Guest, Need};
+use super::session::{epoch, Entered, Guest, Need, Who};
 use super::store::{Moves, Store, Way};
 use super::uploads::{Done, Once, OnlyIf, Open, State, Upload};
 use super::verbs::Inner;
@@ -36,9 +42,21 @@ use crate::s3d::NodeError;
 /// How many bytes the check of a pack needs: its header, and enough behind it to tell random bytes from others.
 const FIRST: usize = PackHeader::LEN + SAMPLE_LEN;
 
+/// How many pieces of a body wait for the disks at most.
+const PIECES: usize = 4;
+
+/// A pack that is allowed to come, and its places in the node. They are free again when this is dropped.
+struct Arrival<S: Store> {
+    entered: Entered<S>,
+    ask: PackPut,
+    room: Room,
+    seat: Counted<Who>,
+    _turn: S::Turn,
+}
+
 impl<S: Store> Inner<S> {
     pub(super) async fn pack_put(
-        &self,
+        self: &Arc<Self>,
         guest: &Guest,
         ask: PackPut,
         body: &mut impl Body,
@@ -58,9 +76,60 @@ impl<S: Store> Inner<S> {
         let first = beginning(body, length).await?;
         sealed(&first, length)?;
         let turn = self.store.turn(&entered.bucket, Way::In).await;
-        let _turn = turn.ok_or(Refused::Busy)?;
-        let coming = Coming::new(&*self.store, &entered.bucket, first, body);
+        let arrival = Arrival {
+            _turn: turn.ok_or(Refused::Busy)?,
+            entered,
+            ask,
+            room,
+            seat,
+        };
+        let limit = self.rules.answer;
+        let line = Line::default();
+        let (pieces, coming) = mpsc::channel(PIECES);
+        let task = tokio::spawn(Arc::clone(self).keep_pack(arrival, coming, line.clone()));
+        let passed = pass_on(first, body, &pieces, limit).await;
+        // without its end the body has broken off, and the task gives up what is on the disks
+        drop(pieces);
+        let said = answer_of(task, &line, limit, BehindTheLine::IsDone);
+        match passed {
+            PassedOn::Whole | PassedOn::NobodyTakesIt => said.await,
+            PassedOn::Broke(broke) => {
+                // the node has cleaned up when the client hears that, as far as its time allows it
+                let _ = said.await;
+                Err(broke.into())
+            }
+            PassedOn::Stuck => match line.close() {
+                Closing::NothingDone => Err(Refused::TooFew),
+                Closing::TooLate => said.await,
+            },
+        }
+    }
+
+    /// Writes a pack to the disks and notes it as an upload. The line is that note: a client that was told that
+    /// nothing was done does not know the upload, so nobody could ever give it a name.
+    async fn keep_pack(
+        self: Arc<Self>,
+        arrival: Arrival<S>,
+        pieces: mpsc::Receiver<Piece>,
+        line: Line,
+    ) -> Result<Reply<S>, Refused> {
+        let Arrival {
+            entered,
+            ask,
+            room,
+            seat,
+            _turn,
+        } = arrival;
+        let length = ask.length.get();
+        let coming = Coming::new(&*self.store, &entered.bucket, pieces);
         let written = self.write(room, length, &ask.hash, coming).await?;
+        match line.cross() {
+            Crossing::Goes => {}
+            Crossing::Closed => {
+                self.store.forget(&written).await;
+                return Err(Refused::TooFew);
+            }
+        }
         let kept = kept(&written);
         let upload = Upload {
             id: new_id(),
@@ -112,12 +181,12 @@ impl<S: Store> Inner<S> {
     }
 
     /// Writes a body to the disks and compares it with the hash in the header.
-    async fn write<B: Body>(
+    async fn write(
         &self,
         room: Room,
         length: u64,
         hash: &PackName,
-        mut coming: Coming<'_, S, B>,
+        mut coming: Coming<'_, S>,
     ) -> Result<BodyWritten, Refused> {
         let bucket = coming.bucket;
         let stream = futures::stream::unfold(&mut coming, |coming| async move {
@@ -127,17 +196,19 @@ impl<S: Store> Inner<S> {
         let stream = Box::pin(stream.fuse());
         let line = room.proposed();
         let written = self.store.write(bucket, line, length, stream).await;
-        let Coming { hasher, broke, .. } = coming;
-        let written = match (written, broke) {
-            // the store gave up because the body broke off, and that is what counts
-            (Err(_), Some(broke)) => return Err(broke.into()),
-            (Err(NodeError::QuotaExceeded), None) => return Err(self.full(bucket, room).await),
-            (Err(why), None) => return Err(Refused::by_store(&why, "writing a pack")),
-            (Ok(written), Some(broke)) => {
-                self.store.forget(&written).await;
-                return Err(broke.into());
+        let Coming { hasher, ends, .. } = coming;
+        let written = match (written, ends) {
+            // the store gave up because the body broke off, and nobody waits for this answer
+            (Err(_), Ends::BrokeOff) => return Err(Refused::Left),
+            (Err(NodeError::QuotaExceeded), Ends::Whole) => {
+                return Err(self.full(bucket, room).await)
             }
-            (Ok(written), None) => written,
+            (Err(why), Ends::Whole) => return Err(Refused::by_store(&why, "writing a pack")),
+            (Ok(written), Ends::BrokeOff) => {
+                self.store.forget(&written).await;
+                return Err(Refused::Left);
+            }
+            (Ok(written), Ends::Whole) => written,
         };
         if hasher.finalize().as_bytes() == hash.as_bytes() && written.size.get() == length {
             Ok(written)
@@ -148,7 +219,7 @@ impl<S: Store> Inner<S> {
     }
 
     pub(super) async fn pack_commit(
-        &self,
+        self: &Arc<Self>,
         guest: &Guest,
         ask: PackCommit,
     ) -> Result<Reply<S>, Refused> {
@@ -173,7 +244,22 @@ impl<S: Store> Inner<S> {
             }
             ObjectName::Pack { .. } | ObjectName::Repository { .. } | ObjectName::Drop { .. } => {}
         }
+        let line = Line::default();
+        let work = Arc::clone(self).name_pack(entered, room, ask, upload, line.clone());
+        let limit = self.rules.answer;
+        answer_of(tokio::spawn(work), &line, limit, BehindTheLine::MayBeDone).await
+    }
 
+    /// Asks for the commit of an upload. The line is the commit. A client that hears "it may have been done" asks for
+    /// the same once more, waits here until the first one has its answer, and gets that.
+    async fn name_pack(
+        self: Arc<Self>,
+        entered: Entered<S>,
+        room: Room,
+        ask: PackCommit,
+        upload: Arc<Upload>,
+        line: Line,
+    ) -> Result<Reply<S>, Refused> {
         let mut state = upload.state.lock().await;
         let open = match &mut *state {
             State::Open(open) => open,
@@ -187,12 +273,14 @@ impl<S: Store> Inner<S> {
             Some(once) if once.name == ask.name => once.clone(),
             // it may stand under the other name by now, so it cannot get this one
             Some(_) => return Err(Refused::Missing(Missing::Upload)),
-            None => {
-                let once = self.once(&entered, &ask).await?;
-                open.asked = Some(once.clone());
-                once
-            }
+            None => self.once(&entered, &ask).await?,
         };
+        match line.cross() {
+            Crossing::Goes => {}
+            // the upload stays as it was, and the next commit of it is the first one
+            Crossing::Closed => return Err(Refused::TooFew),
+        }
+        open.asked = Some(once.clone());
         let mark = Mark::Pack {
             hash: upload.hash,
             upload: upload.id,
@@ -311,41 +399,83 @@ impl<S: Store> Inner<S> {
     }
 }
 
-/// A body on its way to the disks.
-struct Coming<'a, S, B> {
-    store: &'a S,
-    bucket: &'a Bucket,
-    /// What was taken from the body already, to look at it.
-    first: Option<Bytes>,
-    body: &'a mut B,
-    hasher: blake3::Hasher,
-    /// Why the rest did not come.
-    broke: Option<Broke>,
+/// What the one who reads a body hands to the one who writes it.
+enum Piece {
+    Bytes(Bytes),
+    /// The body is whole. Without this it has broken off.
+    End,
 }
 
-impl<'a, S: Store, B: Body> Coming<'a, S, B> {
-    fn new(store: &'a S, bucket: &'a Bucket, first: Bytes, body: &'a mut B) -> Coming<'a, S, B> {
+/// How far a body got to the one who writes it.
+enum PassedOn {
+    Whole,
+    Broke(Broke),
+    /// The writer has ended, and says why.
+    NobodyTakesIt,
+    /// The writer takes nothing for so long that the client gets its answer now.
+    Stuck,
+}
+
+/// Hands a body on to the task that writes it.
+async fn pass_on(
+    first: Bytes,
+    body: &mut impl Body,
+    to: &mpsc::Sender<Piece>,
+    limit: Duration,
+) -> PassedOn {
+    let mut next = Piece::Bytes(first);
+    loop {
+        let is_end = matches!(next, Piece::End);
+        match tokio::time::timeout(limit, to.send(next)).await {
+            Err(_) => return PassedOn::Stuck,
+            Ok(Err(_)) => return PassedOn::NobodyTakesIt,
+            Ok(Ok(())) if is_end => return PassedOn::Whole,
+            Ok(Ok(())) => {}
+        }
+        next = match body.next(PIECE).await {
+            Ok(Some(piece)) => Piece::Bytes(piece),
+            Ok(None) => Piece::End,
+            Err(broke) => return PassedOn::Broke(broke),
+        };
+    }
+}
+
+/// How a body ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// It has not broken off.
+    Whole,
+    BrokeOff,
+}
+
+/// A body on its way to the disks.
+struct Coming<'a, S> {
+    store: &'a S,
+    bucket: &'a Bucket,
+    pieces: mpsc::Receiver<Piece>,
+    hasher: blake3::Hasher,
+    ends: Ends,
+}
+
+impl<'a, S: Store> Coming<'a, S> {
+    fn new(store: &'a S, bucket: &'a Bucket, pieces: mpsc::Receiver<Piece>) -> Coming<'a, S> {
         Coming {
             store,
             bucket,
-            first: Some(first),
-            body,
+            pieces,
             hasher: blake3::Hasher::new(),
-            broke: None,
+            ends: Ends::Whole,
         }
     }
 
     async fn next(&mut self) -> Option<Result<Bytes, NodeError>> {
-        let piece = match self.first.take() {
-            Some(first) => first,
-            None => match self.body.next(PIECE).await {
-                Ok(Some(piece)) => piece,
-                Ok(None) => return None,
-                Err(broke) => {
-                    self.broke = Some(broke);
-                    return Some(Err(NodeError::Body("it broke off".to_string())));
-                }
-            },
+        let piece = match self.pieces.recv().await {
+            Some(Piece::Bytes(piece)) => piece,
+            Some(Piece::End) => return None,
+            None => {
+                self.ends = Ends::BrokeOff;
+                return Some(Err(NodeError::Body("it broke off".to_string())));
+            }
         };
         self.hasher.update(&piece);
         let size = ByteSize::of_len(piece.len());

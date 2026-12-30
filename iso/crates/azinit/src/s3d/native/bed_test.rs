@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use azlin_content::pack::{pack_id, pack_name, PackHeader};
 use azlin_content::units::PackLen;
@@ -40,7 +41,7 @@ use azlin_wire::verbs::{
 };
 use bytes::Bytes;
 use futures::Stream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 use super::account::{Account, Around, Home, Move};
 use super::between::{After, Behind, Body, Broke, ExporterValue, Gone, Link, Out, Start};
@@ -83,7 +84,13 @@ pub(crate) enum Fault {
     LostAfterThenNoLeader(&'static str),
     /// The group has no leader until the test ends it: no entry is logged and no row is read.
     NoLeader,
+    /// The group takes entries of this kind and says nothing, until the test ends it. Then it does what they ask.
+    /// [`ROW`] is a question for a row.
+    Silent(&'static str),
 }
+
+/// The name for [`Fault::Silent`] of a question for a row.
+pub(crate) const ROW: &str = "row";
 
 /// What the node says while nobody leads the group: nothing was logged.
 fn no_leader() -> NodeError {
@@ -112,6 +119,9 @@ pub(crate) struct Desk {
     stage: Stage0,
     pub(crate) group: Arc<MemMeta>,
     around: Mutex<World>,
+    /// Something has met [`Fault::Silent`].
+    silent: Notify,
+    speaks: Notify,
 }
 
 pub(crate) fn row(account: &AccountId) -> Row {
@@ -147,7 +157,34 @@ impl Desk {
                 fault: None,
                 turns: 8,
             }),
+            silent: Notify::new(),
+            speaks: Notify::new(),
         }
+    }
+
+    /// Waits as long as the group stays silent about `kind`.
+    async fn silence(&self, kind: &'static str) {
+        while self.around().fault == Some(Fault::Silent(kind)) {
+            self.silent.notify_one();
+            self.speaks.notified().await;
+        }
+    }
+
+    /// The group speaks again.
+    pub(crate) fn speak(&self) {
+        self.around().fault = None;
+        self.speaks.notify_one();
+    }
+
+    /// Waits until the last entry of the group is of this kind.
+    pub(crate) async fn last_entry(&self, kind: &'static str) {
+        let come = async {
+            while self.entries().last() != Some(&kind) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let come = tokio::time::timeout(Duration::from_secs(60), come).await;
+        come.unwrap_or_else(|_| panic!("no {kind}: {:?}", self.entries()));
     }
 
     pub(crate) fn around(&self) -> MutexGuard<'_, World> {
@@ -228,7 +265,8 @@ impl Desk {
                 Fault::LostBefore(_)
                 | Fault::LostAfter(_)
                 | Fault::NoLeaderFor(_)
-                | Fault::LostAfterThenNoLeader(_),
+                | Fault::LostAfterThenNoLeader(_)
+                | Fault::Silent(_),
             )
             | None => Ok(()),
         }
@@ -372,6 +410,7 @@ impl Store for Arc<Desk> {
     }
 
     async fn row(&self, place: &Place) -> Result<Option<ObjectMeta>, NodeError> {
+        self.silence(ROW).await;
         self.unread()?;
         let (bucket, key) = (place.bucket().as_str(), place.key());
         Ok(self
@@ -404,7 +443,7 @@ impl Store for Arc<Desk> {
         write_session(
             Arc::clone(&self.stage.shards),
             Arc::clone(&self.stage.view),
-            |request| async move { self.propose_now(request) },
+            |request| self.propose(request),
             |_| {},
             bucket.as_str(),
             None,
@@ -418,12 +457,15 @@ impl Store for Arc<Desk> {
     }
 
     async fn propose(&self, request: RaftRequest) -> Result<RaftResponse, NodeError> {
+        self.silence(request.kind()).await;
         self.propose_now(request)
     }
 
     async fn forget(&self, written: &BodyWritten) {
         let session = written.session.unwrap();
-        let _ = self.propose_now(RaftRequest::SessionAbort { session, at: 0 });
+        let _ = self
+            .propose(RaftRequest::SessionAbort { session, at: 0 })
+            .await;
     }
 
     fn bytes(
@@ -772,6 +814,25 @@ impl Bed {
         body: &[u8],
     ) -> Got {
         self.ask_after(guest, question, body, None).await.0
+    }
+
+    /// Asks while the group is silent about something ([`Fault::Silent`]). As soon as the question has met that, the
+    /// clock runs ahead to the next moment for which somebody waits: the end of the time that a client has.
+    pub(crate) async fn ask_late(
+        &self,
+        guest: &Guest,
+        question: impl Into<Question>,
+        body: &[u8],
+    ) -> Got {
+        let ahead = async {
+            self.desk.silent.notified().await;
+            tokio::time::pause();
+        };
+        let start = tokio::time::Instant::now();
+        let (got, ()) = tokio::join!(self.ask(guest, question, body), ahead);
+        assert!(start.elapsed() >= Rules::STANDARD.answer, "it did not wait");
+        tokio::time::resume();
+        got
     }
 
     /// Asks, with a body that may break off, and says what the door is to do with the connection.
