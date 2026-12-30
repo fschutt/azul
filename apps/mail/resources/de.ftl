@@ -364,6 +364,8 @@ azmail-space-connect = Dieses Gerät verbinden
 azmail-space-connect-again = Erneut verbinden
 azmail-space-connecting = Bitte warten…
 azmail-space-connected = Dieses Gerät gehört zum Konto.
+azmail-space-counts-from = Dieses Gerät wurde hinzugefügt. Es zählt ab { $when }.
+azmail-space-counts-later = Dieses Gerät wurde hinzugefügt und muss noch warten, bis es zählt.
 azmail-space-how = Öffnen Sie auf einem Computer mit Ihrem Konto AzDrive und das Menü des Laufwerks, dann „Computer des Kontos…“ und „Computer hinzufügen“. Geben Sie dort diesen Code ein. Beide Bildschirme müssen dieselben sechs Wörter zeigen.
 azmail-space-copy-code = Code kopieren
 azmail-space-new-code = Neuer Code
@@ -374,6 +376,10 @@ azmail-space-not-let-in = Der andere Computer hat diesen noch nicht hinzugefügt
 azmail-space-not-connected = Dieses Gerät ist nicht in das Konto gekommen: { $why }
 azmail-space-connect-first = Verbinden Sie zuerst dieses Gerät.
 azmail-space-summary = Ihr Azlin-Konto
+azmail-space-still-sends = { $count ->
+    [one] 1 Datei dieses Geräts ist noch auf dem Weg zum Server. Senden und empfangen Sie zuerst.
+   *[other] { $count } Dateien dieses Geräts sind noch auf dem Weg zum Server. Senden und empfangen Sie zuerst.
+}
 azmail-space-false-key = { $count ->
     [one] 1 neue E-Mail ist mit einem Schlüssel verschlossen, der nicht aus Ihrem Konto stammt. Vielleicht liest jemand Ihre neuen E-Mails mit. Prüfen Sie den Mailserver.
    *[other] { $count } neue E-Mails sind mit einem Schlüssel verschlossen, der nicht aus Ihrem Konto stammt. Vielleicht liest jemand Ihre neuen E-Mails mit. Prüfen Sie den Mailserver.
@@ -393,6 +399,10 @@ azmail-space-waits-update = { $count ->
 azmail-space-waits-damaged = { $count ->
     [one] 1 neue E-Mail ist beschädigt und bleibt auf dem Server.
    *[other] { $count } neue E-Mails sind beschädigt und bleiben auf dem Server.
+}
+azmail-space-waits-pieces = { $count ->
+    [one] Von 1 neuen E-Mail fehlt ein Teil. AzMail zeigt sie, sobald der Rest da ist.
+   *[other] Von { $count } neuen E-Mails fehlen Teile. AzMail zeigt sie, sobald der Rest da ist.
 }
 azmail-form-bad-email = Geben Sie Ihre E-Mail-Adresse ein (name@example.org).
 azmail-form-no-imap-host = Geben Sie den IMAP-Server ein.
