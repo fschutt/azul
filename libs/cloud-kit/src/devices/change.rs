@@ -392,7 +392,7 @@ impl Sends {
 }
 
 /// What the devices that went do with their files. `waited` are the orders of this device that waited before.
-fn files_there(
+pub(super) fn files_there(
     wipe: Wipe,
     key: NewKey,
     waited: &[Place],
@@ -410,7 +410,10 @@ fn files_there(
 }
 
 /// The orders of this device to delete files on others that do not count yet, and from when on each does.
-fn erases_of(log: &TeamState, me: DeviceId) -> impl Iterator<Item = (Place, Stamp)> + '_ {
+pub(super) fn erases_of(
+    log: &TeamState,
+    me: DeviceId,
+) -> impl Iterator<Item = (Place, Stamp)> + '_ {
     log.waiting().filter_map(move |waiting| {
         let is_mine = match waiting.by {
             Actor::Device { device, .. } => device == me,

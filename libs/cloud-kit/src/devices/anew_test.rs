@@ -12,7 +12,7 @@ use azlin_client::{
 };
 use azlin_keys::strong::recovery::{StrongCode, WayForm, WayOwner};
 use azlin_seams::AccountKind;
-use azlin_teamlog::{TrustedKeys, Wipe};
+use azlin_teamlog::TrustedKeys;
 use azlin_wire::verbs::TeamRow;
 
 use super::*;

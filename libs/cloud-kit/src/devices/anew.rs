@@ -29,13 +29,14 @@ use azlin_client::{
     signed_in::{read_keys, OpensWith, TeamLog},
 };
 use azlin_keys::strong::recovery::WayPublic;
+use azlin_regbase::Place;
 use azlin_seams::{DeviceId, Epoch, MemberId, OsEntropy, SpaceId, Stamp};
-use azlin_teamlog::TeamState;
+use azlin_teamlog::{TeamState, Wipe};
 use azlin_wire::verbs::{KeyOf, KeysOf, TeamChange, WrappedKey};
 use azul_storage::runtime::block_on;
 
 use super::{
-    change::Sends,
+    change::{erases_of, files_there, FilesThere, NewKey, Sends},
     fault::{Fault, NotByPaper},
     new_ways::{printed_paper, Counts},
     this_device::{HowNew, ThisDevice},
@@ -54,8 +55,12 @@ pub enum HerPaper {
 /// What came of [`ThisDevice::makes_her_key`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MadeKey {
-    /// She has a new key, and this computer has it. `paper`: from when on the new paper counts, or `None` when she keeps the one that she has.
-    Made { paper: Option<Counts> },
+    /// She has a new key, and this computer has it. `paper`: from when on the new paper counts, or `None` when she keeps the one that she has. `files`:
+    /// what the devices that went do with the files that lie on them.
+    Made {
+        paper: Option<Counts>,
+        files: FilesThere,
+    },
     /// The other devices are out, and no key was made: the servers do not know the time now, and without it nobody can say who may get one. The same
     /// call makes it later, with [`OldDevices::Stay`].
     OnlyLocked,
@@ -173,14 +178,21 @@ impl ThisDevice {
             HerPaper::New => Some(printed_paper(self.address(), member, now, print)?),
         };
         let public = way.as_ref().map(WayBack::public).transpose()?;
+        let waited: Vec<Place> = erases_of(&log, self.id()).map(|(place, _)| place).collect();
         let goes_with = sends(paper, others, has_others(&log, &member, self.id()));
         self.changes_by(goes_with, |team| change(team, public.as_ref()))?;
         if let Some(who) = somebody_has_it.get() {
             return Ok(MadeKey::NotMade(who));
         }
         let paper = way.map(|way| self.counts(&way)).transpose()?;
+        let wipe = match others {
+            OldDevices::Stay => Wipe::Keep,
+            OldDevices::Out { wipe } => wipe,
+        };
+        let log = self.team_as_read().at(self.now()?);
+        let files = files_there(wipe, NewKey::Made, &waited, &log, self.id());
         self.keeps_keys_if_it_can();
-        Ok(MadeKey::Made { paper })
+        Ok(MadeKey::Made { paper, files })
     }
 
     /// The servers know no time, for example because they reach no time server. Nobody makes a key then, and a stolen phone goes out all the same.
