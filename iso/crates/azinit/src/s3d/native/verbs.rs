@@ -9,11 +9,12 @@ use std::time::Duration;
 
 use azlin_proto::contract4::native::{CONNECTIONS_PER_DEVICE, OPEN_UPLOAD_SESSIONS_PER_DEVICE};
 use azlin_regbase::ClientVersion;
+use azlin_registry::dispatch::spaces::Message;
 use azlin_wire::question::Question;
-use azlin_wire::verbs::{Hello, LogEntryKind, LogWanted, RecordsOf};
+use azlin_wire::verbs::{Adding, Hello, LogEntryKind, LogWanted, Reading, RecordsOf};
 use futures::StreamExt;
 
-use super::allowed::{Free, Who};
+use super::allowed::{may, Free, Who};
 use super::answer::Refused;
 use super::between::{After, Behind, Body, Link, Out};
 use super::counts::Counts;
@@ -25,7 +26,9 @@ use super::store::Store;
 use super::uploads::{Keep, Uploads};
 // with a name of its own: `log` is also the crate that writes the log of this server
 use super::log as space_logs;
-use super::{guests, heads, object_restore, objects, packs, pay, refresh, retention, watch};
+use super::{
+    guests, heads, object_restore, objects, packs, pay, refresh, retention, spaces, team_log, watch,
+};
 use crate::s3d::placed::BodyWritten;
 
 /// The numbers that the verbs go by.
@@ -236,6 +239,72 @@ impl<S: Store> Inner<S> {
             Question::RestoreAsOf(ask) => {
                 object_restore::restore_as_of(self.enter(guest, &ask).await?, ask, body).await
             }
+            Question::SpaceCreate(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::SpaceCreate, body).await
+            }
+            Question::SpaceKeyRotate(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::SpaceKeyRotate, body).await
+            }
+            Question::SpaceHistorySet(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::SpaceHistorySet, body).await
+            }
+            Question::GrantSet(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::GrantSet, body).await
+            }
+            Question::GrantRevoke(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::GrantRevoke, body).await
+            }
+            Question::RetentionSet(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::RetentionSet, body).await
+            }
+            Question::RequestCreate(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::RequestCreate, body).await
+            }
+            Question::RequestRevoke(ask) => {
+                let allowed = self.enter(guest, &ask).await?;
+                spaces::change(allowed, Message::RequestRevoke, body).await
+            }
+            Question::SpaceChainGet(ask) => {
+                spaces::space_chain_get(self.enter(guest, &ask).await?, ask).await
+            }
+            Question::SpaceKeyGet(ask) => {
+                spaces::space_key_get(self.enter(guest, &ask).await?, ask).await
+            }
+            Question::KeysAdd(ask) => spaces::keys_add(self.enter(guest, &ask).await?, body).await,
+            Question::TeamLogAppend(ask) => match ask.adding {
+                Adding::Member => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_append::<S, may::Signed>(allowed, ask, body).await
+                }
+                Adding::Invited { .. } | Adding::First { .. } => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_append::<S, may::Joining>(allowed, ask, body).await
+                }
+                Adding::Recovering => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_append::<S, may::Recovering>(allowed, ask, body).await
+                }
+            },
+            Question::TeamLogGet(ask) => match ask.reading {
+                Reading::Member => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_get::<S, may::Member>(allowed, ask).await
+                }
+                Reading::Recovering => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_get::<S, may::Recovering>(allowed, ask).await
+                }
+            },
+            Question::DeviceRemove(ask) => {
+                team_log::device_remove(self.enter(guest, &ask).await?, ask, body).await
+            }
             Question::MemberGet(ask) => guests::member_get(self, guest, ask).await,
             Question::PackCancel(ask) => packs::pack_cancel(self.enter(guest, &ask).await?).await,
             Question::SessionRefresh(ask) => {
@@ -253,32 +322,18 @@ impl<S: Store> Inner<S> {
                 watch::push_register(self.enter(guest, &ask).await?, ask, body).await
             }
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
-            Question::KeysAdd(_)
-            | Question::DeviceEnrollBegin(_)
-            | Question::DeviceRemove(_)
+            Question::DeviceEnrollBegin(_)
             | Question::ShardPut(_)
             | Question::ShardForward(_)
             | Question::ObjectLocate(_)
-            | Question::SpaceKeyGet(_)
-            | Question::SpaceCreate(_)
-            | Question::SpaceKeyRotate(_)
-            | Question::RetentionSet(_)
-            | Question::SpaceChainGet(_)
-            | Question::SpaceHistorySet(_)
             | Question::LinkCreate(_)
             | Question::LinkUpdate(_)
             | Question::LinkRevoke(_)
             | Question::LinkList(_)
             | Question::LinkResolve(_)
             | Question::LinkLogin(_)
-            | Question::GrantSet(_)
-            | Question::GrantRevoke(_)
-            | Question::RequestCreate(_)
             | Question::RequestUpload(_)
-            | Question::RequestRevoke(_)
             | Question::InboxList(_)
-            | Question::TeamLogAppend(_)
-            | Question::TeamLogGet(_)
             | Question::ReplicateStream(_)
             | Question::ReplicaStatus(_)
             | Question::SpacePromote(_) => Err(Refused::NotBuilt),

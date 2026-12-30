@@ -3,7 +3,9 @@
 
 use azlin_regbase::{AnchorSet, KeyWindow, LeaderTime, SignerPublic};
 
-use super::support::{account_id, at, ctx_at, day, facts, signed, FakeDefaults, FnVerifier, World};
+use super::support::{
+    account_id, at, ctx_at, day, facts, signed, with_map_keys, FakeDefaults, FnVerifier, World,
+};
 use crate::account::{
     apply_entitlement, carry_revocations, AccountOutcome, AccountRefusal, AccountWrite,
     EntitlementError, EntitlementPut, KeyRevocationFacts, KeyRevocationOutcome, KeyRevocationReply,
@@ -44,7 +46,6 @@ fn row(key: &SignerPublic, from: LeaderTime) -> KeyRevocationFacts {
         of: RevokedKind::Payments,
         key: key.id(),
         from,
-        signed_at: day(10),
     }
 }
 
@@ -253,16 +254,17 @@ fn s9d_23_a_revocation_reaches_the_entitlements_that_follow() {
     );
 }
 
-/// The verifier of the key revocation rows gets the group's anchors and the leader's stamp, once per
-/// row.
+/// The check of a word about a key gets the map keys that the registry holds and the leader's stamp, once for
+/// each word.
 #[test]
-fn s9d_23_the_verifier_gets_the_anchors_and_the_stamp() {
+fn s9d_23_the_verifier_gets_the_map_keys_and_the_stamp() {
     let a = key(0x61);
     let mut world = World::new();
+    let trust = with_map_keys(&mut world.reg);
     let stored = anchors_of(vec![window(&a, None)]);
-    world.reg.seed(&[Change::PutAnchors(stored.clone())]);
+    world.reg.seed(&[Change::PutAnchors(stored)]);
     world.revoke("revoke", row(&a, at(1, 0)), at(2, 0));
-    assert_eq!(world.keys.calls(), vec![(stored, at(2, 0))]);
+    assert_eq!(world.keys.calls(), vec![(trust, at(2, 0))]);
 }
 
 /// `carry_revocations`: a new map's anchors keep the revocations of the stored ones: the window that
