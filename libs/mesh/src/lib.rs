@@ -30,7 +30,6 @@ use std::fmt;
 use azul_crypto::{
     hash::{hash_parts, HashRole},
     registry::SUITE_STRONG_1024,
-    sig::VerifyKeys,
     SuiteId,
 };
 
@@ -51,6 +50,7 @@ pub mod record;
 pub mod standing;
 pub mod tell;
 
+pub use azul_crypto::sig::{SigningKeys, VerifyKeys};
 pub use me::{Keys, Me, Member, Members, NotProved, Wanted};
 
 /// The suite of every signature here: a classical and a post-quantum one, and both must verify.

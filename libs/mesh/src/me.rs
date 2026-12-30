@@ -206,6 +206,16 @@ impl Keys for SigningKeys {
     }
 }
 
+impl<K: Keys + ?Sized> Keys for Arc<K> {
+    fn public(&self) -> VerifyKeys {
+        (**self).public()
+    }
+
+    fn prove(&self, wanted: &Wanted<'_>) -> Result<Vec<u8>, NotProved> {
+        (**self).prove(wanted)
+    }
+}
+
 /// This server, ready to make links. One for the program.
 pub struct Me {
     keys: Box<dyn Keys>,
