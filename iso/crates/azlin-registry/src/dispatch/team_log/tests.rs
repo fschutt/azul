@@ -3,15 +3,16 @@
 use std::collections::BTreeSet;
 
 use azlin_contract::ReadOnlyWhy;
-use azlin_regbase::{AccountId, AccountRole, Again, DeviceId, MemberId, SpaceId, Way};
+use azlin_regbase::{AccountId, AccountRole, Again, DeviceId, LeaderTime, MemberId, SpaceId, Way};
 use azlin_seams::{AccountKind, ChainSeq, Epoch, Hash48};
+use azlin_spaces::{GrantRole, HistoryMode};
 use azlin_teamlog::{note_hash, Op, Role, Which, Wipe};
 use azlin_wire::ids::Voucher;
 use azlin_wire::values::{List, SealedNote, Setting};
 use azlin_wire::verbs::{EntryAdded, KeyOf, TeamChange, WrapKind, WrapPlace, WrappedKey};
 
 use super::door::Stays;
-use super::due::Contradicts;
+use super::due::{settle_due, Contradicts};
 use super::keys::KeyRefused;
 use super::refused::{Apart, InvitationSays, RuleSays};
 use super::state::TeamStates;
@@ -23,13 +24,14 @@ use crate::apply::refusal_defects;
 use crate::canon::{from_slice, to_vec};
 use crate::check::AccountSays;
 use crate::digest::registry_digest;
-use crate::dispatch::Command;
+use crate::dispatch::tests::support::CHECKS;
+use crate::dispatch::{Checks, Command, Entry};
 use crate::entries::{EntryKey, LogMark, LogOf};
 use crate::error::{ApplyError, StoreError};
 use crate::rows::{AccountState, DeviceState, Holds, MemberState};
 use crate::store::{Change, PageLimit, RegistryRead};
 use crate::team_rows::{TeamKeyOf, TeamRowKey};
-use crate::testkit::{filler_keys, FaultyRead};
+use crate::testkit::{filler_keys, FaultyRead, Fixture};
 
 use super::bed::*;
 
@@ -639,6 +641,65 @@ fn an_order_that_waits_counts_when_its_time_has_come() {
     assert_eq!(role(&bed, BOB), Some((Role::Admin, MemberState::Active)));
     assert_eq!(mark(&bed).due, None);
     assert_eq!(settles(&mut bed, 21 + A_DAY), 0);
+}
+
+/// Alice makes Bob an admin and Carol a manager of the photos on the same afternoon, both without a passkey. The next day one run lets both count.
+#[test]
+fn a_team_and_a_space_of_it_come_out_of_one_run() {
+    use crate::dispatch::spaces::bed as photos;
+
+    let mut bed = photos::Bed::new(HistoryMode::Full);
+    let (bob, carol) = (photos::member(photos::BOB), photos::person(photos::CAROL));
+    let manager = photos::grant(carol, GrantRole::Manager);
+    bed.does(photos::ALICE, manager, Vec::new());
+    let admin = Op::MemberRole {
+        member: bob,
+        role: Role::Admin,
+        admin_scope: None,
+    };
+    bed.team_adds(photos::ALICE, &[], admin);
+    let counts_from = bed
+        .team()
+        .waiting()
+        .map(|waiting| waiting.counts_from)
+        .min();
+    let counts_from = counts_from.expect("an order that waits");
+
+    // The bed writes the log and not the tables, so the row of Bob and the day on which the regular work has to come are put there by hand.
+    let base = Fixture::new();
+    let account = photos::account();
+    let row = base.member_row(account, bob, AccountRole::Member, MemberState::Active);
+    let mark = bed.reg.log_mark(&account, &LogOf::Team);
+    let mark = mark.expect("the store answers").expect("a log");
+    let due = Some(counts_from);
+    bed.commits(&[
+        Change::PutMember(row),
+        Change::PutLogMark(LogMark { due, ..mark }),
+    ]);
+
+    let run = |bed: &photos::Bed, now: LeaderTime| {
+        let checks = Checks {
+            teams: bed.teams,
+            spaces: &bed.memory,
+            ..CHECKS
+        };
+        let entry = Entry {
+            ctx: base.ctx(1_000, now.as_secs()),
+            checks: &checks,
+        };
+        settle_due(&bed.reg, &entry, PageLimit::MAX).expect("the store answers")
+    };
+    let done = run(&bed, counts_from);
+    assert_eq!(done.reply.contradictions, Vec::new());
+    assert_eq!(done.reply.settled, 2);
+    bed.commits(&done.changes);
+    bed.now = counts_from.as_secs();
+    let role = bed.team().member(&bob).map(|bob| bob.role);
+    assert_eq!(role, Some(Role::Admin));
+    let list = bed.list();
+    let mut waiting = list.waiting();
+    assert!(waiting.next().is_none(), "Carol's right still waits");
+    assert_eq!(run(&bed, counts_from).reply.settled, 0);
 }
 
 /// A row that somebody has damaged. The run names the account and goes on, and this account is not the first one of every run from then on.
