@@ -406,7 +406,7 @@ const fn sooner(person: Person) -> Sooner {
 }
 
 /// What the signed bytes of an entry say.
-fn text_of(entry: &TeamEntry) -> Result<DecodedEntry, Refusal> {
+pub(super) fn text_of(entry: &TeamEntry) -> Result<DecodedEntry, Refusal> {
     canonical_of(entry.entry.as_bytes())
         .and_then(|text| EntryCodec.decode(text).ok())
         .ok_or(Refusal::BadSignature)

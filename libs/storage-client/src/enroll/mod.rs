@@ -13,7 +13,8 @@
 //! six words ([`NewPerson`]), Bob reads them to Anna, and her computer signs beside his first entry ([`Compared::welcome`]).
 //!
 //! Somebody who has lost his devices and his paper comes back with the help of an owner or an administrator
-//! ([`Vouched::let_in_for`]), and his new device makes his next key ([`Renewed::anew`]). What waits in the log can be ended
+//! ([`Vouched::let_in_for`]), and his new device makes his next key ([`Renewed::anew`]). When somebody else can have his paper, a new one
+//! counts at once with an owner beside him ([`NewSet`]). What waits in the log can be ended
 //! until it counts ([`stop()`]). The orders about somebody else, his role and whether he stays, are in `members.rs`.
 //!
 //! The groups of a team are made and changed in `groups.rs` ([`make_group`]), and the rules of the account in `rules.rs`
@@ -40,6 +41,7 @@ mod invited;
 mod join;
 mod members;
 mod new_account;
+mod new_set;
 mod note;
 mod opens;
 mod own_keys;
@@ -75,6 +77,7 @@ pub use members::{
     delete_account, make_private, remove_member, set_role, suspend_member, GivenRole,
 };
 pub use new_account::NewAccount;
+pub use new_set::{NewSet, NoNewSet, SetCounts, SetSooner};
 pub use note::{BadNote, DeviceNote, Foreknown, SpaceNote, NOTE_SPACES};
 pub(crate) use opens::wraps_of;
 pub use opens::{person_key, NoPersonKey};

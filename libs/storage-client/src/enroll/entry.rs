@@ -368,13 +368,8 @@ impl Signed {
         ent: &mut dyn Entropy,
     ) -> Result<Signed, NoEntry> {
         let mut entries = sign_all(Spot::after(log)?, by, now, vec![order], ent)?;
-        let (device, key) = beside;
         for entry in &mut entries {
-            let cosigner = Cosigner {
-                by: CosignedBy::Device { device },
-                signatures: signs(key, entry.entry.as_bytes(), ent)?,
-            };
-            entry.cosigners = List::new(vec![cosigner]).ok_or(TooLong)?;
+            *entry = signed_beside(entry, beside, ent)?;
         }
         Signed::tried(log, LogEnd::JustNow, entries, now)
     }
@@ -413,6 +408,24 @@ impl Signed {
         }
         Ok(Signed { entries, after })
     }
+}
+
+/// The entry with one more signature: this device signs the same bytes as everybody who has signed before.
+pub(super) fn signed_beside(
+    entry: &TeamEntry,
+    beside: (DeviceId, &DocumentKey),
+    ent: &mut dyn Entropy,
+) -> Result<TeamEntry, NoEntry> {
+    let (device, key) = beside;
+    let mut cosigners = entry.cosigners.as_slice().to_vec();
+    cosigners.push(Cosigner {
+        by: CosignedBy::Device { device },
+        signatures: signs(key, entry.entry.as_bytes(), ent)?,
+    });
+    Ok(TeamEntry {
+        cosigners: List::new(cosigners).ok_or(TooLong)?,
+        ..entry.clone()
+    })
 }
 
 /// An entry that was just signed, as whoever gets it reads it.
