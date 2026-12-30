@@ -113,7 +113,7 @@ pub(crate) fn take(world: &KeyWorld, host: &str, network: &str, take: &Take) -> 
             Some(at) => replace(world, host, network, key, at),
             None => world.site.deploy_key_stop(network, host, &key.id).map_err(off).map(|missed| (missed, None)),
         };
-        // the other keys go all the same, and the next try has only this one to do
+        // the other keys go all the same, and the next try finds that they are gone
         let (missed, now_at) = match done {
             Ok(done) => done,
             Err(fault) => {
