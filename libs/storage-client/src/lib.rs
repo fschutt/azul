@@ -109,6 +109,7 @@ mod uploads;
 pub use account::{Account, HelloNeeds, Holder, Introduction, NoCredential};
 pub use azlin_cluster_map::open::{Anchors, Refused as NoMap, Seen};
 pub use azlin_regbase::ClientVersion;
+pub use azlin_sync_node::Served;
 pub use azlin_wire::{
     claimed::Claimed,
     ids::Named,
