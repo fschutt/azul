@@ -189,6 +189,7 @@ fn an_endpoint_dialled_by_its_id_alone_connects_when_a_lookup_knows_its_address(
         "{}",
         failure.text.as_str()
     );
+    assert_eq!(failure.data.as_ref(), host_id.as_bytes(), "it says which dial failed");
 
     // with a lookup that knows the address (what mDNS finds on a network) the same dial connects
     let guest = bound(&config(), &Knows(host.endpoint.addr()));
