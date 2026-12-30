@@ -19,6 +19,7 @@ use azlin_seams::{ByteCount, ChainSeq, Hash48, RestoreEpoch};
 use azlin_wire::ids::UploadId;
 use azlin_wire::refuse::WhatRevoked;
 
+use super::key::SignedWith;
 use crate::canon::{Canon, Reader, Writer};
 use crate::error::CanonError;
 
@@ -50,8 +51,10 @@ pub enum Reach {
 pub struct Known {
     /// Who it is.
     pub who: Who,
-    /// The number of this one credential. Somebody can take back a single one.
+    /// The number of this one credential. When its device never got it, it opens nothing.
     pub nonce: CredentialNonce,
+    /// The key that signed it. When somebody has stolen that key, none of its credentials counts any more.
+    pub signed_with: SignedWith,
     /// The number of the rules of the account when the credential was given out.
     pub rules: PolicyEpoch,
     /// How far the team log of the account went then.
@@ -74,6 +77,10 @@ impl Known {
                 device: credential.device(),
             },
             nonce: credential.nonce(),
+            signed_with: SignedWith {
+                group: credential.group(),
+                epoch: credential.key_epoch(),
+            },
             rules: credential.policy_epoch(),
             place: credential.place(),
             reach: match credential.scopes() {
@@ -427,10 +434,25 @@ impl Canon for Reach {
     }
 }
 
+impl Canon for SignedWith {
+    fn put(&self, w: &mut Writer) {
+        self.group.put(w);
+        self.epoch.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<SignedWith, CanonError> {
+        Ok(SignedWith {
+            group: Canon::get(r)?,
+            epoch: Canon::get(r)?,
+        })
+    }
+}
+
 impl Canon for Known {
     fn put(&self, w: &mut Writer) {
         self.who.put(w);
         self.nonce.put(w);
+        self.signed_with.put(w);
         self.rules.put(w);
         self.place.put(w);
         self.reach.put(w);
@@ -442,6 +464,7 @@ impl Canon for Known {
         Ok(Known {
             who: Canon::get(r)?,
             nonce: Canon::get(r)?,
+            signed_with: Canon::get(r)?,
             rules: Canon::get(r)?,
             place: Canon::get(r)?,
             reach: Canon::get(r)?,

@@ -14,9 +14,12 @@ use azlin_client::{
         set_role, stop, suspend_member, take_out_for, AdminOrder, DeviceNote, Foreknown, GivenRole,
         Inside, InvitedAs, Needs, NewAccount, NewDevice, NewInvitation, NewPerson, NewWays,
         NoEntry, NoHelp, NoPersonKey, NoStop, NotAnew, NotLetIn, OldDevices, OwnDevice, Renewed,
-        SeenAnswer, SeenCode, Standing, Theirs, Vouched, WayBack, WayStanding, WithKey,
+        SeenAnswer, SeenCode, Sooner, Standing, Theirs, Vouched, WayBack, WayStanding, WithKey,
     },
-    new_keys::JustRead,
+    new_keys::{
+        names::{EntryNames, Name},
+        JustRead,
+    },
     signed_in::{
         MemberList, NewSpace, NoSpaceKey, OpensWith, RightChange, SharedAs, SharedWith, SpaceKeys,
         TeamLog,
@@ -60,6 +63,15 @@ fn at(seconds: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + seconds)
 }
 
+/// The names with which Anna opens her account.
+fn annas_name() -> EntryNames {
+    EntryNames::Person {
+        name: Name::new("Anna").unwrap(),
+        mail: None,
+        device: None,
+    }
+}
+
 const A_DAY: u64 = 24 * 60 * 60;
 
 /// Two weeks later everybody has been in his role for more than the seven days that the rules ask for.
@@ -82,7 +94,7 @@ struct Account {
 impl Account {
     /// Anna's account, opened on her phone.
     fn of_anna(kind: AccountKind) -> (NewAccount, Account) {
-        let anna = NewAccount::draw(kind, at(0), &mut drawn(1)).unwrap();
+        let anna = NewAccount::draw(kind, &annas_name(), at(0), &mut drawn(1)).unwrap();
         let mut account = Account {
             number: anna.account(),
             team: Vec::new(),
@@ -314,8 +326,15 @@ fn day_after(now: u64) -> Stamp {
     at(now + A_DAY)
 }
 
+/// It waits, and it would count at once with a finger on a passkey.
 fn waits_for_a_day(needs: Needs) -> bool {
-    matches!(needs, Needs::Time { .. })
+    matches!(
+        needs,
+        Needs::Time {
+            sooner: Sooner::WithPasskeys,
+            ..
+        }
+    )
 }
 
 /// Somebody has hacked Bob's computer, and lets a device of his own in as one of Anna's. Nobody has put a finger on a passkey, so it
@@ -832,4 +851,40 @@ fn a_company_can_give_up_the_files_of_a_person() {
     });
     assert_eq!(needs, Needs::OnlySending);
     assert!(!is_managed(&account));
+}
+
+/// Bob's computer is hacked and lets a device in as one of Anna's. An hour later the servers lose the time, so each end of the log
+/// says that minute from then on, and three hours later Anna says stop.
+#[test]
+fn a_stop_is_signed_behind_an_old_end() {
+    let (anna, bob, mut account) = two_owners();
+    let thief = device(30);
+    account.does(bob.first_device(), at(LATER), |inside, ent| {
+        vouched(&thief).let_in_for(&anna.member(), inside, ent)
+    });
+    let entry = account.last(at(LATER));
+    let (stands_still, now) = (at(LATER + 3600), at(LATER + 4 * 3600));
+    let log = account.log(stands_still);
+    let inside = Inside::of(&log, anna.first_device(), now).unwrap();
+    let order = stop(&entry, &inside, &mut drawn(31)).unwrap();
+    assert_eq!(order.needs(&inside), Ok(Needs::OnlySending));
+
+    // The servers write the minute beside it at which their time stands still.
+    account.takes(&order.change(&inside).unwrap(), stands_still);
+    let stands = thief.standing(&account.team(stands_still), &anna.account(), stands_still);
+    assert_eq!(stands, Ok(Standing::Out));
+}
+
+/// An invitation gives something, and the person who would sign it can be out since the end of the log.
+#[test]
+fn an_invitation_is_not() {
+    let (anna, account) = Account::of_anna(AccountKind::Family);
+    let new = NewInvitation::draw(InvitedAs::Member, BTreeSet::new(), &mut drawn(5)).unwrap();
+    let log = account.log(at(0));
+    let invites = |now| {
+        let inside = Inside::of(&log, anna.first_device(), now).unwrap();
+        new.change(&inside, &mut drawn(6)).err()
+    };
+    assert_eq!(invites(at(600)), None);
+    assert_eq!(invites(at(601)), Some(NoEntry::LogOld));
 }

@@ -346,8 +346,8 @@ pub(crate) mod encrypted {
                     continue;
                 }
                 let bytes = repo.objects().blob(&id).map_err(|e| e.to_string())?;
-                if let Some(object) = pointer::decode(bytes).ok().and_then(|entry| entry.object) {
-                    hashes.insert(object.blake3.iter().map(|b| format!("{b:02x}")).collect());
+                if let Some(hash) = pointer::decode(bytes).ok().and_then(|entry| entry.blake3()) {
+                    hashes.insert(hash.iter().map(|b| format!("{b:02x}")).collect());
                 }
             }
         }
@@ -390,7 +390,7 @@ pub(crate) mod encrypted {
             .entry(&format!("{}{key}", remote.prefix))
             .map_err(|e| format!("{key}: {e}"))?;
         let object = entry
-            .object
+            .object()
             .ok_or_else(|| format!("{key} is a folder, it has no object"))?;
         Ok(Located {
             bucket_key: object.bucket_object().bucket_key(),
@@ -609,7 +609,7 @@ pub(crate) mod encrypted {
             };
             let bytes = repo.objects().blob(&blob).map_err(|e| e.to_string())?;
             let entry = pointer::decode(bytes)?;
-            if let Some(object) = entry.object {
+            if let Some(object) = entry.object() {
                 let bucket_key = object.bucket_object().bucket_key();
                 if object.packed.is_some() {
                     packs.insert(bucket_key);

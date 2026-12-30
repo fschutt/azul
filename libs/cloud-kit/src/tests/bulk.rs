@@ -639,8 +639,8 @@ mod encrypted {
         for (key, bytes) in big.iter().chain(&small) {
             assert_eq!(&drive.get(key).unwrap(), bytes, "{key}");
         }
-        assert!(drive.entry(&big[0].0).unwrap().object.unwrap().packed.is_none());
-        assert!(drive.entry(&small[0].0).unwrap().object.unwrap().packed.is_some());
+        assert!(drive.entry(&big[0].0).unwrap().object().unwrap().packed.is_none());
+        assert!(drive.entry(&small[0].0).unwrap().object().unwrap().packed.is_some());
     }
 
     #[test]

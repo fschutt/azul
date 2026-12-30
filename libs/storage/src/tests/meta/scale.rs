@@ -83,7 +83,7 @@ fn a_folder_of_100000_files_is_256_shards_and_one_change_writes_four_small_objec
 fn a_device_browses_100000_files_without_listing_the_bucket() {
     use crate::{
         crypto::DriveKey,
-        encrypted::{IndexEntry, NameIndex},
+        encrypted::{Content, IndexEntry, NameIndex},
         meta::{merge::keep_both, pointer, MemoryBucket, MetaIndex, MetaRepo},
         ListRequest,
     };
@@ -97,7 +97,7 @@ fn a_device_browses_100000_files_without_listing_the_bucket() {
             id: laptop.write_blob(&pointer::encode(&IndexEntry {
                 size: i as u64,
                 modified: Some(1_760_000_000),
-                object: None,
+                content: Content::Folder,
             })),
         })
         .collect();

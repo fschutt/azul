@@ -127,7 +127,7 @@ fn wrapped_key_ids(provider: &Provider) -> Vec<crate::crypto::KeyId> {
         .unwrap()
         .entries
         .iter()
-        .filter_map(|(_, e)| e.object.as_ref().map(|o| o.wrapped_key.key_id))
+        .filter_map(|(_, e)| e.object().map(|o| o.wrapped_key.key_id))
         .collect()
 }
 
@@ -192,7 +192,7 @@ fn a_rotation_takes_the_old_key_out_of_every_use() {
     assert_eq!(drive.get("notes/plan.txt").unwrap(), b"the plan");
     assert_eq!(drive.get("backup/plan.txt").unwrap(), b"the plan");
     assert_eq!(drive.get("photos/a.jpg").unwrap(), b"a photo");
-    let entry = drive.entry("photos/a.jpg").unwrap().object.unwrap();
+    let entry = drive.entry("photos/a.jpg").unwrap().object().cloned().unwrap();
     assert!(matches!(
         s.old_key.unwrap_file_key(&entry.wrapped_key, &entry.id),
         Err(CryptoError::WrongKey)
@@ -490,7 +490,7 @@ fn the_old_wraps_of_the_history_open_through_the_key_chain_after_a_rotation() {
     // What the history holds: the entry as it was before the rotation, wrapped by K1.
     let before = entry_of(&s.provider, "photos/a.jpg");
     assert_eq!(
-        before.object.as_ref().unwrap().wrapped_key.key_id,
+        before.object().unwrap().wrapped_key.key_id,
         s.old_key.id()
     );
 
@@ -722,14 +722,14 @@ fn wrapped_by_a_key_nobody_holds(
         .get(path)
         .unwrap()
         .expect("the file is in the index");
-    let object = entry.object.clone().expect("a file");
+    let object = entry.object().cloned().expect("a file");
     let bound = object.bucket_object();
     let file_key = s
         .old_key
         .unwrap_file_key(&object.wrapped_key, &bound)
         .unwrap();
     let mut planted = entry.clone();
-    planted.object.as_mut().unwrap().wrapped_key = k0.wrap_file_key(&file_key, &bound).unwrap();
+    planted.object_mut().unwrap().wrapped_key = k0.wrap_file_key(&file_key, &bound).unwrap();
     s.provider
         .index
         .apply(vec![IndexChange::Put {

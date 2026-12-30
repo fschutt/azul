@@ -613,6 +613,7 @@ dependencies = [
  "aws-lc-rs",
  "azlin-chain",
  "azlin-content",
+ "azlin-contract",
  "azlin-creds",
  "azlin-erasure",
  "azlin-guest-proof",

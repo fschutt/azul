@@ -22,6 +22,9 @@ use crate::join_code::JoinCode;
 /// The domain of the hash over the code.
 const DOMAIN: &str = "azlin 2026-12 six words of a join code v1";
 
+/// The domain of the hash over the answer of somebody who was invited.
+const ANSWER_DOMAIN: &str = "azlin 2026-12 six words of an answer to an invitation v1";
+
 /// The words of a phrase.
 const WORDS: usize = 6;
 
@@ -32,7 +35,7 @@ const BITS: usize = 11;
 ///
 /// Implements planning/architecture.md section 7.5 (both devices show the same six words).
 ///
-/// Caller: `phrase_of`; the new device and the one that lets it in.
+/// Caller: `phrase_of`, `phrase_of_answer`; the new device or person, and the one that lets them in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Phrase([u16; WORDS]);
 
@@ -43,7 +46,23 @@ pub struct Phrase([u16; WORDS]);
 /// Caller: the new device and the one that lets it in.
 #[must_use]
 pub fn phrase_of(code: &JoinCode) -> Phrase {
-    let hash = hash48(DOMAIN, &[&code.to_bytes()]);
+    phrase(DOMAIN, &code.to_bytes())
+}
+
+/// The six words of the answer of a person who was invited, over all bytes of it. He reads them aloud to whoever has invited him.
+///
+/// They are never those of a code with the same bytes, because the hash has another domain.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `azlin_client::enroll::Answer::words`.
+#[must_use]
+pub fn phrase_of_answer(answer: &[u8]) -> Phrase {
+    phrase(ANSWER_DOMAIN, answer)
+}
+
+fn phrase(domain: &str, bytes: &[u8]) -> Phrase {
+    let hash = hash48(domain, &[bytes]);
     let mut bits = hash
         .as_bytes()
         .iter()

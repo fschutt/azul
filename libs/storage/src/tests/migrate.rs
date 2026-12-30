@@ -186,12 +186,12 @@ fn a_move_a_crash_interrupted_is_finished_not_written_again() {
     let drive = encrypted(&bucket);
     // The crash: written encrypted, the plaintext not deleted yet.
     drive.write("readme.md", README, Expect::Absent).unwrap();
-    let id = drive.entry("readme.md").unwrap().object.unwrap().id;
+    let id = drive.entry("readme.md").unwrap().object().cloned().unwrap().id;
     let mut state = MigrationState::default();
     assert!(run(&drive, &mut state));
     assert_eq!(state.moved, 4);
     assert_eq!(
-        drive.entry("readme.md").unwrap().object.unwrap().id,
+        drive.entry("readme.md").unwrap().object().cloned().unwrap().id,
         id,
         "the object the earlier run wrote"
     );

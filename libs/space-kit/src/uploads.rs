@@ -275,7 +275,7 @@ fn numbered(path: &str, n: usize) -> String {
 
 fn holds(files: &Files, path: &str, hash: &[u8; 32]) -> Result<bool> {
     match files.entry(path) {
-        Ok(entry) => Ok(entry.object.is_some_and(|object| object.blake3 == *hash)),
+        Ok(entry) => Ok(entry.blake3() == Some(*hash)),
         Err(DriveError::NotFound { .. }) => Ok(false),
         Err(e) => Err(e),
     }

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! address --Connect--> who runs it? --Yes--> an account?
-//!                                              |-- a new one --> the paper --> the drive is there
+//!                                              |-- a new one --> her name --> the paper --> the drive is there
 //!                                              `-- mine, from another computer --> code and words --> the line of the other one --> the drives are there
 //! ```
 //!
@@ -28,11 +28,13 @@ use std::{
 };
 
 use azcloud_kit::{
-    devices::{client_folder, here, AccountAddress, AzlinText, Fault, Here, Joining, Shown, SignUp, StorageAddress, ThisDevice, Voucher},
+    devices::{client_folder, here, AccountAddress, AzlinText, Fault, Here, Joining, Name, Shown, SignUp, StorageAddress, ThisDevice, Voucher},
     space::drive_id,
+    sync::session::device_name,
 };
 use azlin_client::{
     first::{Contact, Done, Event, Met, Picker, Question, Step, Work},
+    new_keys::names::{BadName, EntryNames},
     Client,
 };
 use azlin_seams::AccountKind;
@@ -58,6 +60,8 @@ pub(crate) enum Then {
     Picking,
     /// A new account, or the one that the person has on another computer?
     Ask,
+    /// A new account. The people whom she lets in later read her name in its list, and no server does. It cannot be changed afterwards.
+    Naming { name: String },
     /// A new account. The paper comes first: without it nobody can bring the account back when this computer is lost.
     Paper {
         text: Zeroizing<String>,
@@ -77,6 +81,10 @@ pub(crate) enum Then {
 pub(crate) enum StorageEvent {
     Pick(Event),
     NewAccount,
+    /// The name is typed.
+    Name(String),
+    /// "Continue", after the name.
+    Named,
     /// "I have an account".
     Join,
     /// "Show my drives", of the account that this computer is in already.
@@ -95,7 +103,8 @@ pub(crate) enum StorageEvent {
 pub(crate) enum StorageWork {
     /// A step of the picker. The flag ends a question that nobody waits for any more.
     Pick(Work, Arc<AtomicBool>, KnownStorages),
-    SignUp,
+    /// The keys of a new account, and its paper. Without a name an account goes on that was begun here before, and it has its name.
+    SignUp { kind: AccountKind, name: Option<Name> },
     /// With the secret of the invitation, when the person came with one: "azlin://…&invite=…". Its storage has a plan for her then.
     Open(Option<Voucher>),
     Join,
@@ -124,8 +133,16 @@ pub(crate) struct NewDrives {
 }
 
 impl NewDrives {
+    /// The network can have ended after the account was opened and before its first space was made. Then this goes on with that one, or there would be an
+    /// account without a drive, and the person would open a second one.
     fn of(device: &ThisDevice) -> Result<NewDrives, Fault> {
-        let spaces = device.spaces()?;
+        device.first_space()?;
+        let spaces = match device.look_for_spaces() {
+            Ok(all) => all,
+            Err(why) if why.is_alarm() => return Err(why),
+            // Without the network the ones that are written down here are shown.
+            Err(_) => device.spaces()?,
+        };
         Ok(NewDrives {
             account: device.address().account.to_string(),
             spaces: spaces.into_iter().map(|space| (drive_id(space), space.to_string())).collect(),
@@ -191,6 +208,12 @@ impl StoragePage {
             }
             return None;
         }
+        if let StorageEvent::Name(text) = event {
+            if let Then::Naming { name } = &mut self.then {
+                *name = text;
+            }
+            return None;
+        }
         if let StorageEvent::Pick(event) = event {
             return self.pick(event, known);
         }
@@ -199,8 +222,25 @@ impl StoragePage {
         }
         self.error = Text::default();
         let work = match event {
-            StorageEvent::Line(_) | StorageEvent::Pick(_) => None,
-            StorageEvent::NewAccount => matches!(self.then, Then::Ask).then_some(StorageWork::SignUp),
+            StorageEvent::Line(_) | StorageEvent::Name(_) | StorageEvent::Pick(_) => None,
+            StorageEvent::NewAccount => match (&self.then, &self.found) {
+                (Then::Ask, Found::Begun) => Some(StorageWork::SignUp { kind: self.kind(), name: None }),
+                (Then::Ask, Found::Nothing | Found::Account(_)) => {
+                    self.then = Then::Naming { name: String::new() };
+                    None
+                }
+                (Then::Picking | Then::Naming { .. } | Then::Paper { .. } | Then::Joining { .. }, _) => None,
+            },
+            StorageEvent::Named => match &self.then {
+                Then::Naming { name } => match named(name) {
+                    Ok(name) => Some(StorageWork::SignUp { kind: self.kind(), name: Some(name) }),
+                    Err(why) => {
+                        self.error = says(&why);
+                        None
+                    }
+                },
+                Then::Picking | Then::Ask | Then::Paper { .. } | Then::Joining { .. } => None,
+            },
             StorageEvent::Join => matches!(self.then, Then::Ask).then_some(StorageWork::Join),
             StorageEvent::Again => match (&self.then, &self.found) {
                 (Then::Ask, Found::Account(account)) => Some(StorageWork::Again(account.clone())),
@@ -214,12 +254,12 @@ impl StoragePage {
             }
             StorageEvent::Open => matches!(self.then, Then::Paper { kept: true, .. }).then(|| {
                 let invitation = self.picker.invitation();
-                StorageWork::Open(invitation.map(|secret| Voucher::from_bytes(*secret.bytes())))
+                StorageWork::Open(invitation.map(|invited| Voucher::from_bytes(*invited.secret.bytes())))
             }),
             StorageEvent::Continue => self.hears(),
             StorageEvent::Back => {
                 // A paper that was drawn stays good: the next "New account" at this storage shows the same one.
-                if matches!(self.then, Then::Paper { .. } | Then::Joining { .. }) {
+                if matches!(self.then, Then::Naming { .. } | Then::Paper { .. } | Then::Joining { .. }) {
                     self.then = Then::Ask;
                 }
                 None
@@ -227,6 +267,11 @@ impl StoragePage {
         };
         self.busy = work.is_some();
         work
+    }
+
+    /// The rules with which her account begins. Whoever was invited for a company opens the account of a company.
+    fn kind(&self) -> AccountKind {
+        self.picker.invitation().map_or(AccountKind::Personal, |invited| invited.kind)
     }
 
     fn pick(&mut self, event: Event, known: &KnownStorages) -> Option<StorageWork> {
@@ -309,7 +354,11 @@ impl StoragePage {
                 }
                 return None;
             }
-            StorageDone::Paper(text) => self.then = Then::Paper { text, kept: false },
+            StorageDone::Paper(text) => {
+                self.then = Then::Paper { text, kept: false };
+                // Whoever goes back from the paper has begun an account.
+                self.found = Found::Begun;
+            }
             StorageDone::Shown(shown) => self.then = Then::Joining { shown, line: String::new() },
             StorageDone::ShownAnew(shown) => {
                 self.then = Then::Joining { shown, line: String::new() };
@@ -419,14 +468,15 @@ impl StorageWork {
     pub(crate) const fn cuts_data(&self) -> bool {
         match self {
             StorageWork::Open(_) | StorageWork::Hear(_) => true,
-            StorageWork::Pick(..) | StorageWork::SignUp | StorageWork::Join | StorageWork::Again(_) => false,
+            // "Show my drives" can make the first space, and the next try goes on with the same one.
+            StorageWork::Pick(..) | StorageWork::SignUp { .. } | StorageWork::Join | StorageWork::Again(_) => false,
         }
     }
 
     /// Whether it writes or reads the keys of this computer.
     pub(crate) const fn asks_keyring(&self) -> bool {
         match self {
-            StorageWork::SignUp | StorageWork::Open(_) | StorageWork::Hear(_) | StorageWork::Again(_) => true,
+            StorageWork::SignUp { .. } | StorageWork::Open(_) | StorageWork::Hear(_) | StorageWork::Again(_) => true,
             // The question who runs a storage and the code of this computer need no key that is kept.
             StorageWork::Pick(..) | StorageWork::Join => false,
         }
@@ -461,9 +511,18 @@ impl StorageWork {
                 };
                 Ok(StorageDone::Picked { done, found })
             }
-            StorageWork::SignUp => {
+            StorageWork::SignUp { kind, name } => {
                 let (with, _) = held.connected()?;
-                let sign_up = SignUp::begin(&with.folder.folder, &with.address, AccountKind::Personal)?;
+                let name = match (name, here(&with.folder.folder)?) {
+                    (Some(name), _) => name,
+                    // It keeps the names that it has, so this one is never read.
+                    (None, Here::Opening(_)) => named("-")?,
+                    (None, Here::Nobody | Here::In(_) | Here::Coming(_) | Here::Back(_)) => {
+                        return Err(NotOpen::Stays(Text::key("azdrive-account-gone")));
+                    }
+                };
+                let who = EntryNames::Person { name, mail: None, device: this_computer() };
+                let sign_up = SignUp::begin(&with.folder.folder, &with.address, kind, &who)?;
                 let paper = sign_up.paper();
                 held.sign_up = Some(sign_up);
                 Ok(StorageDone::Paper(paper))
@@ -506,6 +565,21 @@ impl StorageWork {
             }
         }
     }
+}
+
+fn named(text: &str) -> Result<Name, NotOpen> {
+    Name::new(text).map_err(|why| {
+        NotOpen::Stays(Text::key(match why {
+            BadName::Empty => "azdrive-storage-name-empty",
+            BadName::TooLong => "azdrive-storage-name-long",
+            BadName::Hidden => "azdrive-storage-name-hidden",
+        }))
+    })
+}
+
+/// The name of this computer for the list of the account. `None` when the system does not say it: "this device" would be wrong on every other one.
+fn this_computer() -> Option<Name> {
+    Name::new(&device_name()).ok().filter(|name| name.as_str() != azcloud_kit::sync::session::NO_NAME)
 }
 
 /// This computer is in the account: the window's accounts take it, and the page lets go of it.

@@ -17,7 +17,7 @@ use super::{
     AdminOrder, Needs, NotOrdered, Sooner, Until,
 };
 use crate::enroll::{
-    company_test::{at, drawn, Company, ANNAS, A_STRANGERS, BOBS, DAY, HOUR, LATER},
+    company_test::{at, drawn, Company, Passkey, ANNAS, A_STRANGERS, BOBS, DAY, HOUR, LATER},
     Inside, NoEntry, OwnDevice,
 };
 
@@ -247,6 +247,57 @@ fn a_second_admin_is_shown_what_the_first_one_has_signed() {
     };
     let read = company.bob_reads(&twice, now);
     assert_eq!(read.err(), Some(NotOrdered::NotAnOrder));
+}
+
+/// The text goes over a chat, and Bob's program shows him the order before he signs.
+#[test]
+fn an_order_goes_to_the_second_admin_and_back_as_text() {
+    let company = Company::of(AccountKind::Business);
+    let now = at(LATER);
+    let anna = company.on_the_phone(now, one_is_enough);
+    let text = anna.squares().unwrap().join("\n");
+    let signed = company.servers.read_on(company.bobs(), now, |inside| {
+        let read = AdminOrder::from_text(inside, &text).unwrap();
+        assert_eq!(read.order(), anna.order());
+        assert_eq!(read.asked_by(inside), Some(company.anna.member()));
+        let half = &text[..text.len() / 2];
+        assert!(matches!(
+            AdminOrder::from_text(inside, half),
+            Err(NotOrdered::Text(_))
+        ));
+        read.sign_beside(inside, &mut drawn(42)).unwrap()
+    });
+    let back = signed.squares().unwrap().join("\n");
+    let both = company.on_the_phone(now, |inside| AdminOrder::from_text(inside, &back).unwrap());
+    assert_eq!(company.needs(&both, now), in_a_day(now));
+}
+
+/// Anna's copy has her passkey, and Bob's copy has his signature and his passkey.
+#[test]
+fn what_two_people_did_with_their_copies_is_put_together() {
+    let company = Company::of(AccountKind::Business);
+    let now = at(LATER);
+    let order = company.on_the_phone(now, one_is_enough);
+    let confirmed = |by: &OwnDevice, order: &AdminOrder, passkey: Passkey| {
+        company.servers.read_on(by, now, |inside| {
+            let answer = passkey.confirms(order);
+            order.confirmed_by(inside, answer).unwrap()
+        })
+    };
+    let annas = confirmed(company.phone(), &order, ANNAS);
+    let bobs = confirmed(company.bobs(), &company.bob_signs(&order, now), BOBS);
+    let together =
+        |other: &AdminOrder| company.on_the_phone(now, |inside| annas.together_with(inside, other));
+    let both = together(&bobs).unwrap();
+    assert_eq!(company.needs(&both, now), Needs::OnlySending);
+    // Twice the same copy is no second person.
+    let once = together(&annas).unwrap();
+    assert_eq!(
+        company.needs(&once, now),
+        Needs::People { have: 1, need: 2 }
+    );
+    let another = company.on_the_phone(now, |inside| rules(inside, browsers(false)).unwrap());
+    assert_eq!(together(&another).err(), Some(NotOrdered::OtherOrder));
 }
 
 /// While the order was on its way to Bob, somebody has changed the account. It is made again, so nobody signs an order whose

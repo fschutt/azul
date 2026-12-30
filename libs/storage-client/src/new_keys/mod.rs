@@ -34,6 +34,7 @@ mod groups;
 mod lists;
 pub mod names;
 mod round;
+mod servers;
 mod space;
 
 #[cfg(test)]
@@ -43,16 +44,19 @@ mod groups_test;
 #[cfg(test)]
 mod names_test;
 #[cfg(test)]
+mod round_test;
+#[cfg(test)]
 mod space_test;
 
-pub use damaged::{tell_damaged, Damaged};
+pub(crate) use damaged::tell_damaged;
+pub use damaged::Damaged;
 pub use error::NoNewKey;
 pub use groups::{read_groups, NextGroupKeys};
 pub(crate) use lists::was_just_now;
 pub use lists::{JustRead, TeamJustRead};
 pub use round::{keep_groups, keep_space, NotKept, Round};
 pub(crate) use space::{sealed, signed, with};
-pub use space::{Files, NextSpaceKey, Outcome, Why};
+pub use space::{Files, NextSpaceKey, Outcome, ReadSoFar, Why};
 
 use std::time::Duration;
 

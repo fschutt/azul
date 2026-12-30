@@ -78,7 +78,7 @@ fn a_share_opens_its_files_and_nothing_else() {
     }
 
     // The share key opens no other file: the diary's key is wrapped by the drive key only.
-    let diary = drive.entry("diary.txt").unwrap().object.unwrap();
+    let diary = drive.entry("diary.txt").unwrap().object().cloned().unwrap();
     assert!(matches!(
         key.unwrap_file_key(&diary.wrapped_key, &diary.id),
         Err(CryptoError::WrongKey)
@@ -111,7 +111,7 @@ fn a_manifest_opens_only_with_its_key_and_unchanged() {
     ));
     // An object swapped under the entry is caught.
     drive.put("b.txt", b"b").unwrap();
-    let b = drive.entry("b.txt").unwrap().object.unwrap();
+    let b = drive.entry("b.txt").unwrap().object().cloned().unwrap();
     let other_object = drive.inner().object(&b.id.bucket_key()).unwrap();
     let entry = &made.manifest.entries[0];
     assert!(open_shared_entry(&other_object, entry, &made.key).is_err());

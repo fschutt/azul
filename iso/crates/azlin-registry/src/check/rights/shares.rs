@@ -7,14 +7,16 @@
 //! | whoever names a file request that exists | sends a file to it |
 //! | whoever holds the credential of a link | reads what its grants name, and comments where that is on |
 //!
-//! Whoever wants to read over a link that is paused or had too many downloads hears it from the
-//! handler with a word of its own, and so does whoever sends a file to a request that has ended. For
-//! a comment there is no such place, so it is asked here.
+//! The credential of a link counts for a quarter of an hour. A pause, a last day and the loss of the
+//! person who made the link are asked here again at each request, so they count at once. How often a
+//! link was opened is counted where it opens.
+//!
+//! Whoever sends a file to a request that has ended hears it from the handler with a word of its own.
 
 use azlin_creds::{LinkRef, LogRef, Scope, ScopedOp};
 use azlin_links::credential::{may_read, CredentialClaims, LinkScope};
 use azlin_links::resolve::over;
-use azlin_links::{ByteRange, LogId, PublicLinkId};
+use azlin_links::{ByteRange, LinkEnded, LinkRecord, LogId, PublicLinkId};
 use azlin_regbase::{AccountId, LogName, ObjectName, RequestId, SpaceId};
 use azlin_spaces::SpaceRow;
 
@@ -185,20 +187,44 @@ impl Look<'_> {
         if link.now.space() != *space {
             return Err(No::Is(May::Never));
         }
-        if self.grants_name(caller, &link, object, part)? {
-            Ok(caller.about(&self.its_space(&link)?))
-        } else {
-            Err(No::Is(May::Smaller))
+        let record = record_of(self.view, self.teams, &link.account, &link.now, self.now)?;
+        if !self.grants_name(caller, &link, &record, object, part) {
+            return Err(No::Is(May::Smaller));
         }
+        // A link for one download is over when somebody has used it, and he still reads the rest of
+        // what he has opened. A last day ends it for him too.
+        if over(&record, self.now) == Some(LinkEnded::Expired) {
+            return Err(No::Is(May::Ended));
+        }
+        self.goes_on(&link, &record)?;
+        Ok(caller.about(&self.its_space(&link)?))
+    }
+
+    /// Whether a link still lets those in who have opened it before.
+    ///
+    /// Example: Bob has sent a link to a customer. At noon Anna takes Bob out of the account, or Bob
+    /// pauses the link. The customer has opened it at five to twelve, and reads no further.
+    fn goes_on(&self, link: &Owned, record: &LinkRecord) -> Result<(), No> {
+        // his links wait with somebody who is suspended, and go with somebody who is out
+        match maker(self.view, &link.account, &link.now.by)? {
+            MakerIs::There => {}
+            MakerIs::Suspended => return Err(No::Is(May::Smaller)),
+            MakerIs::Gone => return Err(No::Is(May::Ended)),
+        }
+        if record.is_paused() {
+            return Err(No::Is(May::Smaller));
+        }
+        Ok(())
     }
 
     fn grants_name(
         &self,
         caller: &Caller<'_>,
         link: &Owned,
+        record: &LinkRecord,
         object: &ObjectName,
         part: Option<Part>,
-    ) -> Result<bool, No> {
+    ) -> bool {
         let range = match part {
             // "To the end" is only known to whoever knows how long the object is. So it needs a
             // grant for the whole object, like the whole object itself.
@@ -209,16 +235,15 @@ impl Look<'_> {
             }) => match ByteRange::new(from, much) {
                 Ok(range) => Some(range),
                 // no byte at all, or an end behind the largest number
-                Err(_) => return Ok(false),
+                Err(_) => return false,
             },
         };
         let Ok(object) = forms::object_ref(object) else {
-            return Ok(false);
+            return false;
         };
         let scopes = vec![LinkScope::Read(link.now.link())];
         let claims = CredentialClaims::new(caller.known.since, caller.known.until, scopes);
-        let record = record_of(self.view, self.teams, &link.account, &link.now, self.now)?;
-        Ok(may_read(&record, &claims, self.now, &object, range))
+        may_read(record, &claims, self.now, &object, range)
     }
 
     /// A comment with the credential of a link. Two spaces can have a log of one name, so the space
@@ -243,14 +268,9 @@ impl Look<'_> {
         if over(&record, self.now).is_some() {
             return Err(No::Is(May::Ended));
         }
-        // his links wait with somebody who is suspended, and go with somebody who is out
-        match maker(self.view, &link.account, &link.now.by)? {
-            MakerIs::There => {}
-            MakerIs::Suspended => return Err(No::Is(May::Smaller)),
-            MakerIs::Gone => return Err(No::Is(May::Ended)),
-        }
+        self.goes_on(&link, &record)?;
         let space = self.its_space(&link)?;
-        if record.is_paused() || self.is_archived(&space) {
+        if self.is_archived(&space) {
             return Err(No::Is(May::Smaller));
         }
         Ok(caller.about(&space))

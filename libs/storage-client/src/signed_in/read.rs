@@ -310,7 +310,8 @@ pub async fn read_person(
     let mine = mine.map_err(NoPersonKey::from)?;
     let opened = keys_of_person(log, &member, &mine, &wraps, now);
     let PersonKeys { keys, damaged } = opened.map_err(NoPersonKey::NotYours)?;
-    tell_damaged(client, &damaged).await?;
+    // The keys are here, whether the servers take this word now or the next time.
+    let _not_heard = tell_damaged(client, &damaged).await;
     // The newest has to be here. When it is not, this says why.
     person_key(&team, me, &wraps, now)?;
     Ok(keys)
