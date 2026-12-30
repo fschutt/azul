@@ -77,14 +77,46 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "azlin-cbor"
+version = "0.1.0"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-chain"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-keys",
+ "azlin-merkle",
+ "azlin-regbase",
+ "azlin-seams",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-cluster-map"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azlin-crypto",
+ "azlin-seams",
  "base64",
  "serde",
  "serde_json",
  "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-content"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-crypto",
+ "azlin-keys",
  "zeroize",
 ]
 
@@ -103,6 +135,20 @@ dependencies = [
  "azlin-crypto",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "azlin-creds"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-chain",
+ "azlin-keys",
+ "azlin-regbase",
+ "azlin-seams",
+ "subtle",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -134,6 +180,35 @@ dependencies = [
  "subtle",
  "x25519-dalek 2.0.1",
  "zeroize",
+]
+
+[[package]]
+name = "azlin-entitle"
+version = "0.1.0"
+dependencies = [
+ "azlin-creds",
+ "azlin-keys",
+ "azlin-proto",
+ "azlin-regbase",
+ "azlin-seams",
+ "thiserror",
+]
+
+[[package]]
+name = "azlin-keys"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-crypto",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-merkle"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
 ]
 
 [[package]]
@@ -192,6 +267,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-regbase"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-cluster-map",
+ "azlin-content",
+ "azlin-crypto",
+ "azlin-keys",
+ "azlin-seams",
+ "subtle",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-seams"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-keys",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-tax"
 version = "0.1.0"
 dependencies = [
@@ -208,9 +308,11 @@ dependencies = [
  "azlin-contract",
  "azlin-credits",
  "azlin-crypto",
+ "azlin-entitle",
  "azlin-pay-methods",
  "azlin-priceview",
  "azlin-proto",
+ "azlin-regbase",
  "azlin-tax",
  "base64",
  "blake3",

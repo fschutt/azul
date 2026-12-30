@@ -14,7 +14,7 @@ use azlin_proto::raft::CHUNK_SIZE;
 use azlin_proto::units::ByteSize;
 
 use crate::s3d::datapath::CHUNKS_IN_FLIGHT;
-use crate::s3d::native::limits::Sizes;
+use crate::s3d::native::limits::{Sizes, HELD_BY_A_QUESTION};
 use crate::s3d::native::settings;
 use crate::s3d::s3::limits;
 use crate::s3d::store::shard::reader::{ReadConfig, MAX_RUN};
@@ -141,10 +141,13 @@ pub struct Reserve {
     pub min_free: u64,
     /// Every S3 and cluster connection's buffers.
     pub connections: u64,
-    /// The door for `azlin/1`: all connections it takes, and the bytes that it lends to large transfers
-    /// ([`settings::Window::all`]). The small windows of all connections are not in here: only 100,000 clients who
-    /// have shown who they are could fill them, and then the pressure guard gives them memory of the object cache.
+    /// The door for `azlin/1`: all connections it takes, the bytes that it lends to large transfers
+    /// ([`settings::Window::all`]), and the two small windows of everybody who has not said who he is. Those of the
+    /// other connections are not in here: 100,000 of them would need 12 GiB. Only clients who have shown who they are
+    /// can fill them, and then the pressure guard gives them memory of the object cache.
     pub door: u64,
+    /// The questions that are answered at the same time ([`Sizes::questions`]), each with what it may hold.
+    pub questions: u64,
     /// The heals', the scrub's and the compaction's chunks and shards.
     pub ec_work: u64,
     /// One read buffer of [`MAX_RUN`] per reader thread per disk.
@@ -162,14 +165,20 @@ impl Reserve {
         let disks = m.disks.max(1) as u64;
         let memory = ByteSize::new(m.mem_total);
         let door = settings::Limits::for_memory(memory);
-        let bodies = Sizes::of(memory, &door).bodies.get() as u64;
+        let sizes = Sizes::of(memory, &door);
+        let (bodies, questions) = (sizes.bodies.get() as u64, sizes.questions.get() as u64);
+        let idle = door.connections as u64 * IDLE_BYTES;
+        let strangers = door.strangers as u64 * 2 * door.window.small.get();
         let read = ReadConfig::default();
         Reserve {
             os: OS_BASE + m.mem_total / OS_SHARE,
             min_free: min_free_bytes(m.mem_total).get(),
             connections: (limits::MAX_CONNECTIONS + crate::s3d::cluster::MAX_CONNECTIONS) as u64
                 * CONNECTION_BYTES,
-            door: (door.connections as u64 * IDLE_BYTES).saturating_add(door.window.all.get()),
+            door: idle
+                .saturating_add(strangers)
+                .saturating_add(door.window.all.get()),
+            questions: questions * HELD_BY_A_QUESTION.get(),
             ec_work: EC_WORK_BYTES,
             disk_readers: disks * read.threads.max(1) as u64 * MAX_RUN,
             disk_write_queues: disks * ShardConfig::default().queue_bytes,
@@ -185,6 +194,7 @@ impl Reserve {
             self.min_free,
             self.connections,
             self.door,
+            self.questions,
             self.ec_work,
             self.disk_readers,
             self.disk_write_queues,
@@ -345,15 +355,17 @@ mod tests {
         let b = budget(64, 12);
         adds_up(&b);
         // the reserve: the kernel's 2.5 GiB, 256 MiB free-page floor, 12 disks' queues and
-        // buffers, 100,000 connections with what they borrow, and 256 bodies each way at their peak
+        // buffers, 100,000 connections with what they borrow, the windows of 4,096 strangers, 16,384 questions, and
+        // 256 bodies each way at their peak
         assert_eq!(b.reserve.os, 512 * MIB + 2 * GIB);
         assert_eq!(b.reserve.min_free, 256 * MIB);
         assert_eq!(b.reserve.disk_write_queues, 12 * 64 * MIB);
         assert_eq!(b.reserve.disk_readers, 12 * 4 * MAX_RUN);
         assert_eq!(b.reserve.writes, 256 * 24 * MIB);
         assert_eq!(b.reserve.reads, 256 * 28 * MIB);
-        assert_eq!(b.reserve.door, 100_000 * 20 * 1024 + 8 * GIB);
-        assert!(b.reserve_total < 28 * GIB, "{}", b.reserve_total / MIB);
+        assert_eq!(b.reserve.door, 100_000 * 20 * 1024 + 512 * MIB + 8 * GIB);
+        assert_eq!(b.reserve.questions, GIB);
+        assert!(b.reserve_total < 29 * GIB, "{}", b.reserve_total / MIB);
         // the free budget: 5 % to 36 index connections, half of the rest to the object cache
         assert_eq!(b.index_cache_kib as u64, b.free / 100 * 5 / 36 / 1024);
         assert!(
@@ -379,12 +391,13 @@ mod tests {
         let small = budget(64, 12);
         let b = budget(128, 12);
         adds_up(&b);
-        // the bodies stop at 256 and the connections at 100,000, so only the kernel's share, the floor and what the
-        // door lends grow
+        // the bodies stop at 256, the questions at 16,384 and the connections at 100,000, so only the kernel's share,
+        // the floor and what the door lends grow
         assert_eq!(b.reserve.writes, small.reserve.writes);
+        assert_eq!(b.reserve.questions, small.reserve.questions);
         assert_eq!(b.reserve.min_free, 512 * MIB);
         assert_eq!(b.reserve.door - small.reserve.door, 8 * GIB);
-        assert!(b.reserve_total < 38 * GIB, "{}", b.reserve_total / MIB);
+        assert!(b.reserve_total < 39 * GIB, "{}", b.reserve_total / MIB);
         assert!(
             (41 * GIB..45 * GIB).contains(&b.object_cache),
             "{} MiB",
@@ -505,18 +518,23 @@ mod tests {
         }
     }
 
-    /// The reserve holds what the node lets in, and not some other number: more bodies or more connections than this
-    /// have no memory put aside. RED when one of the two is changed without the other.
+    /// The reserve holds what the node lets in, and not some other number: more bodies, questions or connections than
+    /// this have no memory put aside. RED when one of the two is changed without the other.
     #[test]
     fn the_reserve_covers_what_the_node_lets_in() {
         for gib in [1, 4, 16, 64, 256] {
             let memory = ByteSize::gib(gib);
             let door = settings::Limits::for_memory(memory);
-            let bodies = Sizes::of(memory, &door).bodies.get() as u64;
+            let sizes = Sizes::of(memory, &door);
+            let bodies = sizes.bodies.get() as u64;
             let reserve = budget(gib, 4).reserve;
             assert_eq!(reserve.writes, bodies * WRITE_PEAK);
             assert_eq!(reserve.reads, bodies * READ_PEAK);
-            assert!(reserve.door > door.window.all.get());
+            let questions = sizes.questions.get() as u64;
+            assert_eq!(reserve.questions, questions * HELD_BY_A_QUESTION.get());
+            // whoever has not said who he is may fill both of his windows
+            let strangers = door.strangers as u64 * 2 * door.window.small.get();
+            assert!(reserve.door > door.window.all.get() + strangers);
         }
     }
 

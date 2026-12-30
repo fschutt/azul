@@ -45,6 +45,7 @@ use azlin_wire::ids::{EntitlementNumber, PricesNumber};
 use azlin_wire::limits::DOCUMENT_MOST;
 use azlin_wire::verbs::{
     EntitlementPut, EntitlementPutAnswer, EntitlementTaken, PriceListAnswer, PriceTable, SignUp,
+    WhyNever,
 };
 use bytes::Bytes;
 
@@ -80,6 +81,7 @@ enum Taken {
     Already,
     Older { newest: u64 },
     AnotherWithThisNumber,
+    Never(WhyNever),
 }
 
 /// Whether a paper needs the metadata group.
@@ -109,10 +111,10 @@ impl Brought {
         })
     }
 
-    /// Whether the group would take it by the keys in `anchors`. The group checks it again.
+    /// Whether a payments key in `anchors` has signed it, for today. The group checks it again.
     ///
     /// # Errors
-    /// It would not.
+    /// None has, or it is no entitlement yet.
     fn check(&self, anchors: &AnchorSet, now: LeaderTime) -> Result<(), Refused> {
         let verdict = match &self.whom {
             EntitlementFor::Account(account) => {
@@ -122,16 +124,21 @@ impl Brought {
                 Entitlements.invitation(&self.signed, hash, anchors, now)
             }
         };
-        verdict.map(drop).map_err(|why| match why {
-            EntitlementError::BadSignature
-            | EntitlementError::UnknownKey
-            | EntitlementError::KeyWindow
-            | EntitlementError::KeyRevoked => Refused::NotProven,
-            EntitlementError::Malformed
-            | EntitlementError::NotYetIssued
-            | EntitlementError::ForSomebodyElse
-            | EntitlementError::Over => no_entitlement(),
-        })
+        match verdict {
+            // An invitation is over: the paper is good, and its answer is a word of its own.
+            Ok(_) | Err(EntitlementError::Over) => Ok(()),
+            Err(
+                EntitlementError::BadSignature
+                | EntitlementError::UnknownKey
+                | EntitlementError::KeyWindow
+                | EntitlementError::KeyRevoked,
+            ) => Err(Refused::NotProven),
+            Err(
+                EntitlementError::Malformed
+                | EntitlementError::NotYetIssued
+                | EntitlementError::ForSomebodyElse,
+            ) => Err(no_entitlement()),
+        }
     }
 
     /// Whether the group has to hear of it. The registry's own code answers, with the rows of this server, and what it
@@ -239,13 +246,11 @@ fn refused(why: AccountRefusal) -> Result<Taken, Refused> {
             log::error!(target: "azlin::pay", "somebody brought an entitlement that a revoked payments key signed");
             Refused::NotProven
         }
-        // a smaller kind too: a business does not become a team by a payment, and its next version would say the same
-        AccountRefusal::WrongAccount
-        | AccountRefusal::IssuedInTheFuture
-        | AccountRefusal::KindGoesDown
-        | AccountRefusal::InvitationOver
-        // nor does another paper bring back an account that was erased
-        | AccountRefusal::Erased => no_entitlement(),
+        // These stay as they are however often the paper comes, so whoever brings it hears that it is no use.
+        AccountRefusal::Erased => return Ok(Taken::Never(WhyNever::Erased)),
+        AccountRefusal::KindGoesDown => return Ok(Taken::Never(WhyNever::SmallerKind)),
+        AccountRefusal::InvitationOver => return Ok(Taken::Never(WhyNever::Over)),
+        AccountRefusal::WrongAccount | AccountRefusal::IssuedInTheFuture => no_entitlement(),
         // they are the answers to other orders
         AccountRefusal::BadOperatorRow
         | AccountRefusal::GraceTooLong
@@ -290,6 +295,7 @@ pub(super) async fn entitlement_put<S: Store>(
             newest: EntitlementNumber::new(newest).ok_or(Refused::NotReadable)?,
         },
         Taken::AnotherWithThisNumber => EntitlementTaken::AnotherWithThisNumber,
+        Taken::Never(why) => EntitlementTaken::Never { why },
     };
     Reply::header(EntitlementPutAnswer { outcome })
 }

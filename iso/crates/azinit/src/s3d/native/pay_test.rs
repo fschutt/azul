@@ -317,7 +317,10 @@ async fn a_paper_that_changes_nothing_costs_the_group_nothing() {
             Ok(Taken::AnotherWithThisNumber),
         ),
         // a family does not become a person
-        (signed(&pay, plan(4, 1_000)), Err(no_entitlement())),
+        (
+            signed(&pay, plan(4, 1_000)),
+            Ok(Taken::Never(WhyNever::SmallerKind)),
+        ),
     ];
     for (body, said) in &changes_nothing {
         assert_eq!(group.put(body.clone()), *said);
@@ -417,7 +420,7 @@ fn an_invitation_ends_with_its_last_day() {
     let pay = key(1);
     let today = DayStart::of(TODAY);
     for (last_day, wanted) in [
-        (Some(today), Err(no_entitlement())),
+        (Some(today), Ok(Taken::Never(WhyNever::Over))),
         (today.plus_days(Span::days(1)), Ok(Taken::Now)),
     ] {
         for put in [Group::put, Group::put_unseen] {

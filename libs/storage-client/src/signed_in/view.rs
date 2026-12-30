@@ -144,6 +144,11 @@ impl AccountView for View<'_> {
         })
     }
 
+    /// People, no apps, who were owner or admin at the time of the entry.
+    fn admins(&self) -> Read<usize> {
+        Read::Known(self.then.admins(self.time))
+    }
+
     fn stamps_by(&self) -> StampsBy {
         StampsBy::Leader
     }

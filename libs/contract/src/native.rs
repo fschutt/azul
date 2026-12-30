@@ -153,6 +153,7 @@ verbs! {
     SpaceChainGet = 0x020b, "space_chain_get", Space;
     SpaceHistorySet = 0x020c, "space_history_set", Space;
     KeysAdd = 0x020d, "keys_add", Space;
+    SpaceList = 0x020e, "space_list", Space;
     LinkCreate = 0x0301, "link_create", Sharing;
     LinkUpdate = 0x0302, "link_update", Sharing;
     LinkRevoke = 0x0303, "link_revoke", Sharing;
@@ -208,6 +209,7 @@ impl Verb {
             | Verb::SpaceKeyGet
             | Verb::LogGet
             | Verb::SpaceChainGet
+            | Verb::SpaceList
             | Verb::LinkList
             | Verb::InboxList
             | Verb::TeamLogGet

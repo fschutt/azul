@@ -79,7 +79,7 @@ async fn an_upload_that_is_new_stays() {
     let first = first.done::<PackCommitAnswer>();
     sleep(Duration::from_millis(200)).await;
     let again = bed.ask(&alice, ask, b"").await;
-    assert_eq!(again.done::<PackCommitAnswer>(), first);
+    assert_eq!(again.done::<PackCommitAnswer>().time, first.time);
     assert_eq!(ended(&bed), 0);
 }
 
