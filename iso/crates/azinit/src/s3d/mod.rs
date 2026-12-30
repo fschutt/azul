@@ -2069,12 +2069,15 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
 struct NativeDoor {
     door: native::door::Door,
     verbs: native::verbs::Verbs<native::store::NodeStore>,
+    feed: Arc<feed::Feed>,
 }
 
 impl NativeDoor {
     /// Ends the connections, then gives up the uploads that nobody has committed. Raft has to run for that. What
     /// takes longer than `within` stays, and the metadata group ends it a week later.
     async fn close(self, within: Duration) {
+        // a device that watches would otherwise hold its connection open for days
+        self.feed.close();
         let all = async {
             // the questions that were taken get most of the time
             self.door.close(within.mul_f32(0.8)).await;
@@ -2112,12 +2115,15 @@ fn native_door(
         questions: &s3::limits::BUCKET_REQUESTS,
         rates: s3::limits::rates(),
     };
-    let store = native::store::NodeStore::new(Arc::clone(node), shares);
+    let copy = feed::source::NodeSource::new(node.sm.clone(), Arc::clone(&node.raft));
+    let feed = feed::Feed::new(Arc::new(copy), feed::Room::STANDARD);
+    tokio::spawn(Arc::clone(&feed).run());
+    let store = native::store::NodeStore::new(Arc::clone(node), shares, Arc::clone(&feed));
     let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
     let door = native::door::open(settings, tls, prover, verbs.clone())
         .map_err(|e| anyhow::anyhow!("the door for azlin/1: {e}"))?;
     tokio::spawn(verbs.clone().clear_away());
-    Ok(Some(NativeDoor { door, verbs }))
+    Ok(Some(NativeDoor { door, verbs, feed }))
 }
 
 /// How long a node that shuts down waits for the requests it is answering.
