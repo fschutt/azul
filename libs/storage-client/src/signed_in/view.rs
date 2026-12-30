@@ -2,15 +2,15 @@
 
 use azlin_keys::{DirectoryError, StrongKey};
 use azlin_known::{Read, Why};
-use azlin_policy::{clamp, Policy};
+use azlin_policy::Policy;
 use azlin_regbase::{Fits, PasskeyProof, Place};
 use azlin_seams::{
     AccountId, ChainSeq, DeviceDirectory, DeviceId, GroupId, Hash48, MemberId, MemberKind, Stamp,
     VerifyAt, VerifyKey,
 };
 use azlin_spaces::{
-    AccountView, Actor, GuestSays, HistoryDays, PersonSays, SignerFacts, SpaceKind, StampsBy,
-    TakenOut,
+    AccountView, Actor, GuestSays, HistoryDays, PersonSays, SignerFacts, SignerThen, SpaceKind,
+    StampsBy, TakenOut,
 };
 use azlin_teamlog::{Device, DeviceState, TeamState, Then};
 
@@ -33,11 +33,26 @@ impl<'a> View<'a> {
         signer: &DeviceId,
         time: Stamp,
     ) -> Option<View<'a>> {
+        let mut view = View::of_nobody(log, team, time)?;
+        // The strictest rules of the account and of all groups in which the signer was. Example: the company allows
+        // guests and the group "legal" does not. Somebody of "legal" lets no guest in, whatever other groups he is in.
+        if let Some(device) = team.device(signer) {
+            view.policy = view.then.policy_for(&device.member, time);
+        }
+        Some(view)
+    }
+
+    /// The same when no entry is asked about, but the end of a wait.
+    pub(super) fn of_nobody(
+        log: &'a TeamLog,
+        team: &'a TeamState,
+        time: Stamp,
+    ) -> Option<View<'a>> {
         Some(View {
             log,
             team,
             then: team.at_place(team.head()?.seq).ok()?,
-            policy: policy_for(team, signer, time),
+            policy: team.policy().clone(),
             time,
         })
     }
@@ -57,21 +72,6 @@ impl<'a> View<'a> {
             DeviceState::Revoked => Err(DirectoryError::Revoked),
         }
     }
-}
-
-/// The strictest rules of the account and of all groups in which the signer was. Example: the company allows guests and
-/// the group "legal" does not. Somebody of "legal" lets no guest in, whatever other groups he is in.
-fn policy_for(team: &TeamState, signer: &DeviceId, time: Stamp) -> Policy {
-    let groups = team
-        .device(signer)
-        .map(|device| team.effective_groups(&device.member, time));
-    groups
-        .into_iter()
-        .flatten()
-        .filter_map(|group| team.effective_policy_of(&group))
-        .fold(team.policy().clone(), |strictest, of_group| {
-            clamp(&strictest, &of_group)
-        })
 }
 
 impl DeviceDirectory for View<'_> {
@@ -164,6 +164,50 @@ impl AccountView for View<'_> {
         let losses = self.then.taken_out_after(place);
         let here = self.team.account();
         Read::Known(losses.map(|loss| TakenOut::new(loss, of, here)).collect())
+    }
+
+    /// Asked for a place that a restore took away. [`TeamLog`] says of none that it is one, for the notices of the
+    /// restores are not read yet.
+    fn last_common(&self, _of: AccountId, _place: &Place) -> Read<ChainSeq> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    fn taken_out_until(&self, place: ChainSeq, time: Stamp) -> Read<Vec<TakenOut>> {
+        let here = self.team.account();
+        let losses = self.team.taken_out_until(place, time);
+        let losses = losses.iter().map(|loss| TakenOut::new(loss, here, here));
+        Read::Known(losses.collect())
+    }
+
+    /// `time` lies before the entry that is checked, or it is now. So the entries from before it are all here.
+    fn signer_at(&self, device: DeviceId, time: Stamp) -> Read<SignerThen> {
+        let Some(place) = self.team.last_place_before(time) else {
+            return Read::NotThere;
+        };
+        let Ok(then) = self.team.at_place(place) else {
+            return Read::NotKnown(Why::NoAnswer);
+        };
+        let Some(stood) = then.device(&device) else {
+            return Read::NotThere;
+        };
+        let whose = stood.member;
+        let (Some(member), Some(row)) = (then.member_at(&whose, time), self.team.member(&whose))
+        else {
+            return Read::NotThere;
+        };
+        Read::Known(SignerThen {
+            facts: SignerFacts {
+                device,
+                member: whose,
+                account: self.team.account(),
+                member_kind: row.kind,
+                device_active: stood.state.is_active_at(time),
+                member_active: then.is_active(&whose, time),
+                account_role: member.role,
+            },
+            groups: then.groups_of(&whose, time),
+            external_sharing: then.policy_for(&whose, time).external_sharing,
+        })
     }
 
     fn member_kind(&self, member: MemberId) -> Read<MemberKind> {

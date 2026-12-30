@@ -108,16 +108,24 @@ pub enum SecondYes {
 
 /// What happens when `begun` has brought in a device that waits, and `by` says yes to the same device.
 ///
-/// Whoever lets a device in at once does so here too. Anybody else has to be faster and to stand higher. *Example:*
-/// Anna's paper brings in her laptop, in 48 hours. Two admins without a passkey say yes too, and that would be 24
-/// hours. But what nobody was seen behind, each device of hers can stop, also the phone that the thief has. So the
-/// order of the paper stays.
+/// The second yes has to come from somebody who stands higher, and the device has to be in sooner with it. Row 1
+/// without a passkey stands below everybody here, as it does for a `stop`. *Examples:*
+///
+/// - Anna's paper brings in her laptop, in 48 hours. Two admins without a passkey say yes too, and that would be 24
+///   hours. But what nobody was seen behind, each device of hers can stop, also the phone that the thief has.
+/// - The thief says yes himself, with the phone and its PIN, and the laptop would be in at once. Then it would be a
+///   laptop that the phone let in, and a second later the phone would throw it out.
 #[must_use]
 pub const fn second_yes(begun: Row, by: Row, passkey: Passkey) -> SecondYes {
-    match (new_device(by, passkey), begun, by) {
-        (Counts::AtOnce, _, _) => SecondYes::AtOnce,
-        (Counts::After(wait), Row::Contacts, Row::Paper) => SecondYes::Sooner(wait),
-        (Counts::After(_) | Counts::Never, _, _) => SecondYes::Refused,
+    match (begun, by, passkey) {
+        (_, Row::Above, Passkey::With) | (Row::Above | Row::OwnDevice, Row::OwnDevice, _) => {
+            SecondYes::AtOnce
+        }
+        (Row::Contacts, Row::Paper, _) => SecondYes::Sooner(PAPER),
+        (_, Row::Above, Passkey::Without)
+        | (Row::Above | Row::Paper | Row::OwnDevice, Row::Paper, _)
+        | (_, Row::Contacts, _)
+        | (Row::Paper | Row::Contacts, Row::OwnDevice, _) => SecondYes::Refused,
     }
 }
 

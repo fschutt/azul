@@ -1,61 +1,25 @@
 //! How a device of a person gets her key: it is sealed to the device, and the log says which key it has to be.
+//!
+//! Nobody asks who sealed it. The log names the key by its public half, so the key inside is the right one or it is
+//! not. Example: Anna's laptop sealed her key to her phone and was taken out a year later. The phone still opens it.
 
-use azlin_keys::{
-    member::KeyBundle,
-    strong::{person::open_on_device, StrongDirectory, StrongEnvelope, StrongError},
-    DirectoryError, VerifyAt,
+use azlin_keys::strong::{
+    person::{open_person_key, KeyWrap, PersonKey, WrapName},
+    KeyBundle, StrongEnvelope, StrongError,
 };
-use azlin_seams::{DeviceId, KeyId, MemberId, Stamp};
-use azlin_teamlog::{Counts, TeamState};
+use azlin_seams::{KeyId, MemberId, Stamp};
+use azlin_teamlog::TeamState;
 use azlin_wire::verbs::{KeyOf, WrapKind, WrappedKey};
-use azul_crypto::{policy::Policy, sig::VerifyKeys};
+use azul_crypto::{
+    kem::{KemPublic, KemSecret},
+    policy::Policy,
+};
 
 use super::{
     entry::NoEntry,
     own_keys::{NoKeys, OwnDevice},
-    person::{key_in, strong_of},
+    person::key_in,
 };
-
-/// The devices of the log, for the question who signed an envelope.
-///
-/// The keys come out of the log and never from a message, and each question names a place: a device that counted when it
-/// sealed the envelope may be out by now.
-#[derive(Clone, Copy)]
-pub struct SignersInLog<'a> {
-    pub log: &'a TeamState,
-    /// The clock of whoever asks. A device that waits for its time does not count before it.
-    pub now: Stamp,
-}
-
-impl StrongDirectory for SignersInLog<'_> {
-    fn verify_keys(&self, device: &DeviceId, at: VerifyAt) -> Result<VerifyKeys, DirectoryError> {
-        let place = match at {
-            VerifyAt::Now => self.log.head().ok_or(DirectoryError::Unknown)?.seq,
-            VerifyAt::ChainSeq(place) => place,
-            VerifyAt::Time(time) => self
-                .log
-                .last_place_before(time)
-                .ok_or(DirectoryError::NotYetActive)?,
-        };
-        let then = self
-            .log
-            .at_place(place)
-            .map_err(|_| DirectoryError::Unavailable)?;
-        let Some(found) = then.device(device) else {
-            return Err(match self.log.device(device) {
-                Some(_) => DirectoryError::NotYetActive,
-                None => DirectoryError::Unknown,
-            });
-        };
-        match found.counts(self.now) {
-            Counts::Yes => {}
-            Counts::NotBefore(_) => return Err(DirectoryError::NotYetActive),
-            Counts::No => return Err(DirectoryError::Revoked),
-        }
-        let keys = strong_of(found.keys).map_err(|_| DirectoryError::Unavailable)?;
-        Ok(keys.verify)
-    }
-}
 
 /// Why this device does not have the key of its person.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -74,10 +38,7 @@ pub enum NoPersonKey {
     NotYours(StrongError),
 }
 
-/// Takes the key of the person out of what `space_key_get` gave for `KeysOf::Owner`.
-///
-/// Whoever signed the envelope has to have counted at a place where he could make it: when the key was named, when this
-/// device came in, or now. That alone would not be enough. What decides is that the key inside is the one
+/// Takes the key of the person out of what `space_key_get` gave for `KeysOf::Owner`. The key inside has to be the one
 /// that the signed log names.
 ///
 /// # Errors
@@ -99,43 +60,51 @@ pub fn person_key(
     let public = strong
         .public()
         .map_err(|why| NoEntry::from(NoKeys::from(why)))?;
-    let to = KeyId::of_kem(&public.kem);
+    let of_devices = keys.iter().filter(|key| key.kind == WrapKind::MemberKey);
+    let me = (&public.kem, strong.kem_secret());
+    open_newest(of_devices, &member, &named, me, now)
+}
+
+/// Opens the newest key of a person with the pair of keys `me`, which is the one of a device or of a way back.
+pub(super) fn open_newest<'a>(
+    mut keys: impl Iterator<Item = &'a WrappedKey>,
+    member: &MemberId,
+    named: &PersonKey,
+    me: (&KemPublic, &KemSecret),
+    now: Stamp,
+) -> Result<KeyBundle, NoPersonKey> {
+    let (of, epoch) = (KeyOf::Member { member: *member }, named.epoch);
+    let to = KeyId::of_kem(me.0);
     let mine = keys
-        .iter()
-        .filter(|key| key.kind == WrapKind::MemberKey && of_member(key, &member))
-        .find(|key| key.recipient == to && key.epoch == named.epoch)
+        .find(|key| key.of == of && key.recipient == to && key.epoch == epoch)
         .ok_or(NoPersonKey::NotGiven)?;
     let policy = Policy::strongest().at(now.as_secs());
     let envelope = StrongEnvelope::from_bytes(&policy, mine.envelope.as_bytes())
         .map_err(NoPersonKey::NotYours)?;
-    let signers = SignersInLog { log, now };
-    let places = [
-        VerifyAt::ChainSeq(named.since),
-        VerifyAt::ChainSeq(device.log_seq),
-        VerifyAt::Now,
-    ];
-    first_that_answers(places, |at| {
-        open_on_device(&policy, &envelope, &strong, &member, &named, &signers, at)
-    })
+    let name = WrapName::Key { epoch, to };
+    let wrap = KeyWrap { name, envelope };
+    open_person_key(&policy, &wrap, member, named, me.1).map_err(NoPersonKey::NotYours)
 }
 
-/// Opens an envelope at the first of these places at which the device that signed it counted. Any other fault is one of
-/// the envelope and stays at every place.
-pub(super) fn first_that_answers<const N: usize>(
-    places: [VerifyAt; N],
-    open: impl Fn(VerifyAt) -> Result<KeyBundle, StrongError>,
-) -> Result<KeyBundle, NoPersonKey> {
-    let mut last = StrongError::Directory(DirectoryError::Unknown);
-    for place in places {
-        match open(place) {
-            Ok(key) => return Ok(key),
-            Err(StrongError::Directory(why)) => last = StrongError::Directory(why),
-            Err(why) => return Err(NoPersonKey::NotYours(why)),
-        }
-    }
-    Err(NoPersonKey::NotYours(last))
-}
-
-pub(super) fn of_member(key: &WrappedKey, member: &MemberId) -> bool {
-    key.of == KeyOf::Member { member: *member }
+/// The wrapped keys of one person or of one space out of an answer, as `azlin_keys` opens them. What is no envelope is
+/// left out, and then its key counts as not given.
+pub(crate) fn wraps_of(policy: &Policy, keys: &[WrappedKey], of: &KeyOf) -> Vec<KeyWrap> {
+    let read = |key: &WrappedKey| {
+        let (epoch, to) = (key.epoch, key.recipient);
+        let name = match key.kind {
+            WrapKind::MemberKey | WrapKind::Recovery | WrapKind::SpaceKey => {
+                WrapName::Key { epoch, to }
+            }
+            WrapKind::Older => WrapName::Older { epoch, to },
+            WrapKind::GroupKey | WrapKind::Escrow | WrapKind::Names | WrapKind::RequestAddress => {
+                return None
+            }
+        };
+        let envelope = StrongEnvelope::from_bytes(policy, key.envelope.as_bytes()).ok()?;
+        Some(KeyWrap { name, envelope })
+    };
+    keys.iter()
+        .filter(|key| key.of == *of)
+        .filter_map(read)
+        .collect()
 }

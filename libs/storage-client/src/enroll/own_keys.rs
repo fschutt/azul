@@ -4,8 +4,7 @@ use std::fmt;
 
 use azlin_enroll::join_code::JoinCode;
 use azlin_keys::{
-    member::{KeyBundle, KeyError},
-    strong::{sign_of, StrongError, StrongKeys},
+    strong::{sign_of, KeyBundle, KeyError, StrongError, StrongKeys},
     EntropyError,
 };
 use azlin_regbase::{BoundError, DocumentKey, HardwareKey, KeyFault, StrongColumns};

@@ -1,0 +1,442 @@
+//! The operator sets the files of a space back to those of a former head.
+//!
+//! Example: somebody overwrote all files of a space on Friday, and nobody there has a device any more that could write a new head. The operator
+//! signs a record, "the log of this space ends with the entry of Thursday", with the key that signs the map of the cluster. Every device asks for
+//! this record before it takes the older state.
+//!
+//! ```text
+//!  head 7 (Thursday)  head 8, 9 (Friday)  ->  head 10 = the value of head 7, made by the operator
+//!    what 7 needed and 9 did not   -> needed again, and what was deleted of it comes back
+//!    what only 8 and 9 needed      -> free
+//! ```
+//!
+//! No head is taken away: 8 and 9 stay in the history. Objects of the older state can be gone for good. Then only their number is told, and the
+//! operator says whether he wants the rest.
+
+use azlin_content::PackId;
+use azlin_regbase::{AccountId, Again, ObjectName, SpaceId};
+use azlin_seams::RestoreEpoch;
+use azlin_space_log::{EntryNumber, EntryRef};
+use azlin_wire::head::Header;
+use azlin_wire::ids::HeadNumber;
+use azlin_wire::limits::RESTORE_SIGNERS_MOST;
+use azlin_wire::values::{Amount, List, Switch};
+use azlin_wire::verbs as wire;
+use azlin_wire::verbs::Restoring;
+
+use super::heads::{head_is, head_row, locked_by_the_rule, put_head, NextHead};
+use super::objects::show;
+use super::refused::NoSync;
+use super::step::{Step, Stop, Thing, OTHER_ROW};
+use super::RestoreAsOf;
+use crate::error::{ApplyError, Invariant, StoreError};
+use crate::space_rows::{each_space_row, Droppable, Further, SpaceFact, SpacePart, SpaceRowKey};
+use crate::store::{Change, RegistryRead};
+use crate::sync_rows::{
+    each_sync_row, ByHead, GoOn, Gone, HeadPlace, HeadRow, HeadWriter, ObjectRow, ObjectSeen,
+    RestoreRow, SignedRow, SyncFact, SyncPart, SyncRow, SyncRowKey, CLUSTER,
+};
+
+pub(super) fn set_back<V: RegistryRead>(
+    step: &mut Step<'_, V>,
+    asked: &RestoreAsOf,
+) -> Result<wire::Restored, Stop> {
+    let number = asked.record.number;
+    let newest = newest(&step.rows)?.max(asked.newest);
+    if let Some(kept) = signed(&step.rows, number)? {
+        if !kept.says_the_same(&asked.record) {
+            return Err(NoSync::OtherRestore { newest }.into());
+        }
+        let again = sign(step, kept, asked)?;
+        return match asked.ask.what {
+            Restoring::SignAgain => Ok(wire::Restored::Signed { again }),
+            Restoring::SetBack { .. } => {
+                match restore_row(step, number)?.and_then(|row| row.head) {
+                    Some(at) => Ok(was_set_back(Again::Already, at)),
+                    // the record is about another space
+                    None => Err(NoSync::BadRestore.into()),
+                }
+            }
+        };
+    }
+    let (now, hash, from, without_the_gone) = match asked.ask.what {
+        Restoring::SignAgain => return Err(NoSync::NoSuchRestore.into()),
+        Restoring::SetBack {
+            now,
+            hash,
+            from,
+            without_the_gone,
+        } => (now, hash, from, without_the_gone),
+    };
+    if newest.get().checked_add(1) != Some(number.get()) {
+        return Err(NoSync::OtherRestore { newest }.into());
+    }
+    let sync = step.sync()?;
+    let is_newest = sync
+        .heads
+        .is_some_and(|kept| kept.newest.number == now && kept.newest.hash == hash);
+    if !is_newest {
+        return Err(NoSync::OtherHead(head_is(step, &sync)?).into());
+    }
+    let old = head_row(step, from)?.ok_or(NoSync::NoSuchHead)?;
+    let entry = EntryRef::from_head_value(&old.value).map_err(|_| NoSync::BadRestore)?;
+    let named = asked
+        .ask
+        .entry(&asked.record)
+        .map_err(|_| NoSync::BadRestore)?;
+    let same = entry.number().get() == named.number.get() && entry.hash() == named.hash;
+    if !(same && stands_in(step, &old, named.before)?) {
+        return Err(NoSync::BadRestore.into());
+    }
+
+    let then = objects_at(step, from)?;
+    if then.gone > 0 && without_the_gone == Switch::Off {
+        return Ok(wire::Restored::Missing {
+            count: Amount::of(then.gone),
+        });
+    }
+    let locked = locked_by_the_rule(step.space.new_objects, step.now);
+    let place = put_head(
+        step,
+        sync,
+        NextHead {
+            writer: HeadWriter::Operator,
+            restored: Some(from),
+            restores: number,
+            locked,
+            key_epoch: old.key_epoch,
+            value: old.value,
+        },
+    )?;
+    for thing in then.again {
+        needed_again(step, thing);
+    }
+    for row in then.free {
+        free(step, row, place);
+    }
+    forget_moves(step, entry.number())?;
+    keep(step, asked, place)?;
+    Ok(was_set_back(Again::Now, place))
+}
+
+const fn was_set_back(again: Again, at: HeadPlace) -> wire::Restored {
+    wire::Restored::SetBack {
+        again,
+        number: at.number,
+        hash: at.hash,
+        time: at.time,
+    }
+}
+
+/// Whether the entry of this head stands in the history of the restore that the record names. A head that a restore made has the entry of an
+/// older one, so the older one says it.
+fn stands_in<V: RegistryRead>(
+    step: &Step<'_, V>,
+    row: &HeadRow,
+    before: RestoreEpoch,
+) -> Result<bool, StoreError> {
+    let mut restores = row.restores;
+    let mut from = row.restored;
+    while let Some(older) = from {
+        // each one names a lower number, so this ends
+        let Some(older) = head_row(step, older)? else {
+            // It is no longer kept. The devices compare the number with the entry itself.
+            return Ok(true);
+        };
+        restores = older.restores;
+        from = older.restored;
+    }
+    Ok(restores == before)
+}
+
+/// What a former head means for the objects of the space.
+struct Then {
+    /// It needed these, and they are here.
+    again: Vec<Thing>,
+    /// It did not need these yet.
+    free: Vec<ObjectRow>,
+    /// It needed so many that nobody can bring back.
+    gone: u64,
+}
+
+/// Looks at every object of the space that a head ever named. It is the one order whose work grows with the space, and only the operator gives it.
+fn objects_at<V: RegistryRead>(step: &Step<'_, V>, from: HeadNumber) -> Result<Then, StoreError> {
+    let mut then = Then {
+        again: Vec::new(),
+        free: Vec::new(),
+        gone: 0,
+    };
+    let mut rows = Vec::new();
+    each_object_row(step, |row| rows.push(row))?;
+    for row in rows {
+        let needed = match row.by_head {
+            ByHead::Never => continue,
+            ByHead::Needs { since } if since > from => {
+                then.free.push(row);
+                continue;
+            }
+            ByHead::Needs { .. } => true,
+            ByHead::Freed { since, by, .. } => since <= from && from < by,
+        };
+        if !needed {
+            continue;
+        }
+        let thing = step.thing(&row.object.name)?;
+        match thing.filter(|thing| thing.fact.hash == row.object.hash) {
+            None => then.gone = then.gone.saturating_add(1),
+            // Somebody ordered to erase it. Setting the files back does not take that order back.
+            Some(thing) if matches!(thing.row.gone, Gone::Erasing { .. }) => {
+                then.gone = then.gone.saturating_add(1);
+            }
+            Some(thing) => then.again.push(thing),
+        }
+    }
+    Ok(then)
+}
+
+/// The rows of all objects of the space, in the order of their names.
+fn each_object_row<V: RegistryRead>(
+    step: &Step<'_, V>,
+    mut each: impl FnMut(ObjectRow),
+) -> Result<(), StoreError> {
+    let space = step.space.space;
+    let first = ObjectName::Pack {
+        id: PackId::from_bytes([0; 16]),
+    };
+    let from = SyncRowKey::Of(space, SyncPart::Object(first));
+    each_sync_row(&step.rows, &step.account.account, from, |row| {
+        let SyncFact::Object(of, row) = row.fact else {
+            return Ok(GoOn::Enough);
+        };
+        if of != space {
+            return Ok(GoOn::Enough);
+        }
+        each(row);
+        Ok::<GoOn, StoreError>(GoOn::Yes)
+    })
+}
+
+fn needed_again<V: RegistryRead>(step: &mut Step<'_, V>, thing: Thing) {
+    let since = match thing.row.by_head {
+        ByHead::Needs { since } | ByHead::Freed { since, .. } => since,
+        ByHead::Never => return,
+    };
+    let hidden = matches!(thing.fact.seen, ObjectSeen::Hidden { .. });
+    let row = ObjectRow {
+        by_head: ByHead::Needs { since },
+        ..thing.row
+    };
+    if hidden {
+        show(step, Thing { row, ..thing });
+    } else {
+        step.put_object(row);
+    }
+}
+
+fn free<V: RegistryRead>(step: &mut Step<'_, V>, row: ObjectRow, by: HeadPlace) {
+    if let ByHead::Needs { since } = row.by_head {
+        let by_head = ByHead::Freed {
+            since,
+            by: by.number,
+            time: by.time,
+        };
+        step.put_object(ObjectRow { by_head, ..row });
+    }
+}
+
+/// The entries behind the one that the files are set back to are no part of the log any more, and the next ones get their numbers again. If their
+/// rows stayed, no key could be made any more: a new key names an entry behind which no work is lost, and there would be none.
+fn forget_moves<V: RegistryRead>(
+    step: &mut Step<'_, V>,
+    last: EntryNumber,
+) -> Result<(), StoreError> {
+    let (account, space) = (step.account.account, step.space.space);
+    let Some(behind) = last.get().checked_add(1).and_then(EntryNumber::new) else {
+        return Ok(());
+    };
+    let mut forgotten = Vec::new();
+    let from = SpaceRowKey::Of(space, SpacePart::Moved(behind));
+    each_space_row(&step.rows, &account, from, |row| match row.fact {
+        SpaceFact::Moved(of, moved) if of == space => {
+            forgotten.push(Change::DropSpaceRow {
+                account,
+                space,
+                which: Droppable::Moved(moved.entry.number),
+            });
+            Ok(Further::Yes)
+        }
+        SpaceFact::Root(_)
+        | SpaceFact::Now(_)
+        | SpaceFact::Grant(..)
+        | SpaceFact::Key(..)
+        | SpaceFact::Took(..)
+        | SpaceFact::Moved(..) => Ok::<Further, StoreError>(Further::Enough),
+    })?;
+    step.change(&forgotten);
+    Ok(())
+}
+
+// ---- the record itself ----
+
+/// The number of the newest restore that this group has a record of.
+///
+/// # Errors
+///
+/// The row cannot be read. That is never "there was none".
+pub fn newest(rows: &(impl RegistryRead + ?Sized)) -> Result<RestoreEpoch, StoreError> {
+    let row = rows.sync_row(&CLUSTER, &SyncRowKey::Restores)?;
+    match row.map(|row| row.fact) {
+        None => Ok(RestoreEpoch::ZERO),
+        Some(SyncFact::Restores(newest)) => Ok(newest),
+        Some(_) => Err(OTHER_ROW),
+    }
+}
+
+/// The record of a restore with every signature that it has by now, and without the rows of any space.
+fn signed(
+    rows: &(impl RegistryRead + ?Sized),
+    number: RestoreEpoch,
+) -> Result<Option<wire::SignedRestore>, StoreError> {
+    let row = rows.sync_row(&CLUSTER, &SyncRowKey::Signed(number))?;
+    match row.map(|row| row.fact) {
+        None => Ok(None),
+        Some(SyncFact::Signed(row)) => read(&row.document).map(Some),
+        Some(_) => Err(OTHER_ROW),
+    }
+}
+
+fn read(document: &[u8]) -> Result<wire::SignedRestore, StoreError> {
+    wire::SignedRestore::decode(document)
+        .map_err(|_| StoreError::Corrupt("the record of a restore"))
+}
+
+fn restore_row<V: RegistryRead>(
+    step: &Step<'_, V>,
+    number: RestoreEpoch,
+) -> Result<Option<RestoreRow>, StoreError> {
+    row_of(&step.rows, &step.account.account, &step.space.space, number)
+}
+
+fn row_of(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+    number: RestoreEpoch,
+) -> Result<Option<RestoreRow>, StoreError> {
+    let key = SyncRowKey::Of(*space, SyncPart::Restore(number));
+    match rows.sync_row(account, &key)?.map(|row| row.fact) {
+        None => Ok(None),
+        Some(SyncFact::Restore(_, row)) => Ok(Some(row)),
+        Some(_) => Err(OTHER_ROW),
+    }
+}
+
+/// The record of a restore as a device of the space gets it: the rows about this space, and every signature that came since.
+///
+/// `None`: no restore with this number touched the space.
+///
+/// # Errors
+///
+/// The rows cannot be read.
+///
+/// Caller: `object_get` for a restore.
+pub fn document(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+    number: RestoreEpoch,
+) -> Result<Option<wire::SignedRestore>, StoreError> {
+    let Some(row) = row_of(rows, account, space, number)? else {
+        return Ok(None);
+    };
+    let of_the_space = read(&row.document)?;
+    let signed = signed(rows, number)?;
+    let signed = signed.ok_or(StoreError::Corrupt("a restore without its signatures"))?;
+    Ok(Some(wire::SignedRestore {
+        signed: signed.signed,
+        ..of_the_space
+    }))
+}
+
+/// Keeps the record of a new restore.
+fn keep<V: RegistryRead>(
+    step: &mut Step<'_, V>,
+    asked: &RestoreAsOf,
+    head: HeadPlace,
+) -> Result<(), Stop> {
+    let number = asked.record.number;
+    let row = RestoreRow {
+        number,
+        document: written(&asked.record)?,
+        head: Some(head),
+    };
+    step.put(SyncFact::Restore(step.space.space, row));
+    let alone = wire::SignedRestore {
+        shown: List::new(Vec::new()).ok_or(ApplyError::from(NOT_WRITTEN))?,
+        ..asked.record.clone()
+    };
+    let changes = begun(&alone)?;
+    step.change(&changes);
+    Ok(())
+}
+
+/// The rows of the whole cluster about a new restore: its number, and its record without the rows of any space. Whoever brings the whole storage
+/// back from a copy writes them too, and a [`RestoreRow`] for each space.
+fn begun(alone: &wire::SignedRestore) -> Result<[Change; 2], Stop> {
+    let of_the_cluster = |fact| {
+        Change::PutSyncRow(SyncRow {
+            account: CLUSTER,
+            fact,
+        })
+    };
+    Ok([
+        of_the_cluster(SyncFact::Restores(alone.number)),
+        of_the_cluster(SyncFact::Signed(SignedRow {
+            number: alone.number,
+            document: written(alone)?,
+        })),
+    ])
+}
+
+const NOT_WRITTEN: Invariant = Invariant::new("a_restore_that_was_read_cannot_be_written");
+
+fn written(record: &wire::SignedRestore) -> Result<Vec<u8>, ApplyError> {
+    record.encode().map_err(|_| NOT_WRITTEN.into())
+}
+
+/// Adds the signatures that the record does not have yet. When there is no room, those of keys that count no longer go.
+fn sign<V: RegistryRead>(
+    step: &mut Step<'_, V>,
+    kept: wire::SignedRestore,
+    asked: &RestoreAsOf,
+) -> Result<Again, Stop> {
+    let old = kept.signed.as_slice();
+    let news = asked.record.signed.as_slice().iter();
+    let news: Vec<wire::RestoreSigned> = news
+        .filter(|new| !old.iter().any(|old| old.key == new.key))
+        .cloned()
+        .collect();
+    if news.is_empty() {
+        return Ok(Again::Already);
+    }
+    let mut all: Vec<wire::RestoreSigned> = old.iter().cloned().chain(news).collect();
+    if all.len() > RESTORE_SIGNERS_MOST as usize {
+        all.retain(|one| asked.keys.contains(&one.key));
+    }
+    // More keys than that never sign the map at one time. The newest signatures are the last ones.
+    let too_many = all.len().saturating_sub(RESTORE_SIGNERS_MOST as usize);
+    all.drain(..too_many);
+    let record = wire::SignedRestore {
+        signed: List::new(all).ok_or(ApplyError::from(NOT_WRITTEN))?,
+        ..kept
+    };
+    let row = SignedRow {
+        number: record.number,
+        document: written(&record)?,
+    };
+    step.change(&[Change::PutSyncRow(SyncRow {
+        account: CLUSTER,
+        fact: SyncFact::Signed(row),
+    })]);
+    Ok(Again::Now)
+}

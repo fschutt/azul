@@ -802,6 +802,10 @@ pub struct NodeAdminStatus {
     /// REVIEW28 X-AR4-10). A node of an older release has none to show.
     #[serde(default)]
     pub shape: Vec<String>,
+    /// How it stands to the log of its metadata group. None: a node of an older release, or one that keeps no notes about entries. AzCtl
+    /// takes that as "no answer".
+    #[serde(default)]
+    pub meta_log: Option<MetaLog>,
 }
 
 /// `GET /admin/status` `heartbeat` (ARCH28 AR3-7, REVIEW28 X-AR3-D18): the node's report to the
@@ -1106,6 +1110,101 @@ pub struct StaleName {
     pub own: bool,
     /// What the tiers said last.
     pub error: String,
+}
+
+/// How the node stands to the log of its metadata group.
+///
+/// An entry that stops a node three times is left alone, and no later one is applied. The operator then has it passed over
+/// (`azctl meta skip`) or tried again (`azctl meta retry`). AzCtl reads this document of every node first: an entry that one node has
+/// applied is not passed over by the others.
+///
+/// Example: entry 50 stopped node 2, and the operator signed that it is passed over. Until node 2 comes to it, `skips` names entry 50.
+/// Afterwards `state` names it among those passed over, `stuck` is empty and `applied` goes on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct MetaLog {
+    /// The last entry that is in its meta.db.
+    pub applied: u64,
+    /// The entry that it leaves alone.
+    pub stuck: Option<LogEntryName>,
+    /// The entries that it passes over when it comes to them: the operator's signed word is on its disk.
+    pub skips: Vec<LogEntryName>,
+    /// What stands about the group in its meta.db. None: it could not be read. AzCtl takes that as "no answer", because an entry that was
+    /// passed over would else look like an applied one.
+    pub state: Option<GroupState>,
+    /// The writes that this node put into the log while it led the group.
+    pub writes: LogWrites,
+}
+
+/// The part of [`MetaLog`] that a node reads from its meta.db.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct GroupState {
+    /// The servers that are sent the log, with and without a vote. AzCtl asks every one of them, also one that the map does not name any more.
+    pub servers: Vec<u64>,
+    /// The entries that this node has passed over, the newest first.
+    pub passed_over: Vec<LogEntryName>,
+}
+
+/// One entry of the log of a metadata group. After a restore another entry can stand at the same number, so the hash belongs to its name.
+/// It is also the body of `POST /admin/meta/retry`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct LogEntryName {
+    pub index: u64,
+    /// `azlin_metasafety::EntryHash`: 96 hexadecimal digits.
+    pub entry: String,
+}
+
+/// How a node puts writes together into entries of the log, since it started.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct LogWrites {
+    /// The entries that it wrote.
+    pub batches: u64,
+    /// The requests in them.
+    pub requests: u64,
+    /// The most requests that waited at one moment.
+    pub max_queued: u32,
+    /// The most requests that went out within one second.
+    pub peak_per_second: u32,
+    /// How many requests waited how long. The first number counts those that did not wait, the second those that waited 1 ms, the third
+    /// 2 to 3 ms, the fourth 4 to 7 ms, and so on.
+    pub waits: Vec<u64>,
+}
+
+/// `POST /admin/meta/skip`: the operator's signed word that one entry is passed over (`azctl meta skip`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct MetaSkipRequest {
+    /// The text of `azlin_metasafety::SignedSkip::to_bytes`.
+    pub signed: String,
+}
+
+/// What a node did with the word of [`MetaSkipRequest`]. `state` names the variant on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub enum MetaSkipAnswer {
+    /// It is on the disk, and the node passes the entry over when it comes to it.
+    Waits,
+    /// The same word was there already.
+    WaitedAlready,
+    /// The node is past this entry. Whether it applied it or passed it over stands in its [`MetaLog`].
+    BehindUs { applied: u64 },
+}
+
+/// What a node did with the order to try an entry again. `state` names the variant on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub enum MetaRetryAnswer {
+    /// It tries the entry when its Raft core starts the next time, within half a minute.
+    TriesAgain,
+    /// The operator's word that the entry is passed over is there: the node does not try it.
+    SkipWaits,
+    /// It does not leave this entry alone.
+    NotStuck { applied: u64 },
 }
 
 /// `/admin/status` `store_v1`: placed storage.
@@ -2233,6 +2332,10 @@ routes! {
     OffsiteRestore = "POST" "/admin/offsite/restore";
     /// `POST /admin/snapshot`.
     Snapshot = "POST" "/admin/snapshot";
+    /// `POST /admin/meta/skip`: the operator signed that one entry of the metadata group is passed over ([`MetaSkipRequest`], [`MetaSkipAnswer`]).
+    MetaSkip = "POST" "/admin/meta/skip";
+    /// `POST /admin/meta/retry`: the node tries the entry again that it leaves alone ([`LogEntryName`], [`MetaRetryAnswer`]).
+    MetaRetry = "POST" "/admin/meta/retry";
     /// `POST /admin/fault`: the test hooks ([`FaultRequest`]); a node without them answers 404.
     Fault = "POST" "/admin/fault";
     /// `GET /admin/events`: the pending events, read and not taken.

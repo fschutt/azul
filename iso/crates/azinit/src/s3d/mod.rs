@@ -1893,7 +1893,10 @@ pub fn begin_local(args: &[String], which: LocalNodes) -> anyhow::Result<LocalNo
             Fault::environment(format!("UDP port {} of [native]: {e}", native.port))
         })?,
     };
-    let handed = Handed { native };
+    let handed = Handed {
+        native,
+        ..Handed::default()
+    };
     let settings = StoreSettings {
         data_dirs: a.data_dirs.clone(),
         ..StoreSettings::of(&cfg, &[])
@@ -2069,12 +2072,15 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
 struct NativeDoor {
     door: native::door::Door,
     verbs: native::verbs::Verbs<native::store::NodeStore>,
+    feed: Arc<feed::Feed>,
 }
 
 impl NativeDoor {
     /// Ends the connections, then gives up the uploads that nobody has committed. Raft has to run for that. What
     /// takes longer than `within` stays, and the metadata group ends it a week later.
     async fn close(self, within: Duration) {
+        // a device that watches would otherwise hold its connection open for days
+        self.feed.close();
         let all = async {
             // the questions that were taken get most of the time
             self.door.close(within.mul_f32(0.8)).await;
@@ -2112,12 +2118,15 @@ fn native_door(
         questions: &s3::limits::BUCKET_REQUESTS,
         rates: s3::limits::rates(),
     };
-    let store = native::store::NodeStore::new(Arc::clone(node), shares);
+    let copy = feed::source::NodeSource::new(node.sm.clone(), Arc::clone(&node.raft));
+    let feed = feed::Feed::new(Arc::new(copy), feed::Room::STANDARD);
+    tokio::spawn(Arc::clone(&feed).run());
+    let store = native::store::NodeStore::new(Arc::clone(node), shares, Arc::clone(&feed));
     let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
     let door = native::door::open(settings, tls, prover, verbs.clone())
         .map_err(|e| anyhow::anyhow!("the door for azlin/1: {e}"))?;
     tokio::spawn(verbs.clone().clear_away());
-    Ok(Some(NativeDoor { door, verbs }))
+    Ok(Some(NativeDoor { door, verbs, feed }))
 }
 
 /// How long a node that shuts down waits for the requests it is answering.
@@ -2464,6 +2473,17 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     .map_err(|e| meta::sm::open_error(&meta_dir, e))?;
     // every applied entry reaches the object cache, so a changed name gives its blocks back
     let sm = sm.with_cache(cache.clone()).with_pins(key_pins.clone());
+    // an entry that stopped this node three times is left alone, and one that the operator had passed over is not applied. A node that
+    // cannot read its notes about them does not start
+    let sm = raft::stops_door::guarded(sm, &meta_dir, &cfg.map.cluster, Some(&maps), &release)
+        .map_err(|e| {
+            crate::event!(
+                log::Level::Error,
+                "meta_corrupt",
+                "the notes about entries that stop this node: {e}; s3d does not start"
+            );
+            Fault::environment(format!("the notes about entries that stop this node: {e}"))
+        })?;
     let keys = keyholder::Keys::new(&cfg.seed, me, home.dir(), key_pins, maps, sm.clone());
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");

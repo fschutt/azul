@@ -22,8 +22,8 @@ use crate::{
     question::{Answer, Ask},
     values::{
         Amount, BytesLimit, Count, CountLimit, CredentialBytes, DevicesLimit, Envelope,
-        GuessesLeft, List, PasswordRecord, ReadBytes, ReadLength, Rows, SealedMessage, SealedTitle,
-        Seconds, Setting, Switch,
+        GuessesLeft, List, PasswordRecord, ReadBytes, ReadLength, Rows, SealedLinkKey,
+        SealedMessage, SealedRequestKey, SealedTitle, Seconds, Setting, Switch,
     },
     verbs::data::Rest,
 };
@@ -186,6 +186,20 @@ header! {
         /// What the server needs to check the password. A link without a password has none.
         2 must password: Setting<PasswordRecord>,
         3 must wraps: List<LinkWrap, 0, LINK_WRAPS_MOST>,
+        /// The key of the link for those who manage it. Without this it would stand only in the address, and nobody could copy the link again on another
+        /// computer, or read its title in the list. Whoever has the key of the space can read what the link shows, so he learns nothing more by it.
+        4 must own: SealedLinkKey,
+    }
+}
+
+header! {
+    /// The file request that belongs to a link. A visitor seals his files to its public key.
+    ///
+    /// The maker of the link seals this key with the key of the link, and the server only keeps it. The server has no key of a link, so it cannot put its
+    /// own key there and read what people send. The number of the request is open, because the server has to find the request.
+    LinkRequest {
+        1 must id: RequestId,
+        2 must key: SealedRequestKey,
     }
 }
 
@@ -202,7 +216,7 @@ header! {
         4 must manifest: ObjectName,
         5 must options: LinkOptions,
         /// The file request for what people send back, or for asking to be let in.
-        6 must request: Setting<RequestId>,
+        6 must request: Setting<LinkRequest>,
         /// The log for comments.
         7 must comments: Setting<LogName>,
     }
@@ -261,7 +275,7 @@ choice! {
         3 Repoint { manifest: ObjectName },
         /// Gives the link a new key, because fewer people may open it from now on. The body is [`LinkParts`]. The link gets the new id `to`, which the
         /// device draws, and its old address opens nothing from this moment on.
-        4 Rotate { to: PublicLinkId, kind: LinkKind, subfolders: Switch, audience: Audience, manifest: ObjectName, request: Setting<RequestId> },
+        4 Rotate { to: PublicLinkId, kind: LinkKind, subfolders: Switch, audience: Audience, manifest: ObjectName, request: Setting<LinkRequest> },
         5 Pause,
         6 Resume,
     }
@@ -301,7 +315,7 @@ choice! {
         19 Message { to: Setting<SealedMessage> },
         20 Slug { to: Setting<Slug> },
         /// A link that had no file request gets one.
-        21 Request { to: RequestId },
+        21 Request { to: LinkRequest },
         /// A link that had no log for comments gets one.
         22 Comments { to: LogName },
         /// Lets one more person in.
@@ -560,10 +574,12 @@ header! {
         8 must password: Switch,
         9 must state: LinkState,
         10 must used: LinkUse,
-        11 must request: Setting<RequestId>,
+        11 must request: Setting<LinkRequest>,
         12 must comments: Setting<LogName>,
         /// Whoever changes the link names this number.
         13 must changed: LinkRevision,
+        /// As [`LinkParts`] brought it. An open link ([`OpenLink`]) does not have this.
+        14 must own: SealedLinkKey,
     }
 }
 
@@ -632,7 +648,6 @@ words! {
 choice! {
     /// What a node says about a link. The cases are those of `azlin_links::resolve::ResolveRefusal`; a link that is not there is `not_found`. A
     /// stranger who may not open the link gets the same answer whether it works or not.
-    #[derive(Copy)]
     LinkOpened {
         /// The body is an [`OpenLink`].
         1 Open,
@@ -641,7 +656,7 @@ choice! {
         3 SignIn,
         4 NotForYou,
         /// The one who made it has to let him in. With a request the person can ask there.
-        5 AskFirst { request: Setting<RequestId> },
+        5 AskFirst { request: Setting<LinkRequest> },
         /// `link_login` comes first.
         6 Password,
         /// The one who made the link sees who opens it. The person has to be told.
@@ -700,7 +715,7 @@ header! {
         /// The key of the link, wrapped to the one who asks, for a link to named people.
         11 must key: Setting<Envelope>,
         /// Where he can put files, when the link takes some.
-        12 must request: Setting<RequestId>,
+        12 must request: Setting<LinkRequest>,
         /// Where he can write comments, when the link takes some.
         13 must comments: Setting<LogName>,
     }

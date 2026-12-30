@@ -570,6 +570,23 @@ pub enum SpaceRefusal {
     /// the account stop it.
     #[error("the signer may not stop this entry")]
     MayNotStop,
+    /// As many orders of this person wait already as may. Whoever signs with a passkey does not have to wait, and
+    /// a `stop` ends one of them.
+    #[error("the most orders of one person that may wait do so already")]
+    TooManyWait,
+    /// An entry has a later stamp than the signed head that covers it. The servers sign a head after its entries,
+    /// so this one wants a wait to be over that is not. That is an alarm, and nothing of this answer is taken.
+    #[error(
+        "the entry came at {} (seconds since 1970), and the head that covers it was signed at {}",
+        .entry.as_secs(),
+        .head.as_secs()
+    )]
+    AfterHead {
+        /// The leader's stamp of the entry.
+        entry: Stamp,
+        /// The time of the head.
+        head: Stamp,
+    },
 }
 
 impl From<ChainRefusal> for SpaceRefusal {
@@ -1204,7 +1221,8 @@ impl Ctx<'_> {
     }
 
     /// `log_end_add`: the key is a new key of this space, and no other entry names another end. Whether the
-    /// table of that key has the log already asks the node, which has the table.
+    /// table of that key has the log already is the question of the node, which has the table
+    /// ([`SpaceOp::LogEndAdd`]).
     fn log_end_add(
         &self,
         epoch: Epoch,
@@ -1340,6 +1358,9 @@ pub fn admit(
     )?;
     let person = person_for(state, account, &e.text.op)?;
     let counts_from = counts_from(person, account, (&actor, e), now)?;
+    if counts_from > now {
+        waits::has_room(state, &actor)?;
+    }
     record.authority = authority;
     Ok(Admitted::new(record, cosigners, counts_from, ends))
 }

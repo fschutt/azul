@@ -20,7 +20,8 @@ fn every_wish_comes_out_of_its_text_as_it_went_in() {
 
 #[test]
 fn a_text_that_says_nothing_known_is_no_wish() {
-    for text in ["deploy", "deploy\n", "remove\n/home/ada", "\n", "screen\n", "join\nhttps://example.org"] {
+    let others = ["join\nhttps://example.org", "join\nazlin://meet/abc-def-ghj", "join\nazlin://203.0.113.7:12611/abc~", "join\nazlin://join/"];
+    for text in ["deploy", "deploy\n", "remove\n/home/ada", "\n", "screen\n"].into_iter().chain(others) {
         assert_eq!(Wish::of_text(text), None, "{text:?}");
     }
 }

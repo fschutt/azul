@@ -19,7 +19,7 @@ pub struct SignedLie {
     pub came: Signed<TeamHead>,
 }
 
-/// Why an answer shows nothing. After every one of these the asker knows what he knew before, and "not known"
+/// Why an answer is not taken. After every one of these the asker knows what he knew before, and "not known"
 /// stays "not known": none of them says that somebody does not belong to the team.
 ///
 /// Implements planning/architecture.md section 5.12.
@@ -146,8 +146,8 @@ pub enum NoProof {
 pub enum WhoIsWrong {
     /// Nobody has to be. The answer was slow, or the node is behind. Ask again, also another node.
     AskAgain,
-    /// The answer cannot come from an honest storage. Tell the person, keep what came, take nothing more about
-    /// this account.
+    /// The answer cannot come from an honest storage. Tell the person, keep what came, and take no more answers
+    /// about this account.
     TheStorage,
 }
 

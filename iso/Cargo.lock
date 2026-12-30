@@ -1147,6 +1147,7 @@ dependencies = [
  "azlin-content",
  "azlin-contract",
  "azlin-creds",
+ "azlin-crypto",
  "azlin-keys",
  "azlin-known",
  "azlin-links",

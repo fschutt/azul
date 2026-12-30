@@ -1,16 +1,12 @@
-//! The strong lane: keys from the old seeds, the envelope of suite 3, the signature set, the
-//! refusals, the sizes, and the upgrade of an old envelope. The keys are made from fixed seeds and
-//! are throw-away test keys.
+//! The strong lane: keys from the seeds, the envelope of suite 3, the signature set, the refusals and
+//! the sizes. The keys are made from fixed seeds and are throw-away test keys.
 
-use super::space::{open_older_space_key, NamedSpaceKey};
+use super::check::Expected;
 use super::*;
 use crate::derive::CONTEXTS;
 use crate::envelope::Recipient;
-use crate::ids::{Epoch, MemberId, SpaceId};
-use crate::member::wrap_member_key_to_device;
+use crate::ids::{Epoch, MemberId};
 use crate::seam::{FailingEntropy, SeededEntropy};
-use crate::sign::MapDirectory;
-use crate::space::DedupChoice;
 use azul_crypto::kem::kem_keygen_from_seed;
 use azul_crypto::policy::PeerRule;
 use azul_crypto::registry::SUITE_HYBRID_768;
@@ -18,12 +14,8 @@ use azul_crypto::registry::SUITE_HYBRID_768;
 /// A fixed time for the peer rules: 2027-01-15.
 const NOW: u64 = 1_800_000_000;
 
-fn member() -> MemberId {
-    MemberId::from_bytes([7u8; 16])
-}
-
 fn ctx() -> Ctx {
-    Ctx::member_key(&member())
+    Ctx { of: Holds::Person(MemberId::from_bytes([7u8; 16])), epoch: Epoch::FIRST, key: KeyId::from_bytes([6u8; 32]) }
 }
 
 struct Party {
@@ -38,12 +30,12 @@ fn party(seed: u64, device: u8) -> Party {
     Party { bundle, keys, device: DeviceId::from_bytes([device; 16]) }
 }
 
-fn directory(parties: &[&Party]) -> MapStrongDirectory {
-    let mut dir = MapStrongDirectory::new();
-    for party in parties {
-        dir.insert_active(party.device, party.keys.public().expect("public keys").verify);
-    }
-    dir
+/// What a server does with an envelope from `from` to `to`, and then the reader.
+fn check_and_open(policy: &Policy, envelope: &StrongEnvelope, from: &Party, to: &Party) -> Result<Zeroizing<Vec<u8>>, StrongError> {
+    let to_id = KeyId::of_kem(&to.keys.public().expect("public keys").kem);
+    let signed_by = from.keys.public().expect("public keys").verify;
+    envelope.check(policy, &Expected { ctx: &ctx(), to: &to_id, signer: &from.device, keys: &signed_by })?;
+    unseal(policy, envelope, &ctx(), to.keys.kem_secret())
 }
 
 fn seal_to_party(from: &Party, to: &Party, plaintext: &[u8]) -> StrongEnvelope {
@@ -130,7 +122,7 @@ fn a_wrap_opens_with_the_recipient_and_the_sizes_are_the_ones_written_down() {
     // The set: header 24, count 2, Ed25519 record (2 + 2 + 16 + 4 + 64), ML-DSA-87 record (2 + 2 + 16 + 4 + 4,627).
     assert_eq!(envelope.signatures().to_bytes().len(), 4765);
     let bytes = envelope.to_bytes();
-    assert_eq!(bytes.len(), 4 + 1 + 16 + 2 + ctx().as_str().len() + 4 + 1765 + 4 + 4765);
+    assert_eq!(bytes.len(), 4 + 1 + 16 + 2 + ctx().to_string().len() + 4 + 1765 + 4 + 4765);
 
     let header = envelope.header().expect("a header");
     assert_eq!(header.suite, STRONG_SUITE);
@@ -138,8 +130,7 @@ fn a_wrap_opens_with_the_recipient_and_the_sizes_are_the_ones_written_down() {
     assert_eq!(envelope.signer(), &sender.device);
     assert_eq!(envelope.ctx(), &ctx());
 
-    let dir = directory(&[&sender]);
-    let opened = open(&Policy::strongest(), &envelope, &recipient.keys, &ctx(), &dir, VerifyAt::Now).expect("opens");
+    let opened = check_and_open(&Policy::strongest(), &envelope, &sender, &recipient).expect("opens");
     assert_eq!(opened.as_slice(), plaintext.as_slice());
 }
 
@@ -151,8 +142,7 @@ fn the_encoding_reads_back_and_still_opens() {
     let policy = Policy::strongest();
     let decoded = StrongEnvelope::from_bytes(&policy, &envelope.to_bytes()).expect("decodes");
     assert_eq!(decoded, envelope);
-    let dir = directory(&[&sender]);
-    let opened = open(&policy, &decoded, &recipient.keys, &ctx(), &dir, VerifyAt::Now).expect("opens");
+    let opened = check_and_open(&policy, &decoded, &sender, &recipient).expect("opens");
     assert_eq!(opened.as_slice(), b"a key".as_slice());
 }
 
@@ -183,7 +173,7 @@ fn a_hostile_length_is_refused_before_anything_is_allocated() {
     let recipient = party(2, 2);
     let mut bytes = seal_to_party(&sender, &recipient, b"a key").to_bytes();
     // The length of the sealed body sits after magic 4, version 1, signer 16, ctx length 2 and the context.
-    let at = 4 + 1 + 16 + 2 + ctx().as_str().len();
+    let at = 4 + 1 + 16 + 2 + ctx().to_string().len();
     for (offset, byte) in [0xffu8; 4].iter().enumerate() {
         if let Some(slot) = bytes.get_mut(at + offset) {
             *slot = *byte;
@@ -206,57 +196,40 @@ fn the_cap_of_the_policy_is_an_error_that_says_which_input() {
 }
 
 #[test]
-fn the_context_is_checked_before_the_directory_and_before_any_decryption() {
-    let sender = party(1, 1);
-    let recipient = party(2, 2);
-    let envelope = seal_to_party(&sender, &recipient, b"a key");
-    let other = Ctx::member_key(&MemberId::from_bytes([8u8; 16]));
-    // An empty directory would answer Unknown: the context check comes first.
-    let empty = MapStrongDirectory::new();
-    assert_eq!(
-        refusal(open(&Policy::strongest(), &envelope, &recipient.keys, &other, &empty, VerifyAt::Now)),
-        StrongError::CtxMismatch
-    );
-}
-
-#[test]
 fn another_recipient_does_not_open() {
     let sender = party(1, 1);
     let recipient = party(2, 2);
     let stranger = party(3, 3);
     let envelope = seal_to_party(&sender, &recipient, b"a key");
-    let dir = directory(&[&sender]);
     assert_eq!(
-        refusal(open(&Policy::strongest(), &envelope, &stranger.keys, &ctx(), &dir, VerifyAt::Now)),
+        refusal(unseal(&Policy::strongest(), &envelope, &ctx(), stranger.keys.kem_secret())),
         StrongError::Crypto(CryptoError::WrongKey)
     );
+    assert_eq!(refusal(check_and_open(&Policy::strongest(), &envelope, &sender, &stranger)), StrongError::OtherRecipient);
 }
 
 #[test]
-fn an_altered_body_fails_the_signature_before_it_is_decrypted() {
+fn an_altered_body_passes_no_server_and_opens_for_nobody() {
     let sender = party(1, 1);
     let recipient = party(2, 2);
     let mut envelope = seal_to_party(&sender, &recipient, b"a key");
     let last = envelope.sealed.len() - 1;
     flip(&mut envelope.sealed, last);
-    let dir = directory(&[&sender]);
-    assert_eq!(
-        refusal(open(&Policy::strongest(), &envelope, &recipient.keys, &ctx(), &dir, VerifyAt::Now)),
-        StrongError::Unverified(Reason::BadSignature)
-    );
+    assert_eq!(refusal(check_and_open(&Policy::strongest(), &envelope, &sender, &recipient)), StrongError::Unverified(Reason::BadSignature));
+    let opened = unseal(&Policy::strongest(), &envelope, &ctx(), recipient.keys.kem_secret());
+    assert!(matches!(refusal(opened), StrongError::Crypto(_)));
 }
 
 #[test]
 fn each_half_of_the_signature_set_is_needed() {
     let sender = party(1, 1);
     let recipient = party(2, 2);
-    let dir = directory(&[&sender]);
     for index in 0..2 {
         let mut envelope = seal_to_party(&sender, &recipient, b"a key");
         let record = envelope.sigs.records.get_mut(index).expect("a record");
         flip(&mut record.bytes, 3);
         assert_eq!(
-            refusal(open(&Policy::strongest(), &envelope, &recipient.keys, &ctx(), &dir, VerifyAt::Now)),
+            refusal(check_and_open(&Policy::strongest(), &envelope, &sender, &recipient)),
             StrongError::Unverified(Reason::BadSignature),
             "record {index}"
         );
@@ -265,7 +238,7 @@ fn each_half_of_the_signature_set_is_needed() {
     let mut envelope = seal_to_party(&sender, &recipient, b"a key");
     envelope.sigs.records.truncate(1);
     assert_eq!(
-        refusal(open(&Policy::strongest(), &envelope, &recipient.keys, &ctx(), &dir, VerifyAt::Now)),
+        refusal(check_and_open(&Policy::strongest(), &envelope, &sender, &recipient)),
         StrongError::Unverified(Reason::MissingComponent)
     );
 }
@@ -275,39 +248,13 @@ fn another_signer_is_no_signer_of_this_envelope() {
     let sender = party(1, 1);
     let recipient = party(2, 2);
     let other = party(4, 4);
-    let dir = directory(&[&sender, &other]);
     let mut envelope = seal_to_party(&sender, &recipient, b"a key");
     // The envelope says the other device signed: the signature is not over that signer, and the
     // other device's keys do not know the key ids of the records.
     envelope.signer = other.device;
-    let outcome = open(&Policy::strongest(), &envelope, &recipient.keys, &ctx(), &dir, VerifyAt::Now);
+    assert_eq!(refusal(check_and_open(&Policy::strongest(), &envelope, &sender, &recipient)), StrongError::OtherSigner);
+    let outcome = check_and_open(&Policy::strongest(), &envelope, &other, &recipient);
     assert!(matches!(outcome, Err(StrongError::Unverified(_))), "{outcome:?}");
-}
-
-#[test]
-fn an_unknown_a_revoked_and_an_unreachable_signer_are_refused_with_their_own_error() {
-    let sender = party(1, 1);
-    let recipient = party(2, 2);
-    let envelope = seal_to_party(&sender, &recipient, b"a key");
-    let policy = Policy::strongest();
-
-    let empty = MapStrongDirectory::new();
-    assert_eq!(
-        refusal(open(&policy, &envelope, &recipient.keys, &ctx(), &empty, VerifyAt::Now)),
-        StrongError::Directory(DirectoryError::Unknown)
-    );
-    let mut revoked = directory(&[&sender]);
-    revoked.revoke(&sender.device);
-    assert_eq!(
-        refusal(open(&policy, &envelope, &recipient.keys, &ctx(), &revoked, VerifyAt::Now)),
-        StrongError::Directory(DirectoryError::Revoked)
-    );
-    let mut down = directory(&[&sender]);
-    down.set_unavailable(true);
-    assert_eq!(
-        refusal(open(&policy, &envelope, &recipient.keys, &ctx(), &down, VerifyAt::Now)),
-        StrongError::Directory(DirectoryError::Unavailable)
-    );
 }
 
 #[test]
@@ -326,9 +273,8 @@ fn an_unknown_suite_is_an_error_even_when_the_signer_signed_it() {
     let mut rng = EntropyRng::new(&mut ent);
     envelope.sigs = sig::sign(&Policy::strongest(), &sender.keys.sign, STRONG_ENVELOPE_DOMAIN, &message, &mut rng).expect("signs");
 
-    let dir = directory(&[&sender]);
     assert_eq!(
-        refusal(open(&Policy::strongest(), &envelope, &recipient.keys, &ctx(), &dir, VerifyAt::Now)),
+        refusal(check_and_open(&Policy::strongest(), &envelope, &sender, &recipient)),
         StrongError::Crypto(CryptoError::UnknownSuite(0x7777))
     );
 }
@@ -360,69 +306,13 @@ fn a_weaker_recipient_needs_a_named_peer_with_an_active_rule() {
     let expired = wrap_for_peer(&later, "old-phone", &target, b"a key", &signer, &mut SeededEntropy::from_u64(1));
     assert!(matches!(expired, Err(StrongError::Crypto(CryptoError::Refused(_)))));
 
-    // The reader accepts suite 2 only when its policy says so. The signature is the strong one.
-    let recipient = StrongKeys { kem: weak_secret, sign: party(2, 2).keys.sign };
-    let dir = directory(&[&sender]);
+    // The reader accepts suite 2 only when its policy says so.
     assert!(matches!(
-        open(&Policy::strongest(), &envelope, &recipient, &ctx(), &dir, VerifyAt::Now),
+        unseal(&Policy::strongest(), &envelope, &ctx(), &weak_secret),
         Err(StrongError::Crypto(CryptoError::Refused(_)))
     ));
-    let opened = open(&Policy::strongest().reading_old(), &envelope, &recipient, &ctx(), &dir, VerifyAt::Now).expect("opens");
+    let opened = unseal(&Policy::strongest().reading_old(), &envelope, &ctx(), &weak_secret).expect("opens");
     assert_eq!(opened.as_slice(), b"a key".as_slice());
-}
-
-#[test]
-fn an_old_envelope_is_read_and_wrapped_strong_on_first_unlock() {
-    let me = party(1, 1);
-    let m = KeyBundle::generate(&mut SeededEntropy::from_u64(10)).expect("a member key");
-    // The old wrap: the member key wrapped to the device with the envelope of algorithm 1 or 2, as
-    // the programs wrote it until now.
-    let old = wrap_member_key_to_device(
-        &m,
-        &me.bundle.public(),
-        &member(),
-        &me.device,
-        &me.bundle.signer(),
-        &mut SeededEntropy::from_u64(11),
-    )
-    .expect("an old wrap");
-    let mut old_dir = MapDirectory::new();
-    old_dir.insert_active(me.device, me.bundle.public().verify_key());
-    let recipient_secret = me.bundle.recipient_secret();
-    let old_ctx = ctx();
-
-    let public = me.keys.public().expect("public");
-    let new_ctx = ctx();
-    let strong = upgrade(
-        &Policy::strongest(),
-        &ClassicSource { envelope: &old, me: &recipient_secret, ctx: &old_ctx, dir: &old_dir, at: VerifyAt::Now },
-        &Target { to: &public.kem, ctx: &new_ctx },
-        &Signer { device: &me.device, keys: &me.keys },
-        &mut SeededEntropy::from_u64(12),
-    )
-    .expect("an upgrade");
-    assert_eq!(strong.header().expect("a header").suite, STRONG_SUITE);
-
-    let dir = directory(&[&me]);
-    let opened = open(&Policy::strongest(), &strong, &me.keys, &new_ctx, &dir, VerifyAt::Now).expect("opens");
-    assert_eq!(opened.as_slice(), m.to_plaintext().expose().as_slice());
-
-    // The old envelope is not touched: it still opens as the old format.
-    let classic = crate::member::open_member_key(&old, &me.bundle, &member(), &m.public(), &old_dir, VerifyAt::Now).expect("the old wrap opens");
-    assert_eq!(classic.public(), m.public());
-
-    // An old envelope that does not open is an error of its own, not a strong wrap of nothing.
-    let stranger = party(3, 3);
-    let stranger_secret = stranger.bundle.recipient_secret();
-    let wrong = ClassicSource { envelope: &old, me: &stranger_secret, ctx: &old_ctx, dir: &old_dir, at: VerifyAt::Now };
-    let failed = upgrade(
-        &Policy::strongest(),
-        &wrong,
-        &Target { to: &public.kem, ctx: &new_ctx },
-        &Signer { device: &me.device, keys: &me.keys },
-        &mut SeededEntropy::from_u64(12),
-    );
-    assert!(matches!(failed, Err(StrongError::Classic(_))), "{failed:?}");
 }
 
 #[test]
@@ -495,73 +385,18 @@ fn the_contexts_of_the_strong_lane_are_none_of_the_registered_ones() {
     assert_ne!(KEM_SEED_CONTEXT, SIGN_SEED_CONTEXT);
 }
 
-// ---- the epoch chain ------------------------------------------------------------------------
-
-fn space() -> SpaceId {
-    SpaceId::from_bytes([9u8; 16])
-}
-
-/// The keys of epochs 1 to `count` of the test space.
-fn epochs(count: u32) -> Vec<SpaceKey> {
-    let mut ent = SeededEntropy::from_u64(40);
-    let mut keys: Vec<SpaceKey> = Vec::new();
-    let mut epoch = Epoch::FIRST;
-    for _ in 0..count {
-        let key = match keys.last() {
-            None => SpaceKey::generate(&space(), epoch, DedupChoice::Fresh, None, &mut ent),
-            Some(prev) => SpaceKey::generate(&space(), epoch, DedupChoice::Carry, Some(prev), &mut ent),
-        }
-        .expect("a space key");
-        keys.push(key);
-        epoch = epoch.next().expect("a next epoch");
-    }
-    keys
-}
-
-fn link(policy: &Policy, older: &SpaceKey, newer: &SpaceKey, writer: &Party) -> StrongEnvelope {
-    chain_wrap(
-        policy,
-        older,
-        newer,
-        &space(),
-        &Signer { device: &writer.device, keys: &writer.keys },
-        &mut SeededEntropy::from_u64(41),
-    )
-    .expect("a chain link")
-}
-
 #[test]
-fn a_chain_link_is_a_strong_envelope_and_opens_with_the_newer_key_only() {
-    let policy = Policy::strongest();
-    let writer = party(1, 1);
-    let keys = epochs(3);
-    let (first, second, third) = (&keys[0], &keys[1], &keys[2]);
-
-    let l1 = link(&policy, first, second, &writer);
-    assert_eq!(l1.header().expect("a header").suite, STRONG_SUITE);
-    assert_eq!(l1.ctx(), &Ctx::chain(&space(), first.epoch));
-    let named = NamedSpaceKey::of(first);
-    let opened = open_older_space_key(&policy, &l1, &named, second).expect("opens");
-    assert_eq!(opened.to_plaintext().expose(), first.to_plaintext().expose());
-
-    // Key 3 does not open it, and neither does key 1 itself: there is no way up.
-    for other in [third, first] {
-        let outcome = open_older_space_key(&policy, &l1, &named, other);
-        assert_eq!(outcome.err(), Some(StrongError::Key(KeyError::NotNextEpoch)));
-    }
-}
-
-#[test]
-fn a_pair_that_is_no_rotation_is_refused_before_anything_is_drawn() {
-    let policy = Policy::strongest();
-    let writer = party(1, 1);
-    let keys = epochs(3);
-    let signer = Signer { device: &writer.device, keys: &writer.keys };
-    // Backwards, a gap, and another space. The source has no bytes to give: nothing is drawn.
-    let backwards = chain_wrap(&policy, &keys[1], &keys[0], &space(), &signer, &mut FailingEntropy::after(0));
-    assert_eq!(backwards.err(), Some(StrongError::Key(KeyError::NotNextEpoch)));
-    let gap = chain_wrap(&policy, &keys[0], &keys[2], &space(), &signer, &mut FailingEntropy::after(0));
-    assert_eq!(gap.err(), Some(StrongError::Key(KeyError::NotNextEpoch)));
-    let elsewhere = chain_wrap(&policy, &keys[0], &keys[1], &SpaceId::from_bytes([1u8; 16]), &signer, &mut FailingEntropy::after(0));
-    assert_eq!(elsewhere.err(), Some(StrongError::Key(KeyError::WrongSpace)));
+fn a_public_key_that_is_none_is_named_and_no_envelope_is_made() {
+    // The stolen phone added a "tablet" whose key is no point of the curve.
+    let sender = party(1, 1);
+    let mut tablet = party(2, 2).keys.public().expect("public").kem;
+    flip(&mut tablet.bytes, 0);
+    let outcome = wrap(
+        &Policy::strongest(),
+        &Target { to: &tablet, ctx: &ctx() },
+        b"a key",
+        &Signer { device: &sender.device, keys: &sender.keys },
+        &mut SeededEntropy::from_u64(1),
+    );
+    assert_eq!(outcome, Err(StrongError::BadReceiver { to: KeyId::of_kem(&tablet) }));
 }
