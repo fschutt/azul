@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# build-community.sh VERSION CLI_VERSION OUT_DIR
+# build-community.sh OUT_DIR
 #
 # Builds the Community edition of Stalwart (AGPL-3.0, no enterprise code) for our store, on a Linux host of either processor without root, and puts
 # the project's own CLI files beside it. README.md says why the project's own server file may not be in the store.
+# It builds one version, the one that stands below. AzWorkspace installs the same one, and stalwart_approved_test.rs of azlin-workspace-core fails
+# when the two differ or when that version has a known hole.
 #   OUT_DIR/stalwart-server-ARCH-linux.tar.gz   stalwart, LICENSE, NOTICE (static musl; ARCH: x86_64, aarch64)
 #   OUT_DIR/stalwart-tool-ARCH-linux.tar.xz     the CLI of the project as it is, its attested hash checked against TOOL_SHA below
 #   OUT_DIR/stalwart-source.tar.xz              the source of the server build and of the CLI, the forks, and this script
@@ -11,27 +13,23 @@
 set -euo pipefail
 export LC_ALL=C.UTF-8 GIT_TERMINAL_PROMPT=0
 die() { printf 'build-community.sh: %s\n' "$*" >&2; exit 2; }
-[ $# -eq 3 ] || die "usage: build-community.sh VERSION CLI_VERSION OUT_DIR"
-VERSION="$1" CLI="$2"
+[ $# -eq 1 ] || die "usage: build-community.sh OUT_DIR"
 HOST="$(uname -m)"
 case "$(uname -s)-$HOST" in Linux-x86_64 | Linux-aarch64) ;; *) die "the build host must be Linux on x86_64 or aarch64" ;; esac
-[ ! -e "$3/built.txt" ] || die "$3 holds a build already: give a new folder"
+[ ! -e "$1/built.txt" ] || die "$1 holds a build already: give a new folder"
 
-# What is built, by commit: a tag can be moved.
-case "$VERSION" in v1.3.2) COMMIT=afc56f6ed00d7cf58a03fff6d44afeff26f24ce4 ;; *) die "no commit is pinned for $VERSION" ;; esac
-case "$CLI" in
-  v2.0.1) TOOL_COMMIT=d499065
-    TOOL_SHA_x86_64=c8d7a0525b1e4ecb15554e4abaac9cd4c675cb71e046f2b8884091ea958e3827
-    TOOL_SHA_aarch64=50ed6fb74fccd97d42d0c0c18921b9fc2b7ea87eb33f494d2a8263ac74d3d4f7 ;;
-  *) die "no hashes are pinned for the CLI $CLI" ;;
-esac
+# What is built, each with the whole commit of its tag: a tag can be moved.
+VERSION=v1.4.0 COMMIT=8bfeff87acb50e58a4a101fc65802dee424736d6
+CLI=v2.0.1 TOOL_COMMIT=d499065a1e71bbfcddca0dc73a4ccda5aa0e9916
+TOOL_SHA_x86_64=c8d7a0525b1e4ecb15554e4abaac9cd4c675cb71e046f2b8884091ea958e3827
+TOOL_SHA_aarch64=50ed6fb74fccd97d42d0c0c18921b9fc2b7ea87eb33f494d2a8263ac74d3d4f7
 # the project's own list of features (Dockerfile.build) without `enterprise`
 FEATURES="sqlite postgres mysql rocks foundationdb s3 redis keep azure nats exchange"
 ZIG=0.17.0 ZIG_SHA=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
 [ "$HOST" = x86_64 ] || ZIG_SHA=9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8
 ZIGBUILD=0.24.1 ZIGBUILD_SHA=3b86eef6428a2c4554e1ecdb8b193a698732f242bb15a245bf12c7935914802a
 
-mkdir -p "$3"; OUT="$(cd "$3" && pwd)"
+mkdir -p "$1"; OUT="$(cd "$1" && pwd)"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK="${WORK:-$HOME/warm/stalwart-release}"; JOBS="${JOBS:-4}"
 mkdir -p "$WORK/tools"
@@ -61,7 +59,7 @@ fi
 fetch() { # DIR URL COMMIT TAG
   [ -d "$1/.git" ] || git init -q "$1"
   git -C "$1" fetch -q --depth 1 "$2" "refs/tags/$4" < /dev/null
-  case "$(git -C "$1" rev-parse 'FETCH_HEAD^{commit}')" in "$3"*) ;; *) die "$4 of $2 is not the pinned commit $3" ;; esac
+  [ "$(git -C "$1" rev-parse 'FETCH_HEAD^{commit}')" = "$3" ] || die "$4 of $2 is not the pinned commit $3"
   git -C "$1" checkout -q -f --detach 'FETCH_HEAD^{commit}' && git -C "$1" clean -q -ffdx
 }
 SRC="$WORK/stalwart-$VERSION-community" TOOL="$WORK/stalwart-cli-$CLI"

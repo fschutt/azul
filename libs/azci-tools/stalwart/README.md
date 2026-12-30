@@ -6,13 +6,13 @@ names it (`libs/workspace-core/src/stalwart_approved.rs` says what is in the lis
 
 ## What the licences allow
 
-Read on 2026-12-21 in the source of Stalwart 1.3.2 and Stalwart CLI 2.0.1. This is a reading by an engineer, not by a lawyer.
+Read on 2026-12-30 in the source of Stalwart 1.4.0 and Stalwart CLI 2.0.1. A new version in `build-community.sh` needs a new reading. This is a reading by an engineer, not by a lawyer.
 
 | File | Licence of what is in it | May it be in our store? |
 |---|---|---|
-| Stalwart, the project's own release file | Built with the feature `enterprise`: 77 source files and 2506 marked parts of 182 more are only under the Stalwart Enterprise License (SELv3). Section 3.3 forbids to redistribute it, 5.4 says it is not open source. | No, not without a written permission of Stalwart Labs S.L. |
+| Stalwart, the project's own release file | Built with the feature `enterprise`: 81 source files and 2509 marked parts of 200 more are only under the Stalwart Enterprise License (SELv3). Section 3.3 forbids to redistribute it, 5.4 says it is not open source, and 5.7 leaves only the parts that are also under an open licence free. | No, not without a written permission of Stalwart Labs S.L. |
 | Stalwart, built by us without the enterprise code | AGPL-3.0-only (the files are "AGPL-3.0-only OR LicenseRef-SEL"; the Exchange parts are AGPL-3.0-only) | Yes, with the duties below |
-| Stalwart CLI, the project's own release file | Every source file is "AGPL-3.0-only OR LicenseRef-SEL", none is SEL only | Yes, with the duties below |
+| Stalwart CLI, the project's own release file | The package and 168 of its 169 source files say "AGPL-3.0-only OR LicenseRef-SEL"; one file has no licence line of its own, none is SEL only | Yes, with the duties below |
 
 Installing the project's own file from the project's own address on the customer's server is not redistribution by us: the server downloads it
 there. So the list names the project's address first and our copy second. The two builds of the server have different hashes.
@@ -32,11 +32,14 @@ Section 13 (source for people who use the program over a network) is met by the 
 ## Making a release
 
 ```text
-build-community.sh v1.3.2 v2.0.1 OUT      on a Linux x86_64 build host: both CPUs, the source archive, built.txt
-make-list.sh OUT SERIAL                    the list, not signed; it prints what is left to do
+build-community.sh OUT         on a Linux build host: both CPUs, the source archive, built.txt
+make-list.sh OUT SERIAL        the list, not signed; it prints what is left to do
 ```
 
 The key, the signature, the upload and the Worker are the release manager's.
+
+The version stands at the top of `build-community.sh`, and it is the one AzWorkspace installs (`DEFAULT_STALWART`). A test of azlin-workspace-core
+(`stalwart_approved_test.rs`) compares the script, this page and the app, and refuses a version with a known hole.
 
 The app asks for the list before it installs a mail server, again and again while it has one, and on the Versions page. The build of AzWorkspace
 needs `AZPROXY_RELEASE_PUBLIC_KEY`, as `libs/azproxy/build-release.sh` sets it: without it the app asks for no list and stays on the version it

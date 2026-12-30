@@ -1,4 +1,5 @@
 use super::*;
+use crate::stalwart_plan::{DEFAULT_CLI, DEFAULT_STALWART};
 
 const NOW: i64 = 1_797_900_000;
 
@@ -94,4 +95,44 @@ fn the_list_the_release_script_writes_is_read() {
         let tool = stalwart_files::find(&read.files, Program::Tool, &read.release.cli, triple).unwrap();
         assert_eq!(tool.addresses.len(), 2);
     }
+}
+
+static BUILD: &str = include_str!("../../azci-tools/stalwart/build-community.sh");
+static BUILD_README: &str = include_str!("../../azci-tools/stalwart/README.md");
+static THIS_MODULE: &str = include_str!("stalwart_approved.rs");
+
+/// The value that `script` gives to the variable `name`. It has to be there once: two values would be two versions.
+fn given_to<'a>(script: &'a str, name: &str) -> &'a str {
+    let lines = script.lines().filter(|line| !line.trim_start().starts_with('#'));
+    let found: Vec<&str> = lines.flat_map(str::split_whitespace).filter_map(|word| word.strip_prefix(name)?.strip_prefix('=')).collect();
+    assert_eq!(found.len(), 1, "{name} has {} values: {found:?}", found.len());
+    found[0]
+}
+
+/// The word after `name` in the example list at the top of `stalwart_approved.rs`.
+fn in_the_example<'a>(module: &'a str, name: &str) -> Vec<&'a str> {
+    module.lines().filter_map(|line| line.strip_prefix("//! ")?.strip_prefix(name)?.strip_prefix(' ')).filter(|rest| !rest.contains(' ')).collect()
+}
+
+/// Our own build of the mail server is never another version than the one the app installs, and never one with a known hole.
+#[test]
+fn our_own_build_is_the_version_the_app_installs_and_has_no_known_hole() {
+    let app = Approved::default();
+    let (server, tool) = (app.release.stalwart.as_str(), app.release.cli.as_str());
+    assert_eq!((server, tool), (DEFAULT_STALWART, DEFAULT_CLI));
+
+    assert_eq!((given_to(BUILD, "VERSION"), given_to(BUILD, "CLI")), (server, tool), "build-community.sh builds another version than the app installs");
+    for name in ["COMMIT", "TOOL_COMMIT"] {
+        let commit = given_to(BUILD, name);
+        assert!(commit.len() == 40 && commit.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{name} is not a whole commit: {commit}");
+    }
+    for (name, triple) in [("TOOL_SHA_x86_64", "x86_64-unknown-linux-musl"), ("TOOL_SHA_aarch64", "aarch64-unknown-linux-musl")] {
+        assert_eq!(given_to(BUILD, name), stalwart_files::find(&app.files, Program::Tool, tool, triple).unwrap().sha256, "{name}");
+    }
+    let read = format!("in the source of Stalwart {} and Stalwart CLI {}.", server.trim_start_matches('v'), tool.trim_start_matches('v'));
+    assert!(BUILD_README.contains(&read), "the licences in README.md were read in another version; expected: {read}");
+    assert_eq!((in_the_example(THIS_MODULE, "version"), in_the_example(THIS_MODULE, "tool")), (vec![server], vec![tool]));
+
+    let version = parse_version(given_to(BUILD, "VERSION")).unwrap();
+    assert_eq!(stalwart_holes::of(&app.holes, version), Vec::<&Hole>::new(), "our own build would have a known hole");
 }

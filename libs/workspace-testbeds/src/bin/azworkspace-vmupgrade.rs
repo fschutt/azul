@@ -2,9 +2,11 @@
 //!
 //! ```text
 //! azworkspace-vmupgrade USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
-//!                                 [--mailbox test] [--from v1.1.1] [--to v1.3.2] [--firewall none|ufw]
+//!                                 [--mailbox test] [--from v1.1.1] [--to VERSION] [--firewall none|ufw]
 //!                                 [--fresh] [--accept-host-key]
 //! ```
+//!
+//! Without `--to` it is the version the app installs.
 //!
 //! It installs the OLD release (`--from`) with the app's own install code, makes a mailbox, sends
 //! one mail to it, and then runs the upgrade of the app four times:
@@ -47,7 +49,7 @@ use azworkspace_core::{
 
 const HELP: &str = "usage:
   azworkspace-vmupgrade USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
-                                  [--mailbox test] [--from v1.1.1] [--to v1.3.2] [--firewall none|ufw]
+                                  [--mailbox test] [--from v1.1.1] [--to VERSION] [--firewall none|ufw]
                                   [--fresh] [--accept-host-key]";
 
 struct Options {

@@ -9,14 +9,14 @@
 //! ```text
 //! azlin-mail-server 1
 //! program stalwart
-//! serial 2026122101
-//! issued 1797890000
-//! version v1.3.2
+//! serial 2026123001
+//! issued 1798667600
+//! version v1.4.0
 //! tool v2.0.1
 //! file server x86_64-unknown-linux-musl <sha256> <size> <https address> [<https address>...]
 //! file tool x86_64-unknown-linux-musl <sha256> <size> <https address>
 //! source <sha256> <size> <https address>
-//! hole GHSA-qx64-f4gw-9jmj high - 1.3.2
+//! hole GHSA-v5rf-93jj-pxw5 high - 1.4.0
 //! ```
 //!
 //! More than one `file server` line for one CPU are builds of the same version with different bytes (the project's own, then ours):
@@ -66,7 +66,7 @@ fn bad(line: usize) -> Words {
     Words::new("azworkspace-upgrade-list-bad").arg("line", line)
 }
 
-/// `1.3.2`, three numbers and nothing else.
+/// `1.4.0`, three numbers and nothing else.
 fn version_of(text: &str) -> Option<Version> {
     valid_version(&format!("v{text}")).then(|| parse_version(text)).flatten()
 }
