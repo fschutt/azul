@@ -370,7 +370,7 @@ servers share. Every other backup stays. A container that loses its state folder
 the means to tell its own backups: it goes on in the older set, keeps every backup, and says in each run \
 what to add. azdrive backup status shows such a set. When azdrive finds damage in \
 a sqlite file, the \
-copy is stored, every older backup is kept, and the command ends with code 1.",
+copy is stored, every older backup is kept, and the command ends with code 1. When the check of the copy leaves it open whether the database is whole, for example because the program of the database has a newer SQLite, the backup counts like any other, with a warning, and the newest backup that azdrive could check stays as well.",
         flags: backup_flags![
             FlagSpec {
                 long: "host",
@@ -515,7 +515,7 @@ of backups are shown. The names of the sets: azdrive backup status.",
         summary: "remove old backups of a set by the keep rules",
         usage: "backup prune <set> [--keep-daily N ...] [--all-servers] [--dry-run] [--folder DIR]",
         details: "Keeps the newest backups by the rules and removes the rest. At least one --keep \
-rule is needed. The newest backup always stays. Only objects that are named like a backup and start \
+rule is needed. The newest backup always stays, and so does the newest one that azdrive could check. Only objects that are named like a backup and start \
 with the backup magic are removed. A file that somebody else put in the folder stays.\n\n\
 The rules hold for the backups that this server made. With --all-servers they hold for every backup of \
 the set, for those of each server and of each kind by itself: use it on the owner's computer, for \
@@ -588,7 +588,7 @@ With --restore-test the backup really goes back, into a scratch copy that is cou
 postgres, mysql, mariadb and mongodb into a new database azdrive_test_<time> on the server of --host \
 and --user, for sqlite into a file, for redis into a server of its own on a socket, for a folder into \
 a folder. The files and the redis server are in the state folder of this computer. Every table is read \
-to its end. A backup that goes back empty is a failure too (code 65).\n\n\
+to its end. A backup that goes back empty is a failure too (code 65). When the check of a restored sqlite file leaves it open whether the file is whole, for example because its program brings a collation of its own, the test says so. It ends with code 0 when the rows can be counted, and the file can be damaged all the same.\n\n\
 The SQL of a backup runs with the rights of the database user, so the test wants a user that reaches scratch databases only, and refuses \
 one that reaches more: for postgres CREATE ROLE tester LOGIN CREATEDB, for mysql and mariadb GRANT ALL ON `azdrive\\_test\\_%`.* TO tester. \
 --trust-backup lifts this. Events, views, foreign keys into other databases and statements for the whole server (its replication, \
@@ -667,7 +667,7 @@ Opening needs the secret key, so run it on the computer that holds it.",
         usage: "restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--overwrite-confirm NAME] [--with-access-to-other-databases]",
         details: "Opens the backup with the owner's secret key and gives it to the restore tool of the \
 engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb. azdrive runs an SQL dump of sqlite itself, statement by statement, in the new file alone. A dump of sqlite has a limit on the size of the database and on the time (--max-size, --max-minutes), and a tenth of the free disk stays free: past that the restore stops with exit 10 and the half file is removed. A \
-sqlite file and a redis dump.rdb are written as files. A sqlite file is checked before it gets its name: a damaged one is left as NAME.TIME.damaged, a file that was there stays, and the command stops with exit 65. When the check leaves it open whether the file is whole, the file takes the name if that is free. If a file is there, the restored one is left as NAME.TIME.unchecked, with exit 65 as well. <backup> is an object name ending in .azb, or \
+sqlite file and a redis dump.rdb are written as files. A sqlite file is checked before it gets its name: a damaged one is left as NAME.TIME.damaged, a file that was there stays, and the command stops with exit 65. When the check leaves it open whether the file is whole, the file takes the name if that is free. If a file is there, the restored one is left as NAME.TIME.unchecked, with exit 65 as well. When such a name is taken, the file gets a number behind it. <backup> is an object name ending in .azb, or \
 a set name for its newest backup. When the newest one is a copy of a damaged database, or was made with its --pre and --post left out, the command stops \
 with exit 65 and names it and the last good one: give the name of the one to take.\n\n\
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that \
