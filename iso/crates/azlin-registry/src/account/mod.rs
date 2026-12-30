@@ -22,7 +22,7 @@
 //! # The model in one paragraph
 //!
 //! An account's stored state follows its FACTS: the paid period (`period_until`: writable for 14 days
-//! after it, read-only for 90 more, locked on day 104), a ban (`ban_until`: reads until the day, then
+//! after it, then read-only until somebody pays), a ban (`ban_until`: reads until the day, then
 //! locked), the operator's hold, an archive mark and a deletion's cool-off. [`derive_state`] says what
 //! the state is at the leader's stamp; every write of an account row stores it ([`settle`]) and the
 //! tick brings the accounts whose next step is due up to date, so the credential checks of S9b and S9g
@@ -67,8 +67,8 @@ pub use keyrev::{
     KeyRevocationOutcome, KeyRevocationReply, KeyRevocationVerifier, RevokedKind,
 };
 pub use lifecycle::{
-    derive_state, settle, sweep_accounts, AccountSweep, Derived, Detail, LOCK_AFTER, PURGE_DUE_MAX,
-    READ_ONLY_SPAN, WRITABLE_GRACE,
+    derive_state, settle, sweep_accounts, AccountSweep, Derived, Detail, PURGE_DUE_MAX,
+    WRITABLE_GRACE,
 };
 pub use notices::{notices, Notice, NoticeKind, ENDS_SOON};
 pub use operator::{

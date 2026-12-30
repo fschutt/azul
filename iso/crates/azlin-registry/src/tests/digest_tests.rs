@@ -328,7 +328,7 @@ fn s9a_09_account_digest_is_isolated() {
     edited.seed(&[Change::AppendLog(LogLine {
         account: b,
         at: DayStart::of(UnixTime::from_secs(1_800_000_000)),
-        action: LogAction::Locked,
+        action: LogAction::BanLocked,
         by: None,
         detail: SmallText::empty(),
     })]);

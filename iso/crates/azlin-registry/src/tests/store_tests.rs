@@ -649,7 +649,7 @@ fn s9a_05_overlay_sees_its_writes_and_leaves_the_base_alone() {
     changes.push(Change::AppendLog(LogLine {
         account: new_account,
         at: day(1),
-        action: LogAction::Locked,
+        action: LogAction::BanLocked,
         by: None,
         detail: azlin_regbase::SmallText::empty(),
     }));

@@ -1,15 +1,16 @@
 # row: W1S9D-o-archive-mark-from-anywhere
-# why: an archive mark on an account that is not locked (S9D-14)
+# why: an archive mark on an account that somebody pays for (S9D-14)
 # killers: azlin-registry:s9d_14_archive_marks
+#   azlin-registry:a_refused_row_does_not_come_back_a_year_later
 diff --git a/iso/crates/azlin-registry/src/account/operator.rs b/iso/crates/azlin-registry/src/account/operator.rs
 --- a/iso/crates/azlin-registry/src/account/operator.rs
 +++ b/iso/crates/azlin-registry/src/account/operator.rs
-@@ -230,7 +230,7 @@
-     if row.state == AccountState::Archived {
+@@ -302,7 +302,7 @@
          return Ok(None);
      }
--    if derive_state(row, now).state != AccountState::Locked {
-+    if false && derive_state(row, now).state != AccountState::Locked {
-         return Err(AccountRefusal::NotLocked);
+     let is = derive_state(row, now);
+-    if is.state != AccountState::Locked && !is.holds.contains(ReadOnlyWhy::Unpaid) {
++    if false && is.state != AccountState::Locked && !is.holds.contains(ReadOnlyWhy::Unpaid) {
+         return Err(AccountRefusal::StillPaid);
      }
      let mut edited = row.clone();
