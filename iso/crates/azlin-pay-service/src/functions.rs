@@ -100,6 +100,9 @@ pub enum Function {
 }
 
 /// The books: the databases, the seal of their rows, and the root key that vouches for the prices.
+///
+/// Each token has to write, also the one of a function that seems only to read: `offers` keeps the highest number of the prices that
+/// it has seen, so that nobody shows it older ones later, and `order` ends a letter with cash that did not come within 60 days.
 const BOOKS: [&str; 9] = [
     "BASE_URL",
     "BOOKS_TOKEN",
