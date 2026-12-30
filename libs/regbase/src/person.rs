@@ -6,6 +6,8 @@ use core::fmt;
 use azlin_cbor::Value;
 use azlin_keys::{DeviceId, MemberId};
 
+pub use azlin_keys::Way;
+
 use crate::{
     document::SignatureSet,
     error::BoundError,
@@ -112,15 +114,6 @@ impl Written for PasskeyProof {
             signature: Written::from_value(signature)?,
         })
     }
-}
-
-/// A way back in for somebody who has lost all devices.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Way {
-    /// The code on the paper.
-    Code,
-    /// The people whom the member has named.
-    Contacts,
 }
 
 impl Written for Way {

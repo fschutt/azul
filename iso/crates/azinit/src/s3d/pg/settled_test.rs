@@ -18,7 +18,7 @@ use super::PassReport;
 use crate::s3d::upgrade::placed_gate;
 
 /// Later than any shard the tests write, so none counts as young.
-const NOW: i64 = 4_000_000_000;
+pub(super) const NOW: i64 = 4_000_000_000;
 
 /// What the server's own gate says about going down now. It is not the only server.
 fn may_go_down(s: &Stage0) -> Result<(), String> {
@@ -27,7 +27,7 @@ fn may_go_down(s: &Stage0) -> Result<(), String> {
 }
 
 /// A chunk and a disk that none of the lists of its group names.
-fn with_an_odd_disk(s: &Stage0) -> (Chunk, DiskId) {
+pub(super) fn with_an_odd_disk(s: &Stage0) -> (Chunk, DiskId) {
     let now = UnixSecs::new(NOW);
     let view = View::build(s.map.clone(), 1, &[], now, &[], &BTreeSet::new());
     for n in 0..100_000 {
@@ -41,25 +41,24 @@ fn with_an_odd_disk(s: &Stage0) -> (Chunk, DiskId) {
 }
 
 /// Writes the positions `odd` of `c` to `disk`, and the others to their homes.
-async fn write_oddly(s: &Stage0, c: &Chunk, odd: &[u8], disk: DiskId) {
+pub(super) async fn write_oddly(s: &Stage0, c: &Chunk, odd: &[u8], disk: DiskId) {
     write(s, c, odd).await;
     for pos in odd {
         put_on(s, c, *pos, disk, &c.shards[usize::from(*pos)]).await;
     }
 }
 
-/// Three shards are at home and three where nobody looks, so the pass counts the chunk as lost. It must still count as
-/// work: the update waits. RED when a chunk that counts as lost drops out of what the gate reads.
+/// Three shards are at home and three where no list looks. The pass finds them there and brings them home, and until a
+/// look has seen them at home the update waits. RED when a chunk whose shards were found on another disk counts as settled.
 #[tokio::test]
-async fn a_chunk_that_is_called_lost_by_mistake_holds_the_update_until_it_is_at_home() {
+async fn a_chunk_that_lies_partly_elsewhere_holds_the_update_until_it_is_at_home() {
     let s = Stage0::new();
     let (c, disk) = with_an_odd_disk(&s);
     write_oddly(&s, &c, &[3, 4, 5], disk).await;
 
     s.pass(NOW).await;
     let health = s.engine.health();
-    assert_eq!(health.lost_chunks, 1, "setup: the lists see three");
-    assert_eq!(health.histogram.below(6), 1);
+    assert_eq!(health.lost_chunks, 0);
     assert!(!health.settled);
     assert!(may_go_down(&s).is_err());
 

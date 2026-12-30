@@ -8,10 +8,11 @@
 //! | file | what |
 //! |---|---|
 //! | [`command`] | every order, every answer |
+//! | [`bytes`] | their bytes in the log, and the macros to write them |
 //! | [`kinds`] | the table of the orders: number, word, who sends it |
 //! | [`origin`] | the services and the jobs of the cluster |
 //! | [`tick`] | the regular work |
-//! | [`enroll`], [`team_log`], [`spaces`], [`sync`], [`guests`], [`links`], [`requests`], [`watch`], [`pay`] | the orders of one part of azlin/1 each |
+//! | [`enroll`], [`team_log`], [`spaces`], [`sync`], [`guests`], [`links`], [`requests`], [`watch`] | the orders of one part of azlin/1 each |
 //!
 //! # How a part adds its orders
 //!
@@ -19,10 +20,15 @@
 //!    (`LinksReply`). A refusal is one of the answers and implements [`Refusal`].
 //! 2. It implements [`Order`] and [`Reply`] for them. Neither has a default, so the compiler names
 //!    what is missing.
-//! 3. [`command`] and this file know the two enums already.
+//! 3. It writes their bytes, with the macros of [`bytes`].
+//! 4. [`command`] and this file know the two enums already.
 //!
 //! The dispatcher asks the state of the account before it calls [`Order::apply`], by what
 //! [`Order::needs`] says.
+
+// first, because the other files use its macros
+#[macro_use]
+pub mod bytes;
 
 pub mod command;
 pub mod enroll;
@@ -30,7 +36,6 @@ pub mod guests;
 pub mod kinds;
 pub mod links;
 pub mod origin;
-pub mod pay;
 pub mod requests;
 pub mod spaces;
 pub mod sync;
@@ -38,21 +43,28 @@ pub mod team_log;
 pub mod tick;
 pub mod watch;
 
-use azlin_regbase::{AccountId, SignerId};
+use std::borrow::Cow;
+
+use azlin_contract::BucketOp;
+use azlin_regbase::{AccountId, LeaderTime, SignerId};
+use azlin_seams::SignatureVerifier;
+use azlin_teamlog::PasskeyParty;
 
 pub use command::{Answer, Command, Refresh};
 pub use kinds::{Kind, Sender};
+
+use self::team_log::TeamStates;
 
 use crate::account::{
     apply_entitlement, apply_key_revocation, apply_operator, EntitlementVerifier,
     KeyRevocationVerifier, OperatorVerifier, PolicyDefaults,
 };
 use crate::apply::{Applied, ApplyCtx, Code, Refusal};
-use crate::check::{rows, NoRow};
+use crate::check::{rows, takes, AccountSays, NoRow, Which};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::events::{DerivedEvent, Effect};
 use crate::keys::apply_key;
-use crate::rows::{AccountState, KeyKind, KeyState};
+use crate::rows::{KeyKind, KeyState};
 use crate::session::apply_refresh;
 use crate::store::{RegistryRead, RegistryStore};
 
@@ -78,6 +90,13 @@ pub struct Checks<'a> {
     pub operator: &'a dyn OperatorVerifier,
     /// The operator's word that a key of the payments service no longer counts.
     pub key_revocation: &'a dyn KeyRevocationVerifier,
+    /// The signatures of devices and ways back, in the entries of both kinds of lists.
+    pub signatures: &'a dyn SignatureVerifier,
+    /// For which domain and which programs the passkeys of our people are made.
+    pub passkeys: &'a PasskeyParty,
+    /// The teams that this server has in its memory. One that is not there is read again from its
+    /// log, with the same result.
+    pub teams: &'a dyn TeamStates,
 }
 
 impl core::fmt::Debug for Checks<'_> {
@@ -86,13 +105,17 @@ impl core::fmt::Debug for Checks<'_> {
     }
 }
 
-/// What an order needs of its account.
+/// What an order needs of its account. What an account allows in which state says
+/// [`access`](crate::check::access) and nobody else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AccountNeeds {
     /// The account takes writes. For whatever adds bytes or rows: a file, a link, a new member.
     Writes,
-    /// The account is read-only or takes writes. For whatever takes something away: a lost phone
-    /// has to go out also when nobody has paid.
+    /// The owner may delete. For whatever makes files go. While the account is being closed
+    /// or its recovery code was used, he may not.
+    Deletes,
+    /// The account serves reads. For whatever takes a right away: a lost phone has to go out also
+    /// when nobody has paid.
     Open,
     /// The order looks at the account itself. For the few that are about an account which is not
     /// there yet or is being deleted: its first entry, the word that stops its deletion, a payment.
@@ -131,24 +154,55 @@ pub trait Reply {
 }
 
 /// Why an order did not get as far as its own file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stopped {
-    /// There is no account to go by.
-    NoRow(NoRow),
+    /// The registry has no such account.
+    NoSuchAccount,
     /// The account does not take this order in its state.
-    AccountIs(AccountState),
+    Account(AccountSays),
     /// The leader has another credential key open than the one that the group uses now. It opens
     /// the new one, and the device asks again.
     AnotherKeyIsActive,
     /// The order would make the registry contradict itself.
-    Contradiction(Invariant),
+    Contradiction(Broken),
+}
+
+/// The name of the rule of the registry that an order would have broken. It is for the log of the
+/// server that was asked; the person hears only that the order was bad.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Broken(Cow<'static, str>);
+
+impl Broken {
+    /// The most bytes of a name that are read.
+    pub const NAME_MOST: usize = 128;
+
+    /// The name.
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+
+    /// The name that another server says. `None`: no rule has a name like this.
+    pub fn heard(name: &str) -> Option<Broken> {
+        let of_a_name =
+            |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
+        if name.is_empty() || !name.bytes().all(of_a_name) {
+            return None;
+        }
+        Some(Broken(Cow::Owned(name.to_owned())))
+    }
+}
+
+impl From<Invariant> for Broken {
+    fn from(broken: Invariant) -> Broken {
+        Broken(Cow::Borrowed(broken.name))
+    }
 }
 
 impl Refusal for Stopped {
     fn code(&self) -> Code {
         match self {
-            Stopped::NoRow(why) => why.code(),
-            Stopped::AccountIs(_) => Code::Locked,
+            Stopped::NoSuchAccount => NoRow::Missing(Which::Account).code(),
+            Stopped::Account(why) => why.code(),
             Stopped::AnotherKeyIsActive => Code::NotReady,
             Stopped::Contradiction(_) => Code::BadRequest,
         }
@@ -156,14 +210,8 @@ impl Refusal for Stopped {
 
     fn reason(&self) -> &'static str {
         match self {
-            Stopped::NoRow(why) => why.reason(),
-            Stopped::AccountIs(state) => match state {
-                AccountState::Writable => "account_writable",
-                AccountState::ReadOnly => "account_read_only",
-                AccountState::Locked => "account_locked",
-                AccountState::Deleting => "account_deleting",
-                AccountState::Archived => "account_archived",
-            },
+            Stopped::NoSuchAccount => NoRow::Missing(Which::Account).reason(),
+            Stopped::Account(why) => why.reason(),
             Stopped::AnotherKeyIsActive => "another_key_is_active",
             Stopped::Contradiction(_) => "contradiction",
         }
@@ -183,46 +231,25 @@ enum Halt {
     Failed(StoreError),
 }
 
-/// Whether an account in `state` takes an order that needs this much.
-pub(crate) const fn takes(state: AccountState, needs: AccountNeeds) -> bool {
-    match (needs, state) {
-        (AccountNeeds::LooksItself, _) => true,
-        (AccountNeeds::Writes, AccountState::Writable)
-        | (AccountNeeds::Open, AccountState::Writable | AccountState::ReadOnly) => true,
-        (
-            AccountNeeds::Writes,
-            AccountState::ReadOnly
-            | AccountState::Locked
-            | AccountState::Deleting
-            | AccountState::Archived,
-        )
-        | (
-            AccountNeeds::Open,
-            AccountState::Locked | AccountState::Deleting | AccountState::Archived,
-        ) => false,
-    }
-}
-
 /// Looks at the account of an order.
 fn account_takes(
     view: &impl RegistryRead,
     account: &AccountId,
     needs: AccountNeeds,
+    now: LeaderTime,
 ) -> Result<(), Halt> {
-    if needs == AccountNeeds::LooksItself {
-        return Ok(());
-    }
-    let row = match rows::account(view, account) {
-        Ok(row) => row,
-        Err(NoRow::Unreadable(_, why)) => return Err(Halt::Failed(why)),
-        Err(why @ (NoRow::Missing(_) | NoRow::Old(_) | NoRow::Foreign(_))) => {
-            return Err(Halt::Stopped(Stopped::NoRow(why)))
-        }
+    let op = match needs {
+        AccountNeeds::Writes => BucketOp::Write,
+        AccountNeeds::Deletes => BucketOp::Delete,
+        AccountNeeds::Open => BucketOp::Read,
+        AccountNeeds::LooksItself => return Ok(()),
     };
-    if takes(row.state, needs) {
-        Ok(())
-    } else {
-        Err(Halt::Stopped(Stopped::AccountIs(row.state)))
+    match rows::account(view, account) {
+        Ok(row) => takes(&row, now, op).map_err(|why| Halt::Stopped(Stopped::Account(why))),
+        Err(NoRow::Unreadable(_, why)) => Err(Halt::Failed(why)),
+        Err(NoRow::Missing(_) | NoRow::Old(_) | NoRow::Foreign(_)) => {
+            Err(Halt::Stopped(Stopped::NoSuchAccount))
+        }
     }
 }
 
@@ -233,7 +260,7 @@ fn order<O: Order>(
     order: &O,
     answer: impl FnOnce(O::Reply) -> Answer,
 ) -> Result<Applied<Answer>, ApplyError> {
-    match account_takes(view, &order.account(), order.needs()) {
+    match account_takes(view, &order.account(), order.needs(), entry.ctx.now) {
         Ok(()) => Ok(order.apply(view, entry)?.map(answer)),
         Err(Halt::Stopped(why)) => Ok(Applied::nothing(Answer::Stopped(why))),
         Err(Halt::Failed(why)) => Err(why.into()),
@@ -274,7 +301,6 @@ pub fn apply(
         Command::Links(cmd) => order(view, entry, cmd, Answer::Links),
         Command::Requests(cmd) => order(view, entry, cmd, Answer::Requests),
         Command::Watch(cmd) => order(view, entry, cmd, Answer::Watch),
-        Command::Pay(cmd) => order(view, entry, cmd, Answer::Pay),
         Command::Entitlement(cmd) => {
             let checks = entry.checks;
             let applied = apply_entitlement(view, checks.entitlement, checks.defaults, ctx, cmd)?;
@@ -321,11 +347,12 @@ pub fn apply_batch(
         let applied = match apply(&*store, entry, command) {
             Ok(applied) => applied,
             Err(ApplyError::Store(why)) => return Err(why),
-            Err(ApplyError::Invariant(broken)) => {
-                Applied::nothing(Answer::Stopped(Stopped::Contradiction(broken)))
-            }
+            Err(ApplyError::Invariant(broken)) => contradiction(broken),
         };
-        store.commit(&applied.changes)?;
+        let applied = match store.commit(&applied.changes) {
+            Ok(()) => applied,
+            Err(why) => contradiction(fault_of_the_order(why)?),
+        };
         answers.push(Answered {
             answer: applied.reply,
             events: applied.events,
@@ -333,6 +360,25 @@ pub fn apply_batch(
         });
     }
     Ok(answers)
+}
+
+fn contradiction(broken: Invariant) -> Applied<Answer> {
+    Applied::nothing(Answer::Stopped(Stopped::Contradiction(broken.into())))
+}
+
+/// Whether a commit failed because of what the order wanted to write, and not because of the disk.
+/// The store has written nothing of it in both cases.
+///
+/// Example: a list has 57 entries, and an order wants to put one at place 60. It finds the same
+/// list on every server and at every try. Were that a failure of the store, the group would apply
+/// the same entry again and again, and nobody could change anything any more.
+fn fault_of_the_order(why: StoreError) -> Result<Invariant, StoreError> {
+    match why {
+        StoreError::NotNext => Ok(Invariant::new("entry_not_next")),
+        StoreError::NotItsSpace => Ok(Invariant::new("space_of_another_account")),
+        StoreError::TooLarge(_) => Ok(Invariant::new("change_too_large")),
+        StoreError::Unavailable | StoreError::BadPage | StoreError::Corrupt(_) => Err(why),
+    }
 }
 
 #[cfg(test)]

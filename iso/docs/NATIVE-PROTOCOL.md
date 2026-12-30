@@ -61,7 +61,7 @@ The only verb table. A verb's number is its range (the high byte) and its positi
 plan's table, counted from 1: 0 is never a verb, so an all-zero frame is no verb (X-DELTA-W1S5-1). A number
 that is not in the table, the reserved range `0x06` included, is answered `unsupported_verb`.
 
-The numbers `0x0007` and `0x0404` had a verb once and get none again: an old program that still sends one is refused, and never
+The numbers `0x0007`, `0x0009` and `0x0404` had a verb once and get none again: an old program that still sends one is refused, and never
 understood as something else.
 
 | Number | Verb | Range |
@@ -73,7 +73,6 @@ understood as something else.
 | `0x0005` | `session_refresh` | `0x00` session |
 | `0x0006` | `watch` | `0x00` session |
 | `0x0008` | `device_enroll_begin` | `0x00` session |
-| `0x0009` | `device_enroll_finish` | `0x00` session |
 | `0x000a` | `device_remove` | `0x00` session |
 | `0x000b` | `member_assert` | `0x00` session |
 | `0x000c` | `push_register` | `0x00` session |

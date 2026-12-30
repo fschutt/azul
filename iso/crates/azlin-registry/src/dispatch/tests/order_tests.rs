@@ -2,17 +2,16 @@
 
 use std::cell::Cell;
 
+use azlin_contract::ReadOnlyWhy;
 use azlin_regbase::AccountId;
 
 use super::support::{credential_key, entry, refresh};
 use crate::apply::{refusal_defects, Applied, Refusal};
-use crate::check::{NoRow, Which};
-use crate::dispatch::{
-    apply, order, takes, AccountNeeds, Answer, Entry, Kind, Order, Reply, Stopped,
-};
+use crate::check::AccountSays;
+use crate::dispatch::{apply, order, AccountNeeds, Answer, Entry, Kind, Order, Reply, Stopped};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::keys::KeyOutcome;
-use crate::rows::{AccountState, KeyState};
+use crate::rows::{AccountState, Holds, KeyState};
 use crate::session::RefreshOutcome;
 use crate::store::{Change, RegistryRead};
 use crate::testkit::{FaultyRead, Fixture, TestToken};
@@ -83,44 +82,62 @@ fn send(
     (done.map(|applied| applied.reply), counted.calls.get())
 }
 
+const NEEDS: [AccountNeeds; 4] = [
+    AccountNeeds::Writes,
+    AccountNeeds::Deletes,
+    AccountNeeds::Open,
+    AccountNeeds::LooksItself,
+];
+
 #[test]
 fn an_account_takes_what_its_state_allows() {
-    let allowed = |needs| STATES.map(|state| takes(state, needs));
-    assert_eq!(
-        allowed(AccountNeeds::Writes),
-        [true, false, false, false, false]
-    );
-    // a lost phone goes out of a team also when nobody has paid
-    assert_eq!(
-        allowed(AccountNeeds::Open),
-        [true, true, false, false, false]
-    );
-    assert_eq!(allowed(AccountNeeds::LooksItself), [true; 5]);
+    let mut fx = Fixture::personal();
+    let expected = [
+        (AccountState::Writable, [true, true, true, true]),
+        // a row that is read-only and names no reason: the stricter table counts
+        (AccountState::ReadOnly, [false, false, true, true]),
+        (AccountState::Locked, [false, false, false, true]),
+        // While an account is being closed no file of it changes. A lost phone still goes out.
+        (AccountState::Deleting, [false, false, true, true]),
+        (AccountState::Archived, [false, false, false, true]),
+    ];
+    assert_eq!(expected.map(|(state, _)| state), STATES);
+    for (state, taken) in expected {
+        assert!(fx.set_account(fx.account, |row| row.state = state));
+        for (needs, taken) in NEEDS.into_iter().zip(taken) {
+            let (answer, calls) = send(&fx.reg, &fx, fx.account, needs);
+            let done = answer == Ok(Answer::GroupKey(KeyOutcome::Done));
+            assert_eq!(done, taken, "{state:?}, {needs:?}: {answer:?}");
+            assert_eq!(
+                calls,
+                usize::from(taken),
+                "{state:?}, {needs:?}: was its file called?"
+            );
+        }
+    }
 }
 
 #[test]
-fn a_closed_account_takes_no_order() {
+fn an_unpaid_account_deletes_and_takes_nothing_new() {
     let mut fx = Fixture::personal();
-    for state in STATES {
-        assert!(fx.set_account(fx.account, |row| row.state = state));
-        for needs in [AccountNeeds::Writes, AccountNeeds::Open] {
-            let (answer, calls) = send(&fx.reg, &fx, fx.account, needs);
-            if takes(state, needs) {
-                assert_eq!(answer, Ok(Answer::GroupKey(KeyOutcome::Done)));
-                assert_eq!(calls, 1);
-            } else {
-                assert_eq!(answer, Ok(Answer::Stopped(Stopped::AccountIs(state))));
-                assert_eq!(calls, 0, "{state:?}: the file of the order was called");
-            }
-        }
-    }
+    assert!(fx.set_account(fx.account, |row| {
+        row.state = AccountState::ReadOnly;
+        row.holds = Holds::empty()
+            .with(ReadOnlyWhy::Unpaid)
+            .expect("a reason that can be held");
+    }));
+    let (answer, _) = send(&fx.reg, &fx, fx.account, AccountNeeds::Writes);
+    let unpaid = Stopped::Account(AccountSays::ReadOnly(ReadOnlyWhy::Unpaid));
+    assert_eq!(answer, Ok(Answer::Stopped(unpaid)));
+    let (answer, _) = send(&fx.reg, &fx, fx.account, AccountNeeds::Deletes);
+    assert_eq!(answer, Ok(Answer::GroupKey(KeyOutcome::Done)));
 }
 
 #[test]
 fn an_account_that_is_not_there_takes_no_order() {
     let fx = Fixture::personal();
     let nobody = AccountId::from_bytes([0xee; 16]);
-    let missing = Answer::Stopped(Stopped::NoRow(NoRow::Missing(Which::Account)));
+    let missing = Answer::Stopped(Stopped::NoSuchAccount);
     for needs in [AccountNeeds::Writes, AccountNeeds::Open] {
         assert_eq!(send(&fx.reg, &fx, nobody, needs), (Ok(missing.clone()), 0));
     }
@@ -169,11 +186,13 @@ fn a_credential_is_signed_only_by_the_key_of_now() {
 #[test]
 fn whatever_stops_an_order_has_a_code_and_a_word() {
     let mut stopped = vec![
-        Stopped::NoRow(NoRow::Missing(Which::Account)),
+        Stopped::NoSuchAccount,
         Stopped::AnotherKeyIsActive,
-        Stopped::Contradiction(Invariant::new("two_owners")),
+        Stopped::Contradiction(Invariant::new("two_owners").into()),
     ];
-    stopped.extend(STATES.map(Stopped::AccountIs));
+    let whys = ReadOnlyWhy::ALL.into_iter().map(AccountSays::ReadOnly);
+    let says = whys.chain([AccountSays::Banned, AccountSays::Closed]);
+    stopped.extend(says.map(Stopped::Account));
     for why in stopped {
         assert!(refusal_defects(&why).is_empty(), "{why:?}");
         assert!(why.spent_nothing(), "{why:?}");

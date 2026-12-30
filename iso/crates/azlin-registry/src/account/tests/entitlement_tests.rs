@@ -498,7 +498,7 @@ fn s9d_04_an_entitlement_owns_only_its_columns() {
     let mut row = row_of(account, AccountKind::Personal);
     row.policy = policy_of(AccountKind::Business);
     row.policy_epoch = PolicyEpoch::new(3);
-    row.genesis_hash = Some([0x71; 32]);
+    row.genesis_hash = Some(azlin_seams::Hash48::from_bytes([0x71; 48]));
     row.audit_pub = Some(filler_seal_key(0x72));
     row.escrow_pub = Some(filler_seal_key(0x73));
     row.opaque_setup = Some(SealedBlob::from_slice(&[9; 40]).unwrap());
@@ -774,13 +774,7 @@ fn s9d_07_and_only_the_lapse() {
     // a deletion stays
     let mut world = World::new();
     world.put("v1", paid(1, 100), at(0, 0));
-    world.delete(
-        DeleteFacts::Requested {
-            account,
-            entry_hash: [1; 32],
-        },
-        at(5, 0),
-    );
+    world.delete(DeleteFacts::Requested { account }, at(5, 0));
     assert_eq!(world.account(&account).state, AccountState::Deleting);
     world.put("v2", paid(2, 900), at(6, 0));
     assert_eq!(world.account(&account).state, AccountState::Deleting);

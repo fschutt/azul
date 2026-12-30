@@ -2,21 +2,20 @@
 //! Every test enters through the public API (`Ledger`, `daily_pass`, `sign`, `Outbox`, `hand_over`), never a private
 //! helper: this module uses only what `lib.rs` exports.
 //!
-//! The doubles are here: [`MapDouble`] is a keycert `MapKeys` that knows a few map keys (the real one is S42-INT's),
-//! [`Rng`] is the seeded generator of the property tests (no `rand`, no `proptest` in wave 1), and `book()` is a plan
-//! table with five tiers. The registry double and the fault model of the simulation are `crate::sim`.
+//! The doubles are here: [`window`] and [`anchors`] make the payments keys of a signed map, [`Rng`] is the seeded
+//! generator of the property tests, and `book()` is a plan table with five tiers. The registry double and the fault
+//! model of the simulation are `crate::sim`.
 
-use azlin_keycert::{
-    document_verifier, signing_input, Cert, Directory, DocumentKey, Domain, KeySigner, MapKeyId,
-    MapKeyRefusal, MapKeys, MemorySigner, Name, Role, SignatureSet, SignerPublic, SignerRevocation,
-    Statement,
-};
+use azlin_creds::{SeedSigner, Signer};
 use azlin_keys::{Entropy, EntropyError};
-use azlin_proto::units::{AnyClock, ByteSize, Days, UnixSecs};
+use azlin_proto::units::{ByteSize, Days, UnixSecs};
+use azlin_regbase::{
+    AccountKind, AnchorSet, EntitlementState, Features, KeyWindow, RegionId, RegionSet, SmallText,
+};
 
 use crate::{
-    AccountId, AccountState, Day, Event, EventId, Features, Kind, Ledger, MemStore, PlanFacts,
-    PlanTable, Regions, ServiceTime, Source, SourceKind, TierId,
+    AccountId, AccountState, Day, Event, EventId, Ledger, MemStore, PlanFacts, PlanTable,
+    ServiceTime, Source, SourceKind, TierId,
 };
 
 mod crash_tests;
@@ -30,7 +29,7 @@ mod sim_tests;
 mod store_tests;
 mod types_tests;
 
-pub(super) fn day(n: u32) -> Day {
+pub(crate) fn day(n: u32) -> Day {
     Day::new(n)
 }
 
@@ -48,10 +47,6 @@ pub(super) fn eid(n: u64) -> EventId {
 }
 
 pub(super) fn secs(n: i64) -> ServiceTime {
-    UnixSecs::new(n)
-}
-
-pub(super) fn at(n: i64) -> UnixSecs<AnyClock> {
     UnixSecs::new(n)
 }
 
@@ -101,21 +96,29 @@ pub(super) fn invite(a: u8, t: &str, until: Option<u32>) -> Event {
     }
 }
 
-pub(super) fn plan(
-    kind: Kind,
+pub(super) fn features(names: &[&str]) -> Features {
+    Features::new(names.iter().map(|n| SmallText::new(n).unwrap()).collect()).unwrap()
+}
+
+pub(super) fn regions(numbers: &[u16]) -> RegionSet {
+    RegionSet::new(numbers.iter().map(|n| RegionId::new(*n)).collect()).unwrap()
+}
+
+pub(crate) fn plan(
+    kind: AccountKind,
     seats: u32,
     quota_gb: u64,
     retention_days: u32,
-    features: &[&str],
-    regions: &[u16],
+    names: &[&str],
+    numbers: &[u16],
 ) -> PlanFacts {
     PlanFacts {
         kind,
         seats,
         quota: ByteSize::gb(quota_gb),
         retention: Days::new(retention_days),
-        features: Features::new(features.iter().copied()).unwrap(),
-        regions_allowed: Regions::new(regions.iter().copied()).unwrap(),
+        features: features(names),
+        regions_allowed: regions(numbers),
     }
 }
 
@@ -123,13 +126,19 @@ pub(super) fn plan(
 pub(super) fn book() -> PlanTable {
     let mut table = PlanTable::new();
     let all = [
-        ("P1", plan(Kind::Personal, 1, 1_000, 30, &[], &[1])),
-        ("P2", plan(Kind::Personal, 1, 2_000, 30, &[], &[1, 2])),
-        ("F2", plan(Kind::Family, 5, 2_000, 60, &["team"], &[1, 2])),
+        ("P1", plan(AccountKind::Personal, 1, 1_000, 30, &[], &[1])),
+        (
+            "P2",
+            plan(AccountKind::Personal, 1, 2_000, 30, &[], &[1, 2]),
+        ),
+        (
+            "F2",
+            plan(AccountKind::Family, 5, 2_000, 60, &["team"], &[1, 2]),
+        ),
         (
             "T5",
             plan(
-                Kind::Team,
+                AccountKind::Team,
                 25,
                 5_000,
                 90,
@@ -140,7 +149,7 @@ pub(super) fn book() -> PlanTable {
         (
             "B10",
             plan(
-                Kind::Business,
+                AccountKind::Business,
                 100,
                 10_000,
                 365,
@@ -174,7 +183,7 @@ pub(super) fn state(l: &Ledger<'_, MemStore, PlanTable>, a: u8) -> AccountState 
 }
 
 /// The random source of a test: it always gives the same bytes in the same order.
-struct Drawn(Rng);
+pub(crate) struct Drawn(Rng);
 
 impl Entropy for Drawn {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
@@ -185,92 +194,36 @@ impl Entropy for Drawn {
     }
 }
 
-/// The in-memory signer of key number `n`: the same key each time, another one for another number.
-pub(super) fn signer(n: u8) -> MemorySigner {
-    let mut ent = Drawn(Rng(u64::from(n)));
-    let key = DocumentKey::generate(&mut ent).unwrap();
-    MemorySigner::new(key, Box::new(ent))
+/// The random source with this seed.
+pub(crate) fn random(seed: u64) -> Drawn {
+    Drawn(Rng(seed))
 }
 
-/// A keycert `MapKeys` that knows a few map key generations (valid for ever): the double of S42-INT's chain. It
-/// frames the input with `signing_input` (the production `MapKeys` does the same) and checks both signatures.
-pub(super) struct MapDouble {
-    keys: Vec<(MapKeyId, SignerPublic)>,
+/// The signer of key number `n`: the same key each time, another one for another number.
+pub(crate) fn signer(n: u8) -> SeedSigner {
+    SeedSigner::generate(&mut random(u64::from(n))).unwrap()
 }
 
-impl MapDouble {
-    pub(super) fn new() -> MapDouble {
-        MapDouble { keys: Vec::new() }
-    }
-
-    pub(super) fn with(mut self, id: &str, signer: &MemorySigner) -> MapDouble {
-        self.keys
-            .push((MapKeyId::new(id).unwrap(), signer.public_key().clone()));
-        self
+/// The key of `signer`, trusted from the first second of day `from` until the first second of day `until`.
+pub(super) fn window(signer: &SeedSigner, from: u32, until: Option<u32>) -> KeyWindow {
+    KeyWindow {
+        public: signer.public(),
+        not_before: day(from).start().start(),
+        not_after: until.map(|n| day(n).start().start()),
+        revoked_from: None,
     }
 }
 
-impl MapKeys for MapDouble {
-    fn verify(
-        &self,
-        voucher: &MapKeyId,
-        domain: &Domain,
-        message: &[u8],
-        sig: &SignatureSet,
-        _at: UnixSecs<AnyClock>,
-    ) -> Result<(), MapKeyRefusal> {
-        let (_, key) = self
-            .keys
-            .iter()
-            .find(|(id, _)| id == voucher)
-            .ok_or(MapKeyRefusal::UnknownKey)?;
-        key.check(&document_verifier(), &signing_input(domain, message), sig)
-            .map_err(|_| MapKeyRefusal::BadSignature)
+/// The keys of a map with these payments keys and no other key.
+pub(super) fn anchors(payments: Vec<KeyWindow>) -> AnchorSet {
+    AnchorSet {
+        payments,
+        ..AnchorSet::empty()
     }
-}
-
-/// The statement that `key` is the `role` key of `generation`, valid in `[not_before, not_after)` seconds.
-pub(super) fn statement(
-    role: Role,
-    generation: u32,
-    key: &MemorySigner,
-    not_before: i64,
-    not_after: Option<i64>,
-    label: &str,
-) -> Statement {
-    Statement {
-        role,
-        generation,
-        key: key.public_key().clone(),
-        not_before: at(not_before),
-        not_after: not_after.map(at),
-        name: Name::new(label).unwrap(),
-    }
-}
-
-/// A directory that trusts map key generation `g1` (the signer `map`) and holds `certs` and `revocations`.
-pub(super) fn directory(
-    map: &MemorySigner,
-    certs: Vec<Statement>,
-    revocations: Vec<(Role, &MemorySigner, i64)>,
-) -> Directory {
-    let maps = MapDouble::new().with("g1", map);
-    let voucher = MapKeyId::new("g1").unwrap();
-    let mut dir = Directory::new();
-    for statement in certs {
-        let cert = Cert::issue(statement, voucher.clone(), map).unwrap();
-        dir.add_cert(&maps, at(1), cert).unwrap();
-    }
-    for (role, key, from) in revocations {
-        let rev =
-            SignerRevocation::issue(role, key.key_id(), at(from), voucher.clone(), map).unwrap();
-        dir.add_revocation(&maps, at(1), rev).unwrap();
-    }
-    dir
 }
 
 /// SplitMix64: a seeded generator, so every property test names its seed in its failure message.
-pub(super) struct Rng(pub(super) u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
     pub(super) fn next_u64(&mut self) -> u64 {

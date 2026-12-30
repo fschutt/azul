@@ -1,6 +1,9 @@
 //! CBOR by hand: headers that the shapes allow, and the places where a value begins.
 
-use azlin_wire::shape::{Field, Kind};
+use azlin_wire::{
+    limits::SIGNATURES_MOST,
+    shape::{Field, Kind},
+};
 
 pub const NUMBER: u8 = 0;
 pub const BYTES: u8 = 2;
@@ -110,6 +113,25 @@ fn some_text(length: u64, dice: &mut Dice) -> Vec<u8> {
         .collect()
 }
 
+/// A set of two signatures in the form of suite 3, 4,765 bytes long. No key verifies it. Whoever reads such a field looks whether both signatures are
+/// there, so random bytes would be refused.
+pub fn signature_set(one: u8) -> Vec<u8> {
+    let key = [one; 16];
+    // Version 1 of the form, then the suite.
+    let mut set = b"AZX\x02\x01\x00\x03".to_vec();
+    set.extend(key);
+    // No flags, two signatures.
+    set.extend([0, 0, 2]);
+    // Ed25519 is 1, ML-DSA-87 is 3, both in their first version.
+    for (algorithm, length) in [(1, 64_u32), (3, 4627)] {
+        set.extend([0, algorithm, 0, 1]);
+        set.extend(key);
+        set.extend(length.to_be_bytes());
+        set.resize(set.len() + length as usize, one);
+    }
+    set
+}
+
 /// Some value of this kind.
 pub fn any(kind: &Kind, dice: &mut Dice, out: &mut Vec<u8>) {
     match kind {
@@ -117,6 +139,14 @@ pub fn any(kind: &Kind, dice: &mut Dice, out: &mut Vec<u8>) {
         Kind::Exactly(count) => {
             head(BYTES, u64::from(*count), out);
             out.extend((0..*count).map(|_| dice.next().to_be_bytes()[0]));
+        }
+        Kind::Bytes {
+            most: SIGNATURES_MOST,
+            ..
+        } => {
+            let set = signature_set(dice.next().to_be_bytes()[0]);
+            head(BYTES, set.len() as u64, out);
+            out.extend(set);
         }
         Kind::Bytes { least, most } => {
             // Mostly short ones, so that a million headers take seconds.
@@ -140,7 +170,8 @@ pub fn any(kind: &Kind, dice: &mut Dice, out: &mut Vec<u8>) {
             }
         }
         Kind::List { least, most, of } => {
-            let count = dice.within(u64::from(*least), u64::from((*most).min(least + 20)));
+            let more = if dice.next() % 8 == 0 { 20 } else { 2 };
+            let count = dice.within(u64::from(*least), u64::from((*most).min(least + more)));
             let mut values: Vec<Vec<u8>> = (0..count)
                 .map(|_| {
                     let mut value = Vec::new();
