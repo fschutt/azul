@@ -298,6 +298,8 @@ pub mod update;
 mod update_host;
 pub mod update_record;
 mod upload_paths;
+/// The settings of this machine that take a lock or a check away.
+mod weaker;
 mod workaround;
 mod workaround_cmd;
 mod workflow;

@@ -2864,6 +2864,12 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         native_gate(&|name| std::env::var(name).ok())?;
     }
     let root = runner::checkout_root()?;
+    // the first lines of the log
+    let variable = |name: &str| std::env::var(name).ok();
+    crate::weaker::lines(&variable, &crate::mesh::settings::load(store)).iter().for_each(|line| eprintln!("AzCI: {line}"));
+    if native && own_at.is_none() {
+        eprintln!("AzCI: the steps run on this machine itself, without a box of azci");
+    }
     options.facts = crate::github::Facts::of_job(&root);
     options.facts.set("workflow", workflow_name(&file));
     // a job that another machine sent has caches of its own (`ci_box.rs`)
