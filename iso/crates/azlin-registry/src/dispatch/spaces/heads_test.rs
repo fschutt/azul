@@ -71,7 +71,7 @@ fn a_new_key_names_no_entry_from_before_the_memory() {
         UpTo::Entry(point(2 * MOVES_KEPT - 1)),
     ] {
         let refused = bed.is_refused(ALICE, rekey(2, after), keys.clone());
-        assert_eq!(refused, Refused::NamesOldFiles, "{after:?}");
+        assert_eq!(refused, Refused::NamesOldFiles(no_head()), "{after:?}");
     }
     let newest = UpTo::Entry(point(2 * MOVES_KEPT));
     bed.does(ALICE, rekey(2, newest), keys);
