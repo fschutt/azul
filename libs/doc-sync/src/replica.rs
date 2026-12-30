@@ -9,12 +9,12 @@
 use azul_crypto::hash::Digest;
 
 use crate::{
-    carry::{carry, keep, TEXT, WAS},
+    carry::{carry, keep, words, TEXT, WAS},
     edit::{Edit, Pending, Refused},
     gate::{Entry, Rights, Stop},
     id::{Actor, Id, Person},
     model::{read, Node},
-    op::{get_digest, put_digest, Change, Kind, Line, Op, Owner, Part, Place, Value, What, LINE_MAX},
+    op::{get_digest, put_digest, Change, Kind, Line, Op, Owner, Place, Value, What, LINE_MAX},
     state::{Role, State, Why, KEPT, LIVE, REACH_MAX},
     wire::{Bad, Reader, Writer},
 };
@@ -915,6 +915,7 @@ impl Replica {
             let role = Role::Manage;
             let mut edit = Edit { state: &mut self.screen, pending: &mut self.pending, me, now, role, attributes: None };
             let refused = carry(&mut edit, base, &mine, old);
+            // (Refused is only who may not write, and that is asked when the line is written.)
             debug_assert!(refused.is_ok(), "the own steps were not done again: {refused:?}, {:?}", self.pending.changes);
         }
     }
@@ -1008,18 +1009,9 @@ impl Replica {
         for op in left.into_iter().flat_map(|c| c.ops) {
             match op {
                 Op::Insert { place, what: What::Text(text), .. } => texts.push((place.name, text)),
-                Op::Set { field, value, .. } | Op::Keep { field, value, .. } => match value {
-                    Value::Text(text) => texts.push((field, text.to_string())),
-                    // Its rows and columns are not known here; its words are.
-                    Value::Formula(parts) => texts.push((
-                        field,
-                        parts.iter().map(|p| if let Part::Text(t) = p { &**t } else { "?" }).collect(),
-                    )),
-                    Value::Num(bits) => texts.push((field, f64::from_bits(bits).to_string())),
-                    Value::Int(n) => texts.push((field, n.to_string())),
-                    Value::Bytes(bytes) => texts.push((field, format!("({} bytes)", bytes.len()))),
-                    _ => {}
-                },
+                Op::Set { field, value, .. } | Op::Keep { field, value, .. } => {
+                    texts.extend(words(&value).map(|text| (field, text)));
+                }
                 _ => {}
             }
         }
