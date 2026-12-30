@@ -7,12 +7,16 @@
 //! | Runner | Host |
 //! |---|---|
 //! | | `{"ready":true}` once the program is compiled and loaded |
-//! | `{"start":ID,"tree":...,"guest":...,"words":[...],"doors":[...],"memory_bytes":N}` | `{"started":ID,"pid":N}` |
+//! | `{"start":ID,"tree":...,"guest":...,"words":[...],"doors":[...],"data_bytes":N,"threads":1}` | `{"started":ID,"pid":N}` |
 //! | `{"kill":ID}` | `{"ended":ID,"how":"...","signal":N}`, also when a sandbox ends by itself; `null` for one that no signal ended |
 //!
-//! A new sandbox opens three connections to the socket of the runner and says its ID on each, which only the two of them know: the standard
-//! input and output of the program (`i`), its error output (`e`), and the way of the runner to the sandbox itself (`c`), which opens hosts
-//! and sets the memory for the one call.
+//! `data_bytes` is the most memory that the sandbox may have to write to, all in all, and `threads` is how many threads the host has: a process is split only while it
+//! has one. The runner reads both in `/proc` ([`crate::room::holds`]), so that a host needs no file of `/proc`, where the other processes are.
+//!
+//! A new sandbox opens four connections to the socket of the runner and says its ID on each, which only the two of them know: the standard
+//! input and output of the program (`i`), its error output (`e`), the way of the runner to the sandbox itself (`c`), which opens hosts
+//! and sets the memory for the one call, and the one on which the sandbox asks for connections (`d`). Only a host and its sandboxes are heard there, and a host
+//! that has too many connections on which nothing is said is ended ([`Arrivals`]).
 //!
 //! A package of the tools folder comes from the owner of the server, so one host serves all sites that chose it. The host with all its sandboxes is in a
 //! control group with a memory cap ([`Caps::functions`], one cap for all hosts) from before its program begins, so the compiler has it too.
@@ -33,7 +37,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{channel, Receiver, Sender},
-        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
     },
     thread,
     time::{Duration, Instant},
@@ -47,7 +51,7 @@ use super::{
     doors::Open,
     own::{self, Folder, Own, ProgramLimits},
     php_words,
-    pool::{Cell, NoStart, Start},
+    pool::{Cell, Later, NoStart, Start},
     set::{Function, FunctionSet, Runtime},
     turns::Turns,
 };
@@ -72,6 +76,14 @@ const ARRIVE_WAIT: Duration = Duration::from_secs(10);
 const GRANT_WAIT: Duration = Duration::from_secs(2);
 /// The bytes of a line of the error output.
 const LINE_BYTES: u64 = 8 * 1024;
+/// The most bytes of a line that a host says. The longest one has the reason of an end in it.
+const MOST_WORDS: u64 = 16 * 1024;
+/// The most connections of one host on which nobody has said an ID yet. A sandbox opens four and says it at once.
+const MOST_ARRIVING: usize = 256;
+/// The memory of the engine itself in a sandbox, beside the one of the program: the stacks of its threads and its tables.
+const ENGINE_BYTES: u64 = 96 * 1024 * 1024;
+/// What a call may take over the memory of its function before the system says no: buffers of the engine that grow with the work.
+const SLACK_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(super) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -85,7 +97,86 @@ struct Process {
 }
 
 type Processes = Mutex<HashMap<String, Arc<Mutex<Process>>>>;
-type Arrivals = Mutex<HashMap<String, Sender<(u8, UnixStream)>>>;
+
+/// Who may open a connection to the socket for new sandboxes, and which IDs are waited for.
+#[derive(Default)]
+pub(super) struct Arrivals {
+    awaited: Mutex<HashMap<String, Sender<(u8, UnixStream)>>>,
+    /// The hosts that run, by the number of their process.
+    hosts: Mutex<HashMap<u32, Known>>,
+}
+
+struct Known {
+    host: Weak<Host>,
+    arriving: usize,
+}
+
+/// Whose connection it is.
+enum Comes {
+    /// Of a host, or of a sandbox that it has split off.
+    OfAHost(Arriving),
+    /// Of any other process.
+    Stranger,
+    /// Of this host, which has too many already.
+    TooMany(Weak<Host>),
+}
+
+/// A connection that counts for its host until its ID was read.
+struct Arriving {
+    arrivals: Arc<Arrivals>,
+    host: u32,
+}
+
+impl Drop for Arriving {
+    fn drop(&mut self) {
+        if let Some(known) = locked(&self.arrivals.hosts).get_mut(&self.host) {
+            known.arriving = known.arriving.saturating_sub(1);
+        }
+    }
+}
+
+impl Arrivals {
+    /// `pids` are the process that has opened the connection, and its parent.
+    fn comes(self: &Arc<Arrivals>, pids: [Option<u32>; 2]) -> Comes {
+        let mut hosts = locked(&self.hosts);
+        let Some(host) = pids.into_iter().flatten().find(|pid| hosts.contains_key(pid)) else { return Comes::Stranger };
+        match hosts.get_mut(&host) {
+            None => Comes::Stranger,
+            Some(known) if known.arriving >= MOST_ARRIVING => Comes::TooMany(Weak::clone(&known.host)),
+            Some(known) => {
+                known.arriving += 1;
+                Comes::OfAHost(Arriving { arrivals: Arc::clone(self), host })
+            }
+        }
+    }
+
+    /// Reads the ID on a new connection and gives it to the start that waits for it.
+    fn hear(&self, mut stream: UnixStream) {
+        let mut head = [0u8; ID_DIGITS + 1];
+        if stream.set_read_timeout(Some(ARRIVE_WAIT)).is_err() || stream.read_exact(&mut head).is_err() || stream.set_read_timeout(None).is_err() {
+            return;
+        }
+        let Ok(id) = std::str::from_utf8(&head[..ID_DIGITS]) else { return };
+        let to = locked(&self.awaited).get(id).cloned();
+        if let Some(to) = to {
+            // drop: the start is over
+            let _ = to.send((head[ID_DIGITS], stream));
+        }
+    }
+}
+
+/// The process at the other end of a connection, and its parent.
+#[cfg(target_os = "linux")]
+fn pids_of(stream: &UnixStream) -> [Option<u32>; 2] {
+    let pid = rustix::net::sockopt::socket_peercred(stream).ok().and_then(|peer| u32::try_from(peer.pid.as_raw_nonzero().get()).ok());
+    [pid, pid.and_then(room::parent)]
+}
+
+/// The engine runs on Linux only.
+#[cfg(not(target_os = "linux"))]
+fn pids_of(_stream: &UnixStream) -> [Option<u32>; 2] {
+    [None, None]
+}
 
 /// A host that runs.
 pub(super) struct Host {
@@ -156,11 +247,21 @@ impl Host {
         }
     }
 
-    /// Reads what the host says until it ends.
+    /// Reads what the host says until it ends, or until it says a line that no host says: whoever broke into it could fill the memory of the runner with one.
     fn listen(&self, from: impl Read) {
-        for line in BufReader::new(from).lines() {
-            let Ok(line) = line else { break };
-            let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+        let mut from = BufReader::new(from);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match (&mut from).take(MOST_WORDS).read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => return,
+                Ok(_) if !line.ends_with(b"\n") => {
+                    eprintln!("azrun: the engine of the sandboxes said a line of {} bytes without an end, and is ended", line.len());
+                    return;
+                }
+                Ok(_) => {}
+            }
+            let Ok(value) = serde_json::from_slice::<Value>(&line) else { continue };
             let process = |key: &str| value.get(key).and_then(Value::as_str).and_then(|id| locked(&self.processes).get(id).map(Arc::clone));
             if value.get("ready").is_some() {
                 self.set(Ok(()));
@@ -190,17 +291,32 @@ pub struct Sandboxes {
     tools: PathBuf,
     cache: PathBuf,
     pub(super) socket: PathBuf,
-    arrivals: Arc<Arrivals>,
+    pub(super) arrivals: Arc<Arrivals>,
     /// The hosts of the packages.
     hosts: Mutex<BTreeMap<String, Arc<Host>>>,
     /// The programs that sites brought, by site and version, and the folder with a folder for each.
-    own: Mutex<BTreeMap<(String, u64), Arc<Own>>>,
+    own: Mutex<BTreeMap<(String, u64), Announced>>,
     own_folder: PathBuf,
     pub(super) turns: Turns,
     pub(super) limits: ProgramLimits,
     pub(super) caps: Arc<Caps>,
     pub(super) refusals: Arc<Refusals>,
     pub(super) landlock: Landlock,
+}
+
+/// The program that a version has now, and what was made for it.
+struct Announced {
+    tree: PathBuf,
+    module: String,
+    made: Option<Arc<Own>>,
+}
+
+impl Announced {
+    /// The end of what was made for it.
+    fn ends(self) -> Later {
+        let made = self.made?;
+        Some(Box::new(move || made.over()))
+    }
 }
 
 /// How many programs of sites are compiled at the same moment, each with two threads: a small part of the processors, and never so many that together they
@@ -272,11 +388,13 @@ impl Sandboxes {
         }
     }
 
-    /// The program that the site of `set` brought with this version.
+    /// The program that the site of `set` brought with this version. A start may come late: when the site has announced another program meanwhile, or the version
+    /// has ended, nothing is made for the old one.
     pub(super) fn own_of(&self, set: &FunctionSet, module: &str, called: &str) -> Result<Arc<Own>, String> {
         let mut own = locked(&self.own);
-        let key = (set.site.clone(), set.version);
-        if let Some(have) = own.get(&key).filter(|have| have.is(&set.tree, module)) {
+        let now = own.get_mut(&(set.site.clone(), set.version)).filter(|now| now.tree == set.tree && now.module == module);
+        let now = now.ok_or("this version has ended, or its site has announced another program for it")?;
+        if let Some(have) = &now.made {
             return Ok(Arc::clone(have));
         }
         // A name that never comes again: a folder is removed by its name, and whoever used it last may end when another one has begun.
@@ -284,10 +402,7 @@ impl Sandboxes {
         OsRng.fill(&mut random).map_err(|error| format!("no random bytes: {error}"))?;
         let folder = self.own_folder.join(format!("v{}-{}", set.version, azlin_sdt::text::hex(&random)));
         let made = Arc::new(Own::new(&set.site, &set.tree, module, called, folder)?);
-        // The same version with other files, which a site under development has.
-        if let Some(before) = own.insert(key, Arc::clone(&made)) {
-            before.over();
-        }
+        now.made = Some(Arc::clone(&made));
         Ok(made)
     }
 
@@ -300,7 +415,7 @@ impl Sandboxes {
         let launch = self.to_serve_a_package(sha256, program, trees_of(tree))?;
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.cache).map_err(|error| format!("{}: {error}", self.cache.display()))?;
         let place = self.caps.functions(&|refused| launch.say(refused));
-        let host = start_host(launch, place, Arc::clone(&self.caps), Arc::clone(&self.refusals), None)?;
+        let host = start_host(launch, place, Arc::clone(&self.caps), Arc::clone(&self.refusals), None, &self.arrivals)?;
         hosts.insert(key, Arc::clone(&host));
         Ok(host)
     }
@@ -318,6 +433,7 @@ impl Sandboxes {
             // Behind walls of its own: it reads what its sandboxes read (each of them only one tree of it), and the package; it writes the compiled code.
             walls: Walls { run: vec![self.program.clone()], read: vec![package, trees.to_path_buf(), "/proc".into()], write: vec![self.cache.clone()], bind: Vec::new(), connect: Vec::new() },
             landlock: self.landlock,
+            mark: room::Mark::OfAnApp,
         })
     }
 }
@@ -333,6 +449,8 @@ pub(super) struct Launch {
     pub(super) home: PathBuf,
     pub(super) walls: Walls,
     pub(super) landlock: Landlock,
+    /// How early the system ends it when the memory of the server runs out.
+    pub(super) mark: room::Mark,
 }
 
 /// A process of the engine that has begun.
@@ -386,8 +504,7 @@ impl Launch {
             Heard::Again => {}
         };
         let refused = heard.take().map(|ear: sys::Ear| ear.count(child.id(), count)).and_then(|counted| counted.map_err(|error| say(&format!("nobody counts what it is refused by the system: {error}"))).ok());
-        // While it compiles it holds as much as an app, and it is the one to end then, like an app.
-        if let Err(error) = room::ends_first(child.id(), room::Mark::OfAnApp) {
+        if let Err(error) = room::ends_first(child.id(), self.mark) {
             say(&format!("process {} is not marked as one that ends when the memory of the server runs out: {error}", child.id()));
         }
         Ok(Begun { child, place, _refused: refused })
@@ -402,8 +519,9 @@ fn trees_of(tree: &Path) -> &Path {
 }
 
 /// Starts the process of a host. The thread that starts it stays: it reads what the host says, and the system would end the host with it. `folder` is
-/// kept until the host has ended.
-pub(super) fn start_host(launch: Launch, place: Place, caps: Arc<Caps>, refusals: Arc<Refusals>, folder: Option<Arc<Folder>>) -> Result<Arc<Host>, String> {
+/// kept until the host has ended. Its connections are taken from `arrivals` until then.
+pub(super) fn start_host(launch: Launch, place: Place, caps: Arc<Caps>, refusals: Arc<Refusals>, folder: Option<Arc<Folder>>, arrivals: &Arc<Arrivals>) -> Result<Arc<Host>, String> {
+    let arrivals = Arc::clone(arrivals);
     let (tell, told) = channel::<Result<Arc<Host>, String>>();
     thread::Builder::new()
         .name("azrun-sandbox-host".to_string())
@@ -417,9 +535,12 @@ pub(super) fn start_host(launch: Launch, place: Place, caps: Arc<Caps>, refusals
             };
             let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return };
             let host = Arc::new(Host { commands: Mutex::new(Some(stdin)), leaving: AtomicBool::new(false), pid: child.id(), processes: Mutex::default(), place, state: Mutex::new(None), changed: Condvar::new() });
+            locked(&arrivals.hosts).insert(host.pid, Known { host: Arc::downgrade(&host), arriving: 0 });
             let _ = tell.send(Ok(Arc::clone(&host)));
             crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the engine of the sandboxes", || host.listen(stdout));
             sys::signal_group(child.id(), true);
+            // Before its number can be the one of another process.
+            locked(&arrivals.hosts).remove(&host.pid);
             let how = host.place.how(child.wait().ok());
             host.set(Err(format!("the engine of the sandboxes ended ({how})")));
             for process in locked(&host.processes).values() {
@@ -431,25 +552,32 @@ pub(super) fn start_host(launch: Launch, place: Place, caps: Arc<Caps>, refusals
     told.recv().map_err(|_| "the engine of the sandboxes cannot be started".to_string())?
 }
 
-/// Takes the connections of new sandboxes and gives each to the start that waits for it.
-fn arrive(listener: &UnixListener, table: &Arc<Arrivals>) {
+/// Takes the connections of new sandboxes. Whose each is, is looked at before a thread begins for it.
+fn arrive(listener: &UnixListener, arrivals: &Arc<Arrivals>) {
     for stream in listener.incoming() {
-        let Ok(mut stream) = stream else {
+        let Ok(stream) = stream else {
             thread::sleep(Duration::from_millis(20));
             continue;
         };
-        let table = Arc::clone(table);
-        crate::fault::begun("azrun", "the arrival of one sandbox", thread::Builder::new().name("azrun-sandbox-arrival".to_string()).spawn(move || crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the arrival of one sandbox", || {
-            let mut head = [0u8; ID_DIGITS + 1];
-            if stream.set_read_timeout(Some(ARRIVE_WAIT)).is_err() || stream.read_exact(&mut head).is_err() || stream.set_read_timeout(None).is_err() {
-                return;
+        match arrivals.comes(pids_of(&stream)) {
+            // It is closed. A sandbox whose host ended a moment ago is one too.
+            Comes::Stranger => {}
+            Comes::TooMany(host) => {
+                eprintln!("azrun: the engine of the sandboxes opened more than {MOST_ARRIVING} connections and said nothing on them: it is ended");
+                if let Some(host) = host.upgrade() {
+                    host.end();
+                }
             }
-            let Ok(id) = std::str::from_utf8(&head[..ID_DIGITS]) else { return };
-            let to = locked(&table).get(id).cloned();
-            if let Some(to) = to {
-                let _ = to.send((head[ID_DIGITS], stream));
+            Comes::OfAHost(arriving) => {
+                let own = Arc::clone(arrivals);
+                let hear = move || {
+                    // It counts until this thread is through.
+                    let _arriving = arriving;
+                    crate::fault::hold("azrun", &azlin_contain::Wall::new(), "the arrival of one sandbox", || own.hear(stream));
+                };
+                crate::fault::begun("azrun", "the arrival of one sandbox", thread::Builder::new().name("azrun-sandbox-arrival".to_string()).spawn(hear));
             }
-        })));
+        }
     }
 }
 
@@ -461,14 +589,15 @@ struct Awaited<'a> {
 
 impl Drop for Awaited<'_> {
     fn drop(&mut self) {
-        locked(self.table).remove(self.id);
+        locked(&self.table.awaited).remove(self.id);
     }
 }
 
 fn collect(arrivals: &Receiver<(u8, UnixStream)>, process: &Mutex<Process>) -> Result<[UnixStream; 4], String> {
     let until = Instant::now() + ARRIVE_WAIT;
     let mut found: [Option<UnixStream>; 4] = [None, None, None, None];
-    while found.iter().any(Option::is_none) {
+    // Its number is needed too: by it the runner knows how much memory it has.
+    while found.iter().any(Option::is_none) || locked(process).pid.is_none() {
         if let Some(how) = &locked(process).ended {
             return Err(format!("the sandbox ended before it began: {how}"));
         }
@@ -488,6 +617,18 @@ fn collect(arrivals: &Receiver<(u8, UnixStream)>, process: &Mutex<Process>) -> R
 }
 
 impl Start for Sandboxes {
+    fn announced(&self, set: &FunctionSet) -> Later {
+        let key = (set.site.clone(), set.version);
+        let mut own = locked(&self.own);
+        let before = match &set.runtime {
+            Runtime::FromTools { .. } => own.remove(&key),
+            Runtime::OfTheSite { module, .. } if own.get(&key).is_some_and(|now| now.tree == set.tree && now.module == *module) => None,
+            // The same version with other files, which a site under development has.
+            Runtime::OfTheSite { module, .. } => own.insert(key, Announced { tree: set.tree.clone(), module: module.clone(), made: None }),
+        };
+        before.and_then(Announced::ends)
+    }
+
     fn make_ready(&self, set: &Arc<FunctionSet>) -> Result<(), NoStart> {
         match &set.runtime {
             Runtime::FromTools { .. } => Ok(()),
@@ -501,7 +642,7 @@ impl Start for Sandboxes {
         OsRng.fill(&mut random).map_err(|error| format!("no random bytes: {error}"))?;
         let id = azlin_sdt::text::hex(&random);
         let (to, arrivals) = channel();
-        locked(&self.arrivals).insert(id.clone(), to);
+        locked(&self.arrivals.awaited).insert(id.clone(), to);
         let _awaited = Awaited { table: &self.arrivals, id: &id };
         let process = Arc::new(Mutex::new(Process::default()));
         locked(&host.processes).insert(id.clone(), Arc::clone(&process));
@@ -513,8 +654,10 @@ impl Start for Sandboxes {
             Runtime::FromTools { command, .. } => command.clone(),
             Runtime::OfTheSite { .. } => Vec::new(),
         };
+        let holds = room::holds(host.pid).ok_or_else(|| "the memory of the engine cannot be measured".to_string())?;
         host.send(&json!({
-            "start": id, "tree": set.tree.display().to_string(), "guest": set.guest, "words": words, "doors": open.at_the_start(), "memory_bytes": set.most_memory(),
+            "start": id, "tree": set.tree.display().to_string(), "guest": set.guest, "words": words, "doors": open.at_the_start(),
+            "data_bytes": holds.data_bytes.saturating_add(ENGINE_BYTES).saturating_add(set.most_memory()), "threads": holds.threads,
         }))?;
         let [io, err, control, asks] = collect(&arrivals, &process)?;
         let said_to = Arc::clone(logs);
@@ -525,11 +668,8 @@ impl Start for Sandboxes {
         Ok(Box::new(Sandbox { owned, io, control, open, settled_kib: 0 }))
     }
 
-    fn over(&self, site: &str, version: u64) {
-        let own = locked(&self.own).remove(&(site.to_string(), version));
-        if let Some(own) = own {
-            own.over();
-        }
+    fn over(&self, site: &str, version: u64) -> Later {
+        locked(&self.own).remove(&(site.to_string(), version)).and_then(Announced::ends)
     }
 }
 
@@ -599,7 +739,8 @@ impl Cell for Sandbox {
 
     fn grant(&mut self, function: &Function) -> Result<(), String> {
         self.open.for_function(function)?;
-        let line = format!("{}\n", json!({ "function": function.name, "reach": self.open.with_the_call(function), "memory_bytes": function.memory_bytes }));
+        let holds = locked(&self.owned.process).pid.and_then(room::holds).ok_or("the memory of the sandbox cannot be measured")?;
+        let line = format!("{}\n", json!({ "function": function.name, "reach": self.open.with_the_call(function), "data_bytes": holds.data_bytes.saturating_add(function.memory_bytes).saturating_add(SLACK_BYTES) }));
         let mut way = &self.control;
         let mut answer = [0u8; 3];
         way.set_read_timeout(Some(GRANT_WAIT))
@@ -620,6 +761,10 @@ impl Cell for Sandbox {
 
     fn grown_kib(&self) -> Option<u64> {
         self.owned.anonymous_kib().map(|now| now.saturating_sub(self.settled_kib))
+    }
+
+    fn spent(&self) -> Option<Duration> {
+        locked(&self.owned.process).pid.and_then(room::spent)
     }
 
     fn settled(&mut self) {

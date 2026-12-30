@@ -23,8 +23,20 @@ fn version(dir: &Scratch, site: &str, number: u64) -> FunctionSet {
 }
 
 fn own(sandboxes: &Sandboxes, set: &FunctionSet) -> Arc<Own> {
+    announce(sandboxes, set);
+    made(sandboxes, set).unwrap()
+}
+
+fn announce(sandboxes: &Sandboxes, set: &FunctionSet) {
+    if let Some(work) = sandboxes.announced(set) {
+        work();
+    }
+}
+
+/// What a start of `set` gets, whatever was announced since.
+fn made(sandboxes: &Sandboxes, set: &FunctionSet) -> Result<Arc<Own>, String> {
     let Runtime::OfTheSite { module, called } = &set.runtime else { panic!("{set:?}") };
-    sandboxes.own_of(set, module, called).unwrap()
+    sandboxes.own_of(set, module, called)
 }
 
 #[test]
@@ -40,7 +52,10 @@ fn each_site_has_a_host_a_folder_and_a_cap_of_its_own() {
         let (compiler, host) = (of.to_compile(&sandboxes), of.to_serve(&sandboxes));
         // The compiler sees the program and no other file, the host one tree. Both write one folder, which is there and empty.
         assert_eq!(compiler.walls.read, [of.module.as_path()]);
-        assert_eq!(host.walls.read, [set.tree.as_path(), Path::new("/proc")]);
+        // Nothing of /proc: the other processes of the runner are there.
+        assert_eq!(host.walls.read, [set.tree.as_path()]);
+        // When the memory of the server runs out, the compiler goes before the calls of visitors.
+        assert_eq!((compiler.mark, host.mark), (room::Mark::OneOfSeveral, room::Mark::OfAnApp));
         assert_eq!((&compiler.walls.write, &host.walls.write), (&vec![of.folder.0.clone()], &vec![of.folder.0.clone()]));
         assert_eq!(fs::read_dir(&of.folder.0).unwrap().count(), 0);
         for launch in [&compiler, &host] {
@@ -68,7 +83,7 @@ fn what_a_version_had_compiled_goes_with_it() {
     let sets = [version(&dir, "a.test", 1), version(&dir, "b.test", 1)];
     let folders = sets.each_ref().map(|set| own(&sandboxes, set).folder.0.clone());
     fs::write(folders[0].join("program.bin"), "x").unwrap();
-    sandboxes.over("a.test", 1);
+    sandboxes.over("a.test", 1).unwrap()();
     assert_eq!(folders.each_ref().map(|folder| folder.exists()), [false, true]);
     assert_ne!(own(&sandboxes, &sets[0]).folder.0, folders[0], "one that comes back begins anew");
 }
@@ -83,6 +98,38 @@ fn a_host_that_ends_late_leaves_the_folder_of_the_next_runner() {
     let folder = own(&next, &set).folder.0.clone();
     drop(late);
     assert!(folder.is_dir(), "{} is gone", folder.display());
+}
+
+/// A site under development announces version 1 again with other files. A start of before that comes through late.
+#[test]
+fn a_late_start_does_not_bring_the_old_program_back() {
+    let dir = Scratch::new("own");
+    let sandboxes = sandboxes(&dir, Caps::default());
+    let old = version(&dir, "a.test", 1);
+    let new = set_of(Of::TheSite, "a.test", 1, &dir.path().join("sites/a.test/versions/1-cd/tree"));
+    let before = own(&sandboxes, &old);
+    let now = own(&sandboxes, &new);
+    assert!(before.over.load(Ordering::SeqCst), "the old one has ended");
+    assert!(made(&sandboxes, &old).is_err());
+    assert!(Arc::ptr_eq(&now, &made(&sandboxes, &new).unwrap()) && !now.over.load(Ordering::SeqCst));
+    // The same after the end of the version.
+    sandboxes.over("a.test", 1).unwrap()();
+    assert!(made(&sandboxes, &new).is_err());
+    assert_eq!(fs::read_dir(dir.path().join("home/sandbox/own")).unwrap().count(), 2, "nothing was made for a start that came late");
+    drop((before, now));
+    assert_eq!(fs::read_dir(dir.path().join("home/sandbox/own")).unwrap().count(), 0);
+}
+
+/// On a server that is busy a compiler stands behind everybody who serves a visitor. The clock says nothing about its program then.
+#[test]
+fn a_compiler_is_over_its_time_by_the_work_of_the_processors_and_not_by_the_clock() {
+    let limits = ProgramLimits::default();
+    let used = |processors: u64, clock: u64| Used { processors: Some(Duration::from_secs(processors)), clock: Duration::from_secs(clock), memory_kib: Some(1000) }.over(&limits);
+    assert_eq!([used(5, 590), used(60, 60), used(61, 61), used(5, 601)], [None, None, Some(Came::TooLong), Some(Came::NoTurn)]);
+    // Where the system does not say it, only the clock is left.
+    let not_known = |clock: u64| Used { processors: None, clock: Duration::from_secs(clock), memory_kib: None }.over(&limits);
+    assert_eq!([not_known(600), not_known(601)], [None, Some(Came::NoTurn)]);
+    assert_eq!(Used { processors: None, clock: Duration::ZERO, memory_kib: Some((768 << 10) + 1) }.over(&limits), Some(Came::TooMuch));
 }
 
 #[test]
@@ -109,10 +156,12 @@ fn the_end_of_a_compiler_says_which_limit_it_met_or_what_is_wrong_with_the_progr
     // It wrote its last word and was ended after that: a limit is a limit.
     over(Some(Word::Compiled), Came::TooLong, "60 seconds");
     broken(Some(Word::Broken("it has no start".to_string())), ended(0));
-    // The compiler broke over it: signal 11, or a fault with the code 101.
-    broken(None, ended(11));
-    broken(None, ended(101 << 8));
-    // None of these is the fault of the program.
+    // Nobody knows whether the program did one of these: the compiler broke over it (signal 11, or a fault with the code 101), or something of the server was in
+    // the way. It is tried again, each time after a longer pause.
+    failed(None, ended(11));
+    failed(None, ended(101 << 8));
+    failed(None, Came::Ended(End::NotKnown));
+    failed(None, Came::NoTurn);
     failed(Some(Word::Failed("the disk is full".to_string())), ended(0));
     failed(None, ended(9));
     failed(None, Came::Ended(End::ServerMemory));

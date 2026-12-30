@@ -402,8 +402,9 @@ impl Start for Refusing {
         Err(self.why.clone())
     }
 
-    fn over(&self, site: &str, version: u64) {
+    fn over(&self, site: &str, version: u64) -> Later {
         self.over.lock().unwrap().push((site.to_string(), version));
+        None
     }
 }
 
@@ -433,6 +434,15 @@ fn a_program_over_a_limit_of_the_server_is_not_compiled_again_for_an_hour() {
     assert!(matches!(last, Failure::Busy { retry_after_s: 3000..=3600 }), "{last:?}");
     assert_eq!(starts, 1, "{log}");
     assert!(log.contains("longer than the 60 seconds") && log.contains("in 60 minutes"), "{log}");
+}
+
+/// A compiler that ends without a word is no proof against the program. It is tried again, but each try costs a processor, so the pauses grow fast.
+#[test]
+fn a_program_that_was_not_compiled_is_tried_again_after_pauses_that_grow_to_an_hour() {
+    let (last, starts, log) = call_without_a_program(NoStart::Failed("server/own.wasm was not compiled: signal 11".to_string()));
+    assert!(matches!(last, Failure::Busy { .. } | Failure::Failed(_)), "{last:?}");
+    assert!(starts >= 2 && log.contains("the next try is in 1 seconds") && log.contains("the next try is in 4 seconds"), "{starts} {log}");
+    assert!(PROGRAM_TRIES.windows(2).all(|pair| pair[0] < pair[1]) && PROGRAM_TRIES.last() == Some(&3600));
 }
 
 #[test]
@@ -476,6 +486,121 @@ impl Start for Waits {
         }
         Ok(())
     }
+}
+
+/// Waits until `count` calls of `version` wait.
+fn until_waiting(rig: &Rig, version: u64, count: u64) {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let view = rig.pools.view(Some("shop.test"));
+        let one = view["sites"]["shop.test"]["versions"].as_array().unwrap().iter().find(|one| one["version"] == version).unwrap().clone();
+        if one["waiting"] == count {
+            return;
+        }
+        assert!(Instant::now() < until, "{view}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Somebody opens a preview whose program is not compiled yet, and calls it more often than calls of the site may run. The shop itself goes on.
+#[test]
+fn calls_that_wait_for_a_program_take_no_place_from_the_version_that_is_ready() {
+    let starter = Arc::new(Waits { direct: Direct::new(), begins: Mutex::new(false), changed: Condvar::new() });
+    let limits = PoolLimits { running_per_site: 2, queue: 3, ..patient() };
+    let rig = Rig { pools: Pools::start(limits, Arc::clone(&starter) as Arc<dyn Start>), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    rig.announce(set_of(Of::Tools, "shop.test", 1, rig.dir.path()));
+    let mut preview = set_of(Of::TheSite, "shop.test", 2, &rig.dir.path().join("preview"));
+    preview.live = false;
+    preview.functions.iter_mut().for_each(|function| function.time_ms = 60_000);
+    rig.announce(preview);
+    rig.until_ready("shop.test", 1, 1);
+    let echo = json!({ "do": "echo" });
+    thread::scope(|scope| {
+        let wait: Vec<_> = (0..3).map(|_| scope.spawn(|| rig.call_of("shop.test", 2, &echo, Duration::from_secs(60)))).collect();
+        until_waiting(&rig, 2, 3);
+        // As many wait as may: the next one is told at once to come back.
+        assert_eq!(rig.call_of("shop.test", 2, &echo, Duration::from_secs(60)), Err(Failure::Busy { retry_after_s: PROGRAM_AGAIN_S }));
+        assert!(wait.iter().all(|call| !call.is_finished()), "it did not wait for the ones before it");
+        let live = rig.call_of("shop.test", 1, &echo, Duration::from_secs(20));
+        starter.begin();
+        assert!(live.is_ok(), "{live:?}");
+        for call in wait {
+            assert!(call.join().unwrap().unwrap().cold);
+        }
+    });
+}
+
+/// Starts sandboxes for which the processors have worked as long as the test says.
+struct Computes {
+    direct: Direct,
+    spent: Arc<Mutex<Duration>>,
+}
+
+struct Computing {
+    cell: Box<dyn Cell>,
+    spent: Arc<Mutex<Duration>>,
+}
+
+impl Start for Computes {
+    fn start(&self, set: &Arc<FunctionSet>, logs: &Arc<Logs>) -> Result<Box<dyn Cell>, NoStart> {
+        Ok(Box::new(Computing { cell: self.direct.start(set, logs)?, spent: Arc::clone(&self.spent) }))
+    }
+}
+
+impl Cell for Computing {
+    fn stream(&self) -> &UnixStream {
+        self.cell.stream()
+    }
+
+    fn grant(&mut self, function: &Function) -> Result<(), String> {
+        self.cell.grant(function)
+    }
+
+    fn ended(&mut self) -> Option<String> {
+        self.cell.ended()
+    }
+
+    fn kill(&mut self) {
+        self.cell.kill();
+    }
+
+    fn grown_kib(&self) -> Option<u64> {
+        self.cell.grown_kib()
+    }
+
+    fn spent(&self) -> Option<Duration> {
+        Some(*self.spent.lock().unwrap())
+    }
+
+    fn name(&self) -> String {
+        self.cell.name()
+    }
+}
+
+/// A program could use the sandbox that waits for a call to compute for itself, on every server and all day.
+#[test]
+fn a_sandbox_that_computes_while_nobody_calls_it_is_ended_and_no_other_one_stands_by() {
+    // The start of a program takes time too, and that is not counted.
+    let spent = Arc::new(Mutex::new(Duration::from_secs(40)));
+    let starter = Computes { direct: Direct::new(), spent: Arc::clone(&spent) };
+    let rig = Rig { pools: Pools::start(patient(), Arc::new(starter)), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    rig.announce(set("shop.test", 1, rig.dir.path()));
+    rig.until_ready("shop.test", 1, 1);
+    let ready = || rig.pools.view(Some("shop.test"))["sites"]["shop.test"]["versions"][0]["ready"].as_u64().unwrap();
+    *spent.lock().unwrap() += STANDS_BY_MAY;
+    thread::sleep(Duration::from_millis(1200));
+    assert!(ready() == 1 && !rig.log().contains("while nobody called it"), "{}", rig.log());
+    *spent.lock().unwrap() += Duration::from_millis(10);
+    let until = Instant::now() + Duration::from_secs(60);
+    while ready() > 0 {
+        assert!(Instant::now() < until, "{}", rig.log());
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(rig.log().contains("computed for 1010 ms while nobody called it"), "{}", rig.log());
+    // The site goes on: a call has a sandbox started for it, and none stands by after that.
+    assert!(rig.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).unwrap().cold);
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(ready(), 0, "{}", rig.log());
 }
 
 #[test]

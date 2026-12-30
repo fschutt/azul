@@ -54,10 +54,6 @@ use crate::{
     sys::split::{self, Side},
 };
 
-/// The memory of the engine itself in a sandbox, beside the one of the program: the stacks of its threads and its tables.
-const ENGINE_BYTES: u64 = 96 * 1024 * 1024;
-/// What a call may take over the memory of its function before the system says no: buffers of the engine that grow with the work.
-const SLACK_BYTES: u64 = 16 * 1024 * 1024;
 /// The threads a program may start in its sandbox.
 const GUEST_THREADS: usize = 16;
 /// The threads that compile the program of a site. The others of the machine stay with the visitors.
@@ -289,6 +285,11 @@ fn unfit(module: &Module) -> Option<String> {
     (!starts).then(|| "it has no start: build it as a program (src/main.rs) and not as a library".to_string())
 }
 
+/// Runs `work` of the compiler. A fault of it is an error here.
+fn contained<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    azlin_contain::on_this_thread(work).map_err(|fault| format!("the compiler has a fault at {}", crate::fault::place(&fault)))
+}
+
 /// Compiles the program of a site, when the folder does not have it yet.
 fn compile(file: &Path, cache: &Path) -> own::Word {
     let work = || -> Result<own::Word, String> {
@@ -299,12 +300,12 @@ fn compile(file: &Path, cache: &Path) -> own::Word {
         if !bytes.starts_with(HEAD) {
             return Ok(own::Word::Broken("it is no WebAssembly program".to_string()));
         }
-        // A fault of the compiler at this program comes again at the next try.
-        let module = match azlin_contain::on_this_thread(|| Module::new(&engine, &bytes)) {
-            Ok(Ok(module)) => module,
-            Ok(Err(error)) => return Ok(own::Word::Broken(error.to_string())),
-            Err(fault) => return Ok(own::Word::Broken(format!("the compiler has a fault at {}", crate::fault::place(&fault)))),
-        };
+        // The rules of WebAssembly say whether it is a program at all, and the same comes of it at each try.
+        if let Err(error) = contained(|| Module::validate(&engine, &bytes))? {
+            return Ok(own::Word::Broken(error.to_string()));
+        }
+        // It is one. That the compiler does not come through may be for want of memory, or a fault of the compiler, which the next version of azrun does not have.
+        let module = contained(|| Module::new(&engine, &bytes))?.map_err(|error| error.to_string())?;
         if let Some(why) = unfit(&module) {
             return Ok(own::Word::Broken(why));
         }
@@ -351,31 +352,11 @@ fn load_from_package(file: &Path, name: &str, cache: &Path) -> Result<Option<Loa
     Ok(Some(Loaded { engine, module, runs: Runs::InPackage { package, name: name.to_string() }, hash }))
 }
 
-/// How much memory this process may write to now. The file is opened before the walls stand: after that it cannot be.
-struct Memory(fs::File);
-
-impl Memory {
-    fn open() -> Result<Memory, String> {
-        fs::File::open("/proc/self/status").map(Memory).map_err(|error| format!("/proc/self/status: {error}"))
-    }
-
-    /// The bytes, or `None` when they cannot be told.
-    fn bytes(&self) -> Option<u64> {
-        use std::os::unix::fs::FileExt;
-        let mut buffer = [0u8; 8192];
-        let count = self.0.read_at(&mut buffer, 0).ok()?;
-        let text = String::from_utf8_lossy(&buffer[..count]);
-        let kib = text.lines().find_map(|line| line.strip_prefix("VmData:"))?.split_whitespace().next()?.parse::<u64>().ok()?;
-        Some(kib * 1024)
-    }
-
-    /// Lets this process take `more` bytes from here on.
-    fn allow(&self, more: u64) -> Result<(), String> {
-        let now = self.bytes().ok_or("the memory of the sandbox cannot be measured")?;
-        split::limit_memory(now.saturating_add(more)).map_err(|error| format!("the memory of the sandbox cannot be limited: {error}"))
-    }
+/// Sets the most memory that this process may have to write to, all in all. The runner has measured what it has already.
+fn limit_memory(order: &Value) -> Result<(), String> {
+    let most = order.get("data_bytes").and_then(Value::as_u64).ok_or("the runner did not say how much memory the sandbox may have")?;
+    split::limit_memory(most).map_err(|error| format!("the memory of the sandbox cannot be limited: {error}"))
 }
-
 
 fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     value.get(key).and_then(Value::as_str).ok_or_else(|| format!("the order to start has no {key}"))
@@ -388,15 +369,13 @@ fn places(order: &Value, key: &str) -> Vec<Door> {
 }
 
 /// Answers the runner, which says before the call what the function of the call may use.
-fn obey(control: UnixStream, doors: &Doors, own: &Memory) {
+fn obey(control: UnixStream, doors: &Doors) {
     let Ok(mut back) = control.try_clone() else { return };
     for line in BufReader::new(control).lines() {
         let Ok(line) = line else { return };
         let Ok(grant) = serde_json::from_str::<Value>(&line) else { return };
         doors.add(places(&grant, "reach"));
-        let memory = grant.get("memory_bytes").and_then(Value::as_u64).unwrap_or(0);
-        let done = own.allow(memory.saturating_add(SLACK_BYTES));
-        if back.write_all(if done.is_ok() { b"ok\n" } else { b"no\n" }).is_err() {
+        if back.write_all(if limit_memory(&grant).is_ok() { b"ok\n" } else { b"no\n" }).is_err() {
             return;
         }
     }
@@ -416,6 +395,9 @@ fn try_the_walls(when: &str, args: &Args, socket: &Path, tree: &Path) {
         ("tcp", std::net::TcpListener::bind("127.0.0.1:0").map(drop)),
         ("udp", std::net::UdpSocket::bind("127.0.0.1:0").map(drop)),
         ("file-of-the-system", fs::read("/etc/passwd").map(drop)),
+        // What the runner and every other process of its user are called with, and more of them that only the system keeps apart.
+        ("other-processes", fs::read(format!("/proc/{}/cmdline", std::os::unix::process::parent_id())).map(drop)),
+        ("own-process", fs::read("/proc/self/status").map(drop)),
         // Without a byte in it: the limit for the size of a file is 0 here, and the system ends a process that goes over it (signal 25).
         ("new-file", fs::File::create(args.cache.join("tried")).map(drop)),
         ("program", std::process::Command::new("/bin/true").status().map(drop)),
@@ -441,10 +423,8 @@ fn live(loaded: &Loaded, args: &Args, socket: &Path, order: &Value) -> Result<i3
     let (io, err, control, way) = (connect('i')?, connect('e')?, connect('c')?, connect('d')?);
     split::stdio(&io, &err).map_err(|error| error.to_string())?;
     drop((io, err));
-    let most = order.get("memory_bytes").and_then(Value::as_u64).unwrap_or(0);
-    let own = Memory::open()?;
     split::limit_files(FILES).map_err(|error| format!("the limits of the sandbox cannot be set: {error}"))?;
-    own.allow(ENGINE_BYTES.saturating_add(most))?;
+    limit_memory(order)?;
     let tree = PathBuf::from(text(order, "tree")?);
     #[cfg(feature = "real-engine-tests")]
     try_the_walls("before", args, socket, &tree);
@@ -461,7 +441,7 @@ fn live(loaded: &Loaded, args: &Args, socket: &Path, order: &Value) -> Result<i3
     doors.add(places(order, "doors"));
     {
         let doors = doors.clone();
-        std::thread::Builder::new().name("control".to_string()).spawn(move || obey(control, &doors, &own)).map_err(|error| error.to_string())?;
+        std::thread::Builder::new().name("control".to_string()).spawn(move || obey(control, &doors)).map_err(|error| error.to_string())?;
     }
 
     let cache = SharedCache::new();
@@ -575,7 +555,7 @@ pub fn run(words: &[String]) -> Result<i32, String> {
         }
         let Some(id) = order.get("start").and_then(Value::as_str) else { continue };
         let parent = std::process::id();
-        match split::fork() {
+        match split::fork(order.get("threads").and_then(Value::as_u64).unwrap_or(0)) {
             Ok(Side::Child) => {
                 // The child works with none of the ways of the host.
                 drop((reader, answers, signals));

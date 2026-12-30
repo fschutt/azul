@@ -71,6 +71,49 @@ fn the_host_of_php_still_serves_all_sites() {
     assert_eq!(of("/home/me/shop"), "/home/me/shop");
 }
 
+/// A host without a process, for what the runner does with its words and its connections.
+fn host_of_nobody() -> Arc<Host> {
+    Arc::new(Host { commands: Mutex::new(None), leaving: AtomicBool::new(false), processes: Mutex::default(), pid: 4711, place: Place::NoCaps, state: Mutex::new(None), changed: Condvar::new() })
+}
+
+/// Gives letters without an end of a line, and counts them.
+struct Letters<'a>(&'a AtomicUsize);
+
+impl Read for Letters<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        assert!(self.0.fetch_add(buffer.len(), Ordering::SeqCst) < 1 << 20, "a host fills the memory of the runner with one line");
+        buffer.fill(b'x');
+        Ok(buffer.len())
+    }
+}
+
+#[test]
+fn a_host_that_says_a_line_without_an_end_is_not_listened_to_any_more() {
+    let (host, read) = (host_of_nobody(), AtomicUsize::new(0));
+    host.listen(io::Cursor::new("{\"ready\":true}\n").chain(Letters(&read)));
+    assert_eq!(host.wait_ready(Duration::ZERO), Ok(()), "what it said before counts");
+}
+
+#[test]
+fn a_host_has_so_many_connections_that_say_nothing_and_another_process_has_none() {
+    let (arrivals, host) = (Arc::new(Arrivals::default()), host_of_nobody());
+    for pid in [100, 200] {
+        locked(&arrivals.hosts).insert(pid, Known { host: Arc::downgrade(&host), arriving: 0 });
+    }
+    let of_a_host = |pids: [Option<u32>; 2]| match arrivals.comes(pids) {
+        Comes::OfAHost(arriving) => arriving,
+        Comes::Stranger | Comes::TooMany(_) => panic!("{pids:?}"),
+    };
+    assert!(matches!(arrivals.comes([Some(300), Some(1)]), Comes::Stranger) && matches!(arrivals.comes([None, None]), Comes::Stranger));
+    // Of the host itself, or of a sandbox that it split off.
+    let mut open: Vec<Arriving> = (0..MOST_ARRIVING as u32).map(|at| of_a_host(if at == 0 { [Some(100), Some(1)] } else { [Some(1000 + at), Some(100)] })).collect();
+    assert!(matches!(arrivals.comes([Some(5000), Some(100)]), Comes::TooMany(ended) if ended.ptr_eq(&Arc::downgrade(&host))));
+    // The others notice nothing of it, and a connection that has said its ID makes room.
+    drop(of_a_host([Some(2000), Some(200)]));
+    open.pop();
+    drop(of_a_host([Some(5000), Some(100)]));
+}
+
 #[test]
 fn programs_are_compiled_one_after_the_other_unless_the_server_is_large() {
     let limits = ProgramLimits::default();
@@ -184,7 +227,7 @@ impl Rig {
 
     fn started(of: Of, limits: PoolLimits, change: impl FnOnce(&Scratch, &mut FunctionSet)) -> Rig {
         println!("{of:?}");
-        let rig = Rig::announced(of, limits, ProgramLimits { compile_time: PATIENCE, ..ProgramLimits::default() }, change);
+        let rig = Rig::announced(of, limits, patient(), change);
         rig.until_ready(1);
         rig
     }
@@ -234,6 +277,10 @@ impl Drop for Rig {
 /// How long a call of these tests may wait. 200 calls took 59 seconds on an ARM server with 2 cores that compiled other programs meanwhile, and with a limit
 /// of 60 seconds the last ones were refused there. The tests ask whether every call gets its answer, not how fast.
 const PATIENCE: Duration = Duration::from_secs(300);
+
+fn patient() -> ProgramLimits {
+    ProgramLimits { compile_time: PATIENCE, ready_wait: PATIENCE, ..ProgramLimits::default() }
+}
 
 fn limits() -> PoolLimits {
     PoolLimits { queue_wait: PATIENCE, start_wait: PATIENCE, ..PoolLimits::default() }
@@ -400,12 +447,12 @@ fn engine_behind_its_walls_a_sandbox_reaches_nothing() {
         // The host has no network and no other program either. One that has the program of a site knows no other site.
         let (of_the_host, of_the_sandbox): (&[&str], &[&str]) = match of {
             Of::Tools => (&[], &["package"]),
-            Of::TheSite => (&["trees-of-others", "programs-of-others"], &[]),
+            Of::TheSite => (&["trees-of-others", "programs-of-others", "other-processes", "own-process"], &[]),
         };
         for what in ["tcp", "udp", "file-of-the-system", "program", "change-of-the-tree"].iter().chain(of_the_host) {
             assert!(log.contains(&format!("tried before {what}: error ")), "{what}: {log}");
         }
-        for what in ["socket-of-the-runner", "tcp", "udp", "file-of-the-system", "new-file", "program", "trees-of-others", "programs-of-others", "change-of-the-tree"].iter().chain(of_the_sandbox) {
+        for what in ["socket-of-the-runner", "tcp", "udp", "file-of-the-system", "new-file", "program", "trees-of-others", "programs-of-others", "change-of-the-tree", "other-processes", "own-process"].iter().chain(of_the_sandbox) {
             assert!(log.contains(&format!("tried behind {what}: error ")), "{what}: {log}");
         }
         assert!(!log.lines().any(|line| line.contains("tried behind") && line.contains("OPEN")), "{log}");
@@ -681,7 +728,7 @@ fn engine_a_variable_that_a_module_has_not_is_an_error_with_its_name_and_a_panic
 #[test]
 #[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_a_module_that_takes_too_long_or_too_much_to_compile_is_ended_and_the_others_go_on() {
-    let usual = ProgramLimits { compile_time: PATIENCE, ..ProgramLimits::default() };
+    let usual = patient();
     let cases = [
         (ProgramLimits { compile_time: Duration::from_millis(1), ..usual.clone() }, "longer than"),
         (ProgramLimits { compile_bytes: 1 << 20, ..usual.clone() }, "memory"),

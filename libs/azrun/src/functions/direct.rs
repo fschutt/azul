@@ -9,13 +9,14 @@ use std::{
         Arc, Mutex, PoisonError,
     },
     thread,
+    time::Duration,
 };
 
 use super::{
     pool::{Cell, NoStart, Start},
     set::{Function, FunctionSet, Runtime},
 };
-use crate::{child, logs::Logs, sys};
+use crate::{child, logs::Logs, room, sys};
 
 type Job = (Command, Sender<std::io::Result<Child>>);
 
@@ -101,6 +102,10 @@ impl Cell for Program {
 
     fn grown_kib(&self) -> Option<u64> {
         child::rss_kib(self.child.id()).map(|now| now.saturating_sub(self.settled_kib))
+    }
+
+    fn spent(&self) -> Option<Duration> {
+        room::spent(self.child.id())
     }
 
     fn settled(&mut self) {

@@ -10,7 +10,9 @@
 //!   of a site, more when calls come often. It never goes over the cap of the machine: a call that waits takes the place of a sandbox that
 //!   stands by for a site that was not called for the longest time.
 //! - The program that a site brings is compiled before its first sandbox starts ([`Start::make_ready`]). That takes the place of no sandbox: after a restart of
-//!   the runner many sites wait for the compiler, and the calls of all others go on. A call of such a site waits for it as long as its function may run.
+//!   the runner many sites wait for the compiler, and the calls of all others go on. A call of such a site waits for it as long as its function may run, and it
+//!   takes its place at the gate after that: the calls of another version of the site, which is ready, go past it.
+//! - A sandbox that stands by does nothing. One that computes without a call is ended, and no other one stands by for its version: each call starts one then.
 //! - A call is given to a program once. When the program ends without an answer nobody knows how far it came, so the call fails and is not
 //!   tried again: a payment is not started twice.
 
@@ -56,6 +58,10 @@ const LAST_WORD: Duration = Duration::from_millis(200);
 const LOOK_EVERY: Duration = Duration::from_millis(25);
 /// The waits after a start that failed, by how many failed in a row.
 static START_AGAIN: [u64; 6] = [1, 2, 4, 8, 16, 60];
+/// The same after a program of a site was not made ready, for example because the disk was full: each try may take a processor for a minute.
+static PROGRAM_TRIES: [u64; 7] = [1, 4, 15, 60, 300, 900, 3600];
+/// The time that the processors may work for a sandbox while it stands by. A program that waits for its call takes next to none, also in an hour.
+const STANDS_BY_MAY: Duration = Duration::from_secs(1);
 /// What a call is told that waited for the program of its site: nobody knows how long the compiler needs, and other sites may be before it.
 const PROGRAM_AGAIN_S: u64 = 5;
 /// The wait after a program of a site went over a limit while it was compiled. It takes as long the next time, so the server does not try it often.
@@ -109,6 +115,8 @@ pub trait Cell: Send {
     fn kill(&mut self);
     /// The memory that the process took since its program was ready, in KiB; `None` where that is not known.
     fn grown_kib(&self) -> Option<u64>;
+    /// The time that the processors have worked for the process; `None` where that is not known.
+    fn spent(&self) -> Option<Duration>;
     /// The program is ready: what it holds now is not counted as the memory of a call.
     fn settled(&mut self) {}
     fn name(&self) -> String;
@@ -140,8 +148,19 @@ impl From<String> for NoStart {
     }
 }
 
+/// What is still to do for programs that are over, outside of the lock of the pools: a host that somebody broke into may not read what it is told, and then
+/// only this work waits for it.
+pub type Later = Option<Box<dyn FnOnce() + Send>>;
+
 /// Starts sandboxes.
 pub trait Start: Send + Sync {
+    /// A version was announced, or something of it changed: from here on this is its program. What was made for another one goes. It is called in the order of
+    /// the announcements, under the lock of the pools: what may take time comes back.
+    #[must_use]
+    fn announced(&self, _set: &FunctionSet) -> Later {
+        None
+    }
+
     /// Does once for a version what takes longer than a start: compiles the program that the site brought. It may wait for the ones of other sites.
     ///
     /// # Errors
@@ -158,8 +177,12 @@ pub trait Start: Send + Sync {
     /// [`NoStart`] when the process cannot be started.
     fn start(&self, set: &Arc<FunctionSet>, logs: &Arc<Logs>) -> Result<Box<dyn Cell>, NoStart>;
 
-    /// No sandbox of this version is started any more: what was kept for it alone goes when its last call is over.
-    fn over(&self, _site: &str, _version: u64) {}
+    /// No sandbox of this version is started any more: what was kept for it alone goes when its last call is over. It is called
+    /// as [`Start::announced`] is.
+    #[must_use]
+    fn over(&self, _site: &str, _version: u64) -> Later {
+        None
+    }
 }
 
 /// A call.
@@ -249,6 +272,28 @@ pub struct Counts {
 struct Spare {
     cell: Box<dyn Cell>,
     since: Instant,
+    /// What the processors had worked for it when it was ready.
+    spent: Option<Duration>,
+}
+
+impl Spare {
+    fn new(cell: Box<dyn Cell>) -> Spare {
+        let spent = cell.spent();
+        Spare { cell, since: Instant::now(), spent }
+    }
+
+    /// The time that the processors worked for it since it stands by.
+    fn computed(&self) -> Duration {
+        self.cell.spent().zip(self.spent).map_or(Duration::ZERO, |(now, before)| now.saturating_sub(before))
+    }
+}
+
+/// Whether sandboxes of a version stand by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StandsBy {
+    Yes,
+    /// Its program computes while nobody calls it.
+    NotAny,
 }
 
 /// When a start is tried again after one that failed.
@@ -311,8 +356,11 @@ struct Entry {
     ready: VecDeque<Spare>,
     /// When each start that runs began.
     starting: Vec<Instant>,
-    /// Calls that wait for a sandbox.
+    /// Calls that wait for a sandbox. They have a place at the gate.
     wanted: usize,
+    /// Calls that wait for the program. They have none.
+    for_program: usize,
+    stands_by: StandsBy,
     recent: VecDeque<Instant>,
     last_call: Option<Instant>,
     trouble: Option<Trouble>,
@@ -387,8 +435,9 @@ fn memory_is_free() -> bool {
 impl Entry {
     /// How many sandboxes stand by when nobody waits.
     fn ahead(&self, now: Instant, most: usize) -> usize {
-        if !self.set.live {
-            return 0;
+        match self.stands_by {
+            StandsBy::Yes if self.set.live => {}
+            StandsBy::Yes | StandsBy::NotAny => return 0,
         }
         let calls = self.recent.iter().filter(|at| now.duration_since(**at) < RECENT).count() as u64;
         // As many as are called for while two of them start, and one.
@@ -415,13 +464,13 @@ impl Entry {
         }
     }
 
-    /// Notes why there is no sandbox of `version`, and when the next try is.
-    fn failed(&mut self, version: u64, why: NoStart) {
+    /// Notes why there is no sandbox of `version`, and when the next try is; `pauses` are the seconds to it, by how many failed in a row.
+    fn failed(&mut self, version: u64, why: NoStart, pauses: &[u64]) {
         self.counts.start_failed += 1;
         let in_a_row = self.trouble.as_ref().map_or(1, |trouble| trouble.in_a_row + 1);
         let (again, next) = match &why {
             NoStart::Failed(_) => {
-                let wait = START_AGAIN[(in_a_row - 1).min(START_AGAIN.len() - 1)];
+                let wait = pauses.get(in_a_row - 1).or(pauses.last()).copied().unwrap_or(1);
                 (Again::At(Instant::now() + Duration::from_secs(wait)), format!("the next try is in {wait} seconds"))
             }
             NoStart::OverLimit(_) => (Again::At(Instant::now() + OVER_LIMIT_AGAIN), format!("the next try is in {} minutes", OVER_LIMIT_AGAIN.as_secs() / 60)),
@@ -489,36 +538,45 @@ impl Pools {
                 entry.set = Arc::new(set);
                 entry.id = id;
                 entry.trouble = None;
+                entry.stands_by = StandsBy::Yes;
             }
             None => {
                 logs.line("function", &format!("v{}: {} server functions", set.version, set.functions.len()));
                 let program = Program::of(&set.runtime);
                 state.sets.insert(
                     key.clone(),
-                    Entry { set: Arc::new(set), program, id, logs: Arc::clone(logs), ready: VecDeque::new(), starting: Vec::new(), wanted: 0, recent: VecDeque::new(), last_call: None, trouble: None, start_ms: 500, counts: Counts::default() },
+                    Entry { set: Arc::new(set), program, id, logs: Arc::clone(logs), ready: VecDeque::new(), starting: Vec::new(), wanted: 0, for_program: 0, stands_by: StandsBy::Yes, recent: VecDeque::new(), last_call: None, trouble: None, start_ms: 500, counts: Counts::default() },
                 );
             }
         }
+        // Under the lock, so that the starter hears of two announcements in their order.
+        let later = state.sets.get(&key).and_then(|entry| self.starter.announced(&entry.set));
         let view = state.sets.get(&key).map_or(Value::Null, |entry| view_of(&key, entry));
         self.tell(state);
+        if let Some(work) = later {
+            work();
+        }
         Ok(view)
     }
 
     /// Ends the sandboxes that stand by for a version. A call that runs goes on to its end. Returns whether there was such a version.
     pub fn stop(&self, site: &str, version: u64) -> bool {
-        let removed = {
+        let (removed, later) = {
             let mut state = self.lock();
             let removed = state.sets.remove(&(site.to_string(), version));
             if !state.sets.keys().any(|(have, _)| have == site) {
                 state.gates.remove(site);
             }
+            // Under the lock: the version may be announced again at the next moment, and that one has not ended.
+            let later = removed.as_ref().and_then(|_| self.starter.over(site, version));
             self.tell(state);
-            removed
+            (removed, later)
         };
+        if let Some(work) = later {
+            work();
+        }
         let Some(entry) = removed else { return false };
         entry.logs.line("function", &format!("v{version}: no page uses this version any more, its sandboxes are ended"));
-        drop(entry);
-        self.starter.over(site, version);
         true
     }
 
@@ -578,11 +636,21 @@ impl Pools {
     fn call_at(&self, gate: &Arc<Gate>, key: &Key, call: &Call<'_>, began: Instant, patience: Duration) -> Result<Done, Failure> {
         let wait = patience.min(call.until.saturating_duration_since(began));
         let queue_until = began + wait;
-        let _place = gate.acquire(1, self.limits.queue, wait).map_err(|denied| match denied {
-            Denied::QueueFull => Failure::Busy { retry_after_s: millis(self.limits.queue_wait).div_ceil(1000).max(1) },
-            Denied::Waited => Failure::Busy { retry_after_s: 1 + (gate.waiting() / gate.total()) as u64 },
-        })?;
-        let (mut cell, set, logs, cold) = self.take(key, queue_until)?;
+        let mut waited = false;
+        let (_place, (mut cell, set, logs, cold)) = loop {
+            waited |= self.wait_for_program(key, queue_until)?;
+            let place = gate.acquire(1, self.limits.queue, queue_until.saturating_duration_since(Instant::now())).map_err(|denied| match denied {
+                Denied::QueueFull => Failure::Busy { retry_after_s: millis(self.limits.queue_wait).div_ceil(1000).max(1) },
+                Denied::Waited => Failure::Busy { retry_after_s: 1 + (gate.waiting() / gate.total()) as u64 },
+            })?;
+            match self.take(key, queue_until) {
+                Ok(taken) => break (place, taken),
+                // The site has announced another one meanwhile. The place goes to the next call.
+                Err(NotTaken::NoProgram) => drop(place),
+                Err(NotTaken::Fails(failure)) => return Err(failure),
+            }
+        };
+        let cold = cold || waited;
         let mut running = Running { pools: self, site: &key.0, counts: true };
         let Some(function) = set.function(call.name) else { return Err(Failure::Gone) };
         let started = Instant::now();
@@ -613,8 +681,12 @@ impl Pools {
         Ok(Done { answer, body, cold, waited_ms, ran_ms })
     }
 
-    /// A sandbox that is ready, or the one that is ready next.
-    fn take(&self, key: &Key, until: Instant) -> Result<Taken, Failure> {
+    /// Waits until the program of a version is ready, and says whether it had to.
+    ///
+    /// # Errors
+    ///
+    /// Why there is none; [`Failure::Busy`] when it takes too long, and at once when as many calls of the site wait for one as may wait at its gate.
+    fn wait_for_program(&self, key: &Key, until: Instant) -> Result<bool, Failure> {
         let mut state = self.lock();
         let mut waits = false;
         loop {
@@ -622,8 +694,43 @@ impl Pools {
             if state.stopped {
                 return Err(Failure::Gone);
             }
-            // A version whose entry went while this call waited took the count of the ones that wait with it.
+            let of_the_site: usize = state.sets.iter().filter(|((site, _), _)| *site == key.0).map(|(_, entry)| entry.for_program).sum();
             let Some(entry) = state.sets.get_mut(key) else { return Err(Failure::Gone) };
+            let trouble = || entry.troubled(now).map(|trouble| trouble.for_a_call(now));
+            let too_many = !waits && of_the_site >= self.limits.queue;
+            let busy = || (too_many || until <= now).then_some(Failure::Busy { retry_after_s: PROGRAM_AGAIN_S });
+            let result = match entry.program {
+                Program::Ready => Some(Ok(waits)),
+                Program::InWork(_) => busy().map(Err),
+                Program::ToDo => trouble().or_else(busy).map(Err),
+            };
+            if let Some(result) = result {
+                if waits {
+                    entry.for_program = entry.for_program.saturating_sub(1);
+                }
+                return result;
+            }
+            if !waits {
+                waits = true;
+                entry.for_program += 1;
+                state.dirty = true;
+                self.changed.notify_all();
+            }
+            state = self.changed.wait_timeout(state, until.saturating_duration_since(now)).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// A sandbox that is ready, or the one that is ready next.
+    fn take(&self, key: &Key, until: Instant) -> Result<Taken, NotTaken> {
+        let mut state = self.lock();
+        let mut waits = false;
+        loop {
+            let now = Instant::now();
+            if state.stopped {
+                return Err(NotTaken::Fails(Failure::Gone));
+            }
+            // A version whose entry went while this call waited took the count of the ones that wait with it.
+            let Some(entry) = state.sets.get_mut(key) else { return Err(NotTaken::Fails(Failure::Gone)) };
             let mut found = None;
             while let Some(mut spare) = entry.ready.pop_front() {
                 // One that ended while it stood by has not seen a call: the next one is taken.
@@ -644,18 +751,18 @@ impl Pools {
                 self.tell(state);
                 return Ok(taken);
             }
-            let in_work = !entry.starting.is_empty() || matches!(entry.program, Program::InWork(_));
-            let trouble = if in_work { None } else { entry.troubled(now).map(|trouble| trouble.for_a_call(now)) };
+            let trouble = if entry.starting.is_empty() { entry.troubled(now).map(|trouble| trouble.for_a_call(now)) } else { None };
             let left = until.saturating_duration_since(now);
-            if trouble.is_some() || left.is_zero() {
+            let no = match entry.program {
+                Program::ToDo | Program::InWork(_) => Some(NotTaken::NoProgram),
+                Program::Ready if left.is_zero() => Some(NotTaken::Fails(trouble.unwrap_or(Failure::Busy { retry_after_s: entry.start_ms.div_ceil(1000).max(1) }))),
+                Program::Ready => trouble.map(NotTaken::Fails),
+            };
+            if let Some(no) = no {
                 if waits {
                     entry.wanted = entry.wanted.saturating_sub(1);
                 }
-                let retry_after_s = match entry.program {
-                    Program::Ready => entry.start_ms.div_ceil(1000).max(1),
-                    Program::ToDo | Program::InWork(_) => PROGRAM_AGAIN_S,
-                };
-                return Err(trouble.unwrap_or(Failure::Busy { retry_after_s }));
+                return Err(no);
             }
             if !waits {
                 waits = true;
@@ -734,7 +841,12 @@ impl Pools {
                 if let Some(how) = &ended {
                     entry.logs.line("function", &format!("v{version}: a sandbox that stood by ended: {how}"));
                 }
-                if ended.is_some() || now.duration_since(entry.ready[at].since) > OLD_AFTER {
+                let computed = if ended.is_none() { entry.ready[at].computed() } else { Duration::ZERO };
+                if computed > STANDS_BY_MAY {
+                    entry.stands_by = StandsBy::NotAny;
+                    entry.logs.line("function", &format!("v{version}: a sandbox computed for {} ms while nobody called it, and was ended: from now on none stands by, and each call starts its own", millis(computed)));
+                }
+                if ended.is_some() || computed > STANDS_BY_MAY || now.duration_since(entry.ready[at].since) > OLD_AFTER {
                     gone.extend(entry.ready.remove(at).map(|spare| spare.cell));
                 } else {
                     at += 1;
@@ -793,7 +905,6 @@ impl Pools {
     fn make_ready(&self, key: &Key, set: &Arc<FunctionSet>, planned: Instant) {
         let made = azlin_contain::on_this_thread(|| self.starter.make_ready(set)).unwrap_or_else(|fault| Err(NoStart::Failed(format!("azrun has a fault at {}", crate::fault::place(&fault)))));
         let mut state = self.lock();
-        let is_there = state.sets.contains_key(key);
         // Another program may have been announced meanwhile, and that one is in work since another moment.
         if let Some(entry) = state.sets.get_mut(key).filter(|entry| entry.program == Program::InWork(planned)) {
             match made {
@@ -803,15 +914,11 @@ impl Pools {
                 }
                 Err(why) => {
                     entry.program = Program::ToDo;
-                    entry.failed(key.1, why);
+                    entry.failed(key.1, why, &PROGRAM_TRIES);
                 }
             }
         }
         self.tell(state);
-        if !is_there {
-            // As in `start_one`.
-            self.starter.over(&key.0, key.1);
-        }
     }
 
     /// Starts one sandbox and puts it where the calls find it.
@@ -832,7 +939,6 @@ impl Pools {
         let mut left_over = None;
         let mut state = self.lock();
         let stopped = state.stopped;
-        let is_there = state.sets.contains_key(key);
         if let Some(entry) = state.sets.get_mut(key) {
             entry.started(planned);
             match made {
@@ -842,19 +948,15 @@ impl Pools {
                     entry.start_ms = (entry.start_ms * 3 + took) / 4;
                     entry.trouble = None;
                     entry.counts.started += 1;
-                    entry.ready.push_back(Spare { cell, since: Instant::now() });
+                    entry.ready.push_back(Spare::new(cell));
                 }
-                Err(why) => entry.failed(key.1, why),
+                Err(why) => entry.failed(key.1, why, &START_AGAIN),
             }
         } else if let Ok(cell) = made {
             left_over = Some(cell);
         }
         self.tell(state);
         drop(left_over);
-        if !is_there {
-            // The version was stopped while this started, and the starter may have made something for it anew.
-            self.starter.over(&key.0, key.1);
-        }
     }
 
     /// What the pools do, for the state of the runner: by site, a list of versions.
@@ -876,10 +978,17 @@ impl Pools {
 type Planned = (Key, Arc<FunctionSet>, Arc<Logs>, Instant);
 type Taken = (Box<dyn Cell>, Arc<FunctionSet>, Arc<Logs>, bool);
 
+/// Why a call has no sandbox.
+enum NotTaken {
+    /// The version has another program since the call came, which is not ready.
+    NoProgram,
+    Fails(Failure),
+}
+
 /// The programs that are made ready from now on: of the live versions, and of the ones that somebody calls. The one that was called last comes first. How
 /// many are in work at the same moment is for [`Start::make_ready`] to say.
 fn to_make_ready(state: &mut State, now: Instant) -> Vec<Planned> {
-    let mut list: Vec<(&Key, &mut Entry)> = state.sets.iter_mut().filter(|(_, entry)| entry.program == Program::ToDo && (entry.set.live || entry.wanted > 0) && entry.troubled(now).is_none()).collect();
+    let mut list: Vec<(&Key, &mut Entry)> = state.sets.iter_mut().filter(|(_, entry)| entry.program == Program::ToDo && (entry.set.live || entry.for_program > 0) && entry.troubled(now).is_none()).collect();
     list.sort_by(|a, b| b.1.last_call.cmp(&a.1.last_call));
     list.into_iter()
         .map(|(key, entry)| {
@@ -923,7 +1032,7 @@ fn view_of(key: &Key, entry: &Entry) -> Value {
     let counts = &entry.counts;
     let mut value = json!({
         "version": key.1, "live": entry.set.live, "functions": entry.set.functions.len(),
-        "ready": entry.ready.len(), "starting": entry.starting.len(), "waiting": entry.wanted, "start_ms": entry.start_ms,
+        "ready": entry.ready.len(), "starting": entry.starting.len(), "waiting": entry.wanted + entry.for_program, "start_ms": entry.start_ms,
         "calls": counts.calls, "ok": counts.ok, "no": counts.no, "failed": counts.failed, "timeout": counts.timeout, "busy": counts.busy, "cold": counts.cold,
         "started": counts.started, "start_failed": counts.start_failed, "ran_ms": counts.ran_ms, "waited_ms": counts.waited_ms,
     });
