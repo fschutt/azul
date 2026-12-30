@@ -16,7 +16,7 @@ mod unix {
     use std::{
         fs,
         io::Write,
-        os::unix::process::ExitStatusExt,
+        os::unix::process::{CommandExt, ExitStatusExt},
         path::{Path, PathBuf},
         process::{Child, Command, Stdio},
         time::{Duration, Instant},
@@ -114,12 +114,17 @@ mod unix {
             Bed(folder)
         }
 
-        /// Starts the program with a plan, with a word of a shell before it.
-        fn start(&self, plan: &str, before: &str) -> Child {
+        /// Starts the program with a plan.
+        fn start(&self, plan: &str) -> Child {
+            self.start_with(plan, |command| command)
+        }
+
+        /// The same with something else about its start, for example one more variable.
+        fn start_with(&self, plan: &str, change: impl FnOnce(&mut Command) -> &mut Command) -> Child {
             fs::write(self.0.join("plan"), plan).expect("the plan");
             let said = fs::File::create(self.0.join("said")).expect("a file");
-            let mut command = Command::new("sh");
-            command.args(["-c", &format!("{before} exec \"$0\" service")]).arg(std::env::current_exe().expect("this program"));
+            let mut command = Command::new(std::env::current_exe().expect("this program"));
+            change(command.arg("service"));
             // What a manager of the machine that runs the test says is not about these processes, and is taken away all the same.
             command.env(FOLDER, &self.0).env_remove("INVOCATION_ID").stdin(Stdio::null()).stdout(Stdio::null()).stderr(said).spawn().expect("the program starts")
         }
@@ -189,7 +194,7 @@ mod unix {
     }
 
     fn every_kind(bed: &Bed) -> Result<(), String> {
-        let mut parent = bed.start("segv\nabrt\npanic\nstay", "");
+        let mut parent = bed.start("segv\nabrt\npanic\nstay");
         let service = bed.wait_for(4)?;
         let said = fs::read_to_string(bed.0.join("said")).unwrap_or_default();
         for word in ["11 SIGSEGV and starts again now", "6 SIGABRT and starts again in 1 s", "code 101 and starts again in 2 s"] {
@@ -201,7 +206,7 @@ mod unix {
     }
 
     fn killed(bed: &Bed) -> Result<(), String> {
-        let mut parent = bed.start("stay\nstay", "");
+        let mut parent = bed.start("stay\nstay");
         let first = bed.wait_for(1)?;
         send(first, libc::SIGKILL);
         let second = bed.wait_for(2)?;
@@ -210,7 +215,7 @@ mod unix {
     }
 
     fn parent_killed(bed: &Bed) -> Result<(), String> {
-        let mut parent = bed.start("stay", "");
+        let mut parent = bed.start("stay");
         let service = bed.wait_for(1)?;
         parent.kill().map_err(|error| error.to_string())?;
         same("the parent", code_of(&mut parent)?, 137)?;
@@ -218,24 +223,24 @@ mod unix {
     }
 
     fn wrong_command(bed: &Bed) -> Result<(), String> {
-        same("the code of the parent", code_of(&mut bed.start("64", ""))?, 64)?;
+        same("the code of the parent", code_of(&mut bed.start("64"))?, 64)?;
         same("the starts", bed.starts().len(), 1)
     }
 
     fn asks(bed: &Bed) -> Result<(), String> {
-        let mut parent = bed.start("75\nstay", "");
+        let mut parent = bed.start("75\nstay");
         let service = bed.wait_for(2)?;
         end(&mut parent, service).map(drop)
     }
 
     fn orderly(bed: &Bed) -> Result<(), String> {
-        same("the code of the parent", code_of(&mut bed.start("0", ""))?, 0)?;
+        same("the code of the parent", code_of(&mut bed.start("0"))?, 0)?;
         same("the starts", bed.starts().len(), 1)
     }
 
     fn pause(bed: &Bed) -> Result<(), String> {
         // The pause after the fifth crash takes 8 s.
-        let mut parent = bed.start("segv\nsegv\nsegv\nsegv\nsegv\nstay", "");
+        let mut parent = bed.start("segv\nsegv\nsegv\nsegv\nsegv\nstay");
         bed.wait_for(5)?;
         std::thread::sleep(Duration::from_millis(500));
         let asked = Instant::now();
@@ -246,7 +251,7 @@ mod unix {
     }
 
     fn variable(bed: &Bed) -> Result<(), String> {
-        let mut parent = bed.start("stay", "");
+        let mut parent = bed.start("stay");
         let service = bed.wait_for(1)?;
         same("the variable in the service", bed.starts()[0].1, false)?;
         end(&mut parent, service).map(drop)
@@ -254,7 +259,7 @@ mod unix {
 
     fn no_mask(bed: &Bed) -> Result<(), String> {
         // The second one too: the process above has waited for signals by then.
-        let mut parent = bed.start("segv\nstay", "");
+        let mut parent = bed.start("segv\nstay");
         let service = bed.wait_for(2)?;
         std::thread::sleep(Duration::from_millis(200));
         let blocked = until("the mask", || fs::read_to_string(bed.0.join("blocked")).ok())?;
@@ -263,19 +268,29 @@ mod unix {
     }
 
     fn asked_itself(bed: &Bed) -> Result<(), String> {
-        let mut parent = bed.start("stay\nstay", "");
+        let mut parent = bed.start("stay\nstay");
         send(bed.wait_for(1)?, libc::SIGTERM);
         same("the code of the parent", code_of(&mut parent)?, 143)?;
         same("the starts", bed.starts().len(), 1)
     }
 
     fn no_parent(bed: &Bed) -> Result<(), String> {
-        same("the code", code_of(&mut bed.start("stay", &format!("{VARIABLE}=1")))?, PARENT_GONE)?;
+        same("the code", code_of(&mut bed.start_with("stay", |command| command.env(VARIABLE, "1")))?, PARENT_GONE)?;
         same("the starts", bed.starts().len(), 0)
     }
 
     fn hangup(bed: &Bed) -> Result<(), String> {
-        let mut parent = bed.start("stay", "trap '' HUP;");
+        // SAFETY: between the split and the start of the program only this one call is made, and it is allowed there. A signal that is ignored stays so.
+        let ignores = |command: &mut Command| unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGHUP, libc::SIG_IGN);
+                Ok(())
+            });
+        };
+        let mut parent = bed.start_with("stay", |command| {
+            ignores(command);
+            command
+        });
         let service = bed.wait_for(1)?;
         send(i32::try_from(parent.id()).expect("a number"), libc::SIGHUP);
         std::thread::sleep(Duration::from_millis(500));
