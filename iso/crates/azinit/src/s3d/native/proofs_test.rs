@@ -13,7 +13,7 @@ use azlin_registry::check::{Known, Reach};
 use azlin_registry::entries::{EntryKey, EntryRow};
 use azlin_registry::rows::{KeyEpochRow, KeyKind, KeyState};
 use azlin_registry::space_rows::{SpaceFact, SpaceRowOf};
-use azlin_registry::testkit::{FaultyRead, Fixture};
+use azlin_registry::testkit::{FaultyRead, Fixture, FIRST_KEY};
 use azlin_registry::{Change, DeviceRow, DeviceState, MemRegistry};
 use azlin_seams::{ChainSeq, Epoch, Hash48};
 use azlin_spaces::{HistoryMode, LockRule, SpaceKind, SpaceRow};
@@ -124,11 +124,13 @@ fn whether(who: Who, about: About) -> Whether {
         asker: Asker::Known(Box::new(Known {
             who,
             nonce: CredentialNonce::from_bytes([1; 16]),
+            signed_with: FIRST_KEY,
             rules: PolicyEpoch::new(1),
             place: log_place(1),
             reach: Reach::AllOfThePerson,
             since: LeaderTime::from_secs(0),
             until: LeaderTime::from_secs(u64::from(u32::MAX)),
+            signed_in: None,
         })),
         right: Right::Read,
         about,
