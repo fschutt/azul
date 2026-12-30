@@ -20,7 +20,7 @@ use azlin_teamlog::{
 use azlin_wire::ids::Voucher;
 use azlin_wire::verbs::{EntryAdded, WhyUnsound};
 
-use super::new_account::lies_under;
+use super::new_account::{given_away, lies_under};
 use super::outside::who_seals;
 use super::refused::{InvitationSays, RuleSays};
 use super::state::{before_the_first, team_now, NoTeam};
@@ -30,6 +30,7 @@ use crate::dispatch::spaces::sealed::{Sealer, Unsound};
 use crate::dispatch::Checks;
 use crate::entries::LogOf;
 use crate::error::StoreError;
+use crate::restore::out::needs_somebody_out;
 use crate::store::RegistryRead;
 
 /// Why a change does not go to the group.
@@ -103,6 +104,9 @@ pub fn look_at(
         Err(why) => return Ok(Err(why.into())),
     }
     let entries: Vec<RawEntry> = sent.into_iter().map(|one| one.raw).collect();
+    if needs_somebody_out(rows, &change.account, &entries)? {
+        return Ok(Err(NotAdded::Rules(RuleSays::SignerRevoked).into()));
+    }
     if let Err(why) = keeps_its_own_program(&entries, client) {
         return Ok(Err(why));
     }
@@ -216,7 +220,7 @@ fn opens(
     Ok(())
 }
 
-/// Whether somebody has paid for this account, or an invitation waits for whoever shows this secret.
+/// Whether somebody has paid for this account, an invitation waits for whoever shows this secret, or the operator gives storage away.
 fn may_have_storage(
     rows: &(impl RegistryRead + ?Sized),
     account: &AccountId,
@@ -227,7 +231,7 @@ fn may_have_storage(
         return Ok(Ok(()));
     }
     let Some(secret) = secret else {
-        return Ok(Err(NotAdded::NoAccount));
+        return Ok(given_away(rows, account)?.map(|_| ()));
     };
     let row = match lies_under(secret) {
         Some(hash) => rows.invitation(&hash)?,

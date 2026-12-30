@@ -40,6 +40,7 @@ use super::control::Ctl;
 use super::dbcheck;
 use super::dbsetup::{self, database_name, provider_name, TOKEN_DAYS};
 use super::keychain;
+use super::map::end_key::sign_ends_again;
 use super::map::{own_trust, published, signing_key, DEFAULT_CLUSTER};
 use super::out::{self, Action};
 use super::providers::configured;
@@ -447,7 +448,8 @@ async fn renew_everybody<W: Wire>(
     Ok(left)
 }
 
-/// Signs the lists of all servers again with `key`, when it takes the place of the map key before (`azctl map key rotate` calls it).
+/// Signs the lists of all servers and the words about ended keys again with `key`, when it takes the place of the map key before
+/// (`azctl map key rotate` calls it).
 ///
 /// # Errors
 /// The database does not answer, or the cluster of `key` has no map.
@@ -457,7 +459,11 @@ pub async fn sign_lists_again(ctl: &Ctl, key: &MapKey) -> anyhow::Result<SignedA
     // a removed server keeps the list that it has, and nobody makes it good for longer
     let servers: Vec<ServerId> = cluster.map.members().map(|s| s.id).collect();
     let ours = lists::addresses_of(ctl);
-    lists::sign_lists_again(ctl, &cluster.trust, key, &ours, &servers).await
+    let mut again = lists::sign_lists_again(ctl, &cluster.trust, key, &ours, &servers).await?;
+    let ends = sign_ends_again(ctl, &cluster.trust, key).await?;
+    again.ends = ends.signed;
+    again.left.extend(ends.left);
+    Ok(again)
 }
 
 // ---- azctl db move ----------------------------------------------------------------------------------------------------------------

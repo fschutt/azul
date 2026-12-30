@@ -1,0 +1,15 @@
+# row: W1S9I-j-a-row-of-another-space
+# why: an order for one space writes a row of another one
+# killers: azlin-registry:an_order_stays_in_the_account_and_in_the_space_of_the_right
+diff --git a/iso/crates/azlin-registry/src/dispatch/by.rs b/iso/crates/azlin-registry/src/dispatch/by.rs
+--- a/iso/crates/azlin-registry/src/dispatch/by.rs
++++ b/iso/crates/azlin-registry/src/dispatch/by.rs
+@@ -113,7 +113,7 @@
+                 return Err(Invariant::new("not_its_account"));
+             }
+             let fits = match (touches, of.space) {
+-                (Touches::OneSpace, Some(space)) => yes.space == Some(space),
++                (Touches::OneSpace, Some(_)) => true,
+                 (Touches::TheAccount, Some(_)) => false,
+                 (Touches::WhatItLooksUp, Some(_)) | (_, None) => true,
+             };

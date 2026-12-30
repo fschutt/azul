@@ -2,7 +2,7 @@
 
 use azlin_regbase::{written::group, Written};
 use azlin_wire::{
-    ids::{ChipPublic, HardwareSignature, PeerAddress, PeerId},
+    ids::{ChipPublic, DeskSalt, HardwareSignature, PeerAddress, PeerId},
     values::*,
     verbs::*,
 };
@@ -69,4 +69,38 @@ pub(super) fn rows(rows: &mut Rows) {
         reach: Reach::Peer { address: address() },
     });
     rows.answer::<PushRegister>("", &PushRegisterAnswer {});
+    ordering(rows);
+}
+
+/// What the operator says to one server.
+fn ordering(rows: &mut Rows) {
+    rows.ask(NodeOrder {
+        desk: OrderDesk::Machine,
+        what: OrderAsk::CarryOut {
+            order: OrderLength::new(4000).unwrap(),
+            file: OrderFileLength::new(0).unwrap(),
+        },
+    });
+    rows.ask_too(
+        " who it is",
+        NodeOrder {
+            desk: OrderDesk::Store,
+            what: OrderAsk::WhoAreYou,
+        },
+    );
+    let salt = DeskSalt::from_bytes([0x19; 32]);
+    rows.answer::<NodeOrder>(
+        "",
+        &NodeOrderAnswer {
+            salt,
+            says: DeskSays::Answer,
+        },
+    );
+    rows.answer::<NodeOrder>(
+        " who it is",
+        &NodeOrderAnswer {
+            salt,
+            says: DeskSays::Salt,
+        },
+    );
 }

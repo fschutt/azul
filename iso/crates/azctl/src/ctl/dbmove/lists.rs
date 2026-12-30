@@ -449,11 +449,13 @@ pub fn uses(held: &HeldList, wanted: u64) -> Result<(), NotYet> {
 
 // ---- a new map key --------------------------------------------------------------------------------------------------------------
 
-/// What became of the lists when the map key was replaced.
+/// What became of the lists and of the words about ended keys when the map key was replaced.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SignedAgain {
     pub lists: usize,
-    /// The lists that got no new signature, a sentence for each.
+    /// The ended keys whose word was signed again, a sentence for each: the person reads whether each of them is right.
+    pub ends: Vec<String>,
+    /// What got no new signature, a sentence for each.
     pub left: Vec<String>,
 }
 

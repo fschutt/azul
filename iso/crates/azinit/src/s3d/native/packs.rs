@@ -6,12 +6,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use azlin_content::pack::{check_new_pack, PackHeader, SAMPLE_LEN};
+use azlin_content::pack::{check_new_pack, NotSealed as NoSealedPack, PackHeader, SAMPLE_LEN};
 use azlin_content::units::PackLen;
 use azlin_content::PackName;
 use azlin_proto::placement::SHARDS;
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{LeaderTime, MapBeside};
+use azlin_sync_node::{begins_like_a_record_pack, RECORD_PACK_MAX};
 use azlin_wire::bad::Bad;
 use azlin_wire::ids::{Again, ObjectClass, ObjectName, UploadId};
 use azlin_wire::refuse::{Lost, Missing};
@@ -100,7 +101,7 @@ pub(super) async fn pack_put<S: Store>(
     let size = ByteSize::new(length);
     allowed.fits(room, size).await?;
     let first = beginning(body, length).await?;
-    sealed(&first, length)?;
+    sealed(ask.class, &first, length)?;
     let limit = allowed.rules().answer;
     let arrival = Arrival {
         _turn: allowed.turn(Way::In, size).await?,
@@ -481,9 +482,18 @@ async fn beginning(body: &mut impl Body, length: u64) -> Result<Bytes, Broke> {
 
 /// Only sealed bytes are stored here. Whoever runs this node must not be able to read a file, not even one that a
 /// broken program sent as it was.
-fn sealed(first: &[u8], length: u64) -> Result<(), Refused> {
-    let length =
-        u32::try_from(length).map_err(|_| Refused::Bad(Bad::OverLimit { field: "length" }))?;
+///
+/// A pack of a log is no pack of files. Its frames are open, and what somebody wrote stays sealed in them. So it has a mark
+/// of its own at its beginning, and the node reads it whole when it takes the place of the rows ([`super::log`]).
+fn sealed(class: ObjectClass, first: &[u8], length: u64) -> Result<(), Refused> {
+    let too_long = Refused::Bad(Bad::OverLimit { field: "length" });
+    match class {
+        ObjectClass::Records if length > RECORD_PACK_MAX.get() => return Err(too_long),
+        ObjectClass::Records if begins_like_a_record_pack(first) => return Ok(()),
+        ObjectClass::Records => return Err(Refused::NotSealed(NoSealedPack::BadMagic)),
+        ObjectClass::Pack | ObjectClass::Repository | ObjectClass::Drop => {}
+    }
+    let length = u32::try_from(length).map_err(|_| too_long)?;
     match check_new_pack(first, PackLen::new(length)) {
         Ok(_) => Ok(()),
         Err(why) => Err(Refused::NotSealed(why)),

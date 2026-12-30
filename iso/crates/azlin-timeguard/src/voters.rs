@@ -9,6 +9,9 @@
 //! 12:00:00 only.
 //!
 //! When all voters are heard, this is the median of their clocks.
+//!
+//! A voter also says whether it has held its clock against the signed time servers. A clock that nobody could compare is good enough for the
+//! time of an entry, and not for the question whether something has passed ([`Whose`]).
 
 use std::collections::BTreeMap;
 
@@ -17,6 +20,7 @@ use azlin_regbase::{LeaderTime, VoterId};
 
 use crate::clock::{Elapsed, SteadyTime, WallTime};
 use crate::rules::{not_zero, RuleFault};
+use crate::sources::ClockHealth;
 
 /// A group has one, three or five voters. While its voters change there can be some more for a moment.
 pub const MAX_VOTERS: usize = 9;
@@ -49,10 +53,45 @@ impl VoterRules {
 /// What a voter says about its clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoterSays {
-    /// It shows this time, and the voter trusts it.
+    /// It shows this time, and it fits the signed time.
     Clock(WallTime),
-    /// It does not trust its clock ([`crate::sources::ClockHealth::Untrusted`]). It agrees to no time.
+    /// It shows this time, and the voter has no signed time to hold it against.
+    NotCompared(WallTime),
+    /// Its clock is wrong. It agrees to no time.
     NoTrustedClock,
+}
+
+impl VoterSays {
+    /// What a voter says whose clock shows `wall`.
+    ///
+    /// Caller: every voter, for its heartbeat, and the leader for itself.
+    #[must_use]
+    pub const fn of(wall: WallTime, health: ClockHealth) -> VoterSays {
+        match health {
+            ClockHealth::Trusted(_) => VoterSays::Clock(wall),
+            ClockHealth::NotCompared(_) => VoterSays::NotCompared(wall),
+            ClockHealth::Untrusted(_) => VoterSays::NoTrustedClock,
+        }
+    }
+
+    /// The time, if this voter counts.
+    const fn time(self, whose: Whose) -> Option<WallTime> {
+        match (self, whose) {
+            (VoterSays::Clock(time), Whose::Compared | Whose::NotWrong)
+            | (VoterSays::NotCompared(time), Whose::NotWrong) => Some(time),
+            (VoterSays::NotCompared(_), Whose::Compared)
+            | (VoterSays::NoTrustedClock, Whose::Compared | Whose::NotWrong) => None,
+        }
+    }
+}
+
+/// Which voters count for a question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    /// Those whose clock fits the signed time: for the question whether something has passed.
+    Compared,
+    /// All but those whose clock is wrong: for the time of an entry.
+    NotWrong,
 }
 
 /// The latest word of one voter.
@@ -98,7 +137,7 @@ pub struct VoterClocks {
 pub enum MajorityClock {
     /// More than half of all voters show this time or a later one.
     Reached(WallTime),
-    /// Too few voters with a trusted clock were heard lately.
+    /// Too few voters that count were heard lately.
     TooFewHeard {
         /// How many were heard.
         heard: usize,
@@ -151,32 +190,45 @@ impl VoterClocks {
         self.heard.len() / 2 + 1
     }
 
-    /// The times of all voters that were heard lately and trust their clock.
-    fn fresh(&self, now: SteadyTime, rules: &VoterRules) -> impl Iterator<Item = WallTime> + '_ {
+    /// The voters that count and were heard lately, with their times.
+    fn fresh(
+        &self,
+        whose: Whose,
+        now: SteadyTime,
+        rules: &VoterRules,
+    ) -> impl Iterator<Item = (VoterId, WallTime)> + '_ {
         let lasts = rules.reading_lasts;
-        self.heard.values().filter_map(move |heard| match *heard {
-            Heard::NotYet
-            | Heard::At {
-                says: VoterSays::NoTrustedClock,
-                ..
-            } => None,
-            Heard::At {
-                says: VoterSays::Clock(time),
-                at,
-            } => match now.since(at) {
-                Elapsed::Passed(age) if age <= lasts => Some(time),
-                Elapsed::Passed(_) | Elapsed::NotTheSameClock => None,
-            },
-        })
+        self.heard
+            .iter()
+            .filter_map(move |(voter, heard)| match *heard {
+                Heard::NotYet => None,
+                Heard::At { says, at } => match now.since(at) {
+                    Elapsed::Passed(age) if age <= lasts => {
+                        says.time(whose).map(|time| (*voter, time))
+                    }
+                    Elapsed::Passed(_) | Elapsed::NotTheSameClock => None,
+                },
+            })
     }
 
-    /// The latest time that more than half of all voters have reached.
+    /// The latest time that more than half of all voters have reached, by the clocks that count. The others count as "not reached".
     #[must_use]
-    pub fn majority_clock(&self, now: SteadyTime, rules: &VoterRules) -> MajorityClock {
+    pub fn majority_clock(
+        &self,
+        whose: Whose,
+        now: SteadyTime,
+        rules: &VoterRules,
+    ) -> MajorityClock {
         let needed = self.majority();
-        let heard = self.fresh(now, rules).count();
-        self.fresh(now, rules)
-            .filter(|time| self.fresh(now, rules).filter(|other| other >= time).count() >= needed)
+        let times: Vec<WallTime> = self
+            .fresh(whose, now, rules)
+            .map(|(_, time)| time)
+            .collect();
+        let heard = times.len();
+        times
+            .iter()
+            .copied()
+            .filter(|time| times.iter().filter(|other| *other >= time).count() >= needed)
             .max()
             .map_or(
                 MajorityClock::TooFewHeard { heard, needed },
@@ -184,36 +236,24 @@ impl VoterClocks {
             )
     }
 
-    /// A voter other than `me` that was heard lately and trusts its clock: the one that can lead when this server cannot.
+    /// A voter other than `me` that was heard lately: the one that can lead when this server cannot. One whose clock fits the signed time
+    /// comes first, and one whose clock is wrong is never named.
     pub(crate) fn other_with_a_clock(
         &self,
         me: VoterId,
         now: SteadyTime,
         rules: &VoterRules,
     ) -> Option<VoterId> {
-        self.heard
-            .iter()
-            .find(|(voter, heard)| {
-                **voter != me
-                    && match **heard {
-                        Heard::NotYet
-                        | Heard::At {
-                            says: VoterSays::NoTrustedClock,
-                            ..
-                        } => false,
-                        Heard::At {
-                            says: VoterSays::Clock(_),
-                            at,
-                        } => match now.since(at) {
-                            Elapsed::Passed(age) => age <= rules.reading_lasts,
-                            Elapsed::NotTheSameClock => false,
-                        },
-                    }
-            })
-            .map(|(voter, _)| *voter)
+        let first = |whose| {
+            let mut others = self.fresh(whose, now, rules);
+            others.find(|(voter, _)| *voter != me)
+        };
+        first(Whose::Compared)
+            .or_else(|| first(Whose::NotWrong))
+            .map(|(voter, _)| voter)
     }
 
-    /// How many voters with a trusted clock lie within `reach` of `time`.
+    /// How many voters whose clock fits the signed time lie within `reach` of `time`.
     pub(crate) fn near(
         &self,
         time: WallTime,
@@ -221,8 +261,8 @@ impl VoterClocks {
         now: SteadyTime,
         rules: &VoterRules,
     ) -> usize {
-        self.fresh(now, rules)
-            .filter(|clock| clock.seen_from(time).size() <= reach)
+        self.fresh(Whose::Compared, now, rules)
+            .filter(|(_, clock)| clock.seen_from(time).size() <= reach)
             .count()
     }
 }
@@ -234,7 +274,7 @@ pub enum Passed {
     Yes,
     /// They do not.
     NotYet,
-    /// Too few were heard. It is not a yes.
+    /// Too few were heard whose clock fits the signed time. It is not a yes.
     Unknown {
         /// How many were heard.
         heard: usize,
@@ -243,8 +283,17 @@ pub enum Passed {
     },
 }
 
-/// Whether more than half of the voters agree that `target` has passed. Asked before a purge, before the end of a hold and before the
-/// end of a lock.
+/// Whether more than half of the voters agree that `target` has passed, each by a clock that fits the signed time. Asked before a purge, before
+/// the end of a hold and of a lock, and before the end of every wait that gives somebody a key or a right.
+///
+/// Without signed time the answer is [`Passed::Unknown`]. NTP is not signed, and a server that has just started knows no earlier time. So
+/// somebody who holds back the signed answers and gives the unsigned ones himself could otherwise end each wait.
+///
+/// Example: a thief has Anna's paper code and asks for a new device. That takes 48 hours, so that she can say no. He cannot make them pass by
+/// cutting the servers off from the time servers.
+///
+/// `voters` has the word of this server too, noted in the same moment: a single voter that has written no entry for five seconds would
+/// otherwise wait for itself.
 #[must_use]
 pub fn time_has_passed(
     target: LeaderTime,
@@ -252,7 +301,7 @@ pub fn time_has_passed(
     now: SteadyTime,
     rules: &VoterRules,
 ) -> Passed {
-    match voters.majority_clock(now, rules) {
+    match voters.majority_clock(Whose::Compared, now, rules) {
         MajorityClock::Reached(time) if time >= WallTime::from_leader(target) => Passed::Yes,
         MajorityClock::Reached(_) => Passed::NotYet,
         MajorityClock::TooFewHeard { heard, needed } => Passed::Unknown { heard, needed },

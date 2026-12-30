@@ -7,7 +7,7 @@ stays so:
 
   1. azlin-token's issuer key is still `SecretKey<Sha384, PSS, Randomized>` (blind.rs): the
      blinding stays as a second defence beside the constant-time release.
-  2. every `rsa` in iso's, the Workers' and the fuzz crate's lock is 0.10.0 or newer.
+  2. every `rsa` in iso's, the Workers', the payments' and the fuzz crate's lock is 0.10.0 or newer.
   3. no deny.toml of iso ignores the advisory.
 
 Exit 1 when one of them does not hold, 0 otherwise. `--self-test` checks the parsing on samples.
@@ -18,7 +18,7 @@ import sys
 
 ADVISORY = "RUSTSEC-2023-0071"
 FIXED = (0, 10, 0)
-LOCKS = ("Cargo.lock", "azworker/token/Cargo.lock", "azworker/watcher/Cargo.lock", "fuzz/Cargo.lock")
+LOCKS = ("Cargo.lock", "azworker/token/Cargo.lock", "azworker/watcher/Cargo.lock", "crates/azlin-pay-service/Cargo.lock", "fuzz/Cargo.lock")
 DENY = ("deny.toml", "azworker/token/deny.toml", "azworker/watcher/deny.toml")
 RANDOMIZED = re.compile(r"SecretKey<\s*Sha384\s*,\s*PSS\s*,\s*Randomized\s*>")
 
