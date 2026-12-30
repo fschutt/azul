@@ -4247,9 +4247,9 @@ of band (through another channel; exists: `azlin-contact:`).
      proven by the two neighbours in the order. A row that is not shown is "not known".
 
   The other side learns keys and numbers of the people who write in the space, and no names and no list. An invitation
-  also names the groups in it, by their numbers. That he was let in by the right people is proven. That he is still there today is the word of the metadata group, at most 10 minutes
-  old. The grant also names how far the guest's own team log had come, and a new key names that place for each account
-  of a guest.
+  also names the groups in it, by their numbers. That he was let in by the right people is proven. That he is still
+  there today is the word of the metadata group, at most 10 minutes old. The grant also names how far the guest's own
+  team log had come, and a new key names that place for each account of a guest.
 - **What a row says** (libs/teamlog, `rows`; checked by libs/guest-proof). The rows stand in the order of a hash over
   their kind and number. The two neighbours of a missing row come closed, as two hashes each, so whoever asks for a
   stranger does not learn the numbers of two other people.
@@ -4282,8 +4282,8 @@ of band (through another channel; exists: `azlin-contact:`).
     a little behind.
   - A head signed by a key that the device does not know is no lie. It asks for the newest signed map first (2.11),
     and takes nothing until the key stands there.
-- **Limits of `member_get`.** An answer holds the way back over about nine administrators who let in one another in a row.
-  A longer one is refused with that reason, and never shortened. The two accounts have to be kept by the same metadata
+- **Limits of `member_get`.** An answer holds the way back over about nine administrators who let in one another in a
+  row. A longer one gets no answer and is never shortened. The two accounts have to be kept by the same metadata
   group; a grant for an account of another group is refused as "not known".
 - **What stays open for guests**: a guest writes with the devices of his own account, and only that account's team log
   says which devices it has. When the guest's account removes a device, entries that this device signs under an older
