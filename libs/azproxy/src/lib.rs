@@ -131,8 +131,6 @@ pub mod mayhave;
 pub mod mcp;
 pub mod memory;
 pub mod folders;
-#[cfg(feature = "server")]
-pub mod localserve;
 #[cfg(feature = "install")]
 pub mod farewell;
 pub mod machines;
@@ -156,6 +154,8 @@ pub mod template_parts;
 pub mod pagefile;
 pub mod pages;
 pub mod plan;
+#[cfg(feature = "server")]
+pub mod preview;
 pub mod peers;
 pub mod place;
 pub mod serverlist;

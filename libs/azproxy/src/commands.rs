@@ -191,7 +191,11 @@ fn certificate_lines(store: &Store, config: &Config, limits: &Limits, now: u64, 
 /// The sentence about the controls of a packed app whose code is not in the browser. `None` for any other site, and for an app without one.
 pub(crate) fn idle_sentence(site: &Store) -> Option<String> {
     let live = site.current().ok()??;
-    let idle = crate::site::Site::load(&live).ok()?.meta?.web.idle_controls;
+    idle_words(crate::site::Site::load(&live).ok()?.meta?.web.idle_controls)
+}
+
+/// What is said of `idle` controls of a packed desktop app that nothing happens at in the browser.
+pub(crate) fn idle_words(idle: u64) -> Option<String> {
     match idle {
         0 => None,
         1 => Some("1 control does nothing in the browser yet".to_string()),

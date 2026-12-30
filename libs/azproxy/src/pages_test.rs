@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use azlin_sdt::{
     network::Network,
     sdtfile::{self, OpenOptions, SdtFile},
@@ -7,7 +9,7 @@ use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::{builds, home::ProxyRecord, store::Store};
+use crate::{builds, home::ProxyRecord};
 
 struct Bench {
     dir: TempDir,
@@ -70,22 +72,6 @@ fn a_secret_is_refused_unless_named_and_no_file_is_made_for_a_refusal() {
     let named = PackRequest { allow: &allow, ..request(&bench, &out, 1) };
     pack(&bench.home, &named, &mut OsRng).unwrap();
     assert!(out.is_file());
-}
-
-#[test]
-fn a_local_pack_is_signed_by_the_owner_key_and_the_site_keeps_one_id_and_no_build_is_listed() {
-    let bench = bench();
-    let out = bench.dir.path().join("local.sdt");
-    let local = LocalRequest { folder: &bench.folder, out: &out, allow: Vec::new(), now: 1_800_000_000 };
-    let made = pack_local(&bench.home, &local, &mut OsRng).unwrap();
-    assert_eq!((made.files, made.version), (1, 1_800_000_000));
-    let file = opened(&out);
-    assert_eq!((file.build_id, file.sig.publisher), (made.build_id, bench.home.owner_keys(false).unwrap().publisher()));
-    let again = pack_local(&bench.home, &LocalRequest { now: 1_800_000_005, ..local }, &mut OsRng).unwrap();
-    assert_eq!((again.site_id, again.version), (made.site_id, 1_800_000_005));
-    assert!(builds::read(&bench.home, LOCAL_SITE).unwrap().is_empty() && builds::read(&bench.home, "pages.test").unwrap().is_empty(), "a local file is in no list of builds");
-    assert_eq!(local_state(&bench.home), bench.home.dir().join("serve"));
-    let _ = Store::new(local_state(&bench.home));
 }
 
 #[cfg(feature = "install")]

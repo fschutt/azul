@@ -5,8 +5,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 use crate::{
     fixtures::{container, put, small_site, Keyset, SITE},
-    localserve,
-    serve_command::serve_file,
+    preview::bench::Bench,
 };
 #[cfg(feature = "install")]
 use crate::scripted::{output, Scripted};
@@ -246,7 +245,7 @@ fn package_makes_the_zip_form_of_a_folder_and_says_what_it_made() {
     let pk = "a link to this page ends with #pk=";
     assert!(lines[1].starts_with(pk) && lines[1].len() == pk.len() + 64, "{out}");
     assert!(lines.iter().any(|line| line.starts_with("compressed copies: 0 smaller, ")), "{out}");
-    assert_eq!(*lines.last().unwrap(), format!("Next: azproxy deploy {}", file.display()));
+    assert_eq!(*lines.last().unwrap(), format!("Next: azproxy preview {0}   (then: azproxy deploy {0})", file.display()));
     assert_eq!(&std::fs::read(&file).unwrap()[..2], b"PK", "the file is a zip");
     let built: Vec<u64> = builds::read(&home, "pages.test").unwrap().iter().map(|build| build.version).collect();
     assert_eq!(built, [7], "the build is in the list of the host");
@@ -447,7 +446,7 @@ fn a_file_of_the_old_form_becomes_the_zip_form_with_the_next_version() {
     let (code, out, err) = go(&env, &format!("package {} {} --site pages.test", old.display(), new.display()));
     assert_eq!(code, 0, "{err}");
     assert!(out.starts_with(&format!("packaged {}: 1 file, 0 variants, ", old.display())) && out.lines().next().unwrap().contains(", version 6, root "), "the old file is version 5: {out}");
-    assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy deploy {}", new.display()));
+    assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy preview {0}   (then: azproxy deploy {0})", new.display()));
     assert_eq!(&std::fs::read(&new).unwrap()[..2], b"PK");
     assert_eq!(builds::read(&home, "pages.test").unwrap().iter().map(|build| build.version).collect::<Vec<_>>(), [6]);
     let (code, _, err) = go(&env, &format!("package {} {} --site pages.test --version 6", old.display(), new.display()));
@@ -1608,15 +1607,17 @@ fn install_with_lan_refuses_a_public_address_before_anything_is_sent() {
     assert!(err.contains("not an address of a local network"), "{err}");
 }
 
-/// A state folder with the site `local` live in it (what `serve --file` makes), and the folder of the page.
+/// A state folder with the site `local` live in it (as a preview takes it), and the folder of the page.
 fn state_with_a_site(dir: &TempDir, env: &Env) -> (std::path::PathBuf, std::path::PathBuf) {
-    let home = Home::new(env.home.clone().unwrap());
     let folder = dir.path().join("site");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("azproxy.json"), "{\"format\": 3, \"site\": {\"name\": \"Local\", \"hosts\": [\"local.test\"], \"kind\": \"static\"}}").unwrap();
     std::fs::write(folder.join("index.html"), b"<h1>local</h1>").unwrap();
-    localserve::prepare(&home, &folder, "127.0.0.1", crate::config::Exposure::ThisComputer, 8080, env.now, &mut OsRng).unwrap();
-    (crate::pages::local_state(&home), folder)
+    let mut bench = Bench::in_folder(&dir.path().join("proxy"), env.now, &mut OsRng).unwrap();
+    bench.take(&folder, env.now, &mut OsRng).unwrap();
+    let root = bench.root().to_path_buf();
+    std::fs::remove_file(crate::runner_says::socket_for(&root)).unwrap();
+    (root, folder)
 }
 
 #[test]
@@ -1763,63 +1764,16 @@ fn remove_shows_what_goes_before_it_asks_and_an_empty_server_is_no_question() {
 }
 
 #[test]
-fn serve_file_refuses_what_does_not_fit_before_it_makes_anything() {
+fn preview_says_what_is_wrong_before_it_makes_anything_and_names_the_command_for_a_link() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
-    for (line, code) in [("serve --lan", 64), ("serve --public", 64), ("serve --file", 64), ("serve --file x --root r", 64), ("serve --file x --port 0", 64), ("serve --file x --bind nope", 64), ("serve --file x --bind 8.8.8.8", 2), ("serve --file x --lan --bind 203.0.113.9", 2)] {
-        let (status, out, err) = go(&env, line);
-        assert_eq!(status, code, "{line}: {out} {err}");
+    for line in ["preview", "preview --port 3000", "preview a b", "preview x --port 0", "preview x --public", "serve --file x", "serve --lan", "site list --revoke", "site preview a.test b.test"] {
+        let (code, out, err) = go(&env, line);
+        assert_eq!(code, 64, "{line}: {out} {err}");
         assert!(out.is_empty() && err.starts_with("azproxy: ") && err.lines().count() == 1, "{line}: {out:?} {err:?}");
     }
-    assert!(!env.home.as_ref().unwrap().join("serve").exists(), "nothing was made");
-    let (_, _, err) = go(&env, "serve --file x --bind 8.8.8.8");
-    assert!(err.contains("--public"), "{err}");
-}
-
-#[test]
-fn serve_file_serves_a_folder_on_this_computer_and_says_what_it_is() {
-    use std::{
-        io::{Read, Write as _},
-        net::TcpStream,
-        sync::atomic::Ordering,
-    };
-
-    let dir = TempDir::new("azproxy-cli");
-    let env = env(&dir);
-    let folder = dir.path().join("site");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("azproxy.json"), "{\"format\": 3, \"site\": {\"name\": \"Look\", \"hosts\": [\"look.test\"], \"kind\": \"static\"}}").unwrap();
-    std::fs::write(folder.join("index.html"), b"<h1>from a folder</h1>").unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let parsed = args::parse(help::find("serve").unwrap(), &words(&format!("--file {} --port {port}", folder.display()))).unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
-    let runner = {
-        let (env, stop) = (env.clone(), Arc::clone(&stop));
-        std::thread::spawn(move || {
-            let (mut out, mut err) = (Vec::new(), Vec::new());
-            let result = serve_file(&parsed, &env, &mut out, &mut err, &stop);
-            (result, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
-        })
-    };
-    let mut body = String::new();
-    for _ in 0..100 {
-        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
-            let _ = stream.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
-            let mut text = String::new();
-            let _ = stream.read_to_string(&mut text);
-            if text.starts_with("HTTP/1.1 200") {
-                body = text;
-                break;
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    stop.store(true, Ordering::SeqCst);
-    let (result, out, err) = runner.join().unwrap();
-    assert_eq!(result.unwrap(), 0, "{err}");
-    assert!(body.contains("<h1>from a folder</h1>"), "{body:?} {err}");
-    assert!(out.starts_with("This serves ") && out.contains(&format!("Open on this computer:  http://127.0.0.1:{port}/\n")) && out.lines().last().unwrap().starts_with("Next: "), "{out}");
-    assert!(err.contains("listening on http://127.0.0.1:") && err.contains("(this computer only)"), "{err}");
+    let (_, _, err) = go(&env, "preview");
+    assert!(err.contains("azproxy preview FOLDER") && err.contains("azproxy site preview"), "{err}");
 }
 
 /// A computer with a proxy `web` (the keys of a state folder made by keygen) in each of the networks, and a folder of the static
@@ -2201,9 +2155,9 @@ fn a_share_without_numbers_finds_the_site_and_the_versions_on_the_servers_and_sa
     let (code, out, err) = go(&env, &format!("deploy --percent 5 --root {}", root.display()));
     assert_eq!(code, 2, "{out}");
     assert!(err.contains("deploy: no version is staged for local on the servers") && err.contains("azproxy deploy FOLDER"), "{err}");
-    let (code, _, err) = go(&env, &format!("preview --site local --root {}", root.display()));
+    let (code, _, err) = go(&env, &format!("site preview local --root {}", root.display()));
     assert_eq!(code, 2);
-    assert!(err.contains("preview: no version is staged for local"), "{err}");
+    assert!(err.contains("site preview: no version is staged for local"), "{err}");
     // nothing older is kept, so there is no way back
     let (code, _, err) = go(&env, &format!("rollback --root {}", root.display()));
     assert_eq!(code, 2);
@@ -2229,8 +2183,9 @@ fn a_share_that_is_not_told_which_servers_says_so_before_it_asks_anybody() {
     let dir = TempDir::new("azproxy-cli");
     let env = self::env(&dir);
     let (home, site) = deploy_bench(&dir, &env, &["east", "west"]);
-    for (line, command) in [("deploy --percent 5", "deploy"), ("preview", "preview"), ("rollback", "rollback")] {
-        let (code, _, err) = go(&env, &format!("{line} --site a.test"));
+    for (line, command) in [("deploy --percent 5", "deploy"), ("site preview a.test", "site preview"), ("rollback", "rollback")] {
+        let site = if line.contains("a.test") { "" } else { " --site a.test" };
+        let (code, _, err) = go(&env, &format!("{line}{site}"));
         assert_eq!(code, 64, "{line}");
         assert!(err.contains(&format!("{command}: say which network: --network NAME (the networks: east, west)")), "{err}");
     }

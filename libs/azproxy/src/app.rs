@@ -1195,7 +1195,7 @@ fn in_an_older_version(live: &Site, older: impl FnOnce() -> Vec<Arc<Site>>, path
 /// Whether `probe` goes to the app of `live`: no path that is denied or redirected, and for a `GET` or `HEAD` (`file_method`) no file that
 /// the proxy gives itself ([`Site::gives`]). A path of `preview_only` goes to the app for a visitor who holds a preview
 /// link that is still on (`preview`); everybody else gets the 403.
-fn for_the_app(live: &Site, probe: &http::Request, file_method: bool, preview: impl FnOnce() -> bool) -> bool {
+pub(crate) fn for_the_app(live: &Site, probe: &http::Request, file_method: bool, preview: impl FnOnce() -> bool) -> bool {
     if live.meta.is_none() || crate::webclient::is_own(&probe.path) {
         return false;
     }

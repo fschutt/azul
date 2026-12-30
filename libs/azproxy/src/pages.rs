@@ -3,7 +3,6 @@
 //! question.
 //!
 //! - [`pack`] makes the `.sdt` file of a folder, signed with the owner key of this computer (what `azproxy package` does).
-//! - [`pack_local`] makes one for `azproxy serve --file`, so a job that has no network still has a `pages.sdt` to look at.
 //! - [`push`], [`set_mode`] and [`rollout`] (feature `install`) go to every proxy of a network over ssh, one after the other. A
 //!   proxy that fails does not stop the others: its row says what went wrong, and the call fails only when nothing could be
 //!   tried (an unknown network, a network with no proxy, a site that is no host name).
@@ -12,10 +11,7 @@
 //! live, push the first file, then call [`set_mode`] with [`Mode::Staged`]: from then on a pushed file is verified and kept,
 //! and [`rollout`] says who sees it.
 
-use std::path::{Path, PathBuf};
-
 use azdrive_cli::tools::exit::Failure;
-use azlin_sdt::pack::{self as sdt, FixedLedger};
 use azul_crypto::Rng;
 
 use crate::{home::Home, limits::Limits, packager};
@@ -34,52 +30,17 @@ pub fn pack(home: &Home, request: &PackRequest<'_>, rng: &mut dyn Rng) -> Result
     packager::package_folder(home, request, &Limits::default().sdt, rng)
 }
 
-/// The host name of the site that `azproxy serve --file` serves.
-pub const LOCAL_SITE: &str = "local";
-
-/// The id of the site that `azproxy serve --file` serves: the same in every version, whatever the folder.
-const LOCAL_SITE_ID: [u8; 16] = *b"azproxy-local-id";
-
-/// The state folder of `azproxy serve --file`: the site it serves.
-#[must_use]
-pub fn local_state(home: &Home) -> PathBuf {
-    home.dir().join("serve")
-}
-
-/// What to pack for this computer.
-pub struct LocalRequest<'a> {
-    pub folder: &'a Path,
-    /// The `.sdt` file to write (replaced when it is there).
-    pub out: &'a Path,
-    pub allow: Vec<String>,
-    /// Seconds since 1970 now.
-    pub now: u64,
-}
-
-/// Packs a folder for `azproxy serve --file`, signed by the owner key of this computer. The version is the time now, and nothing is
-/// written to the list of builds: the file is not for a network.
-///
-/// # Errors
-///
-/// As [`pack`].
-pub fn pack_local(home: &Home, request: &LocalRequest<'_>, rng: &mut dyn Rng) -> Result<sdt::Packaged, Failure> {
-    let owner = home.owner_keys(true)?;
-    let generator = format!("azproxy {}", env!("CARGO_PKG_VERSION"));
-    let asked = sdt::Request { folder: request.folder, out: request.out, version: Some(request.now), allow: &request.allow, now: request.now, until: None, generator: &generator, program_version: env!("CARGO_PKG_VERSION"), browser: None };
-    let mut ledger = FixedLedger { site_id: LOCAL_SITE_ID, highest: None };
-    sdt::pack(&asked, &mut ledger, &owner.keys, &Limits::default().sdt, rng).map_err(|error| packager::failure(&error))
-}
-
 #[cfg(feature = "install")]
 pub use remote_pages::{push, rollout, set_mode, Mode, ProxyReport, Report};
 
 #[cfg(feature = "install")]
 mod remote_pages {
+    use std::path::Path;
+
     use azdrive_cli::tools::exit::Failure;
     use azul_crypto::Rng;
     use azworkspace_core::ssh::SshTransport;
 
-    use super::Path;
     use crate::{
         app_database::Rolled,
         builds,

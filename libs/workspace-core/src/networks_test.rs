@@ -68,19 +68,20 @@ fn a_name_is_one_the_programs_take_and_new() {
     let (mut ws, _) = with_proxies();
     let limits = Limits::default();
     let c = ctx(ANNA, &limits);
-    let long = "x".repeat(33);
+    let long = "x".repeat(NETWORK_NAME_MAX + 1);
     for (name, wanted) in [
         ("", "azworkspace-networks-name-empty"),
         ("   ", "azworkspace-networks-name-empty"),
         (".hidden", "azworkspace-networks-name-invalid"),
         ("-dash", "azworkspace-networks-name-invalid"),
+        ("_line", "azworkspace-networks-name-invalid"),
         ("two words", "azworkspace-networks-name-invalid"),
         ("a/b", "azworkspace-networks-name-invalid"),
         (long.as_str(), "azworkspace-networks-name-invalid"),
     ] {
         assert_eq!(key(ws.add_network(&c, name, NetworkKind::Pages)), wanted, "{name:?}");
     }
-    assert!(valid_name(&"x".repeat(32)) && valid_name("my_net-1.b"));
+    assert!(valid_name(&"x".repeat(NETWORK_NAME_MAX)) && valid_name("my_net-1.b"));
     ws.add_network(&c, "main", NetworkKind::Pages).expect("a network");
     assert_eq!(key(ws.add_network(&c, "MAIN", NetworkKind::Pages)), "azworkspace-networks-exists");
     ws.add_network(&c, "main", NetworkKind::Runners).expect("the same name for the other kind");

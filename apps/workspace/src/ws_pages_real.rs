@@ -562,7 +562,7 @@ fn troubles_of(services: &Services) -> Vec<PageTrouble> {
     troubles
 }
 
-/// The link of `version` that `azproxy preview` printed (`version 3: https://...`), wiped when it is dropped.
+/// The link of `version` that `azproxy site preview` printed (`version 3: https://...`), wiped when it is dropped.
 pub(crate) fn link_of(out: &[u8], version: u64) -> Option<Zeroizing<String>> {
     let text = Zeroizing::new(String::from_utf8_lossy(out).to_string());
     let head = format!("version {version}: ");
