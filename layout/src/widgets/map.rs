@@ -3874,8 +3874,8 @@ const fn widget_settings(info: &CallbackInfo) -> crate::settings::widgets::Widge
     info.get_layout_window().settings.widgets
 }
 
-/// The `AZ_MAP_TILES` line of the map's counters (`AZ_MAP_STATS=1`, which `AzMaps` sets for its
-/// `--stats` switch; `WidgetSettings::map_stats`, read once at the app's start). The counters are
+/// The `AZ_MAP_TILES` line of the map's counters (`AZ_DEV=map-stats`, in a library for developers;
+/// `WidgetSettings::map_stats`, read once at the app's start). The counters are
 /// three lines on stdout:
 ///
 /// - `AZ_MAP_TILES <ready> <pending> <fetching> <failed> <drawn>` after every
