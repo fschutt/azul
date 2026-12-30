@@ -291,7 +291,7 @@ pub fn missing(
         return Ok((Vec::new(), Rest::End));
     };
     let mut should: BTreeMap<MissingWrap, (Grantee, WrapPlace)> = BTreeMap::new();
-    for grant in list.active_grants().filter(|grant| grant.reads()) {
+    for grant in who_should_have(list, newest) {
         if let Some(NewestKey::Good { id }) = seals_to(&grant.grantee).map(|to| now.of(to)) {
             let place = Inside::Key(newest).place(id);
             let wrap = MissingWrap {
@@ -316,6 +316,20 @@ pub fn missing(
         wraps.push(wrap);
     }
     Ok((wraps, Rest::End))
+}
+
+/// The grants of a list that give this key, the newest one of the space.
+///
+/// Example: in a space without a look back Bob was let in today, and the key is from yesterday. Files that he may not read are sealed to it, so he gets the
+/// next one and not this one.
+pub(super) fn who_should_have(list: &SpaceState, newest: Epoch) -> impl Iterator<Item = &Grant> {
+    let gives = move |grant: &&Grant| match grant.source {
+        Source::Chain(since) => chain_visible_to(list, since).contains(newest),
+        // It names no entry since which they are in.
+        Source::Share(_) => true,
+    };
+    let readers = list.active_grants().filter(|grant| grant.reads());
+    readers.filter(gives)
 }
 
 /// What lies at this place for somebody.

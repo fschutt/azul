@@ -273,6 +273,21 @@ fn a_row_that_cannot_be_read_is_no_answer() {
     }
 }
 
+/// The space has no look back, and Bob comes after key 1. Files from before he came are sealed to that key. He is not named as somebody who misses it, and
+/// nobody can bring it to him: a colleague who means well would open the old files to him. The next key is his.
+#[test]
+fn whoever_came_after_the_newest_key_gets_the_next_one() {
+    let mut bed = Bed::new(HistoryMode::Forward);
+    bed.lets_in(person(BOB), GrantRole::Editor);
+    assert!(who_has_none(&bed).is_empty());
+    let first = bed.key_for(&person(BOB), 1);
+    assert_eq!(bed.brings(ALICE, vec![first]), [WrapAdded::NoClaim]);
+    bed.gets_a_key(UpTo::Nothing);
+    assert_eq!(bed.numbers_for(&person(BOB)), [2]);
+    let second = bed.key_for(&person(BOB), 2);
+    assert_eq!(bed.brings(ALICE, vec![second]), [WrapAdded::AlreadyThere]);
+}
+
 // ---- a wrap that does not open ----
 
 /// Alice's laptop has sealed rubbish to Bob as the key of the space, and a wrap that lies there is never replaced. Bob's laptop says that it does not
