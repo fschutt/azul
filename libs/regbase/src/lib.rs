@@ -113,4 +113,4 @@ pub use strong::{
     bundle_lens, strong_columns_len, strong_columns_len_max, SealPublic, StrongColumns,
 };
 pub use time::{DayStart, LeaderClock, LeaderTime};
-pub use written::{NotRead, Written};
+pub use written::{NotRead, OwnNumber, Written};

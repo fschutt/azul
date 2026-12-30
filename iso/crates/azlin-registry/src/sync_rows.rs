@@ -42,7 +42,7 @@ use azlin_regbase::{
     AccountId, DeviceId, DropId, LeaderTime, LogIndex, LogName, MemberId, Named, ObjectName,
     RecordNumber, RecordPlace, RepositoryName, RequestId, SpaceId,
 };
-use azlin_seams::{ByteCount, Epoch, Hash48, RestoreEpoch, Span};
+use azlin_seams::{ByteCount, Epoch, Hash48, Hash48Writer, RestoreEpoch, Span};
 use azlin_sync_node::{
     BeforeRecord, HoldOn, LockKind, WhichLog, HEAD_MAX, ORDER_NAMES_MOST, RECORD_OVERHEAD,
 };
@@ -1817,18 +1817,17 @@ where
 pub fn sync_rows_digest<R: RegistryRead + ?Sized>(
     r: &R,
     account: &AccountId,
-) -> Result<Option<[u8; 32]>, StoreError> {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(SYNC_ROWS_DOMAIN.as_bytes());
+) -> Result<Option<Hash48>, StoreError> {
+    let mut hash = Hash48Writer::new(SYNC_ROWS_DOMAIN);
     let mut any = false;
     each_sync_row(r, account, SyncRowKey::Account, |row| {
         any = true;
         let mut w = Writer::new();
         row.put(&mut w);
-        hasher.update(w.as_bytes());
+        hash.part(w.as_bytes());
         Ok::<GoOn, StoreError>(GoOn::Yes)
     })?;
-    Ok(any.then(|| *hasher.finalize().as_bytes()))
+    Ok(any.then(|| hash.finish()))
 }
 
 // ---- the rows in memory ----

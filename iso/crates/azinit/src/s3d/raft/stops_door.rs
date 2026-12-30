@@ -101,7 +101,7 @@ impl RaftNode {
         };
         Some(MetaLog {
             applied: stand.applied.get(),
-            stuck: stand.stuck.map(name_of),
+            stuck: stand.stuck.map(|left| name_of(left.at())),
             skips: stand.waiting.into_iter().map(name_of).collect(),
             state,
             writes: writes_of(&self.queue_stats()),

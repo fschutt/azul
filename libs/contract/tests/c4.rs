@@ -1464,11 +1464,8 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     ("azlin-teamlog-sealed-v1", "seal: a field of a team log"),
     ("azlin-workspace-copy-v1", "seal: the copy of a workspace"),
     // The first line or the first bytes of a file.
-    ("azlin-account-dump-v1", "file: an account, written out"),
-    (
-        "azlin-account-dump-v2",
-        "file: an account with its groups, written out",
-    ),
+    ("azlin-account-dump-v3", "file: an account, written out"),
+    ("azlin-account-dump-hash-v1", "hash: all rows of an account, written out"),
     (
         "azlin-approvers-v1",
         "file: the phones that may approve; signed as azlin-approvers-sig-v1",
@@ -1497,10 +1494,9 @@ const NOT_SIGNED: &[(&str, &str)] = &[
         "hash: what a row of the tree over a team says",
     ),
     (
-        "azlin-erased-v1",
-        "file: the journal of the accounts that are erased",
+        "azlin-journal-v2",
+        "hash: over the journal of who was erased or taken out",
     ),
-    ("azlin-erased-journal-v1", "hash: over that journal"),
     (
         "azlin-link-message-v1",
         "hash: the mark by which a message to a link is known again",
@@ -1552,6 +1548,14 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     (
         "azlin-new-account-kept-v1",
         "hash: over the keys of a new account that a device keeps",
+    ),
+    (
+        "azlin-new-person-kept-v1",
+        "hash: over the keys of an invited person that a device keeps",
+    ),
+    (
+        "azlin-answer-compared-v1",
+        "hash: the answer of an invited person whose six words were compared",
     ),
     (
         "azlin-device-note-v1",

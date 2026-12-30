@@ -3,7 +3,7 @@
 
 use azlin_enroll::join_code::{JoinCode, NoJoinCode};
 use azlin_enroll::squares::{
-    cut, NoSquare, Reader, Taken, TooLong, What, MOST_BYTES, MOST_SQUARES, PART,
+    cut, read_text, NoRow, NoSquare, Reader, Taken, TooLong, What, MOST_BYTES, MOST_SQUARES, PART,
 };
 use azlin_regbase::{bundle_lens, HardwareChip, HardwareKey, HardwareKind, StrongColumns, SuiteId};
 use azlin_seams::sim::Rng;
@@ -199,4 +199,46 @@ fn a_code_has_one_way_to_be_written() {
     assert_eq!(with(20, 0), Err(NoJoinCode::Damaged));
     // A suite that nobody knows.
     assert_eq!(with(84, 0xff), Err(NoJoinCode::Damaged));
+}
+
+/// Somebody pastes the answer of an invited person where the code of a new computer belongs.
+#[test]
+fn a_row_of_one_kind_is_not_read_as_another() {
+    let bytes = Rng::new(9).bytes(1000);
+    for what in What::ALL {
+        let text = cut(what, &bytes).unwrap().join("\n");
+        for asked in What::ALL {
+            let read = read_text(asked, &text);
+            if asked == what {
+                assert_eq!(read, Ok(bytes.clone()));
+            } else {
+                assert_eq!(read, Err(NoRow::Square(NoSquare::SomethingElse)));
+            }
+        }
+    }
+}
+
+/// The same bytes have another hash as a row of another kind, so it is not enough to write another word in front.
+#[test]
+fn another_word_in_front_makes_no_other_row() {
+    let bytes = Rng::new(9).bytes(1000);
+    let text = cut(What::Person, &bytes).unwrap().join("\n");
+    let other = text.replace(What::Person.word(), What::Welcome.word());
+    let read = read_text(What::Welcome, &other);
+    assert_eq!(read, Err(NoRow::Square(NoSquare::ReadWrongly)));
+}
+
+#[test]
+fn a_pasted_row_says_what_is_missing() {
+    let bytes = Rng::new(9).bytes(1000);
+    let lines = cut(What::Person, &bytes).unwrap();
+    let of = lines.len();
+    assert!(of > 1);
+    let spaced = format!("\n  {}  \n\n", lines.join("\n\n"));
+    assert_eq!(read_text(What::Person, &spaced), Ok(bytes));
+    let have = of - 1;
+    let short = lines[1..].join("\n");
+    let read = read_text(What::Person, &short);
+    assert_eq!(read, Err(NoRow::Parts { have, of }));
+    assert_eq!(read_text(What::Person, " \n\n"), Err(NoRow::Empty));
 }

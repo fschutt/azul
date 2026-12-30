@@ -2,14 +2,14 @@
 //! a group whose rules are stricter than the ones of the account.
 
 use azlin_keys::Span;
-use azlin_policy::PolicyPatch;
+use azlin_policy::{PolicyPatch, ANY_CLIENT};
 use azlin_regbase::{AsksFrom, ClientVersion};
 use azlin_seams::RestoreEpoch;
 use azlin_teamlog::{Op, PolicyScope};
 
 use crate::apply::Applied;
 use crate::dispatch::team_log::bed::{
-    at, device, group, into_group, new_group, says, Bed, ALICE, ALICES_LAPTOP, A_DAY, BOB,
+    at, device, group, into_group, member, new_group, says, Bed, ALICE, ALICES_LAPTOP, A_DAY, BOB,
     BOBS_LAPTOP, PROGRAM,
 };
 use crate::dispatch::team_log::AddsAs;
@@ -20,7 +20,7 @@ use crate::session::{apply_refresh, RefreshCmd, RefreshOutcome, RefreshRefusal, 
 use crate::store::{Change, RegistryRead};
 use crate::testkit::{key_proof, keys_with, signing_key, CountingRead, FaultyRead};
 
-use super::support::{grant_of, memory, nonce, refusal_of, text};
+use super::support::{grant_of, memory, nonce, refusal_of, settles, text};
 
 /// The group with the stricter rules.
 const FINANCE: u8 = 1;
@@ -200,6 +200,53 @@ fn the_life_and_the_oldest_program_come_from_the_group_too() {
     let mut cmd = question(&mut beside, BOBS_LAPTOP);
     cmd.client = ClientVersion::new(2, 0, 9);
     assert_eq!(ends(&answer(&beside, &cmd)), at(NOW + 12 * 3_600));
+}
+
+/// What this laptop gets with the program [`PROGRAM`]. The rows are the same afterwards.
+fn asks(bed: &mut Bed, laptop: u8, now: u64) -> Applied<RefreshOutcome> {
+    let rows = bed.fx.reg.clone();
+    let cmd = question(bed, laptop);
+    let ctx = bed.fx.ctx(7, at(now).as_secs());
+    let applied = apply_refresh(&bed.fx.reg, &memory(), &ctx, &cmd).unwrap();
+    bed.fx.reg = rows;
+    applied
+}
+
+/// Somebody in the office has the newest program and asks for it in the whole account. Nobody else has it, so Bob gets
+/// no credential any more. Alice is the owner. She gets one with her old program, and takes the rule back with it.
+#[test]
+fn an_owner_with_an_old_program_takes_the_rule_back() {
+    let newest = ClientVersion::new(3, 0, 0);
+    let at_least = |min: ClientVersion| Op::PolicySet {
+        scope: PolicyScope::Account,
+        patch: PolicyPatch {
+            min_client: Some(min),
+            ..PolicyPatch::default()
+        },
+    };
+    let mut bed = Bed::with_bob();
+    ordered(&mut bed, vec![at_least(newest)], 30);
+    settles(&mut bed, NOW);
+    let refused = asks(&mut bed, BOBS_LAPTOP, NOW);
+    let too_old = RefreshRefusal::ClientTooOld { min: newest };
+    assert_eq!(refusal_of(&refused), too_old);
+    let granted = asks(&mut bed, ALICES_LAPTOP, NOW);
+    assert_eq!(grant_of(&granted).facts.member, member(ALICE));
+
+    let later = NOW + 60;
+    let back = says(ALICES_LAPTOP, at_least(ANY_CLIENT));
+    let change = bed.change(vec![back], Vec::new(), later);
+    let at_the_door = bed.at_the_door(AddsAs::Member, change.clone(), later);
+    assert_eq!(
+        at_the_door,
+        Ok(()),
+        "the server lets her old program order it"
+    );
+    bed.must(AddsAs::Member, change, later);
+    let after = later + 2 * A_DAY;
+    settles(&mut bed, after);
+    let granted = asks(&mut bed, BOBS_LAPTOP, after);
+    assert_eq!(grant_of(&granted).facts.member, member(BOB));
 }
 
 /// A server that cannot read the log does not know in which groups Bob is. It gives him no credential by the rules of

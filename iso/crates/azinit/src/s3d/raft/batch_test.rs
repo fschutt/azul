@@ -21,7 +21,7 @@ use futures::future::join_all;
 use tokio::sync::Notify;
 
 use super::super::tests::group_of;
-use super::{deal, way_of, Answer, Log, Queue, Way, ENTRY_MAX, SERVERS};
+use super::{deal, way_of, Answer, Log, Place, Queue, Way, ENTRY_MAX, SERVERS};
 use crate::s3d::meta::registry::order;
 use crate::s3d::raft::clock::testing::certain;
 use crate::s3d::raft::{entry_fits, ProposeError, RaftNode, MAX_CHUNKS_PER_ENTRY};
@@ -204,14 +204,18 @@ async fn no_entry_writes_an_object_twice() {
     assert_ne!(version(0), version(4));
 }
 
+/// Where a request stands that may share its entry with others.
+fn place(request: &RaftRequest) -> Place {
+    match way_of(request).unwrap() {
+        Way::Together(place) => place,
+        Way::Alone => panic!("{request:?} goes alone"),
+    }
+}
+
 /// The rule of the entries holds for every way in which a write is wrapped: through a share, under a request id, or only
 /// while the object is not there.
 #[test]
 fn a_wrapped_write_is_a_write_of_the_same_object() {
-    let place = |request: &RaftRequest| match way_of(request).unwrap() {
-        Way::Together(place) => place,
-        Way::Alone => panic!("{request:?} goes alone"),
-    };
     let plain = place(&put("d", "a"));
     assert!(plain.target.is_some());
     let wrapped = [

@@ -9,18 +9,24 @@
 //! When the laptop is lost, the code on Anna's paper brings the next one in ([`WayBack`]), two days later. The paper is made
 //! with the account, and nobody has an account without one.
 //!
+//! Another person comes in with an invitation. Anna sends Bob a line ([`Invitation`]), his program shows an [`Answer`] with
+//! six words ([`NewPerson`]), Bob reads them to Anna, and her computer signs beside his first entry ([`Compared::welcome`]).
+//!
 //! A program can be in an account as well, with a key of its own and no person behind it. The mail server of a company is
 //! one: a device of an admin invites it and signs its first entry ([`NewApp`]).
 //!
 //! No answer of a server is enough for "it is done". A server that was broken into says "done" and does nothing, so
-//! each step ends with what the signed log says: [`Standing`] for a device that comes in, [`Shown`] for an entry that
-//! was sent.
+//! each step ends with what the signed log says: [`Standing`] for a device that comes in, [`PersonStands`] for a person,
+//! [`Shown`] for an entry that was sent.
 //!
 //! Who may do what is decided in `azlin_teamlog`, by the servers and by every device that reads the log.
 
+mod answer;
 mod app;
 mod cards;
 mod entry;
+mod invite;
+mod invited;
 mod join;
 mod new_account;
 mod note;
@@ -32,10 +38,16 @@ mod renew;
 mod take_out;
 mod way_back;
 
+pub use answer::{Answer, NoAnswer, Welcome};
 pub use app::{take_app_out, NewApp};
 pub use cards::{Cards, NewCards, NoCards};
 pub(crate) use entry::Signed;
-pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Shown, IN_TIME};
+pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Shown, WithKey, IN_TIME};
+pub use invite::{
+    withdraw, Compared, Invitation, InvitationStands, InvitedAs, NewInvitation, NoInvitation,
+    NotWelcome, NotWithdrawn, OtherAnswer, SeenAnswer,
+};
+pub use invited::{NewPerson, NotComing, PersonStands};
 pub use join::{NewDevice, NotLetIn, OtherAccount, SeenCode, Standing, TooOld, Vouched, CODE_LIFE};
 pub use new_account::NewAccount;
 pub use note::{BadNote, DeviceNote, Foreknown, SpaceNote, NOTE_SPACES};

@@ -31,7 +31,7 @@ use azlin_merkle::{
     TreeError, TreeSize,
 };
 use azlin_regbase::written::{case, case_of, fields, group, parts};
-use azlin_regbase::{NotRead, SignerId};
+use azlin_regbase::{NotRead, OwnNumber, SignerId, Written};
 use azlin_seams::{hash48, ChainSeq, DeviceId, GroupId, Hash48, MemberId, MemberKind, Stamp};
 
 use crate::codec::Part;
@@ -250,10 +250,10 @@ impl Row {
                     id.put(),
                     kind.put(),
                     role.put(),
-                    role_from.put(),
+                    Numbered(*role_from).put(),
                     state.put(),
                     ends.put(),
-                    out_from.put(),
+                    out_from.map(Numbered).put(),
                     out_at.put(),
                 ]);
                 case(2, [row])
@@ -275,7 +275,7 @@ impl Row {
                     state.put(),
                     hold.put(),
                     taken_out.put(),
-                    out_from.put(),
+                    out_from.map(Numbered).put(),
                 ]);
                 case(3, [row])
             }
@@ -292,7 +292,7 @@ impl Row {
                     parent.put(),
                     kind.put(),
                     ends.put(),
-                    changed.put(),
+                    Numbered(*changed).put(),
                 ]);
                 case(4, [row])
             }
@@ -310,6 +310,20 @@ impl Row {
 
     fn bytes(&self) -> Result<Vec<u8>, NoRow> {
         encode(&self.put(), &ROW).map_err(|_| NoRow::Bytes(NotRead::OverLimit))
+    }
+}
+
+/// The number of an entry in a row. The hash of the entry is not beside it, because the head that signs the root of these
+/// rows signs the hash of the newest entry with it, and so all entries before that one.
+struct Numbered(ChainSeq);
+
+impl Part for Numbered {
+    fn put(&self) -> Value {
+        OwnNumber(self.0).to_value()
+    }
+
+    fn take(value: &Value) -> Result<Self, NotRead> {
+        OwnNumber::from_value(value).map(|number| Numbered(number.0))
     }
 }
 
@@ -420,10 +434,10 @@ fn take(value: &Value) -> Result<Travels, NotRead> {
                 id: Part::take(id)?,
                 kind: Part::take(kind)?,
                 role: Part::take(role)?,
-                role_from: Part::take(role_from)?,
+                role_from: Numbered::take(role_from)?.0,
                 state: Part::take(state)?,
                 ends: Part::take(ends)?,
-                out_from: Part::take(out_from)?,
+                out_from: Option::<Numbered>::take(out_from)?.map(|number| number.0),
                 out_at: Part::take(out_at)?,
             })
         }
@@ -437,7 +451,7 @@ fn take(value: &Value) -> Result<Travels, NotRead> {
                 state: Part::take(state)?,
                 hold: Part::take(hold)?,
                 taken_out: Part::take(taken_out)?,
-                out_from: Part::take(out_from)?,
+                out_from: Option::<Numbered>::take(out_from)?.map(|number| number.0),
             })
         }
         4 => {
@@ -448,7 +462,7 @@ fn take(value: &Value) -> Result<Travels, NotRead> {
                 parent: Part::take(parent)?,
                 kind: Part::take(kind)?,
                 ends: Part::take(ends)?,
-                changed: Part::take(changed)?,
+                changed: Numbered::take(changed)?.0,
             })
         }
         5 => {

@@ -2213,7 +2213,7 @@ fn native_door(
     let feed = feed::Feed::new(Arc::new(copy), feed::Room::STANDARD);
     tokio::spawn(Arc::clone(&feed).run());
     // the streams of news, of which one customer gets a fifth at most
-    let sizes = native::limits::Sizes::of(memory, &settings.limits);
+    let sizes = native::limits::Sizes::of(memory, &limits);
     let fair = native::limits::Fair::new(sizes, native::limits::pace::Rates::STANDARD);
     let store = native::store::NodeStore::new(Arc::clone(node), shares, fair, Arc::clone(&feed));
     let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
