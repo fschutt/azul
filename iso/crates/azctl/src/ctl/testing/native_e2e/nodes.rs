@@ -8,27 +8,88 @@
 //! [n1] ... azlin::native: azlin/1: open on 127.0.0.1:12611
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use azlin_proto::admin_doc::{Peer, PeerLink};
 use azlin_proto::node_toml::AnchorsToml;
-use azlin_proto::units::{ByteSize, Days};
+use azlin_proto::placement::map::ClusterMap;
+use azlin_proto::placement::DiskId;
+use azlin_proto::units::{ByteSize, Days, Secs};
 use serde::Serialize;
+use serde_json::json;
+use tokio::task::JoinHandle;
 
+use super::pieces::{self, Checked, ChunkId, Held, Homes, Named};
 use super::relay::Front;
-use crate::ctl::dev::{self, DevNode, NativeDoor, NativeOpts, UpOpts};
+use crate::ctl::dev::{self, Datacenters, DevNode, NativeDoor, NativeOpts, UpOpts};
 use crate::ctl::devsim::{Sizing, StoreKind};
 use crate::ctl::map;
 use crate::ctl::testing::dev_helpers::{self, DevView};
+use crate::ctl::testing::store_view;
 use crate::localcfg;
 
 /// How long a node may take from its start until it serves. After a crash it reads its volumes again.
 const READY_WITHIN: Duration = Duration::from_secs(90);
 /// The most that is read of a log after one start.
 const LOG_MAX: u64 = 16 * 1024 * 1024;
+
+/// How long the status of a node may take until it says whether the repair is paused. A pass of the repair writes
+/// it, and not the order.
+const STATUS_WITHIN: Duration = Duration::from_secs(40);
+/// How long the test watches whether the others notice that a node is gone.
+const NOTICED_WITHIN: Duration = Duration::from_secs(60);
+/// How long a pause of the repair lasts when nobody ends it. A node keeps it over a restart, so an end of the
+/// test in the middle leaves none for ever.
+const PAUSE: Secs = Secs::new(1_800);
+
+/// How many servers there are, and in how many datacenters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cluster {
+    OneServer,
+    /// In one datacenter.
+    ThreeServers,
+    /// One server in each.
+    ThreeDatacenters,
+}
+
+impl Cluster {
+    const fn servers(self) -> u32 {
+        match self {
+            Cluster::OneServer => 1,
+            Cluster::ThreeServers | Cluster::ThreeDatacenters => 3,
+        }
+    }
+
+    const fn datacenters(self) -> Datacenters {
+        match self {
+            Cluster::OneServer | Cluster::ThreeServers => Datacenters::One,
+            Cluster::ThreeDatacenters => Datacenters::OneServerEach,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Cluster::OneServer => "one server",
+            Cluster::ThreeServers => "three servers",
+            Cluster::ThreeDatacenters => "three datacenters",
+        }
+    }
+}
+
+/// What the operator orders about the repair, which also takes pieces home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Repair {
+    /// `azctl repair pause`
+    Paused,
+    /// `azctl repair resume`
+    Runs,
+}
 
 /// Whether a node stands behind its locks, by its own word.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -75,16 +136,18 @@ pub struct Nodes {
     started_at: BTreeMap<String, u64>,
     /// Where the signed map says that each node is. Only what the test puts behind them passes there.
     fronts: BTreeMap<String, Front>,
+    homes: Homes,
 }
 
 impl Nodes {
-    /// Starts `servers` servers on the cluster map whose nodes take the credentials of `anchors`, and
+    /// Starts the servers of `cluster` on the cluster map whose nodes take the credentials of `anchors`, and
     /// waits until each serves and its door for `azlin/1` is open.
     ///
     /// # Errors
     /// An environment runs already (the test never touches one that it did not start), or a node does not
     /// come up.
-    pub async fn start(servers: u32, anchors: &AnchorsToml) -> anyhow::Result<Nodes> {
+    pub async fn start(cluster: Cluster, anchors: &AnchorsToml) -> anyhow::Result<Nodes> {
+        let servers = cluster.servers();
         anyhow::ensure!(
             dev::started_here(false)?,
             "a local environment is there already: `azctl dev down --wipe` first, or another folder in AZLIN_DEV_STATE"
@@ -110,17 +173,20 @@ impl Nodes {
         let native = NativeOpts {
             anchors: anchors.clone(),
             in_the_map: Some(fronts.iter().map(Front::address).collect()),
+            datacenters: cluster.datacenters(),
         };
         dev::up_trusting(opts, &Sizing::default(), &local, &native).await?;
         let view = DevView::load()?;
         let started_at = view.nodes.iter().map(|n| (n.name.clone(), 0)).collect();
         let names = view.nodes.iter().map(|n| n.name.clone());
+        let fronts = names.zip(fronts).collect();
+        let map = the_map_leads_to_the_fronts(&view, &fronts).await?;
         let nodes = Nodes {
-            fronts: names.zip(fronts).collect(),
+            homes: Homes::of(map),
+            fronts,
             view,
             started_at,
         };
-        nodes.the_map_leads_to_the_fronts().await?;
         for node in &nodes.view.nodes {
             nodes
                 .wait_open(&node.name)
@@ -128,28 +194,6 @@ impl Nodes {
                 .map_err(anyhow::Error::msg)?;
         }
         Ok(nodes)
-    }
-
-    /// Looks into the published map. With another address there a client would find a way around the
-    /// relays, and the tests would be green without the cuts that they speak of.
-    async fn the_map_leads_to_the_fronts(&self) -> anyhow::Result<()> {
-        let published = map::published(&self.view.ctl(), dev::DEV_ENV, dev::DEV_CLUSTER).await?;
-        let (_, map) = published.ok_or_else(|| anyhow::anyhow!("the cluster has no signed map"))?;
-        let said: BTreeMap<String, Vec<SocketAddr>> = map
-            .servers
-            .into_iter()
-            .map(|server| (server.name, server.udp))
-            .collect();
-        let held: BTreeMap<String, Vec<SocketAddr>> = self
-            .fronts
-            .iter()
-            .map(|(name, front)| (name.clone(), vec![front.address()]))
-            .collect();
-        anyhow::ensure!(
-            said == held,
-            "the map leads to {said:?}, and the test holds {held:?}"
-        );
-        Ok(())
     }
 
     /// Stops every process of the cluster and deletes its folder.
@@ -280,6 +324,146 @@ impl Nodes {
         dev_helpers::restart_node(&self.view, node).map_err(|e| format!("{name}: {e:#}"))
     }
 
+    /// Watches from now on, beside the test, until each of the others says that `victim` is silent. The answer
+    /// is how long that took; none when a minute was not enough. The test only reads the status of the others
+    /// and sends nothing to the victim, so it does not make them notice sooner.
+    pub fn who_notices(&self, victim: &str) -> JoinHandle<Option<Duration>> {
+        let others = self.view.nodes.iter().filter(|node| node.name != victim);
+        let (others, victim): (Vec<DevNode>, String) =
+            (others.cloned().collect(), victim.to_string());
+        tokio::spawn(async move {
+            let started = Instant::now();
+            while started.elapsed() < NOTICED_WITHIN {
+                let mut all = true;
+                for node in &others {
+                    let silent = |peer: &Peer| peer.name == victim && peer.link == PeerLink::Silent;
+                    let status = dev_helpers::node_status(node).await;
+                    all &= status.is_ok_and(|status| status.peers.iter().any(silent));
+                }
+                if all {
+                    return Some(started.elapsed());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            None
+        })
+    }
+
+    /// The process of a node. Another number later means that it was started again.
+    ///
+    /// # Errors
+    /// It does not run.
+    pub fn process(&self, name: &str) -> Result<u32, String> {
+        let pid = dev_helpers::node_pid(self.node(name)?);
+        let pid = pid.filter(|pid| dev::pid_alive(*pid));
+        pid.ok_or_else(|| format!("{name} does not run"))
+    }
+
+    /// The homes of the pieces, by the signed map.
+    pub fn homes(&self) -> &Homes {
+        &self.homes
+    }
+
+    /// What lies on the disks of these nodes now.
+    ///
+    /// # Errors
+    /// One of them gave no whole answer.
+    pub async fn held_by(&self, names: &[String]) -> Result<Held, String> {
+        let mut held = Held::default();
+        for name in names {
+            self.homes.look(self.node(name)?, &mut held).await?;
+        }
+        Ok(held)
+    }
+
+    /// The disks of these nodes.
+    ///
+    /// # Errors
+    /// The map does not have one of them.
+    pub fn disks_of(&self, names: &[String]) -> Result<BTreeSet<DiskId>, String> {
+        let mut disks = BTreeSet::new();
+        for name in names {
+            disks.extend(self.homes.disks(name)?);
+        }
+        Ok(disks)
+    }
+
+    /// The newest that the metadata on any of these nodes has for an object: a node may be a moment behind.
+    /// None: all of them have answered, and none knows it.
+    ///
+    /// # Errors
+    /// One of them gave no answer.
+    pub async fn named(
+        &self,
+        names: &[String],
+        bucket: &str,
+        key: &str,
+    ) -> Result<Option<Named>, String> {
+        let mut newest: Option<Named> = None;
+        for name in names {
+            let found = pieces::named(self.node(name)?, bucket, key).await?;
+            newest = newest.into_iter().chain(found).max_by_key(|n| n.version);
+        }
+        Ok(newest)
+    }
+
+    /// Reads the chunks of the group of `chunk` whole, on the node that answers for it while all run.
+    ///
+    /// # Errors
+    /// The node gave no answer.
+    pub async fn check_beside(&self, chunk: &str) -> Result<BTreeMap<ChunkId, Checked>, String> {
+        let node = self.homes.answers_for(chunk)?;
+        pieces::check(self.node(node)?, self.homes.group(chunk)?).await
+    }
+
+    /// Orders these nodes to pause the repair or to go on, as an operator does, and waits until the status of
+    /// each says so. The answer is how long that took.
+    ///
+    /// # Errors
+    /// A node did not take the order, or its status does not say so within [`STATUS_WITHIN`].
+    pub async fn repair(&self, names: &[String], order: Repair) -> Result<Duration, String> {
+        let body = match order {
+            Repair::Paused => json!({"action": "pause", "for_secs": PAUSE}),
+            Repair::Runs => json!({"action": "resume"}),
+        };
+        for name in names {
+            dev_helpers::admin_post(self.node(name)?, "/admin/pg/repair", body.clone()).await?;
+        }
+        self.repair_is(names, order).await
+    }
+
+    /// Waits until the status of each of these nodes says that the repair is paused, or that it runs.
+    ///
+    /// # Errors
+    /// Not within [`STATUS_WITHIN`].
+    pub async fn repair_is(&self, names: &[String], order: Repair) -> Result<Duration, String> {
+        let started = Instant::now();
+        for name in names {
+            let node = self.node(name)?;
+            // the next pass writes the status, and this asks for one
+            let now = json!({"action": "now"});
+            dev_helpers::admin_post(node, "/admin/pg/repair", now).await?;
+            loop {
+                let said = match store_view::pg_health(node).await? {
+                    Some(health) if health.paused => Some(Repair::Paused),
+                    Some(_) => Some(Repair::Runs),
+                    None => None,
+                };
+                if said == Some(order) {
+                    break;
+                }
+                if started.elapsed() > STATUS_WITHIN {
+                    return Err(format!(
+                        "the repair of {name} has to be {order:?}, and its status says {said:?} for {} s",
+                        STATUS_WITHIN.as_secs()
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        Ok(started.elapsed())
+    }
+
     /// Waits until the node serves and its door is open; the answer is how long that took.
     ///
     /// # Errors
@@ -331,6 +515,30 @@ impl Nodes {
         }
         Ok(seen)
     }
+}
+
+/// Looks into the published map. With another address there a client would find a way around the relays, and
+/// the tests would be green without the cuts that they speak of.
+async fn the_map_leads_to_the_fronts(
+    view: &DevView,
+    fronts: &BTreeMap<String, Front>,
+) -> anyhow::Result<ClusterMap> {
+    let published = map::published(&view.ctl(), dev::DEV_ENV, dev::DEV_CLUSTER).await?;
+    let (_, map) = published.ok_or_else(|| anyhow::anyhow!("the cluster has no signed map"))?;
+    let said: BTreeMap<String, Vec<SocketAddr>> = map
+        .servers
+        .iter()
+        .map(|server| (server.name.clone(), server.udp.clone()))
+        .collect();
+    let held: BTreeMap<String, Vec<SocketAddr>> = fronts
+        .iter()
+        .map(|(name, front)| (name.clone(), vec![front.address()]))
+        .collect();
+    anyhow::ensure!(
+        said == held,
+        "the map leads to {said:?}, and the test holds {held:?}"
+    );
+    Ok(map)
 }
 
 #[cfg(test)]
