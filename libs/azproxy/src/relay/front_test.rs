@@ -24,7 +24,10 @@ pub(in crate::relay) struct Db {
     /// Rows for a text that begins like this, before every other answer.
     pub(in crate::relay) says: Says,
     pub(in crate::relay) open: Arc<AtomicUsize>,
+    /// The milliseconds that it takes for a question with the word SLOW.
     pub(in crate::relay) slow: Arc<AtomicU64>,
+    /// How many of these questions it works on now.
+    pub(in crate::relay) busy: Arc<AtomicUsize>,
     /// How many connections it takes; the next one is refused with "Too many connections".
     pub(in crate::relay) most: Arc<AtomicUsize>,
 }
@@ -159,6 +162,8 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
     let kept = Arc::clone(&says);
     let (open, slow) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicU64::new(0)));
     let (opens, slows) = (Arc::clone(&open), Arc::clone(&slow));
+    let busy = Arc::new(AtomicUsize::new(0));
+    let works = Arc::clone(&busy);
     let away = Arc::new(AtomicBool::new(false));
     let is_away = Arc::clone(&away);
     let most = Arc::new(AtomicUsize::new(usize::MAX));
@@ -166,7 +171,7 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
     thread::spawn(move || {
         for (id, sock) in listener.incoming().flatten().enumerate() {
             let (tell, closes, says) = (tell.clone(), Arc::clone(&closes), Arc::clone(&says));
-            let (opens, slows) = (Arc::clone(&opens), Arc::clone(&slows));
+            let (opens, slows, works) = (Arc::clone(&opens), Arc::clone(&slows), Arc::clone(&works));
             let is_away = Arc::clone(&is_away);
             if is_away.load(Ordering::SeqCst) {
                 continue;
@@ -190,7 +195,9 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
                     }
                     let _ = tell.send(format!("{id}:{:02x} {}", message[0], String::from_utf8_lossy(&message[1..message.len().min(400)])));
                     if message.windows(4).any(|word| word == b"SLOW") {
+                        works.fetch_add(1, Ordering::SeqCst);
                         thread::sleep(Duration::from_millis(slows.load(Ordering::SeqCst)));
+                        works.fetch_sub(1, Ordering::SeqCst);
                     }
                     if message.windows(4).any(|word| word == b"LOST") {
                         // It is done, and nobody hears of it.
@@ -206,7 +213,7 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
             });
         }
     });
-    Db { port, seen, gone, away, says: kept, open, slow, most }
+    Db { port, seen, gone, away, says: kept, open, slow, busy, most }
 }
 
 struct Rig {
