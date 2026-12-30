@@ -107,7 +107,7 @@ async fn a_database_of_last_week_brings_no_old_key_back() {
 
 #[test]
 fn one_account_gets_so_many_papers_in_an_hour_and_the_others_get_theirs() {
-    let mut papers = Papers::new();
+    let mut papers = Papers::new(PAPERS_IN_AN_HOUR);
     let begin = papers.since;
     let (greedy, other) = (
         AccountId::from_bytes([1; 16]),
