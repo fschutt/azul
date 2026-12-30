@@ -323,7 +323,7 @@ impl Door for RealDoor {
 
     fn bring_back(&self, at: &Place, address: &str, copies: &mut dyn Copies, told: &mut dyn FnMut(Back, u64) -> GoOn) -> Came<Back> {
         let mut progress = Progress { told, wait: &mut std::thread::sleep };
-        self.give(at, |server, known| server.bring_back(known, address, copies, &mut OsRng, &mut progress)).flat()
+        self.give(at, |server, known| server.bring_back_copies(known, address, copies, &mut OsRng, &mut progress)).flat()
     }
 }
 

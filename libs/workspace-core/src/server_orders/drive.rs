@@ -126,7 +126,7 @@ pub enum GoOn {
     Stop,
 }
 
-/// What a caller of [`OwnedServer::bring_back`] is told, and how it waits.
+/// What a caller of [`OwnedServer::bring_back_copies`] is told, and how it waits.
 pub struct Progress<'a> {
     /// Called after each batch with what is done and how many messages there are in all.
     pub told: &'a mut dyn FnMut(Back, u64) -> GoOn,
@@ -296,7 +296,7 @@ impl OwnedServer<'_> {
     /// # Errors
     ///
     /// The storage or the server did not answer, or `azworkspace-back-<reason>`. What is back stays, and the next run goes on.
-    pub fn bring_back(&self, known: &mut Known, address: &str, copies: &mut dyn Copies, rng: &mut dyn Rng, progress: &mut Progress<'_>) -> Outcome<Back> {
+    pub fn bring_back_copies(&self, known: &mut Known, address: &str, copies: &mut dyn Copies, rng: &mut dyn Rng, progress: &mut Progress<'_>) -> Outcome<Back> {
         let address = address_of(address)?;
         let mut limits = Limits::Usual;
         let back = self.every_batch(known, &address, copies, rng, progress, &mut limits);

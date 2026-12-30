@@ -111,7 +111,7 @@ fn back(go_on: GoOn, answers: Vec<Answer>) -> (Result<Back, String>, Vec<u64>, u
             },
             wait: &mut |_| waits += 1,
         };
-        owned.bring_back(known, ANNA, &mut copies, &mut OsRng, &mut progress)
+        owned.bring_back_copies(known, ANNA, &mut copies, &mut OsRng, &mut progress)
     });
     (came.map_err(|words| words.key), told, waits)
 }
