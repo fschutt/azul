@@ -138,7 +138,7 @@ fn a_start_file_without_a_whole_path_costs_the_app_nothing() {
     let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
     assert_eq!(left_out(&plan), Vec::<String>::new());
     let line = with_prepend(words(SERVER), &plan, &secrets).join(" ");
-    assert!(line.contains("-d azl.first=\"start.php\" -d disable_functions=\"mail\" -d azl.mail=1") && line.ends_with(" /run/secrets/azl-router.php"), "{line}");
+    assert!(line.contains("-d azl.first=\"start.php\" -d disable_functions=\"mail,mb_send_mail\" -d azl.mail=1 -d azl.mb_send_mail=1") && line.ends_with(" /run/secrets/azl-router.php"), "{line}");
     let start = fs::read_to_string(secrets.join(PREPEND_FILE)).unwrap();
     assert!(start.contains("is_file('/app/public/' . get_cfg_var('azl.first'))") && start.contains("function mail("), "{start}");
     // The value of a variable of the version is known, so this one has a whole path.
@@ -150,7 +150,7 @@ fn a_start_file_without_a_whole_path_costs_the_app_nothing() {
     // A job of the same app has no router: PHP finds its start file by itself, and so does the one of the runner.
     fs::write(plan.tree.join("azrun.ini"), "auto_prepend_file = start.php\n").unwrap();
     let job = with_prepend(words("php -c /app/azrun.ini job.php"), &plan, &secrets).join(" ");
-    assert!(job.contains("-d azl.first=\"start.php\" -d disable_functions=\"mail\" -d azl.mail=1 job.php"), "{job}");
+    assert!(job.contains("-d azl.first=\"start.php\" -d disable_functions=\"mail,mb_send_mail\" -d azl.mail=1 -d azl.mb_send_mail=1 job.php"), "{job}");
 }
 
 /// With a real PHP: the start file beside the router runs once, the one of a folder below it runs for the scripts of that folder, and one that a
@@ -368,6 +368,30 @@ fn a_readable_address_has_the_mail_the_proxy_and_the_name_of_its_request() {
     for told in mail_server.join().unwrap() {
         assert!(["AUTH PLAIN AHYxAHBhc3N3b3JkLW9mLXRoZS1kb29y", "RCPT TO:<a@example.net>", "To: Ada <a@example.net>", "Subject: Hello", "a", "..b"].iter().all(|line| told.iter().any(|said| said == line)), "{told:?}");
     }
+}
+
+/// With a real PHP that has the functions `mb_`: a mail with umlauts goes through the same door, written as PHP writes it.
+#[test]
+fn a_mail_in_other_letters_goes_through_the_door_too() {
+    if !has_php() {
+        return;
+    }
+    if !Command::new("php").args(["-n", "-r", "exit(function_exists('mb_get_info') ? 0 : 1);"]).status().unwrap().success() {
+        return leave_out(Needs::Php, "this php has no mbstring");
+    }
+    let scratch = Scratch::new("router-mb-mail");
+    let plan = with_mail(scratch.path(), "");
+    let here = Here::new(&scratch.path().join("run"), &plan);
+    here.put("job.php", "<?php\nexit(mb_send_mail('a@example.net', 'Gr\u{fc}\u{df}e', 'Tsch\u{fc}ss', 'From: b@example.net') ? 0 : 3);\n");
+    let mails = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = mails.local_addr().unwrap().port().to_string();
+    let command = here.words(&with_prepend(words("php -n /app/job.php"), &plan, &here.secrets));
+    let mail_server = thread::spawn(move || one_mail(&mails));
+    let status = Command::new(&command[0]).args(&command[1..]).envs([("SMTP_PORT", port.as_str()), ("SMTP_USER", "v1"), ("SMTP_PASSWORD", "password-of-the-door")]).status().unwrap();
+    assert!(status.success(), "{status}: {command:?}");
+    let told = mail_server.join().unwrap();
+    let wanted = ["RCPT TO:<a@example.net>", "Subject: =?UTF-8?B?R3LDvMOfZQ==?=", "From: b@example.net", "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "VHNjaMO8c3M="];
+    assert!(wanted.iter().all(|line| told.iter().any(|said| said == line)), "{told:?}");
 }
 
 /// The site that `azproxy init` writes for PHP, with a real PHP: a source file, a copy of one and a settings file are never sent, however the address is

@@ -2,7 +2,7 @@
 //! for each request, before a script and before the router of the app ([`crate::phprouter`]). It stands beside the secrets of the app, so it is
 //! written new at each start and is part of no version.
 //!
-//! - `mail()` hands its mail to the mail door ([`MAIL`]). PHP would start a program for it, and there is none in the sandbox.
+//! - `mail()` and `mb_send_mail()` hand their mail to the mail door ([`MAIL`]). PHP would start a program for it, and there is none in the sandbox.
 //! - What opens an address of `https` finds the proxy to the hosts that the version may reach ([`HOSTS`]).
 //! - The relay of the database knows a request by the user that its connection signs in with, and gives it the answers that were asked ahead for
 //!   it or that are kept for everybody ([`END`]): the variables with the user get this name for the request that runs.
@@ -49,6 +49,9 @@ const CACHE_MB: (u64, u64) = (128, 512);
 /// The settings by which the words of a command tell the file of the runner that `mail()` is its own, and which first file the version has. PHP
 /// knows them for this file alone.
 static OWN_MAIL: &str = "azl.mail";
+/// The functions of PHP that start a program to send a mail, each with the setting that says it was taken out for the one of the runner. The first
+/// one is needed for the other.
+static SEND: [(&str, &str); 2] = [("mail", OWN_MAIL), ("mb_send_mail", "azl.mb_send_mail")];
 static OWN_FIRST: &str = "azl.first";
 /// The most bytes read of a settings file of PHP.
 const MAX_INI: u64 = 256 * 1024;
@@ -482,7 +485,7 @@ pub(crate) enum Runs {
 #[derive(Debug, PartialEq, Eq)]
 enum Mail {
     /// The one of the runner stands in its place: PHP has no second function with a name that it has itself, so its own is taken out with this list.
-    ThroughTheDoor { without: String },
+    ThroughTheDoor { without: String, ours: Vec<&'static str> },
     /// The version takes it out itself, and has none.
     TakenOut,
     /// Nobody knows here what the list of the version takes out, and it must not lose any of it.
@@ -548,8 +551,10 @@ impl Settings {
             None => Mail::Unread,
             Some(names) if names.iter().any(|name| name == "mail") => Mail::TakenOut,
             Some(mut names) => {
-                names.push("mail".to_string());
-                Mail::ThroughTheDoor { without: names.join(",") }
+                // A function that the version takes out itself stays out.
+                let ours: Vec<(&str, &str)> = SEND.into_iter().filter(|(function, _)| !names.iter().any(|name| name == function)).collect();
+                names.extend(ours.iter().map(|(function, _)| (*function).to_string()));
+                Mail::ThroughTheDoor { without: names.join(","), ours: ours.into_iter().map(|(_, setting)| setting).collect() }
             }
         }
     }
@@ -784,7 +789,10 @@ pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> 
         own.push(format!("{OWN_FIRST}=\"{first}\""));
     }
     match found.mail() {
-        Mail::ThroughTheDoor { without } if plan.outside.is_some() => own.extend([format!("disable_functions=\"{without}\""), format!("{OWN_MAIL}=1")]),
+        Mail::ThroughTheDoor { without, ours } if plan.outside.is_some() => {
+            own.push(format!("disable_functions=\"{without}\""));
+            own.extend(ours.into_iter().map(|setting| format!("{setting}=1")));
+        }
         Mail::ThroughTheDoor { .. } | Mail::TakenOut | Mail::Unread => {}
     }
     // Where the app reads which of its folders are full.
