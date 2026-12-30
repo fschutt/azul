@@ -22,7 +22,7 @@
 6 libs/azci/src/compiled.rs | files are named by a digest, and the place is the one that the compiler was asked for
 8 libs/azci/src/dircache.rs | a new folder of the cache: each folder in it is made and not taken, and `check_beside` asks before each entry
 1 libs/azci/src/export.rs | the folder that the person names with `--dir`
-1 libs/azci/src/file_worker.rs | the folder of `--collect`, which azci or the person named
+1 libs/azci/src/file_worker.rs | the folder of `--collect` or `--to`, which azci or the person named
 20 libs/azci/src/git.rs | files inside of `.git` with names of git's own; the copy of a repository takes files and folders and no link
 4 libs/azci/src/git_files.rs | the safe way of its own: `openat` below an open folder, and a file is made and not taken
 11 libs/azci/src/git_packages.rs | packages of git, named by a commit or a digest

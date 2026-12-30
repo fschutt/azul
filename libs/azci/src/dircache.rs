@@ -497,8 +497,10 @@ impl Shelf {
                 break;
             }
             // under its own name a half removed entry would still be found, for example without its files
-            let gone_to = path.with_file_name(format!("{GONE}{}", path.file_name().unwrap_or_default().to_string_lossy()));
-            if fs::rename(&path, &gone_to).and_then(|()| fs::remove_dir_all(&gone_to)).is_ok() {
+            let (Some(cache), Some(name)) = (path.parent(), path.file_name()) else { continue };
+            let gone_to = format!("{GONE}{}", name.to_string_lossy());
+            let moved = crate::step_place::place_below(cache, &gone_to, &path, crate::step_place::Whose::Azci);
+            if moved.is_ok() && fs::remove_dir_all(cache.join(&gone_to)).is_ok() {
                 total = total.saturating_sub(size);
                 gone += 1;
             }

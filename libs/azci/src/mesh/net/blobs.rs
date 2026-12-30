@@ -516,17 +516,23 @@ impl Loaded {
         Ok(())
     }
 
+    /// A new file in the store of azci that goes away with this one.
+    fn carrier(&mut self) -> Result<(PathBuf, fs::File), String> {
+        let path = self.giving.store.carrier_path();
+        let file = fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.made.push(path.clone());
+        Ok((path, file))
+    }
+
     /// Gives a copy that only azci can write, when it is the file `id`. The others get a file piece by piece and by its path, so a program of the job could put a
     /// link to a file of the person in its place meanwhile.
     fn shelve_copy(&mut self, from: &OfJob, id: String) -> Result<(), String> {
-        let path = self.giving.store.carrier_path();
-        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
         let Ok(open) = from.open() else {
             self.load.missing.push(id);
             return Ok(());
         };
-        let mut copy = fs::File::create(&path).map_err(failed)?;
-        self.made.push(path.clone());
+        let (path, mut copy) = self.carrier()?;
+        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
         let size = std::io::copy(&mut open.bytes(), &mut copy).map_err(failed)?;
         drop(copy);
         if crate::replicate::sha384_of(&path)? == id {
@@ -539,10 +545,8 @@ impl Loaded {
 
     /// Puts small files behind each other in one.
     fn carry(&mut self, small: Vec<(String, Given)>) -> Result<(), String> {
-        let path = self.giving.store.carrier_path();
+        let (path, mut carrier) = self.carrier()?;
         let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-        let mut carrier = fs::File::create(&path).map_err(failed)?;
-        self.made.push(path.clone());
         let mut holds = Vec::with_capacity(small.len());
         for (id, from) in small {
             // a file that changed since it was looked at does not have its hash any more. Its bytes stay here: they can be those of another file of this machine

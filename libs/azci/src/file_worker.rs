@@ -355,7 +355,7 @@ impl Worker {
     /// Moves everything in the folder `from` of azci to `name` in the folder `into`, or into that folder itself where `name` is empty. The answer is how many
     /// files of a `.git` stayed out of a folder of the person.
     pub(crate) fn move_into(self, from: &Path, into: &Path, name: &str, whose: Whose) -> Result<usize, String> {
-        std::fs::create_dir_all(into).map_err(|e| crate::fsio::io_error(into, &e))?;
+        make_named(into)?;
         let to = if name.is_empty() {
             // a file at the top would need the whole folder open, so azci moves it itself
             let mut folders = Vec::new();
@@ -398,7 +398,7 @@ impl Worker {
         let mut placed = Vec::new();
         let done = (|| {
             let folders: std::collections::BTreeSet<&str> = files.iter().filter_map(|file| file.to.split_once('/')).map(|(folder, _)| folder).collect();
-            std::fs::create_dir_all(to).map_err(|e| crate::fsio::io_error(to, &e))?;
+            make_named(to)?;
             // the person may name a link to a folder; below it no link is followed
             let to = &to.canonicalize().map_err(|e| crate::fsio::io_error(to, &e))?;
             for folder in &folders {
@@ -591,6 +591,11 @@ impl Worker {
             }
         }
     }
+}
+
+/// Makes a folder that azci or the person named, for example with `--collect results`. What a job calls its files goes below it through `step_place`.
+fn make_named(folder: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(folder).map_err(|e| crate::fsio::io_error(folder, &e))
 }
 
 /// The text of an error where nobody else reads the stream.
