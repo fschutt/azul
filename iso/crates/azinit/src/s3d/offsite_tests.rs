@@ -5686,6 +5686,7 @@ fn an_offsite_restore_of_an_empty_object_writes_it() {
             snap: &snap,
             frozen_bytes: &std::collections::HashMap::new(),
             now: 1000,
+            sure: azlin_proto::raft::Sure::Agreed,
             me: 1,
             group_speaks_6: true,
         };

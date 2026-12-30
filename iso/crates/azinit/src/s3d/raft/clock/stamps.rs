@@ -22,7 +22,7 @@ use azlin_timeguard::{
     time_has_passed, How, Leadership, Passed, Stamp, Stamper, SteadyTime, Sure, VoterClocks, Whose,
 };
 
-use super::{ClockOf, Known, TimeKeeper};
+use super::{ClockOf, Known, Moment, TimeKeeper};
 
 /// Whether this server makes the times of the entries.
 #[derive(Debug)]
@@ -59,6 +59,12 @@ pub enum NoStamp {
     /// The group has no voters that could be asked.
     #[error("{0}")]
     Voters(VotersFault),
+}
+
+/// A time as an entry of the log has it.
+#[must_use]
+pub fn in_an_entry(time: LeaderTime) -> i64 {
+    i64::try_from(time.as_secs()).unwrap_or(i64::MAX)
 }
 
 impl TimeKeeper {
@@ -105,9 +111,61 @@ impl TimeKeeper {
         let moment = self.clocks.moment();
         self.look(moment);
         let mut known = self.known();
-        self.enough_answer(&known, voters, moment.steady)?;
+        let mut stamps = match &known.office {
+            Office::Taken(now) if now.number == term => now.stamps.clone(),
+            Office::Taken(_) | Office::NotTaken => return Err(NoStamp::NotInOffice),
+        };
+        let stamp = self.next(&known, &mut stamps, voters, moment)?;
+        match stamp.sure {
+            Sure::Agreed => known.agreed = known.agreed.max(stamp.time),
+            Sure::NotAgreed => {}
+        }
+        known.office = Office::Taken(Term {
+            number: term,
+            stamps,
+            last: Some(stamp),
+        });
+        Ok(stamp)
+    }
+
+    /// The time that the next entry in `term` would get about now. This makes none.
+    ///
+    /// The papers that the leader signs are made with it. Example: a pass that lets Anna's phone in for an hour. A leader whose clock is a
+    /// year ahead would sign one for a year and an hour.
+    ///
+    /// # Errors
+    ///
+    /// [`NoStamp`]: no entry could be logged now.
+    pub fn about_now(&self, term: u64, voters: &[BTreeSet<u64>]) -> Result<LeaderTime, NoStamp> {
+        let moment = self.clocks.moment();
+        let known = self.known();
+        let mut stamps = match &known.office {
+            Office::Taken(now) if now.number == term => now.stamps.clone(),
+            // its first entry comes with the next order
+            Office::Taken(_) | Office::NotTaken => {
+                Stamper::taking_office(self.me, known.agreed, self.rules)
+            }
+        };
+        self.next(&known, &mut stamps, voters, moment)
+            .map(|stamp| stamp.time)
+    }
+
+    /// The latest time on which the group agreed while this server led it. The log can have a later one, of another leader.
+    #[must_use]
+    pub fn last_agreed(&self) -> LeaderTime {
+        self.known().agreed
+    }
+
+    fn next(
+        &self,
+        known: &Known,
+        stamps: &mut Stamper,
+        voters: &[BTreeSet<u64>],
+        moment: Moment,
+    ) -> Result<Stamp, NoStamp> {
+        self.enough_answer(known, voters, moment.steady)?;
         let mut sets = self
-            .clocks_of(&known, voters, moment)
+            .clocks_of(known, voters, moment)
             .map_err(NoStamp::Voters)?;
         let rules = self.rules.voters();
         // the set of which most are not that far yet, or of which too few know the time
@@ -124,14 +182,7 @@ impl TimeKeeper {
             return Err(NoStamp::Voters(VotersFault::Nobody));
         };
         let mut slowest = sets.swap_remove(slowest);
-        let Known { office, check, .. } = &mut *known;
-        let now = match office {
-            Office::Taken(now) if now.number == term => now,
-            Office::Taken(_) | Office::NotTaken => return Err(NoStamp::NotInOffice),
-        };
-        let mut stamp = now
-            .stamps
-            .next(moment.wall, moment.steady, check, &mut slowest);
+        let mut stamp = stamps.next(moment.wall, moment.steady, &known.check, &mut slowest);
         // the others have to be sure as well
         for clocks in &sets {
             match time_has_passed(stamp.time, clocks, moment.steady, rules) {
@@ -142,7 +193,6 @@ impl TimeKeeper {
                 }
             }
         }
-        now.last = Some(stamp);
         Ok(stamp)
     }
 

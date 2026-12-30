@@ -806,6 +806,9 @@ pub struct NodeAdminStatus {
     /// takes that as "no answer".
     #[serde(default)]
     pub meta_log: Option<MetaLog>,
+    /// Whether it knows what time it is, and what waits because it does not. None: a node of an older release.
+    #[serde(default)]
+    pub time_check: Option<crate::time_doc::TimeCheck>,
 }
 
 /// `GET /admin/status` `heartbeat` (ARCH28 AR3-7, REVIEW28 X-AR3-D18): the node's report to the
