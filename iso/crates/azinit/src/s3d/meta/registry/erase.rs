@@ -19,6 +19,7 @@ use rusqlite::params;
 
 use super::super::db::moves::GIVEN_UP;
 use super::{entry_id, rows_of, SqlRegistry, Stored};
+use crate::s3d::feed::rows::forget;
 use crate::s3d::native::names::Shelf;
 
 /// In the order of the names: packs, the parts of the repository, files that came in. A pack with the records of a conversation is among the
@@ -67,10 +68,14 @@ impl SqlRegistry<'_> {
     pub(super) fn take_out(&self, out: &TakeOut) -> Result<(), StoreError> {
         let account = out.account();
         match out.what() {
-            Taken::Account => self.run(
-                "delete from reg_account where id = ?1",
-                params![to_vec(&account)],
-            ),
+            Taken::Account => {
+                self.run(
+                    "delete from reg_account where id = ?1",
+                    params![to_vec(&account)],
+                )?;
+                // what its devices were to hear: numbers of spaces, devices and file requests
+                self.ran(forget(self.conn, &account))
+            }
             Taken::AccountLog => self.run(
                 "delete from reg_account_log where account = ?1",
                 params![to_vec(&account)],

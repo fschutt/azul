@@ -246,6 +246,16 @@ fn objects(read: &impl RegistryRead, account: AccountId, most: usize) -> Vec<Obj
 fn every_step_of_a_deletion_leaves_the_same_rows_in_both_stores() {
     let db = database();
     let (mut sql, mut mem) = both(&db);
+    // one piece of news for the devices of each
+    for (number, account) in [(1_u8, ANNA), (2, BOB)] {
+        db.conn
+            .execute(
+                "insert into feed(scope, same, idx, account, whom, ended, is_out, news) \
+                 values(?1, x'01', 1, ?2, x'01', 0, 0, x'01')",
+                params![[number].as_slice(), account.as_bytes().as_slice()],
+            )
+            .unwrap();
+    }
     let begun = [line(ANNA), under(ANNA)];
     sql.commit(&begun).unwrap();
     mem.commit(&begun).unwrap();
@@ -273,6 +283,10 @@ fn every_step_of_a_deletion_leaves_the_same_rows_in_both_stores() {
     assert_eq!(objects(&sql, ANNA, 10), []);
     assert_eq!(objects(&sql, BOB, 10), names());
     assert!(sql.account(&BOB).unwrap().is_some());
+    let mut news = db.conn.prepare("select account from feed").unwrap();
+    let whose = news.query_map([], |row| row.get(0)).unwrap();
+    let whose: Vec<Vec<u8>> = whose.collect::<Result<_, _>>().unwrap();
+    assert_eq!(whose, [BOB.as_bytes().to_vec()]);
     // The number of her space stays taken, and it says no more whose it was.
     let gone = space_of(ANNA);
     assert_eq!(sql.space_owner(&gone), Ok(Some(Owner::Nobody)));
