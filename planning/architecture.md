@@ -1482,12 +1482,12 @@ and BLAKE3.
 - The node checks the token and checks that the disk is a valid candidate for `(pg, position)` under the newest epoch it
   knows. It appends the shard (group commit[^group-commit], 2.15) and, after `fdatasync`[^fdatasync], answers with a
   **receipt**: epoch and hash of the map, bucket[^bucket], stripe id, position, disk, length and shard BLAKE3, signed by
-  the node key the map lists.
+  the node key the map lists. The map in it is the one by which this node checked the request that it answers.
 - The node can also answer `map_stale` (with the newer map's epoch and hash), not a candidate, full (the writer uses the next
   candidate) or busy (the writer retries or uses the next candidate). A repeat of a stored shard with the same hash
-  returns the receipt again; a write to the same position with a different hash is refused.
+  returns a receipt again; a write to the same position with a different hash is refused.
 - **The commit** (`pack_commit`) carries the stripe list (id, length, stripe BLAKE3) and the receipts. The metadata
-  group verifies every receipt (signature, disk valid for the position at that epoch, the acknowledgement (ack) rule),
+  group verifies every receipt (signature, disk valid for the position in the map it holds, the acknowledgement (ack) rule),
   the quota and the compare-and-swap (CAS)[^cas] condition, then commits through Raft[^raft]. Only then does the client
   show "saved".
 - The stripe's BLAKE3 sits in the object's stripe list and in every shard header, so every rebuild can check its result
@@ -1696,8 +1696,8 @@ padded to 4 KiB[^mib]. The header holds, in this order: the magic `AZLN`, the ve
 tombstone[^tombstone], a delete record with no payload that carries the hash of the shard it kills; bit 1: void, found
 torn[^torn-write] after a crash and marked in place), the position (which shard of the stripe), `k` and `m` (4 bits
 each), the payload length, the bucket id[^bucket] (for garbage collection and quotas), the stripe id (it also picks the
-placement group), the stripe length, the map epoch[^epoch] (the map epoch the shard was placed under, as its receipt
-says), the placement group (PG)[^placement-group] (the index is ordered by it), the time written (unix seconds), the
+placement group), the stripe length, the map epoch[^epoch] (the map epoch the shard was placed
+under), the placement group (PG)[^placement-group] (the index is ordered by it), the time written (unix seconds), the
 shard BLAKE3[^blake3] (of the payload), the stripe BLAKE3 (of the whole stripe) and a CRC32C[^crc32c] over bytes
 0..124. (full table: tables.md, 2.15)
 - **The block table** follows the header. It holds the first 4 bytes of the BLAKE3 of each 64 KiB block of the payload,

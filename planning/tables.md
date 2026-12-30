@@ -673,7 +673,7 @@ original layout). The bullet versions are in architecture.md.
 | 12 | bucket id | 8 | for garbage collection and quotas |
 | 20 | stripe id | 16 | also picks the placement group |
 | 36 | stripe length | 4 | a rebuild cuts its result to it |
-| 40 | epoch | 8 | the map epoch the shard was placed under, as its receipt says |
+| 40 | epoch | 8 | the map epoch the shard was placed under |
 | 48 | placement group | 4 | the index is ordered by it |
 | 52 | written at | 8 | unix seconds, kept so a rebuilt index equals the one it replaces |
 | 60 | shard BLAKE3 | 32 | of the payload |
