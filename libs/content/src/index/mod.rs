@@ -37,6 +37,7 @@
 //! | `model.rs` | [`ChunkIndex`] with its questions, and what an entry says about packs ([`PackChange`]) |
 //! | `shard.rs` | into how many objects an index is cut, and their names |
 //! | `wire.rs` | the bytes of these objects, written and read |
+//! | `stored.rs` | which of them an entry has to write ([`ForEntry`]), and how much room that takes |
 //! | `merge.rs` | two indexes that went on apart |
 //! | `rebuild.rs` | a new index from the packs in the storage |
 
@@ -44,6 +45,7 @@ mod merge;
 mod model;
 mod rebuild;
 mod shard;
+mod stored;
 mod wire;
 
 #[cfg(test)]
@@ -52,6 +54,10 @@ mod merge_test;
 mod rebuild_test;
 #[cfg(test)]
 pub(crate) mod samples_test;
+#[cfg(test)]
+mod shard_test;
+#[cfg(test)]
+mod stored_test;
 #[cfg(test)]
 mod wire_test;
 
@@ -62,4 +68,6 @@ pub use model::{
 };
 pub use rebuild::{rebuild, summary_of, Rebuilt, WhyLeftOut};
 pub use shard::ShardName;
+pub(crate) use stored::Bill;
+pub use stored::{ForEntry, Objects};
 pub use wire::{Fault, NotOpened, NotRead, NotSaved, Shards};
