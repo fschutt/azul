@@ -232,22 +232,27 @@ impl Owner {
         }
     }
 
-    /// The lines that bring an app its new version through its owner, for the person to copy. They are never run by us. Empty: there is none to show,
-    /// or the name of the package is not plain. This is the only place where a name gets into such a line.
+    /// The line that brings an app its new version through its owner, for the person to copy. It is never run by us. Empty: there is none to show, or
+    /// the name of the package is not plain.
+    ///
+    /// A value goes into a line for a shell here, and `shell_text_gate` does not see it: the beginning and the name are put together by a format that
+    /// has no mark of a shell. The check of the name makes this place safe, not the gate: `PackageName` lets no sign through that a shell reads. So
+    /// nothing but a `PackageName` may ever get into this line.
     #[must_use]
     pub fn update_command(self, packages: &Packages) -> String {
-        let (lines, name): (&[&str], _) = match self {
-            Owner::Homebrew => (&["brew upgrade --cask"], &packages.plain),
+        let (beginning, name) = match self {
+            Owner::Homebrew => ("brew upgrade --cask", &packages.plain),
+            // one line: of two lines that are pasted, the second can get lost while sudo asks for the password
             Owner::Apt => (
-                &["sudo apt update", "sudo apt install --only-upgrade"],
+                "sudo apt update && sudo apt install --only-upgrade",
                 &packages.plain,
             ),
-            Owner::Dnf => (&["sudo dnf upgrade"], &packages.plain),
+            Owner::Dnf => ("sudo dnf upgrade", &packages.plain),
             // pacman supports no update of one package alone
-            Owner::Pacman => (&["sudo pacman -Syu"], &packages.plain),
-            Owner::Snap => (&["sudo snap refresh"], &packages.plain),
-            Owner::Flatpak => (&["flatpak update"], &packages.flatpak),
-            Owner::Winget => (&["winget upgrade -e --id"], &packages.winget),
+            Owner::Pacman => ("sudo pacman -Syu", &packages.plain),
+            Owner::Snap => ("sudo snap refresh", &packages.plain),
+            Owner::Flatpak => ("flatpak update", &packages.flatpak),
+            Owner::Winget => ("winget upgrade -e --id", &packages.winget),
             Owner::Manager
             | Owner::WindowsStore
             | Owner::System
@@ -255,7 +260,7 @@ impl Owner {
             | Owner::ReadOnly => return String::new(),
         };
         name.as_ref()
-            .map(|name| format!("{} {}", lines.join("\n"), name.as_str()))
+            .map(|name| format!("{beginning} {}", name.as_str()))
             .unwrap_or_default()
     }
 
