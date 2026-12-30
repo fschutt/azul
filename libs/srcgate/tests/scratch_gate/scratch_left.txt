@@ -8,7 +8,6 @@ freed-port 1 libs/azrun/src/callers_test.rs
 freed-port 1 libs/azrun/src/phprouter_test.rs
 freed-port 1 libs/azrun/src/walls_test.rs
 freed-port 1 libs/syscalls/src/linux_test.rs
-freed-port 1 libs/workspace-core/src/access/live_test.rs
 temp-dir 4 apps/azctl/src/tests/runner_tests.rs
 temp-dir 1 apps/azctl/src/tests/setup_tests.rs
 temp-dir 1 apps/azctl/src/tests/stackcard_tests.rs

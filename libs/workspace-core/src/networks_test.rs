@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     admin_model::{sample, NewServer},
     installs::Installed,
+    installs_fake::sample_reach,
     pages::PageMode,
 };
 
@@ -18,7 +19,7 @@ pub(crate) fn install(ws: &mut Workspace, id: &str, program: Program) {
     let limits = Limits::default();
     ws.server_mut(id).expect("the server").host_key = Some("SHA256:abc".to_string());
     let plan = ws.plan_install(&ctx(ANNA, &limits), id, program).expect("a plan");
-    let installed = Installed { version: format!("{} 0.1.0", program.bin()), changed: true, answers_on: None, next: None, in_the_way: None };
+    let installed = Installed { version: format!("{} 0.1.0", program.bin()), changed: true, reached_by: sample_reach(program), next: None, in_the_way: None };
     ws.note_installed(&plan, &installed, 1_000).expect("noted");
 }
 

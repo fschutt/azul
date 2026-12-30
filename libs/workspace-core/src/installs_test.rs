@@ -31,7 +31,14 @@ fn key_ref(path: &str) -> KeyRef {
 }
 
 fn plain_installed(version: &str) -> Installed {
-    Installed { version: version.to_string(), changed: true, answers_on: None, next: None, in_the_way: None }
+    Installed { version: version.to_string(), changed: true, reached_by: ReachedBy::Browsers { https: 443 }, next: None, in_the_way: None }
+}
+
+#[test]
+fn a_port_opens_for_those_who_reach_the_program() {
+    let port = |protocol, number| Port { protocol, number };
+    assert_eq!(ReachedBy::Browsers { https: 8443 }.ports(), BTreeSet::from([port(Protocol::Tcp, 80), port(Protocol::Tcp, 8443)]));
+    assert_eq!(ReachedBy::Machines { port: 7477 }.ports(), BTreeSet::from([port(Protocol::Udp, 7477)]));
 }
 
 #[test]

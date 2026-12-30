@@ -41,7 +41,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    admin_model::{ConnectPath, Domain, Id, MailDomain, Mailbox, Person, PersonMail, Role, Server, ServerRole, Workspace},
+    admin_model::{ConnectPath, Domain, Id, MailDomain, Mailbox, Person, PersonMail, Role, Server, ServerRole, TakesOrders, Workspace},
     dns_records::{DkimKey, DmarcPolicy},
     group_policy::Policy,
     groups::{day_of, Group, GroupAction, GroupCtx, GroupKind, GroupRole, Groups, Membership, EVERYONE_ID},
@@ -1193,6 +1193,7 @@ fn put(wanted: &BTreeMap<Key, Value>, workspace: &mut Workspace) -> (Vec<Id>, Ve
             (server.host_key, server.kex_rule) = (None, None);
             (server.ipv4, server.checks, server.checked_at) = (None, Vec::new(), 0);
             server.openssh.clear();
+            server.orders = TakesOrders::NotYet;
             moved.push(id.clone());
             asks.push(id);
         } else if before.host_key.is_some() && before.host_key != shared.host_key {

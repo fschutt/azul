@@ -209,11 +209,9 @@ impl Root {
         }
         let mut new = old.rules.clone();
         new.open.insert(port);
-        match (self.change_rules(place, &old, &new), firewall::others(&*self.system, place)) {
-            (Err(carried), _) => carried,
-            (Ok(()), Some(others)) => Carried::Done(Done::PortOpen { others }),
-            // it is open here, and whether another firewall keeps it out is not known
-            (Ok(()), None) => Carried::NotSeen,
+        match self.change_rules(place, &old, &new) {
+            Err(carried) => carried,
+            Ok(()) => Carried::Done(Done::PortOpen { others: seen(firewall::others(&*self.system, place)) }),
         }
     }
 

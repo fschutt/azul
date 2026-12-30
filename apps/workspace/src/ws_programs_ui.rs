@@ -15,7 +15,7 @@ use azul_appkit::{
 use azworkspace_core::{
     admin_model::{Server, Workspace},
     checks::Level,
-    installs::{Program, INSTALL_STAGES, INSTALL_STEPS},
+    installs::{Program, ReachedBy, INSTALL_STAGES, INSTALL_STEPS},
 };
 
 use crate::{
@@ -146,8 +146,9 @@ fn run_rows(run: &InstallRun, model: &Workspace, app: &RefAny) -> (Vec<Dom>, Opt
         None => rows.push(muted(&t("azworkspace-program-wait"))),
         Some(Ok(installed)) => {
             rows.push(plain(&t_args("azworkspace-program-done", &[("program", Arg::from(program.bin())), ("version", Arg::from(installed.version.as_str())), ("server", Arg::from(run.server_name.as_str()))])).with_id("workspace-program-done"));
-            if let Some(port) = installed.answers_on {
-                rows.push(muted(&t_args("azworkspace-program-port", &[("port", Arg::from(usize::from(port)))])));
+            match installed.reached_by {
+                ReachedBy::Browsers { https } => rows.push(muted(&t_args("azworkspace-program-port", &[("port", Arg::from(usize::from(https)))]))),
+                ReachedBy::Machines { .. } => {}
             }
             if let Some(why) = &installed.in_the_way {
                 rows.push(plain(why).with_id("workspace-program-in-the-way"));

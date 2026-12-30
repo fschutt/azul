@@ -119,7 +119,7 @@ fn a_server_shows_its_own_keys_only() {
     let dom = server_keys(&ws, &app, &server);
     assert!(has_id(&dom, "workspace-server-key-0") && !has_id(&dom, "workspace-server-key-1"));
     // the menu of the title, then the one of the key
-    assert_eq!(&offered(&dom)[..2], ["workspace-server-first-login", "workspace-server-password-off"]);
+    assert_eq!(&offered(&dom)[..2], ["workspace-server-first-login", "workspace-server-lock-down"]);
     ws.workspace.servers[0].key = None;
     let server = ws.workspace.servers[0].clone();
     let without = server_keys(&ws, &app, &server);

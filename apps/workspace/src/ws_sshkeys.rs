@@ -31,7 +31,7 @@ use crate::{
     ws_key_work::{logins_without, Login},
     ws_keystore::KeyringKeys,
     ws_nav::{self, Section, View},
-    ws_sign_out::Kind,
+    ws_sign_out::{Kind, Left},
 };
 
 /// What the window holds of the SSH keys.
@@ -54,6 +54,8 @@ pub(crate) struct SshUi {
     /// Replaced keys that go off their servers as soon as the new ones are written down ([`crate::ws_key_work::after_save`]).
     pub(crate) old_lines: Vec<crate::ws_key_work::OldLines>,
     pub(crate) drafts: crate::ws_key_work::SshDrafts,
+    /// The sheet of the lock down of a server. It goes on without the sheet when somebody closes that.
+    pub(crate) lock: Option<crate::ws_orders::LockUi>,
     /// The public lines shown whole (by the line itself); every other long line is shortened.
     pub(crate) whole_keys: Vec<String>,
 }
@@ -65,13 +67,13 @@ impl SshUi {
             crate::ws_key_work::KeyJob::Replace { key, .. } => self.replacing.retain(|id| id != key),
             // the servers name the old key, with the button that takes it off
             crate::ws_key_work::KeyJob::TakeOldOff { lines, .. } => self.replacing.retain(|id| *id != lines.id),
+            crate::ws_key_work::KeyJob::Lock(_) => self.lock = None,
             crate::ws_key_work::KeyJob::Make { .. }
             | crate::ws_key_work::KeyJob::Put { .. }
             | crate::ws_key_work::KeyJob::Delete { .. }
             | crate::ws_key_work::KeyJob::Protect { .. }
             | crate::ws_key_work::KeyJob::WriteBack { .. }
-            | crate::ws_key_work::KeyJob::FirstLogin { .. }
-            | crate::ws_key_work::KeyJob::Passwords { .. } => {}
+            | crate::ws_key_work::KeyJob::FirstLogin { .. } => {}
         }
     }
 
@@ -80,6 +82,7 @@ impl SshUi {
         self.drafts = crate::ws_key_work::SshDrafts::default();
         self.open = None;
         self.looking = false;
+        self.lock = None;
     }
 }
 
@@ -193,6 +196,14 @@ impl SshJob {
         match self {
             SshJob::Audit { .. } => Kind::Looks,
             SshJob::Upgrade { .. } | SshJob::RemoveClassical { .. } | SshJob::Key(_) => Kind::Changes,
+        }
+    }
+
+    /// What is told when a sign-out drops it.
+    pub(crate) fn left(&self) -> Left {
+        match self {
+            SshJob::Key(job) => job.left(),
+            SshJob::Audit { .. } | SshJob::Upgrade { .. } | SshJob::RemoveClassical { .. } => Left::Keys,
         }
     }
 }

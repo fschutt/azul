@@ -401,9 +401,7 @@ fn of_ssh(act: &SshAct) -> Wants {
             | KeyAct::ReplaceAsk(_)
             | KeyAct::FirstLoginAsk(_)
             | KeyAct::FirstLogin(_)
-            | KeyAct::PasswordOffAsk(_)
-            | KeyAct::PasswordOff(_)
-            | KeyAct::PasswordOn(_),
+            | KeyAct::Lock(_),
         )
         | SshAct::PickProvider(_)
         | SshAct::OpenKey(_)
@@ -644,6 +642,7 @@ fn of_access(act: &AccessAct) -> Wants {
         | AccessAct::Lost { .. }
         | AccessAct::AskRelease(_)
         | AccessAct::Release(_)
+        | AccessAct::StartAgain { .. }
         | AccessAct::ShowLog
         | AccessAct::DayIsRight
         | AccessAct::Tick => Wants::Nothing,

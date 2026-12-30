@@ -55,7 +55,6 @@ mod in_a_shell {
 
     use super::*;
     use crate::{
-        access::mail::rotate_admin_script,
         limits::Limits,
         ssh::{HostKey, SshTransport, Target},
         stalwart_plan::{apply_script, mailbox_plan, mailbox_script, mailbox_script_for, Secret},
@@ -87,8 +86,7 @@ mod in_a_shell {
                 ("bin/id", format!("if [ \"$2\" = stalwart ]; then echo {SERVER}; else exec /usr/bin/id \"$@\"; fi")),
                 ("bin/sudo", "[ \"$1\" = -n ] && shift\nexec \"$@\"".to_string()),
                 ("bin/sleep", ":".to_string()),
-                // whoever waits for the port has it after a restart
-                ("bin/systemctl", format!("if [ -e '{at}/next' ]; then cp '{at}/next' '{at}/tcp'; fi")),
+                ("bin/systemctl", ":".to_string()),
                 ("opt/bin/stalwart-cli", format!("echo \"$*\" >> '{at}/calls'\nP=\nfor A; do if [ \"$P\" = --file ]; then F=$A; {beside}; cp \"$F\" '{at}/plan'; fi; P=$A; done")),
                 (
                     "bin/curl",
@@ -176,27 +174,6 @@ mod in_a_shell {
         let bed = Bed::new(&[(ADMIN, SERVER)]);
         fs::remove_file(bed.at("tcp")).unwrap();
         assert_eq!((reason(&bed.sh(&script)).as_str(), bed.noted("calls").as_str()), ("azworkspace-mail-admin-unknown", ""));
-    }
-
-    #[test]
-    fn whoever_takes_the_port_during_the_restart_gets_no_password() {
-        let bed = Bed::new(&[(ADMIN, SERVER)]);
-        fs::write(bed.at("next"), table(&[(ADMIN, SOMEBODY)])).unwrap();
-        let ran = bed.sh(&rotate_admin_script());
-        assert_eq!((ran.code, reason(&ran).as_str(), bed.noted("calls").as_str()), (1, "azworkspace-mail-admin-port", ""), "{}", ran.stderr);
-        assert!(bed.noted("etc/cli.env").contains("STALWART_PASSWORD=the-old-password\n"), "the files are the old ones again");
-    }
-
-    #[test]
-    fn the_new_password_of_the_administrator_is_in_no_argument_and_in_no_file_for_others() {
-        let bed = Bed::new(&[(ADMIN, SERVER)]);
-        let ran = bed.sh(&rotate_admin_script());
-        assert!(ran.code == 0 && ran.stdout.contains("AZ-ADMIN=new"), "{}", ran.stderr);
-        let held = bed.noted("etc/cli.env");
-        let new = held.lines().find_map(|line| line.strip_prefix("STALWART_PASSWORD=")).unwrap();
-        assert!(new.len() == 48 && held.contains("STALWART_URL=http://127.0.0.1:8080\n") && held.lines().count() == 3, "{held}");
-        assert!(bed.noted("signed-in").contains(new) && !bed.noted("calls").contains(new) && !ran.stdout.contains(new));
-        bed.was_closed();
     }
 
     #[test]

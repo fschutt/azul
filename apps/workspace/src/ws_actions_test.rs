@@ -453,9 +453,28 @@ fn set_it_up_now_needs_a_server_with_its_key_and_code_and_then_runs_one_job() {
     assert!(reduce(&mut ws, Act::InstallNow).is_empty());
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-ob-install-needs-server"));
     let mut ws = with_confirmed_server();
-    ws.workspace.onboarding.server = Some(ws.workspace.servers[0].id.clone());
+    let id = ws.workspace.servers[0].id.clone();
+    ws.workspace.onboarding.server = Some(id.clone());
+    crate::ws_orders::ws_orders_test::locked(&mut ws, &id);
+    ws.running = 0;
     assert_eq!(jobs(&reduce(&mut ws, Act::InstallNow)), vec!["install"]);
     assert_eq!(ws.running, 1);
+}
+
+/// A new server lets everybody in until it is locked down, so no program goes there before.
+#[test]
+fn a_server_is_locked_down_before_the_mail_server_is_installed() {
+    let presses: [fn(&str) -> Act; 2] = [|_| Act::InstallNow, |id| Act::ServerFix(id.to_string(), Fix::InstallAgain)];
+    for press in presses {
+        let mut ws = with_confirmed_server();
+        let id = ws.workspace.servers[0].id.clone();
+        ws.workspace.onboarding.server = Some(id.clone());
+        assert!(jobs(&reduce(&mut ws, press(&id))).is_empty());
+        assert!(matches!(&ws.sheet, Sheet::Ssh(_)), "the lock down asks first");
+        assert_eq!(ws.ssh_ui.lock.as_ref().map(|lock| lock.then), Some(ws_orders::Then::Mail));
+        crate::ws_orders::ws_orders_test::locked(&mut ws, &id);
+        assert_eq!(jobs(&reduce(&mut ws, press(&id))), vec!["install"]);
+    }
 }
 
 #[test]
@@ -622,7 +641,7 @@ fn without_a_server_that_is_ready_the_mailbox_waits_and_the_notice_says_why() {
 #[test]
 fn a_mailbox_the_server_cannot_make_stays_on_the_page_with_its_reason_and_can_be_tried_again() {
     let mut ws = with_confirmed_server();
-    ws.services.ssh = std::sync::Arc::new(crate::ws_fakes::UnreachableSsh);
+    ws.services.door = std::sync::Arc::new(crate::ws_fakes::SampleDoor::refusing(Words::new("azworkspace-ssh-unreachable").arg("host", "h")));
     ws.onboarding_open = true;
     ws.workspace.onboarding.page = Page::FirstAddress;
     ws.drafts.first_address = "carla".to_string();
@@ -670,6 +689,21 @@ fn a_fix_on_a_server_runs_there_and_a_look_follows_that_shows_what_it_changed() 
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-fix-done-certificate"));
     // the look found a real certificate
     assert!(ws.workspace.servers[0].checks.iter().any(|c| c.id == "certificate" && c.level == azworkspace_core::checks::Level::Ok));
+}
+
+#[test]
+fn the_ports_of_a_server_that_is_locked_down_open_with_an_order() {
+    let mut ws = with_confirmed_server();
+    let id = ws.workspace.servers[0].id.clone();
+    crate::ws_orders::ws_orders_test::locked(&mut ws, &id);
+    let effects = reduce(&mut ws, Act::ServerFix(id, Fix::OpenPorts));
+    assert_eq!(work_through(&mut ws, effects), vec!["ssh-keys", "health"]);
+    assert_eq!(ws.notice.as_ref().and_then(|words| words.get("ports")), Some("25, 80, 443, 465, 587, 993"));
+
+    // any other server has the firewall that it came with
+    let mut ws = with_confirmed_server();
+    let id = ws.workspace.servers[0].id.clone();
+    assert_eq!(jobs(&reduce(&mut ws, Act::ServerFix(id, Fix::OpenPorts))), vec!["server-fix"]);
 }
 
 #[test]

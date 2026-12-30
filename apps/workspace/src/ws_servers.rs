@@ -471,7 +471,7 @@ pub(crate) fn host_key(app: &RefAny, host: &str, fingerprint: &str, changed: boo
 }
 
 /// A mailbox password, shown once.
-fn password_sheet(ws: &Ws, app: &RefAny, address: &str, password: &str, ended: Option<&azworkspace_core::access::mail::Ended>) -> Dom {
+fn password_sheet(ws: &Ws, app: &RefAny, address: &str, password: &str, ended: Option<&azworkspace_core::server_orders::mail::EndedSignIns>) -> Dom {
     let mut rows = vec![plain(&t_args("azworkspace-password-for", &[("address", Arg::from(address))])), code(password), muted(&t("azworkspace-password-once"))];
     rows.extend(ended.map(crate::ws_password::ended_lines));
     rows.extend(test_mail_line(ws, address));

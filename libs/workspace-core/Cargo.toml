@@ -71,9 +71,6 @@ ssh-key = { version = "=0.7.0-rc.13", default-features = false, features = ["std
 libc = "0.2"
 
 [features]
-# The tests of a removed person against a real Stalwart (`AZ_ACCESS_STALWART`) and a real OpenSSH (`AZ_ACCESS_SSHD`) run; off, they are ignored.
-real-stalwart-tests = []
-real-sshd-tests = []
 # The tests that a person starts by name: one changes the key files of the server it runs on and has to be root (`on_this_server_as_root`), one writes
 # the scripts of a mail server into a folder (`the_scripts_of_an_install_as_files`). Off, they are ignored.
 tests-by-hand = []

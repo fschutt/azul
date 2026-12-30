@@ -248,8 +248,8 @@ impl OwnedServer<'_> {
             };
             match stopped {
                 Read::Known(stopped) if stopped.is_empty() => {}
-                Read::Known(stopped) => all.asides.push(Aside::Account { name: name.clone(), stopped: Names::Of(names_of(&stopped)) }),
-                Read::NotKnown => all.asides.push(Aside::Account { name: name.clone(), stopped: Names::NotKnown }),
+                Read::Known(stopped) => all.asides.push(Aside { account: name.clone(), programs: Names::Of(names_of(&stopped)) }),
+                Read::NotKnown => all.asides.push(Aside { account: name.clone(), programs: Names::NotKnown }),
             }
             match stays {
                 Read::Known(stays) if stays.is_empty() => _ = all.whole.insert(login),

@@ -1,17 +1,40 @@
 //! The orders about the mail server, with their answers as sentences.
 
 use azlin_orders::{Ended, Left};
+pub use azlin_root::mail::{NewPassword, Others};
 use azlin_root::{
-    mail::{Address, Done, DriveCopy, Locked, NewPassword, No, Order, Others, Password, Renewed, WaysIn},
+    mail::{Address, Done, DriveCopy, Locked, No, Order, Password, Renewed, WaysIn},
     Seen,
 };
 
 use super::{Known, OwnedServer, Rng, Sent};
 use crate::{
-    access::mail::{Ended as EndedSignIns, GONE, UNSURE},
     stalwart_plan::Secret,
     words::{Outcome, Words},
 };
+
+/// The key of the words that say that the server has no such mailbox.
+pub const GONE: &str = "azworkspace-password-no-mailbox";
+/// The key of the words that say that the change was sent and no answer came: the old password may be gone.
+pub const UNSURE: &str = "azworkspace-password-unsure";
+
+/// What ended with a new password.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct EndedSignIns {
+    pub app_passwords: usize,
+    pub api_keys: usize,
+    pub passkeys: usize,
+    /// Programs that were signed in without a password of their own (OAuth grants).
+    pub programs: usize,
+    /// Addresses the server told about new mail (push subscriptions).
+    pub notices: usize,
+    /// App passwords, API keys and passkeys that stay, because the admin wants it so.
+    pub kept: usize,
+    /// The second look did not find what it should: nobody can say that the old sign-ins ended.
+    pub unsure: bool,
+    /// What could not be ended or not be proven, in the words for the admin. The new password is set all the same.
+    pub open: Vec<Words>,
+}
 
 /// How a new mailbox got its password.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,6 +42,15 @@ pub enum Made {
     /// The server made it. It is shown once and kept nowhere.
     ByTheServer(Secret),
     AsTyped,
+}
+
+/// How somebody got a password for a mailbox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Got {
+    /// The mailbox is new.
+    Mailbox(Made),
+    /// The mailbox was there. The password is shown once and kept nowhere.
+    NewPassword { password: Secret, ended: Box<EndedSignIns> },
 }
 
 type SentMail = Sent<azlin_root::Done, azlin_root::No, Words>;
@@ -128,6 +160,20 @@ impl OwnedServer<'_> {
         match self.mail_done(address, sent)? {
             Done::Renewed(renewed) => Ok((Secret::new(renewed.password.expose()), ended(address, &renewed))),
             Done::Added(_) | Done::Locked(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) | Done::NewAdministrator => Err(self.no_answer()),
+        }
+    }
+
+    /// Sees to it that the mailbox is there and that somebody has its password. One that the server has already gets a new password, and nothing that the
+    /// old one opened goes on.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnedServer::new_password`] and [`OwnedServer::add_mailbox`].
+    pub fn make_mailbox(&self, known: &mut Known, address: &str, rng: &mut dyn Rng) -> Outcome<Got> {
+        match self.new_password(known, address, Others::End, rng) {
+            Ok((password, ended)) => Ok(Got::NewPassword { password, ended: Box::new(ended) }),
+            Err(words) if words.key == GONE => self.add_mailbox(known, address, NewPassword::FromServer, rng).map(Got::Mailbox),
+            Err(words) => Err(words),
         }
     }
 

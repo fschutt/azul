@@ -21,7 +21,7 @@ use azci::mesh::net::{network, over_ssh, util::Home as MeshHome};
 use azul_crypto::rng::OsRng;
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, INSTALL_STAGES},
+    installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, ReachedBy, INSTALL_STAGES},
     key_store::load,
     ssh::{SshTransport, Target},
     ssh_russh::RusshSsh,
@@ -50,6 +50,16 @@ const MAX_TEXT_CHARS: usize = 300;
 
 fn variable(name: &str) -> Option<String> {
     std::env::var_os(name).and_then(|value| value.into_string().ok())
+}
+
+/// Where the programs for the servers come from: the releases that this build trusts. They are kept in the folder of azproxy.
+pub(crate) fn server_source(home: &Home) -> ServerSource {
+    ServerSource {
+        base: variable(SOURCE_VARIABLE).filter(|base| !base.is_empty()).unwrap_or_else(|| DEFAULT_SOURCE.to_string()),
+        cache: home.programs_dir(),
+        release: RELEASE_KEY.map(str::to_string),
+        now: azproxy::clock::now(),
+    }
 }
 
 /// azproxy's and azci's install in this process.
@@ -281,8 +291,8 @@ impl InstallBackend for AzproxyInstall {
                     let in_the_way = root.as_ref().and_then(|root| as_root(ssh.as_ref(), root, &azci::install::box_script(AZCI_USER, &installed.sha384)).err());
                     let with_box = |why: String| in_the_way.iter().fold(why, |all, more| format!("{all}; {more}"));
                     match installed.joined {
-                        Ok(over_ssh::Brought { listens: over_ssh::Listens::On(_), .. }) => {
-                            Ok(Installed { version: installed.version, changed: installed.changed, answers_on: None, next: Some(installed.next), in_the_way })
+                        Ok(over_ssh::Brought { listens: over_ssh::Listens::On(port), .. }) => {
+                            Ok(Installed { version: installed.version, changed: installed.changed, reached_by: ReachedBy::Machines { port }, next: Some(installed.next), in_the_way })
                         }
                         Ok(over_ssh::Brought { listens: over_ssh::Listens::Not(why), .. }) | Err(over_ssh::NotJoined::Listed(why)) => Err(InstallError::NoJobs(with_box(why))),
                         Err(why) => Err(InstallError::NotJoined(with_box(why.to_string()))),
@@ -297,12 +307,7 @@ impl InstallBackend for AzproxyInstall {
             None => home,
         };
         let (ssh, key) = self.transport(plan)?;
-        let source = ServerSource {
-            base: variable(SOURCE_VARIABLE).filter(|base| !base.is_empty()).unwrap_or_else(|| DEFAULT_SOURCE.to_string()),
-            cache: home.programs_dir(),
-            release: RELEASE_KEY.map(str::to_string),
-            now: azproxy::clock::now(),
-        };
+        let source = server_source(&home);
         let args = install_args(plan, key, Some(source.clone()));
         let confirmed = plan.host_key.clone();
         let mut step: Option<u8> = None;
@@ -325,7 +330,7 @@ impl InstallBackend for AzproxyInstall {
                 Ok(Installed {
                     version: installed.version,
                     changed: installed.changed,
-                    answers_on: Some(HTTPS_PORT),
+                    reached_by: ReachedBy::Browsers { https: HTTPS_PORT },
                     next: Some(format!("azproxy status --proxy {}", installed.name)),
                     in_the_way: installed.firewall.into_iter().chain(runner).reduce(|all, more| format!("{all}; {more}")),
                 })

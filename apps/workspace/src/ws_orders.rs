@@ -1,0 +1,655 @@
+//! Orders to the servers of the workspace: what an order needs from the window, what the window keeps of a server, and the lock down.
+//!
+//! An order is signed with the signing key of the workspace, and the program `azlin-root` on the server carries it out
+//! ([`azworkspace_core::server_orders`]). A server that never had this program gets it only after a person said yes ([`LockAct::Bring`]).
+//!
+//! After a lock down every port but those of the ticks is closed. A program that is installed later gets its ports from [`open_for`].
+//! The install of the mail server waits for the lock down ([`before_mail`]), because a new server is open to everybody.
+//!
+//! The access page and the passwords of the mailboxes use the same way ([`RealDoor::give`]).
+//!
+//! ```text
+//! Ask    the program is there:  how does the server stand? -> the person ticks what stays open -> Down -> it is locked down
+//!        it is not there:       "the program goes to the server" -> Bring -> as above
+//! ```
+
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use azproxy::{home::Home, server_program::root_program};
+use azul_crypto::{rng::OsRng, sig::SigningKeys};
+use azul_storage::keyring::KeyringStore;
+use azworkspace_core::{
+    admin_model::{Id, Lock, TakesOrders, Went},
+    server_orders::{
+        mail::Got,
+        ports::{firewall_name, note_open, rows, text, ticked, Row},
+        Around, Firewall, Known, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, SignIn, Taken,
+    },
+    signed_doc::{signing_keys, stored_signing_keys},
+    ssh::{SshTransport, Target},
+    words::{Outcome, Words},
+};
+
+use crate::{
+    ws::{Sheet, Ws},
+    ws_actions::{install_mail, work, Effect},
+    ws_install_real::server_source,
+    ws_jobs::{health_job, target_of, Next, WsJob},
+    ws_key_work::{KeyJob, KeySheet},
+    ws_keystore::KeyringKeys,
+    ws_password::Asked,
+    ws_sshkeys::{SshJob, SshSheet},
+};
+
+/// How long one order may take. A lock down can install the package of the firewall first.
+const ORDER_TIME: Duration = Duration::from_secs(600);
+
+/// The most characters of the reason why there is no program.
+const MAX_WHY_CHARS: usize = 300;
+
+// ---- the way to a server ----
+
+/// A server as the window knows it at the press. The work takes a copy, so nothing of the window goes with it.
+#[derive(Clone)]
+pub(crate) struct Place {
+    pub(crate) ssh: Arc<dyn SshTransport>,
+    pub(crate) target: Target,
+    pub(crate) orders: TakesOrders,
+}
+
+/// What came of the orders of one piece of work, and what the window keeps of the server from now on. The caller keeps `orders` also when the result is an
+/// error: the number of the last order rose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Came<T> {
+    pub(crate) orders: TakesOrders,
+    pub(crate) result: Outcome<T>,
+}
+
+impl<T> Came<Outcome<T>> {
+    /// An order that failed counts like a way that was closed.
+    pub(crate) fn flat(self) -> Came<T> {
+        Came { orders: self.orders, result: self.result.and_then(|result| result) }
+    }
+}
+
+/// How a server stands, and which program it has for orders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stands {
+    pub(crate) around: Around,
+    pub(crate) program: ProgramThere,
+}
+
+/// A server after its lock down.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Down {
+    /// What can be reached from outside, SSH among it.
+    pub(crate) open: BTreeSet<Port>,
+    /// Whether the server installs its security updates by itself now. An error takes nothing back.
+    pub(crate) updates: Outcome<()>,
+}
+
+/// The way to the servers: the real one, or the one of a sample run.
+pub(crate) trait Door: Send + Sync {
+    /// Asks how the server stands. The program for orders goes there first when it is missing.
+    fn look(&self, at: &Place) -> Came<Stands>;
+
+    /// Locks the server down. `open` is what stays open beside SSH.
+    fn lock(&self, at: &Place, open: BTreeSet<Port>) -> Came<Down>;
+
+    /// Lets these ports in, for programs that listen there.
+    fn open(&self, at: &Place, ports: &BTreeSet<Port>) -> Came<Opened>;
+
+    /// Makes the mailbox `address`, or gives it a new password that the server makes.
+    fn password(&self, at: &Place, address: &str, asked: Asked) -> Came<Got>;
+}
+
+/// Orders over ssh, signed with the key from the keyring.
+pub(crate) struct RealDoor {
+    pub(crate) keyring: Arc<dyn KeyringStore>,
+    /// The folder of azproxy, where the programs of the releases are kept.
+    pub(crate) home: Option<PathBuf>,
+}
+
+impl RealDoor {
+    fn keys(&self, orders: TakesOrders) -> Outcome<SigningKeys> {
+        let store = KeyringKeys::new(self.keyring.clone());
+        match orders {
+            TakesOrders::NotYet => signing_keys(&store, &mut OsRng).map(|(keys, _)| keys),
+            // this server knows the key of today, and a new one would only hide that it is gone
+            TakesOrders::Yes { .. } => stored_signing_keys(&store)?.ok_or_else(|| Words::new("azworkspace-orders-no-key")),
+        }
+    }
+
+    fn program(&self, processor: Processor) -> Outcome<Vec<u8>> {
+        let failed = |why: &str| Words::new("azworkspace-orders-no-program").arg("reason", why.chars().take(MAX_WHY_CHARS).collect::<String>());
+        let home = self.home.clone().map(Home::new).ok_or_else(|| failed("no folder"))?;
+        let triple = match processor {
+            Processor::X86_64 => "x86_64-unknown-linux-musl",
+            Processor::Aarch64 => "aarch64-unknown-linux-musl",
+        };
+        root_program(&server_source(&home), triple).map_err(|failure| failed(&failure.message))
+    }
+
+    /// Gives orders to a server that has the program. One that never had it is left as it is, because only a yes of a person brings the program there.
+    pub(crate) fn give<T>(&self, at: &Place, orders: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) -> Came<T> {
+        match at.orders {
+            TakesOrders::Yes { .. } => self.with(at, |server, known, _| orders(server, known)),
+            TakesOrders::NotYet => Came { orders: at.orders, result: Err(Words::new("azworkspace-orders-not-yet").arg("host", at.target.host.as_str())) },
+        }
+    }
+
+    /// Makes the server take orders, and gives it those of `orders`.
+    fn with<T>(&self, at: &Place, orders: impl FnOnce(&OwnedServer<'_>, &mut Known, ProgramThere) -> T) -> Came<T> {
+        let not = |words| Came { orders: at.orders, result: Err(words) };
+        let keys = match self.keys(at.orders) {
+            Ok(keys) => keys,
+            Err(words) => return not(words),
+        };
+        let fetch = |processor| self.program(processor);
+        let server = OwnedServer { ssh: at.ssh.as_ref(), target: &at.target, keys: &keys, program: &fetch, limit: ORDER_TIME };
+        let (kept, was) = match at.orders {
+            TakesOrders::NotYet => (None, Lock::Open),
+            TakesOrders::Yes { known, lock } => (Some(known), lock),
+        };
+        let Taken { mut known, program } = match server.take_orders(kept, &mut OsRng) {
+            Ok(taken) => taken,
+            Err(words) => return not(words),
+        };
+        // a server that was set up anew has another id, and nobody locked it down
+        let lock = if kept.is_some_and(|kept| kept.server == known.server) { was } else { Lock::Open };
+        let result = orders(&server, &mut known, program);
+        Came { orders: TakesOrders::Yes { known, lock }, result: Ok(result) }
+    }
+}
+
+/// Whether a server is locked down, by what it says of itself now.
+fn lock_of(around: &Around, was: Lock, now: u64) -> Lock {
+    match (&around.firewall, &around.sign_in) {
+        (Firewall::On { .. }, Seen::Known(SignIn::KeyOnly)) => match was {
+            Lock::Down { at } => Lock::Down { at },
+            Lock::Open => Lock::Down { at: now },
+        },
+        (Firewall::On { .. }, Seen::Known(SignIn::Password) | Seen::NotKnown) | (Firewall::None | Firewall::Off { .. } | Firewall::Differs { .. } | Firewall::NotKnown, _) => Lock::Open,
+    }
+}
+
+/// The same record with another lock.
+fn with_lock(orders: TakesOrders, change: impl FnOnce(Lock) -> Lock) -> TakesOrders {
+    match orders {
+        TakesOrders::NotYet => TakesOrders::NotYet,
+        TakesOrders::Yes { known, lock } => TakesOrders::Yes { known, lock: change(lock) },
+    }
+}
+
+impl Door for RealDoor {
+    fn look(&self, at: &Place) -> Came<Stands> {
+        let came = self.with(at, |server, known, program| server.look_around(known, &mut OsRng).map(|around| Stands { around, program })).flat();
+        match &came.result {
+            Ok(stands) => Came { orders: with_lock(came.orders, |was| lock_of(&stands.around, was, azul_appkit::update::unix_now())), ..came },
+            Err(_) => came,
+        }
+    }
+
+    fn lock(&self, at: &Place, open: BTreeSet<Port>) -> Came<Down> {
+        let lock = |server: &OwnedServer<'_>, known: &mut Known, _| -> Outcome<Down> {
+            let locked = server.lock_down(known, open, &mut OsRng, &mut std::thread::sleep)?;
+            Ok(Down { open: locked.open, updates: server.security_updates(known, &mut OsRng) })
+        };
+        let came = self.with(at, lock).flat();
+        match &came.result {
+            Ok(_) => Came { orders: with_lock(came.orders, |_| Lock::Down { at: azul_appkit::update::unix_now() }), ..came },
+            // the old rules are back or come back, and they are the ones that were noted
+            Err(_) => came,
+        }
+    }
+
+    fn open(&self, at: &Place, ports: &BTreeSet<Port>) -> Came<Opened> {
+        let came = self.with(at, |server, known, _| server.open_ports(known, ports, &mut OsRng));
+        match &came.result {
+            Ok(Opened::NotLockedDown) => Came { orders: with_lock(came.orders, |_| Lock::Open), ..came },
+            Ok(Opened::Tried(_)) | Err(_) => came,
+        }
+    }
+
+    fn password(&self, at: &Place, address: &str, asked: Asked) -> Came<Got> {
+        let passed = |server: &OwnedServer<'_>, known: &mut Known| match asked {
+            Asked::Mailbox => server.make_mailbox(known, address, &mut OsRng),
+            Asked::NewPassword(others) => server.new_password(known, address, others, &mut OsRng).map(|(password, ended)| Got::NewPassword { password, ended: Box::new(ended) }),
+        };
+        self.give(at, passed).flat()
+    }
+}
+
+// ---- the sheet ----
+
+/// The sheet of the lock down of one server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LockUi {
+    pub(crate) server: Id,
+    pub(crate) step: Step,
+    pub(crate) then: Then,
+}
+
+/// What follows the lock down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Then {
+    Nothing,
+    /// The install of the mail server, which was pressed before the server was locked down.
+    Mail,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// The program is not on the server. The person says yes before it goes there.
+    MayBring,
+    Looking,
+    /// The person ticks what stays open.
+    Choose { rows: Vec<Row>, program: ProgramThere, others: Vec<OtherFirewall> },
+    Locking,
+    Not(Words),
+}
+
+/// The presses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LockAct {
+    /// Opens the sheet of this server.
+    Ask(Id),
+    /// Yes, the program may go to the server.
+    Bring(Id),
+    /// Ticks this port, or takes the tick away.
+    Turn(Port),
+    /// Locks the server down with the ticks as they are.
+    Down(Id),
+}
+
+/// A server and the address that it had at the press.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Whose {
+    pub(crate) server: Id,
+    pub(crate) host: String,
+    pub(crate) port: u16,
+}
+
+/// What the servers said of themselves while a piece of work ran. The window keeps it ([`keep_all`]).
+#[derive(Default)]
+pub(crate) struct Heard(Mutex<Vec<(Whose, TakesOrders)>>);
+
+impl Heard {
+    fn note(&self, of: &Whose, orders: TakesOrders) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).push((of.clone(), orders));
+    }
+
+    /// What came since the last call.
+    pub(crate) fn take(&self) -> Vec<(Whose, TakesOrders)> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// One server during a piece of work that asks it more than once, also from several threads. Each order waits for the one before and counts on from its
+/// number.
+pub(crate) struct Served {
+    of: Whose,
+    place: Mutex<Place>,
+    heard: Arc<Heard>,
+}
+
+impl Served {
+    /// `None`: the app has no key for the server.
+    pub(crate) fn new(ws: &Ws, server: &str, heard: &Arc<Heard>) -> Option<Served> {
+        let (of, place) = place_of(ws, server)?;
+        Some(Served { of, place: Mutex::new(place), heard: heard.clone() })
+    }
+
+    pub(crate) fn give<T>(&self, door: &RealDoor, orders: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) -> Outcome<T> {
+        let mut place = self.place.lock().unwrap_or_else(PoisonError::into_inner);
+        let came = door.give(&place, orders);
+        if came.orders != place.orders {
+            place.orders = came.orders;
+            self.heard.note(&self.of, came.orders);
+        }
+        came.result
+    }
+}
+
+/// The work.
+#[derive(Clone)]
+pub(crate) enum LockJob {
+    Look { of: Whose, at: Place, door: Arc<dyn Door> },
+    Down { of: Whose, at: Place, door: Arc<dyn Door>, open: BTreeSet<Port> },
+    Open { of: Whose, at: Place, door: Arc<dyn Door>, ports: BTreeSet<Port> },
+}
+
+/// What the work came to.
+#[derive(Clone, Debug)]
+pub(crate) enum LockAnswer {
+    Looked { of: Whose, came: Came<Stands> },
+    Down { of: Whose, came: Came<Down> },
+    Opened { of: Whose, ports: BTreeSet<Port>, came: Came<Opened> },
+}
+
+/// Runs the work.
+pub(crate) fn run(job: LockJob) -> LockAnswer {
+    match job {
+        LockJob::Look { of, at, door } => LockAnswer::Looked { of, came: door.look(&at) },
+        LockJob::Down { of, at, door, open } => LockAnswer::Down { of, came: door.lock(&at, open) },
+        LockJob::Open { of, at, door, ports } => {
+            let came = door.open(&at, &ports);
+            LockAnswer::Opened { of, ports, came }
+        }
+    }
+}
+
+fn job_of(job: LockJob) -> WsJob {
+    WsJob::Ssh(Box::new(SshJob::Key(Box::new(KeyJob::Lock(Box::new(job))))))
+}
+
+/// The way to `server`, when the app has a key for it.
+pub(crate) fn place_of(ws: &Ws, server: &str) -> Option<(Whose, Place)> {
+    let orders = ws.workspace.server(server)?.orders;
+    let target = target_of(ws, server)?;
+    let of = Whose { server: server.to_string(), host: target.host.clone(), port: target.port };
+    Some((of, Place { ssh: ws.services_for(server).ssh, target, orders }))
+}
+
+/// The work that opens `ports` on `server`, for a program that listens there now. Another administrator could have locked the server down, so a server
+/// that takes orders is asked also when this computer knows of no lock down. `None`: it takes none, or the app has no key for it.
+pub(crate) fn open_for(ws: &Ws, server: &str, ports: BTreeSet<Port>) -> Option<WsJob> {
+    let (of, at) = place_of(ws, server)?;
+    match at.orders {
+        TakesOrders::Yes { .. } => Some(job_of(LockJob::Open { of, at, door: ws.services.door.clone(), ports })),
+        TakesOrders::NotYet => None,
+    }
+}
+
+/// How `server` was locked the last time that this computer heard of it.
+pub(crate) fn lock_noted(ws: &Ws, server: &str) -> Lock {
+    match ws.workspace.server(server).map(|server| server.orders) {
+        Some(TakesOrders::Yes { lock, .. }) => lock,
+        Some(TakesOrders::NotYet) | None => Lock::Open,
+    }
+}
+
+fn is_open(ws: &Ws, id: &str) -> bool {
+    matches!(&ws.sheet, Sheet::Ssh(SshSheet::Key(KeySheet::LockDown { server })) if server == id)
+}
+
+fn show(ws: &mut Ws, server: Id, step: Step, then: Then) {
+    ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::LockDown { server: server.clone() }));
+    ws.ssh_ui.lock = Some(LockUi { server, step, then });
+}
+
+/// The sheet with the lines of the sample server, for the pictures.
+pub(crate) fn scene(ws: &mut Ws, server: Id) {
+    if let Some((of, at)) = place_of(ws, &server) {
+        show(ws, server, Step::Looking, Then::Nothing);
+        let came = ws.services.door.look(&at);
+        // drop: a picture saves nothing and starts no work
+        drop(apply(ws, LockAnswer::Looked { of, came }));
+    }
+}
+
+/// Whether work for the sheet of `server` is on its way.
+fn at_work(ws: &Ws, id: &str) -> bool {
+    ws.ssh_ui.lock.as_ref().is_some_and(|lock| {
+        lock.server == id
+            && match lock.step {
+                Step::Looking | Step::Locking => true,
+                Step::MayBring | Step::Choose { .. } | Step::Not(_) => false,
+            }
+    })
+}
+
+/// What follows the lock down of `id`. A sheet that the person left before anything began is forgotten with what it was for.
+fn then_of(ws: &Ws, id: &str) -> Then {
+    match &ws.ssh_ui.lock {
+        Some(lock) if lock.server == id && (is_open(ws, id) || at_work(ws, id)) => lock.then,
+        Some(_) | None => Then::Nothing,
+    }
+}
+
+fn look(ws: &mut Ws, server: Id, then: Then, out: &mut Vec<Effect>) {
+    let Some((of, at)) = place_of(ws, &server) else {
+        ws.notice = Some(Words::new("azworkspace-fix-needs-key"));
+        return;
+    };
+    let job = LockJob::Look { of, at, door: ws.services.door.clone() };
+    show(ws, server, Step::Looking, then);
+    work(ws, "azworkspace-busy-server", job_of(job), out);
+}
+
+/// Opens the sheet of `server`.
+fn ask(ws: &mut Ws, server: Id, then: Then, out: &mut Vec<Effect>) {
+    if at_work(ws, &server) {
+        // the sheet was closed while its work goes on
+        if let Some(lock) = &mut ws.ssh_ui.lock {
+            lock.then = then;
+        }
+        ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::LockDown { server }));
+        return;
+    }
+    match ws.workspace.server(&server).map(|server| server.orders) {
+        Some(TakesOrders::Yes { .. }) => look(ws, server, then, out),
+        Some(TakesOrders::NotYet) => show(ws, server, Step::MayBring, then),
+        None => {}
+    }
+}
+
+/// The mail server is to be installed on a server that is not locked down: the sheet opens, and the install starts after the lock down.
+pub(crate) fn before_mail(ws: &mut Ws, server: Id, out: &mut Vec<Effect>) {
+    ask(ws, server, Then::Mail, out);
+}
+
+/// A press.
+pub(crate) fn reduce(ws: &mut Ws, act: LockAct, out: &mut Vec<Effect>) {
+    match act {
+        LockAct::Ask(server) => {
+            let then = then_of(ws, &server);
+            ask(ws, server, then, out);
+        }
+        LockAct::Bring(server) if at_work(ws, &server) => {}
+        LockAct::Bring(server) => {
+            let then = then_of(ws, &server);
+            look(ws, server, then, out);
+        }
+        LockAct::Turn(port) => {
+            if let Some(LockUi { step: Step::Choose { rows, .. }, .. }) = &mut ws.ssh_ui.lock {
+                for row in rows.iter_mut().filter(|row| row.port == port) {
+                    row.stays = row.stays.turned();
+                }
+            }
+        }
+        LockAct::Down(server) => {
+            // the ticks belong to the server whose sheet it is
+            let (open, then) = match &ws.ssh_ui.lock {
+                Some(LockUi { server: of, step: Step::Choose { rows, .. }, then }) if *of == server => (ticked(rows), *then),
+                Some(_) | None => return,
+            };
+            let Some((of, at)) = place_of(ws, &server) else {
+                ws.notice = Some(Words::new("azworkspace-fix-needs-key"));
+                return;
+            };
+            let job = LockJob::Down { of, at, door: ws.services.door.clone(), open };
+            show(ws, server, Step::Locking, then);
+            work(ws, "azworkspace-busy-lock", job_of(job), out);
+        }
+    }
+}
+
+/// Two pieces of work on one server can end in any order. The highest number counts, because a server that says a lower one later was set back to an old
+/// copy of its disk.
+fn newer(kept: TakesOrders, came: TakesOrders) -> TakesOrders {
+    match (kept, came) {
+        (TakesOrders::Yes { known: old, .. }, TakesOrders::Yes { known, lock }) if old.server == known.server => TakesOrders::Yes { known: Known { last: old.last.max(known.last), ..known }, lock },
+        (TakesOrders::Yes { .. }, TakesOrders::NotYet) => kept,
+        (TakesOrders::Yes { .. } | TakesOrders::NotYet, came) => came,
+    }
+}
+
+/// Keeps what the work learned, and answers the name of the server. `None`: the server is gone, or it got another address in the meantime and is another
+/// machine now.
+fn keep(ws: &mut Ws, of: &Whose, orders: TakesOrders) -> Option<String> {
+    let server = ws.workspace.server_mut(&of.server).filter(|server| server.host == of.host && server.port == of.port)?;
+    server.orders = newer(server.orders, orders);
+    Some(server.name.clone())
+}
+
+/// Keeps what some work heard of servers.
+pub(crate) fn keep_all(ws: &mut Ws, heard: Vec<(Whose, TakesOrders)>) {
+    for (of, orders) in heard {
+        // drop: a server that is gone from the list, or has another address now, is not the one that was heard
+        let _ = keep(ws, &of, orders);
+    }
+}
+
+/// The next step of the sheet, or a line at the foot when the person closed it.
+fn go_on(ws: &mut Ws, server: Id, step: Step) {
+    if is_open(ws, &server) {
+        let then = then_of(ws, &server);
+        ws.ssh_ui.lock = Some(LockUi { server, step, then });
+        return;
+    }
+    if ws.ssh_ui.lock.as_ref().is_some_and(|lock| lock.server == server) {
+        ws.ssh_ui.lock = None;
+    }
+    if let Step::Not(words) = step {
+        ws.notice = Some(words);
+    }
+}
+
+fn step_of(stands: Stands, of: &Whose) -> Step {
+    let others = match &stands.around.others {
+        Seen::Known(others) => others.iter().copied().collect(),
+        Seen::NotKnown => Vec::new(),
+    };
+    match rows(&stands.around, of.port) {
+        Seen::Known(rows) => Step::Choose { rows, program: stands.program, others },
+        Seen::NotKnown => Step::Not(Words::new("azworkspace-lock-ports-not-known").arg("host", of.host.as_str())),
+    }
+}
+
+/// The server went out of the list, or got another address, while the work ran.
+fn no_longer(of: &Whose) -> Words {
+    Words::new("azworkspace-lock-other-server").arg("host", of.host.as_str())
+}
+
+/// What the person reads about ports that were to open, the most important line first. `was` is the lock that was noted before.
+fn opened_lines(name: &str, wanted: &BTreeSet<Port>, was: Lock, result: Outcome<Opened>) -> Vec<(Went, Words)> {
+    let line = |key: &str, ports: &BTreeSet<Port>| Words::new(key).arg("server", name).arg("ports", text(ports));
+    let tried = match (result, was) {
+        (Ok(Opened::Tried(tried)), _) => tried,
+        (Ok(Opened::NotLockedDown), Lock::Down { .. }) => return vec![(Went::Wrong, Words::new("azworkspace-lock-gone").arg("server", name))],
+        (Ok(Opened::NotLockedDown), Lock::Open) => return Vec::new(),
+        (Err(words), Lock::Down { .. }) => return vec![(Went::Wrong, line("azworkspace-lock-still-shut", wanted)), (Went::Wrong, words)],
+        // nobody knows of anything that keeps the ports closed
+        (Err(words), Lock::Open) => return vec![(Went::Wrong, words)],
+    };
+    let mut lines = Vec::new();
+    if let Err(words) = tried.rest {
+        let left = wanted.iter().copied().filter(|port| !tried.open.contains(port) && !tried.silent.contains(port)).collect();
+        lines.extend([(Went::Wrong, line("azworkspace-lock-still-shut", &left)), (Went::Wrong, words)]);
+    }
+    if !tried.silent.is_empty() {
+        lines.push((Went::Wrong, line("azworkspace-lock-silent", &tried.silent)));
+    }
+    if !tried.open.is_empty() {
+        let words = match &tried.others {
+            Seen::Known(others) if others.is_empty() => line("azworkspace-lock-opened", &tried.open),
+            Seen::Known(others) => line("azworkspace-lock-opened-other", &tried.open).arg("name", others.iter().map(|other| firewall_name(*other)).collect::<Vec<&str>>().join(", ")),
+            Seen::NotKnown => line("azworkspace-lock-opened-not-known", &tried.open),
+        };
+        lines.push((Went::Well, words));
+    }
+    lines
+}
+
+/// Ports were to open.
+fn opened(ws: &mut Ws, of: &Whose, ports: &BTreeSet<Port>, came: Came<Opened>) -> Next {
+    let was = lock_noted(ws, &of.server);
+    let Some(name) = keep(ws, of, came.orders) else {
+        ws.notice = Some(no_longer(of));
+        return Next::nothing();
+    };
+    if let (Ok(Opened::Tried(tried)), Some(LockUi { server, step: Step::Choose { rows, .. }, .. })) = (&came.result, &mut ws.ssh_ui.lock) {
+        if *server == of.server {
+            note_open(rows, &tried.open);
+        }
+    }
+    let (lines, now) = (opened_lines(&name, ports, was, came.result), azul_appkit::update::unix_now());
+    if let Some((_, words)) = lines.first() {
+        ws.notice = Some(words.clone());
+    }
+    // the history shows the last line at the top
+    for (went, words) in lines.into_iter().rev() {
+        ws.workspace.note_done(&of.server, now, went, words);
+    }
+    let mut next = Next::save();
+    // the lines of a mail server say which ports are closed
+    if ws.workspace.server(&of.server).is_some_and(|server| server.install.next_to_run().is_none()) {
+        next.jobs.extend(health_job(ws, &of.server));
+    }
+    next
+}
+
+/// An answer.
+pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
+    let mut next = Next::save();
+    match answer {
+        LockAnswer::Looked { of, came } => {
+            let step = match (keep(ws, &of, came.orders), came.result) {
+                (Some(_), Ok(stands)) => step_of(stands, &of),
+                (Some(_), Err(words)) => Step::Not(words),
+                (None, _) => Step::Not(no_longer(&of)),
+            };
+            go_on(ws, of.server, step);
+        }
+        LockAnswer::Down { of, came } => {
+            let Some(name) = keep(ws, &of, came.orders) else {
+                let words = no_longer(&of);
+                go_on(ws, of.server, Step::Not(words));
+                return Next::nothing();
+            };
+            let (server, now) = (of.server, azul_appkit::update::unix_now());
+            match came.result {
+                Ok(down) => {
+                    let then = then_of(ws, &server);
+                    let done = Words::new("azworkspace-lock-done").arg("server", &name).arg("ports", text(&down.open));
+                    ws.workspace.note_done(&server, now, Went::Well, done.clone());
+                    if is_open(ws, &server) {
+                        ws.sheet = Sheet::None;
+                    }
+                    ws.ssh_ui.lock = None;
+                    ws.notice = Some(match down.updates {
+                        Ok(()) => done,
+                        Err(words) => {
+                            ws.workspace.note_done(&server, now, Went::Wrong, words);
+                            Words::new("azworkspace-lock-done-no-updates").arg("server", &name).arg("ports", text(&down.open))
+                        }
+                    });
+                    match then {
+                        Then::Nothing => {}
+                        Then::Mail => {
+                            let mut out = Vec::new();
+                            install_mail(ws, &server, &mut out);
+                            next.jobs.extend(out.into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }));
+                        }
+                    }
+                }
+                Err(words) => {
+                    ws.workspace.note_done(&server, now, Went::Wrong, words.clone());
+                    go_on(ws, server, Step::Not(words));
+                }
+            }
+        }
+        LockAnswer::Opened { of, ports, came } => return opened(ws, &of, &ports, came),
+    }
+    next
+}
+
+#[cfg(test)]
+#[path = "ws_orders_test.rs"]
+pub(crate) mod ws_orders_test;

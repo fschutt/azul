@@ -13,6 +13,7 @@
 //! "The signing service cannot be reached" is not a domain but a [`SampleSigner`] that fails.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     net::{IpAddr, SocketAddr},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -27,13 +28,21 @@ use azul_storage::{
     transport::{HttpCall, HttpReply, Transport},
 };
 use azworkspace_core::{
+    admin_model::{Lock, TakesOrders},
     dns::{DnsLookup, Kind, StaticDns},
     dns_records::Expected,
     domain_connect::{Signed, UrlSigner},
+    server_orders::{mail::Got, Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Tried, Updates},
     ssh::{HostKey, SshTransport, Target},
     stalwart_ssh::Reach,
     words::{Outcome, Words},
     zone_net::{ServerEntry, ZoneNet},
+};
+
+use crate::{
+    ws_orders::{Came, Door, Down, Place, Stands},
+    ws_password::Asked,
+    ws_password_fakes::SampleMailboxes,
 };
 
 /// The domain whose provider takes our template.
@@ -404,10 +413,9 @@ fn sample_sync(now: u64, held: &[String]) -> String {
 }
 
 /// A server that shows one host key and answers the few scripts a sample run needs: the versions,
-/// the look at the running server, the list of its domains, a mailbox with a password the server
-/// makes, and the plan that has it ask for its certificate. Any other script is not answered (a
-/// sample run installs nothing). The certificate of the sample server is a temporary one until the
-/// plan was run on it, and a real one after.
+/// the look at the running server, the list of its domains, and the plan that has it ask for its
+/// certificate. Any other script is not answered (a sample run installs nothing). The certificate of
+/// the sample server is a temporary one until the plan was run on it, and a real one after.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SampleSsh {
     certified: Arc<AtomicBool>,
@@ -421,8 +429,6 @@ pub(crate) struct SampleSsh {
     relay: crate::ws_mail_fakes::RelaySample,
     /// The program and the data the upgrade changes, and the marker it leaves.
     upgrade: Arc<crate::ws_upgrade_fakes::UpgradeServer>,
-    /// What signs in at the mailboxes that are there.
-    keys: crate::ws_password_fakes::SampleKeys,
 }
 
 impl SampleSsh {
@@ -480,10 +486,6 @@ impl SshTransport for SampleSsh {
         if let Some(answer) = self.upgrade.answer(&target.host, script) {
             return answer;
         }
-        if script.contains("AZ-JMAP=") {
-            // the questions and changes of the accounts
-            return self.keys.answer(script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
-        }
         if script.contains("AZ-TEST-SENT=") {
             // the test mail of a new mailbox: the server took it and the mailbox holds it
             let nonce = script.lines().find_map(|line| line.strip_prefix("NONCE=")).unwrap_or_default().trim_matches('\'');
@@ -512,7 +514,8 @@ impl SshTransport for SampleSsh {
             return said("AZ-STATE=changed\n".to_string());
         }
         if script.contains("make_secret") {
-            return said(format!("AZ-SECRET={SAMPLE_PASSWORD}\nAZ-STATE=changed\n"));
+            // the step of the install that starts the mail program
+            return said("AZ-STATE=changed\n".to_string());
         }
         if script.contains("AZ-P25=") {
             return crate::ws_mail_fakes::port25_answer(self.port25, script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
@@ -649,6 +652,90 @@ impl UrlSigner for SampleSigner {
             Ok(vec![Signed { algorithm: "rsa-sha256".to_string(), signature: format!("c2FtcGxlLXNpZ25hdHVyZS17{}fQ==", query.len()), key: "_dcpubkeyv1".to_string() }])
         } else {
             Err(Words::new("azworkspace-dc-signer-unreachable"))
+        }
+    }
+}
+
+/// The servers of a sample run, as the program for orders sees them: a website, mail and a database that everybody can reach, until somebody locks the
+/// server down.
+#[derive(Debug, Default)]
+pub(crate) struct SampleDoor {
+    /// What is open on the servers that are locked down, by their hosts.
+    open: Mutex<BTreeMap<String, BTreeSet<Port>>>,
+    mailboxes: SampleMailboxes,
+    /// What every server answers instead.
+    refuses: Option<Words>,
+}
+
+impl SampleDoor {
+    #[cfg(test)]
+    pub(crate) fn refusing(words: Words) -> SampleDoor {
+        SampleDoor { refuses: Some(words), ..SampleDoor::default() }
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, BTreeSet<Port>>> {
+        self.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn came<T>(&self, at: &Place, lock: Lock, answer: T) -> Came<T> {
+        let last = match at.orders {
+            TakesOrders::NotYet => Number::new(1),
+            TakesOrders::Yes { known, .. } => known.last.next().unwrap_or(known.last),
+        };
+        let orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last }, lock };
+        match &self.refuses {
+            Some(words) => Came { orders: at.orders, result: Err(words.clone()) },
+            None => Came { orders, result: Ok(answer) },
+        }
+    }
+}
+
+impl Door for SampleDoor {
+    fn look(&self, at: &Place) -> Came<Stands> {
+        let tcp = |number: u16, program: &str| Listener { port: Port { protocol: Protocol::Tcp, number }, program: Seen::Known(program.to_string()) };
+        let open = self.held().get(&at.target.host).cloned();
+        let (firewall, sign_in, updates, lock) = match open {
+            Some(open) => (Firewall::On { open }, SignIn::KeyOnly, Updates::On, Lock::Down { at: 1_800_000_000 }),
+            None => (Firewall::None, SignIn::Password, Updates::Off, Lock::Open),
+        };
+        let around = Around {
+            listens: Seen::Known(vec![tcp(at.target.port, "sshd"), tcp(25, "stalwart"), tcp(443, "azproxy"), tcp(465, "stalwart"), tcp(993, "stalwart"), tcp(5432, "postgres")]),
+            sign_in: Seen::Known(sign_in),
+            firewall,
+            others: Seen::Known(BTreeSet::new()),
+            updates: Seen::Known(updates),
+            restart: Seen::NotKnown,
+        };
+        self.came(at, lock, Stands { around, program: ProgramThere::Newest })
+    }
+
+    fn lock(&self, at: &Place, mut open: BTreeSet<Port>) -> Came<Down> {
+        open.insert(Port { protocol: Protocol::Tcp, number: at.target.port });
+        if self.refuses.is_none() {
+            self.held().insert(at.target.host.clone(), open.clone());
+        }
+        self.came(at, Lock::Down { at: 1_800_000_000 }, Down { open, updates: Ok(()) })
+    }
+
+    fn open(&self, at: &Place, ports: &BTreeSet<Port>) -> Came<Opened> {
+        let (lock, answer) = match self.held().get_mut(&at.target.host) {
+            Some(open) => {
+                open.extend(ports);
+                (Lock::Down { at: 1_800_000_000 }, Opened::Tried(Tried { open: ports.clone(), silent: BTreeSet::new(), others: Seen::Known(BTreeSet::new()), rest: Ok(()) }))
+            }
+            None => (Lock::Open, Opened::NotLockedDown),
+        };
+        self.came(at, lock, answer)
+    }
+
+    fn password(&self, at: &Place, address: &str, asked: Asked) -> Came<Got> {
+        let lock = match self.held().get(&at.target.host) {
+            Some(_) => Lock::Down { at: 1_800_000_000 },
+            None => Lock::Open,
+        };
+        match &self.refuses {
+            Some(words) => Came { orders: at.orders, result: Err(words.clone()) },
+            None => self.came(at, lock, self.mailboxes.give(address, asked)).flat(),
         }
     }
 }

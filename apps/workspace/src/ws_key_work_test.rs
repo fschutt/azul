@@ -155,21 +155,6 @@ fn the_password_of_a_server_is_gone_as_soon_as_the_work_has_it() {
     assert_eq!(ws.ssh_ui.drafts.get(SshField::Password), "");
 }
 
-#[test]
-fn passwords_are_turned_off_and_on() {
-    let mut ws = window(Services::sample());
-    let server = ws.workspace.servers[0].id.clone();
-    // passwords can only be turned off if the app has an SSH key for the server
-    ws.workspace.servers[0].key = Some(made());
-    let mut out = Vec::new();
-    for (act, to, said) in [(KeyAct::PasswordOff(server.clone()), Passwords::Off, "azworkspace-password-off-done"), (KeyAct::PasswordOn(server.clone()), Passwords::On, "azworkspace-password-on-done")] {
-        reduce(&mut ws, act, &mut out);
-        assert!(matches!(job(&mut out), Some(KeyJob::Passwords { to: wanted, .. }) if wanted == to));
-        let _next = apply(&mut ws, KeyAnswer::Passwords { server: server.clone(), to, result: Ok(()) });
-        assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some(said));
-    }
-}
-
 /// Every key that the app makes is in the list, whichever page asked for it, and it is there after the window closed.
 #[test]
 fn a_key_is_in_the_list_from_whichever_page_it_was_made() {
