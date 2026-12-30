@@ -926,7 +926,10 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     only laptop and comes back with the printed code. She has her account and her key again, and learns here which
     spaces are hers. It is the word of a server: the device reads the list of the members of each space and goes by that.
     A server that cannot read its rows says `retry_after` and never gives an empty list, because a program would take
-    that for "she has no files".
+    that for "she has no files". For owners and admins of an account it also lists the account's spaces that have no
+    manager, and those that would have none without one person. Example: Bob leaves the company. Before the admin takes
+    him out, she sees that only he manages the space with the contracts, and makes Carla its manager. Each space says
+    whether anybody else is in it: one that only Bob could open stays closed after he has gone, so he shares it first.
 - **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`,
   `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
 - **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `member_get`.
