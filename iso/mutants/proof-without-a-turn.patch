@@ -1,0 +1,18 @@
+# row: C1
+# why: each question of one moment makes the proof of its own
+# killers: azinit:s3d::native::proofs::tests::questions_that_come_together_share_one_proof
+# replay: iso/scripts/mutants.sh --patch iso/mutants/proof-without-a-turn.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/proofs.rs
++++ b/iso/crates/azinit/src/s3d/native/proofs.rs
+@@ -202,10 +202,7 @@
+             }
+             // Two windows of one laptop ask at the same time: the second one finds the proof of the first.
+             let _turn = self.turn(&who.account).lock().await;
+-            match self.again(store, looks, who, whether).await {
+-                Some(said) => said,
+-                None => self.anew(store, looks, who, whether).await,
+-            }
++            self.anew(store, looks, who, whether).await
+         };
+         let late = Read::NotKnown(Why::NoAnswer);
+         End::after(WAITS).or(late, work).await

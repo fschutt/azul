@@ -7,9 +7,10 @@
 //!
 //! Without the signature the laptop would have only the word of one server, and that server could hide the files.
 //!
-//! Two things keep the work small. A signed head is given out again as long as it is young and the list has not moved. And
-//! one signature gives the time to everybody who asked while the last one was made: the group signs a tree over the
-//! questions, and each device gets the way from its question to the root.
+//! Two things keep the work small. A signed head is given out again as long as it is young, the list has not moved, and the key
+//! that signed it is the one of now: when somebody takes a key back, no server gives out what it signed. And one signature gives
+//! the time to everybody who asked while the last one was made: the group signs a tree over the questions, and each device gets the
+//! way from its question to the root.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -21,11 +22,11 @@ use azlin_chain::{
     Signed, SignedEnds, SignedTime, SpaceHead, TeamHead, TimeAnswer, TimeQuestion, TimeQuestions,
 };
 use azlin_known::{Read, Why};
-use azlin_regbase::{AccountId, LeaderTime, MetaGroupId, SpaceId};
+use azlin_regbase::{AccountId, LeaderTime, MetaGroupId, SignerId, SpaceId};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use super::keyholder::Keys;
-use super::meta::registry::issue::NotSigned;
+use super::meta::registry::issue::{NotSigned, Signs as _};
 
 /// How long a signed head is given out again. A device takes none that is older than ten minutes.
 const YOUNG: Duration = Duration::from_secs(180);
@@ -33,9 +34,9 @@ const YOUNG: Duration = Duration::from_secs(180);
 /// The most heads of one kind that are kept. One has about 5,000 bytes.
 const HEADS_MOST: usize = 2_000;
 
-/// The most logs that a table may have that is kept. One row has 84 bytes at most, so the longest table would have more than a
-/// megabyte. A space with more logs than this gets a new signature for each question.
-const ENDS_KEPT: usize = 200;
+/// The most logs that all kept tables have together. A log has 84 bytes in a table and as many in the signed text, so the tables
+/// take at most 34 MB. The longest one has a quarter of that.
+const ENDS_MOST: usize = 200_000;
 
 /// The most questions for the time that wait at a time.
 const QUESTIONS_MOST: usize = 10_000;
@@ -51,6 +52,11 @@ trait Head: Clone {
 
     /// Whether both say the same of their list.
     fn says_the_same(&self, other: &Self) -> bool;
+
+    /// How much of the memory it takes. All heads have the same length, and a table is as long as the space has logs.
+    fn weight(&self) -> usize {
+        1
+    }
 }
 
 impl Head for SpaceHead {
@@ -101,32 +107,52 @@ impl Head for SignedEnds {
     fn says_the_same(&self, other: &SignedEnds) -> bool {
         self.of() == other.of() && self.ends == other.ends
     }
+
+    fn weight(&self) -> usize {
+        self.ends.len().max(1)
+    }
 }
 
 /// The signed heads of one kind.
-struct Kept<T: Head>(Mutex<HashMap<T::Of, (T, Signed<T>)>>);
+struct Kept<T: Head> {
+    heads: Mutex<HashMap<T::Of, (T, Signed<T>)>>,
+    /// How much all of them may weigh together ([`Head::weight`]).
+    most: usize,
+}
 
 impl<T: Head> Kept<T>
 where
     Signed<T>: Clone,
 {
-    fn new() -> Kept<T> {
-        Kept(Mutex::new(HashMap::new()))
+    fn new(most: usize) -> Kept<T> {
+        Kept {
+            heads: Mutex::new(HashMap::new()),
+            most,
+        }
     }
 
-    /// The signed head that says what `head` says, when there is a young one. `head` has the time of now.
-    fn find(&self, head: &T) -> Option<Signed<T>> {
-        let kept = held(&self.0);
+    /// The signed head that says what `head` says, when there is a young one that `key` has signed. `head` has the time of now, and
+    /// `key` is the one that signs now.
+    fn find(&self, head: &T, key: SignerId) -> Option<Signed<T>> {
+        let kept = held(&self.heads);
         let (says, signed) = kept.get(&head.of())?;
-        (is_young(says, head.signed_at()) && says.says_the_same(head)).then(|| signed.clone())
+        let counts = is_young(says, head.signed_at()) && signed.signer() == key;
+        (counts && says.says_the_same(head)).then(|| signed.clone())
     }
 
     fn keep(&self, head: T, signed: Signed<T>) {
-        let mut kept = held(&self.0);
-        if kept.len() >= HEADS_MOST {
+        let mut kept = held(&self.heads);
+        // the head of before says nothing any more
+        kept.remove(&head.of());
+        let room = self.most.saturating_sub(head.weight());
+        let is_full = |kept: &HashMap<T::Of, (T, Signed<T>)>| {
+            let weights = kept.values().map(|(says, _)| says.weight());
+            weights.sum::<usize>() > room
+        };
+        if is_full(&kept) {
             kept.retain(|_, (says, _)| is_young(says, head.signed_at()));
         }
-        if kept.len() >= HEADS_MOST {
+        if is_full(&kept) {
             // each of them can be signed again
             kept.clear();
         }
@@ -163,9 +189,9 @@ impl GroupSigns {
     pub fn new(keys: Keys) -> GroupSigns {
         GroupSigns {
             keys,
-            spaces: Kept::new(),
-            teams: Kept::new(),
-            ends: Kept::new(),
+            spaces: Kept::new(HEADS_MOST),
+            teams: Kept::new(HEADS_MOST),
+            ends: Kept::new(ENDS_MOST),
             waiting: Mutex::new(Vec::new()),
             one_at_a_time: tokio::sync::Mutex::new(()),
         }
@@ -173,19 +199,25 @@ impl GroupSigns {
 
     /// The signed head of a space. `head` was read from the rows of now.
     pub async fn space_head(&self, head: SpaceHead) -> Read<Signed<SpaceHead>> {
-        if let Some(signed) = self.spaces.find(&head) {
-            return Read::Known(signed);
-        }
-        let signed = self.keys.space_head(head).await;
+        let signed = match self.keys.open().await {
+            Ok(key) => match self.spaces.find(&head, key) {
+                Some(signed) => return Read::Known(signed),
+                None => self.keys.space_head(head).await,
+            },
+            Err(why) => Err(why),
+        };
         known(signed, |signed| self.spaces.keep(head, signed))
     }
 
     /// The signed head of a team log. `head` was read from the rows of now.
     pub async fn team_head(&self, head: TeamHead) -> Read<Signed<TeamHead>> {
-        if let Some(signed) = self.teams.find(&head) {
-            return Read::Known(signed);
-        }
-        let signed = self.keys.team_head(head).await;
+        let signed = match self.keys.open().await {
+            Ok(key) => match self.teams.find(&head, key) {
+                Some(signed) => return Read::Known(signed),
+                None => self.keys.team_head(head).await,
+            },
+            Err(why) => Err(why),
+        };
         known(signed, |signed| self.teams.keep(head, signed))
     }
 
@@ -194,15 +226,14 @@ impl GroupSigns {
     /// Everybody who reads in a space may ask for it, a guest too, and an account gets only so many signatures in an hour. So
     /// the same table is given out again: otherwise one guest could ask until the owner gets no signature any more.
     pub async fn log_ends(&self, table: SignedEnds) -> Read<Signed<SignedEnds>> {
-        if let Some(signed) = self.ends.find(&table) {
-            return Read::Known(signed);
-        }
-        let signed = self.keys.log_ends(table.clone()).await;
-        known(signed, |signed| {
-            if table.ends.len() <= ENDS_KEPT {
-                self.ends.keep(table, signed);
-            }
-        })
+        let signed = match self.keys.open().await {
+            Ok(key) => match self.ends.find(&table, key) {
+                Some(signed) => return Read::Known(signed),
+                None => self.keys.log_ends(table.clone()).await,
+            },
+            Err(why) => Err(why),
+        };
+        known(signed, |signed| self.ends.keep(table, signed))
     }
 
     /// The time for this question. `now` asks the leader of the group for his clock.

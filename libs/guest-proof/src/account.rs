@@ -52,7 +52,21 @@ pub(crate) struct Machine {
     pub(crate) member: MemberId,
     pub(crate) key: SignerPublic,
     pub(crate) came: ChainSeq,
+    pub(crate) brought: Brought,
     pub(crate) row: Option<Seen<DeviceRow>>,
+}
+
+/// Who has shown that a device, or a way back in, belongs to its member.
+///
+/// Example: an administrator lets in "a new telephone of Carl". Perhaps he has it in his own pocket. What it signs does not
+/// count for more than what the administrator signs himself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Brought {
+    /// The member himself: with his invitation, with another device of his, or with his way back in. Or the device that
+    /// checks this has read the entry in the log, where every rule was asked.
+    ByHimself,
+    /// An owner or an administrator, or a device that one of them has let in.
+    ByAnother,
 }
 
 /// How a member or a device was at one place.
@@ -216,11 +230,12 @@ pub(crate) struct Delegate {
     pub(crate) expires: Option<Stamp>,
 }
 
-/// An entry that was checked: its hash, and the hash of the one before it.
+/// An entry that was checked: its hash, the hash of the one before it, and the time at which it came (`Check::at`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Link {
     pub(crate) hash: Hash48,
     pub(crate) prev: Hash48,
+    pub(crate) time: Stamp,
 }
 
 /// What this device knows of one other account, out of answers to `member_get` that it has checked.
@@ -249,7 +264,7 @@ pub struct Account {
     pub(crate) groups: BTreeMap<GroupId, Line<GroupHeld>>,
     pub(crate) in_groups: BTreeMap<MemberId, BTreeMap<GroupId, Line<Direct>>>,
     pub(crate) delegates: BTreeMap<SignerId, BTreeMap<ChainSeq, Delegate>>,
-    pub(crate) ways: BTreeMap<(MemberId, Way), BTreeMap<ChainSeq, SignerPublic>>,
+    pub(crate) ways: BTreeMap<(MemberId, Way), BTreeMap<ChainSeq, (SignerPublic, Brought)>>,
     /// Members and devices that the account does not have, and the head that has shown it.
     pub(crate) nobody: BTreeMap<RowId, Seen<()>>,
     /// About which groups of whom somebody has asked, and the newest head with which the answer came.
@@ -499,7 +514,8 @@ impl OtherTeam for Account {
     /// brings the head of entry 40. Nobody has said since whether Carol is there, so somebody has to ask.
     fn member(&self, member: &MemberId) -> Read<Belongs> {
         let not_known = Read::NotKnown(Why::NoAnswer);
-        let Some(seen) = self.members.get(member).and_then(|person| person.row) else {
+        let person = self.members.get(member);
+        let Some(seen) = person.and_then(|person| person.row.as_ref()) else {
             let newest = self.newest.as_ref().map(|head| head.told().place.seq);
             let nobody = self.nobody.get(&RowId::Member(*member));
             let nobody = nobody.map(|seen| seen.head);
@@ -513,16 +529,16 @@ impl OtherTeam for Account {
         match (row.out_from, row.state) {
             (Some(from), _) => Read::Known(Belongs::NoMore {
                 from,
-                since: row.out_at.unwrap_or(signed),
+                since: row.out_at.unwrap_or(*signed),
             }),
-            (None, MemberState::Active) if self.is_of_now(&seen) => Read::Known(Belongs::Yes),
+            (None, MemberState::Active) if self.is_of_now(seen) => Read::Known(Belongs::Yes),
             (None, MemberState::Active) => not_known,
             // He never came, so nobody has given him a role with right.
             (None, MemberState::Invited | MemberState::Pending) => not_known,
             // `take` refuses such a row.
             (None, MemberState::Suspended | MemberState::Removed) => Read::Known(Belongs::NoMore {
-                from: head,
-                since: signed,
+                from: *head,
+                since: *signed,
             }),
         }
     }
@@ -536,7 +552,7 @@ impl OtherTeam for Account {
                 not_shown
             };
         };
-        match (person.was(at), person.row) {
+        match (person.was(at), &person.row) {
             (Was::There, Some(seen)) => person
                 .role_after(at.place, &seen.row)
                 .map_or(not_shown, Read::Known),
@@ -551,7 +567,7 @@ impl OtherTeam for Account {
         let Some(person) = self.members.get(member) else {
             return not_shown;
         };
-        let (Was::There, Some(seen)) = (person.was(at), person.row) else {
+        let (Was::There, Some(seen)) = (person.was(at), &person.row) else {
             return not_shown;
         };
         let Some(role) = person.role_after(at.place, &seen.row) else {
@@ -561,7 +577,7 @@ impl OtherTeam for Account {
         let then = MemberRow {
             role,
             state: MemberState::Active,
-            ..seen.row
+            ..seen.row.clone()
         };
         if self.shows_in_group(&then, *group, at) {
             return Read::Known(InGroup::Yes);

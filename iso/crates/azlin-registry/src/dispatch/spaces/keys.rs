@@ -72,6 +72,11 @@ pub enum KeyRefused {
     /// His time in the team or in the group is over, or a new public key of his is due.
     #[error("{0:?} gets no key any more")]
     NotAnyMore(Grantee),
+    /// The change makes this key, and nobody could open it. Example: only the group "sales" manages the space, and its own key is due since somebody was
+    /// taken out of it this morning. The new key of the space would be lost with the device that made it, and without it nobody can make the next one.
+    /// The group gets its key first.
+    #[error("nobody could open the new key {epoch}")]
+    NobodyOpens { epoch: Epoch },
     /// The envelope itself says something else than the entry.
     #[error(transparent)]
     Envelope(#[from] Unsound),
@@ -85,6 +90,8 @@ pub enum KeyRefused {
 /// its key without "sales", and the wrap for "sales" comes later with `keys_add`. A removal never waits for the key of a group.
 ///
 /// Whoever has left the team keeps his row in the list of the space until a manager takes it out. He gets no key either.
+///
+/// When everybody is left out, the change is refused ([`KeyRefused::NobodyOpens`]).
 ///
 /// A change has room for 1,000 keys. A space with more people gets the first 1,000 with the change and the others with `keys_add` as well.
 ///
@@ -122,6 +129,10 @@ pub(super) fn check(
                 left_out.extend(last_public_key(team, whom).map(|old| (old, need.to)));
             }
         }
+    }
+    let made_now = list.epoch_record(newest).map(|record| record.seq);
+    if wanted.is_empty() && made_now == list.chain_head().map(|head| head.seq) {
+        return Err(KeyRefused::NobodyOpens { epoch: newest });
     }
     let mut links: BTreeSet<Epoch> = effects.chain_wraps.iter().map(|link| link.of).collect();
     let mut rows = Vec::new();

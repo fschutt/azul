@@ -128,6 +128,8 @@ kinds! {
     HoldSet = 53, "hold_set", Sender::People(Right::Signed, Touches::OneSpace);
     /// The operator sets a space back to an earlier time.
     RestoreAsOf = 54, "restore_as_of", Sender::Service(ServiceKey::Operator);
+    /// After the whole storage was brought back from a copy: all files of a space are there again.
+    FilesBack = 56, "files_back", Sender::Cluster(Job::Restore);
 
     // links
     /// A new link.

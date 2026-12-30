@@ -162,9 +162,9 @@ fn memory_is_bounded_by_the_caps() {
 #[test]
 fn the_stated_limits_are_the_plans() {
     // planning/architecture.md section 2.5: the `log_append` record is 64 KiB, the uncompacted
-    // append-log bytes per account 1 GiB, the spaces in one `watch` subscription 20,000.
+    // append-log bytes per account 2 GiB, the spaces in one `watch` subscription 20,000.
     assert_eq!(RECORD_MAX, ByteCount::kib(64));
-    assert_eq!(azlin_sync_node::LOG_CAP, ByteCount::gib(1));
+    assert_eq!(azlin_sync_node::LOG_CAP, ByteCount::gib(2));
     assert_eq!(MAX_SPACES, 20_000);
     // The head value: 4 KiB (DRIFT X-DELTA-W1S16A-4).
     assert_eq!(HEAD_MAX, ByteCount::kib(4));

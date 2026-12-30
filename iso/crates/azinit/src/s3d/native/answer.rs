@@ -73,7 +73,7 @@ pub enum Refused {
     SecondCaller,
     /// The credential does not reach this space, or it may read there and not write.
     OutOfScope,
-    /// He had a right there, and it ended. `NotKnown`: this server cannot show the entry that ended it now.
+    /// He had a right there, and it ended. `NotKnown`: this server cannot show the entry that ended it now. `NotThere`: no server can.
     Ended(Read<Ended>),
     /// He, his device or his credential was taken out of the account.
     Revoked(WhatRevoked, Read<Ended>),
@@ -200,8 +200,10 @@ impl Refused {
             Refused::Ended(Read::Known(Ended { how, proof })) => {
                 return Told::Refusal(forbidden(WhyForbidden::Ended { how }), proof);
             }
-            // that the right ended is not said without the entry that ended it
-            Refused::Ended(Read::NotThere | Read::NotKnown(_)) => again(WHILE, WhyWait::Node),
+            // That the right ended is not said without the entry that ended it. When there is none, for example because Bob left the
+            // group that has the space, he hears that he may not, and his device keeps what it has. It would ask for ever otherwise.
+            Refused::Ended(Read::NotThere) => forbidden(WhyForbidden::Role),
+            Refused::Ended(Read::NotKnown(_)) => again(WHILE, WhyWait::Node),
             Refused::Revoked(what, Read::Known(Ended { how: _, proof })) if !proof.is_empty() => {
                 let revoked = Revoked {
                     what,

@@ -106,6 +106,10 @@ pub(super) trait Writers {
     /// The author of a record, after everything about him was checked.
     fn author(&self, space: &SpaceRow, record: &SignedRecord) -> Result<Author, Stop>;
 
+    /// What the author of an older record may do now, for an order whose time has come. His signature was checked when the order came, and so was the
+    /// passkey beside it. `None`: he is gone from his team, or somebody has thrown this device of his out.
+    fn still(&self, space: &SpaceRow, record: &SignedRecord) -> Result<Option<Author>, Stop>;
+
     /// The author of a new head, for the table of who moved it.
     fn mover(&self, space: &SpaceRow, by: &HeadBy) -> Result<EntryAuthor, Stop>;
 }
@@ -243,14 +247,7 @@ impl<'a, V: RegistryRead> Lists<'a, V> {
         by: &DeviceAuthor,
     ) -> Result<Author, Stop> {
         let owner = self.team(&space.account)?;
-        let (home, team) = match by.home {
-            Home::Here => (None, Arc::clone(&owner)),
-            // The members of the account are named as members, never as guests of their own account.
-            Home::Elsewhere { account, .. } if account == space.account => {
-                return Err(NoSync::NotHis(NotHis::Stranger).into())
-            }
-            Home::Elsewhere { account, .. } => (Some(account), self.team(&account)?),
-        };
+        let (home, team) = self.home_of(space, by, &owner)?;
         let (device, member) = active(&team, by, self.now)?;
         record
             .check_device(device.keys.signer(), self.signatures)
@@ -268,14 +265,41 @@ impl<'a, V: RegistryRead> Lists<'a, V> {
         }
         let there = self.was_there(member, record)?;
         let may = self.may(space, home, &team, member)?;
-        Ok(match member.kind {
-            MemberKind::App => Author::App { may },
-            MemberKind::Person => Author::Person {
-                may,
-                office: office(home, member.role),
-                there,
-            },
-        })
+        Ok(as_author(member, home, may, there))
+    }
+
+    /// The account in which somebody is, when it is another one than that of the space, and the team of that account.
+    fn home_of(
+        &self,
+        space: &SpaceRow,
+        by: &DeviceAuthor,
+        owner: &Arc<TeamState>,
+    ) -> Result<(Option<AccountId>, Arc<TeamState>), Stop> {
+        match by.home {
+            Home::Here => Ok((None, Arc::clone(owner))),
+            // The members of the account are named as members, never as guests of their own account.
+            Home::Elsewhere { account, .. } if account == space.account => {
+                Err(NoSync::NotHis(NotHis::Stranger).into())
+            }
+            Home::Elsewhere { account, .. } => Ok((Some(account), self.team(&account)?)),
+        }
+    }
+
+    /// See [`Writers::still`]. A device that has another key by now is still the same device.
+    fn is_now(
+        &self,
+        space: &SpaceRow,
+        record: &SignedRecord,
+        by: &DeviceAuthor,
+    ) -> Result<Author, Stop> {
+        let owner = self.team(&space.account)?;
+        let (home, team) = self.home_of(space, by, &owner)?;
+        let (device, member) = belong(&team, by.device, by.member)?;
+        if !device.state.is_active_at(self.now) {
+            return Err(NoSync::NotHis(NotHis::Signature).into());
+        }
+        let may = self.may(space, home, &team, member)?;
+        Ok(as_author(member, home, may, shown_by(record)))
     }
 
     /// Whether his own passkeys signed this record. One that does not hold refuses the whole record: whoever sent it believes that it counts.
@@ -290,11 +314,7 @@ impl<'a, V: RegistryRead> Lists<'a, V> {
                 return Err(NoSync::NotHis(NotHis::NoPerson).into());
             }
         }
-        Ok(if record.passkeys().is_empty() {
-            There::NotShown
-        } else {
-            There::Yes
-        })
+        Ok(shown_by(record))
     }
 
     /// A visitor writes into the one log of comments that his link names. He has no place in any list, so his key stands in the record.
@@ -329,6 +349,26 @@ impl<'a, V: RegistryRead> Lists<'a, V> {
             .check_visitor(self.signatures)
             .map_err(|_| NoSync::NotHis(NotHis::Signature))?;
         Ok(Author::Visitor)
+    }
+}
+
+/// Whether a passkey stands beside the record. It counts only after somebody has checked it.
+fn shown_by(record: &SignedRecord) -> There {
+    if record.passkeys().is_empty() {
+        There::NotShown
+    } else {
+        There::Yes
+    }
+}
+
+fn as_author(member: &Member, home: Option<AccountId>, may: Caps, there: There) -> Author {
+    match member.kind {
+        MemberKind::App => Author::App { may },
+        MemberKind::Person => Author::Person {
+            may,
+            office: office(home, member.role),
+            there,
+        },
     }
 }
 
@@ -392,6 +432,19 @@ impl<V: RegistryRead> Writers for Lists<'_, V> {
             RecordAuthor::Device(by) => self.by_a_device(space, record, by),
             RecordAuthor::Visitor { link, .. } => self.by_a_visitor(space, record, link),
             RecordAuthor::Group => Err(NoSync::Record(BadRecord::ByTheGroup).into()),
+        }
+    }
+
+    fn still(&self, space: &SpaceRow, record: &SignedRecord) -> Result<Option<Author>, Stop> {
+        let by = match &record.text().author {
+            RecordAuthor::Device(by) => by,
+            // neither of them can give an order
+            RecordAuthor::Visitor { .. } | RecordAuthor::Group => return Ok(None),
+        };
+        match self.is_now(space, record, by) {
+            Ok(author) => Ok(Some(author)),
+            Err(Stop::No(_)) => Ok(None),
+            Err(Stop::Failed(why)) => Err(why.into()),
         }
     }
 

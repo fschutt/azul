@@ -711,6 +711,7 @@ fn lock_in(fact: &SyncFact, space: &SpaceId) -> InRow {
         | SyncFact::Head(..)
         | SyncFact::Object(..)
         | SyncFact::Account(_)
+        | SyncFact::Person(_)
         | SyncFact::LogEnd(..)
         | SyncFact::Record(..)
         | SyncFact::Same(..)
@@ -719,6 +720,7 @@ fn lock_in(fact: &SyncFact, space: &SpaceId) -> InRow {
         | SyncFact::Waits(..)
         | SyncFact::Restore(..)
         | SyncFact::Ends(..)
+        | SyncFact::SetsBack(..)
         | SyncFact::Restores(_)
         | SyncFact::Signed(_)
         | SyncFact::OfTeam(_) => InRow::Behind,

@@ -196,6 +196,17 @@ impl Files {
 /// could not start with is refused ([`crate::contract::started::fits`]). Mode 0600, because
 /// node.toml holds the seed. Should a rename itself fail after others, the old texts are put back.
 fn apply_all(targets: &Files, req: &ConfigRequest) -> Result<usize, String> {
+    change_all(targets, |text| req.apply(text))
+}
+
+/// [`apply_all`] for any change: `change` gives the new text for an old one.
+///
+/// # Errors
+/// Why nothing was changed. When it cannot be known that everything is as before, the sentence says so.
+pub(crate) fn change_all(
+    targets: &Files,
+    change: impl Fn(&str) -> Result<String, String>,
+) -> Result<usize, String> {
     use crate::util::durable::{replace_all, DurableFile};
     let read = |t: &PathBuf| {
         crate::util::safe_fs::read_regular_string(t, crate::contract::files::NODE_TOML_MAX)
@@ -204,7 +215,7 @@ fn apply_all(targets: &Files, req: &ConfigRequest) -> Result<usize, String> {
     let mut of_this = Vec::new();
     for t in &targets.of_this_release {
         let text = read(t)?;
-        let new = req.apply(&text)?;
+        let new = change(&text)?;
         let node = azlin_proto::node_toml::NodeToml::parse(&new)
             .map_err(|e| format!("{}: {e}", t.display()))?;
         crate::contract::started::fits(&node)?;
@@ -374,7 +385,7 @@ pub fn answer_requests(dir: &Path, targets: &Files, refuse: Option<&str>) -> usi
 /// DURABLE27 round 2: the staging files a crash of an earlier init left beside each node.toml
 /// (each replace stages in a file of its own, so nothing overwrites one); the side ESPs are only
 /// mounted while init answers, so they go here, before the change is written.
-fn remove_node_toml_leftovers(targets: &Files) {
+pub(crate) fn remove_node_toml_leftovers(targets: &Files) {
     for t in targets.all() {
         let dir = t
             .parent()

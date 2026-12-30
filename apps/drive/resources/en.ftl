@@ -1278,6 +1278,11 @@ azdrive-storage-no-line = This is not the line from the other computer. Copy it 
 azdrive-storage-other-line = This line is for another storage.
 azdrive-storage-code-anew = The code was too old. This is a new one.
 azdrive-storage-not-let-in = The other computer has not let this one in yet.
+azdrive-camera-use = Use camera
+azdrive-camera-stop = Turn camera off
+azdrive-camera-point = Point the camera at the code on the other computer.
+azdrive-camera-squares = { $have } of { $of }
+azdrive-camera-newer = The other computer has a newer version of AzDrive. Update AzDrive on this one.
 # A link that somebody has sent (link_window.rs)
 azdrive-openlink-title = Open a link
 azdrive-openlink-where = The files are in the storage { $storage }.

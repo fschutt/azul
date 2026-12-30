@@ -65,14 +65,12 @@ fn a_file_opens_with_the_key_of_its_request() {
 #[test]
 fn a_sealed_file_belongs_to_one_place() {
     let bytes = sealed(&file("meter.jpg"), b"the picture");
-    for (request, drop, key) in [(2, 1, 1), (1, 2, 1), (1, 1, 2)] {
-        let there = opened(request, drop, key, &bytes);
-        assert_eq!(
-            there.err(),
-            Some(SealError::NotOpened),
-            "{request} {drop} {key}"
-        );
+    for (request, drop) in [(2, 1), (1, 2)] {
+        let there = opened(request, drop, 1, &bytes);
+        assert_eq!(there.err(), Some(SealError::NotOpened), "{request} {drop}");
     }
+    // the request has a new key, and somebody sealed to the old one
+    assert_eq!(opened(1, 1, 2, &bytes).err(), Some(SealError::OtherKey));
     let mut changed = bytes;
     *changed.last_mut().unwrap() ^= 1;
     assert_eq!(opened(1, 1, 1, &changed).err(), Some(SealError::NotOpened));
@@ -134,6 +132,62 @@ fn a_mail_with_odd_flags_still_arrives() {
         more: None,
     };
     assert_eq!(opened(1, 1, 1, &sealed(&head, b"mail")).unwrap().head, head);
+}
+
+/// A server takes what is sealed, and tells a program that forgot it. It has no key and does not ask to which one a file is sealed.
+#[test]
+fn a_server_sees_that_a_file_is_sealed() {
+    let sealed = sealed(&file("meter.jpg"), b"");
+    assert_eq!(check_beginning(&sealed), Ok(()));
+    let open = b"%PDF-1.7 the meter shows 4711 ".repeat(200);
+    assert_eq!(check_beginning(&open), Err(NotSealed::BadMagic));
+    // somebody wrote the header of a sealed file before the open one
+    let behind = [&sealed[..HEADER_BYTES], &open].concat();
+    assert_eq!(check_beginning(&behind), Err(NotSealed::NotRandom));
+    assert_eq!(check_beginning(&sealed[..100]), Err(NotSealed::TooShort));
+}
+
+/// The bytes of three heads, written down by hand. An older program and a newer one read these, so they stay as they are.
+#[test]
+fn a_head_has_these_bytes() {
+    let mail = Mail::new(
+        at(7),
+        Folder::Other("Work".into()),
+        &["$seen".into()],
+        Some("a@b.c"),
+    );
+    let mail = Head::First {
+        what: What::Mail(mail),
+        more: None,
+    };
+    let second = Head::Next {
+        first: drop_id(3),
+        // the bytes 6 to 37
+        secret: FileSecret::draw(&mut Counting(5)).unwrap(),
+        number: 2,
+        rest: Rest::Last,
+    };
+    for (head, bytes) in [
+        (file("a.txt"), "8301820165612e7478748101"),
+        (
+            mail,
+            "83018202a4010702820364576f726b038165247365656e048202656140622e638101",
+        ),
+        (
+            second,
+            concat!(
+                "850250",
+                "03030303030303030303030303030303",
+                "5820",
+                "060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425",
+                "0201"
+            ),
+        ),
+    ] {
+        let written = encode(&head.to_value(), &Limits::HEADER).unwrap();
+        let hex: String = written.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(hex, bytes);
+    }
 }
 
 /// The head of a program of next year, and heads that no program of ours writes.

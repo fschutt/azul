@@ -39,6 +39,7 @@ use tokio::time::Instant;
 use self::pace::{Heard, Needs, NoRate, Pace, Rates, TooFast};
 use self::places::{NoPlace, Place, Places, Size};
 use super::answer::Refused;
+use super::between::ComesFrom;
 use super::names::Bucket;
 use super::settings;
 use super::store::{Moves, Way};
@@ -65,6 +66,9 @@ pub enum Share {
     /// Whoever came with a link of this customer and nothing else. They have a share of their own, so a link that a
     /// million people open does not lock out the one who made it.
     VisitorsOf(Bucket),
+    /// Whoever asks without a credential that says for whom, by the network that he comes from. An example is the first entry of a new account.
+    /// Anybody may send it and name any account in it, so it takes nothing from that account.
+    Network(ComesFrom),
 }
 
 /// How much a node does at the same time.

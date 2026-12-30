@@ -14,6 +14,10 @@
 //!
 //! The number is written in the step in which the files stop, so there is no moment in which he can neither store nor
 //! delete. It only ever goes down: whoever has deleted 250 GB cannot fill them again with something else.
+//!
+//! An account that stops without a single byte holds 0, and 0 is written down like every other number. Without it the
+//! number would be "what is stored now", which grows with every entry: 1 MiB is written, then 65 MiB are allowed, then
+//! 129 MiB, and there is no end.
 
 use azlin_seams::ByteCount;
 
@@ -35,33 +39,39 @@ pub enum Files {
 
 /// Whether the account of `row` takes files while it has `stored` this much.
 ///
+/// A row that says nothing about what it held never says "what is stored now", because that grows. An account that is
+/// over its plan held the plan when the last file fitted, and only its entries and heads have come on top since. For
+/// every other state the number is written down with the state, so a row without it holds nothing.
+///
 /// Caller: the storage node, before a body comes and again in the step that writes the object.
 pub fn files(row: &AccountRow, stored: ByteCount) -> Files {
     let left = row.quota.get().checked_sub(stored.get());
     match (row.state, left) {
         (AccountState::Writable, Some(left)) => Files::Fit(ByteCount::new(left)),
-        (AccountState::Writable, None)
-        | (
+        (AccountState::Writable, None) => Files::Stopped {
+            held: row.held.unwrap_or(row.quota).min(stored),
+        },
+        (
             AccountState::ReadOnly
             | AccountState::Locked
             | AccountState::Deleting
             | AccountState::Archived,
             _,
         ) => Files::Stopped {
-            held: row.held.map_or(stored, |held| held.min(stored)),
+            held: row.held.unwrap_or(ByteCount::ZERO).min(stored),
         },
     }
 }
 
-/// `row` with what it holds written down, or with nothing when it takes files. An account without a single byte has
-/// nothing to delete, so nothing is written down for it either.
+/// `row` with what it holds written down, or with nothing when it takes files. The number that is there already stays,
+/// or goes down to what is `stored`.
 ///
 /// Caller: whatever changes the state, the plan or the bytes of an account: an entitlement, the operator, the tick, and
 /// the step that deletes objects.
 pub fn note(row: AccountRow, stored: ByteCount) -> AccountRow {
     let held = match files(&row, stored) {
         Files::Fit(_) => None,
-        Files::Stopped { held } => (!held.is_zero()).then_some(held),
+        Files::Stopped { .. } => Some(row.held.unwrap_or(stored).min(stored)),
     };
     AccountRow { held, ..row }
 }
@@ -70,10 +80,7 @@ pub fn note(row: AccountRow, stored: ByteCount) -> AccountRow {
 ///
 /// # Errors
 /// They could not be read. Then the change does not happen: with a guess the owner could be left without his deletes.
-pub(crate) fn noted(
-    view: &impl RegistryRead,
-    row: AccountRow,
-) -> Result<AccountRow, StoreError> {
+pub(crate) fn noted(view: &impl RegistryRead, row: AccountRow) -> Result<AccountRow, StoreError> {
     let stored = view.stored(&row.account)?;
     Ok(note(row, stored))
 }
