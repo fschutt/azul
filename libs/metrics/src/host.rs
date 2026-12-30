@@ -426,17 +426,23 @@ pub fn look(machine: &mut dyn Machine, role: Role, units: &[UnitName], limits: &
     if let Some(seconds) = machine.read(Paper::Uptime).text().and_then(|text| uptime(&text)) {
         put(&mut out, limits, "server.uptime.seconds", &[], Kind::Gauge, seconds);
     }
-    for iface in machine.read(Paper::Network).text().map(|text| net_dev(&text)).unwrap_or_default() {
-        put(&mut out, limits, "server.net.rx.bytes", &[("iface", &iface.name)], Kind::Counter, iface.rx as f64);
-        put(&mut out, limits, "server.net.tx.bytes", &[("iface", &iface.name)], Kind::Counter, iface.tx as f64);
-    }
-    for disk in machine.ask(&Question::Disks).text().map(|text| df(&text)).unwrap_or_default() {
-        if let Some(pct) = disk.used_percent() {
-            put(&mut out, limits, "server.disk.used.pct", &[("mount", &disk.mount)], Kind::Gauge, pct);
+    if let Some(text) = machine.read(Paper::Network).text() {
+        for iface in net_dev(&text) {
+            put(&mut out, limits, "server.net.rx.bytes", &[("iface", &iface.name)], Kind::Counter, iface.rx as f64);
+            put(&mut out, limits, "server.net.tx.bytes", &[("iface", &iface.name)], Kind::Counter, iface.tx as f64);
         }
     }
-    for (mount, pct) in machine.ask(&Question::Inodes).text().map(|text| df_inodes(&text)).unwrap_or_default() {
-        put(&mut out, limits, "server.disk.inodes.pct", &[("mount", &mount)], Kind::Gauge, pct);
+    if let Some(text) = machine.ask(&Question::Disks).text() {
+        for disk in df(&text) {
+            if let Some(pct) = disk.used_percent() {
+                put(&mut out, limits, "server.disk.used.pct", &[("mount", &disk.mount)], Kind::Gauge, pct);
+            }
+        }
+    }
+    if let Some(text) = machine.ask(&Question::Inodes).text() {
+        for (mount, pct) in df_inodes(&text) {
+            put(&mut out, limits, "server.disk.inodes.pct", &[("mount", &mount)], Kind::Gauge, pct);
+        }
     }
     match machine.read(Paper::RestartNeeded) {
         Got::Text(_) => put(&mut out, limits, "server.reboot.needed", &[], Kind::State, 1.0),
