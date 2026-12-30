@@ -25,6 +25,10 @@ static GSTREAMER: &[&str] = &["GST_PLUGIN_PATH", "GST_PLUGIN_SCANNER", "GST_PLUG
 // `video-native`; pure Rust + unit-tested, no GPU required.
 #[cfg(feature = "video-native")]
 pub mod demux;
+// The index of an MP4 (the track, where each picture is), read by ourselves: the file is a
+// stranger's.
+#[cfg(feature = "video-native")]
+mod film_index;
 
 // MP4 container I/O for apps (an editor's seek-and-decode, an export's mux):
 // `Mp4Demuxer` / `Mp4Muxer`. The handles are always present; the `mp4` crate
