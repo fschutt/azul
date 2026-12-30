@@ -586,6 +586,11 @@ impl Bed {
     }
 
     pub fn joins(&mut self, n: u8) {
+        self.joins_by(ALICE, n);
+    }
+
+    /// `by` invites him.
+    pub fn joins_by(&mut self, by: u8, n: u8) {
         let secret = InviteSecret([n; 32]);
         let invite = Op::MemberInvite {
             member: member(n),
@@ -595,7 +600,7 @@ impl Bed {
             groups: std::collections::BTreeSet::new(),
             app: None,
         };
-        self.team_adds(ALICE, &[], invite);
+        self.team_adds(by, &[], invite);
         let join = Op::MemberJoin {
             member: member(n),
             device: device(n),
@@ -603,7 +608,7 @@ impl Bed {
             device_keys: keys(n),
             secret,
         };
-        self.team_adds(n, &[ALICE], join);
+        self.team_adds(n, &[by], join);
     }
 
     pub fn puts(&mut self, n: u8, into: u8, present: bool) {
