@@ -606,8 +606,11 @@ fn az_cn6_a_table_with_more_rows_than_the_cap_says_so_where_a_copy_looks() {
         text.len() as u64
     );
 
-    let everything = drive.list(&ListRequest::recursive("big/")).unwrap();
-    let names = keys(&everything.objects);
+    // What a copy of the folder reads: every page. A page has 1,000 files at most, and the note of
+    // `rows/` comes after the rows, as `_` is behind the digits.
+    let everything = crate::ops::list_all(&drive, "big/").unwrap();
+    let names = keys(&everything);
+    assert_eq!(names.len(), 10_000 + 4, "the rows, the CSV, the schema and two notes");
     assert!(names.contains(&format!("big/{note}").as_str()), "{names:?}");
     assert!(
         names.contains(&format!("big/rows/{note}").as_str()),
