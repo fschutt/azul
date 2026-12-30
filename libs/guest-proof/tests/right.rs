@@ -512,6 +512,24 @@ fn nobody_orders_something_for_yesterday() {
     assert_eq!(said, Err(NoProof::SignerWasOut { place }));
 }
 
+/// The order with which Anna gets the paper with the key number `paper`, as her set number `number`.
+fn writes_a_paper(company: &Company, number: u32, paper: u8) -> Op {
+    let keys = WayKeys {
+        sign: company.signer(&device(paper)),
+        seal: seal_key(paper),
+    };
+    Op::RecoverySet {
+        member: ANNA.member,
+        number: Epoch::new(number).expect("not 0"),
+        ways: [(Way::Code, keys)].into(),
+    }
+}
+
+const PAPER: Signer = Signer::Recovery {
+    member: ANNA.member,
+    way: Way::Code,
+};
+
 /// Anna has written a new paper code, and somebody finds the old paper. He signs with it that her laptop is out. The laptop has
 /// read that the old one is good for nothing.
 #[test]
@@ -519,24 +537,15 @@ fn an_old_paper_ends_nothing() {
     let servers = Servers::default();
     let mut company = company();
     for (number, paper) in [(1, 61), (2, 62)] {
-        let keys = WayKeys {
-            sign: company.signer(&device(paper)),
-            seal: seal_key(paper),
-        };
-        let ways = Op::RecoverySet {
-            member: ANNA.member,
-            number: Epoch::new(number).expect("not 0"),
-            ways: [(Way::Code, keys)].into(),
-        };
+        let ways = writes_a_paper(&company, number, paper);
         company.adds(4, &[], ways);
         // One device alone waits for 30 days with it.
         company.waits(5 * A_WEEK);
     }
     let place = company.place().seq.next().expect("a short log");
     let with_paper = |key: u8| {
-        let (member, way) = (ANNA.member, Way::Code);
         let order = MadeUp {
-            signer: Signer::Recovery { member, way },
+            signer: PAPER,
             key,
             along: Vec::new(),
             at: company.now(),
@@ -548,6 +557,57 @@ fn an_old_paper_ends_nothing() {
     assert_eq!(with_paper(61), Err(NoProof::NoRight { place }));
     let out = with_paper(62).expect("the newest paper");
     assert_eq!(out.by, OrderedBy::WayBack);
+}
+
+/// A thief has a copy of Anna's paper. He brought in a laptop with it, and the owner has stopped that. Now somebody who has
+/// the servers helps him: the paper orders all devices of Anna to delete everything. Her laptop has read that the paper is
+/// barred, and keeps its files. When the thief writes a later day into the order it is the same.
+#[test]
+fn a_barred_paper_erases_nothing() {
+    let servers = Servers::default();
+    let mut company = company();
+    company.adds(4, &[], writes_a_paper(&company, 1, 61));
+    // One device alone waits for 30 days with it.
+    company.waits(5 * A_WEEK);
+    let before = company.clone();
+    company.adds_signed(PAPER, 61, &[], company.device_add(4, 90));
+    let entry = company.place();
+    company.adds(1, &[], Op::Stop { entry });
+
+    let hears = |read: &Company, (paper, at): (u8, Stamp)| {
+        let erases = MadeUp {
+            signer: PAPER,
+            key: paper,
+            along: Vec::new(),
+            at,
+            op: Op::DeviceRemove {
+                which: Which::All {
+                    member: ANNA.member,
+                },
+                wipe: Wipe::Erase,
+            },
+        };
+        let mut last = company.clone();
+        last.waits(9 * A_WEEK);
+        let proof = all_made_up(&last, &servers, vec![erases]);
+        laptop(&company, &servers, &proof, Some(read))
+    };
+    let place = company.place().seq.next().expect("a short log");
+    let later = Stamp::from_secs(company.now().as_secs() + 8 * A_WEEK);
+    for at in [company.now(), later] {
+        let heard = hears(&company, (61, at));
+        assert_eq!(heard, Err(NoProof::NoRight { place }));
+    }
+    // A laptop that has not read of the thief goes by the paper.
+    let out = hears(&before, (61, company.now())).expect("the paper is good");
+    assert_eq!(out.by, OrderedBy::WayBack);
+
+    // Eight weeks later the laptop reads the log once more. The bar is over, and the paper counts again.
+    let mut read = company.clone();
+    read.waits(8 * A_WEEK);
+    let out = hears(&read, (61, read.now())).expect("the bar is over");
+    let disk = Disk::EraseInADay;
+    assert_eq!(out.what, What::Device { disk });
 }
 
 /// A server leaves one entry out. Whichever it is, the rest shows nothing.
