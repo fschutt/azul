@@ -391,7 +391,7 @@ mod tests {
     /// Two checkouts, and one program that was built in another place: each start reads the checkout it is started in.
     #[test]
     fn a_gate_reads_the_checkout_it_is_started_in() {
-        let base = std::env::temp_dir().join(format!("azul-srcgate-root-{}", std::process::id()));
+        let base = azul_testroom::Room::new("srcgate-root");
         for checkout in ["one", "two"] {
             for package in ["libs/srcgate", "apps/mail"] {
                 let package = base.join(checkout).join(package);
@@ -403,6 +403,5 @@ mod tests {
         assert_eq!(root_of("one/libs/srcgate"), Some(base.join("one")));
         assert_eq!(root_of("two/apps/mail"), Some(base.join("two")), "a crate elsewhere that asks for the root");
         assert_eq!((root_above(None), root_of("libs")), (None, None), "started without cargo, or outside of a checkout");
-        std::fs::remove_dir_all(&base).unwrap();
     }
 }

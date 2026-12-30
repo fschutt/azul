@@ -2658,6 +2658,10 @@ fn infer_element_type_from_name(type_name: &str) -> String {
     }
 }
 #[cfg(test)]
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+#[cfg(test)]
 mod api_json_declared_derives {
     /// Every type that declares `derive` in api.json must actually GET it on the
     /// generated FFI mirror.
@@ -2719,18 +2723,18 @@ mod api_json_declared_derives {
             "no type in api.json declares a derive - this test would prove nothing",
         );
 
-        // The generated Rust mirror. If codegen has not been run, skip rather
-        // than report a false pass: an absent file is not evidence of anything.
+        // The generated Rust mirror. If codegen has not been run, the test ends
+        // red and says `bindings`: an absent file is not evidence of anything.
         let gen = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../target/codegen/dll_api_internal.rs"
         );
         let Ok(src) = std::fs::read_to_string(gen) else {
-            eprintln!("skipping: {gen} not present (run `azul-doc codegen all` first)");
+            super::leave_out::leave_out(super::leave_out::Needs::Bindings, "no dll_api_internal.rs in target/codegen (run `azul-doc codegen all`)");
             return;
         };
 
-        // An ABSENT artifact skips; a STALE one used to pass silently, which is
+        // An ABSENT artifact is red above; a STALE one used to pass silently, which is
         // worse, because the answer is then about a build nobody asked about.
         // Observed for real: this test reported 36 missing derives against a
         // `dll_api_internal.rs` generated eight hours before the emitter fix that

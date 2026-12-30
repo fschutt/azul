@@ -24,9 +24,38 @@ fn every_installed_app_is_a_card_and_an_app_with_a_newer_version_has_update() {
         assert_eq!(has_id(&dom, &format!("workspace-update-{}", a.entry.key)), newer, "{}", a.entry.key);
         assert!(has_id(&dom, &format!("workspace-uninstall-{}", a.entry.key)));
     }
-    assert!(has_id(&dom, "workspace-check") && has_id(&dom, "workspace-update-all"));
+    assert!(has_id(&dom, "workspace-update-all"));
+    assert!(!has_id(&dom, "workspace-check"), "the app looks by itself");
     assert!(has_id(&dom, "workspace-install-start"), "another app can be installed");
     assert!(!has_id(&dom, "workspace-no-source"), "the invented apps need no source");
+}
+
+/// The switch "Keep apps up to date automatically" says who puts a new version in place. Without a look an old app was called up to date.
+#[test]
+fn the_apps_are_looked_at_also_when_none_updates_itself() {
+    let mut m = manager();
+    m.apps = sample_installed(1_800_000_000);
+    m.sample_apps = true;
+    for a in &mut m.apps {
+        a.autoupdate = false;
+    }
+    let now = 1_800_000_000;
+    m.last_check_unix = now - crate::CHECK_SOON_SECS;
+    assert!(!apps::look_is_due(&m, now), "all are known, and another page is open");
+    m.last_check_unix = now - crate::CHECK_EVERY_SECS;
+    assert!(apps::look_is_due(&m, now));
+
+    m.last_check_unix = now - crate::CHECK_SOON_SECS;
+    m.ws.open_section(crate::ws_nav::Section::Updates);
+    assert!(apps::look_is_due(&m, now), "somebody looks at the page");
+    m.last_check_unix = now - 1;
+    assert!(!apps::look_is_due(&m, now));
+    m.ws.open_section(crate::ws_nav::Section::Overview);
+    m.apps[0].status = Status::Unchecked;
+    m.last_check_unix = now - crate::CHECK_SOON_SECS;
+    assert!(apps::look_is_due(&m, now), "one is not known yet");
+    m.busy = true;
+    assert!(!apps::look_is_due(&m, now));
 }
 
 #[test]
@@ -49,7 +78,7 @@ fn an_update_of_the_invented_apps_puts_the_new_version_in_place_and_offers_rever
     assert_eq!(after.status, Status::UpToDate);
     assert_eq!(after.previous.as_deref(), Some(one.registration.version.as_str()));
     assert_eq!(apps::updatable_count(&m), before - 1);
-    assert_eq!(m.ws.updates_ready, before - 1, "the Overview counts what is left");
+    assert_eq!(m.ws.updates_ready, Some(before - 1), "the Overview counts what is left");
     let dom = apps_page(&m, &RefAny::new(0u8));
     assert!(has_id(&dom, &format!("workspace-revert-{}", one.entry.key)));
     assert!(!has_id(&dom, &format!("workspace-update-{}", one.entry.key)));

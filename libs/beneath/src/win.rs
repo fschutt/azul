@@ -293,12 +293,111 @@ pub fn means_no_acls(code: i32) -> bool {
     matches!(code, 1 | 50)
 }
 
+/// The right to write the access list.
+const WRITE_DAC: u32 = 0x4_0000;
+
+/// One entry of an access list that gives rights: whom, as the text of the SID, and which.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grant {
+    pub sid: String,
+    /// The access mask, as Windows counts it (`FILE_READ_DATA` is 1).
+    pub mask: u32,
+}
+
+/// What somebody else must not be able to do with a file or folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Right {
+    /// Read a file or change it: the question for a file that holds a secret.
+    ReadOrChange,
+    /// Change a file: the question for a file that says what a program does.
+    Change,
+    /// Take away what others keep in a folder, and so put a file of their own at its name.
+    TakeAway,
+}
+
+impl Right {
+    /// The bits of an access mask that give this right. Whoever may change the access list or the owner gives himself the rest.
+    #[must_use]
+    pub const fn mask(self) -> u32 {
+        const READ_DATA: u32 = 0x1;
+        const WRITE_DATA: u32 = 0x2;
+        const APPEND_DATA: u32 = 0x4;
+        const DELETE_CHILD: u32 = 0x40;
+        const DELETE: u32 = 0x1_0000;
+        const WRITE_OWNER: u32 = 0x8_0000;
+        const GENERIC_ALL: u32 = 0x1000_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const OWN: u32 = WRITE_DAC | WRITE_OWNER | GENERIC_ALL;
+        const CHANGE: u32 = OWN | WRITE_DATA | APPEND_DATA | DELETE | GENERIC_WRITE;
+        match self {
+            Right::ReadOrChange => CHANGE | READ_DATA | GENERIC_READ,
+            Right::Change => CHANGE,
+            Right::TakeAway => OWN | DELETE_CHILD,
+        }
+    }
+}
+
+/// Who besides this user, the system and the administrators has a right.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Others {
+    Nobody,
+    /// These, each as the text of the SID (`S-1-5-32-545` are the users of the computer).
+    These(Vec<String>),
+    /// Everybody: the file has no access list, or its file system keeps none (FAT, exFAT).
+    Everybody,
+}
+
+impl Others {
+    /// Whether every user of the computer or the network is among them, and not only somebody whom a person named.
+    #[must_use]
+    pub fn is_everybody(&self) -> bool {
+        /// Everyone, the network, whoever sits at the computer, anonymous ones, the authenticated ones, the users, the guests.
+        const MANY: [&str; 7] = ["S-1-1-0", "S-1-5-2", "S-1-5-4", "S-1-5-7", "S-1-5-11", "S-1-5-32-545", "S-1-5-32-546"];
+        match self {
+            Others::Nobody => false,
+            Others::These(sids) => sids.iter().any(|sid| MANY.contains(&sid.as_str())),
+            Others::Everybody => true,
+        }
+    }
+}
+
+/// Whether a SID is the group of the administrators of a domain, who are administrators of each of its computers: the number 512 at the end is
+/// theirs alone.
+fn is_domain_admins(sid: &str) -> bool {
+    sid.starts_with("S-1-5-21-") && sid.ends_with("-512")
+}
+
+/// Who besides `user_sid`, the system and the administrators has `right`. `grants` is the access list; `None` when there is none, which gives
+/// everybody every right. An entry that refuses is not counted: it could only make the answer too strict, never too mild.
+#[must_use]
+pub fn others(grants: Option<&[Grant]>, user_sid: &str, right: Right) -> Others {
+    /// The system, the administrators, and the owner of the file, who stands in the list with a name of his own too.
+    const TRUSTED: [&str; 3] = ["S-1-5-18", "S-1-5-32-544", "S-1-3-4"];
+    let Some(grants) = grants else {
+        return Others::Everybody;
+    };
+    let mut found: Vec<String> = grants
+        .iter()
+        .filter(|grant| grant.mask & right.mask() != 0)
+        .filter(|grant| grant.sid != user_sid && !TRUSTED.contains(&grant.sid.as_str()) && !is_domain_admins(&grant.sid))
+        .map(|grant| grant.sid.clone())
+        .collect();
+    found.sort();
+    found.dedup();
+    if found.is_empty() {
+        Others::Nobody
+    } else {
+        Others::These(found)
+    }
+}
+
 // ---- The calls: Windows only ----
 
 #[cfg(windows)]
 pub use sys::{
-    file_system_name, final_path, free_space, fstat, lstat, make_private, open_dir, rename,
-    resolved, stat,
+    file_system_name, final_path, free_space, fstat, lstat, make_private, open_dir, others_with,
+    rename, resolved, stat,
 };
 
 #[cfg(windows)]
@@ -323,11 +422,12 @@ mod sys {
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-                SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+                GetNamedSecurityInfoW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
             },
-            GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL,
-            DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-            TOKEN_QUERY, TOKEN_USER,
+            GetAce, GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACCESS_ALLOWED_ACE,
+            ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE,
+            OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+            PSID, TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
             FileAttributeTagInfo, FileBasicInfo, FileIdInfo, GetDiskFreeSpaceExW,
@@ -342,8 +442,9 @@ mod sys {
     };
 
     use super::{
-        file_index, is_held_open, means_no_acls, private_sddl, verbatim_text, Info, Private,
-        ATTR_REPARSE_POINT, HELD_BACKOFF_MS, LONG_PATH,
+        file_index, is_held_open, means_no_acls, others, private_sddl, verbatim_text, Grant, Info,
+        Others, Private, Right,
+        ATTR_REPARSE_POINT, HELD_BACKOFF_MS, LONG_PATH, WRITE_DAC,
     };
     use crate::root::Stat;
 
@@ -632,6 +733,106 @@ mod sys {
         String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
     }
 
+    /// A SID as its text (`S-1-5-18`).
+    ///
+    /// # Safety
+    ///
+    /// `sid` points at a SID.
+    unsafe fn sid_text(sid: PSID) -> io::Result<String> {
+        let mut text: *mut u16 = std::ptr::null_mut();
+        if ConvertSidToStringSidW(sid, &mut text) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // `text` is the NUL-terminated string the call allocated; freed once, here.
+        let words = text_of(text);
+        LocalFree(text.cast::<c_void>());
+        Ok(words)
+    }
+
+    /// The entries of an access list that give rights on the file or folder itself.
+    ///
+    /// # Safety
+    ///
+    /// `dacl` points at an access list.
+    unsafe fn grants_of(dacl: *const ACL) -> io::Result<Vec<Grant>> {
+        /// `ACCESS_ALLOWED_ACE_TYPE`, and the same with a condition at its end (`ACCESS_ALLOWED_CALLBACK_ACE_TYPE`).
+        const ALLOWED: [u8; 2] = [0, 9];
+        /// `ACCESS_DENIED_ACE_TYPE`, and the same with a condition.
+        const DENIED: [u8; 2] = [1, 10];
+        let mut grants = Vec::new();
+        for index in 0..u32::from((*dacl).AceCount) {
+            let mut entry: *mut c_void = std::ptr::null_mut();
+            if GetAce(dacl, index, &mut entry) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let head = *entry.cast::<ACE_HEADER>();
+            // one that is only handed on to what is made inside, or that refuses
+            if u32::from(head.AceFlags) & INHERIT_ONLY_ACE != 0 || DENIED.contains(&head.AceType) {
+                continue;
+            }
+            if !ALLOWED.contains(&head.AceType) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("the access list has an entry of the kind {}, which no file has", head.AceType),
+                ));
+            }
+            let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+            let sid = std::ptr::addr_of_mut!((*entry).SidStart).cast::<c_void>();
+            grants.push(Grant { sid: sid_text(sid)?, mask: (*entry).Mask });
+        }
+        Ok(grants)
+    }
+
+    /// Who besides this user, the system and the administrators has `right` on the file or folder at `path`: read from its access list, and from
+    /// its owner, who may change that list.
+    ///
+    /// # Errors
+    ///
+    /// The list cannot be read. That is no answer: the caller must not take it for "nobody".
+    pub fn others_with(path: &Path, right: Right) -> io::Result<Others> {
+        if !keeps_acls(path)? {
+            return Ok(Others::Everybody);
+        }
+        let user = user_sid()?;
+        let target = wide(path)?;
+        let mut owner: PSID = std::ptr::null_mut();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: a NUL-terminated wide path, and out-pointers that live across the call. `owner` and `dacl` point into `descriptor`, freed below.
+        let code = unsafe {
+            GetNamedSecurityInfoW(
+                target.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        if code != 0 {
+            return Err(i32::try_from(code).map_or_else(|_| io::Error::other("the access list was not given"), io::Error::from_raw_os_error));
+        }
+        let answer = (|| {
+            if dacl.is_null() {
+                return Ok(Others::Everybody);
+            }
+            // SAFETY: the access list and the owner of the descriptor the call above made, which is freed after this.
+            let mut grants = unsafe { grants_of(dacl) }?;
+            if !owner.is_null() {
+                // SAFETY: as above.
+                let sid = unsafe { sid_text(owner) }?;
+                // the owner may write the access list, whatever stands in it
+                grants.push(Grant { sid, mask: WRITE_DAC });
+            }
+            Ok(others(Some(&grants), &user, right))
+        })();
+        // SAFETY: the descriptor `GetNamedSecurityInfoW` allocated, freed once.
+        unsafe { LocalFree(descriptor) };
+        answer
+    }
+
     /// The SID of the user this process runs as, as `S-1-5-21-...` (the same account elevated or not).
     fn user_sid() -> io::Result<String> {
         let mut token: HANDLE = std::ptr::null_mut();
@@ -664,15 +865,8 @@ mod sys {
             }
             // SAFETY: the call filled a TOKEN_USER at the start of the buffer; it is aligned to 8.
             let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
-            let mut text: *mut u16 = std::ptr::null_mut();
-            // SAFETY: a SID the call above wrote into `buffer`, and an out-pointer for the string.
-            if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: `text` is the NUL-terminated string the call allocated; freed once, here.
-            let sid = unsafe { text_of(text) };
-            unsafe { LocalFree(text.cast::<c_void>()) };
-            Ok(sid)
+            // SAFETY: a SID the call above wrote into `buffer`.
+            unsafe { sid_text(user.User.Sid) }
         })();
         // SAFETY: the handle `OpenProcessToken` returned, closed once.
         unsafe { CloseHandle(token) };

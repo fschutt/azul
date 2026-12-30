@@ -683,7 +683,7 @@ fn prove_by_code(job: &Job, code: &str) -> Came {
         return Came::Stopped;
     }
     match said {
-        Said::Yes | Said::No(Refusal::NotAsked | Refusal::NobodyAsks) => is_his(job),
+        Said::Yes | Said::No(Refusal::NotAsked | Refusal::NobodyAsks | Refusal::NotChecked) => is_his(job),
         Said::No(refusal) => Came::Refused(Stays::NoLogin(refusal)),
     }
 }

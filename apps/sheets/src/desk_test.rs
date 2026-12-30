@@ -84,6 +84,30 @@ fn the_work_before_and_after_a_save_is_both_there_after_a_panic() {
     assert_eq!(shown(&refused), cells(&[(1, "before the save"), (3, "after the undo")]));
 }
 
+/// The saved file has no steps to undo. With it alone the 100 came back, and the next save wrote it into the file.
+#[test]
+fn what_was_undone_across_a_save_stays_undone_after_a_panic() {
+    let mut window = Window::open();
+    window.type_in(1, "stays");
+    window.type_in(2, "100");
+    assert!(window.ask(Command::Save).saved.is_some());
+    assert_eq!(window.ask(Command::Undo).result, Ok(()));
+    let refused = window.type_in(3, PANICS_WHEN_TYPED);
+    assert_eq!(shown(&refused), cells(&[(1, "stays")]));
+}
+
+#[test]
+fn what_was_done_again_across_a_save_is_there_after_a_panic() {
+    let mut window = Window::open();
+    window.type_in(1, "stays");
+    window.type_in(2, "100");
+    window.ask(Command::Undo);
+    assert!(window.ask(Command::Save).saved.is_some());
+    assert_eq!(window.ask(Command::Redo).result, Ok(()));
+    let refused = window.type_in(3, PANICS_WHEN_TYPED);
+    assert_eq!(shown(&refused), cells(&[(1, "stays"), (2, "100")]));
+}
+
 /// The command went well and the picture of the cells did not: the edit is not done, and the window can show the workbook again.
 #[test]
 fn a_cell_that_cannot_be_shown_is_not_written() {

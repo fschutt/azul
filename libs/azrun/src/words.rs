@@ -267,7 +267,7 @@ impl Standing {
 pub enum Kept {
     /// The apps run as plain programs, without an engine: no walls are asked for.
     NotAsked,
-    /// The kernel gives no Landlock: an app would have the walls of its engine only, so none starts there.
+    /// The system gives no walls that hold: an app would have the walls of its engine only, so none starts there.
     EngineOnly,
     /// The same, and the owner of the machine said that apps start all the same.
     EngineAgreed,
@@ -275,10 +275,12 @@ pub enum Kept {
     Files,
     /// Its own files and its own ports (from Landlock 4 on).
     FilesAndPorts,
+    /// The same, by the sandbox of a Mac.
+    Profile,
 }
 
 impl Kept {
-    pub const ALL: [Kept; 5] = [Kept::NotAsked, Kept::EngineOnly, Kept::EngineAgreed, Kept::Files, Kept::FilesAndPorts];
+    pub const ALL: [Kept; 6] = [Kept::NotAsked, Kept::EngineOnly, Kept::EngineAgreed, Kept::Files, Kept::FilesAndPorts, Kept::Profile];
 
     /// What a kernel with this version of Landlock keeps; 0 is a kernel without it.
     pub const fn of_landlock(version: u32) -> Kept {
@@ -298,6 +300,7 @@ impl Kept {
             Kept::EngineAgreed => "engine only, agreed",
             Kept::Files => "files",
             Kept::FilesAndPorts => "files and ports",
+            Kept::Profile => "sandbox of macOS",
         }
     }
 
@@ -312,10 +315,11 @@ impl Kept {
     pub const fn sentence(self) -> &'static str {
         match self {
             Kept::NotAsked => "none: the apps run without an engine",
-            Kept::EngineAgreed => "none: this server has no Landlock, and azrun was told to go without it (--without-landlock). A website that gets out of its engine reads the files of the others",
-            Kept::EngineOnly => "none: this server has no Landlock, which keeps a website out of the files of the others. It needs Linux 5.13 or newer with Landlock switched on",
+            Kept::EngineAgreed => "none: this server has no walls that hold, and azrun was told to go without them (--without-walls). A website that gets out of its engine reads the files of the others",
+            Kept::EngineOnly => "none: this server has no walls that hold, which keep a website out of the files of the others. A Linux needs version 5.13 or newer with Landlock switched on, and a Mac a sandbox that holds",
             Kept::Files => "the engine and azrun keep each app to its own connections, the kernel to its own files (from Linux 6.7 on to its own ports too)",
             Kept::FilesAndPorts => "the engine and azrun keep each app to its own connections, the kernel to its own files and ports",
+            Kept::Profile => "the engine and azrun keep each app to its own connections, the sandbox of macOS to its own files, ports and program. A Mac has no cap for its memory",
         }
     }
 }

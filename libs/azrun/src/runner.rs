@@ -191,12 +191,15 @@ const ANNOUNCED_BY: Duration = Duration::from_secs(30);
 impl Runner {
     /// Makes the runner and starts its housekeeping thread. `sdt_mode` is how the `sdt.toml` of a version is read: `Built` for the
     /// files the proxy has checked, `Author` for a folder that is not packaged.
-    #[must_use]
-    pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
+    ///
+    /// # Errors
+    ///
+    /// 503 when the system gives no thread for the housekeeping. A runner without it would start apps and never end one that nobody asks for.
+    pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Result<Arc<Runner>, ApiError> {
         let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), leaving: Mutex::default(), books: Mutex::new(BTreeMap::new()), refusals: Arc::default(), pools: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), began_ms: crate::logs::now_ms(), waiting: AtomicUsize::new(0) });
         let housekeeping = Arc::clone(&runner);
-        crate::fault::begun("azrun", "the housekeeping", thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || crate::fault::again("azrun", "the housekeeping", &|| *locked(&housekeeping.stopped), &mut || housekeeping.housekeeping())));
-        runner
+        let began = thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || crate::fault::again("azrun", "the housekeeping", &|| *locked(&housekeeping.stopped), &mut || housekeeping.housekeeping()));
+        began.map(|_| runner).map_err(|error| ApiError::new(503, format!("the system gave no thread for the housekeeping of this network: {error}")))
     }
 
     #[must_use]
@@ -238,9 +241,9 @@ impl Runner {
         let limits = &self.ctx.limits;
         let starter: Arc<dyn Start> = match &self.ctx.engine {
             Engine::Direct => Arc::new(Direct::new()),
-            Engine::Wasmer { tools, cache, landlock, .. } => {
+            Engine::Wasmer { tools, cache, kept, .. } => {
                 let program = std::env::current_exe().map_err(|error| ApiError::new(500, format!("azrun does not find itself: {error}")))?;
-                Arc::new(Sandboxes::new(&self.ctx.home, program, tools.clone(), cache.clone(), Arc::clone(&self.ctx.caps), Arc::clone(&self.refusals), *landlock).map_err(|why| ApiError::new(500, why))?)
+                Arc::new(Sandboxes::new(&self.ctx.home, program, tools.clone(), cache.clone(), Arc::clone(&self.ctx.caps), Arc::clone(&self.refusals), crate::engine::Landlock::of(*kept)).map_err(|why| ApiError::new(500, why))?)
             }
         };
         let made = Pools::start(
@@ -375,11 +378,14 @@ impl Runner {
             sites = copying.over();
             // The site may have gone to another network since the copy began, or the whole runner may end.
             let may = if *locked(&self.stopped) { Err(ApiError::new(503, "the runner stops")) } else { self.may_start(&site_name) };
-            if let Err(why) = may {
-                mounts::drop_preview(&self.ctx.home, &site_name, version);
-                return Err(why);
+            // What a copy left behind that stopped in the middle goes at once: often it stopped because the disk is full.
+            match may.and(paths) {
+                Ok(paths) => paths,
+                Err(why) => {
+                    mounts::drop_preview(&self.ctx.home, &site_name, version);
+                    return Err(why);
+                }
             }
-            paths?
         } else {
             prepare()?
         };

@@ -40,6 +40,9 @@ fn mail_that_is_half_set_up_shows_the_steps_and_the_button_of_the_next_one() {
     let dom = mail_page(&mut m);
     assert!(has_id(&dom, "workspace-mail-steps") && has_id(&dom, "workspace-setup-go-0"));
     assert!(!has_id(&dom, "workspace-mail-start") && !has_id(&dom, "workspace-mail-add"), "one main button");
+    assert!(!has_id(&dom, "workspace-mail-continue"), "the pages of the setup are finished: there is no page to go on with");
+    m.ws.workspace.onboarding.finished = false;
+    assert!(has_id(&mail_page(&mut m), "workspace-mail-continue"), "whoever paused the pages finds the way back on the page of the mail");
 }
 
 #[test]
@@ -64,4 +67,19 @@ fn the_page_of_the_updates_leads_to_the_apps_and_the_servers() {
         assert!(has_id(&dom, &format!("workspace-area-updates-{n}")), "{n}");
     }
     assert!(!has_id(&dom, "workspace-area-go"), "nothing is to be updated");
+}
+
+#[test]
+fn an_app_that_nobody_could_look_at_is_not_called_up_to_date() {
+    let mut m = manager(sample(), &[Want::Everything]);
+    assert_eq!(apps::updates_ready(&m), Some(0), "no app is installed");
+    m.apps = crate::model::sample_installed(1_800_000_000);
+    for a in &mut m.apps {
+        a.status = crate::model::Status::UpToDate;
+    }
+    assert_eq!(apps::updates_ready(&m), Some(0));
+    for status in [crate::model::Status::Unchecked, crate::model::Status::Checking, crate::model::Status::Failed("no answer".to_string())] {
+        m.apps[0].status = status;
+        assert_eq!(apps::updates_ready(&m), None);
+    }
 }

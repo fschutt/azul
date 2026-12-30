@@ -53,7 +53,6 @@
 1 scripts/ci/stalwart_job.sh
 1 scripts/ci/subset_tool_job.sh
 1 scripts/ci/tabs_pictures.sh
-1 scripts/ci/used_programs.py
 1 scripts/ci/wp_a_phone_call_job.sh
 1 scripts/ci/wp_a_phone_job.sh
 1 scripts/ci/wp_e2_android.sh

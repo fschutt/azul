@@ -1,22 +1,23 @@
 //! The native Linux lane: a job whose command is `@linux [--until-line TEXT] [--timeout N] PROGRAM WORDS...` runs PROGRAM on this
-//! node, as the user of azci, when the person at the node put PROGRAM on the node's own list with `azci native allow linux PROGRAM`.
+//! node, in a box of its own, when the person at the node put PROGRAM on the node's own list for the repository of the job:
+//! `azci native allow linux PROGRAM --repo OWNER/NAME`.
 //!
-//! The list is the file `native-allow` of the store. The person at the node adds a line to it with `azci native allow linux PROGRAM`, and
-//! that is the one way: workflows, repositories, jobs, split files and messages of the mesh only name a program. The file is read again on every use and checked as [`private::open_checked`] does. A line holds the program, the path
-//! it was resolved to in a fixed list of folders, and the size, the time of change and the inode of the file at that moment; a program
-//! that has changed since is refused.
+//! The list is the file `native-allow` of the store. The person at the node adds a line to it with that command, and that is the one way:
+//! workflows, repositories, jobs, split files and messages of the mesh only name a program. The file is read again on every use and checked as
+//! [`private::open_checked`] does. A line holds the repository, the program, the path it was resolved to in a fixed list of folders, and the size,
+//! the time of change and the inode of the file at that moment; a program that has changed since is refused. Behind them stands what the program has
+//! beside the files of the job ([`Beside`]), for example `kvm host=static.crates.io memory=8192`.
 //!
-//! A step is one program and its words: the words go to the program as its argv, started by azci itself, in a cleaned environment, in the work
-//! folder of the job, in a process group of its own that ends at the limit, when the line is shown that the step waits for, and when the
-//! job is cancelled. Every start has a line in the job log and in the file `native-audit` of the store. Where the node delegates cgroup v2
-//! to azci, the step runs inside the limits of the module `cgroup`, and the log of the job names them or says `no cgroup limit: WHY`.
+//! A step is one program and its words: the words go to the program as its argv, started by azci itself. The program sees the files of the job and,
+//! to read, the programs of this machine; the home of the person, the store of azci and the network are not there (`own_box_listed.rs`). It ends with
+//! all that it started at the limit, when the line is shown that the step waits for, and when the job is cancelled. Every start has a line in the job
+//! log and in the file `native-audit` of the store.
 
 use std::{
     collections::BTreeSet,
     fs,
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -32,7 +33,9 @@ use crate::{
     end::Full,
     job::{Job, Printed, Status, Store},
     native::Allowed,
-    cgroup, private, secrets,
+    own_box,
+    own_end::{BoxEnd, Limit},
+    own_limits, private, secrets,
 };
 
 /// The word that makes a command a native step.
@@ -131,30 +134,71 @@ pub fn current_uid() -> u32 {
 // ---------------------------------------------------------------------------------------------
 // the list
 
-/// One program of the list.
+/// One line of the list: one program for the jobs of one repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
+    /// `owner/name` in small letters.
+    pub repo: String,
     pub name: String,
     /// The file the name was resolved to, after the links.
     pub path: PathBuf,
     pub size: u64,
     pub mtime_ns: i64,
     pub inode: u64,
+    pub beside: Vec<Beside>,
+}
+
+/// What the person at this node hands to a program beside the files of the job. The program has nothing else ([`own_box::listed`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Beside {
+    /// `kvm`: the device `/dev/kvm`.
+    Kvm,
+    /// `host=static.crates.io`, or `host=*.crates.io` for all names under it: connections to this host, through the door of azci.
+    Host(String),
+    /// `memory=8192`: a limit of the box that is higher than the usual one ([`own_limits::Limits`]).
+    Size(String),
+}
+
+impl Beside {
+    /// # Errors
+    ///
+    /// The word names nothing that can be handed over.
+    pub fn parse(word: &str) -> Result<Beside, String> {
+        match word.split_once('=') {
+            None if word == "kvm" => Ok(Beside::Kvm),
+            Some(("host", host)) => {
+                let host = host.to_ascii_lowercase();
+                let is_name = crate::azci_json::is_host(host.strip_prefix("*.").unwrap_or(&host));
+                if is_name { Ok(Beside::Host(host)) } else { Err(format!("{word}: this is not the name of a public host, like static.crates.io")) }
+            }
+            Some(_) if !word.contains([' ', ',']) => own_limits::Limits::small().with(word).map(|_| Beside::Size(word.to_string())),
+            Some(_) | None => Err(format!("{word}: a program can have kvm, host=NAME, and a limit such as memory=8192")),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            Beside::Kvm => "kvm".to_string(),
+            Beside::Host(host) => format!("host={host}"),
+            Beside::Size(size) => size.clone(),
+        }
+    }
 }
 
 impl Entry {
-    /// `linux NAME PATH SIZE MTIME INODE`
+    /// `linux OWNER/NAME PROGRAM PATH SIZE MTIME INODE`, and behind it what the program has beside the files of the job: `kvm memory=8192`.
     pub fn to_line(&self) -> String {
-        format!("{KIND} {} {} {} {} {}", self.name, self.path.display(), self.size, self.mtime_ns, self.inode)
+        let beside: String = self.beside.iter().map(|one| format!(" {}", one.text())).collect();
+        format!("{KIND} {} {} {} {} {} {}{beside}", self.repo, self.name, self.path.display(), self.size, self.mtime_ns, self.inode)
     }
 
     pub fn parse(line: &str) -> Option<Entry> {
         let words: Vec<&str> = line.split_whitespace().collect();
-        let [kind, name, path, size, mtime, inode] = words.as_slice() else { return None };
+        let [kind, repo, name, path, size, mtime, inode, beside @ ..] = words.as_slice() else { return None };
         if *kind != KIND || valid_name(name).is_err() || !path.starts_with('/') {
             return None;
         }
-        Some(Entry { name: name.to_string(), path: PathBuf::from(path), size: size.parse().ok()?, mtime_ns: mtime.parse().ok()?, inode: inode.parse().ok()? })
+        Some(Entry { repo: repo_name(repo)?, name: name.to_string(), path: PathBuf::from(path), size: size.parse().ok()?, mtime_ns: mtime.parse().ok()?, inode: inode.parse().ok()?, beside: beside.iter().map(|word| Beside::parse(word)).collect::<Result<_, _>>().ok()? })
     }
 }
 
@@ -163,16 +207,27 @@ impl Entry {
 pub struct List {
     pub macos: Option<Allowed>,
     pub linux: Vec<Entry>,
+    /// The repositories whose `@macos` steps run as the person when this Mac has no user for jobs (`azci native allow macos --run-as-me`).
+    pub run_as_me: BTreeSet<String>,
+}
+
+static RUN_AS_ME: &str = "macos-run-as-me ";
+
+/// `owner/name` in small letters, when it is a name of a repository.
+pub fn repo_name(text: &str) -> Option<String> {
+    // it becomes the name of a folder in the box of a job
+    let is_part = |part: &str| !part.is_empty() && part != "." && part != ".." && part.len() <= 100 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    let (owner, name) = text.split_once('/')?;
+    (is_part(owner) && is_part(name)).then(|| text.to_ascii_lowercase())
 }
 
 impl List {
     pub fn parse(text: &str) -> List {
         let mut linux: Vec<Entry> = Vec::new();
         for entry in text.lines().filter_map(Entry::parse) {
-            linux.retain(|known| known.name != entry.name);
-            linux.push(entry);
+            put(&mut linux, entry);
         }
-        List { macos: Allowed::parse(text), linux }
+        List { macos: Allowed::parse(text), linux, run_as_me: text.lines().filter_map(|line| repo_name(line.strip_prefix(RUN_AS_ME)?)).collect() }
     }
 
     pub fn to_text(&self) -> String {
@@ -181,11 +236,47 @@ impl List {
             text.push_str(&entry.to_line());
             text.push('\n');
         }
+        for repo in &self.run_as_me {
+            text.push_str(&format!("{RUN_AS_ME}{repo}\n"));
+        }
         text
     }
 
-    pub fn find(&self, name: &str) -> Option<&Entry> {
-        self.linux.iter().find(|entry| entry.name == name)
+    /// The line for the program `name` and the jobs of `repo`. The same program for another repository is another line.
+    pub fn find(&self, name: &str, repo: &str) -> Option<&Entry> {
+        self.linux.iter().find(|entry| entry.name == name && entry.repo.eq_ignore_ascii_case(repo))
+    }
+
+    /// Puts the program on the list, in place of the line that it had for the same repository.
+    pub fn allow(&mut self, entry: Entry) {
+        put(&mut self.linux, entry);
+    }
+
+    /// Takes the program off the list: for one repository, or for each one.
+    pub fn forbid(&mut self, name: &str, of: Of<'_>) {
+        self.linux.retain(|known| known.name != name || !of.holds(&known.repo));
+    }
+}
+
+fn put(linux: &mut Vec<Entry>, entry: Entry) {
+    linux.retain(|known| known.name != entry.name || known.repo != entry.repo);
+    linux.push(entry);
+}
+
+/// Whose lines of the list are meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Of<'a> {
+    /// Those of the repository `owner/name`.
+    Repo(&'a str),
+    EachRepo,
+}
+
+impl Of<'_> {
+    fn holds(self, repo: &str) -> bool {
+        match self {
+            Of::Repo(named) => named.eq_ignore_ascii_case(repo),
+            Of::EachRepo => true,
+        }
     }
 }
 
@@ -225,9 +316,35 @@ pub fn write(root: &Path, list: &List) -> Result<(), String> {
 // ---------------------------------------------------------------------------------------------
 // putting a program on the list
 
-/// The line a person types on the node to allow a program.
+/// The line a person types on the node to allow a program, where the repository is not known: `azci native allow linux tar --repo OWNER/NAME`.
 pub fn allow_line(name: &str) -> String {
-    format!("azci native allow {KIND} {name}")
+    allow_line_for(name, "OWNER/NAME")
+}
+
+/// The line a person types on the node to allow a program for the jobs of `repo`.
+pub fn allow_line_for(name: &str, repo: &str) -> String {
+    format!("azci native allow {KIND} {name} --repo {repo}")
+}
+
+/// The same with the memory that the program needs, when that is more than its box has without a word of the person.
+pub fn allow_line_memory(name: &str, megabytes: u64) -> String {
+    let line = allow_line(name);
+    if megabytes <= own_limits::Limits::small().memory { line } else { format!("{line} --with memory={megabytes}") }
+}
+
+/// What a program has beside the files of its job, as a sentence.
+pub fn handed(beside: &[Beside]) -> String {
+    if beside.is_empty() {
+        return "It has the files of the job, the programs of this machine to read, and no network.".to_string();
+    }
+    let words: Vec<String> = beside.iter().map(Beside::text).collect();
+    format!("It has the files of the job, the programs of this machine to read, and {}.", words.join(", "))
+}
+
+/// The line that puts `entry` on the list again, with all that the program had.
+fn allow_line_again(entry: &Entry) -> String {
+    let beside: String = entry.beside.iter().map(|one| format!(" --with {}", one.text())).collect();
+    allow_line_for(&entry.name, &entry.repo) + &beside
 }
 
 /// Whether the list refuses a name.
@@ -277,8 +394,8 @@ fn folders_above(real: &Path, me: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Finds `name` in the folders, in order, and judges the file: the entry that `native allow` writes.
-pub fn resolve(name: &str, folders: &[PathBuf], me: u32) -> Result<Entry, String> {
+/// Finds `name` in the folders, in order, and judges the file: the entry that `native allow` writes for the jobs of `repo`.
+pub fn resolve(name: &str, repo: &str, folders: &[PathBuf], me: u32) -> Result<Entry, String> {
     valid_name(name)?;
     if refused(name) {
         return Err(refusal(name, name));
@@ -293,14 +410,15 @@ pub fn resolve(name: &str, folders: &[PathBuf], me: u32) -> Result<Entry, String
         if refused(real_name) {
             return Err(refusal(name, real_name));
         }
-        return judge_file(name, real, me);
+        return judge_file(name, repo, real, me);
     }
     let places: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
     Err(format!("{name}: no such program in {}", places.join(", ")))
 }
 
 /// The entry for the program `name` at the resolved path `real`, when the file and every folder above it are fit for a native step.
-fn judge_file(name: &str, real: PathBuf, me: u32) -> Result<Entry, String> {
+fn judge_file(name: &str, repo: &str, real: PathBuf, me: u32) -> Result<Entry, String> {
+    let repo = repo_name(repo).ok_or("a repository is named OWNER/NAME")?;
     let text = real.to_str().ok_or_else(|| format!("{}: the path is not text", real.display()))?;
     if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(format!("{text}: the path has a space or a control character, and the list keeps one path in one word"));
@@ -322,16 +440,16 @@ fn judge_file(name: &str, real: PathBuf, me: u32) -> Result<Entry, String> {
         return Err(format!("{text}: the file belongs to user id {}, who is neither root nor the user of azci", f.owner));
     }
     folders_above(&real, me)?;
-    Ok(Entry { name: name.to_string(), path: real, size: f.size, mtime_ns: f.mtime_ns, inode: f.inode })
+    Ok(Entry { repo, name: name.to_string(), path: real, size: f.size, mtime_ns: f.mtime_ns, inode: f.inode, beside: Vec::new() })
 }
 
 /// The entry for the `node` of the folder of `pin` in the store at `root`: the one program that a list holds although the name is on
 /// the refused list. The path is the one that [`crate::nodejs::verified_program`] returns (the pinned archive, with the tree that was
 /// unpacked), and that one path alone counts: a `node` of the path of the node, of another folder or of a link stays refused.
-pub fn resolve_own_node(root: &Path, pin: &crate::nodejs::Pin, me: u32) -> Result<Entry, String> {
+pub fn resolve_own_node(root: &Path, repo: &str, pin: &crate::nodejs::Pin, me: u32) -> Result<Entry, String> {
     let program = crate::nodejs::verified_program(root, pin)?;
     let real = program.canonicalize().map_err(|e| format!("{}: {e}", program.display()))?;
-    judge_file(OWN_NODE, real, me)
+    judge_file(OWN_NODE, repo, real, me)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -435,6 +553,12 @@ impl Step {
         Ok(Step { until_line, timeout_s, program, args: words.collect() })
     }
 
+    /// Whether the program starts a guest system that is to run on `/dev/kvm`.
+    fn wants_kvm(&self) -> bool {
+        let words: Vec<String> = std::iter::once(&self.program).chain(&self.args).cloned().collect();
+        crate::kvm::wants_device(&crate::own_lane::command_of(&words))
+    }
+
     /// A short digest of the program and its words, for the audit line (the audit line holds the digest in place of the words).
     pub fn digest(&self) -> String {
         let mut parts: Vec<&[u8]> = vec![self.program.as_bytes(), b"\0"];
@@ -452,7 +576,7 @@ impl Step {
 
 /// The folder with the toolchains of a rustup proxy: the allowed program is `<home>/.cargo/bin/rustup`, the toolchains are in
 /// `<home>/.rustup`. The value comes from the path on the list of the node, so a job has no say in it.
-fn rustup_home(program: &Path) -> Option<PathBuf> {
+pub(crate) fn rustup_home(program: &Path) -> Option<PathBuf> {
     let named = |path: &Path, name: &str| path.file_name().is_some_and(|n| n == name);
     let bin = program.parent().filter(|_| named(program, "rustup"))?;
     let cargo = bin.parent().filter(|_| named(bin, "bin"))?;
@@ -510,20 +634,46 @@ pub struct Place {
     pub root: PathBuf,
     pub folders: Vec<PathBuf>,
     pub me: u32,
-    /// Where the cgroups of this node are: the step runs inside limits there. `None` leaves the step outside the cgroups.
-    pub cgroup: Option<cgroup::Source>,
+    pub walls: Walls,
     /// The processor that the programs have to be built for.
     pub machine: crate::processor::Machine,
+}
+
+/// What stands around the program of a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Walls {
+    /// A box of its own ([`own_box::listed`]). There is no other way on a node.
+    Box,
+    /// The program of a test is not azci, and no box can be made with it: the step runs beside the test, in its folders.
+    #[cfg(all(test, unix))]
+    OfATest,
+}
+
+/// The walls while a step runs.
+enum Around {
+    Box(Box<own_box::listed::Standing>),
+    #[cfg(all(test, unix))]
+    OfATest,
+}
+
+impl Around {
+    fn run(&self, step: own_box::Step, limit: Duration, stop: &dyn Fn() -> bool) -> BoxEnd {
+        match self {
+            Around::Box(standing) => standing.run(step, limit, stop),
+            #[cfg(all(test, unix))]
+            Around::OfATest => tests::beside_the_test(step, limit, stop),
+        }
+    }
 }
 
 /// What the job around a step gives it.
 pub struct Run<'a> {
     /// The code of the job, for the audit.
     pub code: String,
-    /// The folder the step runs in.
+    /// The folder of the job.
+    pub job: &'a Path,
+    /// The files of the job, below it: the step runs there.
     pub work: &'a Path,
-    /// HOME and TMPDIR of the step.
-    pub home: &'a Path,
     /// The log of the job.
     pub log: &'a Path,
     /// Values that are masked in the output.
@@ -546,34 +696,29 @@ pub struct Done {
     pub printed: Printed,
 }
 
-/// How the watch over a running step ended.
-enum Ended {
-    Exited(std::process::ExitStatus),
-    Matched,
-    Limit,
-    Cancelled,
-    Failed(String),
-}
-
 impl Place {
     pub fn of(store: &Store) -> Place {
-        Place { root: store.root.clone(), folders: FOLDERS.iter().map(PathBuf::from).collect(), me: current_uid(), cgroup: cgroup::Source::of_linux(), machine: crate::processor::Machine::here() }
+        Place { root: store.root.clone(), folders: FOLDERS.iter().map(PathBuf::from).collect(), me: current_uid(), walls: Walls::Box, machine: crate::processor::Machine::here() }
     }
 
-    /// The entry of the list for the step, or the sentence that says what to do.
-    pub fn admit(&self, step: &Step) -> Result<Entry, String> {
-        self.admit_with(step, &crate::nodejs::pins_here(crate::runtime::MANIFEST).unwrap_or_default())
+    /// The entry of the list for the step of a job of `repo`, or the sentence that says what to do. `repo` is the one that this node noted for the
+    /// job ([`crate::native_policy::repo_of_job`]); a job without one gets no program of the list.
+    pub fn allowed(&self, step: &Step, repo: Option<&str>) -> Result<Entry, String> {
+        self.allowed_with(step, repo, &crate::nodejs::pins_here(crate::runtime::MANIFEST).unwrap_or_default())
     }
 
-    /// [`Place::admit`] with the pins of Node given: the answer of `pins_here` for this machine.
-    pub(crate) fn admit_with(&self, step: &Step, pins: &[crate::nodejs::Pin]) -> Result<Entry, String> {
+    /// [`Place::allowed`] with the pins of Node given: the answer of `pins_here` for this machine.
+    pub(crate) fn allowed_with(&self, step: &Step, repo: Option<&str>, pins: &[crate::nodejs::Pin]) -> Result<Entry, String> {
         if self.me == 0 {
             return Err("a native step does not start as root: run azci as a user of its own on this node".to_string());
         }
+        let Some(repo) = repo else {
+            return Err(format!("{}: the list of native programs of this node is for the repositories that it names, and the repository of this job is not known here. The step runs in a job that this node starts from its own checkout, whose remote origin is on GitHub", step.program));
+        };
         let (list, why) = read(&self.root);
-        let Some(entry) = list.find(&step.program) else {
+        let Some(entry) = list.find(&step.program, repo) else {
             let counted = why.map(|why| format!(" ({why})")).unwrap_or_default();
-            return Err(format!("{} is not on the list of native programs of this node{counted}. On the node, run: {}", step.program, allow_line(&step.program)));
+            return Err(format!("{} is not on the list of native programs of this node for {repo}{counted}. On the node, run: {}", step.program, allow_line_for(&step.program, repo)));
         };
         let real = entry.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if refused(&entry.name) || refused(real) {
@@ -619,18 +764,18 @@ impl Place {
     /// Runs the step. `cancel` is asked while it runs. An error says why the step stays unstarted.
     pub fn run(&self, step: &Step, entry: &Entry, run: &Run, cancel: &dyn Fn() -> bool) -> Result<Done, String> {
         let limit = Duration::from_secs(step.timeout_s.unwrap_or(DEFAULT_LIMIT_S));
-        // the file is opened once; what is judged and what runs is that open file
         let file = fs::File::open(&entry.path).map_err(|e| format!("{}: {e}", entry.path.display()))?;
         let now = facts(&file.metadata().map_err(|e| format!("{}: {e}", entry.path.display()))?);
         if now.size != entry.size || now.mtime_ns != entry.mtime_ns || now.inode != entry.inode || !now.file {
-            return Err(format!("{} changed since it was allowed: {}", entry.name, allow_line(&entry.name)));
+            return Err(format!("{} changed since it was allowed: {}", entry.name, allow_line_again(entry)));
         }
         self.fits(entry)?;
         let mut said = Vec::new();
         let begin = format!(
-            "ts_ms={} job={} event=exec program={} path={} size={} argv={} requester={}",
+            "ts_ms={} job={} event=exec repo={} program={} path={} size={} argv={} requester={}",
             now_ms(),
             run.code,
+            entry.repo,
             entry.name,
             entry.path.display(),
             entry.size,
@@ -644,113 +789,45 @@ impl Place {
             let _ = writeln!(log, "azci: {note}");
         }
         let _ = writeln!(log, "azci: native step: {} is {} ({} bytes), asked by {}", entry.name, entry.path.display(), entry.size, run.requester);
+        if step.wants_kvm() && !entry.beside.contains(&Beside::Kvm) {
+            let _ = writeln!(log, "azci: the step starts a guest system, and {} has no /dev/kvm. On the node, run: {} --with kvm", entry.name, allow_line_again(entry));
+        }
+        let (around, mut start) = self.around(step, entry, run, cancel, &mut |line| {
+            // drop: a line of the log less, and the step goes on
+            let _ = writeln!(log, "azci: {line}");
+        })?;
         let began = Instant::now();
         let finder = step.until_line.as_deref().map(|text| Arc::new(Finder::new(text)));
         let (matched, cut) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let path_var = self.folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(":");
-        // the folder of the step in the cgroups of the node, with its limits; a node that gives none says why in the log
-        let group = match self.cgroup.as_ref().map(|source| cgroup::make(source, &run.code)) {
-            Some(Ok(group)) => Some(group),
-            Some(Err(why)) => {
-                let _ = writeln!(log, "azci: {}: {why}", cgroup::DIAGNOSTIC);
-                None
-            }
-            None => None,
-        };
-        let command_in = |group: Option<&cgroup::Group>| -> io::Result<Command> {
-            let mut command = Command::new(exec_target(&file, &entry.path));
-            command
-                .args(&step.args)
-                .current_dir(run.work)
-                .env_clear()
-                .env("PATH", &path_var)
-                .env("HOME", run.home)
-                .env("TMPDIR", run.home)
-                .env("LANG", "C.UTF-8")
-                .env("TERM", "dumb")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            // the step has a HOME of its own, and a rustup proxy looks for its toolchains below HOME
-            if let Some(toolchains) = rustup_home(&entry.path) {
-                command.env("RUSTUP_HOME", toolchains);
-            }
-            private::like_the_user(&mut command);
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::CommandExt;
-                command.arg0(&entry.name).process_group(0);
-            }
-            if let Some(group) = group {
-                group.enter(&mut command)?;
-            }
-            Ok(command)
-        };
-        let started = command_in(group.as_ref()).and_then(|mut command| command.spawn());
-        let (mut child, group) = match (started, group) {
-            (Ok(child), group) => {
-                for line in group.iter().flat_map(|group| group.lines()) {
-                    let _ = writeln!(log, "{line}");
-                }
-                (child, group)
-            }
-            (Err(e), Some(group)) => {
-                let _ = writeln!(log, "azci: {}: the step could not start inside {}: {e}; it runs on the node's own limits", cgroup::DIAGNOSTIC, group.dir.display());
-                for note in group.end().notes {
-                    let _ = writeln!(log, "{note}");
-                }
-                let child = command_in(None).and_then(|mut command| command.spawn()).map_err(|e| format!("{}: {e}", entry.name))?;
-                (child, None)
-            }
-            (Err(e), None) => return Err(format!("{}: {e}", entry.name)),
-        };
         // nobody copies what the program prints before this
         let begins = log.metadata().map_or(0, |log| log.len());
-        let pumps: Vec<_> = [child.stdout.take().map(Pipe::Out), child.stderr.take().map(Pipe::Err)]
-            .into_iter()
-            .flatten()
-            .filter_map(|pipe| {
-                let copy = fs::OpenOptions::new().append(true).open(run.log).ok()?;
-                Some(pump(pipe, copy, run.hidden.to_vec(), finder.clone(), matched.clone(), cut.clone()))
-            })
-            .collect();
-        let ended = loop {
-            if cancel() {
-                break Ended::Cancelled;
-            }
-            if matched.load(Ordering::Relaxed) {
-                break Ended::Matched;
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break Ended::Exited(status),
-                Ok(None) => {}
-                Err(e) => break Ended::Failed(e.to_string()),
-            }
-            if began.elapsed() >= limit {
-                break Ended::Limit;
-            }
-            thread::sleep(POLL);
+        let copied = || -> Result<(io::PipeWriter, thread::JoinHandle<()>), String> {
+            let (here, there) = io::pipe().map_err(|e| format!("{}: a pipe for its output: {e}", entry.name))?;
+            let copy = fs::OpenOptions::new().append(true).open(run.log).map_err(|e| format!("{}: {e}", run.log.display()))?;
+            Ok((there, pump(here, copy, run.hidden.to_vec(), finder.clone(), matched.clone(), cut.clone())))
         };
-        // the group ends in every case, also when the leader exited and was reaped: what the step started goes with it
-        crate::system::kill_own_group(child.id());
-        let _ = child.kill();
-        let _ = child.wait();
+        let ((out, copies_out), (errors, copies_errors)) = (copied()?, copied()?);
+        start.prints(out, errors);
+        let pumps = [copies_out, copies_errors];
+        // the ends of the pipes on the side of the program close with the step, which goes into this call
+        let ended = around.run(start, limit, &|| cancel() || matched.load(Ordering::Relaxed));
+        // whatever the program left running ends here
+        drop(around);
         let drained = Instant::now();
         while pumps.iter().any(|p| !p.is_finished()) && drained.elapsed() < DRAIN {
             thread::sleep(POLL);
         }
+        if let BoxEnd::NotStarted(why) = &ended {
+            return Err(format!("{}: {why}", entry.name));
+        }
         // a log whose length is not known is searched to its end
         let printed = Printed::Between(begins, log.metadata().map_or(u64::MAX, |log| log.len()));
-        let group = group.map(cgroup::Group::end);
-        for note in group.iter().flat_map(|end| &end.notes) {
-            let _ = writeln!(log, "{note}");
-        }
         let ms = began.elapsed().as_millis() as u64;
         let seen = matched.load(Ordering::Relaxed);
         if cut.load(Ordering::Relaxed) {
             let _ = writeln!(log, "azci: a line of the output was over {MOST_LINE} bytes and was matched in pieces");
         }
-        let done = Done { printed, ..judge(step, ended, group.and_then(|end| end.full), seen, limit, ms) };
+        let done = Done { printed, ..judge(step, &ended, seen, limit, ms) };
         let _ = writeln!(log, "azci: native step ended: {}", done.why);
         let end = format!("ts_ms={} job={} event=done program={} exit={} ms={ms}", now_ms(), run.code, entry.name, done.exit.map_or("none".to_string(), |c| c.to_string()));
         let mut late = Vec::new();
@@ -762,32 +839,50 @@ impl Place {
         }
         Ok(done)
     }
+
+    /// Puts the walls up for a program of the list, with the step that starts it.
+    fn around(&self, step: &Step, entry: &Entry, run: &Run, cancel: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<(Around, own_box::Step), String> {
+        match self.walls {
+            Walls::Box => {
+                let program = own_box::listed::Program { store: &self.root, job: run.job, work: run.work, repo: &entry.repo, name: &entry.name, path: &entry.path, beside: &entry.beside, stop: cancel };
+                let standing = own_box::listed::Standing::up(&program, say).map_err(|why| format!("{} did not start: {why}", entry.name))?;
+                let start = standing.step(&entry.name, &step.args);
+                Ok((Around::Box(Box::new(standing)), start))
+            }
+            #[cfg(all(test, unix))]
+            Walls::OfATest => Ok((Around::OfATest, own_box::Step::of(Ok(tests::command_of(self, step, entry, run))))),
+        }
+    }
 }
 
-/// What the end of the watch means for the job.
-fn judge(step: &Step, ended: Ended, full: Option<Full>, seen: bool, limit: Duration, ms: u64) -> Done {
+/// What the end of the step means for the job.
+fn judge(step: &Step, ended: &BoxEnd, seen: bool, limit: Duration, ms: u64) -> Done {
     let done = |status, exit, signal, why: String| Done { status, exit, signal, full: None, why, printed: Printed::NotKnown };
-    // what is left of a step after the kernel ended a process of it says nothing, whatever its exit code is
-    if let (Some(full), Ended::Exited(_) | Ended::Matched | Ended::Limit | Ended::Failed(_)) = (full, &ended) {
-        return Done { full: Some(full), ..done(Status::Failed, None, None, full.text()) };
-    }
     let wants = step.until_line.as_deref();
+    let showed = || format!("the line {:?} showed after {ms} ms", wants.unwrap_or(""));
+    // what the program says of itself when it ended
+    let by_itself = |code: Option<i32>, signal: Option<i32>| match (wants, seen, code) {
+        (Some(_), true, _) => done(Status::Passed, Some(0), None, format!("the line showed, then the program ended after {ms} ms")),
+        (Some(text), false, _) => done(Status::Failed, Some(code.filter(|c| *c != 0).unwrap_or(1)), signal, format!("the program ended ({}) before a line with {text:?} showed", how(code, signal))),
+        (None, _, Some(0)) => done(Status::Passed, Some(0), None, format!("exit 0 after {ms} ms")),
+        (None, _, _) => done(Status::Failed, code, signal, format!("the program ended: {}", how(code, signal))),
+    };
+    let used_up = |full: Full| Done { full: Some(full), ..done(Status::Failed, None, None, full.text()) };
     match ended {
-        Ended::Cancelled => done(Status::Cancelled, None, None, "a request to cancel ended it".to_string()),
-        Ended::Matched => done(Status::Passed, Some(0), None, format!("the line {:?} showed after {ms} ms, and the group was ended", wants.unwrap_or(""))),
-        Ended::Limit if seen => done(Status::Passed, Some(0), None, format!("the line {:?} showed after {ms} ms", wants.unwrap_or(""))),
-        Ended::Limit => done(Status::Failed, Some(crate::system::LIMIT_EXIT), None, format!("the step limit of {} s ended it", limit.as_secs())),
-        Ended::Failed(why) => done(Status::Failed, None, None, format!("waiting for the program failed: {why}")),
-        Ended::Exited(status) => {
-            let code = status.code();
-            let signal = crate::system::signal_of(&status);
-            match (wants, seen, code) {
-                (Some(_), true, _) => done(Status::Passed, Some(0), None, format!("the line showed, then the program ended after {ms} ms")),
-                (Some(text), false, _) => done(Status::Failed, Some(code.filter(|c| *c != 0).unwrap_or(1)), signal, format!("the program ended ({}) before a line with {text:?} showed", how(code, signal))),
-                (None, _, Some(0)) => done(Status::Passed, Some(0), None, format!("exit 0 after {ms} ms")),
-                (None, _, _) => done(Status::Failed, code, signal, format!("the program ended: {}", how(code, signal))),
-            }
+        BoxEnd::Passed => by_itself(Some(0), None),
+        BoxEnd::Code(code) => by_itself(Some(i32::from(code.get())), None),
+        BoxEnd::Signal(signal) => by_itself(None, Some(*signal)),
+        // what is left of a step after the kernel ended a process of it says nothing, also when the line showed
+        BoxEnd::Limit(Limit::Memory { megabytes }) => used_up(Full::Memory(*megabytes)),
+        BoxEnd::Limit(Limit::MachineFull { .. }) => used_up(Full::Disk),
+        BoxEnd::Cancelled | BoxEnd::Limit(Limit::StepTime { .. }) if seen => done(Status::Passed, Some(0), None, format!("{}, and the program was ended", showed())),
+        BoxEnd::Limit(Limit::StepTime { .. }) => done(Status::Failed, Some(crate::system::LIMIT_EXIT), None, format!("the step limit of {} s ended it", limit.as_secs())),
+        BoxEnd::Limit(limit @ (Limit::JobTime { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::SharedObjects { .. } | Limit::NotCounted(_))) => {
+            done(Status::Failed, Some(crate::system::LIMIT_EXIT), None, limit.to_string())
         }
+        BoxEnd::Cancelled | BoxEnd::TakenBack(_) => done(Status::Cancelled, None, None, "a request to cancel ended it".to_string()),
+        BoxEnd::NotStarted(why) => done(Status::Failed, Some(127), None, why.to_string()),
+        BoxEnd::NoAnswer(why) => done(Status::Failed, None, None, why.to_string()),
     }
 }
 
@@ -799,40 +894,9 @@ fn how(code: Option<i32>, signal: Option<i32>) -> String {
     }
 }
 
-/// What the child is started from: its open file where the system allows it (the file that was judged is the file that runs), else
-/// its path. A script runs by its path, because its interpreter opens the name again.
-fn exec_target(file: &fs::File, path: &Path) -> PathBuf {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-        let mut magic = [0u8; 4];
-        let mut reader: &fs::File = file;
-        let elf = reader.read_exact(&mut magic).is_ok() && magic == *b"\x7fELF";
-        if elf && Path::new("/proc/self/fd").is_dir() {
-            return PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
-        }
-    }
-    let _ = file;
-    path.to_path_buf()
-}
-
-enum Pipe {
-    Out(std::process::ChildStdout),
-    Err(std::process::ChildStderr),
-}
-
-impl Read for Pipe {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Pipe::Out(pipe) => pipe.read(buf),
-            Pipe::Err(pipe) => pipe.read(buf),
-        }
-    }
-}
-
 /// Copies a pipe into the log, line by line, with the secrets masked, and looks for the line the step waits for. A line is read in
 /// pieces of at most `MOST_LINE` bytes.
-fn pump(from: Pipe, mut log: fs::File, hidden: Vec<String>, finder: Option<Arc<Finder>>, matched: Arc<AtomicBool>, cut: Arc<AtomicBool>) -> thread::JoinHandle<()> {
+fn pump(from: io::PipeReader, mut log: fs::File, hidden: Vec<String>, finder: Option<Arc<Finder>>, matched: Arc<AtomicBool>, cut: Arc<AtomicBool>) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut reader = io::BufReader::new(from);
         let mut line = Vec::new();
@@ -858,21 +922,23 @@ fn pump(from: Pipe, mut log: fs::File, hidden: Vec<String>, finder: Option<Arc<F
 
 /// The part of the supervisor of a job whose command is a native step. Returns how the job ended.
 pub fn supervise(store: &Store, job: &Job, hidden: &[String]) -> Done {
+    supervise_in(&Place::of(store), store, job, hidden)
+}
+
+fn supervise_in(place: &Place, store: &Store, job: &Job, hidden: &[String]) -> Done {
     let started = (|| -> Result<Done, String> {
         let spec = job.read_spec()?;
         let step = Step::parse(&spec.command)?;
-        crate::native_policy::check_here(&store.root, crate::native_policy::repo_of_job(&job.dir).as_deref())?;
-        let place = Place::of(store);
-        let entry = place.admit(&step)?;
-        let home = job.dir.join("native-home");
-        private::make_folder(&home).map_err(|e| format!("{}: {e}", home.display()))?;
+        let repo = crate::native_policy::repo_of_job(&job.dir);
+        crate::native_policy::check_here(&store.root, repo.as_deref())?;
+        let entry = place.allowed(&step, repo.as_deref())?;
         let requester = fs::read_to_string(job.dir.join("origin")).map(|t| t.trim().to_string()).unwrap_or_else(|_| "unrecorded".to_string());
         if !spec.tools.is_empty() || !spec.packages.is_empty() {
             if let Ok(mut log) = fs::OpenOptions::new().append(true).open(job.log_path()) {
                 let _ = writeln!(log, "azci: the tools and packages of the job are for steps in Wasmer; a native step runs the program of the list");
             }
         }
-        let run = Run { code: job.code.text(), work: &job.work(), home: &home, log: &job.log_path(), hidden, requester: &requester };
+        let run = Run { code: job.code.text(), job: &job.dir, work: &job.work(), log: &job.log_path(), hidden, requester: &requester };
         place.run(&step, &entry, &run, &|| job.cancel_requested())
     })();
     match started {
@@ -892,14 +958,19 @@ pub fn supervise(store: &Store, job: &Job, hidden: &[String]) -> Done {
 /// The words of a note of the check that a program of a `@linux` step is on a node's list: `reason_of` reads them (lower case).
 pub static NOTE_MARK: &str = "runs natively only on a node that listed it";
 
-/// The names on the list of the store at `root`; a list that is refused counts as empty.
-pub fn names(root: &Path) -> BTreeSet<String> {
-    read(root).0.linux.into_iter().map(|entry| entry.name).collect()
+/// The names that the list of the store at `root` holds for the jobs of `repo`; a list that is refused counts as empty.
+pub fn names_for(root: &Path, repo: &str) -> BTreeSet<String> {
+    names(root, Of::Repo(repo))
 }
 
-/// The names on the list of the store of this user.
+fn names(root: &Path, of: Of<'_>) -> BTreeSet<String> {
+    read(root).0.linux.into_iter().filter(|entry| of.holds(&entry.repo)).map(|entry| entry.name).collect()
+}
+
+/// The names on the list of the store of this user, for whatever repository. Another machine that asks learns no name of a repository; whether the step
+/// runs is decided here once the job is here ([`Place::allowed`]).
 pub fn names_here() -> BTreeSet<String> {
-    Store::default_root().map(|root| names(&root)).unwrap_or_default()
+    Store::default_root().map(|root| names(&root, Of::EachRepo)).unwrap_or_default()
 }
 
 /// The line `azci __facts` adds: the names only, in order, a comma between them.
@@ -947,7 +1018,7 @@ pub fn check_note(program: &str) -> String {
 /// The note of the check for a program of a `@linux` step that starts a guest with KVM: the node needs the program on its list and
 /// `/dev/kvm`.
 pub fn check_note_kvm(program: &str) -> String {
-    format!("linux program {program}: {NOTE_MARK}, and the step {} (only a node with kvm = true takes it): {}", crate::kvm::MARK, allow_line(program))
+    format!("linux program {program}: {NOTE_MARK}, and the step {} (only a node with kvm = true takes it): {} --with kvm", crate::kvm::MARK, allow_line(program))
 }
 
 /// What the plan says about a node whose list lacks the program of the job.
@@ -967,9 +1038,13 @@ pub fn list_text(list: &List, why: Option<&str>) -> String {
         lines.push(format!("the list of this node counts as empty: {why}"));
     }
     lines.push(format!("@macos steps: {}", if list.macos.is_some() { "on" } else { "off (azci native allow macos, on a Mac)" }));
+    if list.macos.is_some() && cfg!(target_os = "macos") {
+        lines.extend(crate::native::lines_of_lane(list));
+    }
     lines.push(format!("@linux programs on the list: {} ({})", list.linux.len(), allow_line("PROGRAM")));
     for entry in &list.linux {
-        lines.push(format!("{} is {} ({} bytes)", entry.name, entry.path.display(), entry.size));
+        let beside: String = entry.beside.iter().map(|one| format!(", with {}", one.text())).collect();
+        lines.push(format!("{} for {} is {} ({} bytes){beside}", entry.name, entry.repo, entry.path.display(), entry.size));
     }
     lines.push("jobs of a repository with --native: after its line \"native\" is approved (azci config approve, in a checkout of it)".to_string());
     lines.join("\n")

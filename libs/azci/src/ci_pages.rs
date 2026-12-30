@@ -116,7 +116,7 @@ impl Site {
         loop {
             // no key is among the words or the variables of a process
             let key = Input::Bytes(Zeroizing::new(format!("{}\n", key.trim()).into_bytes()));
-            let ran = start(&self.arguments(folder)).variable("AZPROXY_HOME", home).input(key).run().map_err(|e| e.to_string())?;
+            let ran = start(&self.arguments(folder)).variable(HOME_OF_AZPROXY, home).input(key).run().map_err(|e| e.to_string())?;
             if ran.end == End::Code(NO_SERVER) && std::mem::take(&mut again) {
                 std::thread::sleep(LATER);
                 continue;
@@ -182,12 +182,14 @@ fn program() -> Program {
     set.or_else(|| beside().map(Program::File)).unwrap_or(Program::on_path("azproxy"))
 }
 
+/// The variable that tells azproxy its folder.
+const HOME_OF_AZPROXY: &str = "AZPROXY_HOME";
 /// A deploy that takes longer than this waits for something that does not come.
 const DEPLOY_WITHIN: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// It gets no variable of a job, which can hold a token.
 fn start(arguments: &[String]) -> Run {
-    Run::new(program(), arguments, Env::ours(&[SYSTEM, NETWORK, &["AZPROXY_HOME"]]), Time::AtMost(DEPLOY_WITHIN))
+    Run::new(program(), arguments, Env::ours(&[SYSTEM, NETWORK, &[HOME_OF_AZPROXY]]), Time::AtMost(DEPLOY_WITHIN))
 }
 
 /// What azproxy says beside a deploy that went well (`azproxy: ...` on its error output): the rules that it could not take over, the notes of a server.

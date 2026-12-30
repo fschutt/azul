@@ -48,25 +48,15 @@ pub(crate) fn install_waits(m: &Manager) -> bool {
 /// The Apps view: the buttons for every app, then a card per installed app.
 pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
     let pending = apps::updatable_count(m);
-    let check_held = if m.busy {
-        t("azworkspace-busy")
-    } else if !model::has_source(&m.updates) && !m.sample_apps {
-        t("azworkspace-source-unset-reason")
-    } else {
-        String::new()
-    };
     let all_held = if m.busy || pending == 0 { t("azworkspace-nothing-to-update") } else { String::new() };
-    let mut buttons = vec![
-        button(&t("azworkspace-check"), "workspace-check", app.clone(), apps::on_check, ButtonType::Default, &check_held),
-        button(
-            &t_args("azworkspace-update-all", &[("count", Arg::from(pending))]),
-            "workspace-update-all",
-            app.clone(),
-            apps::on_update_all,
-            ButtonType::Primary,
-            &all_held,
-        ),
-    ];
+    let mut buttons = vec![button(
+        &t_args("azworkspace-update-all", &[("count", Arg::from(pending))]),
+        "workspace-update-all",
+        app.clone(),
+        apps::on_update_all,
+        ButtonType::Primary,
+        &all_held,
+    )];
     // more apps can be installed at any time; an empty list has the button in its card
     let way = crate::install_way(m);
     let held = match way {

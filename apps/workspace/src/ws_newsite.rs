@@ -29,6 +29,8 @@ use crate::screen::{self, Facts};
 /// What lies over the page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NewSheet {
+    /// The first question: where the new website comes from.
+    From,
     /// The form, and the steps while the site is made.
     Form,
     /// The site is there: its admin, the password once.
@@ -55,7 +57,9 @@ pub(crate) struct FromFolder {
 /// What the buttons do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NewAct {
-    /// Opens the form.
+    /// "New website": asks where it comes from.
+    Ask,
+    /// Opens the form of a new WordPress.
     Open,
     /// The same for a folder that holds the site already.
     OpenFor(Box<FromFolder>),
@@ -330,6 +334,7 @@ pub(crate) type Cmd = screen::Cmd<NewSheet, Out>;
 /// The name the sheet has: for the state op.
 pub(crate) fn name(sheet: &NewSheet) -> &'static str {
     match sheet {
+        NewSheet::From => "new-site-from",
         NewSheet::Form => "new-site",
         NewSheet::Made => "new-site-made",
         NewSheet::Password { .. } => "new-site-password",
@@ -447,6 +452,12 @@ fn new_password(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, page: &str, cm
 pub(crate) fn update(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, sheet: Option<&NewSheet>, act: NewAct) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     match act {
+        NewAct::Ask => {
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(Cmd::Open(NewSheet::From));
+            }
+        }
         NewAct::Open => {
             if allowed(model, f, &mut cmds) {
                 // the form of a folder is none for a site that the program gets

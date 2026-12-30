@@ -16,6 +16,10 @@ publish = false
 # No dependencies: it reads source text, it does not parse Rust.
 [dependencies]
 
+[dev-dependencies]
+# A folder of its own for the test that builds two small checkouts.
+azlin-testroom = { path = "../testroom" }
+
 [features]
 # The tools beside the gates run together with them: they write lower numbers into a register, or print one. Off, they are ignored, and a person starts
 # one by its name: `cargo test -p azlin-srcgate --test env_members_gate -- --ignored`.

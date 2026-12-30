@@ -7,7 +7,7 @@
 use std::{io, path::Path};
 
 use azul_storage::beneath::{
-    theirs::{self, Step},
+    theirs::Step,
     Kind,
 };
 
@@ -26,7 +26,7 @@ pub struct Usage {
 #[must_use]
 pub fn usage(dir: &Path, max_entries: usize) -> Usage {
     let mut usage = Usage { bytes: 0, files: 0, complete: true };
-    let Ok(mut walk) = theirs::Folder::open(dir).and_then(|folder| folder.walk(max_entries)) else { return usage };
+    let Ok(mut walk) = crate::mounts::of_app(dir).and_then(|folder| folder.walk(max_entries)) else { return usage };
     while let Some(step) = walk.step() {
         match step {
             Step::Entry(entry) if entry.stat.kind == Kind::File => {

@@ -642,7 +642,7 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
         Action::BackupCopyKey => {
             if let Some(key) = s.history.as_ref() {
                 let text = key.text();
-                azul_appkit::secret_clipboard::clipboard_secret(info, &text, "AZCHAT_BACKUP_KEY_CLIPBOARD_CLEARED");
+                azul_appkit::secret_clipboard::clipboard_secret(info, &text, "azchat: the key of the backup is off the clipboard");
                 s.copying.asked(Copied::BackupKey);
             }
         }

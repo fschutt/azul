@@ -40,7 +40,7 @@ fn a_native_job_of_a_third_party_starts_only_in_a_lane_whose_box_holds_every_cas
         }
     }
     assert_eq!(may_start_natively(JobOwner::ThirdParty, Lane::LinuxBox), Ok(()));
-    assert!(may_start_natively(JobOwner::ThirdParty, Lane::LinuxListed).unwrap_err().contains("read keys and files of the person"));
+    assert!(may_start_natively(JobOwner::ThirdParty, Lane::LinuxListed).unwrap_err().contains(Case::Devices.words()));
     // the option says the same reason, and names itself
     let option = third_party_option_line("ci.toml");
     assert!(option.contains("[jobs] third_party = true has no effect") && option.ends_with(&takes_others(lane_without_a_box()).unwrap_err()) && !option.contains('\n'), "{option}");

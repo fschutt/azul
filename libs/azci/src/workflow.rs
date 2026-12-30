@@ -60,6 +60,18 @@ pub enum Arch {
     Unknown,
 }
 
+impl Os {
+    /// The value of `runner.os` on GitHub.
+    pub fn runner_name(self) -> Option<&'static str> {
+        match self {
+            Os::Linux => Some("Linux"),
+            Os::Mac => Some("macOS"),
+            Os::Windows => Some("Windows"),
+            Os::Unknown => None,
+        }
+    }
+}
+
 impl Arch {
     /// The value of `runner.arch` on GitHub.
     pub fn runner_name(self) -> Option<&'static str> {
@@ -119,12 +131,7 @@ impl Platform {
 
     /// The value of `runner.os` on GitHub.
     pub fn runner_os(&self) -> Option<&'static str> {
-        match self.os {
-            Os::Linux => Some("Linux"),
-            Os::Mac => Some("macOS"),
-            Os::Windows => Some("Windows"),
-            Os::Unknown => None,
-        }
+        self.os.runner_name()
     }
 
     pub fn runner_arch(&self) -> Option<&'static str> {

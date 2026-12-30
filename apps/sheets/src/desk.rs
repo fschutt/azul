@@ -43,8 +43,63 @@ struct Held {
     /// The messages that came while a workbook was loading, in their order.
     waiting: VecDeque<EngineMsg>,
     asked: Option<Asked>,
-    /// The commands that make the workbook as it is: how it began (a load, a new one), and what changed it since.
-    past: Vec<Command>,
+    past: Past,
+}
+
+/// The commands that make the workbook as it is.
+#[derive(Default)]
+struct Past {
+    /// How it began (a load, a new one), and everything that changed it since.
+    all: Vec<Command>,
+    /// The short way, when there is one.
+    saved: Option<SinceSave>,
+}
+
+/// The last saved file and what changed the workbook since: a day of typing is not done again for one bad cell. The file has no steps to
+/// undo, so this is a way only while Undo and Redo stay on this side of the save.
+struct SinceSave {
+    commands: Vec<Command>,
+    /// The steps since the save that Undo can take back.
+    steps: usize,
+    /// The ones of them that Redo can bring again.
+    undone: usize,
+}
+
+impl SinceSave {
+    /// Whether an engine that began with the file can do `command` as the one that answered with `answer` did.
+    fn can_do(&mut self, command: &Command, answer: &Reply) -> bool {
+        let (from, to) = match command {
+            Command::Undo => (&mut self.steps, &mut self.undone),
+            Command::Redo => (&mut self.undone, &mut self.steps),
+            _ => {
+                self.steps += answer.steps;
+                if answer.steps > 0 {
+                    self.undone = 0;
+                }
+                return true;
+            }
+        };
+        // a refused one can have taken back a part of a step
+        if answer.result.is_err() {
+            return false;
+        }
+        let Some(fewer) = from.checked_sub(1) else { return false };
+        *from = fewer;
+        *to += 1;
+        true
+    }
+}
+
+impl Past {
+    fn add(&mut self, command: Command, answer: &Reply) {
+        if let Some(mut saved) = self.saved.take() {
+            if saved.can_do(&command, answer) {
+                saved.commands.push(command.clone());
+                self.saved = Some(saved);
+            }
+        }
+        self.all.push(command);
+    }
 }
 
 /// The two locks are never held while the engine works: a thread that sleeps after a panic would keep them.
@@ -96,35 +151,35 @@ impl Desk {
         }
     }
 
-    /// The workbook is the one `command` makes: what was done before it does not count any more.
-    pub(crate) fn began_with(&self, command: Command) {
-        locked(&self.held).past = vec![command];
-    }
-
     /// `command` was done and answered with `answer`; `name` is the workbook's.
     pub(crate) fn did(&self, command: Command, answer: &Reply, name: impl FnOnce() -> String) {
         match command {
             Command::Fetch | Command::ExportCsv { .. } | Command::Find { .. } | Command::SumRange { .. } => {}
             Command::New { .. } | Command::Sample { .. } | Command::Load { .. } => {
                 if answer.result.is_ok() {
-                    self.began_with(command);
+                    locked(&self.held).past = Past { all: vec![command], saved: None };
                 }
             }
-            // A file that has everything takes the place of all the commands before it. One that lacks something does not: the engine that
-            // is made from it would not know, and the next save would write over the file that still has it.
+            // A file that lacks something is no beginning: the engine that is made from it would not know, and the next save would write over
+            // the file that still has it.
             Command::Save => {
                 if let (Some(bytes), true) = (&answer.saved, answer.lossy.is_empty()) {
-                    self.began_with(Command::Load { bytes: Arc::new(bytes.clone()), name: name(), peek: None, token: None });
+                    let file = Command::Load { bytes: Arc::new(bytes.clone()), name: name(), peek: None, token: None };
+                    locked(&self.held).past.saved = Some(SinceSave { commands: vec![file], steps: 0, undone: 0 });
                 }
             }
             // also a refused one: a paste that ends at a protected cell has written the ones before it
-            _ => locked(&self.held).past.push(command),
+            _ => locked(&self.held).past.add(command, answer),
         }
     }
 
-    /// The commands that make the workbook as it is.
+    /// The commands a new engine has to do. What it does is all there is of the workbook from then on.
     pub(crate) fn past(&self) -> Vec<Command> {
-        locked(&self.held).past.clone()
+        let mut held = locked(&self.held);
+        if let Some(saved) = held.past.saved.take() {
+            held.past.all = saved.commands;
+        }
+        held.past.all.clone()
     }
 
     /// The engine panicked at `place`.

@@ -58,7 +58,7 @@ fn an_empty_account_becomes_a_workspace_of_two() {
     act(&mut anna, TeamAct::InviteNext);
     assert_eq!((anna.invite.step, anna.workspace.people.len()), (InviteStep::Place, 0));
     act(&mut anna, TeamAct::InviteNext);
-    assert_eq!((why(&anna), anna.team.file.is_none()), (Some("azworkspace-team-no-folder"), true));
+    assert_eq!((why(&anna), anna.team.file.is_none()), (Some("azworkspace-folder-missing"), true));
     anna.drafts.team_folder = folder.path().display().to_string();
     act(&mut anna, TeamAct::InviteNext);
     assert_eq!((why(&anna), anna.invite.step, anna.workspace.people.len()), (None, InviteStep::Code, 2));

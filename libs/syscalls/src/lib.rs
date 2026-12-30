@@ -16,6 +16,8 @@
 //! ([`ways::serve`]). When nobody listens, the kernel says ENOSYS by itself, so the wall stands also without the watch.
 
 pub mod kernel;
+/// The beginning of the sandbox profiles on a Mac. It is a text, so it is read and tested on every system.
+pub mod profile_mac;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "linux")]

@@ -7,7 +7,7 @@
 #   OUT_DIR/azci-aarch64-linux
 #   OUT_DIR/built.txt                      the commit, the version, the compilers, and the SHA-256 and size of each file
 # All are static musl programs with the profile azci-embedded: the command line, the mesh, the measurements and the engine for the guests, without a
-# window. azci-tools/install/release.sh makes the manifest from these files.
+# window. azci-tools/install/release.sh makes the manifest from these files, and signs the azci of a Mac, which is built elsewhere, with `restrict`.
 #
 # The commit is fetched by its full id from https://github.com/fschutt/azul. WORK (default ~/warm/azci-release) keeps the checkout and the
 # headers of musl between runs, never what was compiled; JOBS (default 4) is cargo's -j. LEVELS names some of the three files (`v2 v3 arm`).

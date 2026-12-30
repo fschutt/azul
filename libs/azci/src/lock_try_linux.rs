@@ -227,7 +227,7 @@ pub fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut d
     // the baits have no history: `files` is no repository, so nothing else is shown
     let by = By::Person { repository: &files, files: Whose::Azci, leaves: Leaves::Nothing, cache: &cache };
     let outside = Outside { by, store: root, limits: LIMITS, stop, job: &laid.run, files: &files, below: Path::new(""), temporary: &temporary, repo: REPO };
-    let sealed = Sealed::start_to_try(&outside, &Needs { label: label.to_string(), packages: Vec::new(), node: None, emulation: crate::processor::Emulation::default() }, None, say).map_err(|e| e.to_string())?;
+    let sealed = Sealed::start_to_try(&outside, &Needs { label: label.to_string(), packages: Vec::new(), node: None, rust: own_box::Rust::Asked, emulation: crate::processor::Emulation::default() }, None, say).map_err(|e| e.to_string())?;
     let step = |script: &str, variables: &[(&str, &str)], look: &dyn Fn()| {
         let step = sealed.step(script, &variables.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect::<Vec<_>>());
         sealed.run(step, STEP, &mut |_| {}, &|| {

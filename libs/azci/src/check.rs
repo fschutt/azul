@@ -1274,7 +1274,6 @@ impl Checker<'_> {
         let words = command.args.iter().map(|word| shell::unquote(word));
         let scripts: Vec<String> = words.filter(|word| word.ends_with(".py") && !word.contains('$')).map(|word| word.trim_start_matches("./").to_string()).collect();
         for file in scripts {
-            let Some(files) = &self.files else { return };
             // as a script of the shell, it is walked once for each step
             if !self.python_walked.insert((site.cell.clone(), site.step, file.clone())) {
                 continue;
@@ -1282,6 +1281,7 @@ impl Checker<'_> {
             if !self.keeps(site, file.len()) {
                 return;
             }
+            let Some(files) = &self.files else { return };
             let programs = match self.python.programs(files, &file) {
                 Programs::Known(programs) => programs,
                 Programs::TooMany => {
@@ -1513,7 +1513,7 @@ impl Checker<'_> {
                 Need::Runner,
                 &format!("runs-on {}", job.platform.label),
                 Verdict::Native,
-                "a Mac node that allows native steps".to_string(),
+                "a Mac node that allows native steps. Its box is weaker than the one on Linux: no limit of the processors, a sandbox instead of a container, and no `ps` and `nohup`. Without a user of its own only the sandbox keeps a job from your files and from the passwords in your other programs, and a program that it starts can go on running after the job. So it runs only after your yes for its repository".to_string(),
             ),
             Os::Windows => self.add(
                 &site,
@@ -2425,6 +2425,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let mut library: Option<apt_library::Library> = None;
     // what the workflows of a checkout without an azci.json name, read once
     let mut derived: BTreeMap<std::path::PathBuf, BTreeSet<(crate::azci_json::Who, String)>> = BTreeMap::new();
+    // what is wrong with the compiler of this Mac: asked at the first file that has a job for a Mac
+    let mut compiler: Option<Option<String>> = None;
     for file in &files {
         let (workflow, root) = read_for(file, event.as_ref(), at.as_ref(), options.called)?;
         let reach = match (&store, &root) {
@@ -2506,6 +2508,13 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         if let Some(lines) = kvm_block(&report, store.as_ref(), crate::plan::kvm_nodes) {
             document["kvm_nodes"] = json!(lines);
             text.push_str(&format!("\n{}\n", lines.join("\n")));
+        }
+        // a job for a Mac runs with the developer tools of this one
+        if cfg!(target_os = "macos") && workflow.jobs.iter().any(|job| job.platform.os == Os::Mac) {
+            if let Some(line) = compiler.get_or_insert_with(crate::mac_compiler::fault_here) {
+                document["mac_compiler"] = json!(line);
+                text.push_str(&format!("\nnote: {line}"));
+            }
         }
         text.extend(report.wasm_line().map(|line| format!("\n{line}")));
         match crate::rights::native_jobs_here() {
