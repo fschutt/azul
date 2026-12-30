@@ -1,8 +1,12 @@
-use azlin_orders::OsRng;
+use azlin_orders::{
+    frame,
+    send::{Door, Reached},
+    OsRng,
+};
 use azlin_root::{accounts::Still, SshdNo};
 
 use super::*;
-use crate::server_orders::server_orders_test::{own, with, Answer};
+use crate::server_orders::server_orders_test::{framed, own, with, Answer};
 
 const APP: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA azlin-workspace";
 const CLARA: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB clara@laptop";
@@ -80,6 +84,64 @@ fn take(items: &[Ref], answers: Vec<Answer>) -> Result<Taken, Off> {
     with(answers.into_iter().map(own).collect(), |owned, known| owned.take_from_accounts(known, APP, items, &mut OsRng))
 }
 
+fn let_in(answer: Answer) -> Outcome<()> {
+    with(vec![own(answer)], |owned, known| owned.let_key_in(known, CLARA, APP, &mut OsRng))
+}
+
+fn words_of(result: Outcome<()>) -> (String, String) {
+    let words = result.unwrap_err();
+    (words.key.clone(), words.get("names").unwrap_or_default().to_string())
+}
+
+#[test]
+fn a_new_key_counts_only_when_it_opens_what_the_old_one_does() {
+    assert_eq!(let_in(done(Done::LetIn { not: Vec::new() })), Ok(()));
+    let still = |name: &str| Still { login: login(name), file: "/x".into(), why: StillWhy::NotWritten };
+    assert_eq!(words_of(let_in(done(Done::LetIn { not: vec![still("deploy")] }))), ("azworkspace-orders-key-not-everywhere".to_string(), "deploy".to_string()));
+    assert_eq!(words_of(let_in(no(No::NotKept))).0, "azworkspace-access-shell-keep");
+    // the answer to another question
+    assert_eq!(words_of(let_in(done(Done::OwnConnection(By::Key(print(CLARA)))))).0, "azworkspace-orders-no-answer");
+    // no server is asked about what is no key
+    assert!(with(Vec::new(), |owned, known| owned.let_key_in(known, NO_KEY, APP, &mut OsRng)).is_err());
+}
+
+#[test]
+fn only_the_word_of_the_server_says_that_a_key_signs_in() {
+    let opened = |by: By| with(vec![own(done(Done::OwnConnection(by)))], |owned, known| owned.opened_by(known, CLARA, &mut OsRng));
+    assert_eq!(opened(By::Key(print(CLARA))), Ok(()));
+    for by in [By::Key(print(APP)), By::NoKey, By::NotKnown] {
+        assert_eq!(words_of(opened(by)).0, "azworkspace-ssh-key-test-failed");
+    }
+}
+
+#[test]
+fn a_key_opens_only_orders_after_the_yes_of_a_new_connection() {
+    let only = |answers| with(answers, |owned, known| owned.key_opens_only_orders(known, APP, &mut OsRng, &mut |_| {}));
+    let made = || own(done(Done::KeyOpens(Opens::OnlyOrders)));
+    assert_eq!(only(vec![made(), framed(Ended::Done(frame::Done::Kept))]), Ok(()));
+    let no_way_in = || (Door::Order, Reached::NotStarted(Words::new("azworkspace-ssh-refused")));
+    assert_eq!(words_of(only(std::iter::once(made()).chain((0..10).map(|_| no_way_in())).collect())).0, "azworkspace-lock-shut-out");
+    for (answer, words) in [
+        (no(No::NotAsRoot), "azworkspace-orders-key-not-root"),
+        (no(No::OtherOptions), "azworkspace-orders-key-options"),
+        // the answer to another question
+        (done(Done::KeyOpens(Opens::Shell)), "azworkspace-orders-no-answer"),
+    ] {
+        assert_eq!(words_of(only(vec![own(answer)])).0, words);
+    }
+    let shell = |opens| with(vec![own(done(Done::KeyOpens(opens)))], |owned, known| owned.key_opens_a_shell(known, APP, &mut OsRng));
+    assert_eq!(shell(Opens::Shell), Ok(()));
+    assert_eq!(words_of(shell(Opens::OnlyOrders)).0, "azworkspace-orders-no-answer");
+}
+
+#[test]
+fn an_old_key_that_stays_somewhere_is_said() {
+    let out = |still: Vec<Still>| with(vec![own(took(still, Read::NotKnown))], |owned, known| owned.take_key_out(known, CLARA, APP, &mut OsRng));
+    assert_eq!(out(Vec::new()), Ok(()));
+    let still = Still { login: login("deploy"), file: "/x".into(), why: StillWhy::CameBack };
+    assert_eq!(words_of(out(vec![still])), ("azworkspace-orders-key-stays".to_string(), "deploy".to_string()));
+}
+
 fn key(line: &str) -> Ref {
     Ref::new(RefKind::SshKey, print(line).as_str(), "")
 }
@@ -145,11 +207,12 @@ fn what_the_server_could_not_read_is_never_a_good_answer() {
 fn a_person_who_leaves_goes_with_the_key_and_the_account() {
     let items = [key(CLARA), everything("clara")];
     let crontab = Runs::Job("/var/spool/cron/crontabs/clara".into());
-    let answers = vec![done(Done::Accounts(all())), ended(&[], &[crontab]), took(vec![], Read::Known(vec![])), done(Done::Accounts(without_clara()))];
+    let ends = || ended(&[], &[crontab.clone()]);
+    let answers = vec![done(Done::Accounts(all())), ends(), took(vec![], Read::Known(vec![])), ends(), done(Done::Accounts(without_clara()))];
     let taken = take(&items, answers).unwrap();
     assert_eq!((taken.gone, taken.left, taken.open, taken.back), (items.to_vec(), vec![], None, vec![]));
-    let stopped = Names::Of(vec!["/var/spool/cron/crontabs/clara".into()]);
-    assert_eq!(taken.kept, [Aside::Account { name: "clara".into(), stopped }]);
+    let programs = Names::Of(vec!["/var/spool/cron/crontabs/clara".into()]);
+    assert_eq!(taken.kept, [Aside { account: "clara".into(), programs }]);
     // only the key: no account is ended
     let answers = vec![done(Done::Accounts(all())), took(vec![], Read::Known(vec![])), done(Done::Accounts(without_clara()))];
     let taken = take(&items[..1], answers).unwrap();
@@ -166,7 +229,7 @@ fn a_person_who_leaves_goes_with_the_key_and_the_account() {
 fn what_stays_keeps_the_step_open() {
     let items = [key(CLARA), everything("clara")];
     let after = |ending: Answer| {
-        let answers = vec![done(Done::Accounts(all())), ending, took(vec![], Read::Known(vec![])), done(Done::Accounts(without_clara()))];
+        let answers = vec![done(Done::Accounts(all())), ended(&[], &[]), took(vec![], Read::Known(vec![])), ending, done(Done::Accounts(without_clara()))];
         let taken = take(&items, answers).unwrap();
         assert_eq!((&taken.gone[..], &taken.left[..]), (&items[..1], &[][..]), "the account does not count as ended");
         taken
@@ -176,9 +239,23 @@ fn what_stays_keeps_the_step_open() {
     assert_eq!(taken.kept, []);
     let taken = after(done(Done::Ended { stays: Read::NotKnown, stopped: Read::NotKnown }));
     assert_eq!(open(&taken), ("azworkspace-access-open-remains-unread", Some("clara")));
-    assert_eq!(taken.kept, [Aside::Account { name: "clara".into(), stopped: Names::NotKnown }]);
+    assert_eq!(taken.kept, [Aside { account: "clara".into(), programs: Names::NotKnown }]);
     assert_eq!(open(&after(no(No::Runs))), ("azworkspace-access-open-remains-unread", Some("clara")));
     assert_eq!(open(&after(no(No::NotRecorded))), ("azworkspace-access-open-remains", Some("clara")));
+}
+
+/// Her editor connected again between the two orders and started a program. Until the key was gone it could.
+#[test]
+fn a_program_that_starts_before_the_key_is_gone_is_ended_too() {
+    let items = [key(CLARA), everything("clara")];
+    let site = || ended(&[], &[Runs::Unit("site.service".into())]);
+    let after = |second: Answer| take(&items, vec![done(Done::Accounts(all())), site(), took(vec![], Read::Known(vec![])), second, done(Done::Accounts(without_clara()))]).unwrap();
+    let taken = after(ended(&[Runs::Program("node".into())], &[Runs::Unit("site.service".into())]));
+    assert_eq!((&taken.gone[..], open(&taken)), (&items[..1], ("azworkspace-access-open-remains", Some("clara: node"))));
+    // the server could not look a second time: what it stopped at first can still be brought back
+    let kept = [Aside { account: "clara".into(), programs: Names::Of(vec!["site.service".into()]) }];
+    assert_eq!(taken.kept, kept);
+    assert_eq!(after(no(No::Runs)).kept, kept);
 }
 
 #[test]

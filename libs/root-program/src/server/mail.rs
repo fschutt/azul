@@ -11,14 +11,21 @@
 //! ```
 
 mod administrator;
+mod deliveries;
 #[cfg(test)]
 mod fake;
+mod hand_in;
 mod link;
 #[cfg(test)]
 mod live_test;
 mod lock;
 mod password;
+pub mod program;
+mod relays;
+mod reports;
 mod sending;
+mod trial;
+mod uploads;
 mod ways;
 
 use std::{
@@ -29,16 +36,17 @@ use std::{
 
 use azlin_known::Read;
 use azlin_orders::{
-    server::{account, Account, Carried, Content, Place, Right},
-    Left, Rng, SecretText,
+    server::{account, Account, Carried, Content, FileOf, Place, Right},
+    Does, Left, Rng, SecretText,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-pub use self::link::Posted;
-use self::link::{administration, ask_the_kernel, Link};
+pub use self::{hand_in::HandedIn, link::Posted};
+pub(super) use self::{deliveries::deliveries, reports::reports};
+use self::link::{administration, ask_the_kernel, Link, PATIENCE};
 use super::system::System;
 use crate::mail::{Address, Done, DriveCopy, NewPassword, No, Order, Password};
 
@@ -63,6 +71,11 @@ pub trait MailServer {
     /// Sends one request to its administration, signed in with `login` (`Basic ...`). `user` is the account that has to be at the other end.
     fn post(&self, user: u32, login: &str, body: &[u8]) -> Posted;
 
+    /// Gives it a message for one of its mailboxes, as another mail server does.
+    fn hand_in(&self, _user: u32, _to: &Address, _message: &str) -> HandedIn {
+        HandedIn::No(No::NotUp)
+    }
+
     /// A moment until it is asked again, while it starts.
     fn wait(&self) {
         std::thread::sleep(Duration::from_secs(1));
@@ -77,7 +90,11 @@ pub struct Real {
 
 impl MailServer for Real {
     fn post(&self, user: u32, login: &str, body: &[u8]) -> Posted {
-        Link { to: administration(), user, other_end: &ask_the_kernel(&self.proc) }.post("/jmap", login, body)
+        Link { to: administration(), user, other_end: &ask_the_kernel(&self.proc), patience: PATIENCE }.post("/jmap", login, body)
+    }
+
+    fn hand_in(&self, user: u32, to: &Address, message: &str) -> HandedIn {
+        hand_in::hand_in(&Link { to: hand_in::door(), user, other_end: &ask_the_kernel(&self.proc), patience: PATIENCE }, to, message)
     }
 }
 
@@ -251,8 +268,8 @@ fn basic(user: &str, password: &str) -> Zeroizing<String> {
     login
 }
 
-/// The sign-in of the administrator.
-fn login(place: &Place) -> Result<Zeroizing<String>, No> {
+/// The name and the password of the administrator.
+fn administrator(place: &Place) -> Result<(String, SecretText), No> {
     let file = match place.read(Path::new(ADMINISTRATOR), ADMINISTRATOR_MOST) {
         Read::Known(file) => file,
         Read::NotThere => return Err(No::NotThere),
@@ -270,12 +287,13 @@ fn login(place: &Place) -> Result<Zeroizing<String>, No> {
             _ => Err(No::Administrator),
         }
     };
-    Ok(basic(value("STALWART_USER=")?, value("STALWART_PASSWORD=")?))
+    Ok((value("STALWART_USER=")?.to_string(), SecretText::new(value("STALWART_PASSWORD=")?.to_string())))
 }
 
 impl<'a> Administered<'a> {
     fn new(server: &'a dyn MailServer, place: &Place) -> Result<Administered<'a>, No> {
-        let login = login(place)?;
+        let (name, password) = administrator(place)?;
+        let login = basic(&name, password.expose());
         match account(place, MAIL_USER) {
             Read::Known(Account { user, .. }) => Ok(Administered { server, user, login }),
             Read::NotThere => Err(No::NotThere),
@@ -297,18 +315,17 @@ impl<'a> Administered<'a> {
     }
 
     /// Makes or changes one object with a call like `x:Account/set`. `name` is its name in the request.
-    fn set(&self, call: &'static str, name: &str, what: impl Serialize) -> Changed {
-        let body = match body(ADMINISTRATION, [(call, what, "s")]) {
-            Ok(body) => body,
-            Err(no) => return Changed::No(no),
-        };
+    fn set(&self, call: &str, name: &str, what: impl Serialize) -> Changed {
+        self.send(call, what).map_or_else(|not| not, |changes| changes.of(name))
+    }
+
+    /// What the mail server says about a change. Without an answer nobody knows whether it was made.
+    fn send(&self, call: &str, what: impl Serialize) -> Result<Changes, Changed> {
+        let body = body(ADMINISTRATION, [(call, what, "s")]).map_err(Changed::No)?;
         match self.server.post(self.user, &self.login, &body) {
-            Posted::Answer(answer) => match Answers::read(&answer).and_then(|mut answers| answers.take::<Changes>(call, "s")) {
-                Ok(changes) => changes.of(name),
-                Err(_) => Changed::NotKnown,
-            },
-            Posted::No(no) => Changed::No(no),
-            Posted::NotKnown => Changed::NotKnown,
+            Posted::Answer(answer) => Answers::read(&answer).and_then(|mut answers| answers.take(call, "s")).map_err(|_| Changed::NotKnown),
+            Posted::No(no) => Err(Changed::No(no)),
+            Posted::NotKnown => Err(Changed::NotKnown),
         }
     }
 
@@ -339,6 +356,17 @@ impl<'a> Administered<'a> {
     }
 }
 
+/// How many messages wait until they can leave the mail server.
+pub(super) fn waiting(server: &dyn MailServer, place: &Place) -> Result<u64, No> {
+    #[derive(Deserialize)]
+    struct Count {
+        total: u64,
+    }
+    // `limit`: only the count is wanted, and not the ids
+    let mut answers = Administered::new(server, place)?.ask(&json!([["x:QueuedMessage/query", { "calculateTotal": true, "limit": 1 }, "q"]]))?;
+    answers.take::<Count>("x:QueuedMessage/query", "q").map(|found| found.total)
+}
+
 fn random<const N: usize>(rng: &mut dyn Rng) -> Result<Zeroizing<[u8; N]>, No> {
     let mut random = Zeroizing::new([0_u8; N]);
     rng.fill(&mut *random).map_err(|_| No::NoRandom)?;
@@ -357,7 +385,7 @@ fn made(rng: &mut dyn Rng) -> Result<SecretText, No> {
 }
 
 /// The file in which the program that copies the mail into the drive finds the password.
-fn copy_file(address: &Address) -> PathBuf {
+pub(super) fn copy_file(address: &Address) -> PathBuf {
     Path::new(SECRETS).join(format!("{address}.secret"))
 }
 
@@ -440,12 +468,33 @@ pub fn rights(order: &Order) -> &'static [Right] {
         | Order::ListMailboxes { .. }
         | Order::ListServer
         | Order::EndWays { .. }
-        | Order::NewAdministrator => &[Right::Files],
+        | Order::NewAdministrator
+        | Order::SetRelays { .. }
+        | Order::SetUploads { .. }
+        | Order::TryMailbox { .. } => &[Right::Files],
+        Order::Program(order) => program::rights(order),
     }
 }
 
-/// Carries the order out.
-pub fn carry_out(order: Order, server: &dyn MailServer, system: &dyn System, place: &Place, rng: &mut dyn Rng) -> Carried<Done, No> {
+/// The machine that an order is about, with the mail server on it.
+#[derive(Clone, Copy)]
+pub struct Here<'a> {
+    pub server: &'a dyn MailServer,
+    pub system: &'a dyn System,
+    pub place: &'a Place,
+    /// `/proc`
+    pub proc: &'a Path,
+}
+
+/// Carries the order out. `file` is the one that came with it.
+pub fn carry_out(order: Order, here: Here<'_>, file: &FileOf, rng: &mut dyn Rng) -> Carried<Done, No> {
+    let Here { server, system, place, proc: _ } = here;
+    if order.does() == Does::Changes {
+        // the new version may go again with everything that is made in it now
+        if let Err(no) = program::upgrade::may_change(place) {
+            return Carried::No(No::Program(no));
+        }
+    }
     match order {
         Order::AddMailbox { address, password } => add_mailbox(server, place, &address, password, rng),
         Order::NewPassword { address, others } => password::renew(server, place, &address, others, rng),
@@ -454,6 +503,10 @@ pub fn carry_out(order: Order, server: &dyn MailServer, system: &dyn System, pla
         Order::ListServer => listed(Administered::new(server, place).and_then(|mail| mail.whole_server()).map(Done::WholeServer)),
         Order::EndWays { ways } => ways::end(server, place, &ways),
         Order::NewAdministrator => administrator::renew(server, system, place, rng),
+        Order::SetRelays { relays } => relays::set(server, place, &relays, rng),
+        Order::SetUploads { uploads } => uploads::set(server, system, place, uploads),
+        Order::TryMailbox { address, password } => trial::try_mailbox(server, place, &address, &password, rng),
+        Order::Program(order) => program::carry_out(order, here, file, rng),
     }
 }
 

@@ -24,8 +24,8 @@ fn a_name_reads_only_the_way_it_is_written() {
 /// The hash of a text, computed by another program: nobody may change the label or the hash without every map before being refused.
 #[test]
 fn the_hash_of_a_text_is_the_golden_one() {
-    let text = include_str!("../golden/map-1.json").trim_end();
-    let want = include_str!("../golden/map-1.sha384").trim_end();
+    let text = include_str!("../golden/map-2.json").trim_end();
+    let want = include_str!("../golden/map-2.sha384").trim_end();
     assert_eq!(MapHash::of(text).to_string(), want);
     assert_ne!(MapHash::of(""), MapHash::NONE);
 }

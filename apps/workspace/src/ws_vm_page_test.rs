@@ -200,6 +200,7 @@ fn a_server_that_refuses_is_asked_for_its_password_and_one_that_lets_the_app_in_
     assert_eq!((page.step, page.steps.len()), (4, 5));
     assert!(matches!(page.main, Main::Go { press: Press::Act(on), .. } if *on == act(VmAct::Install)));
     push(&mut m.ws, act(VmAct::Install));
+    crate::ws_orders::ws_orders_test::locked(&mut m.ws, &id);
     assert!(has_id(&drawn(&m), "workspace-program-done"));
     assert!(matches!(flow_page(&m, &app()).main, Main::Go { press: Press::Act(on), .. } if *on == act(VmAct::Done)));
 }

@@ -129,8 +129,8 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "the list of the first servers that a program asks, made from a map and signed by the same map key",
     ),
     proposed(
-        "azlin-root-vouch-v1",
-        "the root key says which map key has a generation, and from when",
+        "azlin-root-vouch-v2",
+        "the root key says which map key has a generation in which cluster, what it may sign, from when, and which older ones end",
     ),
     proposed(
         "azlin-map-settle-v1",

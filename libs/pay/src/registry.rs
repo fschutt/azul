@@ -741,6 +741,8 @@ impl ProviderSpec {
 
 /// Every provider this build knows (the fakes with the feature `fake-providers`).
 pub fn providers() -> impl Iterator<Item = &'static ProviderSpec> {
+    #[cfg(feature = "fake-providers")]
+    azlin_build_marker::weakened!("fake-providers", "it-shows-the-pages-of-sandboxes-that-move-no-money");
     PROVIDERS.iter().chain(FAKE_PROVIDERS.iter())
 }
 

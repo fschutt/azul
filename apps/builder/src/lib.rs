@@ -43,6 +43,8 @@ extern "C" fn layout(_: RefAny, _: LayoutCallbackInfo) -> Dom {
 
 /// A scripted run (`AZ_E2E`, `AZ_E2E_TEST`) of a TEST build has no debug server to open.
 fn scripted() -> bool {
+    #[cfg(feature = "test-hooks")]
+    azlin_build_marker::weakened!("test-hooks", "variables-of-a-test-run-choose-what-it-shows");
     scripted_in(cfg!(feature = "test-hooks"), &|name| {
         std::env::var_os(name).is_some()
     })

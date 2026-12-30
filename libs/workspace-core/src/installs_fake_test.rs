@@ -28,17 +28,17 @@ fn the_four_steps_come_in_order_and_the_first_install_changes_something() {
     let installed = result.expect("installed");
     assert!(installed.changed);
     assert_eq!(installed.version, "azproxy 0.1.0 (sample)");
-    assert_eq!(installed.answers_on, Some(443));
+    assert_eq!(installed.reached_by, ReachedBy::Browsers { https: 443 });
     assert_eq!(installed.next.as_deref(), Some("azproxy status --proxy proxy-1"));
     let (_, again) = run(&fake, &plan);
     assert!(!again.expect("installed again").changed, "everything was as wanted");
 }
 
 #[test]
-fn a_runner_has_no_port_and_the_next_thing_is_a_run() {
+fn a_runner_is_reached_by_the_other_machines_and_the_next_thing_is_a_run() {
     let fake = FakeInstall::new();
     let installed = run(&fake, &plan_for(Program::Azci)).1.expect("installed");
-    assert_eq!((installed.answers_on, installed.version.as_str()), (None, "azci 0.1.0 (sample)"));
+    assert_eq!((installed.reached_by, installed.version.as_str()), (ReachedBy::Machines { port: 7477 }, "azci 0.1.0 (sample)"));
     assert!(installed.next.is_some_and(|n| n.starts_with("azci ")));
 }
 

@@ -56,6 +56,15 @@ fn labels_of(key: &Key) -> BTreeMap<String, String> {
 /// gets the whole history of the server (in pages: a dump that ends at the cap says so).
 #[must_use]
 pub fn dump(store: &Store, since: Time, now: Time) -> Dump {
+    page(store, since, now, usize::MAX)
+}
+
+/// As [`dump`], and the lines of it are at most `bytes` long together.
+///
+/// The next page starts after the newest time of this one. So a page ends between two moments and never within one: the rest of the numbers of that
+/// minute would be in no page. A moment that is longer than the cap alone comes whole.
+#[must_use]
+pub fn page(store: &Store, since: Time, now: Time, bytes: usize) -> Dump {
     let mut rows: Vec<(Time, String)> = Vec::new();
     for (key, series) in store.iter() {
         let first_raw = series.raw.first().map_or(Time::MAX, |p| p.t);
@@ -79,8 +88,20 @@ pub fn dump(store: &Store, since: Time, now: Time) -> Dump {
         }
     }
     rows.sort_by_key(|(t, _)| *t);
-    let truncated = rows.len() > store.limits.dump_lines;
-    rows.truncate(store.limits.dump_lines);
+    let mut left = bytes;
+    let mut end = 0;
+    while end < rows.len().min(store.limits.dump_lines) && rows[end].1.len() < left {
+        left -= rows[end].1.len() + 1; // and the end of the line
+        end += 1;
+    }
+    let truncated = end < rows.len();
+    if truncated {
+        let cut = rows[end].0;
+        let whole = rows.partition_point(|(t, _)| *t < cut);
+        end = if whole > 0 { whole } else { rows.partition_point(|(t, _)| *t <= cut) };
+    }
+    let truncated = truncated && end < rows.len();
+    rows.truncate(end);
     let mut text = format!("AZ-MONITOR=1\nAZ-NOW={now}\n");
     for (_, line) in &rows {
         text.push_str(line);
