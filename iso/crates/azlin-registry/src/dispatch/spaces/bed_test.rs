@@ -371,7 +371,8 @@ pub fn change(entry: SpaceEntry, keys: Vec<WrappedKey>) -> SpaceChange {
     }
 }
 
-fn checks<'a>(teams: &'a RecentTeams, spaces: &'a dyn SpaceStates) -> Checks<'a> {
+/// What a server hands in with every order, with these teams and lists in its memory.
+pub fn checks<'a>(teams: &'a RecentTeams, spaces: &'a dyn SpaceStates) -> Checks<'a> {
     Checks {
         signatures: &Sets,
         teams,
