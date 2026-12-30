@@ -29,7 +29,8 @@ fn what_the_server_says_is_the_key_or_the_repository() {
     let said = format!("AZ-MAIN=main\nAZ-COMMIT={commit}\nAZ-WORKFLOWS=2\nAZ-FILE\n{{\"version\": 1, \"network\": {{\"jobs\": {{\"ci.yml\": {{\"build\": [\"crates.io\"]}}}}}}}}\n");
     let Fetched::Here(found) = fetched(&shop(), &said, first).unwrap() else { panic!("a key") };
     assert_eq!((found.workflows, found.proposal.main.as_str(), found.proposal.commit(), found.proposal.new.len()), (2, "main", commit, 1));
-    for wrong in ["", "AZ-MAIN=main\nAZ-WORKFLOWS=1\n", "AZ-COMMIT=none\n"] {
+    let (no_count, no_number) = (format!("AZ-MAIN=main\nAZ-COMMIT={commit}\n"), format!("AZ-MAIN=main\nAZ-COMMIT={commit}\nAZ-WORKFLOWS=many\n"));
+    for wrong in ["", "AZ-MAIN=main\nAZ-WORKFLOWS=1\n", "AZ-COMMIT=none\n", &no_count, &no_number] {
         assert!(fetched(&shop(), wrong, first).is_err(), "{wrong}");
     }
 }
@@ -101,6 +102,23 @@ fn a_public_repository_is_cloned_and_one_that_is_not_says_the_key_of_the_server(
     let Fetched::Here(found) = fetched(&shop(), &said, first).unwrap() else { panic!("a key") };
     assert_eq!((code, found.workflows, found.proposal.main.as_str(), found.proposal.commit()), (0, 2, "main", COMMIT_THERE));
     assert!(server.home().join("repos/github.com-acme-shop/.git").is_dir());
+}
+
+/// A repository without workflows is one thing, and a list that git could not read is another.
+#[cfg(unix)]
+#[test]
+fn no_workflows_and_no_answer_about_them_are_two_things() {
+    let server = Server::new("ci-server-workflows");
+    fs::write(server.home().join("public"), "").unwrap();
+    let git = |list: &str| format!("#!/bin/sh\ncase \"$1\" in clone) mkdir -p \"$5/.git\";; symbolic-ref) echo origin/main;; rev-parse) echo {COMMIT_THERE};; ls-tree) {list};; cat-file) exit 1;; esac\n");
+    server.program("bin/git", &git(":"));
+    let (code, said) = server.starts(FETCH, &fetch_input(&shop()));
+    let Fetched::Here(found) = fetched(&shop(), &said, first).unwrap() else { panic!("a key") };
+    assert_eq!((code, found.workflows), (0, 0));
+    server.program("bin/git", &git("echo 'fatal: not a tree object' >&2; exit 128"));
+    let (code, said) = server.starts(FETCH, &fetch_input(&shop()));
+    assert_eq!(code, 128, "{said}");
+    assert!(!said.contains("AZ-WORKFLOWS") && said.ends_with("\nAZ-WHY\nfatal: not a tree object\n"), "{said}");
 }
 
 #[cfg(unix)]

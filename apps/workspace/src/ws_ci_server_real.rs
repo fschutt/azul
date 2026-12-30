@@ -76,7 +76,9 @@ static FETCH: Command = Command::fixed(concat!(
     r#"cd "$dir"; git fetch --quiet origin; git remote set-head origin --auto >/dev/null; "#,
     r#"main=$(git symbolic-ref --short refs/remotes/origin/HEAD); main=${main#origin/}; git checkout --quiet --force -B "$main" "origin/$main"; "#,
     r#"echo "AZ-MAIN=$main"; echo "AZ-COMMIT=$(git rev-parse "origin/$main")"; "#,
-    r#"echo "AZ-WORKFLOWS=$(git ls-tree --name-only "origin/$main" .github/workflows/ | grep -cE "[.]ya?ml\$" || :)"; "#,
+    // a folder that is not there is an empty list, and git ends well. When git cannot read the commit, the whole command ends here
+    r#"files=$(git ls-tree --name-only "origin/$main" .github/workflows/); "#,
+    r#"count=$(printf "%s\n" "$files" | awk "/[.]ya?ml\$/ { count++ } END { print count + 0 }"); echo "AZ-WORKFLOWS=$count"; "#,
     r#"if git cat-file -e "origin/${main}:azci.json" 2>/dev/null; then echo AZ-FILE; git show "origin/${main}:azci.json"; fi"#,
 ));
 
@@ -118,7 +120,7 @@ fn fetched(repository: &Repository, said: &str, propose: Propose) -> Result<Fetc
         return Ok(Fetched::NeedsKey(line.chars().take(400).collect()));
     }
     let (Some(main), Some(commit)) = (value(MAIN), value(COMMIT)) else { return Err(failed("the server did not name the main branch")) };
-    let workflows = value(WORKFLOWS).and_then(|count| count.parse().ok()).unwrap_or(0);
+    let Some(workflows) = value(WORKFLOWS).and_then(|count| count.parse().ok()) else { return Err(failed("the server did not say how many workflows there are")) };
     let proposal = propose(repository.name(), main, commit, file).map_err(failed)?;
     Ok(Fetched::Here(Box::new(Found { repository: repository.clone(), workflows, proposal })))
 }
