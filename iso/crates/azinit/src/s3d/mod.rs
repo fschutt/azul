@@ -82,9 +82,9 @@ use self::meta::registry::{look, upkeep};
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
 use crate::contract::exit::Fault;
+use crate::contract::started::{Handed, LineName, Started, StoreSettings};
 #[cfg(feature = "local")]
 use crate::contract::started::{Settings, ToInit};
-use crate::contract::started::{Handed, LineName, Started, StoreSettings};
 use crate::util::now;
 use crate::util::serve;
 
@@ -2243,11 +2243,7 @@ fn native_door(
         }
     };
     tokio::spawn(verbs.clone().clear_away());
-    Ok(Some(NativeDoor {
-        front,
-        verbs,
-        feed,
-    }))
+    Ok(Some(NativeDoor { front, verbs, feed }))
 }
 
 /// How long a node that shuts down waits for the requests it is answering.
@@ -2588,6 +2584,9 @@ async fn start_beside(
     let mirror_log = meta_paths.mirror.as_ref().map(|m| m.join("raft.db"));
     status::start_step("opening the Raft log");
     let log = meta::LogStore::open_mirrored(&meta_dir.join("raft.db"), mirror_log.as_deref())?;
+    // a storage that comes back from its off-site copy: the database that was prepared takes the place
+    // of the empty one, before anybody opens it or asks how far the log is
+    restore::begin::begin(&meta_dir, meta_paths.mirror.as_deref(), cfg.node_id, &log).await?;
     // an unread purge point is not "never purged": a meta.db behind it would be kept, and an
     // empty start called a restore from the log with the purged entries gone
     let purged = purge_point(log.purged_index())?;

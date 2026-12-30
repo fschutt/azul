@@ -1992,7 +1992,7 @@ async fn keep_running(node: std::sync::Weak<RaftNode>, first: Duration) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// K6: a proposal handed to the log that got no answer, or whose core stopped meanwhile, may
@@ -2044,7 +2044,7 @@ mod tests {
         })
     }
 
-    pub(super) fn test_net() -> network::Factory {
+    pub(in crate::s3d) fn test_net() -> network::Factory {
         let control = crate::s3d::control::Control::new(
             1,
             None,
