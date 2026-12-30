@@ -34,7 +34,7 @@ const MOST_ENTRIES: usize = 17;
 /// After so many entries that cannot be read, the question ends: the database is most likely gone, and each try can take a minute.
 const MOST_FAILED: usize = 3;
 /// More holes that one list has in one round are one alert.
-const ONE_BY_ONE: usize = 5;
+pub(crate) const ONE_BY_ONE: usize = 5;
 /// The lists that are read whole in one round: the ones of GitHub, the one of Node and our own releases.
 const LISTS: usize = MOST_LISTS + 2;
 static DATABASE: &str = "https://api.osv.dev/v1/";
