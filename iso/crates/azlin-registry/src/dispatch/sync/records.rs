@@ -32,7 +32,6 @@ use super::refused::{BadRecord, NoSync, NotHis};
 use super::step::{Step, Stop, OTHER_ROW};
 use super::{Appended, LogAppend};
 use crate::error::{ApplyError, Invariant, StoreError};
-use crate::events::{Audience, DerivedEvent, EventKind, EventSubject};
 use crate::store::{Change, PageLimit, RegistryRead};
 use crate::sync_rows::{
     pack_object, AccountLogs, LogEndRow, PackedEnd, PackedRow, PackedRows, RecordRow, SameHash,
@@ -357,13 +356,6 @@ pub(super) fn write<V: RegistryRead>(
             gone: end.and_then(|end| end.gone),
         },
     ));
-    step.tells(DerivedEvent {
-        kind: EventKind::LogAppended,
-        account: step.account.account,
-        subject: EventSubject::Space(space),
-        audience: Audience::AllDevicesOfAccount,
-        index: step.ctx.index,
-    });
     Ok(Appended {
         again: Again::Now,
         place,
