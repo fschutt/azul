@@ -1524,6 +1524,8 @@ mod a_paragraph_hyphenates_again_when_its_language_changes;
 mod an_anonymous_block_around_other_words_is_laid_out_anew;
 #[path = "a_row_of_words_that_gets_a_block_becomes_a_stack.rs"]
 mod a_row_of_words_that_gets_a_block_becomes_a_stack;
+#[path = "the_words_beside_a_check_box_stay_when_the_page_above_them_changes.rs"]
+mod the_words_beside_a_check_box_stay_when_the_page_above_them_changes;
 #[path = "an_svg_with_absurd_geometry_renders_in_bounded_time.rs"]
 mod an_svg_with_absurd_geometry_renders_in_bounded_time;
 #[path = "an_arabic_letter_keeps_its_dots_and_marks.rs"]
