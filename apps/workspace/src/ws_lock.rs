@@ -144,7 +144,7 @@ impl crate::ws::Drafts {
             &mut self.mail.ovh_consumer,
             &mut self.mail.relay_secret,
             &mut self.buy.key,
-            &mut self.drive.upload_secret.0,
+            &mut self.drive.line.0,
         ] {
             secrets_flow::wipe(secret);
         }
@@ -185,6 +185,8 @@ impl Ws {
         self.field = Field::None;
         self.readable = Field::None;
         self.drafts.forget_secrets();
+        // the key of a pasted line, which waits for the server
+        self.drive_ui.held = None;
         self.connect_ui.forget_keys();
         self.zone_ui.forget_keys();
         // the pasted key went, and whoever comes back may have another one in the keychain
@@ -244,7 +246,9 @@ impl Ws {
         if self.at_work.is_some() {
             self.work_ends();
             if self.login.shown() {
-                self.connect_ui.forget_keys();
+                // the key of a pasted line, which waits for the server
+        self.drive_ui.held = None;
+        self.connect_ui.forget_keys();
             }
         }
     }

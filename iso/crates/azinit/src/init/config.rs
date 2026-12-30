@@ -666,9 +666,12 @@ pub(crate) fn answer_in(
     n
 }
 
-/// This machine: the booted ESP held read-write, the other volumes mounted on the side.
+/// This machine: the booted ESP held read-write, the other volumes mounted on the side. Whoever
+/// writes node.toml starts with `Machine::default()` and uses it through [`ChangeSite`]: `targets`
+/// makes the files ready, `keep_copy` gives init's own copy its rights, `release` lets go of what
+/// was mounted and is called however the writing ended.
 #[derive(Default)]
-struct Machine {
+pub(crate) struct Machine {
     hold: Option<super::upgrade::EspHold<'static>>,
     side: Vec<Side>,
 }
