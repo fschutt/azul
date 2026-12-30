@@ -61,7 +61,7 @@ use crate::{
     initlog, initwarn,
     util::{
         logrec::Source,
-        safe_fs,
+        present, safe_fs,
         sys_raw::{self, RunAs},
     },
 };
@@ -482,7 +482,9 @@ impl Office {
         }
         self.guests.retain(|guest| !guest.is_gone());
 
-        if self.set_up_since.is_none() && orders::is_set_up(Path::new(FOLDER)).exists() {
+        if self.set_up_since.is_none()
+            && present::present(&orders::is_set_up(Path::new(FOLDER))).unwrap_or(false)
+        {
             self.set_up_since = Some(Instant::now());
         }
         if let Some(since) = self.set_up_since {
