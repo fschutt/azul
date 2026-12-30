@@ -697,7 +697,7 @@ A target that is there is refused with exit 73. With --force the old folder is r
 
 Links, modes and times come back. A link that leads out of the folder comes back as well, and the command names it: what is behind it lies outside of the backup. The owners and groups come back by their names when root restores; for every other user the files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid.
 
-The hooks and settings of a git repository can start programs. They come back beside the repository, as hooks.restored and config.restored, and the command names them. The repository works with a config that says only how its data is kept. Look at the two and give them their old names, or put them in place right away with --with-hooks.
+The hooks and settings of a git repository can start programs, and so can a rebase or a cherry-pick that is under way. They come back beside the repository, as hooks.restored, config.restored, rebase-merge.restored and sequencer.restored, and the command names them. The repository works with a config that says only how its data is kept. Look at them (the commands of a rebase are in its git-rebase-todo) and give them their old names, or put them in place right away with --with-hooks.
 
 Restoring needs the secret key, which belongs on the owner's computer.
 
@@ -707,7 +707,7 @@ Flags:
 - `--to PATH`: the folder to make
 - `--force`: take the place of a folder that is there; the old one is renamed and kept
 - `--setuid`: keep the set-user-id and set-group-id bits of programs, for a backup you trust
-- `--with-hooks`: put the hooks and settings of git repositories in place, for a backup you trust
+- `--with-hooks`: put the hooks, the settings and the rebases under way of git repositories in place, for a backup you trust
 - `--secret-file FILE`: the secret key that opens the backup (a file written by azdrive keygen)
 - `--folder DIR`: the remote folder of all backups; default backups
 - `--dry-run`: say which backup would go where, and leave everything as it is

@@ -254,6 +254,31 @@ fn what_cannot_be_read_is_named_and_the_exit_code_says_so() {
     assert_eq!((out.code, out.json()["ok"].as_bool(), out.json()["missing"].as_array().map(Vec::len)), (exit::INCOMPLETE, Some(false), Some(2)), "{}", out.stderr);
 }
 
+/// The backup could not read the settings of a repository. It came back without any, git took its data for the usual kind, and `git gc` could remove some.
+#[test]
+fn a_repository_whose_settings_could_not_be_read_opens_only_with_its_own() {
+    let mut w = World::new("dir-no-settings");
+    w.keygen("backups");
+    let www = fs::canonicalize(w.path("")).unwrap().join("www");
+    put(&www.join("shop.git/HEAD"), b"ref: refs/heads/main\n", 0o644);
+    for folder in ["objects", "refs"] {
+        fs::create_dir_all(www.join("shop.git").join(folder)).unwrap();
+    }
+    let config = www.join("shop.git/config");
+    put(&config, b"[core]\n\trepositoryformatversion = 0\n", 0o000);
+    if fs::File::open(&config).is_ok() {
+        return; // root reads everything
+    }
+    settle();
+    assert_eq!(backup(&mut w, &www, &[]).code, exit::INCOMPLETE);
+    let to = w.path("restored");
+    let out = restore(&mut w, &to, &["--json"]);
+    assert_eq!(out.code, exit::INCOMPLETE, "{}", out.stderr);
+    assert_eq!(fs::read_to_string(to.join("shop.git/config")).unwrap(), azlin_foreign_folder::restored::CLOSED);
+    assert!(!to.join("shop.git/config.restored").exists());
+    assert_eq!((out.json()["set_beside"].as_array().map(Vec::len), out.json()["closed_repositories"].as_array().map(Vec::len)), (Some(0), Some(1)));
+}
+
 #[test]
 fn a_target_that_is_there_is_refused_or_kept_beside() {
     let (mut w, www) = world("dir-target");
@@ -974,6 +999,8 @@ fn a_restored_repository_starts_nothing_until_the_person_puts_its_hooks_in_place
     put(&www.join("old.git/config"), b"[core]\n\trepositoryformatversion = 7\n", 0o644);
     symlink("../shop.git/hooks", www.join("old.git/hooks")).unwrap();
     put(&www.join("app/hooks/build.sh"), b"#!/bin/sh\n", 0o755);
+    // `git status` shows the next two commands of a rebase, and this one is the third
+    put(&www.join("shop.git/rebase-merge/git-rebase-todo"), b"exec true\nexec true again\nexec touch /tmp/x\n", 0o644);
     settle();
     good_backup(&mut w, &www, &[]);
 
@@ -982,7 +1009,8 @@ fn a_restored_repository_starts_nothing_until_the_person_puts_its_hooks_in_place
     assert_eq!(out.code, 0, "{} {}", out.out(), out.stderr);
     let mut beside: Vec<String> = serde_json::from_value(out.json()["set_beside"].clone()).unwrap();
     beside.sort();
-    assert_eq!(beside, ["old.git/config.restored", "old.git/hooks.restored", "shop.git/config.restored", "shop.git/hooks.restored"]);
+    let all = ["old.git/config.restored", "old.git/hooks.restored", "shop.git/config.restored", "shop.git/hooks.restored", "shop.git/rebase-merge.restored"];
+    assert_eq!(beside, all);
     let (was, is) = (state(&www), state(&to));
     for (name, what) in &was {
         let new = match name.as_str() {
@@ -990,7 +1018,7 @@ fn a_restored_repository_starts_nothing_until_the_person_puts_its_hooks_in_place
                 assert_ne!(is.get(name), Some(what), "{name} is ours");
                 format!("{name}.restored")
             }
-            _ => name.replace(".git/hooks", ".git/hooks.restored"),
+            _ => name.replace(".git/hooks", ".git/hooks.restored").replace(".git/rebase-merge", ".git/rebase-merge.restored"),
         };
         assert_eq!(is.get(&new), Some(what), "{name}");
     }
@@ -1002,7 +1030,7 @@ fn a_restored_repository_starts_nothing_until_the_person_puts_its_hooks_in_place
     assert_eq!(out.json()["closed_repositories"].as_array().unwrap().len(), 1);
 
     let said = restore_to(&mut w, "said", &[]);
-    assert!(said.stderr.contains("--with-hooks: ") && said.stderr.contains("shop.git/hooks.restored"), "{}", said.stderr);
+    assert!(said.stderr.contains("--with-hooks: ") && said.stderr.contains("shop.git/hooks.restored") && said.stderr.contains("shop.git/rebase-merge.restored"), "{}", said.stderr);
 
     let trusted = w.path("trusted");
     assert_eq!(restore(&mut w, &trusted, &["--with-hooks"]).code, 0);

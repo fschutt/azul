@@ -184,7 +184,8 @@ impl Beside {
 }
 
 /// A path to the open folder `dir` that goes on leading to it when the folder is renamed: the handle on Linux, the numbers of the disk and of the
-/// folder on a Mac. A disk that has no such path there, a USB stick with FAT for example, has no owners of folders either.
+/// folder on a Mac. Some disks have no such path there, a USB stick with FAT or a network share for example. The folder is then reached by its name. On a
+/// share, another user who can write to the folder above it can swap it meanwhile; `in_place` finds that at the end, before the folder gets its final name.
 #[cfg(unix)]
 fn path_without_name(dir: &File, meta: &fs::Metadata) -> Option<PathBuf> {
     if cfg!(target_os = "linux") {
@@ -378,7 +379,7 @@ pub(super) struct Lacks {
     /// Links that are there as in the backup and lead out of the folder, or can when others are followed first: `name -> place`.
     /// A backup of `/etc` has many of them. In one that a stranger made, such a link can show a program a file of this computer.
     pub links_out: Vec<String>,
-    /// The settings and hooks of git repositories, with the names that they have now: `shop.git/hooks.restored`.
+    /// The settings, the hooks and the rebases under way of git repositories, with the names that they have now: `shop.git/hooks.restored`.
     pub beside: Vec<String>,
     /// The repositories that git opens only with their own settings, because nobody here knows how their data is kept: `name: why`.
     pub closed: Vec<String>,
@@ -459,7 +460,8 @@ fn settings_at(path: &Path, kind: Kind) -> Result<Vec<u8>, String> {
             let read = File::open(path).and_then(|file| file.take(CONFIG_BYTES as u64 + 1).read_to_end(&mut text));
             read.map(|_| text).map_err(|e| format!("its config cannot be read: {e}"))
         }
-        Kind::Link | Kind::Folder | Kind::Unread => Err("its config is no file".to_string()),
+        Kind::Link | Kind::Folder => Err("its config is no file".to_string()),
+        Kind::Unread => Err("its config could not be read when the backup was made, so take it from where the repository was".to_string()),
     }
 }
 
@@ -467,8 +469,11 @@ fn settings_at(path: &Path, kind: Kind) -> Result<Vec<u8>, String> {
 fn make_settings(entries: &[Entry], places: &Places<'_>, how: &How, lacks: &mut Lacks, what: &str) -> Result<(), Failure> {
     let config = |one: &Aside<'_>| Name(one.folder.to_vec()).join(Part::Config.name().as_bytes());
     for one in &places.aside {
-        let Some(entry) = entries.get(one.at).filter(|entry| entry.kind != Kind::Unread) else { continue };
-        lacks.beside.push(places.named(&entry.path).shown());
+        let Some(entry) = entries.get(one.at) else { continue };
+        // What the backup could not read is not there. A repository without its settings gets a `config` all the same, see `restored::CLOSED`.
+        if entry.kind != Kind::Unread {
+            lacks.beside.push(places.named(&entry.path).shown());
+        }
         // Linux keeps `Config` and `config` apart, and git there reads the second one
         let is_other = entry.path != config(one) && places.names.contains_key(&config(one).0);
         if one.part != Part::Config || is_other {
@@ -793,7 +798,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     }
     if !lacks.beside.is_empty() {
         cx.note(&format!(
-            "restore dir: settings and hooks of git repositories can start programs, so they lie beside the repositories. Look at them and give them their old names, or restore with --with-hooks: {}",
+            "restore dir: the settings, the hooks and a rebase or cherry-pick under way of a git repository can start programs, so they lie beside the repositories. Look at them (the commands of a rebase are in its git-rebase-todo) and give them their old names, or restore with --with-hooks: {}",
             first(&lacks.beside)
         ));
     }

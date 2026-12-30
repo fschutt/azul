@@ -39,6 +39,32 @@ fn hooks_and_settings_of_every_repository_get_a_name_that_git_does_not_read() {
     );
 }
 
+/// git starts the commands of a rebase when the person goes on with it, and the merge strategy that a rebase or a cherry-pick names is a program too.
+#[test]
+fn a_rebase_under_way_gets_a_name_that_git_does_not_read() {
+    let found = moved(&[
+        "s/.git",
+        "s/.git/rebase-merge",
+        "s/.git/rebase-merge/git-rebase-todo",
+        "s/.git/rebase-merge/strategy",
+        "s/.git/rebase-apply",
+        "s/.git/sequencer",
+        "s/.git/worktrees/w/HEAD",
+        "s/.git/worktrees/w/commondir",
+        "s/.git/worktrees/w/Rebase-Merge",
+        "docs/sequencer",
+    ]);
+    assert_eq!(
+        found,
+        pairs(&[
+            ("s/.git/rebase-merge", "rebase-merge.restored"),
+            ("s/.git/rebase-apply", "rebase-apply.restored"),
+            ("s/.git/sequencer", "sequencer.restored"),
+            ("s/.git/worktrees/w/Rebase-Merge", "rebase-merge.restored"),
+        ])
+    );
+}
+
 /// `a/HEAD` with `a/commondir` makes a repository of two folders, and git takes the hooks of the second one.
 #[test]
 fn a_repository_in_two_folders_is_one_too() {

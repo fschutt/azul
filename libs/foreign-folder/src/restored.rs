@@ -1,16 +1,16 @@
 //! The git repositories in a backup that becomes a folder again.
 //!
-//! Everybody who holds the public key of a server can make a backup for it, and git starts the programs that `config` and `hooks/` of a repository name. A sync
-//! leaves these on the drive ([`crate::carried`]). A restored folder has to be complete, so there they lie beside the repository, under a name that git does
+//! Everybody who holds the public key of a server can make a backup for it, and git starts the programs that `config` and `hooks/` of a repository name. It also
+//! starts the ones that a rebase or a cherry-pick under way names, when the person goes on with it: each `exec` line, of which `git status` shows only the next
+//! two, and the program of its merge strategy, which it shows nowhere. A sync leaves all these on the drive ([`crate::carried`]). A restored folder has to be complete, so there they lie beside the repository, under a name that git does
 //! not read, until the person has looked at them:
 //!
 //! | In the backup | Restored |
 //! | --- | --- |
 //! | `shop.git/hooks/pre-receive` | `shop.git/hooks.restored/pre-receive` |
 //! | `shop.git/config` | `shop.git/config.restored`, and a `config` of ours with what the data needs ([`settings`]) |
+//! | `shop/.git/rebase-merge/`, `rebase-apply/`, `sequencer/` | `shop/.git/rebase-merge.restored/` and so on: git knows of no rebase until it has its old name |
 //! | everything else | the same |
-//!
-//! A rebase that was under way comes back as it was, with the commands in it: git starts them when the person goes on with it, and `git status` shows them.
 
 use std::{
     borrow::Cow,
@@ -30,10 +30,16 @@ pub enum Part {
     /// The settings of one checkout of several.
     ConfigOfCheckout,
     Hooks,
+    /// A rebase under way.
+    Rebase,
+    /// A rebase under way that applies patches, or `git am`.
+    RebaseOfPatches,
+    /// A cherry-pick or a revert of several commits under way.
+    Sequence,
 }
 
 impl Part {
-    const ALL: [Part; 3] = [Part::Config, Part::ConfigOfCheckout, Part::Hooks];
+    const ALL: [Part; 6] = [Part::Config, Part::ConfigOfCheckout, Part::Hooks, Part::Rebase, Part::RebaseOfPatches, Part::Sequence];
 
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -41,6 +47,9 @@ impl Part {
             Part::Config => "config",
             Part::ConfigOfCheckout => "config.worktree",
             Part::Hooks => "hooks",
+            Part::Rebase => "rebase-merge",
+            Part::RebaseOfPatches => "rebase-apply",
+            Part::Sequence => "sequencer",
         }
     }
 }
