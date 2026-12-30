@@ -29,8 +29,11 @@ fn sub(base: &Path, name: &str) -> PathBuf {
     path
 }
 
+/// The repository of the jobs in these tests.
+static REPO: &str = "octocat/hello";
+
 fn entry(name: &str) -> Entry {
-    Entry { name: name.to_string(), path: PathBuf::from(format!("/usr/bin/{name}")), size: 123456, mtime_ns: 1_700_000_000_123_456_789, inode: 99 }
+    Entry { repo: REPO.to_string(), name: name.to_string(), path: PathBuf::from(format!("/usr/bin/{name}")), size: 123456, mtime_ns: 1_700_000_000_123_456_789, inode: 99, beside: Vec::new() }
 }
 
 fn strings(words: &[&str]) -> Vec<String> {
@@ -171,7 +174,7 @@ fn a_program_that_starts_other_programs_is_refused_by_its_name() {
         "nsenter", "chroot", "unshare", "setpriv",
     ] {
         assert!(refused(name), "{name}");
-        let why = resolve(name, &[PathBuf::from("/usr/bin"), PathBuf::from("/bin")], 1000).unwrap_err();
+        let why = resolve(name, REPO, &[PathBuf::from("/usr/bin"), PathBuf::from("/bin")], 1000).unwrap_err();
         assert!(why.contains("may not be on the list"), "{name}: {why}");
     }
     for name in ["qemu-system-x86_64", "qemu-img", "kvm", "firecracker", "true", "echo", "cargo", "make", "suspend", "finder"] {
@@ -197,9 +200,10 @@ fn a_name_is_a_bare_name_of_a_program() {
 #[test]
 fn a_line_of_the_list_is_read_back_and_a_bad_line_is_left_out() {
     let one = entry("qemu-system-x86_64");
-    assert_eq!(one.to_line(), "linux qemu-system-x86_64 /usr/bin/qemu-system-x86_64 123456 1700000000123456789 99");
+    assert_eq!(one.to_line(), "linux octocat/hello qemu-system-x86_64 /usr/bin/qemu-system-x86_64 123456 1700000000123456789 99");
     assert_eq!(Entry::parse(&one.to_line()), Some(one));
-    for bad in ["", "linux", "linux a /x 1 2", "macos a /x 1 2 3", "linux a x 1 2 3", "linux -a /x 1 2 3", "linux a /x one 2 3", "linux a /x 1 2 3 4"] {
+    // the last one is a line of an azci that let every repository have the program
+    for bad in ["", "linux", "linux o/n a /x 1 2", "macos o/n a /x 1 2 3", "linux o/n a x 1 2 3", "linux o/n -a /x 1 2 3", "linux o/n a /x one 2 3", "linux o/n a /x 1 2 3 4", "linux o a /x 1 2 3", "linux o/n/m a /x 1 2 3", "linux a /x 1 2 3"] {
         assert_eq!(Entry::parse(bad), None, "{bad:?}");
     }
 }
@@ -235,8 +239,8 @@ fn a_program_twice_in_the_file_counts_once_and_the_later_line_wins() {
 fn the_text_of_the_list_says_the_rule_and_the_line_to_type() {
     let text = list_text(&List { macos: None, linux: vec![entry("qemu-img")], ..List::default() }, None);
     assert!(text.contains(SENTENCE), "{text}");
-    assert!(text.contains("azci native allow linux PROGRAM"), "{text}");
-    assert!(text.contains("qemu-img is /usr/bin/qemu-img (123456 bytes)"), "{text}");
+    assert!(text.contains("azci native allow linux PROGRAM --repo OWNER/NAME"), "{text}");
+    assert!(text.contains("qemu-img for octocat/hello is /usr/bin/qemu-img (123456 bytes)"), "{text}");
     let refused = list_text(&List::default(), Some("the file has mode 0660"));
     assert!(refused.contains("counts as empty: the file has mode 0660"), "{refused}");
 }
@@ -317,15 +321,15 @@ fn a_program_is_looked_for_in_the_folders_in_their_order_and_its_file_is_noted()
     fs::write(second.join("tool"), "second").unwrap();
     set_mode(&second.join("tool"), 0o755);
     let me = current_uid();
-    let found = resolve("tool", &[first.clone(), second.clone()], me).unwrap();
+    let found = resolve("tool", REPO, &[first.clone(), second.clone()], me).unwrap();
     assert_eq!(found.path, second.join("tool").canonicalize().unwrap());
     assert_eq!((found.size, found.name.as_str()), (6, "tool"));
     fs::write(first.join("tool"), "the first").unwrap();
     set_mode(&first.join("tool"), 0o755);
-    let found = resolve("tool", &[first.clone(), second], me).unwrap();
+    let found = resolve("tool", REPO, &[first.clone(), second], me).unwrap();
     assert_eq!(found.path, first.join("tool").canonicalize().unwrap());
     assert_eq!(found.size, 9);
-    let why = resolve("missing", &[first], me).unwrap_err();
+    let why = resolve("missing", REPO, &[first], me).unwrap_err();
     assert!(why.starts_with("missing: no such program in "), "{why}");
 }
 
@@ -336,7 +340,7 @@ fn a_program_is_looked_for_in_the_three_fixed_folders_only() {
     fs::write(elsewhere.join("only-here"), "x").unwrap();
     set_mode(&elsewhere.join("only-here"), 0o755);
     let fixed: Vec<PathBuf> = FOLDERS.iter().map(PathBuf::from).collect();
-    assert!(resolve("only-here", &fixed, current_uid()).is_err());
+    assert!(resolve("only-here", REPO, &fixed, current_uid()).is_err());
     assert_eq!(FOLDERS, ["/usr/local/bin", "/usr/bin", "/bin"]);
 }
 
@@ -347,7 +351,7 @@ fn a_link_that_leads_to_a_refused_program_is_refused_by_the_name_of_the_file() {
     fs::write(bin.join("busybox"), "x").unwrap();
     set_mode(&bin.join("busybox"), 0o755);
     std::os::unix::fs::symlink(bin.join("busybox"), bin.join("qemu-fake")).unwrap();
-    let why = resolve("qemu-fake", &[bin], current_uid()).unwrap_err();
+    let why = resolve("qemu-fake", REPO, &[bin], current_uid()).unwrap_err();
     assert!(why.contains("qemu-fake leads to busybox") && why.contains("may not be on the list"), "{why}");
 }
 
@@ -358,7 +362,7 @@ fn a_file_with_the_setuid_or_setgid_bit_is_refused() {
     for (name, mode) in [("with-setuid", 0o4755), ("with-setgid", 0o2755)] {
         fs::write(bin.join(name), "x").unwrap();
         set_mode(&bin.join(name), mode);
-        let why = resolve(name, &[bin.clone()], current_uid()).unwrap_err();
+        let why = resolve(name, REPO, &[bin.clone()], current_uid()).unwrap_err();
         assert!(why.contains("setuid or the setgid bit"), "{name}: {why}");
     }
 }
@@ -373,9 +377,9 @@ fn a_file_writable_by_all_or_missing_the_run_bit_or_of_another_kind_is_refused()
     set_mode(&bin.join("plain"), 0o644);
     fs::create_dir(bin.join("a-folder")).unwrap();
     let me = current_uid();
-    assert!(resolve("writable", &[bin.clone()], me).unwrap_err().contains("every account can write in the file"));
-    assert!(resolve("plain", &[bin.clone()], me).unwrap_err().contains("cannot be run"));
-    assert!(resolve("a-folder", &[bin], me).unwrap_err().contains("not a regular file"));
+    assert!(resolve("writable", REPO, &[bin.clone()], me).unwrap_err().contains("every account can write in the file"));
+    assert!(resolve("plain", REPO, &[bin.clone()], me).unwrap_err().contains("cannot be run"));
+    assert!(resolve("a-folder", REPO, &[bin], me).unwrap_err().contains("not a regular file"));
 }
 
 #[test]
@@ -385,10 +389,10 @@ fn a_folder_that_every_account_can_write_in_is_refused() {
     fs::write(bin.join("tool"), "x").unwrap();
     set_mode(&bin.join("tool"), 0o755);
     set_mode(&bin, 0o777);
-    let why = resolve("tool", &[bin.clone()], current_uid()).unwrap_err();
+    let why = resolve("tool", REPO, &[bin.clone()], current_uid()).unwrap_err();
     assert!(why.contains("every account can write in this folder") && why.starts_with(&bin.canonicalize().unwrap().display().to_string()), "{why}");
     set_mode(&bin, 0o700);
-    assert!(resolve("tool", &[bin], current_uid()).is_ok());
+    assert!(resolve("tool", REPO, &[bin], current_uid()).is_ok());
 }
 
 #[test]
@@ -398,7 +402,7 @@ fn a_file_of_an_account_besides_root_and_the_user_is_refused() {
     fs::write(bin.join("tool"), "x").unwrap();
     set_mode(&bin.join("tool"), 0o755);
     // the user of azci is another account than the owner of the file
-    let why = resolve("tool", &[bin], current_uid() + 1).unwrap_err();
+    let why = resolve("tool", REPO, &[bin], current_uid() + 1).unwrap_err();
     assert!(why.contains("belongs to user id") && why.contains("neither root nor the user of azci"), "{why}");
 }
 
@@ -409,33 +413,40 @@ fn a_file_of_an_account_besides_root_and_the_user_is_refused() {
 fn the_list_is_read_again_every_time_so_an_entry_put_in_by_hand_for_a_refused_name_is_refused() {
     let base = folder("hand-edit");
     let root = sub(&base, "store");
-    let place = Place { root: root.clone(), folders: vec![PathBuf::from("/usr/bin")], me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
-    let line = Entry { name: "sh".to_string(), path: PathBuf::from("/usr/bin/dash"), size: 1, mtime_ns: 1, inode: 1 };
+    let place = place_at(root.clone(), &["/usr/bin"]);
+    let line = Entry { repo: REPO.to_string(), name: "sh".to_string(), path: PathBuf::from("/usr/bin/dash"), size: 1, mtime_ns: 1, inode: 1, beside: Vec::new() };
     write(&root, &List { macos: None, linux: vec![line], ..List::default() }).unwrap();
-    let why = place.admit(&Step::parse("@linux sh -c x").unwrap()).unwrap_err();
+    let why = place.admit(&Step::parse("@linux sh -c x").unwrap(), Some(REPO)).unwrap_err();
     assert!(why.contains("may not be on the list"), "{why}");
 }
 
 #[test]
 fn a_program_off_the_list_is_refused_with_the_exact_line_to_type() {
     let base = folder("not-listed");
-    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
-    let why = place.admit(&Step::parse("@linux qemu-system-x86_64 -accel kvm").unwrap()).unwrap_err();
+    let place = place_at(sub(&base, "store"), &["/usr/bin"]);
+    let why = place.admit(&Step::parse("@linux qemu-system-x86_64 -accel kvm").unwrap(), Some(REPO)).unwrap_err();
     assert!(why.contains("qemu-system-x86_64 is not on the list of native programs of this node"), "{why}");
-    assert!(why.ends_with("On the node, run: azci native allow linux qemu-system-x86_64"), "{why}");
+    assert!(why.ends_with("On the node, run: azci native allow linux qemu-system-x86_64 --repo octocat/hello"), "{why}");
+    // the program that one repository may start is none for another one, and none for a job whose repository this node does not know
+    write(&place.root, &List { macos: None, linux: vec![entry("qemu-system-x86_64")], ..List::default() }).unwrap();
+    let step = Step::parse("@linux qemu-system-x86_64").unwrap();
+    let why = place.admit(&step, Some("octocat/other")).unwrap_err();
+    assert!(why.contains("is not on the list of native programs of this node for octocat/other"), "{why}");
+    let why = place.admit(&step, None).unwrap_err();
+    assert!(why.contains("the repository of this job is not known here"), "{why}");
     // a list that is refused says why
     write(&place.root, &List { macos: None, linux: vec![entry("qemu-system-x86_64")], ..List::default() }).unwrap();
     set_mode(&list_path(&place.root), 0o660);
-    let why = place.admit(&Step::parse("@linux qemu-system-x86_64").unwrap()).unwrap_err();
+    let why = place.admit(&Step::parse("@linux qemu-system-x86_64").unwrap(), Some(REPO)).unwrap_err();
     assert!(why.contains("the file has mode 0660") && why.contains("azci native allow linux qemu-system-x86_64"), "{why}");
 }
 
 #[test]
 fn a_node_that_runs_as_root_refuses_a_native_step() {
     let base = folder("root");
-    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin")], me: 0, cgroup: None, machine: crate::processor::Machine::here() };
+    let place = Place { me: 0, ..place_at(sub(&base, "store"), &["/usr/bin"]) };
     write(&place.root, &List { macos: None, linux: vec![entry("qemu-img")], ..List::default() }).unwrap();
-    let why = place.admit(&Step::parse("@linux qemu-img info x").unwrap()).unwrap_err();
+    let why = place.admit(&Step::parse("@linux qemu-img info x").unwrap(), Some(REPO)).unwrap_err();
     assert!(why.contains("does not start as root"), "{why}");
 }
 
@@ -451,11 +462,47 @@ fn a_native_step_passes_the_kvm_refusal_of_wasm_jobs_and_another_command_meets_i
 // ---------------------------------------------------------------------------------------------
 // running a step (programs of the system, run from /usr/bin and /bin as they are)
 
+/// The step of a test beside the test: the program with its words, in the files of the job, with the environment that a box gives it too.
+pub(super) fn command_of(place: &Place, step: &Step, entry: &Entry, run: &Run) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    let path: Vec<String> = place.folders.iter().map(|folder| folder.display().to_string()).collect();
+    let mut command = std::process::Command::new(&entry.path);
+    command.arg0(&entry.name).args(&step.args).current_dir(run.work).env_clear().stdin(std::process::Stdio::null());
+    command.env("PATH", path.join(":")).env("HOME", run.job).env("TMPDIR", run.job).env("LANG", "C.UTF-8").env("TERM", "dumb");
+    command
+}
+
+/// Runs the step of a test, and tells its end the way a box does.
+pub(super) fn beside_the_test(step: own_box::Step, limit: Duration, stop: &dyn Fn() -> bool) -> BoxEnd {
+    use crate::{own_end::{NoAnswer, NotStarted}, system::Ended};
+    let ended = step.asked().and_then(|mut command| crate::system::run_watched(&mut command, limit, Duration::from_millis(200), &mut |_| {}, stop).map_err(|e| e.to_string()));
+    match ended {
+        Err(why) => BoxEnd::NotStarted(NotStarted::NotAsked(why)),
+        Ok(Ended::Code(code)) => u8::try_from(code).ok().and_then(std::num::NonZeroU8::new).map_or(BoxEnd::Passed, BoxEnd::Code),
+        Ok(Ended::Limit) if stop() => BoxEnd::Cancelled,
+        Ok(Ended::Limit) => BoxEnd::Limit(Limit::StepTime { seconds: limit.as_secs() }),
+        Ok(Ended::Signal(signal)) => BoxEnd::Signal(signal),
+        Ok(Ended::Unknown) => BoxEnd::NoAnswer(NoAnswer::NotKnown),
+    }
+}
+
+/// The node of the store at `root`, which looks for programs in `folders`.
+fn place_at(root: PathBuf, folders: &[&str]) -> Place {
+    Place { root, folders: folders.iter().map(PathBuf::from).collect(), me: current_uid(), walls: Walls::OfATest, machine: crate::processor::Machine::here() }
+}
+
+/// The supervisor of a job on such a node.
+#[cfg(target_os = "linux")]
+fn supervise(store: &Store, job: &Job) -> Done {
+    supervise_in(&place_at(store.root.clone(), &FOLDERS), store, job, &[])
+}
+
 #[cfg(target_os = "linux")]
 struct Scene {
     place: Place,
     work: PathBuf,
-    home: PathBuf,
+    /// The folder of the job.
+    job: PathBuf,
     log: PathBuf,
     _base: Scratch,
 }
@@ -463,28 +510,27 @@ struct Scene {
 #[cfg(target_os = "linux")]
 fn scene(name: &str) -> Scene {
     let base = folder(name);
-    let place = Place { root: sub(&base, "store"), folders: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")], me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
-    let (work, home, log) = (sub(&base, "work"), sub(&base, "home"), base.join("log"));
+    let place = place_at(sub(&base, "store"), &["/usr/bin", "/bin"]);
+    let (work, job, log) = (sub(&base, "work"), sub(&base, "job"), base.join("log"));
     fs::write(&log, "").unwrap();
-    Scene { place, work, home, log, _base: base }
+    Scene { place, work, job, log, _base: base }
 }
 
 #[cfg(target_os = "linux")]
 impl Scene {
     fn allow(&self, name: &str) -> Entry {
-        let found = resolve(name, &self.place.folders, self.place.me).unwrap();
+        let found = resolve(name, REPO, &self.place.folders, self.place.me).unwrap();
         let (mut list, why) = read(&self.place.root);
         assert_eq!(why, None);
-        list.linux.retain(|e| e.name != name);
-        list.linux.push(found.clone());
+        list.allow(found.clone());
         write(&self.place.root, &list).unwrap();
         found
     }
 
     fn go_with(&self, command: &str, hidden: &[String], cancel: &dyn Fn() -> bool) -> Result<Done, String> {
         let step = Step::parse(command).unwrap();
-        let entry = self.place.admit(&step)?;
-        let run = Run { code: "abc-defg-hij".to_string(), work: &self.work, home: &self.home, log: &self.log, hidden, requester: "local" };
+        let entry = self.place.admit(&step, Some(REPO))?;
+        let run = Run { code: "abc-defg-hij".to_string(), job: &self.job, work: &self.work, log: &self.log, hidden, requester: "local" };
         self.place.run(&step, &entry, &run, cancel)
     }
 
@@ -548,7 +594,7 @@ fn the_environment_is_cleaned_and_a_variable_of_the_parent_stays_with_the_parent
     names.sort();
     assert_eq!(names, ["HOME", "LANG", "PATH", "TERM", "TMPDIR"], "{log}");
     assert!(log.contains("PATH=/usr/bin:/bin\n"), "{log}");
-    assert!(log.contains(&format!("HOME={}\n", scene.home.display())) && log.contains(&format!("TMPDIR={}\n", scene.home.display())), "{log}");
+    assert!(log.contains(&format!("HOME={}\n", scene.job.display())) && log.contains(&format!("TMPDIR={}\n", scene.job.display())), "{log}");
     assert!(log.contains("LANG=C.UTF-8\n") && log.contains("TERM=dumb\n"), "{log}");
 }
 
@@ -577,7 +623,7 @@ fn the_exit_code_of_the_program_is_the_exit_code_of_the_step() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn the_limit_ends_the_whole_process_group() {
+fn the_limit_ends_the_program_with_all_that_it_started() {
     let scene = scene("limit");
     scene.allow("timeout");
     let began = Instant::now();
@@ -592,7 +638,7 @@ fn the_limit_ends_the_whole_process_group() {
 #[test]
 fn a_program_that_exits_on_its_own_takes_what_it_started_with_it() {
     let mut scene = scene("exited-leader");
-    let bin = sub(scene.home.parent().unwrap(), "bin");
+    let bin = sub(scene.job.parent().unwrap(), "bin");
     fs::write(bin.join("launcher"), "#!/bin/sh\n/bin/sleep 97.33 &\nexit 0\n").unwrap();
     set_mode(&bin.join("launcher"), 0o755);
     scene.place.folders = vec![bin];
@@ -606,14 +652,14 @@ fn a_program_that_exits_on_its_own_takes_what_it_started_with_it() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn the_line_the_step_waits_for_passes_the_step_and_ends_the_group() {
+fn the_line_the_step_waits_for_passes_the_step_and_ends_the_program() {
     let scene = scene("until");
     scene.allow("yes");
     let word = format!("AZCI-KVM-OK-{}", std::process::id());
     let began = Instant::now();
     let done = scene.go(&format!("@linux --until-line {word} --timeout 60 yes {word}"));
     assert_eq!((done.status, done.exit), (Status::Passed, Some(0)), "{}", done.why);
-    assert!(done.why.contains("showed") && done.why.contains("the group was ended"), "{}", done.why);
+    assert!(done.why.contains("showed") && done.why.contains("the program was ended"), "{}", done.why);
     assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
     assert!(gone(&format!("yes\0{word}")), "yes is still running");
     assert!(scene.log().len() < 64 << 20, "the log of a step that was ended at its line holds {} bytes", scene.log().len());
@@ -634,7 +680,7 @@ fn a_program_that_ends_before_the_line_shows_fails_the_step() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_request_to_cancel_ends_the_step_and_its_group() {
+fn a_request_to_cancel_ends_the_step_and_its_program() {
     let scene = scene("cancel");
     scene.allow("sleep");
     let asked = Arc::new(AtomicBool::new(false));
@@ -655,26 +701,26 @@ fn a_program_that_changed_since_it_was_allowed_is_refused_before_it_starts() {
     let base = folder("changed");
     let bin = sub(&base, "bin");
     copy_of("true", &bin.join("true"));
-    let place = Place { root: sub(&base, "store"), folders: vec![bin.clone()], me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
-    let found = resolve("true", &place.folders, place.me).unwrap();
+    let place = Place { root: sub(&base, "store"), folders: vec![bin.clone()], ..place_at(PathBuf::new(), &[]) };
+    let found = resolve("true", REPO, &place.folders, place.me).unwrap();
     write(&place.root, &List { macos: None, linux: vec![found], ..List::default() }).unwrap();
     let log = base.join("log");
     fs::write(&log, "").unwrap();
-    let (work, home) = (sub(&base, "work"), sub(&base, "home"));
+    let (work, job) = (sub(&base, "work"), sub(&base, "job"));
     let step = Step::parse("@linux true").unwrap();
     let ask = |place: &Place| -> Result<Done, String> {
-        let entry = place.admit(&step)?;
-        place.run(&step, &entry, &Run { code: "abc-defg-hij".to_string(), work: &work, home: &home, log: &log, hidden: &[], requester: "local" }, &|| false)
+        let entry = place.admit(&step, Some(REPO))?;
+        place.run(&step, &entry, &Run { code: "abc-defg-hij".to_string(), job: &job, work: &work, log: &log, hidden: &[], requester: "local" }, &|| false)
     };
     // the same file in place: a longer file
     let mut bytes = fs::read(bin.join("true")).unwrap();
     bytes.push(0);
     fs::write(bin.join("true"), &bytes).unwrap();
     let why = ask(&place).unwrap_err();
-    assert!(why.contains("true changed since it was allowed: azci native allow linux true"), "{why}");
+    assert!(why.contains("true changed since it was allowed: azci native allow linux true --repo octocat/hello"), "{why}");
     // another file of the same size in its place: another inode
     copy_of("true", &bin.join("true.new"));
-    let again = resolve("true", &place.folders, place.me).unwrap();
+    let again = resolve("true", REPO, &place.folders, place.me).unwrap();
     write(&place.root, &List { macos: None, linux: vec![again], ..List::default() }).unwrap();
     fs::rename(bin.join("true.new"), bin.join("true")).unwrap();
     let why = ask(&place).unwrap_err();
@@ -682,118 +728,97 @@ fn a_program_that_changed_since_it_was_allowed_is_refused_before_it_starts() {
     assert_eq!(scene_log(&log), "", "the step left the log empty");
 }
 
-/// The cgroups of a node as folders of the build: the cgroup of azci hands down all three controllers.
-#[cfg(target_os = "linux")]
-fn cgroups_of(base: &Path) -> cgroup::Source {
-    let mount = sub(base, "cgroups");
-    let own_folder = mount.join("own.service");
-    fs::create_dir_all(&own_folder).unwrap();
-    fs::create_dir_all(own_folder.join("azci-steps")).unwrap();
-    for folder in [own_folder.clone(), own_folder.join("azci-steps")] {
-        fs::write(folder.join("cgroup.subtree_control"), "cpu memory pids\n").unwrap();
-    }
-    let own = base.join("proc-self-cgroup");
-    fs::write(&own, "0::/own.service\n").unwrap();
-    cgroup::Source { mount, own, memory_mb: 8192, cores: 4 }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_step_runs_inside_the_folder_of_its_cgroup_and_the_log_names_the_limits() {
-    let mut scene = scene("cgroup-limits");
-    scene.allow("true");
-    let source = cgroups_of(scene.work.parent().unwrap());
-    scene.place.cgroup = Some(source.clone());
-    let done = scene.go("@linux true");
-    assert_eq!((done.status, done.exit), (Status::Passed, Some(0)), "{}", scene.log());
-    let log = scene.log();
-    assert!(log.contains("azci: cgroup limits of the step: memory.max 6144 MiB, pids.max 4096, cpu.max 300 percent, memory.max 6963 MiB for all steps together ("), "{log}");
-    let step = source.mount.join("own.service/azci-steps/azci-step-abc-defg-hij");
-    assert_eq!(fs::read_to_string(step.join("memory.max")).unwrap(), (6144u64 << 20).to_string());
-    assert_eq!(fs::read_to_string(step.join("cpu.max")).unwrap(), "300000 100000");
-    // the program wrote its own number into the file of the folder before it started
-    assert_eq!(fs::read_to_string(step.join("cgroup.procs")).unwrap(), "0");
-    assert!(log.contains("stays"), "{log}");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn the_log_names_the_reason_of_a_missing_cgroup_and_the_step_runs() {
-    let mut scene = scene("cgroup-missing");
-    scene.allow("true");
-    let mut source = cgroups_of(scene.work.parent().unwrap());
-    source.own = source.mount.join("missing-file");
-    scene.place.cgroup = Some(source);
-    let done = scene.go("@linux true");
-    assert_eq!((done.status, done.exit), (Status::Passed, Some(0)), "{}", scene.log());
-    let log = scene.log();
-    assert!(log.contains("azci: no cgroup limit: ") && log.contains("missing-file"), "{log}");
-    assert!(!log.contains("cgroup limits of the step"), "{log}");
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn what_the_program_printed_is_told_apart_from_the_remarks_of_azci_around_it() {
-    for (name, missing) in [("printed-with-limits", false), ("printed-without-limits", true)] {
-        let mut scene = scene(name);
-        scene.allow("ls");
-        let mut source = cgroups_of(scene.work.parent().unwrap());
-        if missing {
-            source.own = source.mount.join("missing-file");
-        }
-        scene.place.cgroup = Some(source);
-        let done = scene.go("@linux ls no-such-file");
-        assert_eq!(done.status, Status::Failed, "{}", scene.log());
-        let log = scene.log();
-        assert!(log.starts_with("azci: ") && log.contains("azci: native step ended: "), "{log}");
-        let part = done.printed.within(log.len() as u64);
-        let own = &log[part.start as usize..part.end as usize];
-        assert!(own.contains("no-such-file") && !own.contains("azci"), "{own}\n---\n{log}");
-        assert_eq!(crate::stepwise::tail_in(&scene.log, &done.printed), [own.trim_end()], "one line of ls");
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_step_that_fails_to_start_inside_its_folder_starts_on_the_limits_of_the_node_and_the_log_says_so() {
-    let mut scene = scene("cgroup-enter");
-    scene.allow("true");
-    let source = cgroups_of(scene.work.parent().unwrap());
-    // the file that takes the number of the new process refuses every write
-    let step = source.mount.join("own.service/azci-steps/azci-step-abc-defg-hij");
-    fs::create_dir_all(&step).unwrap();
-    std::os::unix::fs::symlink("/dev/full", step.join("cgroup.procs")).unwrap();
-    scene.place.cgroup = Some(source);
-    let done = scene.go("@linux true");
-    assert_eq!((done.status, done.exit), (Status::Passed, Some(0)), "{}", scene.log());
+    let scene = scene("printed");
+    scene.allow("ls");
+    let done = scene.go("@linux ls no-such-file");
+    assert_eq!(done.status, Status::Failed, "{}", scene.log());
     let log = scene.log();
-    assert!(log.contains("azci: no cgroup limit: the step could not start inside "), "{log}");
-    assert!(log.contains("it runs on the node's own limits"), "{log}");
+    assert!(log.starts_with("azci: ") && log.contains("azci: native step ended: "), "{log}");
+    let part = done.printed.within(log.len() as u64);
+    let own = &log[part.start as usize..part.end as usize];
+    assert!(own.contains("no-such-file") && !own.contains("azci"), "{own}\n---\n{log}");
+    assert_eq!(crate::stepwise::tail_in(&scene.log, &done.printed), [own.trim_end()], "one line of ls");
+}
+
+#[test]
+fn the_end_of_the_box_decides_how_the_step_ended_and_a_line_that_showed_counts_unless_the_memory_ran_out() {
+    let plain = Step::parse("@linux true").unwrap();
+    let waits = Step::parse("@linux --until-line ready true").unwrap();
+    let judged = |step: &Step, ended: BoxEnd, seen: bool| judge(step, &ended, seen, Duration::from_secs(7), 5);
+    let short = |done: Done| (done.status, done.exit, done.signal);
+    let time = || BoxEnd::Limit(Limit::StepTime { seconds: 7 });
+    let code = || BoxEnd::Code(std::num::NonZeroU8::new(3).unwrap());
+    assert_eq!(short(judged(&plain, BoxEnd::Passed, false)), (Status::Passed, Some(0), None));
+    assert_eq!(short(judged(&plain, code(), false)), (Status::Failed, Some(3), None));
+    assert_eq!(short(judged(&plain, BoxEnd::Signal(11), false)), (Status::Failed, None, Some(11)));
+    assert_eq!(short(judged(&plain, time(), false)), (Status::Failed, Some(crate::system::LIMIT_EXIT), None));
+    assert_eq!(short(judged(&plain, BoxEnd::Cancelled, false)), (Status::Cancelled, None, None));
+    // a step that waits for a line passes with the line, however its program ends after it
+    for ended in [BoxEnd::Passed, code(), time(), BoxEnd::Cancelled] {
+        assert_eq!(short(judged(&waits, ended.clone(), true)), (Status::Passed, Some(0), None), "{ended:?}");
+    }
+    assert_eq!(short(judged(&waits, BoxEnd::Passed, false)), (Status::Failed, Some(1), None));
+    // the kernel ended a process of the step: whatever it says, it has failed for that reason
+    for (step, seen) in [(&plain, false), (&waits, true)] {
+        let done = judged(step, BoxEnd::Limit(Limit::Memory { megabytes: 4096 }), seen);
+        assert_eq!((done.status, done.exit, done.full), (Status::Failed, None, Some(Full::Memory(4096))));
+        assert_eq!(done.why, Full::Memory(4096).text());
+    }
+    // the job was too long, and the program that nobody has an answer of
+    assert_eq!(judged(&plain, BoxEnd::Limit(Limit::JobTime { minutes: 60 }), false).status, Status::Failed);
+    assert_eq!(judged(&plain, BoxEnd::NoAnswer(crate::own_end::NoAnswer::NotKnown), false).status, Status::Failed);
+}
+
+// ---------------------------------------------------------------------------------------------
+// what a program has beside the files of the job
+
+#[test]
+fn a_program_has_what_the_line_names_and_a_word_that_names_no_such_thing_is_refused() {
+    let words = |text: &str| Beside::parse(text).map(|one| one.text());
+    for good in ["kvm", "host=static.crates.io", "host=*.crates.io", "memory=8192", "minutes=120"] {
+        assert_eq!(words(good), Ok(good.to_string()));
+    }
+    assert_eq!(words("host=Static.Crates.IO"), Ok("host=static.crates.io".to_string()), "one name for one host");
+    for bad in ["", "all", "KVM", "network", "host", "host=", "host=*", "host=localhost", "host=10.0.0.1", "host=a b.example", "memory", "memory=", "memory=0", "memory=lots", "memory=1 disk=2", "memory=1,disk=2", "secrets=1"] {
+        assert!(words(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_line_keeps_what_the_program_has_and_a_line_with_an_unknown_word_is_left_out() {
+    let mut one = entry("cargo");
+    one.beside = vec![Beside::Kvm, Beside::Host("static.crates.io".to_string()), Beside::Size("memory=8192".to_string())];
+    let line = one.to_line();
+    assert!(line.ends_with(" 99 kvm host=static.crates.io memory=8192"), "{line}");
+    assert_eq!(Entry::parse(&line), Some(one.clone()));
+    assert_eq!(Entry::parse(&format!("{line} everything")), None);
+    assert_eq!(allow_line_again(&one), "azci native allow linux cargo --repo octocat/hello --with kvm --with host=static.crates.io --with memory=8192");
+    let text = list_text(&List { macos: None, linux: vec![one], ..List::default() }, None);
+    assert!(text.contains("bytes), with kvm, with host=static.crates.io, with memory=8192"), "{text}");
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_step_whose_memory_was_used_up_fails_with_that_reason_whatever_its_exit_code_is() {
-    for (events, together, full) in [
-        ("oom 1\noom_kill 3\n", "oom 0\n", Full::Memory(6144)),
-        ("oom 0\noom_kill 1\n", "oom 1\n", Full::MemoryTogether(6963)),
-        ("oom 0\noom_kill 1\n", "oom 0\n", Full::MemoryOfMachine),
-    ] {
-        let mut scene = scene("cgroup-full");
-        scene.allow("cp");
-        let source = cgroups_of(scene.work.parent().unwrap());
-        let all = source.mount.join("own.service/azci-steps");
-        let step = all.join("azci-step-abc-defg-hij");
-        fs::create_dir_all(&step).unwrap();
-        // the step writes what the kernel would: the files count from the moment on that it runs
-        fs::create_dir_all(scene.work.join("kernel/azci-step-abc-defg-hij")).unwrap();
-        fs::write(scene.work.join("kernel/azci-step-abc-defg-hij/memory.events.local"), events).unwrap();
-        fs::write(scene.work.join("kernel/memory.events.local"), together).unwrap();
-        scene.place.cgroup = Some(source);
-        let done = scene.go(&format!("@linux cp -r kernel/. {}", all.display()));
-        assert_eq!((done.status, done.exit, done.signal, done.full), (Status::Failed, None, None, Some(full)), "{}", scene.log());
-        assert!(scene.log().contains(&full.text()), "{}", scene.log());
-    }
+fn a_guest_system_without_the_device_that_it_asks_for_gets_the_line_to_type() {
+    let mut scene = scene("asks-for-kvm");
+    let bin = sub(&scene.job, "bin");
+    fs::write(bin.join("qemu-system-x86_64"), "#!/bin/sh\nexit 0\n").unwrap();
+    set_mode(&bin.join("qemu-system-x86_64"), 0o755);
+    scene.place.folders = vec![bin];
+    let mut found = scene.allow("qemu-system-x86_64");
+    let hint = "azci native allow linux qemu-system-x86_64 --repo octocat/hello --with kvm";
+    scene.go("@linux qemu-system-x86_64 -enable-kvm -m 64");
+    assert!(scene.log().contains(hint), "{}", scene.log());
+    // with the device, and for a guest that does not ask for it, the log has no such line
+    fs::write(&scene.log, "").unwrap();
+    scene.go("@linux qemu-system-x86_64 -m 64");
+    found.beside = vec![Beside::Kvm];
+    write(&scene.place.root, &List { macos: None, linux: vec![found], ..List::default() }).unwrap();
+    scene.go("@linux qemu-system-x86_64 -enable-kvm -m 64");
+    assert!(!scene.log().contains("--with kvm"), "{}", scene.log());
 }
 
 #[cfg(target_os = "linux")]
@@ -862,7 +887,7 @@ fn starts_that_audit_together_leave_one_whole_line_each() {
         .map(|t| {
             let root = root.clone();
             thread::spawn(move || {
-                let place = Place { root, folders: Vec::new(), me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
+                let place = place_at(root, &[]);
                 for i in 0..100 {
                     place.audit(&format!("line-{t}-{i}"), &mut Vec::new()).unwrap();
                 }
@@ -882,7 +907,7 @@ fn starts_that_audit_together_leave_one_whole_line_each() {
 #[test]
 fn a_rotation_that_another_start_did_first_counts_as_done() {
     let keep2 = folder("audit-moved");
-    let place = Place { root: sub(&keep2, "store"), folders: Vec::new(), me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
+    let place = place_at(sub(&keep2, "store"), &[]);
     let mut said = Vec::new();
     assert_eq!(place.rotate_audit(&mut said), Ok(()));
     assert!(said.is_empty(), "{said:?}");
@@ -922,15 +947,15 @@ fn a_program_that_fails_to_start_ends_the_step_with_its_name() {
     // a file that the kernel refuses to execute
     fs::write(bin.join("broken"), [0x7f, b'E', b'L', b'F', 0, 0, 0, 0]).unwrap();
     set_mode(&bin.join("broken"), 0o755);
-    let place = Place { root: sub(&base, "store"), folders: vec![bin], me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
-    let found = resolve("broken", &place.folders, place.me).unwrap();
+    let place = Place { root: sub(&base, "store"), folders: vec![bin], ..place_at(PathBuf::new(), &[]) };
+    let found = resolve("broken", REPO, &place.folders, place.me).unwrap();
     write(&place.root, &List { macos: None, linux: vec![found], ..List::default() }).unwrap();
     let log = base.join("log");
     fs::write(&log, "").unwrap();
     let step = Step::parse("@linux broken").unwrap();
-    let entry = place.admit(&step).unwrap();
-    let (work, home) = (sub(&base, "work"), sub(&base, "home"));
-    let why = place.run(&step, &entry, &Run { code: "abc-defg-hij".to_string(), work: &work, home: &home, log: &log, hidden: &[], requester: "local" }, &|| false).unwrap_err();
+    let entry = place.admit(&step, Some(REPO)).unwrap();
+    let (work, job) = (sub(&base, "work"), sub(&base, "job"));
+    let why = place.run(&step, &entry, &Run { code: "abc-defg-hij".to_string(), job: &job, work: &work, log: &log, hidden: &[], requester: "local" }, &|| false).unwrap_err();
     assert!(why.starts_with("broken: "), "{why}");
 }
 
@@ -947,17 +972,17 @@ fn a_program_of_another_processor_is_refused_although_the_node_would_emulate_it(
     fs::write(bin.join("other"), bytes).unwrap();
     set_mode(&bin.join("other"), 0o755);
     fs::write(handlers.join("qemu"), format!("enabled\ninterpreter /bin/true\nflags: F\noffset 0\nmagic 7f454c460201010000000000000000000300{magic}\n")).unwrap();
-    let place = Place { root: sub(&base, "store"), folders: vec![bin], me: current_uid(), cgroup: None, machine: Machine { system: Os::Linux, arch: this_arch(), handlers } };
-    let found = resolve("other", &place.folders, place.me).unwrap();
+    let place = Place { root: sub(&base, "store"), folders: vec![bin], machine: Machine { system: Os::Linux, arch: this_arch(), handlers }, ..place_at(PathBuf::new(), &[]) };
+    let found = resolve("other", REPO, &place.folders, place.me).unwrap();
     write(&place.root, &List { macos: None, linux: vec![found.clone()], ..List::default() }).unwrap();
     let step = Step::parse("@linux other").unwrap();
     // before the job is made, and again when it starts
-    let why = place.admit(&step).unwrap_err();
+    let why = place.admit(&step, Some(REPO)).unwrap_err();
     assert!(why.contains("other is a program for") && why.contains("this machine is"), "{why}");
     let log = base.join("log");
     fs::write(&log, "").unwrap();
-    let (work, home) = (sub(&base, "work"), sub(&base, "home"));
-    let why = place.run(&step, &found, &Run { code: "abc-defg-hij".to_string(), work: &work, home: &home, log: &log, hidden: &[], requester: "local" }, &|| false).unwrap_err();
+    let (work, job) = (sub(&base, "work"), sub(&base, "job"));
+    let why = place.run(&step, &found, &Run { code: "abc-defg-hij".to_string(), job: &job, work: &work, log: &log, hidden: &[], requester: "local" }, &|| false).unwrap_err();
     assert!(why.contains("other is a program for"), "{why}");
     assert!(!place.root.join(AUDIT).exists(), "nothing was started, so no line says that something was");
 }
@@ -972,7 +997,7 @@ fn allow_and_forbid_write_the_list_and_keep_the_lines_of_the_other_lane() {
     let store = Store::open_at(base.join("store")).unwrap();
     let say = |words: &[&str]| crate::native::command(&store, &strings(words));
     write(&store.root, &List { macos: Some(Allowed { busy_load: 1.5, free_memory: 5 }), linux: Vec::new(), ..List::default() }).unwrap();
-    say(&["allow", "linux", "echo"]).unwrap();
+    say(&["allow", "linux", "echo", "--repo", "octocat/hello"]).unwrap();
     let (list, why) = read(&store.root);
     assert_eq!(why, None);
     assert_eq!(list.macos, Some(Allowed { busy_load: 1.5, free_memory: 5 }));
@@ -980,17 +1005,37 @@ fn allow_and_forbid_write_the_list_and_keep_the_lines_of_the_other_lane() {
     assert_eq!(list.linux[0].name, "echo");
     assert!(list.linux[0].path.is_absolute() && list.linux[0].size > 0);
     for name in ["sh", "python3", "ssh", "env"] {
-        let why = say(&["allow", "linux", name]).unwrap_err();
+        let why = say(&["allow", "linux", name, "--repo", REPO]).unwrap_err();
         assert!(why.contains("may not be on the list"), "{name}: {why}");
     }
-    assert!(say(&["allow", "linux", "no-such-program-here"]).unwrap_err().contains("no such program"));
-    assert!(say(&["allow", "linux", "/usr/bin/echo"]).unwrap_err().contains("bare name"));
+    assert!(say(&["allow", "linux", "no-such-program-here", "--repo", REPO]).unwrap_err().contains("no such program"));
+    assert!(say(&["allow", "linux", "/usr/bin/echo", "--repo", REPO]).unwrap_err().contains("bare name"));
     assert_eq!(read(&store.root).0.linux.len(), 1);
     // forbid macos leaves the Linux lines
     say(&["forbid", "macos"]).unwrap();
     let (list, _) = read(&store.root);
     assert_eq!((list.macos, list.linux.len()), (None, 1));
+    // each repository has a line of its own, and a program that nobody named a repository for gets none
+    let why = say(&["allow", "linux", "echo"]).unwrap_err();
+    assert!(why.ends_with("azci native allow linux echo --repo OWNER/NAME"), "{why}");
+    say(&["allow", "linux", "echo", "--repo", "Octocat/Other"]).unwrap();
+    say(&["allow", "linux", "true", "--repo", "octocat/other"]).unwrap();
+    let held = || read(&store.root).0.linux.into_iter().map(|entry| format!("{} {}", entry.repo, entry.name)).collect::<Vec<_>>();
+    assert_eq!(held(), ["octocat/hello echo", "octocat/other echo", "octocat/other true"]);
+    say(&["forbid", "linux", "echo", "--repo", "octocat/hello"]).unwrap();
+    assert_eq!(held(), ["octocat/other echo", "octocat/other true"]);
+    assert!(say(&["forbid", "linux", "echo", "--repo", "octocat"]).unwrap_err().contains("OWNER/NAME"));
+    // what the program gets beside the files of the job stands behind it, and the next yes for it replaces that
+    say(&["allow", "linux", "true", "--repo", "octocat/other", "--with", "kvm", "--with", "memory=8192", "--with", "kvm"]).unwrap();
+    assert_eq!(read(&store.root).0.linux.last().unwrap().beside, [Beside::Kvm, Beside::Size("memory=8192".to_string())]);
+    for bad in [&["--with"][..], &["--with", "everything"], &["kvm"], &["--with", "kvm", "memory=8192"]] {
+        assert!(say(&[&["allow", "linux", "true", "--repo", "octocat/other"][..], bad].concat()).is_err(), "{bad:?}");
+    }
+    say(&["allow", "linux", "true", "--repo", "octocat/other"]).unwrap();
+    assert!(read(&store.root).0.linux.last().unwrap().beside.is_empty());
     say(&["forbid", "linux", "echo"]).unwrap();
+    assert_eq!(held(), ["octocat/other true"]);
+    say(&["forbid", "linux", "true"]).unwrap();
     assert!(read(&store.root).0.linux.is_empty());
     say(&["list"]).unwrap();
 }
@@ -1000,24 +1045,24 @@ fn allow_and_forbid_write_the_list_and_keep_the_lines_of_the_other_lane() {
 fn a_job_with_a_native_command_runs_the_program_of_the_list_and_a_program_off_the_list_fails_the_job_with_the_line_to_type() {
     let base = folder("job");
     let store = Store::open_at(base.join("store")).unwrap();
-    crate::native::command(&store, &strings(&["allow", "linux", "echo"])).unwrap();
+    crate::native::command(&store, &strings(&["allow", "linux", "echo", "--repo", "octocat/hello"])).unwrap();
     fs::write(store.root.join("ci.toml"), "[native]\nowners = [\"octocat\"]\n").unwrap();
     let job = noted_as(&store, "@linux echo from the list", Some("octocat/hello"));
     crate::runner::note_origin(&job, "ssh").unwrap();
-    assert_eq!(told(&supervise(&store, &job, &[])), (Status::Passed, Some(0), None));
+    assert_eq!(told(&supervise(&store, &job)), (Status::Passed, Some(0), None));
     let log = fs::read_to_string(job.log_path()).unwrap();
     assert!(log.contains("from the list\n") && log.contains("asked by ssh"), "{log}");
     assert!(fs::read_to_string(store.root.join(AUDIT)).unwrap().contains("requester=ssh"));
     let other = noted_as(&store, "@linux true", Some("octocat/hello"));
-    assert_eq!(told(&supervise(&store, &other, &[])), (Status::Failed, Some(127), None));
+    assert_eq!(told(&supervise(&store, &other)), (Status::Failed, Some(127), None));
     let log = fs::read_to_string(other.log_path()).unwrap();
-    assert!(log.contains("On the node, run: azci native allow linux true"), "{log}");
+    assert!(log.contains("On the node, run: azci native allow linux true --repo octocat/hello"), "{log}");
     let shell = noted_as(&store, "@linux echo $HOME", Some("octocat/hello"));
-    assert_eq!(told(&supervise(&store, &shell, &[])), (Status::Failed, Some(127), None));
+    assert_eq!(told(&supervise(&store, &shell)), (Status::Failed, Some(127), None));
     assert!(fs::read_to_string(shell.log_path()).unwrap().contains("starts a feature of a shell"));
     // a job with an unrecorded origin gets the word unrecorded in its audit line
     let nameless = noted_as(&store, "@linux echo again", Some("octocat/hello"));
-    assert_eq!(supervise(&store, &nameless, &[]).status, Status::Passed);
+    assert_eq!(supervise(&store, &nameless).status, Status::Passed);
     assert!(fs::read_to_string(store.root.join(AUDIT)).unwrap().contains("requester=unrecorded"));
 }
 
@@ -1040,10 +1085,10 @@ fn noted_as(store: &Store, command: &str, repo: Option<&str>) -> Job {
 fn a_native_step_of_a_repository_that_no_owner_has_fails_the_job_with_the_one_line() {
     let base = folder("foreign");
     let store = Store::open_at(base.join("store")).unwrap();
-    crate::native::command(&store, &strings(&["allow", "linux", "echo"])).unwrap();
+    crate::native::command(&store, &strings(&["allow", "linux", "echo", "--repo", "octocat/hello"])).unwrap();
     fs::write(store.root.join("ci.toml"), "[native]\nowners = [\"octocat\"]\n").unwrap();
     let job = noted_as(&store, "@linux echo ran", Some("mallory/fork"));
-    assert_eq!(told(&supervise(&store, &job, &[])), (Status::Failed, Some(127), None));
+    assert_eq!(told(&supervise(&store, &job)), (Status::Failed, Some(127), None));
     let log = fs::read_to_string(job.log_path()).unwrap();
     assert!(log.contains("AzCI: native steps run for the repositories of the owners of this node (octocat); mallory/fork runs in the WASM lane"), "{log}");
     assert!(!log.contains("ran\n"), "{log}");
@@ -1054,10 +1099,14 @@ fn a_native_step_of_a_repository_that_no_owner_has_fails_the_job_with_the_one_li
         ..crate::job::Spec::default()
     };
     let spoofed = store.create(&spoofed).unwrap();
-    assert_eq!(told(&supervise(&store, &spoofed, &[])), (Status::Failed, Some(127), None));
+    assert_eq!(told(&supervise(&store, &spoofed)), (Status::Failed, Some(127), None));
     assert!(fs::read_to_string(spoofed.log_path()).unwrap().contains("a job of an unknown repository"));
+    // another repository of the same owner, for which nobody allowed the program
+    let beside = noted_as(&store, "@linux echo ran", Some("octocat/beside"));
+    assert_eq!(told(&supervise(&store, &beside)), (Status::Failed, Some(127), None));
+    assert!(fs::read_to_string(beside.log_path()).unwrap().contains("azci native allow linux echo --repo octocat/beside"));
     let own = noted_as(&store, "@linux echo ran", Some("octocat/hello"));
-    assert_eq!(supervise(&store, &own, &[]).status, Status::Passed);
+    assert_eq!(supervise(&store, &own).status, Status::Passed);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1090,7 +1139,7 @@ fn the_program_of_a_step_is_the_first_word_after_its_flags() {
 
 #[test]
 fn the_notes_name_the_program_and_the_line_to_type() {
-    let line = "azci native allow linux qemu-img";
+    let line = "azci native allow linux qemu-img --repo OWNER/NAME";
     assert_eq!(check_note("qemu-img"), format!("linux program qemu-img: {NOTE_MARK}: {line}"));
     assert!(plan_note("qemu-img").starts_with("a step runs @linux qemu-img: only a node that listed qemu-img takes the job"), "{}", plan_note("qemu-img"));
     assert!(plan_note("qemu-img").ends_with(&format!("({line})")));
@@ -1104,10 +1153,10 @@ fn the_names_of_a_store_are_the_names_of_its_list_and_a_refused_list_gives_an_em
     let base = folder("names");
     let (a, b) = (entry("qemu-img"), entry("qemu-nbd"));
     write(&base, &List { macos: None, linux: vec![b.clone(), a.clone()], ..List::default() }).unwrap();
-    assert_eq!(names(&base).into_iter().collect::<Vec<_>>(), ["qemu-img", "qemu-nbd"]);
+    assert_eq!(names_for(&base, REPO).into_iter().collect::<Vec<_>>(), ["qemu-img", "qemu-nbd"]);
     set_mode(&list_path(&base), 0o664);
-    assert!(names(&base).is_empty());
-    assert!(names(&base.join("missing")).is_empty());
+    assert!(names_for(&base, REPO).is_empty());
+    assert!(names_for(&base.join("missing"), REPO).is_empty());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1142,25 +1191,25 @@ fn the_node_of_a_pinned_archive_is_the_one_node_that_a_list_holds_and_only_with_
     let program = own_tree(&store, &pin);
     // the list was written when this one was the newest
     let pins = [crate::nodejs::pin_of(crate::runtime::MANIFEST, 24, "linux_amd64").unwrap(), pin.clone()];
-    let place = Place { root: store.clone(), folders: Vec::new(), me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
+    let place = place_at(store.clone(), &[]);
     let step = Step::parse("@linux node test.mjs").unwrap();
     // the entry of the allow command: the name node and the resolved path of the program of the folder
-    let own = resolve_own_node(&store, &pin, current_uid()).unwrap();
+    let own = resolve_own_node(&store, REPO, &pin, current_uid()).unwrap();
     assert_eq!((own.name.as_str(), own.path.clone()), ("node", program.canonicalize().unwrap()));
     write(&store, &List { macos: None, linux: vec![own.clone()], ..List::default() }).unwrap();
-    assert_eq!(place.admit_with(&step, &pins).unwrap(), own);
+    assert_eq!(place.admit_with(&step, Some(REPO), &pins).unwrap(), own);
     // the digest of the tree is read at every start: a changed file, a changed mode and an added file each refuse the step
     let header = pin.folder(&store).join(pin.top()).join("include/node.h");
     fs::write(&header, "headeR").unwrap();
-    assert!(place.admit_with(&step, &pins).unwrap_err().contains("the tree has the digest"));
+    assert!(place.admit_with(&step, Some(REPO), &pins).unwrap_err().contains("the tree has the digest"));
     fs::write(&header, "header").unwrap();
-    assert!(place.admit_with(&step, &pins).is_ok());
+    assert!(place.admit_with(&step, Some(REPO), &pins).is_ok());
     fs::write(header.with_file_name("added.h"), "x").unwrap();
-    assert!(place.admit_with(&step, &pins).unwrap_err().contains("the tree has the digest"));
+    assert!(place.admit_with(&step, Some(REPO), &pins).unwrap_err().contains("the tree has the digest"));
     fs::remove_file(header.with_file_name("added.h")).unwrap();
-    assert!(place.admit_with(&step, &pins).is_ok());
+    assert!(place.admit_with(&step, Some(REPO), &pins).is_ok());
     // a machine whose archive is unapproved keeps the name refused
-    let why = place.admit_with(&step, &[]).unwrap_err();
+    let why = place.admit_with(&step, Some(REPO), &[]).unwrap_err();
     assert!(why.contains("may not be on the list"), "{why}");
 }
 
@@ -1172,12 +1221,12 @@ fn a_node_of_the_path_or_of_another_folder_and_every_other_node_name_stay_refuse
     let program = own_tree(&store, &pin);
     // the list was written when this one was the newest
     let pins = [crate::nodejs::pin_of(crate::runtime::MANIFEST, 24, "linux_amd64").unwrap(), pin.clone()];
-    let place = Place { root: store.clone(), folders: vec![PathBuf::from("/usr/bin")], me: current_uid(), cgroup: None, machine: crate::processor::Machine::here() };
+    let place = place_at(store.clone(), &["/usr/bin"]);
     let other = sub(&base, "other");
     fs::write(other.join("node"), "#!/bin/sh\n").unwrap();
     set_mode(&other.join("node"), 0o700);
-    let own = resolve_own_node(&store, &pin, current_uid()).unwrap();
-    let line = |name: &str, path: &Path| Entry { name: name.to_string(), path: path.to_path_buf(), size: own.size, mtime_ns: own.mtime_ns, inode: own.inode };
+    let own = resolve_own_node(&store, REPO, &pin, current_uid()).unwrap();
+    let line = |name: &str, path: &Path| Entry { repo: REPO.to_string(), name: name.to_string(), path: path.to_path_buf(), size: own.size, mtime_ns: own.mtime_ns, inode: own.inode, beside: Vec::new() };
     let bin = program.parent().unwrap().to_path_buf();
     for (name, path) in [
         // the node of the path of the node, and the node of another folder
@@ -1195,17 +1244,17 @@ fn a_node_of_the_path_or_of_another_folder_and_every_other_node_name_stay_refuse
     ] {
         write(&store, &List { macos: None, linux: vec![line(name, &path)], ..List::default() }).unwrap();
         let step = Step::parse(&format!("@linux {name} x")).unwrap();
-        let why = place.admit_with(&step, &pins).unwrap_err();
+        let why = place.admit_with(&step, Some(REPO), &pins).unwrap_err();
         assert!(why.contains("may not be on the list"), "{name} {}: {why}", path.display());
     }
     for name in ["npm", "npx", "corepack", "nodejs", "node22", "node"] {
         assert!(refused(name), "{name}");
-        let why = resolve(name, &[PathBuf::from("/usr/bin"), bin.clone()], current_uid()).unwrap_err();
+        let why = resolve(name, REPO, &[PathBuf::from("/usr/bin"), bin.clone()], current_uid()).unwrap_err();
         assert!(why.contains("may not be on the list"), "{name}: {why}");
     }
     // a refusal of the allow command for a tree that is gone
     let gone = sub(&base, "gone");
-    assert!(resolve_own_node(&gone, &pin, current_uid()).unwrap_err().contains("lacks the unpacked archive"));
+    assert!(resolve_own_node(&gone, REPO, &pin, current_uid()).unwrap_err().contains("lacks the unpacked archive"));
 }
 
 #[test]
@@ -1221,24 +1270,4 @@ fn the_toolchain_folder_is_named_for_a_rustup_proxy_of_a_cargo_folder_only() {
     assert_eq!(rustup_home(&home.join(".cargo/rustup")), None, "the file sits in a folder called bin");
     assert_eq!(rustup_home(&home.join("tools/bin/rustup")), None, "the folder above bin is called .cargo");
     assert_eq!(rustup_home(Path::new("rustup")), None);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_rustup_proxy_runs_with_the_toolchain_folder_of_the_node_and_the_home_of_the_job() {
-    let mut scene = scene("rustup-home");
-    let base = scene.work.parent().unwrap().to_path_buf();
-    let bin = sub(&base, "node-home/.cargo/bin");
-    let toolchains = sub(&base, "node-home/.rustup");
-    fs::write(bin.join("rustup"), "#!/bin/sh\necho \"RUSTUP_HOME=$RUSTUP_HOME HOME=$HOME\"\n").unwrap();
-    set_mode(&bin.join("rustup"), 0o755);
-    std::os::unix::fs::symlink("rustup", bin.join("cargo")).unwrap();
-    scene.place.folders = vec![bin];
-    scene.allow("cargo");
-    let done = scene.go("@linux cargo build");
-    assert_eq!((done.status, done.exit), (Status::Passed, Some(0)), "{}", scene.log());
-    let log = scene.log();
-    let toolchains = fs::canonicalize(&toolchains).unwrap();
-    assert!(log.contains(&format!("RUSTUP_HOME={} ", toolchains.display())), "{log}");
-    assert!(log.contains(&format!("HOME={}\n", scene.home.display())), "{log}");
 }

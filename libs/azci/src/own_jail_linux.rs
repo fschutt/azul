@@ -19,9 +19,9 @@ use std::{
     time::Duration,
 };
 
-use crate::{own_end::{Answer, Emptied, Left}, own_sources::{How, Mount}};
+use crate::{own_end::{Answer, Emptied, Left}, own_sources::{How, Mount}, private};
 
-use super::{Handlers, Lack, Plan, Request, Step, Under, Without, STEP};
+use super::{Handlers, Kvm, Lack, Plan, Request, Step, Under, Without, STEP};
 
 /// The handle by which the first process gets the socket of the steps.
 const LISTENER: RawFd = 3;
@@ -340,7 +340,11 @@ fn inside(plan: &Plan, bound: bool, handlers: &Listed) -> Done<Never> {
     checked("the mounts of the box", libc::c_long::from(unsafe { libc::mount(none, c"/".as_ptr(), none, libc::MS_REC | libc::MS_PRIVATE, none.cast()) }))?;
     // the devices, by their handles and their numbers, before anything lies over /dev
     let mut devices = Vec::new();
-    for (name, major, minor) in [("null", 1, 3), ("zero", 1, 5), ("full", 1, 7), ("random", 1, 8), ("urandom", 1, 9), ("tty", 5, 0)] {
+    let kvm = match plan.kvm {
+        Kvm::Closed => None,
+        Kvm::Open => Some(("kvm", 10, 232)),
+    };
+    for (name, major, minor) in [("null", 1, 3), ("zero", 1, 5), ("full", 1, 7), ("random", 1, 8), ("urandom", 1, 9), ("tty", 5, 0)].into_iter().chain(kvm) {
         let device = handle(libc::AT_FDCWD, &Path::new("/dev").join(name), NO_LINKS)?;
         let is = about(&device)?;
         if is.st_mode & libc::S_IFMT != libc::S_IFCHR || (libc::major(is.st_rdev), libc::minor(is.st_rdev)) != (major, minor) {
@@ -384,7 +388,10 @@ fn inside(plan: &Plan, bound: bool, handlers: &Listed) -> Done<Never> {
     let first: Vec<CString> = plan.first.iter().map(words).collect::<Result<_, _>>()?;
     let mut pointers: Vec<*const libc::c_char> = first.iter().map(|word| word.as_ptr()).collect();
     pointers.push(std::ptr::null());
-    let environment = [c"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".as_ptr(), std::ptr::null()];
+    // the files of azci are for this user alone. The first program gives each step the umask that the user has himself
+    let umask = private::user_umask(std::env::var(private::UMASK_VARIABLE).ok().as_deref(), 0o077);
+    let umask = words(format!("{}={umask:03o}", private::UMASK_VARIABLE))?;
+    let environment = [c"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".as_ptr(), umask.as_ptr(), std::ptr::null()];
     // SAFETY: both lists end with a null and live until the program is another one.
     unsafe { libc::execve(*pointers.first().ok_or("the box has no first program")?, pointers.as_ptr(), environment.as_ptr()) };
     Err(format!("the first program of the box: {}", io::Error::last_os_error()))
@@ -602,8 +609,13 @@ fn serve_one(step: Step, handles: Vec<OwnedFd>, running: &Running, rules: &Rules
     let Ok([out, errors]) = <[OwnedFd; 2]>::try_from(handles) else { return Answer::NotAsked { why: "the pipes of the step are missing".to_string() } };
     let Some((program, words)) = step.words.split_first() else { return Answer::NotAsked { why: "the step has no words".to_string() } };
     let mut command = Command::new(program);
+    if let Some(name) = &step.name {
+        command.arg0(name);
+    }
     command.args(words).env_clear().envs(step.variables).current_dir(&step.folder);
     command.stdin(std::process::Stdio::null()).stdout(out).stderr(errors);
+    // a package that the step builds has files that others may read, as outside of a box
+    private::like_the_user(&mut command);
     let rules = match rules {
         Rules::Held { rules, .. } => Some(rules.as_raw_fd()),
         // `serve` takes steps then only when the owner said so

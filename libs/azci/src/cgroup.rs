@@ -1,9 +1,8 @@
-//! Limits of cgroup v2 for a step, a native one or the engine of one in Wasmer: memory.max, pids.max and cpu.max, set by plain writes in a folder
-//! below the cgroup that the service of this node owns (`Delegate=yes` in its unit).
+//! Limits of cgroup v2 for the engine of a step in Wasmer: memory.max, pids.max and cpu.max, set by plain writes in a folder below the cgroup
+//! that the service of this node owns (`Delegate=yes` in its unit). A native step has the limits of its box (`own_limits.rs`).
 //!
 //! The folder of the step is `azci-steps/azci-step-CODE` below the cgroup of azci itself. The step enters it before its program starts, the
-//! limits come from the node (three quarters of its memory for a native step, the limit of the job for one in Wasmer, 4096 processes, all its
-//! cores but one), and when the step has ended the folder is emptied with `cgroup.kill` and removed. `azci-steps` holds all steps that run at
+//! limits come from the job (its memory) and from the node (4096 processes, all its cores but one), and when the step has ended the folder is emptied with `cgroup.kill` and removed. `azci-steps` holds all steps that run at
 //! the same time and has a limit of its own, 85 percent of the memory of the node: azci is outside of it, so it lives when the steps together
 //! ask for too much. A node that delegates fewer controllers says which one is missing in the log of the job, as `no cgroup limit: WHY`, and
 //! the step runs with the limits that the node gives.
@@ -39,17 +38,11 @@ static MOUNT: &str = "/sys/fs/cgroup";
 /// The file that tells the cgroup of the process that reads it.
 static OWN: &str = "/proc/self/cgroup";
 
-/// A step may hold this share of the memory of the node, in percent.
-const MEMORY_PERCENT: u64 = 75;
-
 /// The folder of all steps that run at the same time, below the cgroup of azci.
 static ALL_STEPS: &str = "azci-steps";
 
 /// All steps together may hold this share of the memory of the node, in percent.
 const TOGETHER_PERCENT: u64 = 85;
-
-/// A step may hold at least this much memory (MiB), however small the node.
-const MEMORY_FLOOR_MB: u64 = 256;
 
 /// The most processes and threads of a step.
 const MOST_PIDS: u64 = 4096;
@@ -104,29 +97,24 @@ pub static WITHOUT: &str = "memory: this system has no cgroups, so azci looks at
 /// The memory that a step may hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Memory {
-    /// The share of the node that a native step gets.
-    OfNode,
     /// The limit of the job, in megabytes.
     Megabytes(u64),
     /// The owner of this machine took the limit away: only the limit of all steps together holds.
     NoLimit,
 }
 
-/// What a step may hold.
+/// What a step may hold beside memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// 0 leaves the step unlimited in memory (the memory of the node is unknown).
-    pub memory_mb: u64,
     pub pids: u64,
     /// Percent of one core: 700 is seven cores.
     pub cpu_percent: u64,
 }
 
 impl Limits {
-    /// The limits of a node with this memory and these cores: a step leaves one core to the node.
-    pub fn of_node(memory_mb: u64, cores: u32) -> Limits {
-        let memory = if memory_mb == 0 { 0 } else { (memory_mb * MEMORY_PERCENT / 100).max(MEMORY_FLOOR_MB).min(memory_mb) };
-        Limits { memory_mb: memory, pids: MOST_PIDS, cpu_percent: u64::from(cores.saturating_sub(1).max(1)) * 100 }
+    /// The limits of a node with these cores: a step leaves one core to the node.
+    pub fn of_node(cores: u32) -> Limits {
+        Limits { pids: MOST_PIDS, cpu_percent: u64::from(cores.saturating_sub(1).max(1)) * 100 }
     }
 
     /// The text of `cpu.max`: the quota for the cores of the step, and the period; `max` on a node of one core.
@@ -276,11 +264,6 @@ fn all_steps(source: &Source, above: &Home) -> Result<(Home, u64), String> {
     }
 }
 
-/// [`make_with`] for a native step: its memory is the share of the node.
-pub fn make(source: &Source, code: &str) -> Result<Group, String> {
-    make_with(source, code, Memory::OfNode)
-}
-
 /// Makes the folder of the step `code` in the folder of all steps, which is in the cgroup of azci (or the one above it), and sets the limits the
 /// node gives. An error is the reason that no limit is set at all.
 pub fn make_with(source: &Source, code: &str, memory: Memory) -> Result<Group, String> {
@@ -301,12 +284,11 @@ pub fn make_with(source: &Source, code: &str, memory: Memory) -> Result<Group, S
     let dir = base.join(format!("azci-step-{}", clean(code)));
     folder(&dir)?;
     let before = (events(&dir, "oom_kill").unwrap_or(0), events(&dir, "oom").unwrap_or(0));
-    let mut limits = Limits::of_node(source.memory_mb, source.cores);
-    match memory {
-        Memory::OfNode => {}
-        Memory::Megabytes(mb) => limits.memory_mb = mb,
-        Memory::NoLimit => limits.memory_mb = 0,
-    }
+    let limits = Limits::of_node(source.cores);
+    let asked = match memory {
+        Memory::Megabytes(mb) => Some(mb),
+        Memory::NoLimit => None,
+    };
     let mut memory_mb = None;
     for controller in CONTROLLERS {
         if !enabled.contains(controller) {
@@ -314,21 +296,17 @@ pub fn make_with(source: &Source, code: &str, memory: Memory) -> Result<Group, S
             lost.push(format!("{controller}: {} does not hand it to its children{why}", base.display()));
             continue;
         }
-        let (file, value, said) = match controller {
-            "memory" if memory == Memory::NoLimit => continue,
-            "memory" if limits.memory_mb == 0 => {
-                lost.push("memory: the memory of this node is unknown".to_string());
-                continue;
-            }
-            "memory" => ("memory.max", (limits.memory_mb << 20).to_string(), format!("memory.max {} MiB", limits.memory_mb)),
-            "pids" => ("pids.max", limits.pids.to_string(), format!("pids.max {}", limits.pids)),
+        let (file, value, said) = match (controller, asked) {
+            ("memory", None) => continue,
+            ("memory", Some(mb)) => ("memory.max", (mb << 20).to_string(), format!("memory.max {mb} MiB")),
+            ("pids", _) => ("pids.max", limits.pids.to_string(), format!("pids.max {}", limits.pids)),
             _ => ("cpu.max", limits.cpu_text(source.cores), format!("cpu.max {} percent", limits.cpu_percent)),
         };
         match fs::write(dir.join(file), value) {
             Ok(()) => {
                 set.push(said);
                 if controller == "memory" {
-                    memory_mb = Some(limits.memory_mb);
+                    memory_mb = asked;
                 }
             }
             Err(e) => lost.push(format!("{file}: {e}")),

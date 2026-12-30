@@ -104,6 +104,9 @@ impl From<io::Error> for Refused {
             // What the system answers for a link that is not followed (ELOOP; ENOTDIR where a folder is asked for), for a folder that is
             // taken for a file, and for a socket that is opened.
             Some(libc::ELOOP | libc::ENOTDIR | libc::EISDIR | libc::ENXIO) => Refused::Another,
+            // the same for a socket on a Mac, where the number for "cannot do it" is another one (ENOTSUP)
+            #[cfg(target_vendor = "apple")]
+            Some(libc::EOPNOTSUPP) => Refused::Another,
             _ => Refused::Io(error),
         }
     }
@@ -178,6 +181,17 @@ pub struct Folder {
 mod clear;
 pub(crate) use clear::take_away;
 pub use clear::Cleared;
+
+/// What stands at a name ([`Folder::stands`]). A file and a folder are open, so they are what is read next, whatever gets the name meanwhile.
+#[derive(Debug)]
+pub enum Stands {
+    File(File, Stat),
+    Folder(Folder),
+    /// A link, with what it names. It was not followed.
+    Link(PathBuf),
+    /// A named pipe, a socket, a device, or a file that Windows keeps in another way.
+    Other,
+}
 
 /// The names in a folder.
 #[derive(Debug, PartialEq, Eq)]
@@ -299,6 +313,42 @@ impl Folder {
         }
         sys::clear_nonblock(&fd)?;
         Ok((File::from(fd), stat))
+    }
+
+    /// Opens what stands at `name`, for a caller who does not know what it is. One step opens it, and what was opened says what it is: there is no
+    /// look at the name first.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Missing`], or the error of the system.
+    pub fn stands(&self, name: impl AsRef<OsStr>) -> Result<Stands, Refused> {
+        let name = name.as_ref();
+        let fd = match sys::open_read(&self.fd, &one(name)?).map_err(Refused::from) {
+            Ok(fd) => fd,
+            // Unix opens neither a link nor a socket
+            Err(Refused::Another) => return self.link_or_other(name),
+            Err(refused) => return Err(refused),
+        };
+        let stat = sys::fstat(&fd)?;
+        match stat.kind {
+            Kind::File => {
+                sys::clear_nonblock(&fd)?;
+                Ok(Stands::File(File::from(fd), stat))
+            }
+            Kind::Dir => Ok(Stands::Folder(Folder { fd })),
+            // Windows opens the link itself
+            Kind::Link => self.link_or_other(name),
+            Kind::Fifo | Kind::Socket | Kind::Device | Kind::Other => Ok(Stands::Other),
+        }
+    }
+
+    fn link_or_other(&self, name: &OsStr) -> Result<Stands, Refused> {
+        match self.link_text(name) {
+            Ok(target) => Ok(Stands::Link(target.into())),
+            Err(Refused::Missing) => Err(Refused::Missing),
+            // a socket, or what the program has put there since
+            Err(_) => Ok(Stands::Other),
+        }
     }
 
     /// Makes the file `name`, which is not there yet, for writing.

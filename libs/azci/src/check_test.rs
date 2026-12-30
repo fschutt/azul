@@ -907,7 +907,7 @@ fn a_linux_step_that_starts_an_iso_needs_the_list_of_the_node_and_the_device() {
     assert_eq!((found.verdict, found.reason, found.kvm), (Verdict::Native, Some(Reason::Kernel), true));
     assert_eq!(found.linux.as_deref(), Some("qemu-system-x86_64"));
     assert_eq!(found.note, crate::native_linux::check_note_kvm("qemu-system-x86_64"));
-    assert!(found.note.ends_with("azci native allow linux qemu-system-x86_64") && found.note.contains("kvm = true"), "{}", found.note);
+    assert!(found.note.ends_with("azci native allow linux qemu-system-x86_64 --repo OWNER/NAME --with kvm") && found.note.contains("kvm = true"), "{}", found.note);
     assert_eq!(report.findings.iter().filter(|f| f.what == "qemu-system-x86_64").count(), 1);
 }
 
@@ -1269,7 +1269,7 @@ fn a_linux_step_is_native_for_the_reason_kernel_and_names_the_line_that_lists_it
     assert_eq!((found.verdict, found.reason, found.kvm), (Verdict::Native, Some(Reason::Kernel), true));
     assert_eq!(found.linux.as_deref(), Some("qemu-system-x86_64"));
     assert_eq!(found.note, crate::native_linux::check_note_kvm("qemu-system-x86_64"));
-    assert!(found.note.ends_with("azci native allow linux qemu-system-x86_64"), "{}", found.note);
+    assert!(found.note.ends_with("azci native allow linux qemu-system-x86_64 --repo OWNER/NAME --with kvm"), "{}", found.note);
     assert_eq!(report.findings.iter().filter(|f| f.what == "qemu-system-x86_64").count(), 1, "one finding for the program of the step");
     assert!(report.findings.iter().all(|f| f.what != "@linux"), "{:?}", report.findings);
     assert_eq!(report.jobs["a"], Verdict::Native);

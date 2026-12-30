@@ -562,7 +562,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             rights::admit_secrets(&secrets)?;
             // a native step runs the program of this node's list outside the engine
             if native_linux::is_step(&spec.command) {
-                native_linux::Place::of(&store).admit(&native_linux::Step::parse(&spec.command)?)?;
+                // nobody has looked here which repository a job from another machine belongs to
+                native_linux::Place::of(&store).admit(&native_linux::Step::parse(&spec.command)?, None)?;
             } else {
                 runner::find_wasmer(&store)?;
                 match run.base {
@@ -903,7 +904,8 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
     }
     // a native step on this machine is judged before a job is made: the answer names the line to type
     if node.is_none() && native_linux::is_step(&run.spec.command) {
-        native_linux::Place::of(store).admit(&native_linux::Step::parse(&run.spec.command)?)?;
+        let repo = native_policy::repo_of_remote(&runner::checkout_root()?);
+        native_linux::Place::of(store).admit(&native_linux::Step::parse(&run.spec.command)?, repo.as_deref())?;
     }
     let here = std::env::current_dir().map_err(|e| format!("this folder: {e}"))?;
     if run.native {
@@ -1452,7 +1454,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
             secrets: packs.next().ok_or("no secrets for this machine")?,
             checkout: &checkout,
             results: &results,
-            native_linux: native_linux::names(&store.root),
+            native_linux: repo.as_deref().map(|repo| native_linux::names_for(&store.root, repo)).unwrap_or_default(),
             kvm: kvm::probe().usable,
             watch: watch(),
         }));

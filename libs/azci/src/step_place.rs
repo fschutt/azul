@@ -94,7 +94,7 @@ enum Kind {
 }
 
 /// Opens the name in an open folder. No program that azci starts gets the handle.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 pub(crate) fn open_in(folder: &std::fs::File, name: &std::ffi::CStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<std::fs::File> {
     use std::os::fd::{AsRawFd, FromRawFd};
     // SAFETY: an open folder and a C string that lives through the call.
