@@ -20,7 +20,8 @@ use azlin_keys::recovery::{
     KdfFloor, RecoveryCode, RequestKey, Share,
 };
 use azlin_keys::{
-    DeviceDirectory, DeviceId, DirectoryError, MemberId, Secret, SignKeypair, VerifyAt, VerifyKey,
+    DeviceDirectory, DeviceId, DirectoryError, MemberId, Secret, SignKeypair, StrongKey, VerifyAt,
+    VerifyKey,
 };
 
 /// A directory that vouches for one key for every device.
@@ -29,6 +30,10 @@ struct AnyDevice(VerifyKey);
 impl DeviceDirectory for AnyDevice {
     fn verify_key(&self, _device: &DeviceId, _at: VerifyAt) -> Result<VerifyKey, DirectoryError> {
         Ok(self.0)
+    }
+
+    fn strong_key(&self, _device: &DeviceId, _at: VerifyAt) -> Result<StrongKey, DirectoryError> {
+        Ok(StrongKey::OnlyClassic)
     }
 }
 

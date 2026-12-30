@@ -221,7 +221,7 @@ fn web() -> Way {
 
 #[test]
 fn each_mailbox_is_listed_with_what_opens_it() {
-    let (bed, large) = bed("mail-list", 3, Fails::Nothing);
+    let (bed, large) = bed("mail-list", 4, Fails::Nothing);
     large.change(0, |account| account.description = "azlin-locked-00010203040506ff Paul".into());
     large.change(1, |account| {
         account.rules = json!([
@@ -232,8 +232,14 @@ fn each_mailbox_is_listed_with_what_opens_it() {
         account.scripts = json!([{ "id": "s1", "isActive": true, "name": "mine" }, { "id": "s2", "isActive": false, "name": "old" }]);
     });
     large.change(2, |account| (account.kind, account.credentials, account.grants) = ("Group", Vec::new(), Vec::new()));
+    // nobody can sign in here, and the mail goes on to somebody else all the same
+    large.change(3, |account| {
+        (account.credentials, account.grants) = (Vec::new(), Vec::new());
+        account.rules = json!([{ "id": "r1", "actions": { "redirect": { "addresses": { "eve@elsewhere.example": true } } } }]);
+    });
     let Mailboxes { list, next } = list(&bed, 0);
-    assert_eq!((list.len(), next), (3, Next::End));
+    assert_eq!((list.len(), next), (4, Next::End));
+    assert_eq!((&list[3].ways, &list[3].sends), (&Seen::Known(Vec::new()), &Seen::Known(vec![Sends::Rule { to: vec!["eve@elsewhere.example".into()] }])));
     let made = || Seen::Known("2026-12-01T10:00:00Z".into());
     let ways = vec![
         Found { way: app_password(0), name: "the AppPassword".into(), made: made() },

@@ -1,29 +1,34 @@
 use std::fs;
 
 use super::*;
-use crate::testing::{keys, Bed};
+use crate::{
+    testing::{keys, Bed},
+    PublicKey,
+};
 
-fn owner() -> Owner {
-    Owner { server: ServerId([3; 32]), key: OwnerKey::of(&keys().verify_keys()) }
+fn access() -> Access {
+    Access { server: ServerId([3; 32]), keys: Keys::first("Anna".into(), PublicKey::of(&keys().verify_keys())).unwrap() }
 }
 
 #[test]
 fn a_damaged_record_is_not_a_new_machine() {
     let bed = Bed::new("home-damaged", "toy");
-    assert_eq!(bed.home.owner().err(), Some(Refusal::NotClaimed));
+    assert_eq!(bed.home.access().err(), Some(Refusal::NotClaimed));
     bed.home.make().unwrap();
-    assert_eq!(bed.home.owner().err(), Some(Refusal::NotClaimed));
-    let owner = owner();
-    bed.home.set_owner(&owner).unwrap();
-    assert_eq!(bed.home.owner().unwrap().0, owner);
-    assert_eq!(bed.home.record().err(), Some(Refusal::State(StatePart::LastOrder)), "an owner without a number");
-    for bad in ["", "{", "null", "{\"server\":\"00\"}"] {
-        bed.put("/var/lib/toy/owner", bad);
-        assert_eq!(bed.home.owner().err(), Some(Refusal::State(StatePart::Owner)), "{bad}");
+    assert_eq!(bed.home.access().err(), Some(Refusal::NotClaimed));
+    let access = access();
+    bed.home.set_access(&access).unwrap();
+    assert_eq!(bed.home.access().unwrap(), access);
+    assert_eq!(bed.home.record().err(), Some(Refusal::State(StatePart::LastOrder)), "a list without a number");
+    // it reads, and nobody in it could change it any more
+    let nobody = serde_json::to_string(&access).unwrap().replace("\"owner\"", "\"admin\"");
+    for bad in ["", "{", "null", "{\"server\":\"00\"}", &nobody] {
+        bed.put("/var/lib/toy/keys", bad);
+        assert_eq!(bed.home.access().err(), Some(Refusal::State(StatePart::Keys)), "{bad}");
     }
-    fs::remove_file(bed.at("/var/lib/toy/owner")).unwrap();
-    std::os::unix::fs::symlink("/dev/null", bed.at("/var/lib/toy/owner")).unwrap();
-    assert_eq!(bed.home.owner().err(), Some(Refusal::State(StatePart::Owner)), "a link");
+    fs::remove_file(bed.at("/var/lib/toy/keys")).unwrap();
+    std::os::unix::fs::symlink("/dev/null", bed.at("/var/lib/toy/keys")).unwrap();
+    assert_eq!(bed.home.access().err(), Some(Refusal::State(StatePart::Keys)), "a link");
 }
 
 #[test]

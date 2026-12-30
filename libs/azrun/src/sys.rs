@@ -451,22 +451,15 @@ pub mod split {
         Parent(u32),
     }
 
-    /// The threads of this process.
-    #[must_use]
-    pub fn threads() -> usize {
-        std::fs::read_dir("/proc/self/task").map_or(usize::MAX, Iterator::count)
-    }
-
     /// Splits this process in two. Refused when it has more than one thread: the child would have the locks of the others and nobody to
-    /// open them.
+    /// open them. `threads` is how many it has as the system says it ([`crate::room::holds`]); a host has no look at that itself.
     ///
     /// # Errors
     ///
     /// The error of the system, or `Other` for a process with threads.
-    pub fn fork() -> io::Result<Side> {
-        let count = threads();
-        if count != 1 {
-            return Err(io::Error::other(format!("{count} threads run, and a process is split while it has one")));
+    pub fn fork(threads: u64) -> io::Result<Side> {
+        if threads != 1 {
+            return Err(io::Error::other(format!("{threads} threads run, and a process is split while it has one")));
         }
         // SAFETY: this process has one thread, the caller, so the child is a whole copy of it: every lock is free or held by the caller
         // itself, and the allocator is in order.

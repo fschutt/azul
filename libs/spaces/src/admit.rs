@@ -200,6 +200,10 @@ pub enum SpaceRefusal {
     /// The signer's device is not in the directory.
     #[error("the signer's device is unknown")]
     SignerUnknown,
+    /// The signer's device has an Ed25519 key and no key of suite 3. Its signature alone counts for no
+    /// entry.
+    #[error("the signer's device has no key of suite 3")]
+    OnlyClassicKey,
     /// A signature of the entry does not verify.
     #[error("a signature of the entry does not verify")]
     BadSignature,

@@ -8,6 +8,7 @@ use azcloud_kit::azlin_contract::{BucketOp, DriveAccess, ReadOnlyWhy};
 use crate::{
     access::{op_of, passes_allowed, refusal, requests, resting},
     actions::Action,
+    page_deploy::PageOf,
 };
 
 const WRITES: [Action; 11] = [
@@ -19,8 +20,8 @@ const WRITES: [Action; 11] = [
     Action::Zip,
     Action::NewWebsite(crate::new_website::NewIn::OpenFolder),
     Action::NewFromTemplate(crate::new_website::NewIn::OpenFolder, azlin_sdt::starters::MadeWith::WordPress),
-    Action::PackageAsPage,
-    Action::DeployToAzPages,
+    Action::PackageAsPage(PageOf::Shown),
+    Action::DeployToAzPages(PageOf::Shown),
     Action::Deploy(String::new()),
 ];
 const DELETES: [Action; 4] = [

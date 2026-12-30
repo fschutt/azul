@@ -23,7 +23,7 @@ use azlin_known::Read;
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
     self as log, check, Checked, Deletions, EntryNumber, EntryRef, GoesOn, LookBack, Part, Parting,
-    Place, Remembered, ShownHead, Space, Taken, Walk,
+    PassedOver, Place, Remembered, ShownHead, Space, Taken, Walk,
 };
 use azlin_sync_node::{HeadValue, Version};
 use azlin_wire::{
@@ -40,7 +40,7 @@ use crate::{
     fault::{Lost, NotDone},
     head::{
         step, Accepted, At, Base, Common, Fell, Halt, HeadStep, History, Misled, Moved, NotReady,
-        Ours, Refusal, Stands, Theirs, Unsure,
+        NotShown, Ours, Refusal, Stands, Theirs, Unsure,
     },
     memory::{Memory, Shown, Told, Tried, Weighed},
     node::NodeId,
@@ -504,23 +504,26 @@ impl Client {
                 };
                 Box::pin(self.has_landed(attempts, &now, beside, said, &value, mine)).await
             }
-            Err(Unanswered::Refused(
-                Refused::Conflict(Conflict {
-                    with: LostTo::Head { head },
-                }),
+            Err(Unanswered::Refused {
+                why:
+                    Refused::Conflict(Conflict {
+                        with: LostTo::Head { head },
+                    }),
                 body,
-            )) => {
+                ..
+            }) => {
                 let shown = shown(head, body).map_err(NotDone::Unknown)?;
                 let looked = Box::pin(self.accept(beside, &now, &shown, Some(&mine.ours)));
                 let looked = looked.await.map_err(|why| after_lost(attempts, why))?;
                 Ok(Sent::Other(looked))
             }
-            Err(Unanswered::Refused(
-                Refused::Conflict(Conflict {
-                    with: LostTo::KeyEpoch { epoch },
-                }),
-                _,
-            )) => {
+            Err(Unanswered::Refused {
+                why:
+                    Refused::Conflict(Conflict {
+                        with: LostTo::KeyEpoch { epoch },
+                    }),
+                ..
+            }) => {
                 self.take_back(attempts, space, &before).await;
                 Ok(Sent::OldKey(epoch))
             }
@@ -951,14 +954,25 @@ async fn came_from<H: History>(
 /// What an entry of this device is that is not in the history of the storage.
 fn became(parted: Box<Parted>, missing: Missing) -> Result<Box<Came>, Halt> {
     let Parted { part, note } = *parted;
-    let Part { common, ours: left } = part;
+    let Part {
+        common,
+        ours: left,
+        passed_over,
+    } = part;
+    let not_shown = match passed_over {
+        Some(PassedOver::NotShown { entry, why }) => Some(NotShown { entry, why }),
+        // The author of a false entry has named rubbish as the one before it. No entry is missing.
+        Some(PassedOver::NoEntry(_)) | None => None,
+    };
     let ours = match (left, missing) {
+        // After a restore the entries of this device are not read, so none is passed over here.
         (log::Ours::Lost { epoch, deletions }, _) => Became::Lost {
             epoch,
             common,
             deletions,
         },
-        // Nobody has looked whether the entry that both have is the last one of the copy.
+        // Nobody has looked whether the entry that both have is the last one of the copy. An entry that
+        // is not shown needs no word here: this step takes no file away, and a restore loses entries.
         (log::Ours::Count | log::Ours::CountUpTo { .. }, Missing::SetBack { epoch }) => {
             Became::Lost {
                 epoch,
@@ -971,7 +985,11 @@ fn became(parted: Box<Parted>, missing: Missing) -> Result<Box<Came>, Halt> {
             set_back_to,
             common,
         }),
-        (log::Ours::Fell(why), _) => Became::False(Fell { why, common }),
+        (log::Ours::Fell(why), _) => Became::False(Fell {
+            why,
+            common,
+            not_shown,
+        }),
         (log::Ours::Count | log::Ours::CountUpTo { .. }, Missing::Unexplained) => {
             return Err(Halt::Refused(Refusal::OtherHistory));
         }
@@ -1161,6 +1179,7 @@ async fn weigh<H: History>(
     let older_is = match on {
         // The files of this device are older than its note, after a crash between the two. Or the
         // note was lost with the folder, and then what the program has written down stands for it.
+        // Older files have nothing from a false entry in the note, and so the step does not name it.
         Some(on) if !is_newest(on) => Some(Box::pin(came_from(beside, on, theirs)).await?),
         Some(_) | None => None,
     };

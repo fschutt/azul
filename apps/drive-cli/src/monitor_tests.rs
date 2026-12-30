@@ -1,14 +1,19 @@
-//! `azdrive monitor`: the arguments, the look at a machine (with the shell replaced by a fixed
-//! text), the ring file it keeps, the dump the app reads, the check, the spool folder and the two
+//! `azdrive monitor`: the arguments, the look at a machine (one that always answers
+//! the same), the ring file it keeps, the dump the app reads, the check, the spool folder and the two
 //! unit texts.
 
 use std::{fs, path::Path, time::{Duration, UNIX_EPOCH}};
 
-use azlin_metrics::{dump::ingest, query::{run, Query, Range}, Store};
+use azlin_metrics::{
+    dump::ingest,
+    host::{Got, Machine, Paper, Question, Role},
+    query::{run, Query, Range},
+    Store,
+};
 
 use crate::{
     app::{route, Route},
-    monitor::{self, execute, parse, spool, units, Command, Parts, Runner, FILE_NAME},
+    monitor::{self, execute, parse, spool, units, Command, Parts, FILE_NAME},
     testdir::TestDir,
     time::FixedClock,
 };
@@ -19,33 +24,53 @@ fn args(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_string).collect()
 }
 
-/// A shell that prints the same text every time and counts how often it was asked.
-struct Printed(String, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+const STAT: [&str; 2] = ["cpu  4705 150 1120 16250 520 0 85 0 0 0\n", "cpu  4725 150 1130 16300 520 0 85 0 0 0\n"];
 
-impl Runner for Printed {
-    fn run(&self, script: &str) -> Result<String, String> {
-        assert!(script.contains("p stat1;"), "the script of the look at the machine");
-        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(self.0.clone())
+/// A machine that always answers the same, and has only what is listed here. Its number is the seconds that were waited.
+struct Told(usize);
+
+impl Machine for Told {
+    fn read(&mut self, paper: Paper) -> Got {
+        match paper {
+            Paper::Stat => Got::Text(STAT[self.0 % 2].to_string()),
+            Paper::LoadAverage => Got::Text("0.42 0.30 0.21 1/312 40411\n".to_string()),
+            Paper::Memory | Paper::Uptime | Paper::Network | Paper::RestartNeeded => Got::NotThere,
+        }
+    }
+
+    fn ask(&mut self, question: &Question) -> Got {
+        match question {
+            Question::Unit(name) => {
+                assert_eq!(name.as_str(), "stalwart.service");
+                Got::Text("LoadState=loaded\nConditionResult=yes\nActiveState=active\n".to_string())
+            }
+            Question::Listening => Got::Text("LISTEN 0 1024 0.0.0.0:25 0.0.0.0:*\n".to_string()),
+            Question::Disks | Question::Inodes | Question::FailedUnits | Question::JournalErrors => Got::NotThere,
+        }
+    }
+
+    fn wait(&mut self) {
+        self.0 += 1;
     }
 }
 
-struct Broken;
+/// A machine that answers nothing.
+struct Silent;
 
-impl Runner for Broken {
-    fn run(&self, _script: &str) -> Result<String, String> {
-        Err("spawn-NotFound".to_string())
+impl Machine for Silent {
+    fn read(&mut self, _paper: Paper) -> Got {
+        Got::NotKnown
     }
+
+    fn ask(&mut self, _question: &Question) -> Got {
+        Got::NotKnown
+    }
+
+    fn wait(&mut self) {}
 }
 
-const PRINTED: &str = "AZ-BEGIN stat1\ncpu  4705 150 1120 16250 520 0 85 0 0 0\nAZ-END stat1\n\
-    AZ-BEGIN stat2\ncpu  4725 150 1130 16300 520 0 85 0 0 0\nAZ-END stat2\n\
-    AZ-BEGIN loadavg\n0.42 0.30 0.21 1/312 40411\nAZ-END loadavg\n\
-    AZ-BEGIN units\nstalwart.service active\nAZ-END units\n\
-    AZ-BEGIN ss\nLISTEN 0 1024 0.0.0.0:25 0.0.0.0:*\nAZ-END ss\n";
-
-fn parts(clock: &FixedClock, text: &str) -> Parts {
-    Parts { clock: Box::new(clock.clone()), runner: Box::new(Printed(text.to_string(), Default::default())) }
+fn parts(clock: &FixedClock) -> Parts {
+    Parts { clock: Box::new(clock.clone()), machine: Box::new(Told(0)) }
 }
 
 fn command(line: &str) -> Command {
@@ -62,14 +87,16 @@ fn monitor_is_a_route_of_the_one_program() {
 #[test]
 fn the_arguments_read_and_a_mistake_is_a_sentence() {
     let Command::Sample(flags) = command("sample --mail --unit stalwart.service --unit azlin-sync.service --state /x --spool /y") else { panic!() };
-    assert!(flags.mail);
-    assert_eq!(flags.units, ["stalwart.service", "azlin-sync.service"]);
+    assert_eq!(flags.role, Role::Mail);
+    assert_eq!(flags.units.iter().map(|unit| unit.as_str()).collect::<Vec<_>>(), ["stalwart.service", "azlin-sync.service"]);
     assert_eq!((flags.state.as_deref(), flags.spool.as_deref()), (Some(Path::new("/x")), Some(Path::new("/y"))));
     let Command::Dump(flags) = command("dump --since 12") else { panic!() };
-    assert_eq!(flags.since, Some(12));
+    assert_eq!((flags.since, flags.bytes), (Some(12), None));
+    let Command::Dump(flags) = command("dump --bytes 900000") else { panic!() };
+    assert_eq!((flags.since, flags.bytes), (None, Some(900_000)));
     assert_eq!(command("print-unit"), Command::PrintUnit);
     assert_eq!(command("print-timer"), Command::PrintTimer);
-    for bad in ["", "run", "sample --unit", "sample --unit x;reboot", "sample --unit -rf", "dump --since soon", "sample --nope", "sample --unit $(id)"] {
+    for bad in ["", "run", "sample --unit", "sample --unit x;reboot", "sample --unit -rf", "dump --since soon", "dump --bytes -1", "dump --bytes", "sample --nope", "sample --unit $(id)"] {
         assert!(parse(&args(bad)).is_err(), "{bad}");
     }
     let many: String = (0..20).map(|i| format!(" --unit u{i}.service")).collect();
@@ -87,12 +114,12 @@ fn a_look_is_one_record_and_the_dump_gives_it_back() {
     let sample = command(&format!("sample {flags}"));
     for minute in 0..5u64 {
         clock.set(NOW + minute * 60);
-        let output = execute(&sample, &parts(&clock, PRINTED));
+        let output = execute(&sample, &mut parts(&clock));
         assert_eq!(output.code, 0, "{}", output.stdout);
         assert!(output.stdout.contains("SAMPLES="), "{}", output.stdout);
     }
     assert!(state.join(FILE_NAME).is_file());
-    let dumped = execute(&command(&format!("dump --state {}", state.display())), &parts(&clock, PRINTED));
+    let dumped = execute(&command(&format!("dump --state {}", state.display())), &mut parts(&clock));
     assert_eq!(dumped.code, 0);
     assert!(dumped.stdout.starts_with("AZ-MONITOR=1\n"));
     let mut store = Store::standard();
@@ -105,24 +132,31 @@ fn a_look_is_one_record_and_the_dump_gives_it_back() {
     let ports = run(&store, &Query::of("mail.port.closed", Range::H1), NOW + 5 * 60);
     assert_eq!(ports.lines.len(), 4, "25, 465, 993 and 443");
     // --since gives only the newer lines
-    let since = execute(&command(&format!("dump --state {} --since {}", state.display(), NOW + 3 * 60)), &parts(&clock, PRINTED));
+    let since = execute(&command(&format!("dump --state {} --since {}", state.display(), NOW + 3 * 60)), &mut parts(&clock));
     assert!(since.stdout.lines().count() < dumped.stdout.lines().count());
     assert!(since.stdout.contains("AZ-COUNT="));
+    // --bytes gives a page, and it says that more is there
+    let page = execute(&command(&format!("dump --state {} --bytes 1000", state.display())), &mut parts(&clock));
+    assert!(page.stdout.contains("AZ-TRUNCATED=1\n") && page.stdout.lines().count() < dumped.stdout.lines().count(), "{}", page.stdout);
 }
 
 #[test]
-fn a_script_that_cannot_run_still_records_the_spool_and_says_so() {
+fn a_machine_that_answers_nothing_still_records_the_spool() {
     let dir = TestDir::new("broken");
     let spool_dir = dir.join("spool");
     fs::create_dir_all(&spool_dir).unwrap();
     fs::write(spool_dir.join("aa.azx"), vec![0u8; 100]).unwrap();
     let clock = FixedClock::new(NOW);
     let state = dir.join("state");
-    let parts = Parts { clock: Box::new(clock.clone()), runner: Box::new(Broken) };
-    let output = execute(&command(&format!("sample --state {} --spool {}", state.display(), spool_dir.display())), &parts);
+    let mut parts = Parts { clock: Box::new(clock.clone()), machine: Box::new(Silent) };
+    let output = execute(&command(&format!("sample --state {} --spool {}", state.display(), spool_dir.display())), &mut parts);
     assert_eq!(output.code, 0);
-    assert!(output.stdout.contains("AZ-ERROR=script-spawn-NotFound"), "{}", output.stdout);
-    let checked = execute(&command(&format!("check --state {}", state.display())), &parts);
+    // the files that wait, their bytes, the oldest of them, and how many are stuck
+    assert!(output.stdout.contains("REFUSED=0\n") && !output.stdout.contains("SAMPLES=0\n"), "{}", output.stdout);
+    let dumped = execute(&command(&format!("dump --state {}", state.display())), &mut parts);
+    assert!(dumped.stdout.contains("\"n\":\"drive.spool.files\""), "{}", dumped.stdout);
+    assert!(!dumped.stdout.contains("\"n\":\"server."), "{}", dumped.stdout);
+    let checked = execute(&command(&format!("check --state {}", state.display())), &mut parts);
     assert_eq!(checked.code, 0, "{}", checked.stdout);
 }
 
@@ -132,15 +166,15 @@ fn check_says_none_ok_or_stale() {
     let state = dir.join("state");
     let clock = FixedClock::new(NOW);
     let check = command(&format!("check --state {}", state.display()));
-    let none = execute(&check, &parts(&clock, PRINTED));
+    let none = execute(&check, &mut parts(&clock));
     assert_eq!((none.code, none.stdout.contains("STATE=none")), (2, true), "{}", none.stdout);
     let sample = command(&format!("sample --state {} --spool {}", state.display(), dir.join("nothing").display()));
-    let _ = execute(&sample, &parts(&clock, PRINTED));
-    let ok = execute(&check, &parts(&clock, PRINTED));
+    let _ = execute(&sample, &mut parts(&clock));
+    let ok = execute(&check, &mut parts(&clock));
     assert_eq!(ok.code, 0, "{}", ok.stdout);
     assert!(ok.stdout.contains("STATE=ok\n") && ok.stdout.contains("RING=1\n") && ok.stdout.contains(&format!("NEWEST={NOW}\n")));
     clock.advance(monitor::STALE_AFTER + 120);
-    let stale = execute(&check, &parts(&clock, PRINTED));
+    let stale = execute(&check, &mut parts(&clock));
     assert_eq!(stale.code, 2);
     assert!(stale.stdout.contains("STATE=stale\n"));
 }
@@ -154,7 +188,7 @@ fn a_ring_file_of_a_newer_version_is_left_alone_and_said() {
     fs::write(&file, b"AZMR\x09\0\0\0later").unwrap();
     let clock = FixedClock::new(NOW);
     for line in ["sample", "dump", "check"] {
-        let output = execute(&command(&format!("{line} --state {}", state.display())), &parts(&clock, PRINTED));
+        let output = execute(&command(&format!("{line} --state {}", state.display())), &mut parts(&clock));
         assert_eq!(output.code, 2, "{line}");
         assert!(output.stdout.contains("AZ-ERROR=file-newer"), "{}", output.stdout);
     }
@@ -206,7 +240,7 @@ fn the_unit_runs_a_command_that_parses_as_its_own_user() {
     let words = args(&exec);
     assert_eq!(words[0], "/usr/local/bin/azdrive");
     let Ok(Route::Monitor(rest)) = route(&words[1..]) else { panic!("{exec}") };
-    assert!(matches!(parse(rest), Ok(Command::Sample(flags)) if flags.mail && flags.units.len() == 3));
+    assert!(matches!(parse(rest), Ok(Command::Sample(flags)) if flags.role == Role::Mail && flags.units.len() == 3));
     assert_eq!(one(units::SERVICE, "User"), "azlin-monitor");
     assert_eq!(one(units::SERVICE, "Type"), "oneshot");
     assert_eq!(one(units::SERVICE, "SupplementaryGroups"), "azlin systemd-journal");
@@ -283,8 +317,8 @@ fn the_timer_runs_a_minute_after_the_last_run_and_at_boot() {
 #[test]
 fn print_unit_and_print_timer_print_exactly_the_texts() {
     let clock = FixedClock::new(NOW);
-    assert_eq!(execute(&Command::PrintUnit, &parts(&clock, PRINTED)).stdout, units::SERVICE);
-    assert_eq!(execute(&Command::PrintTimer, &parts(&clock, PRINTED)).stdout, units::TIMER);
+    assert_eq!(execute(&Command::PrintUnit, &mut parts(&clock)).stdout, units::SERVICE);
+    assert_eq!(execute(&Command::PrintTimer, &mut parts(&clock)).stdout, units::TIMER);
 }
 
 #[test]
@@ -293,13 +327,13 @@ fn a_snapshot_is_written_when_old_points_are_there() {
     let state = dir.join("state");
     let clock = FixedClock::new(NOW);
     let sample = command(&format!("sample --state {} --spool {}", state.display(), dir.join("none").display()));
-    let _ = execute(&sample, &parts(&clock, PRINTED));
+    let _ = execute(&sample, &mut parts(&clock));
     let first = fs::metadata(state.join(FILE_NAME)).unwrap().len();
     // three days later the first point is older than the raw tier: a snapshot folds it
     clock.set(NOW + 3 * 86_400);
-    let output = execute(&sample, &parts(&clock, PRINTED));
+    let output = execute(&sample, &mut parts(&clock));
     assert_eq!(output.code, 0, "{}", output.stdout);
-    let dumped = execute(&command(&format!("dump --state {}", state.display())), &parts(&clock, PRINTED));
+    let dumped = execute(&command(&format!("dump --state {}", state.display())), &mut parts(&clock));
     assert!(dumped.stdout.contains("\"r\":\"m\""), "an old look is a bucket now");
     assert!(first > 0);
 }

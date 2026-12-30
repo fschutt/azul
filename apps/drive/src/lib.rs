@@ -415,8 +415,12 @@ mod sync_jobs;
 mod outside;
 /// The other apps that AzDrive starts, and where their programs may lie.
 mod other_app;
-// The E2E commands a scenario drives the folder sync with (e2e/COMMANDS.md): registered only
-// when AZ_E2E or AZ_DEBUG is set.
+// The E2E commands a scenario drives the folder sync with (e2e/COMMANDS.md). They write files, make faults and mount volumes, so a build
+// without `test-hooks` (every shipped one) has none of them, whatever its environment says.
+#[cfg(any(test, feature = "test-hooks"))]
+mod e2e;
+#[cfg(not(any(test, feature = "test-hooks")))]
+#[path = "e2e_absent.rs"]
 mod e2e;
 /// The synced drives' file states, shared by the window and the search.
 mod sync_store;
@@ -520,6 +524,7 @@ pub(crate) fn read_settings(drive: &LocalDrive) -> Settings {
 /// # Errors
 ///
 /// When either cannot be written.
+#[cfg(any(test, feature = "test-hooks"))]
 pub(crate) fn write_settings(drive: &LocalDrive, text: &str) -> Result<(), azul_storage::DriveError> {
     drive.put(SETTINGS_KEY, text.as_bytes())?;
     drive.put(SETTINGS_BACKUP_KEY, text.as_bytes())
@@ -5178,7 +5183,7 @@ pub fn start() {
     let _words = l10n::register(&mut config);
     // The design's typeface, Calmet UI (regular and italic), is the kit's: `app_config` registered it and
     // set the theme's widgets, words and capitals in it ("Calmet everywhere", SPEC 5).
-    // The E2E commands, when a scenario or the debug server drives this run.
+    // The E2E commands of a test build, when a scenario or the debug server drives this run.
     e2e::register(&mut config);
     // A picker is a smaller window (as a system's file dialog).
     let size = if state.picker.is_some() {

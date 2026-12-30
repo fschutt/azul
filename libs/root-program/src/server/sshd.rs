@@ -29,6 +29,8 @@ Match all
     KbdInteractiveAuthentication no
 ";
 const FILE_MOST: u64 = 1 << 20;
+/// More files with settings than any system has.
+const FILES_MOST: usize = 200;
 /// More accounts with a password than a server of a team has. Each is one question to sshd.
 const ACCOUNTS_MOST: usize = 200;
 /// Stands for every account that is not in `/etc/shadow`, for example one of a directory (LDAP). No account has this name, and sshd answers for it as for
@@ -128,7 +130,7 @@ pub fn sign_in(system: &dyn System, place: &Place) -> Result<SignIn, SshdNo> {
 /// The lines `Match` that count for some connections only, for example `Match address 10.0.0.0/8`. What such a block says holds when that connection
 /// comes, and [`settings_for`] cannot ask about each address there is. A block for a user or a group is not among them: there it can.
 ///
-/// Not known when a line reads another file than the ones in the folder for additions.
+/// A file that such a line names with `Include` is read too. Fedora has one in its folder for additions. Not known when the line names files by a pattern.
 pub(super) fn matches(place: &Place) -> Read<Vec<String>> {
     let mut paths = vec![PathBuf::from(SETTINGS)];
     let folder = Path::new(ADDITION).parent().unwrap_or(Path::new("/"));
@@ -141,16 +143,30 @@ pub(super) fn matches(place: &Place) -> Read<Vec<String>> {
         Read::NotKnown(why) => return Read::NotKnown(why),
     }
     let mut found = Vec::new();
-    for path in paths {
-        let content = match place.read(&path, FILE_MOST) {
+    let mut next = 0;
+    while let Some(path) = paths.get(next).cloned() {
+        next += 1;
+        let content = match place.read(&end_of_link(place, &path), FILE_MOST) {
             Read::Known(content) => content,
             Read::NotThere => continue,
             Read::NotKnown(why) => return Read::NotKnown(why),
         };
         for line in String::from_utf8_lossy(&content.bytes).lines() {
-            let words: Vec<String> = line.split_whitespace().map(|word| word.trim_matches('"').to_ascii_lowercase()).collect();
+            let written: Vec<&str> = line.split_whitespace().map(|word| word.trim_matches('"')).collect();
+            let words: Vec<String> = written.iter().map(|word| word.to_ascii_lowercase()).collect();
             match words.split_first() {
-                Some((first, paths)) if first == "include" && !paths.iter().all(|path| path == "/etc/ssh/sshd_config.d/*.conf") => return Read::NotKnown(Why::Refused),
+                Some((first, _)) if first == "include" => {
+                    for name in &written[1..] {
+                        let more = Path::new("/etc/ssh").join(name);
+                        if more == folder.join("*.conf") || paths.contains(&more) {
+                            continue;
+                        }
+                        if name.contains(['*', '?', '[', '\\']) || paths.len() == FILES_MOST {
+                            return Read::NotKnown(Why::Refused);
+                        }
+                        paths.push(more);
+                    }
+                }
                 // `Match user anna address 10.0.0.0/8`: a word for what is compared, and the value for it
                 Some((first, pairs)) if first == "match" && !pairs.iter().step_by(2).all(|what| matches!(what.as_str(), "user" | "group" | "all")) => {
                     found.push(line.trim().to_string());
@@ -160,6 +176,14 @@ pub(super) fn matches(place: &Place) -> Read<Vec<String>> {
         }
     }
     Read::Known(found)
+}
+
+/// Where a link leads. `path` itself when it is none. A link that leads to another link is refused when it is read.
+fn end_of_link(place: &Place, path: &Path) -> PathBuf {
+    match fs::read_link(place.at(path)) {
+        Ok(end) => path.parent().unwrap_or(Path::new("/")).join(end),
+        Err(_) => path.to_path_buf(),
+    }
 }
 
 /// Whether the settings read the folder of the addition, and for everybody: below a `Match` the line would count for some connections only, and that block

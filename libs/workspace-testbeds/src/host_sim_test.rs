@@ -2,18 +2,22 @@
 //! `azlin_metrics::host` reads, and each number comes back as the state the test gave the machine.
 
 use azworkspace_core::metrics::{
-    host::{self, Options},
+    host::{self, Got, Machine as _, Question, Role, UnitName, MAIL_UNITS},
     Limits, Sample,
 };
 
 use crate::host_sim::{Disk, Machine, Unit};
 
 const NOW: u64 = 1_800_057_600;
-const UNITS: [&str; 3] = ["stalwart.service", "azlin-deliver.service", "azlin-sync.service"];
 
 fn look(machine: &mut Machine) -> Vec<Sample> {
-    let printed = machine.run_look(&host::script(&UNITS));
-    host::parse(&printed, &Options { mail: true }, &Limits::default())
+    let units: Vec<UnitName> = MAIL_UNITS.iter().map(|name| UnitName::new(name).expect("the name of a unit")).collect();
+    host::look(machine, Role::Mail, &units, &Limits::default())
+}
+
+fn said(got: Got) -> String {
+    let Got::Text(text) = got else { panic!("{got:?}") };
+    text
 }
 
 fn value(samples: &[Sample], name: &str, label: Option<(&str, &str)>) -> Option<f64> {
@@ -37,12 +41,12 @@ fn a_quiet_server_reads_back_as_the_state_it_was_given() {
     // the disk was made a third full: df rounds up, the parser counts exactly
     assert!(near(value(&samples, "server.disk.used.pct", Some(("mount", "/"))), 33.0, 0.01));
     assert!(near(value(&samples, "server.disk.inodes.pct", Some(("mount", "/"))), 10.0, 0.01));
-    // the look took a second: the sleep line
+    // the look took a second
     assert!(near(value(&samples, "server.uptime.seconds", None), 86_401.0, 0.5));
     assert!(near(value(&samples, "server.reboot.needed", None), 0.0, 0.0));
     assert!(near(value(&samples, "server.units.failed", None), 0.0, 0.0));
     assert!(near(value(&samples, "server.journal.errors", None), 0.0, 0.0));
-    for unit in UNITS {
+    for unit in MAIL_UNITS {
         assert!(near(value(&samples, "server.unit.failed", Some(("unit", unit))), 0.0, 0.0), "{unit}");
     }
     for port in ["25", "465", "993", "443"] {
@@ -57,8 +61,7 @@ fn the_loopback_is_not_an_interface_and_the_loopback_only_port_is_not_open_to_th
     assert!(value(&samples, "server.net.rx.bytes", Some(("iface", "eth0"))).is_some());
     assert!(value(&samples, "server.net.rx.bytes", Some(("iface", "lo"))).is_none());
     // 8080 is bound to 127.0.0.1, so it is not among the mail ports at all and the listing leaves it out
-    let printed = machine.run_look(&host::script(&UNITS));
-    let ports = host::listening_ports(host::sections(&printed).get("ss").copied().unwrap_or(""));
+    let ports = host::listening_ports(&said(machine.ask(&Question::Listening)));
     assert!(ports.contains(&25) && !ports.contains(&8080), "{ports:?}");
 }
 
@@ -104,7 +107,7 @@ fn the_counters_only_grow_and_a_restart_starts_them_again() {
     machine.advance(60);
     let second = look(&mut machine);
     let rx = |s: &[Sample]| value(s, "server.net.rx.bytes", Some(("iface", "eth0"))).unwrap_or(0.0);
-    // 2000 bytes a second for the 61 seconds between the two looks (the sleep of the first look is in)
+    // 2000 bytes a second for the 61 seconds between the two looks (the second of the first look is in)
     assert!(near(Some(rx(&second) - rx(&first)), 2_000.0 * 61.0, 1.0), "{} {}", rx(&first), rx(&second));
     machine.reboot();
     let third = look(&mut machine);
@@ -113,21 +116,11 @@ fn the_counters_only_grow_and_a_restart_starts_them_again() {
 }
 
 #[test]
-fn what_the_machine_does_not_know_prints_nothing_and_the_script_is_read_by_its_lines() {
-    let mut machine = Machine::server(NOW);
-    assert_eq!(machine.run_look("p odd; uname -a; q odd\n"), "AZ-BEGIN odd\nAZ-END odd\n");
-    assert_eq!(machine.run_look("echo not a part\n"), "");
-    let before = machine.now;
-    let _ = machine.run_look("sleep 5\n");
-    assert_eq!(machine.now, before + 5);
-}
-
-#[test]
 fn df_rounds_the_capacity_up_as_posix_asks() {
     let mut machine = Machine::server(NOW);
     machine.disks = vec![Disk { device: "/dev/x".to_string(), mount: "/data".to_string(), total_kb: 1000, used_kb: 851, inodes: 1000, inodes_used: 851 }];
-    let text = machine.command("df -P -k -x tmpfs");
+    let text = said(machine.ask(&Question::Disks));
     assert!(text.lines().nth(1).is_some_and(|l| l.contains(" 86% /data")), "{text}");
-    let inodes = machine.command("df -P -i -x tmpfs");
+    let inodes = said(machine.ask(&Question::Inodes));
     assert!(inodes.lines().nth(1).is_some_and(|l| l.contains(" 86% /data")), "{inodes}");
 }

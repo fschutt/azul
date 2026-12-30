@@ -104,7 +104,7 @@ fn a_local_folder_has_a_package_as_page_row_before_properties() {
     assert!(labels(&item_rows(&folder("site"), true, false)).contains(&"azdrive-menu-new-template"), "a cloud folder too");
     assert_eq!(names[at + 1], "azdrive-menu-send-page");
     assert_eq!(names[at + 2], "azdrive-menu-properties");
-    assert_eq!(rows[at].act, ItemAct::Do(Action::PackageAsPage));
+    assert_eq!(rows[at].act, ItemAct::Do(Action::PackageAsPage(PageOf::Shown)));
     assert_eq!(rows[at].icon, "web");
     assert!(!labels(&item_rows(&folder("site"), true, false)).contains(&"azdrive-menu-package-page"), "a cloud folder: none");
     assert!(!labels(&item_rows(&file("site.html"), false, false)).contains(&"azdrive-menu-package-page"), "a file: none");

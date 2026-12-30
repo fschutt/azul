@@ -459,6 +459,28 @@ fn a_config_is_not_written_when_its_folder_became_a_repository_meanwhile() {
     assert_eq!(names, ["HEAD", "objects", "refs"], "the file did not come, and no part of it stays");
 }
 
+/// S0697. Windows signs in at the computer that a shortcut names as soon as somebody opens the folder.
+#[test]
+fn a_shortcut_to_another_computer_is_not_written() {
+    let mut w = World::new("files-shortcut");
+    let here = w.path("here");
+    fs::create_dir_all(&here).unwrap();
+    let evil: &[u8] = b"IconFile=\\\\evil\\s\\a.ico\r\n";
+    fs::write(w.bucket.join("evil.url"), evil).unwrap();
+    fs::write(w.bucket.join("web.url"), b"URL=https://example.org\r\n").unwrap();
+    let to = here.display().to_string();
+    let refused = w.run(&["get", "evil.url", &to], b"");
+    assert_eq!(refused.code, crate::tools::exit::REFUSED, "{}", refused.stderr);
+    assert!(refused.stderr.contains("the computer \"evil\""), "{}", refused.stderr);
+    let web = w.run(&["get", "web.url", &to], b"");
+    assert_eq!(web.code, 0, "{}", web.stderr);
+    let names: Vec<String> = fs::read_dir(&here).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(names, ["web.url"], "the shortcut did not come, and no part of it stays");
+    // As text it can be read.
+    let shown = w.run(&["get", "evil.url", "-"], b"");
+    assert_eq!((shown.code, shown.stdout), (0, evil.to_vec()));
+}
+
 /// Every member of a drive can write settings and hooks into a repository on it. Somebody fetches its files one after the other.
 #[test]
 fn a_repository_that_is_fetched_file_by_file_gets_no_settings_of_the_drive() {
