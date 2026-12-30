@@ -351,8 +351,8 @@ pub fn preview(list: &List, before: Option<&List>) -> String {
             .collect();
         let rollout = match &r.rollout {
             Rollout::Everyone => String::from("everyone"),
-            steps if steps.is_halted() => String::from("halted"),
-            steps => format!("{} % now", steps.percent(list.issued)),
+            Rollout::Halted => String::from("halted"),
+            Rollout::Steps(_) => format!("{} % now", r.rollout.percent(list.issued)),
         };
         out.push_str(&format!(
             "  {:<20} {:>10} (was {was}) {rollout:<10} {}\n",

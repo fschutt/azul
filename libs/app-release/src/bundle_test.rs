@@ -505,7 +505,6 @@ fn a_version_that_was_taken_back_lets_the_one_before_it_in() {
         made.issued = issued;
         bundle(&made)
     };
-    let halted = || Rollout::Steps(vec![(1, NOW + 9_999 * DAY)]);
     let ask = |version| Ask {
         app: "azwriter",
         version,
@@ -519,7 +518,7 @@ fn a_version_that_was_taken_back_lets_the_one_before_it_in() {
     let install = |bundle: &Bundle, marks: &Marks, version| {
         bundle.release(&trust(), marks, &ask(version), NOW)
     };
-    let (taken, after) = install(&listed(NOW - DAY, halted()), &marks, "0.3.0").unwrap();
+    let (taken, after) = install(&listed(NOW - DAY, Rollout::Halted), &marks, "0.3.0").unwrap();
     assert_eq!(taken.version, "0.3.0");
     let after = marks.clone().raised(&after);
     assert_eq!(after.version, "0.3.1", "the mark does not go down");
@@ -531,7 +530,7 @@ fn a_version_that_was_taken_back_lets_the_one_before_it_in() {
         "0.3.1 is good"
     );
     assert_eq!(
-        refused(&listed(NOW - 2 * DAY, halted()), &marks),
+        refused(&listed(NOW - 2 * DAY, Rollout::Halted), &marks),
         Why::Older,
         "a newer list was seen here"
     );
@@ -540,7 +539,7 @@ fn a_version_that_was_taken_back_lets_the_one_before_it_in() {
         ..marks
     };
     assert_eq!(
-        refused(&listed(NOW - DAY, halted()), &newer),
+        refused(&listed(NOW - DAY, Rollout::Halted), &newer),
         Why::Older,
         "0.3.2 was not taken back"
     );

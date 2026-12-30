@@ -211,12 +211,8 @@ fn the_rollout_opens_step_by_step_and_a_halted_one_stays() {
     let steps = Rollout::four_days(NOW);
     let open: Vec<u8> = (0..6).map(|day| steps.percent(NOW + day * DAY)).collect();
     assert_eq!(open, [0, 10, 30, 50, 100, 100]);
-    let halted = Rollout::Steps(vec![(10, NOW)]);
-    assert_eq!(
-        halted.percent(NOW + 1000 * DAY),
-        0,
-        "a rollout that ends at 10 percent is halted, also for those 10"
-    );
+    let halted = Rollout::Halted;
+    assert_eq!(halted.percent(NOW + 1000 * DAY), 0);
     assert_eq!(Rollout::Everyone.percent(0), 100);
     assert!(halted.is_halted());
     assert!(!steps.is_halted() && !Rollout::Everyone.is_halted());
@@ -301,12 +297,32 @@ fn the_list_says_which_installed_versions_have_a_hole() {
     }
 }
 
+/// A slip of the hand is no way to take a version back: that opens the way to an older one.
+#[test]
+fn only_the_word_halted_takes_a_version_back() {
+    let mut stopped = release("azwriter", "0.3.1");
+    stopped.rollout = Rollout::Halted;
+    let made = list(vec![stopped, release("azwriter", "0.3.0")]);
+    let text = made.text();
+    assert!(text.contains("\nrollout halted\n"), "{text}");
+    assert_eq!(List::parse(&text), Ok(made));
+
+    for steps in ["90@5", "10@5 90@6"] {
+        let short = text.replacen("rollout halted", &format!("rollout {steps}"), 1);
+        let refusal = List::parse(&short).unwrap_err();
+        assert_eq!(refusal.why, Why::Unreadable);
+        assert!(refusal.detail.contains("below 100 percent"), "{refusal:?}");
+        let whole = text.replacen("rollout halted", &format!("rollout {steps} 100@7"), 1);
+        assert!(!List::parse(&whole).unwrap().is_halted("azwriter", "0.3.1"));
+    }
+}
+
 /// 0.3.1 is taken back. Nobody gets it any more, also not by a first install or as a tester, and whoever has it is told.
 #[test]
 fn a_halted_version_is_offered_to_nobody_and_its_owners_can_go_back() {
     let halted = |version: &str, safe: &str| {
         let mut r = release("azwriter", version);
-        r.rollout = Rollout::Steps(vec![(1, NOW + 9_999 * DAY)]);
+        r.rollout = Rollout::Halted;
         r.safe_from = SafeFrom::parse(safe).unwrap();
         r
     };

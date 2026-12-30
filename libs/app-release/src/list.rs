@@ -21,7 +21,7 @@
 //!
 //! One text for all apps: one signature, one request, and nobody can put the versions of two days together. An app may stand in it
 //! with several versions: while 0.3.1 is on its way to everyone, a computer that does not get it yet still gets 0.3.0. The version before the newest
-//! one always stays: when 0.3.1 turns out to be broken it is halted, and whoever installs the app then gets 0.3.0 ([`List::recalled`]).
+//! one always stays: when 0.3.1 turns out to be broken it says `rollout halted`, and whoever installs the app then gets 0.3.0 ([`List::recalled`]).
 //!
 //! `safe-from 0.2.4`: every version of the app below 0.2.4 has a security hole that is known. `safe-from none`: none is known. `safe-from not-yet`:
 //! every version has one, and there is no fix. The line is in every release, from the first list on. So an app that was away for some versions still
@@ -87,9 +87,11 @@ pub struct ReleaseFile {
 pub enum Rollout {
     /// Everyone at once.
     Everyone,
-    /// From a time on for so many percent of the computers. A rollout that ends below 100 percent is halted: nobody is offered the version, also
-    /// not the ones who would have been in time.
+    /// From a time on for so many percent of the computers. The last step is 100 percent: a list whose steps end below that is refused, because only
+    /// the word `halted` takes a version back.
     Steps(Vec<(u8, u64)>),
+    /// Nobody: the version was taken back.
+    Halted,
 }
 
 impl Rollout {
@@ -105,12 +107,12 @@ impl Rollout {
         ])
     }
 
-    /// How many percent of the computers may have it at `now`; none when it is halted.
+    /// How many percent of the computers may have it at `now`.
     #[must_use]
     pub fn percent(&self, now: u64) -> u8 {
         match self {
             Rollout::Everyone => 100,
-            Rollout::Steps(_) if self.is_halted() => 0,
+            Rollout::Halted => 0,
             Rollout::Steps(steps) => steps
                 .iter()
                 .take_while(|(_, at)| *at <= now)
@@ -122,6 +124,7 @@ impl Rollout {
     fn text(&self) -> String {
         match self {
             Rollout::Everyone => String::from("everyone"),
+            Rollout::Halted => String::from("halted"),
             Rollout::Steps(steps) => steps
                 .iter()
                 .map(|(percent, at)| format!("{percent}@{at}"))
@@ -130,10 +133,27 @@ impl Rollout {
         }
     }
 
-    fn parse(value: &str) -> Option<Rollout> {
-        if value == "everyone" {
-            return Some(Rollout::Everyone);
+    /// Reads `everyone`, `halted` or the steps.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong, as the end of "the list says ...".
+    fn parse(value: &str) -> Result<Rollout, &'static str> {
+        match value {
+            "everyone" => Ok(Rollout::Everyone),
+            "halted" => Ok(Rollout::Halted),
+            steps => match Rollout::steps(steps) {
+                None => Err("a rollout that is none"),
+                Some(steps) if steps.last().is_none_or(|(percent, _)| *percent < 100) => {
+                    Err("a rollout that ends below 100 percent (only the word halted takes a version back)")
+                }
+                Some(steps) => Ok(Rollout::Steps(steps)),
+            },
         }
+    }
+
+    /// `10@1781320967 100@1781407367`: both numbers go up from step to step.
+    fn steps(value: &str) -> Option<Vec<(u8, u64)>> {
         let mut steps: Vec<(u8, u64)> = Vec::new();
         for step in value.split(' ') {
             let (percent, at) = step.split_once('@')?;
@@ -148,15 +168,15 @@ impl Rollout {
             }
             steps.push((percent, at));
         }
-        Some(Rollout::Steps(steps))
+        Some(steps)
     }
 
-    /// Whether it ends before everyone has the release: the version was taken back.
+    /// Whether the version was taken back.
     #[must_use]
     pub fn is_halted(&self) -> bool {
         match self {
-            Rollout::Everyone => false,
-            Rollout::Steps(steps) => steps.last().is_none_or(|(percent, _)| *percent < 100),
+            Rollout::Halted => true,
+            Rollout::Everyone | Rollout::Steps(_) => false,
         }
     }
 }
@@ -281,8 +301,7 @@ impl AppRelease {
         if !is_word(folder, 40) || !is_word(tag, 100) {
             return Err(bad("no plain folder or tag"));
         }
-        let rollout =
-            Rollout::parse(lines.take("rollout")?).ok_or_else(|| bad("a rollout that is none"))?;
+        let rollout = Rollout::parse(lines.take("rollout")?).map_err(bad)?;
         let safe_from = SafeFrom::read(lines.take("safe-from")?, version)
             .map_err(|refusal| bad(&refusal.detail))?;
         let mut notes = Vec::new();

@@ -284,6 +284,7 @@ class Signing(Folder):
         self.assertEqual(len(asked), 2, "--yes does not answer it")
         self.assertTrue(asked[0].startswith("azwriter: "), asked)
         self.assertEqual(self.safe("halted.json"), ["none", "none", "not-yet", "none"])
+        self.assertEqual(self.rollouts("halted.json"), ["halted", "everyone", "halted", "everyone"])
         self.assertEqual(self.listed("halted.json"), ["azworkspace 0.3.1", "azworkspace 0.3.0", "azwriter 0.3.1", "azwriter 0.3.0"])
 
     def test_an_app_without_the_root_key_is_not_signed(self):

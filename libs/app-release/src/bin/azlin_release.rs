@@ -172,7 +172,7 @@ struct PlanFile {
     tag: String,
     #[serde(default = "a_year_and_a_month")]
     days: u64,
-    /// `everyone`, `four-days` (10, 30, 50, 100 percent) or `halted` (nobody who does not have it).
+    /// `everyone`, `four-days` (10, 30, 50, 100 percent) or `halted` (nobody: the version is taken back).
     rollout: String,
     /// The app, or `*`, and the lowest version without a known hole, `none`, or `not-yet` when every version has one.
     #[serde(default)]
@@ -210,8 +210,7 @@ fn list_text(
     let rollout = match file.rollout.as_str() {
         "everyone" => Rollout::Everyone,
         "four-days" => Rollout::four_days(issued),
-        // its one step is far behind the end of the list
-        "halted" => Rollout::Steps(vec![(1, issued.saturating_add(3_650 * 86_400))]),
+        "halted" => Rollout::Halted,
         other => {
             return usage(format!(
                 "the rollout is everyone, four-days or halted, not {other:?}"

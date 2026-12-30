@@ -268,6 +268,14 @@ fn the_list_before_goes_on_where_it_has_to() {
     )
     .unwrap();
     assert_eq!(versions(&again), versions(&after));
+    // Steps that end below 100 percent are not signed.
+    let short = Plan {
+        issued: NOW + 1,
+        rollout: Rollout::Steps(vec![(10, NOW), (90, NOW + DAY)]),
+        ..plan("0.3.1")
+    };
+    let refusal = list_of(dir.path(), &assets, &short, Some(&after)).unwrap_err();
+    assert!(refusal.detail.contains("below 100 percent"), "{refusal:?}");
     // Only the version right before stays.
     let third = Plan {
         issued: NOW + DAY,
@@ -293,7 +301,6 @@ fn a_halted_version_leaves_the_one_before_it_on_offer() {
         };
         list_of(dir.path(), &assets, &plan, before).unwrap()
     };
-    let halted = || Rollout::Steps(vec![(1, NOW + 9_999 * DAY)]);
     let first_install = |list: &List, day: u64| {
         let found = list.offer(
             "azwriter",
@@ -308,7 +315,7 @@ fn a_halted_version_leaves_the_one_before_it_on_offer() {
     let second = made("0.3.1", 1, Rollout::Everyone, Some(&first));
     assert_eq!(first_install(&second, 1).as_deref(), Some("0.3.1"));
 
-    let stopped = made("0.3.1", 2, halted(), Some(&second));
+    let stopped = made("0.3.1", 2, Rollout::Halted, Some(&second));
     assert_eq!(first_install(&stopped, 2).as_deref(), Some("0.3.0"));
     let shown = preview(&stopped, Some(&second));
     assert!(
@@ -328,7 +335,7 @@ fn a_halted_version_leaves_the_one_before_it_on_offer() {
     assert_eq!(versions, ["0.3.3", "0.3.2"]);
 
     // The very first version is halted: there is nothing to fall back to, and the preview says so.
-    let alone = made("0.3.0", 1, halted(), Some(&first));
+    let alone = made("0.3.0", 1, Rollout::Halted, Some(&first));
     assert_eq!(first_install(&alone, 1), None);
     assert!(preview(&alone, Some(&first)).contains("nobody can install the app"));
 }
@@ -381,9 +388,8 @@ fn a_closed_hole_goes_to_everyone_at_once_and_stays_in_the_lists_after() {
     assert!(next.of("azwriter").any(|r| r.version == "0.3.1"));
 
     // The fix is broken and halted. 0.3.0 is on offer again, with the hole, so nobody has a fix. AzSheets had no hole and has none now.
-    let halted = Rollout::Steps(vec![(1, NOW + 9_999 * DAY)]);
-    let stopped = made("0.3.1", 2, halted.clone(), &[], Some(&fix)).unwrap();
-    assert_eq!(stopped.newest("azwriter").unwrap().rollout, halted);
+    let stopped = made("0.3.1", 2, Rollout::Halted, &[], Some(&fix)).unwrap();
+    assert_eq!(stopped.newest("azwriter").unwrap().rollout, Rollout::Halted);
     assert_eq!(
         (stopped.safe_from("azwriter"), stopped.safe_from("azsheets")),
         (&SafeFrom::NotYet, &SafeFrom::NoHoleKnown)
@@ -407,7 +413,7 @@ fn a_closed_hole_goes_to_everyone_at_once_and_stays_in_the_lists_after() {
     );
 
     // 0.3.2 closes no hole and is halted: 0.3.1 is on offer again and is the fix, so the hole stays closed.
-    let stopped = made("0.3.2", 7, halted.clone(), &[], Some(&next)).unwrap();
+    let stopped = made("0.3.2", 7, Rollout::Halted, &[], Some(&next)).unwrap();
     assert_eq!(stopped.safe_from("azwriter"), &safe);
     assert!(!preview(&stopped, Some(&next)).contains("not-yet"));
 
