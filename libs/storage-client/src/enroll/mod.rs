@@ -86,5 +86,5 @@ pub use rules::{
     AdminOrder, Needs, NotOrdered, Sooner, Until,
 };
 pub use stop::{refuse, stop, NoStop};
-pub use take_out::{lock_without_new_key, MayForget, NoLock, SignOut, TakeOut, Whom};
+pub use take_out::{lock_without_new_key, NoLock, SignOut, TakeOut, Whom};
 pub use way_back::{OldDevices, WayBack, WayStanding};
