@@ -882,8 +882,13 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
 **Verbs** (the only verb table; numbers per range). There are eight ranges:
 - **0x00 session**: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`,
-  `device_remove`, `member_assert`, `push_register`. "Lock everything but this device" is a
+  `device_remove`, `member_assert`, `push_register`, `node_order`. "Lock everything but this device" is a
   `device_remove` whose signed entry says `AllBut` (5.9).
+  - **`node_order`** brings a server an order of its operator, signed by a map key that may sign orders. It counts for one
+    desk of one server (the storage, or the small program that sets the firewall and the network) and once. Everybody
+    may bring one, so the server reads at most 64 KiB, the order, and checks it before it reads the file behind it. The
+    server tells a random salt, and the operator's program works out the number of the desk from the server's key in the
+    signed map, the desk and the salt. So no server can pass for another one.
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
   (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel`, `object_list`,
   `object_restore`.
