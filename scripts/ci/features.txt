@@ -155,6 +155,7 @@ libs/mesh | default tokio | harmless | parts of the library
 libs/office-core | odf docx legacy crypto calamine pptx | harmless | formats that it reads
 libs/optimize | site | harmless | packs a whole site
 libs/pim | default | harmless | turns nothing on
+libs/qr-read | default azul | harmless | how it is linked
 libs/review-link | default azul link-dynamic | harmless | how it is linked
 libs/routing | default http | harmless | parts of the library
 libs/seams | os-rng | harmless | where the random numbers of the system come from

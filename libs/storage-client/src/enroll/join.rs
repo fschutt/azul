@@ -101,10 +101,30 @@ impl NewDevice {
         Ok(self.own.join_code(self.chip))
     }
 
-    /// Looks for this device in the log that was read of `account`, the number that the phone showed.
+    /// Looks for this device in the log that was read of `account`, the number that the phone showed. See
+    /// [`OwnDevice::standing`].
+    ///
+    /// # Errors
+    ///
+    /// The log is the one of another account.
+    pub fn standing(
+        &self,
+        log: &TeamState,
+        account: &AccountId,
+        now: Stamp,
+    ) -> Result<Standing, OtherAccount> {
+        self.own.standing(log, account, now)
+    }
+}
+
+impl OwnDevice {
+    /// Looks for this device in the log that was read of `account`.
     ///
     /// Whoever read the log has begun with an empty one of this account, so the first entry has been compared with
     /// the number already (`azlin_teamlog::admit`): a server cannot show the log of another account.
+    ///
+    /// Example: Bob has let Anna's new laptop in, and it waits for a day. In the evening she switches it off. The next
+    /// morning it shows no code any more. It has the keys that it kept, and with them it finds itself in the log.
     ///
     /// # Errors
     ///
@@ -118,10 +138,10 @@ impl NewDevice {
         if log.account() != *account {
             return Err(OtherAccount);
         }
-        let Some(device) = log.device(&self.own.id()) else {
+        let Some(device) = log.device(&self.id()) else {
             return Ok(Standing::NotThere);
         };
-        if device.keys != *self.own.public() {
+        if device.keys != *self.public() {
             return Ok(Standing::OtherKeys);
         }
         let member = device.member;
