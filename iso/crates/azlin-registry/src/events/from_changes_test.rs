@@ -10,7 +10,7 @@ use azlin_spaces::{
 use azlin_sync_node::WhichLog;
 use azlin_wire::ids::{HeadHash, HeadNumber};
 use azlin_wire::values::Envelope;
-use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
+use azlin_wire::verbs::{KeyOf, WrapKind, WrappedKey};
 
 use super::*;
 use crate::damaged::{Called, Room, Whose as WhoseWrap, Word};
@@ -98,34 +98,6 @@ fn key_that_is(to: KeyFor, number: u32, called: Called) -> Change {
         key,
     };
     of_photos(SpaceFact::Key(PHOTOS, row))
-}
-
-fn team_key(of: TeamKeyOf, kind: WrapKind, recipient: u8, number: u32) -> Change {
-    called_team_key(of, kind, recipient, number, Called::Never)
-}
-
-fn called_team_key(
-    of: TeamKeyOf,
-    kind: WrapKind,
-    recipient: u8,
-    number: u32,
-    called: Called,
-) -> Change {
-    let place = WrapPlace {
-        epoch: epoch(number),
-        kind,
-        recipient: KeyId::from_bytes([recipient; 32]),
-    };
-    let key = TeamKey {
-        of,
-        place,
-        envelope: Envelope::new(vec![0xe5; 200]).unwrap(),
-        called,
-    };
-    Change::PutTeamRow(TeamRowOf {
-        account: ANNA,
-        fact: TeamFact::Key(key),
-    })
 }
 
 fn entry(log: LogOf) -> Change {
@@ -323,8 +295,21 @@ fn another_key_is_told_once_to_the_account_and_to_each_guest_in_his() {
     assert_eq!(events, []);
 }
 
+fn comes_for(account: AccountId, to: KeyPeople) -> Heard {
+    let at = KeysAt::Space { space: PHOTOS };
+    let subject = EventSubject::KeyArrived { at, to };
+    (account, EventKind::KeyArrived, subject, to.audience())
+}
+
+fn waited_for_by(from: KeyPeople) -> Heard {
+    let at = KeysAt::Space { space: PHOTOS };
+    let subject = EventSubject::KeyAwaited { at, from };
+    (ANNA, EventKind::KeyAwaited, subject, ALL)
+}
+
+/// The space has the key that it had, and somebody gets what he missed. Which key it is, he sees when he looks.
 #[test]
-fn whoever_gets_his_keys_later_is_told_of_the_newest() {
+fn whoever_gets_his_keys_later_is_told_once() {
     let mut rows = anna();
     let bobs = KeyFor::Somebody(Grantee::Member(BOB));
     let order = [
@@ -333,94 +318,64 @@ fn whoever_gets_his_keys_later_is_told_of_the_newest() {
         key(bobs, 2),
         key(KeyFor::LaterKey, 1),
     ];
-    assert_eq!(
-        next(&mut rows, &order),
-        [new_key(ANNA, 3, Audience::MemberDevices(BOB))]
-    );
+    let told = [
+        comes_for(ANNA, KeyPeople::Person(BOB)),
+        comes_for(ANNA, KeyPeople::Readers(PHOTOS)),
+    ];
+    assert_eq!(next(&mut rows, &order), told);
+    assert_eq!(next(&mut rows, &order), []);
 }
 
-/// Rubbish was sealed to Bob, and his phone says so. RED when only the first row in a place is told: then Bob hears of the good key that another device
-/// leaves there only when he asks again.
+/// Rubbish was sealed to somebody, and his phone says so. RED when only the first row in a place is told: then he hears of the good key that another
+/// device leaves there only when he asks again. RED too when the word "damaged" is told to nobody: then it takes longer until there is a good key.
 #[test]
-fn a_good_key_in_the_place_of_a_damaged_one_is_told() {
-    let mut rows = anna();
-    let bobs = KeyFor::Somebody(Grantee::Member(BOB));
-    let told = [new_key(ANNA, 1, Audience::MemberDevices(BOB))];
-    assert_eq!(next(&mut rows, &[key(bobs, 1)]), told);
-
+fn a_damaged_key_is_told_to_whoever_may_bring_another_and_a_good_one_to_its_reader() {
     let phone = DeviceId::from_bytes([1; 16]);
     let word = Called::Never.damaged(phone, LeaderTime::from_secs(5));
     let Word::Noted(damaged) = word else {
         panic!("{word:?}");
     };
-    assert_eq!(next(&mut rows, &[key_that_is(bobs, 1, damaged)]), []);
-
     let laptop = DeviceId::from_bytes([2; 16]);
     let room = damaged.room_for(laptop, WhoseWrap::OfAPerson);
     let Room::Open(renewed) = room else {
         panic!("{room:?}");
     };
-    let good = [key_that_is(bobs, 1, renewed)];
-    assert_eq!(next(&mut rows, &good), told);
-    assert_eq!(next(&mut rows, &good), []);
-
-    // the same with the key of a group
-    let group = UserGroupId::from_bytes([4; 16]);
-    let of_the_group = |called| {
-        [called_team_key(
-            TeamKeyOf::Group(group),
-            WrapKind::GroupKey,
-            1,
-            2,
-            called,
-        )]
-    };
-    let subject = EventSubject::GroupKey {
-        group,
-        epoch: epoch(2),
-    };
-    let told = [(ANNA, EventKind::KeyEpoch, subject, ALL)];
-    assert_eq!(next(&mut rows, &of_the_group(Called::Never)), told);
-    assert_eq!(next(&mut rows, &of_the_group(damaged)), []);
-    assert_eq!(next(&mut rows, &of_the_group(renewed)), told);
-}
-
-/// Anna's own key was due when "Sales" got a new one, so nobody could seal it to her. An hour later somebody does, and there is no entry of the log
-/// for that. RED when it is told to nobody: then Anna reads the new files of "Sales" only after she asks again.
-#[test]
-fn a_key_of_a_group_that_comes_later_is_told_and_an_entry_tells_for_itself() {
-    let sales = UserGroupId::from_bytes([4; 16]);
-    let of = TeamKeyOf::Group(sales);
-    let (annas, bobs) = (
-        team_key(of, WrapKind::GroupKey, 1, 2),
-        team_key(of, WrapKind::GroupKey, 2, 2),
-    );
-    let subject = EventSubject::GroupKey {
-        group: sales,
-        epoch: epoch(2),
-    };
-    let told = [(ANNA, EventKind::KeyEpoch, subject, ALL)];
-
-    let mut rows = anna();
-    let later = [annas.clone(), bobs.clone()];
-    assert_eq!(next(&mut rows, &later), told, "once for both");
-    assert_eq!(next(&mut rows, &later), []);
-
-    let mut rows = anna();
-    let with_an_entry = [entry(LogOf::Team), annas];
-    assert_eq!(next(&mut rows, &with_an_entry), []);
-    assert_eq!(next(&mut rows, &[bobs]), told, "the next one came later");
-}
-
-/// The news have no word for these two. Whoever waits for one asks for it.
-#[test]
-fn a_later_key_of_a_person_or_of_the_names_is_told_to_nobody() {
-    let mut rows = anna();
-    let order = [
-        team_key(TeamKeyOf::Member(BOB), WrapKind::MemberKey, 1, 1),
-        team_key(TeamKeyOf::Names, WrapKind::Names, 1, 1),
+    let sales = GroupId::from_bytes([4; 16]);
+    let link = Grantee::Capability(Hash32::from_bytes([6; 32]));
+    let readers = KeyPeople::Readers(PHOTOS);
+    let managers = KeyPeople::Managers(PHOTOS);
+    let cases = [
+        (
+            Grantee::Member(BOB),
+            vec![comes_for(ANNA, KeyPeople::Person(BOB))],
+            readers,
+        ),
+        // he hears of it in his own account, and whoever can help is in Anna's
+        (
+            GUEST,
+            vec![comes_for(CARLS, KeyPeople::Person(CARL))],
+            readers,
+        ),
+        (
+            Grantee::Group(sales),
+            vec![comes_for(ANNA, KeyPeople::Circle(Circle::Group(sales)))],
+            managers,
+        ),
+        // whoever has the link has no device here
+        (link, vec![], managers),
     ];
-    assert_eq!(next(&mut rows, &order), []);
+    for (who, told, bringers) in cases {
+        let mut rows = anna();
+        let to = KeyFor::Somebody(who);
+        assert_eq!(next(&mut rows, &[key(to, 1)]), told, "{who:?}");
+        let says = [key_that_is(to, 1, damaged)];
+        let waits = [waited_for_by(bringers)];
+        assert_eq!(next(&mut rows, &says), waits, "{who:?}");
+        assert_eq!(next(&mut rows, &says), [], "{who:?}");
+        let good = [key_that_is(to, 1, renewed)];
+        assert_eq!(next(&mut rows, &good), told, "{who:?}");
+        assert_eq!(next(&mut rows, &good), [], "{who:?}");
+    }
 }
 
 #[test]
@@ -431,12 +386,6 @@ fn rows_that_cannot_be_read_are_no_reason_to_say_less() {
         head(2, 0),
         right(bob, GrantRole::Editor, GrantState::Active),
         key(KeyFor::Somebody(bob), 1),
-        team_key(
-            TeamKeyOf::Group(UserGroupId::from_bytes([4; 16])),
-            WrapKind::GroupKey,
-            1,
-            1,
-        ),
     ] {
         let rows = FaultyRead::new(anna(), 1);
         assert!(

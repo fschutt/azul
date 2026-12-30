@@ -10,13 +10,11 @@ use azul::{
 };
 use azul_appkit::{
     l10n::{self, t_text, Phrase, Text},
-    qr::QrCode,
-    ui::qr_dom,
 };
 use azlin_client::first::Event;
 
 use crate::{
-    add_flow,
+    add_flow, camera, code_squares,
     paper::{paper_pdf, print_copy, save_private, Saved},
     storage_page::{paper, Found, StorageEvent, StoragePage, Then},
     ui_add_drive::everywhere,
@@ -38,9 +36,6 @@ pub(crate) const COPY: AzString = AzString::from_const_str("__azdrive_storage_co
 pub(crate) const LINE: AzString = AzString::from_const_str("__azdrive_storage_line");
 pub(crate) const CONTINUE: AzString = AzString::from_const_str("__azdrive_storage_continue");
 pub(crate) const PROBLEM: AzString = AzString::from_const_str("__azdrive_storage_problem");
-
-/// A module of the code's squares, in px.
-const MODULE_PX: usize = 3;
 
 /// What a button does.
 #[derive(Clone)]
@@ -70,15 +65,6 @@ pub(crate) fn foot(children: Vec<Dom>) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; justify-content: flex-end; flex-wrap: wrap; margin-top: 12px;")
         .with_children(DomVec::from(children))
-}
-
-/// The squares of a code, one for each line of it, for the camera of the other device.
-pub(crate) fn squares(code: &str) -> Dom {
-    let drawn = code.lines().filter_map(|line| QrCode::encode(line.as_bytes()).ok());
-    let squares = drawn.map(|symbol| qr_dom(&symbol, MODULE_PX).with_css("margin: 6px;")).collect::<Vec<_>>();
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: row; flex-wrap: wrap;")
-        .with_children(DomVec::from(squares))
 }
 
 /// The six words, large: a person compares them with the other screen.
@@ -139,24 +125,29 @@ pub(crate) fn page(p: &StoragePage, app: &RefAny) -> Dom {
                 ]),
             ]
         }
-        Then::Joining { shown, line } => vec![
-            label("azdrive-storage-join-how", "margin-top: 8px;"),
-            squares(&shown.code).with_id(CODE),
-            six_words(&shown.words).with_id(WORDS),
-            foot(vec![button(app, "azdrive-storage-copy-code", ButtonType::Default, Does::CopyCode, None).with_id(COPY)]),
-            label("azdrive-storage-line", "font-size: 12px; opacity: 0.75; margin-top: 16px; margin-bottom: 4px;"),
-            TextInput::create()
-                .with_text(AzString::from(line.as_str()))
-                .with_placeholder(AzString::from("azlin://…"))
-                .with_accessibility_name(l10n::label("azdrive-storage-line"))
-                .with_on_text_input(app.clone(), on_line as TextInputOnTextInputCallbackType)
-                .dom()
-                .with_id(LINE),
-            foot(vec![
-                button(app, "azdrive-add-back", ButtonType::Default, Does::Page(StorageEvent::Back), busy),
-                button(app, "azdrive-storage-continue", ButtonType::Primary, Does::Page(StorageEvent::Continue), busy).with_id(CONTINUE),
-            ]),
-        ],
+        Then::Joining { shown, line } => {
+            let mut buttons = vec![button(app, "azdrive-add-back", ButtonType::Default, Does::Page(StorageEvent::Back), busy)];
+            if let Some(key) = p.lens.button() {
+                buttons.push(button(app, key, ButtonType::Default, Does::Page(StorageEvent::Camera), busy).with_id(camera::BUTTON));
+            }
+            buttons.push(button(app, "azdrive-storage-continue", ButtonType::Primary, Does::Page(StorageEvent::Continue), busy).with_id(CONTINUE));
+            vec![
+                label("azdrive-storage-join-how", "margin-top: 8px;"),
+                // First the other computer reads these squares, and then this one reads its square: never both at a time.
+                camera::picture(&p.lens, app).unwrap_or_else(|| code_squares::in_turn(&shown.code, app).with_id(CODE)),
+                six_words(&shown.words).with_id(WORDS),
+                foot(vec![button(app, "azdrive-storage-copy-code", ButtonType::Default, Does::CopyCode, None).with_id(COPY)]),
+                label("azdrive-storage-line", "font-size: 12px; opacity: 0.75; margin-top: 16px; margin-bottom: 4px;"),
+                TextInput::create()
+                    .with_text(AzString::from(line.as_str()))
+                    .with_placeholder(AzString::from("azlin://…"))
+                    .with_accessibility_name(l10n::label("azdrive-storage-line"))
+                    .with_on_text_input(app.clone(), on_line as TextInputOnTextInputCallbackType)
+                    .dom()
+                    .with_id(LINE),
+                foot(buttons),
+            ]
+        }
     };
     if !p.note.is_empty() {
         lines.push(words(&t_text(&p.note), "margin-top: 8px;"));

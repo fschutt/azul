@@ -78,6 +78,7 @@ use self::control::Control;
 use self::ec::Layout;
 use self::meta::registry::issue::{self, AskedRefresh, Refreshed};
 use self::meta::registry::member::{self, AskedPaper, Paper};
+use self::meta::registry::row::{self, AskedRow, RowSays};
 use self::meta::registry::visitors::{self, AskedVisit, Visited, Visits};
 use self::meta::registry::{look, upkeep};
 use self::raft::{ProposeError, RaftNode};
@@ -1006,6 +1007,19 @@ impl Node {
         .await
     }
 
+    /// Has the leader of the metadata group look for an object for somebody. Whether he may see it is looked up beside it.
+    pub async fn row_for(&self, asked: &AskedRow) -> Result<RowSays, NodeError> {
+        self.at_leader("/rpc/registry/row", asked, || async {
+            row::row(&self.sm, asked, self.clock()).await
+        })
+        .await
+    }
+
+    /// What time it is on this server.
+    fn clock(&self) -> azlin_regbase::LeaderTime {
+        azlin_regbase::LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0))
+    }
+
     /// The time of the metadata group: what the server that leads it would write into an entry now. So a device that hears it finds no
     /// entry of the future in a list. While the servers do not agree on the time nobody gets one: a device that waits for the end of its
     /// 48 hours would take a false one for the end.
@@ -1650,6 +1664,17 @@ impl Node {
                 let r = match self.raft.ensure_linearizable().await {
                     Ok(()) => {
                         let said = visitors::visit(self, &self.visits, &asked).await;
+                        Some(said.map_err(internal)?)
+                    }
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
+            ("POST", "/rpc/registry/row") => {
+                let asked = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => {
+                        let said = row::row(&self.sm, &asked, self.clock()).await;
                         Some(said.map_err(internal)?)
                     }
                     Err(_) => None,
