@@ -26,7 +26,8 @@ use crate::dispatch::tests::support::CHECKS;
 use crate::dispatch::{Checks, Entry, Order};
 use crate::said::Said;
 use crate::share_rows::example::{grant, link_id, none_set, object};
-use crate::sync_rows::{ObjectAt, ObjectFact, ObjectSeen};
+use crate::store::RegistryRead as _;
+use crate::sync_rows::{ObjectAt, ObjectFact, ObjectSeen, SyncFact, SyncPart, SyncRowKey};
 
 /// The team, and what lies in its spaces.
 struct Links {
@@ -137,6 +138,17 @@ impl Links {
         }
     }
 
+    /// How many links open this file of the photos.
+    fn links_of(&self, n: u8) -> u32 {
+        let key = SyncRowKey::Of(PHOTOS, SyncPart::Object(object(n)));
+        let row = self.bed.fx.reg.sync_row(&account(), &key).unwrap();
+        match row.map(|row| row.fact) {
+            None => 0,
+            Some(SyncFact::Object(_, row)) => row.links,
+            Some(other) => panic!("{other:?}"),
+        }
+    }
+
     /// Somebody whom nobody knows presses the button on the page of the link.
     fn is_opened(&mut self, n: u8) -> LinkOpened {
         let open = LinksCmd::Open(Open {
@@ -221,6 +233,52 @@ fn is_changed(updated: &LinkUpdated, as_said: Again) -> bool {
 
 fn ids(links: &[Link]) -> Vec<PublicLinkId> {
     links.iter().map(|link| link.link).collect()
+}
+
+// ---- the files of a link ----
+
+/// RED when a link does not count at its files: somebody deletes a file, and the visitor finds an empty link.
+#[test]
+fn a_file_counts_the_links_that_open_it() {
+    let mut team = Links::new();
+    // the list of the link is a file too, and all links of this test have the same one
+    assert!(is_made(&team.makes(BOB, 1, PHOTOS), Again::Now));
+    assert_eq!((team.links_of(1), team.links_of(9)), (1, 1));
+    assert!(is_made(&team.makes(BOB, 1, PHOTOS), Again::Already));
+    assert_eq!(team.links_of(1), 1, "the same link counts once");
+
+    let paused = team.update(BOB, 1, LinkRevision::FIRST, LinkUpdating::Pause);
+    assert!(is_changed(&updated(team.give(&paused)), Again::Now));
+    assert_eq!(team.links_of(1), 1, "a link that waits still has its files");
+
+    assert_eq!(team.ends(BOB, &[link_id(1)]), [LinkEnded::Now]);
+    assert_eq!((team.links_of(1), team.links_of(9)), (0, 0));
+    assert_eq!(team.ends(BOB, &[link_id(1)]), [LinkEnded::Already]);
+    assert_eq!(team.links_of(1), 0);
+}
+
+/// RED when each link of an order reads the count from before the order: of three links that end, one would count, and nobody could delete the
+/// file ever again.
+#[test]
+fn three_links_that_end_in_one_order_all_let_go_of_their_file() {
+    let mut team = Links::new();
+    let links = [1, 2, 3].map(link_id);
+    for n in 1..=3 {
+        team.makes(BOB, n, PHOTOS);
+    }
+    team.makes(BOB, 4, PHOTOS);
+    assert_eq!(team.links_of(1), 4);
+    // and one of them stands there twice
+    let [one, two, three] = links;
+    let said = team.ends(BOB, &[one, two, three, two]);
+    let twice = [
+        LinkEnded::Now,
+        LinkEnded::Now,
+        LinkEnded::Now,
+        LinkEnded::Already,
+    ];
+    assert_eq!(said, twice);
+    assert_eq!(team.links_of(1), 1);
 }
 
 // ---- each message twice ----

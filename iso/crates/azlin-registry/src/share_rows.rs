@@ -35,7 +35,7 @@ use azlin_regbase::{
     SignerPublic, SpaceId,
 };
 use azlin_requests::{Coming, Counted, Counts, DropRow};
-use azlin_seams::ByteCount;
+use azlin_seams::{ByteCount, Hash48, Hash48Writer};
 use azlin_spaces::{Actor, FileRequest, RequestRow};
 use azlin_wire::limits::SIGNATURES_MOST;
 use azlin_wire::verbs::{LinkCreate, LinkParts};
@@ -842,16 +842,15 @@ where
 pub fn share_rows_digest<R: RegistryRead + ?Sized>(
     r: &R,
     account: &AccountId,
-) -> Result<Option<[u8; 32]>, StoreError> {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(SHARE_ROWS_DOMAIN.as_bytes());
+) -> Result<Option<Hash48>, StoreError> {
+    let mut hash = Hash48Writer::new(SHARE_ROWS_DOMAIN);
     let mut any = false;
     each_share_row(r, account, Bound::Unbounded, |row| {
         any = true;
         let mut w = Writer::new();
         row.put(&mut w);
-        hasher.update(w.as_bytes());
+        hash.part(w.as_bytes());
         Ok::<Further, StoreError>(Further::Yes)
     })?;
-    Ok(any.then(|| *hasher.finalize().as_bytes()))
+    Ok(any.then(|| hash.finish()))
 }

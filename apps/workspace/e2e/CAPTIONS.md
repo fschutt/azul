@@ -989,64 +989,64 @@ AzWorkspace on the phone's layout (Pixel 8, 412 x 915) in the dark mode (flora):
 
 ## workspace_desktop_drive
 
-The copy to the drive on the Sync tab of Mail on a desktop window (1280 x 800, flora). Where the copy program is not on the server the card asks for three things (the bucket, the region and the public key of the drive) and has one button. With the inputs given it shows them in one line, the four steps with where each stands, and the buttons. The steps stop before the names when the lines of the domain are not all in the zone, and say so with a button to the names. When the steps are done every one is green. A step that failed shows its reason. A member of the workspace sees every button dim, with the reason.
+The copy to the drive on the Sync tab of Mail on a desktop window (1280 x 800, flora). Where the copy program is not on the server the card has one button for the details. With the inputs given it shows them in one line, the four steps with where each stands, and the buttons. The steps stop before the names when the lines of the domain are not all in the zone, and say so with a button to the names. When the steps are done every one is green. A step that failed shows its reason. A member of the workspace sees every button dim, with the reason.
 
-1. Nothing given yet: the card names the three things and has one button
+1. Nothing given yet: the card says what the server may do in the drive, and has one button
 2. The inputs are kept: one line with them, the four steps still to do, and the buttons
 3. The steps stop before the names: the programs are installed, the lines of the domain are not all in the zone, and the card says so with a button to the names
-4. The four steps are done: every step is green and the steps can be run again
+4. The four steps are done and the server has no key for the storage yet: the card asks for a new line
 5. A step failed: the programs and the names are done, the link to the drive stopped with its reason, the rules wait
 6. A member of the workspace who acts: every button is there and dim, with the reason
 
 ## workspace_desktop_drive_key
 
-The upload key of the copy to the drive on a desktop window (1280 x 800, flora). The sheet takes the key's id and its secret and says in one line what the key may do. The server tries the key: one that works is named by its last four characters, one that can do more than add mail copies is taken off again. Removing it asks one question. A mailbox is brought back out of the storage after one question.
+The key with which the mail server signs in at the storage, on a desktop window (1280 x 800, flora). The form gives a command for a computer that is signed in to the drive, and takes the line that it makes. The server tries the key of the line: one that works is named by four digits, and when the storage refuses one, the key from before stays. Removing it asks one question. A mailbox is brought back out of the storage after one question.
 
-1. The sheet for the upload key: what the key may do, the button that copies those rights, the two fields and one button
-2. The key works: the card names its last four characters and has the buttons to change and to remove it
-3. The key could do more than add mail copies: it is off the server again, and the window says so
-4. Remove the upload key: the copy stops, the mail stays, and the key is to be deleted at the storage
+1. The form with the public key of the server read: the button that copies the command, and the field for the line
+2. The key works: the card names its last four digits and has the button to remove it
+3. The storage refuses the key of a second line: the window says so, and the key from before stays
+4. Remove the server key: the copy stops and the mail stays
 5. Bring a mailbox back: one question that names the mailbox
 6. The copies are in the mailbox again: the window says how many
 
 ## workspace_desktop_drive_sheets
 
-The sheets of the copy to the drive on a desktop window (1280 x 800, flora): the form with the bucket, the region, the key of the drive and the folder; the same form refusing a text that is no key, with the reason in words; the form again over the inputs that are kept, with the note that an empty key field keeps the key; and the question before the inputs are forgotten.
+The sheets of the copy to the drive on a desktop window (1280 x 800, flora): the form with the line, the folder and the bucket of older copies; the same form refusing a text that is no such line, with the reason in words; the form again over the inputs that are kept, with the note that an empty field keeps the file request; and the question before the inputs are forgotten.
 
-1. The form: the bucket, the region, the key of the drive and the folder, and Save
-2. A text that is no key was pasted: the form says so in words and keeps nothing
-3. The form over the inputs that are kept: the key is not shown again, an empty field keeps it
+1. The form: the button for the command, the line, the folder, the bucket of older copies, and Save
+2. A text that is no such line was pasted: the form says so in words and keeps nothing
+3. The form over the inputs that are kept: the line is not shown again, an empty field keeps the file request
 4. Remove the inputs: one question that says the server keeps what it has, and a red button
 
 ## workspace_phone_drive
 
-The copy to the drive on the Sync tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora). Where the copy program is not on the server the card asks for three things (the bucket, the region and the public key of the drive) and has one button. With the inputs given it shows them in one line, the four steps with where each stands, and the buttons. The steps stop before the names when the lines of the domain are not all in the zone, and say so with a button to the names. When the steps are done every one is green. A step that failed shows its reason. A member of the workspace sees every button dim, with the reason.
+The copy to the drive on the Sync tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora). Where the copy program is not on the server the card has one button for the details. With the inputs given it shows them in one line, the four steps with where each stands, and the buttons. The steps stop before the names when the lines of the domain are not all in the zone, and say so with a button to the names. When the steps are done every one is green. A step that failed shows its reason. A member of the workspace sees every button dim, with the reason.
 
-1. Nothing given yet: the card names the three things and has one button
+1. Nothing given yet: the card says what the server may do in the drive, and has one button
 2. The inputs are kept: one line with them, the four steps still to do, and the buttons
 3. The steps stop before the names: the programs are installed, the lines of the domain are not all in the zone, and the card says so with a button to the names
-4. The four steps are done: every step is green and the steps can be run again
+4. The four steps are done and the server has no key for the storage yet: the card asks for a new line
 5. A step failed: the programs and the names are done, the link to the drive stopped with its reason, the rules wait
 6. A member of the workspace who acts: every button is there and dim, with the reason
 
 ## workspace_phone_drive_key
 
-The upload key of the copy to the drive on the phone's layout (Pixel 8, 412 x 915, flora). The sheet takes the key's id and its secret and says in one line what the key may do. The server tries the key: one that works is named by its last four characters, one that can do more than add mail copies is taken off again. Removing it asks one question. A mailbox is brought back out of the storage after one question.
+The key with which the mail server signs in at the storage, on the phone's layout (Pixel 8, 412 x 915, flora). The form gives a command for a computer that is signed in to the drive, and takes the line that it makes. The server tries the key of the line: one that works is named by four digits, and when the storage refuses one, the key from before stays. Removing it asks one question. A mailbox is brought back out of the storage after one question.
 
-1. The sheet for the upload key: what the key may do, the button that copies those rights, the two fields and one button
-2. The key works: the card names its last four characters and has the buttons to change and to remove it
-3. The key could do more than add mail copies: it is off the server again, and the window says so
-4. Remove the upload key: the copy stops, the mail stays, and the key is to be deleted at the storage
+1. The form with the public key of the server read: the button that copies the command, and the field for the line
+2. The key works: the card names its last four digits and has the button to remove it
+3. The storage refuses the key of a second line: the window says so, and the key from before stays
+4. Remove the server key: the copy stops and the mail stays
 5. Bring a mailbox back: one question that names the mailbox
 6. The copies are in the mailbox again: the window says how many
 
 ## workspace_phone_drive_sheets
 
-The sheets of the copy to the drive on the phone's layout (Pixel 8, 412 x 915, flora): the form with the bucket, the region, the key of the drive and the folder; the same form refusing a text that is no key, with the reason in words; the form again over the inputs that are kept, with the note that an empty key field keeps the key; and the question before the inputs are forgotten.
+The sheets of the copy to the drive on the phone's layout (Pixel 8, 412 x 915, flora): the form with the line, the folder and the bucket of older copies; the same form refusing a text that is no such line, with the reason in words; the form again over the inputs that are kept, with the note that an empty field keeps the file request; and the question before the inputs are forgotten.
 
-1. The form: the bucket, the region, the key of the drive and the folder, and Save
-2. A text that is no key was pasted: the form says so in words and keeps nothing
-3. The form over the inputs that are kept: the key is not shown again, an empty field keeps it
+1. The form: the button for the command, the line, the folder, the bucket of older copies, and Save
+2. A text that is no such line was pasted: the form says so in words and keeps nothing
+3. The form over the inputs that are kept: the line is not shown again, an empty field keeps the file request
 4. Remove the inputs: one question that says the server keeps what it has, and a red button
 
 ## workspace_desktop_group_delete

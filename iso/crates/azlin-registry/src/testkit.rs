@@ -37,7 +37,7 @@ use crate::account::{
     apply_key_revocation, KeyRevocationCmd, KeyRevocationFacts, KeyRevocationOutcome,
     KeyRevocationVerifier, OperatorError, RevokedKind,
 };
-use crate::apply::{Applied, ApplyCtx};
+use crate::apply::{Applied, ApplyCtx, Sure};
 use crate::devices::{device_revoked_events, revoke_device, revoke_member, Cut, DeviceOutcome};
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::{ApplyError, StoreError};
@@ -1002,6 +1002,7 @@ impl Fixture {
             Change::PutAccount(account_row),
             Change::PutMember(owner_row),
             Change::PutDevice(device_row),
+            Change::PutLogMark(LogMark::after(None, &first_entry(account), None)),
             Change::AddEntry(first_entry(account)),
         ]);
         fixture
@@ -1020,6 +1021,7 @@ impl Fixture {
             Change::PutAccount(account_row),
             Change::PutMember(owner_row),
             Change::PutDevice(device_row),
+            Change::PutLogMark(LogMark::after(None, &first_entry(account), None)),
             Change::AddEntry(first_entry(account)),
         ]);
         fixture.add_device(account, owner, DeviceState::Active);
@@ -1205,6 +1207,7 @@ impl Fixture {
             MetaGroupId::FIRST,
             LogIndex::new(index),
             UnixTime::from_secs(unix),
+            Sure::Agreed,
         )
     }
 

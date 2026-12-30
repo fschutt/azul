@@ -368,6 +368,7 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
             RaftRequest::Registry {
                 from: OrderFrom::Somebody,
                 at: AT,
+                sure: Sure::Agreed,
                 order: vec![4, 5],
                 objects: Some(Box::new(put())),
             },
@@ -756,7 +757,7 @@ fn k8_8_every_stamped_variant_reports_its_time() {
     ];
     for (name, req) in examples() {
         let mut stamped = req.clone();
-        stamped.stamp(T);
+        stamped.stamp(T, Sure::Agreed);
         let got = stamped.time();
         if own_time.contains(&name) {
             assert_eq!(got, req.time(), "{name} keeps its own time");
@@ -775,7 +776,7 @@ fn k8_8_every_stamped_variant_reports_its_time() {
 #[test]
 fn rf4_the_fingerprint_is_what_the_entry_asks_for() {
     let mut again = put();
-    again.stamp(AT + 99);
+    again.stamp(AT + 99, Sure::Agreed);
     if let Some((_, q)) = again.quota_mut() {
         *q = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
     }
@@ -1023,6 +1024,7 @@ fn an_order_of_the_registry_shows_the_change_of_objects_beside_it() {
     let order = |from, objects: Option<RaftRequest>| RaftRequest::Registry {
         from,
         at: 0,
+        sure: Sure::NotAgreed,
         order: vec![1],
         objects: objects.map(Box::new),
     };
@@ -1038,8 +1040,23 @@ fn an_order_of_the_registry_shows_the_change_of_objects_beside_it() {
     assert!(both.is_user_write());
     assert_eq!(both.quota_mut(), commit().quota_mut());
     assert_eq!(both.proof_mut(), commit().proof_mut());
-    both.stamp(77);
-    assert_eq!(both.time(), Some(77));
+    // what another server says about the time counts for nobody: the leader writes it each time
+    both.stamp(76, Sure::NotAgreed);
+    assert_eq!((both.time(), both.agreed_time()), (Some(76), None));
+    both.stamp(77, Sure::Agreed);
+    assert_eq!((both.time(), both.agreed_time()), (Some(77), Some(77)));
+    let numbered = |at, inner| RaftRequest::Proposed {
+        id: [1; 16],
+        from: 1,
+        at,
+        inner: Box::new(inner),
+    };
+    let mut unsure = both.clone();
+    unsure.stamp(99, Sure::NotAgreed);
+    let batch = RaftRequest::Batch {
+        requests: vec![numbered(77, both.clone()), numbered(99, unsure), put()],
+    };
+    assert_eq!(batch.agreed_time(), Some(77), "the latest that is agreed");
     assert_eq!(both.uncharged().time(), Some(77));
     assert_eq!(both.protocol(), REGISTRY_PROTOCOL);
 

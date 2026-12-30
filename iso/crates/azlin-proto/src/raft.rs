@@ -459,6 +459,8 @@ pub enum RaftRequest {
     Registry {
         from: OrderFrom,
         at: i64,
+        /// What the servers say about `at`. The leader writes both.
+        sure: Sure,
         order: Vec<u8>,
         objects: Option<Box<RaftRequest>>,
     },
@@ -484,6 +486,21 @@ pub enum OrderFrom {
     /// The cluster itself: its regular work and the keys of the group. Only the leader's own
     /// counts.
     Leader,
+}
+
+/// Whether the servers of the group agree on the time that stands in an entry.
+///
+/// An entry whose time is not agreed neither begins nor ends a wait. Everything else in it counts, so a cluster that
+/// cannot ask for the time goes on saving files.
+///
+/// Example: a thief has Anna's paper code and asks for a new device, which takes 48 hours so that she can say no. He
+/// cuts the servers off from the time servers and sends them a false time. The files go on, and his device waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Sure {
+    /// More than half of the voters say that this time has passed, by clocks that fit the signed time.
+    Agreed,
+    /// They do not, or too few of them know how late it is.
+    NotAgreed,
 }
 
 /// The service's own object metadata (the contract's): `x-amz-meta-azlin-...` names, which only
@@ -808,7 +825,7 @@ impl RaftRequest {
     /// another one under that id has another.
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut bare = self.clone();
-        bare.stamp(0);
+        bare.stamp(0, Sure::NotAgreed);
         if let Some((_, quota)) = bare.quota_mut() {
             *quota = QuotaCheck::Enforce(StoredBytes(0));
         }
@@ -1010,8 +1027,9 @@ impl RaftRequest {
     }
 
     /// Entries whose time the leader stamps before proposing. A batch has none of its own: its
-    /// entries are stamped before they are put together.
-    pub fn stamp(&mut self, now: i64) {
+    /// entries are stamped before they are put together. `sure` is written into an order of the
+    /// registry, over whatever another server has sent.
+    pub fn stamp(&mut self, now: i64, sure: Sure) {
         match self {
             RaftRequest::Put { meta, .. } | RaftRequest::Commit { meta, .. } => {
                 meta.created_at = now
@@ -1035,16 +1053,22 @@ impl RaftRequest {
             RaftRequest::Charged { inner, .. }
             | RaftRequest::PutIfMoved { inner }
             | RaftRequest::PutIfAbsent { inner }
-            | RaftRequest::Asked { inner, .. } => inner.stamp(now),
-            RaftRequest::Registry { at, objects, .. } => {
+            | RaftRequest::Asked { inner, .. } => inner.stamp(now, sure),
+            RaftRequest::Registry {
+                at,
+                sure: agreed,
+                objects,
+                ..
+            } => {
                 *at = now;
+                *agreed = sure;
                 if let Some(objects) = objects {
-                    objects.stamp(now);
+                    objects.stamp(now, sure);
                 }
             }
             RaftRequest::Proposed { at, inner, .. } => {
                 *at = now;
-                inner.stamp(now)
+                inner.stamp(now, sure)
             }
             _ => {}
         }
@@ -1082,6 +1106,28 @@ impl RaftRequest {
             | RaftRequest::Asked { inner, .. } => inner.time(),
             RaftRequest::Proposed { at, .. } | RaftRequest::Registry { at, .. } => Some(*at),
             RaftRequest::Batch { requests } => requests.iter().filter_map(RaftRequest::time).max(),
+            _ => None,
+        }
+    }
+
+    /// The time in this entry when the servers agree on it, for a batch the latest one. `None`: they do not, or the entry says nothing
+    /// about it. Apply keeps the latest one, and waits end by it.
+    pub fn agreed_time(&self) -> Option<i64> {
+        match self {
+            RaftRequest::Registry {
+                at,
+                sure: Sure::Agreed,
+                ..
+            } => Some(*at),
+            RaftRequest::Charged { inner, .. }
+            | RaftRequest::PutIfMoved { inner }
+            | RaftRequest::PutIfAbsent { inner }
+            | RaftRequest::Asked { inner, .. }
+            | RaftRequest::Proposed { inner, .. } => inner.agreed_time(),
+            RaftRequest::Batch { requests } => {
+                let agreed = requests.iter().filter_map(RaftRequest::agreed_time);
+                agreed.max()
+            }
             _ => None,
         }
     }
@@ -1386,7 +1432,7 @@ mod tests {
             at: 0,
             if_match: None,
         };
-        put.stamp(77);
+        put.stamp(77, Sure::Agreed);
         assert_eq!(put.time(), Some(77));
     }
 

@@ -400,3 +400,34 @@ fn a_public_key_that_is_none_is_named_and_no_envelope_is_made() {
     );
     assert_eq!(outcome, Err(StrongError::BadReceiver { to: KeyId::of_kem(&tablet) }));
 }
+
+#[test]
+fn an_envelope_is_to_blame_only_for_what_is_in_it() {
+    let (sender, receiver) = (party(1, 1), party(2, 2));
+    let to = receiver.keys.public().expect("public").kem;
+    let policy = Policy::strongest();
+    let signer = Signer { device: &sender.device, keys: &sender.keys };
+    let good = wrap(&policy, &Target { to: &to, ctx: &ctx() }, b"a key", &signer, &mut SeededEntropy::from_u64(1)).expect("sealed");
+    let fault = |envelope: &StrongEnvelope, policy: &Policy| {
+        unseal(policy, envelope, &ctx(), receiver.keys.kem_secret()).map_err(|why| why.fault()).err()
+    };
+    assert_eq!(fault(&good, &policy), None);
+
+    let mut rubbish = good.clone();
+    let last = rubbish.sealed.len() - 1;
+    rubbish.sealed[last] ^= 1;
+    assert_eq!(fault(&rubbish, &policy), Some(Fault::Envelope));
+    rubbish.sealed.truncate(last);
+    assert_eq!(fault(&rubbish, &policy), Some(Fault::Envelope));
+    let other_key = StrongError::Key(KeyError::BundleMismatch);
+    assert_eq!(other_key.fault(), Fault::Envelope);
+
+    // An app of last year does not know the suite of an envelope of today. The person installs the new one, and it opens.
+    // The bytes are counted in the head of an envelope: 4 is the layout, 5 and 6 are the suite, 23 are the flags.
+    for (byte, unknown) in [(4, 9), (6, 0x7f), (23, 1)] {
+        let mut newer = good.clone();
+        newer.sealed[byte] = unknown;
+        assert_eq!(fault(&newer, &policy), Some(Fault::Elsewhere), "byte {byte}");
+    }
+    assert_eq!(StrongError::Entropy(EntropyError::Os).fault(), Fault::Elsewhere);
+}

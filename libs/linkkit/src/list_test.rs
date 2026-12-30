@@ -238,6 +238,24 @@ fn a_file_that_was_stored_in_a_smaller_form_comes_back_whole() {
     );
 }
 
+/// Whoever made the link has written these numbers.
+#[test]
+fn a_smaller_form_that_no_memory_holds_is_not_read() {
+    let mut entropy = SeededEntropy::from_u64(8);
+    let (mut list, packs) = shared(&[("photo.jpg", b"hello")], &mut entropy);
+    let file = &mut list.files[0];
+    file.size = FileSize::new(PACKED_MOST + 1);
+    file.transform = Some(TransformRef {
+        id: 7,
+        out_len: FileSize::new(5),
+        params: Value::Null,
+    });
+    assert_eq!(
+        read(&Arc::new(list), 0, &packs),
+        Err(Unreadable::NotInThisProgram)
+    );
+}
+
 #[test]
 fn a_list_of_a_bucket_has_an_address_for_each_pack() {
     let mut entropy = SeededEntropy::from_u64(8);
