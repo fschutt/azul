@@ -30,6 +30,7 @@ pub mod commit;
 pub mod counts;
 pub mod credential;
 pub mod door;
+pub mod given_up;
 pub mod guests;
 pub mod heads;
 pub mod keys;
