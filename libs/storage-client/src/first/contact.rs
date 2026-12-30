@@ -211,12 +211,12 @@ impl Client {
         // The next question is asked by somebody with a name, on a connection of its own.
         link.close();
         let (said, signed) = match answered {
-            Ok((Answered::Done(said), signed)) => (said, signed),
-            Ok((Answered::Refused(why), _)) => return Err(NotDone::Refused(Claimed::new(why))),
+            Ok((Ok(said), signed)) => (said, signed),
+            Ok((Err(why), _)) => return Err(NotDone::Refused(why)),
             Err(Broke::NotSent) => return Err(NotDone::NoNode(NoLink::Ended)),
             Err(Broke::Lost(lost)) => return Err(NotDone::NoAnswer(lost)),
         };
-        match said.body {
+        match said.to_ask_next().body {
             MapBody::Seeds => {}
             // A stranger gets the list and no more. A server that says something else is broken.
             MapBody::Map | MapBody::Same => return Err(NotDone::NoAnswer(Lost::Odd)),

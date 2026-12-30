@@ -18,7 +18,7 @@ use std::{
 use azlin_chain::TimeQuestion;
 use azlin_contract::silent::{Heard, Network, News, Pace, Round, Verdict, Watch};
 use azlin_wire::{
-    question::Answered,
+    claimed::Claimed,
     verbs::{Health, NodeSays, Ping, PingAnswer},
 };
 use azul_crypto::{rng::OsRng, Rng};
@@ -26,7 +26,6 @@ use bytes::Bytes;
 use tokio::time::Instant;
 
 use crate::{
-    claimed::Claimed,
     client::{unwritable, Client},
     fault::{Lost, NoLink, NotDone},
     link::{Broke, Sending},
@@ -302,7 +301,7 @@ pub(crate) fn ping() -> Result<Ping, NotDone> {
 fn health_in(answer: &PingAnswer) -> Option<Claimed<Health>> {
     match &answer.says {
         NodeSays::Alive => None,
-        NodeSays::Operator { health, .. } => Some(Claimed::new(*health)),
+        NodeSays::Operator { health, .. } => Some(Claimed::of(*health)),
     }
 }
 
@@ -456,8 +455,8 @@ impl Client {
             let heard = match link.ask(&ping, self.limits.connect).await {
                 Ok((answer, _)) => {
                     let health = match answer {
-                        Answered::Done(answer) => health_in(&answer),
-                        Answered::Refused(_) => None,
+                        Ok(answer) => health_in(answer.to_show()),
+                        Err(_) => None,
                     };
                     return Ok((sign(Heard::Answer, health), Greeted::Asked));
                 }

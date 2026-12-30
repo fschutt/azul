@@ -32,29 +32,12 @@ pub enum NoWord {
     /// The signed head names an entry. The server holds something back, or it has lost it.
     #[error("the metadata group has signed that entry {number} is there")]
     ThereIsOne { number: EntryNumber },
-    /// The server and the signed head name another number for the next entry, or the signed head knows a restore that the server does not.
+    /// The server and the signed head name another number of restores. The next question gets a head that was signed after both.
     #[error("the server and the signed head contradict each other")]
     Contradicts,
 }
 
-/// What a server says about a space without a head.
-#[allow(
-    dead_code,
-    reason = "a head without an entry comes signed with the next form of the messages"
-)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Nothing {
-    /// The number of the next entry. It is above 1 in a space that was set back to a copy from before its first entry: there the numbers go
-    /// on.
-    pub(crate) next: EntryNumber,
-    pub(crate) restores: RestoreEpoch,
-}
-
 /// By what a signed head is measured.
-#[allow(
-    dead_code,
-    reason = "a head without an entry comes signed with the next form of the messages"
-)]
 pub(crate) struct Measure<'a> {
     /// The account that the space belongs to.
     pub(crate) account: AccountId,
@@ -64,16 +47,13 @@ pub(crate) struct Measure<'a> {
     pub(crate) now: Option<Stamp>,
 }
 
-/// Whether the word of the server counts.
-#[allow(
-    dead_code,
-    reason = "a head without an entry comes signed with the next form of the messages"
-)]
+/// Whether the word of a server counts that a space has no head, after `restores` restores. Then this is the number of the first entry
+/// that somebody writes there. It is above 1 in a space that was set back to a copy from before its first entry: there the numbers go on.
 pub(crate) fn counts(
-    told: &Nothing,
+    restores: RestoreEpoch,
     signed: Option<&Signed<SpaceHead>>,
     by: &Measure<'_>,
-) -> Result<(), NoWord> {
+) -> Result<EntryNumber, NoWord> {
     let signed = signed.ok_or(NoWord::NotSigned)?;
     let key = by.key.map_err(NoWord::NoKey)?;
     if !key.is_named_by(signed) {
@@ -87,18 +67,10 @@ pub(crate) fn counts(
         HeadAge::TooOld { by } => return Err(NoWord::TooOld { by }),
     }
     match head.log {
-        // The space can have been set back to nothing since the group signed. Then the server says a higher number of restores, and that
-        // one needs the signed notice of the restore like every other.
-        SpaceLog::Never { restores, .. } | SpaceLog::At { restores, .. }
-            if told.restores > restores =>
-        {
-            Ok(())
-        }
-        SpaceLog::Never { next, restores }
-            if told.restores == restores && told.next.get() == next.get() =>
-        {
-            Ok(())
-        }
+        SpaceLog::Never {
+            next,
+            restores: signed,
+        } if restores == signed => EntryNumber::new(next.get()).ok_or(NoWord::Contradicts),
         SpaceLog::Never { .. } => Err(NoWord::Contradicts),
         SpaceLog::At {
             entry: LastEntry { number, .. },

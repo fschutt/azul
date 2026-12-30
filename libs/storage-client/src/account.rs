@@ -6,7 +6,7 @@ use std::{
 };
 
 use azlin_creds::refresh::RefreshRequest;
-use azlin_regbase::{Challenge, Exporter, HelloProof};
+use azlin_regbase::{Exporter, HelloProof};
 use azlin_wire::{
     ids::HardwareSignature,
     values::{CredentialBytes, PublicKey, Signatures},
@@ -29,14 +29,14 @@ pub trait Account: Send + Sync {
     /// There is no credential, or the key cannot be used now.
     fn hello(&self, exporter: &Exporter) -> Result<Introduction, NoCredential>;
 
-    /// The question for a new credential, for [`Client::refresh`](crate::Client::refresh). The
-    /// challenge is of the connection that the question goes over; a request with the token of the
-    /// device does not need it.
+    /// The question for a new credential, for [`Client::refresh`](crate::Client::refresh). It is signed
+    /// over the exporter of the connection that the question goes over (`azlin_regbase::sign_key_proof`). A
+    /// request with the token of a device that has no key does not need it.
     ///
     /// # Errors
     ///
     /// There is no token, or the key cannot be used now.
-    fn renewal(&self, challenge: &Challenge) -> Result<RefreshRequest, NoCredential>;
+    fn renewal(&self, exporter: &Exporter) -> Result<RefreshRequest, NoCredential>;
 }
 
 /// What a device says about itself on a new connection.

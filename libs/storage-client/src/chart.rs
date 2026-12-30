@@ -14,7 +14,8 @@ use azlin_cluster_map::{
     seeds::SeedList,
 };
 use azlin_known::Read;
-use azlin_wire::{ids::MapEpoch, verbs::HasMap};
+use azlin_regbase::MapBeside;
+use azlin_wire::{ids::MapMark, verbs::HasMap};
 
 use crate::{
     disk::Trouble,
@@ -34,8 +35,11 @@ struct Known {
     key: Option<KeyRow>,
     /// What the newest map says about the keys of the metadata groups.
     groups: Option<GroupKeys>,
-    /// The newest number that a node has named. Nobody has proved it: it is a reason to ask.
-    named: Option<MapEpoch>,
+    /// Which map this device has, its number and its hash.
+    mark: Option<MapMark>,
+    /// A map that a node has named and that this device does not have. Nobody has proved it: it is a
+    /// reason to ask.
+    named: Option<MapMark>,
 }
 
 impl Known {
@@ -76,6 +80,7 @@ impl Chart {
                 met: Seen::Never,
                 key: None,
                 groups: None,
+                mark: None,
                 named: None,
             }),
             fetching: tokio::sync::Mutex::new(()),
@@ -135,7 +140,10 @@ impl Chart {
         // An `azlin://` text does not name the storage. The first map does, and an operator can have
         // several storages under one key.
         known.anchors.cluster = Some(opened.map.cluster.clone());
-        known.named = known.named.filter(|named| named.get() > opened.epoch());
+        // A map that was opened has a number and a hash. Without them no upload could name it, and every
+        // question for a pack would fail with "no map yet".
+        known.mark = opened.mark().ok();
+        known.named = known.named.filter(|named| is_news(named, known.mark.as_ref()));
     }
 
     /// The check of the notice of a restore: that the key of our newest map has signed it, and that
@@ -159,39 +167,48 @@ impl Chart {
         held(&self.known).groups.clone()
     }
 
-    pub(crate) fn epoch(&self) -> Option<MapEpoch> {
-        match held(&self.known).seen {
-            Seen::Never => None,
-            Seen::At { epoch, .. } => MapEpoch::new(epoch),
-        }
+    /// Which map this device goes by.
+    pub(crate) fn mark(&self) -> Option<MapMark> {
+        held(&self.known).mark
     }
 
     /// What a node hears about our map.
     pub(crate) fn has(&self) -> HasMap {
-        match self.epoch() {
-            Some(epoch) => HasMap::Epoch { epoch },
+        match self.mark() {
+            Some(map) => HasMap::Map { map },
             None => HasMap::Never,
         }
     }
 
     /// A node goes by this map.
-    pub(crate) fn hear_of(&self, epoch: MapEpoch) {
+    pub(crate) fn hear_of(&self, map: MapMark) {
         let mut known = held(&self.known);
-        known.named = known.named.max(Some(epoch));
+        if is_news(&map, known.mark.as_ref()) && is_news(&map, known.named.as_ref()) {
+            known.named = Some(map);
+        }
     }
 
     /// Whether there is a reason to ask for a map.
     pub(crate) fn wants_one(&self) -> bool {
-        let named = held(&self.known).named;
-        match self.epoch() {
-            None => true,
-            Some(epoch) => named.is_some_and(|named| named > epoch),
-        }
+        let known = held(&self.known);
+        known.mark.is_none() || known.named.is_some()
     }
 
     /// Nobody had a newer one. The next node that names one is a new reason.
     pub(crate) fn is_newest(&self) {
         held(&self.known).named = None;
+    }
+}
+
+/// Whether a map that a node has named is a reason to ask for it, when this device has `ours`.
+///
+/// Another map with the same number is none. To ask for it would change nothing: this device refuses it
+/// ([`Refused::Fork`]), and a node that goes by it says so to each question that names a map
+/// (`map_stale`).
+fn is_news(named: &MapMark, ours: Option<&MapMark>) -> bool {
+    match ours.map(|ours| named.beside(ours)) {
+        None | Some(MapBeside::Newer) => true,
+        Some(MapBeside::Same | MapBeside::Older | MapBeside::AnotherWithThisNumber) => false,
     }
 }
 

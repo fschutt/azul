@@ -13,8 +13,9 @@ use azlin_content::PackId;
 use azlin_known::{Read, Why};
 use azlin_seams::SpaceId;
 use azlin_wire::{
-    ids::MapEpoch,
-    question::{Answered, Ask},
+    claimed::Claimed,
+    ids::MapMark,
+    question::Ask,
     refuse::{BadRequest, Leader, Refusal, WhyBad},
     verbs::{MapBody, MapGet},
 };
@@ -28,11 +29,10 @@ use tokio::{
 use crate::{
     account::Account,
     chart::{nodes_of, Chart, NotKept},
-    claimed::Claimed,
     clock::{self, Clock},
     disk::{Folder, Name, Trouble},
     fault::{Lost, NoLink, NotDone},
-    link::{Broke, Sending},
+    link::{Broke, Reply, Sending},
     node::{id_of, NodeAt, NodeId},
     nodes::{Nodes, Tour, Whom},
     pool::Pool,
@@ -280,7 +280,7 @@ impl Client {
     /// how many bytes the answer may have, for the time that it may take.
     pub(crate) async fn ask<Q>(
         &self,
-        make: impl Fn(Option<MapEpoch>) -> Result<Q, NotDone> + Send + Sync,
+        make: impl Fn(Option<MapMark>) -> Result<Q, NotDone> + Send + Sync,
         body: Bytes,
         length: u64,
         whom: Whom,
@@ -298,7 +298,7 @@ impl Client {
     pub(crate) async fn ask_with<Q>(
         &self,
         attempts: &mut Attempts,
-        make: impl Fn(Option<MapEpoch>) -> Result<Q, NotDone> + Send + Sync,
+        make: impl Fn(Option<MapMark>) -> Result<Q, NotDone> + Send + Sync,
         body: Bytes,
         length: u64,
         whom: Whom,
@@ -319,7 +319,7 @@ impl Client {
     async fn asking<Q>(
         &self,
         attempts: &mut Attempts,
-        make: impl Fn(Option<MapEpoch>) -> Result<Q, NotDone> + Send + Sync,
+        make: impl Fn(Option<MapMark>) -> Result<Q, NotDone> + Send + Sync,
         body: Bytes,
         length: u64,
         whom: Whom,
@@ -334,8 +334,9 @@ impl Client {
             .time_for(length.saturating_add(body.len() as u64));
         let mut tour = self.nodes.tour(whom, &mut OsRng).map_err(NotDone::NoNode)?;
         loop {
-            let question = make(self.chart.epoch())?;
+            let question = make(self.chart.mark())?;
             let sending = Sending::new(question, body.clone()).ok_or_else(unwritable)?;
+            let sending = sending.with_rows(length);
             match Box::pin(self.round(attempts, &sending, time, &mut tour)).await {
                 Ok(answer) => return Ok(answer),
                 Err(Stop::Unanswered(why)) => return Err(why),
@@ -366,17 +367,17 @@ impl Client {
             // The one that has answered, which need not be the first that was tried.
             let node = tour.node()?;
             let next = match asked {
-                Ok((Answered::Done(said), body)) => {
+                Ok((Ok(said), body)) => {
                     self.nodes.has_answered(node);
                     return Ok(Answer {
                         from: node.id,
-                        said: Claimed::new(said),
+                        said,
                         body,
                     });
                 }
-                Ok((Answered::Refused(why), body)) => {
+                Ok((Err(why), body)) => {
                     self.nodes.has_answered(node);
-                    self.learn(&why);
+                    self.learn(why.to_ask_next());
                     match attempts.refused(Q::VERB, why, &mut OsRng) {
                         Next::Over(NotDone::Refused(why)) => {
                             let from = node.id;
@@ -409,7 +410,7 @@ impl Client {
         sending: &Sending<Q>,
         tour: &mut Tour,
         time: Duration,
-    ) -> Result<(Answered<Q::Answer>, Vec<u8>), NotAsked> {
+    ) -> Result<Reply<Q::Answer>, NotAsked> {
         let to = tour.from_here(&self.limits).map_err(NotAsked::NoLink)?;
         let (wait, map) = (tour.wait(&self.limits), self.chart.has());
         let linked = Box::pin(self.pool.link(to, wait, &self.nodes, map)).await;
@@ -439,7 +440,7 @@ impl Client {
     /// Takes over what a refusal says about the storage.
     fn learn(&self, why: &Refusal) {
         match why {
-            Refusal::MapStale(why) => self.chart.hear_of(why.epoch),
+            Refusal::MapStale(why) => self.chart.hear_of(why.map),
             Refusal::Lagging(why) => self.nodes.leads(match why.leader {
                 Leader::Node { node } => id_of(&node),
                 Leader::Electing => None,
@@ -469,7 +470,7 @@ impl Client {
             return Ok(());
         }
         match Box::pin(self.fetch_map()).await {
-            Err(_) if self.chart.epoch().is_some() => {
+            Err(_) if self.chart.mark().is_some() => {
                 self.chart.is_newest();
                 Ok(())
             }
@@ -479,9 +480,9 @@ impl Client {
 
     /// Fetches the newest map that a node has.
     pub(crate) async fn fetch_map(&self) -> Result<(), NotDone> {
-        let before = self.chart.epoch();
+        let before = self.chart.mark();
         let _one = self.chart.fetching.lock().await;
-        if self.chart.epoch() != before {
+        if self.chart.mark() != before {
             return Ok(());
         }
         let mut attempts = Attempts::new(&self.limits);
@@ -553,7 +554,7 @@ enum NotAsked {
 /// word.
 pub(crate) fn unwritable() -> NotDone {
     let why = WhyBad::NotAllowed;
-    NotDone::Refused(Claimed::new(BadRequest { why }.into()))
+    NotDone::Refused(Claimed::of(BadRequest { why }.into()))
 }
 
 /// A client that was not stopped ends its tasks all the same, without a goodbye to the nodes.
