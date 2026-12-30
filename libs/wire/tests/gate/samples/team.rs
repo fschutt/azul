@@ -19,6 +19,14 @@ pub(super) fn rows(rows: &mut Rows) {
             },
         },
     );
+    rows.answer::<EntitlementPut>(
+        " when it never counts",
+        &EntitlementPutAnswer {
+            outcome: EntitlementTaken::Never {
+                why: WhyNever::Erased,
+            },
+        },
+    );
 
     rows.ask(MemberGet {
         space: Setting::Is(space()),
