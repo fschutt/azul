@@ -208,6 +208,9 @@ closed_enum! {
         MemberRemoved = 3 => "member_removed",
         /// A key is compromised.
         Compromised = 4 => "compromised",
+        /// It was out already when the storage came back from an older copy, by the list beside the copies
+        /// ([`crate::restore::out`]). The team log of the copy can still call it active.
+        BeforeRestore = 5 => "before_restore",
     }
 }
 

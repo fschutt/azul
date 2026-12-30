@@ -287,12 +287,13 @@ impl fmt::Debug for VerifiedAssertion {
 /// (`ClockUntrusted`); the signed bytes parse, the groups are strictly ascending and at most
 /// `MAX_GROUPS`, `expires` is after `issued` (`Malformed`) and at most `max_assertion_lifetime` after it
 /// (`LifetimeTooLong`); the account is `installed_account` (`WrongAccount`); the certificate's window is
-/// sane (`CertMalformed`); not before `issued - skew` (`NotYetValid`) and before `expires` (`Expired`);
-/// the certificate's window covers `issued` and the node's now (`CertWindow`); the certificate's signer is
-/// an identity key of its group in the anchors (`UnknownIdentity`) whose window covers the certificate's
-/// `not_before` and the node's now (`IdentityWindow`); the identity key's signature over the
+/// sane (`CertMalformed`); the certificate's signer is
+/// an identity key of its group in the anchors (`UnknownIdentity`); the identity key's signature over the
 /// certificate (`BadCert`) and the credential key's signature over the claims (`BadSignature`) verify;
-/// then, once the chain is authentic, the placement: `groups` knows the account (`UnknownAccount`) and
+/// then the times: not before `issued - skew` (`NotYetValid`) and before `expires` (`Expired`);
+/// the certificate's window covers `issued` and the node's now (`CertWindow`); the window of the identity key covers the certificate's
+/// `not_before` and the node's now (`IdentityWindow`);
+/// then the placement: `groups` knows the account (`UnknownAccount`) and
 /// names the group whose identity key certified the credential key (`GroupMismatch`, an ALARM: a voter of
 /// another group is vouching for an account that is not its own); and last the holder: the key that the
 /// assertion names has signed that it is shown to exactly `shown.to` (`Proof`).
@@ -382,16 +383,18 @@ pub(crate) fn verify_chain_with(
     if !cert.shape_ok() {
         return Err(AssertError::CertMalformed);
     }
-    check_times(claims.issued, claims.expires, now, rules.skew)?;
-    if !cert.window_covers(claims.issued, now) {
-        return Err(AssertError::CertWindow);
-    }
-    let identity = cert.identity_key(anchors, Some(now))?;
+    let identity = cert.identity_key(anchors)?;
     cert.check_signature(verifier, identity)?;
     let preimage = preimage_of::<AssertionClaims>(&a.payload);
     if cert.cred_pub.check(verifier, &preimage, &a.sig).is_err() {
         return Err(AssertError::BadSignature);
     }
+    // Only now the times count, as for a credential.
+    check_times(claims.issued, claims.expires, now, rules.skew)?;
+    if !cert.window_covers(claims.issued, now) {
+        return Err(AssertError::CertWindow);
+    }
+    cert.check_identity_window(anchors, Some(now))?;
     Ok((claims, cert.group))
 }
 
