@@ -152,7 +152,7 @@ impl Bed {
     }
 
     /// Everything that the registry holds, as one number.
-    fn registry(&self) -> [u8; 32] {
+    fn registry(&self) -> Hash48 {
         registry_digest(&SqlRegistry::new(&self.db.conn)).unwrap()
     }
 }
@@ -193,6 +193,7 @@ fn of_the_laptop(bed: &Bed) -> (Whether, Yes) {
         reach: Reach::AllOfThePerson,
         since: LeaderTime::from_secs(1_800_000_000),
         until: LeaderTime::from_secs(1_800_000_000 + 600),
+        signed_in: None,
     };
     let whether = Whether {
         asker: Asker::Known(Box::new(known)),

@@ -77,7 +77,7 @@ fn a_folder_without_an_account_gives_no_files_and_a_code() {
     let dir = TempDir::new("space-mail-nobody");
     let (mailboxes, place) = (Mailboxes::default(), place(&dir));
     assert!(mailboxes.files(&place).is_err());
-    let Ok(Begun::Shown(coming)) = begin(&mailboxes, &place) else {
+    let Ok(Begun::Shown(coming)) = begin(&mailboxes, &place, IfClosed::Ask) else {
         panic!("no code");
     };
     let (code, words) = shown(&coming);
@@ -105,7 +105,7 @@ fn an_account_that_is_not_ready_gets_no_code_and_stays() {
         let (mailboxes, place) = (Mailboxes::default(), place(&dir));
         let text = format!(r#"{{"form": 1, "line": "{line}", "stage": "{stage}", "member": null, "spaces": [], "making": null}}"#);
         let record = write_record(&place, &text);
-        assert!(begin(&mailboxes, &place).is_err(), "{stage}");
+        assert!(begin(&mailboxes, &place, IfClosed::Ask).is_err(), "{stage}");
         assert_eq!(std::fs::read_to_string(&record).unwrap(), text);
     }
 }
@@ -121,7 +121,7 @@ fn nobody_opens_the_folder_while_the_device_comes_into_an_account() {
     let (all, here) = (&mailboxes, &place);
     std::thread::scope(|threads| {
         threads.spawn(move || {
-            let begun = begin(all, here);
+            let begun = begin(all, here, IfClosed::Ask);
             says.send(matches!(begun, Ok(Begun::Shown(_)))).unwrap();
         });
         let early = hears_it.recv_timeout(std::time::Duration::from_millis(200));
@@ -137,7 +137,7 @@ fn a_folder_that_cannot_be_read_gets_no_code_and_stays() {
     let dir = TempDir::new("space-mail-odd");
     let (mailboxes, place) = (Mailboxes::default(), place(&dir));
     let record = write_record(&place, r#"{"form": 99}"#);
-    assert!(begin(&mailboxes, &place).is_err());
+    assert!(begin(&mailboxes, &place, IfClosed::Ask).is_err());
     assert!(mailboxes.files(&place).is_err());
     assert!(record.exists());
 }

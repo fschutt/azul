@@ -937,6 +937,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     manager, and those that would have none without one person. Example: Bob leaves the company. Before the admin takes
     him out, she sees that only he manages the space with the contracts, and makes Carla its manager. Each space says
     whether anybody else is in it: one that only Bob could open stays closed after he has gone, so he shares it first.
+    A company can have 200,000 spaces and Bob a role in 3 of them. So a server stops after some thousand and says up to
+    which number it has looked, also when it has found none; only `End` says that the list is complete.
 - **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`,
   `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
 - **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `member_get`.

@@ -232,7 +232,7 @@ impl ThisDevice {
     }
 
     /// What this computer has seen of the storage.
-    fn note(&self, team: &TeamLog) -> Result<DeviceNote, Fault> {
+    pub(super) fn note(&self, team: &TeamLog) -> Result<DeviceNote, Fault> {
         let mut spaces = Vec::new();
         for space in self.spaces()? {
             let place = match self.space(space, HowNew::Now) {

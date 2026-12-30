@@ -8,7 +8,7 @@ use azul_storage::{keyring::KeyringStore, Drive, DriveError};
 use crate::{
     store::{DriveFolder, MailStore},
     sync::{Progress, SyncError, SyncReport},
-    ui_space::{Counts, NotBegun, NotConnected},
+    ui_space::{Counts, IfClosed, NotBegun, NotConnected},
 };
 
 const NO_ENCRYPTION: &str = "this build of AzMail has no encryption, so it opens no account on Azlin servers";
@@ -54,7 +54,7 @@ pub(crate) enum Begun {
     Shown(Arc<Coming>),
 }
 
-pub(crate) fn begin(_mailboxes: &Mailboxes, _place: &Place) -> Result<Begun, NotBegun> {
+pub(crate) fn begin(_mailboxes: &Mailboxes, _place: &Place, _if_closed: IfClosed) -> Result<Begun, NotBegun> {
     Err(NotBegun::Other(String::from(NO_ENCRYPTION)))
 }
 

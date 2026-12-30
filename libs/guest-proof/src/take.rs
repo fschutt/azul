@@ -18,7 +18,7 @@ use azlin_known::Read;
 use azlin_regbase::Beside;
 use azlin_seams::{ChainSeq, GroupId, MemberId, SignatureVerifier, Stamp};
 use azlin_spaces::{InGroup, Moment, OtherTeam};
-use azlin_teamlog::rows::{self, DeviceRow, MemberRow, NoRow, Row, RowId, RowWay};
+use azlin_teamlog::rows::{self, DeviceRow, KeyIs, MemberRow, NoRow, Row, RowId, RowWay};
 use azlin_teamlog::{Away, DeviceState, LogMoment, MemberState};
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::{MemberProof, Neighbours, ProvenRow, WhoIs};
@@ -270,8 +270,19 @@ impl Account {
                 if !is_right || person.kind != row.kind || !can_be_out(row.out_from) {
                     return Err(NoProof::AnotherMember(row.id));
                 }
+                let other_key = NoProof::AnotherKey(row.id);
+                if !person.can_have(row.key.as_ref(), place) {
+                    return Err(other_key);
+                }
                 let came = seen(row, head);
-                person.row = Some(newer_of(person.row.take(), came, absences)?);
+                let known = person.row.take();
+                if known
+                    .as_ref()
+                    .is_some_and(|known| !key_goes_on(known, &came))
+                {
+                    return Err(other_key);
+                }
+                person.row = Some(newer_of(known, came, absences)?);
             }
             Row::Device(row) => {
                 let machine = self.devices.get_mut(&row.id);
@@ -502,6 +513,36 @@ fn goes_on(old: &Absence, new: &Absence, head: ChainSeq) -> bool {
         }
 }
 
+/// Whether the first one of two rows is of an earlier time than the second one.
+fn is_older<T>(one: &Seen<T>, other: &Seen<T>) -> bool {
+    (one.head, one.signed) < (other.head, other.signed)
+}
+
+/// Whether both rows of a member can be right about his key. The next key has a later entry, and a key that is due to be
+/// replaced is never good again.
+///
+/// Example: Carol's phone is stolen, and her laptop takes it out with entry 40. Since then her key is due. A server that shows
+/// the same key as good at entry 50 wants others to seal to the one that the thief has.
+fn key_goes_on(known: &Seen<MemberRow>, came: &Seen<MemberRow>) -> bool {
+    let (old, new) = if is_older(came, known) {
+        (came, known)
+    } else {
+        (known, came)
+    };
+    match (&old.row.key, &new.row.key) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(old), Some(new)) if old.from == new.from => {
+            old.id == new.id
+                && match (old.state, new.state) {
+                    (KeyIs::Good, KeyIs::Good | KeyIs::Due) | (KeyIs::Due, KeyIs::Due) => true,
+                    (KeyIs::Due, KeyIs::Good) => false,
+                }
+        }
+        (Some(old), Some(new)) => old.from < new.from,
+    }
+}
+
 /// Of two rows of one person or device the one that says more, when both can be true.
 ///
 /// Two answers can cross each other on their way, so the one that comes second can be the older one.
@@ -517,8 +558,7 @@ fn newer_of<T>(
     let Some(known) = known else {
         return Ok(came);
     };
-    let is_older = (came.head, came.signed) < (known.head, known.signed);
-    let (old, new) = if is_older {
+    let (old, new) = if is_older(&came, &known) {
         (came, known)
     } else {
         (known, came)

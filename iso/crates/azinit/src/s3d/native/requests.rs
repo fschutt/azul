@@ -108,13 +108,7 @@ pub(super) async fn request_upload<S: Store>(
             Hears::All => Reply::header(RequestUploadAnswer {
                 outcome: Dropped::TakenOut,
             }),
-            Hears::OnlyThatItIsThere => {
-                // Nothing of it is here any more, so there is nothing that a server could lose, and no receipt.
-                let pieces = Pieces::Home {
-                    may_lose: MayLose::NoServer,
-                };
-                dropped(Dropped::Already { pieces }, Vec::new())
-            }
+            Hears::OnlyThatItIsThere => came_before(),
         },
         Before::Refused(why) => not_taken(why),
     };
@@ -285,6 +279,17 @@ enum Again {
     Already,
 }
 
+/// What somebody hears who has only the address of the request and sends a file for the second time.
+///
+/// It is the same answer whether the file lies there or a device has taken it out, and no server is asked for it: neither the words nor the time
+/// that they take say when somebody reads his files. How safe the file is he has heard when it came.
+fn came_before<S: Store>() -> Result<Reply<S>, Refused> {
+    let pieces = Pieces::Home {
+        may_lose: MayLose::NoServer,
+    };
+    dropped(Dropped::Already { pieces }, Vec::new())
+}
+
 /// "It is there", with what the sender may hear of where.
 ///
 /// That nobody can tell where the pieces are is no failure of the upload: the file is in its request, and a sender who hears "no" would send it again
@@ -295,6 +300,10 @@ async fn is_there<S: Store>(
     hears: Hears,
     again: Again,
 ) -> Result<Reply<S>, Refused> {
+    match (again, hears) {
+        (Again::Already, Hears::OnlyThatItIsThere) => return came_before(),
+        (Again::Now, _) | (Again::Already, Hears::All) => {}
+    }
     let sent = file.coming.sent;
     let name = ObjectName::Drop {
         request: sent.request,
