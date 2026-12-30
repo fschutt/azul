@@ -111,7 +111,7 @@ impl Account {
         how: Head<'_>,
         keys: &Keys<'_>,
     ) -> Result<(), NoProof> {
-        if head.says.account != self.account {
+        if head.told().account != self.account {
             return Err(NoProof::OtherAccount);
         }
         let (pin, now) = match how {
@@ -121,7 +121,7 @@ impl Account {
                 return checked.map(|_| ()).map_err(|_| NoProof::HeadNotSigned);
             }
         };
-        if let HeadAge::TooOld { by } = HeadAge::of(head.says.signed, now) {
+        if let HeadAge::TooOld { by } = HeadAge::of(head.told().signed, now) {
             return Err(NoProof::TooOld { by });
         }
         match pin.offer_team(self.account, head.clone(), keys.documents) {
@@ -137,12 +137,12 @@ impl Account {
 
     /// The head against the newest one that was taken, and against every place that was named.
     fn goes_on_to(&mut self, head: &Signed<TeamHead>) -> Result<(), NoProof> {
-        let place = head.says.place;
+        let place = head.told().place;
         let two_histories = NoProof::TwoHistories { place: place.seq };
         if let Some(known) = &self.newest {
-            let is_of_the_same_time = known.says.signed == head.says.signed;
-            match place.beside(&known.says.place) {
-                Beside::Same if is_of_the_same_time && known.says.state != head.says.state => {
+            let is_of_the_same_time = known.told().signed == head.told().signed;
+            match place.beside(&known.told().place) {
+                Beside::Same if is_of_the_same_time && known.told().state != head.told().state => {
                     return Err(NoProof::Lie(Box::new(SignedLie {
                         known: known.clone(),
                         came: head.clone(),
@@ -153,7 +153,7 @@ impl Account {
                 Beside::OtherHash => return Err(two_histories),
                 Beside::LaterRestore => self.forget(),
                 Beside::Before | Beside::EarlierRestore => {
-                    let newest = known.says.place.seq;
+                    let newest = known.told().place.seq;
                     return Err(NoProof::Head(PinVerdict::RefusedOlder { newest }));
                 }
             }
