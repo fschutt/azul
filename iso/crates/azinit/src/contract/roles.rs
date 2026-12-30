@@ -15,6 +15,10 @@ pub const DOOR: &str = "door";
 pub const ROWS: &str = "rows";
 /// Copies to another provider for the store: the only program that has the password for it.
 pub const COPY: &str = "copy";
+/// Asks one disk one question for init, for example for its label. It has this disk, open to read, and nothing else.
+pub const DISK: &str = "disk";
+/// Becomes the image's `mkfs.xfs` for one blank disk, behind locks.
+pub const FORMAT: &str = "format";
 /// What the kernel's `poweroff_cmd` runs: it asks PID 1 for an orderly power-off.
 pub const POWEROFF: &str = "poweroff";
 /// On a server that was started from the ISO: carries out one order of its owner.
