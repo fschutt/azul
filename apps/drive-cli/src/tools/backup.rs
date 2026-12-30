@@ -1,7 +1,8 @@
 //! `azdrive backup`: a database or a command's output, sealed on this computer to a public key and
 //! uploaded as it is made.
 //!
-//! * `backup db <engine>` starts the dump tool of the engine (see [`super::engines`]).
+//! * `backup db <engine>` starts the dump tool of the engine (see [`super::engines`]), and reads a
+//!   SQLite file itself ([`super::sqlite`]).
 //! * `backup command -- <command>` starts any command and takes its standard output.
 //! * `backup list`, `backup prune`, `backup verify` look after the backups of a set.
 //! * `backup run <job>` runs a saved job, which is what the scheduler entries do.
@@ -44,7 +45,7 @@ use super::{
     around::{self, After, AllWorked, Around, Stored},
     config::{self, Settings},
     dir_backup, dir_restore,
-    engines::{self, DbOptions, DumpPlan, Method},
+    engines::{self, DbOptions, DumpPlan, How, Method},
     exit::{self, from_ops, Failure},
     files::LS_MAX,
     keys, only_root, perm,
@@ -53,7 +54,7 @@ use super::{
     proc::{ChildReader, ExitInfo, ProcSpec},
     proof,
     server::{self, Server},
-    session, spec,
+    session, spec, sqlite,
     started::{self, StartsFor},
     status::{self, RunRecord},
     timefmt, Ctx,
@@ -293,84 +294,31 @@ fn sweep(tmp: &Path, now: u64) {
     }
 }
 
-/// The dump, as a reader.
-enum Source {
-    Child(ChildReader),
-    File(fs::File),
-}
-
-impl Read for Source {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Source::Child(child) => child.read(buf),
-            Source::File(file) => file.read(buf),
-        }
-    }
-}
-
-/// How much of the end of a dump is looked at.
-const ENDING_BYTES: usize = 256;
-
-/// A dump that must end with a word: its end is an error when the word is not there, so the upload
-/// is broken off before an object is made.
-struct Whole<'a> {
-    inner: &'a mut Source,
-    ends_with: Option<&'static str>,
-    tail: Vec<u8>,
-    cut: bool,
-}
-
-impl Read for Whole<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        let Some(word) = self.ends_with else {
-            return Ok(n);
-        };
-        if n > 0 {
-            self.tail.extend_from_slice(buf.get(..n).unwrap_or(&[]));
-            let over = self.tail.len().saturating_sub(ENDING_BYTES);
-            self.tail.drain(..over);
-            return Ok(n);
-        }
-        // Nothing at all is said as an empty dump.
-        if buf.is_empty() || self.tail.is_empty() || self.tail.trim_ascii_end().ends_with(word.as_bytes()) {
-            return Ok(0);
-        }
-        self.cut = true;
-        Err(io::Error::new(io::ErrorKind::InvalidData, "the dump is not whole"))
-    }
-}
-
-fn not_whole(program: &str) -> Failure {
+/// SQLite did not read the database.
+fn not_read(database: &Path, why: &sqlite::Problem) -> Failure {
     Failure::new(
         exit::TOOL_FAILED,
-        "dump-not-whole",
-        format!("{program} ended well, but its dump does not end with COMMIT;. The database is locked or damaged. Nothing was stored, and no older backup was removed"),
+        "database-not-read",
+        format!("{}: {why}. Nothing was stored, and no older backup was removed", database.display()),
     )
 }
 
-/// Asks the tool about the file it wrote. `Some`: what is wrong with it. A question the tool cannot
-/// answer (a collation of the database's own program) is a warning and no finding.
-fn check_written(cx: &mut Ctx<'_, '_>, spec: &ProcSpec) -> Result<Option<String>, Failure> {
-    let captured = cx.parts.runner.capture(spec).map_err(|e| tool_missing(&spec.program, &e))?;
+/// Looks at the copy of a database. `Some`: what is wrong with it. What cannot be answered (a collation
+/// of the database's own program) is a warning and no finding.
+fn check_copy(cx: &mut Ctx<'_, '_>, copy: &Path) -> Option<String> {
     let short = |text: &str| text.trim().chars().take(200).collect::<String>();
-    // The whole answer is judged and its beginning is shown: half a line says something else.
-    let answer = String::from_utf8_lossy(&captured.stdout).trim().to_string();
-    let error = short(&captured.exit.stderr_tail);
-    if captured.exit.success() {
-        if engines::only_rows_break_rules(&answer) {
-            warn(cx, &format!("{} found rows that break a rule of their table, and the file is whole: {}", spec.program, short(&answer)));
-            return Ok(None);
+    match sqlite::check(copy, sqlite::Depth::Quick) {
+        sqlite::Health::Whole => None,
+        sqlite::Health::RowsBreakRules(rows) => {
+            warn(cx, &format!("some rows break a rule of their table, and the database is whole: {}", short(&rows)));
+            None
         }
-        return Ok((answer != "ok").then(|| short(&answer)));
+        sqlite::Health::CannotTell(why) => {
+            warn(cx, &format!("azdrive could not check the copy it made: {}", short(&why)));
+            None
+        }
+        sqlite::Health::Damaged(why) => Some(short(&why)),
     }
-    let damaged = ["malformed", "not a database"].iter().any(|word| captured.exit.stderr_tail.contains(word));
-    if damaged && !engines::schema_is_newer(&captured.exit.stderr_tail) {
-        return Ok(Some(error));
-    }
-    let why = if error.is_empty() { captured.exit.describe() } else { error };
-    warn(cx, &format!("{} could not check the copy it made: {why}", spec.program));
-    Ok(None)
 }
 
 /// What a run learned, for the status file when it fails half way.
@@ -388,7 +336,7 @@ struct Outcome {
     key: String,
     prune: Option<PruneReport>,
     prune_error: Option<String>,
-    /// What the tool says is wrong in the database it copied: the copy is stored, and no older backup
+    /// What SQLite says is wrong in the database it copied: the copy is stored, and no older backup
     /// is removed for it.
     damaged: Option<String>,
     after: After,
@@ -563,54 +511,55 @@ fn pipeline(
     let plan = build(cx, &work.path)?;
     track.engine.clone_from(&plan.engine);
     track.kind.clone_from(&plan.kind);
+    let program = match &plan.how {
+        How::Program(spec) => spec.program.clone(),
+        How::SqliteText { .. } | How::SqliteCopy { .. } => sqlite::name(),
+    };
     track.tool = match &plan.probe {
         Some(probe) => tool_version(cx, probe)?,
-        None => plan.spec.program.clone(),
+        None => program.clone(),
     };
-    if !plan.secret_files.is_empty() || plan.output_file.is_some() {
+    if !plan.secret_files.is_empty() || plan.output_file.is_some() || matches!(plan.how, How::SqliteCopy { .. }) {
         work.make(started)?;
     }
     for file in &plan.secret_files {
         perm::write_file(&file.path, &file.bytes, 0o600, true)?;
     }
-    let program = plan.spec.program.clone();
     let base = set_base(cx.settings, &common.folder, &common.set)?;
     let created = free_second(cx, session.handle.drive(), &base, &common.set, started, &plan.kind, server);
     let key = retention::object_key(&base, created, &plan.kind);
     let meta = StreamMeta::new(&common.set, created, &plan.engine, &plan.kind, &track.tool, &cx.parts.host);
     let mut damaged = None;
-    let mut source = match &plan.output_file {
-        Some(out) => {
-            let captured = cx.parts.runner.capture(&plan.spec).map_err(|e| tool_missing(&program, &e))?;
-            if !captured.exit.success() {
-                return Err(tool_failed(&program, &captured.exit));
+    let put = |source: &mut dyn Read, entropy: &mut dyn Entropy| put_sealed(session.handle.drive(), source, &key, &public, meta.clone(), entropy);
+    let written = |file: &Path| fs::File::open(file).map_err(|e| Failure::io(&file.display().to_string(), &e));
+    let result = match &plan.how {
+        How::Program(spec) => match &plan.output_file {
+            Some(out) => {
+                let captured = cx.parts.runner.capture(spec).map_err(|e| tool_missing(&program, &e))?;
+                if !captured.exit.success() {
+                    return Err(tool_failed(&program, &captured.exit));
+                }
+                put(&mut written(out)?, &mut *cx.parts.entropy)
             }
-            if let Some(check) = &plan.check {
-                damaged = check_written(cx, check)?;
+            None => {
+                let child = cx.parts.runner.start(spec).map_err(|e| tool_missing(&program, &e))?;
+                let mut source = ChildReader::new(&program, child);
+                let result = put(&mut source, &mut *cx.parts.entropy);
+                if let Some(exit_info) = source.failure() {
+                    return Err(tool_failed(&program, exit_info));
+                }
+                result
             }
-            Source::File(fs::File::open(out).map_err(|e| Failure::io(&out.display().to_string(), &e))?)
+        },
+        How::SqliteText { database } => {
+            sqlite::dump(database, |text| put(text, &mut *cx.parts.entropy)).map_err(|why| not_read(database, &why))?
         }
-        None => {
-            let child = cx.parts.runner.start(&plan.spec).map_err(|e| tool_missing(&program, &e))?;
-            Source::Child(ChildReader::new(&program, child))
+        How::SqliteCopy { database, copy } => {
+            sqlite::copy(database, copy).map_err(|why| not_read(database, &why))?;
+            damaged = check_copy(cx, copy);
+            put(&mut written(copy)?, &mut *cx.parts.entropy)
         }
     };
-    let mut whole = Whole {
-        inner: &mut source,
-        ends_with: plan.ends_with,
-        tail: Vec::new(),
-        cut: false,
-    };
-    let result = put_sealed(session.handle.drive(), &mut whole, &key, &public, meta, &mut *cx.parts.entropy);
-    let cut = whole.cut;
-    if let Source::Child(child) = &source {
-        if let Some(exit_info) = child.failure() {
-            return Err(tool_failed(&program, exit_info));
-        }
-    }
-    if cut {
-        return Err(not_whole(&program));
-    }
     let report = result.map_err(|e| from_ops(&e, common.name))?;
     if report.bytes == 0 {
         let _ = session.handle.drive().delete(&key);
@@ -1154,12 +1103,10 @@ pub fn command(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         Ok(DumpPlan {
             engine: "command".to_string(),
             kind,
-            spec,
+            how: How::Program(spec),
             secret_files: Vec::new(),
             output_file: None,
             probe: None,
-            ends_with: None,
-            check: None,
         })
     })
 }

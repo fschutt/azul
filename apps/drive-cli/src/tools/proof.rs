@@ -28,13 +28,14 @@ use azul_storage::{
 
 use super::{
     backup::{self, read_password, tool_missing, tool_version, WorkDir},
-    dir_backup, dir_restore, engines,
+    dir_backup, dir_restore,
     exit::{self, from_ops, Failure},
     mongo_archive, perm,
     proc::{ProcSpec, CAPTURE_MAX},
     restore,
     restore_plan::{self, Count, RestoreOptions, RestorePlan, Sink, Target},
     sql_dump::{Mode, SqlLines},
+    sqlite,
     timefmt, Ctx,
 };
 
@@ -75,6 +76,7 @@ fn count(cx: &Ctx<'_, '_>, how: &Count) -> Result<(u64, u64), Failure> {
     let run = |spec: &ProcSpec| restore::run_probe(cx, spec, "The restored copy could not be read");
     match how {
         Count::None => Ok((0, 0)),
+        Count::Sqlite(file) => sqlite::count(file).map_err(|why| failed("restore-not-read", why)),
         Count::Print(spec) => {
             let out = String::from_utf8_lossy(&run(spec)?).to_string();
             let mut numbers = out.split_whitespace().map(str::parse::<u64>);
@@ -295,33 +297,27 @@ fn write_scratch(test: &Test<'_>, path: &Path) -> Result<(), Failure> {
     part.commit()
 }
 
-fn sqlite(cx: &Ctx<'_, '_>, test: &Test<'_>, kind: &str, work: &Path) -> Result<Proof, Failure> {
-    let path = work.join("scratch.db").display().to_string();
-    let plan = restore_plan::plan(&options(cx, "sqlite", kind, &path, work)?, &*cx.parts.runner)?;
-    let tool = tool_version(cx, &ProcSpec::new("sqlite3", &["--version"]))?;
-    if engines::is_before_safe_mode(&tool) {
-        return Err(Failure::new(
-            exit::REFUSED,
-            "tool-too-old",
-            format!("{WHAT}: a restore test needs sqlite3 3.37 or later, and this one is {tool}. An older one has no `-safe`, which keeps a forged backup from starting programs"),
-        ));
-    }
+fn sqlite_file(cx: &Ctx<'_, '_>, test: &Test<'_>, kind: &str, limits: sqlite::Limits, work: &Path) -> Result<Proof, Failure> {
+    let path = work.join("scratch.db");
+    let plan = restore_plan::plan(&options(cx, "sqlite", kind, &path.display().to_string(), work)?, &*cx.parts.runner)?;
     match &plan.sink {
-        Sink::File => write_scratch(test, Path::new(&path))?,
-        Sink::Tool(spec) => {
-            restore::feed(cx, spec, WHAT, "The scratch file is removed", &mut |mut stdin| {
-                test.checked.read(test.drive, &mut *stdin, test.secret, &Control::none()).map_err(|e| from_ops(&e, WHAT))
-            })?;
+        Sink::File => {
+            write_scratch(test, &path)?;
+            restore::integrity_check(&path)?;
         }
+        Sink::Sqlite => {
+            perm::write_file(&path, b"", 0o600, true)?;
+            restore::run_sql(&path, limits, WHAT, &mut |out| test.checked.read(test.drive, out, test.secret, &Control::none()))?;
+        }
+        Sink::Tool(_) => return Err(Failure::new(exit::FAILED, "bad-plan", "no tool restores a sqlite file".to_string())),
     }
-    restore::integrity_check(cx, &plan, &path)?;
     let (tables, rows) = count(cx, &plan.count)?;
     Ok(Proof {
         things: "tables",
         count: tables,
         in_them: "rows",
         rows,
-        tool: format!("sqlite3 {tool}"),
+        tool: sqlite::name(),
         left_out: 0,
     })
 }
@@ -420,6 +416,7 @@ fn redis(cx: &Ctx<'_, '_>, test: &Test<'_>, base: &str, work: &Path) -> Result<P
 pub(super) fn run(cx: &mut Ctx<'_, '_>, drive: &dyn Drive, checked: &Checked, secret: &DropSecret) -> Result<Proof, Failure> {
     let test = Test { drive, checked, secret };
     let meta = &checked.opened().meta;
+    let limits = restore::sqlite_limits(cx, WHAT, &meta.engine, checked.opened().bytes)?;
     let now = cx.parts.clock.now();
     let mut random = [0u8; 4];
     cx.parts
@@ -432,7 +429,7 @@ pub(super) fn run(cx: &mut Ctx<'_, '_>, drive: &dyn Drive, checked: &Checked, se
         "postgres" | "mysql" | "mariadb" | "mongodb" => database(cx, &test, &meta.engine, &meta.kind, &base, &mut work, now)?,
         "sqlite" => {
             work.make(now)?;
-            sqlite(cx, &test, &meta.kind, &work.path)?
+            sqlite_file(cx, &test, &meta.kind, limits, &work.path)?
         }
         "redis" => {
             work.make(now)?;

@@ -341,6 +341,12 @@ impl PartFile {
         &mut self.file
     }
 
+    /// Where the file is until then, for a writer that opens it by its name.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.temp
+    }
+
     /// Flushes to disk and renames to the target.
     ///
     /// # Errors

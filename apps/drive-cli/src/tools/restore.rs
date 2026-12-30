@@ -15,14 +15,14 @@
 //! * A database this command made is left as it is when the restore tool fails, and the message
 //!   says so, because what a half restore leaves is the owner's to look at.
 
-use std::{fs, io::Write};
+use std::{fs, io::Write, path::Path, time::Duration};
 
 use azlin_drop::DropSecret;
 use azul_storage::{
     verbs::{
         stream::{Checked, Opened},
         verify::{verify as verify_backup, Verified},
-        Control, OpsErrorKind,
+        Control, OpsError, OpsErrorKind,
     },
     Drive,
 };
@@ -39,6 +39,7 @@ use super::{
     restore_plan::{self, RestoreOptions, RestorePlan, Sink, Target},
     session,
     sql_dump::{Mode, SqlLines},
+    sqlite,
     timefmt, Ctx,
 };
 
@@ -214,6 +215,8 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         )));
     }
 
+    let limits = sqlite_limits(cx, "restore db", engine, report.bytes)?;
+
     // Before anything is written: a set may have the backups of several servers.
     cx.note(&format!(
         "restore db: {} was made on {} at {} UTC",
@@ -278,16 +281,26 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     if !cx.parsed.has(OTHER_DATABASES) {
         refuse_reach(cx, &plan, &target)?;
     }
-    let tool = match &plan.probe {
-        Some(probe) => tool_version(cx, probe)?,
-        None => "azdrive".to_string(),
+    let tool = match (&plan.probe, &plan.sink) {
+        (Some(probe), _) => tool_version(cx, probe)?,
+        (None, Sink::Sqlite) => sqlite::name(),
+        (None, Sink::File | Sink::Tool(_)) => "azdrive".to_string(),
     };
 
     let mut replaced = Vec::new();
+    let mut health = None;
     let got = match (&plan.target, &plan.sink) {
         (Target::Path(path), Sink::File) => {
             let mut part = perm::PartFile::create(path, 0o600, there)?;
             let got = checked.read(drive, part.writer(), &secret, &Control::none()).map_err(|e| from_ops(&e, "restore db"))?;
+            remove_empty(path)?;
+            part.commit()?;
+            got
+        }
+        (Target::Path(path), Sink::Sqlite) => {
+            let part = perm::PartFile::create(path, 0o600, false)?;
+            let (got, said) = run_sql(part.path(), limits, "restore db", &mut |out| checked.read(drive, out, &secret, &Control::none()))?;
+            health = Some(said);
             remove_empty(path)?;
             part.commit()?;
             got
@@ -306,9 +319,6 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             } else {
                 format!("The {} may be half restored", word_of(&plan, &target))
             };
-            if let Target::Path(path) = target_kind {
-                remove_empty(path)?;
-            }
             let sql = matches!(plan.engine.as_str(), "mysql" | "mariadb");
             let known = known_collations(cx, &plan);
             let fed = feed(cx, spec, "restore db", &left, &mut |mut stdin| {
@@ -325,11 +335,14 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             }
             fed?
         }
-        (Target::Database { .. }, Sink::File) => {
+        (Target::Database { .. }, Sink::File | Sink::Sqlite) => {
             return Err(Failure::new(exit::FAILED, "bad-plan", "a database is not restored by writing a file".to_string()));
         }
     };
-    let checked = integrity_check(cx, &plan, &target)?;
+    let checked = match (health, &plan.target) {
+        (None, Target::Path(path)) if plan.engine == "sqlite" => Some(integrity_check(path)?),
+        (health, _) => health,
+    };
     let said = word_of(&plan, &target);
     if cx.settings.json {
         return cx.print_json(&json!({
@@ -369,7 +382,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
 /// backup of a database nobody has open leaves such). A log with something in it belongs to the database
 /// that was there. sqlite plays it into whatever file has the name now: the restored one would be the old
 /// one again, and say it is whole.
-fn leftovers(target: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Failure> {
+fn leftovers(target: &Path) -> Result<Vec<std::path::PathBuf>, Failure> {
     let beside = |ending: &str| {
         let mut name = target.as_os_str().to_os_string();
         name.push(ending);
@@ -404,7 +417,7 @@ fn leftovers(target: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Failur
 
 /// Right before the restored file takes the name. The look at the start is minutes old by now, so it is
 /// made again: a log that has something in it since stops the restore, and nothing was touched.
-fn remove_empty(target: &std::path::Path) -> Result<(), Failure> {
+fn remove_empty(target: &Path) -> Result<(), Failure> {
     for log in leftovers(target)? {
         match fs::remove_file(&log) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -438,6 +451,7 @@ fn dry_run(cx: &mut Ctx<'_, '_>, plan: &RestorePlan, key: &str, target: &str, co
     );
     match &plan.sink {
         Sink::File => text.push_str(&format!("writes      the bytes of the backup to {target}\n")),
+        Sink::Sqlite => text.push_str(&format!("runs       the SQL of the backup into the new file {target}, with {}\n", sqlite::name())),
         Sink::Tool(_) => {}
     }
     for step in steps {
@@ -547,33 +561,94 @@ fn archive_source(found: &[Collection], target: &str) -> Result<String, Failure>
     }
 }
 
-/// A restored sqlite file is asked whether it is whole, when `sqlite3` is installed. The file comes out of the backup, which
-/// somebody else can have made, so it is opened with `-safe` only.
-pub(super) fn integrity_check(cx: &Ctx<'_, '_>, plan: &RestorePlan, target: &str) -> Result<Option<String>, Failure> {
-    if plan.engine != "sqlite" || cx.parts.runner.find("sqlite3").is_none() {
-        return Ok(None);
+/// What the check of a whole file says, for the user. `Err`: what is wrong with the file.
+fn health_of(file: &Path) -> Result<String, String> {
+    match sqlite::check(file, sqlite::Depth::Full) {
+        sqlite::Health::Whole => Ok("ok".to_string()),
+        sqlite::Health::RowsBreakRules(rows) => Ok(rows),
+        sqlite::Health::CannotTell(why) => Ok(format!("nothing: {why}")),
+        sqlite::Health::Damaged(why) => Err(why.chars().take(200).collect()),
     }
-    let version = tool_version(cx, &ProcSpec::new("sqlite3", &["--version"]))?;
-    if engines::is_before_safe_mode(&version) {
-        return Ok(Some(format!("nothing: sqlite3 {version} is older than 3.37 and was not asked")));
+}
+
+/// A restored sqlite file is asked whether it is whole.
+pub(super) fn integrity_check(file: &Path) -> Result<String, Failure> {
+    health_of(file).map_err(|why| {
+        Failure::new(
+            exit::INTEGRITY,
+            "restore-not-whole",
+            format!("the restored file {} fails PRAGMA integrity_check ({why}). It is left in place for you to look at", file.display()),
+        )
+    })
+}
+
+/// How large the database of an SQLite dump of `bytes` may become, and how long that may take: the flags of
+/// the user, or what fits the dump.
+///
+/// # Errors
+///
+/// A usage failure (64) for a flag that is no whole number, or that is given for another engine.
+pub(super) fn sqlite_limits(cx: &Ctx<'_, '_>, what: &str, engine: &str, bytes: u64) -> Result<sqlite::Limits, Failure> {
+    let given = |flag: &str| -> Result<Option<u64>, Failure> {
+        let Some(text) = cx.parsed.value(flag) else {
+            return Ok(None);
+        };
+        if engine != "sqlite" {
+            return Err(Failure::usage(format!("{what}: --{flag} is for sqlite. The server of {engine} has limits of its own. Remove --{flag}")));
+        }
+        let number = text.parse::<u32>().ok().filter(|n| *n > 0);
+        number.map(|n| Some(u64::from(n))).ok_or_else(|| Failure::usage(format!("{what}: --{flag} takes a whole number from 1")))
+    };
+    let mut limits = sqlite::Limits::for_a_dump_of(bytes);
+    if let Some(gigabytes) = given("max-size")? {
+        limits.size = gigabytes << 30;
     }
-    let spec = ProcSpec::new("sqlite3", &["-safe", "-list", "-noheader", target, "PRAGMA integrity_check"]);
-    let captured = cx.parts.runner.capture(&spec).map_err(|e| tool_missing("sqlite3", &e))?;
-    let said = String::from_utf8_lossy(&captured.stdout).trim().to_string();
-    if captured.exit.success() && (said == "ok" || engines::only_rows_break_rules(&said)) {
-        return Ok(Some(said));
+    if let Some(minutes) = given("max-minutes")? {
+        limits.time = Duration::from_secs(minutes * 60);
     }
-    if engines::schema_is_newer(&captured.exit.stderr_tail) {
-        return Ok(Some("nothing: this sqlite3 is older than the schema of the database".to_string()));
+    Ok(limits)
+}
+
+/// Runs the SQL of a backup into the empty file `file`, and asks SQLite whether the file is whole. `read`
+/// writes the backup to what it is given. The caller gives the file its name when all of this went well.
+pub(super) fn run_sql(
+    file: &Path,
+    limits: sqlite::Limits,
+    what: &str,
+    read: &mut dyn FnMut(&mut dyn Write) -> Result<Opened, OpsError>,
+) -> Result<(Opened, String), Failure> {
+    let failed = |why: &sqlite::Problem| {
+        let (exit, code) = match why {
+            sqlite::Problem::Refused(_) => (exit::REFUSED, DUMP_REFUSED),
+            sqlite::Problem::Locked
+            | sqlite::Problem::CannotOpen(_)
+            | sqlite::Problem::Damaged(_)
+            | sqlite::Problem::RowTooLong(_)
+            | sqlite::Problem::TooLarge(_)
+            | sqlite::Problem::TooLong(_)
+            | sqlite::Problem::DiskFull(..)
+            | sqlite::Problem::NotWhole
+            | sqlite::Problem::Said(_)
+            | sqlite::Problem::Stopped => (exit::TOOL_FAILED, "restore-failed"),
+        };
+        Failure::new(exit, code, format!("{what}: {why}. No file was made"))
+    };
+    let mut restore = sqlite::Restore::into_empty(file, limits).map_err(|why| failed(&why))?;
+    let got = read(&mut restore);
+    // The write that failed has made the read fail: this is the reason.
+    if let Some(why) = restore.problem() {
+        return Err(failed(&why));
     }
-    Err(Failure::new(
-        exit::INTEGRITY,
-        "restore-not-whole",
-        format!(
-            "the restored file {target} fails PRAGMA integrity_check ({}). It is left in place for you to look at",
-            if said.is_empty() { captured.exit.describe() } else { said.chars().take(200).collect() }
-        ),
-    ))
+    let got = got.map_err(|e| from_ops(&e, what))?;
+    restore.finish().map_err(|why| failed(&why))?;
+    let said = health_of(file).map_err(|why| {
+        Failure::new(
+            exit::INTEGRITY,
+            "restore-not-whole",
+            format!("{what}: the SQL of the backup makes a database that fails PRAGMA integrity_check ({why}). No file was made"),
+        )
+    })?;
+    Ok((got, said))
 }
 
 #[cfg(test)]
