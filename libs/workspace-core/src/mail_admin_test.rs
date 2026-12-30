@@ -26,11 +26,6 @@ fn two_places_belong_to_nobody() {
 }
 
 #[test]
-fn a_password_with_a_quote_stays_one_value_for_curl() {
-    assert_eq!(curl_login("anna@example.org", "a\"b\\c\nd"), "user = \"anna@example.org:a\\\"b\\\\c\\nd\"");
-}
-
-#[test]
 fn the_first_line_of_every_script_closes_its_files() {
     assert!(crate::stalwart_plan::PRELUDE.starts_with("umask 077\n"));
 }
@@ -49,18 +44,12 @@ pub(crate) fn table(sockets: &[(&str, u32)]) -> String {
 
 #[cfg(unix)]
 mod in_a_shell {
-    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command, time::Duration};
+    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 
     use azul_storage::testing::TempDir;
 
     use super::*;
-    use crate::{
-        limits::Limits,
-        ssh::{HostKey, SshTransport, Target},
-        stalwart_plan::{apply_script, mailbox_plan, mailbox_script, mailbox_script_for, Secret},
-        test_mail::test_mail,
-        words::Outcome,
-    };
+    use crate::stalwart_plan::{apply_script, mailbox_plan, mailbox_script, mailbox_script_for, Secret};
 
     /// Every address over IPv6, which the mail server uses in its set-up mode, and `127.0.0.1` in the form of IPv6.
     const ALL: &str = "00000000000000000000000000000000:1F90";
@@ -137,16 +126,6 @@ mod in_a_shell {
         }
     }
 
-    impl SshTransport for Bed {
-        fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
-            Err(Words::new("azworkspace-ssh-no-key"))
-        }
-
-        fn run(&self, _target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
-            Ok(self.sh(script))
-        }
-    }
-
     fn reason(output: &Output) -> String {
         why(output, || Words::new("another-reason")).key
     }
@@ -214,20 +193,5 @@ mod in_a_shell {
         assert_eq!(bed.noted("plan"), plan);
         // the server shall make one, and the plan has another one already
         assert_eq!(mailbox_script_for(&mailbox_plan("anna", "d", Some(&Secret::new("typed"))), "anna@example.org", None), None);
-    }
-
-    #[test]
-    fn the_test_mail_signs_in_at_the_mail_server_only() {
-        let target = Target { host: "bed".into(), port: 22, user: "u".into(), key_path: "".into(), known_hosts: "".into() };
-        let password = Secret::new("it's \"typed\"");
-        let bed = Bed::new(&[(ADMIN, SERVER)]);
-        let mail = test_mail(&bed, &target, "anna@example.org", &password, &Limits::default()).unwrap();
-        assert!(mail.sent && mail.arrived, "{mail:?}");
-        assert_eq!(bed.noted("signed-in").lines().next(), Some("user = \"anna@example.org:it's \\\"typed\\\"\""));
-        assert!(!bed.noted("calls").contains("typed"), "{}", bed.noted("calls"));
-        bed.was_closed();
-        let bed = Bed::new(&[(ADMIN, SOMEBODY)]);
-        assert_eq!(test_mail(&bed, &target, "anna@example.org", &password, &Limits::default()).unwrap_err().key, "azworkspace-mail-admin-port");
-        assert_eq!(bed.noted("signed-in"), "");
     }
 }

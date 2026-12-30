@@ -67,10 +67,9 @@
 //! | [`secret_stores_fake`] | the stores in memory for the tests and the sample run, with the same kinds of refusal as the library, and the stand-ins of a build without it |
 //! | [`secrets_flow`] | what the window does with them: connect with the checks of what was typed, the user check before a value, Edit with its conflict, Rotate, and the delete that takes a name out of the list and puts it back when the library does not delete |
 //! | [`runners_sample`] | a workspace with runners, for the pictures and the tests of the screens |
-//! | [`rep_dmarc`] | the DMARC aggregate reports: one report read from its XML, the sum by sending address, the findings |
-//! | [`rep_dmarc_server`] | the DMARC reports that the mail server has read itself: the script that asks for them and the reader of what the tool prints |
+//! | [`rep_dmarc`] | the DMARC aggregate reports: the findings of the sum that the server made of them |
 //! | [`rep_dnsbl`] | the block lists (Spamhaus ZEN and DBL, SpamCop, Barracuda) asked by DNS with each list's test entry first, and what the return codes mean |
-//! | [`rep_look`] | one look at the reputation of a mail server: the reverse name from here, the block lists, the delivery counts and the DMARC reports from the server in one call |
+//! | [`rep_look`] | one look at the reputation of a mail server: the reverse name from here, the block lists, the delivery counts and the DMARC reports from the server in one order |
 //! | [`reputation`] | the reputation panel: the reverse name confirmed forwards, SPF, DKIM, DMARC, TLS, the lists, the reports, the delivery rates and the warm-up advice, as rows of the one check list |
 //! | [`signed_doc`] | a document signed by the key of the workspace, as a file: the shape, the signature, and the key that lives in the key store only |
 //! | [`vm`] | "Add server": the vendors, their pages, prices and networks; ending a server that an earlier version ordered |
@@ -187,7 +186,6 @@ pub mod recovery_copy;
 pub mod registrar;
 pub mod registrar_epik;
 pub mod rep_dmarc;
-pub mod rep_dmarc_server;
 pub mod rep_dnsbl;
 pub mod rep_look;
 pub mod reputation;
@@ -316,8 +314,6 @@ mod stalwart_plan_tests;
 mod stalwart_ssh_tests;
 #[cfg(test)]
 mod stalwart_unit_tests;
-#[cfg(test)]
-mod test_mail_tests;
 #[cfg(test)]
 mod upgrade_tests;
 #[cfg(test)]

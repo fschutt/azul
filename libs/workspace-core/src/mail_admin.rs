@@ -16,7 +16,7 @@ use crate::{
     words::Words,
 };
 
-/// The shell functions that ask who listens. A macro, so that [`CLI_FUNCTION`] can begin with the same text.
+/// The shell functions `listeners`, `admin_port` and `mail_server_listens`, which ask who listens.
 macro_rules! listens {
     () => {
         r#"listeners() {
@@ -49,9 +49,6 @@ mail_server_listens() {
     };
 }
 
-/// The shell functions `listeners`, `admin_port` and `mail_server_listens`.
-pub(crate) const LISTENS: &str = listens!();
-
 /// The tool, run on the server with the administrator's password from its file (never from an argument). It runs only while the mail server
 /// itself listens, and it asks no proxy: a computer can name one for all its programs in `/etc/environment`.
 pub const CLI_FUNCTION: &str = concat!(
@@ -82,12 +79,6 @@ pub(crate) fn why(output: &Output, otherwise: impl FnOnce() -> Words) -> Words {
         "mail-not-up" => Words::new("azworkspace-mail-admin-nobody"),
         _ => otherwise(),
     }
-}
-
-/// The line of a file for `curl -K` that signs in with this name and password.
-pub(crate) fn curl_login(user: &str, password: &str) -> String {
-    let quoted = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
-    format!("user = \"{}:{}\"", quoted(user), quoted(password))
 }
 
 /// Where a plan takes the password that the server makes.

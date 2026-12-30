@@ -82,6 +82,20 @@ fn every_no_of_the_mail_server_has_a_sentence() {
 }
 
 #[test]
+fn a_test_mail_goes_to_an_address_and_its_password_is_shown_nowhere() {
+    let password = Secret::new("typed-by-a-person");
+    let send = |address: &str, answers: Vec<Answer>| with(answers.into_iter().map(own).collect(), |owned, known| owned.try_mailbox(known, address, &password, &mut OsRng));
+    let tried = azlin_root::mail::Tried::Arrived { seconds: 3 };
+    assert_eq!(send(ANNA, vec![mail(Done::Tried(tried))]), Ok(TestMail { address: ANNA.to_string(), tried }));
+    for address in ["", "no-at-sign", "a@b@c", "anna@", "an na@example.org", "anna@example.org'; rm"] {
+        assert_eq!(send(address, Vec::new()).unwrap_err().key, "azworkspace-test-mail-address-bad", "{address:?}");
+    }
+    let words = send(ANNA, vec![no(No::OtherProgram)]).unwrap_err();
+    assert_eq!(words.key, "azworkspace-mail-admin-port");
+    assert!(!format!("{words:?}").contains("typed"));
+}
+
+#[test]
 fn a_new_password_says_what_is_still_open() {
     let (secret, ended) = new_password(mail(Done::Renewed(renewed()))).unwrap();
     assert_eq!(secret.expose(), "made");

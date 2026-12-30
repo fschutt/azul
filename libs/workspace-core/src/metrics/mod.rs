@@ -69,6 +69,6 @@ mod saved_test;
 #[cfg(test)]
 mod source_test;
 #[cfg(test)]
-mod testkit;
+pub(crate) mod testkit;
 #[cfg(test)]
 mod words_test;

@@ -2,7 +2,10 @@
 //!
 //! What the server does with them is in `azlin_root::watch`. What the app makes of the answers is in [`crate::metrics`].
 
-pub use azlin_root::watch::{Done, History, Mail, Measured, Order, Server, Timer};
+pub use azlin_root::watch::{
+    reputation::{Deliveries, Knock, Reports, Reputation, Sender},
+    Done, History, Mail, Measured, Order, Server, Timer,
+};
 use azlin_root::{names::DnsName, watch::No};
 
 use super::{drive::Looked, Known, OwnedServer, Rng};
@@ -40,6 +43,28 @@ pub trait Asks: Send + Sync {
     fn look_mail(&self, host: DnsName) -> Outcome<Mail> {
         let Done::Mail(mail) = self.watch(Order::LookMail { host })? else { return Err(unreadable()) };
         Ok(mail)
+    }
+
+    /// What others make of the mail of `domain`. `names` are asked in the DNS from the server.
+    ///
+    /// # Errors
+    ///
+    /// As [`Asks::watch`].
+    fn look_reputation(&self, names: Vec<DnsName>, domain: DnsName) -> Outcome<Reputation> {
+        let count = names.len();
+        let Done::Reputation(found) = self.watch(Order::LookReputation { names, domain })? else { return Err(unreadable()) };
+        if found.names.len() == count { Ok(found) } else { Err(unreadable()) }
+    }
+
+    /// Whether the server reaches these mail servers at port 25.
+    ///
+    /// # Errors
+    ///
+    /// As [`Asks::watch`].
+    fn knock(&self, hosts: Vec<DnsName>) -> Outcome<Vec<Knock>> {
+        let count = hosts.len();
+        let Done::Knocked(knocked) = self.watch(Order::Knock { hosts })? else { return Err(unreadable()) };
+        if knocked.len() == count { Ok(knocked) } else { Err(unreadable()) }
     }
 
     /// One page of what the server wrote down after `since`, in seconds since 1970.

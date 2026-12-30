@@ -1,6 +1,6 @@
 //! The orders about the mail server, with their answers as sentences.
 
-use azlin_orders::{Ended, Left};
+use azlin_orders::{Ended, Left, SecretText};
 pub use azlin_root::mail::{NewPassword, Others};
 use azlin_root::{
     mail::{Address, Done, DriveCopy, Locked, No, Order, Password, Renewed, WaysIn},
@@ -10,6 +10,7 @@ use azlin_root::{
 use super::{Known, OwnedServer, Rng, Sent};
 use crate::{
     stalwart_plan::Secret,
+    test_mail::TestMail,
     words::{Outcome, Words},
 };
 
@@ -190,6 +191,18 @@ impl OwnedServer<'_> {
         }
         let Done::Locked(locked) = self.mail_done(address, sent)? else { return Err(self.no_answer()) };
         Ok(locked)
+    }
+
+    /// Sends a mail to the mailbox and looks for it there. `password` is the one of the mailbox.
+    ///
+    /// # Errors
+    ///
+    /// The words of the connection, `azworkspace-orders-<reason>`, `azworkspace-test-mail-address-bad`, or why the mail server cannot be asked.
+    pub fn try_mailbox(&self, known: &mut Known, address: &str, password: &Secret, rng: &mut dyn Rng) -> Outcome<TestMail> {
+        let to = Address::try_from(address.to_string()).map_err(|_| Words::new("azworkspace-test-mail-address-bad").arg("address", address))?;
+        let sent = self.mail(known, Order::TryMailbox { address: to, password: SecretText::new(password.expose().to_string()) }, rng);
+        let Done::Tried(tried) = self.mail_done(address, sent)? else { return Err(self.no_answer()) };
+        Ok(TestMail { address: address.to_string(), tried })
     }
 
     /// Gives the administrator of the mail server a new password that no person sees, and ends every sign-in from before.
