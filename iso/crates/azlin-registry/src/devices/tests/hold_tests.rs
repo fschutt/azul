@@ -8,10 +8,12 @@ use azlin_regbase::{AccountId, DeviceId, MemberId};
 use crate::devices::{
     sweep_holds, wraps_releasable, Canceller, DeviceCmd, DeviceReply, Releasable, PENDING_BEGIN_TTL,
 };
+use crate::entries::{LogMark, LogOf};
 use crate::rows::{DeviceRow, DeviceState, RevocationSubject, RevokeReason};
 use crate::store::{Change, PageLimit, RegistryRead};
 use crate::testkit::Fixture;
 use azlin_regbase::{AccountKind, AccountRole};
+use azlin_seams::Hash48;
 
 use super::support::*;
 
@@ -69,6 +71,40 @@ fn s9c_03_the_wrap_is_withheld_until_the_device_is_active() {
     assert_eq!(releasable(&w, c.id), Releasable::Never);
     let revoked = w.f.add_device(account, alice, DeviceState::Revoked);
     assert_eq!(releasable(&w, revoked), Releasable::Never);
+}
+
+/// The clock alone does not let a device in whose hold stands in the team log. Example: until Sunday somebody could stop Anna's new
+/// laptop, and whether anybody did is in the log. The tick settles the log first, and only then is the hold over.
+#[test]
+fn a_hold_that_the_log_has_not_settled_does_not_end_by_the_clock() {
+    let mut w = World::business();
+    let n = new_device(1);
+    w.begin(w.alice, &n);
+    let facts = w.quorum_facts(w.alice, &n);
+    w.run(NOW, DeviceCmd::EnrollApprove(facts));
+    let over = NOW + HOLD + 1;
+    let mark = |settled: u64| {
+        Change::PutLogMark(LogMark {
+            account: w.account,
+            log: LogOf::Team,
+            run: Hash48::from_bytes([1; 48]),
+            settled: at(settled),
+            due: Some(at(NOW + HOLD)),
+        })
+    };
+    let (before, after) = (mark(NOW), mark(over));
+    w.f.reg.seed(&[before]);
+    let swept = w.sweep(over, 50);
+    assert_eq!((swept.reply.activated, swept.reply.more), (0, false));
+    assert_eq!(
+        w.f.reg.device(&n.id).unwrap().unwrap().state,
+        DeviceState::Pending
+    );
+    // One device alone fills this page, and it cannot go on. The tick does not come back at once for the same page.
+    assert!(!w.sweep(over, 1).reply.more);
+
+    w.f.reg.seed(&[after]);
+    assert_eq!(w.sweep(over, 50).reply.activated, 1);
 }
 
 /// Seeds a begin of `member` that was made `days_ago` days before `NOW` and never approved.
