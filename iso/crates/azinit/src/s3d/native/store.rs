@@ -7,17 +7,19 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use azlin_chain::{TimeAnswer, TimeQuestion};
+use azlin_chain::{Signed as SignedPaper, SpaceHead, TeamHead, TimeAnswer, TimeQuestion};
 use azlin_known::{Read, Why};
 use azlin_mesh::Id;
-use azlin_proto::raft::{ListPage, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
+use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{AccountId, LeaderTime, Place as PlaceInLog};
+use azlin_registry::check::may;
 use azlin_registry::dispatch::team_log::{team_now, NoTeam};
+use azlin_registry::dispatch::Checks;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::ids::NodeId;
 use azlin_wire::refuse::Leader;
-use azlin_wire::verbs::Load;
+use azlin_wire::verbs::{Load, WhichObjects};
 use bytes::Bytes;
 use futures::Stream;
 use tokio::sync::mpsc;
@@ -25,6 +27,7 @@ use tokio::sync::mpsc;
 use super::account::{Account, Around, Home, Move};
 use super::allowed::{By, May, Said, Seen, Whether};
 use super::answer::Ended;
+use super::listed::{self, Row};
 use super::names::{Bucket, Place, Shelf};
 use super::pay::Prices;
 use super::room::Used;
@@ -83,8 +86,9 @@ pub struct TooFast {
 
 /// The node, as the verbs see it.
 ///
-/// What it reads of objects comes from the leader of the metadata group, whichever node was asked. So "there is
-/// no such object" is the word of the group and not of a server that lags behind.
+/// The row of an object comes from the leader of the metadata group, whichever node was asked. So "there is no such object"
+/// is the word of the group and not of a server that lags behind. For a list, and for rows of the registry, a handler asks
+/// for [`Store::catch_up`] first.
 pub trait Store: Send + Sync + 'static {
     /// One question of an account. It counts until this is dropped.
     type Seat: Send + Sync + 'static;
@@ -112,6 +116,16 @@ pub trait Store: Send + Sync + 'static {
         &self,
         whether: &Whether,
         rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+    ) -> impl Future<Output = Read<Seen<T>>> + Send {
+        self.look_with(whether, |view, _| rows(view))
+    }
+
+    /// The same, with the teams and the member lists that this server has in its memory. Without them each question about a
+    /// list would read all of its entries again.
+    fn look_with<T: Send + 'static>(
+        &self,
+        whether: &Whether,
+        rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> impl Future<Output = Read<Seen<T>>> + Send;
 
     /// Reads as far as the leader of the metadata group has read now.
@@ -131,6 +145,19 @@ pub trait Store: Send + Sync + 'static {
 
     /// The time, signed by the metadata group for this question.
     fn time(&self, question: TimeQuestion) -> impl Future<Output = Read<TimeAnswer>> + Send;
+
+    /// The end of the member list of a space and of its files, signed by the metadata group. Whoever asks has read `head` from
+    /// the same state as the rest of his answer. `NotKnown`: nobody can sign it now.
+    fn space_head(
+        &self,
+        head: SpaceHead,
+    ) -> impl Future<Output = Read<SignedPaper<SpaceHead>>> + Send;
+
+    /// The same for the team log of an account.
+    fn team_head(
+        &self,
+        head: TeamHead,
+    ) -> impl Future<Output = Read<SignedPaper<TeamHead>>> + Send;
 
     /// What an account costs here, as this server has read it.
     fn prices(&self) -> Read<Arc<Prices>>;
@@ -170,13 +197,13 @@ pub trait Store: Send + Sync + 'static {
         place: &Place,
     ) -> impl Future<Output = Result<Option<ObjectMeta>, NodeError>> + Send;
 
-    /// The next objects of a shelf, after the key `after`.
+    /// The next objects of a shelf behind the key `after`, as this server has them ([`listed::page`]).
     fn page(
         &self,
         shelf: &Shelf,
-        after: Option<&str>,
-        most: u32,
-    ) -> impl Future<Output = Result<ListPage, NodeError>> + Send;
+        which: WhichObjects,
+        after: Option<String>,
+    ) -> impl Future<Output = Result<Vec<Row>, NodeError>> + Send;
 
     /// Writes `length` bytes to the disks. Nobody sees them before the entry of [`BodyWritten::put_request`]
     /// counts.
@@ -297,14 +324,25 @@ impl Store for NodeStore {
         }
     }
 
-    async fn look<T: Send + 'static>(
+    async fn look_with<T: Send + 'static>(
         &self,
         whether: &Whether,
-        rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+        rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Read<Seen<T>> {
-        match look::look_as(&self.node.sm, whether.clone(), self.now(), rows).await {
-            Ok(LookedAt::Rows(_, answer)) => Read::Known(Seen::Answer(answer)),
-            Ok(LookedAt::MayNot(may)) => Read::Known(Seen::MayNot(may)),
+        let (whether, now) = (whether.clone(), self.now());
+        // one state of the database for the right and for what it lets him see
+        let read = self.node.sm.read(move |db| {
+            let view = SqlRegistry::new(&db.conn);
+            let checks = db.checker.checks();
+            let seen = match may(&view, checks.teams, &whether, now) {
+                Ok(May::Yes(_)) => rows(&view, &checks).map(Seen::Answer),
+                Ok(may_not) => Ok(Seen::MayNot(may_not)),
+                Err(why) => Err(why),
+            };
+            seen.map_err(|why| view.why(why))
+        });
+        match read.await {
+            Ok(seen) => Read::Known(seen),
             Err(why) => {
                 log::warn!(target: "azlin::native", "azlin/1: the registry cannot be read now: {why}");
                 Read::NotKnown(Why::Unreadable)
@@ -351,6 +389,16 @@ impl Store for NodeStore {
 
     async fn time(&self, _: TimeQuestion) -> Read<TimeAnswer> {
         // the metadata group signs no time yet
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    async fn space_head(&self, _: SpaceHead) -> Read<SignedPaper<SpaceHead>> {
+        // the metadata group signs no heads yet
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    async fn team_head(&self, _: TeamHead) -> Read<SignedPaper<TeamHead>> {
+        // see `space_head`
         Read::NotKnown(Why::NoAnswer)
     }
 
@@ -454,14 +502,15 @@ impl Store for NodeStore {
     async fn page(
         &self,
         shelf: &Shelf,
-        after: Option<&str>,
-        most: u32,
-    ) -> Result<ListPage, NodeError> {
-        let bucket = shelf.bucket().as_str();
+        which: WhichObjects,
+        after: Option<String>,
+    ) -> Result<Vec<Row>, NodeError> {
+        let shelf = shelf.clone();
         let page = self
             .node
-            .meta_list(bucket, shelf.prefix(), None, after, most);
-        page.await
+            .sm
+            .read(move |db| listed::page(db, &shelf, which, after.as_deref()));
+        page.await.map_err(|why| NodeError::Internal(why.to_string()))
     }
 
     async fn write<B>(
