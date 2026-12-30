@@ -1,21 +1,10 @@
 # The files that start programs by themselves: `NUMBER FILE`, or `NUMBER FILE | why it stays`. program_gate.rs reads this list.
 # The number only falls. New code starts programs with libs/run-program.
 1 apps/azctl/src/runner.rs
-1 apps/bridge/src/cli.rs
-1 apps/bridge/src/single.rs
-2 apps/bridge/src/tray_main.rs
-1 apps/drive-cli/src/monitor/mod.rs
-1 apps/drive-cli/src/tools/proc.rs
-7 apps/drive/src/actions.rs
 2 apps/drive/src/e2e/a_files.rs
 13 apps/drive/src/e2e/a_volume.rs
 1 apps/drive/src/e2e/files.rs
-1 apps/drive/src/website_folder.rs
-2 apps/meet/src/lib.rs
 1 apps/review/build.rs
-1 apps/selftest/src/lib.rs
-1 apps/selftest/src/probes/render.rs
-5 apps/workspace/src/model.rs
 2 core/src/opener.rs | a published crate cannot use libs/run-program, which is not on crates.io
 2 dll/build.rs
 2 dll/src/web_package/restart.rs | it becomes the other program (exec), which keeps the number of the process
@@ -99,7 +88,6 @@
 1 libs/azci/src/ssh_kex.rs
 1 libs/azci/src/system.rs
 2 libs/azproxy/src/acme.rs
-2 libs/azproxy/src/lock.rs
 1 libs/azrun/src/child.rs
 1 libs/azrun/src/functions/direct.rs
 1 libs/azrun/src/functions/host.rs
@@ -110,5 +98,3 @@
 1 libs/run-program/tests/child/main.rs | the program that its tests start
 1 libs/service-parent/src/keep.rs | the parent of a service: the service lives for as long as the computer runs
 1 libs/storage/src/umask_child.rs | a helper of tests that other crates compile by its path, with the standard library only
-1 libs/watch/src/machine.rs
-1 libs/watch/src/packages.rs

@@ -169,10 +169,8 @@ fn the_open_folder_and_the_selected_one_are_told_apart() {
 #[test]
 fn an_azworkspace_that_ends_at_once_without_the_folder_is_said() {
     let dir = TempDir::new("azdrive-site-asked");
-    let ends = |line: &str, folder: &Path| {
-        let child = Command::new("/bin/sh").arg("-c").arg(line).spawn().unwrap();
-        Started { child, folder: folder.to_path_buf(), since: Instant::now() }.wait()
-    };
+    let started = |line: &str, folder: &Path| Started::of(Program::file("/bin/sh"), &["-c", line].map(OsStr::new), folder.to_path_buf()).unwrap();
+    let ends = |line: &str, folder: &Path| started(line, folder).wait();
     let gone = dir.path().join("gone");
     assert_eq!(ends("exit 0", dir.path()), End::Took);
     assert_eq!(ends("exit 1", dir.path()), End::NoAnswer);
@@ -180,9 +178,8 @@ fn an_azworkspace_that_ends_at_once_without_the_folder_is_said() {
     assert_eq!(ends("exit 2", dir.path()), End::Failed(Some(2)));
     assert_eq!(ends("kill -9 $$", dir.path()), End::Failed(None));
     // its window was open for a while: how that one ends is no matter of the folder
-    let child = Command::new("/bin/sh").arg("-c").arg("exit 3").spawn().unwrap();
     let since = Instant::now().checked_sub(AT_ONCE + Duration::from_secs(1)).unwrap();
-    assert_eq!(Started { child, folder: gone, since }.wait(), End::Closed);
+    assert_eq!(Started { since, ..started("exit 3", &gone) }.wait(), End::Closed);
     for end in [End::NoAnswer, End::FolderGone, End::Failed(Some(2)), End::Failed(None)] {
         assert!(trouble(end).is_some(), "{end:?}");
     }

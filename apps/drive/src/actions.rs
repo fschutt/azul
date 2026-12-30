@@ -6,6 +6,7 @@
 //! threads' results that need more than a refresh.
 
 use std::{
+    ffi::OsStr,
     path::{Path, PathBuf},
     sync::{atomic::AtomicBool, Arc},
     time::{SystemTime, UNIX_EPOCH},
@@ -21,6 +22,7 @@ use azul::{
     vec::StyledTextRunVec,
 };
 use azcloud_kit::azlin_contract::BucketOp;
+use azlin_run_program::{Env, NotStarted, Program, Run, Time, Why};
 use azlin_sdt::starters::MadeWith;
 use azul_appkit::l10n::{label, t, Phrase, Text};
 use azul_storage::{config::{self, DriveEntry, DriveLocation, DrivesFile}, key, Drive, DriveError, S3Drive};
@@ -1116,8 +1118,8 @@ fn open_new_window(s: &mut DriveState) {
         place => browse::path_text(place, Some(&s.drive_name(place))),
     };
     let args = crate::args::new_window_args(std::env::args().skip(1), &path);
-    match std::process::Command::new(me).args(&args).spawn() {
-        Ok(_) => {
+    match leave_open(Run::new(Program::file(me), &args, OF_THE_PERSON, AS_LONG_AS_IT_IS_OPEN)) {
+        Ok(()) => {
             println!("AZDRIVE_NEW_WINDOW {path}");
             s.info(Phrase::new("azdrive-new-window-opens").arg("path", path.as_str()));
         }
@@ -1135,11 +1137,7 @@ fn open_terminal(s: &mut DriveState, azterm: bool) {
     };
     let spawned = if azterm {
         match OtherApp::AzTerm.program() {
-            Some(program) => std::process::Command::new(program)
-                .current_dir(&dir)
-                .envs(command_line::env_of(Platform::this()).iter().copied())
-                .spawn()
-                .map(|_| ()),
+            Some(program) => leave_open(terminal(Program::file(program), &[], &dir)),
             None => {
                 s.error(Text::key("azdrive-why-no-azterm"));
                 return;
@@ -1157,64 +1155,75 @@ fn open_terminal(s: &mut DriveState, azterm: bool) {
     }
 }
 
+/// For a program with a window of its own. It ends when the person closes it.
+const AS_LONG_AS_IT_IS_OPEN: Time = Time::NoLimit { because: "the person closes it" };
+const OF_THE_PERSON: Env = Env::WholeOfThePerson { because: "the person works in it, as if they had opened it themselves" };
+
+/// Starts a program that stays open without AzDrive.
+fn leave_open(run: Run) -> Result<(), NotStarted> {
+    // how it ends is between the person and the program
+    run.leave(|_| ()).map(|_| ())
+}
+
+fn terminal(program: Program, words: &[&str], dir: &Path) -> Run {
+    let run = Run::new(program, words, OF_THE_PERSON, AS_LONG_AS_IT_IS_OPEN).folder(dir);
+    command_line::env_of(Platform::this()).iter().fold(run, |run, (name, value)| run.variable(name, value))
+}
+
 /// The system's terminal in `dir`: Terminal on macOS, a new console on Windows, the desktop's
 /// terminal emulator elsewhere (the Debian alternative first, then the common ones).
-fn system_terminal(dir: &std::path::Path) -> std::io::Result<()> {
-    use std::process::Command;
+fn system_terminal(dir: &Path) -> Result<(), NotStarted> {
     if cfg!(target_os = "macos") {
-        return Command::new("open")
-            .arg("-a")
-            .arg("Terminal")
-            .arg(dir)
-            .spawn()
-            .map(|_| ());
+        let words = [OsStr::new("-a"), OsStr::new("Terminal"), dir.as_os_str()];
+        return leave_open(Run::new(Program::file("/usr/bin/open"), words, OF_THE_PERSON, AS_LONG_AS_IT_IS_OPEN));
     }
     if cfg!(windows) {
         let cmd = command_line::windows_program("cmd.exe");
         // The first text after `start` is the title of the window.
-        return Command::new(&cmd)
-            .args(["/C", "start", "", &cmd])
-            .current_dir(dir)
-            .envs(command_line::env_of(Platform::Windows).iter().copied())
-            .spawn()
-            .map(|_| ());
+        return leave_open(terminal(Program::file(&cmd), &["/C", "start", "", &cmd], dir));
     }
-    let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "no terminal emulator");
-    for program in [
-        "x-terminal-emulator",
-        "gnome-terminal",
-        "konsole",
-        "xfce4-terminal",
-        "xterm",
-    ] {
-        match Command::new(program).current_dir(dir).spawn() {
-            Ok(_) => return Ok(()),
-            Err(e) => last = e,
-        }
-    }
-    Err(last)
+    let of_the_desktop = leave_open(terminal(Program::on_path("x-terminal-emulator"), &[], dir));
+    ["gnome-terminal", "konsole", "xfce4-terminal", "xterm"].into_iter().fold(of_the_desktop, |opened, name| {
+        // one that is there and does not start says why
+        opened.or_else(|not| if not.why == Why::NoSuchProgram { leave_open(terminal(Program::on_path(name), &[], dir)) } else { Err(not) })
+    })
 }
 
-/// The variable [`windows_print_command`] hands the file's path to PowerShell in.
-pub(crate) const PRINT_FILE_VAR: &str = "AZDRIVE_PRINT_FILE";
+/// The variable in which [`WINDOWS_PRINT`] gets the path of the file.
+const PRINT_FILE_VAR: &str = "AZDRIVE_PRINT_FILE";
 
-/// The command that prints `path` through its app's print verb on Windows: a FIXED script, and the
-/// file's path in the environment. PowerShell's `-Command` joins every argument after it into one
-/// script text, so `-Command Start-Process ... -FilePath <path>` ran a file named `x;calc.exe` or
-/// `$(calc)x.txt` (legal on NTFS; synced from a shared drive) as code (X-DELTA-AZDRIVE-FILES-11).
-/// A path is never put into a command string.
-pub(crate) fn windows_print_command(path: &Path) -> std::process::Command {
-    let mut command = std::process::Command::new(command_line::windows_program("WindowsPowerShell\\v1.0\\powershell.exe"));
-    command
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Start-Process -Verb Print -FilePath $env:AZDRIVE_PRINT_FILE",
-        ])
-        .env(PRINT_FILE_VAR, path);
-    azlin_start_mode::no_console_window(&mut command);
-    command
+/// The words for PowerShell that print a file through the print verb of its app: always the same script, and the path of the file in the
+/// environment. PowerShell joins every word after `-Command` into one script, so `-Command Start-Process ... -FilePath <path>` ran a file
+/// named `x;calc.exe` or `$(calc)x.txt` (allowed on NTFS, and a shared drive can bring one) as code (X-DELTA-AZDRIVE-FILES-11).
+static WINDOWS_PRINT: &[&str] = &["-NoProfile", "-NonInteractive", "-Command", "Start-Process -Verb Print -FilePath $env:AZDRIVE_PRINT_FILE"];
+
+/// What prints `paths`: `lp` gets all of them, the printing system's own command on macOS and Linux. On Windows each file goes to its app.
+///
+/// `print` is asked with the words and with the file for [`PRINT_FILE_VAR`].
+pub(crate) fn print_by<E>(paths: &[PathBuf], platform: Platform, mut print: impl FnMut(&[&OsStr], Option<&Path>) -> Result<(), E>) -> Result<(), E> {
+    match platform {
+        Platform::Unix => {
+            let words: Vec<&OsStr> = [OsStr::new("--")].into_iter().chain(paths.iter().map(|path| path.as_os_str())).collect();
+            print(&words, None)
+        }
+        Platform::Windows => {
+            let words: Vec<&OsStr> = WINDOWS_PRINT.iter().map(OsStr::new).collect();
+            paths.iter().try_for_each(|path| print(&words, Some(path)))
+        }
+    }
+}
+
+/// Starts the program that prints. It goes on without AzDrive: a large file takes its time.
+fn start_print(words: &[&OsStr], file: Option<&Path>) -> Result<(), NotStarted> {
+    let program = match Platform::this() {
+        Platform::Unix => Program::usual("lp"),
+        Platform::Windows => Program::file(command_line::windows_program("WindowsPowerShell\\v1.0\\powershell.exe")),
+    };
+    let run = Run::new(program, words, OF_THE_PERSON, Time::NoLimit { because: "a large file takes its time" });
+    leave_open(match file {
+        Some(file) => run.variable(PRINT_FILE_VAR, file),
+        None => run,
+    })
 }
 
 /// The selected files of drive `index` on this computer; none on a cloud drive.
@@ -1227,8 +1236,7 @@ pub(crate) fn paths_to_print(s: &DriveState, index: usize) -> Result<Vec<PathBuf
     files.filter_map(|e| s.local_item(index, &e.key).transpose()).collect()
 }
 
-/// Share > Print: the selected files to this computer's default printer (`lp`, the printing
-/// system's own command on macOS and Linux; the file's app's print verb on Windows).
+/// Share > Print: the selected files to this computer's default printer.
 fn print_selected(s: &mut DriveState) {
     let Some(index) = s.current_drive() else {
         return;
@@ -1243,17 +1251,7 @@ fn print_selected(s: &mut DriveState) {
     if paths.is_empty() {
         return;
     }
-    let result = if cfg!(windows) {
-        paths
-            .iter()
-            .try_for_each(|path| windows_print_command(path).spawn().map(|_| ()))
-    } else {
-        std::process::Command::new("lp")
-            .args(&paths)
-            .spawn()
-            .map(|_| ())
-    };
-    match result {
+    match print_by(&paths, Platform::this(), start_print) {
         Ok(()) => {
             println!("AZDRIVE_DONE printed {}", paths.len());
             s.success(Phrase::new("azdrive-printed").arg("count", paths.len()));

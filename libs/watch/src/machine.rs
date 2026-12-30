@@ -1,8 +1,9 @@
 //! Checks the server itself: its kernel version, pending updates, a due restart, unneeded kernel modules (for example `sctp`)
 //! and hardening settings. It reads as an ordinary account and changes the server in no way. A value that cannot be read is reported as unknown.
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
+use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
 use serde::{Deserialize, Serialize};
 
 /// What is looked at.
@@ -110,9 +111,10 @@ pub enum Updates {
 impl Updates {
     /// Asks apt in simulation mode (`-s`) and counts the answers. The result is as old as the last `apt-get update`.
     pub fn here() -> Updates {
-        let asked = std::process::Command::new("apt-get").args(["-s", "-q", "upgrade"]).env("LC_ALL", "C").stdin(std::process::Stdio::null()).output();
-        match asked {
-            Ok(out) if out.status.success() => Updates::Waiting(String::from_utf8_lossy(&out.stdout).lines().filter(|line| line.starts_with("Inst ")).map(|_| 1_u64).sum()),
+        // it waits for the lock of another apt, for example that of the update at night
+        let limit = Time::AtMost(Duration::from_secs(120));
+        match Run::new(Program::file("/usr/bin/apt-get"), ["-s", "-q", "upgrade"], Env::ours(&[SYSTEM]), limit).plain_words().run() {
+            Ok(ran) if ran.went_well() => Updates::Waiting(ran.out.text().lines().filter(|line| line.starts_with("Inst ")).map(|_| 1_u64).sum()),
             Ok(_) | Err(_) => Updates::NotSaid,
         }
     }

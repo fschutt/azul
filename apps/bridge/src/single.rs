@@ -6,10 +6,15 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::mpsc::{channel, TryRecvError},
     time::Duration,
 };
 
 use azcloud_kit::{lock::HeldLock, LockDir};
+use azlin_run_program::{
+    process::{Ended, Process, What},
+    Env, Output, Program, Run, Time,
+};
 use serde::{Deserialize, Serialize};
 
 /// The folder of the bridge's locks in its state folder, the lock `serve` holds, and who serves.
@@ -275,23 +280,16 @@ pub fn start(program: &crate::autostart::Program, state: &Path) -> Result<(), St
     let _: Asked = take_stop(state)?;
     let path = state.join("bridge.log");
     let log = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut command = std::process::Command::new(&program.file);
-    command
-        .args(program.args(state))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(log);
-    // Its own group: what ends this program in a terminal does not end the bridge.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = azlin_start_mode::no_console_window(&mut command)
-        .spawn()
-        .map_err(|e| format!("{}: {e}", program.file.display()))?;
+    let env = Env::WholeOfThePerson { because: "it is this program again, and it reads the same variables" };
+    let run = Run::new(Program::file(&program.file), program.args(state), env, Time::NoLimit { because: "it serves until the person ends it" });
+    let (tell, end) = channel();
+    // drop: nobody waits for its end any more
+    let number = run.err(Output::File(log)).leave(move |how| drop(tell.send(how))).map_err(|e| e.to_string())?;
     let mut ended = false;
     let serves = until(|| {
-        ended = matches!(child.try_wait(), Ok(Some(_)) | Err(_));
+        ended = ended || !matches!(end.try_recv(), Err(TryRecvError::Empty));
         // Not `running`: it takes the lock for a moment, and the bridge that starts would find it taken.
-        ended || read_running(state).is_some_and(|one| one.pid == child.id())
+        ended || read_running(state).is_some_and(|one| one.pid == number)
     });
     if serves && !ended {
         return Ok(());
@@ -301,9 +299,9 @@ pub fn start(program: &crate::autostart::Program, state: &Path) -> Result<(), St
         return Ok(());
     }
     if !ended {
-        return Err(match child.kill().and_then(|()| child.wait()) {
-            Ok(_) => String::from("the bridge did not start in time"),
-            Err(e) => format!("the bridge did not start in time, and the process {} could not be ended: {e}", child.id()),
+        return Err(match Process::of(number).map(|child| child.end(What::ItsGroup)) {
+            Ok(Ended::Told | Ended::Gone) => String::from("the bridge did not start in time"),
+            Ok(Ended::NoGroup | Ended::NotItsGroup | Ended::Failed(_)) | Err(_) => format!("the bridge did not start in time, and the process {number} could not be ended"),
         });
     }
     let said = std::fs::read_to_string(&path).map_err(|e| format!("the bridge did not start ({}: {e})", path.display()))?;

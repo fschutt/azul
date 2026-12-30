@@ -1119,14 +1119,10 @@ fn end(options: &Options, state: &Path) -> Result<(), String> {
     // macOS keeps a job it loaded at the login until it is told, and would start it again after a crash.
     #[cfg(target_os = "macos")]
     {
+        use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
         let launchctl = |word: &str| {
-            std::process::Command::new("/bin/launchctl")
-                .args([word, autostart::LABEL])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|code| code.success())
-                .map_err(|e| format!("launchctl: {e}"))
+            let limit = Time::AtMost(std::time::Duration::from_secs(20));
+            Run::new(Program::file("/bin/launchctl"), [word, autostart::LABEL], Env::ours(&[SYSTEM]), limit).run().map(|ran| ran.went_well()).map_err(|e| e.to_string())
         };
         // `list` answers 0 for a job that is loaded; `remove` ends one a moment after it returned.
         if launchctl("list")? {

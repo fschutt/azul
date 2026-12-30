@@ -429,11 +429,9 @@ fn unattended_requested() -> bool {
 /// The value of the Android system property `name` (`getprop`), empty when it is not set.
 #[cfg(target_os = "android")]
 fn android_property(name: &str) -> String {
-    std::process::Command::new("getprop")
-        .arg(name)
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .unwrap_or_default()
+    use azlin_run_program::{Env, Program, Run, Time};
+    let limit = Time::AtMost(std::time::Duration::from_secs(5));
+    Run::new(Program::file("/system/bin/getprop"), [name], Env::Empty, limit).run().map(|ran| ran.out.text().trim().to_string()).unwrap_or_default()
 }
 
 #[cfg(target_os = "android")]
