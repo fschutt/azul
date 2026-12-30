@@ -18,17 +18,21 @@
 
 use std::time::Duration;
 
-use azlin_chain::{LogEnd, VerifiedRestore};
+use azlin_chain::{LogEnd, Signed, SpaceHead, VerifiedRestore};
 use azlin_known::Read;
-use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
+use azlin_seams::{AccountId, Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
     self as log, check, Checked, Deletions, EntryNumber, EntryRef, GoesOn, LookBack, Part, Parting,
     PassedOver, Place, Remembered, ShownHead, Space, Taken, Walk,
 };
 use azlin_sync_node::{HeadValue, Version};
 use azlin_wire::{
+    claimed::Claimed,
     ids::HeadNumber,
-    refuse::{Conflict, Lost as LostTo, Refusal as Refused},
+    refuse::{
+        Conflict, Lost as LostTo, Missing as MissingIs, NotFound, ObjectNames, Refusal as Refused,
+    },
+    values::Setting,
     verbs::{Expected, HeadGet, HeadNow, HeadSet, Newest, Seen},
 };
 use azul_crypto::rng::OsRng;
@@ -43,6 +47,7 @@ use crate::{
         NotReady, NotShown, Ours, Refusal, Stands, Theirs, Unsure,
     },
     memory::{Memory, Shown, Told, Tried, Weighed},
+    never::{self, NoWord},
     node::NodeId,
     nodes::Whom,
     objects::Found,
@@ -58,6 +63,8 @@ enum Sent {
     Other(Looked),
     /// The entry is sealed with a key that does not count any more. This one does.
     OldKey(Epoch),
+    /// The storage does not have these objects.
+    Lacks(Claimed<ObjectNames>),
     Lost(Lost),
 }
 
@@ -74,6 +81,13 @@ type Measured = Result<(Box<Memory>, Box<Accepted>), Halt>;
 /// on the stack of this function, which ends at once.
 fn boxed<T>(make: impl FnOnce() -> T) -> Box<T> {
     Box::new(make())
+}
+
+/// What a node sends for the head of a space.
+struct Said {
+    shown: Shown,
+    /// For a space without a head: what the metadata group has signed about it.
+    signed: Option<Box<Signed<SpaceHead>>>,
 }
 
 /// What one node says about the head of a space.
@@ -311,6 +325,9 @@ impl Client {
         };
         let mut whom = first;
         let mut asked = Vec::new();
+        // A node said that the space has no head, and that did not count. A second one is asked, and when it
+        // has nothing better, this stays.
+        let mut nothing: Option<Halt> = None;
         let mut refused: Option<(Halt, Seen)> = None;
         let mut is_good_once = false;
         loop {
@@ -321,11 +338,19 @@ impl Client {
                 (Err(why), Some((halt, Seen::Leader))) if !is_about_us(&why) => {
                     return Ok(Err(behind(halt)));
                 }
-                (Err(why), _) => return Err(why),
+                (Err(why), _) => {
+                    return match nothing {
+                        Some(halt) if !is_about_us(&why) => Ok(Err(halt)),
+                        Some(_) | None => Err(why),
+                    };
+                }
             };
             asked.push(voice.from);
             whom = Whom::Others(asked.clone());
             match (voice.looked, refused) {
+                (Err(halt @ Halt::Unsure(Unsure::NothingYet(_))), None) if nothing.is_none() => {
+                    nothing = Some(halt);
+                }
                 (Err(halt @ Halt::Refused(_)), None) => refused = Some((halt, voice.seen)),
                 (Err(Halt::Refused(_)), Some((halt, Seen::Leader)))
                 | (Err(halt @ Halt::Refused(_)), Some((_, Seen::MaybeOld))) => {
@@ -358,11 +383,11 @@ impl Client {
         ours: Option<&Ours>,
         whom: Whom,
     ) -> Result<Voice, NotDone> {
-        let (shown, seen, from) = Box::pin(self.head_get(beside.space, memory, whom)).await?;
+        let (said, seen, from) = Box::pin(self.head_get(beside.space, memory, whom)).await?;
         Ok(Voice {
             from,
             seen,
-            looked: Box::pin(self.measured(beside, memory, &shown, ours)).await?,
+            looked: Box::pin(self.measured(beside, memory, &said, ours)).await?,
         })
     }
 
@@ -371,10 +396,10 @@ impl Client {
         &self,
         beside: Beside<'_, H>,
         memory: &Memory,
-        shown: &Shown,
+        said: &Said,
         ours: Option<&Ours>,
     ) -> Result<Looked, NotDone> {
-        let measured = Box::pin(self.measured(beside, memory, shown, ours)).await?;
+        let measured = Box::pin(self.measured(beside, memory, said, ours)).await?;
         Ok(match measured {
             Ok((after, accepted)) => {
                 self.keep(beside.space, memory, &after).await?;
@@ -396,9 +421,18 @@ impl Client {
         &self,
         beside: Beside<'_, H>,
         memory: &Memory,
-        shown: &Shown,
+        said: &Said,
         ours: Option<&Ours>,
     ) -> Result<Measured, NotDone> {
+        let shown = &said.shown;
+        let first = match *shown {
+            Shown::Nothing { restores } => {
+                let account = beside.history.account();
+                Box::pin(self.first_entry(account, beside.space, restores, said)).await?
+            }
+            // Only a space without a head needs it.
+            Shown::Head { .. } => Err(NoWord::Contradicts),
+        };
         let earlier = match beside.restore {
             Some(newest) if needs_earlier_restores(newest, memory, shown, ours) => {
                 Box::pin(self.earlier_restores(beside.space, newest)).await?
@@ -413,7 +447,38 @@ impl Client {
             history: beside.history,
         };
         let patience = self.limits.answer;
-        Ok(Box::pin(weigh(beside, memory, shown, ours, patience)).await)
+        Ok(Box::pin(weigh(beside, memory, shown, first, ours, patience)).await)
+    }
+
+    /// The number of the first entry of a space that has no head by the word of a node, when the metadata
+    /// group has signed the same just now.
+    async fn first_entry(
+        &self,
+        account: AccountId,
+        space: SpaceId,
+        restores: RestoreEpoch,
+        said: &Said,
+    ) -> Result<Result<EntryNumber, NoWord>, NotDone> {
+        let Some(signed) = said.signed.clone() else {
+            return Ok(Err(NoWord::NotSigned));
+        };
+        // How old the signature is says a signed time, and never the clock of this computer.
+        let now = match self.known_time() {
+            Some(now) => Some(now),
+            None => Box::pin(self.asked_time()).await?.ok(),
+        };
+        let key = self.group_key();
+        let checking = self.tasks.blocking(move || {
+            let key = key();
+            let by = never::Measure {
+                account,
+                space,
+                key: key.as_ref().map_err(|why| *why),
+                now,
+            };
+            never::counts(restores, Some(&signed), &by)
+        });
+        checking.await.map_err(|_| NotDone::Stopped)
     }
 
     /// The notices of the restores before the newest one. The numbers go through all restores of the
@@ -441,7 +506,7 @@ impl Client {
         space: SpaceId,
         memory: &Memory,
         whom: Whom,
-    ) -> Result<(Shown, Seen, NodeId), NotDone> {
+    ) -> Result<(Said, Seen, NodeId), NotDone> {
         // A server that has not come as far says so, and the question goes to the leading one.
         let newest = match memory
             .newest()
@@ -458,8 +523,12 @@ impl Client {
         if seen == Seen::Leader {
             self.nodes.leads(Some(from));
         }
+        let signed = match said.to_check().signed {
+            Setting::Is(signed) => Some(Box::new(signed)),
+            Setting::Unset => None,
+        };
         let shown = shown(head, body).map_err(NotDone::NoAnswer)?;
-        Ok((shown, seen, from))
+        Ok((Said { shown, signed }, seen, from))
     }
 
     /// Sends a new head once. The caller has the turn of the space.
@@ -469,6 +538,7 @@ impl Client {
         beside: Beside<'_, H>,
         base: &Base,
         mine: &Mine,
+        body: Bytes,
     ) -> Result<Sent, NotDone> {
         let space = beside.space;
         let Tries { before, now } = match Box::pin(self.noted(space, base, mine)).await? {
@@ -495,7 +565,6 @@ impl Client {
             })
         };
         let value = HeadValue::new(mine.note.entry().to_head_value());
-        let body = Bytes::copy_from_slice(value.as_bytes());
         let asked = Box::pin(self.ask_with(attempts, make, body, 0, Whom::Leader)).await;
         match asked {
             Ok(answer) => {
@@ -503,7 +572,6 @@ impl Client {
                 let said = Landed {
                     number: said.number,
                     hash: said.hash,
-                    restores: said.restores,
                 };
                 Box::pin(self.has_landed(attempts, &now, beside, said, &value, mine)).await
             }
@@ -511,8 +579,11 @@ impl Client {
                 Refused::Conflict(Conflict {
                     with: LostTo::Head { head },
                 }) => {
-                    let shown = shown(head, body).map_err(NotDone::Unknown)?;
-                    let looked = Box::pin(self.accept(beside, &now, &shown, Some(&mine.ours)));
+                    let said = Said {
+                        shown: shown(head, body).map_err(NotDone::Unknown)?,
+                        signed: None,
+                    };
+                    let looked = Box::pin(self.accept(beside, &now, &said, Some(&mine.ours)));
                     let looked = looked.await.map_err(|why| after_lost(attempts, why))?;
                     Ok(Sent::Other(looked))
                 }
@@ -521,6 +592,15 @@ impl Client {
                 }) => {
                     self.take_back(attempts, space, &before).await;
                     Ok(Sent::OldKey(epoch))
+                }
+                Refused::NotFound(NotFound {
+                    what: MissingIs::Object,
+                }) => {
+                    self.take_back(attempts, space, &before).await;
+                    match Claimed::<ObjectNames>::read(&body) {
+                        Ok(names) => Ok(Sent::Lacks(names)),
+                        Err(_) => Err(NotDone::Refused(why)),
+                    }
                 }
                 _ => {
                     self.take_back(attempts, space, &before).await;
@@ -584,8 +664,7 @@ impl Client {
     ) -> Result<Sent, NotDone> {
         let body = mine.entry.body();
         let is_mine = said.number.get() == body.number.get()
-            && said.hash == value.hash()
-            && said.restores == body.restore_epoch;
+            && said.hash == value.hash();
         let number = Version::new(body.number.get()).filter(|_| is_mine);
         let Some(number) = number else {
             return Ok(Sent::Lost(attempts.odd()));
@@ -593,8 +672,8 @@ impl Client {
         let shown = Shown::Head {
             number,
             value: said.hash,
-            restores: said.restores,
-            head: ShownHead::from_server(body.number, said.restores, value.as_bytes()),
+            restores: body.restore_epoch,
+            head: ShownHead::from_server(body.number, body.restore_epoch, value.as_bytes()),
         };
         let Ok(weighed) = memory.weigh(&shown, beside.restore, beside.space) else {
             return Ok(Sent::Lost(attempts.odd()));
@@ -617,9 +696,10 @@ impl Client {
         base: &Base,
         new: &NewHead,
     ) -> Result<Box<Moved>, NotDone> {
-        if let Err(why) = new.check() {
-            return Ok(boxed(|| Moved::NotSent(why)));
-        }
+        let body = match new.to_body() {
+            Ok(body) => Bytes::from(body),
+            Err(why) => return Ok(boxed(|| Moved::NotSent(why))),
+        };
         let new = &new.entry;
         let Beside { space, history, .. } = beside;
         let mine = match Box::pin(prepared(beside, base, new)).await {
@@ -638,7 +718,8 @@ impl Client {
         let mut attempts = Attempts::new(&self.limits);
         loop {
             let _turn = self.heads.take(space).await;
-            let sent = Box::pin(self.head_set(&mut attempts, beside, base, &mine)).await?;
+            let sent = self.head_set(&mut attempts, beside, base, &mine, body.clone());
+            let sent = Box::pin(sent).await?;
             let (looked, not_yet) = match sent {
                 Sent::Yes(base) => return Ok(boxed(|| Moved::Yes(*base))),
                 Sent::OldKey(now) if attempts.lost().is_none() => {
@@ -646,9 +727,18 @@ impl Client {
                 }
                 // The entry may have arrived with an earlier attempt, before the key changed.
                 Sent::OldKey(now) => (None, NotYet::OldKey(now)),
+                Sent::Lacks(names) if attempts.lost().is_none() => {
+                    return Ok(boxed(|| {
+                        Moved::Lacks(Claimed::of(names.to_check().names.into_vec()))
+                    }));
+                }
+                Sent::Lacks(names) => (None, NotYet::Lacks(names)),
                 // It is not the head, and the one that is there is refused. The look asks for it
-                // once more before a person hears of it.
-                Sent::Other(Err(Halt::Refused(_))) => (None, NotYet::OtherHead),
+                // once more before a person hears of it. That there is no head at all needs the
+                // signature that only an answer to the look has.
+                Sent::Other(Err(Halt::Refused(_) | Halt::Unsure(Unsure::NothingYet(_)))) => {
+                    (None, NotYet::OtherHead)
+                }
                 Sent::Other(looked) => (Some(looked), NotYet::OtherHead),
                 // Nobody knows whether it was done. The head says it.
                 Sent::Lost(lost) => (None, NotYet::Lost(lost)),
@@ -677,6 +767,11 @@ impl Client {
             }
             match not_yet {
                 NotYet::OldKey(now) => return Ok(boxed(|| Moved::OldKey { now })),
+                NotYet::Lacks(names) => {
+                    return Ok(boxed(|| {
+                        Moved::Lacks(Claimed::of(names.to_check().names.into_vec()))
+                    }));
+                }
                 // The head has not moved. The entry may still be on its way, and then the storage
                 // takes the first of the two only: both expect the same head.
                 NotYet::Lost(lost) if accepted.base.is_same_head(base) => {
@@ -732,6 +827,8 @@ enum NotYet {
     OtherHead,
     /// The entry is sealed with a key that does not count any more. This one does.
     OldKey(Epoch),
+    /// The storage does not have these objects.
+    Lacks(Claimed<ObjectNames>),
     /// There was no answer.
     Lost(Lost),
 }
@@ -740,7 +837,6 @@ enum NotYet {
 struct Landed {
     number: HeadNumber,
     hash: Hash48,
-    restores: RestoreEpoch,
 }
 
 /// Fetches the entry of a head and checks it.
@@ -1115,7 +1211,8 @@ async fn arrived<H: History>(
 }
 
 /// Measures what a node shows, and changes nothing: the note as it is to be from now on, and what
-/// the head is for this device. `patience` is for the entries that a new device only notes.
+/// the head is for this device. `first` is the number of the first entry, for a space without a head.
+/// `patience` is for the entries that a new device only notes.
 ///
 /// It only fetches and compares. What comes out is put together by [`no_head`] and [`Measure::result`],
 /// which wait for nothing.
@@ -1123,6 +1220,7 @@ async fn weigh<H: History>(
     beside: Beside<'_, H>,
     memory: &Memory,
     shown: &Shown,
+    first: Result<EntryNumber, NoWord>,
     ours: Option<&Ours>,
     patience: Duration,
 ) -> Measured {
@@ -1136,7 +1234,10 @@ async fn weigh<H: History>(
         ..
     } = *shown
     else {
-        return Ok(no_head(beside, memory, weighed?, ours));
+        // First what this device knows by itself: a space that had a head has not become a new one.
+        let weighed = weighed?;
+        let first = first.map_err(|why| Halt::Unsure(Unsure::NothingYet(why)))?;
+        return Ok(no_head(beside, memory, weighed, first, ours));
     };
     // When the note and the entry are both against it, the note is the better reason: it is what
     // this device knows by itself.
@@ -1211,13 +1312,14 @@ fn no_head<H>(
     beside: Beside<'_, H>,
     memory: &Memory,
     mut weighed: Weighed,
+    first: EntryNumber,
     ours: Option<&Ours>,
 ) -> (Box<Memory>, Box<Accepted>) {
     if let Some(epoch) = lost_with_all(beside, ours) {
         weighed.open = Some(epoch);
     }
     let accepted = Accepted {
-        base: Base::empty(beside.space, weighed.epoch),
+        base: Base::empty(beside.space, first, weighed.epoch),
         theirs: None,
         open: weighed.open,
         stands: Stands::Sound(Common::Nothing),

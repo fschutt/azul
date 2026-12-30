@@ -1,29 +1,18 @@
-//! The control database's daily export, made on the server (B10). Turso holds the accounts, the
-//! payments, the tax journal and the cluster maps; Turso keeps replicas of its own, and this is
-//! the copy that does not depend on Turso the company. Until now only the operator's computer
-//! made it (`azctl backup export --offsite` on a timer there), so a computer that was off, asleep
-//! or gone left the control plane without a fresh copy and nothing said so.
+//! An export of the control database, into the off-site copy. The database holds the accounts, the
+//! payments, the tax journal and the maps of the cluster. Its provider keeps replicas, and this is the
+//! copy that does not depend on the provider.
 //!
-//! The server(s) node_config's `turso_export_nodes` names make it: once a day each reads every
-//! table (`azlin_proto::backup`, the format `azctl backup` reads), compresses it, encrypts it to
-//! the secrets repo's recipients (node_config's [`RECIPIENTS_KEY`], which `azctl secrets
-//! add-recipient` keeps current; node.toml `[offsite] recipients`, written at provisioning, is
-//! the fallback while there is no row), and puts it into the
-//! off-site copy as `backups/turso-<env>-<date>.azlb`, beside the operator's own exports; exports
-//! older than node_config's [`KEEP_DAYS_KEY`] go, the newest always stays. The server cannot open
-//! what it made, nor any export before it: the operator's identity does (`azctl backup drill
-//! --from`, `backup restore --from`).
+//! `azctl backup export --offsite` makes it: it reads every table (`azlin_proto::backup`, the format
+//! `azctl backup` reads), compresses it, encrypts it to the recipients of the secrets repository
+//! (node_config's [`RECIPIENTS_KEY`], which `azctl secrets add-recipient` keeps current, or node.toml's
+//! `[offsite] recipients` while there is no row) and puts it into the copy as
+//! `backups/turso-<env>-<date>.azlb`. Exports older than node_config's [`KEEP_DAYS_KEY`] go, and the
+//! newest always stays. `azctl backup drill --from` and `backup restore --from` open it with the
+//! identity of the operator.
 //!
-//! Its own Turso token reaches only the nodes' tables (M10), so it reads with an export token: a
-//! read-only token of the whole database, which the token server's upkeep mints for the named
-//! nodes only, seals to each one's box key in `export_tokens` and renews like the node tokens (30
-//! days). The remaining risk: a compromised export node reads the control database with it until
-//! it ends (RUNBOOKS).
-//!
-//! A success is an info event `backup_export` (the node's own tables are all it may write); the
-//! watcher pages `backup-stale` when the newest is more than 26 hours old, or there is none while
-//! a node is named. Each new reason an export fails for is a `backup_export` warning. Several named
-//! nodes read the newest success first, and only an export older than a day is made again.
+//! A server makes none any more. For an export it had a token that reads every table, and whoever took
+//! this server over had it too. A server has a token for its own tables only, and that one lies in a
+//! program apart from the store ([`super::node_rows`]).
 #![cfg_attr(
     not(test),
     deny(
@@ -38,8 +27,6 @@
 )]
 
 use std::io::Write;
-use std::sync::Arc;
-use std::time::Duration;
 
 use azlin_proto::backup::{self, Export, OFFSITE_DIR};
 use azlin_proto::hrana::{Client, HttpPost, Value};
@@ -52,8 +39,6 @@ use ed25519_dalek::SigningKey;
 use super::map::MayDelete;
 use super::offsite::{self, DavClient};
 use super::placed::{counts_anew, Trash};
-use super::Node;
-use crate::util::now;
 
 /// An export is made again once the last one is this old.
 pub const EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(86_400);
@@ -69,16 +54,10 @@ pub const KEEP: Days = Days::new(30);
 /// operator who added the backup identity after a lost laptop found no node-made export that
 /// identity opened.
 pub const RECIPIENTS_KEY: &str = "backup_recipients";
-/// node_config's key naming the export nodes (the token server mints their export tokens).
+/// node_config's key that named the servers which made exports.
 pub const EXPORT_NODES_KEY: &str = azlin_proto::watcher::EXPORT_NODES_KEY;
 /// The event kind of an export: info when it went off site, warn when it failed.
 pub const EVENT_KIND: azlin_proto::events::EventKind = azlin_proto::events::EventKind::BackupExport;
-/// How long after the start the first look waits: the boot settles, the control copy is read.
-const FIRST: Duration = Duration::from_secs(120);
-/// The pause between two looks when nothing was due.
-const CHECK: Duration = Duration::from_secs(600);
-/// The pause after a failed export: four tries before `backup-stale` pages.
-const AFTER_ERROR: Duration = Duration::from_secs(1800);
 
 /// What the export needs from node.toml's `[offsite]` and node_config's recipients.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -342,7 +321,7 @@ pub(super) async fn prune_old(
 /// When the last export went off site, as of `now`: the newest info event [`EVENT_KIND`] of any
 /// node not stamped more than a step of the clock ([`crate::util::stamp::STEP`], the bound [`due`]
 /// judges by) ahead (none when none is on record: events are kept 3 days), and the newest one
-/// stamped further ahead, if any, which [`export_loop`] names: a clock runs ahead, and the exports
+/// stamped further ahead, if any, which [`ahead_to_name`] names: a clock runs ahead, and the exports
 /// go on by the ones before it.
 pub async fn last_export<H: HttpPost>(
     db: &Client<H>,
@@ -377,154 +356,12 @@ pub fn named(value: Option<&str>, node_id: i64) -> bool {
     })
 }
 
-/// The client the export reads with: the control plane's address and this node's export token,
-/// the newest `export_tokens` row sealed to it, opened with its box key.
-async fn export_client(node: &Node) -> Result<crate::util::http::ControlClient, String> {
-    let control = node.control.client().ok_or("no control plane")?;
-    let rows = control
-        .query(
-            "select sealed from export_tokens where node_id = ? order by not_after desc limit 1",
-            vec![Value::Integer(node.node_id as i64)],
-        )
-        .await
-        .map_err(|e| format!("the export token: {e}"))?;
-    let sealed = rows
-        .first()
-        .map(|r| r.str("sealed"))
-        .ok_or("no export token for this node yet: the token server's upkeep seals one within the hour after node_config turso_export_nodes names it")?;
-    let box_secret = node.cfg.seed.box_key();
-    let token = super::node_token::unseal(&sealed, &box_secret)?;
-    Ok(Client::new(
-        control.http().clone(),
-        control.base_url(),
-        Some(token),
-    ))
-}
-
-/// How long node_config keeps the exports, else [`KEEP`].
-fn keep(node: &Node) -> Days {
-    node.control
-        .get()
-        .config(KEEP_DAYS_KEY)
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .and_then(Days::from_i64)
-        .filter(|d| d.get() > 0)
-        .unwrap_or(KEEP)
-}
-
-/// One export of the control database by this server: read with its export token, into the copy
-/// node.toml names.
-async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
-    // the recipients come from the signed snapshot, as the days kept do (B4-8)
-    let plan = {
-        let state = node.control.get();
-        plan_with(&node.cfg.offsite, keep(node), state.config(RECIPIENTS_KEY))?
-    };
-    if let Source::TomlRowUnusable(why) = &plan.source {
-        crate::event!(
-            log::Level::Warn,
-            "backup_export",
-            "node_config's {} is not used ({}): this export is encrypted to node.toml's recipients, which may not be the operator's current set",
-            RECIPIENTS_KEY,
-            why
-        );
-    }
-    let db = export_client(node).await?;
-    let http = offsite::http_client(&node.cfg.offsite, Some(&node.dns))?;
-    let dav = DavClient::new(&node.cfg.offsite, http)?;
-    let key = node.cfg.seed.identity();
-    let trash = || node.maps.trash();
-    export_to(&db, &dav, &plan, &key, UnixSecs::new(at), trash).await
-}
-
-/// The daily export of a node node_config names: it looks every ten minutes whether one is due,
-/// and after a failure tries again in half an hour. Each new reason it fails for is one
-/// `backup_export` warning; a success is a `backup_export` info event, the watcher's evidence.
-/// The export stamped ahead that [`export_loop`] names now, once per stamp (`said` the last one
-/// named): a new stamp ahead is named, the same one again is not (TESTREVIEW27
-/// turso_export_tests.rs:26).
+/// The export stamped ahead of the clock that is named now, once per stamp (`said`: the last one
+/// named): a new stamp ahead is named, the same one again is not.
 pub fn ahead_to_name(ahead: Option<i64>, said: &mut Option<i64>) -> Option<i64> {
     let t = ahead.filter(|t| *said != Some(*t))?;
     *said = Some(t);
     Some(t)
-}
-
-pub async fn export_loop(node: Arc<Node>) {
-    let mut said = String::new();
-    let mut said_ahead: Option<i64> = None;
-    let mut pause = FIRST;
-    loop {
-        tokio::time::sleep(pause).await;
-        pause = CHECK;
-        let draining = node.draining.load(std::sync::atomic::Ordering::Relaxed);
-        let chosen = named(
-            node.control.get().config(EXPORT_NODES_KEY),
-            node.node_id as i64,
-        );
-        if !chosen || draining || node.control.removed() {
-            continue;
-        }
-        let Some(control) = node.control.client() else {
-            return;
-        };
-        let at = now();
-        let last = match last_export(control, at).await {
-            Ok((last, ahead)) => {
-                // named once per stamp: the export goes on by the ones stamped before it
-                if let Some(t) = ahead_to_name(ahead, &mut said_ahead) {
-                    crate::event!(
-                        log::Level::Warn,
-                        "backup_export",
-                        "an export is stamped {} s ahead of this server's clock: a clock runs ahead (the exporter's or this one's); the daily export goes by the exports stamped before it",
-                        t.saturating_sub(at)
-                    );
-                }
-                last
-            }
-            // Turso does not answer: nothing can be exported now either
-            Err(e) => {
-                log::warn!(target: "azlin::backup_export", "the last export's time: {e}");
-                pause = AFTER_ERROR;
-                continue;
-            }
-        };
-        if !due(last, at) {
-            continue;
-        }
-        match export_once(&node, at).await {
-            Ok(done) => {
-                let again = if said.is_empty() { "" } else { " again" };
-                super::status::status_event(
-                    EVENT_KIND,
-                    format!(
-                        "the control database went off site{again}: {} ({} tables, {} rows, {} bytes encrypted to {}){}",
-                        done.name,
-                        done.tables,
-                        done.rows,
-                        done.size.get(),
-                        done.to,
-                        if done.pruned.is_empty() {
-                            String::new()
-                        } else {
-                            format!("; {} older exports deleted", done.pruned.len())
-                        }
-                    ),
-                );
-                said.clear();
-            }
-            Err(e) => {
-                if e != said {
-                    crate::event!(
-                        log::Level::Warn,
-                        "backup_export",
-                        "the daily export of the control database failed: {e}"
-                    );
-                    said = e;
-                }
-                pause = AFTER_ERROR;
-            }
-        }
-    }
 }
 
 #[cfg(test)]

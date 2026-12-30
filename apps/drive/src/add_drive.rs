@@ -974,13 +974,29 @@ impl AddDialog {
         renew.lock.as_ref()
     }
 
+    /// The token server said what the drive's next months cost: the button shows it, and the next order names it.
+    pub(crate) fn renewal_costs(&mut self, price: crate::jobs::RenewalPrice) {
+        let Some(renew) = self.renew.as_mut() else {
+            return;
+        };
+        renew.lock = match price {
+            crate::jobs::RenewalPrice::Locked(paid) => Some(crate::renewals::LockSeen { paid: Some(paid) }),
+            crate::jobs::RenewalPrice::Todays => None,
+        };
+    }
+
     /// What the buyer is shown for the order, to hold the token server to it: the price
     /// ([`Self::price_for`]) for the chosen tier and months. `None` when nothing is said (no
-    /// price to compare). An order under a price lock is a ceiling, not the price.
+    /// price to compare). An order under a price lock is a ceiling, not the price. The number of the price list goes with it: the
+    /// order names all of it, and the token server makes none at another price.
     #[must_use]
     pub(crate) fn quote_for(&self, choice: Option<&azul_pay::Choice>) -> Option<Quote> {
         let tier = self.chosen_tier()?;
+        let TiersState::Loaded(tiers) = &self.tiers else {
+            return None;
+        };
         Some(Quote {
+            list: tiers.list,
             price: self.price_for(choice)?,
             tier: tier.id.clone(),
             months: self.months(),

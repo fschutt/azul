@@ -55,7 +55,7 @@ pub const MAP_PINS_FILE: &str = "map-trust.json";
 pub const MAP_KEYS_FILE: &str = "map-keys.json";
 
 /// At most this many map-key generations are read per poll.
-const MAX_KEY_ROWS: usize = 64;
+pub(super) const MAX_KEY_ROWS: usize = 64;
 /// At most this many distinct refusals are remembered as already logged; then the memory starts
 /// over (a refusal is logged again at most once per this many others).
 const MAX_LOGGED: usize = 256;

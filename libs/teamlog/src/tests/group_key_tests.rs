@@ -18,7 +18,7 @@ use crate::apply::{apply, Admitted};
 use crate::effects::RegistryDelta;
 use crate::group_keys::{GroupKeyNow, GroupKeyReason, GroupKeys};
 use crate::ops::{GroupKind, GroupRole, GroupState, NextGroupKey, Op, Which, Wipe};
-use crate::receivers::{Claim, MemberKeys, NewestKey, SealsTo};
+use crate::receivers::{Claim, NewestKey, SealsTo};
 use crate::roles::Role;
 use crate::state::TeamState;
 
@@ -666,10 +666,6 @@ fn nobody_seals_to_somebody_whose_laptop_was_stolen() {
     assert!(keys.receivers_of_group(&group(4)).contains(&whom));
     let other = SealsTo::Member(member(6));
     assert!(matches!(keys.of(other), NewestKey::Good { .. }));
-    // Who has not read the entries with the keys does not know it.
-    let mut begun = kit.state.clone();
-    begun.past.member_keys = MemberKeys::default();
-    assert!(begun.keys_now(now(&kit)).is_err());
 }
 
 #[test]

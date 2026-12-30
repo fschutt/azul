@@ -1,7 +1,7 @@
 //! The bytes of `session_refresh`.
 
 use azlin_contract::DriveAccess;
-use azlin_regbase::{Exporter, HardwareSignature, KeyProof, SignatureSet};
+use azlin_regbase::{Exporter, HardwareSignature, KeyProof};
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::error::CanonError;
@@ -10,10 +10,6 @@ use crate::session::{
     AttestationFacts, DeviceProof, Grant, GrantFacts, RefreshCmd, RefreshOutcome, RefreshRefusal,
     RefreshSubject, SsoFacts,
 };
-
-/// The most bytes that are read as the signatures of one signer. The strongest suite needs about
-/// 5 KB, and [`SignatureSet::from_bytes`] refuses every length but that of its suite.
-const SIGNATURES_MOST: usize = 16 * 1024;
 
 fields_in_bytes! { RefreshCmd {
     account, subject, new_hash, new_family, nonce, client, restores, sso, attestation,
@@ -89,16 +85,5 @@ impl Canon for HardwareSignature {
     fn get(r: &mut Reader<'_>) -> Result<HardwareSignature, CanonError> {
         let bytes = r.array::<{ HardwareSignature::LEN }>()?;
         Ok(HardwareSignature::from_bytes(bytes))
-    }
-}
-
-impl Canon for SignatureSet {
-    fn put(&self, w: &mut Writer) {
-        w.blob(self.as_bytes());
-    }
-
-    fn get(r: &mut Reader<'_>) -> Result<SignatureSet, CanonError> {
-        SignatureSet::from_bytes(r.blob(SIGNATURES_MOST)?)
-            .map_err(|_| CanonError::BadValue("SignatureSet"))
     }
 }

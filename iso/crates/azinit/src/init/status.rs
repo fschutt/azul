@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::page::{Step, Warning};
+use super::page::{FromIso, Step, Warning};
 
 /// How far a boot got. The word of each ([`Phase::word`]) is what `boot.json`, and with it Turso and
 /// AzCtl, have for it.
@@ -133,6 +133,8 @@ struct Status {
     step_since: Instant,
     /// What s3d's start waits for, in `start.rs`'s words.
     waits_for: Option<String>,
+    /// What this server does when it was started from the ISO. None on a node.
+    from_iso: Option<FromIso>,
     /// The crash whose record this boot found, scrubbed, at most 500 characters.
     fault: Option<String>,
     /// When `last_error` was set.
@@ -141,7 +143,10 @@ struct Status {
 
 impl Status {
     fn step(&self) -> Step {
-        step(self.phase, self.settings, self.served)
+        match (self.from_iso, self.phase) {
+            (Some(does), phase) if phase != Phase::Stopping => Step::FromIso(does),
+            (Some(_) | None, _) => step(self.phase, self.settings, self.served),
+        }
     }
 }
 
@@ -195,6 +200,7 @@ pub fn init(boot: &str, slot: Option<String>) {
         served: Served::NotYet,
         step_since: Instant::now(),
         waits_for: None,
+        from_iso: None,
         fault: None,
         last_error_at: None,
     });
@@ -234,6 +240,11 @@ pub fn set_waits_for(why: &str) {
             s.waits_for = Some(why.to_string());
         }
     });
+}
+
+/// The server was started from the ISO, and this is what it does now.
+pub fn set_from_iso(does: FromIso) {
+    update_quietly(|s| s.from_iso = Some(does));
 }
 
 /// A crash of this server whose record was found: of the kernel before this boot, or of an earlier run
