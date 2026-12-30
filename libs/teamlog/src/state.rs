@@ -400,6 +400,7 @@ impl TeamState {
                 key_stands: KeyStands::InUse,
                 in_role: InRole::FromTheStart,
                 admin_since: InRole::FromTheStart,
+                role_from: ChainSeq::MIN,
                 passkeys: BTreeMap::new(),
                 passkey_missed_until: None,
                 recovery: None,

@@ -474,6 +474,8 @@ dependencies = [
  "azlin-metabatch",
  "azlin-metasafety",
  "azlin-node-setup",
+ "azlin-orders",
+ "azlin-priceview",
  "azlin-proto",
  "azlin-regbase",
  "azlin-registry",
@@ -650,6 +652,7 @@ dependencies = [
 name = "azlin-cluster-map"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azlin-crypto",
  "base64 0.22.1",
  "serde",
@@ -780,8 +783,11 @@ version = "0.1.0"
 dependencies = [
  "azlin-keys",
  "azlin-proto",
- "serde",
- "serde_json",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-sync-node",
+ "azlin-teamlog",
+ "azlin-timeguard",
  "thiserror 2.0.21",
 ]
 
@@ -1311,11 +1317,13 @@ dependencies = [
  "azlin-contract",
  "azlin-credits",
  "azlin-crypto",
+ "azlin-entitle",
  "azlin-pay",
  "azlin-pay-methods",
  "azlin-pay-sandbox",
  "azlin-priceview",
  "azlin-proto",
+ "azlin-regbase",
  "azlin-storage",
  "azlin-tax",
  "base64 0.22.1",

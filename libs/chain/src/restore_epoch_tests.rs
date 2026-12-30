@@ -130,8 +130,11 @@ fn restore_preimage(rec: &RestoreRecord) -> Vec<u8> {
 /// The restore `number` with these heads, every one of them shown, stamped `at_secs`, signed by the
 /// map key.
 fn map_signed(number: u64, at_secs: u64, positions: Vec<Head>) -> RestoreNotice {
-    let rows = RestoreRows::new(positions.into_iter().map(RestoreRow::Chain))
-        .expect("a row for each chain");
+    let row = |head| RestoreRow::Chain {
+        head,
+        before: epoch(0),
+    };
+    let rows = RestoreRows::new(positions.into_iter().map(row)).expect("a row for each chain");
     let mut record = rows
         .record(epoch(number), at(at_secs))
         .expect("the root of a tree in memory");

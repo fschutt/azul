@@ -320,6 +320,10 @@ pub struct Policy {
 }
 
 /// The `min_client` of an account in which nobody has set one: version 0.0.0, so no program is too old.
+///
+/// Implements planning/architecture.md section 5.10 (`min_client`).
+///
+/// Caller: `Policy::defaults`.
 pub const ANY_CLIENT: ClientVersion = ClientVersion::new(0, 0, 0);
 
 /// Defines [`Field`] from the table of `policy_fields!`.

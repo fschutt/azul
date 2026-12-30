@@ -614,6 +614,9 @@ dependencies = [
  "azlin-mesh",
  "azlin-metabatch",
  "azlin-metasafety",
+ "azlin-node-setup",
+ "azlin-orders",
+ "azlin-priceview",
  "azlin-proto",
  "azlin-regbase",
  "azlin-registry",
@@ -787,6 +790,7 @@ dependencies = [
 name = "azlin-cluster-map"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azlin-crypto",
  "base64 0.22.1",
  "serde",
@@ -896,6 +900,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-entitle"
+version = "0.1.0"
+dependencies = [
+ "azlin-creds",
+ "azlin-keys",
+ "azlin-proto",
+ "azlin-regbase",
+ "azlin-seams",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azlin-fonts-calmet"
 version = "0.1.0"
 dependencies = [
@@ -1001,6 +1017,22 @@ dependencies = [
  "azlin-proto",
  "azlin-regbase",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-node-setup"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-orders",
+ "azlin-proto",
+ "crc32fast",
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "zstd",
 ]
 
 [[package]]
@@ -1333,9 +1365,11 @@ dependencies = [
  "azlin-contract",
  "azlin-credits",
  "azlin-crypto",
+ "azlin-entitle",
  "azlin-pay-methods",
  "azlin-priceview",
  "azlin-proto",
+ "azlin-regbase",
  "azlin-tax",
  "base64 0.22.1",
  "blake3",

@@ -1,4 +1,6 @@
-//! One question of the store, and its answer from a program beside it.
+//! One question of the store, and its answer from a program beside it: the one that asks the control
+//! database ([`super::program`]), or the one that copies to another provider
+//! ([`crate::s3d::offsite::program`]).
 //!
 //! Each question has a connection of its own ([`Opens`]), so an answer never belongs to another one.
 //! When the other program ends, for example because init starts it anew, the connection ends too. The
@@ -9,13 +11,16 @@
 //! database, a file) follow a message in pieces, each with its length before it. A piece of the length 0
 //! says that this was all. A connection that ends before it was cut off.
 
+use std::future::Future;
 use std::io;
+use std::sync::Arc;
 
 use azlin_proto::Secret;
 use bytes::Bytes;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::Semaphore;
 
 /// The connection of one question.
 pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -135,6 +140,37 @@ pub async fn take_bytes(from: &mut (impl AsyncRead + Unpin), most: usize) -> io:
         all.extend_from_slice(&piece);
     }
     Ok(all)
+}
+
+/// Does `work` with every connection that `next` brings, until there is none any more: `at_once` at the
+/// same time. The next one waits until one before it is done.
+///
+/// # Errors
+/// What `next` says.
+pub async fn each<N, W>(
+    at_once: usize,
+    mut next: impl FnMut() -> N,
+    work: impl Fn(Box<dyn Stream>) -> W,
+) -> io::Result<()>
+where
+    N: Future<Output = io::Result<Option<Box<dyn Stream>>>>,
+    W: Future<Output = ()> + Send + 'static,
+{
+    let places = Arc::new(Semaphore::new(at_once));
+    loop {
+        let place = Arc::clone(&places)
+            .acquire_owned()
+            .await
+            .map_err(io::Error::other)?;
+        let Some(connection) = next().await? else {
+            return Ok(());
+        };
+        let work = work(connection);
+        tokio::spawn(async move {
+            work.await;
+            drop(place);
+        });
+    }
 }
 
 #[cfg(test)]

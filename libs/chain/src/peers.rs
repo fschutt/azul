@@ -31,14 +31,18 @@
 //! `RestoreNotSeen` and no alarm. An example: the storage was set back in the night, and in the morning Anna's
 //! laptop meets her telephone, which has the record already. Nothing was hidden. The laptop asks for the record,
 //! and a server that does not give it is the one to name.
+//!
+//! The files of a space are compared as well. Two heads that say two things about one entry of them prove two
+//! histories (`FilesFork`), wherever the member lists are. Files that are only further on are no alarm
+//! (`FilesAhead`): new entries come every minute, and Anna's telephone heard of the last one first.
 
 use azlin_regbase::{Beside, Place};
-use azlin_seams::{mutant, RestoreEpoch};
+use azlin_seams::{mutant, AccountId, RestoreEpoch};
 
 use crate::entry::{Alarm, ChainId, HeadVerifier, SignedHead};
-use crate::heads::{SpaceHead, TeamHead};
+use crate::heads::{SpaceHead, SpaceLog, TeamHead};
 use crate::pin::HeadPin;
-use crate::signed::{DocumentVerifier, Signed};
+use crate::signed::{DocumentRefusal, DocumentVerifier, Signed};
 
 /// What a peer's head means to this device.
 ///
@@ -59,16 +63,29 @@ pub enum PeerVerdict {
     PeerAhead(Alarm),
     /// The peer holds another entry at the position this device holds: a fork.
     Fork(Alarm),
+    /// The files of the space have two histories: the peer's head and the one of this device say two things about
+    /// one entry of them.
+    FilesFork(Alarm),
+    /// The member lists are the same, and the peer has heard of later files. The device asks for the newest entry.
+    /// When its server goes on without it, the server holds something back.
+    FilesAhead {
+        /// Where the files are in the head of this device.
+        ours: SpaceLog,
+        /// Where they are in the head of the peer.
+        peer: SpaceLog,
+    },
     /// The peer's head does not verify: ignored, no alarm (anybody can send junk).
     BadSignature,
+    /// The peer's head is about another account than the one of the two devices: ignored.
+    OtherList,
     /// This device pins no head of the peer's chain: there is nothing to compare it with.
     Unpinned,
-    /// The peer knows a restore that this device has read no record of. The two positions say nothing beside
-    /// each other until it has.
+    /// The peer knows a restore, of the list or of the files, that this device has read no record of. The two
+    /// positions say nothing beside each other until it has.
     RestoreNotSeen {
         /// The newest restore that the peer knows.
         peer: RestoreEpoch,
-        /// The newest restore that this device knows for the chain.
+        /// The newest restore that this device knows for them.
         known: RestoreEpoch,
     },
 }
@@ -77,8 +94,16 @@ impl PeerVerdict {
     /// The alarm to raise, if the verdict is one.
     pub fn alarm(&self) -> Option<&Alarm> {
         match self {
-            PeerVerdict::PeerAhead(alarm) | PeerVerdict::Fork(alarm) => Some(alarm),
-            _ => None,
+            PeerVerdict::PeerAhead(alarm)
+            | PeerVerdict::Fork(alarm)
+            | PeerVerdict::FilesFork(alarm) => Some(alarm),
+            PeerVerdict::Same
+            | PeerVerdict::PeerBehind
+            | PeerVerdict::FilesAhead { .. }
+            | PeerVerdict::BadSignature
+            | PeerVerdict::OtherList
+            | PeerVerdict::Unpinned
+            | PeerVerdict::RestoreNotSeen { .. } => None,
         }
     }
 }
@@ -141,8 +166,8 @@ pub fn compare_peer(local: &HeadPin, peer: &SignedHead, v: &dyn HeadVerifier) ->
     })
 }
 
-/// Compares the head of a team log that another device of the account holds with this device's pin, as
-/// [`compare_peer`].
+/// Compares the head of the log of the team `account` that another device of the account holds with this device's
+/// pin, as [`compare_peer`].
 ///
 /// Implements planning/architecture.md section 5.9 (a hidden removal shows quickly) and section 6.10 V3 (a
 /// restore is announced).
@@ -150,17 +175,18 @@ pub fn compare_peer(local: &HeadPin, peer: &SignedHead, v: &dyn HeadVerifier) ->
 /// Caller: the peer-to-peer head exchange of the device clients.
 pub fn compare_peer_team(
     local: &HeadPin,
+    account: AccountId,
     peer: &Signed<TeamHead>,
     by: &dyn DocumentVerifier,
 ) -> PeerVerdict {
-    if by.verify_team_head(peer).is_err() {
-        return PeerVerdict::BadSignature;
+    match peer.check(account, by) {
+        Ok(says) => compare_place(local, says.chain(), says.place),
+        Err(refusal) => refused(refusal),
     }
-    compare_place(local, peer.says.chain(), peer.says.place)
 }
 
-/// Compares the head of a space that another device of the account holds with this device's pin, as
-/// [`compare_peer`].
+/// Compares the head of a space of `account` that another device holds with this device's pin, as
+/// [`compare_peer`]: its member list and its files.
 ///
 /// Implements planning/architecture.md section 5.9 (a hidden removal shows quickly) and section 6.10 V3 (a
 /// restore is announced).
@@ -168,13 +194,50 @@ pub fn compare_peer_team(
 /// Caller: the peer-to-peer head exchange of the device clients.
 pub fn compare_peer_space(
     local: &HeadPin,
+    account: AccountId,
     peer: &Signed<SpaceHead>,
     by: &dyn DocumentVerifier,
 ) -> PeerVerdict {
-    if by.verify_space_head(peer).is_err() {
-        return PeerVerdict::BadSignature;
+    // A device follows many spaces. Which one it is about is what the head says.
+    let space = peer.told().space;
+    let says = match peer.check(account, space, by) {
+        Ok(says) => says,
+        Err(refusal) => return refused(refusal),
+    };
+    let list = compare_place(local, says.chain(), says.place);
+    let Some(ours) = local.files(space) else {
+        return list;
+    };
+    let files = says.log.beside(&ours);
+    if files == Beside::OtherHash && !mutant!("chain_peer_files_fork_is_quiet") {
+        return PeerVerdict::FilesFork(Alarm::FilesFork {
+            space,
+            have: ours,
+            got: says.log,
+        });
     }
-    compare_place(local, peer.says.chain(), peer.says.place)
+    if list != PeerVerdict::Same {
+        return list;
+    }
+    match files {
+        Beside::Same | Beside::OtherHash => PeerVerdict::Same,
+        Beside::After => PeerVerdict::FilesAhead {
+            ours,
+            peer: says.log,
+        },
+        Beside::Before | Beside::EarlierRestore => PeerVerdict::PeerBehind,
+        Beside::LaterRestore => PeerVerdict::RestoreNotSeen {
+            peer: says.log.restores(),
+            known: ours.restores(),
+        },
+    }
+}
+
+fn refused(why: DocumentRefusal) -> PeerVerdict {
+    match why {
+        DocumentRefusal::OtherList => PeerVerdict::OtherList,
+        DocumentRefusal::BadSignature(_) => PeerVerdict::BadSignature,
+    }
 }
 
 fn compare_place(local: &HeadPin, chain: ChainId, peer: Place) -> PeerVerdict {

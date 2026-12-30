@@ -6,9 +6,9 @@ use azlin_keys::{member::KeyBundle, strong::person::WrapName};
 use azlin_regbase::{document_verifier, DocumentKey, Fits, Place, ReadList};
 use azlin_seams::{AccountId, ChainSeq, Entropy, Hash48, RestoreEpoch, Span, Stamp};
 use azlin_teamlog::{
-    admit, apply, canonical_of, entry_bytes, entry_hash, read_entry, verify_signatures,
-    DecodedEntry, Device, EntryCodec, Invalid, Op, Refusal, SentEntry, Signer, TeamState, TooLong,
-    TrustedKeys, TEAM_LOG_DOMAIN,
+    admit, apply, canonical_of, check_change, entry_bytes, entry_hash, read_entry,
+    verify_signatures, BadChange, DecodedEntry, Device, EntryCodec, Invalid, Op, RawEntry, Refusal,
+    SentEntry, Signer, TeamState, TooLong, TrustedKeys, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::{
     values::{List, Setting, Signatures, TeamEntryBytes},
@@ -35,6 +35,9 @@ pub enum NoEntry {
     /// The rules of the log do not take it. The servers would say the same, so it is not sent.
     #[error("the account does not allow this: {0}")]
     Refused(#[from] Refusal),
+    /// Each entry is right by itself, and together they are not. Example: a phone goes, and the next key is missing.
+    #[error(transparent)]
+    NoChange(#[from] BadChange),
     #[error(transparent)]
     TooLong(#[from] TooLong),
     #[error(transparent)]
@@ -92,18 +95,15 @@ impl Signed {
         ent: &mut dyn Entropy,
     ) -> Result<Signed, NoEntry> {
         let entries = sign_all(Spot::after(log)?, by, now, orders, ent)?;
+        let raw = entries
+            .iter()
+            .map(as_read)
+            .collect::<Result<Vec<RawEntry>, Refusal>>()?;
+        check_change(log, &raw, now)?;
+        let (checks, trusted) = (document_verifier(), TrustedKeys::none());
         let mut after = log.clone();
-        for entry in &entries {
-            let raw = read_entry(SentEntry {
-                entry: entry.entry.as_bytes().to_vec(),
-                signatures: entry.signatures.as_bytes().to_vec(),
-                cosigners: Vec::new(),
-                passkeys: Vec::new(),
-                names: None,
-            })
-            .map_err(|_| Refusal::BadSignature)?;
-            let (checks, trusted) = (document_verifier(), TrustedKeys::none());
-            let proposal = verify_signatures(&after, &raw, &checks, &trusted, &EntryCodec)?;
+        for entry in &raw {
+            let proposal = verify_signatures(&after, entry, &checks, &trusted, &EntryCodec)?;
             let admitted = admit(&after, &proposal, now)?;
             if !apply(&mut after, admitted).applied {
                 // `admit` and `apply` disagree. The key must not be sealed for a log that nobody will have.
@@ -113,6 +113,18 @@ impl Signed {
         }
         Ok(Signed { entries, after })
     }
+}
+
+/// An entry that was just signed, as whoever gets it reads it.
+fn as_read(entry: &TeamEntry) -> Result<RawEntry, Refusal> {
+    read_entry(SentEntry {
+        entry: entry.entry.as_bytes().to_vec(),
+        signatures: entry.signatures.as_bytes().to_vec(),
+        cosigners: Vec::new(),
+        passkeys: Vec::new(),
+        names: None,
+    })
+    .map_err(|_| Refusal::BadSignature)
 }
 
 /// The place of the next entry.
