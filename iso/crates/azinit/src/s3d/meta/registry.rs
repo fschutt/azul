@@ -33,9 +33,10 @@ use azlin_registry::store::{
 use azlin_registry::sync_rows::{ObjectAt, ObjectFact, SyncRow, SyncRowKey};
 use azlin_registry::team_rows::{TeamRowKey, TeamRowOf};
 use azlin_registry::{
-    AccountRow, Change, DeviceRow, DeviceState, FamilyRow, GroupMemberKey, GroupMemberRow,
-    GroupPolicyRow, GroupRow, KeyEpochRow, LogLine, LogSeq, MemberRow, PageLimit, RegistryRead,
-    RegistryStore, RevocationRow, RevocationSubject, StoreError, VoterSet, GROUPS_OF_MEMBER_MAX,
+    anchors_fit, AccountRow, Change, DeviceRow, DeviceState, FamilyRow, GroupMemberKey,
+    GroupMemberRow, GroupPolicyRow, GroupRow, KeyEpochRow, LogLine, LogSeq, MemberRow, PageLimit,
+    RegistryRead, RegistryStore, RevocationRow, RevocationSubject, StoreError, VoterSet,
+    GROUPS_OF_MEMBER_MAX,
 };
 use azlin_seams::ByteCount;
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
@@ -45,6 +46,7 @@ use super::db::MetaError;
 pub mod checks;
 pub mod issue;
 pub mod look;
+pub mod map;
 pub mod order;
 mod parts;
 pub mod right;
@@ -57,6 +59,9 @@ mod bed_tests;
 #[cfg(test)]
 #[path = "registry_entries_test.rs"]
 mod entries_tests;
+#[cfg(test)]
+#[path = "registry_leader_test.rs"]
+pub(crate) mod leader_tests;
 #[cfg(test)]
 #[path = "registry_order_test.rs"]
 mod order_tests;
@@ -106,9 +111,12 @@ create table if not exists reg_team_row(id blob primary key, row blob not null);
 create table if not exists reg_state(name text primary key, row blob not null);
 "#;
 
-/// The names of the two values in `reg_state`: the keys that the voters check with, and the servers that vote.
+/// The names of the values in `reg_state`: the keys that the voters check with, the servers that vote, whose signed maps
+/// the group takes, and what it keeps of the newest one.
 const ANCHORS: &str = "anchors";
 const VOTERS: &str = "voters";
+const ISSUER: &str = "issuer";
+const TAKEN_MAP: &str = "taken_map";
 
 /// Longer than the rest of any id. A prefix with this behind it sorts after every id that begins with the prefix.
 const PAST_EVERY_ID: [u8; 48] = [0xff; 48];
@@ -243,7 +251,9 @@ impl<'a> SqlRegistry<'a> {
                 | StoreError::TooLarge(_)
                 | StoreError::NotNext
                 | StoreError::NotItsSpace
-                | StoreError::NotItsShare,
+                | StoreError::NotItsShare
+                // this server stops before the entry, and a later release tries it again
+                | StoreError::NeedsUpdate,
                 _,
             ) => MetaError::Encoding(error.to_string()),
         }
@@ -488,6 +498,8 @@ impl<'a> SqlRegistry<'a> {
             Change::AppendLog(line) => self.append_log(line),
             Change::PutAnchors(anchors) => self.put_state(ANCHORS, anchors),
             Change::PutVoters(voters) => self.put_state(VOTERS, voters),
+            Change::PutIssuer(issuer) => self.put_state(ISSUER, issuer),
+            Change::PutTakenMap(taken) => self.put_state(TAKEN_MAP, taken),
             Change::PutKeyEpoch(row) => self.run(
                 "insert or replace into reg_key_epoch(id, row) values(?1, ?2)",
                 params![row.id(), to_vec(row)],
@@ -547,7 +559,7 @@ impl<'a> SqlRegistry<'a> {
 /// type does not enforce.
 fn fits(change: &Change) -> Result<(), StoreError> {
     match change {
-        Change::PutAnchors(anchors) => anchors.check().map_err(|_| StoreError::TooLarge("anchors")),
+        Change::PutAnchors(anchors) => anchors_fit(anchors),
         Change::PutKeyEpoch(row) if row.sealed.len() > KEY_SEALED_MAX => {
             Err(StoreError::TooLarge("key epoch sealed blobs"))
         }
@@ -734,6 +746,14 @@ impl RegistryRead for SqlRegistry<'_> {
 
     fn voters(&self) -> Result<VoterSet, StoreError> {
         Ok(self.state(VOTERS)?.unwrap_or_default())
+    }
+
+    fn issuer(&self) -> Result<Option<Issuer>, StoreError> {
+        self.state(ISSUER)
+    }
+
+    fn taken_map(&self) -> Result<Option<TakenMap>, StoreError> {
+        self.state(TAKEN_MAP)
     }
 
     fn key_epochs(&self, group: MetaGroupId) -> Result<Vec<KeyEpochRow>, StoreError> {

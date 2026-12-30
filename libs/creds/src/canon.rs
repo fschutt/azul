@@ -21,8 +21,10 @@
 //!
 //! The wire form of each structure is a CBOR map with unsigned-integer keys (the keys are constants of
 //! the module that owns the structure). A signed structure keeps the EXACT bytes the signature covers
-//! (the payload): a reader ignores a key it does not know and refuses one that `crit` lists, and the
-//! signature still verifies because it is checked over the received bytes, never over a re-encoding.
+//! (the payload), and the signature is checked over the received bytes, never over a re-encoding. A paper
+//! has no field that a reader could skip: a key it does not know is refused, in the claims and in the
+//! wrapper around them. The wrapper has no `crit` list either: nobody signs it, and a wrapper with one more
+//! key would be a second form of the same paper.
 //!
 //! Caller: every encoder and decoder of this crate; the golden vectors under `tests/vectors/`.
 
@@ -194,18 +196,25 @@ pub(crate) fn read_time(map: &mut IntMap<'_>, key: u64) -> Result<LeaderTime, Wi
     Ok(LeaderTime::from_secs(map.req_u64(key)?))
 }
 
-/// The end of the reading of a CLOSED schema: no `crit` list, no key nobody asked for. (An open
-/// schema calls `IntMap::finish` and ignores what it returns.)
-pub(crate) fn finish_closed(map: IntMap<'_>) -> Result<(), WireError> {
-    if !map.crit_keys()?.is_empty() {
-        return Err(WireError::UnknownField(0));
-    }
+/// The end of the reading of a paper: a key that nobody asked for is refused. A paper is read by a newer
+/// and an older program of ours alike, and the older one must not take it for something that it is not.
+/// *Example:* a newer credential says "for this space only". An older server that skipped the field would
+/// open all spaces.
+pub(crate) fn finish_known(map: IntMap<'_>) -> Result<(), WireError> {
     let unknown = map.finish()?;
     match unknown.first() {
         None => Ok(()),
         Some((Value::Uint(key), _)) => Err(WireError::UnknownField(*key)),
         Some(_) => Err(WireError::Malformed),
     }
+}
+
+/// The same for a map that has no `crit` list: its schema never had a field that a reader could skip.
+pub(crate) fn finish_closed(map: IntMap<'_>) -> Result<(), WireError> {
+    if !map.crit_keys()?.is_empty() {
+        return Err(WireError::UnknownField(0));
+    }
+    finish_known(map)
 }
 
 /// The signature set under `key`: complete, or refused with the reason.
