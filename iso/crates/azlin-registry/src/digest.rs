@@ -22,7 +22,9 @@
 //!   and only when it has any. The rows about its spaces follow in the same way
 //!   ([`crate::space_rows::space_rows_digest`]), and behind them the wrapped keys, the notes and the ways
 //!   back of its team ([`crate::team_rows::team_rows_digest`]), and then its links and its file requests
-//!   ([`crate::share_rows::share_rows_digest`]).
+//!   ([`crate::share_rows::share_rows_digest`]). At the end stand the rows about erased accounts
+//!   ([`crate::erase_rows::erase_rows_digest`]), and the signed log of each account that has a line and no row
+//!   any more, so two servers that kept different entries of it do not have the same digest.
 //!
 //! The hashed message starts with the domain (the bytes, no length) and a version byte, then the
 //! sections: each section is `0x01` and a row for every row, then `0x00`. The format is pinned by a
@@ -87,7 +89,7 @@ const SYNC_ROWS_FOLLOW: u8 = 7;
 const CLUSTER_FOLLOWS: u8 = 8;
 
 /// The digest of the rows about erased accounts follows (only when there is one).
-const ERASED_FOLLOW: u8 = 9;
+const ERASED_FOLLOW: u8 = 10;
 
 /// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
 pub(crate) trait Sink {

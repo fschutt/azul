@@ -68,7 +68,6 @@ fn everything_goes_and_the_keys_go_first() {
         of(2, SpacePart::Files),
         of(2, SpacePart::Log),
         of(2, SpacePart::Rows),
-        Part::Last(LastPart::Sessions),
         Part::Last(LastPart::TeamKeys),
         Part::Last(LastPart::Groups),
         Part::Last(LastPart::Devices),
@@ -307,6 +306,16 @@ fn the_line_has_the_last_paper_and_the_first_day() {
         ..first
     };
     assert_eq!(line(&toy), last);
+}
+
+/// A registry that gives the same place again would let the leader write such steps for ever, and nobody would hear of it.
+#[test]
+fn a_look_that_does_not_advance_is_a_fault() {
+    let mut toy = begun([(1, ToySpace::with_files(100))]);
+    toy.circles = true;
+    let mut steps = (0..100).map(|_| step(&mut toy, at_day(14), 10));
+    let end = steps.find(|went| *went != Ok(Went::More));
+    assert_eq!(end, Some(Err(EraseFault::Circles(space(1)))));
 }
 
 #[test]

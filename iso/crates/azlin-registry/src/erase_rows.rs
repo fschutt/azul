@@ -292,13 +292,12 @@ macro_rules! numbered {
 numbered! { OncePart { 1 => NamesKeys, 2 => Links } }
 numbered! { SpacePart { 1 => Keys, 2 => Files, 3 => Log, 4 => Rows } }
 numbered! { LastPart {
-    1 => Sessions,
-    2 => TeamKeys,
-    3 => Groups,
-    4 => Devices,
-    5 => Members,
-    6 => AccountLog,
-    7 => Account,
+    1 => TeamKeys,
+    2 => Groups,
+    3 => Devices,
+    4 => Members,
+    5 => AccountLog,
+    6 => Account,
 } }
 
 impl Canon for Mark {
@@ -510,6 +509,47 @@ pub fn standing_of(
     };
     standing(line.as_ref(), under.as_ref(), row)
         .map_err(|_| StoreError::Corrupt("a deletion without its line in the journal"))
+}
+
+/// What of an account is still open to its people, whatever else they may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenTo {
+    /// All of it. It is not being erased.
+    All,
+    /// It is being erased, and some of its spaces have to stay. Whoever could read them before can read them still ([`kept`]). Nobody writes.
+    KeptSpaces,
+    /// It is closed for everybody.
+    Nobody,
+}
+
+/// What of an account is still open.
+///
+/// Example: Anna's account is being erased, and no court wants to keep a part of it. Her laptop asks for its next credential, and gets none.
+///
+/// # Errors
+///
+/// A failed read. It is not "all of it".
+///
+/// Caller: whoever gives out a credential, and whoever checks one, before they look at the row of the account. That row says `Deleting` since
+/// the order came, and lets people read for the 14 days.
+pub fn open_to(
+    read: &(impl RegistryRead + ?Sized),
+    account: AccountId,
+) -> Result<OpenTo, StoreError> {
+    match standing_of(read, account)? {
+        Standing::NotErased => Ok(OpenTo::All),
+        Standing::SetAside | Standing::Gone => Ok(OpenTo::Nobody),
+        Standing::Erasing => {
+            let from = EraseRowKey::first_kept(account);
+            let page = read.erase_rows_page(Bound::Included(&from), PageLimit::ONE)?;
+            Ok(match page.first() {
+                Some(EraseRow::Kept(of, _)) if *of == account => OpenTo::KeptSpaces,
+                Some(EraseRow::Kept(..) | EraseRow::Line(_) | EraseRow::Under(_)) | None => {
+                    OpenTo::Nobody
+                }
+            })
+        }
+    }
 }
 
 /// A page of a store and of changes over it that it does not have yet. `None` in `ours`: the row is taken away.

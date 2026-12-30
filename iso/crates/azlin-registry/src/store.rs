@@ -869,7 +869,9 @@ impl MemRegistry {
             }
             Taken::Device(device) => {
                 let row = self.devices.get(device);
-                if let Some(member) = row.filter(|row| row.account == account).map(|row| row.member)
+                if let Some(member) = row
+                    .filter(|row| row.account == account)
+                    .map(|row| row.member)
                 {
                     self.devices.remove(device);
                     self.devices_by_account.remove(&(account, *device));

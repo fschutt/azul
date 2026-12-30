@@ -40,6 +40,10 @@ const LINE_LEN: usize = 32;
 const HASH_LEN: usize = 48;
 
 /// The line of one erased account.
+///
+/// No paper about a payment makes a row for an account that has a line, whatever its version is. Example: Anna is charged once more on the day
+/// on which her account goes, and the paper comes an hour later. With a row the account would be [`Standing::SetAside`] for ever. The
+/// payments service gives her the money back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Erased {
     /// The account.
@@ -50,29 +54,7 @@ pub struct Erased {
     pub day: DayStart,
 }
 
-/// How a paper about a payment stands to an erased account.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Paper {
-    /// It is from before the deletion. It makes no account.
-    Old,
-    /// The payments service wrote it afterwards.
-    New,
-}
-
 impl Erased {
-    /// What a paper with this version is to the account.
-    ///
-    /// Example: the payments service sends all papers of the last month again after a restore. The one for Anna's erased account has the
-    /// version that stands here, so no empty account comes out of it.
-    #[must_use]
-    pub fn paper_is(&self, version: EntitlementVersion) -> Paper {
-        if version > self.paper {
-            Paper::New
-        } else {
-            Paper::Old
-        }
-    }
-
     /// Two lines of the same account as one: the higher version and the first day.
     fn with(self, other: Erased) -> Erased {
         Erased {

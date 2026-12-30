@@ -131,7 +131,9 @@ pub fn due(
                 // The registry says that the 14 days are over, and the log does not say it yet, or somebody has stopped the order.
                 Err(NotDue::NoOrder | NotDue::Waits { .. } | NotDue::NotCountedYet) => {}
             },
-            Err(NoTeam::Unreadable(StoreError::Unavailable)) => return Err(StoreError::Unavailable),
+            Err(NoTeam::Unreadable(StoreError::Unavailable)) => {
+                return Err(StoreError::Unavailable)
+            }
             Err(NoTeam::NotBegun | NoTeam::Unreadable(_)) => found.damaged.push(account),
         }
     }
@@ -241,6 +243,7 @@ pub fn apply(
             let went = go_on(&mut rows, account, ctx.now, Rows::PLAN).map_err(|why| match why {
                 EraseFault::Store(why) => ApplyError::Store(why),
                 EraseFault::Stuck(_) => ApplyError::Invariant(Invariant::new("erase_stuck")),
+                EraseFault::Circles(_) => ApplyError::Invariant(Invariant::new("erase_circles")),
                 EraseFault::NoLine => ApplyError::Invariant(Invariant::new("erase_without_line")),
             })?;
             Ok(rows.done(EraseReply::Went(went)))
@@ -303,8 +306,8 @@ struct RowsOf<'a, R: RegistryRead> {
 
 /// What a row of a space says about locks.
 enum InRow {
-    Lock(LockSeen),
-    NoLock,
+    /// Its locks. A row has at most one of each kind.
+    Locks([Option<LockSeen>; 2]),
     /// This row and all behind it can have none.
     Behind,
 }
@@ -395,9 +398,9 @@ impl<'a, R: RegistryRead> RowsOf<'a, R> {
             | SpaceRowKey::Root => false,
         };
         let page = entries(most)?;
-        let rows =
-            self.seen
-                .space_rows_page(account, &SpaceRowKey::Of(space, first), page)?;
+        let rows = self
+            .seen
+            .space_rows_page(account, &SpaceRowKey::Of(space, first), page)?;
         let changes: Vec<Change> = rows
             .iter()
             .take_while(|row| is_key(row))
@@ -523,18 +526,6 @@ impl<'a, R: RegistryRead> RowsOf<'a, R> {
             .map(|key| out(account, Taken::SpaceRow(key)))
             .collect();
         Ok(self.goes(changes, found, page.get()))
-    }
-
-    /// The sign-ins, and the note about each that was taken back.
-    fn take_sessions(&mut self, account: &AccountId, most: u32) -> Result<Took, StoreError> {
-        let page = pages(most)?;
-        let rows = self.seen.families_page(account, None, page)?;
-        let mut changes = Vec::new();
-        for row in &rows {
-            changes.extend(self.note_about(RevocationSubject::Family(row.family))?);
-            changes.push(Change::DeleteFamily(row.family));
-        }
-        Ok(self.goes(changes, rows.len(), page.get()))
     }
 
     /// The change that takes a revocation away, if there is one.
@@ -675,18 +666,23 @@ fn behind(space: &SpaceId) -> Option<SpaceId> {
 
 /// What a row says about locks. The rows of a space begin with its heads and its objects, and only these have locks.
 fn lock_in(fact: &SyncFact, space: &SpaceId) -> InRow {
-    let seen = |lock: Option<LockSeen>| lock.map_or(InRow::NoLock, InRow::Lock);
     match fact {
-        SyncFact::Now(of, _) if of == space => InRow::NoLock,
-        // The row of a head does not say which kind of lock it is. As long as it does not, it is taken for the one that nobody may end.
-        SyncFact::Head(of, head) if of == space => seen(head.locked.map(|until| LockSeen {
-            kind: LockKind::Compliance,
-            until,
-        })),
-        SyncFact::Object(of, object) if of == space => seen(object.lock.map(|lock| LockSeen {
-            kind: lock.kind,
-            until: lock.until,
-        })),
+        SyncFact::Now(of, _) if of == space => InRow::Locks([None, None]),
+        SyncFact::Head(of, head) if of == space => {
+            let lock = head.locked.map(|lock| LockSeen {
+                kind: lock.kind,
+                until: lock.until,
+            });
+            InRow::Locks([lock, None])
+        }
+        SyncFact::Object(of, object) if of == space => {
+            let seen =
+                |kind, until: Option<LeaderTime>| until.map(|until| LockSeen { kind, until });
+            InRow::Locks([
+                seen(LockKind::Governance, object.locks.governance),
+                seen(LockKind::Compliance, object.locks.compliance),
+            ])
+        }
         SyncFact::Now(..)
         | SyncFact::Head(..)
         | SyncFact::Object(..)
@@ -698,7 +694,9 @@ fn lock_in(fact: &SyncFact, space: &SpaceId) -> InRow {
         | SyncFact::Hold(..)
         | SyncFact::Waits(..)
         | SyncFact::Restore(..)
-        | SyncFact::Ends(..) => InRow::Behind,
+        | SyncFact::Ends(..)
+        | SyncFact::Restores(_)
+        | SyncFact::Signed(_) => InRow::Behind,
     }
 }
 
@@ -786,10 +784,8 @@ impl<R: RegistryRead> Store for RowsOf<'_, R> {
         let mut locks = Vec::new();
         let mut read = 0_u32;
         for row in rows {
-            let lock = match lock_in(&row.fact, space) {
-                InRow::Behind => break,
-                InRow::Lock(lock) => Some(lock),
-                InRow::NoLock => None,
+            let InRow::Locks(in_row) = lock_in(&row.fact, space) else {
+                break;
             };
             if read == most {
                 let mark = Mark::new(to_vec(&row.key()))
@@ -800,7 +796,7 @@ impl<R: RegistryRead> Store for RowsOf<'_, R> {
                     next: Next::From(mark),
                 });
             }
-            locks.extend(lock);
+            locks.extend(in_row.into_iter().flatten());
             read = read.saturating_add(1);
         }
         Ok(LockPage {
@@ -816,15 +812,17 @@ impl<R: RegistryRead> Store for RowsOf<'_, R> {
 
     fn next_look(&self, account: &AccountId) -> Result<Option<LeaderTime>, StoreError> {
         let mut first: Option<LeaderTime> = None;
-        each_erase_row(&self.seen, EraseRowKey::first_kept(*account), |row| {
-            match row {
+        each_erase_row(
+            &self.seen,
+            EraseRowKey::first_kept(*account),
+            |row| match row {
                 EraseRow::Kept(of, kept) if of == *account => {
                     first = Some(first.map_or(kept.look_again, |time| time.min(kept.look_again)));
                     Ok::<Further, StoreError>(Further::Yes)
                 }
                 EraseRow::Kept(..) | EraseRow::Line(_) | EraseRow::Under(_) => Ok(Further::Enough),
-            }
-        })?;
+            },
+        )?;
         Ok(first)
     }
 
@@ -842,7 +840,6 @@ impl<R: RegistryRead> Store for RowsOf<'_, R> {
             Part::OfSpace(space, SpacePart::Files) => self.take_files(account, space, most),
             Part::OfSpace(space, SpacePart::Log) => self.take_list(account, space, most),
             Part::OfSpace(space, SpacePart::Rows) => self.take_space_rows(account, space, most),
-            Part::Last(LastPart::Sessions) => self.take_sessions(account, most),
             Part::Last(LastPart::TeamKeys) => {
                 self.take_team_rows(account, TeamRowKey::FIRST, |_| true, most)
             }

@@ -4,7 +4,7 @@
 //! |---|---|
 //! | at once | the key of the names, the links |
 //! | with its space | the keys of a space, its files, its member list |
-//! | when no space is left | sessions, keys of people and groups, groups, devices, members, the account |
+//! | when no space is left | keys of people and groups, groups, devices, members, the account |
 //!
 //! People, devices and their keys stay as long as one space stays, because a space under a legal hold must still be readable for those who
 //! could read it.
@@ -40,8 +40,6 @@ pub enum SpacePart {
 /// What goes when no space is left, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LastPart {
-    /// Every sign-in, and the note about each one that was taken back.
-    Sessions,
     /// The wraps of the keys of people and groups, the notes for new devices, the ways back.
     TeamKeys,
     /// Groups, who is in them, their rules.
@@ -99,13 +97,12 @@ impl SpacePart {
 
 impl LastPart {
     /// The first one.
-    pub const FIRST: LastPart = LastPart::Sessions;
+    pub const FIRST: LastPart = LastPart::TeamKeys;
 
     /// What comes behind it.
     #[must_use]
     pub const fn next(self) -> Option<LastPart> {
         match self {
-            LastPart::Sessions => Some(LastPart::TeamKeys),
             LastPart::TeamKeys => Some(LastPart::Groups),
             LastPart::Groups => Some(LastPart::Devices),
             LastPart::Devices => Some(LastPart::Members),
@@ -126,7 +123,6 @@ impl Part {
             Part::OfSpace(_, SpacePart::Keys | SpacePart::Rows) => &[Table::SpaceRow],
             Part::OfSpace(_, SpacePart::Files) => &[Table::SyncRow],
             Part::OfSpace(_, SpacePart::Log) => &[Table::LogEntry, Table::LogMark],
-            Part::Last(LastPart::Sessions) => &[Table::Family, Table::Revocation],
             Part::Last(LastPart::Groups) => &[Table::GroupMember, Table::GroupPolicy, Table::Group],
             Part::Last(LastPart::Devices) => &[Table::Device, Table::Revocation],
             Part::Last(LastPart::Members) => &[Table::Member, Table::Revocation],
@@ -147,8 +143,6 @@ pub enum Table {
     Member,
     /// Devices.
     Device,
-    /// Sign-ins.
-    Family,
     /// What was taken back.
     Revocation,
     /// Groups of people.
@@ -167,6 +161,8 @@ pub enum Table {
     TeamRow,
     /// Links and file requests.
     ShareRow,
+    /// Paid plans that wait for the first who shows their secret. A used one says which account has got it.
+    Invitation,
     /// Files, conversations, locks, holds.
     SyncRow,
 }
@@ -183,6 +179,9 @@ pub enum Leaves {
     NumbersOfLinks,
     /// No row about a space. The same kind of list keeps the number of each space.
     NumbersOfSpaces,
+    /// A row that goes by itself on the last day of its paper, whoever it is about. Until then a second try with the same secret hears that
+    /// it was used.
+    UntilItsDay,
 }
 
 impl Table {
@@ -192,7 +191,6 @@ impl Table {
         Table::AccountLog,
         Table::Member,
         Table::Device,
-        Table::Family,
         Table::Revocation,
         Table::Group,
         Table::GroupMember,
@@ -202,6 +200,7 @@ impl Table {
         Table::SpaceRow,
         Table::TeamRow,
         Table::ShareRow,
+        Table::Invitation,
         Table::SyncRow,
     ];
 
@@ -213,7 +212,6 @@ impl Table {
             Table::AccountLog => "reg_account_log",
             Table::Member => "reg_member",
             Table::Device => "reg_device",
-            Table::Family => "reg_family",
             Table::Revocation => "reg_revocation",
             Table::Group => "reg_group",
             Table::GroupMember => "reg_group_member",
@@ -223,6 +221,7 @@ impl Table {
             Table::SpaceRow => "reg_space_row",
             Table::TeamRow => "reg_team_row",
             Table::ShareRow => "reg_share_row",
+            Table::Invitation => "reg_invitation",
             Table::SyncRow => "reg_sync_row",
         }
     }
@@ -234,11 +233,11 @@ impl Table {
             Table::LogEntry | Table::LogMark => Leaves::TeamLog,
             Table::ShareRow => Leaves::NumbersOfLinks,
             Table::SpaceRow => Leaves::NumbersOfSpaces,
+            Table::Invitation => Leaves::UntilItsDay,
             Table::Account
             | Table::AccountLog
             | Table::Member
             | Table::Device
-            | Table::Family
             | Table::Revocation
             | Table::Group
             | Table::GroupMember
