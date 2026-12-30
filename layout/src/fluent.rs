@@ -691,6 +691,9 @@ impl FluentLocalizerHandle {
     /// `true` if `add_resource` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn add_resource(&self, locale: &str, source: &str) -> bool {
+        if let size::Size::Over(_) = size::size_of(source) {
+            return false;
+        }
         // Validate locale against the known languages list (if non-empty)
         let inner = self.inner();
         if !inner.known_languages.is_empty()
@@ -785,6 +788,7 @@ impl FluentLocalizerHandle {
         let mut files_loaded = 0;
         let mut files_failed = 0;
         let mut errors: Vec<FluentLoadError> = Vec::new();
+        let mut parts = 0;
 
         for i in 0..archive.len() {
             let entry = match archive.describe(i) {
@@ -831,6 +835,22 @@ impl FluentLocalizerHandle {
                     continue;
                 }
             };
+
+            let refused = match size::size_of(&content) {
+                size::Size::Over(over) => Some(over.to_string()),
+                size::Size::Parts(of_the_file) => {
+                    parts += of_the_file;
+                    (parts > size::MAX_PACK_PARTS)
+                        .then(|| "the files before it are too large".to_string())
+                }
+            };
+            if let Some(why) = refused {
+                files_failed += 1;
+                errors.push(FluentLoadError::Parse(AzString::from(format!(
+                    "Left out {name}: {why}"
+                ))));
+                continue;
+            }
 
             // Add resource
             if self.add_resource(&locale, &content) {
@@ -1241,6 +1261,9 @@ pub fn fluent_localizer_of(
     }
 }
 
+#[path = "fluent_size.rs"]
+mod size;
+
 // ============================================================================
 // Syntax Checking
 // ============================================================================
@@ -1256,6 +1279,11 @@ pub fn fluent_localizer_of(
 /// A new `FluentSyntaxCheckResult` instance initialized via `checkSyntax` (for example `FluentSyntaxCheckResult::checkSyntax(...)`).
 #[must_use]
 pub fn check_fluent_syntax(source: &str) -> FluentSyntaxCheckResult {
+    if let size::Size::Over(over) = size::size_of(source) {
+        return FluentSyntaxCheckResult::Errors(
+            vec![AzString::from(format!("1:1: {over}"))].into(),
+        );
+    }
     match parser::parse(source) {
         Ok(_) => FluentSyntaxCheckResult::Ok,
         Err((_resource, errors)) => {
@@ -2568,19 +2596,12 @@ mod autotest_generated {
 
     #[test]
     fn autotest_check_fluent_syntax_deep_placeable_nesting_does_not_overflow() {
-        // The recursive-descent parser has no depth guard, so nesting depth maps 1:1 to
-        // stack frames. Parse 1_000 nested placeables on a 32 MiB stack and require the
-        // verdict to match the shallow, obviously-valid form.
-        let shallow = check_fluent_syntax("m = {{{\"x\"}}}").is_ok();
-        let depth = 1_000;
+        // The recursive-descent parser has no depth guard, so the nesting is measured before it
+        // is asked (`fluent_size`): the verdict comes on the 2 MiB stack of a test.
+        assert!(check_fluent_syntax("m = {{{\"x\"}}}").is_ok());
+        let depth = 100_000;
         let src = format!("m = {}\"x\"{}", "{".repeat(depth), "}".repeat(depth));
-        let deep = std::thread::Builder::new()
-            .stack_size(32 * 1024 * 1024)
-            .spawn(move || check_fluent_syntax(&src).is_ok())
-            .expect("spawn")
-            .join()
-            .expect("parser must not crash on deeply nested placeables");
-        assert_eq!(deep, shallow, "nesting depth must not change validity");
+        assert!(!check_fluent_syntax(&src).is_ok());
     }
 
     // ------------------------------------------------------------------
