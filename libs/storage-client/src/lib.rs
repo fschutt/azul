@@ -61,6 +61,7 @@
 //! | `changes` | what changes in the spaces of this device, told by a server |
 //! | `visit` | the connection of somebody who opens a link |
 //! | `signs` | asks all day whether the servers are there; what a program shows about it |
+//! | `proof` | the signed entries behind "you have no right any more" |
 //! | `clock`, `group`, `never` | the time and other words that the metadata group has signed, and whether a space is really empty |
 //! | `question`, `rows` | when a person is asked before files go, and what a changed file does on this disk |
 //! | `heads`, `head`, `memory` | the newest state of a space, and what this device knows of it |
@@ -93,6 +94,7 @@ mod node;
 mod nodes;
 mod objects;
 mod pool;
+mod proof;
 mod question;
 mod repeat;
 mod restored;
@@ -125,7 +127,7 @@ pub use calls::{
 };
 pub use changes::{Changes, Differing, Places, Reads, Told};
 pub use client::{Client, NoStart};
-pub use clock::{ComputerClock, NoTime};
+pub use clock::{ComputerClock, NoTime, Now};
 pub use disk::Trouble;
 pub use fault::{Lost, NoLink, NotDone};
 pub use group::NoGroupKey;
