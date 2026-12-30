@@ -3900,10 +3900,10 @@ pub enum TestCmd {
         keep: bool,
     },
     /// Real storage servers and the real client, each in a process of its own: what the client was told is
-    /// there after a server was killed, and a wrong key gets nothing.
+    /// there after a server was killed, also with a second one before the repair, and a wrong key gets nothing.
     #[cfg(feature = "dev")]
     Native {
-        /// Only this test (it may be given more than once); without it all three.
+        /// Only this test (it may be given more than once); without it all of them.
         #[arg(long, value_enum)]
         only: Vec<testing::native_e2e::Which>,
         /// How often each test runs.
@@ -3912,6 +3912,9 @@ pub enum TestCmd {
         /// How often a server is killed in each round.
         #[arg(long, default_value_t = 50)]
         kills: u32,
+        /// How often in each round a second server is killed before the pieces are at home.
+        #[arg(long, default_value_t = 10)]
+        second_kills: u32,
         /// The number from which the plan of the kills is made. Each round takes the next one.
         #[arg(long, default_value_t = 1)]
         seed: u64,
@@ -6187,6 +6190,7 @@ async fn run(
                 only,
                 rounds,
                 kills,
+                second_kills,
                 seed,
                 folder,
             } => {
@@ -6194,6 +6198,7 @@ async fn run(
                     only,
                     rounds,
                     kills,
+                    second_kills,
                     seed,
                     folder,
                 };

@@ -150,6 +150,8 @@ pub enum Told {
     HeadIs { head: Option<Head> },
     /// The head has this number, and the storage cannot give its entry now.
     HeadUnread { number: u64 },
+    /// The storage did not say within the patience of the client what the head is.
+    HeadNotNow { why: Failure },
     /// The storage gave bytes for the entry with this number, and they are not the pack of that entry. `why` is the
     /// sentence of libs/content: another key, for example, or a byte that has changed.
     EntryDamaged { number: u64, why: String },
@@ -157,6 +159,12 @@ pub enum Told {
     Read { id: String },
     /// The storage says that there is no such pack.
     NotThere { id: String },
+    /// The storage did not give the pack within the patience of the client.
+    NotNow { id: String, why: Failure },
+    /// A question that only reads was answered with "it may have been done or not". That is an answer for a
+    /// write whose reply was lost. Nothing can have been done by a read, so an app would tell its user of
+    /// a danger that is not there.
+    ReadUnclear { why: String },
     /// It did not work, and the client tries the same again.
     TriesAgain { why: Failure },
     /// It did not work, and the client ends here.
@@ -169,6 +177,8 @@ pub struct Head {
     pub number: u64,
     /// The hash of the entry that it names, in hexadecimal digits.
     pub hash: String,
+    /// The name under which the storage has this entry.
+    pub object: String,
 }
 
 /// Why something was not done, as the client library says it.
@@ -191,6 +201,8 @@ pub enum FailureKind {
     Refused(String),
     /// A node says that a right of this device in the space has ended.
     NoRightAnyMore,
+    /// A node has answered that it cannot be done now, for example because too few servers are there.
+    NotNow,
     /// No node could be reached, or no answer came: it may work the next time.
     NoAnswer,
     /// The head has this number, and its entry cannot be read now.

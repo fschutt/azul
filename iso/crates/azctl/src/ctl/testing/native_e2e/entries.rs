@@ -127,6 +127,7 @@ impl Named {
         Head {
             number: self.0.number().get(),
             hash: hex::encode(self.0.hash().as_bytes()),
+            object: self.0.object(),
         }
     }
 }

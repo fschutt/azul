@@ -1,0 +1,109 @@
+//! The question whether all pieces are at home. An answer "yes" that comes too early would make the kills after
+//! it look like losses, or hide them.
+
+use super::*;
+
+const CHUNK: &str = "212be1fa000000000000000000000000";
+/// Two disks of each of three servers: 1 and 2, 4 and 5, 7 and 8.
+const HOMES: [DiskId; SHARDS] = [1, 4, 7, 2, 5, 8];
+
+fn held(pieces: &[(u8, DiskId)]) -> Held {
+    let mut held = Held::default();
+    for (piece, disk) in pieces {
+        held.add(CHUNK, 9, *piece, *disk);
+    }
+    held
+}
+
+fn asked(held: &Held) -> Stand {
+    let chunks = BTreeSet::from([CHUNK.to_string()]);
+    stand(held, &chunks, |_| Ok(HOMES)).unwrap()
+}
+
+/// The first server was away for the write and is back now. All six pieces are there, three on each of the two
+/// others, and the loss of one of them would leave three.
+#[test]
+fn six_pieces_on_two_servers_are_not_in_place() {
+    let doubled = [(0, 6), (1, 4), (2, 7), (3, 9), (4, 5), (5, 8)];
+    let held = held(&doubled);
+    assert_eq!(held.different(CHUNK), SHARDS);
+    let Stand::NotYet { pieces, example } = asked(&held) else {
+        panic!("the pieces of the first server lie on the two others");
+    };
+    assert_eq!(pieces, 2);
+    assert!(example.contains("[0, 3]"), "{example}");
+}
+
+#[test]
+fn a_chunk_is_in_place_when_every_piece_is_at_home() {
+    let mut pieces: Vec<(u8, DiskId)> = (0..).zip(HOMES).collect();
+    assert_eq!(asked(&held(&pieces)), Stand::InPlace { chunks: 1 });
+    // the copy at the substitute is dropped after the one at home is there, and does no harm until then
+    pieces.push((0, 6));
+    assert_eq!(asked(&held(&pieces)), Stand::InPlace { chunks: 1 });
+    pieces.remove(5);
+    assert!(matches!(
+        asked(&held(&pieces)),
+        Stand::NotYet { pieces: 1, .. }
+    ));
+}
+
+#[test]
+fn a_chunk_that_no_disk_has_is_not_in_place() {
+    assert!(matches!(
+        asked(&Held::default()),
+        Stand::NotYet { pieces: 6, .. }
+    ));
+}
+
+/// Two copies of one piece are one piece: three different ones cannot be read, however many copies there are.
+#[test]
+fn copies_of_the_same_piece_count_once() {
+    let held = held(&[(0, 1), (0, 6), (1, 4), (1, 9), (2, 7)]);
+    assert_eq!(held.different(CHUNK), 3);
+    assert!(too_few(held.different(CHUNK)));
+    assert!(!too_few(4));
+}
+
+#[test]
+fn a_piece_that_moved_is_seen_and_a_new_chunk_is_not_taken_for_one() {
+    let before = held(&[(0, 6), (1, 4), (2, 7)]);
+    let disks = BTreeSet::from([1, 4, 6, 7]);
+    let mut now = before.clone();
+    now.add("ff000000000000000000000000000000", 3, 0, 1);
+    assert_eq!(now.moved_since(&before, &disks), None);
+    // one more copy at home, and later the old one is gone
+    now.add(CHUNK, 9, 0, 1);
+    assert!(now.moved_since(&before, &disks).is_some());
+    let gone = held(&[(1, 4), (2, 7)]);
+    assert!(gone.moved_since(&before, &disks).is_some());
+    // the server with disk 6 is down: what lay there says nothing
+    assert_eq!(gone.moved_since(&before, &BTreeSet::from([4, 7])), None);
+}
+
+/// A node that could read no piece has not asked its metadata. That is no proof that nothing names the chunk.
+#[test]
+fn only_metadata_that_was_asked_can_say_that_there_is_no_name() {
+    let check = |state, catalog_ok| ChunkCheck {
+        pg: 9,
+        chunk: CHUNK.to_string(),
+        shards: vec![azlin_proto::pghealth::ShardSeen {
+            pos: 0,
+            disk: Some(1),
+            state,
+        }],
+        parity_ok: None,
+        chunk_hash_ok: None,
+        catalog_ok,
+        receipts_ok: None,
+        fixed: Vec::new(),
+    };
+    assert_eq!(Name::of(&check(ShardState::Ok, None)), Name::None);
+    assert_eq!(
+        Name::of(&check(ShardState::Unreachable, None)),
+        Name::NotKnown
+    );
+    for named in [true, false] {
+        assert_eq!(Name::of(&check(ShardState::Ok, Some(named))), Name::Leads);
+    }
+}
