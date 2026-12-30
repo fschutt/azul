@@ -1,0 +1,10 @@
+[package]
+name = "azlin-build-marker"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = "Marks a build whose cargo features weaken a check, so that nobody signs or ships it. No dependencies."
+publish = false
+
+[dependencies]

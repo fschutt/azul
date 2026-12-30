@@ -1046,6 +1046,7 @@ version = "0.2.1"
 dependencies = [
  "aegis",
  "azlin-agent-kit",
+ "azlin-build-marker",
  "azlin-compress",
  "azlin-contract",
  "azlin-credits",
@@ -1105,6 +1106,7 @@ dependencies = [
  "azlin-agent-kit",
  "azlin-azrun",
  "azlin-beneath",
+ "azlin-build-marker",
  "azlin-contain",
  "azlin-crypto",
  "azlin-drive-cli",
@@ -1206,10 +1208,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-build-marker"
+version = "0.1.0"
+
+[[package]]
 name = "azlin-builder"
 version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
+ "azlin-build-marker",
  "azlin-fonts-calmet",
  "azul-dll",
  "ctor",
@@ -1528,6 +1535,7 @@ dependencies = [
 name = "azlin-dav-core"
 version = "0.1.0"
 dependencies = [
+ "azlin-build-marker",
  "azlin-calendar-core",
  "azlin-contacts-core",
  "azlin-crypto",
@@ -1632,6 +1640,7 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "azlin-appkit-config",
+ "azlin-build-marker",
  "azlin-cloud-kit",
  "azlin-crypto",
  "azlin-deliver",
@@ -2285,6 +2294,7 @@ dependencies = [
 name = "azlin-pay"
 version = "0.1.0"
 dependencies = [
+ "azlin-build-marker",
  "azlin-contract",
  "serde_json",
 ]
@@ -2721,6 +2731,7 @@ version = "0.1.0"
 dependencies = [
  "aegis",
  "azlin-beneath",
+ "azlin-build-marker",
  "azlin-compress",
  "azlin-contract",
  "azlin-crypto",

@@ -15,6 +15,8 @@ description = """
 publish = false
 
 [dependencies]
+# The mark of a build whose features weaken a check. Only such a feature brings it.
+azlin-build-marker = { path = "../build-marker", optional = true }
 # No new crates in the tree: sha2 0.10 and hmac 0.12 already come in through
 # azul-layout, ed25519-dalek, zip and pbkdf2,
 # roxmltree 0.21 through azul-layout's `xml` feature, serde / serde_json
@@ -152,11 +154,11 @@ default = []
 # `cargo test -p azlin-storage --lib --features release-gate -- release_`. In no workflow's test line.
 release-gate = []
 # `testing::TempDir` for the apps' tests (a dev-dependency turns it on).
-testing = []
+testing = ["dep:azlin-build-marker"]
 # A TEST build (the E2E builds): a drive's own options may name the token endpoint its refresh token
 # is sent to (`oauth::TOKEN_URL`), as a fake provider on this computer needs. A shipped build
 # refreshes at the provider's own endpoint, whatever `drives.json` says.
-test-hooks = []
+test-hooks = ["dep:azlin-build-marker"]
 # Data sources through Apache OpenDAL (OpendalDrive; the catalog's OpenDAL entries).
 opendal = ["dep:opendal", "dep:http", "dep:futures", "dep:tokio"]
 # Databases browsed as files (DatabaseDrive; the catalog's database entries).
