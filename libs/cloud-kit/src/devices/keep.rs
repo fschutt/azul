@@ -4,9 +4,8 @@
 //! and a server that somebody has broken into could give him the next files. So the next computer of a manager that is awake makes a new key,
 //! and everybody who is in the space gets it.
 //!
-//! A program calls this before it writes, and once in each round of its work. When there is something to do for other people as well, and it
-//! was another computer that took somebody out, a program in the background first waits for `azlin_client::new_keys::wait_first`. Otherwise
-//! all computers of a company would make the same key at the same moment.
+//! A program that has the account open for longer calls [`ThisDevice::key_round`](super::ThisDevice::key_round), which does all of it. The two
+//! functions here are for a program that does one thing and ends, before it writes.
 //!
 //! | step | when |
 //! |---|---|
@@ -27,7 +26,7 @@ use azlin_client::{
 use azlin_seams::{DeviceId, MemberId, OsEntropy, SpaceId, Stamp};
 use azlin_space_log::UpTo;
 use azlin_teamlog::{MemberKeyNow, TeamState};
-use azul_storage::runtime::block_on;
+use azul_storage::{runtime::block_on, DriveError};
 
 use super::{
     change::{may_be_there, Sends, TRIES},
@@ -145,10 +144,26 @@ impl ThisDevice {
     ///
     /// The lists cannot be read, or the storage does not answer. That this person cannot make the key is no error, see [`SpaceKeyNow`].
     pub fn keep_keys_of(&self, space: SpaceId, drive: &SpaceDrive) -> Result<SpaceKeyNow, Fault> {
-        or_no_time(self.keeps_space(space, drive), SpaceKeyNow::NoSignedTime)
+        self.keeps_space(space, &|| drive.read_up_to())
     }
 
-    fn keeps_space(&self, space: SpaceId, drive: &SpaceDrive) -> Result<SpaceKeyNow, Fault> {
+    /// The same. `read_up_to` is called only when a new key is due, so a round over many spaces opens the drives of a few.
+    pub(super) fn keeps_space(
+        &self,
+        space: SpaceId,
+        read_up_to: &dyn Fn() -> Result<UpTo, DriveError>,
+    ) -> Result<SpaceKeyNow, Fault> {
+        or_no_time(
+            self.keeps_space_in_time(space, read_up_to),
+            SpaceKeyNow::NoSignedTime,
+        )
+    }
+
+    fn keeps_space_in_time(
+        &self,
+        space: SpaceId,
+        read_up_to: &dyn Fn() -> Result<UpTo, DriveError>,
+    ) -> Result<SpaceKeyNow, Fault> {
         let mut ent = OsEntropy;
         let mut how = HowNew::Now;
         let mut refused_for = None;
@@ -165,7 +180,7 @@ impl ThisDevice {
             let is_due = !lists.space_key_due().map_err(Fault::NoNewKey)?.is_empty();
             // Only a new key names a place, so without one nobody looks at the head of the space for it.
             let files = if is_due {
-                drive.read_up_to().map_err(Fault::Drive)?
+                read_up_to().map_err(Fault::Drive)?
             } else {
                 UpTo::Nothing
             };
