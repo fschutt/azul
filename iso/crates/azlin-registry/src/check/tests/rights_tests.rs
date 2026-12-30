@@ -22,8 +22,8 @@ use crate::check::{About, Asker, Known, May, Places, Reach, Yes};
 use crate::cluster_rows::{RevokedKeys, TakenMap};
 use crate::erase_rows::EraseRow;
 use crate::rows::{
-    AccountState, AppFacts, AppScopes, DeviceRow, DeviceState, InvitationRow, LastGiven,
-    LostCredential, MemberRow, MemberState,
+    AccountDoor, AccountState, AppFacts, AppScopes, DeviceRow, DeviceState, InvitationRow,
+    LastGiven, LostCredential, MemberRow, MemberState,
 };
 use crate::store::{Change, MemRegistry, RegistryRead};
 use crate::testkit::{CountingRead, FaultyRead};
@@ -720,6 +720,77 @@ fn an_account_that_is_erased_is_closed_for_everybody() {
         let heard = bed.may_as(Asker::Stranger, Right::Joining, about.clone());
         assert_eq!(heard, May::Never, "{about:?}");
     }
+}
+
+/// Somebody has stolen Anna's laptop. She has no paper at hand and writes to us, and the operator closes the
+/// account. From then on the laptop hears that its credential is over, and so does everybody else of the
+/// account. When Anna has found her paper, she comes back with it.
+#[test]
+fn a_closed_account_gives_the_thief_nothing_more() {
+    let mut bed = Bed::new();
+    bed.invites(EMIL);
+    let row = an_app(&bed);
+    bed.fx.reg.seed(&[Change::PutMember(row)]);
+    bed.grant(PHOTOS, person(DORA), GrantRole::Viewer);
+    let of_the_account = [
+        bed.known(ANNA),
+        bed.known(BOB),
+        app(&bed, PHOTOS, AppPerms::READ),
+        by_her_grants(&bed),
+    ];
+    let mut paper = bed.known(ANNA);
+    paper.who.device = None;
+    paper.reach = Reach::Only(Scopes::new(vec![Scope::Recovering]).expect("one scope"));
+    let photos = || About::Space(PHOTOS);
+    let all_read = |bed: &Bed| {
+        let reads = |known: &Known| is_yes(&bed.with(known.clone(), Right::Read, photos()));
+        of_the_account.iter().all(reads)
+    };
+    let joins = |bed: &Bed| {
+        let invited = About::Invitation {
+            account: account(),
+            member: member(EMIL),
+        };
+        bed.may_as(Asker::Stranger, Right::Joining, invited)
+    };
+    assert!(all_read(&bed));
+    assert!(is_yes(&joins(&bed)));
+
+    bed.the_operator_makes_it(AccountDoor::Closed);
+    for right in [
+        Right::Own,
+        Right::Member,
+        Right::Read,
+        Right::Open,
+        Right::Change,
+        Right::Append,
+        Right::Manage,
+        Right::Signed,
+        Right::OwnUpload,
+        Right::Recovering,
+    ] {
+        for about in [About::Account, photos()] {
+            for known in &of_the_account {
+                let heard = bed.with(known.clone(), right, about.clone());
+                assert_eq!(heard, May::Expired, "{right:?}, {about:?}");
+            }
+        }
+    }
+    // the paper still does what a paper does, and nothing else
+    let back = bed.with(paper.clone(), Right::Recovering, About::Account);
+    assert!(is_yes(&back), "{back:?}");
+    assert_eq!(bed.with(paper, Right::Read, photos()), May::Smaller);
+    // The guest has an account of his own. That one goes on, and the photos are gone for him.
+    assert_eq!(bed.hears(GUEST, Right::Read, photos()), May::Never);
+    assert!(is_yes(&bed.hears(GUEST, Right::Own, About::Account)));
+    // nobody comes in with an invitation that the thief has written
+    assert_eq!(joins(&bed), May::Never);
+
+    bed.the_operator_makes_it(AccountDoor::Open);
+    assert!(
+        all_read(&bed) && is_yes(&joins(&bed)),
+        "nothing was taken away"
+    );
 }
 
 #[test]

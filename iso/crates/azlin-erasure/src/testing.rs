@@ -57,7 +57,7 @@ pub(crate) fn order_of(seq: u64, asked_at: LeaderTime) -> Waiting {
         helpers: Vec::new(),
         asked_at,
         counts_from: asked_at.checked_add(Span::days(14)).unwrap(),
-        sealed: None,
+        names: None,
     }
 }
 

@@ -751,7 +751,8 @@ mod tests {
             }
         }
         let mut census = cut_off();
-        census.silent = vec![("sdq".to_string(), "azlin-data3".to_string())];
+        let label = super::super::census::Xfs::labelled("azlin-data3");
+        census.silent = vec![("sdq".to_string(), label)];
         let host = Looks(census, RefCell::new(Vec::new()));
         let formats = Formats::default();
         let disk = DiskName::parse("sdn").expect("a whole disk's name");

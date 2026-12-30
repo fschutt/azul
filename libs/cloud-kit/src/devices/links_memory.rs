@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use azlin_client::{Beside, Found, LinkPage, Lost, NotDone};
+use azlin_client::{Beside, Found, LinkPage, Lost, NotDone, TooFewReceipts};
 use azlin_content::{
     pack::{SealKey, SealedPack},
     PackId,
@@ -35,7 +35,7 @@ use azul_storage::DriveError;
 
 use super::{
     fault::Fault,
-    links::{LinkStorage, SpaceLinks},
+    links::{LinkFault, LinkStorage, SpaceLinks},
 };
 use crate::space::Keys;
 
@@ -65,6 +65,8 @@ pub(super) struct Inside {
     pub(super) updated: VecDeque<Result<LinkUpdated, Fault>>,
     pub(super) revokes: Vec<usize>,
     pub(super) due: Option<RekeyReason>,
+    /// Most of the servers are away.
+    pub(super) few_servers: bool,
 }
 
 impl Inside {
@@ -110,9 +112,13 @@ fn row(ask: &LinkCreate, parts: &LinkParts) -> Link {
 }
 
 impl LinkStorage for LinksInMemory {
-    fn store(&self, space: SpaceId, list: SealedPack) -> Result<(), Fault> {
+    fn store(&self, space: SpaceId, list: SealedPack) -> Result<(), LinkFault> {
         assert_eq!(space, SPACE);
-        self.inside().lists.insert(list.id(), list.into_bytes());
+        let mut inside = self.inside();
+        inside.lists.insert(list.id(), list.into_bytes());
+        if inside.few_servers {
+            return Err(LinkFault::TooFewServers(TooFewReceipts));
+        }
         Ok(())
     }
 

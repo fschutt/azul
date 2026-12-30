@@ -70,7 +70,7 @@ impl Database {
             .to_text();
         let name: String = key.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
         self.turso.exec(&format!(
-            "insert into key_ends(key, text, made_at) values('{name}', '{text}', 0)"
+            "insert into key_ends(key, text, made_at) values('{name}', '{text}', 0) on conflict (key) do update set text = excluded.text"
         ));
     }
 }
@@ -208,6 +208,22 @@ async fn a_payments_key_ends_in_the_registry() {
         let from = windows().await.unwrap()[0].revoked_from;
         assert_eq!(from, Some(LeaderTime::from_secs(T0 - 1_000)));
         assert_eq!(leader.entries(), before + 1);
+    }
+}
+
+/// The operator finds out that the key was stolen earlier than he thought. AzCtl puts the new word into the row that is there. RED when a look goes
+/// on behind the last row that it has read.
+#[tokio::test]
+async fn a_new_word_in_an_old_row_is_read() {
+    let (leader, database) = (leader().await, Database::new());
+    let windows = || look(&leader.sm, |view| Ok(view.anchors()?.payments));
+    let key = windows().await.unwrap()[0].id();
+    let mut operator = Operator::default();
+    for from in [T0 - 1_000, T0 - 200_000] {
+        database.end(Role::Payments, key, from, &map_key(0));
+        assert_eq!(operator.look(&leader, &database).await, QUIET);
+        let ended = windows().await.unwrap()[0].revoked_from;
+        assert_eq!(ended, Some(LeaderTime::from_secs(from)));
     }
 }
 

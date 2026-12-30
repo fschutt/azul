@@ -73,18 +73,15 @@ fn rubbish_in_the_place_of_a_key_is_called_damaged_and_makes_room() {
     let named = good.newest().unwrap().key_id();
     let sealed = rubbish(&Said::Plans(named), &anna.person[0], &mallory);
     // It lies there alone: a place has one envelope.
-    let place = |wrap: &WrappedKey| (wrap.of, wrap.kind, wrap.epoch, wrap.recipient);
-    anna.wraps.retain(|wrap| place(wrap) != place(&sealed));
+    let at = sealed.at();
+    anna.wraps.retain(|wrap| wrap.at() != at);
     anna.wraps.push(sealed);
 
     let keys = anna.opens_all(now);
     assert!(keys.newest().is_err());
     let recipient = key_of(&anna.person[0]);
     let damaged = Damaged {
-        of: KeyOf::Space { space: PLANS },
-        epoch: Epoch::FIRST,
-        kind: WrapKind::SpaceKey,
-        recipient,
+        at,
         by: mallory.id(),
     };
     assert_eq!(keys.damaged(), [damaged]);

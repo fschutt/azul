@@ -9,8 +9,8 @@ use azlin_regbase::{
 use azlin_seams::{AccountId, ChainSeq, DeviceId, Hash48, MemberId, RestoreEpoch, Stamp};
 use azlin_spaces::PersonSays;
 use azlin_teamlog::{
-    apply_stored, read_entry, replay, settle, EntryCodec, NotAnEntry, Op, RawEntry, SentEntry,
-    TeamState, TrustedKeys,
+    apply_stored, read_entry, replay, settle, EntryCodec, NotAnEntry, Op, PasskeyParty, RawEntry,
+    SentEntry, TeamState, TrustedKeys,
 };
 use azlin_wire::{
     values::Setting,
@@ -76,6 +76,11 @@ impl TeamLog {
     /// `now`, or the time up to which this log is known when that is earlier.
     pub(super) fn known_until(&self, now: Stamp) -> Stamp {
         self.signed.map_or(now, |signed| signed.min(now))
+    }
+
+    /// For which programs our passkeys are made. `None`: this program checks none.
+    pub(crate) fn passkeys(&self) -> Option<&PasskeyParty> {
+        self.trusted.party()
     }
 
     /// The last entry that was read. `None`: nothing was.
@@ -236,7 +241,7 @@ impl TeamLog {
             return PersonSays::HasNone;
         }
         // Without the name for which our passkeys are made nobody can check one.
-        let Some(party) = self.trusted.party() else {
+        let Some(party) = self.passkeys() else {
             return PersonSays::NotKnown;
         };
         let said_yes = answers.iter().any(|answer| {

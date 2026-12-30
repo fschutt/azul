@@ -17,6 +17,8 @@ use azlin_registry::account::{
     KeyRevocationFacts, KeyRevocationVerifier, OperatorAction, OperatorError, OperatorFacts,
     OperatorVerifier, RevokedKind,
 };
+use azlin_registry::share_rows::LinkBlock;
+use azlin_registry::AccountDoor;
 
 /// The check of both. It keeps no answer: the next entry can come after a change of the map keys.
 pub struct SignedByTheOperator;
@@ -86,8 +88,18 @@ const fn action(does: Does) -> OperatorAction {
         Does::Unlock => OperatorAction::Unlock,
         Does::Ban { until } => OperatorAction::Ban { until },
         Does::Unban => OperatorAction::Unban,
+        Does::Close => OperatorAction::Door(AccountDoor::Closed),
+        Does::Reopen => OperatorAction::Door(AccountDoor::Open),
         Does::LinksOff => OperatorAction::LinksDisabled(true),
         Does::LinksOn => OperatorAction::LinksDisabled(false),
+        Does::BlockLink { link } => OperatorAction::Link {
+            link,
+            is: LinkBlock::Blocked,
+        },
+        Does::UnblockLink { link } => OperatorAction::Link {
+            link,
+            is: LinkBlock::NotBlocked,
+        },
         Does::Archive => OperatorAction::ArchiveMark,
         Does::Unarchive => OperatorAction::ArchiveRelease,
         Does::EraseAgain { day } => OperatorAction::EraseAgain { day },

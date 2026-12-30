@@ -18,6 +18,7 @@ use azul_pay_methods::Amount;
 use serde::Serialize;
 use serde_json::json;
 
+use super::case::Said;
 use super::config;
 use super::control::Ctl;
 use super::out::{self, Action};
@@ -1393,10 +1394,9 @@ pub(crate) fn secrets_of(
     })
 }
 
-/// What a refund ends: the order, its months on a drive ([`super::case`]).
+/// What a refund ends: the order, and its months where the customer has them ([`super::case`]).
 pub(crate) struct Ends {
-    /// The drive its months are on; none when nobody can say.
-    pub drive: Option<String>,
+    pub at: super::case::Held,
     pub fill: azlin_proto::fill::Fill,
     pub settled: azlin_token::ending::Settled,
     /// What of the order's money was still here when the plan was made.
@@ -1435,17 +1435,15 @@ async fn taken_by_the_bank(ctl: &Ctl, checkout: &str) -> anyhow::Result<bool> {
 
 /// Refuses a refund of `cents` of the order's money that is not here any more. `own`: what this refund itself has on record
 /// as asked for, where it is asked again.
-async fn still_here(
-    ctl: &Ctl,
-    ask: &Ask<'_>,
-    currency: &str,
-    own: i64,
-) -> anyhow::Result<()> {
+async fn still_here(ctl: &Ctl, ask: &Ask<'_>, currency: &str, own: i64) -> anyhow::Result<()> {
     let left = money_left(ctl, ask.checkout).await? + own;
     if ask.cents <= left {
         return Ok(());
     }
-    Err(out::err(out::REFUSED, went_back(ask.checkout, ask.event, currency, left)))
+    Err(out::err(
+        out::REFUSED,
+        went_back(ask.checkout, ask.event, currency, left),
+    ))
 }
 
 fn went_back(checkout: &str, event: i64, currency: &str, left: i64) -> String {
@@ -1468,7 +1466,7 @@ pub(crate) async fn end_as_shown(
     asked: Option<i64>,
     sent: impl Fn(i64) -> i64,
 ) -> anyhow::Result<()> {
-    let settled = super::case::end(ctl, checkout, ends.drive.as_deref(), &ends.fill, asked).await?;
+    let settled = super::case::end(ctl, checkout, &ends.at, &ends.fill, asked).await?;
     if money_left(ctl, checkout).await? != ends.left {
         return Err(out::err(out::REFUSED, format!(
             "order {checkout} is ended, and money of it was booked since the plan was shown: no money was asked for. Run it again: it shows what is due now"
@@ -1487,38 +1485,38 @@ pub(crate) async fn end_as_shown(
 
 /// Whether a refund ends the order `checkout`, and how. It does when it takes back what the order was paid for: without
 /// an amount, or with one that reaches all of `paid` cents. An order that runs and gave a month or a drive has to end
-/// somewhere, so `account` is asked for. `None`: a part goes back and the order runs on, or it does not run any more.
+/// somewhere, so the operator has to have `said` where. `None`: a part goes back and the order runs on, or it does not run any more.
 pub(crate) async fn ends(
     ctl: &Ctl,
     checkout: &str,
     whole: bool,
-    account: Option<&str>,
+    said: Said<'_>,
 ) -> anyhow::Result<Option<Ends>> {
     let Some(order) = azlin_token::ending::order(super::case::books(ctl), checkout).await? else {
         return Ok(None);
     };
     let ended = azlin_token::ending::is_ended(&ctl.client, checkout).await?;
-    if !ended && (order.status != "approved" || (account.is_none() && !whole)) {
+    if !ended && (order.status != "approved" || (said == Said::Nothing && !whole)) {
         return Ok(None);
     }
     let gave = order.issued > 0 || order.with_drive;
-    let account = match account {
-        Some(account) => account,
+    let said = match said {
+        Said::Nobody | Said::Key(_) | Said::Months(_) => said,
         // it is over, or it gave nothing that could be anywhere
-        None if ended || !gave => super::case::NOBODY,
-        None => {
+        Said::Nothing if ended || !gave => Said::Nobody,
+        Said::Nothing => {
             return Err(out::err(out::REFUSED, format!(
-                "order {checkout} runs and gave {} month(s){}: say where they end, or they stay with whoever has them. `--account <the customer's account key>`, or `--account none` when nobody can say: then they count as used. `azctl payments case <account key> --order {checkout}` shows both",
+                "order {checkout} runs and gave {} month(s){}: say where they end, or they stay with whoever has them. `--month <number>` for each month that the customer's app has the number of, `--account <the customer's account key>` for a drive on the old servers, or `--account none` when nobody can say: then they count as used. `azctl payments case --month <number> --order {checkout}` shows what goes back",
                 order.issued,
                 if order.with_drive { " and a drive with a free month" } else { "" },
             )))
         }
     };
-    let drive = super::case::named(ctl, account).await?;
-    let (fill, settled) = super::case::plan(ctl, checkout, drive.as_deref()).await?;
+    let at = super::case::named(ctl, said).await?;
+    let (fill, settled) = super::case::plan(ctl, checkout, &at).await?;
     Ok(Some(Ends {
         left: order.paid - order.back,
-        drive,
+        at,
         fill,
         settled,
     }))
@@ -1537,7 +1535,7 @@ pub async fn refund(
     id: i64,
     payment: Option<&str>,
     amount: Option<&str>,
-    account: Option<&str>,
+    said: Said<'_>,
     retry: bool,
     yes: bool,
     dry_run: bool,
@@ -1583,7 +1581,7 @@ pub async fn refund(
     let ends = if late || asked.is_some_and(|c| c <= 0 || c > paid) {
         None
     } else {
-        ends(ctl, &checkout, asked.is_none_or(|c| c >= paid), account).await?
+        ends(ctl, &checkout, asked.is_none_or(|c| c >= paid), said).await?
     };
     // a chargeback or an earlier refund may have taken the money back already; a retry asks what is noted as asked for
     let left = if retry {
@@ -1694,7 +1692,7 @@ pub async fn refund(
     }
     a.steps.push(format!("{provider}'s webhook books it: a refund event on {checkout} and its reversal in the journal"));
     if let Some(e) = &ends {
-        let first = super::case::steps(&checkout, e.drive.as_deref(), &e.settled);
+        let first = super::case::steps(&checkout, &e.at, &e.settled);
         a.steps.splice(0..0, first);
         a.warnings
             .extend(e.more_than_due(asked.filter(|_| !retry), &currency));

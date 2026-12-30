@@ -3,7 +3,9 @@
 
 use azlin_cluster_map::keys::MapTrust;
 use azlin_contract::ReadOnlyWhy;
+use azlin_links::PublicLinkId;
 use azlin_regbase::{AccountId, AccountKind};
+use azlin_wire::verbs::{Audience, LinkKind};
 
 use super::support::{
     account_id, at, ctx_at, day, done, holds_of, op_facts, paid_row, signed, with_map_keys, World,
@@ -13,7 +15,13 @@ use crate::account::{
     OperatorRowCmd, MAX_BAN_GRACE,
 };
 use crate::digest::registry_digest;
-use crate::rows::{AccountState, Holds, LogAction, LogActor};
+use crate::rows::{AccountDoor, AccountState, Holds, LogAction, LogActor};
+use crate::said::Said;
+use crate::share_rows::example::{self, link_id};
+use crate::share_rows::{
+    block_of, each_share_row, BlockRow, LinkBlock, LinkNow, Replaced, ShareFact, ShareRowOf,
+};
+use crate::space_rows::Further;
 use crate::store::{Change, Overlay};
 
 /// A world with one account paid until day 100 (writable).
@@ -569,6 +577,212 @@ fn s9d_14_links_disabled() {
     );
 }
 
+/// A thief has Emil's laptop. The operator closes the account, and opens it again when Emil is back. His plan, his files and his ban stay as they
+/// were, so the account is afterwards what it was before.
+#[test]
+fn an_account_is_closed_and_opened_again_and_keeps_all_it_has() {
+    let account = account_id(1);
+    let row = paid_row(account, AccountKind::Personal, day(100));
+    let mut world = World::with_account(&row);
+    let close = OperatorAction::Door(AccountDoor::Closed);
+    let done = world.op_applied("close", op_facts(account, close, 1), at(1, 0));
+    assert!(done.events.is_empty() && done.effects.is_empty());
+    let mut expected = row.clone();
+    expected.door = AccountDoor::Closed;
+    expected.operator_seq = 1;
+    assert_eq!(world.account(&account), expected);
+
+    let again = world.op("close again", op_facts(account, close, 2), at(2, 0));
+    assert!(
+        matches!(again, AccountOutcome::Done(reply) if reply.write == AccountWrite::Unchanged),
+        "{again:?}"
+    );
+
+    let reopen = OperatorAction::Door(AccountDoor::Open);
+    world.op("reopen", op_facts(account, reopen, 3), at(3, 0));
+    let mut expected = row;
+    expected.operator_seq = 3;
+    assert_eq!(world.account(&account), expected);
+    assert_eq!(
+        world.lines(&account),
+        [
+            (LogAction::OperatorHold, "closed".to_string()),
+            (LogAction::OperatorHold, "reopened".to_string())
+        ]
+    );
+}
+
+/// Whoever closed the account keeps the signed order of last year that opened it.
+#[test]
+fn an_old_order_opens_no_closed_account() {
+    let account = account_id(1);
+    let mut world = world_with(account);
+    let orders = [
+        ("close", AccountDoor::Closed),
+        ("reopen", AccountDoor::Open),
+        ("close for good", AccountDoor::Closed),
+    ];
+    for (number, (tag, door)) in (1..).zip(orders) {
+        let order = op_facts(account, OperatorAction::Door(door), number);
+        world.op(tag, order, at(number, 0));
+    }
+    let again = world.op_signed(signed("reopen"), at(300, 0));
+    assert_eq!(again.reply, AccountOutcome::Stale { current: 3 });
+    assert_eq!(world.account(&account).door, AccountDoor::Closed);
+}
+
+/// A payment, the end of a paid time and the end of a ban change the state of an account. None of them opens it.
+#[test]
+fn a_payment_opens_no_closed_account() {
+    let account = account_id(1);
+    let mut world = world_with(account);
+    let close = OperatorAction::Door(AccountDoor::Closed);
+    world.op("close", op_facts(account, close, 1), at(1, 0));
+    world.sweep(at(300, 0), 20);
+    assert_eq!(world.account(&account).state, AccountState::Locked);
+    let mut paid = super::support::facts(account, 1);
+    paid.period_until = Some(day(900));
+    world.put("v1", paid, at(301, 0));
+    let row = world.account(&account);
+    assert_eq!(row.state, AccountState::Writable);
+    assert_eq!(row.door, AccountDoor::Closed);
+}
+
+fn block(n: u8) -> OperatorAction {
+    OperatorAction::Link {
+        link: link_id(n),
+        is: LinkBlock::Blocked,
+    }
+}
+
+fn unblock(n: u8) -> OperatorAction {
+    OperatorAction::Link {
+        link: link_id(n),
+        is: LinkBlock::NotBlocked,
+    }
+}
+
+/// The row of the link `n`.
+fn link(n: u8) -> LinkNow {
+    let options = example::none_set(Audience::Anyone);
+    let mut now = example::link(options, LinkKind::File, example::parts(Vec::new()));
+    let mut what = now.what.header().clone();
+    what.link = link_id(n);
+    now.what = Said::new(what).unwrap();
+    now
+}
+
+fn seed(world: &mut World, account: AccountId, fact: ShareFact) {
+    let row = Change::PutShareRow(ShareRowOf { account, fact });
+    world.reg.seed(&[row]);
+}
+
+fn is(world: &World, account: AccountId, link: PublicLinkId) -> LinkBlock {
+    block_of(&world.reg, &account, &link).unwrap()
+}
+
+/// Every row of the links of an account, but for the ones of the operator.
+fn rows_of_the_maker(world: &World, account: AccountId) -> Vec<ShareFact> {
+    let mut rows = Vec::new();
+    each_share_row(&world.reg, &account, std::ops::Bound::Unbounded, |row| {
+        match row.fact {
+            ShareFact::Block(_) => {}
+            other => rows.push(other),
+        }
+        Ok::<_, crate::error::StoreError>(Further::Yes)
+    })
+    .unwrap();
+    rows
+}
+
+/// Somebody reports one of two links. The order writes a row beside that one, and takes it back later. The rows that the maker writes stay as
+/// they are, so nobody loses the count of the downloads.
+#[test]
+fn a_block_writes_beside_its_link_and_into_no_other_row() {
+    let account = account_id(1);
+    let mut world = world_with(account);
+    for n in [7, 8] {
+        seed(&mut world, account, ShareFact::Link(link(n)));
+    }
+    let before = rows_of_the_maker(&world, account);
+    let row = world.account(&account);
+
+    let done = world.op_applied("block", op_facts(account, block(8), 1), at(1, 0));
+    let mut expected = row.clone();
+    expected.operator_seq = 1;
+    let beside = ShareFact::Block(BlockRow {
+        link: link_id(8),
+        is: LinkBlock::Blocked,
+        at: at(1, 0),
+    });
+    assert_eq!(
+        done.changes[..2],
+        [
+            Change::PutAccount(expected),
+            Change::PutShareRow(ShareRowOf {
+                account,
+                fact: beside
+            }),
+        ]
+    );
+    assert_eq!(is(&world, account, link_id(8)), LinkBlock::Blocked);
+    assert_eq!(is(&world, account, link_id(7)), LinkBlock::NotBlocked);
+
+    let again = world.op("block again", op_facts(account, block(8), 2), at(2, 0));
+    assert!(
+        matches!(again, AccountOutcome::Done(reply) if reply.write == AccountWrite::Unchanged),
+        "{again:?}"
+    );
+    world.op("unblock", op_facts(account, unblock(8), 3), at(3, 0));
+    assert_eq!(is(&world, account, link_id(8)), LinkBlock::NotBlocked);
+    assert_eq!(rows_of_the_maker(&world, account), before);
+    assert_eq!(
+        world.lines(&account),
+        [
+            (LogAction::OperatorHold, "link_blocked".to_string()),
+            (LogAction::OperatorHold, "link_unblocked".to_string())
+        ]
+    );
+}
+
+/// The operator mistypes the account, or the link. RED when an order about Anna's account shuts a link of Bob.
+#[test]
+fn a_block_finds_only_a_link_of_the_account_that_it_names() {
+    let (anna, bob) = (account_id(1), account_id(2));
+    let mut world = world_with(anna);
+    let bobs = paid_row(bob, AccountKind::Personal, day(100));
+    world.reg.seed(&[Change::PutAccount(bobs)]);
+    seed(&mut world, bob, ShareFact::Link(link(8)));
+    for (number, action) in (1..).zip([block(8), block(9), unblock(9)]) {
+        let tag = format!("order {number}");
+        let refused = world.op(&tag, op_facts(anna, action, number), at(1, 0));
+        assert_eq!(refused, refusal(AccountRefusal::NoSuchLink));
+    }
+    assert_eq!(is(&world, bob, link_id(8)), LinkBlock::NotBlocked);
+}
+
+/// Somebody reports a poster. Before the operator reads it, its maker has given the link a new key twice, and each time it has got another
+/// address.
+#[test]
+fn a_block_goes_to_the_address_that_the_link_has_by_now() {
+    let account = account_id(1);
+    let mut world = world_with(account);
+    for (old, new) in [(6, 7), (7, 8)] {
+        let replaced = Replaced {
+            link: link_id(old),
+            to: link_id(new),
+            at: at(0, 1),
+        };
+        seed(&mut world, account, ShareFact::Replaced(replaced));
+    }
+    seed(&mut world, account, ShareFact::Link(link(8)));
+    world.op("block", op_facts(account, block(6), 1), at(1, 0));
+    assert_eq!(is(&world, account, link_id(8)), LinkBlock::Blocked);
+    // the operator takes it back with the address that he has in his mail
+    world.op("unblock", op_facts(account, unblock(7), 2), at(2, 0));
+    assert_eq!(is(&world, account, link_id(8)), LinkBlock::NotBlocked);
+}
+
 /// S9D-14: `ArchiveMark` sets the state `Archived` from a locked account only, else it is a conflict;
 /// `ArchiveRelease` gives the state back to the derivation.
 #[test]
@@ -736,7 +950,11 @@ fn s9d_14_every_action_needs_its_signed_row() {
         OperatorAction::Unlock,
         OperatorAction::Ban { until: day(20) },
         OperatorAction::Unban,
+        OperatorAction::Door(AccountDoor::Closed),
+        OperatorAction::Door(AccountDoor::Open),
         OperatorAction::LinksDisabled(true),
+        block(8),
+        unblock(8),
         OperatorAction::ArchiveMark,
         OperatorAction::ArchiveRelease,
     ] {

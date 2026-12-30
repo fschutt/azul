@@ -4,7 +4,9 @@ use azlin_seams::Entropy;
 use azlin_space_log::UpTo;
 use azlin_wire::verbs::KeyOf;
 
-use super::{Files, JustRead, NextGroupKeys, NextSpaceKey, NoNewKey, TeamJustRead, Why};
+use super::{
+    tell_damaged, Files, JustRead, NextGroupKeys, NextSpaceKey, NoNewKey, TeamJustRead, Why,
+};
 use crate::{
     signed_in::{OpensWith, SpaceKeys},
     Client, NotDone,
@@ -50,6 +52,8 @@ pub async fn keep_groups(
     person: &OpensWith,
     ent: &mut (dyn Entropy + Send),
 ) -> Result<Round, NotKept> {
+    // The envelopes that gave this person no key of a group. After that the servers name her as one who misses it.
+    tell_damaged(client, person.damaged()).await?;
     let due = lists.next_groups()?;
     if !due.is_empty() {
         let groups: Vec<_> = due.iter().map(|due| due.group).collect();
@@ -77,8 +81,9 @@ pub async fn keep_groups(
 /// The same for one space. `after` is the last entry of the log of the space that this device has read and checked
 /// ([`Files::after`]).
 ///
-/// It is called when the member list or the team log has new entries, and before a program writes into the space. As long
-/// as [`JustRead::space_key_due`] names somebody, the program writes no file.
+/// It is called when the member list or the team log has new entries, and before a program writes into the space. Nobody
+/// waits for the new key. Example: Bob is out, and only Anna manages "Plans". Ben may not make the key, so he writes on with
+/// the newest one that the list names until Anna's laptop is awake. The servers have refused Bob since the first moment.
 ///
 /// # Errors
 ///
@@ -90,6 +95,7 @@ pub async fn keep_space(
     after: UpTo,
     ent: &mut (dyn Entropy + Send),
 ) -> Result<Round, NotKept> {
+    tell_damaged(client, keys.damaged()).await?;
     let epoch = lists.newest(keys).map_err(NoNewKey::from)?.epoch;
     let space = keys.space();
     // First those who miss the key. When it is due as well, they get the next one with it.

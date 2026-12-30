@@ -20,7 +20,7 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use azcloud_kit::{
     devices::{
-        connect, here, words, AccountAddress, AccountFolder, AccountKind, AzlinText, CameBack, Cards, ComingBack, Counts, Fault, Here, Joining,
+        connect, here, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, Fault, Here, Joining,
         MadeWays, NewWay, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, StillHas, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
     },
     settings::Settings,
@@ -529,7 +529,12 @@ fn devices(device: &ThisDevice) -> Result<Output> {
             let wait = waits.as_ref().map_or(String::new(), |until| format!(", waits until {until}"));
             let last = row.last_seen.map(day_of);
             let seen = last.as_ref().map_or(String::new(), |day| format!(", last seen {day}"));
-            text.push_str(&format!("{} since {since}{seen}{this}{wait}\n", row.device));
+            let name = match &row.called {
+                Called::Name(name) => Some(name.as_str()),
+                Called::Number(_) => None,
+            };
+            let called = name.map_or(String::new(), |name| format!("{name}, "));
+            text.push_str(&format!("{called}{} since {since}{seen}{this}{wait}\n", row.device));
             let twice = row.twice_on.map(day_of);
             if let Some(day) = &twice {
                 text.push_str(&format!(
@@ -538,6 +543,7 @@ fn devices(device: &ThisDevice) -> Result<Output> {
             }
             json!({
                 "device": row.device.to_string(),
+                "name": name,
                 "since": since,
                 "this": row.is_this,
                 "waits_until": waits,

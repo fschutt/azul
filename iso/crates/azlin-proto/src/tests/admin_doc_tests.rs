@@ -5,6 +5,9 @@
 use serde_json::json;
 
 use crate::admin_doc::*;
+use crate::time_doc::{
+    ClockSaid, ClockState, Deletions, EntryTimes, OtherClock, ServerAnswer, TimeCheck, TimeServer,
+};
 use crate::units::{ByteSize, Days, Millis, Secs, UnixSecs};
 
 fn report(done: u64, total: u64, kept: u64, failed: &[&str]) -> RestoreReport {
@@ -499,6 +502,39 @@ fn full_status() -> NodeAdminStatus {
         },
         shape: vec!["dev-poll-interval".into(), "intervals-dev".into()],
         meta_log: Some(full_meta_log()),
+        time_check: Some(full_time_check()),
+    }
+}
+
+/// The leader of three servers. The clock of server 3 is wrong.
+fn full_time_check() -> TimeCheck {
+    TimeCheck {
+        clock: ClockState::Certain { ahead_ms: -12 },
+        clock_for: Secs::new(3600),
+        deletions: Deletions::Allowed,
+        deletions_for: Secs::new(60),
+        asked: vec![TimeServer {
+            address: "roughtime.example:5319".into(),
+            operator: "example".into(),
+            said: ServerAnswer::Time {
+                clock_ahead_ms: -12,
+            },
+        }],
+        entries: EntryTimes::Agreed,
+        others: vec![
+            OtherClock {
+                server: 2,
+                said: ClockSaid::Fits {
+                    ahead_of_mine_ms: 40,
+                },
+                ago: Secs::new(1),
+            },
+            OtherClock {
+                server: 3,
+                said: ClockSaid::Wrong,
+                ago: Secs::new(1),
+            },
+        ],
     }
 }
 
