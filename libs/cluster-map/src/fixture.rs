@@ -18,7 +18,8 @@ use crate::map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, PaymentsKey, Rule, Server, ServerId,
     ServerState,
 };
-use crate::names::{digest, BoxId, ClusterName, LinkId};
+use crate::names::{digest, BoxId, ClusterName, HostName, LinkId};
+use crate::pay_at::PayAt;
 use crate::time_servers::{TimeKey, TimeServer};
 
 /// The cluster that the keys here sign for ([`issuer_for`] is one of another cluster).
@@ -256,6 +257,14 @@ pub fn grid(
         }
     }
     m
+}
+
+/// A site where somebody pays.
+#[must_use]
+pub fn pay_at() -> PayAt {
+    PayAt::Site {
+        host: HostName::parse("pay.azlin.example").expect("a name"),
+    }
 }
 
 /// The public keys of the first three tests of RFC 8032, section 7.1: keys that anybody can look up, and nobody's time server.

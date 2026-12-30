@@ -218,8 +218,8 @@ fn seeds_of(map: &ClusterMap) -> Vec<u8> {
     list.to_bytes().expect("bytes")
 }
 
-/// Somebody without an account learns the seeds, who runs the cluster and nothing else: no address between the servers, no name of
-/// another server and no disk stands in the bytes.
+/// Somebody without an account learns the seeds, who runs the cluster, how to get an account and nothing else: no address between the
+/// servers, no name of another server and no disk stands in the bytes.
 #[test]
 fn a_stranger_gets_the_seeds_and_not_the_map() {
     let mut m = map(4);

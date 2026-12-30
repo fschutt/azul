@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use azlin_cluster_map::fixture::{even, grid, map_key};
+use azlin_cluster_map::fixture::{even, grid, map_key, pay_at};
 use azlin_cluster_map::map::{Rule, SignUp};
 use azlin_escalate_e2::people::{party, Dice, Passkey};
 use azlin_keys::strong::hierarchy::group_ctx;
@@ -387,6 +387,7 @@ impl Bed {
     pub fn map_says(&mut self, sign_up: SignUp) {
         let mut map = grid(1, 1, 1, Rule::ONE_SERVER, even);
         map.sign_up = sign_up;
+        map.pay_at = pay_at();
         let row = map_key(1).sign(&map).expect("a signature");
         let taken = TakenMap::of(&row, &map, RevokedKeys::default());
         self.fx.reg.seed(&[Change::PutTakenMap(taken)]);

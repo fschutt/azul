@@ -73,6 +73,7 @@ fn a_host_is_a_name_or_an_address_without_a_port() {
         "time-.example.com",
         "time example.com",
         "192.0.2",
+        "localhost",
         "0.0.0.0",
         "::",
         "224.0.0.1",
