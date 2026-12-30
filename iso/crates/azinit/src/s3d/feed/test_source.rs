@@ -95,24 +95,7 @@ impl Memory {
     /// Somebody gives a space its next head: the row that the order of such a head writes, and what follows from it.
     pub(crate) fn head(&self, owner: AccountId, space: SpaceId, number: u64) -> LogIndex {
         let index = self.entry();
-        let number = HeadNumber::new(number).unwrap();
-        let newest = HeadPlace {
-            number,
-            hash: HeadHash::from_bytes([7; 48]),
-            time: LeaderTime::from_secs(1),
-        };
-        let heads = KeptHeads {
-            oldest: number,
-            newest,
-        };
-        let now = SpaceSync {
-            heads: Some(heads),
-            ..SpaceSync::EMPTY
-        };
-        let row = Change::PutSyncRow(SyncRow {
-            account: owner,
-            fact: SyncFact::Now(space, now),
-        });
+        let row = head_row(owner, space, number);
         self.0.with_db(|db| {
             let mut registry = SqlRegistry::new(&db.conn);
             let changes = [row];
@@ -171,8 +154,39 @@ impl Source for Memory {
         &self,
         spaces: Vec<(AccountId, SpaceId)>,
     ) -> Coming<Vec<(SpaceId, Option<HeadNumber>)>> {
-        self.read(|db, _| rows::heads(db, &spaces))
+        self.read(|db, _| heads_in(db, &spaces))
     }
+}
+
+/// The row of a space that has this head.
+pub(crate) fn head_row(owner: AccountId, space: SpaceId, number: u64) -> Change {
+    let number = HeadNumber::new(number).unwrap();
+    let newest = HeadPlace {
+        number,
+        hash: HeadHash::from_bytes([7; 48]),
+        time: LeaderTime::from_secs(1),
+    };
+    let heads = KeptHeads {
+        oldest: number,
+        newest,
+    };
+    let now = SpaceSync {
+        heads: Some(heads),
+        ..SpaceSync::EMPTY
+    };
+    Change::PutSyncRow(SyncRow {
+        account: owner,
+        fact: SyncFact::Now(space, now),
+    })
+}
+
+/// [`rows::heads`] of a database of the tests.
+pub(crate) fn heads_in(
+    db: &MetaDb,
+    spaces: &[(AccountId, SpaceId)],
+) -> Result<Vec<(SpaceId, Option<HeadNumber>)>, MetaError> {
+    let registry = SqlRegistry::new(&db.conn);
+    rows::heads(&registry, spaces).map_err(|why| registry.why(why))
 }
 
 /// Whoever has this may do everything in the account and in its spaces.
