@@ -635,6 +635,7 @@ pub const TYPED: &[CommandSpec] = &[
     // audit trail, so live asks and writes no row), a secret made in the shared store
     change("setup turso-create").on(ENV).plan().asks(),
     change("golive cash-key").on(SECRETS),
+    change("setup kit-make").on(SECRETS),
     // "check" and a setting: `cert_setup::setup` makes the ACME account's key and stores it in the
     // shared store (`secrets::set`: commit, push) when the store has none yet, and the zone it is
     // given is kept as the token server's setting; found by the walk of X-DELTA-STRUCT-KIT-6 (it

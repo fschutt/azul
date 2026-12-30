@@ -3,15 +3,15 @@
 //! entry once, as it arrives, into the registry's tables"; build unit S9-int, PG-4).
 //!
 //! The team log's effects say what changed (`RegistryDelta::Group`, `GroupFacts`, `GroupMember`,
-//! `GroupRole`, `GroupPolicy`). The glue of S9-int turns each into one [`GroupWrite`], in this
-//! crate's own words, and [`group_changes`] turns that into the changes to commit. This crate does
-//! not depend on the team log, so the mapping of the two vocabularies is the glue's, and what the
+//! `GroupRole`, `GroupPolicy`, `GroupKey`). `dispatch::team_log` turns each into one [`GroupWrite`], in
+//! the registry's own words, and [`group_changes`] turns that into the changes to commit. What the
 //! registry decides (which row is kept, which is invalid) is here and has tests.
 //!
 //! The rules:
 //! - A group made by `group_create` is a department and is active until a `group_kind` or
 //!   `group_state` entry says otherwise. A `Group` write of a group that exists (a move or a rename)
-//!   keeps the kind, the state, the end day and the key epoch of the row it holds.
+//!   keeps the kind, the state, the end day and the key of the row it holds. A new group has no key: the
+//!   first `group_rekey` gives it one.
 //! - A write that changes a part of a row the registry does not hold is a broken invariant, not a
 //!   no-op: the dry run answers `bad_request` for that entry.
 //! - Putting a member into a group it is already in changes nothing. Taking out one that is not in
@@ -19,7 +19,9 @@
 //! - A group is never deleted: the log has no delete.
 
 use azlin_keys::Epoch;
-use azlin_regbase::{AccountId, DayStart, LeaderTime, MemberId, SealedBlob, UserGroupId};
+use azlin_regbase::{
+    AccountId, DayStart, LeaderTime, MemberId, SealPublic, SealedBlob, UserGroupId,
+};
 
 use crate::error::{ApplyError, Invariant};
 use crate::policy::PolicyRest;
@@ -44,7 +46,18 @@ pub enum GroupWrite {
         parent: Option<UserGroupId>,
         /// The sealed name; `None` when the entry gave none.
         name_sealed: Option<SealedBlob>,
-        /// The epoch of the group's key, for a group the registry does not hold yet.
+        /// The position of the entry.
+        log_seq: u64,
+    },
+    /// A `group_rekey` entry: the group has another key from now on.
+    Key {
+        /// The account.
+        account: AccountId,
+        /// The group.
+        group: UserGroupId,
+        /// The new public key.
+        key: SealPublic,
+        /// Its number.
         key_epoch: Epoch,
         /// The position of the entry.
         log_seq: u64,
@@ -152,7 +165,6 @@ pub fn group_changes(r: &impl RegistryRead, write: &GroupWrite) -> Result<Vec<Ch
             group,
             parent,
             name_sealed,
-            key_epoch,
             log_seq,
         } => {
             if r.account(account)?.is_none() {
@@ -178,11 +190,27 @@ pub fn group_changes(r: &impl RegistryRead, write: &GroupWrite) -> Result<Vec<Ch
                     state: GroupState::Active,
                     ends_at: None,
                     name_sealed: name_sealed.clone(),
-                    key_epoch: *key_epoch,
+                    key_epoch: Epoch::FIRST,
+                    key: None,
                     log_seq: *log_seq,
                 },
             };
             Ok(vec![Change::PutGroup(row)])
+        }
+        GroupWrite::Key {
+            account,
+            group,
+            key,
+            key_epoch,
+            log_seq,
+        } => {
+            let held = held_group(r, account, group, "group_key_without_group")?;
+            Ok(vec![Change::PutGroup(GroupRow {
+                key: Some(key.clone()),
+                key_epoch: *key_epoch,
+                log_seq: *log_seq,
+                ..held
+            })])
         }
         GroupWrite::Facts {
             account,

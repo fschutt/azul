@@ -526,6 +526,7 @@ fn a_refused_order_is_said_in_the_buyers_language_never_as_the_servers_sentence(
         (400, "bad_method", Code::BadMethod),
         (409, "tier_unavailable", Code::TierUnavailable),
         (409, "tier_ended", Code::TierUnavailable),
+        (409, "price_changed", Code::PriceChanged),
         (400, "payer_required", Code::PayerRequired),
         (409, "checkout_paid", Code::CheckoutPaid),
         (502, "provider_unavailable", Code::Unavailable),

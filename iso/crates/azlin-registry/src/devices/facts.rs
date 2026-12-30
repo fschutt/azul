@@ -68,7 +68,7 @@ pub struct DeviceAddFacts {
     pub signer: Option<DeviceId>,
     /// Whether the verified entry carries the account's quorum (for `EnrolledBy::Quorum`).
     pub quorum_met: bool,
-    /// The evidence of a recovery (for `EnrolledBy::RecoveryCode`).
+    /// The evidence of a recovery (for `EnrolledBy::Code` and `EnrolledBy::Contacts`).
     pub recovery: Option<RecoveryEvidence>,
     /// The entry's position in the team log: becomes the device's `added_seq`
     /// (`VerifyAt::ChainSeq`). An addition to the brief: DRIFT X-DELTA-W1S9C-2.

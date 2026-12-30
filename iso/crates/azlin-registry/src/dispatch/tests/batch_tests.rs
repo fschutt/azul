@@ -10,7 +10,7 @@ use super::support::{credential_key, entry, refresh};
 use crate::digest::registry_digest;
 use crate::dispatch::{apply, apply_batch, Answer, Command, Stopped};
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf};
-use crate::error::StoreError;
+use crate::error::{Invariant, StoreError};
 use crate::rows::{
     AccountRow, DeviceRow, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow, KeyEpochRow,
     KeyState, MemberRow, RevocationRow, RevocationSubject, VoterSet,
@@ -67,15 +67,16 @@ fn each_order_sees_what_the_one_before_it_wrote() {
     assert_eq!(registry_digest(&together), registry_digest(&single));
 }
 
-/// A registry whose disk is full after some commits.
-struct FullAfter {
+/// A registry in which every commit after the first few fails in the same way.
+struct FailsAfter {
     reg: MemRegistry,
     commits: usize,
+    why: StoreError,
 }
 
 macro_rules! read_from_the_registry {
     ($($(#[$meta:meta])* fn $name:ident(&self $(, $arg:ident : $ty:ty)*) -> $ret:ty;)*) => {
-        impl RegistryRead for FullAfter {
+        impl RegistryRead for FailsAfter {
             $(
                 fn $name(&self $(, $arg: $ty)*) -> Result<$ret, StoreError> {
                     self.reg.$name($($arg),*)
@@ -88,10 +89,10 @@ macro_rules! read_from_the_registry {
 // it writes out every read method here, so this file names the types of all of them
 registry_read_methods!(read_from_the_registry);
 
-impl RegistryStore for FullAfter {
+impl RegistryStore for FailsAfter {
     fn commit(&mut self, changes: &[Change]) -> Result<(), StoreError> {
         let Some(left) = self.commits.checked_sub(1) else {
-            return Err(StoreError::Unavailable);
+            return Err(self.why);
         };
         self.commits = left;
         self.reg.commit(changes)
@@ -104,14 +105,48 @@ fn a_disk_that_fails_ends_the_whole_batch() {
     let orders = three(&mut fx);
     let entry = entry(&fx, 10);
     for commits in 0..orders.len() {
-        let mut store = FullAfter {
+        let mut store = FailsAfter {
             reg: fx.reg.clone(),
             commits,
+            why: StoreError::Unavailable,
         };
         // no answers at all: nobody hears "granted" for something that is not stored
         assert_eq!(
             apply_batch(&mut store, &entry, &orders),
             Err(StoreError::Unavailable)
         );
+    }
+}
+
+/// Every server finds the same list, so every server refuses the same order. Were it a failure of
+/// the store, all of them would try the whole entry again without an end.
+#[test]
+fn an_order_that_the_store_cannot_take_stops_nobody_else() {
+    let mut fx = Fixture::personal();
+    let orders = three(&mut fx);
+    let entry = entry(&fx, 10);
+    for (why, word) in [
+        (StoreError::NotNext, "entry_not_next"),
+        (StoreError::NotItsSpace, "space_of_another_account"),
+        (
+            StoreError::TooLarge("the devices of a member"),
+            "change_too_large",
+        ),
+    ] {
+        let mut store = FailsAfter {
+            reg: fx.reg.clone(),
+            commits: 1,
+            why,
+        };
+        let answers = apply_batch(&mut store, &entry, &orders).expect("the disk is whole");
+        assert_eq!(answers.len(), orders.len());
+        assert!(matches!(
+            answers[0].answer,
+            Answer::Refresh(RefreshOutcome::Granted(_))
+        ));
+        let refused = Answer::Stopped(Stopped::Contradiction(Invariant::new(word).into()));
+        assert_eq!(answers[2].answer, refused);
+        // nobody hears of a change that is not there
+        assert!(answers[2].events.is_empty() && answers[2].effects.is_empty());
     }
 }

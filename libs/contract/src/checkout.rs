@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CheckoutId, Currency, InvalidValue, Months, Rfc3339, StoredBytes, TierId};
+use crate::{Cents, CheckoutId, Currency, InvalidValue, Months, Rfc3339, StoredBytes, TierId};
 
 /// How many days the token server keeps the sealed sign-up of a paid checkout - the hand-over its
 /// claim secret opens - counted from the day of the payment (CLAIM CONTRACT v1). An app that has
@@ -452,6 +452,12 @@ pub enum CheckoutRefusal {
     NoPriceLadder,
     /// The tier's period tokens cannot be issued yet.
     IssuerKeyMissing,
+    /// The order does not name what it costs: another price list, another amount or currency, or no price at all
+    /// ([`crate::PriceNow::agreed`]). `now` is what it costs. No order was made.
+    PriceChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        now: Option<Cents>,
+    },
     CashUnavailable,
     ClaimKeyRequired,
     /// A renewal's price lock: used, or not this checkout's.
@@ -474,7 +480,7 @@ pub enum CheckoutRefusal {
 
 impl CheckoutRefusal {
     /// Every variant without its details, in the order above.
-    pub const ALL: [CheckoutRefusal; 28] = [
+    pub const ALL: [CheckoutRefusal; 29] = [
         CheckoutRefusal::BlockedCountry,
         CheckoutRefusal::BadMonths {
             allowed: Vec::new(),
@@ -492,6 +498,7 @@ impl CheckoutRefusal {
         CheckoutRefusal::ProviderUnavailable,
         CheckoutRefusal::NoPriceLadder,
         CheckoutRefusal::IssuerKeyMissing,
+        CheckoutRefusal::PriceChanged { now: None },
         CheckoutRefusal::CashUnavailable,
         CheckoutRefusal::ClaimKeyRequired,
         CheckoutRefusal::LockUsed,
@@ -526,6 +533,7 @@ impl CheckoutRefusal {
             CheckoutRefusal::ProviderUnavailable => "provider_unavailable",
             CheckoutRefusal::NoPriceLadder => "no_price_ladder",
             CheckoutRefusal::IssuerKeyMissing => "issuer_key_missing",
+            CheckoutRefusal::PriceChanged { .. } => "price_changed",
             CheckoutRefusal::CashUnavailable => "cash_unavailable",
             CheckoutRefusal::ClaimKeyRequired => "claim_key_required",
             CheckoutRefusal::LockUsed => "lock_used",
@@ -559,6 +567,7 @@ impl CheckoutRefusal {
             CheckoutRefusal::BlockedCountry | CheckoutRefusal::LockKeyWrong => 403,
             CheckoutRefusal::NoSuchCheckout => 404,
             CheckoutRefusal::TierUnavailable { .. }
+            | CheckoutRefusal::PriceChanged { .. }
             | CheckoutRefusal::LockUsed
             | CheckoutRefusal::NoLock
             | CheckoutRefusal::NotPaid

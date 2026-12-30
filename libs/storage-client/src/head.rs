@@ -29,21 +29,32 @@
 use std::{collections::BTreeSet, fmt, future::Future};
 
 use azlin_known::{Read, Why};
-use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
+use azlin_seams::{AccountId, Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
     self as log, check::Next, Before, Checked, Deletions, EntryNumber, EntryRef, FilesRoot,
     LogPoint, Members, Remembered, Unknown,
 };
 use azlin_sync_node::Version;
-use azlin_wire::ids::ObjectName;
+use azlin_wire::{
+    body::Body,
+    claimed::Claimed,
+    ids::{Named, ObjectName},
+    limits::NEEDS_MOST,
+    values::{HeadBytes, List},
+    verbs,
+};
 
-use crate::{memory::BadHead, unneeded::Named};
+use crate::{memory::BadHead, never::NoWord};
 
 /// What the caller knows of one space.
 ///
 /// Its functions are called while the client works on the head of this space, so they may read
 /// packs through the same client, and they may not look at the head of the same space.
 pub trait History: Sync {
+    /// The account that the space belongs to. For a guest it is not his own. A head that the metadata group
+    /// has signed names it, so that nobody can show the head of another space.
+    fn account(&self) -> AccountId;
+
     /// What this device has. [`Read::NotThere`]: nothing yet, it is new in this space.
     ///
     /// The files have to be those of this entry. When a program was stopped while it took over an entry,
@@ -151,10 +162,11 @@ pub(crate) struct At {
 }
 
 impl Base {
-    /// A space without a head. `restores`: how often the storage was set back to a copy.
-    pub(crate) const fn empty(space: SpaceId, restores: RestoreEpoch) -> Base {
+    /// A space without a head. `number` is the one of its next entry, by the signature of the metadata group.
+    /// `restores`: how often the storage was set back to a copy.
+    pub(crate) const fn empty(space: SpaceId, number: EntryNumber, restores: RestoreEpoch) -> Base {
         let next = Next {
-            number: EntryNumber::FIRST,
+            number,
             before: Before::First,
             restore_epoch: restores,
         };
@@ -421,6 +433,9 @@ pub enum Unsure {
     /// There is no such note. Either [`Client::join`](crate::Client::join) was never called for
     /// this space, or the folder of the client was lost.
     NeverJoined,
+    /// The storage says that the space never had a head, and that does not count yet. No empty folder is
+    /// begun.
+    NothingYet(NoWord),
 }
 
 impl fmt::Display for Unsure {
@@ -435,6 +450,9 @@ impl fmt::Display for Unsure {
             Unsure::Memory(why) => write!(out, "the note of what this device has seen: {why}"),
             Unsure::NeverJoined => {
                 out.write_str("this device has no note of what it has seen in this space")
+            }
+            Unsure::NothingYet(why) => {
+                write!(out, "whether the space has anything in it yet: {why}")
             }
         }
     }
@@ -458,15 +476,10 @@ pub struct NewHead {
 }
 
 impl NewHead {
-    /// The most names in one list: 1,024 packs and the entry.
-    const NAMES_MOST: usize = 1025;
-
-    /// What a server would refuse, or what would lose something later.
-    pub(crate) fn check(&self) -> Result<(), NotReady> {
-        let longest = self.needs.len().max(self.freed.len());
-        if longest > NewHead::NAMES_MOST {
-            return Err(NotReady::TooManyNames { count: longest });
-        }
+    /// The body of the question, or what a server would refuse and what would lose something later. The lists
+    /// go out in the order of the names, each name once: the caller need not sort them.
+    pub(crate) fn to_body(&self) -> Result<Vec<u8>, NotReady> {
+        let (needs, freed) = (sorted(&self.needs)?, sorted(&self.freed)?);
         let object = self.entry.object();
         let is_the_entry = |named: &Named| match &named.name {
             ObjectName::Repository { name } => name.as_str() == object,
@@ -479,8 +492,27 @@ impl NewHead {
         if self.freed.iter().any(|named| needed.contains(&named.name)) {
             return Err(NotReady::NeededAndFreed);
         }
-        Ok(())
+        let entry = HeadBytes::new(self.entry.to_head_value());
+        let body = verbs::NewHead {
+            entry: entry.ok_or(NotReady::TooLong)?,
+            needs,
+            freed,
+        };
+        body.write().map_err(|_| NotReady::TooLong)
     }
+}
+
+/// A list in the order of its names, each once.
+fn sorted(list: &[Named]) -> Result<List<Named, 0, NEEDS_MOST>, NotReady> {
+    let sorted: BTreeSet<&Named> = list.iter().collect();
+    let sorted: Vec<Named> = sorted.into_iter().cloned().collect();
+    if let Some(pair) = sorted.windows(2).find(|pair| pair[0].name == pair[1].name) {
+        return Err(NotReady::TwoHashes {
+            name: pair[0].name.clone(),
+        });
+    }
+    let count = sorted.len();
+    List::new(sorted).ok_or(NotReady::TooManyNames { count })
 }
 
 /// What became of a new head.
@@ -502,12 +534,18 @@ pub enum Moved {
     /// counts. The caller seals a new entry with it, on the same base. A device whose own right has
     /// ended hears [`NotDone::NoRightAnyMore`](crate::NotDone::NoRightAnyMore) instead.
     OldKey { now: Epoch },
+    /// It is not, and a server says that these objects of [`NewHead::needs`] are not in the storage. The
+    /// caller stores them again and calls once more with the same entry.
+    ///
+    /// Example: an entry names 40 packs, and one of them waited so long for its entry that it was cleared
+    /// away. This one goes out again, and not all 40.
+    Lacks(Claimed<Vec<ObjectName>>),
     /// Nothing was sent, for this reason.
     NotSent(NotReady),
 }
 
 /// Why an entry cannot become the head.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotReady {
     /// [`History::ours`] does not say that this device has this work. It has to be written down
     /// here first. Otherwise a crash now would leave a head that this device does not know as its
@@ -525,6 +563,10 @@ pub enum NotReady {
     /// A list of [`NewHead`] has more than 1,025 names. The caller makes several entries, with one part
     /// of the work in each.
     TooManyNames { count: usize },
+    /// A list of [`NewHead`] names one object with two hashes.
+    TwoHashes { name: ObjectName },
+    /// The value of the head is longer than any head may be.
+    TooLong,
 }
 
 /// Why a walk through the history ended early.

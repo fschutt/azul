@@ -2,7 +2,7 @@
 
 use super::check::Expected;
 use super::*;
-use crate::ids::{KeyId, MemberId};
+use crate::ids::KeyId;
 use crate::seam::SeededEntropy;
 
 struct Device {

@@ -582,12 +582,13 @@ impl AccountView for FakeAccount {
     }
 
     fn guest(&self, of: AccountId, member_id: MemberId) -> Read<GuestSays> {
-        let is_ours = (1..=9).any(|n| ext_member(n) == member_id);
+        // Everybody who is not in the account of the spaces belongs to that one.
+        let is_there = !self.people.contains_key(&member_id);
         self.guests.as_ref().and_then(|log| {
             if of != account(2) {
                 return Read::NotKnown(Why::NoAnswer);
             }
-            if !is_ours {
+            if !is_there {
                 return Read::NotThere;
             }
             let grantee = Grantee::External {

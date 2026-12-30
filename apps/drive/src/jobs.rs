@@ -138,6 +138,17 @@ pub(crate) fn buyer_refused(e: &TokenError) -> Option<Text> {
 pub(crate) struct StartFailed {
     pub why: Text,
     pub prices_moved: bool,
+    /// What the token server said of the price of a drive's next months while the order was placed.
+    pub renewal: Option<RenewalPrice>,
+}
+
+/// What a drive's next months cost, as the token server said it. The dialog shows it, and the next order names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RenewalPrice {
+    /// This, under the drive's price lock.
+    Locked(crate::renewals::LockPaid),
+    /// The lock counts no more, for example because an earlier renewal used it: today's price of the list.
+    Todays,
 }
 
 impl From<Text> for StartFailed {
@@ -145,6 +156,7 @@ impl From<Text> for StartFailed {
         StartFailed {
             why,
             prices_moved: false,
+            renewal: None,
         }
     }
 }
@@ -2933,6 +2945,9 @@ fn start_checkout(
 /// without it, as period tokens only at today's price - the quote still holds the charge to what
 /// the buyer was shown. The first refusal ended that order's entry on the list, so the second is
 /// a new one.
+///
+/// Every order names the price that the buyer was shown, so without a `quote` nothing is ordered ([`no_price_shown`]); and the token
+/// server makes no order when the price is another one meanwhile ([`price_changed`]).
 #[allow(clippy::too_many_arguments)]
 fn order_and_start(
     server: &TokenServer<'_>,
@@ -2946,6 +2961,9 @@ fn order_and_start(
     lock: Option<azcloud_kit::RenewalLock>,
     quote: Option<&Quote>,
 ) -> Result<Started, StartFailed> {
+    let Some(quote) = quote else {
+        return Err(no_price_shown(server, tier, months, method, lock.as_ref()));
+    };
     let fresh = ClaimKey::generate()
         .map_err(|e| StartFailed::from(token_error_text(&TokenError::Config(e.to_string()))))?;
     let mut draft = PendingCheckout::posting(&fresh, tier, &server.reference(), name);
@@ -2955,17 +2973,23 @@ fn order_and_start(
     }
     let order = |what: CheckoutFor<'_>| {
         pending::place_order(keyring, &draft, |claim| {
-            checkout_for(server, claim, tier, months, method, via, what)
+            checkout_for(server, claim, quote, method, via, what)
         })
     };
-    let placed = match order(order_of(renew, lock.as_ref())) {
-        Err(pending::OrderError::Token(e)) if lock.is_some() && e.is_lock_refused() => {
-            // The refusal ended that order's entry: the one without the lock is a new one.
-            order(order_of(renew, None)).map(|placed| (placed, None))
+    let mut held = lock.as_ref();
+    let mut placed = order(order_of(renew, held));
+    if held.is_some() && matches!(&placed, Err(pending::OrderError::Token(e)) if e.is_lock_refused()) {
+        // The refusal ended that order's entry: the one without the lock is a new one.
+        held = None;
+        placed = order(order_of(renew, None));
+    }
+    let placed = placed.map_err(|e| match &e {
+        pending::OrderError::Token(token) if token.is_price_changed() => {
+            price_changed(server, method, quote, token, lock.as_ref(), held)
         }
-        other => other.map(|placed| (placed, lock.as_ref().map(|l| l.checkout_id.clone()))),
-    };
-    let (placed, renews) = placed.map_err(|e| StartFailed::from(order_error_text(&e)))?;
+        pending::OrderError::Token(_) | pending::OrderError::Refused(_) => StartFailed::from(order_error_text(&e)),
+    })?;
+    let renews = held.map(|l| l.checkout_id.clone());
     let (checkout, answer) = placed.answer;
     let mut kept = PendingCheckout::new(
         &checkout.checkout_id,
@@ -2992,6 +3016,74 @@ fn order_and_start(
         answer,
         kept,
     )
+}
+
+/// Why nothing was ordered for a buyer who was shown no price. The token server is asked what the drive's next months cost under
+/// `lock`, whose price only the computer knows that paid for it; the buyer reads that price and orders again. Without a lock the price
+/// is on the list, which is loaded again.
+fn no_price_shown(
+    server: &TokenServer<'_>,
+    tier: &str,
+    months: u32,
+    method: &str,
+    lock: Option<&azcloud_kit::RenewalLock>,
+) -> StartFailed {
+    let Some(lock) = lock else {
+        return StartFailed {
+            why: Text::key("azdrive-order-no-price"),
+            prices_moved: true,
+            renewal: None,
+        };
+    };
+    match server.renewal_price(tier, months, method, lock) {
+        Ok(price) => StartFailed {
+            why: Phrase::new("azdrive-order-renewal-price")
+                .arg("price", crate::pay_words::show(&price))
+                .into(),
+            prices_moved: false,
+            renewal: Some(RenewalPrice::Locked(crate::renewals::LockPaid { months, price })),
+        },
+        Err(e) if e.is_lock_refused() => StartFailed {
+            why: Text::key("azdrive-order-no-price"),
+            prices_moved: true,
+            renewal: Some(RenewalPrice::Todays),
+        },
+        Err(e) => StartFailed::from(token_error_text(&e)),
+    }
+}
+
+/// The token server made no order, because `quote` is not what it costs now. The prices are loaded again. The price of a renewal under
+/// a lock stands on no list, so it is asked for; `held` is the lock of the order that was refused, `lock` the drive's own.
+fn price_changed(
+    server: &TokenServer<'_>,
+    method: &str,
+    quote: &Quote,
+    refused: &TokenError,
+    lock: Option<&azcloud_kit::RenewalLock>,
+    held: Option<&azcloud_kit::RenewalLock>,
+) -> StartFailed {
+    let changed = |why: Text, renewal: Option<RenewalPrice>| StartFailed {
+        why,
+        prices_moved: true,
+        renewal,
+    };
+    let Some(held) = held else {
+        return changed(token_error_text(refused), lock.map(|_| RenewalPrice::Todays));
+    };
+    match server.renewal_price(&quote.tier, quote.months, method, held) {
+        Ok(price) => changed(
+            Phrase::new("azdrive-order-price-changed")
+                .arg("shown", crate::pay_words::show(&quote.price))
+                .arg("charged", crate::pay_words::show(&price))
+                .into(),
+            Some(RenewalPrice::Locked(crate::renewals::LockPaid {
+                months: quote.months,
+                price,
+            })),
+        ),
+        // The order was refused for its price, and that stays the reason; the next order asks again.
+        Err(_) => changed(token_error_text(refused), None),
+    }
 }
 
 /// The price lock of the drive a Renew order is for, when it has one - looked for in ALL the
@@ -3055,13 +3147,12 @@ fn order_of<'a>(
     }
 }
 
-/// The checkout of `tier` for `months` through `via` (else the v1 checkout by `method`) for
+/// The checkout of what the buyer was shown in `quote`, through `via` (else the v1 checkout by `method`) for
 /// `what`, its sign-up sealed to `claim` (the claim key of the order's entry on the list).
 fn checkout_for(
     server: &TokenServer<'_>,
     claim: &ClaimKey,
-    tier: &str,
-    months: u32,
+    quote: &Quote,
     method: &str,
     via: Option<&PayVia>,
     what: CheckoutFor<'_>,
@@ -3071,10 +3162,10 @@ fn checkout_for(
         // options).
         Some(via) if via.surface == SurfaceKind::Paper => {
             let (checkout, answer) =
-                server.checkout_cash(tier, months, &via.country, via.business.as_ref(), via.consent, claim, what)?;
+                server.checkout_cash(quote, &via.country, via.business.as_ref(), via.consent, claim, what)?;
             (checkout, Some(answer))
         }
-        None => (server.checkout(tier, months, method, claim, what)?, None),
+        None => (server.checkout(quote, method, claim, what)?, None),
         Some(via) => {
             // Only the details the method's provider wants from the app, only for this request.
             let payer: Vec<(&str, &str)> = via
@@ -3097,7 +3188,7 @@ fn checkout_for(
                 withdrawal_consent: via.consent,
                 payer: &payer,
             };
-            let (checkout, answer) = server.checkout_via(tier, months, &through, claim, what)?;
+            let (checkout, answer) = server.checkout_via(quote, &through, claim, what)?;
             (checkout, Some(answer))
         }
     };
@@ -3118,7 +3209,7 @@ fn finish_start(
     tier: &str,
     months: u32,
     via: Option<&PayVia>,
-    quote: Option<&Quote>,
+    quote: &Quote,
     checkout: Checkout,
     answer: Option<serde_json::Value>,
     mut kept: PendingCheckout,
@@ -3140,7 +3231,7 @@ fn finish_start(
         return Err(unshown(add_error_text(&e).into()));
     }
     // The price the buyer was shown is the price charged, before anything is shown or opened.
-    if let Some(changed) = quote.and_then(|quote| quote.check_checkout(&checkout).err()) {
+    if let Err(changed) = quote.check_checkout(&checkout) {
         eprintln!(
             "[azdrive] the checkout {} is not the order shown: {changed}",
             checkout.checkout_id
@@ -3157,6 +3248,7 @@ fn finish_start(
         return Err(unshown(StartFailed {
             why: why.into(),
             prices_moved: true,
+            renewal: None,
         }));
     }
     // The v1 payment page is the one this token server builds for the checkout; an address of
@@ -6018,6 +6110,17 @@ mod tests {
         crate::pay_words_tests::cents(amount, "EUR")
     }
 
+    /// What the buyer was shown for a month of 100 GB: `price`, by price list 7.
+    fn quoted(price: azcloud_kit::azlin_contract::Cents) -> Quote {
+        Quote {
+            list: 7,
+            price,
+            tier: String::from("100GB"),
+            months: 1,
+            at_most: false,
+        }
+    }
+
     /// The order placed and its checkout made, as `start_checkout` has them when it calls
     /// `finish_start`: the list holds the order's record.
     fn placed(
@@ -6048,7 +6151,7 @@ mod tests {
             let claim = ClaimKey::generate().expect("a claim key");
             let draft = PendingCheckout::posting(&claim, "100GB", server.base(), "Photos");
             let placed = pending::place_order(&keyring, &draft, |claim| {
-                server.checkout("100GB", 1, "sepa", claim, CheckoutFor::NewDrive)
+                server.checkout(&quoted(eur(99)), "sepa", claim, CheckoutFor::NewDrive)
             })
             .expect("placed");
             let kept = PendingCheckout::new(
@@ -6075,6 +6178,7 @@ mod tests {
             placed(&dir, "http://127.0.0.1:18081/v1/pay/ck_1");
         let server = TokenServer::new("http://127.0.0.1:18081", &orders).expect("a server");
         let quote = Quote {
+            list: 7,
             price: eur(99),
             tier: String::from("100GB"),
             months: 1,
@@ -6087,7 +6191,7 @@ mod tests {
             "100GB",
             1,
             None,
-            Some(&quote),
+            &quote,
             checkout,
             None,
             kept,
@@ -6137,6 +6241,7 @@ mod tests {
                 placed_with(&dir, "http://127.0.0.1:18081/v1/pay/ck_1", abandon);
             let server = TokenServer::new("http://127.0.0.1:18081", &orders).expect("a server");
             let quote = Quote {
+                list: 7,
                 price: eur(99),
                 tier: String::from("100GB"),
                 months: 1,
@@ -6149,7 +6254,7 @@ mod tests {
                 "100GB",
                 1,
                 None,
-                Some(&quote),
+                &quote,
                 checkout,
                 None,
                 kept,
@@ -6252,6 +6357,7 @@ mod tests {
             used_by: None,
         };
         let quote = Quote {
+            list: 7,
             price: eur(99),
             tier: String::from("100GB"),
             months: 1,
@@ -6290,6 +6396,131 @@ mod tests {
         );
     }
 
+    /// A token server that makes no order because the price is another one: EUR 1.09 now. It records what it was sent.
+    struct PriceMoved {
+        bodies: std::sync::Mutex<Vec<serde_json::Value>>,
+    }
+
+    impl Transport for PriceMoved {
+        fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+            let body = serde_json::from_slice(&call.body).map_err(|e| e.to_string())?;
+            self.bodies.lock().unwrap().push(body);
+            Ok(HttpReply {
+                status: 409,
+                headers: vec![(String::from("content-type"), String::from("application/json"))],
+                body: br#"{"error": "price_changed", "message": "no order was made", "now": {"amount": 109, "currency": "EUR"}}"#
+                    .to_vec(),
+            })
+        }
+    }
+
+    /// Orders a month of 100 GB from [`PriceMoved`], for a new drive or under a price lock; the refusal and what was sent.
+    fn ordered_at_another_price(quote: Option<&Quote>, under_a_lock: bool) -> (StartFailed, Vec<serde_json::Value>) {
+        let dir = TempDir::new("azdrive-start");
+        let keyring = SharedKeyring::with_lock_root(
+            Arc::new(MemoryKeyring::new()),
+            KeyringNamespace::azlin_shared(),
+            &dir.path().join("locks"),
+        );
+        let token = PriceMoved {
+            bodies: std::sync::Mutex::new(Vec::new()),
+        };
+        let renew = RenewJob {
+            order: crate::renewals::RenewOrder {
+                drive_id: String::from("d_1"),
+                tier: String::from("100GB"),
+                change_tier: false,
+                upgrade: false,
+            },
+            store: PeriodTokenStore::new(dir.path().join("period-tokens")),
+            azlin: None,
+        };
+        let lock = azcloud_kit::RenewalLock {
+            checkout_id: String::from("ck_1"),
+            tier: String::from("100GB"),
+            issue_key: String::from("a-key"),
+            ladder_version: Some(7),
+            kept_at: 1,
+            used_by: None,
+        };
+        let failed = {
+            let server = TokenServer::new("http://127.0.0.1:18081", &token).expect("a server");
+            let started = order_and_start(
+                &server,
+                "100GB",
+                1,
+                "sepa",
+                "Photos",
+                &keyring,
+                None,
+                under_a_lock.then_some(&renew),
+                under_a_lock.then_some(lock),
+                quote,
+            );
+            match started {
+                Err(failed) => failed,
+                Ok(_) => panic!("ordered at a price that nobody was shown"),
+            }
+        };
+        assert!(
+            pending::list(&keyring).unwrap().is_empty(),
+            "no order was made, and none is kept"
+        );
+        (failed, token.bodies.into_inner().unwrap())
+    }
+
+    /// The button said EUR 0.99, and the operator put another list on sale. Nothing is ordered, and the page loads its prices again.
+    #[test]
+    fn an_order_at_a_price_that_moved_is_not_made_and_the_prices_are_loaded_again() {
+        let (failed, sent) = ordered_at_another_price(Some(&quoted(eur(99))), false);
+        assert!(failed.prices_moved);
+        assert_eq!(failed.renewal, None, "a new drive has no price lock");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0]["shown"],
+            serde_json::json!({"of": "list", "list": 7, "price": {"amount": 99, "currency": "EUR"}})
+        );
+    }
+
+    /// Under a price lock the page has no list to look at: the price now is asked for, shown, and the next order names it.
+    #[test]
+    fn a_renewal_at_a_price_that_moved_shows_the_price_of_the_lock() {
+        let mut shown = quoted(eur(99));
+        shown.at_most = true;
+        let (failed, sent) = ordered_at_another_price(Some(&shown), true);
+        assert_eq!(failed.why.keys(), vec!["azdrive-order-price-changed"]);
+        let now = crate::renewals::LockPaid {
+            months: 1,
+            price: eur(109),
+        };
+        assert_eq!(failed.renewal, Some(RenewalPrice::Locked(now)));
+        assert_eq!(sent.len(), 2, "the order, then the question");
+        assert_eq!(sent[0]["shown"]["of"], "at_most");
+        assert!(sent[1].get("shown").is_none(), "{}", sent[1]);
+    }
+
+    /// Another computer paid for the lock, so this one could show no price. It asks for the price and orders nothing yet.
+    #[test]
+    fn a_renewal_without_a_price_asks_for_it_and_orders_nothing() {
+        let (failed, sent) = ordered_at_another_price(None, true);
+        assert_eq!(failed.why.keys(), vec!["azdrive-order-renewal-price"]);
+        let now = crate::renewals::LockPaid {
+            months: 1,
+            price: eur(109),
+        };
+        assert_eq!(failed.renewal, Some(RenewalPrice::Locked(now)));
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].get("shown").is_none(), "{}", sent[0]);
+    }
+
+    /// A new drive whose page shows no price is not ordered, and nobody is asked.
+    #[test]
+    fn a_new_drive_without_a_price_is_not_ordered() {
+        let (failed, sent) = ordered_at_another_price(None, false);
+        assert_eq!(failed.why.keys(), vec!["azdrive-order-no-price"]);
+        assert!(failed.prices_moved && sent.is_empty());
+    }
+
     /// X-DELTA-AZDRIVE-MONEY-10: the price shown is the price of the order shown. A checkout that
     /// charges the amount the buyer saw (PLN 4.49) but is for another tier, or for another number
     /// of months, is ended at the token server before anything of it is shown, and the buyer is
@@ -6305,6 +6536,7 @@ mod tests {
             let server = TokenServer::new("http://127.0.0.1:18081", &orders).expect("a server");
             // What the buyer was shown: the amount the checkout charges, for another order.
             let quote = Quote {
+                list: 7,
                 price: crate::pay_words_tests::cents(449, "PLN"),
                 tier: String::from(tier),
                 months,
@@ -6317,7 +6549,7 @@ mod tests {
                 "100GB",
                 1,
                 None,
-                Some(&quote),
+                &quote,
                 checkout,
                 None,
                 kept,
@@ -6356,6 +6588,7 @@ mod tests {
             placed(&dir, "http://127.0.0.1:18081/v1/pay/ck_1");
         let server = TokenServer::new("http://127.0.0.1:18081", &orders).expect("a server");
         let quote = Quote {
+            list: 7,
             price: crate::pay_words_tests::cents(449, "PLN"),
             tier: String::from("100GB"),
             months: 1,
@@ -6368,7 +6601,7 @@ mod tests {
             "100GB",
             1,
             None,
-            Some(&quote),
+            &quote,
             checkout,
             None,
             kept,
@@ -6409,7 +6642,7 @@ mod tests {
                 "100GB",
                 1,
                 None,
-                None,
+                &quoted(crate::pay_words_tests::cents(449, "PLN")),
                 checkout,
                 None,
                 kept,

@@ -39,7 +39,7 @@ pub const ROLLUP_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(
 const DAY: i64 = 86_400;
 /// Raw events read at once: with each message at most [`azlin_proto::stmts::EVENT_MESSAGE_MAX`],
 /// a page stays under sqld's 10 MB answer (it was 4,000 rows of any size).
-const BATCH: i64 = 1000;
+pub(super) const BATCH: i64 = 1000;
 
 /// The key under which a pass of the rows' compaction is single flight
 /// ([`super::leader_jobs::LeaderJobs::begin`]): the daily loop and `POST /admin/compact` take it,
@@ -158,7 +158,7 @@ pub fn fold_day_now(day: &str, last_day: &str, batch_full: bool, days_in_batch: 
 }
 
 /// Rows of `block_stats` / `disk_health` read at once.
-const PAGE: i64 = 4000;
+pub(super) const PAGE: i64 = 4000;
 
 /// One compaction pass. `raw_window` overrides the 3-day raw window (test hooks only). `_run` is
 /// the proof that this pass holds the rows' compaction ([`ROWS`]): the daily loop and an admin

@@ -27,6 +27,7 @@ use azlin_registry::store::{
     KeyEpochKey, LoggedLine, DEVICE_FAMILIES_MAX, KEY_EPOCHS_PER_GROUP_MAX, LOG_LINES_KEPT,
     MEMBER_DEVICES_MAX,
 };
+use azlin_registry::sync_rows::{ObjectAt, ObjectFact, SyncRow, SyncRowKey};
 use azlin_registry::{
     AccountRow, Change, DeviceRow, DeviceState, FamilyRow, GroupMemberKey, GroupMemberRow,
     GroupPolicyRow, GroupRow, KeyEpochRow, LogLine, LogSeq, MemberRow, PageLimit, RegistryRead,
@@ -40,6 +41,8 @@ pub mod checks;
 pub mod issue;
 pub mod look;
 pub mod order;
+pub mod right;
+pub mod sync;
 
 #[cfg(test)]
 #[path = "registry_entries_test.rs"]
@@ -83,6 +86,8 @@ create table if not exists reg_group_policy(id blob primary key, row blob not nu
 create table if not exists reg_log_entry(id blob primary key, row blob not null);
 create table if not exists reg_log_mark(id blob primary key, due blob, row blob not null);
 create index if not exists reg_log_mark_due on reg_log_mark(due, id) where due is not null;
+create table if not exists reg_sync_row(id blob primary key, due blob, row blob not null);
+create index if not exists reg_sync_row_due on reg_sync_row(due, id) where due is not null;
 create table if not exists reg_state(name text primary key, row blob not null);
 "#;
 
@@ -497,6 +502,9 @@ impl<'a> SqlRegistry<'a> {
             ),
             Change::AddEntry(row) => self.add_entry(row),
             Change::PutLogMark(mark) => self.put_log_mark(mark),
+            Change::PutSyncRow(row) => self.put_sync_row(row),
+            Change::DropSyncRow { account, key } => self.drop_sync_row(account, key),
+            Change::ChangeObject(change) => self.change_object(change),
         }
     }
 }
@@ -820,6 +828,35 @@ impl RegistryRead for SqlRegistry<'_> {
             limit,
             LogMark::TABLE,
         )
+    }
+
+    fn sync_row(
+        &self,
+        account: &AccountId,
+        key: &SyncRowKey,
+    ) -> Result<Option<SyncRow>, StoreError> {
+        self.sync_row_of(account, key)
+    }
+
+    fn sync_rows_page(
+        &self,
+        account: &AccountId,
+        from: &SyncRowKey,
+        limit: PageLimit,
+    ) -> Result<Vec<SyncRow>, StoreError> {
+        self.sync_rows_from(account, from, limit)
+    }
+
+    fn sync_due(
+        &self,
+        now: LeaderTime,
+        limit: PageLimit,
+    ) -> Result<Vec<(AccountId, SyncRowKey)>, StoreError> {
+        self.sync_rows_due(now, limit)
+    }
+
+    fn object(&self, at: &ObjectAt) -> Result<Option<ObjectFact>, StoreError> {
+        self.object_of(at)
     }
 
     fn devices_hold_due(

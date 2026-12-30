@@ -1,15 +1,16 @@
 //! The spool: whole files only, the usage, and the sweep.
 
-use azlin_drop::handover::{ack_file, err_file, sealed_file};
+use azlin_drop::handover::{ack_file, ask_file, err_file, sealed_file};
 
 use crate::{
     disk::free_bytes,
-    spool::{Spool, SpoolError},
+    spool::{Spool, SpoolError, MAX_ACK_BYTES},
     testdir::TestDir,
 };
 
 const A: &str = "0123456789abcdef0123456789abcdef";
 const B: &str = "fedcba9876543210fedcba9876543210";
+const ASK: &[u8] = b"the question to the storage";
 
 #[test]
 fn a_sealed_file_is_written_whole_under_its_final_name() {
@@ -17,25 +18,28 @@ fn a_sealed_file_is_written_whole_under_its_final_name() {
     let folder = dir.join("spool");
     assert!(Spool::open(&folder).is_err(), "it is not there, and opening it makes none");
     let spool = Spool::open_or_make(&folder).unwrap();
-    spool.write_sealed(A, b"sealed bytes").unwrap();
+    spool.write_sealed(A, ASK, b"sealed bytes").unwrap();
     assert!(spool.has_sealed(A) && !spool.has_sealed(B));
     assert_eq!(spool.read_sealed(A, 100).unwrap(), b"sealed bytes");
     assert!(matches!(spool.read_sealed(A, 5), Err(SpoolError::TooLarge)));
     assert!(matches!(spool.read_sealed(B, 100), Err(SpoolError::Missing)));
-    let names: Vec<String> = std::fs::read_dir(&folder)
+    assert_eq!(spool.read_ask(A).unwrap(), ASK);
+    assert!(matches!(spool.read_ask(B), Err(SpoolError::Missing)));
+    let mut names: Vec<String> = std::fs::read_dir(&folder)
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, vec![sealed_file(A)], "no temp file is left");
+    names.sort();
+    assert_eq!(names, vec![ask_file(A), sealed_file(A)], "no temp file is left");
 }
 
 #[test]
 fn the_usage_counts_sealed_files_and_acks_and_nothing_else() {
     let dir = TestDir::new("s-usage");
     let spool = Spool::open(dir.path()).unwrap();
-    spool.write_sealed(A, &[0u8; 100]).unwrap();
-    spool.write_sealed(B, &[0u8; 50]).unwrap();
+    spool.write_sealed(A, ASK, &[0u8; 100]).unwrap();
+    spool.write_sealed(B, ASK, &[0u8; 50]).unwrap();
     std::fs::write(dir.join(&ack_file(A)), "{}").unwrap();
     std::fs::write(dir.join(&err_file(B)), "{}").unwrap();
     std::fs::write(dir.join("notes.txt"), "x").unwrap();
@@ -49,10 +53,10 @@ fn the_usage_counts_sealed_files_and_acks_and_nothing_else() {
 }
 
 #[test]
-fn remove_all_takes_the_three_files_and_a_missing_one_is_fine() {
+fn remove_all_takes_the_four_files_and_a_missing_one_is_fine() {
     let dir = TestDir::new("s-remove");
     let spool = Spool::open(dir.path()).unwrap();
-    spool.write_sealed(A, b"x").unwrap();
+    spool.write_sealed(A, ASK, b"x").unwrap();
     std::fs::write(dir.join(&ack_file(A)), "{}").unwrap();
     spool.write_note(A, "{}").unwrap();
     spool.remove_all(A);
@@ -67,7 +71,7 @@ fn an_ack_is_read_with_a_cap_and_a_missing_one_is_none() {
     assert_eq!(spool.read_ack(A).unwrap(), None);
     std::fs::write(dir.join(&ack_file(A)), "an ack").unwrap();
     assert_eq!(spool.read_ack(A).unwrap().unwrap(), b"an ack");
-    std::fs::write(dir.join(&ack_file(A)), vec![b'x'; 10_000]).unwrap();
+    std::fs::write(dir.join(&ack_file(A)), vec![b'x'; usize::try_from(MAX_ACK_BYTES).unwrap() + 1]).unwrap();
     assert!(matches!(spool.read_ack(A), Err(SpoolError::TooLarge)));
     spool.remove_ack(A);
     assert_eq!(spool.read_ack(A).unwrap(), None);
@@ -106,10 +110,10 @@ fn the_free_space_of_a_disk_is_known_and_a_missing_path_is_not() {
 fn a_file_waits_until_it_has_an_ack() {
     let dir = TestDir::new("s-waiting");
     let spool = Spool::open(dir.path()).unwrap();
-    spool.write_sealed(B, b"b").unwrap();
-    spool.write_sealed(A, b"a").unwrap();
+    spool.write_sealed(B, ASK, b"b").unwrap();
+    spool.write_sealed(A, ASK, b"a").unwrap();
     assert_eq!(spool.waiting(), vec![A.to_string(), B.to_string()]);
-    spool.write_ack(A, "{}").unwrap();
+    spool.write_ack(A, b"{}").unwrap();
     assert_eq!(spool.waiting(), vec![B.to_string()]);
     assert!(!spool.has_note(B));
     spool.write_note(B, "{}").unwrap();
@@ -167,15 +171,15 @@ mod planted {
     #[test]
     fn a_link_is_replaced_by_the_new_file_and_never_written_through() {
         let w = world("s-through");
-        for file in [sealed_file(A), ack_file(A), err_file(A)] {
+        for file in [ask_file(A), sealed_file(A), ack_file(A), err_file(A)] {
             symlink(&w.own, w.at(&file)).unwrap();
         }
         w.spool.write_note(A, "{}").unwrap();
         assert!(w.own_is_as_it_was(), "the note went through the link");
-        w.spool.write_ack(A, "{}").unwrap();
-        w.spool.write_sealed(A, b"sealed").unwrap();
+        w.spool.write_ack(A, b"{}").unwrap();
+        w.spool.write_sealed(A, ASK, b"sealed").unwrap();
         assert!(w.own_is_as_it_was());
-        for file in [sealed_file(A), ack_file(A), err_file(A)] {
+        for file in [ask_file(A), sealed_file(A), ack_file(A), err_file(A)] {
             assert!(w.is_plain(&file), "{file} is still the link");
         }
         assert_eq!(w.spool.read_sealed(A, 100).unwrap(), b"sealed");
@@ -188,21 +192,22 @@ mod planted {
         let w = world("s-guessed");
         fs::write(w.at(&format!(".tmp-{A}")), "of the other side").unwrap();
         fs::hard_link(w.at(&format!(".tmp-{A}")), w.at("second-name")).unwrap();
-        w.spool.write_sealed(A, b"sealed").unwrap();
+        w.spool.write_sealed(A, ASK, b"sealed").unwrap();
         fs::write(w.at("second-name"), "changed").unwrap();
         assert_eq!(w.spool.read_sealed(A, 100).unwrap(), b"sealed");
         symlink(&w.own, w.at(&format!(".tmp-{B}"))).unwrap();
-        w.spool.write_sealed(B, b"sealed").unwrap();
+        w.spool.write_sealed(B, ASK, b"sealed").unwrap();
         assert!(w.own_is_as_it_was());
     }
 
     #[test]
     fn a_link_is_no_sealed_file_and_is_not_read() {
         let w = world("s-read");
-        for file in [sealed_file(A), ack_file(A), err_file(A)] {
+        for file in [ask_file(A), sealed_file(A), ack_file(A), err_file(A)] {
             symlink(&w.own, w.at(&file)).unwrap();
         }
         assert!(!w.spool.has_sealed(A) && w.spool.sealed(A).is_none());
+        assert!(matches!(w.spool.read_ask(A), Err(SpoolError::NoFile)));
         assert!(matches!(w.spool.read_sealed(A, 100), Err(SpoolError::NoFile)));
         assert!(matches!(w.spool.read_ack(A), Err(SpoolError::NoFile)));
         assert_eq!(w.spool.note_code(A), None);
@@ -213,7 +218,7 @@ mod planted {
     #[test]
     fn a_link_to_nothing_in_the_place_of_an_ack_is_seen_and_goes_away() {
         let w = world("s-dangling");
-        w.spool.write_sealed(A, b"sealed").unwrap();
+        w.spool.write_sealed(A, ASK, b"sealed").unwrap();
         symlink(w.dir.join("nothing"), w.at(&ack_file(A))).unwrap();
         assert_eq!(w.spool.acked_names(), vec![A.to_string()]);
         assert!(w.spool.ack_age(A, u64::MAX).is_some(), "the age of the link itself");
@@ -227,7 +232,7 @@ mod planted {
         fs::rename(w.dir.join("spool"), w.dir.join("moved")).unwrap();
         fs::create_dir(w.dir.join("elsewhere")).unwrap();
         symlink(w.dir.join("elsewhere"), w.dir.join("spool")).unwrap();
-        w.spool.write_sealed(A, b"sealed").unwrap();
+        w.spool.write_sealed(A, ASK, b"sealed").unwrap();
         assert_eq!(fs::read_dir(w.dir.join("elsewhere")).unwrap().count(), 0);
         assert!(w.dir.join("moved").join(sealed_file(A)).exists());
     }

@@ -108,14 +108,8 @@ fn generate(rng: &mut SeededRng) -> Vec<Item> {
             15 => Cmd::BadOp {
                 tag: format!("bad op {index}"),
             },
-            16..=18 => Cmd::Delete(DeleteFacts::Requested {
-                account,
-                entry_hash: [index as u8; 32],
-            }),
-            _ => Cmd::Delete(DeleteFacts::Cancelled {
-                account,
-                entry_hash: [index as u8; 32],
-            }),
+            16..=18 => Cmd::Delete(DeleteFacts::Requested { account }),
+            _ => Cmd::Delete(DeleteFacts::Cancelled { account }),
         };
         items.push(Item { account, now, cmd });
     }
@@ -450,14 +444,8 @@ fn s9d_20_a_store_failure_is_an_error() {
     let mut deleting = paid.clone();
     deleting.state = AccountState::Deleting;
     deleting.step_due = Some(day(19));
-    let request = DeleteFacts::Requested {
-        account,
-        entry_hash: [1; 32],
-    };
-    let cancel = DeleteFacts::Cancelled {
-        account,
-        entry_hash: [2; 32],
-    };
+    let request = DeleteFacts::Requested { account };
+    let cancel = DeleteFacts::Cancelled { account };
     let reg = registry_of(&paid);
     every_failed_read_is_an_error(&reg, "delete request", |view| {
         apply_delete(&view, &ctx, &request)
@@ -651,20 +639,8 @@ fn s9d_22_events() {
             op_facts(account, OperatorAction::ArchiveRelease, 7),
             at(303, 0),
         ),
-        world.delete_applied(
-            DeleteFacts::Requested {
-                account,
-                entry_hash: [3; 32],
-            },
-            at(304, 0),
-        ),
-        world.delete_applied(
-            DeleteFacts::Cancelled {
-                account,
-                entry_hash: [4; 32],
-            },
-            at(305, 0),
-        ),
+        world.delete_applied(DeleteFacts::Requested { account }, at(304, 0)),
+        world.delete_applied(DeleteFacts::Cancelled { account }, at(305, 0)),
     ];
     all.extend(rest);
     assert!(all.len() >= 11);

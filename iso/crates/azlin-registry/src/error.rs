@@ -36,6 +36,10 @@ pub enum StoreError {
     /// of a space of another account could make a space of his own out of it.
     #[error("a row of a space that this account does not have")]
     NotItsSpace,
+    /// A row of a link, a readable name or a file request that another account has, or that no account has. Nothing is written: otherwise
+    /// somebody could show his files under the address of somebody else's link.
+    #[error("a row of a link or a file request that this account does not have")]
+    NotItsShare,
 }
 
 /// A broken invariant of the registry (planning/architecture.md section 1.4 rule 11: "A broken

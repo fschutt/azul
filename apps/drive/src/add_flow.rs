@@ -1754,11 +1754,14 @@ pub(crate) fn checkout_started(
     serial: u64,
     result: Result<Started, StartFailed>,
 ) {
-    let (result, prices_moved) = match result {
-        Ok(started) => (Ok(started), false),
-        Err(failed) => (Err(failed.why), failed.prices_moved),
+    let (result, prices_moved, renewal) = match result {
+        Ok(started) => (Ok(started), false, None),
+        Err(failed) => (Err(failed.why), failed.prices_moved, failed.renewal),
     };
     checkout_made(info, app, s, serial, result);
+    if let (Some(price), Some(d)) = (renewal, dialog_of(s, serial)) {
+        d.renewal_costs(price);
+    }
     // The token server charges something else than the page said: the prices on it are stale.
     if prices_moved {
         if let Some(d) = dialog_of(s, serial) {

@@ -164,8 +164,8 @@ pub(crate) mod xml;
 // The azul adapters (`AzulTransport`, `AzulKeyring`, `IrohTransport`, `AzulDocuments`) are in the crate
 // azlin-storage-azul: this crate links no libazul, so libazul can contain it.
 
-/// The one tokio runtime the async back-ends (OpenDAL, the database drivers) run on.
-#[cfg(any(feature = "opendal", feature = "sql"))]
+/// The one tokio runtime the async back-ends (OpenDAL, the database drivers, the client of azlin/1) run on.
+#[cfg(any(feature = "opendal", feature = "sql", feature = "runtime"))]
 pub mod runtime;
 
 /// Data sources through Apache OpenDAL (the module is not called `opendal`: that is the crate's
