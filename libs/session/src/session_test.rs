@@ -466,7 +466,7 @@ fn sent(claims: CredentialClaims) -> RefreshAnswerWire {
 /// is far away, or with another entry of the team log under the number that the laptop knows. If the laptop took
 /// it, each true one would be an older one from then on, or one of another history.
 #[test]
-fn a_forged_credential_from_the_future_shuts_nobody_out() {
+fn a_forged_credential_from_the_future_is_not_kept() {
     let servers = list_from(1);
     let shelf = Shelf::default();
     let session = Session::open(laptop(), shelf.clone());
@@ -508,7 +508,7 @@ fn a_forged_credential_from_the_future_shuts_nobody_out() {
 /// key reaches. The laptop takes it, because it cannot know. Then the operator puts out a list in which that key
 /// counts no more, and the next true credential takes its place, also after the program was started again.
 #[test]
-fn after_the_key_of_the_group_was_stolen_the_next_credential_counts() {
+fn a_credential_of_an_ended_key_holds_nothing_back() {
     let (before, after) = (list_from(1), list_from(2));
     let shelf = Shelf::default();
     let session = Session::open(laptop(), shelf.clone());

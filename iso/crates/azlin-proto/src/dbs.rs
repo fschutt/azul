@@ -24,6 +24,10 @@ use crate::outcome::{Classified, Failure};
 use crate::q::Db;
 use crate::secret::Secret;
 
+mod moved;
+
+pub use moved::{Moved, Place};
+
 /// What the guard does with a statement that names a table of another database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
