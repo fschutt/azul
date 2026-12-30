@@ -623,6 +623,11 @@ mod https {
         }
         let other = talk(running.addr, b"GET /.well-known/acme-challenge HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
         assert!(other.starts_with("HTTP/1.1 503 "), "the path without a token is an ordinary path: {other}");
+        // What the servers of a network tell each other goes over their links alone.
+        for path in ["azproxy-list/main", "azproxy-peer/live"] {
+            let answer = talk(running.addr, format!("GET /.well-known/{path} HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").as_bytes());
+            assert!(answer.starts_with("HTTP/1.1 503 "), "{path} is an ordinary path: {answer}");
+        }
         running.finish();
     }
 
