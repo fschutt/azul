@@ -611,11 +611,11 @@ impl SpaceAccess for AllowAll {
     fn may_head_get(&self, _device: azlin_seams::DeviceId, _space: SpaceId) -> bool {
         true
     }
-    fn may_append(&self, _device: azlin_seams::DeviceId, _space: SpaceId) -> bool {
-        true
-    }
-    fn author_key(&self, _device: azlin_seams::DeviceId) -> Option<azlin_seams::VerifyKey> {
-        None
+    fn check_record(
+        &self,
+        _record: &azlin_sync_node::SignedRecord,
+    ) -> Result<(), azlin_sync_node::RecordRefused> {
+        Ok(())
     }
 }
 

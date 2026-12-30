@@ -98,14 +98,16 @@ def registry(suite3):
                + some(blob(rep(0xA1, 40))) + some(blob(rep(0xE1, 90))) + u64(3) + some(DAY(30)) + u64(100 << 30)
                + (some(u64(120 << 30)) if suite3 else b"") + u32(25) + u64(90 * 86400) + many([u16(1), u16(2)])
                + many([word("audit"), word("future_thing"), word("team")]) + u64(9) + some(DAY(12)) + policy + u32(5)
-               + some(rep(0x71, 32)) + some(seal(0x72)) + some(seal(0x73)) + some(u16(0) + u16(3) + u16(1)))
-    k1 = pair(0x82, 0x83) if suite3 else rep(0x81, 32) + rep(0x82, 32) + some(blob(rep(0x83, 24)))
-    k2 = pair(0x84, 0x85) if suite3 else rep(0x84, 32) + rep(0x85, 32) + NONE
+               + some(rep(0x71, 48 if suite3 else 32)) + some(seal(0x72)) + some(seal(0x73)) + some(u16(0) + u16(3) + u16(1)))
+    # who has been invited has no keys yet, so a member's keys may be missing; behind them comes their number
+    k1 = some(pair(0x82, 0x83)) + u32(2) if suite3 else rep(0x81, 32) + rep(0x82, 32) + some(blob(rep(0x83, 24)))
+    k2 = some(pair(0x84, 0x85)) + u32(1) if suite3 else rep(0x84, 32) + rep(0x85, 32) + NONE
     k3 = pair(0xB1, 0xB2) + some(u8(1) + u8(2) + POINT) if suite3 else rep(0xB1, 32) + rep(0xB2, 32) + NONE
     m_owner = (acct + owner + word("person") + word("owner") + NONE + u8(1) + u8(2) + k1 + some(u64(50 << 30))
                + u64(4) + DAY(0) + NONE + NONE)
+    app_facts = blob(b"azmail\n") + some(DAY(60)) if suite3 else word("azmail") + blob(b"\1\2\3") + DAY(60)
     m_app = (acct + app + word("app") + word("member") + some(rep(0x91, 16)) + u8(0) + u8(3) + k2 + NONE + u64(7)
-             + DAY(1) + some(DAY(20)) + some(word("azmail") + blob(b"\1\2\3") + DAY(60) + some(word("platform"))))
+             + DAY(1) + some(DAY(20)) + some(app_facts + some(word("platform"))))
     tail = some(u8(0)) + some(blob(rep(0xB3, 20))) + some(blob(rep(0xB4, 30))) + some(rep(0xB5, 32)) + some(DAY(8))
     d_active = device + acct + owner + k3 + u8(1) + u8(0) + NONE + tail + DAY(10) + u64(2) + NONE
     d_pending = (pending + acct + owner + k3 + u8(0) + u8(2) + some(u64(1_800_172_800 + 3600)) + NONE * 5 + DAY(10)

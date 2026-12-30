@@ -32,7 +32,7 @@ use crate::{
     jmap::{self, EmailInfo, Folders, Jmap, JmapConnect, JmapError, When},
     journal::{At, Event, Item, Journal, Now, Piece, PieceLine, Step, DEFAULT_ROTATE_BYTES},
     letter::{self, NotSealed},
-    proof::{NewestMap, Next, Papers, Unproved},
+    proof::{NewestMap, Next, Unproved},
     rules::{self, mailbox_id, Backlog, Loaded, MailboxRule, Rules},
     spool::{Spool, Usage},
     status::{self, MailboxStatus, Status},
@@ -285,7 +285,6 @@ pub struct Engine {
     clock: Box<dyn Clock>,
     connect: Box<dyn JmapConnect>,
     entropy: Box<dyn Entropy>,
-    papers: Box<dyn Papers>,
     /// The key that signs the mails, once it was read.
     sender: Option<Rc<DocumentKey>>,
     free: FreeReading,
@@ -315,7 +314,6 @@ impl Engine {
         clock: Box<dyn Clock>,
         connect: Box<dyn JmapConnect>,
         entropy: Box<dyn Entropy>,
-        papers: Box<dyn Papers>,
     ) -> Result<Engine, String> {
         let journal = Journal::open(&paths.state)?;
         let started = clock.now();
@@ -324,7 +322,6 @@ impl Engine {
             clock,
             connect,
             entropy,
-            papers,
             sender: None,
             free: Box::new(disk::free_bytes),
             journal,
@@ -698,10 +695,10 @@ impl Engine {
                 continue;
             }
             let paper = spool.read_ack(&name).ok().flatten().ok_or(Unproved::NoPaper);
-            let held = paper.and_then(|paper| newest.held(&*self.papers, &drop.place, (piece.drop, piece.hash), &paper));
-            let why = match held {
-                Ok(held) => {
-                    match self.journal.stored(self.clock.now(), &mailbox, &email, &held) {
+            let proved = paper.and_then(|paper| newest.stored(&drop.place, (piece.drop, piece.hash), &paper));
+            let why = match proved {
+                Ok(stored) => {
+                    match self.journal.stored(self.clock.now(), &mailbox, &email, &stored) {
                         Ok(Now::TheMessage) => report.verified += 1,
                         Ok(Now::OnePiece) => {}
                         Err(_) => {

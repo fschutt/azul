@@ -320,6 +320,7 @@ dependencies = [
  "aws-lc-rs",
  "azlin-content",
  "azlin-creds",
+ "azlin-keys",
  "azlin-known",
  "azlin-linkpass",
  "azlin-links",
@@ -333,6 +334,7 @@ dependencies = [
  "azlin-seams",
  "azlin-sync-node",
  "azlin-syscalls",
+ "azlin-teamlog",
  "azlin-wire",
  "base64 0.22.1",
  "blake3",
@@ -693,6 +695,7 @@ dependencies = [
 name = "azlin-registry"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-chain",
  "azlin-content",
  "azlin-contract",
@@ -707,6 +710,7 @@ dependencies = [
  "azlin-seams",
  "azlin-space-log",
  "azlin-spaces",
+ "azlin-sync-node",
  "azlin-teamlog",
  "azlin-wire",
  "blake3",
@@ -807,6 +811,7 @@ dependencies = [
  "azlin-chain",
  "azlin-crypto",
  "azlin-directory",
+ "azlin-keys",
  "azlin-merkle",
  "azlin-policy",
  "azlin-regbase",

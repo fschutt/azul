@@ -38,7 +38,7 @@ use azlin_regbase::{
     SealPublic, SealedBlob, SignedBytes, SignerId, SignerPublic, SmallText, StrongColumns,
     TokenHash, UsedHashes, VoterId, SMALL_TEXT_MAX, USED_HASHES_KEPT,
 };
-use azlin_seams::ByteCount;
+use azlin_seams::{ByteCount, Hash48};
 
 use crate::error::CanonError;
 
@@ -347,6 +347,7 @@ canon_id!(FamilyId, 16);
 canon_id!(CredentialNonce, 16);
 canon_id!(TokenHash, 32);
 canon_id!(SignerId, 48);
+canon_id!(Hash48, 48);
 
 macro_rules! canon_counter {
     ($ty:ty, $int:ty) => {

@@ -6,6 +6,7 @@
 use azlin_client::{Claimed, Lost, NoLink, NotDone};
 use azlin_contract::native::Status;
 use azlin_known::Why;
+use azlin_space_log::{EntryNumber, Unknown};
 use azlin_wire::refuse::Refusal;
 use azul_storage::{AzlinError, DriveError, ServiceError};
 
@@ -77,5 +78,26 @@ pub(super) fn not_opened(key: &str, why: Why) -> DriveError {
             reason: why.to_string(),
         },
         Why::Refused | Why::Failed(_) | Why::Ended { .. } | Why::NoAnswer => DriveError::Transport(why.to_string()),
+    }
+}
+
+/// Why an entry of the log could not be judged.
+///
+/// Something that can be there later is an error of the network for the drive above: it goes on with the copy of this device.
+pub(super) fn not_judged(number: EntryNumber, why: Unknown) -> DriveError {
+    let says = format!("entry {number} of the space: {why}");
+    match why {
+        Unknown::NotRead(Why::Refused | Why::Failed(_) | Why::Ended { .. } | Why::NoAnswer)
+        | Unknown::Author { .. }
+        | Unknown::Waiting { .. }
+        | Unknown::Members(_) => DriveError::Transport(says),
+        Unknown::Newer { .. } => DriveError::Unsupported(says),
+        Unknown::NotRead(Why::Unreadable | Why::TooLong { .. })
+        | Unknown::HeadValue
+        | Unknown::Missing
+        | Unknown::Unreadable
+        | Unknown::Flaw(_)
+        | Unknown::Note
+        | Unknown::TooFar => DriveError::Protocol(says),
     }
 }

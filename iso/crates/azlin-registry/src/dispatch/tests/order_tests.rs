@@ -7,7 +7,7 @@ use azlin_regbase::AccountId;
 
 use super::support::{credential_key, entry, refresh};
 use crate::apply::{refusal_defects, Applied, Refusal};
-use crate::check::{AccountSays, NoRow, Which};
+use crate::check::AccountSays;
 use crate::dispatch::{apply, order, AccountNeeds, Answer, Entry, Kind, Order, Reply, Stopped};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::keys::KeyOutcome;
@@ -137,7 +137,7 @@ fn an_unpaid_account_deletes_and_takes_nothing_new() {
 fn an_account_that_is_not_there_takes_no_order() {
     let fx = Fixture::personal();
     let nobody = AccountId::from_bytes([0xee; 16]);
-    let missing = Answer::Stopped(Stopped::NoRow(NoRow::Missing(Which::Account)));
+    let missing = Answer::Stopped(Stopped::NoSuchAccount);
     for needs in [AccountNeeds::Writes, AccountNeeds::Open] {
         assert_eq!(send(&fx.reg, &fx, nobody, needs), (Ok(missing.clone()), 0));
     }
@@ -186,9 +186,9 @@ fn a_credential_is_signed_only_by_the_key_of_now() {
 #[test]
 fn whatever_stops_an_order_has_a_code_and_a_word() {
     let mut stopped = vec![
-        Stopped::NoRow(NoRow::Missing(Which::Account)),
+        Stopped::NoSuchAccount,
         Stopped::AnotherKeyIsActive,
-        Stopped::Contradiction(Invariant::new("two_owners")),
+        Stopped::Contradiction(Invariant::new("two_owners").into()),
     ];
     let whys = ReadOnlyWhy::ALL.into_iter().map(AccountSays::ReadOnly);
     let says = whys.chain([AccountSays::Banned, AccountSays::Closed]);

@@ -14,11 +14,15 @@ use azlin_proto::raft::{
     StoredBytes,
 };
 use azlin_proto::units::{ByteSize, Millis};
+use azlin_regbase::{AccountId, SignedBytes};
+use azlin_registry::account::EntitlementPut;
+use azlin_registry::dispatch::Command;
 use futures::future::join_all;
 use tokio::sync::Notify;
 
 use super::super::tests::group_of;
 use super::{deal, way_of, Answer, Log, Queue, Way, ENTRY_MAX, SERVERS};
+use crate::s3d::meta::registry::order;
 use crate::s3d::raft::{entry_fits, ProposeError, RaftNode, MAX_CHUNKS_PER_ENTRY};
 
 /// Longer than the log of a test takes, on a clock that moves by itself.
@@ -259,6 +263,27 @@ fn a_wrapped_write_is_a_write_of_the_same_object() {
         assert_eq!(place.line, plain.line, "{request:?}");
     }
     assert_ne!(place(&put("e", "a")).line, plain.line, "another drive");
+}
+
+/// The orders of an account wait behind its files, and not behind the orders of everybody. An order about no account goes
+/// alone, and so do bytes that do not read: the servers' line is not theirs.
+#[test]
+fn an_order_stands_in_the_line_of_its_account() {
+    let account = AccountId::from_bytes([7; 16]);
+    let paid = Command::Entitlement(EntitlementPut {
+        account,
+        signed: SignedBytes::new(vec![1]).unwrap(),
+    });
+    let order = place(&order::request(&paid));
+    assert_eq!(order.line, place(&put(&account.to_string(), "a")).line);
+    assert_eq!(order.target, None);
+    let unread = RaftRequest::Registry {
+        from: OrderFrom::Somebody,
+        at: 1,
+        order: vec![0xff; 40],
+        objects: None,
+    };
+    assert_eq!(way_of(&unread).unwrap(), Way::Alone);
 }
 
 /// A purge of a drive with a million files takes as long as it takes. Nobody who saves a file shares its entry.

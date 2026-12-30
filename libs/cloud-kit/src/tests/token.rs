@@ -3,7 +3,7 @@
 
 use azul_storage::{config::DriveAuth, config::DriveLocation, Method};
 
-use super::{bundle, header, json, Fake, Shared, TOKEN};
+use super::{bundle, header, json, quoted, Fake, Shared, TOKEN};
 use crate::{
     claim::seal,
     token::{
@@ -198,7 +198,7 @@ fn a_checkout_names_its_claim_key_and_its_status_opens_the_sealed_signup_every_t
     let transport = Shared(fake.clone());
     let server = TokenServer::new(TOKEN, &transport).unwrap();
 
-    let started = server.checkout("100GB", 12, "sepa", &claim, crate::token::CheckoutFor::NewDrive).unwrap();
+    let started = server.checkout(&quoted("100GB", 12), "sepa", &claim, crate::token::CheckoutFor::NewDrive).unwrap();
     assert_eq!(started.checkout_id, "ck_1");
     assert_eq!(started.pay_url, "http://127.0.0.1:18081/v1/pay/ck_1");
     assert_eq!(money(Some(started.charge.cents())), Some((990, "EUR")));
@@ -211,6 +211,11 @@ fn a_checkout_names_its_claim_key_and_its_status_opens_the_sealed_signup_every_t
     assert_eq!(body["tier"], "100GB");
     assert_eq!(body["months"], 12);
     assert_eq!(body["method"], "sepa");
+    assert_eq!(
+        body["shown"],
+        serde_json::json!({"of": "list", "list": 7, "price": {"amount": 990, "currency": "EUR"}}),
+        "the price that stood on the button"
+    );
     // The public half of the claim key, never its secret. A suite 3 key goes as `claim_kem`, and
     // no X25519 key goes with it.
     assert_eq!(body["claim_kem"], claim.public_base64().as_str());
@@ -674,7 +679,7 @@ fn a_checkout_through_a_provider_names_it_and_answers_its_surface() {
         withdrawal_consent: true,
         payer: &[],
     };
-    let (started, answer) = server.checkout_via("1TB", 12, &via, &claim, crate::token::CheckoutFor::NewDrive).unwrap();
+    let (started, answer) = server.checkout_via(&quoted("1TB", 12), &via, &claim, crate::token::CheckoutFor::NewDrive).unwrap();
     assert_eq!(started.checkout_id, "ck_9");
     assert_eq!(money(Some(started.charge.cents())), Some((4990, "EUR")));
     assert_eq!(started.months, 12);
@@ -718,9 +723,9 @@ fn an_order_of_a_business_names_its_vat_number() {
         payer: &[],
     };
     let new = crate::token::CheckoutFor::NewDrive;
-    server.checkout_via("100GB", 1, &of(Some(&id)), &claim, new).unwrap();
-    server.checkout_via("100GB", 1, &of(None), &claim, new).unwrap();
-    server.checkout_cash("100GB", 12, "DE", Some(&id), true, &claim, new).unwrap();
+    server.checkout_via(&quoted("100GB", 1), &of(Some(&id)), &claim, new).unwrap();
+    server.checkout_via(&quoted("100GB", 1), &of(None), &claim, new).unwrap();
+    server.checkout_cash(&quoted("100GB", 12), "DE", Some(&id), true, &claim, new).unwrap();
     let named: Vec<serde_json::Value> = fake
         .calls()
         .iter()
@@ -756,14 +761,14 @@ fn a_checkout_sends_the_payers_details_only_for_a_method_that_asks_the_app() {
         withdrawal_consent: true,
         payer: &asked,
     };
-    server.checkout_via("100GB", 1, &via, &claim, crate::token::CheckoutFor::NewDrive).unwrap();
+    server.checkout_via(&quoted("100GB", 1), &via, &claim, crate::token::CheckoutFor::NewDrive).unwrap();
     let body: serde_json::Value = serde_json::from_slice(&fake.calls()[0].body).unwrap();
     assert_eq!(
         body["payer"],
         serde_json::json!({"name": "Ana Souza", "national_id": "123.456.789-09"})
     );
     let anonymous = CheckoutVia { payer: &[], ..via };
-    server.checkout_via("100GB", 1, &anonymous, &claim, crate::token::CheckoutFor::NewDrive).unwrap();
+    server.checkout_via(&quoted("100GB", 1), &anonymous, &claim, crate::token::CheckoutFor::NewDrive).unwrap();
     let body: serde_json::Value = serde_json::from_slice(&fake.calls()[1].body).unwrap();
     assert!(body.get("payer").is_none(), "nothing of the payer for a method that asks nothing");
 }
@@ -790,7 +795,7 @@ fn a_checkout_through_a_provider_needs_an_id_but_no_payment_page() {
     });
     let transport = Shared(without_page);
     let server = TokenServer::new(TOKEN, &transport).unwrap();
-    let (started, _) = server.checkout_via("100GB", 12, &via, &claim, crate::token::CheckoutFor::NewDrive).unwrap();
+    let (started, _) = server.checkout_via(&quoted("100GB", 12), &via, &claim, crate::token::CheckoutFor::NewDrive).unwrap();
     assert_eq!(started.checkout_id, "ck_10");
     assert_eq!(started.months, 12, "the months asked for when the answer names none");
     // Its amount and currency are there: it is refused for the id it lacks, not for the price.
@@ -803,8 +808,7 @@ fn a_checkout_through_a_provider_needs_an_id_but_no_payment_page() {
     let transport = Shared(without_id);
     let server = TokenServer::new(TOKEN, &transport).unwrap();
     match server.checkout_via(
-        "100GB",
-        12,
+        &quoted("100GB", 12),
         &via,
         &claim,
         crate::token::CheckoutFor::NewDrive,
@@ -1104,8 +1108,7 @@ fn x_ar5b_6_a_checkout_answer_without_its_amount_or_currency_is_a_protocol_error
         let server = TokenServer::new(TOKEN, &transport).unwrap();
         let error = server
             .checkout(
-                "100GB",
-                12,
+                &quoted("100GB", 12),
                 "sepa",
                 &claim,
                 crate::token::CheckoutFor::NewDrive,
@@ -1127,8 +1130,7 @@ fn x_ar5b_6_a_checkout_answer_without_its_amount_or_currency_is_a_protocol_error
         assert!(
             matches!(
                 server.checkout_via(
-                    "100GB",
-                    12,
+                    &quoted("100GB", 12),
                     &via,
                     &claim,
                     crate::token::CheckoutFor::NewDrive
@@ -1155,6 +1157,7 @@ fn az_p2_a_quote_is_checked_against_the_charge_before_anything_is_shown() {
         currency: azlin_contract::Currency::parse(currency).unwrap(),
     };
     let quote = |amount: u64, currency: &str, at_most: bool| Quote {
+        list: 7,
         price: cents(amount, currency),
         tier: String::from("100GB"),
         months: 1,
@@ -1203,6 +1206,7 @@ fn x_delta_azdrive_money_10_a_charge_for_another_tier_or_period_at_the_same_pric
         currency: azlin_contract::Currency::parse("EUR").unwrap(),
     };
     let quote = |at_most: bool| Quote {
+        list: 7,
         price: cents(99),
         tier: String::from("100GB"),
         months: 1,
@@ -1218,8 +1222,7 @@ fn x_delta_azdrive_money_10_a_charge_for_another_tier_or_period_at_the_same_pric
         let server = TokenServer::new(TOKEN, &transport).unwrap();
         server
             .checkout(
-                "100GB",
-                1,
+                &quoted("100GB", 1),
                 "sepa",
                 &ClaimKey::generate().unwrap(),
                 crate::token::CheckoutFor::NewDrive,

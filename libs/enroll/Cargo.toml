@@ -15,6 +15,8 @@ azlin-seams = { path = "../seams" }
 azlin-policy = { path = "../policy" }
 # The papers name the place in the team log at which their rights were read.
 azlin-regbase = { path = "../regbase" }
+# The code that a new device shows, as text.
+base64 = "0.22"
 thiserror = "2"
 
 [dev-dependencies]

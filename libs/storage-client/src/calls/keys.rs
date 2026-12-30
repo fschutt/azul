@@ -1,0 +1,171 @@
+//! The wrapped keys: those that a device needs, and those that it leaves for others.
+
+use azlin_seams::Epoch;
+use azlin_wire::{
+    body::Body,
+    claimed::Claimed,
+    head::Header,
+    refuse::Refusal,
+    values::{SealedNote, Setting},
+    verbs::{
+        KeyOf, KeysAdd, KeysOf, MissingWrap, MissingWraps, NewWraps, SpaceKeyGet,
+        SpaceKeyGetAnswer, WrapAdded, WrapPlace, WrappedKey, WrappedKeys, WrapsAdded,
+    },
+};
+use bytes::Bytes;
+
+use super::{odd, odd_after_a_write, written};
+use crate::{
+    client::{unwritable, Client, Unanswered},
+    fault::{Lost, NotDone},
+    nodes::Whom,
+};
+
+/// How many parts of a list of keys are read. With as many a device would have a million keys, so a longer list is one that a server
+/// makes up.
+const PARTS_MOST: usize = 1_000;
+
+/// The note for a new device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeftNote {
+    /// Its hash stands in the signed entry that let this device in, and the device compares the two.
+    Here(SealedNote),
+    /// Nobody has left one, as the server says.
+    NotThere,
+}
+
+impl Client {
+    /// The keys that are wrapped to this device, to its owner or to a group of his, from the key `from` on. All parts of the list
+    /// together, in the order of the numbers.
+    ///
+    /// A wrap counts only when this device can open it, and when a signed entry names the number of its key.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked for the whole list, or for [`KeysOf::Note`] and [`KeysOf::Missing`], which are no lists of keys:
+    /// they have [`Client::note`] and [`Client::missing_keys`].
+    pub async fn wrapped_keys(&self, of: KeysOf, from: Epoch) -> Result<Vec<WrappedKey>, NotDone> {
+        match of {
+            KeysOf::Owner | KeysOf::Space { .. } | KeysOf::Group { .. } => {}
+            KeysOf::Note | KeysOf::Missing { .. } => return Err(unwritable()),
+        }
+        let mut keys = Vec::new();
+        let next = |answer: &SpaceKeyGetAnswer, asked: &SpaceKeyGet, body: WrappedKeys| {
+            let next = answer.next(asked, &body).map_err(odd)?;
+            keys.extend(body.keys.into_vec());
+            Ok(next)
+        };
+        self.parts(of, from, next).await?;
+        Ok(keys)
+    }
+
+    /// Who should have this key and has no wrap of it yet. It is the word of the server: the device wraps the key only for somebody whom
+    /// its own lists name.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked, or a newer key is there (`conflict`).
+    pub async fn missing_keys(
+        &self,
+        of: KeyOf,
+        key: Epoch,
+    ) -> Result<Claimed<Vec<MissingWrap>>, NotDone> {
+        let mut wraps = Vec::new();
+        let next = |answer: &SpaceKeyGetAnswer, asked: &SpaceKeyGet, body: MissingWraps| {
+            let next = answer.next_missing(asked, &body).map_err(odd)?;
+            wraps.extend(body.wraps.into_vec());
+            Ok(next)
+        };
+        self.parts(KeysOf::Missing { of }, key, next).await?;
+        Ok(Claimed::of(wraps))
+    }
+
+    /// The note that the device which let this one in has left for it.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked.
+    pub async fn note(&self) -> Result<LeftNote, NotDone> {
+        let make = |_| {
+            Ok(SpaceKeyGet {
+                of: KeysOf::Note,
+                from: Epoch::FIRST,
+                after: Setting::Unset,
+            })
+        };
+        self.until_stopped(Box::pin(async {
+            let answer = self
+                .ask(make, Bytes::new(), SealedNote::MOST as u64, Whom::Leader)
+                .await;
+            match answer {
+                Ok(answer) => SealedNote::new(answer.body)
+                    .map(LeftNote::Here)
+                    .ok_or(NotDone::NoAnswer(Lost::Odd)),
+                Err(Unanswered::Refused { why, .. })
+                    if matches!(why.to_ask_next(), Refusal::NotFound(_)) =>
+                {
+                    Ok(LeftNote::NotThere)
+                }
+                Err(why) => Err(why.into_not_done()),
+            }
+        }))
+        .await
+    }
+
+    /// Leaves wraps of keys that are there already, for people who have none yet. Says for each one what became of it.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked. After [`NotDone::Unknown`] some of them may be there, and the same call again is safe: a wrap that
+    /// is there stays, and the answer says so.
+    pub async fn add_keys(
+        &self,
+        wraps: &NewWraps,
+    ) -> Result<Claimed<Vec<(WrappedKey, WrapAdded)>>, NotDone> {
+        let body = written(wraps)?;
+        self.until_stopped(Box::pin(async {
+            let make = |_| Ok(KeysAdd {});
+            let answer = self.ask(make, body, WrapsAdded::MOST, Whom::Leader).await;
+            let answer = answer.map_err(Unanswered::into_not_done)?;
+            let added = WrapsAdded::decode(&answer.body).map_err(odd_after_a_write)?;
+            let pairs = added.pairs(wraps).map_err(odd_after_a_write)?.into_iter();
+            Ok(Claimed::of(
+                pairs
+                    .map(|(wrap, became)| (wrap.clone(), *became))
+                    .collect(),
+            ))
+        }))
+        .await
+    }
+
+    /// Asks for each part of a list of `space_key_get`. `next` takes a part and says where the next one begins.
+    async fn parts<B: Body + Send>(
+        &self,
+        of: KeysOf,
+        from: Epoch,
+        mut next: impl FnMut(&SpaceKeyGetAnswer, &SpaceKeyGet, B) -> Result<Option<WrapPlace>, NotDone>
+            + Send,
+    ) -> Result<(), NotDone> {
+        self.until_stopped(Box::pin(async {
+            let mut asked = SpaceKeyGet {
+                of,
+                from,
+                after: Setting::Unset,
+            };
+            for _ in 0..PARTS_MOST {
+                let make = |_| Ok(asked.clone());
+                let answer = self
+                    .ask(make, Bytes::new(), WrappedKeys::MOST, Whom::Anybody)
+                    .await
+                    .map_err(Unanswered::into_not_done)?;
+                let body = B::read(&answer.body).map_err(odd)?;
+                match next(answer.said.to_ask_next(), &asked, body)? {
+                    Some(last) => asked.after = Setting::Is(last),
+                    None => return Ok(()),
+                }
+            }
+            Err(NotDone::NoAnswer(Lost::Odd))
+        }))
+        .await
+    }
+}

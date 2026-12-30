@@ -353,9 +353,9 @@ impl Answer for PriceListAnswer {
 // ---- session_refresh ----
 
 header! {
-    /// Asks for a new credential. The body is an `azlin_creds::RefreshRequest`, because it can have a token in it and that crate wipes one from the memory.
-    /// It has one of four forms: a device or an app with its key, somebody who has no key and shows his token, or a person who comes back with his printed
-    /// code or his contacts. Each signature is over this connection, so it is worth nothing on another one.
+    /// Asks for a new credential. The body is an `azlin_creds::RefreshRequest`: a device or an app with its key, or a person who comes back with his printed
+    /// code or his contacts. Each signature is over this connection, so it is worth nothing on another one. There is no secret that changes with each
+    /// question, so a lost answer locks nobody out.
     SessionRefresh {}
 }
 

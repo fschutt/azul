@@ -127,7 +127,6 @@ verbs! {
     SessionRefresh = 0x0005, "session_refresh", Session;
     Watch = 0x0006, "watch", Session;
     DeviceEnrollBegin = 0x0008, "device_enroll_begin", Session;
-    DeviceEnrollFinish = 0x0009, "device_enroll_finish", Session;
     DeviceRemove = 0x000a, "device_remove", Session;
     MemberAssert = 0x000b, "member_assert", Session;
     PushRegister = 0x000c, "push_register", Session;
@@ -179,10 +178,11 @@ verbs! {
     SpacePromote = 0x0703, "space_promote", Region;
 }
 
-/// Numbers that a verb had once: `account_lockdown` (a `device_remove` that leaves one device does it) and
-/// `audit_get` (what it said stands in the team log). No verb gets one of them again, so an old program that
+/// Numbers that a verb had once: `account_lockdown` (a `device_remove` that leaves one device does it),
+/// `device_enroll_finish` (a new device signs in with `session_refresh`, like every other one) and `audit_get`
+/// (what it said stands in the team log). No verb gets one of them again, so an old program that
 /// still sends one is refused and never understood as something else.
-pub const FREED_VERBS: &[u16] = &[0x0007, 0x0404];
+pub const FREED_VERBS: &[u16] = &[0x0007, 0x0009, 0x0404];
 
 /// The verbs that may carry the 0-RTT flag: a shard is named by (pack id, position) and verified by its
 /// BLAKE3 hash, so a repeated write is harmless (2.5 "Idempotent by construction").
@@ -219,7 +219,6 @@ impl Verb {
             | Verb::SessionRefresh
             | Verb::Watch
             | Verb::DeviceEnrollBegin
-            | Verb::DeviceEnrollFinish
             | Verb::DeviceRemove
             | Verb::MemberAssert
             | Verb::PushRegister

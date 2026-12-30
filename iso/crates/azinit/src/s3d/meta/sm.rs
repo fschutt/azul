@@ -31,6 +31,7 @@ use openraft::{EntryPayload, LogId, StorageError, StorageIOError, StoredMembersh
 use rusqlite::params;
 
 use super::db::{MetaDb, MetaError};
+use super::registry::checks::Checker;
 use crate::s3d::memory::cache::ObjectCache;
 use crate::s3d::raft::stops::{Halt, Stops};
 use crate::s3d::raft::{room, Room, TypeConfig, META_FREE_MIN};
@@ -63,6 +64,9 @@ pub struct StateMachine {
     mirror_lock: Arc<Mutex<()>>,
     /// What keeps one entry from stopping this server for ever ([`Stops`]); none in tools and tests.
     stops: Option<Arc<Stops>>,
+    /// What the orders of the registry are checked with. Every connection to meta.db has this one, so
+    /// a team that one of them has read is there for the others.
+    checker: Arc<Checker>,
 }
 
 /// How long one read of meta.db may run before SQLite stops it ([`StateMachine::read`]). The
@@ -473,6 +477,7 @@ impl StateMachine {
         let db = MetaDb::open(db_path).map_err(meta_io)?;
         std::fs::create_dir_all(snap_dir)?;
         Ok(StateMachine {
+            checker: db.checker.clone(),
             db: Arc::new(Mutex::new(db)),
             db_path: db_path.to_path_buf(),
             snap_dir: snap_dir.to_path_buf(),
@@ -573,7 +578,10 @@ impl StateMachine {
         };
         if conn.is_none() {
             match MetaDb::open_query_only(&self.db_path, budget) {
-                Ok(db) => *conn = Some(db),
+                Ok(db) => {
+                    let checker = self.checker.clone();
+                    *conn = Some(MetaDb { checker, ..db });
+                }
                 Err(e) => return T::unread(format!("meta.db did not open to read: {e}")),
             }
         }
@@ -1260,14 +1268,15 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                     .map_err(io_err)?;
                 Ok(db)
             })();
+            let checker = me.checker.clone();
             match installed {
-                Ok(db) => *guard = db,
+                Ok(db) => *guard = MetaDb { checker, ..db },
                 Err(e) => {
                     // never an empty database in memory in meta.db's place, where the next core
                     // (it starts again after this error) would apply the log: the file as it is
                     // now (the old meta.db, or the new one once renamed) opens again (R35)
                     match MetaDb::open(&me.db_path) {
-                        Ok(db) => *guard = db,
+                        Ok(db) => *guard = MetaDb { checker, ..db },
                         Err(again) => crate::event!(
                             log::Level::Error,
                             "meta_corrupt",
@@ -1417,11 +1426,12 @@ fn apply_entry(db: &MetaDb, e: &Entry) -> Result<RaftResponse, MetaError> {
     let resp = match &e.payload {
         EntryPayload::Blank => RaftResponse::Ok,
         EntryPayload::Normal(RaftRequest::Batch { requests }) => {
-            RaftResponse::Batch(apply_batch(&tx, &e.log_id, requests)?)
+            RaftResponse::Batch(apply_batch(&tx, &e.log_id, requests, &db.checker)?)
         }
         // the leader that logged it: an entry only the leader proposes must be its own (RF4)
         EntryPayload::Normal(req) => {
-            MetaDb::apply_logged(&tx, e.log_id.index, Some(e.log_id.leader_id.node_id), req)?
+            let leader = Some(e.log_id.leader_id.node_id);
+            MetaDb::apply_logged(&tx, e.log_id.index, leader, req, &db.checker)?
         }
         EntryPayload::Membership(m) => {
             let sm = StoredMembership::new(Some(e.log_id), m.clone());
@@ -1443,10 +1453,11 @@ fn apply_entry(db: &MetaDb, e: &Entry) -> Result<RaftResponse, MetaError> {
 /// Applies the entries of a batch in the transaction of the batch, each as if it were logged alone:
 /// one that is refused gets its answer, and the next one goes on. What stops one of them stops the
 /// batch, and nothing of it stays.
-fn apply_batch(
+pub(super) fn apply_batch(
     tx: &rusqlite::Transaction<'_>,
     log_id: &LogId<u64>,
     requests: &[RaftRequest],
+    checker: &Checker,
 ) -> Result<Vec<RaftResponse>, MetaError> {
     let mut written = std::collections::BTreeSet::new();
     let mut answers = Vec::with_capacity(requests.len());
@@ -1458,7 +1469,8 @@ fn apply_batch(
         answers.push(if again {
             RaftResponse::Error("the second write of one object in one batch".into())
         } else {
-            MetaDb::apply_logged(tx, log_id.index, Some(log_id.leader_id.node_id), req)?
+            let leader = Some(log_id.leader_id.node_id);
+            MetaDb::apply_logged(tx, log_id.index, leader, req, checker)?
         });
     }
     Ok(answers)

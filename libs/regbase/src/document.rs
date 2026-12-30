@@ -52,7 +52,7 @@ const SIGNER_ID_DOMAIN: &[u8] = b"azlin-signer-id-v1\0";
 
 /// The suite `id` when a document may be signed under it: the policy for our own ends allows it, it
 /// signs, and it is not kept for root keys. `None` for any other.
-fn document_suite(id: SuiteId) -> Option<&'static Suite> {
+pub(crate) fn document_suite(id: SuiteId) -> Option<&'static Suite> {
     let Ok(suite) = registry::suite(id) else {
         return None;
     };

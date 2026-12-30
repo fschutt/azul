@@ -441,8 +441,9 @@ pub const SCHEMA_EPOCH: i64 = 1;
 /// new columns, three new tables. Version 8 was one table of `biz` that version 9 takes away again. Version 9 is the
 /// end of an order by hand: `ended_orders` in `biz`, `drive_time` in `accounts`, and what a bucket held in `ctl` (`bucket_fill`).
 /// Version 10 is the links between the servers: `nodes.mesh_id`. Version 11 is `drives.had_recovery_key`. Version 12
-/// is what the root key says about a map key (`map_keys.cluster`, `uses`, `lowest`), and `node_status.map_hash`.
-pub const SCHEMA_VERSION: i64 = 12;
+/// is what the root key says about a map key (`map_keys.cluster`, `uses`, `lowest`), and `node_status.map_hash`. Version 13
+/// is a file for each of the eight databases, and what a server says about itself under its signature (`node_status.facts`, `sig`).
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// The answer of a read of a table an older database may lack (REVIEW28 X-AR3-N6, ARCH28 RF14
 /// step 5): found, absent - the table is not there, so no row of it was ever written - or
@@ -862,9 +863,65 @@ impl crate::outcome::Classified for TxError {
     }
 }
 
+/// How the statements of one call belong together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Call {
+    /// Each stands for itself: one that fails leaves the others as they are.
+    Each,
+    /// One transaction: all of them count, or none does.
+    Together,
+}
+
+/// The body of the request that carries the statements of one call.
+///
+/// # Errors
+/// A value has no JSON form.
+pub fn body_of(call: Call, stmts: &[Stmt]) -> Result<Vec<u8>, String> {
+    let mut requests: Vec<serde_json::Value> = match call {
+        Call::Each => stmts
+            .iter()
+            .map(|s| json!({"type": "execute", "stmt": s.to_json()}))
+            .collect(),
+        Call::Together => vec![json!({"type": "batch", "batch": {"steps": steps_of(stmts)}})],
+    };
+    requests.push(json!({"type": "close"}));
+    serde_json::to_vec(&json!({"baton": null, "requests": requests})).map_err(|e| e.to_string())
+}
+
+/// The steps of a transaction: its begin, each statement only after the one before it went through,
+/// the commit, and the way back when that failed.
+fn steps_of(stmts: &[Stmt]) -> Vec<serde_json::Value> {
+    let n = stmts.len();
+    let mut steps = vec![json!({"stmt": {"sql": BEGIN, "args": []}})];
+    for (i, s) in stmts.iter().enumerate() {
+        steps.push(json!({"condition": {"type": "ok", "step": i}, "stmt": s.to_json()}));
+    }
+    steps.push(
+        json!({"condition": {"type": "ok", "step": n}, "stmt": {"sql": "COMMIT", "args": []}}),
+    );
+    steps.push(json!({"condition": {"type": "not", "cond": {"type": "ok", "step": n + 1}}, "stmt": {"sql": "ROLLBACK", "args": []}}));
+    steps
+}
+
 /// One HTTP POST with a JSON body. Implemented over reqwest (native) and `fetch` (Workers).
 #[cfg(not(target_family = "wasm"))]
 pub trait HttpPost: Send + Sync + 'static {
+    /// Sends the statements of one call and brings back the answer of the database. The store of a node has another way here: its
+    /// statements go to a program that knows each of them, and no text of the store reaches the database.
+    fn statements<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        call: Call,
+        stmts: &'a [Stmt],
+    ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+        match body_of(call, stmts) {
+            Ok(body) => self.post_json(url, bearer, body),
+            Err(why) => Box::pin(async move { Err(why) }),
+        }
+    }
+
     fn post_json<'a>(
         &'a self,
         url: &'a str,
@@ -875,6 +932,20 @@ pub trait HttpPost: Send + Sync + 'static {
 
 #[cfg(target_family = "wasm")]
 pub trait HttpPost: 'static {
+    /// Sends the statements of one call and brings back the answer of the database.
+    fn statements<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        call: Call,
+        stmts: &'a [Stmt],
+    ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + 'a>> {
+        match body_of(call, stmts) {
+            Ok(body) => self.post_json(url, bearer, body),
+            Err(why) => Box::pin(async move { Err(why) }),
+        }
+    }
+
     fn post_json<'a>(
         &'a self,
         url: &'a str,
@@ -943,7 +1014,7 @@ pub struct Client<H> {
     /// Shared by clones: a renewed token reaches every holder (§4.9 "Node Turso tokens"). A
     /// [`Secret`](crate::secret::Secret): wiped when replaced (ARCH27 RF10).
     token: std::sync::Arc<std::sync::RwLock<Option<crate::secret::Secret<String>>>>,
-    /// The guard of a client that belongs to one database ([`crate::dbs::Handle`], ARCH29 9.12.3), read in [`Client::execute_many`] and `batch`, the two
+    /// The guard of a client that belongs to one database ([`crate::dbs::Handle`], ARCH29 9.12.3), read in [`Client::execute_many`], [`Client::send`] and `batch`, the
     /// places every statement of every method passes (before anything is sent): a client handed to a helper that takes a `&Client` is as guarded as the
     /// handle it came from, and the clones of it share the counts. None: a node's client, a probe's, a test's.
     guard: Option<std::sync::Arc<crate::dbs::Guard>>,
@@ -1012,20 +1083,38 @@ impl<H: HttpPost> Client<H> {
             .map(|t| t.expose_owned())
     }
 
-    async fn pipeline(
-        &self,
-        requests: Vec<serde_json::Value>,
-        sqls: Vec<String>,
-    ) -> Result<Vec<serde_json::Value>, HranaError> {
-        let mut requests = requests;
-        requests.push(json!({"type": "close"}));
-        let body = serde_json::to_vec(&json!({"baton": null, "requests": requests}))
-            .map_err(|e| HranaError::Protocol(e.to_string()))?;
+    /// Sends the statements of one call and gives the answer of the database as it came, with its status: for a program that hands it
+    /// on. Everybody else wants [`Client::execute_many`] or [`Client::transaction`], which read it.
+    ///
+    /// # Errors
+    /// The guard refuses a statement, or no answer came.
+    pub async fn send(&self, call: Call, stmts: &[Stmt]) -> Result<(u16, Vec<u8>), String> {
+        self.guard_check(stmts.iter().map(|s| s.sql.as_str()))
+            .map_err(|e| e.to_string())?;
+        self.post(call, stmts).await
+    }
+
+    /// The request, without the guard: its callers asked it.
+    async fn post(&self, call: Call, stmts: &[Stmt]) -> Result<(u16, Vec<u8>), String> {
         let url = format!("{}/v2/pipeline", self.base);
         let token = self.token();
+        self.http
+            .statements(&url, token.as_deref(), call, stmts)
+            .await
+    }
+
+    async fn pipeline(
+        &self,
+        call: Call,
+        stmts: &[Stmt],
+    ) -> Result<Vec<serde_json::Value>, HranaError> {
+        // the name of each answer in an error: a transaction is one request and has one answer
+        let sqls: Vec<&str> = match call {
+            Call::Each => stmts.iter().map(|s| s.sql.as_str()).collect(),
+            Call::Together => vec!["batch"],
+        };
         let (status, bytes) = self
-            .http
-            .post_json(&url, token.as_deref(), body)
+            .post(call, stmts)
             .await
             .map_err(HranaError::Transport)?;
         if !(200..300).contains(&status) {
@@ -1117,13 +1206,7 @@ impl<H: HttpPost> Client<H> {
             return Ok(Vec::new());
         }
         self.guard_check(stmts.iter().map(|s| s.sql.as_str()))?;
-        let requests = stmts
-            .iter()
-            .map(|s| json!({"type": "execute", "stmt": s.to_json()}))
-            .collect();
-        let responses = self
-            .pipeline(requests, stmts.iter().map(|s| s.sql.clone()).collect())
-            .await?;
+        let responses = self.pipeline(Call::Each, stmts).await?;
         // K5: an "ok" without its result (or its rows) is an answer that does not read, never
         // "no rows": a lookup that decides ("asked?", "seen?") would read it as "none"
         responses
@@ -1196,19 +1279,8 @@ impl<H: HttpPost> Client<H> {
         self.guard_check(stmts.iter().map(|s| s.sql.as_str()))
             .map_err(|e| (None, e))?;
         let n = stmts.len();
-        let mut steps = vec![json!({"stmt": {"sql": BEGIN, "args": []}})];
-        for (i, s) in stmts.iter().enumerate() {
-            steps.push(json!({"condition": {"type": "ok", "step": i}, "stmt": s.to_json()}));
-        }
-        steps.push(
-            json!({"condition": {"type": "ok", "step": n}, "stmt": {"sql": "COMMIT", "args": []}}),
-        );
-        steps.push(json!({"condition": {"type": "not", "cond": {"type": "ok", "step": n + 1}}, "stmt": {"sql": "ROLLBACK", "args": []}}));
         let responses = self
-            .pipeline(
-                vec![json!({"type": "batch", "batch": {"steps": steps}})],
-                vec!["batch".into()],
-            )
+            .pipeline(Call::Together, stmts)
             .await
             .map_err(|e| (None, e))?;
         // one request, one answer (pipeline checks it); never an index that could panic (ST-16)

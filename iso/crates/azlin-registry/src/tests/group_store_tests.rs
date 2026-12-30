@@ -4,7 +4,7 @@
 
 use azlin_keys::{Epoch, UnixTime};
 use azlin_regbase::{
-    AccountId, AccountKind, AccountRole, DayStart, MemberId, SealedBlob, UserGroupId,
+    AccountId, AccountKind, AccountRole, DayStart, MemberId, SealPublic, SealedBlob, UserGroupId,
 };
 
 use crate::canon::{Canon, Writer};
@@ -20,7 +20,7 @@ use crate::store::{
     Change, GroupMemberKey, MemRegistry, Overlay, PageLimit, RegistryRead, RegistryStore,
     GROUPS_OF_MEMBER_MAX,
 };
-use crate::testkit::{CountingRead, Fixture};
+use crate::testkit::{filler_seal_key, CountingRead, Fixture};
 
 fn gid(n: u8) -> UserGroupId {
     UserGroupId::from_bytes([n; 16])
@@ -40,6 +40,7 @@ fn group(account: AccountId, n: u8, parent: Option<u8>) -> GroupRow {
         ends_at: None,
         name_sealed: Some(blob(n)),
         key_epoch: Epoch::FIRST,
+        key: None,
         log_seq: u64::from(n),
     }
 }
@@ -543,6 +544,9 @@ fn every_field_of_every_group_table_is_in_the_digest() {
     row.key_epoch = Epoch::FIRST.next().unwrap();
     changed.push(Change::PutGroup(row));
     let mut row = group(account, 2, Some(1));
+    row.key = Some(filler_seal_key(9));
+    changed.push(Change::PutGroup(row));
+    let mut row = group(account, 2, Some(1));
     row.log_seq += 1;
     changed.push(Change::PutGroup(row));
 
@@ -707,8 +711,17 @@ fn create(w: &World, n: u8, parent: Option<u8>) -> GroupWrite {
         group: gid(n),
         parent: parent.map(gid),
         name_sealed: Some(blob(n)),
-        key_epoch: Epoch::FIRST,
         log_seq: 10 + u64::from(n),
+    }
+}
+
+fn key(w: &World, n: u8, key: SealPublic, key_epoch: Epoch) -> GroupWrite {
+    GroupWrite::Key {
+        account: w.account,
+        group: gid(n),
+        key,
+        key_epoch,
+        log_seq: 40,
     }
 }
 
@@ -722,14 +735,14 @@ impl World {
 }
 
 #[test]
-fn a_new_group_is_an_active_department_with_the_first_key_epoch() {
+fn a_new_group_is_an_active_department_without_a_key() {
     let mut w = world();
     w.apply(&create(&w, 1, None)).unwrap();
     let row = w.fx.reg.group(&w.account, &gid(1)).unwrap().unwrap();
     assert_eq!(row.kind, GroupKind::Department);
     assert_eq!(row.state, GroupState::Active);
     assert_eq!(row.ends_at, None);
-    assert_eq!(row.key_epoch, Epoch::FIRST);
+    assert_eq!((row.key_epoch, row.key), (Epoch::FIRST, None));
     assert_eq!(row.log_seq, 11);
     assert_eq!(row.name_sealed, Some(blob(1)));
 }
@@ -773,13 +786,14 @@ fn a_move_or_a_rename_keeps_the_facts_and_the_key_epoch_of_the_group() {
         log_seq: 30,
     })
     .unwrap();
-    // a move under group 1 with a new name and a different epoch in the write
+    let second = Epoch::FIRST.next().unwrap();
+    w.apply(&key(&w, 2, filler_seal_key(4), second)).unwrap();
+    // a move under group 1 with a new name
     let write = GroupWrite::Group {
         account: w.account,
         group: gid(2),
         parent: Some(gid(1)),
         name_sealed: None,
-        key_epoch: Epoch::FIRST.next().unwrap(),
         log_seq: 31,
     };
     w.apply(&write).unwrap();
@@ -790,7 +804,34 @@ fn a_move_or_a_rename_keeps_the_facts_and_the_key_epoch_of_the_group() {
     assert_eq!(row.kind, GroupKind::Project);
     assert_eq!(row.state, GroupState::Archived);
     assert_eq!(row.ends_at, ends);
-    assert_eq!(row.key_epoch, Epoch::FIRST, "a rekey is not a move");
+    assert_eq!(
+        (row.key_epoch, row.key),
+        (second, Some(filler_seal_key(4))),
+        "a move does not touch the key"
+    );
+}
+
+#[test]
+fn a_group_gets_its_key_and_the_next_one_replaces_it() {
+    let mut w = world();
+    let second = Epoch::FIRST.next().unwrap();
+    assert_eq!(
+        group_changes(&w.fx.reg, &key(&w, 1, filler_seal_key(4), Epoch::FIRST)),
+        Err(ApplyError::Invariant(Invariant::new(
+            "group_key_without_group"
+        )))
+    );
+    w.apply(&create(&w, 1, None)).unwrap();
+    for (seed, number) in [(4, Epoch::FIRST), (5, second)] {
+        w.apply(&key(&w, 1, filler_seal_key(seed), number)).unwrap();
+        let row = w.fx.reg.group(&w.account, &gid(1)).unwrap().unwrap();
+        assert_eq!(
+            (row.key, row.key_epoch),
+            (Some(filler_seal_key(seed)), number)
+        );
+        assert_eq!(row.name_sealed, Some(blob(1)), "the rest stays");
+        assert_eq!(row.log_seq, 40);
+    }
 }
 
 #[test]

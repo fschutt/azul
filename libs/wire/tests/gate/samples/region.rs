@@ -7,15 +7,17 @@ use azlin_wire::{
     verbs::*,
 };
 
-use super::{device, head_hash, list, pack, signatures, space, time, Rows, NOW};
+use super::{device, head_hash, list, pack, passkey, place, signatures, space, time, Rows, NOW};
 
-fn order() -> PromoteOrder {
+pub fn order() -> PromoteOrder {
     PromoteOrder {
         space: space(),
         home: RegionId::new(1),
         to: RegionId::new(2),
         head: Expected::Never,
         by: OrderedBy::Admin { device: device() },
+        team: place(9),
+        time: time(NOW),
     }
 }
 
@@ -80,14 +82,21 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
 
-    rows.add("space_promote", "order", &order());
-    rows.ask(SpacePromote {
-        order: order(),
-        signatures: signatures(),
-    });
+    rows.ask(SpacePromote { space: space() });
+    rows.add(
+        "space_promote",
+        "body",
+        &SignedPromote {
+            order: order(),
+            signatures: signatures(),
+            passkeys: list(vec![passkey()]),
+        },
+    );
+    rows.add("space_promote", "body that somebody signs", &order());
     rows.answer::<SpacePromote>(
         "",
         &SpacePromoteAnswer {
+            again: Again::Now,
             head: Newest::Head { number },
             time: time(NOW),
         },
