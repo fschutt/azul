@@ -1,46 +1,199 @@
-//! The member lists of the spaces, and their keys. (being written: there is no order yet)
+//! The member lists of the spaces, and their keys.
+//!
+//! A change is one signed entry, the wrapped keys that belong to it, and everything that follows from the entry. All of it counts together, or
+//! none of it:
+//!
+//! ```text
+//!  entry ──► is this the next place of the list? ──► the rules (libs/spaces) ──► rows, events ──┐
+//!                                                                                               ├──► one list of changes
+//!  wrapped keys ──► exactly the ones that the entry needs? ─────────────────────────────────────┘
+//! ```
+//!
+//! Who may sign what is not decided here. The rules are in `libs/spaces`, the same that every device runs, and this file calls them:
+//! `verify_entry`, `admit`, `apply`. It puts together what they ask for: the team as it is now, the newest key, and who moved the head of the
+//! space.
+//!
+//! Example: Alice makes the space "photos" and lets Bob in. The first change writes the entry, the row of the space, her own right and the first
+//! key, wrapped to her. The second one writes its entry, Bob's right and the same key, wrapped to him. When the answer to the second change gets
+//! lost and her laptop sends it again, the group finds the entry in its place and says [`Again::Already`]. Nothing is written twice.
+//!
+//! | file | what |
+//! |---|---|
+//! | `take` | how a change is taken, step by step |
+//! | [`refused`] | why it is not |
+//! | [`sent`] | an entry of a message in the words of the rules |
+//! | [`lists`] | the state of a member list, from its entries or from the memory of this server |
+//! | [`account`] | the team, as the rules ask about it |
+//! | [`keys`] | the keys that come with a change |
+//! | [`fetch`] | the keys that somebody gets when he asks |
+//! | [`heads`] | who moved the head of a space, and which key counts for the next move |
+//! | `bytes` | the orders and the answers in the log of the group |
 
-use azlin_regbase::AccountId;
+pub mod account;
+mod bytes;
+pub mod fetch;
+pub mod heads;
+pub mod keys;
+pub mod lists;
+pub mod refused;
+pub mod sent;
+mod take;
 
+use azlin_regbase::{AccountId, Again, LeaderTime, SpaceId};
+use azlin_seams::{ChainSeq, Hash48};
+use azlin_spaces::SpaceOpName;
+use azlin_wire::verbs::{SpaceChange, SpaceEntry as SentEntry};
+
+pub use lists::{list_now, NoMemory, RecentSpaces, SpaceStates};
+pub use refused::{ListSays, Refused};
+
+use self::take::{take, Stop};
 use super::{AccountNeeds, Entry, Kind, Order, Reply};
 use crate::apply::{Applied, Refusal};
+use crate::entries::ENTRY_LENGTH_MOST;
 use crate::error::ApplyError;
 use crate::store::RegistryRead;
 
-/// The orders.
+const _: () = assert!(
+    <SentEntry as azlin_wire::head::Header>::MOST as usize <= ENTRY_LENGTH_MOST,
+    "the longest entry of a message does not fit into a row"
+);
+
+/// A change of the member list of a space, as it came in the message.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SpacesCmd {}
+pub struct Sent {
+    /// The account that has the space.
+    pub account: AccountId,
+    /// The space that the header of the message names.
+    pub space: SpaceId,
+    pub change: SpaceChange,
+}
+
+/// The orders. All of them do the same with their entry. The name of the message says which entry may come with it, because an app can be
+/// allowed to send one of them and no other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpacesCmd {
+    Create(Sent),
+    KeyRotate(Sent),
+    HistorySet(Sent),
+    GrantSet(Sent),
+    GrantRevoke(Sent),
+    RetentionSet(Sent),
+    RequestCreate(Sent),
+    RequestRevoke(Sent),
+}
+
+impl SpacesCmd {
+    const fn sent(&self) -> &Sent {
+        match self {
+            SpacesCmd::Create(sent)
+            | SpacesCmd::KeyRotate(sent)
+            | SpacesCmd::HistorySet(sent)
+            | SpacesCmd::GrantSet(sent)
+            | SpacesCmd::GrantRevoke(sent)
+            | SpacesCmd::RetentionSet(sent)
+            | SpacesCmd::RequestCreate(sent)
+            | SpacesCmd::RequestRevoke(sent) => sent,
+        }
+    }
+}
 
 /// The answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SpacesReply {}
+pub enum SpacesReply {
+    /// The entry stands in the list.
+    Added(Added),
+    Refused(Refused),
+}
+
+/// Where the entry stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub seq: ChainSeq,
+    pub hash: Hash48,
+    pub time: LeaderTime,
+    /// [`Again::Already`]: the same entry stood there before.
+    pub again: Again,
+}
+
+/// The one message with which an entry of this kind comes. `None`: no message carries it.
+///
+/// An app may be allowed to give a space a new key and nothing else. That is asked by the name of the message, so an entry that lets somebody in
+/// must not travel under the name of a new key.
+#[must_use]
+pub const fn message_of(op: SpaceOpName) -> Option<Kind> {
+    match op {
+        SpaceOpName::Create => Some(Kind::SpaceCreate),
+        SpaceOpName::Grant => Some(Kind::GrantSet),
+        SpaceOpName::Revoke => Some(Kind::GrantRevoke),
+        SpaceOpName::Rekey => Some(Kind::SpaceKeyRotate),
+        SpaceOpName::History => Some(Kind::SpaceHistorySet),
+        SpaceOpName::Keep => Some(Kind::RetentionSet),
+        SpaceOpName::RequestSet => Some(Kind::RequestCreate),
+        SpaceOpName::RequestEnd => Some(Kind::RequestRevoke),
+        SpaceOpName::LogEndAdd | SpaceOpName::Stop => None,
+    }
+}
 
 impl Order for SpacesCmd {
     type Reply = SpacesReply;
 
     fn kind(&self) -> Kind {
-        match *self {}
+        match self {
+            SpacesCmd::Create(_) => Kind::SpaceCreate,
+            SpacesCmd::KeyRotate(_) => Kind::SpaceKeyRotate,
+            SpacesCmd::HistorySet(_) => Kind::SpaceHistorySet,
+            SpacesCmd::GrantSet(_) => Kind::GrantSet,
+            SpacesCmd::GrantRevoke(_) => Kind::GrantRevoke,
+            SpacesCmd::RetentionSet(_) => Kind::RetentionSet,
+            SpacesCmd::RequestCreate(_) => Kind::RequestCreate,
+            SpacesCmd::RequestRevoke(_) => Kind::RequestRevoke,
+        }
     }
 
     fn account(&self) -> AccountId {
-        match *self {}
+        self.sent().account
     }
 
+    /// Whatever takes a right away works also when nobody has paid, and so does the new key that has to follow it.
     fn needs(&self) -> AccountNeeds {
-        match *self {}
+        match self {
+            SpacesCmd::GrantRevoke(_)
+            | SpacesCmd::KeyRotate(_)
+            | SpacesCmd::RequestRevoke(_) => AccountNeeds::Open,
+            SpacesCmd::Create(_)
+            | SpacesCmd::HistorySet(_)
+            | SpacesCmd::GrantSet(_)
+            | SpacesCmd::RetentionSet(_)
+            | SpacesCmd::RequestCreate(_) => AccountNeeds::Writes,
+        }
     }
 
     fn apply(
         &self,
-        _view: &impl RegistryRead,
-        _entry: &Entry<'_>,
+        view: &impl RegistryRead,
+        entry: &Entry<'_>,
     ) -> Result<Applied<SpacesReply>, ApplyError> {
-        match *self {}
+        match take(view, entry, self.sent(), self.kind()) {
+            Ok(applied) => Ok(applied),
+            Err(Stop::Refused(why)) => Ok(Applied::nothing(SpacesReply::Refused(why))),
+            Err(Stop::Failed(why)) => Err(why),
+        }
     }
 }
 
 impl Reply for SpacesReply {
     fn refusal(&self) -> Option<&dyn Refusal> {
-        match *self {}
+        match self {
+            SpacesReply::Added(_) => None,
+            SpacesReply::Refused(why) => Some(why),
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "spaces/bed_test.rs"]
+mod bed;
+#[cfg(test)]
+#[path = "spaces_test.rs"]
+mod tests;
