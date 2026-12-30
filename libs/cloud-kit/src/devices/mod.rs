@@ -16,6 +16,7 @@
 //! | `sign_up.rs` | a new account, and its first space |
 //! | `join.rs` | this computer comes into an account |
 //! | `way_back.rs` | somebody comes back with the paper or two cards, because no device of hers is left |
+//! | `anew.rs` | the key of a person whom a colleague has let in again |
 //! | `names.rs` | the names of people, devices and groups |
 //! | `new_ways.rs` | a new paper, and cards for three people |
 //! | `own_spaces.rs` | which spaces the person has, for a computer that has not heard of all |
@@ -41,6 +42,7 @@
 //! Without a server a drive does not open, for the lists and the keys of its space are read anew at each start. A space of another account
 //! that somebody shares with this person has no drive here. The records of a restored storage are not read here.
 
+mod anew;
 mod change;
 mod coming;
 mod fault;
@@ -70,7 +72,7 @@ mod words;
 
 pub use azlin_client::enroll::{
     Cards, Compared, GivenRole, Invitation, InvitationStands, InvitedAs, Needs, NoCards, NoPaper,
-    Paper, PersonStands, SeenAnswer, SeenCode, Sooner, Vouched, Whom,
+    OldDevices, Paper, PersonStands, SeenAnswer, SeenCode, Sooner, Vouched, Whom,
 };
 pub use azlin_client::first::{AccountAddress, AzlinText, PersonAddress, StorageAddress, Way};
 pub use azlin_client::new_keys::names::{BadName, EntryNames, Name, Names};
@@ -79,6 +81,7 @@ pub use azlin_client::signed_in::{RightStands, SharedAs, SharedWith};
 pub use azlin_seams::AccountKind;
 pub use azlin_teamlog::{Role, Wipe};
 pub use azlin_wire::ids::Voucher;
+pub use anew::{FoundKey, HerPaper, MadeKey, WhoHasHerKey};
 pub use change::{FilesThere, Listed, NewKey, TakenOut};
 pub use coming::{CameIn, PersonComing};
 pub use fault::{Fault, NotByInvitation, NotByPaper};
