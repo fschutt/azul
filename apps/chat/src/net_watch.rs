@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azul_room_core::{
     chatroom::{Changes, Membership},
-    crypto::Identity,
+    crypto::{Identity, SignedRequest},
     duty::{self, Duty, Facts, Read, Word},
     watch::{host_of, Ask, Need, Node, Request, Seen, Watch, PATH},
 };
@@ -92,7 +92,9 @@ impl Watches {
 /// The request as a job: signed when it lists this device's endpoint.
 fn job(server: &str, request: Request, what: What, me: Option<(&Identity, u64)>) -> Job {
     let headers = match me {
-        Some((me, ts)) if request.signed => Vec::from(me.request_headers("POST", PATH, ts, &request.body)),
+        Some((me, ts)) if request.signed => {
+            Vec::from(me.request_headers(&SignedRequest { server, method: "POST", path: PATH, ts, body: &request.body }))
+        }
         _ => Vec::new(),
     };
     Job { room: String::new(), what, method: "POST", url: format!("{server}{PATH}"), body: request.body, headers, timeout_secs: request.timeout_secs }

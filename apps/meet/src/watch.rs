@@ -447,7 +447,7 @@ fn jobs_at(s: &mut MeetState, focused: bool, now: u64) -> Vec<HttpJob> {
 /// The request on a Thread, signed when it lists this endpoint.
 fn job(server: &str, request: Request, me: &crypto::Identity, ts: u64) -> HttpJob {
     let headers = if request.signed {
-        Vec::from(me.request_headers("POST", PATH, ts, &request.body))
+        Vec::from(me.request_headers(&crypto::SignedRequest { server, method: "POST", path: PATH, ts, body: &request.body }))
     } else {
         Vec::new()
     };

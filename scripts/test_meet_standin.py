@@ -42,6 +42,8 @@ def lines(*parts):
 class Client:
     def __init__(self, url):
         self.url = url
+        # the host a request is signed for, when it is another one than this service
+        self.signed_for = None
 
     def call(self, method, path, body=None, device=None, tamper=False):
         data = json.dumps(body).encode("utf-8") if body is not None else b""
@@ -50,7 +52,7 @@ class Client:
             ts = int(time.time() * 1000)
             request.add_header("x-azmeet-device", device.id)
             request.add_header("x-azmeet-ts", str(ts))
-            signed = standin.request_input(method, path.split("?")[0], ts, data)
+            signed = standin.request_input(self.signed_for or self.url.split("//")[1], method, path.split("?")[0], ts, data)
             request.add_header("x-azmeet-sig", device.sign(signed + ("x" if tamper else "")))
         try:
             with urllib.request.urlopen(request, timeout=5) as response:
@@ -92,6 +94,39 @@ class StandIn(unittest.TestCase):
         body = {"node_id": node, "ticket": ticket, "device": device.id,
                 "sig": device.sign(standin.peer_input(server or self.host(), room_id, node, ticket + ("x" if tamper_record else "")))}
         return self.client.call("POST", "/rooms/%s/peers" % room_id, body, device)
+
+    def test_what_was_signed_for_another_service_is_refused_for_each_kind_of_request(self):
+        ada, cleo, invite, node, ts = Key(), Key(), Key(), "7" * 64, int(time.time() * 1000)
+        room = self.client.call("POST", "/rooms", {"invite_key": invite.id})[1]["room"]
+        base, dh, sealed, ticket = "/rooms/" + room, "ab" * 32, "c2VhbGVk", "endpoint" + "f" * 40
+        knock = {"dh": dh, "sealed_name": None, "name": "Cleo", "ts": ts, "proof": None,
+                 "sig": cleo.sign(standin.member_input(room, cleo.id, dh, None, "Cleo", ts))}
+        self.assertEqual(self.client.call("PUT", "%s/members/%s" % (base, cleo.id), knock, cleo)[1]["state"], "knocking")
+        both, key_id = sorted([ada.id, cleo.id]), "a" * 32
+        peer_sig = ada.sign(standin.peer_input(self.host(), room, node, ticket))
+        kinds = [
+            ("join", "PUT", "%s/members/%s" % (base, ada.id),
+             {"dh": dh, "sealed_name": sealed, "ts": ts, "sig": ada.sign(standin.member_input(room, ada.id, dh, sealed, None, ts)),
+              "proof": invite.sign(standin.proof_input(room, ada.id, dh))}, 200),
+            ("let in", "POST", "%s/members/%s/admit" % (base, cleo.id), {"admission": ada.sign(standin.admit_input(room, cleo.id, dh))}, 200),
+            ("room key", "POST", base + "/keys",
+             {"key_id": key_id, "epoch": 1, "members": both, "sig": ada.sign(standin.key_input(room, key_id, 1, both)),
+              "envelopes": [{"recipient": d, "sealed": sealed} for d in both]}, 201),
+            ("message", "POST", base + "/messages",
+             {"id": "b" * 32, "key_id": key_id, "body": "aGk=", "sig": ada.sign(standin.message_input(room, "b" * 32, key_id, "aGk="))}, 201),
+            ("announce", "POST", base + "/peers", {"node_id": node, "ticket": ticket, "device": ada.id, "sig": peer_sig}, 200),
+            ("take off", "DELETE", "%s/peers/%s" % (base, node), None, 200),
+            ("ask for all rooms", "POST", "/sync",
+             {"device": ada.id, "wait": 0, "host": self.host(), "node": {"node_id": node, "ticket": ticket}, "rooms": [{"room": room, "announce": peer_sig}]}, 200),
+            ("leave", "DELETE", "%s/members/%s" % (base, ada.id), None, 200),
+        ]
+        elsewhere = Client(self.url)
+        elsewhere.signed_for = "meet.evil.example"
+        for kind, method, path, body, accepted in kinds:
+            with self.subTest(kind):
+                status, answer = elsewhere.call(method, path, body, ada)
+                self.assertEqual((status, answer.get("error")), (401, "bad_signature"))
+                self.assertEqual(self.client.call(method, path, body, ada)[0], accepted, "the same request, signed for this service")
 
     def test_a_room_has_a_code_and_is_found_by_it(self):
         status, room = self.client.call("POST", "/rooms", {})
@@ -339,8 +374,8 @@ class ChatOverPeers(unittest.TestCase):
 
 class Plain(unittest.TestCase):
     def test_the_shape_of_a_request_signature_input(self):
-        self.assertEqual(standin.request_input("GET", "/rooms/x", 5, b""),
-                         "azmeet/v1/request\nGET\n/rooms/x\n5\n" + hashlib.sha256(b"").hexdigest())
+        self.assertEqual(standin.request_input("s", "GET", "/rooms/x", 5, b""),
+                         "azmeet/v2/request\ns\nGET\n/rooms/x\n5\n" + hashlib.sha256(b"").hexdigest())
 
     def test_without_the_package_the_stand_in_says_it_verifies_nothing(self):
         server, url = standin.start(0)

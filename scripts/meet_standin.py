@@ -144,8 +144,9 @@ def message_input_v2(room, mid, key_id, body):
     return "azmeet/v2/msg\n%s\n%s\n%s\n%s" % (room, mid, key_id, hashlib.sha256(body.encode("utf-8")).hexdigest())
 
 
-def request_input(method, path, ts, body):
-    return "azmeet/v1/request\n%s\n%s\n%d\n%s" % (method, path, ts, hashlib.sha256(body).hexdigest())
+def request_input(server, method, path, ts, body):
+    """What a request signs. `server`: the host of the service it is for, as the request names it."""
+    return "azmeet/v2/request\n%s\n%s\n%s\n%d\n%s" % (server, method, path, ts, hashlib.sha256(body).hexdigest())
 
 
 def member_input(room, device, dh, sealed_name, name, ts):
@@ -269,7 +270,7 @@ class Service:
             raise Refuse(401, "bad_signature")
         if abs(now - ts) > REQUEST_SKEW_MS:
             raise Refuse(401, "stale_request", now=now)
-        if not HEX64_RE.match(device) or not HEX128_RE.match(sig) or not verify(device, sig, request_input(method, path, ts, body)):
+        if not HEX64_RE.match(device) or not HEX128_RE.match(sig) or not verify(device, sig, request_input(headers.get("host"), method, path, ts, body)):
             raise Refuse(401, "bad_signature")
         return device
 

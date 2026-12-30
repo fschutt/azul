@@ -208,6 +208,12 @@ impl Call {
         }
     }
 
+    /// The request as it is signed for the meeting server `server`.
+    #[must_use]
+    pub fn to_sign<'a>(&'a self, server: &'a str, ts: u64) -> crypto::SignedRequest<'a> {
+        crypto::SignedRequest { server, method: self.method, path: &self.path, ts, body: &self.body }
+    }
+
     /// The request's address on the meeting server `server`.
     #[must_use]
     pub fn url(&self, server: &str) -> String {
@@ -3412,9 +3418,9 @@ mod tests {
             }
             let mut caller = None;
             if call.signed {
-                let headers = me.request_headers(call.method, &call.path, self.now, &call.body);
+                let headers = me.request_headers(&call.to_sign("http://meet.test", self.now));
                 let ts: u64 = headers[1].1.parse().unwrap();
-                let input = crypto::request_input(call.method, &call.path, ts, &call.body);
+                let input = call.to_sign("http://meet.test", ts).text();
                 if !crypto::verify(&headers[0].1, &headers[2].1, &input) {
                     return answer(401, json!({ "error": "bad_signature" }));
                 }

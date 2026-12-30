@@ -56,6 +56,8 @@ pub(crate) struct HttpJob {
 pub(crate) struct DeferredKey {
     job: chatroom::KeyJob,
     signer: crypto::RequestSigner,
+    /// The service it goes to, for which it is signed.
+    server: String,
     /// The service's time the request is signed with.
     ts: u64,
 }
@@ -72,7 +74,7 @@ impl DeferredKey {
                 return None;
             }
         };
-        let headers = Vec::from(self.signer.headers(call.method, &call.path, self.ts, &call.body));
+        let headers = Vec::from(self.signer.headers(&call.to_sign(&self.server, self.ts)));
         Some((call.body, headers))
     }
 }
@@ -141,7 +143,7 @@ impl HttpJob {
         .to_string()
         .into_bytes();
         let path = format!("/rooms/{}/peers", room.room_id);
-        let headers = Vec::from(me.request_headers("POST", &path, ts, &body));
+        let headers = Vec::from(me.request_headers(&crypto::SignedRequest { server: &room.worker, method: "POST", path: &path, ts, body: &body }));
         HttpJob {
             verb: Verb::Post,
             url: format!("{}{path}", room.worker),
@@ -196,7 +198,7 @@ impl HttpJob {
             verb: Verb::Delete,
             url: format!("{}{path}", room.worker),
             body: Vec::new(),
-            headers: Vec::from(me.request_headers("DELETE", &path, ts, b"")),
+            headers: Vec::from(me.request_headers(&crypto::SignedRequest { server: &room.worker, method: "DELETE", path: &path, ts, body: b"" })),
             on_result: on_left,
             session: room.session,
             chat: None,
@@ -225,6 +227,7 @@ impl HttpJob {
             build: Some(DeferredKey {
                 job,
                 signer: me.request_signer(),
+                server: chat.server.clone(),
                 ts: chat.server_now(now_ms),
             }),
             watch: None,
@@ -241,7 +244,7 @@ impl HttpJob {
     ) -> Self {
         let headers = if call.signed {
             let ts = chat.server_now(now_ms);
-            Vec::from(me.request_headers(call.method, &call.path, ts, &call.body))
+            Vec::from(me.request_headers(&call.to_sign(&chat.server, ts)))
         } else {
             Vec::new()
         };

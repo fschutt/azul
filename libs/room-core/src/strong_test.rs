@@ -3,7 +3,7 @@
 //! seeds only: they count up from a fixed byte and are used nowhere else.
 
 use super::*;
-use crate::crypto::{open_key, seal_key, seal_key_v2, verify, Announcement, Identity, RoomKey};
+use crate::crypto::{open_key, seal_key, seal_key_v2, verify, Announcement, Identity, RoomKey, SignedRequest};
 use azul_crypto::compat::ed25519_verify_strict;
 
 const ROOM: &str = "a2h859hyqkfaa11nhzxfh3gd7f";
@@ -164,9 +164,10 @@ fn the_bare_signature_alone_is_never_taken_from_a_member_with_keys_of_suite_3() 
 #[test]
 fn a_device_of_version_2_signs_the_bare_part_exactly_as_one_of_version_1_does() {
     let (new, old) = (ada(), Identity::from_seed(seed(0)));
-    let t = "azmeet/v1/request\nGET\n/rooms/x\n1\n00";
+    let t = "azmeet/v2/request\nmeet.test\nGET\n/rooms/x\n1\n00";
     assert_eq!(new.sign(t), old.sign(t), "the service checks requests the same way");
-    assert_eq!(new.request_headers("GET", "/rooms/x", 1, b""), old.request_headers("GET", "/rooms/x", 1, b""));
+    let get = SignedRequest { server: "https://meet.test", method: "GET", path: "/rooms/x", ts: 1, body: b"" };
+    assert_eq!(new.request_headers(&get), old.request_headers(&get));
     assert_eq!(new.sign_text(t).split('.').next(), Some(old.sign(t).as_str()));
     assert_eq!(old.sign_text(t), old.sign(t), "a device of version 1 signs bare");
     let peer = Announcement { server: "https://meet.test", room: ROOM, node_id: "n", ticket: "t" };

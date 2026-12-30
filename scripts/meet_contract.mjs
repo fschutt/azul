@@ -54,7 +54,7 @@ async function call(label, method, path, { device = null, body = undefined, expe
     const pathname = path.split('?')[0];
     h['x-azmeet-device'] = device.id;
     h['x-azmeet-ts'] = String(ts);
-    h['x-azmeet-sig'] = await sign(device, lines('azmeet/v1/request', method, pathname, ts, await sha256Hex(bytes)));
+    h['x-azmeet-sig'] = await sign(device, lines('azmeet/v2/request', new URL(base).host, method, pathname, ts, await sha256Hex(bytes)));
   }
   const response = await fetch(base + path, { method, headers: h, body: bytes.length ? bytes : undefined });
   let answer = null;

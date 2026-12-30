@@ -217,14 +217,25 @@ fn padded(bytes: &[u8], step: usize) -> Zeroizing<Vec<u8>> {
 
 // ==== The canonical strings (CRYPTO.md section 2): what every signature and AAD covers ====
 
-/// A signed request's text (CRYPTO.md section 11): the method, the path from `/rooms` on, the
-/// time in milliseconds and the hash of the body as sent.
-#[must_use]
-pub fn request_input(method: &str, path: &str, ts: u64, body: &[u8]) -> String {
-    format!(
-        "azmeet/v1/request\n{method}\n{path}\n{ts}\n{}",
-        sha256_hex(body)
-    )
+/// A signed request (CRYPTO.md section 11) to the service at the address `server`: the method, the path from `/rooms` on, the time in
+/// milliseconds and the body as sent. An invitation can name any service. What a device asks of the one it names cannot be passed on to
+/// another service, where the person is a member of the room of the same number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignedRequest<'a> {
+    pub server: &'a str,
+    pub method: &'a str,
+    pub path: &'a str,
+    pub ts: u64,
+    pub body: &'a [u8],
+}
+
+impl SignedRequest<'_> {
+    /// The signed text. The service stands in it by its host, as it calls itself.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let SignedRequest { server, method, path, ts, body } = self;
+        format!("azmeet/v2/request\n{}\n{method}\n{path}\n{ts}\n{}", crate::watch::host_of(server), sha256_hex(body))
+    }
 }
 
 /// A member record's text (CRYPTO.md section 5); a missing field is an empty line.
@@ -366,21 +377,11 @@ impl fmt::Debug for Identity {
 }
 
 /// The headers of a signed request: device, time, signature (CRYPTO.md section 11).
-fn signed_headers(
-    device: &str,
-    sign: &Ed25519Pair,
-    method: &str,
-    path: &str,
-    ts: u64,
-    body: &[u8],
-) -> [(&'static str, String); 3] {
+fn signed_headers(device: &str, sign: &Ed25519Pair, request: &SignedRequest<'_>) -> [(&'static str, String); 3] {
     [
         ("x-azmeet-device", device.to_string()),
-        ("x-azmeet-ts", ts.to_string()),
-        (
-            "x-azmeet-sig",
-            hex(&sign.sign(request_input(method, path, ts, body).as_bytes())),
-        ),
+        ("x-azmeet-ts", request.ts.to_string()),
+        ("x-azmeet-sig", hex(&sign.sign(request.text().as_bytes()))),
     ]
 }
 
@@ -400,8 +401,8 @@ impl fmt::Debug for RequestSigner {
 impl RequestSigner {
     /// The headers of a signed request (CRYPTO.md section 11): device, time, signature.
     #[must_use]
-    pub fn headers(&self, method: &str, path: &str, ts: u64, body: &[u8]) -> [(&'static str, String); 3] {
-        signed_headers(&self.device, &self.sign, method, path, ts, body)
+    pub fn headers(&self, request: &SignedRequest<'_>) -> [(&'static str, String); 3] {
+        signed_headers(&self.device, &self.sign, request)
     }
 }
 
@@ -530,14 +531,8 @@ impl Identity {
 
     /// The headers of a signed request (CRYPTO.md section 11): device, time, signature.
     #[must_use]
-    pub fn request_headers(
-        &self,
-        method: &str,
-        path: &str,
-        ts: u64,
-        body: &[u8],
-    ) -> [(&'static str, String); 3] {
-        signed_headers(&self.device, &self.sign, method, path, ts, body)
+    pub fn request_headers(&self, request: &SignedRequest<'_>) -> [(&'static str, String); 3] {
+        signed_headers(&self.device, &self.sign, request)
     }
 
     /// What signs this device's requests, and nothing else: the device id and the Ed25519 key. A
@@ -1046,17 +1041,21 @@ mod tests {
         assert_eq!(safety_code("zz", DH_B), None);
     }
 
+    fn request<'a>(method: &'a str, path: &'a str, body: &'a [u8]) -> SignedRequest<'a> {
+        SignedRequest { server: "https://meet.example.test", method, path, ts: TS, body }
+    }
+
     #[test]
     fn every_signature_is_the_one_the_worker_verifies() {
         let a = ada();
         let body = br#"{"id":"00112233445566778899aabbccddeeff"}"#;
         assert_eq!(
-            a.sign(&request_input("POST", &format!("/rooms/{ROOM}/messages"), TS, body)),
-            "8e69669e69c9e8a8529ff2e67bd6a10959195a4f6e315bee0b901cdcafa8a124efb22c315c3d615ad8d98a9a88a664e9b2a7cba8ed3d3fcea0c8a064bb8f830c"
+            a.sign(&request("POST", &format!("/rooms/{ROOM}/messages"), body).text()),
+            "40371a237bff9ba5d1912982423c5e4af05ad340815122c4caf279d0689ff172f4db8c5dd858c3c0ff3a4f4b9e9461d623a934b63ca254b789127394dc585502"
         );
         assert_eq!(
-            a.sign(&request_input("DELETE", &format!("/rooms/{ROOM}/members/{DEVICE_A}"), TS, b"")),
-            "8b5bf38c85af95b55474679168a18d6358eac69b0fabc81bf4f23eb424e11e0b67911cc99755a035c82721c58ea15fa3fb2b0172d6078dbe959936a571e50d05"
+            a.sign(&request("DELETE", &format!("/rooms/{ROOM}/members/{DEVICE_A}"), b"").text()),
+            "1d9c82fb514c597b4fa1299522d07df73ecf61756b8d06367c449baec965a2140a69249ef54f4618a6d1bd7d49d90824611b9a6f028835e59f01668f937b2605"
         );
         assert_eq!(
             a.sign(&member_input(ROOM, DEVICE_A, DH_A, Some("c2VhbGVk"), None, TS)),
@@ -1144,14 +1143,13 @@ mod tests {
         assert!(!verify(DEVICE_A, &"ab".repeat(64), &text));
         assert!(!verify(DEVICE_A, "not hex", &text));
         assert!(!verify(&"00".repeat(31), &sig, &text));
-        let headers = a.request_headers("PUT", "/rooms/x/members/y", TS, b"{}");
+        let put = request("PUT", "/rooms/x/members/y", b"{}");
+        let headers = a.request_headers(&put);
         assert_eq!(headers[0], ("x-azmeet-device", DEVICE_A.to_string()));
         assert_eq!(headers[1], ("x-azmeet-ts", TS.to_string()));
-        assert!(verify(
-            DEVICE_A,
-            &headers[2].1,
-            &request_input("PUT", "/rooms/x/members/y", TS, b"{}")
-        ));
+        assert!(verify(DEVICE_A, &headers[2].1, &put.text()));
+        let elsewhere = SignedRequest { server: "https://meet.evil.example", ..put };
+        assert!(!verify(DEVICE_A, &headers[2].1, &elsewhere.text()), "it is for the service it was sent to");
     }
 
     #[test]

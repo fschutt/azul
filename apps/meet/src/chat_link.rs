@@ -202,7 +202,7 @@ pub(crate) fn announce_job(
     .to_string()
     .into_bytes();
     let path = format!("/rooms/{room}/peers");
-    let headers = Vec::from(me.request_headers("POST", &path, ts, &body));
+    let headers = Vec::from(me.request_headers(&crypto::SignedRequest { server: worker, method: "POST", path: &path, ts, body: &body }));
     HttpJob {
         verb: Verb::Post,
         url: format!("{worker}{path}"),
@@ -233,7 +233,7 @@ pub(crate) fn leave_job(worker: &str, room: &str, node: &str, me: &crypto::Ident
         verb: Verb::Delete,
         url: format!("{worker}{path}"),
         body: Vec::new(),
-        headers: Vec::from(me.request_headers("DELETE", &path, ts, b"")),
+        headers: Vec::from(me.request_headers(&crypto::SignedRequest { server: worker, method: "DELETE", path: &path, ts, body: b"" })),
         on_result: on_chat_left,
         session: 0,
         chat: None,

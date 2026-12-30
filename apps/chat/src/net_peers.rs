@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azul_chat_core::limits::MAX_PEER_CONNECTIONS;
 use azul_room_core::{
     chatroom::{Changes, ChatHave, ChatRecord, Membership},
-    crypto::{Announcement, Identity},
+    crypto::{Announcement, Identity, SignedRequest},
     delivery::ChatGot,
     find::{plan_dials, Dialed, Verified},
     routing,
@@ -665,7 +665,7 @@ fn announce_job(server: &str, key: &str, room: &str, node: &str, ticket: &str, m
     .to_string()
     .into_bytes();
     let path = format!("/rooms/{room}/peers");
-    let headers = Vec::from(me.request_headers("POST", &path, ts, &body));
+    let headers = Vec::from(me.request_headers(&SignedRequest { server, method: "POST", path: &path, ts, body: &body }));
     Job { room: key.to_string(), what: What::Announce, method: "POST", url: format!("{server}{path}"), body, headers, timeout_secs: HTTP_TIMEOUT_SECS }
 }
 
@@ -691,7 +691,7 @@ fn unannounce_job(server: &str, key: &str, room: &str, node: &str, me: &Identity
         method: "DELETE",
         url: format!("{server}{path}"),
         body: Vec::new(),
-        headers: Vec::from(me.request_headers("DELETE", &path, ts, b"")),
+        headers: Vec::from(me.request_headers(&SignedRequest { server, method: "DELETE", path: &path, ts, body: b"" })),
         timeout_secs: HTTP_TIMEOUT_SECS,
     }
 }

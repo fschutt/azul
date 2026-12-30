@@ -362,11 +362,12 @@ Every request that changes something carries
 ```text
 x-azmeet-device: <device>
 x-azmeet-ts:     <milliseconds since 1970>
-x-azmeet-sig:    hex(sign(sign_sk, "azmeet/v1/request\n{METHOD}\n{path}\n{ts}\n{hex(H(body bytes))}"))
+x-azmeet-sig:    hex(sign(sign_sk, "azmeet/v2/request\n{server}\n{METHOD}\n{path}\n{ts}\n{hex(H(body bytes))}"))
 ```
 
-`{path}` starts at `/rooms`, or is `/sync` (a proxy may mount the Worker under another path). The
-body of a signed `/sync` names the service it is for (`host`), so it is worth nothing at another one. The Worker refuses a
+`{server}` is the host of the meeting server, as in an announcement (section 10): a server that an
+invitation names cannot pass a request on to another one. The body of a `/sync` that lists an endpoint
+names it too (`host`). `{path}` starts at `/rooms`, or is `/sync` (a proxy may mount the Worker under another path). The Worker refuses a
 timestamp more than five minutes off, a signature that does not verify, and a device that may not
 do the request: only a device changes or deletes its own record and its own peer records, only a
 listed member admits, posts keys, posts messages or announces itself in a call. A leave is refused

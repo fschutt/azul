@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azul_chat_core::space::{chat_link, Space, SpaceKind};
 use azul_room_core::{
     chatroom::Changes,
-    crypto::{random_id, Identity, Invite, ID_ALPHABET, ID_LEN},
+    crypto::{self, random_id, Identity, Invite, SignedRequest, ID_ALPHABET, ID_LEN},
     entry::Entry,
 };
 use serde_json::{json, Value};
@@ -142,6 +142,17 @@ impl Service {
         let more = news.len() > 5;
         news.truncate(5);
         (last || !news.is_empty() || !refused.is_empty()).then(|| json!({ "now": now, "rooms": news, "refused": refused, "more": more }).to_string())
+    }
+
+    /// Whether a signed request is signed for this service, as the service itself looks at it. One without a signature is not looked at.
+    fn signature_holds(job: &Job) -> bool {
+        let [(_, device), (_, ts), (_, sig)] = job.headers.as_slice() else {
+            return job.headers.is_empty();
+        };
+        let address = job.url.strip_prefix(SERVER).expect("our service");
+        let path = address.split('?').next().unwrap_or_default();
+        let ts = ts.parse().expect("a time");
+        crypto::verify(device, sig, &SignedRequest { server: SERVER, method: job.method, path, ts, body: &job.body }.text())
     }
 
     /// The answer to any other request.
@@ -464,6 +475,7 @@ impl World {
             let name = format!("{:?}", job.what);
             let name = name.split('(').next().unwrap_or_default().to_string();
             let name = if name == "Call" { job.url.rsplit('/').next().unwrap_or_default().split('?').next().unwrap_or_default().to_string() } else { name };
+            assert!(Service::signature_holds(&job), "{name}: signed for another service or with another text");
             *self.devices[i].requests.entry(name).or_default() += 1;
             if self.service.down {
                 self.deliver(i, &job, None, "");
