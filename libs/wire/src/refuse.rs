@@ -29,8 +29,8 @@ choice! {
         3 KeyEpoch { epoch: Epoch },
         /// The signed list has this entry as its newest, so the one that was sent does not follow it. The device reads the new ones and signs again.
         4 Entry { seq: ChainSeq, hash: Hash48 },
-        /// The storage has another restore with this number, or the number is not the next one. This is the number of the newest restore, so `azctl`
-        /// makes the record again with the one after it.
+        /// The storage has another restore with this number, or one with a higher number. This is the number of the newest restore, so `azctl` makes the
+        /// record again with a number above it.
         5 Restore { newest: RestoreEpoch },
         /// There is an object with this name and other bytes. An object never changes, so the device takes another name.
         6 OtherBytes { hash: PackName },
@@ -130,6 +130,9 @@ words! {
         4 TooFew,
         /// A server is away, and the others have no room for the parts that would keep new data safe without it.
         5 NoRoomWhileAway,
+        /// The servers cannot agree how late it is, so an order that waits cannot begin: its time would end too early or never. Example: a new device that
+        /// counts in 48 hours. Nothing was done, and another server says the same. What stops an order or locks something goes on.
+        6 Time,
     }
 }
 

@@ -11,7 +11,7 @@ use crate::{
     ws::Services,
     ws_actions::{self, Act},
     ws_e2e::{made_key, press},
-    ws_e2e_drive::MADE_UP_KEY,
+    ws_e2e_drive::line_of_nobody,
     ws_nav::Section,
 };
 
@@ -33,8 +33,7 @@ fn window() -> Ws {
 
 fn save(ws: &mut Ws) {
     let _opened = ws_actions::reduce(ws, act(DriveAct::Sheet(DriveSheet::Form)));
-    ws.drafts.drive.bucket = "mail-drops".to_string();
-    ws.drafts.drive.key = MADE_UP_KEY.to_string();
+    ws.drafts.drive.line.0 = line_of_nobody([0, 1]);
     let _saved = ws_actions::reduce(ws, act(DriveAct::Save));
 }
 
@@ -109,20 +108,20 @@ fn the_sync_tab_has_the_card_where_the_program_is_missing() {
 }
 
 #[test]
-fn the_form_has_every_field_and_the_note_about_a_key_that_is_kept() {
+fn the_form_has_every_field_and_the_note_about_a_line_that_is_kept() {
     let _words = crate::l10n::in_english();
     let mut ws = window();
     let _opened = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));
     let (title, dom) = sheet(&ws, &app(), DriveSheet::Form);
     assert_eq!(title, "azworkspace-drive-sheet-form");
-    for id in ["workspace-drive-bucket", "workspace-drive-region", "workspace-drive-key", "workspace-drive-folder", "workspace-drive-save", "workspace-sheet-cancel"] {
+    for id in ["workspace-drive-sender-ask", "workspace-drive-line", "workspace-drive-folder", "workspace-drive-bucket", "workspace-drive-region", "workspace-drive-save", "workspace-sheet-cancel"] {
         assert!(has_id(&dom, id), "{id}");
     }
-    assert!(!has_id(&dom, "workspace-drive-key-kept"), "no key is kept yet");
+    assert!(!has_id(&dom, "workspace-drive-line-kept"), "no line is kept yet");
     save(&mut ws);
     let _again = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));
     let (_, dom) = sheet(&ws, &app(), DriveSheet::Form);
-    assert!(has_id(&dom, "workspace-drive-key-kept"));
+    assert!(has_id(&dom, "workspace-drive-line-kept"));
 }
 
 #[test]
@@ -140,7 +139,7 @@ fn a_refusal_shows_inside_the_sheet() {
     let _words = crate::l10n::in_english();
     let mut ws = window();
     let _opened = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));
-    ws.drafts.drive.key = "hello".to_string();
+    ws.drafts.drive.line.0 = "hello".to_string();
     let _refused = ws_actions::reduce(&mut ws, act(DriveAct::Save));
     let (_, dom) = sheet(&ws, &app(), DriveSheet::Form);
     assert!(has_id(&dom, "workspace-sheet-notice"));

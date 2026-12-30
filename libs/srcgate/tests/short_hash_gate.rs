@@ -39,10 +39,6 @@ const ALLOWED: &[Allow] = &[
         "libs/links/src/record.rs",
         "the number of a device at a link, made from the secret token of the device",
     ),
-    Allow::file(
-        "libs/enroll/src/phrase.rs",
-        "the words two devices show, made with the secret of the QR code; the hash of an invite",
-    ),
     Allow::file("libs/sim/src/adversary.rs", SIM),
     Allow::file("libs/sim/src/device.rs", SIM),
     Allow::file("libs/sim/src/draw.rs", SIM),

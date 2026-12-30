@@ -1,7 +1,8 @@
-//! `azworkspace-mailcopy`: the copy of the mail, from the upload key to a mailbox that comes back.
+//! `azworkspace-mailcopy`: the copy of the mail, from the key of the server to a mailbox that comes back.
 //!
 //! ```text
 //! azworkspace-mailcopy --azdrive FILE --program FILE [--domain example.org] [--owner DIR]
+//! azworkspace-mailcopy --azdrive FILE --program FILE [--domain example.org] [--owner DIR] --line < mail-copy.txt
 //! ```
 //!
 //! It runs as root ON the computer it changes, which must be one of its own (a container with systemd) where a
@@ -9,38 +10,36 @@
 //! `azlin-root` for this computer. It gets the orders of the app, and the folder `--owner` holds the key that signs
 //! them: the same one that set the mail server up. There is no SSH: `sh` starts what the app starts on a server.
 //!
-//! The order takes only a storage with `https`, and the stand-in on this computer (`drive_store_sim`) has none.
-//! So this program writes its address into the files after the order. The rules get shorter waits in the same way.
+//! The first call puts `azdrive` there and prints the command for a computer that is signed in to a space of a
+//! storage for trials. The command writes `mail-copy.txt`, and the second call reads it from the standard input. So
+//! the key of the server is in no file of this computer but the one that the order writes.
+//!
+//! What goes back into the lost mailbox is made here, from what was in it before.
 //!
 //! Every line is `PASS` or `FAIL` with what was looked at. The exit code is 1 when one failed.
 
 use std::{
     collections::{BTreeMap, VecDeque},
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::{Arc, Mutex, PoisonError},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use azdrive_cli::transport::UreqTransport;
-use azlin_deliver::jmap::{HttpConnect, Jmap, JmapConnect, NewEmail, When};
-use azlin_orders::OsRng;
-use azlin_root::server::drive::{DRIVE as DRIVE_FILE, KEY, KEY_LINES, OPEN_KEY, RULES, SEAL_TO};
-use azlin_run_program::{End, Env, Input, Program, Run, Time, Zeroizing, NETWORK, SYSTEM};
-use azmail_core::{mail_drive, mail_restore};
-use azul_storage::{
-    crypto::{device, hybrid_drop, keys::RecoveryKdf},
-    keyring::{KeyringError, KeyringStore},
-    meta::RestoreSource,
-    sigv4::sha256_hex,
-    Credentials, Drive, S3Config, S3Drive,
+use azlin_deliver::{
+    jmap::{HttpConnect, Jmap, JmapConnect, NewEmail, When},
+    setup::SetUp,
 };
+use azlin_orders::{OsRng, SecretText};
+use azlin_root::server::drive::{KEY, KEY_LINES, OPEN_KEY, RULES};
+use azlin_run_program::{End, Env, Input, Program, Run, Time, Zeroizing, NETWORK, SYSTEM};
+use azul_storage::sigv4::sha256_hex;
 use azworkspace_core::{
-    server_files::{DropKey, DELIVER_USER},
+    server_files::DELIVER_USER,
     server_orders::{
-        drive::{self, Back, Batch, Copies, GoOn, OldMail, Progress, Seconds, Then},
+        drive::{self, Back, Batch, Copies, GoOn, Key, OldMail, Progress, Seconds, Then},
         mail::{Got, Made},
         program::Version,
         Known, OwnedServer,
@@ -49,27 +48,66 @@ use azworkspace_core::{
     words::{Outcome, Words},
 };
 use azworkspace_testbeds::{
-    drive_store_sim::{Allow, DriveStore, Rights},
+    mail_copy_line::orders_of,
     owner::Owner,
     trial::{Login, Trial},
 };
 use serde_json::json;
 
-const STORE: &str = "https://storage.example.org";
-const DRIVE: &str = "d_bed";
-const BUCKET: &str = "d-bed";
 const JMAP: &str = "http://127.0.0.1:8080";
-const DROP: &str = ".azlin/drop/";
 /// The account of the program that brings the mail to the storage.
 const SYNC_USER: &str = "azlin-sync";
+/// The most bytes that go back with one order.
+const MOST_BACK: usize = 1024 * 1024;
 
-/// How often the first key of the storage is in a file, in the log of the system, or with a process, and who may read the file that has it sealed. The
-/// pattern does not match itself, or the look would find its own arguments.
-static TRACES: Command = Command::fixed(
-    r#"grep -rl "[o]ne-secret-0001" /etc /var /tmp /home 2>/dev/null; journalctl --no-pager 2>/dev/null | grep -c "[o]ne-secret-0001"; cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | grep -a -c "[o]ne-secret-0001"; stat -c "%a %U" /etc/azlin/drive.credentials.json"#,
-);
 /// Ends the program that carries out an order.
 static KILL: Command = Command::fixed(r#"for p in /proc/[0-9]*; do if [ "$(cat $p/comm 2>/dev/null)" = azlin-root ]; then kill -9 ${p#/proc/}; fi; done"#);
+
+/// Every place below `folder` where the text stands. A file that cannot be read does not count.
+fn holds(folder: &Path, text: &[u8], found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => holds(&entry.path(), text, found),
+            Ok(kind) if kind.is_file() => {
+                if fs::read(entry.path()).is_ok_and(|bytes| bytes.windows(text.len()).any(|part| part == text)) {
+                    found.push(entry.path());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Where the key is on this computer besides the memory of the program that uses it: a file, the log of the system, the arguments or the environment of
+/// a program.
+fn traces(key: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for folder in ["/etc", "/var", "/tmp", "/home"] {
+        holds(Path::new(folder), key.as_bytes(), &mut found);
+    }
+    if printed("journalctl", &["--no-pager"]).contains(key) {
+        found.push(PathBuf::from("journalctl"));
+    }
+    for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+        for file in ["cmdline", "environ"] {
+            let file = entry.path().join(file);
+            if fs::read(&file).is_ok_and(|bytes| bytes.windows(key.len()).any(|part| part == key.as_bytes())) {
+                found.push(file);
+            }
+        }
+    }
+    found
+}
+
+/// The same key with other seeds: nobody has let it in.
+fn stranger(key: &Key) -> Key {
+    let digits = key.key.expose();
+    // the first four are the number of its kind
+    let (kind, seeds) = digits.split_at(4);
+    let seeds: String = seeds.chars().map(|digit| if digit == '0' { '1' } else { '0' }).collect();
+    Key { key: SecretText::new(format!("{kind}{seeds}")), ..key.clone() }
+}
 
 /// This computer as the server of the app.
 struct Here;
@@ -80,11 +118,6 @@ fn printed(program: &'static str, words: &[&str]) -> String {
         Ok(ran) => ran.out.text().into_owned(),
         Err(why) => panic!("{program}: {why}"),
     }
-}
-
-/// The key of the storage that the sync side has open. Without one the text says why.
-fn loaded() -> String {
-    fs::read_to_string(OPEN_KEY).unwrap_or_else(|why| why.to_string())
 }
 
 impl SshTransport for Here {
@@ -115,9 +148,6 @@ type Seen = (u64, String, Vec<String>, String);
 struct Bed {
     trial: Trial,
     admin: Login,
-    /// Where the stand-in of the storage listens.
-    endpoint: String,
-    store: DriveStore,
     failed: u32,
     logins: BTreeMap<String, Login>,
 }
@@ -141,17 +171,6 @@ impl Bed {
 
     fn order<T>(&self, orders: impl FnOnce(&OwnedServer<'_>, &mut Known) -> Outcome<T>) -> Outcome<T> {
         self.trial.order(orders)
-    }
-
-    /// The order takes only an address with TLS.
-    fn set_drive(&self, drive: &drive::Drive) -> Outcome<()> {
-        self.order(|server, known| server.set_drive(known, drive, &mut OsRng))?;
-        for file in [DRIVE_FILE, SEAL_TO] {
-            let text = fs::read_to_string(file).expect("the file of the order");
-            assert!(text.contains(STORE), "{file}");
-            fs::write(file, text.replace(STORE, &self.endpoint)).expect("the same file");
-        }
-        Ok(())
     }
 
     /// The usual waits are too long for a trial, and a container has little space.
@@ -198,6 +217,11 @@ impl Bed {
 
     /// Everything in the mailbox but the drafts and the trash.
     fn snapshot(&self, address: &str) -> Vec<Seen> {
+        self.messages(address).into_iter().map(|(seen, _)| seen).collect()
+    }
+
+    /// The same with the bytes.
+    fn messages(&self, address: &str) -> Vec<(Seen, Vec<u8>)> {
         let mut jmap = self.login(address);
         let folders = jmap.folders().expect("the folders");
         let mut out = Vec::new();
@@ -212,7 +236,7 @@ impl Bed {
                         let place = if folders.inbox.as_ref() == Some(&folder) { "Inbox" } else if folders.junk.as_ref() == Some(&folder) { "Spam" } else { folders.place_of(&info.mailbox_ids).unwrap_or("?") };
                         let mut flags: Vec<String> = info.keywords.iter().map(|k| k.to_ascii_lowercase()).filter(|k| ["$seen", "$flagged", "$answered"].contains(&k.as_str())).collect();
                         flags.sort();
-                        out.push((info.received_at, place.to_string(), flags, sha256_hex(&bytes)));
+                        out.push(((info.received_at, place.to_string(), flags, sha256_hex(&bytes)), bytes));
                     }
                 }
                 if page.len() < 500 {
@@ -252,9 +276,18 @@ impl Bed {
         printed("systemctl", &["is-active", &format!("{name}.service")]).trim().to_string()
     }
 
-    fn key(&self, id: &str, secret: &str) -> Outcome<()> {
-        let key = drive::key(id, secret)?;
-        self.order(|server, known| server.give_key(known, &key, &mut OsRng))
+    fn key(&self, key: &Key) -> Outcome<()> {
+        self.order(|server, known| server.give_key(known, key, &mut OsRng))
+    }
+
+    /// How many mails the storage has, by what `azdrive deliver` has written down. It counts one only when enough servers of the storage have signed.
+    fn copied(&self) -> u64 {
+        let state = self.deliver_state();
+        state["mailboxes"].as_array().into_iter().flatten().map(|one| one["counts"]["kept"].as_u64().unwrap_or(0) + one["counts"]["deleted"].as_u64().unwrap_or(0)).sum()
+    }
+
+    fn sync_state(&self) -> String {
+        printed("runuser", &["-u", SYNC_USER, "--", "/usr/local/bin/azdrive", "sync", "status", "--json"])
     }
 
     fn step<T>(&mut self, what: &str, result: Outcome<T>) {
@@ -271,69 +304,42 @@ impl Bed {
     }
 }
 
-/// The keyring of the device: in memory, gone with the program.
-#[derive(Default)]
-struct Ring(Mutex<BTreeMap<String, String>>);
-
-impl KeyringStore for Ring {
-    fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        Ok(self.0.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned())
-    }
-
-    fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_string(), secret.to_string());
-        Ok(())
-    }
-
-    fn delete(&self, key: &str) -> Result<(), KeyringError> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(key);
-        Ok(())
-    }
-}
-
-/// A device of the drive: the drive's key in a keyring of its own, and the whole bucket.
-struct Device {
-    bucket: Arc<S3Drive>,
-    keyring: Arc<Ring>,
-}
-
-impl Device {
-    fn new(endpoint: &str) -> (Device, DropKey) {
-        let config = S3Config { endpoint: endpoint.to_string(), region: "auto".to_string(), bucket: BUCKET.to_string(), path_style: true };
-        let bucket = Arc::new(S3Drive::new(config, Credentials::new("OWNER", "owner-secret"), Box::new(UreqTransport::new())).expect("the bucket"));
-        let keyring = Arc::new(Ring::default());
-        let cheap = RecoveryKdf::with_cost(64, 1, 1).expect("a test's cost");
-        device::setup_new_drive(bucket.as_ref(), keyring.as_ref(), DRIVE, cheap).expect("an encrypted drive");
-        let key = device::load_drive_key(keyring.as_ref(), DRIVE).expect("the keyring").expect("the drive's key");
-        let permit = device::drop_key_permit(bucket.as_ref(), keyring.as_ref(), DRIVE, &key).expect("the permit");
-        let record = hybrid_drop::enable(&permit, bucket.as_ref(), &key, DRIVE).expect("the drop key");
-        (Device { bucket, keyring }, DropKey { suite: record.suite, key_id: record.key_id, public: record.public })
-    }
-
-    /// Files what waits and gives the open drive.
-    fn open(&self) -> (Arc<dyn Drive>, u64) {
-        let bucket: Arc<dyn Drive> = self.bucket.clone();
-        let drive = mail_drive::wrap_auto(bucket, DRIVE, self.keyring.clone(), RestoreSource::none("a bed has no token server"));
-        let filed = mail_drive::receive_drops_into(&drive, self.keyring.as_ref()).expect("the drops are filed");
-        assert!(filed.waiting.is_none(), "{filed:?}");
-        (drive, filed.delivered)
-    }
-}
-
-struct FromDrive {
-    drive: Arc<dyn Drive>,
+/// Messages on their way back into the mailbox, each a line and its bytes as `azdrive` reads them.
+struct Lost {
     total: u64,
-    left: VecDeque<mail_restore::Kept>,
+    left: VecDeque<Vec<u8>>,
 }
 
-impl Copies for FromDrive {
+impl Lost {
+    fn of(messages: &[(Seen, Vec<u8>)]) -> Lost {
+        let frame = |((received, place, flags, _), bytes): &(Seen, Vec<u8>)| {
+            let folder = if place == "Spam" { "Spam" } else { "Inbox" };
+            let mut meta = json!({ "v": 1, "received": received, "folder": folder, "keywords": flags });
+            if place != folder {
+                meta["place"] = place.as_str().into();
+            }
+            let mut frame = json!({ "len": bytes.len(), "meta": meta }).to_string().into_bytes();
+            frame.push(b'\n');
+            frame.extend_from_slice(bytes);
+            frame
+        };
+        Lost { total: messages.len() as u64, left: messages.iter().map(frame).collect() }
+    }
+}
+
+impl Copies for Lost {
     fn total(&self) -> u64 {
         self.total
     }
 
     fn next_batch(&mut self) -> Outcome<Option<Batch>> {
-        let batch = mail_restore::next_batch(self.drive.as_ref(), &mut self.left, 1024 * 1024).map_err(|_| Words::new("azworkspace-back-storage"))?;
-        Ok(batch.map(|b| Batch { frames: b.bytes, messages: b.messages }))
+        let Some(mut frames) = self.left.pop_front() else { return Ok(None) };
+        let mut messages = 1;
+        while let Some(next) = self.left.pop_front_if(|next| frames.len() + next.len() <= MOST_BACK) {
+            frames.extend_from_slice(&next);
+            messages += 1;
+        }
+        Ok(Some(Batch { frames, messages }))
     }
 }
 
@@ -351,48 +357,38 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|at| args.get(at + 1)).cloned();
     let (Some(program), Some(root_program)) = (value("--azdrive").map(PathBuf::from), value("--program").map(PathBuf::from)) else {
-        eprintln!("usage: azworkspace-mailcopy --azdrive FILE --program FILE [--domain example.org] [--owner DIR]");
+        eprintln!("usage: azworkspace-mailcopy --azdrive FILE --program FILE [--domain example.org] [--owner DIR] [--line < mail-copy.txt]");
         return ExitCode::from(64);
     };
     let owner = Owner::of(&PathBuf::from(value("--owner").unwrap_or_else(|| "azworkspace-trial-owner".to_string())), &root_program).expect("the owner");
     let domain = value("--domain").unwrap_or_else(|| "example.org".to_string());
     let (anna, ben) = (format!("anna@{domain}"), format!("ben@{domain}"));
 
-    let store = DriveStore::new(BUCKET);
-    let (endpoint, _) = store.serve("127.0.0.1:9100").expect("the port of the storage");
-    store.add_key("OWNER", "owner-secret", Rights::Full);
-    store.add_key("AZKWIDE", "wide-secret-0001", Rights::Full);
-    // what a person gets wrong by hand: one right too many, each in its own key
-    let copies = || Allow { prefix: DROP.to_string(), write: true, ..Allow::default() };
-    let sloppy = [
-        ("AZKSEES", vec![copies(), Allow { read: true, ..Allow::default() }]),
-        ("AZKWRITES", vec![Allow { write: true, ..Allow::default() }]),
-        ("AZKDELETES", vec![Allow { delete: true, ..copies() }]),
-        ("AZKLISTS", vec![copies(), Allow { prefix: "mail/".to_string(), list: true, ..Allow::default() }]),
-    ];
-    for (id, rights) in &sloppy {
-        store.add_key(id, "sloppy-secret-0001", Rights::Mix(rights.clone()));
-    }
-    store.add_key("AZKONE", "one-secret-0001", Rights::Add(DROP.to_string()));
-    store.add_key("AZKTWO", "two-secret-0001", Rights::Add(DROP.to_string()));
-    store.add_key("AZKTHREE", "three-secret-0001", Rights::Mix(vec![copies()]));
-    let (device, drop_key) = Device::new(&endpoint);
     let target = Target { host: "127.0.0.1".to_string(), port: 22, user: "root".to_string(), key_path: PathBuf::from("/none"), known_hosts: PathBuf::from("/none") };
     let trial = Trial { ssh: Box::new(Here), target, owner };
     let admin = trial.administrator().expect("the administrator of the mail server");
-    let mut bed = Bed { trial, admin, endpoint, store, failed: 0, logins: BTreeMap::new() };
+    let mut bed = Bed { trial, admin, failed: 0, logins: BTreeMap::new() };
 
     // ---- the four steps, without a key ----
     let bytes = fs::read(&program).expect("the program");
     let version = Version::try_from(azdrive_cli::app::VERSION.trim_start_matches("azdrive ")).expect("the version of the program");
     let result = bed.order(|server, known| server.bring_drive(known, version, &bytes, &mut OsRng));
     bed.step("the program, the users and the units are installed", result);
+    if !args.iter().any(|arg| arg == "--line") {
+        let sender = bed.order(|server, known| server.show_sender(known, &mut OsRng)).expect("the key with which the server signs");
+        println!("On a computer that is signed in to a space for trials:\n\necho SENDER={} | azdrive cloud mail-server - --out mail-copy.txt\n\nThen run this program again with --line and that file as its input.", sender.as_str());
+        return ExitCode::from(u8::from(bed.failed > 0));
+    }
+    let mut line = Zeroizing::new(String::new());
+    std::io::stdin().read_to_string(&mut line).expect("the line");
+    let set_up = SetUp::read(&line).unwrap_or_else(|why| panic!("the line sets up no server: {why:?}"));
+    let (drive, key) = orders_of(&set_up).expect("a line that an order can carry");
     bed.make_mailbox(&anna);
     bed.make_mailbox(&ben);
 
     // the mail that is there before the copy begins
     let old = now() - 400 * 86_400;
-    let mut big: Vec<u8> = (0..3_000_000u32).map(|i| b'a' + (i % 23) as u8).collect();
+    let mut big: Vec<u8> = (0..9_000_000u32).map(|i| b'a' + (i % 23) as u8).collect();
     for at in (0..big.len()).step_by(77) {
         big[at] = b'\n';
     }
@@ -400,6 +396,7 @@ fn main() -> ExitCode {
         bed.put(&anna, "Inbox", old + n * 1000, if n % 3 == 0 { &["$seen"] } else { &[] }, &message(&format!("old-{n}"), format!("text {n}\r\n").as_bytes()));
     }
     bed.put(&anna, "Inbox", old + 5, &["$seen", "$flagged", "$answered"], &message("umlaut", "Grüße, 8 bit \u{2713}\r\n".as_bytes()));
+    // this one goes in several pieces
     bed.put(&anna, "Inbox", old + 6, &[], &message("big", &big));
     bed.put(&anna, "Spam", old + 7, &[], &message("spam", b"win\r\n"));
     bed.put(&anna, "Sent", old + 8, &["$seen"], &message("sent", b"mine\r\n"));
@@ -409,7 +406,7 @@ fn main() -> ExitCode {
     let before = bed.snapshot(&anna);
     bed.check(&format!("{} old messages of anna in {} folders", before.len(), before.iter().map(|m| &m.1).collect::<std::collections::BTreeSet<_>>().len()), before.len() == 66);
 
-    let result = drive::drive(DRIVE, STORE, "auto", BUCKET, &drop_key).and_then(|drive| bed.set_drive(&drive));
+    let result = bed.order(|server, known| server.set_drive(known, &drive, &mut OsRng));
     bed.step("the server knows where the drive is", result);
     let both = [anna.as_str(), ben.as_str()];
     let result = bed.set_rules(&both, Then::Stays);
@@ -418,147 +415,97 @@ fn main() -> ExitCode {
     bed.check(&format!("without a key nothing runs: {state:?}"), state.0 != "active" && state.1 != "active");
 
     // ---- the key ----
-    let refused = bed.key("AZKONE", "wrong-secret").err().map(|w| w.key);
-    bed.check(&format!("a wrong key is refused: {refused:?}"), refused.as_deref() == Some("azworkspace-drive-key-denied"));
-    let refused = bed.key("AZKWIDE", "wide-secret-0001").err().map(|w| w.key);
-    bed.check(&format!("a key for the whole drive is refused: {refused:?}"), refused.as_deref() == Some("azworkspace-drive-key-wide"));
-    for (id, _) in &sloppy {
-        let refused = bed.key(id, "sloppy-secret-0001").err().map(|w| w.key);
-        bed.check(&format!("{id}, one right too many: {refused:?}"), refused.as_deref() == Some("azworkspace-drive-key-wide"));
-    }
-    bed.check("none of them is on the server", !Path::new(KEY).exists() && !Path::new(KEY_LINES).exists() && !Path::new(OPEN_KEY).exists());
-    let result = bed.key("AZKONE", "one-secret-0001");
-    bed.check(&format!("a key that only adds is taken: {result:?}"), result.is_ok());
+    let refused = bed.key(&stranger(&key)).err().map(|w| w.key);
+    bed.check(&format!("a key that nobody let in is refused: {refused:?}"), refused.as_deref() == Some("azworkspace-drive-key-denied"));
+    bed.check("it is not on the server", !Path::new(KEY).exists() && !Path::new(KEY_LINES).exists() && !Path::new(OPEN_KEY).exists());
+    let result = bed.key(&key);
+    bed.check(&format!("the key of the line is taken: {result:?}"), result.is_ok());
     let state = (bed.unit("azlin-deliver"), bed.unit("azlin-sync"));
     bed.check(&format!("both units run: {state:?}"), state == ("active".to_string(), "active".to_string()));
-    let found = bed.trial.text(TRACES, &[]).expect("the look for the key");
-    bed.check(&format!("the key is in no file, log, argument or environment: {:?}", found.lines().collect::<Vec<_>>()), found.lines().collect::<Vec<_>>() == ["0", "0", "600 root"]);
-    let can_read = |user: &str| printed("runuser", &["-u", user, "--", "cat", OPEN_KEY]).contains("AZKONE");
+    let found = traces(key.key.expose());
+    bed.check(&format!("the key is in no file, log, argument or environment: {found:?}"), found.is_empty());
+    let can_read = |user: &str| printed("runuser", &["-u", user, "--", "cat", OPEN_KEY]).contains(key.member.as_str());
     bed.check("only the user of the sync side reads the opened key", can_read(SYNC_USER) && !can_read(DELIVER_USER));
 
     // ---- old mail and new mail ----
-    let copied = |bed: &Bed| bed.store.names(DROP).len();
-    bed.wait("the old mail of both mailboxes is in the storage", 240, &mut |bed| copied(bed) == 67);
+    bed.wait("the old mail of both mailboxes is in the storage", 240, &mut |bed| bed.copied() == 67);
     bed.put(&anna, "Inbox", now(), &[], &message("new-1", b"arrived later\r\n"));
-    bed.wait("new mail is copied", 60, &mut |bed| copied(bed) == 68);
-    bed.wait("the copy program says so", 60, &mut |bed| {
-        let state = bed.deliver_state();
-        let boxes = state["mailboxes"].as_array().cloned().unwrap_or_default();
-        boxes.iter().map(|m| m["counts"]["kept"].as_u64().unwrap_or(0)).sum::<u64>() == 68 && boxes.iter().all(|m| m["last_verified_at"].as_u64().is_some() && m["counts"]["failed"] == 0)
-    });
-    let reads = bed.store.log().iter().filter(|l| l.starts_with("AZKONE") && !l.contains(" PUT ") && !l.contains(" POST ") && !l.contains(" DELETE ") && !l.ends_with(" 403")).count();
-    bed.check(&format!("the server's key read nothing ({reads} reads answered), no upload is left ({})", bed.store.unfinished()), reads == 0 && bed.store.unfinished() == 0);
+    bed.wait("new mail is copied", 60, &mut |bed| bed.copied() == 68);
+    let state = bed.deliver_state();
+    let boxes = state["mailboxes"].as_array().cloned().unwrap_or_default();
+    bed.check("nothing failed, and the time of the last copy is known", !boxes.is_empty() && boxes.iter().all(|m| m["last_verified_at"].as_u64().is_some() && m["counts"]["failed"] == 0));
 
-    // ---- an outage, a revoked key, a change ----
-    bed.store.set_down(true);
-    bed.put(&anna, "Inbox", now(), &[], &message("new-2", b"while the storage is away\r\n"));
-    thread::sleep(Duration::from_secs(12));
-    bed.store.set_down(false);
-    bed.wait("mail of an outage follows", 120, &mut |bed| copied(bed) == 69);
-    bed.store.revoke_key("AZKONE");
-    bed.put(&anna, "Inbox", now(), &[], &message("new-3", b"after the key ended\r\n"));
-    thread::sleep(Duration::from_secs(25));
-    let said = printed("runuser", &["-u", SYNC_USER, "--", "/usr/local/bin/azdrive", "sync", "status", "--json"]);
-    bed.check("a key that ended at the storage is named, and the mail waits", said.contains("storage-denied") && copied(&bed) == 69);
-    let refused = bed.key("AZKWIDE", "wide-secret-0001").err().map(|w| w.key);
-    bed.check(&format!("a change to a wide key is refused: {refused:?}"), refused.as_deref() == Some("azworkspace-drive-key-wide"));
-    bed.check("the key before is back", can_read(SYNC_USER));
-    let result = bed.key("AZKTWO", "two-secret-0001");
-    bed.check(&format!("the new key is taken: {result:?}"), result.is_ok());
-    bed.wait("and what waited is copied", 120, &mut |bed| copied(bed) == 70);
-
-    // ---- what goes wrong while a key is changed ----
+    // ---- a change of the key that goes wrong ----
     let since = || printed("systemctl", &["show", "--property=ActiveEnterTimestampMonotonic", "azlin-sync.service", "azlin-deliver.service"]);
-    let give = |bed: &Bed, id: &str, secret: &str| bed.key(id, secret).map_err(|w| w.key);
     let running = since();
-    bed.store.set_other_etags(true);
-    let refused = give(&bed, "AZKTHREE", "three-secret-0001");
-    bed.store.set_other_etags(false);
-    bed.check(&format!("a storage that proves nothing is named: {refused:?}"), refused == Err("azworkspace-sync-code-unproven".to_string()));
-    bed.check("a refused key does not even stop the copy", since() == running && loaded().contains("AZKTWO"));
+    let refused = bed.key(&stranger(&key)).err().map(|w| w.key);
+    bed.check(&format!("another key is refused: {refused:?}"), refused.as_deref() == Some("azworkspace-drive-key-denied"));
+    bed.check("it does not even stop the copy, and the key from before is there", since() == running && can_read(SYNC_USER));
     // the program that carries out the order is killed while the key is tried; this machine is the bed's own
-    bed.store.set_slow(Duration::from_millis(700));
+    let other = stranger(&key);
     let ended = thread::scope(|scope| {
-        let run = scope.spawn(|| give(&bed, "AZKWIDE", "wide-secret-0001"));
-        thread::sleep(Duration::from_secs(2));
+        let run = scope.spawn(|| bed.key(&other).map_err(|w| w.key));
+        thread::sleep(Duration::from_millis(300));
         bed.trial.run(KILL, &[]).expect("the program is killed");
         run.join().expect("the thread")
     });
-    bed.store.set_slow(Duration::ZERO);
     printed("systemctl", &["restart", "azlin-sync.service"]);
-    thread::sleep(Duration::from_secs(2));
-    bed.check(&format!("a run that is killed ({ended:?}) leaves the key in use, also after a restart"), ended.is_err() && loaded().contains("AZKTWO"));
-    // two orders at once: a connection that broke while its order goes on, and a second press
-    bed.store.set_slow(Duration::from_millis(400));
-    let (first, second) = thread::scope(|scope| {
-        let first = scope.spawn(|| give(&bed, "AZKWIDE", "wide-secret-0001"));
-        thread::sleep(Duration::from_secs(1));
-        let second = scope.spawn(|| {
-            for _ in 0..5 {
-                match give(&bed, "AZKTHREE", "three-secret-0001") {
-                    Err(key) if key == "azworkspace-orders-busy" => {}
-                    said => return said,
-                }
-            }
-            Err("the server was busy five times".to_string())
-        });
-        (first.join().expect("the thread"), second.join().expect("the thread"))
-    });
-    bed.store.set_slow(Duration::ZERO);
-    bed.check(&format!("two runs at once: {first:?}, {second:?}"), first == Err("azworkspace-drive-key-wide".to_string()) && second == Ok(()));
-    bed.check("the server has the key the second one named", loaded().contains("AZKTHREE") && bed.unit("azlin-sync") == "active" && bed.unit("azlin-deliver") == "active");
-    let before = bed.snapshot(&anna);
-    bed.check(&format!("anna has {} messages, all still on the server", before.len()), before.len() == 69);
+    bed.put(&anna, "Inbox", now(), &[], &message("new-2", b"after the restart\r\n"));
+    bed.check(&format!("the order that was killed did not give the other key: {ended:?}"), ended.is_err());
+    bed.wait("the key from before is in use after a restart", 120, &mut |bed| bed.copied() == 69);
+    let said = bed.sync_state();
+    bed.check("no code is left", !said.contains("storage-denied") && !said.contains("key-"));
+
+    let before = bed.messages(&anna);
+    bed.check(&format!("anna has {} messages, all still on the server", before.len()), before.len() == 68);
 
     // ---- the mailbox is lost ----
-    let (drive, filed) = device.open();
-    let counts = mail_restore::mailboxes(drive.as_ref()).expect("the markers");
-    bed.check(&format!("a device files the {filed} copies and knows whose they are: {counts:?}"), filed == 70 && counts.get(&anna) == Some(&69) && counts.get(&ben) == Some(&1));
     bed.delete_mailbox(&anna);
     bed.check("the mailbox is deleted", bed.account_id(&anna).is_none() && HttpConnect.connect(JMAP, &anna, bed.logins[&anna].password.expose()).is_err());
     bed.make_mailbox(&anna);
     bed.check("it is made again and empty", bed.snapshot(&anna).is_empty());
     // one message before the copy program looks at the new mailbox (old mail: copied and kept), one after
+    let copies = bed.copied();
     let early = message("early", b"arrived before the first look\r\n");
     bed.put(&anna, "Inbox", now(), &[], &early);
     thread::sleep(Duration::from_secs(20));
     let after = message("after", b"arrived in the new mailbox\r\n");
     bed.put(&anna, "Inbox", now(), &[], &after);
-    bed.wait("mail of the new mailbox is copied, whatever ids the old one had", 60, &mut |bed| copied(bed) == 2);
+    bed.wait("mail of the new mailbox is copied, whatever ids the old one had", 60, &mut |bed| bed.copied() == copies + 2);
 
     // ---- and comes back ----
     let bring = |bed: &Bed| {
-        let messages = mail_restore::list(drive.as_ref(), &anna).expect("the copies");
-        let mut copies = FromDrive { drive: drive.clone(), total: messages.len() as u64, left: messages.into() };
+        let mut copies = Lost::of(&before);
         let mut progress = Progress { told: &mut |_, _| GoOn::Yes, wait: &mut thread::sleep };
         bed.order(|server, known| server.bring_back_copies(known, &anna, &mut copies, &mut OsRng, &mut progress))
     };
     let begin = Instant::now();
     let result = bring(&bed);
-    bed.check(&format!("the copies go back: {result:?} in {} ms", begin.elapsed().as_millis()), result == Ok(Back { restored: 69, present: 0, failed: 0 }));
+    bed.check(&format!("the copies go back: {result:?} in {} ms", begin.elapsed().as_millis()), result == Ok(Back { restored: 68, present: 0, failed: 0 }));
+    let was: Vec<Seen> = before.iter().map(|(seen, _)| seen.clone()).collect();
     let (hash, early) = (sha256_hex(&after), sha256_hex(&early));
     let restored: Vec<Seen> = bed.snapshot(&anna).into_iter().filter(|m| m.3 != hash && m.3 != early).collect();
-    let same = restored == before;
+    let same = restored == was;
     if !same {
-        for m in before.iter().filter(|m| !restored.contains(m)) {
+        for m in was.iter().filter(|m| !restored.contains(m)) {
             println!("     lost or changed: {m:?}");
         }
-        for m in restored.iter().filter(|m| !before.contains(m)) {
+        for m in restored.iter().filter(|m| !was.contains(m)) {
             println!("     not from before: {m:?}");
         }
     }
     bed.check("time, folder, flags and bytes of every message are the ones from before", same);
     let result = bring(&bed);
-    bed.check(&format!("a second run doubles nothing: {result:?}"), result == Ok(Back { restored: 0, present: 69, failed: 0 }) && bed.snapshot(&anna).len() == 71);
+    bed.check(&format!("a second run doubles nothing: {result:?}"), result == Ok(Back { restored: 0, present: 68, failed: 0 }) && bed.snapshot(&anna).len() == 70);
     bed.check("ben's mail is untouched", bed.snapshot(&ben).len() == 1);
     let state = bed.unit("azlin-deliver");
     bed.check(&format!("the copy program runs again after all the batches: {state}"), state == "active");
 
     // ---- a message that a person files is not deleted from there ----
     let filed = message("filed-later", b"arrived, then filed\r\n");
+    let copies = bed.copied();
     bed.put(&anna, "Inbox", now(), &[], &filed);
-    let copies = copied(&bed);
-    bed.wait("one more message is copied", 60, &mut |bed| copied(bed) == copies + 1);
+    bed.wait("one more message is copied", 60, &mut |bed| bed.copied() == copies + 1);
     bed.file(&anna, &sha256_hex(&filed), "Kunden/2026");
 
     // ---- the rule deletes copied mail at once: what came back stays ----
@@ -569,9 +516,9 @@ fn main() -> ExitCode {
     let left: Vec<Seen> = bed.snapshot(&anna);
     let filed = sha256_hex(&filed);
     let kept: Vec<Seen> = left.iter().filter(|m| m.3 != early && m.3 != filed).cloned().collect();
-    bed.check("what was brought back is still there and was not copied a second time", kept == before && copied(&bed) == 3);
+    bed.check("what was brought back is still there and was not copied a second time", kept == was && bed.copied() == copies + 1);
     bed.check("the message that was filed is still in its folder", left.iter().any(|m| m.3 == filed && m.1 == "Kunden/2026"));
-    bed.check("mail from before the first look is kept too", left.len() == before.len() + 2);
+    bed.check("mail from before the first look is kept too", left.len() == was.len() + 2);
 
     // ---- the key goes ----
     let result = bed.order(|server, known| server.take_key(known, &mut OsRng));
