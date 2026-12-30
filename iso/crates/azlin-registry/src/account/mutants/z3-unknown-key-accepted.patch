@@ -4,12 +4,12 @@
 diff --git a/iso/crates/azlin-registry/src/account/keyrev.rs b/iso/crates/azlin-registry/src/account/keyrev.rs
 --- a/iso/crates/azlin-registry/src/account/keyrev.rs
 +++ b/iso/crates/azlin-registry/src/account/keyrev.rs
-@@ -160,9 +160,6 @@
+@@ -230,9 +230,6 @@
              changed = true;
          }
      }
 -    if !named {
--        return Ok(refused(AccountRefusal::NoSuchKey));
+-        return refused(AccountRefusal::NoSuchKey);
 -    }
      let write = if changed {
          AccountWrite::Updated

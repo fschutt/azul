@@ -128,6 +128,12 @@ impl Restores {
         })
     }
 
+    /// Whether the record of this restore was read, and says that it did not set back this list: the operator brought back
+    /// the files of another space.
+    pub fn is_about_another(&self, list: &RowName, number: RestoreEpoch) -> bool {
+        self.known.contains_key(&number) && !self.is_about(list, number)
+    }
+
     /// The restores of the whole storage that were read, the newest one last. The logs of the spaces are set back by these
     /// alone: whoever brings back the files of one space leaves its messages and orders as they are.
     pub fn of_the_storage(&self) -> impl DoubleEndedIterator<Item = &VerifiedRestore> {

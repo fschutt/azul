@@ -26,7 +26,7 @@ use azlin_proto::units::{ByteSize, Millis, UnixSecs};
 use super::client::Client;
 use super::kills::WRITER_CONNECT;
 use super::nodes::Repair;
-use super::orders::{Orders, Pause, Step};
+use super::orders::{Names, Orders, Pause, Step};
 use super::pieces::{as_confirmed, too_few, Stand};
 use super::report::{Event, Left, Seen};
 use super::round::{busy, Placed, Reach, Reader, Round};
@@ -57,7 +57,7 @@ pub async fn round(
     round: u32,
     steps: u32,
 ) -> Result<Evidence, String> {
-    let mut run = Round::begin(bench, format!("second-{round}"))?;
+    let mut run = Round::begin(bench, format!("second-{round}")).await?;
     let mut stood_still = 0;
     for step in 0..steps {
         let waited = run.step(step).await;
@@ -97,8 +97,8 @@ fn pair(names: &[String], step: u32) -> Result<(String, String), String> {
     Ok((first.clone(), second.clone()))
 }
 
-/// Looks whether the disks show the case that this test is about: of the newest pack, its entry and the head
-/// the servers that run have too few pieces. Whether a reader then gets nothing is another question: a server
+/// Looks whether the disks show the case that this test is about: of the newest pack and its entry the servers that run
+/// have too few pieces. Whether a reader then gets nothing is another question: a server
 /// may still have the bytes in its memory, and gives the right ones.
 ///
 /// # Errors
@@ -107,16 +107,15 @@ fn reached(left: &[Left], pack: u32, head: u64) -> Result<(), String> {
     let new = |thing: &Thing| match thing {
         Thing::Pack { number, .. } => *number == pack,
         Thing::Entry { number, .. } => *number == head,
-        Thing::Head => true,
     };
     let new: Vec<&Left> = left.iter().filter(|left| new(&left.thing)).collect();
     let few =
         |left: &&Left| matches!(&left.seen, Seen::Committed { pieces, .. } if too_few(*pieces));
-    if new.len() == 3 && new.iter().all(few) {
+    if new.len() == 2 && new.iter().all(few) {
         return Ok(());
     }
     Err(format!(
-        "of the newest pack, its entry and the head the others must have fewer than four pieces, so the case was not reached: {new:?}"
+        "of the newest pack and its entry the others must have fewer than four pieces, so the case was not reached: {new:?}"
     ))
 }
 
@@ -256,7 +255,11 @@ impl Round<'_, '_> {
             kept: kept_at(&self.kept, pack),
             pause: Pause::Nowhere,
         };
-        let steps = vec![store, Step::MoveHead { mark: pack }];
+        let head = Step::MoveHead {
+            mark: pack,
+            names: Names::WhatWasStored,
+        };
+        let steps = vec![store, head];
         self.writes(WRITER_PATIENCE, WRITER_CONNECT, steps)
     }
 

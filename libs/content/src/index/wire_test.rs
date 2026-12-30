@@ -1,22 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use azlin_cbor::{decode, encode, Limits, Map, Value};
 
 use super::{
-    samples_test::{chunk, entry, id, index, pack, space},
+    samples_test::{chunk, entry, id, index, pack, space, Stored},
     ChunkIndex, FalsePlace, Fault, NotOpened, NotRead, PackIs, ShardName, Shards,
 };
 use crate::ids::PackSummary;
-
-/// The stored objects of an index.
-#[derive(Clone)]
-struct Stored(BTreeMap<ShardName, Vec<u8>>);
-
-impl Shards for Stored {
-    fn bytes(&self, name: ShardName) -> Result<Vec<u8>, NotRead> {
-        self.0.get(&name).cloned().ok_or(NotRead::NotThere)
-    }
-}
 
 /// No connection.
 struct Offline;
@@ -93,8 +83,8 @@ fn a_stored_index_is_read_as_it_was() {
         assert_eq!(open(&stored), Ok(index));
     }
     let large = save(&a_large_one(2_000)).0;
-    // 15,992 chunks in 16 objects, 1,999 packs and two that are gone in two, and the head.
-    assert_eq!(large.len(), 19);
+    // 16,000 chunks in 125 objects, 2,000 packs in 16, and the head.
+    assert_eq!(large.len(), 142);
 }
 
 /// This is the danger: with an empty index a device would upload everything again and write over the good one. No
@@ -164,7 +154,7 @@ fn objects_of_two_entries_are_not_mixed() {
         }
     }
     // The other objects stay as they are and are not stored again.
-    assert!(changed >= 3 && changed < old.len());
+    assert!(changed >= 3 && changed < 6 && old.len() > 20);
 }
 
 #[test]
@@ -211,6 +201,11 @@ fn a_head_that_claims_too_much_is_refused() {
         (5, 1 << 20, Some(Fault::TooMany)),
         (4, 2, None),
         (4, 0, None),
+        // More objects than there are, and more than there can be.
+        (9, 2, None),
+        (10, 1 << 16, None),
+        (10, (1 << 16) + 1, Some(Fault::Form)),
+        (9, 0, Some(Fault::Form)),
     ] {
         let mut claims = stored.clone();
         let bytes = with_field(&stored.0[&ShardName::Head], field, claim);

@@ -22,7 +22,7 @@ use rusqlite::types::{Value as SqlValue, ValueRef};
 use serde_json::{json, Value as J};
 
 /// The schema the control database holds (`azctl ctl init` applies it).
-const CONTROL_SQL: &str = include_str!("../../../../../schema/control.sql");
+const CONTROL_SQL: &str = azlin_proto::schema::CTL_SET;
 
 /// What the server thread and the test share.
 struct Shared {

@@ -9,7 +9,7 @@
 //!
 //! | what happens | what follows |
 //! |---|---|
-//! | the answer is lost, and a server may still be working on the question | the device asks again, and both answers are good |
+//! | the answer is lost, and a server may still be working on the question | the device asks again, and takes only the answer to its last question |
 //! | a server is behind, or too busy | the next server is asked, with a new signature for its connection |
 //! | two programs of one computer want one at the same time | one asks, and the other one takes what it got |
 //! | the disk is full, or the record is damaged | this run of the program goes on; the next one asks once more |
@@ -19,6 +19,11 @@
 //! The person sees in the list of the devices on which day that was: [`OwnDevice::twice_on`]. So that one
 //! device alone never looks like that, one program asks at a time ([`Keep::alone`]), and only the answer to
 //! the last question counts ([`Turn::answered`]).
+//!
+//! Each question also says how often the device has asked since that credential. When a slow server gets to a
+//! question that the device has given up long ago, the servers see from the number that it is an old one, and
+//! it changes nothing. A program that has just started does not know the number any more. It begins at 1, and
+//! the servers tell it where they are: [`Answered::AskAgain`].
 //!
 //! | module | what it has |
 //! |---|---|
@@ -64,5 +69,5 @@ pub use azlin_creds::OwnDevice;
 pub use keep::{Keep, KeepFault, NotAlone, Stored};
 pub use outside::{HelloToSign, QuestionToSign};
 pub use reach::{further, reach, Reach};
-pub use session::{LocalTime, NotNow, Session, Show, Turn};
+pub use session::{LocalTime, NotNow, Question, QuestionNumber, Session, Show, Turn};
 pub use who::{Chip, Me, NoSignature, NotSigned, Signs, Who};

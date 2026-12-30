@@ -314,9 +314,32 @@ fn name_of(listed: &Listed) -> String {
     }
 }
 
-/// The first signs of the number of a computer, to tell two of them apart that came in on the same day.
-fn short_number(listed: &Listed) -> String {
-    listed.device.to_string().chars().take(8).collect()
+/// The first signs of the number of a computer, to tell two of them apart that came in on the same day, and the day on which it was seen last.
+fn small_print(listed: &Listed) -> String {
+    let number: String = listed.device.to_string().chars().take(8).collect();
+    match listed.last_seen {
+        Some(seen) => t_args("azdrive-devices-seen", &[("number", Arg::from(number)), ("when", Arg::from(utc_day(seen.start().as_secs())))]),
+        None => number,
+    }
+}
+
+/// The servers count days in UTC. In the zone of this computer the start of such a day can be the evening before.
+fn utc_day(at: u64) -> String {
+    use chrono::Datelike;
+    let day = i64::try_from(at).ok().and_then(|at| chrono::DateTime::from_timestamp(at, 0));
+    day.map(|day| {
+        let weekday = day.weekday().num_days_from_monday();
+        l10n::date_text(l10n::DateStyle::DayShortMonthYear, day.year(), day.month(), day.day(), weekday)
+    })
+    .unwrap_or_default()
+}
+
+/// Two computers have used the key of one: somebody may have copied it. It may also be the person's own backup, so nothing is taken out by itself.
+/// This computer cannot take itself out, so there the words send the person to another one.
+fn key_used_twice(listed: &Listed) -> Option<String> {
+    let when = [("when", Arg::from(utc_day(listed.twice_on?.start().as_secs())))];
+    let key = if listed.is_this { "azdrive-devices-twice-this" } else { "azdrive-devices-twice" };
+    Some(t_args(key, &when))
 }
 
 fn list(devices: Option<&[Listed]>, app: &RefAny, busy: Option<&str>) -> Vec<Dom> {
@@ -325,14 +348,16 @@ fn list(devices: Option<&[Listed]>, app: &RefAny, busy: Option<&str>) -> Vec<Dom
         return vec![Dom::create_span_with_text(l10n::label("azdrive-devices-loading"))];
     };
     let row = |listed: &Listed| {
+        let mut said = Dom::create_div()
+            .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 180px; max-width: 420px;")
+            .with_child(line_of(&name_of(listed), "font-weight: bold;"))
+            .with_child(line_of(&small_print(listed), "font-size: 12px; opacity: 0.75;"));
+        if let Some(twice) = key_used_twice(listed) {
+            said.add_child(line_of(&twice, "color: system:danger;"));
+        }
         let mut row = Dom::create_div()
             .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 8px;")
-            .with_child(
-                Dom::create_div()
-                    .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 180px;")
-                    .with_child(line_of(&name_of(listed), "font-weight: bold;"))
-                    .with_child(line_of(&short_number(listed), "font-family: monospace; font-size: 12px; opacity: 0.75;")),
-            );
+            .with_child(said);
         if !listed.is_this {
             let leaves = event(DeviceEvent::Remove(Leaving::One(*listed)));
             row.add_child(button(app, "azdrive-devices-remove", ButtonType::Default, leaves, busy));

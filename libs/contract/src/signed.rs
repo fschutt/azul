@@ -57,8 +57,8 @@ const fn program(domain: &'static str, structure: &'static str) -> SignedDomain 
 }
 
 /// 2.5's list, in its order, then the proposals, then the names of programs outside of azlin/1. The plan also
-/// lists "the map, delegation and seed-list formats" without a domain (X-DELTA-W1S5-5): `azlin-map-v1`,
-/// `azlin-key-v1` and `azlin-seeds-v1` are theirs.
+/// lists "the map, delegation and seed-list formats" without a domain (X-DELTA-W1S5-5): `azlin-map-v1`
+/// and `azlin-seeds-v1` are theirs.
 pub const SIGNED_DOMAINS: &[SignedDomain] = &[
     plan(
         "azlin-entitlement-v3",
@@ -156,20 +156,12 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "the root key says which of two maps with one number counts, in a new map; signed by the root key",
     ),
     proposed(
-        "azlin-key-v1",
-        "the certificate of a key below the map keys, such as the payments key, signed by a map key",
-    ),
-    proposed(
         "azlin-key-revoke-v1",
-        "takes such a certificate back, signed by a map key",
+        "a key that the map names has ended: a payments key, or a key of a metadata group; signed by a map key",
     ),
     proposed(
         "azlin-account-order-v1",
         "an order of the operator about an account: it is locked, its links are off, or its files are archived (4.1), signed with the map key",
-    ),
-    proposed(
-        "azlin-group-identity-v1",
-        "the public half of the first identity key of a metadata group, signed by the server that made it with the key of its links",
     ),
     proposed(
         "azlin-space-entry-v1",

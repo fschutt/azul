@@ -740,7 +740,7 @@ pub fn sign_entitlement(
 ///
 /// What it checks, in this order, and the first failure is the answer: the signing key is a payments key
 /// of the anchors (`UnknownKey`; an empty anchor set knows none, and refuses); one of its windows covers
-/// the DAY THE ENTITLEMENT WAS ISSUED (`KeyWindow`: a key that was not active yet, or was retired
+/// the DAY THE ENTITLEMENT WAS ISSUED (`KeyWindow::covers_day`: a key that was not active yet, or was retired
 /// before that day: "entitlements signed by the old key stay valid until they expire", so the window is
 /// NOT tested at `now`); the day has begun at `now`, within the skew (`NotYetIssued`: a staged
 /// key cannot sign into its future window); the signature verifies (`BadSignature`); and last, once the
@@ -790,11 +790,11 @@ pub fn verify_entitlement_with(
         // The window is tested at the day the entitlement was issued, never at the moment of
         // verification (the mutant moves it to `now`).
         let tested = if azlin_seams::mutant!("creds_entitlement_window_at_now") {
-            now
+            DayStart::of(now)
         } else {
-            issued
+            claims.issued_at
         };
-        if window.contains(tested) {
+        if window.covers_day(tested) {
             window_covers = true;
         }
         // The revocation is tested at the same day, and a window that says the key is revoked from a

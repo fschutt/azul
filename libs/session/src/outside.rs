@@ -22,15 +22,14 @@
 //! # Some(()) }
 //! ```
 
-use azlin_creds::RefreshRequest;
 use azlin_regbase::{
-    hello_message, proof_message, AlgId, ClientVersion, CredentialNonce, Exporter, Half,
-    HelloProof, KeyProof, NotWhole, SignerPublic, ToSign,
+    hello_message, proof_message, AlgId, ClientVersion, Exporter, Half, HelloProof, KeyProof,
+    NotWhole, SignerPublic, ToSign,
 };
 
 use crate::{
     keep::Keep,
-    session::{request, Turn},
+    session::{Next, Question, Turn},
     who::{Me, NotSigned},
 };
 
@@ -43,12 +42,12 @@ pub struct HelloToSign {
 }
 
 /// A question for a new credential that is not signed yet. It is good as long as the [`Turn`] from which it
-/// comes.
+/// comes, and until that makes the next one.
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct QuestionToSign {
     me: Me,
-    last: Option<CredentialNonce>,
+    next: Next,
     client: ClientVersion,
     to_sign: ToSign,
 }
@@ -92,12 +91,11 @@ impl<K: Keep> Turn<K> {
         client: ClientVersion,
         public: &SignerPublic,
     ) -> Result<QuestionToSign, NotSigned> {
-        let me = *self.me();
-        let (purpose, subject) = me.who.asks_as();
-        let message = proof_message(purpose, &me.account, subject, exporter);
+        let (me, next) = (*self.me(), self.next());
+        let message = proof_message(&next.asks(&me), &me.account, exporter);
         Ok(QuestionToSign {
             me,
-            last: self.last(),
+            next,
             client,
             to_sign: me.outside(public, message)?,
         })
@@ -147,12 +145,12 @@ impl QuestionToSign {
     /// # Errors
     ///
     /// [`NotWhole`]: one half alone makes no question.
-    pub fn signed(self, halves: &[Half<'_>]) -> Result<RefreshRequest, NotWhole> {
+    pub fn signed(self, halves: &[Half<'_>]) -> Result<Question, NotWhole> {
         let proof = KeyProof {
             signature: self.to_sign.signed(halves)?,
             hardware: None,
         };
-        Ok(request(&self.me, self.last, self.client, proof))
+        Ok(self.next.question(&self.me, self.client, proof))
     }
 }
 

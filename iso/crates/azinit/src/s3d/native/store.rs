@@ -7,7 +7,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use azlin_chain::{Signed as SignedPaper, SpaceHead, TeamHead, TimeAnswer, TimeQuestion};
+use azlin_chain::{
+    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion,
+};
 use azlin_known::{Read, Why};
 use azlin_mesh::Id;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
@@ -27,6 +29,7 @@ use tokio::sync::mpsc;
 use super::account::{Account, Around, Home, Move};
 use super::allowed::{By, May, Said, Seen, Whether};
 use super::answer::Ended;
+use super::limits::Fair;
 use super::listed::{self, Row};
 use super::names::{Bucket, Place, Shelf};
 use super::pay::Prices;
@@ -36,6 +39,7 @@ use crate::s3d::feed::Feed;
 use crate::s3d::group_signs::GroupSigns;
 use crate::s3d::map::Signed;
 use crate::s3d::memory::cache::Reader;
+use crate::s3d::memory::pressure::{Begin, Body};
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::look::{self, Looked as LookedAt};
 use crate::s3d::meta::registry::{right, SqlRegistry};
@@ -158,11 +162,21 @@ pub trait Store: Send + Sync + 'static {
     fn team_head(&self, head: TeamHead)
         -> impl Future<Output = Read<SignedPaper<TeamHead>>> + Send;
 
+    /// The same for the ends of the logs of a space.
+    fn sign_ends(
+        &self,
+        table: SignedEnds,
+    ) -> impl Future<Output = Read<SignedPaper<SignedEnds>>> + Send;
+
     /// What an account costs here, as this server has read it.
     fn prices(&self) -> Read<Arc<Prices>>;
 
     /// Tells the connections that `watch` what changes in the metadata group.
     fn feed(&self) -> &Arc<Feed>;
+
+    /// The shares of the customers in the streams of news. Questions and bodies count in [`Shares`], as long as there is
+    /// another door that takes from them too.
+    fn fair(&self) -> &Fair;
 
     /// Who leads the metadata group, as far as this server knows.
     fn leader(&self) -> impl Future<Output = Leader> + Send;
@@ -186,8 +200,14 @@ pub trait Store: Send + Sync + 'static {
     /// Counts bytes that came in or went out for an account.
     fn charge(&self, bucket: &Bucket, bytes: ByteSize);
 
-    /// Waits for a place among the bodies that move at the same time. `None`: there is none now.
-    fn turn(&self, bucket: &Bucket, way: Way) -> impl Future<Output = Option<Self::Turn>> + Send;
+    /// Waits for a place among the bodies that move at the same time. `None`: there is none now, or the body of
+    /// `size` is large and the node cannot read how much memory it has.
+    fn turn(
+        &self,
+        bucket: &Bucket,
+        way: Way,
+        size: ByteSize,
+    ) -> impl Future<Output = Option<Self::Turn>> + Send;
 
     fn used(&self, bucket: &Bucket) -> impl Future<Output = Result<Used, NodeError>> + Send;
 
@@ -254,17 +274,19 @@ pub struct Shares {
 pub struct NodeStore {
     node: Arc<Node>,
     shares: Shares,
+    fair: Fair,
     feed: Arc<Feed>,
     signs: GroupSigns,
 }
 
 impl NodeStore {
     #[must_use]
-    pub fn new(node: Arc<Node>, shares: Shares, feed: Arc<Feed>) -> NodeStore {
+    pub fn new(node: Arc<Node>, shares: Shares, fair: Fair, feed: Arc<Feed>) -> NodeStore {
         let signs = GroupSigns::new(node.keys.clone());
         NodeStore {
             node,
             shares,
+            fair,
             feed,
             signs,
         }
@@ -414,6 +436,10 @@ impl Store for NodeStore {
         self.signs.team_head(head).await
     }
 
+    async fn sign_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
+        self.signs.sign_ends(table).await
+    }
+
     fn prices(&self) -> Read<Arc<Prices>> {
         // nobody hands the signed list to this server yet
         Read::NotKnown(Why::NoAnswer)
@@ -421,6 +447,10 @@ impl Store for NodeStore {
 
     fn feed(&self) -> &Arc<Feed> {
         &self.feed
+    }
+
+    fn fair(&self) -> &Fair {
+        &self.fair
     }
 
     async fn leader(&self) -> Leader {
@@ -440,6 +470,11 @@ impl Store for NodeStore {
     }
 
     fn load(&self) -> Load {
+        match self.node.pressure.begin(Body::NotSaid) {
+            Begin::Yes => {}
+            // it sends uploads away, whatever is free
+            Begin::NotNow => return Load::Full,
+        }
         match self.standing() {
             Standing::Left | Standing::Draining => Load::Full,
             Standing::Works | Standing::RowsTooOld => {
@@ -491,14 +526,18 @@ impl Store for NodeStore {
         self.shares.rates.charge(bucket.as_str(), bytes.get());
     }
 
-    async fn turn(&self, bucket: &Bucket, way: Way) -> Option<WriteSlot> {
+    async fn turn(&self, bucket: &Bucket, way: Way, size: ByteSize) -> Option<WriteSlot> {
         let places = match way {
             Way::In => self.shares.writes,
             Way::Out => self.shares.reads,
         };
         let place = tokio::time::timeout(TURN, places.acquire(bucket.as_str()));
         // policy: no place within the time is "none now", and the client is sent to another node
-        place.await.ok().flatten()
+        let place = place.await.ok().flatten();
+        match self.node.pressure.begin(Body::Of(size)) {
+            Begin::Yes => place,
+            Begin::NotNow => None,
+        }
     }
 
     async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {

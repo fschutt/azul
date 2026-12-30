@@ -1,13 +1,13 @@
 //! Which packs go, and which are put together.
 
-use core::fmt;
+use core::{cmp::Ordering, fmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::live::{Files, LiveChunks};
 use crate::{
     dedup::Trusted,
     ids::{ChunkId, PackClass, PackEntry, PackId},
-    index::{ChunkIndex, ChunkLoc, EntryAt, PackInfo, PackIs, PackState},
+    index::{ChunkIndex, ChunkLoc, EntryAt, NotSaved, PackInfo, PackIs, PackState},
     pack::{PackError, PackGeometry, PackHeader, Padding, MAX_CHUNKS, REPO_PAD},
     units::Percent,
 };
@@ -100,6 +100,8 @@ pub enum NoCleaning {
     Missing(BTreeSet<ChunkId>),
     /// New packs cannot have these sizes.
     Sizes(PackError),
+    /// The index is too long to be written.
+    NotSaved(NotSaved),
 }
 
 impl fmt::Display for NoCleaning {
@@ -121,6 +123,7 @@ impl fmt::Display for NoCleaning {
                 chunks.len()
             ),
             NoCleaning::Sizes(why) => write!(f, "the size of new packs is not possible: {why}"),
+            NoCleaning::NotSaved(why) => why.fmt(f),
         }
     }
 }
@@ -176,11 +179,14 @@ impl Plan {
             .filter(|(info, state)| in_use(*state) && !kept.contains_key(&info.id()))
             .map(|(info, _)| info.id())
             .collect();
-        let little = kept
+        let mut little: Vec<Rest> = kept
             .into_iter()
             .filter_map(|(pack, lines)| rest(index, &pack, lines))
-            .filter(|rest| !held.contains(&rest.pack.id()) && rest.is_below(rules.floor));
-        let mut jobs = put_together(little, Why::Room, rules);
+            .filter(|rest| !held.contains(&rest.pack.id()) && rest.is_below(rules.floor))
+            .collect();
+        // The emptiest first. When there is no room for a whole job, its first packs are done alone.
+        little.sort_by(Rest::emptier_first);
+        let mut jobs = put_together(little.into_iter(), Why::Room, rules);
         jobs.retain(|job| job.gains(rules));
         jobs.sort_by_key(|job| core::cmp::Reverse(job.gain(rules)));
 
@@ -261,11 +267,20 @@ fn rest(index: &ChunkIndex, pack: &PackId, mut lines: Vec<PackEntry>) -> Option<
 
 impl Rest {
     /// The bytes of its chunks.
-    fn needed(&self) -> u64 {
+    pub(super) fn needed(&self) -> u64 {
         self.lines
             .iter()
             .map(|line| u64::from(line.length.get()))
             .sum()
+    }
+
+    /// Less of this pack is needed than of the other one, for its length.
+    fn emptier_first(&self, other: &Rest) -> Ordering {
+        let part = |this: &Rest, of: &Rest| {
+            let len = u128::from(of.pack.len.get());
+            u128::from(this.needed()).saturating_mul(len)
+        };
+        part(self, other).cmp(&part(other, self))
     }
 
     fn is_below(&self, floor: Percent) -> bool {
@@ -283,10 +298,16 @@ impl Job {
 
     /// The most that the new pack can have, with its padding.
     fn new_len(&self, rules: &Rules) -> u64 {
-        let plain = plain_len(
+        self.padded(
             self.from.iter().map(Rest::needed).sum(),
             self.from.iter().map(|rest| rest.lines.len()).sum(),
-        );
+            rules,
+        )
+    }
+
+    /// The most that a new pack of this kind can have with so many bytes of so many chunks.
+    pub(super) fn padded(&self, body: u64, lines: usize, rules: &Rules) -> u64 {
+        let plain = plain_len(body, lines);
         let target = u64::from(rules.geometry.target.get());
         let up_to_step = |step: u32| {
             plain

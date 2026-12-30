@@ -193,14 +193,14 @@ impl<S: Store, R: Kind<Held = OfSpace>> Allowed<S, R> {
         self.held.account.deletes_from()
     }
 
-    /// Waits for a place among the bodies that move at the same time.
+    /// Waits for a place among the bodies that move at the same time, for one of `size`.
     ///
     /// # Errors
     /// There is none now, and another server may have one.
-    pub async fn turn(&self, way: Way) -> Result<S::Turn, Refused> {
+    pub async fn turn(&self, way: Way, size: ByteSize) -> Result<S::Turn, Refused> {
         let store = &self.inner.free.store;
         store
-            .turn(&self.held.bucket, way)
+            .turn(&self.held.bucket, way, size)
             .await
             .ok_or(Refused::Busy)
     }

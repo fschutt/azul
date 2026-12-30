@@ -29,7 +29,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::names::{digest, ClusterName, LinkId, MapKeyId, RootId, SignerId};
+use crate::names::{digest, ClusterName, MapKeyId, RootId, SignerId};
 
 /// The bytes of a public key pair of suite 3: 32 of Ed25519 and 2,592 of ML-DSA-87.
 pub const PUBLIC_BYTES: usize = 2_624;
@@ -67,8 +67,6 @@ pub enum Purpose {
     AccountOrder,
     /// The root's word about two maps with one number ([`crate::dispute`]).
     Settle,
-    /// The public half of the identity key that a server has made for a metadata group ([`crate::group_key`]).
-    GroupIdentity,
 }
 
 impl Purpose {
@@ -84,12 +82,11 @@ impl Purpose {
             Purpose::KeyRevoke => "azlin-key-revoke-v1",
             Purpose::AccountOrder => "azlin-account-order-v1",
             Purpose::Settle => "azlin-map-settle-v1",
-            Purpose::GroupIdentity => "azlin-group-identity-v1",
         }
     }
 
-    /// What the root has to allow for it. A map key never vouches for another key, never settles which of two maps counts and never
-    /// speaks for a server, so there is no such use.
+    /// What the root has to allow for it. A map key never vouches for another key and never settles which of two maps counts, so there
+    /// is no such use.
     const fn allowed_by(self) -> Option<Use> {
         match self {
             Purpose::Map => Some(Use::Map),
@@ -99,7 +96,7 @@ impl Purpose {
             Purpose::Skip => Some(Use::Skips),
             Purpose::Endpoints => Some(Use::Endpoints),
             Purpose::KeyRevoke | Purpose::AccountOrder => Some(Use::Orders),
-            Purpose::Vouch | Purpose::Settle | Purpose::GroupIdentity => None,
+            Purpose::Vouch | Purpose::Settle => None,
         }
     }
 }
@@ -285,6 +282,16 @@ impl PublicKeys {
         PublicKeys::from_bytes(&bytes)
     }
 
+    /// The key of a signer of documents in the form in which the registry and the servers write one (`SignerPublic` of libs/regbase): the
+    /// number of the suite, then the key.
+    ///
+    /// # Errors
+    /// It is not a key of the suite of a map.
+    pub fn from_signer(bytes: &[u8]) -> Result<PublicKeys, NotAKey> {
+        let key = bytes.strip_prefix(SUITE_STRONG_1024.0.to_be_bytes().as_slice());
+        PublicKeys::from_bytes(key.ok_or(NotAKey)?)
+    }
+
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         self.0.to_bytes()
@@ -300,13 +307,6 @@ impl PublicKeys {
     #[must_use]
     pub fn map_key_id(&self) -> MapKeyId {
         MapKeyId::from_bytes(digest("azlin-map-key-id-1", &self.to_bytes()))
-    }
-
-    /// The name of this key when it is the key of a server for its links ([`crate::map::Server::link`]). It is the same name as
-    /// `azlin_mesh::Id::of`.
-    #[must_use]
-    pub fn link_id(&self) -> LinkId {
-        LinkId::from_bytes(digest("azlin-mesh-id-1", &self.to_bytes()))
     }
 
     /// The name of this key when it signs documents, as an identity key or a payments key does. It is the name that the registry has

@@ -3,7 +3,7 @@ use std::{
     num::NonZeroU32,
 };
 
-use azlin_regbase::{new_key_suite, sign_sender, DocumentKey, LeaderTime, RequestId, SealPublic};
+use azlin_regbase::{new_key_suite, sign_sender, DocumentKey, LeaderTime, RequestId};
 use azlin_requests::{seal, Rest, Sending, PIECE_MOST};
 use azlin_seams::{ByteCount, Entropy, EntropyError};
 use azlin_spaces::FileRequest;
@@ -386,18 +386,22 @@ fn without_the_key_of_the_request_everything_stays_until_it_comes() {
     assert_eq!(anna.pass(&inbox).unwrap().delivered, 1);
 }
 
-/// Somebody has given the mail server a key of his own. The mails to it are not thrown away, and Anna hears of them.
+/// Somebody has given the mail server a key of his own. Anna does not hear of a broken file: she hears that this server was given a false key.
 #[test]
-fn a_mail_to_another_key_stays_and_is_named() {
-    let (inbox, mut anna) = (InMemory::default(), Anna::new("mail-in-other-key"));
+fn a_file_for_a_false_key_is_an_alarm() {
+    let (inbox, mut anna) = (InMemory::default(), Anna::new("mail-in-false-key"));
     let head = Head::First {
         what: What::Mail(plain()),
         more: None,
     };
     inbox.put(1, None, &sender(1), &key(2).0, &head, b"Subject: one\r\n\r\n");
 
+    // each pass says it again, and nothing is thrown away
     for _ in 0..2 {
-        assert_eq!(whys(&anna.pass(&inbox).unwrap()), [Stays::NotOpened]);
+        let taken = anna.pass(&inbox).unwrap();
+        assert_eq!(taken.delivered, 0);
+        assert_eq!(whys(&taken), [Stays::FalseKey]);
+        assert_eq!(taken.stay[0].sender, Some(sender(1).public().id()));
     }
     assert_eq!(inbox.drops(), [drop_id(1)]);
 }
