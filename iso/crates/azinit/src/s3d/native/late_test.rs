@@ -1,11 +1,12 @@
 //! The store says nothing for a long time. What a client hears then, and what becomes of its question.
 
+use azlin_creds::AppPerms;
 use azlin_seams::Epoch;
 use azlin_wire::ids::ObjectName;
 use azlin_wire::refuse::WhyWait;
 use azlin_wire::values::{List, WhyNotKnown};
 use azlin_wire::verbs::{
-    Condition, Deleted, Deletions, Expected, HeadGet, HeadGetAnswer, HeadNow, HeadSet,
+    Caller, Condition, Deleted, Deletions, Expected, HeadGet, HeadGetAnswer, HeadNow, HeadSet,
     HeadSetAnswer, Newest, ObjectDelete, ObjectDeleteAnswer, ObjectDeleteBody, PackCommit,
     PackCommitAnswer,
 };
@@ -83,6 +84,25 @@ async fn a_question_that_reads_hears_in_time_that_nothing_was_done() {
     let ask = super::test_bed::get(&name, 0, azlin_wire::verbs::HowMuch::ToTheEnd);
     let got = bed.ask_late(&alice, ask, b"").await;
     assert_eq!(got.waits(), WhyWait::TooFew);
+}
+
+/// The account was made a moment ago, and the control database says nothing. RED when `hello` waits as long as that
+/// one does, or when the client hears that its credential does not hold: a device throws it away then.
+#[tokio::test]
+async fn a_hello_hears_in_time_that_this_node_cannot_tell() {
+    let bed = Bed::new();
+    let row = bed.desk.around().accounts.remove(&ALICE.to_string());
+    let alice = bed.authority.app(ALICE, &[(HERS, AppPerms::READ)]);
+    let (guest, exporter) = bed.stranger();
+    let shown = alice.shows(exporter).encode().unwrap();
+    silent(&bed, CONTROL);
+    let got = bed.ask_late(&guest, hello(Caller::Known), &shown).await;
+    assert_eq!(got.waits(), WhyWait::TooFew);
+    assert!(guest.session().is_none());
+
+    bed.desk.speak();
+    bed.desk.around().late.extend(row);
+    bed.guest(&alice).await;
 }
 
 /// A pack does not get to the disks in time. The client sends it to another node, and here it takes no room and no

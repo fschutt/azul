@@ -85,12 +85,14 @@ pub(crate) enum Fault {
     /// The group has no leader until the test ends it: no entry is logged and no row is read.
     NoLeader,
     /// The group takes entries of this kind and says nothing, until the test ends it. Then it does what they ask.
-    /// [`ROW`] is a question for a row.
+    /// [`ROW`] is a question for a row, [`CONTROL`] one for the control database.
     Silent(&'static str),
 }
 
 /// The name for [`Fault::Silent`] of a question for a row.
 pub(crate) const ROW: &str = "row";
+/// The name for [`Fault::Silent`] of a look into the control database.
+pub(crate) const CONTROL: &str = "control";
 
 /// What the node says while nobody leads the group: nothing was logged.
 fn no_leader() -> NodeError {
@@ -366,6 +368,7 @@ impl Store for Arc<Desk> {
     }
 
     async fn look_again(&self) {
+        self.silence(CONTROL).await;
         let mut around = Desk::around(self);
         for row in std::mem::take(&mut around.late) {
             around.accounts.insert(row.name.clone(), row);
