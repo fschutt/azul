@@ -55,7 +55,7 @@ fn the_owner_sets_changes_shows_and_takes_away_the_mail_server() {
     assert_eq!((&status["settings"]["previews"], &status["held"]), (&json!("hold"), &json!([])));
     // One thing changed, the rest stays, the password too.
     assert_eq!(rig.go("set --site blog.example.org --per-hour 30", None).0, Ok(0));
-    let Stand::Set(settings) = settings::stand(rig.store.proxy_root(), HOST) else { panic!("not set") };
+    let Stand::Set(settings) = settings::stand(&rig.store, HOST) else { panic!("not set") };
     assert_eq!((settings.per_hour, settings.server.password.as_ref().map(|text| text.as_str()), settings.server.user.as_deref()), (30, Some("the-password"), Some("blog")));
     let (code, text) = rig.go("set --site blog.example.org --previews send", None);
     assert!(code == Ok(0) && text.contains("the mails of its previews go out, too"), "{text}");
@@ -64,7 +64,7 @@ fn the_owner_sets_changes_shows_and_takes_away_the_mail_server() {
     // Another server never gets the password of this one.
     assert!(rig.go("set --site blog.example.org --host mail.example.com", None).0.is_err());
     assert_eq!(rig.go("set --site blog.example.org --host mail.example.com --no-login", None).0, Ok(0));
-    let Stand::Set(settings) = settings::stand(rig.store.proxy_root(), HOST) else { panic!("not set") };
+    let Stand::Set(settings) = settings::stand(&rig.store, HOST) else { panic!("not set") };
     assert_eq!((settings.server.password.as_ref(), settings.server.implicit_tls), (None, true));
     assert_eq!(rig.go("off --site blog.example.org", None).0, Ok(0));
     assert_eq!(rig.json("status --site blog.example.org")["is"], "not-set-up");
@@ -75,18 +75,18 @@ fn the_owner_sets_changes_shows_and_takes_away_the_mail_server() {
 fn two_changes_at_once_both_hold() {
     let rig = rig();
     assert_eq!(rig.go("set --site blog.example.org --host mail.example.org --no-login --from blog@example.org", None).0, Ok(0));
-    let (site, root) = (rig.store.site(HOST).unwrap(), rig.store.proxy_root());
+    let (site, root) = (rig.store.site(HOST).unwrap(), rig.store.base_root());
     // The first one has read the settings and has not written yet.
     let turn = lock::turn(site.root(), Thing::MailServer, "another program", lock::WAIT).unwrap();
-    let Stand::Set(first) = settings::stand(root, HOST) else { panic!("not set") };
+    let Stand::Set(first) = settings::stand(&Store::new(root), HOST) else { panic!("not set") };
     std::thread::scope(|scope| {
         let second = scope.spawn(|| rig.go("set --site blog.example.org --previews send", None));
         std::thread::sleep(std::time::Duration::from_millis(300));
-        settings::keep(root, HOST, &MailSettings { per_hour: 30, ..*first }).unwrap();
+        settings::keep(&Store::new(root), HOST, &MailSettings { per_hour: 30, ..*first }).unwrap();
         drop(turn);
         assert_eq!(second.join().unwrap().0, Ok(0));
     });
-    let Stand::Set(now) = settings::stand(root, HOST) else { panic!("not set") };
+    let Stand::Set(now) = settings::stand(&Store::new(root), HOST) else { panic!("not set") };
     assert_eq!((now.per_hour, now.previews), (30, Previews::Send));
 }
 
@@ -113,7 +113,7 @@ fn a_call_that_is_none_changes_nothing() {
     }
     assert!(rig.go("set --site blog.example.org --host mail.example.org --user x --from a@b.example", None).0.is_err(), "a user needs a password");
     assert!(rig.go("status --site other.example.org", None).0.is_err(), "a site that is not there");
-    assert_eq!(settings::stand(rig.store.proxy_root(), HOST), Stand::NotSetUp);
+    assert_eq!(settings::stand(&rig.store, HOST), Stand::NotSetUp);
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn a_test_mail_says_what_the_mail_server_answered() {
     assert_eq!((code, &answer["outcome"]["is"]), (1, &json!("not-set-up")));
     for (mood, is, words, status) in [(Mood::Good, "sent", "queued as 4XYZ", 0), (Mood::Spam, "refused-by-server", "looks like spam", 1), (Mood::GoneAfterText, "unknown", "", 75), (Mood::WrongLogin, "refused-by-server", "535 5.7.8", 1)] {
         let server = Server::new(mood);
-        settings::keep(rig.store.proxy_root(), HOST, &server.settings()).unwrap();
+        settings::keep(&rig.store, HOST, &server.settings()).unwrap();
         let (code, answer) = rig.tried("test --site blog.example.org --to me@example.net");
         assert_eq!((code, answer["outcome"]["is"].as_str()), (status, Some(is)));
         // The owner's computer reads the row from it: a mail that was not sent is not done, and one that nobody knows of is open.

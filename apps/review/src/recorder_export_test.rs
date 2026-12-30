@@ -711,10 +711,10 @@ fn a_rounded_camera_on_an_ffmpeg_that_cannot_round_stays_a_rectangle_and_the_pla
 fn an_ffmpeg_that_will_not_start_or_fails_is_an_error_in_words() {
     let err = probe(Path::new("/no/such/ffmpeg")).unwrap_err();
     assert!(err.contains("/no/such/ffmpeg"), "{err}");
-    if Path::new("/usr/bin/false").is_file() {
-        let err = probe(Path::new("/usr/bin/false")).unwrap_err();
-        assert_eq!(err, "/usr/bin/false ended with the code 1", "it said nothing, so no colon waits for more");
-    }
+    let room = azul_testroom::Room::new("ffmpeg-fails");
+    let fails = azul_testroom::stand_in(&room, "ffmpeg", &["code", "1"]);
+    let err = probe(&fails).unwrap_err();
+    assert_eq!(err, format!("{} ended with the code 1", fails.display()), "it said nothing, so no colon waits for more");
 }
 
 // ---- the whole way, with a real ffmpeg (skipped where there is none) ----

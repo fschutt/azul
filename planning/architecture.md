@@ -585,7 +585,8 @@ is computed (3.5). Without all three, every packet is dropped silently, and a po
 - Outgoing connections a node makes (3.1: only to the control-plane[^control-plane] databases) do not make it
   discoverable. There is no listener, and the firewall accepts only replies to its own connections.
 - **`ping`** is a verb of the protocol (0x00), gated like everything else, with two levels:
-  - **without operator credentials** it answers only "alive" and a load hint;
+  - **without operator credentials** it answers only "alive" and a load hint, and for a known caller the signed time
+    (2.5);
   - **with an operator credential** it adds the node id, map epoch[^epoch], release, uptime, health summary, and the
     last committed metadata entry's index and time, from which the prober judges the cluster from outside (4.1).
 
@@ -878,17 +879,21 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   until `azlin/1` lands. Then `s3s` and every S3 and HTTP surface are deleted from the node.
 
 **Verbs** (the only verb table; numbers per range). There are eight ranges:
-- **0x00 session**: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `account_lockdown`,
-  `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`.
+- **0x00 session**: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`,
+  `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`. "Lock everything but this device" is a
+  `device_remove` whose signed entry says `AllBut` (5.9).
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
-  (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel`, `object_list`.
+  (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel`, `object_list`,
+  `object_restore`.
   - **`pack_put`** says which class of object the pack will be: a pack of files, an object of the repository or a drop.
     A full account can still record a deletion, because the node takes objects of the repository up to 64 MiB beyond the
     quota, and it refuses a file before the body comes. A `pack_commit` with a name of another class is refused.
   - **`pack_cancel`**: uploads, deletes and copies can be cancelled at any time; unfinished data becomes garbage at once
     and is never visible.
   - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a
-    broken upload left, and builds a lost chunk index again.
+    broken upload left, and builds a lost chunk index again. It also shows the deleted ones, until when they are kept,
+    and what still needs an object.
+  - **`object_restore`** brings deleted objects back as long as they are kept (5.8). Whoever may delete may do it.
 - **0x02 space**: `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`,
   `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`.
   - `head_get` names beside the head the newest restore whose signed record has a row for this space, 0 when there is
@@ -904,36 +909,86 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     an app may be allowed to change the key of a space, and nothing else about it.
 - **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`,
   `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
-- **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `audit_get`, `member_get`.
+- **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `member_get`.
 - **0x05 durability**: `object_verify`, `lock_set`, `lock_get`, `hold_set`.
 - **0x06**: reserved.
 - **0x07 region**: `replicate_stream`, `replica_status`, `space_promote`.
 
 (full table: tables.md, 2.5 verbs)
 
-**Who may ask which message.** Every message has exactly one right, in the `match` over all messages in `libs/contract`.
-A new message does not compile before it has one. There is no "other" and no "none needed": what strangers may ask says
-`Anybody`. There are twelve rights:
+**Who may ask which message.** Every message has exactly one right, in a `match` over all messages without a default. A
+new message does not compile before it has one. There is no "other" and no "none needed": what strangers may ask says
+`Anybody`. There are fifteen rights:
 - **`Anybody`**: also somebody without a credential.
-- **`OwnDevice`**: a device of an active member, or an app, and only about itself and its own person. Never a link.
-- **`Member`**: a device of an active member, about the account. No guest and no app: neither sees the team log.
+- **`Own`**: a device or an app, and only about itself, its own person and its spaces. Never a link.
+- **`Member`**: a device of an active member, about the account. No app and no guest: neither sees the team log.
 - **`Read`**: whoever reads in this space: viewer, editor, manager, or an app with that permission.
 - **`Open`**: `Read`, or a link whose record names exactly this object.
 - **`Change`**: whoever reads and writes in this space: editor, manager, or an app with both permissions.
 - **`Append`**: `Change`, or a link for its own comment log.
-- **`Drop`**: an uploader of this space, or whoever holds the address of a file request. An uploader puts files in and
-  reads none, so `request_upload` is the only message with which an uploader reaches the space.
-- **`Manage`**: a manager of the space.
-- **`Signed`**: the signature in the message decides, not who brings it: for the team log by the table of who may sign
-  (5.9), for a space by its managers, for a restore by the operator's key. A known device brings it. Somebody who joins,
-  the payments service and the operator are the exceptions, each with small limits of its own.
-- **`OwnUpload`**: the device that began this upload.
+- **`Drop`**: whoever holds the address of a file request (5.12). An uploader of the space gets such an address with the
+  grant, and `request_upload` is the only message about a space that he can send.
+- **`Manage`**: a manager of the space, or an app with that permission.
+- **`Signed`**: a known caller brings it, and the signature in the body decides: for the team log by the table of who
+  may sign (5.9), for a space by the table of its own list.
+- **`OwnUpload`**: whoever began this upload, with the same device.
 - **`OtherNode`**: a server of this cluster, by its key in the signed map.
+- **`Service`**: the payments service or the operator, by a key that the signed map names.
+- **`Joining`**: somebody without a credential who names an open invitation, or the number of a new account that is
+  paid, invited or free and has no first entry yet. Both are looked up before the body is read.
+- **`Recovering`**: whoever has proven a way back into an account (7.5). It holds for ten minutes, and only for reading
+  the team log and for the orders of a recovery. No files, no grants.
 
-The node looks the right up before it reads the body, and again for every question on a connection that is already open.
-What a message may do in the store hangs on the value that this check gives out: the one for `Read` has no call that
-writes. So no message reaches the store without the check, and none can do more than its right.
+Owners and admins of the account may read the member list and the log of orders of every space (5.8), because they sign
+holds and removals there. They get no key and no file by it.
+
+The node looks the right up before it reads the body, and again for every question on a connection that is already open;
+a `watch` is asked again before each piece of news. What a message may do in the store hangs on the value that this
+check gives out: the one for `Read` has no call that writes. So no message reaches the store without the check, and none
+can do more than its right.
+- **The right and the answer come from the same state of the registry.** A server that is cut off shows somebody at most
+  what he could read when it was cut off, and nothing newer. A credential names the place in the team log at which it
+  was given out, and a server that has not read that far answers `lagging`.
+- **The leader hears who asks.** A change goes to the leader with its author, his right and the places at which the
+  right was looked up. When a newer entry took the right away, the leader refuses. Example: Bob is taken out and writes
+  in the same second over another server.
+- **Four answers that mean four things:** `not_found` for whoever never had a right in this space; `forbidden` for a
+  smaller right; `forbidden` with "ended" for a right that ended, and the signed proof with it; `lagging` when this
+  server has not read far enough.
+
 (full table: tables.md, 2.5 rights)
+
+**What a program takes from an answer.** An answer is what a server says. A program acts on it only as far as a
+signature backs it:
+- **Taking away needs proof.** "You were removed" and "erase this computer" come with the signed entry that says so, the
+  entries of its signer back to the first one of the account, and the signed head. Without them the device stops talking
+  to this server and keeps everything.
+- **"Saved" means enough receipts.** `pack_commit` brings a signed receipt from every server that holds a part. The
+  signed map says how many are enough. Only then a program frees space, deletes a mail at the old provider or deletes
+  the packs that it has packed anew.
+- **"Confirmed" says where the pieces are.** The answers of `pack_commit`, `head_set` and `request_upload` have the field
+  `pieces`: `Home` (all of them lie where the map puts them) or `NotHome` (the last ones are still being sent, or a server
+  is away and the others hold more than their share until the repair, 2.12). Both say how many servers may be lost at
+  this moment without losing the data: none, one, two or three. A program that wants to keep its own copy longer asks
+  again: the same write once more, or `object_verify`, whose answer `Whole` has the same field. The field is what a server
+  says and no proof; for a pack the signed receipts name the parts that each server holds, and the program believes the
+  worse of the two.
+- **The same piece may lie on more than one server.** Receipts and the answer of `object_locate` may name it more than
+  once, each time with another server. What counts is how many different pieces are left.
+- **No room while a server is away** is a `retry_after` with a reason of its own. Nothing was confirmed, and the account
+  is not full.
+- **"There is nothing yet"** counts only together with a freshly signed head that says "never" (5.9).
+- **A signed time.** A device draws 32 random bytes and sends them with `ping`. The answer brings a time, signed by the
+  metadata group over a hash tree that contains these bytes, so no older answer fits; one signature serves all who ask
+  at the same moment. From then on the device counts with a clock that only runs forward. "At most 10 minutes old" and
+  the end of every wait (5.9, 7.5) are compared with this time and not with the clock on the wall. Without it the device
+  says "cannot tell yet whether this is the newest".
+- **Every write can be sent twice.** Whoever asks draws the id, or the entry names the one before it. The second time
+  the answer is "it is there already" with the same values. So a lost answer never makes a second link or a second
+  message.
+- **An object never changes.** Other bytes under a name that exists are refused. No message overwrites, so no
+  lease[^lease] is needed for tidying up or for derived data.
+- **A signed paper with a number** is remembered with its hash. Two papers with one number are refused and shown.
 
 **Status codes**, each with one class (1.4 rule 10):
 - **fatal**: the client shows the problem and does not repeat the request. For `not_found`, `forbidden` and
@@ -953,11 +1008,8 @@ writes. So no message reaches the store without the check, and none can do more 
 (full table: tables.md, 2.5 status codes)
 
 Retries are bounded: five attempts (est.), with jittered backoff[^jittered-backoff]. After the last attempt the error
-surfaces; in AzDrive it appears as a per-file problem (6.10 O1). For verbs flagged idempotent, a lost connection or a
-timeout counts as **elsewhere**. For the others (`head_set`, `log_append`, `team_log_append`, `device_remove`,
-`space_create`, `space_key_rotate`, `space_history_set`, `grant_set`, `grant_revoke`, `link_create`, `link_update`,
-`space_promote`), the client first reads whether the write landed. Each of them would happen twice, or its repeat would
-get a `conflict` that comes from the client's own write.
+surfaces; in AzDrive it appears as a per-file problem (6.10 O1). A lost connection or a timeout counts as **elsewhere**:
+every write can be sent twice (above).
 
 `retry_after` says why the client waits. Two of its reasons are easy to take for each other. "Too few servers" means that
 the group cannot work now, for example because it has no leader: nothing of the question was done. "The node" means that
@@ -1317,8 +1369,9 @@ servers × 12 disks is about 15 KB and always travels whole.
   two answers.
 - AzCtl writes each signed epoch into the `ctl` database (4.1). Nodes read it there and cache the newest good map on
   their first data disk.
-- Every request and every node-to-node message carries the sender's epoch. A message with an older epoch gets
-  `map_stale` with the newer epoch; a message with a newer epoch makes the receiver fetch that epoch (`map_get` verb).
+- Every request and every node-to-node message names the sender's map by its epoch and its hash (`MapMark`): the number
+  alone does not say which text it means. A message with an older epoch gets `map_stale` with epoch and hash of the newer
+  map; a message with a newer epoch makes the receiver fetch that map (`map_get` verb).
 - Changes spread with normal traffic even while Turso[^turso] is down. AzCtl can also push a map to one node over `wg0`,
   and it spreads from there.
 - AzCtl refuses to sign a placement-changing epoch while two earlier ones are still unsettled (their moves not
@@ -1428,16 +1481,17 @@ are small.
   only the stripes with fewer than k + 1 receipts, then commits.
 
 **A shard write** (`shard_put`, or the ingest node's forward in mode b, 2.6) goes to the node that owns the target disk.
-It carries the session token, the map epoch[^epoch], the shard's length and BLAKE3, and the stripe's length and BLAKE3.
+It carries the session token, epoch[^epoch] and hash of the map, the shard's length and BLAKE3, and the stripe's length
+and BLAKE3.
 - The node checks the token and checks that the disk is a valid candidate for `(pg, position)` under the newest epoch it
   knows. It appends the shard (group commit[^group-commit], 2.15) and, after `fdatasync`[^fdatasync], answers with a
-  **receipt**: epoch, bucket[^bucket], stripe id, position, disk, length and shard BLAKE3, signed by the node key the
-  map lists.
-- The node can also answer `map_stale` (with the newer epoch), not a candidate, full (the writer uses the next
+  **receipt**: epoch and hash of the map, bucket[^bucket], stripe id, position, disk, length and shard BLAKE3, signed by
+  the node key the map lists. The map in it is the one by which this node checked the request that it answers.
+- The node can also answer `map_stale` (with the newer map's epoch and hash), not a candidate, full (the writer uses the next
   candidate) or busy (the writer retries or uses the next candidate). A repeat of a stored shard with the same hash
-  returns the receipt again; a write to the same position with a different hash is refused.
+  returns a receipt again; a write to the same position with a different hash is refused.
 - **The commit** (`pack_commit`) carries the stripe list (id, length, stripe BLAKE3) and the receipts. The metadata
-  group verifies every receipt (signature, disk valid for the position at that epoch, the acknowledgement (ack) rule),
+  group verifies every receipt (signature, disk valid for the position in the map it holds, the acknowledgement (ack) rule),
   the quota and the compare-and-swap (CAS)[^cas] condition, then commits through Raft[^raft]. Only then does the client
   show "saved".
 - The stripe's BLAKE3 sits in the object's stripe list and in every shard header, so every rebuild can check its result
@@ -1671,8 +1725,8 @@ padded to 4 KiB[^mib]. The header holds, in this order: the magic `AZLN`, the ve
 tombstone[^tombstone], a delete record with no payload that carries the hash of the shard it kills; bit 1: void, found
 torn[^torn-write] after a crash and marked in place), the position (which shard of the stripe), `k` and `m` (4 bits
 each), the payload length, the bucket id[^bucket] (for garbage collection and quotas), the stripe id (it also picks the
-placement group), the stripe length, the map epoch[^epoch] (the map epoch the shard was placed under, as its receipt
-says), the placement group (PG)[^placement-group] (the index is ordered by it), the time written (unix seconds), the
+placement group), the stripe length, the map epoch[^epoch] (the map epoch the shard was placed
+under), the placement group (PG)[^placement-group] (the index is ordered by it), the time written (unix seconds), the
 shard BLAKE3[^blake3] (of the payload), the stripe BLAKE3 (of the whole stripe) and a CRC32C[^crc32c] over bytes
 0..124. (full table: tables.md, 2.15)
 - **The block table** follows the header. It holds the first 4 bytes of the BLAKE3 of each 64 KiB block of the payload,
@@ -1961,6 +2015,8 @@ against growing one box further.
     gets the record and only the rows that it may see, each with the proof that it stands in the tree. So a guest does not
     learn which other spaces there are. A row that is missing means that this restore does not cover the chain or the
     space, and the device goes on refusing what is older than its own.
+  - **Each row names the restore before it**: the number of the restore in whose history the entry of the row stands, 0
+    when there is none. So a device that slept through two restores asks for exactly the records that it needs.
   - The head of a space carries the number of the newest restore that has a row for the log of this space, and 0 when
     there is none. So a space that somebody makes after the restore begins with 0. The signed head of a team log or a
     space chain carries the number of the metadata group's newest restore.
@@ -3226,7 +3282,7 @@ It covers every competitor storage feature, and all of it is built: no stub tabl
 production, so it replaces today's formats without migrations; a later change would mean re-encrypting stored data.
 It extends what exists:
 - `azul-storage`'s crypto: drive key, file keys, share keys, member wraps, drops, Shamir
-  contacts[^shamir-secret-sharing], passkey[^passkey] (designed);
+  contacts[^shamir-secret-sharing] (designed);
 - its encrypted metadata repository (`meta/`, the walgit layout);
 - packing aligned to data shards[^erasure-coding];
 - `azlin-contract` 3;
@@ -3345,14 +3401,14 @@ where a column says otherwise; the R3 schema gate checks it.
 - `hardware_key`: the public half of a second signing key that never leaves a security chip of the device, with its kind
   (P-256 today) and the chip that holds it. Empty for a device that has none. A device that has one signs `hello` and
   every refresh with it too, beside its suite 3 signature and never in place of it.
-- `state`: pending (in its hold), active or revoked.
-- `enrolled_by`: own device, quorum[^quorum] or recovery code.
-- `hold_until` (exact time): the enrollment hold (7.5).
+- `state`: pending (it waits), active or revoked.
+- `enrolled_by`: own device, admins, the paper code, contacts or escrow.
+- `hold_until` (exact time): from when on the device counts (7.5).
 - `evidence`: the kind of device evidence, a mobile device management (MDM)[^mdm] certificate tied to the inventory.
 - `label_sealed`: the device name, sealed to the member.
 - `push_sealed`: the push token[^push-token], sealed to the push relay's key.
 - `p2p_id`: the iroh[^iroh] id for local area network (LAN) sync and calls.
-- `wipe_requested_at`: a wipe request that the client honours.
+- `wipe_requested_at`: when the signed entry that erases the device came in (5.9).
 - `last_seen`: a day start.
 
 **`reg_family`**: `family_id`, `account_id`, `member_id`, `device_id`, the current and previous token hash,
@@ -3378,7 +3434,9 @@ The kinds are:
 - `seal`, wrapped to a member: the account's seal key, under which the team log's `sealed` fields are encrypted
   (5.9, 5.17).
 
-The server stores the wraps and never opens them. All wraps live here, not in the bucket[^bucket].
+The server stores the wraps and never opens them. All wraps live here, not in the bucket[^bucket]. The entries of the team
+log and of the member lists live in the registry too, never as shards: taking a device or a person out and making the new
+key works also while no shard can be written.
 
 **`reg_revocation`**: `subject` (family, device, member or credential nonce[^nonce]), `at` and `reason`. Operator-wide
 revocations in `ctl` are replayed into it only when they carry the operator key's signature (4.1).
@@ -3407,7 +3465,9 @@ revocations in `ctl` are replayed into it only when they carry the operator key'
 **`reg_grant`** has these columns:
 - `space_id` and `kind`: `member` or `capability`[^capability] (M6).
 - The grantee: a member (possibly of another account) or a group; for a capability, the hash of its secret.
-- `role`: **manager, editor, viewer, uploader**, the one role vocabulary.
+- `role`: **manager, editor, viewer, uploader**, the one role vocabulary. An uploader puts files in through a file
+  request that his grant names (5.12). He reads nothing, changes nothing and makes no entry; his files count when a
+  manager's or an editor's device takes them in.
 - `cap_bytes` and `payer`: the grantee's writes count against the grantee's own quota, capped per share by the owner.
 - `source`: a chain sequence number (seq) or a share id.
 - `state`, `added_at` and `removed_at`.
@@ -3421,7 +3481,7 @@ wraps[^key-wrap] and either a repository or only an append log (5.9). Wraps go t
 **Inside a space's prefix**:
 
 ```text
-s/<space>/.azlin/meta/...           the repository (walgit layout): manifest, log, packs, checkpoints, leases
+s/<space>/.azlin/meta/...           the repository (walgit layout): manifest, log, packs, checkpoints
 s/<space>/.azlin/shares/<id>.azs    link manifests (AZS2)
 s/<space>/.azlin/drop/<request>/<id> request uploads (AZD2)
 s/<space>/p/<2 hex>/<32 hex>        packs (AZP2)
@@ -3432,7 +3492,7 @@ s/<space>/p/<2 hex>/<32 hex>        packs (AZP2)
 ```mermaid
 flowchart TB
   DEV["Device keys: suite 3, classical and post-quantum together, wrapped by a hardware P-256 key"]
-  REC["Recovery: code, 2-of-3 contacts, passkey PRF"]
+  REC["Ways back: the paper code, two contacts"]
   MEM["Member key: one per person per account"]
   ESC["Escrow key: managed members only, threshold"]
   GRP["Group key, per epoch"]
@@ -3474,16 +3534,21 @@ flowchart TB
   removed member, who knows epoch n, plus any writer could plant an epoch n+1 they also know.
 - **Dedup[^deduplication] key epochs**: `K_chunk` rotates only on an explicit "re-key space", not at every removal. The
   remaining risk: a removed member colluding with the operator could confirm guesses about new content.
-- **Recovery**: at setup the app checks that the recovery code was written down by asking for 4 of its 5 groups. The
-  recovery code, its 2-of-3 Shamir[^shamir-secret-sharing] shares to contacts and the passkey[^passkey] pseudo-random
-  function (PRF) wrap the member key.
-  - **The passkey wrap is on by default for personal and family accounts**; home users can switch it off. A new phone
-    signed in to the same Apple or Google account can recover, after the 48 h hold with notices to the other devices
-    (7.5). Whoever takes over that Apple or Google account could start a recovery too, which the hold and the notices
-    exist for.
-  - **Business accounts**: the passkey wrap is off by default; a workspace's admin may switch it on for its members,
-    through `passkey_recovery` in the policy (5.10). Otherwise managed members recover through escrow[^key-escrow]
-    (7.6).
+- **Ways back**: the paper code and two contacts together. 7.5 says who wins and how long each one waits.
+  - **Each way has a secret of its own.** Two key pairs are made from it, one for signing and one for receiving, and
+    their public halves stand in the team log (`recovery_set`, always the whole list). The contacts'
+    shares[^shamir-secret-sharing] give back a secret of the contacts and not the paper code.
+  - The newest member key is wrapped to each way. When the member key changes, the new one is wrapped to every way
+    without asking for the code, and a change that leaves out a way is refused.
+  - The first set comes with the first entry of the account or with `member_join`, so nobody is without a way back. At
+    setup the app checks that the paper code was written down by asking for 4 of its 5 groups.
+  - A new set takes the place of the old one in one step, wraps and all. From then on the old code opens and signs
+    nothing. When somebody else may have the old code, the member key and the keys of all spaces that it opens are due
+    (5.6) at the moment in which the new set counts.
+  - **A passkey[^passkey] that Apple or Google keeps is no way back.** It opens with the phone's PIN, so a thief with
+    the phone would stand as high as the owner of the paper. It stays the sign that a person is there (5.9).
+- **The old wrap goes last.** Nothing that wraps a key of a person, a group, a device or a way back is deleted before
+  the next wrap is stored and named by an entry that counts.
 - **Escrow**: section 7.6.
 - **Envelope v2** (every wrap) has these fields:
   - `v`: 2.
@@ -3552,6 +3617,9 @@ flowchart TB
     which entry on the list is complete.
   - Nodes and devices refuse a new key whose place in the team log lies before the removal of somebody who had a right in
     the space. The author reads the team log again and signs the key anew.
+  - **The new key closes every conversation too.** It names, for each log of the space that got a record since the last
+    new key, its end: number and running hash (5.13). A space can have 20,000 logs, so these ends stand in a table
+    beside the entry, signed by the metadata group, and the entry names the table's hash.
   - After the new key a head below the named entry is refused.
   - A later key names the same entry again or a newer one. After a restore the entry can be gone: key 2 names entry 100,
     and the copy ends with entry 90. The next key then names 100 once more, so a removal need not wait until somebody
@@ -3604,11 +3672,19 @@ ciphertext[^ciphertext] BLAKE3 (the same hash the store keeps as the stripe's, a
 5.13), sharded by id prefix (one shard until an index grows past a size threshold). Deduplication[^deduplication] is a
 local lookup with no server round trip.
 
-**Garbage collection is the client's**, under the repository lease[^lease] (`leases/prune`):
+**Garbage collection is the client's**, and **only what is free may go**:
 - Live chunks are every chunk referenced by any version inside retention or under a lock.
-- Packs below 50 % live are repacked.
-- Removals are published to the index first; packs are deleted (`object_delete` verb) only after a grace period longer
-  than any upload session.
+- Packs below 50 % live are repacked. The old pack goes only when enough servers have signed a receipt for the new one
+  (2.5).
+- **The node knows what is needed, without opening anything.** `head_set` says openly which packs the new state needs
+  and which it frees, a link names its objects, and a tidied conversation names its packs (5.13). A deletion of
+  something that is needed is refused, with the word who needs it. So a laptop that was asleep for two weeks deletes
+  nothing that is used again.
+- What no head, link or record has ever named goes after 14 days at the earliest: it can belong to a head that is still
+  on its way.
+- **A deletion is a signed record** in the log of orders of the space (5.8), and names each object with its hash. A
+  manager sees who deleted what, and `object_restore` brings it back as long as it is kept.
+- Two devices that tidy up at once need no lock: one of them loses at `head_set`, and its packs are deleted later.
 - Server retention keeps a wrongly deleted pack recoverable, and the server refuses deletes a lock forbids.
 
 The server has no `has_chunks` verb and keeps no chunk reference counts: they would show which chunks make up which
@@ -3641,10 +3717,23 @@ sequenceDiagram
 
 - **Retention** per space comes from the entitlement[^entitlement]: 14, 60, 90 or 365 days. Overwritten and deleted
   objects stay recoverable that long, and "restore as of" exists. `count_retained` keeps the quota rule.
+- **Who shortens a protection signs for it.** Two places, by what it is about:
+  - **How long old versions stay, and the rule for new objects** (`keep_set`) stands in the member list of the space,
+    signed by a manager. Everybody in the space reads it.
+  - **A lock on single objects, its end, a hold, erasing and every deletion** stand in the **log of orders** of the
+    space, a log like every other (5.13). Its managers and the admins of the account read it. Everybody else learns from
+    `lock_get` until when something is locked and that a hold lies on it, and not why.
+  - What protects longer counts at once. What cannot be taken back needs a person (5.9), waits 48 hours, and any other
+    manager can stop it: a shorter time, a lower lock, the end of a hold, every compliance lock, and erasing. No app
+    signs any of these.
+  - A compliance lock lasts at most 3,650 days.
+- **Erase** takes named objects out at once, also from the history, and after the 48 hours they are gone. It is the one
+  exception to "only what is free may go" (5.7). Other files of the same pack are packed anew before the order is
+  signed. A hold and a lock that the law asks for win.
 - **Locks**:
   - `lock_mode` and `lock_days` give each new object `retain_until`. The compare-and-swap (CAS)[^cas]
     register keeps every version under a lock.
-  - **Governance**: an owner or admin with `lock_bypass` may shorten the lock. **Compliance**: nobody may, the operator
+  - **Governance**: a manager may shorten the lock, as above. **Compliance**: nobody may, the operator
     included.
   - **Legal hold**[^legal-hold] (space or object): set by admins, or by the operator from an authority request (`ctl`
     into the registry).
@@ -3672,7 +3761,8 @@ and the metadata group replays it in order. The log is also the admin audit trai
   the off-site copy.
 - **Against tampering**: in a hash-chained log, nobody who writes the database or a node can drop, reorder or invent a
   change without every device noticing.
-  - Every entry is signed by a device whose role allows it, with a quorum[^quorum] where policy asks.
+  - Every entry is signed by a device whose role allows it, with a quorum[^quorum] where policy asks. In a recovery a
+    way back signs (7.5).
   - Each device remembers the newest head it has seen and refuses an older one, so history cannot be rolled back.
   - Two different entries at the same position are a fork, refused and alarmed.
   - A server could still withhold newer entries from one device, which would keep wrapping[^key-wrap] keys to a removed
@@ -3688,18 +3778,30 @@ and the metadata group replays it in order. The log is also the admin audit trai
 
 **Entry fields**:
 - `v`, `account`, `seq` (sequence number), `prev` and `at`: the chain.
-- `signer`: a device id.
+- `signer`: a device, a key named by `delegate`, the payments service's key, or a way back of a member (7.5).
 - `op` and `args`: the change; `args` is server-readable.
 - `sealed`: display data (names, emails), encrypted under the account's seal key, which only members hold (`reg_wrap`
   kind `seal`; deleting it shreds them, 5.17).
-- `cosigs`: further admin signatures for a quorum.
-- `webauthn`[^webauthn]: a passkey assertion with user verification over the entry hash.
-- `sig`: Ed25519[^ed25519].
-- `pq_sig`: ML-DSA[^ml-dsa].
+- `cosigners`: further signatures, for a quorum or for a new set of ways back.
+- `passkeys`[^webauthn]: passkey assertions with user verification over the entry hash.
+- `signatures`: Ed25519[^ed25519] and ML-DSA-87[^ml-dsa] together (suite 3, 5.5).
+
+One change can bring up to four entries, and all are taken or none. Example: Anna takes out her stolen phone, and the
+same change brings her new member key.
 
 **Ops and who may sign them**:
-- `genesis`[^genesis-entry]: the first owner device.
-- `device_add` and `device_remove`: the member's own device, or a quorum (7.5).
+- `genesis`[^genesis-entry]: the first owner device. **The number of an account is a hash** over this device's key and
+  16 random bytes, so nobody else can send the first entry of an account.
+- `device_add`: the member's own device, or by the order of 7.5. It names the hash of a sealed note, which tells the new
+  device how far each list and each space had come.
+- `device_remove`: the member's own device, or whoever stands higher (7.5): for one device, for **all but one** ("lock
+  everything but this one") or for all of a person. It counts at once. It says whether the device is to be erased.
+- `device_refuse`: a device that was not let in and shall not be, by its key.
+- `member_rekey` and `group_rekey`: the new key of a person, by a device of that person and by nobody else; the new key
+  of a group, by whoever may take somebody out of it (5.6).
+- `passkeys_set`: the passkeys that stand for a person, always the whole list.
+- `recovery_set`: the ways back of a person, always the whole list (5.5, 7.5).
+- `stop`: ends an entry that still waits.
 - `member_invite`, `member_join`, `member_role`, `member_suspend`, `member_remove` and `member_managed`: an admin, in
   its scope (for `member_join`: the invitee).
 - `group_create`, `group_kind` (team, department, project or everyone), `group_rename`, `group_state` (archive or
@@ -3715,6 +3817,7 @@ and the metadata group replays it in order. The log is also the admin audit trai
 - `policy_set` on a group: an admin or owner of the group. The patch must only tighten what the group inherits.
 - `policy_set`, `escrow_set`[^key-escrow], `audit_key_set` and `admin_quorum_set`: an admin, with the policy's quorum.
 - `escrow_open`: a quorum (7.6).
+- `account_delete`: the quorum of the admins, with a wait of 14 days (5.17).
 - `delegate`: an admin; it names a key and the exact ops it may sign (for example the identity service:
   `member_suspend`, pending members; the key agent: its approvals).
 - `entitlement`[^entitlement]: replayed from the payments service's submission.
@@ -3724,14 +3827,61 @@ The metadata group rejects an entry with a reason for a wrong `prev`, a signer w
 quorum or a bad signature. **The server enforces only what was signed**; the payments service and the operator cannot
 add a member.
 
+**When an order needs a person.** The key of a device signs without anybody at the keyboard, so a program that somebody
+slipped onto a laptop can use it. A **person** is therefore a passkey of the signed list, with finger, face or PIN, over
+the hash of the entry. The table of who may sign has one value for each order:
+- **Never**: everything that takes away counts at once and asks nobody: a device out, a member out, a lower role, the
+  end of a grant. While a lock waits, a thief works.
+- **If there is one**: a new device from one's own device.
+- **A person or a day**: what gives or loosens counts at once with a passkey, and without one after 24 hours, with a
+  notice to the person's devices and to all admins. Examples: the role of an admin, a grant as manager or to another
+  account, a looser policy, a new passkey. Taking out an admin belongs here too.
+- **A person and a wait**: what cannot be taken back needs a passkey and waits, and without a passkey it is refused.
+  Examples: a shorter history, an erasure (48 hours), the end of an account (14 days).
+- **By the order of the ways back** (7.5): a new set of ways, and a device that somebody else lets in.
+
+**Taking out another owner** waits 48 hours, and that owner can say no, with a device or with the paper code. The same
+goes for suspending him and for a lower role. For the first 7 days a new owner, admin or manager takes out nobody who
+had the role before him.
+
+**What waits stands in the log** with the time at which it counts. Every reader works out from the signatures who may
+stop it, so no server can let a stopped entry count.
+
 **Notices come from the metadata group**, not from the acting device. Every entry emits `log_appended` (op, subject)
 over `watch` and push to every admin and to the subject's devices. A `group_member` entry also notifies the devices of
 the person it puts into a group or takes out, so that an app learns it without reading the log. The group enforces holds by withholding the wrap
 until `hold_until` (7.5).
 
-**Space chains**: each space has its own short signed membership chain (`space_create`, `space_grant`, `space_revoke`,
-`space_rekey`, `space_history`), signed by its managers. Members may create conversation spaces where policy allows.
+**Space chains**: each space has its own short signed membership chain, its member list, signed by its managers. Its
+orders are `space_create`, `space_grant`, `space_revoke`, `space_rekey`, `space_history`, `keep_set` (how long old
+versions stay, 5.8), `request_set` and `request_end` (file requests, 5.12), `log_end_add` (an end of a conversation that
+a new key left out, 5.6) and `stop`. Members may create conversation spaces where policy allows.
 The account log's policy bounds what chains may do (for example, external members only if `external_sharing` allows).
+
+**Every entry of a member list says how far its author had read the team log.** Five rules use that place, and all
+readers come to the same answer, because it depends only on signed bytes and their order:
+1. The author of a change is looked up in the team log at the later of two places: the one that he names himself, and
+   the highest one that an entry of the member list names up to there. Example: Bob left the group "sales" last year.
+   When "sales" becomes editor of a folder today, that entry names a place at which Bob is out, so he does not write
+   with it.
+2. An entry that **gives** a right is refused when somebody who gets something by it lost something in between. The
+   device reads on and makes the entry again. Whether an entry gives is a comparison of before and after, not the name
+   of the order.
+3. An entry that **takes away** is never refused because its place is old.
+4. A place that does not exist is refused in every entry.
+5. A new key is also due when somebody loses the right to manage through a group.
+
+**A place** in a signed list is its number, the hash of the entry there, and the number of the newest restore that the
+author knew. Whoever reads one gets one of five answers: the same; another hash (this one entry is bad, its author is
+named, and nobody else is held up); not read yet (read on, then decide); gone with a restore; not known. That two people
+were shown two histories is proven only by two signed heads, and the devices compare those when they meet.
+
+**What the metadata group signs about a list**, with the time (2.5):
+- **The head of the team log**: number, hash, restores, and the root of a hash tree over the rows as they are now
+  (members, devices, groups). With one row and its path somebody outside can check that a member is still there (5.12).
+  Every member plays the log through and compares, so a wrong root is a signed lie that the first member finds.
+- **The head of a space**: number and hash of its member list, and for the files either the newest entry, or "never"
+  with the number that the next entry gets.
 
 **The log of a space** says how its files came to be what they are (libs/space-log). The head of a space has no
 signature, so it only says where to look. It points to an entry, and the device that moved the head has made and signed
@@ -3739,6 +3889,20 @@ that entry (`azlin-space-entry-v1`, suite 3).
 - An entry says its number, the hash (SHA-384) of the entry before it, the root of the files, the new packs with their
   lengths and sums, who made it, and the places in the space chain and in the team log at which the right to write is
   looked up. These places never fall along the log.
+- **An entry says for each file what it did**, in a sealed list: new, changed from this version to that one, gone, or
+  moved. Openly it says only how many files are gone, out of how many. A device computes the difference itself and
+  compares. A difference that the list does not name is not taken, and the window says whose computer it was.
+  - A file that lies on this disk with another content than the one named is kept, under a second name or as a new file.
+    What is gone goes to the trash folder.
+  - **Many deletions need a yes**: more than 10 files and more than half of the folder, or all of it, or more than 200
+    within five minutes, each counted against yesterday too. The writing device asks before it makes the entry, and the
+    yes is a passkey in it. Without it every other device keeps its files and asks once, and the first answer counts for
+    all. Example: somebody unplugs the disk, and the folder looks empty.
+  - A computer that was away longer than the log reaches back asks before it sends or deletes a file that it cannot
+    place.
+- **Names of files** have one table for whoever writes a name and whoever reads one (libs/beneath). A name such as `..`,
+  one with `/`, or `.GIT` never gets into an entry. A bad name in somebody else's entry does not stop the entry: this
+  one file is not put on the disk, and the list shows it with a way to rename it.
 - A device takes a head only when the entry holds: the numbers and hashes fit, both signatures verify, and the author had
   the right to write there. Everything else is refused, and the window says why. When something cannot be read, the
   answer is "not known" and never "nothing new".
@@ -3750,9 +3914,9 @@ that entry (`azlin-space-entry-v1`, suite 3).
 - An entry is sealed with the key that the space had at the place that it names, not with an older or a newer one.
 - A place says how much the author had read, and not what time it was. So a group membership with an end counts until one
   of the two logs has an entry from after that day. A new key of the space is one, and it is due on that day (5.6).
-- **What a device signs in its hold (7.5) does not count.** The entry that let the device in says until when it waits.
-  Every device compares that with its own clock, not with a stamp that came from the server, and says "this device is
-  in its waiting time until ...". Afterwards it asks again: the entry counts, except when somebody took the device out
+- **What a device signs while it waits (7.5) does not count.** The state under the signed head says until when it waits.
+  Every device compares that with the signed time (2.5) and says "this device is in its waiting time until ...".
+  Afterwards it asks again: the entry counts, except when somebody took the device out
   before the hold was over.
   - For that the leader's stamp of the removal counts, and not the time that its signer gave. Example: Bob says "that is
     not mine" on a phone without a network, and it arrives an hour after the end of the hold. Until then the node has
@@ -3793,31 +3957,42 @@ tables.md, 5.10):
 - **`managed_default`**: no for personal; no for family (private spaces never); no for team; yes for business.
 - **`sso_required`, `sso_max_age_s`** (single sign-on, SSO[^sso]): no for personal and family; optional for team and
   business. A max age keeps sessions through identity-service outages.
-- **`enroll_hold_s`**: 48 h for any enrollment without the person's own device.
-- **`passkey_recovery`**[^passkey]: on for personal and family; off for team and business. A business admin may switch
-  it on (5.5).
 - **`escrow_open_wait_s`**[^key-escrow]: 72 h for an active member.
 - **`audit_level`**: none for personal and family; admin for team; access summary for business (the values are none,
   admin, access_summary and access_full).
 - **`admin_quorum`**: 1 for personal and family; business: 2 for admin changes, policy, escrow, escrow_open and quorum
   enrollments.
 - **`link_policy`**: the audiences allowed, the maximum expiry, a password required for `anyone`, forced `preview_only`,
-  forced watermark, `app_only` forced, whether uploads, edit, comments, open logs and slugs are allowed (5.12).
+  forced watermark, `app_only` forced, whether uploads, edit, comments, open logs and slugs are allowed (5.12), and
+  **`makers`**, who may make a link: readers for personal and family, editors for team and business, never a guest of
+  another account. In a business a link is for people of the company until an admin opens it.
 - **`request_policy`**: allowed, maximum expiry, maximum files and bytes.
 - **`browser_devices`**: allowed for all four kinds. A business may forbid AzDrive in the browser (6.11).
 - **`external_sharing`**: allowed for personal, family and team; same workspace only for business.
 - **`allowed_networks`**: later: an allow-list checked in RAM, never stored.
 - **`updates`**: auto / ... / `managed_by_mdm`.
+- **`min_client`**: the smallest version of the program that may write. It can never be above the version of the device
+  that signs the rule.
 
 There is no transport-inspection policy.
+
+**Every rule has an end in both directions,** because a stricter one counts at once and must lock nobody out (full
+table: tables.md, 5.10). Example: with the lifetime of a credential at one second nobody could work, so 15 minutes is
+the smallest value. How long a new device waits is no rule of the account: the waits are fixed (7.5).
+- **`admin_quorum`** counts as the smaller of two numbers: the rule, and how many admins there are besides the one it is
+  about. Example: a company has two admins and the rule says 2. When one of them is taken over, the other one alone can
+  take him out.
+- **`sso_required`** does not apply to owners: when the company's sign-in is down, somebody has to be able to change the
+  rule.
 
 ### 5.11 Access: entitlements, credentials, assertions, attestations
 
 - **Entitlement v2** (`azlin-entitlement-v2`)[^entitlement] is signed[^digital-signature] by the payments key and
   submitted with `entitlement_put`. Its fields are `account`, `kind`, `seats`, `quota_bytes`, `retention_days`,
   `features` (team, sso, lock, audit, residency_choice, escrow, requests...), `period_until`, `state`, `regions_allowed`
-  and `issued_at`. Consumer entitlements stay unlinkable to their payer. Business entitlements are linkable by design,
-  because invoices name the company.
+  and `issued_at`. For an invitation it names the hash of a secret in place of the account, and counts once, for the
+  first account that shows the secret. Consumer entitlements stay unlinkable to their payer. Business entitlements are
+  linkable by design, because invoices name the company.
 - **Credential v2** (`azlin-credential-v2`) is signed by the metadata group's credential key. Every signature of this
   section is a set of two, Ed25519[^ed25519] and ML-DSA-87[^ml-dsa] (suite 3, 5.5): a document with one of the two is
   refused. Its fields are:
@@ -3831,9 +4006,12 @@ There is no transport-inspection policy.
   - **`scopes`**: scopes **only narrow**. They exist for links, requests, app principals[^principal] and continuous
     integration (CI). A device credential has none; nodes check grants in the registry.
   - **`issued_at`, `expires_at`, `key_epoch`, `nonce`**[^nonce]: as today.
+  - **`place`**: how far the team log had come when the credential was given out (2.5).
   - **`sso`**: the identity provider[^idp] and the time of authentication.
-- **Member assertion** (`azlin-member-assert-v1`, fetched with the `member_assert` verb) is signed by the metadata
-  group. It carries the account, member, device, role, groups, the time of issue and an expiry (minutes). **This is how
+- **Member assertion** (`azlin-member-assert-v2`, fetched with the `member_assert` verb) is signed by the metadata
+  group. It carries the account, member, device, role, groups, the time of issue, an expiry (minutes), its **holder**
+  and its place in the team log. The holder signs whom it is shown to: this connection, this room, or this service. So
+  nobody can show somebody else's assertion as his own. **This is how
   services learn membership without storage access.** The device fetches one assertion and presents it to the service
   (meet org mode, the mail sending relay[^sending-relay], the identity service's admin API). A removed member gets no
   new assertion, so offboarding takes effect within the assertion lifetime. Services verify an assertion against the
@@ -3845,11 +4023,13 @@ There is no transport-inspection policy.
     directly stay, then the nearest groups above them. The claim of a verified assertion may carry 256 ids, so the
     issuer stays at half of it.
   - **A list of exactly 128 ids may be cut.** A service that needs a group that is not in such a list does not
-    refuse. It asks the `member_get` verb (range 0x04) with the member and the group id. The answer is yes or no,
-    read from the team log at the time of the call. A shorter list is complete.
+    refuse. It asks the `member_get` verb (range 0x04) with the member and the group id. The answer brings the signed
+    entries that let the member in, and the row under the signed head of the team log (5.9), so the service checks it
+    itself. A shorter list is complete.
 - **Single sign-on (SSO) attestation**[^sso] (`azlin-sso-attest-v1`) is signed by the account's identity service with
   the key that its `delegate` entry names. Fields: the account, member, device, subject hash, authentication time and
   expiry. With `sso_required`, a refresh needs an attestation younger than `sso_max_age_s`.
+- **Addresses of devices**: for a direct connection a device signs where it can be reached, for at most one hour ahead.
 - **Invites**: a `member_invite` entry carries the hash of a secret. The link `https://azlin.io/i/<id>#<secret>`
   travels on any channel. There is no separate invite table.
   - A mailed invite is a bearer secret[^bearer-secret] that anyone who reads the mailbox could use first. So the
@@ -3997,9 +4177,11 @@ The link options, by group; each option names its values and its strength (full 
 - Links are counted, never logged, except the `open_log` option (M7). `link_blocks` in `ctl` (signed, 4.1) stay for
   takedowns.
 
-**Requests** (`reg_request`):
+**Requests** (`reg_request`). A file request is an order of the space's member list (`request_set`, `request_end`),
+signed by a manager. A device takes a file in only when the request stands there and has not ended.
 - Columns: `request_id`, `space_id`, `recipient_pub`, `recipient_pq`, `writer_pub` (optional: the only key whose signed
-  drops it accepts, e.g. a mail ingress[^mail-ingress]), `expires_at`, `max_files`, `max_bytes`, the received counts,
+  drops it accepts, e.g. a mail ingress[^mail-ingress]; the device checks it again), `expires_at`, `max_files` and
+  `max_bytes` (both always set, 100 files and 1 GB unless a manager says otherwise), the received counts,
   `revoked_at`.
 - Requests are bearer[^bearer-secret], non-rotating and upload-only. The holder writes **AZD2** drops (a generalized
   form of AZD1, the mail drops) to `.azlin/drop/<request>/`. The holder can encrypt to the space's request key but never
@@ -4009,11 +4191,25 @@ The link options, by group; each option names its values and its strength (full 
   - file requests: `https://azlin.io/r/<id>#<request public key>`, opened in the app;
   - mail ingress, one request per mailbox, listed in the ingress's routing table;
   - notices dropped into a member's inbox space (7.10);
-  - a link's uploads and access requests (`allow_upload`, `approval`): the link's paired request.
+  - a link's uploads and access requests (`allow_upload`, `approval`): the link's paired request;
+  - the uploader of a space: his grant names his request.
+
+**Wrong passwords at a link** are counted for each client first (5 an hour) and for the link as a whole with a higher
+number (200 an hour), so a stranger cannot shut the customer out.
 
 **External members**: an external member is a `reg_grant` row with a member of another account. The share caps and
 payer rule apply. "Share by handle" waits for a directory service (open question). Until then, contact keys travel out
 of band (through another channel; exists: `azlin-contact:`).
+- **How the two sides check each other.** Neither side reads the other one's team log. `member_get` brings two proofs:
+  1. **He came**: the signed entries that brought the member and his device, and those that gave their signers the
+     right, back to the first entry of that account. The invitation and the grant name its hash.
+  2. **He is still there**: his row and its path to the root in the signed head of that team log (5.9). "Not there" is
+     proven by the two neighbours in the order. A row that is not shown is "not known".
+
+  The other side learns keys and numbers of the people who write in the space, and no names and no list. That he was let
+  in by the right people is proven. That he is still there today is the word of the metadata group, at most 10 minutes
+  old. The grant also names how far the guest's own team log had come, and a new key names that place for each account
+  of a guest.
 - **What stays open for guests**: a guest writes with the devices of his own account, and only that account's team log
   says which devices it has. When the guest's account removes a device, entries that this device signs under an older
   place of that team log still count in the space. That ends when another entry of the same account names a newer place,
@@ -4035,7 +4231,6 @@ of band (through another channel; exists: `azlin-contact:`).
 - **`objects_written`** carries the object keys before the commit (other devices prefetch them).
 - **`peer_online`** carries the device and its iroh id[^iroh], for sync over the local network (LAN sync).
 - **`link_used`** carries the link and its downloads.
-- **`wipe_requested`** carries the device.
 
 **Where events come from.** Every event is derived from a committed Raft[^raft] entry by a pure function[^pure-function]
 of that entry (1.4 rule 3). So every replica derives the same events with the same index, the entry's Raft log index,
@@ -4064,7 +4259,7 @@ and a duplicate is recognized by its index.
     space not on this device). Only notices are delivered: `inbox_item`, and `log_appended` entries addressed to the
     member.
   - **none**: everything else. Nothing is delivered.
-- **Security events** (`revoked`, `wipe_requested`, `key_epoch`, `policy_changed`) reach every device of the member,
+- **Security events** (`revoked`, `key_epoch`, `policy_changed`) reach every device of the member,
   whatever it asked for.
 - **The home node checks each subscribed space against the registry**, so events never tell a device more than
   `head_get` would.
@@ -4127,9 +4322,21 @@ and a duplicate is recognized by its index.
 
 **Append logs, transfers between devices, heads**:
 - **Append logs** (`log_append`, `log_get`) are server-sequenced small sealed[^sealed-object] records kept in the
-  metadata group and compacted by clients into packs. They serve chat, audit segments and mail state markers. Every
-  record carries `author_device` and a signature. Uncompacted bytes count against the account's quota and are capped per
-  account (2.5), because the voters' solid-state drive (SSD) must not fill when no device compacts.
+  metadata group and compacted by clients into packs. They serve chat, audit segments, mail state markers and the orders
+  of a space (5.8). Uncompacted bytes count against the account's quota and are capped per account (2.5), because the
+  voters' solid-state drive (SSD) must not fill when no device compacts.
+  - **A record is signed** and says who wrote it (a device with its places in the two lists, the metadata group, or a
+    visitor over a link), the key it is sealed with, and `before`: the last record that its author had read.
+  - **The running hash.** Each place of a log has a hash over the hash of the place before and the text of its record.
+    `before` names it, so one value stands for everything before, in its order. A record that is left out, repeated,
+    swapped or put in is noticed by everybody who reads a later one.
+  - **What counts**: a record up to the end that a new key names (5.6) counts by its author's right at the place that it
+    names. After that end, a record with the old key counts only when its author still had the right at the new key. One
+    that does not count is folded away with a line that says so, never dropped without a word.
+  - **Tidying up is a signed record too.** It names the pack, the first and the last record, and how many they are. The
+    node runs the hash over the records in the pack before it hides the old ones.
+  - **What stays open**: a server can hold back the newest message, because nobody has named it yet. So a message shows
+    "arrived" only when a signed record of another device stands on it.
 - **Transfers between devices use iroh-blobs**: LAN sync's pack fetches, and the compute mesh's files and artefacts.
   - A pack is a blob named by the BLAKE3 hash of its ciphertext, which the chunk index records (5.7).
   - iroh-blobs checks the bytes against that hash while they stream. BLAKE3 is a tree, so each small piece is verified
@@ -4315,10 +4522,10 @@ the payer side in `biz`). For business accounts, the business controls its membe
 under the data-processing agreement (5.15).
 
 **Deleting an account on request** (General Data Protection Regulation, GDPR[^gdpr], Art. 17):
-1. The owner signs `account_delete` in the team log, from the app's Privacy screen; for a business, the admin
-   quorum[^quorum] signs.
+1. The owner signs `account_delete` in the team log with a passkey, from the app's Privacy screen; for a business, the
+   admin quorum[^quorum] signs, each with a passkey. An unpaid account never comes here: it can be read and not written.
 2. The account goes to `deleting` for a 14-day cool-off: it reads but cannot write, every member and admin is told, and
-   the owner can cancel.
+   one owner, one admin or the paper code alone can stop it.
 3. Then the metadata group purges it: retention ends early for this account, except legal holds[^legal-hold] and
    compliance locks, which a legal obligation keeps (Art. 17(3)(b), (e)); those spaces are purged when the hold or lock
    ends.
@@ -4766,7 +4973,8 @@ Further rules:
   (so copies reuse it), extractor, model, device, time, payload. Records go into `derived` packs.
 - **Models ship with the app**, not in the storage release chain. `model_id` is the hash of the artifact. Devices
   recompute lazily when a model changes.
-- **Who computes**: any device of the space, under the repository lease[^lease] `leases/derive/<extractor>`. Phones
+- **Who computes**: the device that added the file, or another one after a day when nothing is there. Two that do it at
+  once cost some work and no data: the second one leaves its own out when it goes on from the newer head. Phones
   compute only while charging on Wi-Fi; desktops compute in the background. The runtime (ONNX Runtime, Core ML,
   candle)[^ml-runtimes] is a build-time choice.
 - **Search**: each device builds its own indexes from the records it has: flat int8 vectors up to ~100k items, HNSW[^hnsw]
@@ -5390,7 +5598,7 @@ the same code as the desktop and phone apps and decrypts in the browser. It is b
     browser uses wasm SIMD in a Web Worker[^web-worker].
 - **Sign-in is a QR scan.** `drive.azlin.io` or `mail.azlin.io` shows a QR code. The phone or desktop app scans it and
   compares the fingerprint phrase. The browser is then enrolled as a device of its own, with its own device key,
-  approved by the scanning device. The recovery key also works (7.4), with its hold.
+  approved by the scanning device. The paper code also works (7.5), with its wait.
 - **New users can start in the browser.** With no app and no account, the page creates a new identity:
   - The device key and member key are generated with WebCrypto[^webcrypto] (Ed25519 and X25519[^ed25519][^x25519]; check
     support per browser). They are stored non-extractable[^non-extractable-key] in IndexedDB where the browser allows
@@ -5706,14 +5914,16 @@ deployed by AzWorkspace, with its own database (IdP settings, SCIM token hashes,
   Enclave[^secure-enclave] also holds ML-KEM[^ml-kem] and ML-DSA[^ml-dsa] keys, a later path for the
   post-quantum[^post-quantum] fields.
 - **"Syncing keys" always means a wrap to the new device's key, never a copy.**
-- A second device is enrolled from the first (QR code and fingerprint phrase) or with the recovery code. A browser is
+- A second device is enrolled from the first (QR code and fingerprint phrase) or by a way back (7.5). A browser is
   enrolled the same way (6.11).
 - **Connecting devices in AzWorkspace.** Desktop and mobile are one app codebase, so linking is one flow everywhere. The
   new device shows a QR code. An existing device scans it, compares the fingerprint phrase and wraps the member key to
   the new device ("copy the key over"). Desktop to phone and phone to desktop work the same way.
-- **The paper key.** At setup, and whenever the recovery code changes, AzWorkspace renders a PDF with the recovery code
-  (text and QR) and opens the system's save-file dialog, so the user stores it where they choose (print it, a USB
-  stick). The app never uploads it. For an escrow[^key-escrow] holder the same flow saves its recovery kit.
+- **The paper key.** At setup, and whenever the paper code changes, AzWorkspace renders a PDF with the code
+  (text and QR, with the address of the storage and the account) and opens the system's save-file dialog, so the user
+  stores it where they choose (print it, a USB stick). The page says: "Whoever has this paper can take over your account
+  in two days. Do not keep it with your laptop." The app never uploads it. For an escrow[^key-escrow] holder the same
+  flow saves its recovery kit.
 
 ### 7.5 Enrollment and recovery that an attacker cannot use
 
@@ -5721,20 +5931,49 @@ Business members are managed by default, and nobody else can "recover" an employ
 identity provider (IdP)[^idp], not System for Cross-domain Identity Management (SCIM)[^scim], not helpdesk, not one
 admin.
 
-**A new device for an existing person** takes one of two paths:
-- **The person's own existing device approves (the default).** This needs the fingerprint phrase, and that device wraps
-  the member key. No hold is needed.
-- **Recovery** (no own device, for example a lost laptop). This needs a fresh single sign-on (SSO)[^sso] attestation for
-  the person (necessary, never sufficient), **plus** escrow[^key-escrow] opened by the threshold (7.6), **plus** the
-  hold.
+**The usual way: the person's own device lets the new one in, at once.** The new device shows a code, the old one reads
+it, both show the same six words, and the person confirms on the old one. That device wraps the member key to the new
+one.
+
+**Without a device of one's own there is one order, and the higher one wins, always:**
+
+| | Who | Brings a device in |
+|---|---|---|
+| 1 | **a second owner**; for somebody who is no owner, as many admins as the quorum asks (5.10) | at once with a passkey, without one after 24 hours |
+| 2 | **the paper code** | after 48 hours |
+| 3 | **two contacts** together | after 14 days |
+| 4 | **a single device** of the person | at once, the usual way above |
+
+- **Throwing a device out counts at once**, for everybody in this table. What that device alone had begun ends with it.
+- While something waits, all devices of the person hear of it, by notice and by mail. Whoever stands higher can stop it,
+  and nobody else.
+- A device that was locked comes back like a new one, with new keys.
+- An owner or admin counts in this order after 7 days in the role.
+- **An admin has no key of the person.** The device that he lets in makes a new member key (`member_rekey`). What only
+  the old key opens comes back with another device, with the paper code or through escrow.
+- **A new set of ways back** (5.5) is always made by a device of the person, because only her devices have the key that
+  it wraps. Who signs beside the device decides the wait: a second owner or admin none, the paper code 48 hours, two
+  contacts 14 days, and a single device alone 30 days. Whoever has only lost the paper loses nothing by the 30 days,
+  because the old ways go on. A device that came in by the paper or the contacts has waited already.
+- **A way back signs in like a device,** with its own key over the connection, and gets a credential for ten minutes.
+  With it the person reads the team log, throws out her own devices, lets one in and stops what stands lower. So a
+  recovery is an entry of the team log like every other one. The keys that wait for the way are given only to the new
+  device, when its wait is over.
+- **Four stories.** A thief has the phone with its PIN and locks Anna's laptop: she types the paper code there, the
+  phone is out at once, and after 48 hours the laptop writes again. A thief has the paper: only a second owner, or an
+  admin for an employee, can stop him. Two contacts work against Anna: her paper stops them and brings her back in after
+  48 hours. She has lost everything but two friends: she is in after 14 days.
+- **What this does not cover:** laptop and paper are stolen together and nobody else is in the account; somebody has a
+  copy of the paper (who begins first wins); a thief with the phone makes a new set of ways and nobody hears of it for
+  30 days.
 
 Further rules:
-- **No security questions.** Recovery uses no security questions, and every account has at least two independent
-  recovery methods.
-- **Notice and hold.** Every enrollment emits `log_appended` from the metadata group to every admin and to the person's
-  devices. The group withholds the wrap until `hold_until` (48 h by policy). Any admin or any of the person's devices
-  can cancel. The same hold applies to every recovery: the recovery code, the contacts' shares and the passkey[^passkey]
-  wrap (5.5).
+- **No security questions**, and every account has the paper code from its first entry on.
+- **Escrow** is the company's way for managed members (7.6): a fresh single sign-on (SSO)[^sso] attestation for the
+  person (necessary, never sufficient), **plus** escrow[^key-escrow] opened by the threshold, with its own wait.
+- **Strangers take no place.** A request for a new device from somebody without a credential is taken only with the word
+  of the company's sign-in, checked before anything is kept.
+- **Notice.** Every enrollment emits `log_appended` from the metadata group to every admin and to the person's devices.
 - **Helpdesk** may only open a recovery request and check the fingerprint phrase with the person out of
   band[^out-of-band].
 - **Device evidence** counts only as a mobile device management (MDM)[^mdm] certificate tied to the company's inventory.
@@ -5750,8 +5989,8 @@ Further rules:
 - **72 h** for an active member, during which the person or any other admin can object; no wait for a member already
   offboarded by a quorum[^quorum].
 
-**Single-admin workspaces**: the owner plus the offline recovery kit, with the waiting period. The app recommends a
-second admin.
+**Single-admin workspaces**: the owner plus the paper code. The app recommends a second **owner**: an admin cannot let
+an owner's device in.
 
 **Who can never do it, by construction**: Azlin (zero-knowledge[^zero-knowledge]), the IdP and SCIM (they can only
 suspend), helpdesk, the key agent alone, a single admin (except the single-admin case above, with its wait and notice).
@@ -5787,8 +6026,8 @@ Shell (SSH)[^ssh]:
 - It contributes automatically when its checks pass: the identity provider's (IdP's)[^idp] own signed ID token[^jwt] for
   the person, checked against the IdP's published keys (never the identity service's attestation, which anyone who can
   deploy to the Worker's[^cloudflare-worker] account could mint), the mobile device management (MDM)[^mdm] inventory
-  certificate and the policy. A lost-laptop recovery then needs the agent plus one admin holder other than the asker,
-  plus the hold.
+  certificate and the policy. A lost-laptop recovery through escrow then needs the agent plus one admin holder other
+  than the asker, plus the wait of an opening (5.10).
 - It performs forward key rotation when it holds the space key through a grant.
 - It processes the identity service's leaver suspensions.
 - It can wrap keys for attested[^attestation] release under a `release_policy`.
@@ -6562,12 +6801,12 @@ where the server decides, what must hold and how it is tested:
     person's devices.
   - How it is tested: one pure function, checked against a separate reference model on random sequences of ops, group
     moves and delegations; devices run their own check, and the test runs both.
-- **E2**. Where the server decides: recovery and enrollment (recovery code, passkey[^passkey] wrap, QR enrollment,
-  escrow[^key-escrow] opening, the key agent's approvals, quorum enrollment; 7.4, 7.5).
-  - What must hold: no key is released before its hold ends on any path; an existing device sees every request and can
-    veto it.
-  - How it is tested: every path tried with the hold not elapsed, a clock that jumps (refused by the
-    Roughtime[^roughtime] check), a veto, a lost notice.
+- **E2**. Where the server decides: recovery and enrollment (the paper code, two contacts, QR enrollment,
+  escrow[^key-escrow] opening, the key agent's approvals, enrollment by admins; 7.4, 7.5).
+  - What must hold: no key is released before its wait ends on any path; every device sees every request, and whoever
+    stands higher can stop it.
+  - How it is tested: every path tried before the wait is over, every pair of the order in both directions, a clock that
+    jumps (refused by the Roughtime[^roughtime] check), a veto, a lost notice.
 - **E3**. Where the server decides: the key agent's check of the identity provider's token[^jwt] (7.3, 7.6).
   - What must hold: only a valid token for the right user opens a share.
   - How it is tested: negative cases on top of A5's conformance matrix: wrong issuer or audience, expired, a reused

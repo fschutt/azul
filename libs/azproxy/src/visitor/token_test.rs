@@ -7,7 +7,7 @@ use crate::visitor::access::Settings;
 const NOW: u64 = 1_800_000_000;
 
 fn access(site: &str) -> Access {
-    Access::first(site, vec!["00112233445566778899aabbccddeeff".to_string()], Settings::default(), NOW, &mut OsRng).unwrap()
+    Access::first(site, vec![crate::records::ForServer::alone("00112233445566778899aabbccddeeff")], Settings::default(), NOW, &mut OsRng).unwrap()
 }
 
 #[test]

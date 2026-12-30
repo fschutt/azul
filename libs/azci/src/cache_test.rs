@@ -498,22 +498,22 @@ fn the_control_socket_of_a_node_is_short_and_fits_where_the_folder_is_deep() {
 }
 
 #[cfg(unix)]
-fn child_of(script: &str) -> std::process::Child {
-    std::process::Command::new("sh").args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+fn child_of(words: &[&str]) -> std::process::Child {
+    std::process::Command::new(azul_testroom::child()).args(words).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
 }
 
 #[cfg(unix)]
 #[test]
 fn an_answer_over_its_cap_is_refused_by_name_and_the_sender_is_ended() {
-    let error = answer_of(child_of("head -c 67108864 /dev/zero"), "far", 1 << 20).unwrap_err();
+    let error = answer_of(child_of(&["fill", "67108864"]), "far", 1 << 20).unwrap_err();
     assert_eq!(error, "node far: an answer of more than 1048576 bytes is refused");
-    let small = answer_of(child_of("printf 'a hundred'"), "far", 1 << 20).unwrap();
-    assert_eq!(small, b"a hundred");
-    let exact = answer_of(child_of("head -c 1048576 /dev/zero"), "far", 1 << 20).unwrap();
+    let small = answer_of(child_of(&["fill", "9"]), "far", 1 << 20).unwrap();
+    assert_eq!(small, b"xxxxxxxxx");
+    let exact = answer_of(child_of(&["fill", "1048576"]), "far", 1 << 20).unwrap();
     assert_eq!(exact.len(), 1 << 20, "an answer of the cap itself is taken");
-    let failed = answer_of(child_of("echo one >&2; echo 'boom' >&2; exit 3"), "far", 1 << 20).unwrap_err();
+    let failed = answer_of(child_of(&["err", "one", "err", "boom", "code", "3"]), "far", 1 << 20).unwrap_err();
     assert_eq!(failed, "node far: boom");
     // a node that fills its error output as well is read to the end and the call ends
-    let loud = answer_of(child_of("head -c 300000 /dev/zero >&2; exit 4"), "far", 1 << 20).unwrap_err();
+    let loud = answer_of(child_of(&["fill-err", "300000", "code", "4"]), "far", 1 << 20).unwrap_err();
     assert!(loud.starts_with("node far: "), "{loud}");
 }

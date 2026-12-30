@@ -38,7 +38,7 @@ pub fn sample_world() -> (Workspace, FakePages) {
     let actor = ws.people.iter().find(|p| p.role == Role::Owner).map(|p| p.id.clone()).unwrap_or_default();
     let c = PagesCtx { actor: &actor, today, limits: &limits };
     put_programs(&mut ws, &c);
-    let pages_net = ws.ensure_main_network(&c, NetworkKind::Pages);
+    let pages_net = ws.add_network(&c, "main", NetworkKind::Pages).map(|added| added.id);
     let edge = ws.add_network(&c, "edge", NetworkKind::Pages).map(|a| a.id);
     let vms: Vec<String> = ws.pages_vm_servers().iter().map(|s| s.id.clone()).collect();
     if let (Ok(main), Ok(edge), [first, second, third]) = (&pages_net, &edge, vms.as_slice()) {
@@ -53,7 +53,7 @@ pub fn sample_world() -> (Workspace, FakePages) {
             stage_and_roll_out(&mut ws, &c, company);
         }
     }
-    if let Ok(mesh) = ws.ensure_main_network(&c, NetworkKind::Runners) {
+    if let Ok(mesh) = ws.ensure_first_network(&c, NetworkKind::Runners) {
         let runners: Vec<String> = ws.runner_servers().iter().map(|s| s.id.clone()).collect();
         for server in &runners {
             let _ = ws.set_network_member(&c, &mesh, server, true);

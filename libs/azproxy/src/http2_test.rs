@@ -58,7 +58,7 @@ fn off_for_a_site_or_for_the_server_holds_for_the_next_connection_and_status_say
     let root = server.root().display().to_string();
     let config = Config { bind: "127.0.0.1".to_string(), port: 0, https: Some(Https { bind: "127.0.0.1".to_string(), port: 0, redirect_port: Some(0), policy: Policy::Hybrid }), ..Config::default() };
     let clock: Clock = Arc::new(|| NOW);
-    let mut started = crate::serve::start(&server, &config, &Limits::default(), &clock, &mut |_| {}).unwrap();
+    let mut started = crate::serve::start(&crate::store::rooms::NetworkRoom::of_test(&server), &config, &Limits::default(), &clock, &mut |_| {}).unwrap();
     let https = started.https_addr.unwrap();
     let mut both = |why: &str, shop: &str, blog: &str| {
         let _ = started.fleet.scan(&mut |_| {});

@@ -46,7 +46,7 @@ pub fn of_relay(site: Store) -> Connect {
 
 /// The database that knows the passwords: the one that the app of the site writes to.
 fn database_of(site: &Store) -> Result<BackendConfig, RelayError> {
-    let (relay, secrets, host) = (site.relay_dir(), site.proxy_root().join("secrets"), site.site_name().unwrap_or_default());
+    let (relay, secrets, host) = (site.relay_dir(), site.secrets_dir(), site.site_name().unwrap_or_default());
     if !relay.join("config.toml").exists() {
         return Err(RelayError::BadConfig("the site has no database: bind one first (azproxy relay bind)".to_string()));
     }

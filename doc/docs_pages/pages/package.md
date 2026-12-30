@@ -65,10 +65,10 @@ Give a build an end. A proxy refuses the file after it, and `azproxy status` sho
 azproxy package my-site my-site.sdt --valid-days 90
 ```
 
-Serve a folder or a file on this computer for a look, before it goes anywhere. The plain address listens on this computer only:
+See a folder or a `.sdt` file on this computer before you deploy it. The page reloads when a file changes. Only this computer can open it; with `--lan` every device in your network can. The preview runs no app and no server function:
 
 ```bash
-azproxy serve --file my-site --port 8080
+azproxy preview my-site
 ```
 
 Let your editor complete the keys and say what each one means. Save the schema beside the file and name it at the top of `azproxy.json`. `azproxy package` leaves the schema out of the page:

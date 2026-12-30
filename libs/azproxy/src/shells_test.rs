@@ -65,6 +65,8 @@ pub fn as_this_user(script: &str, user: &str, root: &Path, bin: &Path) -> String
 struct Tree {
     _dir: TempDir,
     root: PathBuf,
+    /// The folder of the network that `now` names.
+    room: PathBuf,
     bin: PathBuf,
     outside: PathBuf,
 }
@@ -73,12 +75,15 @@ fn tree() -> Tree {
     let dir = TempDir::new("azproxy-shells");
     let root = dir.path().join("proxy");
     let outside = dir.path().join("outside");
-    fs::create_dir_all(root.join("sites")).unwrap();
+    let name = format!("networks/{}.2", "3f".repeat(16));
+    let room = root.join(&name);
+    fs::create_dir_all(room.join("sites")).unwrap();
     fs::create_dir_all(&outside).unwrap();
+    symlink(&name, root.join("now")).unwrap();
     let bin = dir.path().join("azproxy");
     fs::write(&bin, "#!/bin/sh\necho \"state  serving\"\necho \"note  version 1 is live\"\nexit 0\n").unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-    Tree { _dir: dir, root, bin, outside }
+    Tree { _dir: dir, root, room, bin, outside }
 }
 
 fn entries(dir: &Path) -> Vec<String> {
@@ -119,7 +124,7 @@ fn a_site_folder_that_is_a_link_stops_every_script_before_it_writes_anything() {
         if name == "records" {
             symlink(&tree.outside, tree.root.join("control")).unwrap();
         } else {
-            symlink(&tree.outside, tree.root.join("sites").join("pages.test")).unwrap();
+            symlink(&tree.outside, tree.room.join("sites").join("pages.test")).unwrap();
         }
         let ran = run(script);
         assert_eq!(ran.status, 46, "{name}: {}", ran.stderr);
@@ -140,8 +145,8 @@ fn the_folder_of_the_proxy_and_its_sites_folder_that_are_links_stop_the_scripts_
             fs::rename(&tree.root, &real).unwrap();
             symlink(&real, &tree.root).unwrap();
         } else {
-            fs::remove_dir(tree.root.join("sites")).unwrap();
-            symlink(&tree.outside, tree.root.join("sites")).unwrap();
+            fs::remove_dir(tree.room.join("sites")).unwrap();
+            symlink(&tree.outside, tree.room.join("sites")).unwrap();
         }
         for (name, script) in scripts(&tree) {
             if which == "sites" && name == "records" {
@@ -159,7 +164,7 @@ fn the_folder_of_the_proxy_and_its_sites_folder_that_are_links_stop_the_scripts_
 fn without_a_link_the_script_writes_the_files_of_the_site_in_its_folder_whole() {
     let tree = tree();
     let ran = run(&as_this_user(&connect_script(&folder_bundle(), Some("pages.test"), &Instance::default(), &mut rng()).unwrap(), &Instance::default().user(), &tree.root, &tree.bin).replace("$SUDO systemctl restart azproxy.service\n", ""));
-    let site = tree.root.join("sites").join("pages.test");
+    let site = tree.room.join("sites").join("pages.test");
     assert_eq!(ran.status, 0, "{}", ran.stderr);
     assert!(ran.stdout.contains("AZ-STATUS=serving\n") && ran.stdout.contains("AZ-SITE=pages.test\n"), "{}", ran.stdout);
     assert_eq!(fs::read_to_string(site.join("place.txt")).unwrap(), "azproxy-place 1\nfolder /srv/drive\nobject a.sdt\nfollow latest\n");
@@ -191,12 +196,12 @@ fn every_step_that_names_a_path_in_the_folder_of_the_proxy_goes_through_as() {
 #[test]
 fn a_folder_that_lets_the_runner_through_stays_open_and_a_new_one_is_closed() {
     let tree = tree();
-    let (site, new) = (tree.root.join("sites").join("a.test"), tree.root.join("sites").join("a.test").join("incoming"));
+    let (site, new) = (tree.room.join("sites").join("a.test"), tree.room.join("sites").join("a.test").join("incoming"));
     fs::create_dir_all(&site).unwrap();
     for folder in [site.parent().unwrap(), &site] {
         fs::set_permissions(folder, fs::Permissions::from_mode(0o710)).unwrap();
     }
-    let ran = run(&format!("set -eu\nSUDO=''\nAS=''\nROOT={}\n{FILE_FUNCTIONS}az_dir \"$ROOT/sites\" \"$ROOT/sites/a.test\" \"$ROOT/sites/a.test/incoming\"\n", tree.root.display()));
+    let ran = run(&format!("set -eu\nSUDO=''\nAS=''\nROOM={}\n{FILE_FUNCTIONS}az_dir \"$ROOM/sites\" \"$ROOM/sites/a.test\" \"$ROOM/sites/a.test/incoming\"\n", tree.room.display()));
     assert_eq!(ran.status, 0, "{}", ran.stderr);
     let mode = |folder: &Path| fs::metadata(folder).unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(site.parent().unwrap()), mode(&site), mode(&new)), (0o710, 0o710, 0o700), "an app that runs reads its files through the first two");
@@ -220,7 +225,7 @@ fn a_file_that_is_put_again_is_replaced_whole_and_keeps_its_mode() {
 fn writes_as_root(script: &str) -> Vec<String> {
     script
         .lines()
-        .filter(|line| line.contains("$ROOT") && ["$SUDO install", "$SUDO mv", "$SUDO rm", "$SUDO chown", "$SUDO cp", "$SUDO tee", "$SUDO mkdir", "$SUDO sed -i"].iter().any(|start| line.trim_start().starts_with(start)))
+        .filter(|line| (line.contains("$ROOT") || line.contains("$ROOM")) && ["$SUDO install", "$SUDO mv", "$SUDO rm", "$SUDO chown", "$SUDO cp", "$SUDO tee", "$SUDO mkdir", "$SUDO sed -i"].iter().any(|start| line.trim_start().starts_with(start)))
         .map(str::to_string)
         .collect()
 }
@@ -254,7 +259,7 @@ fn acme_plan(token: Option<&str>, names: &[&str]) -> Plan {
 fn the_settings_leave_a_request_for_the_renewer_when_the_server_does_not_have_what_is_asked_for() {
     const NO: &str = "AZ-ACME-ORDER=no\\n";
     let tree = tree();
-    let site = tree.root.join("sites/pages.test");
+    let site = tree.room.join("sites/pages.test");
     let state = || fs::write(site.join("state/acme.txt"), "a failed try").unwrap();
     let there = |name: &str| site.join(name).exists();
     // A site that is not there yet, and an older program that does not compare: the settings differ from none.
@@ -299,7 +304,7 @@ fn the_settings_leave_a_request_for_the_renewer_when_the_server_does_not_have_wh
 #[test]
 fn the_wait_for_the_report_begins_when_there_is_a_request_also_beside_a_certificate_that_serves() {
     let tree = tree();
-    let site = tree.root.join("sites/pages.test");
+    let site = tree.room.join("sites/pages.test");
     for folder in ["state", "tls"] {
         fs::create_dir_all(site.join(folder)).unwrap();
     }
@@ -359,11 +364,11 @@ fn what_a_server_has_is_read_as_it_is_and_nothing_is_written() {
     let tree = tree();
     let ran = acme_step(&tree, &acme_plan(None, &[]), Step::Look, "");
     assert_eq!((ran.status, ran.stdout.as_str()), (0, "AZ-SETTINGS-BEGIN\nAZ-SETTINGS-END\nAZ-DNS-WAIT=\nAZ-SITE=pages.test\n"), "{}", ran.stderr);
-    assert!(entries(&tree.root.join("sites")).is_empty());
-    fs::create_dir_all(tree.root.join("sites/pages.test")).unwrap();
-    fs::write(tree.root.join("sites/pages.test/acme.txt"), "azproxy-acme 1\n").unwrap();
+    assert!(entries(&tree.room.join("sites")).is_empty());
+    fs::create_dir_all(tree.room.join("sites/pages.test")).unwrap();
+    fs::write(tree.room.join("sites/pages.test/acme.txt"), "azproxy-acme 1\n").unwrap();
     assert!(acme_step(&tree, &acme_plan(None, &[]), Step::Look, "").stdout.starts_with("AZ-SETTINGS-BEGIN\nazproxy-acme 1\nAZ-SETTINGS-END\n"));
-    fs::write(tree.root.join("sites/pages.test/acme-dns.txt"), "azproxy-acme-dns 1\nwait 300\nprovider cloudflare\ntoken tok-1\n").unwrap();
+    fs::write(tree.room.join("sites/pages.test/acme-dns.txt"), "azproxy-acme-dns 1\nwait 300\nprovider cloudflare\ntoken tok-1\n").unwrap();
     let ran = acme_step(&tree, &acme_plan(None, &[]), Step::Look, "");
     assert!(ran.stdout.contains("\nAZ-DNS-WAIT=300\n") && !ran.stdout.contains("tok-1"), "{}", ran.stdout);
     // A login whose steps as the user of the proxy do not work is a failure, and not a server without settings.
@@ -371,23 +376,35 @@ fn what_a_server_has_is_read_as_it_is_and_nothing_is_written() {
     let ran = run(&as_this_user(&look, &Instance::default().user(), &tree.root, &tree.bin).replacen("AS=''\n", "AS=false\n", 1));
     assert!(ran.status != 0 && !ran.stdout.contains("AZ-SETTINGS-END"), "{} {}", ran.status, ran.stdout);
     // Settings that are there and cannot be read (here a folder of that name) are a failure and not a site without settings.
-    fs::remove_file(tree.root.join("sites/pages.test/acme.txt")).unwrap();
-    fs::create_dir(tree.root.join("sites/pages.test/acme.txt")).unwrap();
+    fs::remove_file(tree.room.join("sites/pages.test/acme.txt")).unwrap();
+    fs::create_dir(tree.room.join("sites/pages.test/acme.txt")).unwrap();
     assert_ne!(acme_step(&tree, &acme_plan(None, &[]), Step::Look, "").status, 0);
+}
+
+/// The place of a container that an address leads to names a file, and the server goes on reading it after a move to another network. RED when the place leads
+/// through `now`: the folder of the next network has no such file.
+#[test]
+fn the_place_of_a_link_names_the_file_in_the_folder_of_the_network() {
+    let tree = tree();
+    let place = tree.root.parent().unwrap().join("place");
+    fs::write(&place, "azproxy-place 1\nlink /var/lib/azproxy/now/sites/pages.test/drive.json\nname a.sdt\n").unwrap();
+    let ran = run(&format!("set -eu\nSUDO=''\nAS=''\nROOT={}\nSITE=pages.test\nTMP={}\n{}{}cat \"$TMP/place\"\naz_stays\nrm \"$ROOT/now\"\naz_stays\n", tree.root.display(), place.parent().unwrap().display(), crate::remote::ROOM, crate::connect::remote_connect::ROOM_IN_PLACE));
+    assert_eq!(ran.stdout, format!("azproxy-place 1\nlink {}/sites/pages.test/drive.json\nname a.sdt\n", tree.room.display()));
+    assert_eq!(ran.status, 52, "a server that was moved meanwhile: {}", ran.stderr);
 }
 
 #[test]
 fn the_list_that_a_server_holds_is_read_whole_and_none_is_said_too() {
     let tree = tree();
-    let ask = |root: &Path| run(&as_this_user(&crate::fleet::list_script(&Instance::default(), "main"), &Instance::default().user(), root, &tree.bin));
+    let ask = |root: &Path| run(&as_this_user(&crate::fleet::list_script(&Instance::default()), &Instance::default().user(), root, &tree.bin));
     let lines = |ran: Ran| (ran.status, ran.stdout.lines().filter(|line| !line.is_empty()).map(str::to_string).collect::<Vec<_>>());
     assert_eq!(lines(ask(&tree.root)), (0, vec!["LIST_READ=yes".to_string()]));
-    fs::create_dir_all(tree.root.join("proxylist")).unwrap();
+    fs::create_dir_all(tree.room.join("network")).unwrap();
     // The end of the file is no end of a line: a damaged one is read as well.
-    for text in ["azproxy-proxy-list 2\nnetwork main\nsig 00\n", "azproxy-proxy-list 2\nnetwork main\nsig 00"] {
-        fs::write(tree.root.join("proxylist/main.txt"), text).unwrap();
-        fs::write(tree.root.join("proxylist/other.txt"), "another network\n").unwrap();
-        assert_eq!(lines(ask(&tree.root)), (0, ["LISTED=--", "LISTED=azproxy-proxy-list 2", "LISTED=network main", "LISTED=sig 00", "LIST_READ=yes"].map(str::to_string).to_vec()));
+    for text in ["azlin-servers 2\nnetwork main\nsig 00\n", "azlin-servers 2\nnetwork main\nsig 00"] {
+        fs::write(tree.room.join("network/main.txt"), text).unwrap();
+        fs::write(tree.room.join("network/other.txt"), "another network\n").unwrap();
+        assert_eq!(lines(ask(&tree.root)), (0, ["LISTED=--main.txt", "LISTED=azlin-servers 2", "LISTED=network main", "LISTED=sig 00", "LISTED=--other.txt", "LISTED=another network", "LIST_READ=yes"].map(str::to_string).to_vec()));
     }
     assert_eq!(ask(&tree.outside.join("nothing")).status, 40);
 }
@@ -395,7 +412,7 @@ fn the_list_that_a_server_holds_is_read_whole_and_none_is_said_too() {
 #[test]
 fn acme_off_takes_the_token_and_every_request_away_and_leaves_the_certificate() {
     let tree = tree();
-    let site = tree.root.join("sites/pages.test");
+    let site = tree.room.join("sites/pages.test");
     for folder in ["state", "tls"] {
         fs::create_dir_all(site.join(folder)).unwrap();
     }
@@ -418,7 +435,7 @@ fn acme_off_takes_the_token_and_every_request_away_and_leaves_the_certificate() 
 #[test]
 fn a_certificate_that_a_person_sends_is_the_sites_own_and_ends_what_the_old_tries_found() {
     let tree = tree();
-    let site = tree.root.join("sites/pages.test");
+    let site = tree.room.join("sites/pages.test");
     for folder in ["state", "tls"] {
         fs::create_dir_all(site.join(folder)).unwrap();
     }

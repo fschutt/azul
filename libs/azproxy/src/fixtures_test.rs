@@ -1,5 +1,5 @@
-//! What the tests of azproxy share: a key set, a `.sdt` file written with the writer of `azlin-sdt` from a few files, and a folder
-//! drive to put it in.
+//! What the tests of azproxy share: a key set, a `.sdt` file written with the writer of `azlin-sdt` from a few files, a folder
+//! drive to put it in, and servers that are in a network.
 
 use std::path::Path;
 
@@ -8,17 +8,28 @@ use azlin_sdt::{
     zip::Compress,
     BridgeKey, Content, Limits, OwnerKeys, Suite,
 };
-use azul_crypto::rng::OsRng;
+use azlin_mesh::list::{List, Signed};
+use azul_crypto::{rng::OsRng, sig::SigningKeys};
 
-use crate::relay::{
-    backend::BackendKind,
-    store::{RelayConfig, RelayMode},
+use crate::{
+    relay::{
+        backend::BackendKind,
+        store::{RelayConfig, RelayMode},
+    },
+    serverlist::{Member, ServerList},
+    store::Store,
 };
 
 pub const SITE: [u8; 16] = [0xa1; 16];
 
 /// The host that the files of the tests are for.
 pub const HOST: &str = "site.example.org";
+
+/// The way to a runner that listens on `socket`, for the network of the one folder of a test.
+#[cfg(feature = "server")]
+pub fn runner_link(socket: impl Into<std::path::PathBuf>) -> azrun::bridge::Link {
+    azrun::bridge::Link::new(socket, crate::runner_says::network_of(&Store::new("/")))
+}
 
 /// The version of the program that the files of the tests are made for.
 pub const PROGRAM: &str = env!("CARGO_PKG_VERSION");
@@ -33,9 +44,68 @@ pub fn link_beside(id: &str) -> azlin_mesh::Id {
     azlin_mesh::Id::parse(&id.repeat(3)).unwrap()
 }
 
+/// The folder of the network that the server with the state folder `root` is in, or the one folder that a test made.
+pub fn server_at(root: impl AsRef<Path>) -> Store {
+    crate::store::rooms::open(root.as_ref()).unwrap().store().clone()
+}
+
 /// The id on the links of the server with this state folder.
-pub fn link_of(store: &crate::store::Store) -> azlin_mesh::Id {
+pub fn link_of(store: &Store) -> azlin_mesh::Id {
     azlin_mesh::Id::of(&store.link_key().unwrap().verify_keys())
+}
+
+/// The day when the networks of the tests were founded. All the lists of one network have it, else they are the lists of two networks with one name.
+pub const ORIGIN: [u8; 16] = [0x5b; 16];
+
+/// A list of the network `network` that names no server, for what asks only which network it is.
+pub fn no_servers(network: &str) -> ServerList {
+    ServerList { network: network.to_string(), origin: ORIGIN, serial: 1, issued: 1_800_000_000, members: Vec::new() }
+}
+
+/// The text of `list` with the signature of `owner`, as his computer gives it to a server. The names stand in their order.
+pub fn signed_list(list: &ServerList, owner: &SigningKeys) -> String {
+    let servers = list.members.iter().map(Member::server).collect();
+    let list = List { serial: list.serial, issued: list.issued, origin: list.origin, servers, ..List::new(azlin_mesh::NetworkKind::Proxy, &list.network) };
+    Signed::sign(list, owner, &mut OsRng).unwrap().text().to_string()
+}
+
+/// The entry of the server with this state folder, whose keys are there: it is called `name` and reached at `address`, on port 80.
+pub fn member_of(name: &str, store: &Store, address: &str) -> Member {
+    Member { name: name.to_string(), id: crate::records::fingerprint(&store.bridge_public().unwrap()), link: link_of(store), addresses: vec![address.parse().unwrap()], place: None, port: None }
+}
+
+/// Gives `list` to the servers `stores`, as `azproxy apply` on each of them takes it. They trust `owner` from then on.
+pub fn give_list(list: &ServerList, owner: &SigningKeys, stores: &[&Store]) {
+    let text = signed_list(list, owner);
+    for store in stores {
+        let _state = crate::control::trust(store, &crate::records::public_text(&owner.verify_keys()), false).unwrap();
+        let _taken = crate::serverlist::accept(store, &text).unwrap();
+        assert_eq!(crate::serverlist::held(&crate::store::rooms::again(store).unwrap(), &list.network).unwrap().as_ref(), Some(list), "the server took the list and is in it");
+    }
+}
+
+/// Makes the keys that the servers `servers` lack, and puts all of them into `network`: they are at 203.0.113.1 and the addresses after it, in the order in
+/// which they stand here. Gives the list that all of them hold.
+pub fn in_network(network: &str, serial: u64, owner: &SigningKeys, servers: &[(&str, &Store)]) -> ServerList {
+    let mut members: Vec<Member> = Vec::new();
+    for (at, (name, store)) in servers.iter().enumerate() {
+        crate::commands::make_keys(store, crate::commands::Keys::Missing, &mut Vec::new()).unwrap();
+        members.push(member_of(name, store, &format!("203.0.113.{}", at + 1)));
+    }
+    members.sort_by(|left, right| left.name.cmp(&right.name));
+    let list = ServerList { network: network.to_string(), origin: ORIGIN, serial, issued: 1_800_000_000, members };
+    let stores: Vec<&Store> = servers.iter().map(|(_, store)| *store).collect();
+    give_list(&list, owner, &stores);
+    list
+}
+
+/// Puts `list` where the owner's computer `home` keeps the lists that it signed, with the public half of the key that signed it.
+#[cfg(feature = "install")]
+pub fn keep_list(home: &crate::home::Home, list: &ServerList, owner: &SigningKeys) {
+    let folder = home.dir().join("lists");
+    azdrive_cli::tools::perm::make_private_dir(&folder).unwrap();
+    std::fs::write(folder.join("owner.pub"), crate::records::public_text(&owner.verify_keys())).unwrap();
+    std::fs::write(folder.join(format!("{}.txt", list.network)), signed_list(list, owner)).unwrap();
 }
 
 pub struct Keyset {
@@ -154,7 +224,7 @@ impl Drop for Visited {
 }
 
 pub fn visited(root: &Path) -> Visited {
-    let proxy = crate::store::Store::new(root);
+    let proxy = if root.join(crate::store::rooms::NOW).exists() { server_at(root) } else { crate::store::Store::new(root) };
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ended = stop.clone();
     let running = crate::serving::Running::take(&proxy);

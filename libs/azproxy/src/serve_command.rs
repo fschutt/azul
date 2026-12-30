@@ -1,9 +1,9 @@
-//! The commands that are the server itself: `azproxy serve`, `azproxy serve --file` on the own computer, and `azproxy sync`.
+//! The commands that are the server itself: `azproxy serve` and `azproxy sync`.
 
 use std::{
     io::Write,
-    path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc},
+    path::PathBuf,
+    sync::Arc,
 };
 
 use azdrive_cli::{
@@ -14,15 +14,14 @@ use azdrive_cli::{
 
 use crate::{
     args::Parsed,
-    cli::{home_of, limits_of, resolve, say, Env},
+    cli::{limits_of, resolve, say, settings_of, Env},
     clock::{self, Clock},
     ending::stop_on_signal,
-    localserve,
     runner::Runner,
     serve::load_current,
     server::Shared,
     status::State,
-    store::pick_site,
+    store::{pick_site, rooms},
 };
 
 /// What `main` does before anything else. `azproxy serve` that no service manager started gets a process above it, which starts it again after a
@@ -67,21 +66,20 @@ pub fn sync(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write
     })
 }
 
+/// A service manager, or the process above this one ([`first`]), starts the server again. This is the last line for a person who has neither.
+fn with_the_command(failure: Failure, parsed: &Parsed) -> Failure {
+    Failure { message: format!("{}. If nothing does: azproxy serve{}", failure.message, parsed.flags_text()), ..failure }
+}
+
 /// `azproxy serve`: the server, until it is stopped.
 ///
 /// # Errors
 ///
 /// A usage failure (64), the failures of the settings file, and the one that ended the server.
-pub fn serve(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    if parsed.has("file") {
-        return serve_file(parsed, env, out, err, &AtomicBool::new(false));
-    }
-    for flag in ["lan", "public"] {
-        if parsed.has(flag) {
-            return Err(Failure::usage(format!("serve: --{flag} is for a page served from a file: azproxy serve --file PATH --{flag}. Try: azproxy help serve")));
-        }
-    }
-    let (mut config, store) = resolve(parsed)?;
+pub fn serve(parsed: &Parsed, env: &Env, err: &mut dyn Write) -> Result<i32, Failure> {
+    let mut config = settings_of(parsed)?;
+    // The server is in this folder from its start to its end. It does not keep the owner from moving it: it ends then, and begins again in the other one.
+    let store = rooms::open(&config.root)?;
     config.runtime = env.vars.get("RUNTIME_DIRECTORY").and_then(|dirs| dirs.split(':').next().map(PathBuf::from));
     let limits = limits_of(parsed, &config)?;
     let clock: Clock = Arc::new(clock::now);
@@ -90,34 +88,10 @@ pub fn serve(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Writ
     let mut log = |line: &str| {
         let _ = writeln!(err, "azproxy: {line}");
     };
-    crate::serve::serve(&store, &config, &limits, &opener, &UreqTransport::for_links(limits.link_private), &clock, &stop, &mut log)?;
+    crate::serve::serve(&store, &config, &limits, &opener, &UreqTransport::for_links(limits.link_private), &clock, &stop, &mut log).map_err(|failure| if failure.code == "restart" { with_the_command(failure, parsed) } else { failure })?;
     Ok(exit::OK)
 }
 
-/// `serve --file PATH [--lan] [--port N] [--bind ADDRESS] [--public]`: a page served from this computer for a look.
-pub(crate) fn serve_file(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write, stop: &AtomicBool) -> Result<i32, Failure> {
-    let source = parsed.value("file").unwrap_or_default();
-    for flag in ["config", "root", "limit"] {
-        if parsed.has(flag) {
-            return Err(Failure::usage(format!("serve --file: --{flag} does not apply: a page served from a file has a state folder of its own. Try: azproxy help serve")));
-        }
-    }
-    let port = match parsed.value("port") {
-        None => localserve::DEFAULT_PORT,
-        Some(text) => text.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage("--port is from 1 to 65535"))?,
-    };
-    let lan = parsed.has("lan");
-    let found = if lan && parsed.value("bind").is_none() { localserve::lan_address() } else { None };
-    let (bind, exposure) = localserve::choose_bind(lan, parsed.has("public"), parsed.value("bind"), found)?;
-    let home = home_of(env)?;
-    let prepared = localserve::prepare(&home, Path::new(source), &bind, exposure, port, env.now, &mut azul_crypto::rng::OsRng)?;
-    say(out, &localserve::banner(source, &prepared, port))?;
-    let _ = out.flush();
-    let clock: Clock = Arc::new(clock::now);
-    let opener = S3Opener::default();
-    let mut log = |line: &str| {
-        let _ = writeln!(err, "azproxy: {line}");
-    };
-    crate::serve::serve(&prepared.store, &prepared.config, &prepared.limits, &opener, &UreqTransport::for_links(prepared.limits.link_private), &clock, stop, &mut log)?;
-    Ok(exit::OK)
-}
+#[cfg(test)]
+#[path = "serve_command_test.rs"]
+mod tests;

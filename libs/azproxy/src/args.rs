@@ -53,6 +53,17 @@ impl Parsed {
         self.flags.iter().any(|(flag, _)| *flag == name)
     }
 
+    /// The flags as a person types them, each with a space before it: ` --root ./state --port 8080`.
+    #[must_use]
+    pub fn flags_text(&self) -> String {
+        let is_plain = |value: &str| !value.is_empty() && value.chars().all(|c| c.is_alphanumeric() || "-_./:=,@%+".contains(c));
+        self.flags.iter().fold(String::new(), |text, (name, value)| match value {
+            None => format!("{text} --{name}"),
+            Some(value) if is_plain(value) => format!("{text} --{name} {value}"),
+            Some(value) => format!("{text} --{name} '{}'", value.replace('\'', r"'\''")),
+        })
+    }
+
     /// The value of the flag; the last one when it was given twice.
     #[must_use]
     pub fn value(&self, name: &str) -> Option<&str> {

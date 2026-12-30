@@ -399,6 +399,13 @@ fn the_mail_server_stands_behind_the_same_walls_in_both_runs() {
     for wall in ["RestrictNamespaces=true", "ProtectProc=invisible", "ProtectSystem=strict", "SystemCallErrorNumber=ENOSYS", "TasksMax=4096"] {
         assert!(WALLS.contains(&wall), "{wall}");
     }
+    // The list that is open comes first: systemd takes the kind of the first line for the whole.
+    let at = |start: &str| WALLS.iter().position(|wall| wall.starts_with(start)).unwrap();
+    let (open, taken) = (at("SystemCallFilter=@system-service"), at("SystemCallFilter=~"));
+    assert!(open < taken);
+    for call in ["@aio", "@keyring", "@setuid", "splice", "vmsplice", "userfaultfd", "process_vm_readv"] {
+        assert!(WALLS[taken]["SystemCallFilter=~".len()..].split(' ').any(|word| word == call), "{call}: {}", WALLS[taken]);
+    }
 }
 
 /// The value was made with the server itself, which takes the secret and refuses the hash (Stalwart 1.3.2, by hand).

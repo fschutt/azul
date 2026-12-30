@@ -22,6 +22,7 @@ use azlin_sdt::tomlite::{self, Table, Value as TomlValue};
 use serde_json::{json, Value as Json};
 use zeroize::Zeroizing;
 
+use crate::store::Store;
 use crate::sqlgate::{
     allowlist::{manifest_toml, statement_id, text_store_toml, toml_string, Allowlist, Entry, Kind, Rule, DEFAULT_MAX_ENTRIES, HARD_MAX_ENTRIES},
     classify::hard_rule,
@@ -446,8 +447,8 @@ pub fn valid_secret_name(name: &str) -> bool {
 
 /// Path helper: `sites/<host>/relay`.
 #[must_use]
-pub fn relay_dir_for(proxy_root: &Path, host: &str) -> PathBuf {
-    proxy_root.join("sites").join(host).join("relay")
+pub fn relay_dir_for(proxy: &Store, host: &str) -> PathBuf {
+    proxy.sites_dir().join(host).join("relay")
 }
 
 /// Validates `host` and `name`, then atomically writes `bytes` with mode `0600` under `secrets_dir/<host>/<name>`.
@@ -1150,8 +1151,8 @@ pub(crate) fn list_in(site: &crate::site::Site) -> Option<String> {
 }
 
 /// A secret of the proxy itself for a site, made once and kept, so that an app that runs goes on when the proxy starts again.
-pub(crate) fn made_secret(root: &Path, host: &str, name: &str) -> Result<Zeroizing<String>, String> {
-    let secrets = root.join("secrets");
+pub(crate) fn made_secret(store: &Store, host: &str, name: &str) -> Result<Zeroizing<String>, String> {
+    let secrets = store.secrets_dir();
     if secrets.join(host).join(name).is_file() {
         let bytes = Zeroizing::new(secret_read(&secrets, host, name).map_err(|failure| failure.message)?);
         if let Some(text) = std::str::from_utf8(&bytes).ok().map(str::trim).filter(|text| text.len() >= 32) {

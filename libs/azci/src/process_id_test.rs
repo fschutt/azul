@@ -18,8 +18,8 @@ fn a_number_that_another_process_has_now_is_a_process_that_is_gone() {
 
 #[test]
 fn a_process_that_ended_is_gone_and_no_answer_is_its_own_answer() {
-    // a program that every system has; the handle of the child is closed before the question
-    let mut child = std::process::Command::new(if cfg!(windows) { "whoami" } else { "true" }).stdout(std::process::Stdio::null()).spawn().unwrap();
+    // the handle of the child is closed before the question
+    let mut child = std::process::Command::new(azul_testroom::child()).spawn().unwrap();
     let number = child.id();
     child.wait().unwrap();
     drop(child);

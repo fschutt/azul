@@ -16,10 +16,10 @@ fn the_socket_of_the_runner_follows_the_names_of_the_instance() {
 #[test]
 fn a_proxy_without_a_runner_says_what_to_install_and_one_with_a_socket_is_silent() {
     let dir = TempDir::new("app");
-    let sentence = missing_runner(dir.path()).unwrap();
+    let sentence = missing_runner(&crate::store::Store::new(dir.path())).unwrap();
     assert!(sentence.contains("azproxy install --runner") && sentence.contains("sdt-kind-wasix") && sentence.contains("azrun.sock"), "{sentence}");
     fs::write(dir.path().join("azrun.sock"), b"").unwrap();
-    assert_eq!(missing_runner(dir.path()), None);
+    assert_eq!(missing_runner(&crate::store::Store::new(dir.path())), None);
 }
 
 #[test]
@@ -31,7 +31,7 @@ fn a_runner_whose_folder_keeps_this_user_out_is_named_as_there_with_no_access() 
     // The socket of a proxy is looked at through a link, so that the folder that keeps the user out can be a folder of the test.
     std::os::unix::fs::symlink(closed.join("azrun.sock"), dir.path().join("azrun.sock")).unwrap();
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
-    let sentence = missing_runner(dir.path());
+    let sentence = missing_runner(&crate::store::Store::new(dir.path()));
     let reached = fs::metadata(closed.join("azrun.sock")).is_ok();
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
     if reached {
@@ -84,7 +84,7 @@ fn walls_that_nobody_can_tell_are_never_good_ones() {
         assert!(walls.problem().is_some_and(|why| why.contains("not known")), "{walls:?}");
     }
     assert!(Walls::NoAnswer("timed out".to_string()).line().is_some_and(|line| line.contains("not known") && line.contains("timed out")));
-    assert_eq!(Walls::ask(TempDir::new("walls-no-runner").path()), Walls::NoRunner);
+    assert_eq!(Walls::ask(&Store::new(TempDir::new("walls-no-runner").path())), Walls::NoRunner);
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn the_apps_hold_a_part_of_their_memory_or_have_no_limit() {
     assert_eq!(runner_memory(&state(serde_json::json!({ "held": 700, "most": 9581 }))), RunnerMemory::Holds { held_mib: 700, most_mib: 9581, more_processes: 3 });
     assert_eq!(runner_memory(&state(serde_json::Value::Null)), RunnerMemory::NoLimit);
     let dir = TempDir::new("no-runner");
-    assert_eq!(memory_of_runner(dir.path()), RunnerMemory::NoRunner);
+    assert_eq!(memory_of_runner(&Store::new(dir.path())), RunnerMemory::NoRunner);
 }
 
 #[test]

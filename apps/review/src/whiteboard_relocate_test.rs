@@ -201,8 +201,9 @@ fn a_big_file_is_searched_in_a_blink() {
     let mut now = vec!["// one line above".to_string()];
     now.extend(then);
     let files = Files::default().with("big.rs", &now);
-    let began = std::time::Instant::now();
+    let before = azul_testroom::thread_time();
     let r = go(&s, &files);
+    let took = azul_testroom::thread_time() - before;
     assert_eq!((r.status, r.to), (RefStatus::Moved, (25_001, 25_021)));
-    assert!(began.elapsed().as_millis() < 500, "{:?}", began.elapsed());
+    assert!(took.as_millis() < 500, "{took:?}");
 }
