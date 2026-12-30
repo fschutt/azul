@@ -26,15 +26,15 @@ use crate::admit::{Invalid, PolicyReason, Refusal};
 use crate::change::{check_change, BadChange};
 use crate::devices::{DeviceState, EnrolledBy};
 use crate::effects::{Effects, RegistryDelta};
-use crate::members::{KeyStands, MemberState};
+use crate::members::{InRole, KeyStands, MemberState};
 use crate::ops::{AppName, EscrowReason, Op, OpName, PolicyScope, Which, Wipe};
-use crate::order::{counts_in_the_order, who_wins, Standing, Wins};
+use crate::order::{counts_in_the_order, who_wins, Standing, Wins, NEW_IN_THE_ROLE};
 use crate::passkeys::PasskeyRefusal;
 use crate::past::{Counts, Past};
 use crate::proposal::{RawEntry, Signer};
 use crate::replay::replay;
 use crate::roles::Role;
-use crate::settle::{settle, settle_and_hold, settle_to_head};
+use crate::settle::{next_end, settle, settle_and_hold, settle_to_head};
 use crate::state::{Life, TeamState};
 use crate::waiting::WaitEnd;
 
@@ -1589,6 +1589,20 @@ fn nobody_gets_a_right_while_the_time_stands_still() {
     let missed = |state: &TeamState| anna(state).passkey_missed_until.expect("a time");
     assert!(ready(&kit.state) < after(30));
     assert!(missed(&kit.state) < after(30));
+    // The same three waits are the ones whose end somebody can ask for.
+    let mut ends = Vec::new();
+    let mut until = kit.stamp();
+    while let Some(end) = next_end(&kit.state, until) {
+        ends.push(end);
+        until = end;
+    }
+    let InRole::Since(owner) = anna(&kit.state).in_role else {
+        panic!("Anna became an owner a moment ago");
+    };
+    let old_enough = owner.checked_add(NEW_IN_THE_ROLE).expect("a time");
+    let mut all_three = vec![ready(&kit.state), missed(&kit.state), old_enough];
+    all_three.sort_unstable();
+    assert_eq!(ends, all_three);
     let mut now = kit.state.clone();
     settle_and_hold(&mut now, kit.stamp());
     assert!(ready(&now) > after(30));
