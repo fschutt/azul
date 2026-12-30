@@ -51,6 +51,11 @@ fn put(site: &Store, number: u8, end: u64) -> [u8; 32] {
     certs::check(&bundle, &limits(), Policy::Hybrid, NOW, Some(HOST)).unwrap().leaf_sha256
 }
 
+/// A look at the website in the network `main`, from which `count` servers were taken out.
+fn look(site: &Store, host: &str, count: usize, limits: &Limits, now: u64) -> Result<Vec<String>, Failure> {
+    super::look(site, host, Removals { origin: crate::fixtures::ORIGIN, count }, limits, now)
+}
+
 fn stand(site: &Store, leaf: &[u8; 32]) -> Option<Stand> {
     note_of(site).unwrap().find(leaf).map(|known| known.stand)
 }
@@ -161,6 +166,44 @@ fn the_word_of_another_server_counts_once_for_each_removal() {
     hear(&site, HOST, &third, &limits(), NOW).unwrap();
     let _lines = look(&site, HOST, 4, &limits(), NOW + 50).unwrap();
     assert_eq!(stand(&site, &third), Some(Stand::Out { since: NOW + 50, from: From::Peer }));
+}
+
+/// Three servers went from `main`, and this server goes into `shop`. RED when the 3 of `main` holds there: the first server that goes from `shop` would keep keys that
+/// count as good. Also RED when the 3 of a network counts as three servers that went while this one was in it.
+#[test]
+fn the_number_of_removals_belongs_to_one_network() {
+    let dir = TempDir::new("azproxy-cert-out");
+    let (_store, site) = server(&dir, "one");
+    let (main, shop) = (crate::fixtures::ORIGIN, [7; 16]);
+    let look_in = |origin: Origin, count: usize, now: u64| super::look(&site, HOST, Removals { origin, count }, &limits(), now).unwrap();
+    let first = put(&site, 1, END);
+    let _lines = look_in(main, 3, NOW);
+    let _lines = look_in(shop, 0, NOW + 10);
+    assert_eq!((stand(&site, &first), note_of(&site).unwrap().removals), (Some(Stand::Good), Removals { origin: shop, count: 0 }));
+    let _lines = look_in(shop, 1, NOW + 20);
+    assert_eq!(stand(&site, &first), Some(Stand::Out { since: NOW + 20, from: From::List }), "one went from shop");
+    let second = put(&site, 2, END + DAY);
+    let _lines = look_in(shop, 1, NOW + 30);
+    let _lines = look_in(main, 3, NOW + 40);
+    assert_eq!(stand(&site, &second), Some(Stand::Good), "nobody went from main since this server is in it again");
+    let _lines = look_in(main, 4, NOW + 50);
+    assert_eq!(stand(&site, &second), Some(Stand::Out { since: NOW + 50, from: From::List }));
+}
+
+/// RED when the word that counted in `main` uses up the one of `shop`, because two servers went from each.
+#[test]
+fn the_word_of_another_server_counts_again_in_another_network() {
+    let dir = TempDir::new("azproxy-cert-out");
+    let (_store, site) = server(&dir, "one");
+    let mut now = NOW;
+    for (number, origin) in [(1, crate::fixtures::ORIGIN), (2, [7; 16])] {
+        let leaf = put(&site, number, END + u64::from(number) * DAY);
+        let _lines = super::look(&site, HOST, Removals { origin, count: 2 }, &limits(), now).unwrap();
+        hear(&site, HOST, &leaf, &limits(), now).unwrap();
+        now += 10;
+        let _lines = super::look(&site, HOST, Removals { origin, count: 2 }, &limits(), now).unwrap();
+        assert_eq!(stand(&site, &leaf), Some(Stand::Out { since: now, from: From::Peer }), "certificate {number}");
+    }
 }
 
 /// The others name every certificate that is out, also one from before a renewal. RED when the word about that one takes the place of the word about the one in use.

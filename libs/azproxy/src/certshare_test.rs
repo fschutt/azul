@@ -40,6 +40,11 @@ fn member(name: &str) -> Member {
     Member { name: name.to_string(), id: "ab".repeat(16), link: crate::fixtures::link(1), addresses: Vec::new(), place: None, port: None }
 }
 
+/// `count` servers were taken out of the network `main`.
+fn removed(count: usize) -> cert_out::Removals {
+    cert_out::Removals { origin: crate::fixtures::ORIGIN, count }
+}
+
 fn main_account() -> AccountName {
     AccountName::of(&crate::fixtures::no_servers("main").id(), crate::acme::LETS_ENCRYPT).unwrap()
 }
@@ -218,8 +223,8 @@ fn a_certificate_whose_key_went_gives_way_at_once_and_does_not_come_back() {
     put(&a, HOST, &old);
     put(&b, HOST, &old);
     let site = b.site(HOST).unwrap();
-    for removals in [0, 1] {
-        let _lines = cert_out::look(&site, HOST, removals, &limits, NOW).unwrap();
+    for count in [0, 1] {
+        let _lines = cert_out::look(&site, HOST, removed(count), &limits, NOW).unwrap();
     }
     let shown = look(&b, HOST).sha256.unwrap();
     assert_eq!(out_lines(&b, HOST, &list, NOW).iter().map(|line| read_out_line(line.trim_end())).collect::<Vec<_>>(), [Some((HOST, shown))]);
@@ -230,8 +235,8 @@ fn a_certificate_whose_key_went_gives_way_at_once_and_does_not_come_back() {
     assert!(!wants(&a, HOST, &list, &new, end, NOW), "nobody told a that its key is out");
     // A second server goes and has the key of the second certificate: a server that was off offers the first one, which ends later and is out as well.
     put(&b, HOST, &pki::make(&[HOST], (pki::LONG.0, end), 2));
-    for removals in [1, 2] {
-        let _lines = cert_out::look(&site, HOST, removals, &limits, NOW).unwrap();
+    for count in [1, 2] {
+        let _lines = cert_out::look(&site, HOST, removed(count), &limits, NOW).unwrap();
     }
     let second = look(&b, HOST).sha256.unwrap();
     assert!(second != shown && cert_out::is_out(&site, &second) && wants(&b, HOST, &list, &new, end, NOW));
@@ -249,19 +254,19 @@ fn a_server_that_was_off_hears_that_its_certificate_is_out_and_takes_the_new_one
     let old = pki::make(&[HOST], (pki::LONG.0, NOW + 80 * 86_400), 1);
     put(&a, HOST, &old);
     put(&b, HOST, &old);
-    let _lines = cert_out::look(&site_b, HOST, 0, &limits, NOW).unwrap();
-    for removals in [0, 1] {
-        let _lines = cert_out::look(&site_a, HOST, removals, &limits, NOW).unwrap();
+    let _lines = cert_out::look(&site_b, HOST, removed(0), &limits, NOW).unwrap();
+    for count in [0, 1] {
+        let _lines = cert_out::look(&site_a, HOST, removed(count), &limits, NOW).unwrap();
     }
     let end = NOW + 70 * 86_400;
     put(&a, HOST, &pki::make_with(&[HOST], (pki::LONG.0, end), 1, 5));
-    let _lines = cert_out::look(&site_a, HOST, 1, &limits, NOW).unwrap();
+    let _lines = cert_out::look(&site_a, HOST, removed(1), &limits, NOW).unwrap();
     let (first, second) = (look(&b, HOST).sha256.unwrap(), look(&a, HOST).sha256.unwrap());
     assert!(!wants(&b, HOST, &list, &hex(&second), end, NOW), "nobody told b");
     let told = out_lines(&a, HOST, &list, NOW);
     assert_eq!(told.iter().map(|line| read_out_line(line.trim_end())).collect::<Vec<_>>(), [Some((HOST, first))]);
     cert_out::hear(&site_b, HOST, &first, &limits, NOW).unwrap();
-    let _lines = cert_out::look(&site_b, HOST, 0, &limits, NOW).unwrap();
+    let _lines = cert_out::look(&site_b, HOST, removed(0), &limits, NOW).unwrap();
     assert!(wants(&b, HOST, &list, &hex(&second), end, NOW));
     let given = export(&a, HOST, &list, None, &limits, NOW).unwrap();
     assert!(matches!(take(&b, HOST, &list, &given, &limits, NOW).unwrap(), Shared::Taken(_)));
@@ -277,11 +282,11 @@ fn one_that_is_out_ends_later(dir: &TempDir) -> (Store, Store, String) {
     let before = pki::make_with(&[HOST], (pki::LONG.0, NOW + 80 * 86_400), 1, 2);
     put(&a, HOST, &before);
     put(&b, HOST, &before);
-    for removals in [0, 1] {
-        let _lines = cert_out::look(&site, HOST, removals, &limits, NOW).unwrap();
+    for count in [0, 1] {
+        let _lines = cert_out::look(&site, HOST, removed(count), &limits, NOW).unwrap();
     }
     put(&b, HOST, &pki::make_with(&[HOST], (pki::LONG.0, NOW + 10 * 86_400), 1, 3));
-    let _lines = cert_out::look(&site, HOST, 1, &limits, NOW).unwrap();
+    let _lines = cert_out::look(&site, HOST, removed(1), &limits, NOW).unwrap();
     let (theirs, ours) = (look(&a, HOST).sha256.unwrap(), look(&b, HOST).sha256.unwrap());
     assert!(cert_out::is_out(&site, &theirs) && !cert_out::is_out(&site, &ours));
     (a, b, hex(&theirs))
