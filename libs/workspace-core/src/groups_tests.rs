@@ -365,7 +365,7 @@ fn an_admin_of_a_group_acts_on_it_and_below_and_nowhere_else() {
         assert_eq!(key(t.ws.can(&c, action, Some(&t.eng))), "azworkspace-groups-not-allowed", "{action:?} above");
         assert_eq!(key(t.ws.can(&c, action, Some(&t.sales))), "azworkspace-groups-not-allowed", "{action:?} beside");
     }
-    for action in [GroupAction::ArchiveGroup, GroupAction::DeleteGroup, GroupAction::SetMemberRole] {
+    for action in [GroupAction::ArchiveGroup, GroupAction::DeleteGroup, GroupAction::SetMemberRole, GroupAction::EndProject] {
         assert!(t.ws.can(&c, action, Some(&t.docs)).is_err(), "{action:?} needs an owner");
     }
     assert!(t.ws.can(&c, GroupAction::CreateGroup, None).is_err(), "the top level is for admins of the workspace");
@@ -420,7 +420,7 @@ fn only_an_owner_of_the_group_names_admins_and_takes_one_out() {
 fn the_permission_table_has_a_row_for_every_action_and_the_rule_is_one_constant() {
     let rows = permission_rows();
     assert_eq!(rows.len(), GROUP_PERMISSIONS.len());
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 10);
     assert!(rows.iter().all(|r| r.label.key.starts_with("azworkspace-groups-act-")));
     let delete = GROUP_PERMISSIONS.iter().find(|(a, _, _)| *a == GroupAction::DeleteGroup).unwrap();
     assert_eq!((delete.1, delete.2), (GroupRole::Owner, Role::Admin));

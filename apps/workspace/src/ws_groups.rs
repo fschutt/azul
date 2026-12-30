@@ -444,6 +444,19 @@ fn back_to(ws: &mut Ws, group: Option<&str>) {
     };
 }
 
+fn open_group(ws: &mut Ws, id: &str) {
+    ws.groups_ui.group = Some(id.to_string());
+    if ws.phone {
+        ws.sheet = Sheet::Groups(GroupSheet::Detail { group: id.to_string() });
+    }
+}
+
+/// Goes to the page of the groups, with this one open.
+pub(crate) fn show(ws: &mut Ws, id: &str) {
+    ws.open_view(crate::ws_nav::Section::People, crate::ws_nav::View::Groups);
+    open_group(ws, id);
+}
+
 /// Opens a sheet with its form empty (or with what the sheet is about).
 fn open_sheet(ws: &mut Ws, sheet: GroupSheet) {
     ws.drafts.group_query.clear();
@@ -637,12 +650,7 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
             let result = if is_owner(ws) { ws.workspace.let_stay(&person) } else { Err(Words::new("azworkspace-groups-not-allowed")) };
             change_leaving(ws, &actor, &person, azworkspace_core::access::audit::Act::Stays, result, out);
         }
-        PeopleAct::OpenGroup(id) => {
-            ws.groups_ui.group = Some(id.clone());
-            if ws.phone {
-                ws.sheet = Sheet::Groups(GroupSheet::Detail { group: id });
-            }
-        }
+        PeopleAct::OpenGroup(id) => open_group(ws, &id),
         PeopleAct::Fold(id) => {
             if let Some(at) = ws.groups_ui.folded.iter().position(|f| *f == id) {
                 ws.groups_ui.folded.remove(at);

@@ -154,7 +154,7 @@ fn topic_of(ws: &Ws, line: &Line) -> Option<Topic> {
         Place::Mail | Place::Domain(_) | Place::Programs(_) => Some(Topic::Mail),
         Place::Server(id) => ws.workspace.server(id).map(|server| if for_mail(server) { Topic::Mail } else { Topic::Website }),
         Place::Page(_) | Place::Network(_) => Some(Topic::Website),
-        Place::Updates | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Backup | Place::Recovery(_) | Place::NewKey | Place::OldKeys => None,
+        Place::Updates | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Group(_) | Place::Backup | Place::Recovery(_) | Place::NewKey | Place::OldKeys => None,
     }
 }
 
