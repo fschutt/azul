@@ -2,9 +2,11 @@
 //! tell him more, such as the addresses between the servers and every disk.
 //!
 //! The list is made from the map and says nothing of its own: the name of the cluster, who runs it, how somebody gets an account and
-//! where he pays, and the key and the addresses of each seed. Whoever opens an account has none yet and never gets the map, so this list
-//! is where he reads under the signature of the operator what an account costs him and which site takes his money. The map key signs it together with the map ([`crate::sign::MapKey::sign`]), so a server cannot put an address of its own
-//! into it, and a server that takes a map has checked the list as well.
+//! where he pays, and the key and the addresses of each seed. Whoever opens an account has none yet and never gets the map, so he reads
+//! here, under the signature of the operator, whether he has to pay and which site takes his money.
+//!
+//! The map key signs the list together with the map ([`crate::sign::MapKey::sign`]), so a server cannot put an address of its own into
+//! it, and a server that takes a map has checked the list as well.
 
 use std::net::SocketAddr;
 
