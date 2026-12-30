@@ -6,15 +6,17 @@ use std::env::VarError;
 use std::fs;
 use std::path::PathBuf;
 
+use azlin_erasure::{Erased, Erasing, Kept, Stage};
 use azlin_keys::{Entropy, EntropyError, Epoch, Span, UnixTime};
 use azlin_regbase::{
-    AccountRole, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey, LeaderTime,
-    MemberId, MemberKind, ProofPurpose, SmallText, Way,
+    AccountId, AccountRole, AsksFrom, ClientVersion, CredentialNonce, DayStart, DeviceId,
+    DocumentKey, LeaderTime, MemberId, MemberKind, SmallText, SpaceId, Way,
 };
 use azlin_seams::{ChainSeq, RestoreEpoch};
-use azlin_teamlog::WayKeys;
+use azlin_teamlog::{EntitlementVersion, WayKeys};
 
 use crate::apply::Applied;
+use crate::erase_rows::EraseRow;
 use crate::rows::{
     AccountRow, AccountState, AppFacts, AppScopes, DeviceRow, DeviceState, MemberRow, MemberState,
     ProofOnConnection,
@@ -84,26 +86,54 @@ fn cmd_of(fx: &Fixture, subject: RefreshSubject, gives: u8) -> RefreshCmd {
     }
 }
 
-/// A question of `device` with this proof. It names the credential `last` and gets `gives`.
+/// The first question of `device`, with this proof. It names no credential and gets `gives`.
 pub fn proof_cmd(
     fx: &Fixture,
     device: DeviceId,
     proof: ProofOnConnection,
-    last: Option<u8>,
     gives: u8,
 ) -> RefreshCmd {
     let subject = RefreshSubject::Device {
         device,
         proof,
-        last: last.map(nonce),
+        last: None,
+        attempt: 1,
     };
     cmd_of(fx, subject, gives)
 }
 
-/// A question of the fixture's device, signed with its key on a connection of its own.
+/// Question number `attempt` of the fixture's device with the credential `last`, signed with `key` on the
+/// connection of this byte. It gets `gives`.
+pub fn question(
+    fx: &Fixture,
+    key: &DocumentKey,
+    (last, attempt): (Option<u8>, u32),
+    connection: u8,
+    gives: u8,
+) -> RefreshCmd {
+    let last = last.map(nonce);
+    let from = AsksFrom::Device {
+        device: fx.device,
+        last,
+        attempt,
+    };
+    let subject = RefreshSubject::Device {
+        device: fx.device,
+        proof: key_proof(&from, &fx.account, connection, key),
+        last,
+        attempt,
+    };
+    cmd_of(fx, subject, gives)
+}
+
+/// A question of the fixture's device on a connection of its own. It has the next number, as a device counts
+/// that has not lost its count.
 pub fn device_cmd(fx: &Fixture, key: &DocumentKey, last: Option<u8>, gives: u8) -> RefreshCmd {
-    let proof = device_proof(fx, fx.device, key, gives);
-    proof_cmd(fx, fx.device, proof, last, gives)
+    let attempt = match device_row(fx, fx.device).last_given {
+        Some(given) if given.named == last.map(nonce) => given.attempt + 1,
+        Some(_) | None => 1,
+    };
+    question(fx, key, (last, attempt), gives, gives)
 }
 
 /// Asks like [`device_cmd`] at `unix`, commits the row, and returns what came of it.
@@ -128,13 +158,7 @@ pub fn way_cmd(
     key: &DocumentKey,
     gives: u8,
 ) -> RefreshCmd {
-    let proof = key_proof(
-        ProofPurpose::Recovery,
-        &fx.account,
-        member.as_bytes(),
-        gives,
-        key,
-    );
+    let proof = key_proof(&AsksFrom::Recovery(member), &fx.account, gives, key);
     cmd_of(fx, RefreshSubject::Recovering { member, way, proof }, gives)
 }
 
@@ -161,6 +185,7 @@ pub fn grant_of(applied: &Applied<RefreshOutcome>) -> &Grant {
     match &applied.reply {
         RefreshOutcome::Granted(grant) => grant,
         RefreshOutcome::Refused(refusal) => panic!("refused: {refusal:?}"),
+        RefreshOutcome::NotTheNewest { attempt } => panic!("the row is at question {attempt}"),
     }
 }
 
@@ -169,6 +194,7 @@ pub fn refusal_of(applied: &Applied<RefreshOutcome>) -> RefreshRefusal {
     match &applied.reply {
         RefreshOutcome::Refused(refusal) => *refusal,
         RefreshOutcome::Granted(grant) => panic!("granted: {grant:?}"),
+        RefreshOutcome::NotTheNewest { attempt } => panic!("the row is at question {attempt}"),
     }
 }
 
@@ -215,6 +241,34 @@ pub fn commit<R>(fx: &mut Fixture, applied: &Applied<R>) {
     }
 }
 
+/// Puts these rows of the journal of deletions into the registry.
+pub fn erase(fx: &mut Fixture, rows: &[EraseRow]) {
+    let changes: Vec<Change> = rows.iter().cloned().map(Change::PutEraseRow).collect();
+    fx.reg.seed(&changes);
+}
+
+/// The line that says since when an account is erased.
+fn line_of(account: AccountId) -> EraseRow {
+    EraseRow::Line(Erased {
+        account,
+        paper: EntitlementVersion(1),
+        day: day(0),
+    })
+}
+
+/// An account that is just being erased. One space of it has to stay for a while, because a court wants that.
+pub fn being_erased(account: AccountId) -> [EraseRow; 3] {
+    let stays = Kept::by_hold(SpaceId::from_bytes([0x77; 16]), stamp(TODAY));
+    [
+        line_of(account),
+        EraseRow::Under(Erasing {
+            account,
+            stage: Stage::NextSpace { after: None },
+        }),
+        EraseRow::Kept(account, stays),
+    ]
+}
+
 // ---- keys, proofs, apps ------------------------------------------------------------------------------
 
 /// The signing key of a seed byte.
@@ -255,20 +309,19 @@ pub fn give_device_key(fx: &mut Fixture, device: DeviceId, key: &DocumentKey) {
     edit_device(fx, device, |row| row.keys = keys);
 }
 
-/// The device's key proof on the connection of this byte.
+/// The device's proof for its first question, on the connection of this byte.
 pub fn device_proof(
     fx: &Fixture,
     device: DeviceId,
     key: &DocumentKey,
     connection: u8,
 ) -> ProofOnConnection {
-    key_proof(
-        ProofPurpose::Refresh,
-        &fx.account,
-        device.as_bytes(),
-        connection,
-        key,
-    )
+    let from = AsksFrom::Device {
+        device,
+        last: None,
+        attempt: 1,
+    };
+    key_proof(&from, &fx.account, connection, key)
 }
 
 /// The app principal's key proof on the connection of this byte.
@@ -278,13 +331,7 @@ pub fn app_proof(
     key: &DocumentKey,
     connection: u8,
 ) -> ProofOnConnection {
-    key_proof(
-        ProofPurpose::AppRefresh,
-        &fx.account,
-        member.as_bytes(),
-        connection,
-        key,
-    )
+    key_proof(&AsksFrom::App(member), &fx.account, connection, key)
 }
 
 /// Adds an app principal of the primary account with `key`, expiring on `expires` (`None`: it has no end).
@@ -327,8 +374,8 @@ pub fn scopes(bytes: &[u8]) -> AppScopes {
 }
 
 /// A second account of the same registry with its own owner and device, whose key is `key`.
-pub fn second_account(fx: &mut Fixture, key: &DocumentKey) -> (azlin_regbase::AccountId, DeviceId) {
-    let account = azlin_regbase::AccountId::from_bytes(fx.rng.bytes::<16>());
+pub fn second_account(fx: &mut Fixture, key: &DocumentKey) -> (AccountId, DeviceId) {
+    let account = AccountId::from_bytes(fx.rng.bytes::<16>());
     let owner = MemberId::from_bytes(fx.rng.bytes::<16>());
     let device = DeviceId::from_bytes(fx.rng.bytes::<16>());
     let account_row = fx.account_row(account, azlin_regbase::AccountKind::Personal);
@@ -487,6 +534,14 @@ pub fn scenarios() -> Vec<Scenario> {
     device("locked", |fx| {
         edit_account(fx, |row| row.state = AccountState::Locked)
     });
+    device("erased", |fx| {
+        let account = fx.account;
+        erase(fx, &[line_of(account)]);
+    });
+    device("erased_with_a_space_that_stays", |fx| {
+        let account = fx.account;
+        erase(fx, &being_erased(account));
+    });
     device("client_old", |fx| {
         edit_account(fx, |row| row.min_client = Some(ClientVersion::new(2, 0, 0)))
     });
@@ -521,6 +576,12 @@ pub fn scenarios() -> Vec<Scenario> {
         let cmd = device_cmd(&fx, &key, last, 3);
         out.push(scenario(name, fx, cmd));
     }
+
+    // a slow server gets to the first question of the device after the second one was answered
+    let (mut fx, key) = with_key(0x31);
+    let late = device_cmd(&fx, &key, None, 1);
+    ask(&mut fx, &key, None, 2, SCENARIO_NOW - 60);
+    out.push(scenario("device_late", fx, late));
 
     // a signature with another key
     let (fx, _) = with_key(0x33);
