@@ -8,11 +8,13 @@
 use crate::account::{sweep_accounts, AccountSweep};
 use crate::apply::{Applied, ApplyCtx};
 use crate::devices::{self, sweep_holds, sweep_revocations};
-use crate::error::{ApplyError, Invariant, StoreError};
+use crate::error::{ApplyError, StoreError};
 use crate::events::{DerivedEvent, Effect};
 use crate::keys::{sweep_keys, KeySweep};
 use crate::session::{self, sweep_families};
 use crate::store::{Overlay, PageLimit, RegistryRead};
+
+use super::Broken;
 
 /// The order to do the regular work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +24,7 @@ pub struct TickCmd {
 }
 
 /// What one part did, or the contradiction that it found.
-pub type Part<T> = Result<T, Invariant>;
+pub type Part<T> = Result<T, Broken>;
 
 /// What was done.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,7 +58,7 @@ impl<V: RegistryRead> Work<'_, V> {
                 self.effects.extend(applied.effects);
                 Ok(Ok(applied.reply))
             }
-            Err(ApplyError::Invariant(broken)) => Ok(Err(broken)),
+            Err(ApplyError::Invariant(broken)) => Ok(Err(broken.into())),
             Err(ApplyError::Store(why)) => Err(why),
         }
     }

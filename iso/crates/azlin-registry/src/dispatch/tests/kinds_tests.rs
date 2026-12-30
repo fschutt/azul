@@ -27,6 +27,7 @@ fn what_no_person_may_send_is_named_here() {
         others,
         [
             (Kind::RestoreAsOf, Sender::Service(ServiceKey::Operator)),
+            (Kind::LinkCount, Sender::Cluster(Job::LinkCounts)),
             (Kind::EntitlementPut, Sender::Service(ServiceKey::Payments)),
             (Kind::OperatorRow, Sender::Service(ServiceKey::Operator)),
             (Kind::KeyRevocation, Sender::Service(ServiceKey::Operator)),

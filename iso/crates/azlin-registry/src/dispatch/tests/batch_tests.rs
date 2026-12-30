@@ -144,7 +144,7 @@ fn an_order_that_the_store_cannot_take_stops_nobody_else() {
             answers[0].answer,
             Answer::Refresh(RefreshOutcome::Granted(_))
         ));
-        let refused = Answer::Stopped(Stopped::Contradiction(Invariant::new(word)));
+        let refused = Answer::Stopped(Stopped::Contradiction(Invariant::new(word).into()));
         assert_eq!(answers[2].answer, refused);
         // nobody hears of a change that is not there
         assert!(answers[2].events.is_empty() && answers[2].effects.is_empty());
