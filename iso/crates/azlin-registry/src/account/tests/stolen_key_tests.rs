@@ -5,7 +5,6 @@
 
 use azlin_cluster_map::fixture::{even, grid, map_key, vouched};
 use azlin_cluster_map::map::Rule;
-use azlin_cluster_map::sign::MapMemory;
 use azlin_creds::{SeedSigner, Signer};
 use azlin_regbase::{AccountKind, AnchorSet, KeyWindow, LeaderTime};
 
@@ -142,10 +141,7 @@ fn a_stolen_key_that_no_map_names_any_more_is_still_a_stolen_one() {
     let row = map_key(1).sign(&map).expect("a signature");
     world.reg.seed(&[
         Change::PutAnchors(named),
-        Change::PutTakenMap(TakenMap {
-            memory: MapMemory::of(&row, &map),
-            revoked,
-        }),
+        Change::PutTakenMap(TakenMap::of(&row, &map, revoked)),
     ]);
     let honest = facts(account_id(1), 8);
     assert_eq!(

@@ -256,7 +256,7 @@ impl StoragePage {
             (Some(account), _) if line.trim().is_empty() => AccountAddress { storage, account },
             (
                 _,
-                Ok(AzlinText::Storage(_) | AzlinText::Invited(_) | AzlinText::App(_)) | Err(_),
+                Ok(AzlinText::Storage(_) | AzlinText::Person(_) | AzlinText::Invited(_) | AzlinText::App(_)) | Err(_),
             ) => {
                 self.error = Text::key("azdrive-storage-no-line");
                 return None;

@@ -14,7 +14,7 @@
 use std::{fmt, sync::Arc};
 
 use azlin_cluster_map::address::{
-    AccountNumber, App, AzlinText, InvitationSecret, NotRead, StorageAddress,
+    AccountNumber, App, AzlinText, InvitationSecret, NotRead, PersonAddress, StorageAddress,
 };
 
 use super::{
@@ -135,8 +135,8 @@ pub struct Picker {
     typed: String,
     step: Step,
     fault: Option<Fault>,
-    account: Option<AccountNumber>,
-    invitation: Option<InvitationSecret>,
+    /// What else the text said that the person has connected with.
+    names: Names,
     /// How often somebody has pressed "Connect".
     asked: u64,
 }
@@ -154,8 +154,7 @@ impl Picker {
             typed: String::new(),
             step: Step::Choose,
             fault: None,
-            account: None,
-            invitation: None,
+            names: Names::Storage,
             asked: 0,
         }
     }
@@ -175,18 +174,37 @@ impl Picker {
         self.fault.as_ref()
     }
 
-    /// The account in the text that the person has connected with. After [`Step::Connected`] the app asks there to be let in.
+    /// The account in the text that the person has connected with. After [`Step::Connected`] the app asks there to be let in, as one more
+    /// computer of somebody who has this account.
     #[must_use]
     pub const fn account(&self) -> Option<AccountNumber> {
-        self.account
+        match self.names {
+            Names::Account(account) => Some(account),
+            Names::Storage | Names::Invited(_) | Names::Person(_) => None,
+        }
+    }
+
+    /// The account of somebody else, and her invitation into it. After [`Step::Connected`] the app asks whether she wants to come in there
+    /// ([`Invitation`](crate::enroll::Invitation)), and it opens no account for her.
+    #[must_use]
+    pub const fn person(&self) -> Option<&PersonAddress> {
+        match &self.names {
+            Names::Person(person) => Some(person),
+            Names::Storage | Names::Account(_) | Names::Invited(_) => None,
+        }
     }
 
     /// The secret in the text, when it was an invitation. Example: her brother runs the storage and has sent her a line with
     /// `&invite=`. The app shows the secret when it opens her account ([`crate::account`]), and she gets the plan that he has signed
     /// for her. Without it she would only get what the storage gives to everybody.
+    ///
+    /// An invitation into the account of somebody else is none of these. That one is in [`Picker::person`].
     #[must_use]
     pub const fn invitation(&self) -> Option<InvitationSecret> {
-        self.invitation
+        match self.names {
+            Names::Invited(secret) => Some(secret),
+            Names::Storage | Names::Account(_) | Names::Person(_) => None,
+        }
     }
 
     /// Whether the page waits for an answer, so that only "Back" does something.
@@ -222,13 +240,12 @@ impl Picker {
                     return None;
                 }
                 match storage_in(&self.typed) {
-                    Ok(named) => {
+                    Ok((storage, names)) => {
                         self.fault = None;
-                        self.account = named.account;
-                        self.invitation = named.invitation;
-                        self.step = Step::Meeting(named.storage);
+                        self.names = names;
+                        self.step = Step::Meeting(storage);
                         self.asked += 1;
-                        Some(Work::Meet(self.question(named.storage)))
+                        Some(Work::Meet(self.question(storage)))
                     }
                     Err(why) => {
                         self.fault = Some(why);
@@ -291,29 +308,24 @@ impl Picker {
     }
 }
 
-/// What a text names.
-struct Named {
-    storage: StorageAddress,
-    account: Option<AccountNumber>,
-    invitation: Option<InvitationSecret>,
+/// What a text names beside the storage.
+#[derive(Clone, Debug)]
+enum Names {
+    /// Nothing else.
+    Storage,
+    Account(AccountNumber),
+    /// The secret that opens an account of her own.
+    Invited(InvitationSecret),
+    /// An account that is there, and the invitation into it.
+    Person(PersonAddress),
 }
 
-fn storage_in(text: &str) -> Result<Named, Fault> {
-    let named = |storage| Named {
-        storage,
-        account: None,
-        invitation: None,
-    };
+fn storage_in(text: &str) -> Result<(StorageAddress, Names), Fault> {
     match AzlinText::read(text).map_err(Fault::Text)? {
-        AzlinText::Storage(address) => Ok(named(address)),
-        AzlinText::Account(address) => Ok(Named {
-            account: Some(address.account),
-            ..named(address.storage)
-        }),
-        AzlinText::Invited(invited) => Ok(Named {
-            invitation: Some(invited.secret),
-            ..named(invited.storage)
-        }),
+        AzlinText::Storage(address) => Ok((address, Names::Storage)),
+        AzlinText::Account(address) => Ok((address.storage, Names::Account(address.account))),
+        AzlinText::Person(person) => Ok((person.account.storage, Names::Person(person))),
+        AzlinText::Invited(invited) => Ok((invited.storage, Names::Invited(invited.secret))),
         AzlinText::App(other) => Err(Fault::OtherApp(other.app())),
     }
 }

@@ -4,9 +4,9 @@ use azlin_cbor::{decode, encode, Limits, Value};
 use azlin_content::PackName;
 use azlin_regbase::written::hash_of_something;
 use azlin_regbase::{
-    Again, Beside, CosignedBy, DeviceId, EntryRead, Fits, Kept, Known, MemberId, Named, NotRead,
-    ObjectClass, ObjectName, PasskeyId, Place, ReadList, RecordNumber, RecordPlace, RepositoryName,
-    Way, WhichPaper, Written,
+    Again, Beside, CosignedBy, DeviceId, EndOfList, EntryRead, FirstHad, Fits, Kept, Known,
+    LeaderTime, MemberId, Named, NotRead, ObjectClass, ObjectName, PasskeyId, Place, ReadList,
+    RecordNumber, RecordPlace, RepositoryName, Waiting, Way, WhichPaper, Written,
 };
 use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 
@@ -313,4 +313,41 @@ fn a_hash_of_zeros_names_nothing() {
         hash_of_something(&value(1)),
         Ok(Hash48::from_bytes([1; 48]))
     );
+}
+
+/// Eve names entry 9,000 of a list that has 40. Anna's phone has the message since 1,000, and waits for a head that was signed
+/// later. The heads before it say nothing: the entry could have come after them.
+#[test]
+fn an_invented_place_does_not_keep_anybody_waiting_for_ever() {
+    let head = |last, signed_at| EndOfList {
+        last,
+        signed_at: LeaderTime::from_secs(signed_at),
+    };
+    let since = FirstHad::At(LeaderTime::from_secs(1_000));
+    let invented = place(9_000, 7, 2);
+    let end = place(40, 1, 2);
+    for early in [0, 999, 1_000] {
+        let newest = head(end, early);
+        assert_eq!(invented.waiting(since, &newest), Waiting::GoesOn, "{early}");
+    }
+    let later = head(end, 1_001);
+    let answers = [
+        ("behind the end", invented, Waiting::OtherHash),
+        ("one behind it", place(41, 7, 2), Waiting::OtherHash),
+        ("a restore nobody knows", place(3, 7, 3), Waiting::OtherHash),
+        ("another last entry", place(40, 7, 2), Waiting::OtherHash),
+        // these are there, or a restore took them away: reading on says which
+        ("the last entry", end, Waiting::GoesOn),
+        ("one before it", place(39, 7, 2), Waiting::GoesOn),
+        ("before the restore", place(9_000, 7, 1), Waiting::GoesOn),
+    ];
+    for (what, place, says) in answers {
+        assert_eq!(place.waiting(since, &later), says, "{what}");
+        // a phone that had no signed time does not call anybody a liar
+        assert_eq!(
+            place.waiting(FirstHad::NotKnown, &later),
+            Waiting::GoesOn,
+            "{what}"
+        );
+    }
 }

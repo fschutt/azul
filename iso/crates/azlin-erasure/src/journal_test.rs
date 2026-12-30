@@ -21,8 +21,20 @@ fn journal(lines: &[Erased]) -> Journal {
     all
 }
 
+fn out(account_number: u8, who: Who, entry: Option<u64>, day: u64) -> Out {
+    Out {
+        account: account(account_number),
+        who,
+        entry,
+        day: DayStart::of(at_day(day)),
+    }
+}
+
+const PHONE: Who = Who::Device(DeviceId::from_bytes([7; 16]));
+const BOB: Who = Who::Member(MemberId::from_bytes([7; 16]));
+
 /// The bytes of a file with these lines, whatever they are, and a hash that fits.
-fn file(count: u64, lines: &[[u8; 32]]) -> Vec<u8> {
+fn file(count: u64, lines: &[[u8; LINE_LEN]]) -> Vec<u8> {
     let mut text = HEAD.to_vec();
     text.extend_from_slice(&count.to_be_bytes());
     text.extend_from_slice(&lines.concat());
@@ -31,10 +43,12 @@ fn file(count: u64, lines: &[[u8; 32]]) -> Vec<u8> {
     text
 }
 
-fn raw(account: u8, secs: u64) -> [u8; 32] {
-    let mut out = [0; 32];
-    out[..16].fill(account);
-    out[24..].copy_from_slice(&secs.to_be_bytes());
+fn raw(kind: u8, account: u8, who: u8, secs: u64) -> [u8; LINE_LEN] {
+    let mut out = [0; LINE_LEN];
+    out[0] = kind;
+    out[1..17].fill(account);
+    out[17..33].fill(who);
+    out[41..].copy_from_slice(&secs.to_be_bytes());
     out
 }
 
@@ -43,18 +57,29 @@ fn a_file_is_read_as_it_was_written() {
     let empty = Journal::default();
     assert_eq!(empty.to_bytes().len(), 16 + 8 + 48);
     assert_eq!(Journal::from_bytes(&empty.to_bytes()), Ok(empty));
-    let three = journal(&[line(9, 0, 3), line(1, u64::MAX, 0), line(4, 7, 900)]);
-    let bytes = three.to_bytes();
-    assert_eq!(bytes.len(), 16 + 8 + 3 * 32 + 48);
-    assert_eq!(Journal::from_bytes(&bytes).as_ref(), Ok(&three));
-    let order: Vec<AccountId> = three.lines().map(|line| line.account).collect();
+    let mut all = journal(&[line(9, 0, 3), line(1, u64::MAX, 0), line(4, 7, 900)]);
+    let outs = [
+        out(2, PHONE, Some(12), 4),
+        out(2, BOB, None, 5),
+        out(5, PHONE, Some(u64::MAX), 1),
+    ];
+    for line in outs {
+        all.add_out(line);
+    }
+    let bytes = all.to_bytes();
+    assert_eq!(bytes.len(), 16 + 8 + 6 * LINE_LEN + 48);
+    assert_eq!(Journal::from_bytes(&bytes).as_ref(), Ok(&all));
+    let order: Vec<AccountId> = all.lines().map(|line| line.account).collect();
     assert_eq!(order, [account(1), account(4), account(9)]);
+    assert_eq!(all.outs().copied().collect::<Vec<Out>>(), outs);
 }
 
 /// Half of a journal would let accounts come back, so a damaged file gives no line at all.
 #[test]
 fn a_damaged_file_is_no_journal() {
-    let good = journal(&[line(1, 1, 1), line(2, 2, 2)]).to_bytes();
+    let mut good = journal(&[line(1, 1, 1), line(2, 2, 2)]);
+    good.add_out(out(3, PHONE, None, 1));
+    let good = good.to_bytes();
     for place in 0..good.len() {
         let mut bad = good.clone();
         bad[place] ^= 1;
@@ -72,18 +97,56 @@ fn a_damaged_file_is_no_journal() {
 #[test]
 fn a_file_with_a_good_hash_is_checked_too() {
     let day = 86_400;
-    assert!(Journal::from_bytes(&file(2, &[raw(1, day), raw(2, day)])).is_ok());
-    let fault = |count, lines: &[[u8; 32]]| Journal::from_bytes(&file(count, lines)).unwrap_err();
-    assert_eq!(fault(3, &[raw(1, day), raw(2, day)]), JournalFault::Length);
-    assert_eq!(fault(1, &[raw(1, day), raw(2, day)]), JournalFault::Length);
+    let (first, second) = (raw(1, 1, 0, day), raw(1, 2, 0, day));
+    assert!(Journal::from_bytes(&file(2, &[first, second])).is_ok());
+    let fault =
+        |count, lines: &[[u8; LINE_LEN]]| Journal::from_bytes(&file(count, lines)).unwrap_err();
+    assert_eq!(fault(3, &[first, second]), JournalFault::Length);
+    assert_eq!(fault(1, &[first, second]), JournalFault::Length);
     assert_eq!(fault(u64::MAX, &[]), JournalFault::Length);
-    // 2 to the power of 59 lines have 2 to the power of 64 bytes.
     assert_eq!(fault(1 << 59, &[]), JournalFault::Length);
-    let twice = [raw(1, day), raw(1, day)];
-    assert_eq!(fault(2, &twice), JournalFault::Order(2));
-    let wrong = [raw(1, day), raw(3, day), raw(2, day)];
+    assert_eq!(fault(2, &[first, first]), JournalFault::Order(2));
+    let wrong = [first, raw(1, 3, 0, day), second];
     assert_eq!(fault(3, &wrong), JournalFault::Order(3));
-    assert_eq!(fault(2, &[raw(1, day), raw(2, 7)]), JournalFault::Day(2));
+    assert_eq!(fault(2, &[first, raw(1, 2, 0, 7)]), JournalFault::Day(2));
+    // an erased account with somebody in the line, and a kind of a later release
+    assert_eq!(fault(1, &[raw(1, 1, 1, day)]), JournalFault::Kind(1));
+    assert_eq!(fault(2, &[first, raw(4, 1, 1, day)]), JournalFault::Kind(2));
+}
+
+/// When the account is gone, nobody asks any more who was in it. It makes no difference which of the two lines comes first.
+#[test]
+fn an_erased_account_has_no_other_line() {
+    let mut before = Journal::default();
+    before.add_out(out(1, PHONE, Some(3), 1));
+    before.add_out(out(2, PHONE, Some(4), 1));
+    let after = journal(&[line(1, 5, 2)]);
+    let put = |list: [&Journal; 2]| {
+        let mut all = Journal::default();
+        for journal in list {
+            all.add(journal);
+        }
+        all
+    };
+    let all = put([&before, &after]);
+    assert_eq!(all, put([&after, &before]));
+    assert_eq!(all.lines().count(), 1);
+    let left: Vec<Out> = all.outs().copied().collect();
+    assert_eq!(left, [out(2, PHONE, Some(4), 1)]);
+}
+
+/// The phone was locked out on Monday without an entry, and the entry came on Tuesday.
+#[test]
+fn two_lines_about_one_device_are_one() {
+    let (monday, tuesday) = (out(1, PHONE, None, 1), out(1, PHONE, Some(9), 2));
+    for lines in [[monday, tuesday], [tuesday, monday]] {
+        let mut all = Journal::default();
+        for line in lines {
+            all.add_out(line);
+        }
+        let left: Vec<Out> = all.outs().copied().collect();
+        assert_eq!(left, [out(1, PHONE, Some(9), 1)]);
+    }
 }
 
 #[test]

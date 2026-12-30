@@ -612,7 +612,9 @@ dependencies = [
  "azlin-chain",
  "azlin-content",
  "azlin-creds",
+ "azlin-erasure",
  "azlin-guest-proof",
+ "azlin-keycert",
  "azlin-keys",
  "azlin-known",
  "azlin-linkpass",
@@ -621,6 +623,7 @@ dependencies = [
  "azlin-metabatch",
  "azlin-metasafety",
  "azlin-node-setup",
+ "azlin-oprows",
  "azlin-orders",
  "azlin-priceview",
  "azlin-proto",
@@ -631,6 +634,7 @@ dependencies = [
  "azlin-sync-node",
  "azlin-syscalls",
  "azlin-teamlog",
+ "azlin-timeguard",
  "azlin-wire",
  "base64 0.22.1",
  "blake3",
@@ -1103,6 +1107,15 @@ name = "azlin-office-core"
 version = "0.1.0"
 dependencies = [
  "zip",
+]
+
+[[package]]
+name = "azlin-oprows"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "azlin-regbase",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

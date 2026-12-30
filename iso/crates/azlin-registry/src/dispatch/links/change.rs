@@ -87,17 +87,28 @@ pub(super) fn update(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Update) 
         }
         Turn::Behind { changed } => return Err(NoLink::ChangedSince { changed }.into()),
     }
-    let mut record = look::record_of(view, &cmd.account, &row)?;
+    let now = entry.ctx.now;
+    let mut record = look::record_of(view, entry.checks.teams, &cmd.account, &row, now)?;
     let new = change(view, entry, cmd, &row, &mut record, &actor)?;
 
     let mut changed = row.changed.clone();
     changed.made(ask.seen.get(), asked);
+    let (pauses, resumed) = match ask.change {
+        LinkUpdating::Resume => (record.pauses(), now),
+        LinkUpdating::Pause => (record.pauses(), row.resumed),
+        // A link that waits because of a lock goes on waiting, and its row says so as little as before.
+        LinkUpdating::Options
+        | LinkUpdating::Audience { .. }
+        | LinkUpdating::Repoint { .. }
+        | LinkUpdating::Rotate { .. } => (row.pauses, row.resumed),
+    };
     let link = *record.id();
     let next = LinkNow {
         what: Said::new(forms::what_of(record.row(), new.names)?).map_err(|_| NoLink::BadForm)?,
         parts: Said::new(new.parts).map_err(|_| NoLink::BadForm)?,
         keyed: record.keyed_at(),
-        pauses: record.pauses(),
+        pauses,
+        resumed,
         changed,
         ..row.clone()
     };
@@ -186,18 +197,9 @@ fn actor(
     by: &Known,
     row: &LinkNow,
 ) -> Result<Actor, Stop> {
-    let has = |right| {
-        look::has(
-            view,
-            entry.checks.teams,
-            by,
-            right,
-            row.space(),
-            entry.ctx.now,
-        )
-    };
-    let (reads, write) = (has(Right::Read)?, has(Right::Change)?);
     let (teams, now) = (entry.checks.teams, entry.ctx.now);
+    let has = |right| look::has(view, teams, by, right, row.space(), now);
+    let (reads, write) = (has(Right::Read)?, has(Right::Change)?);
     let manage = look::may_change(view, teams, by, &row.link(), now)?;
     if !(reads || write || manage) {
         return Err(NoLink::NoSuchLink.into());

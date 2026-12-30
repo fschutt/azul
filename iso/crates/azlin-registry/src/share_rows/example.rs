@@ -5,11 +5,12 @@ use std::num::NonZeroU32;
 use azlin_content::PackName;
 use azlin_links::{ChangeMark, Changed, Pauses, PublicLinkId, Slug};
 use azlin_regbase::{
-    DropId, LeaderTime, LogName, MemberId, ObjectName, RequestId, Sent, SpaceId, UserGroupId,
+    AccountId, DropId, LeaderTime, LogName, MemberId, ObjectName, RequestId, Sent, SpaceId,
+    UserGroupId,
 };
 use azlin_requests::Coming;
 use azlin_seams::{ByteCount, KeyId};
-use azlin_spaces::{FileRequest, RequestRow};
+use azlin_spaces::{Actor, FileRequest, RequestRow};
 use azlin_wire::values::{
     BytesLimit, CountLimit, DevicesLimit, Envelope, List, PasswordRecord, ReadBytes, ReadLength,
     SealedLinkKey, SealedMessage, SealedRequestKey, SealedTitle, Seconds, Setting, Switch,
@@ -181,6 +182,7 @@ pub fn link(options: LinkOptions, kind: LinkKind, parts: LinkParts) -> LinkNow {
         made: at(1),
         keyed: at(2),
         pauses: Pauses::NONE,
+        resumed: at(1),
         ended: Some(at(3)),
         changed: Changed::first(),
         asked: ChangeMark::from_bytes([1; 32]),
@@ -200,6 +202,11 @@ pub fn request_row(until: u64) -> RequestRow {
             most_bytes: ByteCount::mib(10),
         },
         made_at: at(1),
+        by: Actor {
+            account: AccountId::from_bytes([1; 16]),
+            member: MemberId::from_bytes([4; 16]),
+        },
+        set_at: at(1),
         ended_at: None,
     }
 }

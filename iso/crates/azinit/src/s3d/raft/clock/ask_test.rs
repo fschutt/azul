@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use azlin_proto::time_doc::{ClockState, ServerAnswer, TimeServer};
 use azlin_regbase::LeaderTime;
@@ -14,6 +14,7 @@ use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha512};
 
+use super::super::servers::{checked, Row};
 use super::super::testing::{wait_until_certain, DAY};
 use super::super::{NoServers, ServerClocks, TimeKeeper};
 use super::*;
@@ -144,21 +145,17 @@ async fn serves(seed: u8, does: Does) -> Server {
     server
 }
 
-/// The setting that lists `servers`, each with an operator of its own.
-fn setting(servers: &[Server]) -> String {
-    let rows: Vec<serde_json::Value> = servers
-        .iter()
-        .enumerate()
-        .map(|(number, server)| {
-            let key = server.key.verifying_key();
-            serde_json::json!({
-                "operator": format!("operator {number}"),
-                "address": format!("127.0.0.1:{}", server.port),
-                "key": base64::engine::general_purpose::STANDARD.encode(key.as_bytes()),
-            })
-        })
-        .collect();
-    serde_json::Value::from(rows).to_string()
+/// `servers`, each with an operator of its own.
+fn list(servers: &[Server]) -> TimeServers {
+    let rows = servers.iter().enumerate().map(|(number, server)| {
+        let key = server.key.verifying_key();
+        Row {
+            operator: format!("operator {number}"),
+            address: format!("127.0.0.1:{}", server.port),
+            key: base64::engine::general_purpose::STANDARD.encode(key.as_bytes()),
+        }
+    });
+    checked(rows.collect()).unwrap()
 }
 
 fn no_names() -> NodeResolver {
@@ -167,13 +164,9 @@ fn no_names() -> NodeResolver {
 
 /// A server that asks `servers`.
 fn asks(servers: &[Server]) -> Arc<TimeKeeper> {
-    let setting = setting(servers);
+    let listed = Listed::Servers(list(servers));
     let time = TimeKeeper::of_this_server(1);
-    time.begin(SignedServers::new(
-        move || Some(setting.clone()),
-        no_names(),
-        BuildKind::Release,
-    ));
+    time.begin(SignedServers::new(move || listed.clone(), no_names()));
     time
 }
 
@@ -262,30 +255,21 @@ async fn a_server_without_an_answer_is_asked_once_and_named() {
     assert_eq!(servers[1].questions.load(Ordering::SeqCst), 1);
 }
 
-/// Without a list a release build asks nobody and is certain of no time. A developer's build takes the clock of the machine, but not in
-/// place of a list that does not read. RED when a server at a customer trusts its own clock because nobody has written the setting.
+/// The settings change while the server runs: the next round goes by the new ones. RED when the list of the start is kept.
 #[tokio::test]
-async fn only_a_developers_build_goes_without_a_list() {
-    let round = |setting: Option<&str>, kind| {
-        let setting = setting.map(str::to_owned);
-        let servers = SignedServers::new(move || setting.clone(), no_names(), kind);
-        async move { servers.round(&ServerClocks).await }
-    };
-    let release = round(None, BuildKind::Release).await;
+async fn the_list_is_looked_up_for_every_round() {
+    let now = Arc::new(Mutex::new(Listed::Nobody(NoServers::NotNamed)));
+    let listed = now.clone();
+    let servers = SignedServers::new(move || listed.lock().unwrap().clone(), no_names());
+    let none = servers.round(&ServerClocks).await;
     assert!(
-        matches!(release, Round::Nobody(NoServers::NotNamed)),
-        "{release:?}"
+        matches!(none, Round::Nobody(NoServers::NotNamed)),
+        "{none:?}"
     );
-    let dev = round(None, BuildKind::Dev).await;
+    *now.lock().unwrap() = Listed::OwnMachine;
+    let own = servers.round(&ServerClocks).await;
     assert!(
-        matches!(&dev, Round::Asked { answers, .. } if answers.len() == 3),
-        "{dev:?}"
+        matches!(&own, Round::Asked { answers, .. } if answers.len() == 3),
+        "{own:?}"
     );
-    for kind in [BuildKind::Dev, BuildKind::Release] {
-        let broken = round(Some("[{}]"), kind).await;
-        assert!(
-            matches!(broken, Round::Nobody(NoServers::NotReadable(_))),
-            "{broken:?}"
-        );
-    }
 }
