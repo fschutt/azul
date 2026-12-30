@@ -102,7 +102,8 @@ impl TidyUp {
         // `usize` fits `u64` on every supported target (the assertion in the root of this crate).
         let count = records.len() as u64;
         let through = records.last().map(LoggedRecord::place);
-        if (count == self.count && through == Some(self.through)) || mutant!("sync_tidy_up_believed")
+        if (count == self.count && through == Some(self.through))
+            || mutant!("sync_tidy_up_believed")
         {
             Ok(records)
         } else {

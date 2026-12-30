@@ -192,9 +192,7 @@ impl GroupTime {
         if mutant!("chain_time_stands_still") {
             return Ok(self.time);
         }
-        self.time
-            .checked_add(passed)
-            .ok_or(AskAgain::ClockWentBack)
+        self.time.checked_add(passed).ok_or(AskAgain::ClockWentBack)
     }
 }
 

@@ -143,21 +143,27 @@ pub enum NotInThisLog {
     },
     /// The log was just set back, and the number goes on as if it was not. It is one of the lost records, or the server gives
     /// their numbers a second time.
-    #[error("the log was set back, and the number {number} is one of those that were given before")]
+    #[error(
+        "the log was set back, and the number {number} is one of those that were given before"
+    )]
     NotAboveTheCopy {
         /// The number that the server gives it.
         number: RecordNumber,
     },
     /// The number says that the whole storage was set back, more often than this device knows. It reads the signed records of
     /// the restores and takes the record again. A server that has no such restore to show leaves records out.
-    #[error("the record {number} was written after a restore whose signed record was not read here")]
+    #[error(
+        "the record {number} was written after a restore whose signed record was not read here"
+    )]
     RestoreNotRead {
         /// The number that the server gives it.
         number: RecordNumber,
     },
     /// The storage came back from a copy in which the log ended with `to`. The device calls [`ReadLog::set_back`], says what
     /// was lost, and takes the record again.
-    #[error("the log was set back by a restore, to an earlier record than the last one that was read")]
+    #[error(
+        "the log was set back by a restore, to an earlier record than the last one that was read"
+    )]
     SetBack {
         /// The last record of the copy.
         to: BeforeRecord,
@@ -318,11 +324,7 @@ impl ReadLog {
     /// # Errors
     ///
     /// [`NotSetBack`]. Then everything is as before.
-    pub fn set_back(
-        &mut self,
-        to: BeforeRecord,
-        restores: &Restores,
-    ) -> Result<Lost, NotSetBack> {
+    pub fn set_back(&mut self, to: BeforeRecord, restores: &Restores) -> Result<Lost, NotSetBack> {
         let restore = newest(restores);
         if restore <= self.restore && !mutant!("sync_set_back_without_a_restore") {
             return Err(NotSetBack::NoRestore);

@@ -101,13 +101,12 @@ pub use restore::{
 };
 pub use restores::{Common, Restores};
 pub use signed::{
-    CredentialKey, Document, DocumentRefusal, DocumentVerifier, GroupsOfMap, NoDocument, NotByTheGroup,
-    Signed, LOG_ENDS_V1, SPACE_HEAD_V1, TEAM_HEAD_V1, TIME_V1,
+    CredentialKey, Document, DocumentRefusal, DocumentVerifier, GroupsOfMap, NoDocument,
+    NotByTheGroup, Signed, LOG_ENDS_V1, SPACE_HEAD_V1, TEAM_HEAD_V1, TIME_V1,
 };
 pub use signed_time::{
     AskAgain, AskedTime, GroupTime, NoTime, Running, SignedTime, TimeAnswer, TimeQuestion,
-    TimeQuestions, TimeRefusal,
-    TIME_LASTS, TIME_PATH_MOST, TIME_QUESTIONS_MOST,
+    TimeQuestions, TimeRefusal, TIME_LASTS, TIME_PATH_MOST, TIME_QUESTIONS_MOST,
 };
 
 #[cfg(test)]
