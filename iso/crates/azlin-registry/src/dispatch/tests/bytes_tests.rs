@@ -17,15 +17,16 @@ use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use super::support::TODAY;
 use crate::account::{
     AccountOutcome, AccountRefusal, AccountReply, AccountSweep, AccountWrite, EntitlementPut,
-    KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
+    InvitationSweep, KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
 };
 use crate::canon::{from_slice, to_vec, Canon};
 use crate::check::AccountSays;
 use crate::devices;
 use crate::dispatch::map::{MapCmd, MapRefused, MapReply, SentMap};
-use crate::dispatch::team_log::due::TeamsSettled;
+use crate::dispatch::team_log::due::{Contradicts, TeamsSettled};
 use crate::dispatch::tick::{TickCmd, Ticked};
 use crate::dispatch::{Answer, Broken, Command, Refresh, Stopped};
+use crate::entries::LogOf;
 use crate::error::Invariant;
 use crate::keys::{EpochPin, KeyCmd, KeyOutcome, KeyRefusal, KeySweep};
 use crate::rows::{AccountState, Holds, KeyFailure, KeyKind, RevokeReason};
@@ -284,7 +285,11 @@ fn answers() -> Vec<Answer> {
         Answer::Tick(Ticked {
             teams: Ok(TeamsSettled {
                 settled: 9,
-                contradictions: 10,
+                contradictions: vec![Contradicts {
+                    account: fx.account,
+                    log: LogOf::Team,
+                    broken: broken.clone(),
+                }],
                 more: true,
             }),
             holds: Ok(devices::SweepReport {
@@ -300,6 +305,10 @@ fn answers() -> Vec<Answer> {
                 more: false,
             }),
             revocations: Err(broken),
+            invitations: Ok(InvitationSweep {
+                gone: 11,
+                more: true,
+            }),
             accounts: Ok(AccountSweep {
                 stepped: 7,
                 purge_due: vec![fx.account],

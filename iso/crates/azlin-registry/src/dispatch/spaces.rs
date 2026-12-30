@@ -20,7 +20,7 @@
 //! | file | what |
 //! |---|---|
 //! | `take` | how a change is taken, step by step |
-//! | `writes` | what follows from it in the rows, and who hears of it |
+//! | `writes` | what follows from it in the rows. Who hears of it follows from the rows ([`from_changes`](crate::events::from_changes)) |
 //! | [`waits`] | an order that waited begins to count |
 //! | [`refused`] | why a change is not taken |
 //! | [`sent`] | an entry of a message in the words of the rules |
@@ -210,7 +210,7 @@ impl Reply for SpacesReply {
 
 #[cfg(test)]
 #[path = "spaces/bed_test.rs"]
-pub(in crate::dispatch) mod bed;
+pub(crate) mod bed;
 #[cfg(test)]
 #[path = "spaces_test.rs"]
 mod tests;

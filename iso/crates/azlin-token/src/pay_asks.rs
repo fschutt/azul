@@ -120,6 +120,13 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
     },
+    /// Somebody stole the payments key, and a new one signs now. The thief may have signed for any account, so every account
+    /// gets its entitlement once more, with a higher number. They are owed then, as after a payment.
+    Again {
+        /// Behind this account ([`Did::Again`]). `None`: from the first one on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
 }
 
 /// What the storage said to the entitlement of an account.
@@ -167,6 +174,12 @@ pub enum Did {
         papers: Vec<Paper>,
         /// What of `told` could not be noted. The storage says it again next time.
         not_noted: u32,
+        /// There are more behind this account.
+        next: Option<String>,
+    },
+    Again {
+        /// So many accounts get a new one.
+        accounts: u32,
         /// There are more behind this account.
         next: Option<String>,
     },

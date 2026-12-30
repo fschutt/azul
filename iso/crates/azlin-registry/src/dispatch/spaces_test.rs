@@ -18,6 +18,7 @@ use crate::digest::registry_digest;
 use crate::dispatch::Answer;
 use crate::entries::{EntryKey, LogOf};
 use crate::error::StoreError;
+use crate::events::from_changes::from_changes;
 use crate::events::{Audience, EventKind, EventSubject};
 use crate::rows::{AccountState, Holds};
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey, SpaceRowOf};
@@ -439,7 +440,9 @@ fn whoever_is_taken_out_hears_it() {
     let op = revoke(person(BOB));
     let cmd = order(sent(bed.entry(ALICE, op.clone()), Vec::new()), &op);
     let applied = bed.applies(&bed.reg, &NoMemory, &cmd);
-    let events = applied.expect("a registry that answers").events;
+    let changes = applied.expect("a registry that answers").changes;
+    let events = from_changes(&bed.reg, &changes, Fixture::new().ctx(9, bed.now).index);
+    let events = events.expect("a registry that answers");
     let hears = events.iter().any(|event| {
         event.kind == EventKind::Revoked
             && event.subject == EventSubject::Space(SPACE)

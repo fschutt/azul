@@ -222,11 +222,11 @@ pub(super) fn take(
     // The old keys of somebody who is let in with less went before, and he gets back only what comes with this change.
     changes.extend(keys.into_iter().map(|key| put(SpaceFact::Key(space, key))));
     changes.extend(table);
-    let events = writes::events(&entry.ctx, account, space, &effects);
     checks.spaces.keep(&mark, Arc::new(state));
     Ok(Applied {
         changes,
-        events,
+        // They follow from the rows (`events::from_changes`).
+        events: Vec::new(),
         effects: Vec::new(),
         reply: SpacesReply::Added(added),
     })

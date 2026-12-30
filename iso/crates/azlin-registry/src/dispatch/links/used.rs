@@ -13,7 +13,7 @@ use azlin_wire::values::Setting;
 use azlin_wire::verbs::{LinkOpened, LinkResolveAnswer, LinkStep};
 
 use super::change::ended;
-use super::look::{self, closed, Closed, Door, Opens, Today, UnderId, Visit};
+use super::look::{self, Closed, Door, Opens, Today, UnderId, Visit};
 use super::make::put;
 use super::{
     unwritten, Counted, Done, LinksReply, NoLink, Open, Stop, Went, When, COUNTED_MOST,
@@ -58,7 +58,7 @@ pub(super) fn open(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Open) -> D
     let mut record = door.record.clone();
     let opened = match count_open(&mut record, &question, told) {
         Ok(opened) => opened,
-        Err(OpenRefusal::Link(why)) => return Err(shut(closed(why))),
+        Err(OpenRefusal::Link(why)) => return Err(shut(door.closed(why))),
         Err(OpenRefusal::OpenLogNotAcknowledged) => return Err(says(LinkOpened::WillBeNamed)),
         Err(OpenRefusal::NotTheHumanStep) => return Err(NoLink::BadForm.into()),
     };

@@ -1,4 +1,4 @@
-//! A metadata group whose leader changes, for the simulation of the heads ([`super::heads`]).
+//! A metadata group whose leader changes, for the simulations of what devices see ([`super::site`]).
 //!
 //! The servers here agree as Raft lets them: a server leads for a term, everybody has at most one vote in a term, and an entry
 //! counts when a majority has it in its log. An entry that only a minority has is taken out again when another server leads.

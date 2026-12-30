@@ -6,24 +6,25 @@ use std::env::VarError;
 use std::fs;
 use std::path::PathBuf;
 
-use azlin_keys::{Entropy, EntropyError, Span, UnixTime};
+use azlin_keys::{Entropy, EntropyError, Epoch, Span, UnixTime};
 use azlin_regbase::{
-    AccountRole, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey, FamilyId,
-    LeaderTime, MemberId, MemberKind, ProofPurpose, SmallText, TokenHash,
+    AccountRole, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey, LeaderTime,
+    MemberId, MemberKind, ProofPurpose, SmallText, Way,
 };
-use azlin_seams::RestoreEpoch;
+use azlin_seams::{ChainSeq, RestoreEpoch};
+use azlin_teamlog::WayKeys;
 
 use crate::apply::Applied;
-use crate::family;
 use crate::rows::{
-    AccountRow, AccountState, AppFacts, AppScopes, DeviceRow, DeviceState, FamilyRow, MemberRow,
-    MemberState, ProofOnConnection, RevokeReason,
+    AccountRow, AccountState, AppFacts, AppScopes, DeviceRow, DeviceState, MemberRow, MemberState,
+    ProofOnConnection,
 };
 use crate::session::{
-    apply_refresh, DeviceProof, Grant, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
+    apply_refresh, Grant, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
 };
 use crate::store::{Change, RegistryRead};
-use crate::testkit::{first_entry, key_proof, keys_with, signing_key, Fixture, TestToken};
+use crate::team_rows::{TeamFact, TeamRowOf, WayRow};
+use crate::testkit::{filler_seal_key, first_entry, key_proof, keys_with, signing_key, Fixture};
 
 pub use crate::testkit::SeededEntropy;
 
@@ -70,37 +71,12 @@ pub fn client() -> ClientVersion {
 
 // ---- commands ----------------------------------------------------------------------------------------
 
-/// A refresh of `family` with the token whose hash is `presented`, asking for `new` as the next token.
-pub fn token_cmd(
-    fx: &Fixture,
-    family: FamilyId,
-    presented: TokenHash,
-    new: &TestToken,
-) -> RefreshCmd {
-    token_cmd_of(fx, fx.device, family, presented, new.hash, 1)
-}
-
-/// The same with every part named: the device, the new hash and the nonce byte.
-pub fn token_cmd_of(
-    fx: &Fixture,
-    device: DeviceId,
-    family: FamilyId,
-    presented: TokenHash,
-    new_hash: TokenHash,
-    nonce_byte: u8,
-) -> RefreshCmd {
+/// A refresh by this subject, as the leader logs it.
+fn cmd_of(fx: &Fixture, subject: RefreshSubject, gives: u8) -> RefreshCmd {
     RefreshCmd {
         account: fx.account,
-        subject: RefreshSubject::Device {
-            device,
-            proof: DeviceProof::Token {
-                family,
-                hash: presented,
-            },
-        },
-        new_hash: Some(new_hash),
-        new_family: None,
-        nonce: nonce(nonce_byte),
+        subject,
+        nonce: nonce(gives),
         client: client(),
         restores: RestoreEpoch::ZERO,
         sso: None,
@@ -108,43 +84,63 @@ pub fn token_cmd_of(
     }
 }
 
-/// A refresh by the device key: the proof, the next token and the family the leader drew.
-pub fn key_cmd(
+/// A question of `device` with this proof. It names the credential `last` and gets `gives`.
+pub fn proof_cmd(
     fx: &Fixture,
     device: DeviceId,
     proof: ProofOnConnection,
-    new: &TestToken,
-    new_family: FamilyId,
+    last: Option<u8>,
+    gives: u8,
 ) -> RefreshCmd {
-    RefreshCmd {
-        account: fx.account,
-        subject: RefreshSubject::Device {
-            device,
-            proof: DeviceProof::Key(proof),
-        },
-        new_hash: Some(new.hash),
-        new_family: Some(new_family),
-        nonce: nonce(2),
-        client: client(),
-        restores: RestoreEpoch::ZERO,
-        sso: None,
-        attestation: None,
-    }
+    let subject = RefreshSubject::Device {
+        device,
+        proof,
+        last: last.map(nonce),
+    };
+    cmd_of(fx, subject, gives)
+}
+
+/// A question of the fixture's device, signed with its key on a connection of its own.
+pub fn device_cmd(fx: &Fixture, key: &DocumentKey, last: Option<u8>, gives: u8) -> RefreshCmd {
+    let proof = device_proof(fx, fx.device, key, gives);
+    proof_cmd(fx, fx.device, proof, last, gives)
+}
+
+/// Asks like [`device_cmd`] at `unix`, commits the row, and returns what came of it.
+pub fn ask(
+    fx: &mut Fixture,
+    key: &DocumentKey,
+    last: Option<u8>,
+    gives: u8,
+    unix: u64,
+) -> Applied<RefreshOutcome> {
+    let cmd = device_cmd(fx, key, last, gives);
+    let applied = run(&fx.reg, fx, unix, &cmd);
+    commit(fx, &applied);
+    applied
+}
+
+/// A question of somebody with the key of a way back into his account.
+pub fn way_cmd(
+    fx: &Fixture,
+    member: MemberId,
+    way: Way,
+    key: &DocumentKey,
+    gives: u8,
+) -> RefreshCmd {
+    let proof = key_proof(
+        ProofPurpose::Recovery,
+        &fx.account,
+        member.as_bytes(),
+        gives,
+        key,
+    );
+    cmd_of(fx, RefreshSubject::Recovering { member, way, proof }, gives)
 }
 
 /// A refresh by an app principal's key.
 pub fn app_cmd(fx: &Fixture, member: MemberId, proof: ProofOnConnection) -> RefreshCmd {
-    RefreshCmd {
-        account: fx.account,
-        subject: RefreshSubject::App { member, proof },
-        new_hash: None,
-        new_family: None,
-        nonce: nonce(3),
-        client: client(),
-        restores: RestoreEpoch::ZERO,
-        sso: None,
-        attestation: None,
-    }
+    cmd_of(fx, RefreshSubject::App { member, proof }, 3)
 }
 
 /// Applies a command at `unix` seconds (the entry's index is 7), failing the test on an `Err`.
@@ -181,27 +177,17 @@ pub fn changes_nothing<R>(applied: &Applied<R>) -> bool {
     applied.changes.is_empty() && applied.events.is_empty() && applied.effects.is_empty()
 }
 
-/// A family row as the registry holds it.
-pub fn family_row(fx: &Fixture, id: FamilyId) -> FamilyRow {
-    match fx.reg.family(&id) {
+/// The row of a device as the registry holds it.
+pub fn device_row(fx: &Fixture, id: DeviceId) -> DeviceRow {
+    match fx.reg.device(&id) {
         Ok(Some(row)) => row,
-        other => panic!("no family {id:?}: {other:?}"),
+        other => panic!("no device {id:?}: {other:?}"),
     }
-}
-
-/// Rewrites the family's row with `edit`.
-pub fn edit_family(fx: &mut Fixture, id: FamilyId, edit: impl FnOnce(&mut FamilyRow)) {
-    let mut row = family_row(fx, id);
-    edit(&mut row);
-    fx.reg.seed(&[Change::PutFamily(row)]);
 }
 
 /// Rewrites the device's row with `edit`.
 pub fn edit_device(fx: &mut Fixture, id: DeviceId, edit: impl FnOnce(&mut DeviceRow)) {
-    let mut row = match fx.reg.device(&id) {
-        Ok(Some(row)) => row,
-        other => panic!("no device {id:?}: {other:?}"),
-    };
+    let mut row = device_row(fx, id);
     edit(&mut row);
     fx.reg.seed(&[Change::PutDevice(row)]);
 }
@@ -229,21 +215,38 @@ pub fn commit<R>(fx: &mut Fixture, applied: &Applied<R>) {
     }
 }
 
-/// A second token of the fixture's generator.
-pub fn next_token(fx: &mut Fixture) -> TestToken {
-    TestToken::new(&mut fx.rng)
-}
-
-/// A fresh family id.
-pub fn next_family(fx: &mut Fixture) -> FamilyId {
-    FamilyId::from_bytes(fx.rng.bytes::<16>())
-}
-
 // ---- keys, proofs, apps ------------------------------------------------------------------------------
 
 /// The signing key of a seed byte.
 pub fn key_of(seed: u8) -> DocumentKey {
     signing_key(seed)
+}
+
+/// A personal account whose device signs with the key of this seed.
+pub fn with_key(seed: u8) -> (Fixture, DocumentKey) {
+    let mut fx = Fixture::personal();
+    let key = key_of(seed);
+    let device = fx.device;
+    give_device_key(&mut fx, device, &key);
+    (fx, key)
+}
+
+/// Writes the way `way` of the set `number` of a member, whose key is `key`. The row of an older set goes.
+pub fn put_way(fx: &mut Fixture, member: MemberId, way: Way, number: Epoch, key: &DocumentKey) {
+    let row = TeamRowOf {
+        account: fx.account,
+        fact: TeamFact::Way(WayRow {
+            member,
+            way,
+            number,
+            keys: WayKeys {
+                sign: key.public().clone(),
+                seal: filler_seal_key(0x5e),
+            },
+            log_seq: ChainSeq::MIN,
+        }),
+    };
+    fx.reg.seed(&[Change::PutTeamRow(row)]);
 }
 
 /// Registers `key` as the device's `sig_pub`.
@@ -323,27 +326,22 @@ pub fn scopes(bytes: &[u8]) -> AppScopes {
     }
 }
 
-/// A second account of the same registry with its own owner, device and family; returns the ids.
-pub fn second_account(
-    fx: &mut Fixture,
-) -> (azlin_regbase::AccountId, DeviceId, FamilyId, TestToken) {
+/// A second account of the same registry with its own owner and device, whose key is `key`.
+pub fn second_account(fx: &mut Fixture, key: &DocumentKey) -> (azlin_regbase::AccountId, DeviceId) {
     let account = azlin_regbase::AccountId::from_bytes(fx.rng.bytes::<16>());
     let owner = MemberId::from_bytes(fx.rng.bytes::<16>());
     let device = DeviceId::from_bytes(fx.rng.bytes::<16>());
-    let family = FamilyId::from_bytes(fx.rng.bytes::<16>());
-    let token = TestToken::new(&mut fx.rng);
     let account_row = fx.account_row(account, azlin_regbase::AccountKind::Personal);
     let owner_row = fx.member_row(account, owner, AccountRole::Owner, MemberState::Active);
-    let device_row = fx.device_row(account, owner, device, DeviceState::Active);
-    let family_row = family::first(account, owner, device, family, token.hash, fx.today);
+    let mut device_row = fx.device_row(account, owner, device, DeviceState::Active);
+    device_row.keys = keys_with(key);
     fx.reg.seed(&[
         Change::PutAccount(account_row),
         Change::PutMember(owner_row),
         Change::PutDevice(device_row),
-        Change::PutFamily(family_row),
         Change::AddEntry(first_entry(account)),
     ]);
-    (account, device, family, token)
+    (account, device)
 }
 
 // ---- entropy doubles ---------------------------------------------------------------------------------
@@ -453,161 +451,90 @@ fn scenario(name: &'static str, fx: Fixture, cmd: RefreshCmd) -> Scenario {
     }
 }
 
-/// Rotates the fixture's family once with a fresh token (committed) and returns the old and the new
-/// token.
-fn rotated_once(fx: &mut Fixture) -> (TokenHash, TestToken) {
-    let first = fx.token.hash;
-    let second = next_token(fx);
-    let cmd = token_cmd(fx, fx.family, first, &second);
-    let applied = run(&fx.reg, fx, SCENARIO_NOW - 60, &cmd);
-    commit(fx, &applied);
-    (first, second)
-}
-
-/// Every path of `apply_refresh` as a scenario: grants and refusals of each kind, a lost answer, a
-/// reuse, the device key and the app principal.
+/// Every path of `apply_refresh` as a scenario: grants and refusals of each kind, a lost answer, a copied
+/// key, the ways back and the app principal.
 pub fn scenarios() -> Vec<Scenario> {
     let mut out = Vec::new();
-
-    // a refresh with the current token
-    let mut fx = Fixture::personal();
-    let new = next_token(&mut fx);
-    let cmd = token_cmd(&fx, fx.family, fx.token.hash, &new);
-    out.push(scenario("token_current", fx, cmd));
-
-    // a lost answer: the first refresh happened, its token never arrived
-    let mut fx = Fixture::personal();
-    let (first, _lost) = rotated_once(&mut fx);
-    let new = next_token(&mut fx);
-    let cmd = token_cmd(&fx, fx.family, first, &new);
-    out.push(scenario("token_lost_answer", fx, cmd));
-
-    // a reuse: the token two rotations back
-    let mut fx = Fixture::personal();
-    let (first, second) = rotated_once(&mut fx);
-    let third = next_token(&mut fx);
-    let cmd = token_cmd(&fx, fx.family, second.hash, &third);
-    let applied = run(&fx.reg, &fx, SCENARIO_NOW - 30, &cmd);
-    commit(&mut fx, &applied);
-    let new = next_token(&mut fx);
-    let cmd = token_cmd(&fx, fx.family, first, &new);
-    out.push(scenario("token_reuse", fx, cmd));
-
-    // a token the family does not know
-    let mut fx = Fixture::personal();
-    let stranger = next_token(&mut fx);
-    let new = next_token(&mut fx);
-    let cmd = token_cmd(&fx, fx.family, stranger.hash, &new);
-    out.push(scenario("token_unknown", fx, cmd));
-
-    // a device still in its hold
-    let mut fx = Fixture::personal();
-    let device = fx.device;
-    edit_device(&mut fx, device, |row| {
-        row.state = DeviceState::Pending;
-        row.hold_until = Some(stamp(SCENARIO_NOW + 3_600));
+    // the question of the fixture's device, after `edit` has changed the rows
+    let mut device = |name: &'static str, edit: fn(&mut Fixture)| {
+        let (mut fx, key) = with_key(0x31);
+        edit(&mut fx);
+        let cmd = device_cmd(&fx, &key, None, 1);
+        out.push(scenario(name, fx, cmd));
+    };
+    device("device_first", |_| {});
+    device("device_pending", |fx| {
+        let id = fx.device;
+        edit_device(fx, id, |row| {
+            row.state = DeviceState::Pending;
+            row.hold_until = Some(stamp(SCENARIO_NOW + 3_600));
+        });
     });
-    let new = next_token(&mut fx);
-    let cmd = token_cmd(&fx, fx.family, fx.token.hash, &new);
-    out.push(scenario("token_pending", fx, cmd));
-
-    // a banned account within its grace
-    let mut fx = Fixture::personal();
-    edit_account(&mut fx, |row| row.ban_until = Some(day(4)));
-    let new = next_token(&mut fx);
-    let cmd = token_cmd(&fx, fx.family, fx.token.hash, &new);
-    out.push(scenario("token_ban_grace", fx, cmd));
-
-    // a banned account whose grace is over
-    let mut fx = Fixture::personal();
-    edit_account(&mut fx, |row| row.ban_until = Some(day(2)));
-    let new = next_token(&mut fx);
-    let cmd = token_cmd(&fx, fx.family, fx.token.hash, &new);
-    out.push(scenario("token_ban_over", fx, cmd));
-
-    // a locked account
-    let mut fx = Fixture::personal();
-    edit_account(&mut fx, |row| row.state = AccountState::Locked);
-    let new = next_token(&mut fx);
-    let cmd = token_cmd(&fx, fx.family, fx.token.hash, &new);
-    out.push(scenario("token_locked", fx, cmd));
-
-    // a client below the account's minimum
-    let mut fx = Fixture::personal();
-    edit_account(&mut fx, |row| {
-        row.min_client = Some(ClientVersion::new(2, 0, 0))
+    device("device_revoked", |fx| {
+        let id = fx.device;
+        edit_device(fx, id, |row| row.state = DeviceState::Revoked);
     });
-    let new = next_token(&mut fx);
-    let cmd = token_cmd(&fx, fx.family, fx.token.hash, &new);
-    out.push(scenario("token_client_old", fx, cmd));
+    device("member_removed", |fx| {
+        let id = fx.owner;
+        edit_member(fx, id, |row| row.state = MemberState::Removed);
+    });
+    device("ban_grace", |fx| {
+        edit_account(fx, |row| row.ban_until = Some(day(4)))
+    });
+    device("ban_over", |fx| {
+        edit_account(fx, |row| row.ban_until = Some(day(2)))
+    });
+    device("locked", |fx| {
+        edit_account(fx, |row| row.state = AccountState::Locked)
+    });
+    device("client_old", |fx| {
+        edit_account(fx, |row| row.min_client = Some(ClientVersion::new(2, 0, 0)))
+    });
+    device("sso_missing", |fx| {
+        let id = fx.owner;
+        edit_member(fx, id, |row| row.role = AccountRole::Member);
+        edit_account(fx, |row| row.policy.core.sso_required = true);
+    });
 
     // an account that requires single sign-on, with a fresh attestation
-    let mut fx = Fixture::personal();
+    let (mut fx, key) = with_key(0x31);
     edit_account(&mut fx, |row| {
         row.policy.core.sso_required = true;
         row.policy.core.sso_max_age = Some(Span::hours(8));
     });
-    let new = next_token(&mut fx);
-    let mut cmd = token_cmd(&fx, fx.family, fx.token.hash, &new);
+    let mut cmd = device_cmd(&fx, &key, None, 1);
     cmd.sso = Some(crate::session::SsoFacts {
         provider: text("acme"),
         auth_time: stamp(SCENARIO_NOW - 3_600),
     });
-    out.push(scenario("token_sso_ok", fx, cmd));
+    out.push(scenario("sso_ok", fx, cmd));
 
-    // and without one
-    let mut fx = Fixture::personal();
-    edit_account(&mut fx, |row| row.policy.core.sso_required = true);
-    let new = next_token(&mut fx);
-    let cmd = token_cmd(&fx, fx.family, fx.token.hash, &new);
-    out.push(scenario("token_sso_missing", fx, cmd));
+    // the answer to the question before came, was lost, and went to another computer
+    for (name, last) in [
+        ("device_current", Some(2)),
+        ("device_lost_answer", Some(1)),
+        ("device_twice", None),
+    ] {
+        let (mut fx, key) = with_key(0x31);
+        ask(&mut fx, &key, None, 1, SCENARIO_NOW - 60);
+        ask(&mut fx, &key, Some(1), 2, SCENARIO_NOW - 30);
+        let cmd = device_cmd(&fx, &key, last, 3);
+        out.push(scenario(name, fx, cmd));
+    }
 
-    // a revoked family
-    let mut fx = Fixture::personal();
-    let family_id = fx.family;
-    edit_family(&mut fx, family_id, |row| {
-        *row = family::revoke(row, day(1), RevokeReason::Lockdown);
-    });
-    let new = next_token(&mut fx);
-    let cmd = token_cmd(&fx, fx.family, fx.token.hash, &new);
-    out.push(scenario("token_family_revoked", fx, cmd));
+    // a signature with another key
+    let (fx, _) = with_key(0x33);
+    let cmd = device_cmd(&fx, &key_of(0x34), None, 1);
+    out.push(scenario("device_bad_signature", fx, cmd));
 
-    // the device key, the family goes on
-    let mut fx = Fixture::personal();
-    let key = key_of(0x31);
-    let device = fx.device;
-    give_device_key(&mut fx, device, &key);
-    let proof = device_proof(&fx, device, &key, 0x51);
-    let new = next_token(&mut fx);
-    let drawn = next_family(&mut fx);
-    let cmd = key_cmd(&fx, device, proof, &new, drawn);
-    out.push(scenario("key_continue", fx, cmd));
-
-    // the device key after a reuse: a new family
-    let mut fx = Fixture::personal();
-    let key = key_of(0x32);
-    let device = fx.device;
-    give_device_key(&mut fx, device, &key);
-    let family_id = fx.family;
-    edit_family(&mut fx, family_id, |row| {
-        *row = family::revoke(row, day(1), RevokeReason::Reuse);
-    });
-    let proof = device_proof(&fx, device, &key, 0x52);
-    let new = next_token(&mut fx);
-    let drawn = next_family(&mut fx);
-    let cmd = key_cmd(&fx, device, proof, &new, drawn);
-    out.push(scenario("key_new_family", fx, cmd));
-
-    // a key proof made with another key
-    let mut fx = Fixture::personal();
-    let key = key_of(0x33);
-    let device = fx.device;
-    give_device_key(&mut fx, device, &key);
-    let proof = device_proof(&fx, device, &key_of(0x34), 0x53);
-    let new = next_token(&mut fx);
-    let drawn = next_family(&mut fx);
-    let cmd = key_cmd(&fx, device, proof, &new, drawn);
-    out.push(scenario("key_bad_signature", fx, cmd));
+    // somebody with the code from his paper, and with one that does not count
+    for (name, shown) in [("way_ok", 0x37), ("way_bad_signature", 0x38)] {
+        let mut fx = Fixture::personal();
+        let owner = fx.owner;
+        put_way(&mut fx, owner, Way::Code, Epoch::FIRST, &key_of(0x37));
+        let cmd = way_cmd(&fx, owner, Way::Code, &key_of(shown), 4);
+        out.push(scenario(name, fx, cmd));
+    }
 
     // an app principal
     let mut fx = Fixture::personal();

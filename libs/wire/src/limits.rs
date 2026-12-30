@@ -118,8 +118,9 @@ pub const RECORDS_MOST: u32 = READ_PAGE_MAX as u32;
 /// The bytes of such an answer: the page of `azlin_sync_node`, and what CBOR adds to 256 records.
 pub const RECORDS_BODY_MOST: u64 = READ_PAGE_BYTES.get() + 32 * KIB as u64;
 
-/// A key wrapped to somebody. In suite 3 a wrap with its signature has about 6 KB.
-pub const ENVELOPE_MOST: u32 = 8 * KIB;
+/// A key wrapped to somebody. In suite 3 a key of a space makes about 6.6 KB with its signature, and the address of a file request, which has a public key
+/// in it, about 8.3 KB. `azlin_keys` has the same number.
+pub const ENVELOPE_MOST: u32 = 10 * KIB;
 /// The wraps in one question or answer.
 pub const ENVELOPES_MOST: u32 = 1000;
 /// The signed bytes of one entry of the chain of a space (`azlin_spaces::PREIMAGE_MAX`), and of the team log (`azlin_teamlog::PREIMAGE_MAX`).
@@ -167,6 +168,8 @@ pub const LOGIN_MOST: u64 = 4 * KIB as u64;
 pub const LOGIN_PROOF: u64 = 32;
 pub const TITLE_MOST: u32 = links::TITLE_MAX_LEN as u32;
 pub const MESSAGE_MOST: u32 = links::MESSAGE_MAX_LEN as u32;
+/// The key of a link, sealed with the key of its space. Both keys have 32 bytes, and with a password there is a third one.
+pub const LINK_KEY_SEALED_MOST: u32 = KIB;
 /// The public key of a file request, sealed with the key of a link. The key alone has about 1.6 KB, the most of it for ML-KEM-1024.
 pub const REQUEST_KEY_SEALED_MOST: u32 = 4 * KIB;
 /// The changes in one `link_update`: each option once, and the people who are let in.

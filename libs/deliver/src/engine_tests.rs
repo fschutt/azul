@@ -8,7 +8,7 @@ use azlin_drop::{
     handover::{name_of_sealed, FILE_CHANGED},
     ErrNote, Seeded,
 };
-use azlin_regbase::SignerPublic;
+use azlin_regbase::{RequestId, SignerPublic};
 use azlin_requests::{Folder, Mail, PIECE_MOST};
 use serde_json::json;
 
@@ -234,6 +234,46 @@ fn no_mail_is_deleted_at_the_old_provider_before_enough_receipts() {
     assert_eq!((report.verified, report.deleted), (1, 1), "{report:?}");
     assert!(!h.stand.has(ADDRESS, &email));
     assert!(h.sealed_names().is_empty());
+}
+
+/// Another key for a request that this server knows can only come from somebody who wants to read the mails. Nothing is sealed to it, and
+/// also a mail that is stored already stays until a person has looked at it.
+#[test]
+fn an_uploader_never_takes_a_second_key_for_his_request() {
+    let mut h = harness_with(0, Backlog::Undecided, true, DAY);
+    h.pass();
+    h.clock.advance(1);
+    let stored = h.deliver(b"Subject: stored\r\n\r\nx\r\n");
+    h.pass();
+    h.azdrive();
+    assert_eq!(h.pass().verified, 1);
+
+    let right = h.storage.borrow().dropped.clone();
+    let mut wrong = right.clone();
+    wrong.key = Storage::new(9).dropped.key;
+    fs::write(&h.paths.drop_file, wrong.to_json()).unwrap();
+    h.clock.advance(DAY);
+    let new = h.deliver(b"Subject: new\r\n\r\nx\r\n");
+    for _ in 0..2 {
+        let report = h.pass();
+        assert_eq!(report.waiting.as_deref(), Some("request-key-changed"));
+        assert_eq!((report.sealed, report.deleted), (0, 0), "{report:?}");
+        assert!(h.stand.has(ADDRESS, &stored) && h.stand.has(ADDRESS, &new));
+        assert!(h.sealed_names().is_empty());
+        assert_eq!(h.status().waiting.as_deref(), Some("request-key-changed"));
+        h.restart();
+    }
+
+    fs::write(&h.paths.drop_file, right.to_json()).unwrap();
+    let report = h.pass();
+    assert_eq!((report.sealed, report.deleted), (1, 1), "with the right key it goes on: {report:?}");
+    assert!(h.stand.has(ADDRESS, &new) && !h.stand.has(ADDRESS, &stored));
+    // a new request has a key of its own
+    let mut another = right;
+    another.place.request = RequestId::from_bytes([77; 16]);
+    another.key = wrong.key;
+    fs::write(&h.paths.drop_file, another.to_json()).unwrap();
+    assert_eq!(h.pass().waiting, None);
 }
 
 /// A mail of more than 4 MiB lies in the storage in several pieces, and each of them has receipts of its own.

@@ -1,0 +1,283 @@
+{
+  "format": 3,
+  "site": { "name": "Payments", "hosts": ["pay.example"], "kind": "static" },
+  "headers": [
+    {
+      "match": "/fields/stripe/*",
+      "set": {
+        "Content-Security-Policy": "default-src 'none'; script-src 'self' https://js.stripe.com https://*.js.stripe.com; frame-src https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com; connect-src https://api.stripe.com; img-src https://*.stripe.com; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff"
+      }
+    },
+    {
+      "match": "/return/*",
+      "set": { "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'" }
+    }
+  ],
+  "server_functions": [
+    {
+      "name": "pay.offers",
+      "code": "files/server/pay.wasm::offers",
+      "who": ["anon"],
+      "input": { "say": "str(2000)", "client": "str(200)?" },
+      "output": { "status": "int", "answer": "str(60000)" },
+      "reach": ["https://ctl.pay.example", "https://books.pay.example"],
+      "env": {
+        "BASE_URL": "https://pay.example",
+        "BOOKS_TOKEN": "${secret:PAY_BOOKS_TOKEN}",
+        "BOOKS_URL": "https://books.pay.example",
+        "CASH_MAIL_TO": "",
+        "CLUSTER": "eu1",
+        "CTL_TOKEN": "${secret:PAY_CTL_TOKEN}",
+        "CTL_URL": "https://ctl.pay.example",
+        "ISSUER_KEY_NAMES": "",
+        "MAP_ROOT": "",
+        "PROVIDERS": "stripe:test,gocardless:test",
+        "PROVIDER_SETTINGS": "{}",
+        "SEAL_KEYS": "${secret:PAY_SEAL_KEYS}",
+        "WITHOUT_HYBRID": "{}"
+      },
+      "limits": { "rate": "60/min", "time": "20s", "memory": "256MB", "output": "64KB" }
+    },
+    {
+      "name": "pay.begin",
+      "code": "files/server/pay.wasm::begin",
+      "who": ["anon"],
+      "input": { "say": "str(8000)", "once": "str(100)?", "client": "str(200)?" },
+      "output": { "status": "int", "answer": "str(60000)" },
+      "reach": ["https://ctl.pay.example", "https://books.pay.example", "https://api.stripe.com", "https://api-sandbox.gocardless.com"],
+      "env": {
+        "BASE_URL": "https://pay.example",
+        "BOOKS_TOKEN": "${secret:PAY_BOOKS_TOKEN}",
+        "BOOKS_URL": "https://books.pay.example",
+        "CASH_KEY": "${secret:PAY_CASH_KEY}",
+        "CASH_MAIL_TO": "",
+        "CLUSTER": "eu1",
+        "CTL_TOKEN": "${secret:PAY_CTL_TOKEN}",
+        "CTL_URL": "https://ctl.pay.example",
+        "ISSUER_KEY_NAMES": "",
+        "MAP_ROOT": "",
+        "PROVIDERS": "stripe:test,gocardless:test",
+        "PROVIDER_KEYS": "${secret:PAY_ORDER_KEYS}",
+        "PROVIDER_SETTINGS": "{}",
+        "SEAL_KEYS": "${secret:PAY_SEAL_KEYS}",
+        "WITHOUT_HYBRID": "{}"
+      },
+      "limits": { "rate": "10/min", "time": "40s", "memory": "256MB", "output": "64KB" }
+    },
+    {
+      "name": "pay.order",
+      "code": "files/server/pay.wasm::order",
+      "who": ["anon"],
+      "input": { "order": "str(80)", "client": "str(200)?" },
+      "output": { "status": "int", "answer": "str(60000)" },
+      "reach": ["https://ctl.pay.example", "https://books.pay.example"],
+      "env": {
+        "BASE_URL": "https://pay.example",
+        "BOOKS_TOKEN": "${secret:PAY_BOOKS_TOKEN}",
+        "BOOKS_URL": "https://books.pay.example",
+        "CASH_KEY": "${secret:PAY_CASH_KEY}",
+        "CASH_MAIL_TO": "",
+        "CLUSTER": "eu1",
+        "CTL_TOKEN": "${secret:PAY_CTL_TOKEN}",
+        "CTL_URL": "https://ctl.pay.example",
+        "MAP_ROOT": "",
+        "SEAL_KEYS": "${secret:PAY_SEAL_KEYS}",
+        "WITHOUT_HYBRID": "{}"
+      },
+      "limits": { "rate": "60/min", "time": "20s", "memory": "256MB", "output": "64KB" }
+    },
+    {
+      "name": "pay.change",
+      "code": "files/server/pay.wasm::change",
+      "who": ["anon"],
+      "input": { "order": "str(80)", "act": "enum(surface,abandon,cancel,action)", "say": "str(8000)?", "client": "str(200)?" },
+      "output": { "status": "int", "answer": "str(60000)" },
+      "reach": ["https://ctl.pay.example", "https://books.pay.example", "https://api.stripe.com", "https://api-sandbox.gocardless.com"],
+      "env": {
+        "BASE_URL": "https://pay.example",
+        "BOOKS_TOKEN": "${secret:PAY_BOOKS_TOKEN}",
+        "BOOKS_URL": "https://books.pay.example",
+        "CASH_KEY": "${secret:PAY_CASH_KEY}",
+        "CASH_MAIL_TO": "",
+        "CLUSTER": "eu1",
+        "CTL_TOKEN": "${secret:PAY_CTL_TOKEN}",
+        "CTL_URL": "https://ctl.pay.example",
+        "ISSUER_KEY_NAMES": "",
+        "MAP_ROOT": "",
+        "PROVIDERS": "stripe:test,gocardless:test",
+        "PROVIDER_KEYS": "${secret:PAY_ORDER_KEYS}",
+        "PROVIDER_SETTINGS": "{}",
+        "SEAL_KEYS": "${secret:PAY_SEAL_KEYS}",
+        "WITHOUT_HYBRID": "{}"
+      },
+      "limits": { "rate": "10/min", "time": "40s", "memory": "256MB", "output": "64KB" }
+    },
+    {
+      "name": "pay.tokens",
+      "code": "files/server/pay.wasm::tokens",
+      "who": ["anon"],
+      "input": { "say": "str(60000)?", "client": "str(200)?" },
+      "output": { "status": "int", "answer": "str(60000)" },
+      "reach": ["https://ctl.pay.example", "https://books.pay.example"],
+      "env": {
+        "BASE_URL": "https://pay.example",
+        "BOOKS_TOKEN": "${secret:PAY_BOOKS_TOKEN}",
+        "BOOKS_URL": "https://books.pay.example",
+        "CLUSTER": "eu1",
+        "CTL_TOKEN": "${secret:PAY_CTL_TOKEN}",
+        "CTL_URL": "https://ctl.pay.example",
+        "ISSUER_KEYS": "${secret:PAY_ISSUER_KEYS}",
+        "MAP_ROOT": "",
+        "SEAL_KEYS": "${secret:PAY_SEAL_KEYS}",
+        "WITHOUT_HYBRID": "{}"
+      },
+      "limits": { "rate": "30/min", "time": "20s", "memory": "256MB", "input": "64KB", "output": "64KB" }
+    },
+    {
+      "name": "pay.redeem",
+      "code": "files/server/pay.wasm::redeem",
+      "who": ["anon"],
+      "input": { "gives": "enum(token,voucher)", "say": "str(8000)" },
+      "output": { "status": "int", "answer": "str(60000)", "paper": "str(4000)?" },
+      "reach": ["https://ctl.pay.example", "https://books.pay.example"],
+      "env": {
+        "BASE_URL": "https://pay.example",
+        "BOOKS_TOKEN": "${secret:PAY_BOOKS_TOKEN}",
+        "BOOKS_URL": "https://books.pay.example",
+        "CLUSTER": "eu1",
+        "CTL_TOKEN": "${secret:PAY_CTL_TOKEN}",
+        "CTL_URL": "https://ctl.pay.example",
+        "MAP_ROOT": "",
+        "OWED_KEY": "${secret:PAY_OWED_KEY}",
+        "REGIONS": "1",
+        "SEAL_KEYS": "${secret:PAY_SEAL_KEYS}",
+        "WITHOUT_HYBRID": "{}"
+      },
+      "limits": { "rate": "10/min", "time": "20s", "memory": "256MB", "output": "64KB" }
+    },
+    {
+      "name": "pay.account",
+      "code": "files/server/pay.wasm::account",
+      "who": ["anon"],
+      "input": { "account": "str(64)" },
+      "output": { "status": "int", "answer": "str(60000)", "paper": "str(4000)?" },
+      "reach": ["https://ctl.pay.example", "https://books.pay.example"],
+      "env": {
+        "BASE_URL": "https://pay.example",
+        "BOOKS_TOKEN": "${secret:PAY_BOOKS_TOKEN}",
+        "BOOKS_URL": "https://books.pay.example",
+        "CLUSTER": "eu1",
+        "CTL_TOKEN": "${secret:PAY_CTL_TOKEN}",
+        "CTL_URL": "https://ctl.pay.example",
+        "MAP_ROOT": "",
+        "OWED_KEY": "${secret:PAY_OWED_KEY}",
+        "REGIONS": "1",
+        "SEAL_KEYS": "${secret:PAY_SEAL_KEYS}",
+        "WITHOUT_HYBRID": "{}"
+      },
+      "limits": { "rate": "30/min", "time": "20s", "memory": "256MB", "output": "64KB" }
+    },
+    {
+      "name": "pay.credits",
+      "code": "files/server/pay.wasm::credits",
+      "who": ["anon"],
+      "input": {
+        "act": "enum(get,post)",
+        "way": "str(400)",
+        "say": "str(12000)?",
+        "device": "str(200)?",
+        "time": "str(40)?",
+        "signed": "str(12000)?",
+        "client": "str(200)?"
+      },
+      "output": { "status": "int", "answer": "str(60000)" },
+      "reach": ["https://ctl.pay.example", "https://books.pay.example", "https://api.stripe.com", "https://api-sandbox.gocardless.com"],
+      "env": {
+        "BASE_URL": "https://pay.example",
+        "BOOKS_TOKEN": "${secret:PAY_BOOKS_TOKEN}",
+        "BOOKS_URL": "https://books.pay.example",
+        "CASH_KEY": "${secret:PAY_CASH_KEY}",
+        "CASH_MAIL_TO": "",
+        "CLUSTER": "eu1",
+        "CREDITS": "",
+        "CREDITS_TICKET_KEY": "${secret:PAY_CREDITS_TICKET_KEY}",
+        "CTL_TOKEN": "${secret:PAY_CTL_TOKEN}",
+        "CTL_URL": "https://ctl.pay.example",
+        "MAP_ROOT": "",
+        "PROVIDERS": "stripe:test,gocardless:test",
+        "PROVIDER_KEYS": "${secret:PAY_ORDER_KEYS}",
+        "PROVIDER_SETTINGS": "{}",
+        "SEAL_KEYS": "${secret:PAY_SEAL_KEYS}",
+        "WITHOUT_HYBRID": "{}"
+      },
+      "limits": { "rate": "120/min", "time": "40s", "memory": "256MB", "input": "32KB", "output": "64KB" }
+    },
+    {
+      "name": "pay.heard.stripe",
+      "code": "files/server/pay.wasm::heard_stripe",
+      "hook": ["Stripe-Signature"],
+      "reach": ["https://inbox.pay.example"],
+      "env": { "INBOX_TOKEN": "${secret:PAY_INBOX_TOKEN}", "INBOX_URL": "https://inbox.pay.example", "WITHOUT_HYBRID": "{}" },
+      "limits": { "rate": "600/min", "time": "10s", "memory": "64MB", "input": "256KB" }
+    },
+    {
+      "name": "pay.heard.gocardless",
+      "code": "files/server/pay.wasm::heard_gocardless",
+      "hook": ["Webhook-Signature"],
+      "reach": ["https://inbox.pay.example"],
+      "env": { "INBOX_TOKEN": "${secret:PAY_INBOX_TOKEN}", "INBOX_URL": "https://inbox.pay.example", "WITHOUT_HYBRID": "{}" },
+      "limits": { "rate": "600/min", "time": "10s", "memory": "64MB", "input": "256KB" }
+    },
+    {
+      "name": "pay.heard.operator",
+      "code": "files/server/pay.wasm::heard_operator",
+      "hook": ["X-Provider-Signature"],
+      "reach": ["https://inbox.pay.example"],
+      "env": { "INBOX_TOKEN": "${secret:PAY_INBOX_TOKEN}", "INBOX_URL": "https://inbox.pay.example", "WITHOUT_HYBRID": "{}" },
+      "limits": { "rate": "600/min", "time": "10s", "memory": "64MB", "input": "256KB" }
+    },
+    {
+      "name": "pay.settle",
+      "code": "files/server/pay.wasm::settle",
+      "who": ["anon"],
+      "input": { "ask": "str(8000)", "seal": "str(120)" },
+      "output": { "answer": "str(60000)" },
+      "reach": ["https://ctl.pay.example", "https://books.pay.example", "https://inbox.pay.example", "https://api.stripe.com", "https://api-sandbox.gocardless.com"],
+      "env": {
+        "BASE_URL": "https://pay.example",
+        "BOOKS_TOKEN": "${secret:PAY_BOOKS_TOKEN}",
+        "BOOKS_URL": "https://books.pay.example",
+        "CASH_SECRET": "${secret:PAY_CASH_SECRET}",
+        "CLUSTER": "eu1",
+        "CREDITS": "",
+        "CREDITS_TICKET_KEY": "${secret:PAY_CREDITS_TICKET_KEY}",
+        "CTL_TOKEN": "${secret:PAY_CTL_TOKEN}",
+        "CTL_URL": "https://ctl.pay.example",
+        "INBOX_TOKEN": "${secret:PAY_INBOX_TOKEN}",
+        "INBOX_URL": "https://inbox.pay.example",
+        "MAP_ROOT": "",
+        "OWED_KEY": "${secret:PAY_OWED_KEY}",
+        "PROVIDERS": "stripe:test,gocardless:test",
+        "PROVIDER_KEYS": "${secret:PAY_READ_KEYS}",
+        "PROVIDER_SETTINGS": "{}",
+        "REGIONS": "1",
+        "SEAL_KEYS": "${secret:PAY_SEAL_KEYS}",
+        "SETTLE_KEY": "${secret:PAY_SETTLE_KEY}",
+        "WITHOUT_HYBRID": "{}"
+      },
+      "limits": { "rate": "60/min", "time": "60s", "memory": "512MB", "output": "64KB" }
+    },
+    {
+      "name": "pay.sign",
+      "code": "files/server/pay.wasm::sign",
+      "who": ["anon"],
+      "input": { "ask": "str(40000)" },
+      "output": { "answer": "str(65536)" },
+      "env": { "INVITE_KEY": "${secret:PAY_INVITE_KEY}", "OWED_KEY": "${secret:PAY_OWED_KEY}", "PAYMENTS_KEY": "${secret:PAY_PAYMENTS_KEY}" },
+      "limits": { "rate": "60/min", "time": "10s", "memory": "64MB", "input": "64KB", "output": "128KB" }
+    }
+  ]
+}

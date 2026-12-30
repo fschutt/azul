@@ -168,6 +168,7 @@ mod tests {
     mod kit;
     mod signed;
 
+    mod account_tests;
     mod apply_tests;
     mod hash_tests;
     mod ops_tests;

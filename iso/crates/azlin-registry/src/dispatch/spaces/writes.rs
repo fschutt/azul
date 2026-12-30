@@ -1,15 +1,11 @@
-//! What follows from a change of a member list: the rows that say how the space is now, the keys that somebody gets no more, and what the devices
-//! hear. The same follows when an order that waited begins to count.
+//! What follows from a change of a member list: the rows that say how the space is now, and the keys that somebody gets no more. The same follows when
+//! an order that waited begins to count.
 
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
-use azlin_spaces::{
-    Grantee, Judged, SpaceDelta, SpaceEffects, SpaceNotice, SpaceState, StopServing,
-};
+use azlin_spaces::{Judged, SpaceDelta, SpaceEffects, SpaceState, StopServing};
 
 use super::lists;
-use crate::apply::ApplyCtx;
 use crate::error::{ApplyError, Invariant, StoreError};
-use crate::events::{Audience, DerivedEvent, EventKind, EventSubject};
 use crate::space_rows::{
     each_space_row, Droppable, Further, KeyFor, SpaceFact, SpacePart, SpaceRowKey, SpaceRowOf, Took,
 };
@@ -86,45 +82,4 @@ fn keys_that_go(
         Ok(Further::Yes)
     })?;
     Ok(changes)
-}
-
-/// What the devices hear.
-pub(super) fn events(
-    ctx: &ApplyCtx,
-    account: AccountId,
-    space: SpaceId,
-    effects: &SpaceEffects,
-) -> Vec<DerivedEvent> {
-    let event = |kind, subject, audience| DerivedEvent {
-        kind,
-        account,
-        subject,
-        audience,
-        index: ctx.index,
-    };
-    // Whoever may not read the space is left out by the server that he listens to.
-    let readers = Audience::AllDevicesOfAccount;
-    let notices = effects.notices.iter().map(|notice| match *notice {
-        SpaceNotice::LogAppended { space, op: _ } => {
-            event(EventKind::LogAppended, EventSubject::Space(space), readers)
-        }
-        SpaceNotice::KeyEpoch { space, epoch } => event(
-            EventKind::KeyEpoch,
-            EventSubject::SpaceKey { space, epoch },
-            readers,
-        ),
-    });
-    // Whoever is out is no reader any more, and his devices have to hear that they are to forget the space.
-    let out = effects
-        .stop_serving
-        .iter()
-        .filter_map(|stop| match stop.to {
-            Grantee::Member(member) => Some(event(
-                EventKind::Revoked,
-                EventSubject::Space(space),
-                Audience::MemberDevices(member),
-            )),
-            Grantee::External { .. } | Grantee::Group(_) | Grantee::Capability(_) => None,
-        });
-    notices.chain(out).collect()
 }
