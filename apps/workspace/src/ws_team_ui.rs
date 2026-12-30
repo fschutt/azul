@@ -64,6 +64,7 @@ pub(crate) fn card_of(ws: &Ws, app: &RefAny) -> Dom {
     if let Some(words) = &ws.team.problem {
         rows.push(plain(&say(words)).with_id("workspace-team-problem"));
     }
+    rows.extend(owners_who_go(ws, app));
     if ws.actor_role().is_some_and(|role| role.allows(Action::ManagePeople)) {
         rows.extend(tried(ws, app));
         rows.extend(arrivals(ws, app));
@@ -88,6 +89,27 @@ fn row(id: &str, level: Level, words: String, buttons: Vec<Dom>) -> Dom {
     let mut cells = vec![dot(level), pieces::block("flex-grow: 1; font-size: 13px; min-width: 180px;", pieces::text(words))];
     cells.extend(buttons);
     pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap;", cells).with_id(id)
+}
+
+/// The owners whom another owner wants out: from when on it can be done, and the way to say no.
+fn owners_who_go(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let (me, now) = (ws.actor(), ws.clock());
+    let may = ws.actor_role().is_some_and(|role| role.allows(Action::ManageOwners));
+    let asked = ws.workspace.people.iter().filter_map(|person| Some((person, person.leaves_at?)));
+    let one = |(at, (person, from)): (usize, (&Person, u64))| {
+        let hours = crate::ws_groups::hours_until(from, now);
+        let key = match (person.id == me, hours) {
+            (true, 0) => "azworkspace-owner-you-go",
+            (true, _) => "azworkspace-owner-you-go-in",
+            (false, 0) => "azworkspace-owner-goes",
+            (false, _) => "azworkspace-owner-goes-in",
+        };
+        let words = t_args(key, &[("name", Arg::from(person_name(ws, &person.id))), ("hours", Arg::from(hours))]);
+        let label = if person.id == me { "azworkspace-owner-i-stay" } else { "azworkspace-owner-stay" };
+        let stay = || button(app, label, &format!("workspace-owner-stay-{at}"), Act::People(crate::ws_groups::PeopleAct::LetStay(person.id.clone())));
+        row(&format!("workspace-owner-goes-{at}"), Level::Warn, words, may.then(stay).into_iter().collect())
+    };
+    asked.enumerate().map(one).collect()
 }
 
 /// Who came with an invitation and is not let in without a press ([`crate::ws_team_work::Vouched`]).

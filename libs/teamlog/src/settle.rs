@@ -11,6 +11,8 @@
 //! - several orders count in the order of these times, and of two with the same time the older entry is first,
 //! - each of them is judged against the state of its moment: an order that is not allowed any more ends.
 
+use std::borrow::Cow;
+
 use azlin_seams::{ChainSeq, Stamp};
 
 use crate::admit::still_allowed;
@@ -24,6 +26,17 @@ use crate::waiting::{WaitEnd, Waiting};
 /// Whether an order waits in this state whose time has come.
 pub(crate) fn is_due(state: &TeamState, now: Stamp) -> bool {
     next_due(state, now).is_some()
+}
+
+/// The state in which every order counts whose wait is over at `now`. A copy is made only when there is one.
+pub(crate) fn settled_to(state: &TeamState, now: Stamp) -> Cow<'_, TeamState> {
+    if is_due(state, now) {
+        let mut settled = state.clone();
+        settle(&mut settled, now);
+        Cow::Owned(settled)
+    } else {
+        Cow::Borrowed(state)
+    }
 }
 
 fn next_due(state: &TeamState, now: Stamp) -> Option<ChainSeq> {

@@ -1331,6 +1331,9 @@ fn writes(f: StateFile) -> Writes {
         StateFile::PgEngine | StateFile::PgMaps => {
             Writes::InTest("k1_2_the_pg_engine_writes_only_registry_files_in_the_state_home")
         }
+        StateFile::GroupKeyPins | StateFile::GroupIdentity | StateFile::VoterBoxKeys => {
+            Writes::InTest("k1_2_the_group_keys_write_only_registry_files_in_the_state_home")
+        }
         StateFile::ReleaseFloor => Writes::Here(|home| {
             let path = home.file(StateFile::ReleaseFloor);
             let mut floor = crate::s3d::release_floor::Floor::load(&path);

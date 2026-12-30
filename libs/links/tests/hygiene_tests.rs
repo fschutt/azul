@@ -28,8 +28,8 @@ use azlin_links::MUTANT_GUARDS;
 use common::{plan_text, root};
 
 /// The files of lane S16c1.
-const C1_FILES: [&str; 11] = [
-    "lib", "audience", "bounds", "changed", "id", "kind", "options", "record", "strength", "update",
+const C1_FILES: [&str; 12] = [
+    "lib", "audience", "bounds", "changed", "id", "kind", "makers", "options", "record", "strength", "update",
     "validate",
 ];
 

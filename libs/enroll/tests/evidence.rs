@@ -3,21 +3,20 @@
 //!
 //! The SSO attestation is "necessary, never sufficient"; its subject is checked against the person
 //! (the Bitwarden flaw of 2026, CVE-2026-60104); device evidence counts only as an MDM certificate;
-//! the contacts' shares need two of the three; the passkey wrap needs the policy and user
-//! verification.
+//! the contacts' shares need two of the three; a passkey is no way back into an account.
 
 mod common;
 
 use azlin_enroll::{
     release, Confirmer, ContactSlot, Contribution, DeviceEvidenceKind, Evidence, EvidenceKind,
     EvidenceRefusal, OpenRefusal, Path, Reason, Release, StampCheck, CONTACT_SHARES_NEEDED,
-    CONTACT_SHARES_TOTAL, MAX_EVIDENCE, PATHS, SSO_FRESH,
+    CONTACT_SHARES_TOTAL, MAX_EVIDENCE, SSO_FRESH,
 };
 use azlin_policy::{AccountKind, DeviceApproval, Field, Policy};
 use azlin_seams::Span;
 use common::{
     add_evidence, all_checks_pass, at, contribute, device, device_evidence, hold_secs, member,
-    passkey, proof, share, slot, Scene, AGENT, HOUR, MINUTE, PERSON,
+    passkey, proof, share, slot, Scene, AGENT, HOUR, MINUTE, OPEN_PATHS, PERSON,
 };
 
 /// The answer after the hold.
@@ -152,7 +151,6 @@ fn mdm_certificate_is_device_evidence_tpm_attestation_is_not() {
         Path::QuorumEnrollment,
         Path::RecoveryCode,
         Path::ContactShares,
-        Path::PasskeyWrap,
         Path::EscrowRecovery,
     ] {
         let mut scene = Scene::full();
@@ -242,93 +240,60 @@ fn contact_shares_need_two_of_three() {
     assert!(after_the_hold(&request).is_granted());
 }
 
+/// A passkey that is synced to a phone opens with the phone's PIN. Whoever has both would be in Anna's account, so no
+/// kind of account has this way, and no rule opens it.
 #[test]
-fn passkey_path_refused_when_policy_passkey_recovery_is_off() {
-    let mut scene = Scene::business();
-    assert!(
-        !scene.policy.passkey_recovery,
-        "off by default for a business"
-    );
-    assert_eq!(
-        scene.try_open(Path::PasskeyWrap, at(0)).unwrap_err(),
-        OpenRefusal::PolicyForbids {
-            field: Field::PasskeyRecovery
+fn a_passkey_is_no_way_back_into_any_account() {
+    for kind in AccountKind::ALL {
+        for mut scene in [Scene::personal(), Scene::family(), Scene::business()] {
+            scene.policy = Policy::defaults(*kind);
+            assert_eq!(
+                scene.try_open(Path::PasskeyWrap, at(0)).unwrap_err(),
+                OpenRefusal::NoWayBack,
+                "{kind}"
+            );
+            // Nothing was counted against the person's limits by the refusal.
+            assert_eq!(scene.limits.opened_today(member(PERSON), at(0)), 0);
         }
-    );
-    // Nothing was counted against the person's limits by the refusal.
-    assert_eq!(scene.limits.opened_today(member(PERSON), at(0)), 0);
-    // A business admin may switch it on (5.5): then it opens.
-    scene.policy.passkey_recovery = true;
-    let (mut request, _) = scene
-        .try_open(Path::PasskeyWrap, at(0))
-        .expect("switched on");
-    // And an assertion without user verification is no evidence.
-    assert_eq!(
-        add_evidence(&mut request, passkey(false), at(0)).unwrap_err(),
-        EvidenceRefusal::UserVerificationMissing
-    );
-    assert_eq!(
-        missing(after_the_hold(&request)),
-        Some(EvidenceKind::PasskeyAssertion)
-    );
-    add_evidence(&mut request, passkey(true), at(0)).unwrap();
-    assert!(after_the_hold(&request).is_granted());
-}
-
-#[test]
-fn passkey_path_open_for_personal_and_family_by_default() {
-    for kind in [AccountKind::Personal, AccountKind::Family] {
-        let mut scene = Scene::personal();
-        scene.policy = Policy::defaults(kind);
-        let (mut request, _) = scene
-            .try_open(Path::PasskeyWrap, at(0))
-            .unwrap_or_else(|e| panic!("{kind:?}: {e}"));
-        scene.complete(&mut request, at(0));
-        // A new phone signed in to the same Apple or Google account recovers after the 48 h hold.
-        assert!(!release(&request, at(48 * HOUR - 1), StampCheck::Agreed).is_granted());
-        assert!(release(&request, at(48 * HOUR), StampCheck::Agreed).is_granted());
     }
-    for kind in [AccountKind::Team, AccountKind::Business] {
-        let mut scene = Scene::business();
-        scene.policy = Policy::defaults(kind);
-        assert_eq!(
-            scene.try_open(Path::PasskeyWrap, at(0)).unwrap_err(),
-            OpenRefusal::PolicyForbids {
-                field: Field::PasskeyRecovery
-            },
-            "{kind:?}"
-        );
+    // And a passkey is no evidence on the ways that there are.
+    for path in OPEN_PATHS {
+        for user_verified in [true, false] {
+            let mut request = Scene::full().open(path, at(0));
+            assert_eq!(
+                add_evidence(&mut request, passkey(user_verified), at(0)).unwrap_err(),
+                EvidenceRefusal::NotForThisPath {
+                    path,
+                    kind: EvidenceKind::PasskeyAssertion
+                }
+            );
+        }
     }
-    assert!(Scene::family().try_open(Path::PasskeyWrap, at(0)).is_ok());
 }
 
 #[test]
 fn quorum_enrollment_refused_when_device_approval_is_self_only() {
-    for kind in [AccountKind::Personal, AccountKind::Family] {
+    for kind in AccountKind::ALL {
+        // By default a second person may let a device in, so that the owner of a family can help the other one.
         let mut scene = Scene::business();
-        scene.policy = Policy::defaults(kind);
-        assert_eq!(scene.policy.device_approval, DeviceApproval::SelfOnly);
+        scene.policy = Policy::defaults(*kind);
+        assert_eq!(scene.policy.device_approval, DeviceApproval::SelfOrQuorum);
+        assert!(
+            scene.try_open(Path::QuorumEnrollment, at(0)).is_ok(),
+            "{kind}"
+        );
+        // A policy that an admin set to "self" closes the path.
+        let mut scene = Scene::business();
+        scene.policy = Policy::defaults(*kind);
+        scene.policy.device_approval = DeviceApproval::SelfOnly;
         assert_eq!(
             scene.try_open(Path::QuorumEnrollment, at(0)).unwrap_err(),
             OpenRefusal::PolicyForbids {
                 field: Field::DeviceApproval
             },
-            "{kind:?}"
+            "{kind}"
         );
     }
-    for kind in [AccountKind::Team, AccountKind::Business] {
-        let mut scene = Scene::business();
-        scene.policy = Policy::defaults(kind);
-        assert_eq!(scene.policy.device_approval, DeviceApproval::SelfOrQuorum);
-        assert!(
-            scene.try_open(Path::QuorumEnrollment, at(0)).is_ok(),
-            "{kind:?}"
-        );
-    }
-    // A policy that an admin set to "self" closes the path again.
-    let mut scene = Scene::business();
-    scene.policy.device_approval = DeviceApproval::SelfOnly;
-    assert!(scene.try_open(Path::QuorumEnrollment, at(0)).is_err());
 }
 
 #[test]
@@ -342,7 +307,6 @@ fn max_devices_per_member_refuses_the_extra_device() {
         Path::QuorumEnrollment,
         Path::RecoveryCode,
         Path::ContactShares,
-        Path::PasskeyWrap,
         Path::EscrowRecovery,
     ] {
         scene.limits = azlin_enroll::OpenLimits::standard();
@@ -394,7 +358,8 @@ fn a_piece_of_evidence_the_path_does_not_ask_for_is_refused() {
             device_evidence(DeviceEvidenceKind::MdmCertificate),
         ),
     ];
-    for (path, rule) in PATHS {
+    for path in OPEN_PATHS {
+        let rule = path.rule();
         for (kind, piece) in samples {
             let mut scene = Scene::full();
             let mut request = scene.open(path, at(0));
@@ -492,7 +457,7 @@ fn evidence_made_for_another_device_is_refused() {
     // names one, section 5.11): a proof made for one request cannot be moved into another request
     // of the same person by a mix-up of the glue.
     let other = device(common::NEW_DEVICE + 1);
-    let cases: [(Path, Evidence); 5] = [
+    let cases: [(Path, Evidence); 4] = [
         (
             Path::EscrowRecovery,
             Evidence::Sso {
@@ -510,13 +475,6 @@ fn evidence_made_for_another_device_is_refused() {
             Evidence::ContactShare {
                 slot: slot(1),
                 device: other,
-            },
-        ),
-        (
-            Path::PasskeyWrap,
-            Evidence::PasskeyAssertion {
-                device: other,
-                user_verified: true,
             },
         ),
         (
@@ -545,7 +503,6 @@ fn evidence_made_for_another_device_is_refused() {
         (Path::EscrowRecovery, sso(PERSON, 0)),
         (Path::RecoveryCode, proof()),
         (Path::ContactShares, share(1)),
-        (Path::PasskeyWrap, passkey(true)),
         (
             Path::RecoveryCode,
             device_evidence(DeviceEvidenceKind::MdmCertificate),

@@ -58,6 +58,10 @@ fn main() {
         // order.
         #[cfg(target_os = "linux")]
         Some(roles::POWEROFF) => azinit::init::power::request_poweroff(),
+        #[cfg(target_os = "linux")]
+        Some(roles::SETUP) => azinit::init::installer::orders::main(),
+        #[cfg(target_os = "linux")]
+        Some(roles::SETUP_DOOR) => azinit::init::installer::door::main(),
         Some("version") | Some("--version") | Some("-V") => {
             println!("azinit {}", azlin_proto::version());
             0

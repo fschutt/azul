@@ -271,5 +271,8 @@ fn outcome_of(answer: &RaftResponse) -> OutcomeHash {
 }
 
 #[cfg(test)]
+#[path = "trial_team_test.rs"]
+mod team_tests;
+#[cfg(test)]
 #[path = "trial_test.rs"]
 mod tests;

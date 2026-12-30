@@ -466,6 +466,7 @@ dependencies = [
  "azlin-chain",
  "azlin-content",
  "azlin-creds",
+ "azlin-guest-proof",
  "azlin-keys",
  "azlin-known",
  "azlin-linkpass",
@@ -474,6 +475,8 @@ dependencies = [
  "azlin-metabatch",
  "azlin-metasafety",
  "azlin-node-setup",
+ "azlin-orders",
+ "azlin-priceview",
  "azlin-proto",
  "azlin-regbase",
  "azlin-registry",
@@ -650,6 +653,7 @@ dependencies = [
 name = "azlin-cluster-map"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azlin-crypto",
  "base64 0.22.1",
  "serde",
@@ -780,8 +784,11 @@ version = "0.1.0"
 dependencies = [
  "azlin-keys",
  "azlin-proto",
- "serde",
- "serde_json",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-sync-node",
+ "azlin-teamlog",
+ "azlin-timeguard",
  "thiserror 2.0.21",
 ]
 
@@ -801,6 +808,23 @@ dependencies = [
  "azlin-run-program",
  "rustix",
  "unicode-normalization",
+]
+
+[[package]]
+name = "azlin-guest-proof"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-merkle",
+ "azlin-policy",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-spaces",
+ "azlin-teamlog",
+ "azlin-wire",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1311,11 +1335,13 @@ dependencies = [
  "azlin-contract",
  "azlin-credits",
  "azlin-crypto",
+ "azlin-entitle",
  "azlin-pay",
  "azlin-pay-methods",
  "azlin-pay-sandbox",
  "azlin-priceview",
  "azlin-proto",
+ "azlin-regbase",
  "azlin-storage",
  "azlin-tax",
  "base64 0.22.1",

@@ -116,12 +116,21 @@ pub fn device_evidence(kind: DeviceEvidenceKind) -> Evidence {
     Evidence::Device { device: nd(), kind }
 }
 
-/// Every path that waits a hold, in the order of the table.
-pub const HOLD_PATHS: [Path; 6] = [
+/// Every path that leads into an account, in the order of the table: all but the passkey, which opens for nobody.
+pub const OPEN_PATHS: [Path; 6] = [
+    Path::OwnDevice,
     Path::QuorumEnrollment,
     Path::RecoveryCode,
     Path::ContactShares,
-    Path::PasskeyWrap,
+    Path::EscrowRecovery,
+    Path::EscrowOpen,
+];
+
+/// Those of [`OPEN_PATHS`] that wait a hold.
+pub const HOLD_PATHS: [Path; 5] = [
+    Path::QuorumEnrollment,
+    Path::RecoveryCode,
+    Path::ContactShares,
     Path::EscrowRecovery,
     Path::EscrowOpen,
 ];
@@ -173,7 +182,7 @@ impl Scene {
     }
 
     /// A business: the person is a managed member with two active devices, three admins (10, 11,
-    /// 12), an escrow, and the business defaults (a quorum of two, the passkey wrap off).
+    /// 12), an escrow, and the business defaults (a quorum of two).
     pub fn business() -> Scene {
         Scene {
             facts: PersonFacts {
@@ -190,11 +199,10 @@ impl Scene {
         }
     }
 
-    /// A business that also allows the passkey wrap: every path can be opened.
+    /// The scene in which every path of [`OPEN_PATHS`] can be opened: a business has an escrow, enough admins and
+    /// a managed member.
     pub fn full() -> Scene {
-        let mut scene = Scene::business();
-        scene.policy.passkey_recovery = true;
-        scene
+        Scene::business()
     }
 
     /// The opener a path expects in these scenes.

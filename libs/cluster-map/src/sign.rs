@@ -728,7 +728,7 @@ fn server_moves(below: &ClusterMap, next: &ClusterMap) -> Option<Refusal> {
         let Some(now) = next.server(server) else {
             return Some(Refusal::DroppedServer { server });
         };
-        if now.link != was.link || now.sign_pubkey != was.sign_pubkey {
+        if !now.same_keys(was) {
             return Some(Refusal::OtherKeys { server });
         }
         came_back(server, was.state, now.state)

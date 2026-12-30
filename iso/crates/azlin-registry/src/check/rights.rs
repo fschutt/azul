@@ -1,7 +1,7 @@
 //! May he do this? The one place that says so.
 //!
-//! [`may`] reads the rows and the team log, and gives one of the answers of [`May`]. It has no clock
-//! and no memory of its own, so every server that has read equally far says the same.
+//! [`may`] reads the rows and the team log, and gives one of the answers of [`May`]. It has no
+//! clock and no memory of its own, so every server that has read equally far says the same.
 //!
 //! ```text
 //!  Bob wants to overwrite a file in "photos"
@@ -387,7 +387,10 @@ impl Look<'_> {
             (MemberKind::Person, With::Device | With::ComingBack | With::Link(_), _) => {}
             (MemberKind::App, With::App(_), Some(app)) => {
                 // an app works through its last day
-                if DayStart::of(self.now) > app.expires_at {
+                if app
+                    .expires_at
+                    .is_some_and(|last| DayStart::of(self.now) > last)
+                {
                     return Err(No::Is(May::Expired));
                 }
             }

@@ -7,8 +7,9 @@ use std::num::NonZeroU64;
 
 use azlin_chain::{
     compare_peer_space, compare_peer_team, reanchor, verify_after_space_head,
-    verify_after_team_head, Alarm, ChainId, ChainRefusal, HeadPin, HeadRefusal, PeerVerdict,
-    PinVerdict, RefusalClass, Signed, SpaceHead, SpaceLog, StrictTrust, TeamHead,
+    verify_after_team_head, Alarm, ChainId, ChainRefusal, HeadPin, HeadRefusal, LastEntry, LogEnd,
+    PeerVerdict, PinVerdict, RestoreNotice, RestoreRow, RestoreRows, Restores, Signed, SpaceHead,
+    SpaceLog, StrictTrust, TeamHead,
 };
 use azlin_regbase::Place;
 use azlin_seams::{AccountId, SpaceId};
@@ -34,8 +35,32 @@ fn team(n: u64, variant: u8, restores: u64) -> Signed<TeamHead> {
     })
 }
 
-/// The head of the space PLANS, signed at `signed`, whose files have never had an entry.
-fn plans(n: u64, restores: u64, signed: u64, next: u64) -> Signed<SpaceHead> {
+/// The files end with entry `number`, of which there can be several variants, after the restore `restores`.
+fn files(number: u64, variant: u8, restores: u64) -> SpaceLog {
+    SpaceLog::At {
+        entry: LastEntry {
+            number: NonZeroU64::new(number).expect("not 0"),
+            hash: hash_of_fill(100 + variant),
+        },
+        restores: epoch(restores),
+    }
+}
+
+/// There is no file, and the first one gets the number `next`.
+fn no_files(next: u64, restores: u64) -> SpaceLog {
+    SpaceLog::Never {
+        next: NonZeroU64::new(next).expect("not 0"),
+        restores: epoch(restores),
+    }
+}
+
+/// The head of the space PLANS, signed at `signed`: entry `n` of its member list, and its files.
+fn plans(n: u64, log: SpaceLog, signed: u64) -> Signed<SpaceHead> {
+    plans_after(0, n, log, signed)
+}
+
+/// As [`plans`], after the restore `restores` of the lists.
+fn plans_after(restores: u64, n: u64, log: SpaceLog, signed: u64) -> Signed<SpaceHead> {
     let head = head_at(ChainId::space(PLANS), n, 0);
     group_signs(SpaceHead {
         account: ANNA,
@@ -45,16 +70,48 @@ fn plans(n: u64, restores: u64, signed: u64, next: u64) -> Signed<SpaceHead> {
             hash: head.hash,
             restores: epoch(restores),
         },
-        log: SpaceLog::Never {
-            next: NonZeroU64::new(next).expect("not 0"),
-            restores: epoch(restores),
-        },
+        log,
         signed: at(signed),
     })
 }
 
+/// The device has read no record of a restore.
 fn offer(pin: &mut HeadPin, head: Signed<TeamHead>) -> PinVerdict {
-    pin.offer_team(ANNA, head, &FakeDocuments)
+    pin.offer_team(ANNA, head, &Restores::new(), &FakeDocuments)
+}
+
+fn offer_plans(pin: &mut HeadPin, head: Signed<SpaceHead>, known: &Restores) -> PinVerdict {
+    pin.offer_space(ANNA, PLANS, head, known, &FakeDocuments)
+}
+
+fn not_seen(head: u64, known: u64) -> PinVerdict {
+    PinVerdict::Refused(HeadRefusal::RestoreNotSeen {
+        head: epoch(head),
+        known: epoch(known),
+    })
+}
+
+/// The operator has set back the files of one space alone: its log ends with entry `end` now, 0 for none.
+fn files_set_back(number: u64, space: SpaceId, end: u64) -> RestoreNotice {
+    let end = match NonZeroU64::new(end) {
+        Some(number) => LogEnd::Entry {
+            number,
+            hash: hash_of_fill(100),
+        },
+        None => LogEnd::Empty,
+    };
+    let row = RestoreRow::Log {
+        space,
+        end,
+        before: epoch(0),
+    };
+    let rows = RestoreRows::new([row]).expect("one row");
+    let mut record = rows.record(epoch(number), at(5_000)).expect("one row");
+    sign_record(&mut record, false);
+    RestoreNotice {
+        record,
+        rows: rows.show(|_| true).expect("the proof"),
+    }
 }
 
 /// A device that has taken Anna's head `n`, from before every restore.
@@ -85,7 +142,7 @@ fn a_head_moves_the_pin_forward_and_never_back() {
         offer(&mut pin, team(6, 0, 0)),
         PinVerdict::RefusedOlder { newest: seq(7) }
     );
-    assert_eq!(pin.place(&log), Some(team(7, 0, 0).says.place));
+    assert_eq!(pin.place(&log), Some(team(7, 0, 0).told().place));
     assert_eq!(pin.team_head(ANNA), Some(&team(7, 0, 0)));
 }
 
@@ -112,13 +169,8 @@ fn a_restore_that_the_device_has_not_seen_is_no_fork() {
     let mut pin = device_at(10);
     for (n, variant) in [(10, 1), (12, 1), (7, 1), (10, 0)] {
         let verdict = offer(&mut pin, team(n, variant, 100));
-        let refusal = HeadRefusal::RestoreNotSeen {
-            head: epoch(100),
-            known: epoch(0),
-        };
-        assert_eq!(verdict, PinVerdict::Refused(refusal));
+        assert_eq!(verdict, not_seen(100, 0));
         assert_eq!(verdict.alarm(&log), None);
-        assert_eq!(refusal.class(), RefusalClass::Refuse);
         assert_eq!(pin.head(&log), Some(head_at(log, 10, 0)));
     }
     // The record comes, and the same head is taken.
@@ -148,16 +200,66 @@ fn a_head_from_before_a_restore_is_refused_for_a_list_that_is_new_here_too() {
     assert!(old.alarm(&ChainId::team_log(ANNA)).is_some());
 
     // The space is not pinned here yet.
-    let first = pin.offer_space(ANNA, PLANS, plans(3, 0, 1_000, 1), &FakeDocuments);
+    let first = offer_plans(&mut pin, plans(3, no_files(1, 0), 1_000), &Restores::new());
     assert_eq!(first, below);
     assert_eq!(pin.head(&ChainId::space(PLANS)), None);
+}
+
+/// The record of the restore `number`, which has a row for another list and none for Anna's.
+fn somebody_elses(number: u64) -> RestoreNotice {
+    let survivor = head_at(ChainId::team_log(BEN), 6, 0);
+    map_signed(number, vec![survivor], false)
+}
+
+/// Somebody has the key of the metadata group and writes the highest number there is into a head. If a device
+/// believed it, every honest head after it would come from an earlier restore, and be refused for good.
+#[test]
+fn a_number_of_a_restore_counts_only_with_its_record() {
+    let log = ChainId::team_log(ANNA);
+    let mut pin = HeadPin::new();
+    let verdict = offer(&mut pin, team(4, 0, u64::MAX));
+    assert_eq!(verdict, not_seen(u64::MAX, 0));
+    assert_eq!(verdict.alarm(&log), None);
+    assert!(pin.is_empty());
+    assert_eq!(offer(&mut pin, team(4, 0, 0)), PinVerdict::Advanced);
+
+    // The record of another restore is no record of this one.
+    let known = read(&[&somebody_elses(100)]);
+    let mut pin = HeadPin::new();
+    let mut first = |restores| pin.offer_team(ANNA, team(4, 0, restores), &known, &FakeDocuments);
+    assert_eq!(first(101), not_seen(101, 0));
+    // This one was read. It has no row for a list that was begun after it, and needs none.
+    assert_eq!(first(100), PinVerdict::Advanced);
+}
+
+/// The same for the files, which have numbers of their own.
+#[test]
+fn a_restore_of_the_files_counts_only_with_its_record() {
+    let none = Restores::new();
+    let mut pin = HeadPin::new();
+    for log in [files(9, 0, u64::MAX), no_files(9, u64::MAX)] {
+        let verdict = offer_plans(&mut pin, plans(3, log, 1_000), &none);
+        assert_eq!(verdict, not_seen(u64::MAX, 0));
+        assert!(pin.is_empty());
+    }
+    let honest = plans(3, files(9, 0, 0), 1_000);
+    assert_eq!(offer_plans(&mut pin, honest, &none), PinVerdict::Advanced);
+
+    let known = read(&[&files_set_back(100, PLANS, 4)]);
+    let mut pin = HeadPin::new();
+    let after = plans(3, files(5, 1, 100), 1_000);
+    assert_eq!(offer_plans(&mut pin, after, &known), PinVerdict::Advanced);
 }
 
 /// A new device hears of the list for the first time after a restore, and is then shown a head from before it.
 #[test]
 fn a_head_from_an_earlier_restore_than_the_remembered_one_is_refused() {
     let mut pin = HeadPin::new();
-    assert_eq!(offer(&mut pin, team(4, 0, 100)), PinVerdict::Advanced);
+    let known = read(&[&somebody_elses(100)]);
+    assert_eq!(
+        pin.offer_team(ANNA, team(4, 0, 100), &known, &FakeDocuments),
+        PinVerdict::Advanced
+    );
     assert_eq!(
         offer(&mut pin, team(9, 0, 0)),
         PinVerdict::Refused(HeadRefusal::BelowRestoreEpoch {
@@ -169,48 +271,197 @@ fn a_head_from_an_earlier_restore_than_the_remembered_one_is_refused() {
 
 #[test]
 fn a_head_of_somebody_else_or_with_a_bad_signature_changes_nothing() {
+    let none = Restores::new();
     let mut pin = HeadPin::new();
     let anna = team(5, 0, 0);
     assert_eq!(
-        pin.offer_team(BEN, anna.clone(), &FakeDocuments),
+        pin.offer_team(BEN, anna.clone(), &none, &FakeDocuments),
         PinVerdict::OtherList
     );
-    let space = plans(5, 0, 1_000, 1);
+    let space = plans(5, no_files(1, 0), 1_000);
     assert_eq!(
-        pin.offer_space(BEN, PLANS, space.clone(), &FakeDocuments),
+        pin.offer_space(BEN, PLANS, space.clone(), &none, &FakeDocuments),
         PinVerdict::OtherList
     );
-    let mut later = anna;
-    later.says.place.seq = seq(6);
-    assert_eq!(offer(&mut pin, later), PinVerdict::BadSignature);
-    let mut other_files = space;
-    other_files.says.log = SpaceLog::Never {
-        next: NonZeroU64::MIN,
-        restores: epoch(9),
+    let mut later = *anna.told();
+    later.place.seq = seq(6);
+    assert_eq!(
+        offer(&mut pin, forged(&anna, later)),
+        PinVerdict::BadSignature
+    );
+    let other_files = SpaceHead {
+        log: files(900, 0, 0),
+        ..*space.told()
     };
     assert_eq!(
-        pin.offer_space(ANNA, PLANS, other_files, &FakeDocuments),
+        offer_plans(&mut pin, forged(&space, other_files), &none),
         PinVerdict::BadSignature
     );
     assert!(pin.is_empty());
 }
 
-/// The head of a space also says how far the files are, and they go on while the member list stands still.
+/// Two servers sign the same state one after the other, and the answers come in another order.
 #[test]
-fn of_two_heads_at_one_entry_the_later_one_stays() {
+fn of_two_heads_that_say_the_same_the_later_one_stays() {
+    let none = Restores::new();
     let mut pin = HeadPin::new();
-    let mut take = |head: Signed<SpaceHead>| pin.offer_space(ANNA, PLANS, head, &FakeDocuments);
-    assert_eq!(take(plans(3, 0, 1_000, 4)), PinVerdict::Advanced);
-    assert_eq!(take(plans(3, 0, 1_600, 9)), PinVerdict::Unchanged);
-    assert_eq!(take(plans(3, 0, 1_300, 6)), PinVerdict::Unchanged);
-    assert_eq!(pin.space_head(PLANS), Some(&plans(3, 0, 1_600, 9)));
+    let mut take = |signed| offer_plans(&mut pin, plans(3, files(9, 0, 0), signed), &none);
+    assert_eq!(take(1_000), PinVerdict::Advanced);
+    assert_eq!(take(1_600), PinVerdict::Unchanged);
+    assert_eq!(take(1_300), PinVerdict::Unchanged);
+    assert_eq!(
+        pin.space_head(PLANS),
+        Some(&plans(3, files(9, 0, 0), 1_600))
+    );
+}
+
+/// A device that has seen entry 900 of the files, with entry 3 of the member list.
+fn device_with_files() -> HeadPin {
+    let mut pin = HeadPin::new();
+    let head = plans(3, files(900, 0, 0), 1_000);
+    assert_eq!(
+        offer_plans(&mut pin, head, &Restores::new()),
+        PinVerdict::Advanced
+    );
+    pin
+}
+
+/// The metadata group signs the member list of today together with the files of last week.
+#[test]
+fn the_files_of_a_space_do_not_go_back_with_a_later_signature() {
+    let none = Restores::new();
+    let mut pin = device_with_files();
+    // "The folder is empty" is an older state too.
+    for log in [files(850, 0, 0), no_files(1, 0)] {
+        for list in [3, 4] {
+            let verdict = offer_plans(&mut pin, plans(list, log, 1_600), &none);
+            assert_eq!(verdict, PinVerdict::OlderFiles { got: log });
+            // A server that is a minute behind has such a head as well.
+            assert_eq!(verdict.alarm(&ChainId::space(PLANS)), None);
+        }
+    }
+    assert_eq!(
+        pin.space_head(PLANS),
+        Some(&plans(3, files(900, 0, 0), 1_000))
+    );
+
+    // The files go on while the member list stands still, and the other way round.
+    let later = plans(3, files(901, 0, 0), 1_700);
+    assert_eq!(
+        offer_plans(&mut pin, later, &none),
+        PinVerdict::FilesAdvanced
+    );
+    let list = plans(4, files(901, 0, 0), 1_800);
+    assert_eq!(offer_plans(&mut pin, list, &none), PinVerdict::Advanced);
+}
+
+#[test]
+fn the_first_file_of_an_empty_space_is_a_later_state() {
+    let none = Restores::new();
+    let mut pin = HeadPin::new();
+    let empty = plans(3, no_files(1, 0), 1_000);
+    assert_eq!(offer_plans(&mut pin, empty, &none), PinVerdict::Advanced);
+    let first = plans(3, files(1, 0, 0), 1_100);
+    assert_eq!(
+        offer_plans(&mut pin, first, &none),
+        PinVerdict::FilesAdvanced
+    );
+}
+
+/// Anna's laptop has a head with entry 900. Now the group signs another entry 900.
+#[test]
+fn two_entries_of_the_files_with_one_number_are_two_histories() {
+    let none = Restores::new();
+    let mut pin = device_with_files();
+    let alarm = |got| Alarm::FilesFork {
+        space: PLANS,
+        have: files(900, 0, 0),
+        got,
+    };
+    // The next entry would get the number 901, so entry 900 cannot be there.
+    for log in [files(900, 1, 0), no_files(901, 0)] {
+        // Wherever the member list is: the two heads alone prove it.
+        for list in [2, 3, 4] {
+            let verdict = offer_plans(&mut pin, plans(list, log, 1_600), &none);
+            assert_eq!(verdict, PinVerdict::FilesFork(alarm(log)));
+            assert_eq!(verdict.alarm(&ChainId::space(PLANS)), Some(alarm(log)));
+        }
+    }
+    assert_eq!(
+        pin.space_head(PLANS),
+        Some(&plans(3, files(900, 0, 0), 1_000))
+    );
+
+    // An empty space has one number for its first file.
+    let mut pin = HeadPin::new();
+    let empty = plans(3, no_files(1, 0), 1_000);
+    assert_eq!(offer_plans(&mut pin, empty, &none), PinVerdict::Advanced);
+    let other = offer_plans(&mut pin, plans(3, no_files(7, 0), 1_100), &none);
+    assert!(matches!(other, PinVerdict::FilesFork(_)), "{other:?}");
+}
+
+/// The owner of the space brought back the state of Monday. The member list stays where it is.
+#[test]
+fn one_space_that_was_set_back_alone_goes_on_after_its_record() {
+    let mut pin = device_with_files();
+    let after = || plans(3, files(41, 1, 100), 2_000);
+    let none = Restores::new();
+    assert_eq!(offer_plans(&mut pin, after(), &none), not_seen(100, 0));
+    // The record is there, and it is about another space.
+    let other = read(&[&files_set_back(100, SpaceId::from_bytes([4; 16]), 40)]);
+    assert_eq!(offer_plans(&mut pin, after(), &other), not_seen(100, 0));
+
+    let known = read(&[&files_set_back(100, PLANS, 40)]);
+    // From now on the entries that the restore took away are no later state any more.
+    let gone = files(905, 0, 0);
+    assert_eq!(
+        offer_plans(&mut pin, plans(3, gone, 1_900), &known),
+        PinVerdict::OlderFiles { got: gone }
+    );
+    // The signed record says which entry 40 is.
+    let forked = offer_plans(&mut pin, plans(3, files(40, 1, 100), 2_000), &known);
+    assert!(matches!(forked, PinVerdict::FilesFork(_)), "{forked:?}");
+    assert_eq!(
+        offer_plans(&mut pin, after(), &known),
+        PinVerdict::FilesAdvanced
+    );
+
+    // Set back to before the first file: the numbers go on.
+    let emptied = read(&[&files_set_back(100, PLANS, 0)]);
+    let mut pin = device_with_files();
+    let empty = plans(3, no_files(901, 100), 2_000);
+    assert_eq!(
+        offer_plans(&mut pin, empty, &emptied),
+        PinVerdict::FilesAdvanced
+    );
+}
+
+/// The lists were set back, and the files were not. What the device knew of the files still holds.
+#[test]
+fn a_restore_of_the_lists_does_not_bring_back_older_files() {
+    let mut pin = device_with_files();
+    let notice = map_signed(100, vec![head_at(ChainId::space(PLANS), 2, 0)], false);
+    reanchor(&mut pin, &notice, &StrictTrust::new(&FakeRestoreVerifier)).expect("a good record");
+    let known = read(&[&notice]);
+    let old = files(850, 0, 0);
+    assert_eq!(
+        offer_plans(&mut pin, plans_after(100, 3, old, 2_000), &known),
+        PinVerdict::OlderFiles { got: old }
+    );
+    let same = plans_after(100, 3, files(900, 0, 0), 2_000);
+    assert_eq!(offer_plans(&mut pin, same, &known), PinVerdict::Advanced);
 }
 
 #[test]
 fn a_late_record_does_not_take_a_new_head_back() {
     let log = ChainId::team_log(ANNA);
+    // The first answer to the question for the record had the row of another list only.
     let mut pin = HeadPin::new();
-    assert_eq!(offer(&mut pin, team(9, 1, 100)), PinVerdict::Advanced);
+    let known = read(&[&somebody_elses(100)]);
+    assert_eq!(
+        pin.offer_team(ANNA, team(9, 1, 100), &known, &FakeDocuments),
+        PinVerdict::Advanced
+    );
     restored(&mut pin, 100, 6, 0);
     assert_eq!(pin.head(&log), Some(head_at(log, 9, 1)));
     // A later restore does.
@@ -222,7 +473,7 @@ fn a_late_record_does_not_take_a_new_head_back() {
 fn two_devices_of_one_account_compare_what_they_were_shown() {
     let log = ChainId::team_log(ANNA);
     let ours = device_at(5);
-    let meets = |peer: &Signed<TeamHead>| compare_peer_team(&ours, peer, &FakeDocuments);
+    let meets = |peer: &Signed<TeamHead>| compare_peer_team(&ours, ANNA, peer, &FakeDocuments);
     assert_eq!(meets(&team(5, 0, 0)), PeerVerdict::Same);
     assert_eq!(meets(&team(4, 0, 0)), PeerVerdict::PeerBehind);
     assert_eq!(
@@ -234,21 +485,56 @@ fn two_devices_of_one_account_compare_what_they_were_shown() {
         })
     );
     assert!(matches!(meets(&team(5, 1, 0)), PeerVerdict::Fork(_)));
-    let mut junk = team(9, 0, 0);
-    junk.signatures.clear();
+    let junk = forged(&team(5, 0, 0), *team(9, 0, 0).told());
     assert_eq!(meets(&junk), PeerVerdict::BadSignature);
-    let space = plans(1, 0, 1_000, 1);
     assert_eq!(
-        compare_peer_space(&ours, &space, &FakeDocuments),
+        compare_peer_team(&ours, BEN, &team(5, 0, 0), &FakeDocuments),
+        PeerVerdict::OtherList
+    );
+    let space = plans(1, no_files(1, 0), 1_000);
+    assert_eq!(
+        compare_peer_space(&ours, ANNA, &space, &FakeDocuments),
         PeerVerdict::Unpinned
     );
+}
+
+/// Anna's telephone and her laptop ask two servers, and one of the two shows another entry 900 than the other.
+#[test]
+fn two_devices_see_that_the_files_have_two_histories() {
+    let laptop = device_with_files();
+    let meets = |list, log| {
+        let telephone = plans(list, log, 1_600);
+        compare_peer_space(&laptop, ANNA, &telephone, &FakeDocuments)
+    };
+    let ours = files(900, 0, 0);
+    let other = files(900, 1, 0);
+    for list in [2, 3, 4] {
+        let verdict = meets(list, other);
+        let alarm = Alarm::FilesFork {
+            space: PLANS,
+            have: ours,
+            got: other,
+        };
+        assert_eq!(verdict, PeerVerdict::FilesFork(alarm));
+        assert_eq!(verdict.alarm(), Some(&alarm));
+    }
+    assert_eq!(meets(3, ours), PeerVerdict::Same);
+    assert_eq!(meets(3, files(899, 0, 0)), PeerVerdict::PeerBehind);
+    // The telephone has heard of a file that came a minute ago.
+    let peer = files(901, 0, 0);
+    let ahead = meets(3, peer);
+    assert_eq!(ahead, PeerVerdict::FilesAhead { ours, peer });
+    assert_eq!(ahead.alarm(), None);
+    let restored = meets(3, files(41, 0, 100));
+    let (peer, known) = (epoch(100), epoch(0));
+    assert_eq!(restored, PeerVerdict::RestoreNotSeen { peer, known });
 }
 
 /// In the night the storage was set back. In the morning the laptop meets the telephone, which has the record.
 #[test]
 fn a_peer_that_knows_a_later_restore_raises_no_alarm() {
     let laptop = device_at(10);
-    let verdict = compare_peer_team(&laptop, &team(10, 1, 100), &FakeDocuments);
+    let verdict = compare_peer_team(&laptop, ANNA, &team(10, 1, 100), &FakeDocuments);
     assert_eq!(
         verdict,
         PeerVerdict::RestoreNotSeen {
@@ -261,7 +547,7 @@ fn a_peer_that_knows_a_later_restore_raises_no_alarm() {
     let mut telephone = device_at(10);
     restored(&mut telephone, 100, 6, 0);
     assert_eq!(
-        compare_peer_team(&telephone, &team(10, 0, 0), &FakeDocuments),
+        compare_peer_team(&telephone, ANNA, &team(10, 0, 0), &FakeDocuments),
         PeerVerdict::PeerBehind
     );
 }
@@ -291,17 +577,20 @@ fn a_new_device_reads_on_from_a_signed_head() {
         read(ANNA, &head, &entries[6..]),
         Err(ChainRefusal::Gap { .. })
     ));
-    let mut forged = head.clone();
-    forged.says.state = hash_of_fill(8);
-    assert_eq!(read(ANNA, &forged, &[]), Err(ChainRefusal::Corrupt));
+    let other_state = TeamHead {
+        state: hash_of_fill(8),
+        ..*head.told()
+    };
+    let changed = forged(&head, other_state);
+    assert_eq!(read(ANNA, &changed, &[]), Err(ChainRefusal::Corrupt));
 
     // The entries of the time before a restore do not follow a head from after it.
     let after = group_signs(TeamHead {
         place: Place {
             restores: epoch(100),
-            ..head.says.place
+            ..head.told().place
         },
-        ..head.says
+        ..*head.told()
     });
     assert!(matches!(
         read(ANNA, &after, &entries[5..]),
@@ -309,9 +598,9 @@ fn a_new_device_reads_on_from_a_signed_head() {
     ));
 
     let members = plain_chain(ChainId::space(PLANS), 3);
-    let mut space = plans(0, 0, 1_000, 1);
-    space.says.place.hash = members[0].hash;
-    let space = group_signs(space.says);
+    let mut space = *plans(0, no_files(1, 0), 1_000).told();
+    space.place.hash = members[0].hash;
+    let space = group_signs(space);
     let rest = &members[1..];
     let by = &FakeDocuments;
     assert_eq!(

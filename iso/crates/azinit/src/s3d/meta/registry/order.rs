@@ -24,7 +24,7 @@ use crate::s3d::NodeError;
 /// Who may have an order of this kind logged.
 fn from(kind: Kind) -> OrderFrom {
     match kind.sender() {
-        Sender::People | Sender::Service => OrderFrom::Somebody,
+        Sender::People | Sender::Service(_) => OrderFrom::Somebody,
         Sender::Cluster(_) => OrderFrom::Leader,
     }
 }

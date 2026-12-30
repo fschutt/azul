@@ -11,8 +11,9 @@ use serde_json::{json, Value};
 use crate::providers::gocardless::{self, GoCardless};
 use crate::providers::stripe::{self, Stripe};
 use crate::providers::{
-    check_keys, fake, form_decode, form_encode, keys_from_env, Checkout, Mode, OutcomeKind,
-    ProviderAdapter, Reversal, Secrets, SessionRequest, Surface, SurfaceKind, WebhookError,
+    check_keys, fake, form_decode, form_encode, keys_from_env, keys_of, Checkout, Mode,
+    OutcomeKind, Part, ProviderAdapter, Providers, Reversal, Secrets, SessionRequest, Surface,
+    SurfaceKind, WebhookError,
 };
 use crate::tests::ready;
 use crate::Request;
@@ -1846,5 +1847,45 @@ fn x_delta_money6_8_stripe_reports_a_country_exactly_for_the_types_whose_events_
             !gc().reports_instrument_country(t),
             "GoCardless sends no country: {t}"
         );
+    }
+}
+
+/// Each program gets the keys that its part needs. One that gets more does not start, so a setting that was copied from
+/// another program is found on the first day and not after a theft.
+#[test]
+fn a_program_that_does_a_part_of_the_payments_has_the_keys_of_that_part_only() {
+    let start = |part: Part, secrets: &[(&str, &str)]| {
+        let get = |name: &str| match name {
+            "PROVIDERS" => Some("stripe:test".to_string()),
+            "PROVIDER_STRIPE_PUBLIC" => Some("pk_test_x".to_string()),
+            _ => secrets
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| (*v).to_string()),
+        };
+        let keys = keys_of(part, &get)?;
+        Providers::build_part(part, keys, false, "https://pay.example").map(|p| p.list.len())
+    };
+    let key = ("PROVIDER_STRIPE_SECRET_KEY", "rk_test_x");
+    let hook = ("PROVIDER_STRIPE_WEBHOOK_SECRET", "whsec_x");
+
+    for (part, needs, more) in [
+        (Part::Whole, vec![key, hook], vec![]),
+        (Part::Orders, vec![key], vec![hook]),
+        (Part::Offers, vec![], vec![key, hook]),
+    ] {
+        assert_eq!(start(part, &needs), Ok(1), "{part:?}");
+        for i in 0..needs.len() {
+            let mut less = needs.clone();
+            let (name, _) = less.remove(i);
+            let why = start(part, &less).expect_err(name);
+            assert_eq!(why, format!("{name} is not set"), "{part:?}");
+        }
+        for one in more {
+            let mut too_much = needs.clone();
+            too_much.push(one);
+            let why = start(part, &too_much).expect_err(one.0);
+            assert!(why.contains(one.0), "{part:?}: {why}");
+        }
     }
 }

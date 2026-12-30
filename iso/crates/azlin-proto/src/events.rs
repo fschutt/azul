@@ -117,6 +117,8 @@ event_kinds! {
     EventsDropped = "events_dropped" => EventClass::Paged, Origin::Node;
     Firewall = "firewall" => EventClass::Info, Origin::Node;
     Gc = "gc" => EventClass::Info, Origin::Node;
+    // a server does not know which keys of the metadata group were given out, or could not write it down
+    GroupKeys = "group_keys" => EventClass::Info, Origin::Node;
     Hardware = "hardware" => EventClass::Info, Origin::Node;
     Heartbeat = "heartbeat" => EventClass::Info, Origin::Node;
     // a secondary statement of the heartbeat failed three beats in a row (once per spell); the page

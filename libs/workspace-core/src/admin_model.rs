@@ -575,6 +575,9 @@ pub struct Person {
     /// The id of the member this person is in the space of a workspace that several people share (`crate::team`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member: Option<String>,
+    /// Another owner wants this owner out, or in a lower role: it can be done from this time on, in seconds since 1970 (`crate::leaving`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves_at: Option<u64>,
 }
 
 impl Person {
@@ -1231,7 +1234,7 @@ impl Workspace {
             return Err(Words::new("azworkspace-model-person-name"));
         }
         let id = self.next_id(PERSON);
-        self.people.push(Person { id: id.clone(), name, role, mail: None, account: None, member: None });
+        self.people.push(Person { id: id.clone(), name, role, mail: None, account: None, member: None, leaves_at: None });
         Ok(Added { id, notes: cut.into_iter().collect() })
     }
 
@@ -1307,7 +1310,10 @@ impl Workspace {
     /// (`azworkspace-model-last-owner-account`).
     pub fn set_role(&mut self, person: &str, role: Role) -> Outcome<()> {
         let at = self.may_have_role(person, role)?;
-        self.people[at].role = role;
+        let person = &mut self.people[at];
+        person.role = role;
+        // only an owner has to be asked to go
+        person.leaves_at = person.leaves_at.filter(|_| role == Role::Owner);
         Ok(())
     }
 

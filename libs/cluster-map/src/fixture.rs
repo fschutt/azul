@@ -10,7 +10,7 @@ use crate::keys::{Issuer, KeyRow, MapKey, RootKey, Uses};
 use crate::map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, Rule, Server, ServerId, ServerState,
 };
-use crate::names::{digest, ClusterName, LinkId};
+use crate::names::{digest, BoxId, ClusterName, LinkId};
 
 /// The cluster that the keys here sign for ([`issuer_for`] is one of another cluster).
 pub const CLUSTER: &str = "eu1";
@@ -99,6 +99,7 @@ pub fn server(id: ServerId, dc: DcId) -> Server {
         name: format!("s{id}"),
         sign_pubkey: STANDARD.encode(&digest("fixture signer", &id.to_be_bytes())[..32]),
         link: link(id),
+        seal: BoxId::from_bytes(digest("fixture box", &id.to_be_bytes())),
         state: ServerState::Member,
         cluster_addr: format!("{ip}:9001"),
         udp: vec![SocketAddr::from((ip, PORT))],

@@ -5,13 +5,15 @@
 //! writes into its own copy what they accept.
 
 use azlin_chain::{Document, DocumentRefusal, Signed};
+use azlin_regbase::AccountId;
+use azlin_sync_node::SignedRecord;
 use azlin_wire::{
     body::Body,
     frame::{room, FRAME_PREFIX_BYTES},
     head::Header,
     question::Ask,
-    values::Rows,
-    verbs::EntryAdded,
+    values::{List, RecordBytes, Rows, Signatures},
+    verbs::{EntryAdded, Record},
 };
 use bytes::Bytes;
 
@@ -53,6 +55,18 @@ fn odd_after_a_write<E>(_: E) -> NotDone {
 /// A document as the body of a question.
 fn written<H: Header>(document: &H) -> Result<Bytes, NotDone> {
     Ok(Bytes::from(document.encode().map_err(|_| unwritable())?))
+}
+
+/// A signed record as the body of a question. Its text goes out as it was signed.
+pub(crate) fn signed(record: &SignedRecord) -> Result<Bytes, NotDone> {
+    let record = || {
+        Some(Record {
+            text: RecordBytes::new(record.text_bytes().to_vec())?,
+            signatures: Signatures::new(record.signatures().to_vec())?,
+            passkeys: List::new(record.passkeys().to_vec())?,
+        })
+    };
+    written(&record().ok_or_else(unwritable)?)
 }
 
 /// The same for one that has a check of its own.
@@ -102,10 +116,11 @@ impl Client {
         Ok(answer.map_err(Unanswered::into_not_done)?.said)
     }
 
-    /// What a document of the metadata group says, after its signature was checked with the keys of the newest map, on a thread that may
-    /// take its time.
+    /// What a document of the metadata group says about an account, after its signature was checked with the keys of the newest map, on a
+    /// thread that may take its time.
     async fn says<T, S>(
         &self,
+        account: AccountId,
         document: Signed<T>,
         check: impl FnOnce(&Signed<T>, &GroupKey) -> Result<S, DocumentRefusal> + Send + 'static,
     ) -> Result<S, NotDone>
@@ -116,6 +131,7 @@ impl Client {
         let key = self.group_key();
         let checking = self.tasks.blocking(move || {
             let key = key().map_err(NoWord::NoKey)?;
+            key.signs_for(account).map_err(NoWord::NoKey)?;
             if !key.is_named_by(&document) {
                 return Err(NoWord::OtherKey);
             }

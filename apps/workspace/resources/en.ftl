@@ -1996,6 +1996,26 @@ azworkspace-people-your-address = Add your address
 azworkspace-people-is-me = This is me
 azworkspace-people-not-me = This is not me
 azworkspace-people-not-me-shared = In a shared workspace every person keeps their account.
+azworkspace-groups-sheet-hand-over = Whose workspace is this?
+azworkspace-hand-over-what = This workspace was shared as { $name }. Choose the right owner. { $name } can be removed 48 hours later.
+azworkspace-hand-over-go = Make owner
+azworkspace-owner-ask = Remove in 48 hours
+azworkspace-owner-waits = An owner can only be removed or changed 48 hours after another owner asked for it.
+azworkspace-owner-no-wait = This person is not an owner of the shared workspace, so there is no wait.
+azworkspace-owner-goes-in = { $hours ->
+    [one] { $name } can be removed in one hour.
+   *[other] { $name } can be removed in { $hours } hours.
+}
+azworkspace-owner-goes = { $name } can be removed now.
+azworkspace-owner-you-go-in = { $hours ->
+    [one] Another owner can remove you in one hour.
+   *[other] Another owner can remove you in { $hours } hours.
+}
+azworkspace-owner-you-go = Another owner can remove you now.
+azworkspace-owner-stay = Do not remove
+azworkspace-owner-i-stay = I stay
+azworkspace-owner-asked-you = { $by } wants to remove you as an owner. It can be done in { $hours } hours. Press "I stay" on the People page if you do not agree.
+azworkspace-owner-asked = { $by } wants to remove the owner { $name }. It can be done in { $hours } hours.
 azworkspace-people-gone = This person is not in the list any more.
 azworkspace-people-no-groups = No group
 azworkspace-people-role = Role
@@ -5172,6 +5192,8 @@ azworkspace-ask-team = This computer leaves the shared list that it cannot open.
 azworkspace-ask-team-go = Share again
 azworkspace-ask-is-me-title = Is this you?
 azworkspace-ask-is-me = Your account becomes { $name }, the owner of this workspace.
+azworkspace-ask-owner-title = Remove an owner?
+azworkspace-ask-owner = { $name } is told now and can say no for 48 hours. After that you can remove { $name }.
 azworkspace-ask-not-me-title = Is this somebody else?
 azworkspace-ask-not-me = { $name } becomes a member without an account. The server keys noted under { $name } are taken away. The workspace stays yours.
 azworkspace-server-confirm = Confirm server
@@ -5491,6 +5513,8 @@ azworkspace-access-log-started = Started
 azworkspace-access-log-ran-out = Ended by itself
 azworkspace-access-log-assigned = Assigned
 azworkspace-access-log-owner = Became the owner
+azworkspace-access-log-asked-to-go = Can be removed after 48 hours
+azworkspace-access-log-stays = Stays an owner
 azworkspace-access-log-not-owner = Lost the account of the owner
 azworkspace-access-log-handed-over = New password for the successor
 azworkspace-access-log-released = Address released
@@ -5500,6 +5524,10 @@ azworkspace-access-log-by = By { $name }
 azworkspace-access-log-whole = { $count ->
     [one] 1 entry, unchanged
    *[other] { $count } entries, unchanged
+}
+azworkspace-access-log-missing = { $count ->
+    [one] One entry was signed by this computer and is missing in its file
+   *[other] { $count } entries were signed by this computer and are missing in its file
 }
 azworkspace-access-log-broken = Line { $line } was changed or is missing
 azworkspace-access-rule-nowhere = Not active yet
