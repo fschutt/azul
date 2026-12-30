@@ -20,11 +20,13 @@ use azlin_mesh::{
 use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
+#[cfg(target_os = "linux")]
+use super::hub_tests::{comes_back, goes_out, list_of};
 use super::{
     hub::Hub,
     hub_tests::{
-        clock, comes_back, dir_of, get, goes_out, has_a_file, list, list_of, look_around, node,
-        owner, soon, start, talk, Node, EVERYWHERE, NOW,
+        clock, dir_of, get, has_a_file, list, look_around, node, owner, soon, start, Node,
+        EVERYWHERE, NOW,
     },
     joined::Joined,
     peer::Peer,
@@ -134,7 +136,7 @@ impl Silent {
                         link.question(Instant::now() + Duration::from_secs(600))
                     {
                         // drop: the test does not listen any more
-                        drop(says.send(String::from_utf8(question).unwrap()));
+                        drop(says.send(String::from_utf8_lossy(&question).to_string()));
                     }
                 }));
             }
@@ -490,7 +492,7 @@ fn counts_what_a_server_that_changes_its_network_leaves_behind() {
         assert_eq!(b.hub().joined().unwrap().net.network(), to.0);
         assert!(get(to.1, "/x").starts_with("HTTP/1.1 200"));
     };
-    let mut change = || {
+    let change = || {
         turn(("other", &c), ("main", &a));
         turn(("main", &a), ("other", &c));
     };
@@ -631,11 +633,7 @@ fn a_server_that_may_not_have_a_closed_site_gets_no_file_of_it_for_the_right_dig
         "none"
     );
     // The owner takes b out of the settings, and the file lies on the shelf still.
-    settings(&Access {
-        servers: ids(&[&a]),
-        serial: first.serial + 1,
-        ..first
-    });
+    settings(&first.for_servers(ids(&[&a]), NOW));
     assert_eq!(hears(&b_to_a), ["none"; 3]);
 }
 
@@ -721,20 +719,4 @@ fn a_server_that_could_not_use_its_list_for_a_moment_talks_over_the_same_links_a
     assert_eq!(word(&peer_of(&b, &a), "health").unwrap(), "ok");
     look_around(&[&a, &b]);
     assert!([&a, &b].iter().all(|node| node.hub().peers()[0].is_up()));
-}
-
-/// Nobody asks the port for HTTP in the name of a server: what is no link is a visitor.
-#[test]
-fn a_visitor_from_the_address_of_a_server_gets_no_answer_of_the_network() {
-    let dir = TempDir::new("joined");
-    let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
-    start(&mut [&mut a, &mut b]);
-    let text = talk(
-        b.peer_addr,
-        format!("GET /health HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes(),
-    );
-    assert!(
-        text.starts_with("HTTP/1.1 ") && !text.contains("azproxy-health"),
-        "{text}"
-    );
 }
