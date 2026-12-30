@@ -94,7 +94,7 @@ pub struct AppSpec {
     pub expires_at: Option<Stamp>,
 }
 
-/// Since when a member has the role that he has now. An owner and an admin count in the order of who
+/// Since when a member has a role. An owner and an admin count in the order of who
 /// may stop whom only after a while, so a role that a thief gave away today helps nobody today.
 ///
 /// Implements planning/architecture.md section 7.5.
@@ -104,8 +104,28 @@ pub struct AppSpec {
 pub enum InRole {
     /// Since the first entry of the log: the owner who opened the account.
     FromTheStart,
-    /// Since the entry with this leader's time.
+    /// Since this time.
     Since(Stamp),
+}
+
+/// Whether something may be sealed to the newest key of a member.
+///
+/// Example: an admin takes Anna's stolen phone out. The phone still has Anna's key, and the admin cannot
+/// make her a new one. So the key is due, and nobody seals anything to it until Anna's next device has made
+/// a new one.
+///
+/// Implements planning/architecture.md section 5.5 and section 7.5.
+///
+/// Caller: `Member::key_stands`, `TeamState::member_key_now`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum KeyStands {
+    /// Yes.
+    InUse,
+    /// No: somebody who should not have it may have it.
+    Due {
+        /// The entry that took a device out, or that gave the member new ways back in.
+        since: ChainSeq,
+    },
 }
 
 /// The ways back in that a member has set up: the code on the paper, two contacts, or both.
@@ -153,10 +173,21 @@ pub struct Member {
     pub keys: Option<PublicKeys>,
     /// The number of `keys`: 1 for the first ones, one more with each `member_rekey`.
     pub key_epoch: Epoch,
-    /// Since when he has his role.
+    /// The entry that named `keys`; for somebody who has none yet the entry of his invitation.
+    pub key_seq: ChainSeq,
+    /// Whether something may be sealed to these keys.
+    pub key_stands: KeyStands,
+    /// Since when he has the role that he has now.
     pub in_role: InRole,
+    /// Since when he is owner or admin without a break; for every other role the time of the last change. An
+    /// admin who becomes an owner today counts against another owner in 7 days, and for everybody else he
+    /// goes on counting.
+    pub admin_since: InRole,
     /// His passkeys, by their ids. Only these count as him at the keyboard.
     pub passkeys: BTreeMap<PasskeyId, PasskeyKey>,
+    /// One of his passkeys was taken out, and no passkey confirmed that. Until this time a device that one of
+    /// his devices lets in without a passkey waits, although his list may be empty now.
+    pub passkey_missed_until: Option<Stamp>,
     /// His ways back in; `None` until the first `recovery_set`.
     pub recovery: Option<WaySet>,
     /// The open invitation; `None` once the member joined (or for the first owner).
@@ -167,6 +198,10 @@ pub struct Member {
     pub added_at: Stamp,
     /// The leader's stamp of the entry that removed the member.
     pub removed_at: Option<Stamp>,
+    /// The first place of the log at which he is out (suspended or removed): the place of the entry, or for an
+    /// order that waited the place after the newest entry of that moment. It stays when a later order changes
+    /// him again. Example: suspended at 40 and removed at 55 gives 40.
+    pub out_from: Option<ChainSeq>,
     /// The position of the newest entry that touched the member.
     pub log_seq: ChainSeq,
 }

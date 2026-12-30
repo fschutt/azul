@@ -43,6 +43,33 @@ pub(super) fn expect(cond: bool, msg: String) -> Result<(), String> {
     }
 }
 
+/// The order `body` with the price that its buyer was shown. An order that names no price is refused with the price now, and here it
+/// names that one. An app takes the price from the signed list; these tests are about what comes after the order.
+pub(super) async fn with_price(
+    http: &reqwest::Client,
+    token: &str,
+    mut body: Value,
+) -> Result<Value, String> {
+    let json_of = |r: reqwest::RequestBuilder| async move {
+        let answer = r.timeout(Duration::from_secs(20)).send().await;
+        let answer = answer.map_err(|e| e.to_string())?;
+        answer.json::<Value>().await.map_err(|e| e.to_string())
+    };
+    let refused = json_of(http.post(format!("{token}/v1/checkout")).json(&body)).await?;
+    expect(
+        refused["error"] == "price_changed",
+        format!("an order without a price: {refused}"),
+    )?;
+    let price = refused["now"].clone();
+    body["shown"] = if body["renews"].is_null() {
+        let tiers = json_of(http.get(format!("{token}/v1/tiers"))).await?;
+        json!({"of": "list", "list": tiers["ladder"]["version"], "price": price})
+    } else {
+        json!({"of": "at_most", "price": price})
+    };
+    Ok(body)
+}
+
 /// The running stack: the token server, the payment sandbox, an HTTP client that does not
 /// follow redirects (the pages' 303s are what is checked).
 pub(super) struct Stack {
@@ -174,6 +201,7 @@ impl Stack {
                 b.insert(k.clone(), v.clone());
             }
         }
+        let body = with_price(&self.http, &self.token, body).await?;
         let (status, answer) = self.post("/v1/checkout", body).await?;
         expect(status == 201, format!("checkout {status}: {answer}"))?;
         let id = answer["checkout_id"].as_str().unwrap_or("").to_string();

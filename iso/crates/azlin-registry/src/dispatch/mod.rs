@@ -8,6 +8,7 @@
 //! | file | what |
 //! |---|---|
 //! | [`command`] | every order, every answer |
+//! | [`bytes`] | their bytes in the log, and the macros to write them |
 //! | [`kinds`] | the table of the orders: number, word, who sends it |
 //! | [`origin`] | the services and the jobs of the cluster |
 //! | [`tick`] | the regular work |
@@ -19,10 +20,15 @@
 //!    (`LinksReply`). A refusal is one of the answers and implements [`Refusal`].
 //! 2. It implements [`Order`] and [`Reply`] for them. Neither has a default, so the compiler names
 //!    what is missing.
-//! 3. [`command`] and this file know the two enums already.
+//! 3. It writes their bytes, with the macros of [`bytes`].
+//! 4. [`command`] and this file know the two enums already.
 //!
 //! The dispatcher asks the state of the account before it calls [`Order::apply`], by what
 //! [`Order::needs`] says.
+
+// first, because the other files use its macros
+#[macro_use]
+pub mod bytes;
 
 pub mod command;
 pub mod enroll;
@@ -36,6 +42,8 @@ pub mod sync;
 pub mod team_log;
 pub mod tick;
 pub mod watch;
+
+use std::borrow::Cow;
 
 use azlin_contract::BucketOp;
 use azlin_regbase::{AccountId, LeaderTime, SignerId};
@@ -52,7 +60,7 @@ use crate::account::{
     KeyRevocationVerifier, OperatorVerifier, PolicyDefaults,
 };
 use crate::apply::{Applied, ApplyCtx, Code, Refusal};
-use crate::check::{rows, takes, AccountSays, NoRow};
+use crate::check::{rows, takes, AccountSays, NoRow, Which};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::events::{DerivedEvent, Effect};
 use crate::keys::apply_key;
@@ -146,23 +154,54 @@ pub trait Reply {
 }
 
 /// Why an order did not get as far as its own file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stopped {
-    /// There is no account to go by.
-    NoRow(NoRow),
+    /// The registry has no such account.
+    NoSuchAccount,
     /// The account does not take this order in its state.
     Account(AccountSays),
     /// The leader has another credential key open than the one that the group uses now. It opens
     /// the new one, and the device asks again.
     AnotherKeyIsActive,
     /// The order would make the registry contradict itself.
-    Contradiction(Invariant),
+    Contradiction(Broken),
+}
+
+/// The name of the rule of the registry that an order would have broken. It is for the log of the
+/// server that was asked; the person hears only that the order was bad.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Broken(Cow<'static, str>);
+
+impl Broken {
+    /// The most bytes of a name that are read.
+    pub const NAME_MOST: usize = 128;
+
+    /// The name.
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+
+    /// The name that another server says. `None`: no rule has a name like this.
+    pub fn heard(name: &str) -> Option<Broken> {
+        let of_a_name =
+            |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
+        if name.is_empty() || !name.bytes().all(of_a_name) {
+            return None;
+        }
+        Some(Broken(Cow::Owned(name.to_owned())))
+    }
+}
+
+impl From<Invariant> for Broken {
+    fn from(broken: Invariant) -> Broken {
+        Broken(Cow::Borrowed(broken.name))
+    }
 }
 
 impl Refusal for Stopped {
     fn code(&self) -> Code {
         match self {
-            Stopped::NoRow(why) => why.code(),
+            Stopped::NoSuchAccount => NoRow::Missing(Which::Account).code(),
             Stopped::Account(why) => why.code(),
             Stopped::AnotherKeyIsActive => Code::NotReady,
             Stopped::Contradiction(_) => Code::BadRequest,
@@ -171,7 +210,7 @@ impl Refusal for Stopped {
 
     fn reason(&self) -> &'static str {
         match self {
-            Stopped::NoRow(why) => why.reason(),
+            Stopped::NoSuchAccount => NoRow::Missing(Which::Account).reason(),
             Stopped::Account(why) => why.reason(),
             Stopped::AnotherKeyIsActive => "another_key_is_active",
             Stopped::Contradiction(_) => "contradiction",
@@ -208,8 +247,8 @@ fn account_takes(
     match rows::account(view, account) {
         Ok(row) => takes(&row, now, op).map_err(|why| Halt::Stopped(Stopped::Account(why))),
         Err(NoRow::Unreadable(_, why)) => Err(Halt::Failed(why)),
-        Err(why @ (NoRow::Missing(_) | NoRow::Old(_) | NoRow::Foreign(_))) => {
-            Err(Halt::Stopped(Stopped::NoRow(why)))
+        Err(NoRow::Missing(_) | NoRow::Old(_) | NoRow::Foreign(_)) => {
+            Err(Halt::Stopped(Stopped::NoSuchAccount))
         }
     }
 }
@@ -324,7 +363,7 @@ pub fn apply_batch(
 }
 
 fn contradiction(broken: Invariant) -> Applied<Answer> {
-    Applied::nothing(Answer::Stopped(Stopped::Contradiction(broken)))
+    Applied::nothing(Answer::Stopped(Stopped::Contradiction(broken.into())))
 }
 
 /// Whether a commit failed because of what the order wanted to write, and not because of the disk.
@@ -337,6 +376,7 @@ fn fault_of_the_order(why: StoreError) -> Result<Invariant, StoreError> {
     match why {
         StoreError::NotNext => Ok(Invariant::new("entry_not_next")),
         StoreError::NotItsSpace => Ok(Invariant::new("space_of_another_account")),
+        StoreError::NotItsShare => Ok(Invariant::new("share_of_another_account")),
         StoreError::TooLarge(_) => Ok(Invariant::new("change_too_large")),
         StoreError::Unavailable | StoreError::BadPage | StoreError::Corrupt(_) => Err(why),
     }

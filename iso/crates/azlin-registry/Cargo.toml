@@ -27,6 +27,7 @@ azlin-policy = { workspace = true }
 azlin-requests = { workspace = true }
 azlin-space-log = { workspace = true }
 azlin-spaces = { workspace = true }
+azlin-sync-node = { workspace = true }
 azlin-teamlog = { workspace = true }
 azlin-wire = { workspace = true }
 blake3 = { workspace = true }

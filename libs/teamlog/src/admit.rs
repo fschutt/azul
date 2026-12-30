@@ -22,40 +22,60 @@
 //!    signs an `entitlement` and nothing else;
 //! 3. the op, in this order: the role gate (`RoleMaySignNo`), the subject (`SubjectUnknown`, a state the
 //!    op cannot act on), the scope (`OutOfScope`), the rank rules (`RoleMaySignNo`), the conditions of
-//!    the op (`LastOwner`, `GroupCycle`, `PolicyForbids`, `InviteInvalid`, `Invalid`), and last the
-//!    quorum (`QuorumShort`, `AssertionMissing`).
+//!    the op (`LastOwner`, `GroupCycle`, `PolicyForbids`, `InviteInvalid`, `Invalid`), and then the
+//!    quorum (`QuorumShort`);
+//! 4. the person (`AssertionMissing`), and with it when the order counts: at once, or after a wait in which
+//!    it can be stopped (the column `person` of the table, `order.rs` for a device and the ways back in).
+//!
+//! Orders of earlier entries whose wait is over at the stamp count before the entry is checked (`settle`).
 //!
 //! The table of who may sign what is `authority.rs` (data); this file is the procedure that reads it and
 //! the conditions no row can say. Every function below quotes the row of the table it implements.
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+
 use azlin_chain::{ChainRefusal, Placement, RefusalClass};
 use azlin_policy::{
-    apply as apply_patch, check_tightens, effective, next_epoch, quorum_met, DeviceApproval,
-    Loosened, PolicyPatch, QuorumClass, Signatory,
+    apply as apply_patch, check_tightens, effective, next_epoch, quorum_met, AdminQuorum, Loosened,
+    PolicyPatch, QuorumClass, Signatory,
 };
-use azlin_regbase::{SignerPublic, Way};
+use azlin_regbase::{CosignedBy, SignerId, SignerPublic, Way};
 use azlin_seams::{
-    mutant, ByteCount, DeviceId, GroupId, MemberId, MemberKind, RestoreEpoch, Span, Stamp,
+    mutant, AccountId, ByteCount, ChainSeq, DeviceId, GroupId, MemberId, MemberKind, RestoreEpoch,
+    Span, Stamp,
 };
 
 use crate::account::account_number;
-use crate::apply::{Actor, Admitted, EntryMeta, Link};
-use crate::authority::{role_assignable, role_touchable, row, Grant, QuorumFacts, Reach, Row};
+use crate::apply::{Actor, Admitted, EntryMeta, Link, Seen};
+use crate::authority::{
+    role_assignable, role_touchable, row, Gives, Grant, Person, PersonFacts, QuorumFacts, Reach,
+    Row,
+};
 use crate::delegate::{is_delegable, live_delegation};
 use crate::devices::{Device, DeviceState};
 use crate::invite::{check_join, JoinArgs};
 use crate::members::{Member, MemberState};
 use crate::ops::{
     AppName, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState, Op, OpName,
-    PolicyScope, UnknownOp, Which, Wipe, APP_BODY_MAX,
+    PolicyScope, UnknownOp, Wipe, APP_BODY_MAX,
+};
+use crate::order::{
+    counts_in_the_order, counts_in_the_order_from, has_the_role_above, since_when, whom_it_is_about,
 };
 use crate::passkeys::PasskeyRefusal;
 use crate::proposal::{Proposal, RawEntry, VerifiedSigner};
 use crate::roles::{at_most, is_admin_class, needs_scope, Role};
+use crate::settle::{is_due, settle};
 use crate::state::{
-    Delegation, TeamState, MAX_DELEGATIONS, MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS,
+    Delegation, Life, TeamState, MAX_DELEGATIONS, MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS,
     MAX_GROUPS_PER_MEMBER, MAX_GROUP_DEPTH, MAX_MEMBERS, MAX_PENDING_ESCROW_OPENS,
 };
+use crate::waiting::{Waiting, When};
+
+mod group_rekey;
+mod orders;
+mod person;
 
 /// The ids of the twelve mutation guards of this crate (`azlin_seams::mutant!`, the feature
 /// `azlin-seams/mutants`), each at the one decision that a privilege escalation would turn off, with the
@@ -279,15 +299,29 @@ pub enum Refusal {
     /// Somebody else may have known the number of the account before it was opened.
     #[error("the number of the account does not belong to the key of its first device")]
     NotItsNumber,
-    /// The check of this order is not written yet, so nobody may sign it.
-    #[error("{order} is not possible yet")]
-    NotYet {
-        /// The order.
-        order: OpName,
-    },
-    /// A passkey assertion with user verification over this entry's hash is missing.
-    #[error("a passkey assertion with user verification over this entry is missing")]
+    /// This order needs a passkey of everybody whose signature it needs. A person without one sets one up
+    /// first.
+    #[error("a passkey is missing: this order needs a finger, a face or a PIN")]
     AssertionMissing,
+    /// An owner or admin has this role for less than 7 days. Until then he takes out nobody who had the role
+    /// before him, and he does not stand above anybody's paper code.
+    #[error("the signer has this role for less than 7 days, until {}", .until.as_secs())]
+    TooNewInTheRole {
+        /// From when on he may.
+        until: Stamp,
+    },
+    /// The device signs itself out, no other device of the person is left, and no way back in is set up.
+    #[error("this is the only device, and there is no way back in without it")]
+    LastDevice,
+    /// Somebody refused this key, and he stands as high as the one who lets it in now, or higher.
+    #[error("this key was refused before")]
+    KeyRefused,
+    /// Another order of this kind waits already, and those who began it stand at least as high.
+    #[error("another order of this kind waits already")]
+    AnotherOneWaits,
+    /// The owners have deleted this account.
+    #[error("the account is deleted")]
+    AccountDeleted,
     /// The policy forbids the entry.
     #[error("the policy forbids it: {0}")]
     PolicyForbids(PolicyReason),
@@ -351,7 +385,11 @@ impl Refusal {
             | Refusal::AssertionMissing
             | Refusal::Passkey(_)
             | Refusal::NotItsNumber
-            | Refusal::NotYet { .. }
+            | Refusal::TooNewInTheRole { .. }
+            | Refusal::LastDevice
+            | Refusal::KeyRefused
+            | Refusal::AnotherOneWaits
+            | Refusal::AccountDeleted
             | Refusal::PolicyForbids(_)
             | Refusal::LastOwner
             | Refusal::GroupCycle
@@ -389,18 +427,25 @@ enum Who<'a> {
     Payments,
 }
 
-/// What an op is checked with.
+/// What an op is checked with: with its entry, and a second time when its wait is over.
 struct Ctx<'a> {
     state: &'a TeamState,
     now: Stamp,
-    entry: &'a RawEntry,
-    proposal: &'a Proposal,
+    account: AccountId,
+    /// The place of the entry.
+    seq: ChainSeq,
+    op: &'a Op,
+    sealed: Option<&'a [u8]>,
+    /// Whose signatures hold, beside the signer's.
+    cosigners: &'a [CosignedBy],
+    /// Who used a passkey for the entry.
+    persons: &'a BTreeSet<MemberId>,
     who: Who<'a>,
 }
 
 impl<'a> Ctx<'a> {
     fn name(&self) -> OpName {
-        self.entry.op.name()
+        self.op.name()
     }
 
     fn signer_member(&self) -> Option<&'a Member> {
@@ -412,6 +457,17 @@ impl<'a> Ctx<'a> {
 
     fn signer_role(&self) -> Option<Role> {
         self.signer_member().map(|member| member.role)
+    }
+
+    fn has_person(&self, member: &MemberId) -> bool {
+        self.persons.contains(member)
+    }
+
+    fn cosigning_devices(&self) -> impl Iterator<Item = &'a DeviceId> {
+        self.cosigners.iter().filter_map(|by| match by {
+            CosignedBy::Device { device } => Some(device),
+            CosignedBy::Recovery { .. } => None,
+        })
     }
 
     fn actor(&self) -> Actor {
@@ -479,6 +535,7 @@ const fn is_signed_by_group_role(op: OpName) -> bool {
         OpName::GroupCreate
             | OpName::GroupMember
             | OpName::GroupMove
+            | OpName::GroupRekey
             | OpName::PolicySet
             | OpName::GroupKind
             | OpName::GroupRename
@@ -656,12 +713,92 @@ fn signatory(member: &Member, device: &Device) -> Signatory {
     }
 }
 
-/// The cosigners that count: their cosignature verified, their device is Active at `now`, their member
-/// is Active, and their role is an admin's (planning/architecture.md section 5.9: `cosigs` are "further
-/// admin signatures for a quorum"). A cosignature of a suspended admin counts for nothing.
+/// Whose signatures count for an order, and who could give one.
+enum Circle<'a> {
+    /// Every owner and admin.
+    Admins,
+    /// Every owner and admin besides the one whom it takes the role from. Whoever is new in his role takes
+    /// out nobody who had it before him.
+    Against(&'a Member),
+    /// Those who stand above this member in the order: owners for an owner, owners and admins for everybody
+    /// else, each of them after 7 days in the role.
+    Above(&'a Member),
+}
+
+impl Circle<'_> {
+    fn holds(&self, other: &Member, now: Stamp) -> bool {
+        if other.state != MemberState::Active || !is_admin_class(other.role) {
+            return false;
+        }
+        match self {
+            Circle::Admins => true,
+            Circle::Against(subject) => {
+                other.id != subject.id && !is_too_new_against(other, subject, now)
+            }
+            Circle::Above(subject) => {
+                has_the_role_above(other, subject) && counts_in_the_order(other, subject.role, now)
+            }
+        }
+    }
+}
+
+/// Whether `signer` got his role later than `subject`, less than 7 days ago.
+fn is_too_new_against(signer: &Member, subject: &Member, now: Stamp) -> bool {
+    is_admin_class(subject.role)
+        && since_when(signer, subject.role) > since_when(subject, subject.role)
+        && !counts_in_the_order(signer, subject.role, now)
+}
+
+/// Refuses an owner or admin who takes out somebody who had such a role before him, in his first 7 days.
+///
+/// Example: a program on Anna's laptop makes a stranger an owner, and a second later the stranger takes
+/// Anna out.
+fn not_too_new(c: &Ctx<'_>, subject: &Member) -> Result<(), Refusal> {
+    match c.signer_member() {
+        Some(signer) if signer.id != subject.id && is_too_new_against(signer, subject, c.now) => {
+            Err(too_new(signer, subject.role))
+        }
+        Some(_) | None => Ok(()),
+    }
+}
+
+fn too_new(signer: &Member, against: Role) -> Refusal {
+    match counts_in_the_order_from(signer, against) {
+        Some(until) => Refusal::TooNewInTheRole { until },
+        None => limit("the end of the first 7 days"),
+    }
+}
+
+fn circle<'a>(c: &Ctx<'a>) -> Circle<'a> {
+    // Whoever ends a wait stands where he would have to stand for the order that waits.
+    let order: &Op = match c.op {
+        Op::Stop { entry } => match c.state.waiting.get(&entry.seq) {
+            Some(waiting) => &waiting.order,
+            None => c.op,
+        },
+        order => order,
+    };
+    let about = whom_it_is_about(c.state, order).and_then(|id| c.state.member(&id));
+    match (order.name(), about) {
+        (OpName::DeviceAdd | OpName::DeviceRemove | OpName::RecoverySet, Some(subject)) => {
+            Circle::Above(subject)
+        }
+        (OpName::MemberRole | OpName::MemberSuspend | OpName::MemberRemove, Some(subject)) => {
+            Circle::Against(subject)
+        }
+        _ => Circle::Admins,
+    }
+}
+
+/// The cosigners whose signature counts for a quorum: a cosigning device that exists and is Active, of a
+/// member of the circle. (`verify_signatures` has already checked the signature itself, over this entry's
+/// hash.)
+///
+/// Implements planning/architecture.md section 5.9 ("a missing quorum") and section 7.5.
 fn counted_cosigners<'a>(c: &Ctx<'a>) -> Vec<(&'a Device, &'a Member)> {
+    let circle = circle(c);
     let mut counted = Vec::new();
-    for id in c.proposal.cosigning_devices() {
+    for id in c.cosigning_devices() {
         let Some(device) = c.state.device(id) else {
             continue;
         };
@@ -671,58 +808,73 @@ fn counted_cosigners<'a>(c: &Ctx<'a>) -> Vec<(&'a Device, &'a Member)> {
         let Some(member) = c.state.member(&device.member) else {
             continue;
         };
-        if member.state != MemberState::Active || !is_admin_class(member.role) {
-            continue;
+        if circle.holds(member, c.now) {
+            counted.push((device, member));
         }
-        counted.push((device, member));
     }
     counted
 }
 
-/// The quorum of `class`: the signer and the counted cosigners, distinct people
-/// (`azlin_policy::quorum_met` under the account's policy). With `uv`, every one of them must also have
-/// a passkey assertion with user verification over this entry's hash (planning/architecture.md section
-/// 7.5, `escrow_open`): a quorum that would be met without the assertions is `AssertionMissing`. The
-/// members whose cosignature counted.
+/// How many people an order needs: the smaller of two numbers, the `admin_quorum` of the policy and how many
+/// there are who could sign, and at least one.
 ///
-/// Implements planning/architecture.md section 5.9 ("with the policy's quorum"), section 5.10 (row
+/// Example: a company has two admins, and its rule says two. One of them is hacked. The other one takes him
+/// out alone, because besides the one whom it is about there is only he.
+fn needed(c: &Ctx<'_>) -> AdminQuorum {
+    let rule = c.state.policy().admin_quorum;
+    let circle = circle(c);
+    let could = c
+        .state
+        .members()
+        .filter(|member| member.kind == MemberKind::Person && circle.holds(member, c.now))
+        .count();
+    let fewer = u8::try_from(could.max(1)).unwrap_or(u8::MAX);
+    match AdminQuorum::new(fewer) {
+        Ok(fewer) if fewer.get() < rule.get() => fewer,
+        Ok(_) | Err(_) => rule,
+    }
+}
+
+/// Whether these are enough different people for an order of this class.
+fn enough(
+    c: &Ctx<'_>,
+    class: QuorumClass,
+    signers: &[Signatory],
+) -> Result<(), azlin_policy::QuorumShort> {
+    let mut rules = c.state.policy().clone();
+    rules.admin_quorum = needed(c);
+    quorum_met(&rules, class, signers)
+}
+
+/// The quorum of a class: "a quorum counts distinct people, never one person's devices". The signer counts,
+/// each counted cosigner counts, an app never does. Returns the counted cosigners, sorted and without
+/// duplicates.
+///
+/// Implements planning/architecture.md section 5.9 (the policy's quorum), section 5.10 (row
 /// `admin_quorum`), section 7.5 and section 12 E1.
-fn quorum(c: &Ctx<'_>, class: QuorumClass, uv: bool) -> Result<Vec<MemberId>, Refusal> {
+fn quorum(c: &Ctx<'_>, class: QuorumClass) -> Result<Vec<MemberId>, Refusal> {
     let mut everyone: Vec<Signatory> = Vec::new();
-    let mut verified: Vec<Signatory> = Vec::new();
     let mut cosigners: Vec<MemberId> = Vec::new();
     if let Who::Member { device, member } = &c.who {
-        let signer = signatory(member, device);
-        everyone.push(signer);
-        if c.proposal.has_person(&member.id) {
-            verified.push(signer);
-        }
+        everyone.push(signatory(member, device));
     }
     for (device, member) in counted_cosigners(c) {
-        let cosigner = signatory(member, device);
-        everyone.push(cosigner);
-        if c.proposal.has_person(&member.id) {
-            verified.push(cosigner);
-        }
+        everyone.push(signatory(member, device));
         cosigners.push(member.id);
     }
-    quorum_met(c.state.policy(), class, &everyone).map_err(|short| Refusal::QuorumShort {
+    enough(c, class, &everyone).map_err(|short| Refusal::QuorumShort {
         have: short.have,
         need: short.need,
     })?;
-    if uv && quorum_met(c.state.policy(), class, &verified).is_err() {
-        return Err(Refusal::AssertionMissing);
-    }
     cosigners.sort();
     cosigners.dedup();
     Ok(cosigners)
 }
 
-/// The quorum the row asks for in this case (the table's `quorum` column, read with the facts of the
-/// case), and its check. No quorum: nobody beyond the signer is needed.
-fn require(c: &Ctx<'_>, row: &Row, facts: QuorumFacts, uv: bool) -> Result<Vec<MemberId>, Refusal> {
+/// The quorum of a row, when its rule asks for one in this case.
+fn require(c: &Ctx<'_>, row: &Row, facts: QuorumFacts) -> Result<Vec<MemberId>, Refusal> {
     match row.quorum.class(facts) {
-        Some(class) => quorum(c, class, uv),
+        Some(class) => quorum(c, class),
         None => Ok(Vec::new()),
     }
 }
@@ -797,6 +949,90 @@ fn check_signed_time(signed: Stamp, now: Stamp) -> Result<(), Refusal> {
     }
 }
 
+/// Whether a key may sign an order at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MaySign {
+    Yes,
+    No,
+}
+
+/// What somebody without a device may sign with a way back in: bring a device of his in, take his devices out,
+/// and end what stands lower. Everything else is for the device that he brings in.
+///
+/// Implements planning/architecture.md section 7.5.
+fn signs_with_a_way_back(op: OpName) -> MaySign {
+    match op {
+        OpName::DeviceAdd | OpName::DeviceRemove | OpName::Stop => MaySign::Yes,
+        OpName::Genesis
+        | OpName::MemberInvite
+        | OpName::MemberJoin
+        | OpName::MemberRole
+        | OpName::MemberSuspend
+        | OpName::MemberRemove
+        | OpName::MemberManaged
+        | OpName::GroupCreate
+        | OpName::GroupMember
+        | OpName::GroupMove
+        | OpName::GroupKind
+        | OpName::GroupRename
+        | OpName::GroupState
+        | OpName::GroupRole
+        | OpName::GroupRekey
+        | OpName::PolicySet
+        | OpName::EscrowSet
+        | OpName::AuditKeySet
+        | OpName::AdminQuorumSet
+        | OpName::EscrowOpen
+        | OpName::Delegate
+        | OpName::Entitlement
+        | OpName::App
+        | OpName::DeviceRefuse
+        | OpName::MemberRekey
+        | OpName::PasskeysSet
+        | OpName::RecoverySet
+        | OpName::AccountDelete => MaySign::No,
+    }
+}
+
+/// A device that signs: it is active, and so is its member.
+fn acting_device<'a>(
+    state: &'a TeamState,
+    device: &DeviceId,
+    now: Stamp,
+) -> Result<Who<'a>, Refusal> {
+    let found = state.device(device).ok_or(Refusal::SignerUnknown)?;
+    match found.state {
+        DeviceState::Revoked => {
+            return Err(Refusal::SignerNotActive { state: found.state });
+        }
+        DeviceState::Pending { hold_until } => {
+            if now < hold_until && !mutant!("teamlog_pending_device_may_sign") {
+                return Err(Refusal::SignerNotActive { state: found.state });
+            }
+        }
+        DeviceState::Active => {}
+    }
+    let member = state
+        .member(&found.member)
+        .ok_or(Refusal::Invalid(Invalid::StateDamaged(
+            "a device whose member does not exist",
+        )))?;
+    match member.state {
+        MemberState::Active => {}
+        MemberState::Suspended if mutant!("teamlog_suspended_may_sign") => {}
+        other => return Err(Refusal::MemberNotActive { state: other }),
+    }
+    if let Some(expires) = member.app.as_ref().and_then(|app| app.expires_at) {
+        if now >= expires {
+            return Err(Refusal::Invalid(Invalid::AppExpired));
+        }
+    }
+    Ok(Who::Member {
+        device: found,
+        member,
+    })
+}
+
 /// Resolves who signed: the preconditions of every entry except a genesis, a join and an entitlement
 /// (planning/architecture.md section 5.9 and the authority table v0): the signer's device is Active (a
 /// Pending device, one in its hold, signs nothing) and its member is Active (not Invited, Suspended or
@@ -823,6 +1059,12 @@ fn resolve_signer<'a>(
             Ok(Who::Delegate(live_delegation(state, key, op.name(), now)?))
         }
         VerifiedSigner::Recovery { member, way, key } => {
+            if signs_with_a_way_back(op.name()) == MaySign::No {
+                return Err(Refusal::RoleMaySignNo {
+                    op: op.name(),
+                    role: None,
+                });
+            }
             let member = state.member(member).ok_or(Refusal::SignerUnknown)?;
             let listed = member
                 .recovery
@@ -874,42 +1116,14 @@ fn resolve_signer<'a>(
                     Err(Refusal::SignerUnknown)
                 };
             }
-            let found = state.device(device).ok_or(Refusal::SignerUnknown)?;
+            if state.device(device).is_none() {
+                return Err(Refusal::SignerUnknown);
+            }
             if state.device_key(*device).map(SignerPublic::id) != Some(*key) {
                 // The signature was verified against another state of the log.
                 return Err(Refusal::BadSignature);
             }
-            match found.state {
-                DeviceState::Revoked => {
-                    return Err(Refusal::SignerNotActive { state: found.state });
-                }
-                DeviceState::Pending { hold_until } => {
-                    if now < hold_until && !mutant!("teamlog_pending_device_may_sign") {
-                        return Err(Refusal::SignerNotActive { state: found.state });
-                    }
-                }
-                DeviceState::Active => {}
-            }
-            let member =
-                state
-                    .member(&found.member)
-                    .ok_or(Refusal::Invalid(Invalid::StateDamaged(
-                        "a device whose member does not exist",
-                    )))?;
-            match member.state {
-                MemberState::Active => {}
-                MemberState::Suspended if mutant!("teamlog_suspended_may_sign") => {}
-                other => return Err(Refusal::MemberNotActive { state: other }),
-            }
-            if let Some(expires) = member.app.as_ref().and_then(|app| app.expires_at) {
-                if now >= expires {
-                    return Err(Refusal::Invalid(Invalid::AppExpired));
-                }
-            }
-            Ok(Who::Member {
-                device: found,
-                member,
-            })
+            acting_device(state, device, now)
         }
     }
 }
@@ -925,6 +1139,8 @@ fn resolve_signer<'a>(
 /// Caller: the registry glue (the leader's dry run before it proposes to Raft, and `MetaDb::apply`),
 /// `replay::replay`, lane S47a.
 pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Refusal> {
+    let settled = settled_to(state, now);
+    let state: &TeamState = &settled;
     let e = p.entry();
     let meta = EntryMeta {
         account: e.account,
@@ -932,48 +1148,143 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
         prev: e.prev,
         hash: e.hash,
         epoch: e.epoch,
+        at: e.at,
     };
     check_chain(state, &meta, now)?;
     check_first_entry(state, e)?;
     check_signed_time(e.at, now)?;
+    match state.life() {
+        Life::Open => {}
+        Life::Deleted { .. } => return Err(Refusal::AccountDeleted),
+    }
     let who = resolve_signer(state, p, now)?;
     let c = Ctx {
         state,
         now,
-        entry: e,
-        proposal: p,
+        account: e.account,
+        seq: e.seq,
+        op: &e.op,
+        sealed: e.sealed.as_deref(),
+        cosigners: p.cosigners(),
+        persons: p.persons(),
         who,
     };
-    let cosigners = authorize(&c)?;
+    let counted = authorize(&c)?;
+    let when = person::when(&c, &counted)?;
+    let helpers = person::helpers(&c, &counted);
     Ok(Admitted::new(
         meta,
         now,
         c.actor(),
-        cosigners,
+        counted,
         e.op.clone(),
         e.sealed.clone(),
-    ))
+    )
+    .counting(when, helpers, person::seen(&c)))
+}
+
+/// The state in which every order counts whose wait is over at `now`. A copy is made only when there is one.
+fn settled_to(state: &TeamState, now: Stamp) -> Cow<'_, TeamState> {
+    if is_due(state, now) {
+        let mut settled = state.clone();
+        settle(&mut settled, now);
+        Cow::Owned(settled)
+    } else {
+        Cow::Borrowed(state)
+    }
+}
+
+/// Whether an order whose wait is over is still allowed. Its signers are judged again, and by the rules of
+/// today. Only the length of the wait stays the one from the beginning.
+///
+/// Example: an owner makes Carl an admin, without a passkey. Before the 24 hours are over the owner is
+/// removed. Carl becomes no admin.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `settle`.
+pub(crate) fn still_allowed(
+    state: &TeamState,
+    waiting: &Waiting,
+) -> Result<Vec<MemberId>, Refusal> {
+    let now = waiting.counts_from;
+    // The passkeys were asked with the entry.
+    let persons = BTreeSet::new();
+    let again = |who| Ctx {
+        state,
+        now,
+        account: state.account(),
+        seq: waiting.place.seq,
+        op: &waiting.order,
+        sealed: waiting.sealed.as_deref(),
+        cosigners: &waiting.helpers,
+        persons: &persons,
+        who,
+    };
+    match &waiting.order {
+        // The devices are out already, and the row of the opening says the time.
+        Op::DeviceRemove { .. } | Op::EscrowOpen { .. } => Ok(Vec::new()),
+        Op::RecoverySet { member, number, .. } => {
+            orders::set_is_still_allowed(state, waiting, member, *number)
+        }
+        Op::DeviceAdd { member, device, .. } => {
+            let who = signer_again(state, waiting, now)?;
+            orders::still_lets_in(&again(who), member, device)
+        }
+        _ => authorize(&again(signer_again(state, waiting, now)?)),
+    }
+}
+
+/// The signer of an order that waited, as he stands now.
+fn signer_again<'a>(
+    state: &'a TeamState,
+    waiting: &Waiting,
+    now: Stamp,
+) -> Result<Who<'a>, Refusal> {
+    match &waiting.by {
+        Actor::Device { device, .. } => acting_device(state, device, now),
+        Actor::Recovery { member, way } => {
+            let member = state.member(member).ok_or(Refusal::SignerUnknown)?;
+            let is_open = member
+                .recovery
+                .as_ref()
+                .is_some_and(|set| set.ways.contains_key(way));
+            if member.state != MemberState::Active || !is_open {
+                return Err(Refusal::SignerUnknown);
+            }
+            Ok(Who::Recovery { member, way: *way })
+        }
+        Actor::Delegate(key) => Ok(Who::Delegate(live_delegation(
+            state,
+            key,
+            waiting.order.name(),
+            now,
+        )?)),
+        Actor::Payments => Err(Refusal::SignerUnknown),
+    }
 }
 
 /// The conditions of the op: the table's row and what no row can say. The members whose cosignature
 /// counted.
 fn authorize(c: &Ctx<'_>) -> Result<Vec<MemberId>, Refusal> {
-    match &c.entry.op {
+    match c.op {
         Op::Genesis {
             device_keys,
             random,
             ..
         } => {
-            if account_number(device_keys.signer(), random) != c.entry.account {
+            if account_number(device_keys.signer(), random) != c.account {
                 return Err(Refusal::NotItsNumber);
             }
             Ok(Vec::new())
         }
-        Op::DeviceAdd { member, device, .. } => device_add(c, member, device),
-        Op::DeviceRemove {
-            which: Which::One { device },
-            wipe: Wipe::Keep,
-        } => device_remove(c, device),
+        Op::DeviceAdd {
+            member,
+            device,
+            keys,
+            ..
+        } => orders::device_add(c, member, device, keys),
+        Op::DeviceRemove { which, .. } => orders::device_remove(c, which),
         Op::MemberInvite {
             member,
             kind,
@@ -994,7 +1305,7 @@ fn authorize(c: &Ctx<'_>) -> Result<Vec<MemberId>, Refusal> {
                 device,
                 secret,
             },
-            &c.proposal.cosigning_devices().collect::<Vec<&DeviceId>>(),
+            &c.cosigning_devices().collect::<Vec<&DeviceId>>(),
             c.now,
         ),
         Op::MemberRole {
@@ -1025,93 +1336,24 @@ fn authorize(c: &Ctx<'_>) -> Result<Vec<MemberId>, Refusal> {
         Op::EscrowSet { holders, .. } => escrow_set(c, holders),
         Op::AuditKeySet { .. } => {
             gate(c, row(OpName::AuditKeySet), None)?;
-            require(c, row(OpName::AuditKeySet), QuorumFacts::default(), false)
+            require(c, row(OpName::AuditKeySet), QuorumFacts::default())
         }
         Op::AdminQuorumSet { quorum: wanted } => admin_quorum_set(c, wanted),
         Op::EscrowOpen { member, reason } => escrow_open(c, member, *reason),
         Op::Delegate { key, ops, expires } => delegate(c, key, ops, *expires),
         Op::Entitlement { version, .. } => entitlement(c, *version),
         Op::App { name, body } => app_op(c, name, body),
-        Op::DeviceRemove { .. }
-        | Op::DeviceRefuse { .. }
-        | Op::MemberRekey { .. }
-        | Op::GroupRekey { .. }
-        | Op::PasskeysSet { .. }
-        | Op::RecoverySet { .. }
-        | Op::Stop { .. }
-        | Op::AccountDelete => Err(Refusal::NotYet { order: c.name() }),
-    }
-}
-
-/// `device_add` | an Active device of the same member [plan]; or admins by quorum [plan 7.5] | the new
-/// device starts Pending until `hold_until` when the signer is not the member's own device (policy
-/// `enroll_hold`); `max_devices_per_member` | QuorumEnrollment (quorum path only). An admin's quorum
-/// enrols a device only for a member of no higher rank than its own, and only where `device_approval` is
-/// `self or quorum`.
-fn device_add(c: &Ctx<'_>, member: &MemberId, device: &DeviceId) -> Result<Vec<MemberId>, Refusal> {
-    let g = gate(c, row(OpName::DeviceAdd), Some(member))?;
-    let subject = c.subject(member)?;
-    if subject.state != MemberState::Active {
-        return Err(Refusal::Invalid(Invalid::WrongMemberState(subject.state)));
-    }
-    if c.state.device(device).is_some() {
-        return Err(Refusal::Invalid(Invalid::IdTaken));
-    }
-    if c.state.devices().count() >= MAX_DEVICES {
-        return Err(limit("devices"));
-    }
-    let live = c
-        .state
-        .devices_of(member)
-        .filter(|found| found.state != DeviceState::Revoked)
-        .count();
-    let most = c.state.policy().max_devices_per_member;
-    if live >= usize::from(most) {
-        return Err(Refusal::PolicyForbids(PolicyReason::MaxDevices {
-            max: most,
-        }));
-    }
-    match g {
-        Gate::Own => Ok(Vec::new()),
-        Gate::Role(_) => {
-            if c.state.policy().device_approval != DeviceApproval::SelfOrQuorum {
-                return Err(Refusal::PolicyForbids(PolicyReason::DeviceApprovalSelfOnly));
-            }
-            if !may_touch(c, subject.role) {
-                return Err(c.no_role());
-            }
-            if c.now.checked_add(c.state.policy().enroll_hold).is_none() {
-                return Err(limit("the hold runs past the end of time"));
-            }
-            require(c, row(OpName::DeviceAdd), QuorumFacts::default(), false)
-        }
-        Gate::Delegate | Gate::ByGroupRole => Err(c.no_role()),
-    }
-}
-
-/// `device_remove` | an Active device of the same member, the device itself included [plan]; or an admin
-/// in scope [v0] | removing a device of an admin or owner by someone else: quorum | AdminChange (that
-/// case only).
-fn device_remove(c: &Ctx<'_>, device: &DeviceId) -> Result<Vec<MemberId>, Refusal> {
-    let found = c.state.device(device).ok_or(Refusal::SubjectUnknown)?;
-    let subject = c.subject(&found.member)?;
-    let g = gate(c, row(OpName::DeviceRemove), Some(&found.member))?;
-    if found.state == DeviceState::Revoked {
-        return Err(Refusal::Invalid(Invalid::DeviceRevoked));
-    }
-    match g {
-        Gate::Own => Ok(Vec::new()),
-        Gate::Role(_) => {
-            if !may_touch(c, subject.role) {
-                return Err(c.no_role());
-            }
-            let facts = QuorumFacts {
-                subject_is_admin_class: is_admin_class(subject.role),
-                ..QuorumFacts::default()
-            };
-            require(c, row(OpName::DeviceRemove), facts, false)
-        }
-        Gate::Delegate | Gate::ByGroupRole => Err(c.no_role()),
+        Op::DeviceRefuse { device, key } => orders::device_refuse(c, device, key),
+        Op::MemberRekey { member, keys } => orders::member_rekey(c, member, keys),
+        Op::GroupRekey { group, keys } => group_rekey::group_rekey(c, group, keys),
+        Op::PasskeysSet { member, passkeys } => orders::passkeys_set(c, member, passkeys),
+        Op::RecoverySet {
+            member,
+            number,
+            ways,
+        } => orders::recovery_set(c, member, *number, ways),
+        Op::Stop { entry } => orders::stop(c, entry),
+        Op::AccountDelete => orders::account_delete(c),
     }
 }
 
@@ -1124,7 +1366,7 @@ fn member_invite(
     member: &MemberId,
     kind: MemberKind,
     role: Role,
-    groups: &std::collections::BTreeSet<GroupId>,
+    groups: &BTreeSet<GroupId>,
     has_app: bool,
 ) -> Result<Vec<MemberId>, Refusal> {
     let g = gate(c, row(OpName::MemberInvite), None)?;
@@ -1185,6 +1427,7 @@ fn member_role(
             return Err(c.no_role());
         }
     }
+    not_too_new(c, subject)?;
     match (needs_scope(new_role), admin_scope) {
         (true, Some(scope)) => {
             c.group_known(scope)?;
@@ -1212,7 +1455,7 @@ fn member_role(
         role_change_is_admin_class: is_admin_class(subject.role) || is_admin_class(new_role),
         ..QuorumFacts::default()
     };
-    require(c, row(OpName::MemberRole), facts, false)
+    require(c, row(OpName::MemberRole), facts)
 }
 
 /// Whether the member is an Active owner and no other Active owner is left.
@@ -1235,6 +1478,7 @@ fn member_suspend(c: &Ctx<'_>, member: &MemberId) -> Result<Vec<MemberId>, Refus
     if !reach_member(c, &g, member) {
         return Err(c.out_of_scope());
     }
+    not_too_new(c, subject)?;
     let own_owner = subject.role == Role::Owner
         && c.signer_member().map(|signer| signer.id) == Some(subject.id);
     if !may_touch(c, subject.role) || own_owner {
@@ -1247,7 +1491,7 @@ fn member_suspend(c: &Ctx<'_>, member: &MemberId) -> Result<Vec<MemberId>, Refus
         subject_is_admin_class: is_admin_class(subject.role),
         ..QuorumFacts::default()
     };
-    require(c, row(OpName::MemberSuspend), facts, false)
+    require(c, row(OpName::MemberSuspend), facts)
 }
 
 /// `member_remove` | admin, group_admin in scope (helpdesk never) [v0] | not the last owner |
@@ -1264,6 +1508,7 @@ fn member_remove(c: &Ctx<'_>, member: &MemberId) -> Result<Vec<MemberId>, Refusa
     if !may_touch(c, subject.role) {
         return Err(c.no_role());
     }
+    not_too_new(c, subject)?;
     if is_last_owner(c, subject) {
         return Err(Refusal::LastOwner);
     }
@@ -1271,7 +1516,7 @@ fn member_remove(c: &Ctx<'_>, member: &MemberId) -> Result<Vec<MemberId>, Refusa
         subject_is_admin_class: is_admin_class(subject.role),
         ..QuorumFacts::default()
     };
-    require(c, row(OpName::MemberRemove), facts, false)
+    require(c, row(OpName::MemberRemove), facts)
 }
 
 /// `member_managed` | admin in scope [plan] | private to managed needs the member's own device as
@@ -1294,7 +1539,7 @@ fn member_managed(c: &Ctx<'_>, member: &MemberId, managed: bool) -> Result<Vec<M
     }
     if managed {
         // Private to managed: the member's own Active device confirms.
-        let consented = c.proposal.cosigning_devices().any(|id| {
+        let consented = c.cosigning_devices().any(|id| {
             c.state.device(id).is_some_and(|device| {
                 device.member == subject.id && device.state.is_active_at(c.now)
             })
@@ -1308,7 +1553,7 @@ fn member_managed(c: &Ctx<'_>, member: &MemberId, managed: bool) -> Result<Vec<M
             managed_to_private: true,
             ..QuorumFacts::default()
         };
-        require(c, row(OpName::MemberManaged), facts, false)
+        require(c, row(OpName::MemberManaged), facts)
     }
 }
 
@@ -1509,7 +1754,7 @@ fn group_rename(c: &Ctx<'_>, group: &GroupId) -> Result<Vec<MemberId>, Refusal> 
     if c.state.groups().kind_of(group) == GroupKind::Everyone {
         return Err(args("the everyone group is never renamed"));
     }
-    if !c.entry.sealed.as_ref().is_some_and(|name| !name.is_empty()) {
+    if !c.sealed.is_some_and(|name| !name.is_empty()) {
         return Err(args("a rename carries the new name sealed"));
     }
     Ok(Vec::new())
@@ -1689,7 +1934,7 @@ fn group_move(
             return Err(Refusal::PolicyForbids(PolicyReason::Loosens(fields)));
         }
     }
-    require(c, row(OpName::GroupMove), facts, false)
+    require(c, row(OpName::GroupMove), facts)
 }
 
 /// `policy_set` | admin; group_admin for a group of its subtree [plan 'policies in its scope'] | a
@@ -1740,15 +1985,12 @@ fn policy_set(
             }
         }
     }
-    require(c, row(OpName::PolicySet), QuorumFacts::default(), false)
+    require(c, row(OpName::PolicySet), QuorumFacts::default())
 }
 
 /// `escrow_set` | admin [plan] | sets `escrow_pub` and the holder set | EscrowChange. Every holder is a
 /// person who is a member.
-fn escrow_set(
-    c: &Ctx<'_>,
-    holders: &std::collections::BTreeSet<MemberId>,
-) -> Result<Vec<MemberId>, Refusal> {
+fn escrow_set(c: &Ctx<'_>, holders: &BTreeSet<MemberId>) -> Result<Vec<MemberId>, Refusal> {
     gate(c, row(OpName::EscrowSet), None)?;
     if holders.len() > MAX_ESCROW_HOLDERS {
         return Err(limit("escrow holders"));
@@ -1762,7 +2004,7 @@ fn escrow_set(
             return Err(Refusal::Invalid(Invalid::WrongMemberState(holder.state)));
         }
     }
-    require(c, row(OpName::EscrowSet), QuorumFacts::default(), false)
+    require(c, row(OpName::EscrowSet), QuorumFacts::default())
 }
 
 /// `admin_quorum_set` | admin [plan] | lowering needs the CURRENT quorum | PolicyChange. (Every change
@@ -1777,12 +2019,7 @@ fn admin_quorum_set(
     if next_epoch(c.state.policy_epoch(), c.state.policy(), &after).is_err() {
         return Err(Refusal::PolicyForbids(PolicyReason::EpochExhausted));
     }
-    require(
-        c,
-        row(OpName::AdminQuorumSet),
-        QuorumFacts::default(),
-        false,
-    )
+    require(c, row(OpName::AdminQuorumSet), QuorumFacts::default())
 }
 
 /// `escrow_open` | quorum of admins [plan 7.5: two different admins, hardware-bound keys, each with a
@@ -1818,7 +2055,7 @@ fn escrow_open(
     if c.state.pending_escrow_opens().count() >= MAX_PENDING_ESCROW_OPENS {
         return Err(limit("escrow openings that wait"));
     }
-    require(c, row(OpName::EscrowOpen), QuorumFacts::default(), true)
+    require(c, row(OpName::EscrowOpen), QuorumFacts::default())
 }
 
 /// `delegate` | admin [plan] | names a key and the exact ops, from the delegable set [v0]; never a role,
@@ -1826,7 +2063,7 @@ fn escrow_open(
 fn delegate(
     c: &Ctx<'_>,
     key: &SignerPublic,
-    ops: &std::collections::BTreeSet<OpName>,
+    ops: &BTreeSet<OpName>,
     expires: Option<Stamp>,
 ) -> Result<Vec<MemberId>, Refusal> {
     gate(c, row(OpName::Delegate), None)?;
@@ -1851,7 +2088,7 @@ fn delegate(
             return Err(limit("delegations"));
         }
     }
-    require(c, row(OpName::Delegate), QuorumFacts::default(), false)
+    require(c, row(OpName::Delegate), QuorumFacts::default())
 }
 
 /// `entitlement` | the payments key, not a device [plan 'replayed from the payments service's

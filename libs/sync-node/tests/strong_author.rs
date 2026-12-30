@@ -1,114 +1,121 @@
-//! The author of a log record signs with the strongest suite of its key: a device whose registry row
-//! holds a signing bundle of suite 3 has its records checked as a signature set under the bundle, a
-//! device with an Ed25519 key only as before. The verifier here is a recorder, so the test says WHICH
-//! algorithm and WHICH key the log hands the verifier; the real sets are checked in `azlin-seams`,
-//! `azlin-teamlog` and `azlin-spaces`, which hold the crypto crate as a dependency.
+//! The author of a record signs with both algorithms of his suite, and the record names the key. The keys and the
+//! signatures here are real ones. Before, a record named only the device, and a device with one Ed25519 key was
+//! allowed; there is no such device any more.
 //!
-//! Implements planning/architecture.md section 5.13 (`log_append`: every record carries `author_device`
+//! Implements planning/architecture.md section 5.13 (`log_append`: every record carries its author
 //! and a signature) and section 5.9 (every entry is signed by a device, with the strongest suite its
-//! key has); crypto audit 2026-12-09, CRYPTO-32.
+//! key has).
 
 mod common;
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-
-use azlin_seams::{DeviceId, SigAlg, SignatureVerifier, SpaceId, VerifyError, VerifyKey};
-use azlin_sync_node::{AccountLogQuota, AppendLog, AppendRefusal, SpaceAccess};
+use azlin_links::PublicLinkId;
+use azlin_regbase::{document_verifier, DocumentKey, SignerId, SignerPublic};
+use azlin_seams::{Domain, Entropy, EntropyError, VerifyError};
+use azlin_sync_node::{
+    BeforeRecord, RecordAuthor, RecordText, SignedRecord, LOG_RECORD_V2, RECORD_SIGNATURES_MAX,
+};
 use common::*;
 
-/// A verifier that records what it was asked and answers as told.
-struct Recorder {
-    seen: RefCell<Vec<(SigAlg, usize)>>,
-    answer: Result<(), VerifyError>,
-}
+/// Bytes that count up: the same key for the same begin.
+struct Counting(u8);
 
-impl Recorder {
-    fn answering(answer: Result<(), VerifyError>) -> Recorder {
-        Recorder {
-            seen: RefCell::new(Vec::new()),
-            answer,
+impl Entropy for Counting {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
+        for byte in out {
+            *byte = self.0;
+            self.0 = self.0.wrapping_add(1);
         }
+        Ok(())
     }
 }
 
-impl SignatureVerifier for Recorder {
-    fn verify(
-        &self,
-        alg: SigAlg,
-        public_key: &[u8],
-        _preimage: &[u8],
-        _sig: &[u8],
-    ) -> Result<(), VerifyError> {
-        self.seen.borrow_mut().push((alg, public_key.len()));
-        self.answer
-    }
+fn key(n: u8) -> DocumentKey {
+    DocumentKey::generate(&mut Counting(n)).expect("the source never fails")
 }
 
-/// The table of the tests, with a signing bundle for some devices.
-struct StrongAccess {
-    inner: FakeAccess,
-    strong: BTreeMap<DeviceId, Vec<u8>>,
+/// A message of the device 1 that names the key `signer`.
+fn said(signer: SignerId) -> RecordText {
+    let mut said = text(log_id(1, 1), 1, BeforeRecord::First, message(b"hello"));
+    if let RecordAuthor::Device(device) = &mut said.author {
+        device.signer = signer;
+    }
+    said
 }
 
-impl SpaceAccess for StrongAccess {
-    fn may_head_get(&self, device: DeviceId, space: SpaceId) -> bool {
-        self.inner.may_head_get(device, space)
-    }
-
-    fn may_append(&self, device: DeviceId, space: SpaceId) -> bool {
-        self.inner.may_append(device, space)
-    }
-
-    fn author_key(&self, device: DeviceId) -> Option<VerifyKey> {
-        self.inner.author_key(device)
-    }
-
-    fn author_strong_key(&self, device: DeviceId) -> Option<Vec<u8>> {
-        self.strong.get(&device).cloned()
-    }
+fn sign(text: RecordText, key: &DocumentKey, domain: &Domain) -> SignedRecord {
+    let bytes = text.to_bytes().expect("a text that is allowed");
+    let set = key
+        .sign(domain, &bytes, &mut Counting(99))
+        .expect("a signature");
+    SignedRecord::read(&bytes, set.as_bytes().to_vec(), Vec::new()).expect("a record")
 }
 
-fn access() -> StrongAccess {
-    StrongAccess {
-        inner: FakeAccess::open(1, &[1, 2]),
-        strong: BTreeMap::from([(device(2), vec![0x5A; 2624])]),
-    }
-}
-
-fn append(who: &StrongAccess, device_n: u8, verifier: &Recorder) -> Result<(), AppendRefusal> {
-    let mut log = AppendLog::new(log_id(1, 1), account(1));
-    let mut quota = AccountLogQuota::new(account(1));
-    let record = signed(&log.id(), device_n, b"a record");
-    log.append(record, at(10), &mut quota, who, verifier)
-        .map(|_| ())
+fn check(record: &SignedRecord, key: &SignerPublic) -> Result<(), VerifyError> {
+    record.check(key, &document_verifier())
 }
 
 #[test]
-fn a_device_with_a_signing_bundle_is_checked_as_a_set_under_the_bundle() {
-    let who = access();
-    let verifier = Recorder::answering(Ok(()));
-    assert_eq!(append(&who, 2, &verifier), Ok(()));
-    let seen = verifier.seen.borrow();
-    assert_eq!(seen.len(), 1);
-    assert!(matches!(seen[0].0, SigAlg::Set(_)), "a set, not Ed25519");
-    assert_eq!(seen[0].1, 2624, "the whole bundle is the key");
-}
+fn a_record_is_checked_with_both_algorithms_of_the_key_that_it_names() {
+    let (anna, bob) = (key(1), key(2));
+    let record = sign(said(anna.public().id()), &anna, &LOG_RECORD_V2);
+    assert_eq!(check(&record, anna.public()), Ok(()));
+    assert!(record.signatures().len() < RECORD_SIGNATURES_MAX.get() as usize);
 
-#[test]
-fn a_device_with_an_ed25519_key_only_is_checked_as_before() {
-    let who = access();
-    let verifier = Recorder::answering(Ok(()));
-    assert_eq!(append(&who, 1, &verifier), Ok(()));
-    assert_eq!(*verifier.seen.borrow(), vec![(SigAlg::Ed25519, 32)]);
-}
-
-#[test]
-fn the_refusal_of_the_verifier_is_the_refusal_of_the_append() {
-    let who = access();
-    let verifier = Recorder::answering(Err(VerifyError::Malformed));
+    // The registry gives the key of another device.
+    assert_eq!(check(&record, bob.public()), Err(VerifyError::BadKey));
+    // Bob signs a record that names Anna's key.
+    let forged = sign(said(anna.public().id()), &bob, &LOG_RECORD_V2);
     assert_eq!(
-        append(&who, 2, &verifier),
-        Err(AppendRefusal::BadSignature(VerifyError::Malformed))
+        check(&forged, anna.public()),
+        Err(VerifyError::BadSignature)
     );
+    // Anna signed these bytes for something else.
+    let other = Domain::new("azlin-something-else-v1");
+    let moved = sign(said(anna.public().id()), &anna, &other);
+    assert_eq!(check(&moved, anna.public()), Err(VerifyError::BadSignature));
+}
+
+/// Half a set: whoever breaks one of the two algorithms cannot leave the other signature out.
+#[test]
+fn a_changed_or_missing_signature_is_refused() {
+    let anna = key(1);
+    let record = sign(said(anna.public().id()), &anna, &LOG_RECORD_V2);
+    let of = |signatures: Vec<u8>| {
+        let record = SignedRecord::read(record.text_bytes(), signatures, Vec::new());
+        check(&record.expect("a record"), anna.public())
+    };
+    let set = record.signatures().to_vec();
+    assert_eq!(of(set.clone()), Ok(()));
+    assert_eq!(of(Vec::new()), Err(VerifyError::BadSignature));
+    assert_eq!(
+        of(set[..set.len() / 2].to_vec()),
+        Err(VerifyError::BadSignature)
+    );
+    // One bit anywhere in the set. The shorter one of the two signatures has 64 bytes, so each step hits one of both.
+    for at in (0..set.len()).step_by(61) {
+        let mut changed = set.clone();
+        changed[at] ^= 1;
+        assert_eq!(of(changed), Err(VerifyError::BadSignature), "byte {at}");
+    }
+}
+
+/// A visitor of a link brings his key along. Whoever has another key cannot write under it.
+#[test]
+fn a_visitor_is_checked_with_the_key_in_his_record() {
+    let (visitor, other) = (key(3), key(4));
+    let text = RecordText {
+        author: RecordAuthor::Visitor {
+            link: PublicLinkId::from_bytes([1; 8]).expect("60 bits"),
+            signer: visitor.public().clone(),
+        },
+        ..said(visitor.public().id())
+    };
+    let good = sign(text.clone(), &visitor, &LOG_RECORD_V2);
+    let RecordAuthor::Visitor { signer, .. } = &good.text().author else {
+        panic!("a visitor");
+    };
+    assert_eq!(check(&good, signer), Ok(()));
+    let forged = sign(text, &other, &LOG_RECORD_V2);
+    assert_eq!(check(&forged, signer), Err(VerifyError::BadSignature));
+    assert_eq!(check(&forged, other.public()), Err(VerifyError::BadKey));
 }

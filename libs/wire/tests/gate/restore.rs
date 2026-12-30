@@ -17,6 +17,7 @@ use azlin_wire::{
     ids::HeadNumber,
     limits::{RESTORE_SIGNERS_MOST, SIGNATURES_MOST},
     restore::NotSendable,
+    values::Switch,
     verbs::{RestoreAsOf, Restoring, SignedRestore},
 };
 
@@ -28,13 +29,19 @@ fn space(byte: u8) -> SpaceId {
     SpaceId::from_bytes([byte; 16])
 }
 
-fn chain(chain: ChainId, seq: u64) -> RestoreRow {
-    RestoreRow::Chain(Head {
-        chain,
-        seq: ChainSeq::new(seq),
-        hash: Hash48::from_bytes([seq as u8; 48]),
-    })
+fn chain(chain: ChainId, seq: u64, before: RestoreEpoch) -> RestoreRow {
+    RestoreRow::Chain {
+        head: Head {
+            chain,
+            seq: ChainSeq::new(seq),
+            hash: Hash48::from_bytes([seq as u8; 48]),
+        },
+        before,
+    }
 }
+
+/// The first and the third space were brought back once before, by the first restore, and their lists go on from there.
+const OLDER: RestoreEpoch = RestoreEpoch::new(1);
 
 /// The last entry of a log, number 6.
 const SIXTH: LogEnd = LogEnd::Entry {
@@ -44,19 +51,21 @@ const SIXTH: LogEnd = LogEnd::Entry {
 
 /// What the copy of a storage had: two accounts and three spaces, one of them empty.
 fn copy() -> RestoreRows {
-    let log = |id, end| RestoreRow::Log {
+    let none = RestoreEpoch::ZERO;
+    let log = |id, end, before| RestoreRow::Log {
         space: space(id),
         end,
+        before,
     };
     RestoreRows::new([
-        chain(ChainId::team_log(account(1)), 11),
-        chain(ChainId::team_log(account(2)), 12),
-        chain(ChainId::space(space(1)), 21),
-        chain(ChainId::space(space(2)), 22),
-        chain(ChainId::space(space(3)), 23),
-        log(1, SIXTH),
-        log(2, LogEnd::Empty),
-        log(3, SIXTH),
+        chain(ChainId::team_log(account(1)), 11, none),
+        chain(ChainId::team_log(account(2)), 12, none),
+        chain(ChainId::space(space(1)), 21, OLDER),
+        chain(ChainId::space(space(2)), 22, none),
+        chain(ChainId::space(space(3)), 23, OLDER),
+        log(1, SIXTH, OLDER),
+        log(2, LogEnd::Empty, none),
+        log(3, SIXTH, OLDER),
     ])
     .unwrap()
 }
@@ -143,6 +152,12 @@ fn believed(bytes: &[u8]) -> Option<VerifiedRestore> {
 #[test]
 fn a_restore_still_counts_after_its_way() {
     let restore_of_member = restore(of_a_member);
+    let before: Vec<RestoreEpoch> = restore_of_member
+        .rows
+        .iter()
+        .map(|shown| shown.row.before())
+        .collect();
+    assert!(before.contains(&OLDER) && before.contains(&RestoreEpoch::ZERO));
     let read = SignedRestore::decode(&sent(restore_of_member.clone())).unwrap();
     assert_eq!(RestoreNotice::from(read), restore_of_member);
 
@@ -187,6 +202,7 @@ fn a_restore_of_one_space_counts_and_names_its_entry() {
     let rows = RestoreRows::new([RestoreRow::Log {
         space: space(1),
         end: SIXTH,
+        before: OLDER,
     }])
     .unwrap();
     let mut record = rows
@@ -204,6 +220,7 @@ fn a_restore_of_one_space_counts_and_names_its_entry() {
             now: HeadNumber::new(9).unwrap(),
             hash: Hash48::from_bytes([9; 48]),
             from: HeadNumber::new(6).unwrap(),
+            without_the_gone: Switch::Off,
         },
     };
     let document = SignedRestore::decode(&bytes).unwrap();
@@ -215,6 +232,7 @@ fn a_restore_of_one_space_counts_and_names_its_entry() {
         },
         SIXTH
     );
+    assert_eq!(entry.before, OLDER);
     assert!(ask(2).entry(&document).is_err());
 
     let restore = believed(&bytes).unwrap();

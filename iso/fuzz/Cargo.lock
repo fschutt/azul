@@ -708,6 +708,7 @@ dependencies = [
  "azlin-seams",
  "azlin-space-log",
  "azlin-spaces",
+ "azlin-sync-node",
  "azlin-teamlog",
  "azlin-wire",
  "blake3",

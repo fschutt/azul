@@ -2,27 +2,15 @@
 
 use azlin_wire::{ids::DropId, values::*, verbs::*};
 
-use super::{list, pack, request, space, time, Rows, NOW};
+use super::{chain, list, pack, papers, request, signatures, space, time, Rows, NOW};
 
 pub(super) fn rows(rows: &mut Rows) {
     let drop = DropId::from_bytes([0x1e; 16]);
     let length = ObjectLength::new(300).unwrap();
-    rows.ask(RequestCreate {
-        space: space(),
-        request: request(),
-        key: SealKey::new(vec![0x3c, 0x3d]).unwrap(),
-        writer: Setting::Is(PublicKey::new(vec![0xb0]).unwrap()),
-        expires: Setting::Is(time(NOW)),
-        most_files: Setting::Is(CountLimit::new(100).unwrap()),
-        most_bytes: Setting::Unset,
-    });
-    rows.answer::<RequestCreate>(
-        "",
-        &RequestCreateAnswer {
-            outcome: RequestMade::PolicyForbids {
-                rule: RequestRule::Expires,
-            },
-        },
+    chain::adding(
+        rows,
+        RequestCreate { space: space() },
+        &chain::space_change(),
     );
 
     rows.ask(RequestUpload {
@@ -30,20 +18,55 @@ pub(super) fn rows(rows: &mut Rows) {
         drop,
         length,
         hash: pack().0,
+        sender: Setting::Is(signatures()),
+        first: Setting::Unset,
     });
+    rows.ask_too(
+        " with a later piece",
+        RequestUpload {
+            request: request(),
+            drop: DropId::from_bytes([0x2f; 16]),
+            length,
+            hash: pack().0,
+            sender: Setting::Unset,
+            first: Setting::Is(drop),
+        },
+    );
     rows.answer::<RequestUpload>(
         "",
+        &RequestUploadAnswer {
+            outcome: Dropped::Now {
+                pieces: Pieces::Home {
+                    may_lose: MayLose::TwoServers,
+                },
+            },
+        },
+    );
+    rows.answer::<RequestUpload>(
+        " when it is refused",
         &RequestUploadAnswer {
             outcome: Dropped::TooManyFiles,
         },
     );
-
-    rows.ask(RequestRevoke { request: request() });
-    rows.answer::<RequestRevoke>(
-        "",
-        &RequestRevokeAnswer {
-            outcome: RequestEnded::Now,
+    rows.add(
+        "request_upload",
+        "body of the answer",
+        &DropReceipts {
+            receipts: list(vec![papers::receipt()]),
         },
+    );
+    rows.add(
+        "request_upload",
+        "body of the answer to a stranger",
+        &DropReceipts {
+            receipts: list(vec![]),
+        },
+    );
+
+    chain::adding(
+        rows,
+        RequestRevoke { space: space() },
+        &chain::space_change(),
     );
 
     rows.ask(InboxList {
@@ -52,7 +75,7 @@ pub(super) fn rows(rows: &mut Rows) {
             request: request(),
             drop,
         },
-        most: Count::new(1000).unwrap(),
+        most: InboxCount::new(256).unwrap(),
     });
     rows.answer::<InboxList>("", &InboxListAnswer { rest: Rest::End });
     rows.add(
@@ -64,7 +87,10 @@ pub(super) fn rows(rows: &mut Rows) {
                 drop,
                 space: space(),
                 length,
+                hash: pack().0,
                 time: time(NOW),
+                sender: Setting::Is(signatures()),
+                first: Setting::Unset,
             }]),
         },
     );

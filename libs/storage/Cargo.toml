@@ -165,6 +165,8 @@ test-hooks = ["dep:azlin-build-marker"]
 opendal = ["dep:opendal", "dep:http", "dep:futures", "dep:tokio"]
 # Databases browsed as files (DatabaseDrive; the catalog's database entries).
 sql = ["dep:sqlx", "dep:tokio"]
+# The shared runtime alone (`runtime::block_on`), for a drive over another async client.
+runtime = ["dep:tokio"]
 # Sealed streams (verbs::stream, verbs::verify): a pipe or a dump sealed to a PUBLIC key, a chunk at a time
 # (azlin-drop's AZBK format). The command line `azdrive` turns it on; the library without it stays as small as before.
 sealed-stream = ["dep:azlin-drop"]

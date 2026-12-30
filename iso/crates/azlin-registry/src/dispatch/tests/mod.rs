@@ -1,7 +1,9 @@
 //! The tests of the dispatcher.
 
 mod batch_tests;
+mod bytes_tests;
 mod kinds_tests;
 mod order_tests;
-mod support;
+// the tests of a part lie beside its file, and use this too
+pub(crate) mod support;
 mod tick_tests;

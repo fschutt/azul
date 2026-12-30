@@ -117,6 +117,13 @@ pub enum GroupKeyReason {
         /// The device.
         device: DeviceId,
     },
+    /// Somebody in the group has other ways back in now. Whoever has the old paper may have his key.
+    Ways {
+        /// From when on the new ways counted.
+        since: Stamp,
+        /// Whose ways.
+        member: MemberId,
+    },
 }
 
 /// A group that needs a key.
@@ -432,6 +439,15 @@ impl TeamState {
                             member,
                             device,
                         },
+                    }));
+                }
+                LostBy::Ways(member) => {
+                    let had = groups_of(&before, &member, since).into_iter();
+                    all.extend(had.map(|group| Out {
+                        group,
+                        when,
+                        since,
+                        reason: GroupKeyReason::Ways { since, member },
                     }));
                 }
             }
