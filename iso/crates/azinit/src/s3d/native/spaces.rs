@@ -237,6 +237,7 @@ pub(super) async fn space_chain_get<S: Store>(
     allowed: Allowed<S, may::Read>,
     ask: SpaceChainGet,
 ) -> Result<Reply<S>, Refused> {
+    allowed.lets_see_people()?;
     let (account, space) = (allowed.account(), allowed.space());
     // Before this server reads on: at that time the list was at least as new as what is read then.
     let now = allowed.free().now();

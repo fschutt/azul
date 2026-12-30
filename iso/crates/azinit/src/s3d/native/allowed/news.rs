@@ -76,6 +76,9 @@ impl<S: Store> Allowed<S, may::Own> {
 
     /// Whether he may do this in a space now.
     ///
+    /// The state of the account that has the space does not count. A watch only says that there is something new, and a device that hears nothing
+    /// takes its copy for the newest one. It gets the files and the names behind it from questions that do ask for the state.
+    ///
     /// # Errors
     /// This server cannot tell. That is no "he may not".
     pub async fn in_space(&self, space: SpaceId, right: Right) -> Result<InSpace, Refused> {

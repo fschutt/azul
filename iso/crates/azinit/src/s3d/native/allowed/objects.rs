@@ -336,6 +336,20 @@ impl<S: Store, R: Reads> Allowed<S, R> {
 }
 
 impl<S: Store> Allowed<S, may::Read> {
+    /// Whether the state of the account lets him see who is in the space.
+    ///
+    /// The devices of the account always may. Bob is taken out of a locked account too, and whoever does it needs the newest entry of the list for
+    /// that. A guest or an app reads the list as long as it reads the files.
+    ///
+    /// # Errors
+    /// The account is closed or locked, and this is no device of it.
+    pub fn lets_see_people(&self) -> Result<(), Refused> {
+        match self.who() {
+            Some(who) if who.account == self.held.owner && who.device.is_some() => Ok(()),
+            Some(_) | None => self.lets_read(),
+        }
+    }
+
     /// Whether an object is whole, as far as the servers can say now.
     pub async fn health(&self, what: &Readable) -> ObjectHealth {
         let Some(mark) = Mark::parse(&what.object.etag) else {
