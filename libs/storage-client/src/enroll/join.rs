@@ -9,11 +9,14 @@ use azlin_enroll::{
 use azlin_regbase::HardwareKey;
 use azlin_seams::{AccountId, Entropy, MemberId, Stamp};
 use azlin_teamlog::{DeviceState, Op, PublicKeys, TeamState};
-use azlin_wire::{values::Setting, verbs::TeamChange};
+use azlin_wire::{
+    values::{SealedNote, Setting},
+    verbs::TeamChange,
+};
 use azul_crypto::policy::Policy;
 
 use super::{
-    entry::{Inside, NoEntry},
+    entry::{Inside, NoEntry, WithKey},
     note::DeviceNote,
     own_keys::{NoKeys, OwnDevice},
     person::{change_of, older_of, person_in, seal, strong_of},
@@ -196,11 +199,35 @@ impl Vouched {
     /// This device is not in the account, or the keys in the code are none.
     pub fn let_in(
         &self,
-        inside: &Inside<'_>,
+        inside: &WithKey<'_>,
         note: &DeviceNote,
         ent: &mut dyn Entropy,
     ) -> Result<TeamChange, NotLetIn> {
         let member = inside.own()?.member;
+        let (order, note) = self.order_for(member, inside, note, ent)?;
+        let signed = inside.sign(vec![order], ent)?;
+        // A device that has to wait is not among them. The first device that is open when the time is over gives it the key
+        // (`missing_wraps`): a server that was broken into would hand the key out before anybody could stop the entry.
+        let person = person_in(&signed.after, &member, inside.now)?;
+        let older = older_of(&person);
+        let envelopes = seal(inside, inside.stored, &person, inside.person, older, ent)?;
+        Ok(change_of(
+            signed.entries,
+            envelopes,
+            &person,
+            Setting::Is(note),
+        )?)
+    }
+
+    /// The order that lets this device in as one of `member`, and the note that goes with it. `member` can be somebody else
+    /// than the person of the device that signs: a second owner lets Anna's new laptop in, when all of hers are gone.
+    pub(super) fn order_for(
+        &self,
+        member: MemberId,
+        inside: &Inside<'_>,
+        note: &DeviceNote,
+        ent: &mut dyn Entropy,
+    ) -> Result<(Op, SealedNote), NotLetIn> {
         let keys = PublicKeys::from_columns(self.0.keys.clone()).map_err(|_| NotLetIn::Keys)?;
         let kem = strong_of(&keys).map_err(|_| NotLetIn::Keys)?.kem;
         let policy = Policy::strongest().at(inside.now.as_secs());
@@ -212,16 +239,6 @@ impl Vouched {
             keys,
             note: Some(hash),
         };
-        let signed = inside.sign(vec![order], ent)?;
-        // A device that has to wait is not among them. The first device that is open when the time is over gives it the key
-        // (`missing_wraps`): a server that was broken into would hand the key out before anybody could stop the entry.
-        let person = person_in(&signed.after, &member, inside.now)?;
-        let envelopes = seal(inside, &person, inside.person, older_of(&person), ent)?;
-        Ok(change_of(
-            signed.entries,
-            envelopes,
-            &person,
-            Setting::Is(note),
-        )?)
+        Ok((order, note))
     }
 }

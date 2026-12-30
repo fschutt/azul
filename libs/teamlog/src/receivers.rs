@@ -16,6 +16,7 @@ use azul_crypto::kem::KemPublic;
 use crate::effective::{counts_for_everyone, GUEST_MEMBERSHIP_GOES_UP};
 use crate::group_keys::GroupKeyNow;
 use crate::member_keys::MemberKeyNow;
+use crate::members::Member;
 use crate::ops::GroupKind;
 use crate::past::{NotReadSoFar, Then};
 use crate::state::TeamState;
@@ -229,6 +230,32 @@ impl<'a> KeysNow<'a> {
         let below = below.map(|below| SealsTo::Group(below.id));
         let members = members.into_iter().map(SealsTo::Member);
         members.chain(below).collect()
+    }
+
+    /// Who gets the key of the names in the log, sealed to his own key: everybody who works here. A guest sees one folder and not who else
+    /// is in the company, and an app has no use for names.
+    ///
+    /// Implements planning/architecture.md section 5.9 (`sealed`).
+    ///
+    /// Caller: the device that seals this key, and the node, for the list of those who have none yet.
+    pub fn receivers_of_names(&self) -> impl Iterator<Item = MemberId> + '_ {
+        let all = self.state.members().map(|member| member.id);
+        all.filter(|id| self.claim_to_names(id) == Claim::Yes)
+    }
+
+    /// Whether a member may have the key of the names in the log.
+    ///
+    /// Implements planning/architecture.md section 5.9 (`sealed`).
+    ///
+    /// Caller: the node, before it takes a wrap of this key from him or for him.
+    pub fn claim_to_names(&self, member: &MemberId) -> Claim {
+        let counts = |member: &Member| counts_for_everyone(member.kind, member.state, member.role);
+        let works_here = self.state.member(member).is_some_and(counts);
+        if works_here && self.newest.is_active(member, self.now) {
+            Claim::Yes
+        } else {
+            Claim::No
+        }
     }
 
     /// Whether a member may have the key of a group: he is in it, or in a group below it.

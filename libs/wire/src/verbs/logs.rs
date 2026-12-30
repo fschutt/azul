@@ -19,7 +19,7 @@ use crate::{
         COSIGNERS_MOST, LOG_APPEND_MOST, LOG_ENDS_BODY_MOST, RECORDS_BODY_MOST, RECORDS_MOST,
     },
     question::{Answer, Ask},
-    values::{List, RecordBytes, RecordCount, Signatures},
+    values::{List, RecordBytes, RecordCount, Setting, Signatures},
     verbs::data::Rest,
 };
 
@@ -145,11 +145,15 @@ header! {
 }
 
 header! {
-    /// A record with the number and the time that the metadata group gave it. Neither is signed: the running hash of the next record covers the order.
+    /// A record with what the metadata group says about it. Nothing of that is signed: the running hash of the next record covers the order.
     LoggedRecord {
         1 must number: RecordNumber,
         2 must time: LeaderTime,
         3 must record: Record,
+        /// Only for an order to erase: when it ended without effect, because whoever gave it could not give it any more when its time had come.
+        /// Example: Bob orders on Friday that all files are erased, and on Saturday somebody takes him out of the space. On Sunday nothing is erased,
+        /// and the window shows it in one line. `Unset`: the order counts, still waits or was stopped, or the record is no such order.
+        4 must without_effect: Setting<LeaderTime>,
     }
 }
 

@@ -307,6 +307,39 @@ fn too_few_servers_is_no_lost_answer() {
     }
 }
 
+/// A new device counts in 48 hours, and the servers do not know how late it is. No other server knows more, so the person who waits for the
+/// answer hears it at the first refusal, and it is not said that the order was refused for good.
+#[test]
+fn servers_that_do_not_know_the_time_are_not_asked_again_at_once() {
+    let no_time = Claimed::of(asks_to_wait(WhyWait::Time));
+    let next = attempts().refused(Verb::TeamLogAppend, no_time.clone(), &mut Always(0));
+    let Next::Over(end) = next else {
+        panic!("{next:?}");
+    };
+    let after = Duration::from_millis(700);
+    assert_eq!(
+        end,
+        NotDone::Later {
+            why: no_time.clone(),
+            after
+        }
+    );
+    assert!(!end.is_final());
+    assert_eq!(
+        end.to_string(),
+        "the servers do not know the time right now; try again later"
+    );
+
+    // An attempt before it got lost, and that one may have been done.
+    let mut attempts = attempts();
+    attempts.no_answer(Verb::TeamLogAppend, Lost::Cut, &mut Always(0));
+    let next = attempts.refused(Verb::TeamLogAppend, no_time, &mut Always(0));
+    assert!(
+        matches!(next, Next::Over(NotDone::Unknown(Lost::Cut))),
+        "{next:?}"
+    );
+}
+
 /// A server that is cut off from the others says so to the `hello` already. The next server is asked, as
 /// after a question. When it is only busy, the same one is asked again.
 #[test]

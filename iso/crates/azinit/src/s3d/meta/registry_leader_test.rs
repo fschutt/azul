@@ -9,7 +9,7 @@ use azlin_proto::placement::fixture::{dc, first, map_key, map_key_of, root, vouc
 use azlin_proto::placement::map::{GroupKey, PaymentsKey, Rule};
 use azlin_proto::placement::sign::PublicKeys;
 use azlin_proto::placement::{ClusterMap, ServerId};
-use azlin_proto::raft::{RaftRequest, RaftResponse};
+use azlin_proto::raft::{RaftRequest, RaftResponse, Sure};
 use azlin_regbase::{LeaderTime, MetaGroupId};
 use azlin_registry::check::Whether;
 use azlin_registry::dispatch::{Answer, Checks, Command};
@@ -83,7 +83,8 @@ impl Opens for Leader {
 impl Leader {
     /// The next entry of the log, with the time of now.
     async fn applies(&self, mut entry: RaftRequest) -> Result<Answer, NodeError> {
-        entry.stamp(i64::try_from(self.now.load(Ordering::SeqCst)).unwrap());
+        let now = i64::try_from(self.now.load(Ordering::SeqCst)).unwrap();
+        entry.stamp(now, Sure::Agreed);
         let index = self.log.fetch_add(1, Ordering::SeqCst) + 1;
         let entry = openraft::Entry {
             log_id: LogId::new(CommittedLeaderId::new(1, u64::from(ME)), index),

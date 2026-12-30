@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_policy::{AdminQuorum, Policy, PolicyPatch};
 use azlin_regbase::{PasskeyId, Place, SealPublic, SignerId, SignerPublic, Way};
 use azlin_seams::{
-    hash48, ByteCount, DeviceId, Epoch, GroupId, Hash48, MemberId, MemberKind, Stamp,
+    hash48, ByteCount, DeviceId, Epoch, GroupId, Hash48, KeyId, MemberId, MemberKind, Stamp,
 };
 
 use crate::account::AccountRandom;
@@ -45,11 +45,11 @@ pub const APP_NAME_MAX_LEN: usize = 48;
 /// Caller: `admit.rs` (`app_op_over_size_cap_refused`).
 pub const APP_BODY_MAX: ByteCount = ByteCount::kib(16);
 
-/// The largest `sealed` field of an entry (names and emails are short; est.).
+/// The most bytes of the sealed names of an entry (names and mail addresses are short; est.).
 ///
 /// Implements planning/architecture.md section 1.4 rule 4 and section 5.9 (the `sealed` field).
 ///
-/// Caller: `admit.rs`, `sealed.rs` (`seal_field` refuses a longer plaintext).
+/// Caller: `admit.rs`, `sealed.rs` (`seal_names` refuses a longer text).
 pub const SEALED_MAX: ByteCount = ByteCount::kib(4);
 
 /// Why a text is no op of the table.
@@ -407,7 +407,7 @@ pub enum PolicyScope {
 }
 
 /// Why an `escrow_open` is asked (planning/architecture.md section 7.5: "a leaver's handover, a legal
-/// request"). A closed set of words: free text is server-readable and goes into the `sealed` field.
+/// request"). A closed set of words: a text that somebody types would be read by every server.
 ///
 /// Implements planning/architecture.md section 7.5 ("an `escrow_open` entry with a reason").
 ///
@@ -418,7 +418,7 @@ pub enum EscrowReason {
     LeaverHandover,
     /// A legal request.
     LegalRequest,
-    /// Any other reason (the details are in the entry's `sealed` field).
+    /// Any other reason. The admin tells the person himself which one; the log has no room for it.
     Other,
 }
 
@@ -594,6 +594,75 @@ pub fn note_hash(sealed: &[u8]) -> Hash48 {
     hash48(NOTE_DOMAIN, &[sealed])
 }
 
+/// The domain of [`names_hash`].
+///
+/// Implements planning/architecture.md section 2.5.
+pub const NAMES_DOMAIN: &str = "azlin-team-names-v1";
+
+/// The hash that an entry has for the sealed names that travel beside it.
+///
+/// Example without it: everybody who ever was in the company has the key of the names. A former colleague and a
+/// hacked server together could write "Anna" beside the number of Mallory, and Bob would share a folder with her.
+///
+/// Implements planning/architecture.md section 5.9 (`sealed`).
+///
+/// Caller: the device that makes an entry with a name in it, `verify_signatures`.
+pub fn names_hash(sealed: &[u8]) -> Hash48 {
+    hash48(NAMES_DOMAIN, &[sealed])
+}
+
+/// What the names of an entry are about. It is bound into the seal, so the name of one group opens for no other.
+///
+/// Implements planning/architecture.md section 5.9 (`sealed`).
+///
+/// Caller: [`Op::names_about`], [`crate::seal_names`], [`crate::open_names`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum About {
+    /// A person or an app.
+    Member(MemberId),
+    /// A device.
+    Device(DeviceId),
+    /// A group.
+    Group(GroupId),
+}
+
+/// The names of an entry, as one copy of the log has them.
+///
+/// Implements planning/architecture.md section 5.9 (`sealed`).
+///
+/// Caller: `Device::label`, `Group::name`, `Waiting::names`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Names {
+    /// What the entry signs: the [`names_hash`] of the sealed names. The root over the state covers it.
+    pub hash: Hash48,
+    /// The sealed names. `None`: the server that gave the entry did not give them. Then another one is asked, and
+    /// until it answers the app shows the number.
+    pub sealed: Option<Vec<u8>>,
+}
+
+impl Names {
+    /// These sealed names with their hash.
+    ///
+    /// Implements planning/architecture.md section 5.9 (`sealed`).
+    ///
+    /// Caller: the tests, whoever makes rows by hand.
+    pub fn of(sealed: Vec<u8>) -> Names {
+        Names {
+            hash: names_hash(&sealed),
+            sealed: Some(sealed),
+        }
+    }
+
+    /// The sealed names, when they are here.
+    ///
+    /// Implements planning/architecture.md section 5.9 (`sealed`).
+    ///
+    /// Caller: the registry glue (the rows of groups and devices).
+    pub fn sealed(&self) -> Option<&[u8]> {
+        self.sealed.as_deref()
+    }
+}
+
 /// One op of the team log with its arguments (planning/architecture.md section 5.9, the table of
 /// ops). Which signer may make which op, and under what conditions, is `authority.rs` and
 /// `admit.rs`; what an op does to the state is `apply.rs`.
@@ -620,6 +689,10 @@ pub enum Op {
         /// All rules of the account, by value. The table of the usual values is part of the program and
         /// changes with it, so two servers that read one log at different times could not agree about it.
         policy: Policy,
+        /// The id of the key of the names in this log. An account has one such key for life. Without the id a
+        /// stolen phone could be the first to seal a false key to a newcomer, and nobody could say which of the two
+        /// is right.
+        names_key: KeyId,
     },
     /// `device_add`: a new device for `member`. The member's own device approves at once; admins
     /// approve by quorum and the device starts in its hold.
@@ -786,7 +859,7 @@ pub enum Op {
         /// The kind.
         kind: GroupKind,
     },
-    /// `group_rename`: the new name is the entry's `sealed` field.
+    /// `group_rename`: the entry signs the hash of the new name.
     GroupRename {
         /// The group.
         group: GroupId,
@@ -864,6 +937,51 @@ pub enum Op {
 }
 
 impl Op {
+    /// Who or what the names beside this order are about; `None`: the order names nobody, and an entry with one
+    /// signs no names.
+    ///
+    /// Example: Anna invites Bob, and "Bob Schmidt" is sealed beside the entry for the number that he gets. Whoever
+    /// takes him out later names the number alone.
+    ///
+    /// Implements planning/architecture.md section 5.9 (`sealed`).
+    ///
+    /// Caller: `admit`, the device that seals or opens the names of an entry.
+    pub fn names_about(&self) -> Option<About> {
+        match self {
+            Op::Genesis { owner, .. } => Some(About::Member(*owner)),
+            Op::MemberInvite { member, .. } => Some(About::Member(*member)),
+            Op::MemberJoin { device, .. } | Op::DeviceAdd { device, .. } => {
+                Some(About::Device(*device))
+            }
+            Op::GroupCreate { group, .. } | Op::GroupRename { group } => Some(About::Group(*group)),
+            Op::DeviceRemove { .. }
+            | Op::MemberRole { .. }
+            | Op::MemberSuspend { .. }
+            | Op::MemberRemove { .. }
+            | Op::MemberManaged { .. }
+            | Op::GroupMember { .. }
+            | Op::GroupMove { .. }
+            | Op::PolicySet { .. }
+            | Op::EscrowSet { .. }
+            | Op::AuditKeySet { .. }
+            | Op::AdminQuorumSet { .. }
+            | Op::EscrowOpen { .. }
+            | Op::Delegate { .. }
+            | Op::Entitlement { .. }
+            | Op::App { .. }
+            | Op::GroupKind { .. }
+            | Op::GroupState { .. }
+            | Op::GroupRole { .. }
+            | Op::DeviceRefuse { .. }
+            | Op::MemberRekey { .. }
+            | Op::GroupRekey { .. }
+            | Op::PasskeysSet { .. }
+            | Op::RecoverySet { .. }
+            | Op::Stop { .. }
+            | Op::AccountDelete => None,
+        }
+    }
+
     /// The name of the op.
     ///
     /// Implements planning/architecture.md section 5.9 (the table of ops).

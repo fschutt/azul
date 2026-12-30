@@ -4111,6 +4111,7 @@ azctl-setup-alert-class-offsite-snapshot-stale = The newest snapshot of the off-
 azctl-setup-alert-class-restore-altered = A restore request does not verify or was left half done
 azctl-setup-alert-class-restore-unreported = A customer's restore request has no report yet
 azctl-setup-alert-class-memory-unread = A server cannot read how much memory it has left
+azctl-setup-alert-class-operator-orders = Something is wrong with the operator's signed orders
 azctl-setup-alert-class-unknown = An alert of an unknown type is open
 
 ## stack-card: the Local page's Local stack card (the whole local stack from one card)

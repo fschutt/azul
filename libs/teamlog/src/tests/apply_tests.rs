@@ -23,13 +23,13 @@ use crate::effects::{
 use crate::members::{AppSpec, Invite, KeyStands, MemberState};
 use crate::ops::{
     AppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState,
-    InviteSecret, NextGroupKey, Op, OpName, PolicyScope, Wipe,
+    InviteSecret, Names, NextGroupKey, Op, OpName, PolicyScope, Wipe,
 };
 use crate::roles::Role;
 use crate::state::{Life, MAX_DELEGATIONS, MAX_PENDING_ESCROW_OPENS};
 use crate::waiting::WaitEnd;
 
-/// One entry of a script: who acted, which members cosigned, the op and its sealed field.
+/// One entry of a script: who acted, which members cosigned, the op and its sealed names.
 struct Step {
     actor: Actor,
     cosigners: Vec<azlin_seams::MemberId>,
@@ -687,7 +687,7 @@ fn apply_device_add_by_quorum_is_pending_until_hold_until() {
         let row = kit.state.device(&device(n)).expect("the new device");
         assert_eq!(row.state, DeviceState::Active);
         assert_eq!(row.enrolled_by, enrolled_by);
-        assert_eq!(row.label_sealed, name);
+        assert_eq!(row.label, name.map(Names::of));
         assert_eq!(row.hold, None);
     }
     // Somebody else says yes to the device that waits: it is in, and the order that waited is over.

@@ -143,7 +143,8 @@ impl<S: Store> Inner<S> {
         if Holds::of(credential) == Holds::Nothing {
             return Ok(Setting::Unset);
         }
-        let read = self.free.stand(&credential.account());
+        let account = credential.account();
+        let read = self.free.stand(&account);
         let read = in_time(self.rules.answer, Refused::TooFew, async { Ok(read.await) }).await?;
         match read {
             Read::Known(place) => Ok(Setting::Is(place)),

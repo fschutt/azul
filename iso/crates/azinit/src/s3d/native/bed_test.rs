@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use azlin_chain::{
-    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion,
+    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion, TimeQuestions,
 };
 use azlin_content::pack::{pack_id, pack_name, PackHeader};
 use azlin_content::units::PackLen;
@@ -202,6 +202,9 @@ pub(crate) struct World {
     /// What the leader says to the visitor of a link, and the questions that reached him.
     pub(crate) visited: Visited,
     pub(crate) visits: Vec<AskedVisit>,
+    /// Whether the off-site copy answers, and the accounts whose removed devices and people were written beside it.
+    pub(crate) copy_answers: bool,
+    pub(crate) told_who_is_out: Vec<AccountId>,
     /// The orders for the registry that reached the leader, and what he says to the next ones. The registry has its own
     /// tests; what the tests here look at is which order comes of a message, and which answer of what the registry says.
     pub(crate) orders: Vec<Command>,
@@ -285,6 +288,8 @@ impl Desk {
                 papers: 0,
                 visited: Visited::NotNow,
                 visits: Vec::new(),
+                copy_answers: true,
+                told_who_is_out: Vec::new(),
                 orders: Vec::new(),
                 replies: VecDeque::new(),
                 stand: None,
@@ -691,6 +696,16 @@ impl Store for Arc<Desk> {
         self.unread()?;
         let mut around = Desk::around(self);
         around.rights = around.rights_of_the_leader.clone();
+        Ok(())
+    }
+
+    async fn tell_who_is_out(&self, account: &AccountId) -> Result<(), NodeError> {
+        let mut around = Desk::around(self);
+        if !around.copy_answers {
+            let why = "the off-site copy does not answer".to_string();
+            return Err(NodeError::MaybeApplied(why));
+        }
+        around.told_who_is_out.push(*account);
         Ok(())
     }
 

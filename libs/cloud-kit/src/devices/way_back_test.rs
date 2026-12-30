@@ -1,9 +1,10 @@
 //! The team log is a real one, signed with real keys. Only the servers are missing: what they would take is put into the log here.
 
-use azlin_client::enroll::NewAccount;
+use std::collections::BTreeSet;
+
+use azlin_client::enroll::{new_ways, NewAccount, NewCards, SignOut};
 use azlin_seams::AccountKind;
-use azlin_teamlog::Wipe;
-use azlin_wire::verbs::{TeamChange, TeamRow};
+use azlin_wire::verbs::{TeamRow, WrappedKey};
 use azul_storage::footprint::Allow;
 
 use super::*;
@@ -15,12 +16,17 @@ fn at(second: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + second)
 }
 
-/// Anna's account, opened on a laptop, and what the servers have of its log.
-fn anna() -> (NewAccount, TeamLog) {
+/// Anna's account, opened on a laptop, and what the servers have of it: the log, and the keys that came with it.
+fn anna_with_keys() -> (NewAccount, TeamLog, Vec<WrappedKey>) {
     let new = NewAccount::draw(AccountKind::Personal, at(0), &mut OsEntropy).unwrap();
     let mut log = TeamLog::new(new.account(), TrustedKeys::none());
     let opens = new.first_change(WayForm::ForTests, &mut OsEntropy).unwrap();
     takes(&mut log, Some(&opens), at(0));
+    (new, log, opens.keys.as_slice().to_vec())
+}
+
+fn anna() -> (NewAccount, TeamLog) {
+    let (new, log, _) = anna_with_keys();
     (new, log)
 }
 
@@ -49,6 +55,14 @@ fn way_of(new: &NewAccount) -> WayBack {
     WayBack::by_code(&owner, new.paper(), WayForm::ForTests, at(0)).unwrap()
 }
 
+/// The way lets the computer in and takes the others out.
+fn comes_in(way: &WayBack, log: &mut TeamLog, new: &OwnDevice, now: Stamp) {
+    let team = log.at(now);
+    let old = old_devices(way, &team, Wipe::Keep, now);
+    let comes = way.bring_in(&team, new, old, now, &mut OsEntropy);
+    takes(log, Some(&comes.unwrap()), now);
+}
+
 /// If the new laptop took "it stands in the log" for "it counts", it would ask for the files two days too early, and Anna would hear only that
 /// she is signed out. RED when the wait does not count, and when a computer that is out is told to wait.
 #[test]
@@ -57,10 +71,7 @@ fn a_computer_that_came_with_the_paper_counts_after_two_days_and_the_others_are_
     let new = OwnDevice::draw(&mut OsEntropy).unwrap();
     assert!(matches!(stands(&log, at(1), &new), Ok(Stands::NotThere)));
 
-    let out = OldDevices::Out { wipe: Wipe::Keep };
-    let team = log.at(at(1));
-    let comes = way_of(&anna).bring_in(&team, &new, out, at(1), &mut OsEntropy);
-    takes(&mut log, Some(&comes.unwrap()), at(1));
+    comes_in(&way_of(&anna), &mut log, &new, at(1));
 
     let two_days = at(1 + 2 * DAY);
     let Ok(Stands::Waits { until }) = stands(&log, at(2), &new) else {
@@ -77,6 +88,71 @@ fn a_computer_that_came_with_the_paper_counts_after_two_days_and_the_others_are_
     ));
     takes(&mut log, None, two_days);
     assert!(matches!(stands(&log, two_days, &new), Ok(Stands::Counts)));
+}
+
+/// Anna has given three cards away. Her laptop burns, nobody finds the paper, and two of the cards bring her back. RED when the new set names only
+/// the new paper: then the third friend has a card that opens nothing, and nobody tells him.
+#[test]
+fn two_cards_bring_her_back_after_two_weeks_and_stay_good_beside_the_new_paper() {
+    let (anna, mut log, mut keys) = anna_with_keys();
+    let stored = BTreeSet::new();
+    let form = WayForm::ForTests;
+    let address = address_of(&anna);
+    let cards = NewCards::draw(&address, anna.member(), form, at(0), &mut OsEntropy).unwrap();
+    let laptop = anna.first_device();
+    let inside = Inside::of(&log, laptop, anna.person(), &stored, at(0)).unwrap();
+    let ways = ways_with(&inside, &[cards.way().public().unwrap()]).unwrap();
+    let given = new_ways(&inside, &ways, &mut OsEntropy).unwrap();
+    takes(&mut log, Some(&given), at(1));
+    keys.extend_from_slice(given.keys.as_slice());
+
+    // A set that one device made alone waits a month.
+    let burns = at(31 * DAY);
+    takes(&mut log, None, burns);
+    let two = format!("{}\n{}", *cards.texts()[2], *cards.texts()[0]);
+    let read = Cards::read(&two).unwrap();
+    let way = WayBack::by_contacts(&read.owner(), &read.secret, form, burns).unwrap();
+    assert_eq!(way.standing(&log.at(burns)), WayStanding::Counts);
+    let new = OwnDevice::draw(&mut OsEntropy).unwrap();
+    comes_in(&way, &mut log, &new, burns);
+    let early = at((31 + 13) * DAY);
+    takes(&mut log, None, early);
+    assert!(matches!(
+        stands(&log, early, &new),
+        Ok(Stands::Waits { .. })
+    ));
+
+    let back = at((31 + 14) * DAY);
+    takes(&mut log, None, back);
+    assert!(matches!(stands(&log, back, &new), Ok(Stands::Counts)));
+    let person = way.person_key(&log.at(back), &keys, back).unwrap();
+    let code = StrongCode::generate(&mut OsEntropy).unwrap();
+    let paper = WayBack::by_code(&read.owner(), &code, form, back).unwrap();
+    let inside = Inside::of(&log, &new, &person, &stored, back).unwrap();
+    let change = next_key(&inside, &paper.public().unwrap()).unwrap();
+    takes(&mut log, Some(&change), back);
+    let team = log.at(back);
+    assert_eq!(paper.standing(&team), WayStanding::Counts);
+    assert_eq!(way.standing(&team), WayStanding::Counts);
+    assert_eq!(way_of(&anna).standing(&team), WayStanding::NotKnown);
+}
+
+/// Anna has signed out on her last computer before she sold it. The log takes no order that takes nobody out, so with "all the others go" she would
+/// never come in again.
+#[test]
+fn somebody_who_signed_out_everywhere_comes_back_with_the_paper() {
+    let (anna, mut log) = anna();
+    let stored = BTreeSet::new();
+    let laptop = anna.first_device();
+    let inside = Inside::of(&log, laptop, anna.person(), &stored, at(0)).unwrap();
+    let out = SignOut::make(&inside, Wipe::Keep, &mut OsEntropy).unwrap();
+    takes(&mut log, Some(out.change()), at(1));
+
+    let new = OwnDevice::draw(&mut OsEntropy).unwrap();
+    comes_in(&way_of(&anna), &mut log, &new, at(2));
+    takes(&mut log, None, at(2 + 2 * DAY));
+    let counts = stands(&log, at(2 + 2 * DAY), &new);
+    assert!(matches!(counts, Ok(Stands::Counts)));
 }
 
 /// The program ends after the entry was sent, and the answer is lost. If the next start drew other keys, the account would have a computer that
