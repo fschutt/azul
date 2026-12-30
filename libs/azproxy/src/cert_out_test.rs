@@ -144,23 +144,61 @@ fn the_word_of_another_server_counts_once_for_each_removal() {
     let (_store, site) = server(&dir, "one");
     let first = put(&site, 1, END);
     let _lines = look(&site, HOST, 3, &limits(), NOW).unwrap();
-    hear(&site, &[7; 32]).unwrap();
+    hear(&site, HOST, &[7; 32], &limits(), NOW).unwrap();
     assert!(!has_work(&site, NOW), "nobody here knows that one");
-    hear(&site, &first).unwrap();
+    hear(&site, HOST, &first, &limits(), NOW).unwrap();
     assert!(has_work(&site, NOW));
     let _lines = look(&site, HOST, 3, &limits(), NOW).unwrap();
     assert_eq!(stand(&site, &first), Some(Stand::Out { since: NOW, from: From::Peer }));
     let second = put(&site, 2, END + DAY);
     let _lines = look(&site, HOST, 3, &limits(), NOW + 10).unwrap();
-    hear(&site, &second).unwrap();
+    hear(&site, HOST, &second, &limits(), NOW).unwrap();
     let _lines = look(&site, HOST, 3, &limits(), NOW + 20).unwrap();
     assert_eq!(stand(&site, &second), Some(Stand::Good));
     let _lines = look(&site, HOST, 4, &limits(), NOW + 30).unwrap();
     let third = put(&site, 3, END + 2 * DAY);
     let _lines = look(&site, HOST, 4, &limits(), NOW + 40).unwrap();
-    hear(&site, &third).unwrap();
+    hear(&site, HOST, &third, &limits(), NOW).unwrap();
     let _lines = look(&site, HOST, 4, &limits(), NOW + 50).unwrap();
     assert_eq!(stand(&site, &third), Some(Stand::Out { since: NOW + 50, from: From::Peer }));
+}
+
+/// The others name every certificate that is out, also one from before a renewal. RED when the word about that one takes the place of the word about the one in use.
+#[test]
+fn only_the_word_about_the_certificate_in_use_is_written_down() {
+    let dir = TempDir::new("azproxy-cert-out");
+    let (_store, site) = server(&dir, "one");
+    let before = put(&site, 1, END);
+    let _lines = look(&site, HOST, 0, &limits(), NOW).unwrap();
+    let in_use = put(&site, 2, END + DAY);
+    let _lines = look(&site, HOST, 0, &limits(), NOW + 10).unwrap();
+    hear(&site, HOST, &before, &limits(), NOW + 20).unwrap();
+    assert!(!has_work(&site, NOW + 20), "that one is not in use any more");
+    for leaf in [&in_use, &before] {
+        hear(&site, HOST, leaf, &limits(), NOW + 20).unwrap();
+    }
+    let _lines = look(&site, HOST, 0, &limits(), NOW + 30).unwrap();
+    assert_eq!((stand(&site, &in_use), stand(&site, &before)), (Some(Stand::Out { since: NOW + 30, from: From::Peer }), Some(Stand::Good)));
+}
+
+/// RED when this server says that a certificate is out only as long as it shows it itself: one that was off meanwhile still shows it, and hears of it from nobody.
+#[test]
+fn a_certificate_that_is_out_is_told_to_the_others_until_it_ends() {
+    let dir = TempDir::new("azproxy-cert-out");
+    let (_store, site) = server(&dir, "one");
+    let old = put(&site, 1, END);
+    let _lines = look(&site, HOST, 0, &limits(), NOW).unwrap();
+    assert!(told_out(&site, NOW).is_empty(), "no key is out");
+    let _lines = look(&site, HOST, 1, &limits(), NOW).unwrap();
+    assert_eq!(told_out(&site, NOW), [old]);
+    let new = put(&site, 2, END + DAY);
+    let _lines = look(&site, HOST, 1, &limits(), NOW).unwrap();
+    assert_eq!((stand(&site, &old), told_out(&site, NOW)), (Some(Stand::ToRevoke { at: NOW + LATER }), vec![old]));
+    let _lines = revoke_at(&site, &authority(), NOW + LATER);
+    assert_eq!((stand(&site, &old), told_out(&site, NOW + LATER)), (Some(Stand::Over), vec![old]));
+    let _lines = look(&site, HOST, 2, &limits(), NOW + DAY).unwrap();
+    assert_eq!(told_out(&site, NOW + DAY), [new, old], "a second server went");
+    assert_eq!(told_out(&site, END), [new], "the old one has ended");
 }
 
 /// RED when a note that was cut off counts as nothing out.

@@ -17,8 +17,9 @@
 //! until it ends: `sites/HOST/tls/known/LEAF.pem`, mode 0600. When a server is taken out, these are taken back as well.
 //!
 //! A server that has an old list still takes the one that went for a member and hands it the new certificate. As soon as it has the new list it counts its own
-//! certificate as out and tells the others (`out HOST LEAF` in the list of what it has live), which have the same one. Such a word counts once for each removal: a
-//! server that a stranger took over cannot make the others order without an end.
+//! certificate as out and tells the others (`out HOST LEAF` in the list of what it has live), which have the same one. It says so until that certificate ends, also when
+//! it has a new one itself: a server that was off meanwhile still shows the old one. Such a word counts once for each removal: a server that a stranger took over
+//! cannot make the others order without an end.
 //!
 //! `sites/HOST/state/cert-out.txt` holds what is known. A certificate that a person put there has no authority that this server could ask: it is marked, and
 //! `azproxy status` says what to do.
@@ -212,20 +213,29 @@ pub fn is_out(site: &Store, leaf: &[u8; 32]) -> bool {
     note_of(site).is_some_and(|note| note.find(leaf).is_some_and(|known| known.stand.is_out()))
 }
 
-/// The certificate that the website showed at the last look and whose key a server has that went, for the other servers.
+/// The certificate that the website showed at the last look, when a server that went has its key.
 #[must_use]
 pub fn shown_out(site: &Store) -> Option<[u8; 32]> {
     note_of(site)?.certificates.iter().find(|known| matches!(known.stand, Stand::Out { .. })).map(|known| known.leaf)
 }
 
+/// The certificates of the website whose keys a server has that went, for the other servers: the one in use, and the ones of before that have not ended at `now`.
+/// Another server may still show one of these.
+#[must_use]
+pub fn told_out(site: &Store, now: u64) -> Vec<[u8; 32]> {
+    let Some(note) = note_of(site) else { return Vec::new() };
+    note.certificates.iter().filter(|known| known.stand.is_out() && known.end > now).map(|known| known.leaf).collect()
+}
+
 /// Another server of the network says that a server that went has the key of the certificate `leaf`. It counts for the one that is in use here, at the next pass.
+/// The others name the ones of before too. There is room for one word, so one about a certificate that is not in use here is not written down.
 ///
 /// # Errors
 ///
 /// An IO failure (74).
-pub fn hear(site: &Store, leaf: &[u8; 32]) -> Result<(), Failure> {
+pub fn hear(site: &Store, host: &str, leaf: &[u8; 32], limits: &Limits, now: u64) -> Result<(), Failure> {
     let Some(note) = note_of(site) else { return Ok(()) };
-    if note.heard_at == Some(note.removals) || note.find(leaf).is_none_or(|known| known.stand != Stand::Good) {
+    if note.heard_at == Some(note.removals) || note.find(leaf).is_none_or(|known| known.stand != Stand::Good) || acme_site::leaf_of_site(site, host, limits, now) != Some(*leaf) {
         return Ok(());
     }
     perm::write_file(&heard_file(site), format!("{}\n", hex(leaf)).as_bytes(), 0o600, true)

@@ -73,14 +73,17 @@ pub fn line(proxy: &Store, host: &str, list: &ServerList, limits: &Limits) -> Op
     Some(format!("cert {host} {digest} {end}\n"))
 }
 
-/// The line `out HOST DIGEST` when a server that was taken out of the network has the key of the certificate that this server shows. The others show the same one, and
-/// some of them may not have heard of it: the new certificate that one with an old list handed to the server that went.
+/// The lines `out HOST DIGEST`, one for each certificate of the site whose key a server has that was taken out of the network, until that certificate ends. The others
+/// may show it, and some of them may not have heard of it: the new certificate that one with an old list handed to the server that went.
+///
+/// Example: this server has another certificate since yesterday. One that was off since the day before still shows the old one, and hears here that it is out.
 #[must_use]
-pub fn out_line(proxy: &Store, host: &str, list: &ServerList) -> Option<String> {
+pub fn out_lines(proxy: &Store, host: &str, list: &ServerList, now: u64) -> Vec<String> {
     if !of_network(proxy, host, list) {
-        return None;
+        return Vec::new();
     }
-    Some(format!("out {host} {}\n", hex(&cert_out::shown_out(&proxy.site(host).ok()?)?)))
+    let Ok(site) = proxy.site(host) else { return Vec::new() };
+    cert_out::told_out(&site, now).iter().map(|leaf| format!("out {host} {}\n", hex(leaf))).collect()
 }
 
 /// Reads such a line.

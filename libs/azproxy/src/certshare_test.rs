@@ -222,8 +222,8 @@ fn a_certificate_whose_key_went_gives_way_at_once_and_does_not_come_back() {
         let _lines = cert_out::look(&site, HOST, removals, &limits, NOW).unwrap();
     }
     let shown = look(&b, HOST).sha256.unwrap();
-    assert_eq!(out_line(&b, HOST, &list).as_deref().map(str::trim_end).and_then(read_out_line), Some((HOST, shown)));
-    assert!(out_line(&a, HOST, &list).is_none() && out_line(&b, HOST, &crate::fixtures::no_servers("other")).is_none());
+    assert_eq!(out_lines(&b, HOST, &list, NOW).iter().map(|line| read_out_line(line.trim_end())).collect::<Vec<_>>(), [Some((HOST, shown))]);
+    assert!(out_lines(&a, HOST, &list, NOW).is_empty() && out_lines(&b, HOST, &crate::fixtures::no_servers("other"), NOW).is_empty());
     let (new, end) = ("cd".repeat(32), NOW + 70 * 86_400);
     assert!(wants(&b, HOST, &list, &new, end, NOW) && !wants(&b, HOST, &list, &hex(&shown), end, NOW));
     look(&a, HOST);
@@ -236,4 +236,34 @@ fn a_certificate_whose_key_went_gives_way_at_once_and_does_not_come_back() {
     let second = look(&b, HOST).sha256.unwrap();
     assert!(second != shown && cert_out::is_out(&site, &second) && wants(&b, HOST, &list, &new, end, NOW));
     assert!(!wants(&b, HOST, &list, &hex(&shown), NOW + 80 * 86_400, NOW), "the first one came back");
+}
+
+/// `b` was off when a server went. It still shows the old certificate, and `a` has a new one since. RED when `a` says by then no more that the old one is out: `b` would
+/// show it until it ends.
+#[test]
+fn a_server_that_was_off_hears_that_its_certificate_is_out_and_takes_the_new_one() {
+    let dir = TempDir::new("azproxy-certshare");
+    let (limits, list) = (Limits::default(), crate::fixtures::no_servers("main"));
+    let (a, b) = (server(&dir, "a", &[HOST]), server(&dir, "b", &[HOST]));
+    let (site_a, site_b) = (a.site(HOST).unwrap(), b.site(HOST).unwrap());
+    let old = pki::make(&[HOST], (pki::LONG.0, NOW + 80 * 86_400), 1);
+    put(&a, HOST, &old);
+    put(&b, HOST, &old);
+    let _lines = cert_out::look(&site_b, HOST, 0, &limits, NOW).unwrap();
+    for removals in [0, 1] {
+        let _lines = cert_out::look(&site_a, HOST, removals, &limits, NOW).unwrap();
+    }
+    let end = NOW + 70 * 86_400;
+    put(&a, HOST, &pki::make_with(&[HOST], (pki::LONG.0, end), 1, 5));
+    let _lines = cert_out::look(&site_a, HOST, 1, &limits, NOW).unwrap();
+    let (first, second) = (look(&b, HOST).sha256.unwrap(), look(&a, HOST).sha256.unwrap());
+    assert!(!wants(&b, HOST, &list, &hex(&second), end, NOW), "nobody told b");
+    let told = out_lines(&a, HOST, &list, NOW);
+    assert_eq!(told.iter().map(|line| read_out_line(line.trim_end())).collect::<Vec<_>>(), [Some((HOST, first))]);
+    cert_out::hear(&site_b, HOST, &first, &limits, NOW).unwrap();
+    let _lines = cert_out::look(&site_b, HOST, 0, &limits, NOW).unwrap();
+    assert!(wants(&b, HOST, &list, &hex(&second), end, NOW));
+    let given = export(&a, HOST, &list, None, &limits, NOW).unwrap();
+    assert!(matches!(take(&b, HOST, &list, &given, &limits, NOW).unwrap(), Shared::Taken(_)));
+    assert_eq!(look(&b, HOST).sha256, Some(second));
 }
