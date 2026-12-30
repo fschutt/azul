@@ -173,10 +173,8 @@ fn whoever_has_no_key_brings_none() {
         most_bytes: FileRequest::START_SIZE,
     };
     bed.does(ALICE, SpaceOp::RequestSet(inbox), Vec::new());
-    let his = bed.key_of(&person(DAVE)).expect("his key");
-    let address = wrapped(WrapKind::RequestAddress, his, 1);
     let sends = GrantRole::Uploader { request: INBOX };
-    bed.does(ALICE, grant(person(DAVE), sends), vec![address]);
+    bed.does(ALICE, grant(person(DAVE), sends), Vec::new());
     bed.lets_in(person(CAROL), GrantRole::Editor);
     bed.makes_a_manager(BOB);
     let by = |bed: &Bed, n| sealed_by(n, bed.key_for(&person(BOB), 1));
