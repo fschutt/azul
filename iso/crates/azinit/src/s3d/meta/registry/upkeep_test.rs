@@ -25,10 +25,11 @@ const QUIET: Report = Report {
 
 #[tokio::test]
 async fn a_new_group_can_sign_after_one_look_and_then_logs_no_more() {
-    let mut leader = Leader::new();
+    let mut leader = Leader::new().await;
+    let entries = leader.entries();
     let report = look_after_keys(&leader, &leader.keys).await;
     assert_eq!(report.needs, [OperatorNeed::FirstIdentity]);
-    assert_eq!(leader.entries(), 0, "nobody has named a key yet");
+    assert_eq!(leader.entries(), entries, "nobody has named a key yet");
     leader.name_a_new_identity().await;
     assert_eq!(look_after_keys(&leader, &leader.keys).await, QUIET);
     leader.keys.open().await.unwrap();
@@ -39,7 +40,7 @@ async fn a_new_group_can_sign_after_one_look_and_then_logs_no_more() {
 
 #[tokio::test]
 async fn the_next_key_waits_until_the_day_of_the_old_one_is_over() {
-    let mut leader = Leader::new();
+    let mut leader = Leader::new().await;
     leader.name_a_new_identity().await;
     look_after_keys(&leader, &leader.keys).await;
     let old = leader.keys.open().await.unwrap();
@@ -60,11 +61,11 @@ async fn the_next_key_waits_until_the_day_of_the_old_one_is_over() {
 /// Server 2 made the key that the map names, and server 1 leads. Server 1 has no such key, so server 2 sends it.
 #[tokio::test]
 async fn an_identity_key_of_another_server_comes_in_when_the_map_names_it() {
-    let mut leader = Leader::new();
+    let mut leader = Leader::new().await;
     leader.name_a_new_identity().await;
     let made = leader.keys.step(Step::Identity, leader.now()).await;
     let made = to_vec(&Command::GroupKey(made.unwrap()));
-    let mut not_named = Leader::new();
+    let mut not_named = Leader::new().await;
     let refused = identity_of_a_server(&not_named, &made).await;
     assert!(refused.is_err(), "the map of this group does not name it");
     not_named.name_a_new_identity().await;
@@ -77,7 +78,7 @@ async fn an_identity_key_of_another_server_comes_in_when_the_map_names_it() {
 
 #[tokio::test]
 async fn another_server_sends_no_other_order_this_way() {
-    let mut leader = Leader::new();
+    let mut leader = Leader::new().await;
     leader.name_a_new_identity().await;
     look_after_keys(&leader, &leader.keys).await;
     let before = leader.entries();
@@ -101,10 +102,11 @@ async fn another_server_sends_no_other_order_this_way() {
 /// A new laptop waits for two days until it counts.
 #[tokio::test]
 async fn what_is_due_is_done_once_and_a_quiet_cluster_logs_no_entry() {
-    let leader = Leader::new();
+    let leader = Leader::new().await;
     let quiet: Vec<String> = Vec::new();
+    let entries = leader.entries();
     assert_eq!(do_what_is_due(&leader).await, quiet);
-    assert_eq!(leader.entries(), 0);
+    assert_eq!(leader.entries(), entries);
     let mut base = Fixture::personal();
     let laptop = base.add_device(base.account, base.owner, DeviceState::Pending);
     let mut row = base.reg.device(&laptop).unwrap().unwrap();
@@ -118,11 +120,11 @@ async fn what_is_due_is_done_once_and_a_quiet_cluster_logs_no_entry() {
     ]);
     leader.days_later(1);
     assert_eq!(do_what_is_due(&leader).await, quiet);
-    assert_eq!(leader.entries(), 0, "it waits until tomorrow");
+    assert_eq!(leader.entries(), entries, "it waits until tomorrow");
     leader.days_later(2);
     assert_eq!(do_what_is_due(&leader).await, quiet);
     assert_eq!(do_what_is_due(&leader).await, quiet);
-    assert_eq!(leader.entries(), 1);
+    assert_eq!(leader.entries(), entries + 1);
     let row = look(&leader.sm, move |view| view.device(&laptop)).await;
     assert_eq!(row.unwrap().unwrap().state, DeviceState::Active);
 }

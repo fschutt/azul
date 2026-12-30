@@ -45,6 +45,7 @@ use super::db::MetaError;
 pub mod checks;
 pub mod issue;
 pub mod look;
+pub mod map;
 pub mod order;
 mod parts;
 pub mod right;
@@ -109,9 +110,12 @@ create table if not exists reg_team_row(id blob primary key, row blob not null);
 create table if not exists reg_state(name text primary key, row blob not null);
 "#;
 
-/// The names of the two values in `reg_state`: the keys that the voters check with, and the servers that vote.
+/// The names of the values in `reg_state`: the keys that the voters check with, the servers that vote, whose signed maps
+/// the group takes, and what it keeps of the newest one.
 const ANCHORS: &str = "anchors";
 const VOTERS: &str = "voters";
+const ISSUER: &str = "issuer";
+const TAKEN_MAP: &str = "taken_map";
 
 /// Longer than the rest of any id. A prefix with this behind it sorts after every id that begins with the prefix.
 const PAST_EVERY_ID: [u8; 48] = [0xff; 48];
@@ -246,7 +250,9 @@ impl<'a> SqlRegistry<'a> {
                 | StoreError::TooLarge(_)
                 | StoreError::NotNext
                 | StoreError::NotItsSpace
-                | StoreError::NotItsShare,
+                | StoreError::NotItsShare
+                // this server stops before the entry, and a later release tries it again
+                | StoreError::NeedsUpdate,
                 _,
             ) => MetaError::Encoding(error.to_string()),
         }
@@ -491,6 +497,8 @@ impl<'a> SqlRegistry<'a> {
             Change::AppendLog(line) => self.append_log(line),
             Change::PutAnchors(anchors) => self.put_state(ANCHORS, anchors),
             Change::PutVoters(voters) => self.put_state(VOTERS, voters),
+            Change::PutIssuer(issuer) => self.put_state(ISSUER, issuer),
+            Change::PutTakenMap(taken) => self.put_state(TAKEN_MAP, taken),
             Change::PutKeyEpoch(row) => self.run(
                 "insert or replace into reg_key_epoch(id, row) values(?1, ?2)",
                 params![row.id(), to_vec(row)],
@@ -737,6 +745,14 @@ impl RegistryRead for SqlRegistry<'_> {
 
     fn voters(&self) -> Result<VoterSet, StoreError> {
         Ok(self.state(VOTERS)?.unwrap_or_default())
+    }
+
+    fn issuer(&self) -> Result<Option<Issuer>, StoreError> {
+        self.state(ISSUER)
+    }
+
+    fn taken_map(&self) -> Result<Option<TakenMap>, StoreError> {
+        self.state(TAKEN_MAP)
     }
 
     fn key_epochs(&self, group: MetaGroupId) -> Result<Vec<KeyEpochRow>, StoreError> {

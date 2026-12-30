@@ -22,7 +22,7 @@ fn credential_key_of(pins: &Pins) -> KeyEpoch {
 /// The disk of the file is broken. After a power cut the server would have the new key and not know that its number was given out.
 #[tokio::test]
 async fn an_entry_that_gives_out_a_key_does_not_count_while_its_number_is_on_no_disk() {
-    let mut leader = Leader::new();
+    let mut leader = Leader::new().await;
     leader.name_a_new_identity().await;
     let cmd = leader.keys.step(Step::Identity, leader.now()).await;
     let cmd = cmd.unwrap();

@@ -1,5 +1,6 @@
 //! What the leader of the metadata group does without anybody asking for it.
 //!
+//! - **The signed map.** The registry gets the newest one, with the keys it checks with and the servers that vote ([`super::map`]).
 //! - **The keys of the group.** The key that signs the credentials lives for thirty days. Seven days before its end the leader makes the
 //!   next one, tries it, and lets it take over on the day. A server that has a vote since a minute ago gets its sealed copies.
 //! - **What is due.** The rows of a device that nobody confirmed end, and so does the data of an account that was closed long enough ago.
@@ -28,6 +29,7 @@ use azlin_registry::{ApplyCtx, ApplyError, RegistryRead, StoreError};
 use tokio::time::MissedTickBehavior;
 
 use super::issue::Leads;
+use super::map::Bringer;
 use crate::s3d::keyholder::ask::the_others;
 use crate::s3d::keyholder::{Keys, NoStep, Step};
 use crate::s3d::{Node, NodeError};
@@ -110,6 +112,7 @@ pub async fn run(node: Arc<Node>) {
     // what the last looks found: the same fault is not told every five seconds
     let mut keys = Report::default();
     let mut due: Vec<String> = Vec::new();
+    let mut bringer = Bringer::default();
     let mut number: u32 = 0;
     loop {
         looks.tick().await;
@@ -117,8 +120,15 @@ pub async fn run(node: Arc<Node>) {
             hand_over_identity(&node).await;
             keys = Report::default();
             due.clear();
+            bringer = Bringer::default();
             number = 0;
             continue;
+        }
+        // first: the keys of the group are sealed to the servers that vote by the newest map
+        if let Some(maps) = node.control.map() {
+            if let Err(why) = bringer.look(&*node, maps).await {
+                log::warn!(target: "azlin::registry", "the signed map did not come into the registry: {why}");
+            }
         }
         // each voter shows its box key once, before something is sealed to it
         let not_shown = the_others(&*node, &node.keys).await;
