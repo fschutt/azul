@@ -66,7 +66,97 @@ fn a_text_with_an_account_is_not_taken_for_one_without() {
     }
 }
 
+/// Somebody whom the operator has invited opens the link, and her app has the storage and the secret from it.
+#[test]
+fn an_invitation_names_the_storage_and_has_the_whole_secret() {
+    let without = format!("azlin://203.0.113.7:12611/{}?map={}", key(), root());
+    let secret = "0f".repeat(32);
+    let text = format!("{without}&invite={secret}");
+    let AzlinText::Invited(read) = AzlinText::read(&text).expect("an invitation") else {
+        panic!("{text}");
+    };
+    assert_eq!(
+        AzlinText::read(&without),
+        Ok(AzlinText::Storage(read.storage))
+    );
+    assert_eq!(read.secret, InvitationSecret::from_bytes([0x0f; 32]));
+    assert_eq!(read.to_string(), text);
+    // whoever reads a log could open the account before her
+    assert!(!format!("{read:?}").contains("0f0f"));
+
+    let number = "00112233445566778899aabbccddeeff";
+    for odd in [
+        format!("{without}&invite="),
+        format!("{without}&invite={}", &secret[2..]),
+        format!("{without}&invite={secret}00"),
+        format!("{without}&invite={}", secret.to_uppercase()),
+        format!("{text}&invite={secret}"),
+        format!("{text}&account={number}"),
+        format!("{without}&account={number}&invite={secret}"),
+    ] {
+        assert_eq!(why(&odd), NotRead::OddField, "{odd}");
+    }
+}
+
 /// The list is closed: these six words, and each hands its rest to its app untouched.
+/// Bob gets an invitation into Anna's account. It must not read as an invitation to open an account of his own.
+#[test]
+fn an_invitation_of_a_person_names_the_account_that_is_there() {
+    let without = format!("azlin://203.0.113.7:12611/{}?map={}", key(), root());
+    let account = format!("{without}&account=00112233445566778899aabbccddeeff");
+    // The bytes 0x00, 0x1f, 0xa9 and so on, written by hand.
+    let invitation = "001fa9".repeat(17);
+    let text = format!("{account}&person={invitation}");
+    let AzlinText::Person(read) = AzlinText::read(&text).expect("an invitation") else {
+        panic!("{text}");
+    };
+    assert_eq!(
+        AzlinText::read(&account),
+        Ok(AzlinText::Account(read.account))
+    );
+    assert_eq!(read.invitation.bytes(), [0x00, 0x1f, 0xa9].repeat(17));
+    assert_eq!(read.to_string(), text);
+    // It opens the account of somebody else, so no line of a log has it.
+    let shown = format!("{read:?}");
+    assert!(!shown.contains("1fa9"), "{shown}");
+
+    for digits in [100, 164, 196] {
+        let text = format!("{account}&person={}", "7".repeat(digits));
+        assert!(
+            matches!(AzlinText::read(&text), Ok(AzlinText::Person(_))),
+            "{digits}"
+        );
+    }
+    for digits in [0, 2, 98, 99, 101, 195, 197, 198, 2000] {
+        let text = format!("{account}&person={}", "7".repeat(digits));
+        assert_eq!(why(&text), NotRead::OddField, "{digits}");
+    }
+    let secret = "0f".repeat(32);
+    for odd in [
+        format!("{account}&person={}", invitation.to_uppercase()),
+        format!("{account}&person=+{}", &invitation[1..]),
+        format!("{account}&person=g{}", &invitation[1..]),
+        format!("{account}&person=ä{}", &invitation[2..]),
+        format!("{account}&{invitation}"),
+        format!("{account}&person={invitation}&person={invitation}"),
+        format!("{account}&person={invitation}&new=1"),
+        format!("{account}&invite={secret}"),
+        format!("{without}&person={invitation}"),
+        format!("{without}&person={invitation}&account=00112233445566778899aabbccddeeff"),
+        format!("{without}&invite={secret}&person={invitation}"),
+    ] {
+        assert_eq!(why(&odd), NotRead::OddField, "{odd}");
+    }
+}
+
+#[test]
+fn an_invitation_of_a_person_has_as_many_bytes_as_one_can_have() {
+    for (bytes, fits) in [(0, false), (49, false), (50, true), (98, true), (99, false)] {
+        let new = PersonInvitation::new(vec![7; bytes]);
+        assert_eq!(new.is_some(), fits, "{bytes}");
+    }
+}
+
 #[test]
 fn each_word_leads_to_its_app_and_no_other_word_does() {
     for (app, rest) in [

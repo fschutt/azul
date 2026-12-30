@@ -9,6 +9,7 @@
 //! | [`make`] | `link_create` |
 //! | [`change`] | `link_update` and `link_revoke` |
 //! | [`used`] | an opening and the counts |
+//! | [`list`] | the rows of `link_list` |
 //!
 //! # Every message can come twice
 //!
@@ -19,10 +20,13 @@
 //! An opening may be counted twice without harm: the first time and the devices are the same ones. What went out is counted once: a server
 //! that does not hear whether its counts were written does not send them again.
 
+pub mod list;
 pub mod look;
 
 mod change;
 mod make;
+#[cfg(test)]
+mod tests;
 mod used;
 
 use azlin_links::{ChangeMark, OptionError, OptionName, PublicLinkId, RecordError};
@@ -240,7 +244,15 @@ impl Order for LinksCmd {
     fn kind(&self) -> Kind {
         match self {
             LinksCmd::Make(_) => Kind::LinkCreate,
-            LinksCmd::Update(_) => Kind::LinkUpdate,
+            // whoever writes into the space shows the visitors of a live folder its new state
+            LinksCmd::Update(update) => match update.ask.header().change {
+                LinkUpdating::Repoint { .. } => Kind::LinkRepoint,
+                LinkUpdating::Options
+                | LinkUpdating::Audience { .. }
+                | LinkUpdating::Rotate { .. }
+                | LinkUpdating::Pause
+                | LinkUpdating::Resume => Kind::LinkUpdate,
+            },
             LinksCmd::End(_) => Kind::LinkRevoke,
             LinksCmd::Open(_) => Kind::LinkOpen,
             LinksCmd::Count { .. } => Kind::LinkCount,

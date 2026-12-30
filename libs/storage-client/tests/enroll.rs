@@ -9,13 +9,14 @@ use std::{
 use azlin_chain::ChainRefusal;
 use azlin_client::{
     enroll::{
-        arrived, missing_wraps, new_ways, paper_text, person_key, shown, Arrived, BadNote,
-        DeviceNote, Foreknown, Inside, NewAccount, NewDevice, NewWays, NoEntry, NoKeys, NoLock,
-        NoPaper, NoPersonKey, NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper, Renewed,
-        SeenCode, Shown, SignOut, SpaceNote, Standing, TakeOut, TooOld, WayBack, WayStanding, Whom,
-        CODE_LIFE, IN_TIME,
+        arrived, missing_wraps, new_ways, paper_text, person_key, shown, take_app_out, Arrived,
+        BadNote, DeviceNote, Foreknown, Inside, NewAccount, NewApp, NewDevice, NewWays, NoEntry,
+        NoKeys, NoLock, NoPaper, NoPersonKey, NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper,
+        Renewed, SeenCode, Shown, SignOut, SpaceNote, Standing, TakeOut, TooOld, WayBack,
+        WayStanding, Whom, CODE_LIFE, IN_TIME,
     },
     first::{AccountAddress, AzlinText},
+    signed_in::TeamLog,
 };
 use azlin_keys::{
     strong::{
@@ -26,22 +27,22 @@ use azlin_keys::{
     EntropyError,
 };
 use azlin_regbase::{
-    document_verifier, sign_key_proof, verify_key_proof, CosignedBy, Cosigner, EntryRead, Exporter,
-    Kept, Place, ProofError, ProofKeys, ProofPurpose, ReadList, SealPublic,
+    document_verifier, sign_key_proof, verify_key_proof, AsksFrom, CosignedBy, Cosigner, EntryRead,
+    Exporter, Kept, Place, ProofError, ProofKeys, ReadList, SealPublic,
 };
 use azlin_seams::{
-    sim::Rng, AccountId, AccountKind, ChainSeq, Entropy, Epoch, Hash48, KeyId, RestoreEpoch,
-    SpaceId, Span, Stamp,
+    sim::Rng, AccountId, AccountKind, ChainSeq, Entropy, Epoch, Hash48, KeyId, MemberKind,
+    RestoreEpoch, SpaceId, Span, Stamp,
 };
 use azlin_sync_node::{Served, Version};
 use azlin_teamlog::{
     admit, apply, canonical_of, entry_bytes, read_entry, settle, verify_signatures, DecodedEntry,
-    EntryCodec, EntryDecoder, Op, Refusal, SentEntry, Signer, TeamState, TrustedKeys, Wipe,
-    TEAM_LOG_DOMAIN,
+    EntryCodec, EntryDecoder, MemberState, Op, Refusal, Role, SentEntry, Signer, TeamState,
+    TrustedKeys, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::{
     values::{List, SealedNote, Setting, Signatures, TeamEntryBytes},
-    verbs::{KeyOf, MissingWrap, TeamChange, TeamEntry, WrapKind, WrappedKey},
+    verbs::{KeyOf, MissingWrap, TeamChange, TeamEntry, TeamRow, WrapKind, WrappedKey},
 };
 use azul_crypto::policy::Policy;
 
@@ -67,9 +68,14 @@ fn policy() -> Policy {
     Policy::strongest().at(at(0).as_secs())
 }
 
+/// A device that does not know what the server has. It makes every envelope again.
+const NOTHING: &BTreeSet<WrapName> = &BTreeSet::new();
+
 /// The storage of one account: the log, the wrapped keys, and the note of the newest device.
 struct Server {
     log: TeamState,
+    /// The same log, as a device has read it that asks each time when something new is in it.
+    read: TeamLog,
     keys: Vec<WrappedKey>,
     /// The hash of the note, as the newest `device_add` names it.
     named: Option<Hash48>,
@@ -80,6 +86,7 @@ impl Server {
     fn empty(account: AccountId) -> Server {
         Server {
             log: TeamState::empty(account),
+            read: TeamLog::new(account, TrustedKeys::none()),
             keys: Vec::new(),
             named: None,
             note: None,
@@ -90,6 +97,7 @@ impl Server {
     fn take(&mut self, change: &TeamChange, now: Stamp) -> Result<(), Refusal> {
         let mut log = self.log.clone();
         let mut named = self.named;
+        let mut rows = Vec::new();
         for entry in change.entries.as_slice() {
             let along = entry.cosigners.as_slice().iter();
             let raw = read_entry(SentEntry {
@@ -110,7 +118,13 @@ impl Server {
                 verify_signatures(&log, &raw, &document_verifier(), &trusted, &EntryCodec)?;
             let admitted = admit(&log, &proposal, now)?;
             assert!(apply(&mut log, admitted).applied);
+            rows.push(TeamRow {
+                seq: raw.seq,
+                time: now,
+                entry: entry.clone(),
+            });
         }
+        self.read.take(&rows, now).unwrap();
         self.log = log;
         self.named = named;
         for key in change.keys.as_slice() {
@@ -174,16 +188,11 @@ impl Server {
         }
     }
 
-    fn inside<'a>(&'a self, me: &'a OwnDevice, person: &'a KeyBundle, now: Stamp) -> Inside<'a> {
-        // It does not know what the server has, so it makes every envelope again.
-        const NOTHING: &BTreeSet<azlin_keys::strong::person::WrapName> = &BTreeSet::new();
-        Inside {
-            log: &self.log,
-            me,
-            person,
-            stored: NOTHING,
-            now,
-        }
+    /// What a device does with the log that it has read at this moment.
+    fn inside<'a>(&self, me: &'a OwnDevice, person: &'a KeyBundle, now: Stamp) -> Inside<'a> {
+        let mut read = self.read.clone();
+        read.take(&[], now).unwrap();
+        Inside::of(&read, me, person, NOTHING, now).unwrap()
     }
 
     fn key_of(&self, me: &OwnDevice, now: Stamp) -> Result<KeyBundle, NoPersonKey> {
@@ -297,14 +306,18 @@ fn a_new_account_with_one_device_signs_in() {
     let elsewhere = Exporter::from_bytes([2; Exporter::LEN]);
     let key = phone.signing_key().unwrap();
     let (account, id) = (new.account(), phone.id());
-    let refresh = ProofPurpose::Refresh;
+    let refresh = AsksFrom::Device {
+        device: id,
+        last: None,
+        attempt: 1,
+    };
     let ent = &mut drawn(8);
-    let proof = sign_key_proof(refresh, &account, id.as_bytes(), &here, &key, ent).unwrap();
+    let proof = sign_key_proof(&refresh, &account, &here, &key, ent).unwrap();
     let keys = ProofKeys {
         public: row.keys.signer(),
         hardware: None,
     };
-    let check = |on| verify_key_proof(refresh, &account, id.as_bytes(), on, &keys, &proof);
+    let check = |on| verify_key_proof(&refresh, &account, on, &keys, &proof);
     assert_eq!(check(&here), Ok(()));
     assert_eq!(check(&elsewhere), Err(ProofError::Bad));
 
@@ -563,6 +576,99 @@ fn a_device_without_the_key_gets_it_from_another_one() {
     server.keys.extend(wraps);
     let key = server.key_of(laptop.own(), at(121)).unwrap();
     assert_eq!(key.public(), new.person().public());
+}
+
+/// Somebody has found Anna's paper and brings his tablet in with it. It waits for two days, so that she can stop it. A
+/// server that was broken into says to her phone that the tablet has no key yet, and the phone gives it none.
+#[test]
+fn a_device_that_waits_gets_no_key_whatever_a_server_asks_for() {
+    const TWO_DAYS: u64 = 2 * 86_400;
+    let (anna, mut server) = anna();
+    let way = way_of(owner_of(&anna), anna.paper());
+    let tablet = NewDevice::draw(None, Instant::now(), &mut drawn(3)).unwrap();
+    let change = way
+        .bring_in(
+            &server.log,
+            tablet.own(),
+            OldDevices::Stay,
+            at(60),
+            &mut drawn(20),
+        )
+        .unwrap();
+    server.take(&change, at(60)).unwrap();
+
+    let missing = MissingWrap {
+        kind: WrapKind::MemberKey,
+        recipient: KeyId::of_kem(&strong(tablet.own().public()).kem),
+    };
+    let made = |server: &Server, now| {
+        let inside = server.inside(anna.first_device(), anna.person(), now);
+        let wraps = missing_wraps(&inside, &[missing], &mut drawn(9)).unwrap();
+        wraps.map(|wraps| wraps.keys.as_slice().len())
+    };
+    server.waits_until(at(60 + TWO_DAYS - 1));
+    assert_eq!(made(&server, at(60 + TWO_DAYS - 1)), None);
+
+    // She did not stop it, so it is a device of hers like the others.
+    server.waits_until(at(60 + TWO_DAYS));
+    assert_eq!(made(&server, at(60 + TWO_DAYS)), Some(1));
+}
+
+/// Anna stops the tablet on her laptop, a minute before its two days are over. Her phone has read the log a minute before
+/// that, and by its clock the tablet is in.
+#[test]
+fn a_phone_that_has_not_read_the_stop_gives_the_tablet_no_key() {
+    const TWO_DAYS: u64 = 2 * 86_400;
+    let (anna, mut server) = anna();
+    let laptop = laptop(Instant::now());
+    let_in(&mut server, &anna, &laptop, at(30));
+    let way = way_of(owner_of(&anna), anna.paper());
+    let tablet = NewDevice::draw(None, Instant::now(), &mut drawn(3)).unwrap();
+    let ent = &mut drawn(20);
+    let change = way.bring_in(&server.log, tablet.own(), OldDevices::Stay, at(60), ent);
+    server.take(&change.unwrap(), at(60)).unwrap();
+    let missing = MissingWrap {
+        kind: WrapKind::MemberKey,
+        recipient: KeyId::of_kem(&strong(tablet.own().public()).kem),
+    };
+    let (phone, over) = (anna.first_device(), 60 + TWO_DAYS);
+    let mut read = server.read.clone();
+    read.take(&[], at(over - 120)).unwrap();
+
+    let whom = Whom::One(tablet.own().id());
+    let on_laptop = server.inside(laptop.own(), anna.person(), at(over - 60));
+    let stop = TakeOut::make(&on_laptop, whom, Wipe::Keep, &mut drawn(21)).unwrap();
+    server.take(stop.change(), at(over - 60)).unwrap();
+
+    // What the phone has read is five minutes old, and that is good for a key. But it counts as of the time when it was
+    // read, and then the tablet still had to wait.
+    let inside = |now| Inside::of(&read, phone, anna.person(), NOTHING, now);
+    let now = inside(at(over + 180)).unwrap();
+    let wraps = missing_wraps(&now, &[missing], &mut drawn(9));
+    assert_eq!(wraps.unwrap(), None);
+    // Ten minutes are the most.
+    assert!(inside(at(over + 480)).is_ok());
+    assert_eq!(inside(at(over + 481)).err(), Some(NoEntry::LogOld));
+}
+
+/// A phone that was away for an hour does nothing by the log from before. Somebody may be out since, or somebody new in.
+#[test]
+fn a_device_signs_nothing_behind_a_log_that_it_did_not_read_just_now() {
+    let (new, server) = anna();
+    let phone = new.first_device();
+    let inside = |read: &TeamLog, now| Inside::of(read, phone, new.person(), NOTHING, now).err();
+    assert_eq!(inside(&server.read, at(600)), None);
+    assert_eq!(inside(&server.read, at(3600)), Some(NoEntry::LogOld));
+    let nothing_read = TeamLog::new(new.account(), TrustedKeys::none());
+    assert_eq!(inside(&nothing_read, at(0)), Some(NoEntry::LogOld));
+
+    // The entry has the time of this moment and not the one of the log. By that the laptop sees later whether a server
+    // kept a removal back.
+    let mut read = server.read.clone();
+    read.take(&[], at(100)).unwrap();
+    let now = Inside::of(&read, phone, new.person(), NOTHING, at(400)).unwrap();
+    let renewed = Renewed::make(&now, NewWays::AsBefore, &mut drawn(41)).unwrap();
+    assert_eq!(first_entry(renewed.change()).at, at(400));
 }
 
 #[test]
@@ -969,4 +1075,70 @@ fn a_removal_that_was_kept_back_is_told_to_the_person() {
     );
     // A stamp before the sending: the two times are both the servers', and differ by the way of one message.
     assert_eq!(arrived(at(5), at(0)), Arrived::InTime);
+}
+
+#[test]
+fn a_mail_server_comes_into_the_account_with_a_key_of_its_own() {
+    let (new, mut server) = anna();
+    let app = NewApp::draw(&mut drawn(20)).unwrap();
+    let inside = server.inside(new.first_device(), new.person(), at(60));
+    let change = app.let_in(&inside, &mut drawn(21)).unwrap();
+    server.take(&change, at(60)).unwrap();
+
+    let row = server.log.member(&app.member()).unwrap();
+    assert_eq!((row.kind, row.role), (MemberKind::App, Role::Member));
+    let keys = row.keys.as_ref().unwrap();
+    assert_eq!(strong(keys), app.public().unwrap());
+    // The one that the server gets. With another one it could not sign in.
+    assert_eq!(keys.signer(), app.signing_key().unwrap().public());
+
+    // The storage asks for a key for each device of somebody who is new.
+    let devices: Vec<KeyId> = server
+        .log
+        .devices_of(&app.member())
+        .map(|device| KeyId::of_kem(&strong(&device.keys).kem))
+        .collect();
+    let sealed: Vec<KeyId> = change
+        .keys
+        .as_slice()
+        .iter()
+        .map(|key| key.recipient)
+        .collect();
+    assert_eq!((devices.len(), sealed), (1, devices));
+}
+
+#[test]
+fn a_second_key_for_the_mail_server_makes_a_second_app() {
+    let (new, mut server) = anna();
+    let apps = [20, 30].map(|seed| NewApp::draw(&mut drawn(seed)).unwrap());
+    for (app, seed) in apps.iter().zip([21, 31]) {
+        let inside = server.inside(new.first_device(), new.person(), at(60));
+        let change = app.let_in(&inside, &mut drawn(seed)).unwrap();
+        server.take(&change, at(60)).unwrap();
+    }
+    let there = |app: &NewApp| server.log.member(&app.member()).is_some();
+    assert!(apps.iter().all(there));
+
+    // The same one twice is refused on this device: its number stands in the log.
+    let inside = server.inside(new.first_device(), new.person(), at(61));
+    let [first, _] = &apps;
+    let again = first.let_in(&inside, &mut drawn(22));
+    assert!(matches!(again, Err(NoEntry::Refused(Refusal::Invalid(_)))));
+}
+
+#[test]
+fn a_program_goes_out_and_a_person_does_not_go_this_way() {
+    let (new, mut server) = anna();
+    let app = NewApp::draw(&mut drawn(20)).unwrap();
+    let inside = server.inside(new.first_device(), new.person(), at(60));
+    let change = app.let_in(&inside, &mut drawn(21)).unwrap();
+    server.take(&change, at(60)).unwrap();
+
+    let inside = server.inside(new.first_device(), new.person(), at(120));
+    let anna = take_app_out(&inside, &new.member(), &mut drawn(22));
+    assert!(matches!(anna, Err(NoEntry::NotIn)));
+    let out = take_app_out(&inside, &app.member(), &mut drawn(23)).unwrap();
+    server.take(&out, at(120)).unwrap();
+    let row = server.log.member(&app.member()).unwrap();
+    assert_eq!(row.state, MemberState::Removed);
 }

@@ -16,7 +16,9 @@
 //! - The number of a variant is never used again for another one.
 //! - The fields are named in the order in which they are written. One that is left out does not
 //!   compile.
-//! - `messages_in_bytes!` is for the messages of azlin/1, which have a form of their own.
+//! - `messages_in_bytes!` is for the messages of azlin/1, which have a form of their own. Two fields
+//!   that contradict each other are refused here as well, and not only by the server that somebody
+//!   asked.
 //!
 //! The reader is strict ([`crate::canon`]): what it accepts has exactly one form. An order that
 //! does not read is answered with an error and never guessed at.
@@ -101,10 +103,14 @@ macro_rules! messages_in_bytes {
                     $crate::dispatch::bytes::put_message(self, w);
                 }
 
+                // the reader that does the most for this message
+                #[allow(clippy::needless_borrow)]
                 fn get(
                     r: &mut $crate::canon::Reader<'_>,
                 ) -> Result<$message, $crate::error::CanonError> {
-                    $crate::dispatch::bytes::get_message(r)
+                    use $crate::dispatch::bytes::reading::{AsBody, AsHeader, AsQuestion, Of};
+                    let of = Of::<$message>::new();
+                    (&&&of).read_from(r)
                 }
             }
         )+
@@ -127,13 +133,93 @@ pub fn put_message<M: Header>(message: &M, w: &mut Writer) {
     }
 }
 
-/// Reads a message. It knows its own longest form and compares that first.
+/// How a message is read. A body and a question can say whether their fields fit together
+/// (`Body::check`, `Ask::check`), and the rest is only taken apart.
 ///
-/// # Errors
-/// The bytes are not this message in its one form.
-pub fn get_message<M: Header>(r: &mut Reader<'_>) -> Result<M, CanonError> {
-    let most = r.remaining();
-    M::decode(r.blob(most)?).map_err(|_| CanonError::BadValue(M::NAME))
+/// Each message has the best of three readers, and nobody has to choose it: the compiler takes the
+/// first of the three traits that the message has, by the number of references in front of
+/// [`Of`](reading::Of). With a macro for each of them, one wrong word would leave a check out, and
+/// nobody would see it.
+pub mod reading {
+    use core::marker::PhantomData;
+
+    use azlin_wire::bad::Bad;
+    use azlin_wire::body::Body;
+    use azlin_wire::head::Header;
+    use azlin_wire::question::Ask;
+
+    use crate::canon::Reader;
+    use crate::error::CanonError;
+
+    /// A message that is to be read.
+    #[derive(Debug)]
+    pub struct Of<M>(PhantomData<M>);
+
+    impl<M> Of<M> {
+        /// The reader of this message.
+        #[allow(clippy::new_without_default)]
+        pub const fn new() -> Of<M> {
+            Of(PhantomData)
+        }
+    }
+
+    /// The bytes of one message. It knows its own longest form and compares that first.
+    fn take<M: Header>(
+        r: &mut Reader<'_>,
+        read: impl FnOnce(&[u8]) -> Result<M, Bad>,
+    ) -> Result<M, CanonError> {
+        let most = r.remaining();
+        read(r.blob(most)?).map_err(|_| CanonError::BadValue(M::NAME))
+    }
+
+    /// The body of a message.
+    pub trait AsBody<M> {
+        /// Reads it.
+        ///
+        /// # Errors
+        /// The bytes are not this body in its one form, or its fields contradict each other.
+        fn read_from(&self, r: &mut Reader<'_>) -> Result<M, CanonError>;
+    }
+
+    impl<M: Body> AsBody<M> for &&Of<M> {
+        fn read_from(&self, r: &mut Reader<'_>) -> Result<M, CanonError> {
+            take(r, M::read)
+        }
+    }
+
+    /// A question.
+    pub trait AsQuestion<M> {
+        /// Reads it.
+        ///
+        /// # Errors
+        /// The bytes are not this question in its one form, or its fields contradict each other.
+        fn read_from(&self, r: &mut Reader<'_>) -> Result<M, CanonError>;
+    }
+
+    impl<M: Ask> AsQuestion<M> for &Of<M> {
+        fn read_from(&self, r: &mut Reader<'_>) -> Result<M, CanonError> {
+            take(r, |bytes| {
+                let asked = M::decode(bytes)?;
+                asked.check()?;
+                Ok(asked)
+            })
+        }
+    }
+
+    /// Any other part of a message.
+    pub trait AsHeader<M> {
+        /// Reads it.
+        ///
+        /// # Errors
+        /// The bytes are not this part in its one form.
+        fn read_from(&self, r: &mut Reader<'_>) -> Result<M, CanonError>;
+    }
+
+    impl<M: Header> AsHeader<M> for Of<M> {
+        fn read_from(&self, r: &mut Reader<'_>) -> Result<M, CanonError> {
+            take(r, M::decode)
+        }
+    }
 }
 
 // ---- the order and the answer -------------------------------------------------------------------
@@ -155,6 +241,7 @@ variants_in_bytes! { Command {
     14 => Tick(cmd),
     15 => Map(cmd),
     16 => Invitation(cmd),
+    17 => Erase(cmd),
 } }
 
 variants_in_bytes! { Answer {
@@ -174,6 +261,7 @@ variants_in_bytes! { Answer {
     14 => Tick(done),
     15 => Map(reply),
     16 => Invitation(outcome),
+    17 => Erase(reply),
 } }
 
 fields_in_bytes! { Refresh { cmd, signs_with } }
@@ -219,7 +307,7 @@ impl Canon for TickCmd {
     }
 }
 
-fields_in_bytes! { Ticked { teams, holds, revocations, invitations, accounts, keys, sync } }
+fields_in_bytes! { Ticked { teams, begins, revocations, invitations, accounts, keys, sync } }
 
 // ---- what several parts use ---------------------------------------------------------------------
 

@@ -27,7 +27,7 @@ use tokio::{
 };
 
 use crate::{
-    account::{Account, NoCredential},
+    account::{Account, NoCredential, Says},
     chart::{nodes_of, Chart, NotKept},
     clock::Clock,
     disk::{Folder, Name, Trouble},
@@ -146,6 +146,17 @@ enum Asks<Q> {
     /// On a connection of its own that ends with the answer, and on which this device is a stranger. A new device has no credential yet,
     /// and one whose credential has run out is let in nowhere with it.
     AsStranger(Write<Q>),
+    /// On a connection of its own too, with a credential that has just come and that nobody here has checked yet.
+    WithANewOne(Write<Q>, Says),
+}
+
+/// Who asks for the map.
+#[derive(Clone)]
+enum MapFor {
+    /// The account of [`Client::sign_in`], on the connection that is there anyway.
+    Ourselves,
+    /// See [`Client::bring_map_with`].
+    WithANewOne(Says),
 }
 
 /// Where one round of attempts ends.
@@ -397,7 +408,11 @@ impl Client {
             let asked = match asks {
                 Asks::AsOurselves(sending) => self.once(sending, tour, time).await,
                 Asks::AsStranger(write) => {
-                    Box::pin(self.once_as_stranger(Arc::clone(write), tour, time)).await
+                    Box::pin(self.once_alone(Arc::clone(write), None, tour, time)).await
+                }
+                Asks::WithANewOne(write, says) => {
+                    let (write, says) = (Arc::clone(write), Some(Arc::clone(says)));
+                    Box::pin(self.once_alone(write, says, tour, time)).await
                 }
             };
             // The one that has answered, which need not be the first that was tried.
@@ -414,6 +429,7 @@ impl Client {
                 Ok((Err(why), body)) => {
                     self.nodes.has_answered(node);
                     self.learn(why.to_ask_next());
+                    self.pool.ends().hears(why.to_ask_next(), &body);
                     match attempts.refused(Q::VERB, why, &mut OsRng) {
                         Next::Over(NotDone::Refused(why)) => {
                             let from = node.id;
@@ -476,9 +492,11 @@ impl Client {
         Ok(link)
     }
 
-    async fn once_as_stranger<Q: Ask + 'static>(
+    /// Asks one node on a connection of its own. `says` is who this device is on it, and `None` a stranger.
+    async fn once_alone<Q: Ask + 'static>(
         &self,
         write: Write<Q>,
+        says: Option<Says>,
         tour: &mut Tour,
         time: Duration,
     ) -> Result<Reply<Q::Answer>, NotAsked> {
@@ -491,7 +509,11 @@ impl Client {
             NotAsked::NoLink(why)
         })?;
         tour.goes_to(&at);
-        let link = Box::pin(self.pool.greet(node, self.chart.has(), None)).await;
+        let map = self.chart.has();
+        let link = match says {
+            None => Box::pin(self.pool.greet(node, map, None)).await,
+            Some(says) => Box::pin(self.pool.greet_with(node, map, says)).await,
+        };
         let link = link.map_err(NotAsked::NoLink)?;
         self.chart.hear_of(link.node().to_ask_next().map);
         let exporter = Exporter::from_bytes(*link.exporter());
@@ -535,7 +557,10 @@ impl Client {
     /// one, a failure is no reason to ask nothing: a node that needs the newer one says so.
     pub(crate) async fn bring_map(&self) -> Result<(), NotDone> {
         // A stranger gets no map. He goes by the nodes of the settings.
-        if self.pool.is_stranger() || !self.chart.wants_one() {
+        if self.pool.is_stranger() {
+            return Ok(());
+        }
+        if !self.chart.wants_one() {
             return Ok(());
         }
         match Box::pin(self.fetch_map()).await {
@@ -547,18 +572,32 @@ impl Client {
         }
     }
 
+    /// Fetches the map when there is none yet or a node has named a newer one, with a credential that the node `from` has just sent. The newest
+    /// map says which keys may sign a credential, so it has to be here before this one counts. A stranger gets no map, and the old credential
+    /// of this device has run out, or it never had one.
+    ///
+    /// Another node is asked before `from`. When it does not take the credential, there is no map, and the credential does not count.
+    pub(crate) async fn bring_map_with(&self, says: Says, from: NodeId) -> Result<(), NotDone> {
+        if !self.chart.wants_one() {
+            return Ok(());
+        }
+        let (who, whom) = (MapFor::WithANewOne(says), Whom::LastThese(vec![from]));
+        Box::pin(self.fetch_map_for(who, whom)).await
+    }
+
     /// Fetches the newest map that a node has.
     pub(crate) async fn fetch_map(&self) -> Result<(), NotDone> {
+        self.fetch_map_for(MapFor::Ourselves, Whom::Anybody).await
+    }
+
+    async fn fetch_map_for(&self, who: MapFor, whom: Whom) -> Result<(), NotDone> {
         let before = self.chart.mark();
         let _one = self.chart.fetching.lock().await;
         if self.chart.mark() != before {
             return Ok(());
         }
         let mut attempts = Attempts::new(&self.limits);
-        let mut tour = self
-            .nodes
-            .tour(Whom::Anybody, &mut OsRng)
-            .map_err(NotDone::NoNode)?;
+        let mut tour = self.nodes.tour(whom, &mut OsRng).map_err(NotDone::NoNode)?;
         // A node that sends a map that is no good is passed over, and its reason is kept.
         let mut last = None;
         for _ in 0..self.limits.attempts {
@@ -568,7 +607,13 @@ impl Client {
             let sending = Sending::new(question, Bytes::new()).ok_or_else(unwritable)?;
             // The map of a large storage has a few MiB. It counts as one.
             let time = self.limits.time_for(1 << 20);
-            let asks = Asks::AsOurselves(sending);
+            let asks = match &who {
+                MapFor::Ourselves => Asks::AsOurselves(sending),
+                MapFor::WithANewOne(says) => {
+                    let write: Write<MapGet> = Arc::new(move |_: &Exporter| Ok(sending.clone()));
+                    Asks::WithANewOne(write, Arc::clone(says))
+                }
+            };
             let asked = Box::pin(self.round(&mut attempts, &asks, time, &mut tour)).await;
             let answer = match asked {
                 Ok(answer) => answer,

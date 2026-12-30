@@ -1514,12 +1514,12 @@ fn member_suspend(c: &Ctx<'_>, member: &MemberId) -> Result<Vec<MemberId>, Refus
     if !reach_member(c, &g, member) {
         return Err(c.out_of_scope());
     }
-    not_too_new(c, subject)?;
     let own_owner = subject.role == Role::Owner
         && c.signer_member().map(|signer| signer.id) == Some(subject.id);
     if !may_touch(c, subject.role) || own_owner {
         return Err(c.no_role());
     }
+    not_too_new(c, subject)?;
     if is_last_owner(c, subject) {
         return Err(Refusal::LastOwner);
     }
@@ -2080,10 +2080,8 @@ fn escrow_open(
     }
     match subject.state {
         MemberState::Active | MemberState::Suspended => {
-            if c.now
-                .checked_add(c.state.policy().escrow_open_wait)
-                .is_none()
-            {
+            let wait = c.state.policy_for(member, c.now).escrow_open_wait;
+            if c.now.checked_add(wait).is_none() {
                 return Err(limit("the wait runs past the end of time"));
             }
         }

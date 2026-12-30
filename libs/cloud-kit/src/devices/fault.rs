@@ -4,6 +4,7 @@ use std::fmt;
 
 use azlin_client::{
     enroll::{BadNote, NoEntry, NoKeys, NoLock, NoPersonKey, NotLetIn},
+    new_keys::{NoNewKey, NotKept},
     signed_in::{BadList, List, NoSpace, NotRead},
     NoTime, NotDone,
 };
@@ -51,6 +52,13 @@ pub enum Fault {
     NotTakenOut(NoLock),
     /// There is no new space.
     NoSpace(NoSpace),
+    /// This computer knows no space of the account. Another one opened the account, so this one makes none either: there can be one that it has
+    /// not heard of.
+    NoSpaceKnown,
+    /// The paper does not bring this computer into the account.
+    Paper(NotByPaper),
+    /// The next key of a space or of a group could not be made or given to somebody.
+    NoNewKey(NoNewKey),
     /// The new keys of this computer could not be made.
     NoKeys(NoKeys),
     /// The code of this computer is too old. It begins anew with another one.
@@ -72,6 +80,29 @@ pub enum Fault {
     Computer(String),
 }
 
+/// Why the code of a paper does not bring a computer in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotByPaper {
+    /// The account does not know this code. There is a newer paper, or this one belongs to another account.
+    NotKnown,
+    /// A paper that one device made alone counts only after some weeks: whoever has stolen the device could have made it.
+    TooNew { until: Stamp },
+    /// While this computer waited, somebody who may do so has said that it is not the person's.
+    SaidNo,
+}
+
+impl fmt::Display for NotByPaper {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            NotByPaper::NotKnown => {
+                "the account does not know this paper; a newer one was made since, or it belongs to another account"
+            }
+            NotByPaper::TooNew { .. } => "this paper does not count yet",
+            NotByPaper::SaidNo => "somebody in the account has said no to this computer",
+        })
+    }
+}
+
 impl Fault {
     /// Whether somebody may be trying to deceive this computer. A person has to hear of it, also when a later try goes well.
     #[must_use]
@@ -88,7 +119,13 @@ impl Fault {
             | Fault::SignedOut(_)
             | Fault::Waits { .. }
             | Fault::NoCredential(_)
-            | Fault::BadCredential(NotTaken::Unreadable)
+            | Fault::BadCredential(
+                NotTaken::Unreadable
+                | NotTaken::NotGivenOut(_)
+                | NotTaken::Older
+                | NotTaken::OlderList
+                | NotTaken::GivenUp,
+            )
             | Fault::Busy
             | Fault::NoAnswer(_)
             | Fault::NoTime(_)
@@ -97,6 +134,9 @@ impl Fault {
             | Fault::NotLetIn(_)
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)
+            | Fault::NoSpaceKnown
+            | Fault::Paper(_)
+            | Fault::NoNewKey(_)
             | Fault::NoKeys(_)
             | Fault::CodeTooOld
             | Fault::OtherAccount
@@ -148,6 +188,12 @@ impl fmt::Display for Fault {
             Fault::NotLetIn(why) => why.fmt(f),
             Fault::NotTakenOut(why) => why.fmt(f),
             Fault::NoSpace(why) => why.fmt(f),
+            Fault::NoSpaceKnown => f.write_str(
+                "this computer does not know yet where the files of the account are; open the account on another computer of yours, or try it again \
+                 later",
+            ),
+            Fault::Paper(why) => why.fmt(f),
+            Fault::NoNewKey(why) => why.fmt(f),
             Fault::NoKeys(why) => why.fmt(f),
             Fault::CodeTooOld => {
                 f.write_str("the code of this computer is too old; show a new one")
@@ -247,6 +293,15 @@ impl From<NoLock> for Fault {
     }
 }
 
+impl From<NotKept> for Fault {
+    fn from(why: NotKept) -> Fault {
+        match why {
+            NotKept::Key(why) => Fault::NoNewKey(why),
+            NotKept::Asked(why) => Fault::NoAnswer(why),
+        }
+    }
+}
+
 impl From<NoSpace> for Fault {
     fn from(why: NoSpace) -> Fault {
         Fault::NoSpace(why)
@@ -278,7 +333,8 @@ impl From<Fault> for DriveError {
             | Fault::Busy
             | Fault::InUse
             | Fault::TooManyTries
-            | Fault::NoPersonKey(NoPersonKey::NotGiven) => DriveError::Transport(says),
+            | Fault::NoPersonKey(NoPersonKey::NotGiven)
+            | Fault::NotOpened(NoEntry::LogOld) => DriveError::Transport(says),
             Fault::BadList { ref why, .. } if !why.is_alarm() => DriveError::Transport(says),
             Fault::Computer(_) | Fault::Keychain(_) => DriveError::Io(says),
             Fault::BadList { .. }
@@ -294,6 +350,9 @@ impl From<Fault> for DriveError {
             | Fault::NotLetIn(_)
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)
+            | Fault::NoSpaceKnown
+            | Fault::Paper(_)
+            | Fault::NoNewKey(_)
             | Fault::NoKeys(_)
             | Fault::CodeTooOld
             | Fault::OtherAccount

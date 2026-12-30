@@ -27,6 +27,8 @@
 //!   less.
 //! - No key is active before every voter has checked a signature it made.
 //! - A key that stops signing loses its sealed copies in the same step, and never comes back.
+//! - A key ends on its day. Before that only the signed word of the operator ends it
+//!   ([`crate::account::apply_key_revocation`]), and no order of the leader.
 //! - Numbers only grow, also after the database was set back: each server keeps [`KeyPins`] elsewhere. Without
 //!   them it opens nothing and lets nobody in.
 //! - A key is sealed only to a server that the newest signed map names as one that may vote ([`KeyHolder`]).

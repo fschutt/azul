@@ -67,7 +67,10 @@ fn is_about(c: &Ctx<'_>, member: &MemberId) -> bool {
 /// The members above the person who signed a set of ways along, when they are enough together to let somebody in;
 /// otherwise none. The signer is the person himself, and he does not count.
 pub(super) fn enough_above(c: &Ctx<'_>) -> Vec<MemberId> {
-    match c.state.policy().device_approval {
+    let Some(about) = whom_it_is_about(c.state, c.op) else {
+        return Vec::new();
+    };
+    match c.state.policy_for(&about, c.now).device_approval {
         azlin_policy::DeviceApproval::SelfOrQuorum => {}
         azlin_policy::DeviceApproval::SelfOnly => return Vec::new(),
     }
@@ -206,19 +209,19 @@ fn if_any(c: &Ctx<'_>) -> Result<When, Refusal> {
     }
 }
 
-/// `escrow_open`: after the wait of the policy, during which the person and every admin can object. Nobody waits
-/// for somebody who is removed already.
+/// `escrow_open`: after the wait that the rules of the person ask for, during which he and every admin can object.
+/// Nobody waits for somebody who is removed already.
 fn until_it_may_be_opened(c: &Ctx<'_>) -> Result<When, Refusal> {
-    let about = whom_it_is_about(c.state, c.op).and_then(|id| c.state.member(&id));
-    match about.map(|member| member.state) {
-        Some(MemberState::Removed) => Ok(When::AtOnce),
-        Some(
-            MemberState::Invited
-            | MemberState::Pending
-            | MemberState::Active
-            | MemberState::Suspended,
-        )
-        | None => after(c, c.state.policy().escrow_open_wait),
+    let about = whom_it_is_about(c.state, c.op).ok_or(Refusal::SubjectUnknown)?;
+    match c.subject(&about)?.state {
+        MemberState::Removed => Ok(When::AtOnce),
+        MemberState::Invited
+        | MemberState::Pending
+        | MemberState::Active
+        | MemberState::Suspended => {
+            let rules = c.state.policy_for(&about, c.now);
+            after(c, rules.escrow_open_wait)
+        }
     }
 }
 

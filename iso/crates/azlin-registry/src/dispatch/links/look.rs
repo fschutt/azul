@@ -9,14 +9,15 @@ use azlin_links::credential::{renew, CredentialClaims, CredentialSpec};
 use azlin_links::resolve::{
     resolve, Asked, Caller, ExpiredBy, LinkBlocks, ResolveCtx, ResolveRefusal, Resolved,
 };
-use azlin_links::{Counters, DeviceToken, LinkRecord, PublicLinkId};
+use azlin_links::{Counters, DeviceToken, LinkRecord, PausedBy, PublicLinkId};
 use azlin_regbase::{AccountId, AccountRole, LeaderTime, MemberId, RequestId, SpaceId};
 use azlin_seams::ByteCount;
 use azlin_wire::values::Seconds;
 use azlin_wire::verbs::{AskedLink, LinkExpiry, LinkOpened};
 
 use crate::check::{may, rows, About, Asker, Known, May, NoRow, Whether};
-use crate::dispatch::team_log::{team_now, NoTeam, TeamStates};
+use crate::dispatch::team_log::{locked_at, team_now, NoTeam, TeamStates};
+use crate::erase_rows::Owner;
 use crate::error::StoreError;
 use crate::rows::MemberState;
 use crate::share_rows::{
@@ -45,10 +46,13 @@ pub fn find<R: RegistryRead + ?Sized>(
     match asked {
         AskedLink::Id { link } => {
             let owner = view.share_owner(&SharedId::Link(*link))?;
-            Ok(owner.map(|account| (account, *link)))
+            Ok(owner
+                .and_then(Owner::account)
+                .map(|account| (account, *link)))
         }
         AskedLink::Slug { slug } => {
-            let Some(account) = view.share_owner(&SharedId::Name(slug.clone()))? else {
+            let owner = view.share_owner(&SharedId::Name(slug.clone()))?;
+            let Some(account) = owner.and_then(Owner::account) else {
                 return Ok(None);
             };
             let row = view.share_row(&account, &ShareRowKey::Name(slug.clone()))?;
@@ -95,16 +99,55 @@ pub fn used<R: RegistryRead + ?Sized>(
     }
 }
 
-/// The link with its counts, as libs/links reads it.
+/// The link with its counts, as libs/links reads it, and as it counts at `now`.
+///
+/// A link waits when whoever made it has locked all her other devices since ([`waits`]). It then looks as if she had paused it, and she brings it
+/// back as she would bring back any other one.
 ///
 /// # Errors
 /// The store did not answer, or the row is damaged.
 pub fn record_of<R: RegistryRead + ?Sized>(
     view: &R,
+    teams: &dyn TeamStates,
     account: &AccountId,
-    now: &LinkNow,
+    row: &LinkNow,
+    now: LeaderTime,
 ) -> Result<LinkRecord, StoreError> {
-    record(now, used(view, account, &now.link())?)
+    let locked = when_locked(view, teams, account, &row.by, now)?;
+    let mut row = row.clone();
+    if waits(&row, locked) {
+        row.pauses = row.pauses.with(PausedBy::Owner);
+    }
+    record(&row, used(view, account, &row.link())?)
+}
+
+/// When this person locked all her other devices for the last time.
+///
+/// # Errors
+/// The store did not answer. That is never "she has not".
+pub fn when_locked<R: RegistryRead + ?Sized>(
+    view: &R,
+    teams: &dyn TeamStates,
+    account: &AccountId,
+    member: &MemberId,
+    now: LeaderTime,
+) -> Result<Option<LeaderTime>, StoreError> {
+    match team_now(view, teams, account, now) {
+        Ok(team) => Ok(locked_at(&team, member)),
+        // the lock is an entry of this log
+        Err(NoTeam::NotBegun) => Ok(None),
+        Err(NoTeam::Unreadable(why)) => Err(why),
+    }
+}
+
+/// Whether a link waits because its maker has locked all her other devices, for the last time at `locked`.
+///
+/// Example: a thief takes Anna's phone and makes a link to her photos. She locks everything but her laptop, and in that moment all of her links
+/// wait, also the one that she does not know of. Nothing is written into their rows: she can have ten thousand of them, and a server that stops
+/// in the middle would leave some of them open. On her laptop she then brings back the ones from before a day that she picks.
+#[must_use]
+pub fn waits(row: &LinkNow, locked: Option<LeaderTime>) -> bool {
+    locked.is_some_and(|locked| locked >= row.resumed)
 }
 
 /// A file request of the account.
@@ -142,6 +185,27 @@ pub fn has<R: RegistryRead + ?Sized>(
         asker: Asker::Known(Box::new(by.clone())),
         right,
         about: About::Space(space),
+    };
+    Ok(matches!(may(view, teams, &whether, now)?, May::Yes(_)))
+}
+
+/// Whether somebody may change this link now: whoever made it, as long as he reads in its space, or whoever manages that space.
+///
+/// `link_update` asks this, and so does the list of the links before it gives out the key of one.
+///
+/// # Errors
+/// The store did not answer. That is never a no.
+pub fn may_change<R: RegistryRead + ?Sized>(
+    view: &R,
+    teams: &dyn TeamStates,
+    by: &Known,
+    link: &PublicLinkId,
+    now: LeaderTime,
+) -> Result<bool, StoreError> {
+    let whether = Whether {
+        asker: Asker::Known(Box::new(by.clone())),
+        right: Right::Manage,
+        about: About::Link(*link.as_bytes()),
     };
     Ok(matches!(may(view, teams, &whether, now)?, May::Yes(_)))
 }
@@ -321,7 +385,7 @@ impl Door {
         Ok(Some(Door {
             maker: maker(view, &account, &row.by)?,
             visitor: visitor(view, teams, &account, by, now)?,
-            record: record_of(view, &account, &row)?,
+            record: record_of(view, teams, &account, &row, now)?,
             public_links_off: account_row.links_disabled,
             account,
             now: row,

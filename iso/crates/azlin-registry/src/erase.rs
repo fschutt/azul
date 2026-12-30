@@ -17,12 +17,12 @@
 //! and again, until the account is gone. Whoever watches a file in another account does not notice any of it.
 
 use azlin_erasure::{
-    begin, due_order, go_on, AccountIs, AccountNow, Ask, DueOrder, EraseFault, Erased, Erasing,
-    Hold, Kept, LastPart, Left, LockPage, LockSeen, Mark, Next, NotBegun, NotDue, OncePart, Part,
-    Rows, SpacePart, Stage, Store, Took, Went,
+    begin, begin_again, due_order, go_on, AccountIs, AccountNow, Ask, DueOrder, EraseFault, Erased,
+    Erasing, Hold, Kept, LastPart, Left, LockPage, LockSeen, Mark, Next, NotAgain, NotBegun,
+    NotDue, OncePart, Part, Rows, SpacePart, Stage, Store, Took, Went,
 };
 use azlin_keys::{ChainSeq, Epoch, KeyId};
-use azlin_regbase::{AccountId, LeaderTime, MemberId, Place, RecordNumber, SpaceId};
+use azlin_regbase::{AccountId, DayStart, LeaderTime, MemberId, Place, RecordNumber, SpaceId};
 use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_spaces::Grantee;
 use azlin_sync_node::LockKind;
@@ -294,6 +294,27 @@ fn begins(
         rows.seen.push(&[Change::PutAccount(row)]);
     }
     Ok(rows.done(EraseReply::Begun))
+}
+
+/// The changes with which the deletion of an account begins once more after a restore. `day` is the day in its line, and the operator has
+/// signed it together with the account.
+///
+/// They only close the account and write down where the deletion is. The leader asks the clocks before each step behind them, as always.
+///
+/// # Errors
+///
+/// [`NotAgain`]. There is no change then.
+///
+/// Caller: `account::apply_operator`, which has checked the signature. It writes the row of the account.
+pub(crate) fn once_more(
+    view: &impl RegistryRead,
+    now: LeaderTime,
+    account: AccountId,
+    day: DayStart,
+) -> Result<Vec<Change>, NotAgain<StoreError>> {
+    let mut rows = RowsOf::new(view, now);
+    begin_again(&mut rows, account, day, now)?;
+    Ok(rows.seen.into_changes())
 }
 
 // ---- the tables, as azlin-erasure sees them ----
@@ -621,17 +642,20 @@ impl<'a, R: RegistryRead> RowsOf<'a, R> {
             let rows = changes.len();
             return Ok(self.goes(changes, rows, 0));
         }
-        let rows = self
+        // What the operator signed when the team log was set back stays beside that log: without it nobody can check the entries behind it.
+        // These rows are the last ones of an account.
+        let changes: Vec<Change> = self
             .seen
-            .sync_rows_page(account, &SyncRowKey::Account, pages(most)?)?;
-        if !rows.is_empty() {
-            let changes: Vec<Change> = rows
-                .iter()
-                .map(|row| Change::DropSyncRow {
-                    account: *account,
-                    key: row.key(),
-                })
-                .collect();
+            .sync_rows_page(account, &SyncRowKey::Account, pages(most)?)?
+            .iter()
+            .map(SyncRow::key)
+            .take_while(|key| !matches!(key, SyncRowKey::OfTeam(_)))
+            .map(|key| Change::DropSyncRow {
+                account: *account,
+                key,
+            })
+            .collect();
+        if !changes.is_empty() {
             let rows = changes.len();
             return Ok(self.goes(changes, rows, 0));
         }
@@ -696,7 +720,8 @@ fn lock_in(fact: &SyncFact, space: &SpaceId) -> InRow {
         | SyncFact::Restore(..)
         | SyncFact::Ends(..)
         | SyncFact::Restores(_)
-        | SyncFact::Signed(_) => InRow::Behind,
+        | SyncFact::Signed(_)
+        | SyncFact::OfTeam(_) => InRow::Behind,
     }
 }
 

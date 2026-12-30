@@ -20,7 +20,6 @@ use azlin_client::{
 use azlin_contract::native::Verb;
 use azlin_keys::{
     strong::{
-        person::WrapName,
         recovery::WayForm,
         space::{first_space_key, make_missing, NamedSpaceKey, OlderKey, SpaceNow},
         KeyBundle, Signer, StrongKeys,
@@ -33,8 +32,8 @@ use azlin_seams::{
     Stamp,
 };
 use azlin_spaces::{
-    write_entry, EntryText, GrantRole, GrantTo, Grantee, Payer, SpaceKind, SpaceOp, SpaceRefusal,
-    SPACE_CHAIN_DOMAIN,
+    write_entry, EntryText, GrantRole, GrantTo, Grantee, HistoryDays, Keep, Payer, SpaceKind,
+    SpaceOp, SpaceRefusal, SPACE_CHAIN_DOMAIN,
 };
 use azlin_teamlog::{
     canonical_of, entry_bytes, DecodedEntry, Op, Refusal, Signer as By, TrustedKeys, Wipe,
@@ -153,15 +152,12 @@ impl Anna {
 
     /// What the phone does with everything that it has read.
     fn inside<T>(&self, now: Stamp, does: impl FnOnce(&Inside<'_>) -> T) -> T {
-        let log = self.log().at(now);
-        does(&Inside {
-            log: &log,
-            me: self.phone(),
-            person: self.new.person(),
-            // It does not know what the servers have, so it makes every envelope again.
-            stored: &BTreeSet::<WrapName>::new(),
-            now,
-        })
+        let mut log = self.log();
+        // The end of the log is signed at this moment, also when nothing new is in it.
+        log.take(&[], now).unwrap();
+        // It does not know what the servers have, so it makes every envelope again.
+        let stored = BTreeSet::new();
+        does(&Inside::of(&log, self.phone(), self.new.person(), &stored, now).unwrap())
     }
 
     /// The phone takes the laptop out. Gives the new keys of Anna.
@@ -215,6 +211,18 @@ impl Anna {
 
     /// The laptop makes a group the manager of the space. No passkey signs that, so it counts a day later.
     fn laptop_grants(&mut self, group: GroupId, now: Stamp) {
+        let op = SpaceOp::Grant {
+            to: GrantTo::Group(group),
+            role: GrantRole::Manager,
+            cap_bytes: None,
+            payer: Payer::Owner,
+        };
+        let row = self.laptop_writes(op, now);
+        self.space.push(row);
+    }
+
+    /// An entry of the laptop for the member list, without a passkey.
+    fn laptop_writes(&self, op: SpaceOp, now: Stamp) -> SpaceRow {
         let place = self.list().place().unwrap();
         let text = EntryText {
             space: SPACE,
@@ -223,18 +231,13 @@ impl Anna {
             epoch: place.restores,
             signer: self.laptop.id(),
             team: self.log().place().unwrap(),
-            op: SpaceOp::Grant {
-                to: GrantTo::Group(group),
-                role: GrantRole::Manager,
-                cap_bytes: None,
-                payer: Payer::Owner,
-            },
+            op,
         };
         let key = self.laptop.signing_key().unwrap();
         let written = write_entry(&text).unwrap();
         let signatures = key.sign(&SPACE_CHAIN_DOMAIN, &written, &mut drawn(7));
         let signatures = signatures.unwrap().as_bytes().to_vec();
-        self.space.push(SpaceRow {
+        SpaceRow {
             seq: text.seq,
             time: now,
             entry: SpaceEntry {
@@ -243,11 +246,20 @@ impl Anna {
                 cosigners: Row::new(Vec::new()).unwrap(),
                 passkeys: Row::new(Vec::new()).unwrap(),
             },
-        });
+        }
     }
 
+    /// What somebody says of the lists who has just read them.
     fn who(&self, now: Stamp) -> Who {
-        Who::new(&self.log(), &self.list(), Arc::new(Restores::new()), now).unwrap()
+        self.who_has_read(now, now)
+    }
+
+    /// The same at `now`, when the servers had signed the lists at the time `read`.
+    fn who_has_read(&self, read: Stamp, now: Stamp) -> Who {
+        let (mut log, mut list) = (self.log(), self.list());
+        log.take(&[], read).unwrap();
+        list.take(&[], &log, read).unwrap();
+        Who::new(&log, &list, Arc::new(Restores::new()), now).unwrap()
     }
 }
 
@@ -495,6 +507,73 @@ fn an_order_that_waits_ends_with_the_device_that_signed_it() {
     anna.takes_out_the_laptop(at(300));
     assert!(!manages(&anna.who(at(200 + A_DAY)), LEADS));
     assert!(!manages(&anna.who(at(200 + 9 * A_DAY)), LEADS));
+}
+
+/// The lists were read a minute before the end of the wait. In that minute somebody may have stopped the order, so a minute
+/// after it the order still waits. It counts when the servers have said again that nothing came.
+#[test]
+fn no_wait_ends_in_the_time_after_the_lists_were_read() {
+    let mut anna = Anna::new();
+    anna.orders(group(LEADS), at(70));
+    anna.laptop_makes_the_space(at(100));
+    anna.laptop_grants(LEADS, at(200));
+    let (before, after) = (at(140 + A_DAY), at(260 + A_DAY));
+    assert!(!manages(&anna.who_has_read(before, after), LEADS));
+    assert!(manages(&anna.who_has_read(after, after), LEADS));
+    // Of a server that is a second behind this device learns nothing that would take the time back.
+    let mut log = anna.log();
+    log.take(&[], after).unwrap();
+    log.take(&[], before).unwrap();
+    let list = &mut anna.list();
+    list.take(&[], &log, after).unwrap();
+    let who = Who::new(&log, list, Arc::new(Restores::new()), after).unwrap();
+    assert!(manages(&who, LEADS));
+}
+
+/// A program on the laptop sets the history to two weeks. The servers refuse that without a passkey, so in a list it is
+/// an alarm. It is not "something that this device has not read yet": then nobody would ever read this list to its end
+/// again, also when the order had its passkey.
+#[test]
+fn the_first_number_of_days_is_judged_here_as_on_the_servers() {
+    let mut anna = Anna::new();
+    anna.laptop_makes_the_space(at(100));
+    let days = HistoryDays::LEAST;
+    let row = anna.laptop_writes(SpaceOp::Keep(Keep::History { days }), at(200));
+    let (log, at_seq) = (anna.log(), row.seq);
+    let refused = anna.list().take(&[row], &log, at(200)).unwrap_err();
+    let BadList::Entry { at, why } = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(at, at_seq);
+    assert!(
+        matches!(why, WhyNot::Space(SpaceRefusal::NeedsAPasskey { .. })),
+        "{why:?}"
+    );
+}
+
+/// A server leaves out the last entry, and the head says that there was no restore since. So the entry has to be there. After
+/// a restore it can be gone, and that is nobody's fault.
+#[test]
+fn a_restore_excuses_a_place_that_is_missing_and_only_a_later_one_does() {
+    let mut anna = Anna::new();
+    let old = anna.log();
+    anna.takes_out_the_laptop(at(120));
+    let after_restores = |number: u64, place: Place| Place {
+        restores: RestoreEpoch::new(number),
+        ..place
+    };
+    let (known, last) = (anna.log().place().unwrap(), old.place().unwrap());
+    let known = after_restores(1, known);
+    let judged = |restores| old.check_end(&after_restores(restores, last), Some(&known));
+    let shown = Some(last.seq);
+    for same_or_earlier in [0, 1] {
+        assert_eq!(
+            judged(same_or_earlier),
+            Err(BadList::EndsBefore { known, shown })
+        );
+    }
+    let restores = RestoreEpoch::new(2);
+    assert_eq!(judged(2), Err(BadList::SetBack { restores }));
 }
 
 fn opens<'a>(

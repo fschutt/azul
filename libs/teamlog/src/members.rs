@@ -185,7 +185,7 @@ pub struct Member {
     /// admin who becomes an owner today counts against another owner in 7 days, and for everybody else he
     /// goes on counting.
     pub admin_since: InRole,
-    /// The first place of the log at which he has the role that he has now: 1 for the owner who opened the
+    /// The first place of the log at which he has the role that he has now: 0 for the owner who opened the
     /// account, the place of the invitation, or the place of the last change. For a change that waited it is
     /// the place after the newest entry of that moment. Example: a guest asks whether Anna was an admin when
     /// she invited Bob at 40; she is an admin from 31 on, so the answer is yes.
@@ -209,6 +209,15 @@ pub struct Member {
     /// order that waited the place after the newest entry of that moment. It stays when a later order changes
     /// him again. Example: suspended at 40 and removed at 55 gives 40.
     pub out_from: Option<ChainSeq>,
+    /// When he was out: the leader's stamp of the entry of [`Self::out_from`], or for an order that waited the time
+    /// from which it counts. It stays like the place. Example: a guest reads one row and asks whether the admin
+    /// who invited her was still there when the 24 hours of his order were over.
+    pub out_at: Option<Stamp>,
+    /// When all devices of this person but one, or all of them, were taken out in one order for the last time: the
+    /// time from which that counts. Example: Anna's phone is stolen, and she presses "lock everything else". Her
+    /// links from before that moment do not open, because the thief may have made some of them. Somebody who sells
+    /// an old phone takes out this one device ([`crate::Which::One`]), and that is no lock.
+    pub locked_at: Option<Stamp>,
     /// The position of the newest entry that touched the member.
     pub log_seq: ChainSeq,
 }

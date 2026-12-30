@@ -11,6 +11,8 @@ rust-version.workspace = true
 description = "The registry's tables, apply plumbing and family rules, and the session, devices, account, keys, check and dispatch units of the metadata group"
 
 [dependencies]
+# What becomes of the rows of an account that is erased, in which order (`erase`).
+azlin-erasure = { workspace = true }
 azlin-regbase = { workspace = true }
 azlin-keys = { workspace = true }
 azul-crypto = { workspace = true }
@@ -48,5 +50,10 @@ azlin-cluster-map = { workspace = true, features = ["fixtures"] }
 # the device's side of a refresh, against the real registry (tests/session_protocol.rs). The tests of that folder see the crate
 # from outside, so they need its test kit switched on
 azlin-session = { workspace = true }
+# stories with real keys, for a group of servers whose clocks go wrong and whose storage comes back from a copy (tests/key_waits.rs,
+# tests/thrown_out_device.rs)
+azlin-escalate-e2 = { workspace = true }
+azlin-escalate-e34 = { workspace = true }
+azlin-timeguard = { workspace = true }
 azlin-registry = { path = ".", features = ["testkit"] }
 azlin-proto = { workspace = true, features = ["pins"] }

@@ -1,6 +1,7 @@
 //! A sealed file for a file request, for example a mail that the server of the address puts into the space of its reader.
 
 use azlin_known::Read;
+use azlin_regbase::Exporter;
 use azlin_seams::SpaceId;
 use azlin_wire::{
     claimed::Claimed,
@@ -11,9 +12,10 @@ use azlin_wire::{
 use bytes::Bytes;
 
 use crate::{
-    client::{Client, Unanswered},
+    client::{unwritable, Client, Unanswered},
     disk::{Folder, Name},
     fault::NotDone,
+    link::Sending,
     nodes::Whom,
     stored::{paper_of, Stored},
 };
@@ -79,6 +81,28 @@ impl Client {
                 Dropped::OtherSender => Ok(Handed::OtherSender),
                 Dropped::NoFirst => Ok(Handed::NoFirst),
             }
+        }))
+        .await
+    }
+
+    /// The same for a visitor who sends a file back through a link. The storage does not hear who he is, also when this program is signed in.
+    /// It names no servers to a stranger, so there is no proof that the file is stored, only its word.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked, or it refused.
+    pub async fn upload_as_nobody(
+        &self,
+        ask: RequestUpload,
+        sealed: Bytes,
+    ) -> Result<Claimed<Dropped>, NotDone> {
+        let bytes = sealed.len() as u64;
+        let sending = Sending::new(ask, sealed).ok_or_else(unwritable)?;
+        let write = move |_: &Exporter| Ok(sending.clone());
+        self.until_stopped(Box::pin(async {
+            let answer = self.ask_as_stranger(write, bytes, Whom::Leader).await;
+            let said = answer.map_err(Unanswered::into_not_done)?.said;
+            Ok(Claimed::of(said.to_ask_next().outcome))
         }))
         .await
     }

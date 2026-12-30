@@ -239,7 +239,7 @@ fn somebody_who_only_sends_files_hears_of_no_space() {
 #[test]
 fn a_new_record_of_a_log_is_told_and_tidying_up_is_not() {
     let mut rows = anna();
-    let end = |number, copies| {
+    let end = |number, gone: Option<u64>| {
         let end = RecordPlace {
             number: RecordNumber::new(number).unwrap(),
             running: Hash48::from_bytes([4; 48]),
@@ -248,9 +248,8 @@ fn a_new_record_of_a_log_is_told_and_tidying_up_is_not() {
             log: WhichLog::Orders,
             end,
             time: LeaderTime::from_secs(1),
-            copies,
             packed: None,
-            gone: None,
+            gone: gone.and_then(RecordNumber::new),
         };
         Change::PutSyncRow(SyncRow {
             account: ANNA,
@@ -259,9 +258,9 @@ fn a_new_record_of_a_log_is_told_and_tidying_up_is_not() {
     };
     let subject = EventSubject::Space(PHOTOS);
     let told = [(ANNA, EventKind::LogAppended, subject, ALL)];
-    assert_eq!(next(&mut rows, &[end(1, 0)]), told);
-    assert_eq!(next(&mut rows, &[end(1, 1)]), []);
-    assert_eq!(next(&mut rows, &[end(2, 1)]), told);
+    assert_eq!(next(&mut rows, &[end(1, None)]), told);
+    assert_eq!(next(&mut rows, &[end(1, Some(1))]), []);
+    assert_eq!(next(&mut rows, &[end(2, Some(1))]), told);
 }
 
 #[test]

@@ -11,7 +11,10 @@ mod common;
 use azlin_content::pack::pack_name;
 use azlin_content::PackName;
 use azlin_regbase::RecordPlace;
-use azlin_sync_node::{write_pack, BeforeRecord, LoggedRecord, NoRecordPack, SignedRecord, TidyUp};
+use azlin_sync_node::{
+    begins_like_a_record_pack, write_pack, BeforeRecord, LoggedRecord, NoRecordPack, SignedRecord,
+    TidyUp,
+};
 use common::*;
 
 const MARK: &[u8] = b"azlin-records-1\n";
@@ -56,13 +59,23 @@ fn by_hand(records: &[LoggedRecord]) -> Vec<u8> {
 fn a_pack_gives_back_the_records_that_were_put_into_it() {
     let all = filled(6).rows;
     let first = write_pack(BeforeRecord::First, &all[..4]).expect("four records");
+    assert!(begins_like_a_record_pack(&first));
+    for other in [&first[1..], &first[..15], b"AZP2 and so on\n\n"] {
+        assert!(!begins_like_a_record_pack(other));
+    }
     let word_of_it = word(&first, BeforeRecord::First, &all[..4]);
-    assert_eq!(word_of_it.open(&first).as_deref(), Ok(&all[..4]));
+    assert_eq!(
+        word_of_it.open(log_id(1, 1), &first).as_deref(),
+        Ok(&all[..4])
+    );
     // The next pack begins where the first one ends. Its running hashes go on from there.
     let begin = after(Some(all[3].place()));
     let next = write_pack(begin, &all[4..]).expect("two records");
     let word_of_it = word(&next, begin, &all[4..]);
-    assert_eq!(word_of_it.open(&next).as_deref(), Ok(&all[4..]));
+    assert_eq!(
+        word_of_it.open(log_id(1, 1), &next).as_deref(),
+        Ok(&all[4..])
+    );
 }
 
 /// "All messages up to number 6 are in this pack", and the pack has none, or not all of them, or others.
@@ -102,7 +115,7 @@ fn a_pack_that_does_not_have_the_records_is_not_opened() {
         let pack = by_hand(&records);
         // He signs the name of the pack that he has made, and says that it has all six.
         let word = word(&pack, BeforeRecord::First, &all);
-        assert_eq!(word.open(&pack), Err(why), "{what}");
+        assert_eq!(word.open(log_id(1, 1), &pack), Err(why), "{what}");
     }
     // One record less, and he says so. The running hash at the end is the one of a log that nobody has.
     let five = {
@@ -121,12 +134,18 @@ fn a_pack_that_does_not_have_the_records_is_not_opened() {
         },
         ..word(&pack, BeforeRecord::First, &all)
     };
-    assert_eq!(five.open(&pack), Err(NoRecordPack::NotTheRecords));
+    assert_eq!(
+        five.open(log_id(1, 1), &pack),
+        Err(NoRecordPack::NotTheRecords)
+    );
     // The right number of records with the right hash at the end, and the wrong count.
     let word = word(&honest, BeforeRecord::First, &all);
     for count in [5, 7] {
         let wrong = TidyUp { count, ..word };
-        assert_eq!(wrong.open(&honest), Err(NoRecordPack::NotTheRecords));
+        assert_eq!(
+            wrong.open(log_id(1, 1), &honest),
+            Err(NoRecordPack::NotTheRecords)
+        );
     }
 }
 
@@ -141,7 +160,10 @@ fn another_pack_than_the_one_that_was_named_is_not_opened() {
     let bytes = other[2].record.text_bytes().to_vec();
     other[2].record = SignedRecord::read(&bytes, vec![0; 32], Vec::new()).expect("a record");
     let shown = write_pack(BeforeRecord::First, &other).expect("six records");
-    assert_eq!(word.open(&shown), Err(NoRecordPack::OtherPack));
+    assert_eq!(
+        word.open(log_id(1, 1), &shown),
+        Err(NoRecordPack::OtherPack)
+    );
     // Half of the name is not enough, whichever half it is.
     let right = *pack_name(&named).as_bytes();
     for at in [0, 16, 31] {
@@ -151,30 +173,78 @@ fn another_pack_than_the_one_that_was_named_is_not_opened() {
             pack: PackName::from_bytes(half),
             ..word
         };
-        assert_eq!(other.open(&named), Err(NoRecordPack::OtherPack));
+        assert_eq!(
+            other.open(log_id(1, 1), &named),
+            Err(NoRecordPack::OtherPack)
+        );
     }
 }
 
-/// Between two records of a pack the storage came back from a copy. That jump belongs into the log, and every other gap is a
-/// record that somebody left out.
+/// Between two records of a pack the storage came back from a copy. The number says so, and the place goes on.
 #[test]
-fn a_pack_goes_on_above_a_restore() {
+fn a_pack_goes_on_over_a_restore() {
     let mut log = filled(5);
-    log.comes_back_with(3);
+    let copy = log.rows[..3].to_vec();
+    log.comes_back_with(&copy, 7);
     log.says(1, b"after the fire");
-    assert_eq!(log.rows[3].seq.get(), 4_294_967_299);
+    assert_eq!(log.rows[3].seq.get(), 7 * 4_294_967_296 + 4);
     let pack = write_pack(BeforeRecord::First, &log.rows).expect("no record is missing");
-    let word = word(&pack, BeforeRecord::First, &log.rows);
-    assert_eq!(word.open(&pack).as_deref(), Ok(&log.rows[..]));
-    for wrong in [4_294_967_298, 4_294_967_300, 5] {
+    let word_of_it = word(&pack, BeforeRecord::First, &log.rows);
+    assert_eq!(word_of_it.open(log.id, &pack).as_deref(), Ok(&log.rows[..]));
+    // Another place, and one after an earlier restore than the record before it.
+    for wrong in [
+        after_restore(7, 3),
+        after_restore(7, 5),
+        after_restore(8, 5),
+    ] {
         let mut rows = log.rows.clone();
-        rows[3].seq = seq(wrong);
-        let not_in_order = Err(NoRecordPack::NotInOrder { seq: seq(wrong) });
+        rows[3].seq = wrong;
         assert_eq!(
-            write_pack(BeforeRecord::First, &rows).map(drop),
-            not_in_order
+            write_pack(BeforeRecord::First, &rows),
+            Err(NoRecordPack::NotInOrder { seq: wrong })
         );
     }
+    log.says(1, b"and one more");
+    log.rows[4].seq = after_restore(6, 5);
+    assert_eq!(
+        write_pack(BeforeRecord::First, &log.rows),
+        Err(NoRecordPack::NotInOrder {
+            seq: after_restore(6, 5)
+        })
+    );
+}
+
+/// An editor may write in two conversations. He makes a pack with messages of the one and signs it in the other, with a
+/// place at its end that he computed himself. A reader who believes him sees "I agree" below another question.
+#[test]
+fn a_pack_with_records_of_another_log_is_refused() {
+    let all = filled(2).rows;
+    let foreign = signed(text(
+        log_id(1, 2),
+        1,
+        after(Some(all[1].place())),
+        message(b"I agree"),
+    ));
+    let row = LoggedRecord {
+        seq: seq(3),
+        at: at(3),
+        running: foreign.running(&all[1].running),
+        record: foreign,
+    };
+    let mixed = [&all[..], &[row]].concat();
+    let pack = write_pack(BeforeRecord::First, &mixed).expect("three records");
+    let word_of_it = word(&pack, BeforeRecord::First, &mixed);
+    assert_eq!(
+        word_of_it.open(log_id(1, 1), &pack),
+        Err(NoRecordPack::OtherLog { index: 2 })
+    );
+    // The same name in another space is another log.
+    let pack = write_pack(BeforeRecord::First, &all).expect("two records");
+    let word_of_it = word(&pack, BeforeRecord::First, &all);
+    assert_eq!(
+        word_of_it.open(log_id(2, 1), &pack),
+        Err(NoRecordPack::OtherLog { index: 0 })
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -210,7 +280,7 @@ fn bytes_that_are_no_pack_are_refused() {
     let first = BeforeRecord::First;
     let pack = write_pack(first, &all).expect("three records");
     // The word names whatever bytes there are, so only the bytes themselves are looked at.
-    let open = |bytes: &[u8]| word(bytes, first, &all).open(bytes).map(drop);
+    let open = |bytes: &[u8]| word(bytes, first, &all).open(log_id(1, 1), bytes).map(drop);
     assert_eq!(open(&pack), Ok(()));
     for end in 0..pack.len() {
         assert!(open(&pack[..end]).is_err(), "cut at {end}");
@@ -228,7 +298,7 @@ fn bytes_that_are_no_pack_are_refused() {
     // The pack begins before the place that it is said to go on from.
     let behind = word(&pack, after(Some(all[0].place())), &all);
     let not_in_order = NoRecordPack::NotInOrder { seq: seq(1) };
-    assert_eq!(behind.open(&pack), Err(not_in_order));
+    assert_eq!(behind.open(log_id(1, 1), &pack), Err(not_in_order));
     // Nobody writes such a pack either.
     let twice = [all[0].clone(), all[0].clone()];
     assert_eq!(write_pack(first, &twice), Err(not_in_order));

@@ -6,26 +6,28 @@
 use std::collections::BTreeSet;
 
 use azlin_policy::{AdminQuorum, PolicyPatch};
+use azlin_regbase::Way;
 use azlin_seams::{
-    AccountKind, ByteCount, ChainSeq, Hash48, MemberKind, PolicyEpoch, RestoreEpoch, Span,
+    AccountKind, ByteCount, ChainSeq, Epoch, Hash48, MemberKind, PolicyEpoch, RestoreEpoch, Span,
 };
 
 use super::kit::{
-    at, by, delegate_key, device, device_add_op, device_remove_op, group, hash, key, keys, member,
-    only_the_chain_moved, secret_hash, Kit,
+    at, by, delegate_key, device, device_add_op, device_remove_op, genesis_op, group, hash, key,
+    keys, member, only_the_chain_moved, passkeys_op, rekey_op, seal_key, secret_hash, ways_op, Kit,
 };
 use crate::apply::{apply, Actor, Admitted};
 use crate::devices::{DeviceState, EnrolledBy};
 use crate::effects::{
     Audience, Effects, Notice, RegistryDelta, RevocationReason, RevocationSubject, Subject,
 };
-use crate::members::{AppSpec, Invite, MemberState};
+use crate::members::{AppSpec, Invite, KeyStands, MemberState};
 use crate::ops::{
-    AppName, EntitlementState, EntitlementVersion, EscrowReason, InviteSecret, Op, OpName,
-    PolicyScope,
+    AppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState,
+    InviteSecret, NextGroupKey, Op, OpName, PolicyScope, Wipe,
 };
 use crate::roles::Role;
-use crate::state::{MAX_DELEGATIONS, MAX_PENDING_ESCROW_OPENS};
+use crate::state::{Life, MAX_DELEGATIONS, MAX_PENDING_ESCROW_OPENS};
+use crate::waiting::WaitEnd;
 
 /// One entry of a script: who acted, which members cosigned, the op and its sealed field.
 struct Step {
@@ -44,8 +46,8 @@ fn step(actor: Actor, op: Op) -> Step {
     }
 }
 
-/// A script that uses every op of the table once (the genesis is made by `Kit::with_genesis`), on a
-/// business account: the owner is member 1.
+/// A script that uses every op of the table (the genesis is made by `Kit::with_genesis`, and `run_script` adds a
+/// `stop` and the end of the account), on a business account: the owner is member 1.
 fn script() -> Vec<Step> {
     let mut suspend_only = BTreeSet::new();
     suspend_only.insert(OpName::MemberSuspend);
@@ -145,14 +147,14 @@ fn script() -> Vec<Step> {
         step(
             by(1, 1),
             Op::EscrowSet {
-                escrow_pub: [0xE5; 32],
+                escrow_pub: seal_key(0xE5),
                 holders,
             },
         ),
         step(
             by(1, 1),
             Op::AuditKeySet {
-                audit_pub: [0xA7; 32],
+                audit_pub: seal_key(0xA7),
             },
         ),
         step(
@@ -195,6 +197,62 @@ fn script() -> Vec<Step> {
                 body: vec![1, 2],
             },
         ),
+        step(
+            by(1, 1),
+            Op::GroupKind {
+                group: group(2),
+                kind: GroupKind::Project,
+            },
+        ),
+        Step {
+            sealed: Some(vec![2]),
+            ..step(by(1, 1), Op::GroupRename { group: group(2) })
+        },
+        step(
+            by(1, 1),
+            Op::GroupState {
+                group: group(2),
+                state: GroupState::Active,
+                ends: Some(at(9_000_000)),
+            },
+        ),
+        step(
+            by(1, 1),
+            Op::GroupMember {
+                group: group(3),
+                member: member(2),
+                present: true,
+            },
+        ),
+        step(
+            by(1, 1),
+            Op::GroupRole {
+                group: group(3),
+                member: member(2),
+                role: GroupRole::Admin,
+                ends: None,
+            },
+        ),
+        step(
+            by(1, 1),
+            Op::GroupRekey {
+                group: group(3),
+                keys: NextGroupKey {
+                    epoch: Epoch::FIRST,
+                    public: seal_key(63),
+                },
+            },
+        ),
+        step(by(2, 2), passkeys_op(2, &[2])),
+        step(by(2, 2), ways_op(2, 1, &[(Way::Code, 60)])),
+        step(by(2, 2), rekey_op(2, 2, 62)),
+        step(
+            by(1, 1),
+            Op::DeviceRefuse {
+                device: device(64),
+                key: key(64),
+            },
+        ),
         step(by(1, 1), Op::MemberSuspend { member: member(2) }),
         step(by(1, 1), Op::MemberRemove { member: member(2) }),
     ]
@@ -209,6 +267,14 @@ fn run_script() -> (Kit, Vec<Effects>) {
         assert!(effects.applied);
         all.push(effects);
     }
+    let alone = Op::AdminQuorumSet {
+        quorum: AdminQuorum::ONE,
+    };
+    all.push(kit.step_later(1, 1, alone, Span::hours(24)));
+    let asked = kit.state.waiting().next().expect("an order").place;
+    all.push(kit.step(1, 1, Op::Stop { entry: asked }));
+    all.push(kit.step(1, 1, Op::AccountDelete));
+    assert!(matches!(kit.state.life(), Life::Deleted { .. }));
     (kit, all)
 }
 
@@ -247,6 +313,16 @@ fn apply_emits_log_appended_to_every_admin_and_the_subjects_devices() {
     // emits `log_appended` (op, subject) ... to every admin and to the subject's devices"): a member
     // or a device is a person with devices, so admins AND those devices; every other subject has no
     // devices, so every admin.
+    let (_, effects) = run_script();
+    let asked = effects
+        .iter()
+        .flat_map(|effects| &effects.registry)
+        .find_map(|row| match row {
+            RegistryDelta::Waiting(waiting) => Some(waiting.place),
+            _ => None,
+        })
+        .expect("an order that waits");
+    let of_group = |op: OpName, n: u8| (op, Subject::Group(group(n)), Audience::AllAdmins);
     let m1 = Subject::Member(member(1));
     let m2 = Subject::Member(member(2));
     let expected: Vec<(OpName, Subject, Audience)> = vec![
@@ -302,10 +378,26 @@ fn apply_emits_log_appended_to_every_admin_and_the_subjects_devices() {
             Subject::App(AppName::new("notes").expect("valid")),
             Audience::AllAdmins,
         ),
+        of_group(OpName::GroupKind, 2),
+        of_group(OpName::GroupRename, 2),
+        of_group(OpName::GroupState, 2),
+        of_group(OpName::GroupMember, 3),
+        of_group(OpName::GroupRole, 3),
+        of_group(OpName::GroupRekey, 3),
+        (OpName::PasskeysSet, m2.clone(), Audience::Both),
+        (OpName::RecoverySet, m2.clone(), Audience::Both),
+        (OpName::MemberRekey, m2.clone(), Audience::Both),
+        (
+            OpName::DeviceRefuse,
+            Subject::Device(device(64)),
+            Audience::Both,
+        ),
         (OpName::MemberSuspend, m2.clone(), Audience::Both),
         (OpName::MemberRemove, m2, Audience::Both),
+        (OpName::AdminQuorumSet, Subject::None, Audience::AllAdmins),
+        (OpName::Stop, Subject::Entry(asked), Audience::Both),
+        (OpName::AccountDelete, Subject::None, Audience::AllAdmins),
     ];
-    let (_, effects) = run_script();
     assert_eq!(effects.len(), expected.len());
     for (effects, (op, subject, audience)) in effects.iter().zip(expected.iter()) {
         // One notice, and only one, for every applied entry.
@@ -548,15 +640,10 @@ fn apply_device_add_by_quorum_is_pending_until_hold_until() {
     let mut kit = Kit::new(AccountKind::Business);
     kit.enrol(2, Role::Member, &[]);
     let stamp = kit.next_stamp();
-    // The owner, who is not member 2, adds a device for member 2: the quorum path.
-    let effects = kit.step_with(
-        by(1, 1),
-        vec![member(3)],
-        device_add_op(2, 9),
-        Some(vec![7, 7]),
-    );
+    // The owner, who is not member 2, adds a device for member 2, and nobody saw him do it: it waits for a day.
+    let effects = kit.step_later(1, 1, device_add_op(2, 9), Span::hours(24));
     assert!(effects.applied);
-    let hold_until = stamp.checked_add(Span::hours(48)).expect("no overflow");
+    let hold_until = stamp.checked_add(Span::hours(24)).expect("no overflow");
     let row = kit
         .state
         .device(&device(9))
@@ -566,30 +653,64 @@ fn apply_device_add_by_quorum_is_pending_until_hold_until() {
     assert_eq!(row.enrolled_by, EnrolledBy::Quorum);
     assert_eq!(row.member, member(2));
     assert_eq!(row.keys, keys(9));
-    assert_eq!(row.label_sealed, Some(vec![7, 7]));
     assert_eq!(row.added_at, stamp);
-    assert_eq!(effects.registry, vec![RegistryDelta::Device(row)]);
+    assert_eq!(row.hold, Some(hold_until));
+    let waiting = kit.state.waiting().next().expect("an order").clone();
+    assert_eq!(waiting.asked_at, stamp);
+    assert_eq!(waiting.counts_from, hold_until);
+    assert_eq!(
+        effects.registry,
+        vec![
+            RegistryDelta::Device(row),
+            RegistryDelta::Waiting(waiting.clone())
+        ]
+    );
     let one_second = Span::secs(1);
     assert!(!kit.state.device_is_active_at(
         &device(9),
         hold_until.checked_sub(one_second).expect("after the epoch")
     ));
     assert!(kit.state.device_is_active_at(&device(9), hold_until));
-    // The member's own device: no hold.
-    let effects = kit.step(2, 2, device_add_op(2, 10));
-    assert!(effects.applied);
-    let own = kit.state.device(&device(10)).expect("the new device");
-    assert_eq!(own.state, DeviceState::Active);
-    assert_eq!(own.enrolled_by, EnrolledBy::OwnDevice);
-    assert_eq!(own.label_sealed, None);
-    // A device id is never reused (not even a revoked one's), and an unknown member has no device.
-    assert!(!kit.step(2, 2, device_add_op(2, 9),).applied);
-    assert!(!kit.step(1, 1, device_add_op(77, 11),).applied);
-    // A hold that would run past the end of time is not applied.
-    kit.set_clock(u64::MAX - 100);
-    let before = kit.state.clone();
-    assert!(!kit.step(1, 1, device_add_op(2, 12),).applied);
-    assert_eq!(kit.state, before);
+    // With a passkey, and from the member's own device: no wait. The sealed name stands in the row.
+    for (signer, n, enrolled_by) in [
+        (1u8, 11u8, EnrolledBy::Quorum),
+        (2, 10, EnrolledBy::OwnDevice),
+    ] {
+        let name = Some(vec![7, n]);
+        let effects = kit.step_with(
+            by(signer, signer),
+            Vec::new(),
+            device_add_op(2, n),
+            name.clone(),
+        );
+        assert!(effects.applied);
+        let row = kit.state.device(&device(n)).expect("the new device");
+        assert_eq!(row.state, DeviceState::Active);
+        assert_eq!(row.enrolled_by, enrolled_by);
+        assert_eq!(row.label_sealed, name);
+        assert_eq!(row.hold, None);
+    }
+    // Somebody else says yes to the device that waits: it is in, and the order that waited is over.
+    let effects = kit.step(2, 2, device_add_op(2, 9));
+    let row = kit.state.device(&device(9)).expect("the device").clone();
+    assert_eq!(row.state, DeviceState::Active);
+    assert_eq!(
+        effects.registry,
+        vec![
+            RegistryDelta::WaitingOver {
+                seq: waiting.place.seq,
+                how: WaitEnd::Replaced,
+            },
+            RegistryDelta::Device(row),
+        ]
+    );
+    assert_eq!(kit.state.waiting().count(), 0);
+    // A device id is never used again, not even the one of a device that is out, and an unknown member has no
+    // device.
+    assert!(!kit.step(2, 2, device_add_op(2, 10)).applied);
+    assert!(kit.step(2, 2, device_remove_op(10)).applied);
+    assert!(!kit.step(2, 2, device_add_op(2, 10)).applied);
+    assert!(!kit.step(1, 1, device_add_op(77, 12)).applied);
 }
 
 #[test]
@@ -603,6 +724,14 @@ fn apply_device_remove_revokes_and_notices() {
     assert_eq!(row.state, DeviceState::Revoked);
     assert_eq!(row.revoked_at, Some(stamp));
     assert!(!kit.state.device_is_active_at(&device(2), at(u64::MAX)));
+    // Whoever has the device has the key of the member, so the next one is due.
+    let member_row = kit.state.member(&member(2)).expect("a row").clone();
+    assert_eq!(
+        member_row.key_stands,
+        KeyStands::Due {
+            since: member_row.log_seq
+        }
+    );
     assert_eq!(
         effects.registry,
         vec![
@@ -611,7 +740,9 @@ fn apply_device_remove_revokes_and_notices() {
                 subject: RevocationSubject::Device(device(2)),
                 at: stamp,
                 reason: RevocationReason::DeviceRemoved,
+                wipe: Wipe::Keep,
             },
+            RegistryDelta::Member(member_row),
         ]
     );
     assert_eq!(
@@ -684,6 +815,7 @@ fn apply_member_remove_revokes_devices_and_leaves_groups() {
         subject: RevocationSubject::Member(member(2)),
         at: stamp,
         reason: RevocationReason::MemberRemoved,
+        wipe: Wipe::Keep,
     });
     assert_eq!(effects.registry, expected);
     // Removing twice, or removing an unknown member, changes nothing.
@@ -1429,6 +1561,7 @@ fn apply_of_a_witness_that_does_not_fit_the_chain_is_not_applied() {
         prev: head.hash,
         hash: hash(0x42),
         epoch: RestoreEpoch::ZERO,
+        at: at(5_000),
     };
     let other_op = |n: u8| Op::GroupCreate {
         group: group(n),
@@ -1509,12 +1642,7 @@ fn apply_of_a_witness_that_does_not_fit_the_chain_is_not_applied() {
 
 #[test]
 fn genesis_is_the_first_entry_and_only_the_first_entry() {
-    let genesis = || Op::Genesis {
-        owner: member(1),
-        device: device(1),
-        member_keys: keys(1),
-        device_keys: keys(101),
-    };
+    let genesis = || genesis_op(AccountKind::Team);
     // On a started log a genesis is not applied, whatever its position.
     let mut kit = Kit::new(AccountKind::Team);
     let before = kit.state.clone();
@@ -1528,6 +1656,7 @@ fn genesis_is_the_first_entry_and_only_the_first_entry() {
         prev: Hash48::ZERO,
         hash: hash(1),
         epoch: RestoreEpoch::ZERO,
+        at: at(10),
     };
     let effects = apply(
         &mut empty,
@@ -1556,13 +1685,12 @@ fn genesis_is_the_first_entry_and_only_the_first_entry() {
         4,
         "the account's pin and policy, the owner, its first device"
     );
-    assert!(matches!(
+    assert_eq!(
         effects.registry[0],
         RegistryDelta::AccountGenesis {
-            kind: AccountKind::Team,
-            ..
+            genesis_hash: hash(1)
         }
-    ));
+    );
 }
 
 #[test]

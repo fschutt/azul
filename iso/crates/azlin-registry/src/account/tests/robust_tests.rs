@@ -8,14 +8,14 @@ use azlin_contract::ReadOnlyWhy;
 use azlin_regbase::{AccountId, AccountKind, AnchorSet, KeyWindow, SmallText};
 
 use super::support::{
-    account_id, at, ctx_at, day, facts, op_facts, paid_row, row_of, FakeDefaults,
+    account_id, at, ctx_at, day, facts, op_facts, paid_row, row_of, with_map_keys, FakeDefaults,
     FakeKeyRevocations, FakeOperator, FakeVerifier, World,
 };
 use crate::account::{
     apply_delete, apply_entitlement, apply_key_revocation, apply_operator, settle, sweep_accounts,
     AccountOutcome, AccountRefusal, DeleteFacts, Detail, EntitlementError, EntitlementPut,
     KeyRevocationCmd, KeyRevocationFacts, OperatorAction, OperatorError, OperatorRowCmd,
-    PolicyDefaults,
+    PolicyDefaults, RevokedKind,
 };
 use crate::apply::{refusal_defects, Applied, Code, Refusal};
 use crate::digest::registry_digest;
@@ -462,7 +462,7 @@ fn s9d_20_a_store_failure_is_an_error() {
         apply_delete(&view, &ctx, &request)
     });
 
-    // the key revocation row: it reads the anchors and nothing else
+    // the word about a key: it reads the map keys, and for a payments key the anchors
     let keys = FakeKeyRevocations::default();
     let mut anchored = MemRegistry::new();
     anchored.seed(&[Change::PutAnchors(AnchorSet {
@@ -475,13 +475,14 @@ fn s9d_20_a_store_failure_is_an_error() {
         from: from_map(5),
         ..AnchorSet::default()
     })]);
+    with_map_keys(&mut anchored);
     let revoke = KeyRevocationCmd {
         signed: keys.teach(
             "revoke",
             KeyRevocationFacts {
+                of: RevokedKind::Payments,
                 key: filler_signer(0x61).id(),
                 from: at(1, 0),
-                signed_at: day(1),
             },
         ),
     };
@@ -585,6 +586,8 @@ fn s9d_21_refusals_are_named_in_2_5() {
             Code::Conflict,
             "invitation_over",
         ),
+        (AccountRefusal::Erased, Code::Conflict, "erased"),
+        (AccountRefusal::NotErased, Code::Conflict, "not_erased"),
     ];
     assert_eq!(table.len(), AccountRefusal::ALL.len());
     let mut words = BTreeSet::new();
@@ -675,9 +678,9 @@ fn s9d_22_events() {
     let revoked = world.revoke_applied(
         "revoke",
         KeyRevocationFacts {
+            of: RevokedKind::Payments,
             key,
             from: at(1, 0),
-            signed_at: day(1),
         },
         at(306, 0),
     );

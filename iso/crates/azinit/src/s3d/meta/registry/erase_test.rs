@@ -12,7 +12,7 @@ use azlin_regbase::{
 use azlin_registry::dispatch::team_log::RecentTeams;
 use azlin_registry::entries::{EntryRow, LogMark};
 use azlin_registry::erase::{apply, EraseCmd, EraseReply};
-use azlin_registry::erase_rows::{EraseDrop, NOT_BEING_ERASED};
+use azlin_registry::erase_rows::{EraseDrop, Owner, NOT_BEING_ERASED};
 use azlin_registry::rows::{
     DeviceState, GroupKind, GroupRow, GroupState, LogAction, LogLine, MemberState,
 };
@@ -99,6 +99,25 @@ fn insert(db: &MetaDb, account: AccountId, name: &ObjectName, deleted_at: Option
     insert_object(&db.conn, 1, lies.bucket().as_str(), lies.key(), &object).unwrap();
 }
 
+fn space_now(account: AccountId, space: SpaceId) -> SpaceRow {
+    SpaceRow {
+        space,
+        account,
+        kind: SpaceKind::Shared,
+        key_epoch: azlin_keys::Epoch::FIRST,
+        history: HistoryMode::Full,
+        chain_head: azlin_chain::Head {
+            chain: azlin_chain::ChainId::space(space),
+            seq: azlin_keys::ChainSeq::new(3),
+            hash: Hash48::from_bytes([7; 48]),
+        },
+        created_by: MemberId::from_bytes([1; 16]),
+        archived_at: None,
+        history_days: HistoryDays::new(90),
+        new_objects: LockRule::None,
+    }
+}
+
 /// An account with a member, two devices, a group, a space with a member list, and lines about it.
 fn rows(account: AccountId) -> Vec<Change> {
     let fixture = Fixture::new();
@@ -122,22 +141,6 @@ fn rows(account: AccountId) -> Vec<Change> {
         time: at(1),
         hash: Hash48::from_bytes([1; 48]),
         entry: vec![1; 20],
-    };
-    let now = SpaceRow {
-        space,
-        account,
-        kind: SpaceKind::Shared,
-        key_epoch: azlin_keys::Epoch::FIRST,
-        history: HistoryMode::Full,
-        chain_head: azlin_chain::Head {
-            chain: azlin_chain::ChainId::space(space),
-            seq: azlin_keys::ChainSeq::new(3),
-            hash: Hash48::from_bytes([7; 48]),
-        },
-        created_by: member,
-        archived_at: None,
-        history_days: HistoryDays::new(90),
-        new_objects: LockRule::None,
     };
     let of_the_space = |fact| Change::PutSpaceRow(SpaceRowOf { account, fact });
     let mut changes = vec![
@@ -169,7 +172,7 @@ fn rows(account: AccountId) -> Vec<Change> {
             key: None,
             log_seq: 1,
         }),
-        of_the_space(SpaceFact::Now(now)),
+        of_the_space(SpaceFact::Now(space_now(account, space))),
         of_the_space(SpaceFact::Root(space)),
         Change::PutSyncRow(SyncRow {
             account,
@@ -243,6 +246,16 @@ fn objects(read: &impl RegistryRead, account: AccountId, most: usize) -> Vec<Obj
 fn every_step_of_a_deletion_leaves_the_same_rows_in_both_stores() {
     let db = database();
     let (mut sql, mut mem) = both(&db);
+    // one piece of news for the devices of each
+    for (number, account) in [(1_u8, ANNA), (2, BOB)] {
+        db.conn
+            .execute(
+                "insert into feed(scope, same, idx, account, whom, ended, is_out, news) \
+                 values(?1, x'01', 1, ?2, x'01', 0, 0, x'01')",
+                params![[number].as_slice(), account.as_bytes().as_slice()],
+            )
+            .unwrap();
+    }
     let begun = [line(ANNA), under(ANNA)];
     sql.commit(&begun).unwrap();
     mem.commit(&begun).unwrap();
@@ -270,8 +283,23 @@ fn every_step_of_a_deletion_leaves_the_same_rows_in_both_stores() {
     assert_eq!(objects(&sql, ANNA, 10), []);
     assert_eq!(objects(&sql, BOB, 10), names());
     assert!(sql.account(&BOB).unwrap().is_some());
-    // The number of her space stays taken.
-    assert_eq!(sql.space_owner(&space_of(ANNA)), Ok(Some(ANNA)));
+    let mut news = db.conn.prepare("select account from feed").unwrap();
+    let whose = news.query_map([], |row| row.get(0)).unwrap();
+    let whose: Vec<Vec<u8>> = whose.collect::<Result<_, _>>().unwrap();
+    assert_eq!(whose, [BOB.as_bytes().to_vec()]);
+    // The number of her space stays taken, and it says no more whose it was.
+    let gone = space_of(ANNA);
+    assert_eq!(sql.space_owner(&gone), Ok(Some(Owner::Nobody)));
+    assert_eq!(mem.space_owner(&gone), Ok(Some(Owner::Nobody)));
+    let bobs = Ok(Some(Owner::Account(BOB)));
+    assert_eq!(sql.space_owner(&space_of(BOB)), bobs);
+    let again = SpaceRowOf {
+        account: BOB,
+        fact: SpaceFact::Now(space_now(BOB, gone)),
+    };
+    let taken = Err(StoreError::NotItsSpace);
+    assert_eq!(sql.commit(&[Change::PutSpaceRow(again.clone())]), taken);
+    assert_eq!(mem.commit(&[Change::PutSpaceRow(again)]), taken);
 }
 
 /// Example: a faulty server writes that Bob's account goes, and nobody has ordered it. The store takes no part of that commit.
@@ -337,6 +365,7 @@ fn every_table_of_the_registry_is_known_to_the_deletion() {
     // The keys, the trust and the voters of the group, who has which number, and the journal, which stays.
     let others = [
         "reg_key_epoch",
+        "reg_map_key",
         "reg_state",
         "reg_space_owner",
         "reg_share_owner",

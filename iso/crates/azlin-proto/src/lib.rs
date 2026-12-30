@@ -127,6 +127,7 @@ pub mod sigv4;
 pub mod stamps;
 pub mod stmts;
 pub mod time;
+pub mod time_doc;
 pub mod units;
 pub mod upgrade_mark;
 pub mod usage;

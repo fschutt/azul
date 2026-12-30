@@ -55,7 +55,7 @@ pub mod unpack;
 pub mod visit;
 
 use azlin_cluster_map::address::{AzlinText, StorageAddress};
-use azlin_links::{PublicLinkId, Slug};
+pub use azlin_links::{PublicLinkId, Slug};
 use azlin_wire::verbs::AskedLink;
 use azul_crypto::kdf::{kdf, Context};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -117,7 +117,13 @@ fn name_of(asked: &AskedLink) -> String {
 fn storage_at(text: &str) -> Result<StorageAddress, UrlError> {
     match AzlinText::read(text) {
         Ok(AzlinText::Storage(storage)) => Ok(storage),
-        Ok(AzlinText::Account(_) | AzlinText::App(_)) | Err(_) => Err(UrlError::BadEnd),
+        Ok(
+            AzlinText::Account(_)
+            | AzlinText::Person(_)
+            | AzlinText::Invited(_)
+            | AzlinText::App(_),
+        )
+        | Err(_) => Err(UrlError::BadEnd),
     }
 }
 

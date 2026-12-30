@@ -73,33 +73,23 @@ fn s9e_22_verifying_one_credential_costs_two_signature_sets() {
 
 #[test]
 fn s9e_22_a_refusal_before_the_chain_costs_no_signature_check() {
-    // Every refusal that needs no key is made before any signature is verified: a flood of expired or
-    // malformed credentials costs a node no more than reading them.
+    // What needs no key is refused before any signature is verified: a node without a clock that it can trust, and a
+    // credential of a group that nobody knows, cost no more than reading it.
     let (f, credential) = issue_fixture();
     let counting = Counting {
         preimages: RefCell::new(Vec::new()),
     };
-    for (secs, trusted) in [
-        (ISSUED + 100_000, true),
-        (ISSUED, false),
-        (ISSUED - 1_000, true),
-    ] {
-        let now = if trusted {
-            VerifierNow::trusted(node(secs))
-        } else {
-            VerifierNow::untrusted(node(secs))
-        };
-        assert!(verify_credential_with(
-            &counting,
-            &credential,
-            &shown(),
-            &f.anchors,
-            &placement(),
-            now,
-            &f.rules
-        )
-        .is_err());
-    }
+    let no_clock = VerifierNow::untrusted(node(ISSUED));
+    let without_a_clock = verify_credential_with(
+        &counting,
+        &credential,
+        &shown(),
+        &f.anchors,
+        &placement(),
+        no_clock,
+        &f.rules,
+    );
+    assert_eq!(without_a_clock.unwrap_err(), CredError::ClockUntrusted);
     // An empty anchor set is refused without a check too: no key, no verification.
     assert!(verify_credential_with(
         &counting,
@@ -112,6 +102,38 @@ fn s9e_22_a_refusal_before_the_chain_costs_no_signature_check() {
     )
     .is_err());
     assert_eq!(counting.preimages.borrow().len(), 0);
+}
+
+/// "Expired" sends an app to ask for a new credential and to try again. A made-up credential was never given out, and it hears that,
+/// whatever times stand in it: long over, not begun, or good.
+#[test]
+fn a_credential_with_a_wrong_signature_says_so_before_its_times() {
+    let (f, credential) = issue_fixture();
+    let says = |credential: &Credential, secs| {
+        let verified = verify_credential(
+            credential,
+            &shown(),
+            &f.anchors,
+            &placement(),
+            now(secs),
+            &f.rules,
+        );
+        verified.map(drop)
+    };
+    let times = [
+        (ISSUED - 1_000, Err(CredError::NotYetValid)),
+        (ISSUED, Ok(())),
+        (ISSUED + 100_000, Err(CredError::Expired)),
+    ];
+    let made_up = signed_credential(&signer(8), &f.cert, claims_of(grant()));
+    let mut cert = f.cert.clone();
+    cert.identity_sig = spoiled(&f.cert.identity_sig);
+    let other_cert = signed_credential(&f.cred, &cert, claims_of(grant()));
+    for (secs, good) in times {
+        assert_eq!(says(&credential, secs), good, "{secs}");
+        assert_eq!(says(&made_up, secs), Err(CredError::BadSignature), "{secs}");
+        assert_eq!(says(&other_cert, secs), Err(CredError::BadCert), "{secs}");
+    }
 }
 
 #[test]

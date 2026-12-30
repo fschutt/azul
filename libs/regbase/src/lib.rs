@@ -100,11 +100,12 @@ pub use peer::{NoAddress, PeerAddress};
 pub use person::{
     CosignedBy, Cosigner, PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature, Way,
 };
-pub use place::{Beside, EntryRead, Fits, Kept, Place, ReadList, RecordPlace};
+pub use place::{
+    Beside, EndOfList, EntryRead, FirstHad, Fits, Kept, Place, ReadList, RecordPlace, Waiting,
+};
 pub use proof::{
     hello_message, proof_message, sign_hello_proof, sign_key_proof, verify_hello_proof,
-    verify_key_proof, Challenge, Exporter, HelloFrom, HelloProof, KeyProof, ProofKeys,
-    ProofPurpose,
+    verify_key_proof, AsksFrom, Challenge, Exporter, HelloFrom, HelloProof, KeyProof, ProofKeys,
 };
 pub use sender::{sender_message, sign_sender, verify_sender, Sent};
 pub use sign::{signing_input, Domain};

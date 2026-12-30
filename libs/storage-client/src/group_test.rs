@@ -23,7 +23,7 @@ pub(crate) const GROUP: MetaGroupId = MetaGroupId::new(0);
 /// The account of this device.
 pub(crate) const ACCOUNT: AccountId = AccountId::from_bytes([1; 16]);
 
-struct Random;
+pub(crate) struct Random;
 
 impl Entropy for Random {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
@@ -153,7 +153,7 @@ pub(crate) fn team_head(signed: Stamp) -> TeamHead {
     }
 }
 
-fn space_head(signed: Stamp) -> SpaceHead {
+pub(crate) fn space_head(signed: Stamp) -> SpaceHead {
     SpaceHead {
         account: ACCOUNT,
         space: SpaceId::from_bytes([2; 16]),

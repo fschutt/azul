@@ -1,13 +1,16 @@
 //! `azctl db check-scope` (ARCH29 9.12.3, 4PD-6; planning/architecture.md 4.1, the launch gate): the one check that a token of one database of the control
 //! plane's set is refused on the others, and the one question the owner's check asks (9.12.6).
 //!
-//! The databases of the set are `ctl` (the environment's Turso URL and token, as ever) and `ops`, `accounts` and `biz`, each a provider of a database type
+//! The databases of the set are `ctl` (the environment's Turso URL and token, as ever), `ops`, `accounts` and `biz`, and each of the other four that `azctl db move`
+//! gave an address of its own ([`moved`]), each a provider of a database type
 //! (`turso-database`, `sqld-database`: the `database` field says which, `url` where it is, `token` AzCtl's own full-access token of it in the secrets repo).
 //! A database with no provider is `ctl`'s own (the logical split: all four descriptors may name one physical database), and a set like that is never `ALL GOOD`: the
 //! verdict says `NOT SPLIT` ([`azlin_proto::dbs::Verdict::line`]). [`azlin_proto::dbs::check_scope`] does the probing; this module reads the environment, adds the
 //! tokens other roles hold (the token server's, the watcher's, the node-shaped and export-shaped ones the Platform API mints) and says the result.
 
-use azlin_proto::dbs::{self, Probe, Subject, Target, Verdict};
+use std::collections::BTreeMap;
+
+use azlin_proto::dbs::{self, Moved, Place, Probe, Subject, Target, Verdict};
 use azlin_proto::hrana::HttpPost;
 use azlin_proto::q::Db;
 use azlin_proto::Secret;
@@ -16,7 +19,7 @@ use super::config::CtlConfig;
 use super::providers::configured;
 use super::providers::schema::Capability;
 
-/// The databases of the set, in the order of the check.
+/// The databases that every environment has at an address of their own, in the order of the check. The others lie beside `ctl`.
 pub const SET: [Db; 4] = [Db::Ctl, Db::Ops, Db::Accounts, Db::Biz];
 
 /// One database of the set as the environment describes it.
@@ -40,7 +43,8 @@ impl std::fmt::Debug for Descriptor {
     }
 }
 
-/// The databases of the set in `env`: `ctl` from the environment's Turso URL and token, the others from their providers of a database type.
+/// The databases of the set in `env`: `ctl` from the environment's Turso URL and token, the others from their providers of a database type. One that lies beside
+/// `ctl` and has no provider is not in the list: it has no address and no token of its own to check.
 ///
 /// # Errors
 /// No Turso URL for the environment, or a database provider without a `url`.
@@ -58,10 +62,13 @@ pub fn descriptors(cfg: &CtlConfig, env: &str) -> anyhow::Result<Vec<Descriptor>
         described: true,
     }];
     let providers = configured::able(cfg, env, Capability::Database);
-    for db in SET.into_iter().filter(|db| *db != Db::Ctl) {
+    for db in Db::ALL.into_iter().filter(|db| *db != Db::Ctl) {
         let own = providers
             .iter()
             .find(|p| p.field("database").as_deref() == Some(db.name()));
+        if own.is_none() && !SET.contains(&db) {
+            continue;
+        }
         out.push(match own {
             Some(p) => Descriptor {
                 db,
@@ -91,6 +98,26 @@ pub fn is_split(cfg: &CtlConfig, env: &str) -> bool {
                 Some("ops" | "accounts" | "biz")
             )
         })
+}
+
+/// The databases of `env` that lay beside `ctl` and have an address of their own now, with AzCtl's token of each: the environment's connection sends what is
+/// about their tables there.
+///
+/// # Errors
+/// The address or the token of one is missing. Without them its statements would go to the place where its tables were before.
+pub fn moved(cfg: &CtlConfig, env: &str) -> anyhow::Result<Moved> {
+    let mut places = BTreeMap::new();
+    for p in configured::able(cfg, env, Capability::Database) {
+        let named = p.field("database");
+        let db = Db::ALL
+            .into_iter()
+            .find(|db| azlin_proto::schema::beside_ctl(*db) && named.as_deref() == Some(db.name()));
+        let Some(db) = db else { continue };
+        let url = p.field("url").ok_or_else(|| p.needs("url"))?;
+        let token = p.secret(cfg, "token").ok_or_else(|| p.missing("token"))?;
+        places.insert(db, Place::new(&url, Secret::new(token)));
+    }
+    Ok(Moved::new(places))
 }
 
 /// What a check found: the verdict of the probes and what AzCtl could not even try.

@@ -393,11 +393,13 @@ dependencies = [
  "azinit",
  "azlin-chain",
  "azlin-client",
+ "azlin-cloud-kit",
  "azlin-clusterkeys",
  "azlin-content",
  "azlin-creds",
  "azlin-crypto",
  "azlin-drr",
+ "azlin-keycert",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
@@ -412,6 +414,7 @@ dependencies = [
  "azlin-run-program",
  "azlin-seams",
  "azlin-space-log",
+ "azlin-storage",
  "azlin-tax",
  "azlin-token",
  "azlin-wire",
@@ -469,7 +472,9 @@ dependencies = [
  "azlin-chain",
  "azlin-content",
  "azlin-creds",
+ "azlin-erasure",
  "azlin-guest-proof",
+ "azlin-keycert",
  "azlin-keys",
  "azlin-known",
  "azlin-linkpass",
@@ -478,6 +483,7 @@ dependencies = [
  "azlin-metabatch",
  "azlin-metasafety",
  "azlin-node-setup",
+ "azlin-oprows",
  "azlin-orders",
  "azlin-priceview",
  "azlin-proto",
@@ -489,6 +495,7 @@ dependencies = [
  "azlin-sync-node",
  "azlin-syscalls",
  "azlin-teamlog",
+ "azlin-timeguard",
  "azlin-wire",
  "base64 0.22.1",
  "blake3",
@@ -574,17 +581,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-cfdeploy"
-version = "0.1.0"
-dependencies = [
- "azlin-proto",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "toml 1.1.6+spec-1.1.0",
-]
-
-[[package]]
 name = "azlin-chain"
 version = "0.1.0"
 dependencies = [
@@ -609,12 +605,14 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-enroll",
+ "azlin-groupkeys",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
  "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-session",
  "azlin-space-log",
  "azlin-spaces",
  "azlin-sync-node",
@@ -634,12 +632,29 @@ name = "azlin-cloud-kit"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
+ "azlin-chain",
+ "azlin-client",
  "azlin-cluster-map",
+ "azlin-content",
  "azlin-contract",
+ "azlin-creds",
  "azlin-crypto",
+ "azlin-enroll",
  "azlin-foreign-folder",
+ "azlin-keys",
+ "azlin-known",
+ "azlin-linkkit",
+ "azlin-regbase",
+ "azlin-requests",
  "azlin-run-program",
+ "azlin-seams",
+ "azlin-session",
+ "azlin-space-log",
+ "azlin-spaces",
  "azlin-storage",
+ "azlin-sync-node",
+ "azlin-teamlog",
+ "azlin-wire",
  "base64 0.22.1",
  "getrandom 0.2.17",
  "libc",
@@ -648,6 +663,7 @@ dependencies = [
  "rsa",
  "serde",
  "serde_json",
+ "tokio",
  "unicode-normalization",
  "zeroize",
 ]
@@ -675,6 +691,23 @@ dependencies = [
  "thiserror 2.0.21",
  "zeroize",
 ]
+
+[[package]]
+name = "azlin-compress"
+version = "0.1.0"
+dependencies = [
+ "azlin-contain",
+ "azlin-crypto",
+ "brotli",
+ "crc32fast",
+ "flate2",
+ "zeroize",
+ "zstd",
+]
+
+[[package]]
+name = "azlin-contain"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-content"
@@ -753,6 +786,18 @@ name = "azlin-directory"
 version = "0.1.0"
 
 [[package]]
+name = "azlin-drop"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "base64 0.22.1",
+ "miniz_oxide 0.8.9",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-drr"
 version = "0.1.0"
 dependencies = [
@@ -798,20 +843,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-escalate-e2"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-keys",
+ "azlin-policy",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-teamlog",
+ "base64 0.22.1",
+]
+
+[[package]]
+name = "azlin-escalate-e34"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-cluster-map",
+ "azlin-crypto",
+ "azlin-escalate-e2",
+ "azlin-idtoken",
+ "azlin-seams",
+ "base64 0.22.1",
+ "serde_json",
+]
+
+[[package]]
 name = "azlin-fairshare"
 version = "0.1.0"
 dependencies = [
  "azlin-proto",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "azlin-fn"
-version = "0.1.0"
-dependencies = [
- "azlin-tls",
- "serde_json",
- "ureq",
 ]
 
 [[package]]
@@ -822,6 +885,14 @@ dependencies = [
  "azlin-run-program",
  "rustix",
  "unicode-normalization",
+]
+
+[[package]]
+name = "azlin-groupkeys"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-keys",
 ]
 
 [[package]]
@@ -842,37 +913,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-iap"
-version = "0.1.0"
-dependencies = [
- "aws-lc-rs",
- "azlin-proto",
- "base64 0.22.1",
- "jsonwebtoken",
- "rcgen",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "x509-parser",
-]
-
-[[package]]
 name = "azlin-idp-groups"
 version = "0.1.0"
+
+[[package]]
+name = "azlin-idtoken"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-seams",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "azlin-keycert"
 version = "0.1.0"
 dependencies = [
- "azlin-keys",
  "azlin-proto",
  "azlin-regbase",
  "thiserror 2.0.21",
 ]
-
-[[package]]
-name = "azlin-keyfind"
-version = "0.1.0"
 
 [[package]]
 name = "azlin-keys"
@@ -888,6 +952,26 @@ dependencies = [
 [[package]]
 name = "azlin-known"
 version = "0.1.0"
+
+[[package]]
+name = "azlin-linkkit"
+version = "0.1.0"
+dependencies = [
+ "azlin-beneath",
+ "azlin-cbor",
+ "azlin-cluster-map",
+ "azlin-content",
+ "azlin-contract",
+ "azlin-crypto",
+ "azlin-keys",
+ "azlin-linkpass",
+ "azlin-links",
+ "azlin-regbase",
+ "azlin-wire",
+ "base64 0.22.1",
+ "thiserror 2.0.21",
+ "zeroize",
+]
 
 [[package]]
 name = "azlin-linkpass"
@@ -970,9 +1054,8 @@ dependencies = [
 name = "azlin-oprows"
 version = "0.1.0"
 dependencies = [
- "azlin-keycert",
- "azlin-keys",
  "azlin-proto",
+ "azlin-regbase",
  "thiserror 2.0.21",
 ]
 
@@ -1023,15 +1106,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azlin-pay-router"
-version = "0.1.0"
-dependencies = [
- "azlin-proto",
- "azlin-token",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "azlin-pay-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -1044,34 +1118,6 @@ dependencies = [
  "serde_json",
  "sha1 0.11.0",
  "sha2 0.10.9",
-]
-
-[[package]]
-name = "azlin-pay-service"
-version = "0.1.0"
-dependencies = [
- "azlin-contract",
- "azlin-creds",
- "azlin-crypto",
- "azlin-fn",
- "azlin-keys",
- "azlin-proto",
- "azlin-regbase",
- "azlin-sdt",
- "azlin-seams",
- "azlin-token",
- "serde_json",
-]
-
-[[package]]
-name = "azlin-payadmin"
-version = "0.1.0"
-dependencies = [
- "azlin-keycert",
- "azlin-proto",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1157,6 +1203,9 @@ dependencies = [
  "azlin-contract",
  "azlin-creds",
  "azlin-crypto",
+ "azlin-erasure",
+ "azlin-escalate-e2",
+ "azlin-escalate-e34",
  "azlin-guest-proof",
  "azlin-keys",
  "azlin-known",
@@ -1172,6 +1221,7 @@ dependencies = [
  "azlin-spaces",
  "azlin-sync-node",
  "azlin-teamlog",
+ "azlin-timeguard",
  "azlin-wire",
  "blake3",
  "subtle",
@@ -1199,19 +1249,6 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "azlin-sdt"
-version = "0.1.0"
-dependencies = [
- "azlin-crypto",
- "azlin-keyfind",
- "brotli",
- "flate2",
- "serde_json",
- "unicode-normalization",
  "zeroize",
 ]
 
@@ -1274,8 +1311,11 @@ version = "0.1.0"
 dependencies = [
  "azlin-beneath",
  "azlin-build-marker",
+ "azlin-compress",
+ "azlin-content",
  "azlin-contract",
  "azlin-crypto",
+ "azlin-drop",
  "azlin-foreign-folder",
  "azlin-run-program",
  "base64 0.22.1",
@@ -1286,6 +1326,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
+ "toml 1.1.6+spec-1.1.0",
  "unicode-normalization",
  "zeroize",
 ]
@@ -1351,17 +1393,6 @@ dependencies = [
  "azlin-proto",
  "azlin-regbase",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "azlin-tls"
-version = "0.1.0"
-dependencies = [
- "azlin-crypto",
- "rustls",
- "rustls-rustcrypto-azul",
- "rustls-webpki",
- "ureq",
 ]
 
 [[package]]
@@ -1938,41 +1969,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "cookie"
-version = "0.18.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
-dependencies = [
- "percent-encoding",
- "time",
- "version_check",
-]
-
-[[package]]
 name = "cookie-factory"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9885fa71e26b8ab7855e2ec7cae6e9b380edff76cd052e07c683a0319d51b3a2"
 dependencies = [
  "futures",
-]
-
-[[package]]
-name = "cookie_store"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15b2c103cf610ec6cae3da84a766285b42fd16aad564758459e6ecf128c75206"
-dependencies = [
- "cookie",
- "document-features",
- "idna",
- "indexmap",
- "log",
- "serde",
- "serde_derive",
- "serde_json",
- "time",
- "url",
 ]
 
 [[package]]
@@ -2450,15 +2452,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "document-features"
-version = "0.2.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
-dependencies = [
- "litrs",
-]
-
-[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2700,6 +2693,7 @@ checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
+ "zlib-rs",
 ]
 
 [[package]]
@@ -4747,12 +4741,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
-name = "litrs"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
-
-[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6627,40 +6615,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f"
 
 [[package]]
-name = "rustls-rustcrypto-azul"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4eceea657632869ce1622a6cb84e64aec90f0130811bae6f21bb9d76f82c7438"
-dependencies = [
- "aead 0.6.1",
- "aes-gcm 0.11.1",
- "chacha20poly1305 0.11.0",
- "crypto-bigint",
- "crypto-common 0.2.2",
- "der 0.8.2",
- "digest 0.11.3",
- "ecdsa",
- "ed25519-dalek 3.0.0",
- "getrandom 0.4.3",
- "hmac 0.13.0",
- "ml-kem",
- "p256",
- "p384",
- "paste",
- "pkcs8 0.11.0",
- "rsa",
- "rustls",
- "rustls-pki-types",
- "sec1",
- "sha2 0.11.0",
- "signature 3.0.0",
- "ureq",
- "webpki-roots",
- "x25519-dalek 3.0.0",
- "zeroize",
-]
-
-[[package]]
 name = "rustls-webpki"
 version = "0.103.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7975,37 +7929,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
-name = "ureq"
-version = "3.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d"
-dependencies = [
- "base64 0.23.1",
- "cookie_store",
- "log",
- "percent-encoding",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "ureq-proto",
- "utf8-zero",
- "webpki-roots",
-]
-
-[[package]]
-name = "ureq-proto"
-version = "0.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
-dependencies = [
- "base64 0.23.1",
- "http",
- "httparse",
- "log",
-]
-
-[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8029,12 +7952,6 @@ name = "utf8-width"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "159a7cadce548703edd50d24069bc294c5415ecab0a480e0cd1ca06d112dc94a"
-
-[[package]]
-name = "utf8-zero"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"

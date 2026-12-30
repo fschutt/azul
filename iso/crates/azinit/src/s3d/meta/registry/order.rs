@@ -8,17 +8,20 @@
 //! What an order does stands in the dispatcher of the registry. This file only sees to it that both halves are
 //! written or none.
 
+use azlin_contract::native::Right;
 use azlin_proto::raft::{OrderFrom, RaftRequest, RaftResponse};
 use azlin_regbase::{AccountId, LeaderTime, LogIndex, MetaGroupId};
 use azlin_registry::canon::{from_slice, to_vec};
+use azlin_registry::check::{About, Asker, Whether};
 use azlin_registry::dispatch::{
-    apply_batch, Answer, Answered, Command, Entry, Kind, Sender, Stopped,
+    apply_batch, Answer, Answered, By, Command, Entry, Kind, Sender, Stopped,
 };
 use azlin_registry::ApplyCtx;
 use rusqlite::Transaction;
 
 use super::super::db::{MetaDb, MetaError};
 use super::checks::Checker;
+use super::right;
 use super::SqlRegistry;
 use crate::s3d::feed;
 use crate::s3d::native::answer::Refused;
@@ -27,7 +30,7 @@ use crate::s3d::NodeError;
 /// Who may have an order of this kind logged.
 fn from(kind: Kind) -> OrderFrom {
     match kind.sender() {
-        Sender::People | Sender::Service(_) => OrderFrom::Somebody,
+        Sender::People(..) | Sender::Service(_) => OrderFrom::Somebody,
         Sender::Cluster(_) => OrderFrom::Leader,
     }
 }
@@ -53,6 +56,23 @@ pub fn request_with(order: &Command, objects: RaftRequest) -> RaftRequest {
         objects: Some(Box::new(objects)),
     }
 }
+
+/// An order that the leader himself brings: one of the cluster, or a question that everybody may ask and that proves itself, as a refresh
+/// does. The second kind says so in the entry, because the registry takes no order of a person without the right by which he asked.
+#[must_use]
+pub fn request_of_the_leader(order: &Command) -> RaftRequest {
+    match order.kind().sender() {
+        Sender::People(Right::Anybody, _) => right::asked(&ANYBODY, request(order)),
+        Sender::People(..) | Sender::Service(_) | Sender::Cluster(_) => request(order),
+    }
+}
+
+/// The question for a right that everybody has.
+pub(super) static ANYBODY: Whether = Whether {
+    asker: Asker::Stranger,
+    right: Right::Anybody,
+    about: About::Account,
+};
 
 /// The account that the order in these bytes is about. `None`: it is about none, or the bytes do not read.
 #[must_use]
@@ -143,12 +163,15 @@ pub struct Logged<'a> {
 /// leader tries each entry before he logs it and keeps such a one out. When a server meets one in the log, its program
 /// is older than the leader's, and it stops there. If it went on, it would have other rows than the rest of the group.
 ///
+/// `by` says by which right it comes. A right that is not the one for this order is a refusal, and changes nothing.
+///
 /// # Errors
 /// See above, or the database did not answer. The caller gives the whole transaction up.
 pub fn apply(
     tx: &Transaction<'_>,
     index: u64,
     logged: &Logged<'_>,
+    by: By<'_>,
     checker: &Checker,
 ) -> Result<RaftResponse, MetaError> {
     let unread = |why: String| MetaError::Encoding(format!("an order of the registry: {why}"));
@@ -166,10 +189,10 @@ pub fn apply(
         checks: &checker.checks(),
     };
     let (answered, objects) = match logged.objects {
-        None => (alone(tx, &entry, &order)?, None),
+        None => (alone(tx, &entry, by, &order)?, None),
         Some(change) => {
             let change = |tx: &Transaction<'_>| MetaDb::apply_objects(tx, index, change);
-            match both(tx, &entry, &order, change)? {
+            match both(tx, &entry, by, &order, change)? {
                 Outcome::Answered { answered, objects } => (answered, objects),
                 Outcome::ObjectsRefused(refused) => return Ok(refused),
             }
@@ -232,10 +255,11 @@ fn changed(answer: &RaftResponse) -> bool {
 pub fn alone(
     tx: &Transaction<'_>,
     entry: &Entry<'_>,
+    by: By<'_>,
     command: &Command,
 ) -> Result<Answered, MetaError> {
     let mut registry = SqlRegistry::new(tx);
-    let answers = apply_batch(&mut registry, entry, std::slice::from_ref(command));
+    let answers = apply_batch(&mut registry, entry, by, std::slice::from_ref(command));
     let mut answers = answers.map_err(|error| registry.why(error))?;
     answers
         .pop()
@@ -252,11 +276,12 @@ pub fn alone(
 pub fn both(
     tx: &Transaction<'_>,
     entry: &Entry<'_>,
+    by: By<'_>,
     command: &Command,
     objects: impl FnOnce(&Transaction<'_>) -> Result<RaftResponse, MetaError>,
 ) -> Result<Outcome, MetaError> {
     tx.execute_batch("savepoint reg_order")?;
-    let answered = alone(tx, entry, command)?;
+    let answered = alone(tx, entry, by, command)?;
     let objects = match answered.answer.refusal() {
         Some(_) => None,
         None => Some(objects(tx)?),

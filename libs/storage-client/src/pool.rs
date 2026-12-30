@@ -35,7 +35,8 @@ use noq::{ConnectError, Connecting, VarInt};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::{
-    account::{Account, Holder, Introduction, Speaker},
+    account::{Account, Holder, Introduction, Says, Speaker},
+    ends::ShownEnds,
     fault::NoLink,
     link::{close_when_unused, Link, Proven, Sending, Unproven},
     node::{NodeAt, NodeId},
@@ -144,6 +145,7 @@ pub(crate) struct Pool {
     sockets: Mutex<Option<Sockets>>,
     /// By the address too: a node whose first address is dead is tried at the second one meanwhile.
     seats: Mutex<BTreeMap<(NodeId, SocketAddr), Arc<Seat>>>,
+    ends: ShownEnds,
 }
 
 /// What somebody says about himself, as the body of a `hello`.
@@ -163,13 +165,20 @@ impl Pool {
             tasks,
             sockets: Mutex::new(Some(Sockets::default())),
             seats: Mutex::new(BTreeMap::new()),
+            ends: ShownEnds::default(),
         })
+    }
+
+    /// What servers have shown of the end of a right.
+    pub(crate) const fn ends(&self) -> &ShownEnds {
+        &self.ends
     }
 
     /// For whom the client speaks from now on. Questions that are on their way keep their
     /// connection, the next one says `hello` anew.
     pub(crate) fn speak_for(&self, account: Option<Arc<dyn Account>>) {
         self.speaker.set(account);
+        self.ends.forget();
         self.forget_links();
     }
 
@@ -362,16 +371,44 @@ impl Pool {
         account: Option<Arc<dyn Account>>,
     ) -> Result<Link, NoLink> {
         let hello = self.hello(&node, map, account).await?;
-        node.greet(&hello, self.limits.answer).await
+        let greeted = node.greet(&hello, self.limits.answer).await;
+        greeted.map_err(|(why, body)| {
+            if let NoLink::Refused(why) = &why {
+                self.ends.hears(why.to_ask_next(), &body);
+            }
+            why
+        })
     }
 
-    /// Greets a node for a visit to a link. The account of this program is not named.
+    /// Greets a node with a credential that has just come and that nobody here has checked yet. What the node says about it is noted nowhere.
+    pub(crate) async fn greet_with(
+        &self,
+        node: Proven,
+        map: HasMap,
+        says: Says,
+    ) -> Result<Link, NoLink> {
+        let exporter = Exporter::from_bytes(*node.exporter());
+        let said = self.tasks.blocking(move || says(&exporter)).await;
+        let said = said
+            .map_err(|_| NoLink::Ended)?
+            .map_err(|_| NoLink::NoCredential)?;
+        let hello = self.hello_as(Caller::Known, map, written(said)?)?;
+        let greeted = node.greet(&hello, self.limits.answer).await;
+        greeted.map_err(|(why, _)| why)
+    }
+
+    /// Greets a node for a visit to a link. The account of this program is named only for [`VisitsAs::Person`].
     pub(crate) async fn greet_on_a_visit(
         &self,
         node: Proven,
+        map: HasMap,
         visits_as: VisitsAs,
     ) -> Result<Link, NoLink> {
         let (caller, body) = match visits_as {
+            VisitsAs::Person => {
+                let account = self.speaker.now().ok_or(NoLink::NoCredential)?;
+                return self.greet(node, map, Some(account)).await;
+            }
             VisitsAs::Nobody => (Caller::Stranger, Vec::new()),
             VisitsAs::Link(credential) => {
                 let holder = Holder::Link;
@@ -380,7 +417,9 @@ impl Pool {
             }
         };
         let hello = self.hello_as(caller, HasMap::Never, body)?;
-        node.greet(&hello, self.limits.answer).await
+        // What a server says about a link says nothing about this device.
+        let greeted = node.greet(&hello, self.limits.answer).await;
+        greeted.map_err(|(why, _)| why)
     }
 
     /// Says who we are, for this one connection. There is no time limit: the program may have to ask

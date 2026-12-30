@@ -134,6 +134,8 @@ pub struct MemberRow {
     pub ends: Option<Stamp>,
     /// The first place of the log at which he is not active any more: he was locked or taken out.
     pub out_from: Option<ChainSeq>,
+    /// The time from which that counts. It is there exactly when the place is.
+    pub out_at: Option<Stamp>,
 }
 
 /// A device, as its row says it.
@@ -242,6 +244,7 @@ impl Row {
                     state,
                     ends,
                     out_from,
+                    out_at,
                 } = row;
                 let row = group([
                     id.put(),
@@ -251,6 +254,7 @@ impl Row {
                     state.put(),
                     ends.put(),
                     out_from.put(),
+                    out_at.put(),
                 ]);
                 case(2, [row])
             }
@@ -411,7 +415,7 @@ fn take(value: &Value) -> Result<Travels, NotRead> {
         }
         2 => {
             let [row] = parts(rest)?;
-            let [id, kind, role, role_from, state, ends, out_from] = fields(row)?;
+            let [id, kind, role, role_from, state, ends, out_from, out_at] = fields(row)?;
             Row::Member(MemberRow {
                 id: Part::take(id)?,
                 kind: Part::take(kind)?,
@@ -420,6 +424,7 @@ fn take(value: &Value) -> Result<Travels, NotRead> {
                 state: Part::take(state)?,
                 ends: Part::take(ends)?,
                 out_from: Part::take(out_from)?,
+                out_at: Part::take(out_at)?,
             })
         }
         3 => {
@@ -783,6 +788,7 @@ fn member_row(member: &Member) -> MemberRow {
         state: member.state,
         ends: member.app.as_ref().and_then(|app| app.expires_at),
         out_from: member.out_from,
+        out_at: member.out_at,
     }
 }
 

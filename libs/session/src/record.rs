@@ -9,10 +9,11 @@ use std::{fmt, sync::Arc};
 
 use azlin_creds::{Credential, CredentialClaims, Holder};
 use azlin_keys::Span;
-use azlin_regbase::{CredentialNonce, LeaderTime, Place};
+use azlin_regbase::{Beside, CredentialNonce, LeaderTime, Place};
 
 use crate::{
     answer::NotTaken,
+    issuers::Issuers,
     session::LocalTime,
     who::{Me, Who},
 };
@@ -23,7 +24,7 @@ const MARK: &[u8; 4] = b"azs1";
 #[derive(Clone)]
 pub(crate) struct Grant {
     pub(crate) credential: Arc<[u8]>,
-    /// By the clock of the servers. Of two credentials the later one counts.
+    /// By the clock of the servers.
     pub(crate) issued: LeaderTime,
     /// How long it is good.
     pub(crate) life: Span,
@@ -52,12 +53,22 @@ impl fmt::Debug for Grant {
 }
 
 impl Grant {
-    /// The credential with these bytes, which came at `came`, when it is one for `me`.
-    ///
-    /// Its signature is not checked. A false credential opens nothing, and this device has no part in
-    /// deciding that: each server checks it.
-    pub(crate) fn of(bytes: Vec<u8>, came: LocalTime, me: &Me) -> Result<Grant, NotTaken> {
+    /// The credential that a server has sent just now, when it is one for `me` and the storage has given it
+    /// out.
+    pub(crate) fn sent(
+        bytes: Vec<u8>,
+        now: LocalTime,
+        me: &Me,
+        issuers: &dyn Issuers,
+    ) -> Result<Grant, NotTaken> {
         let read = Credential::decode(&bytes).map_err(|_| NotTaken::Unreadable)?;
+        let grant = Grant::of(&read, bytes, now, me)?;
+        issuers.gave_out(&read)?;
+        Ok(grant)
+    }
+
+    /// The credential `read` out of `bytes`, which came at `came`, when it is one for `me`.
+    fn of(read: &Credential, bytes: Vec<u8>, came: LocalTime, me: &Me) -> Result<Grant, NotTaken> {
         let claims = read.claims();
         if !is_for(me, claims) {
             return Err(NotTaken::ForSomebodyElse);
@@ -77,6 +88,28 @@ impl Grant {
         })
     }
 
+    /// Whether this credential may take the place of `mine`.
+    ///
+    /// A server that somebody has taken over can keep a good credential back and give it out much later. So
+    /// neither the list of the team nor the time of the servers goes backwards. The same second is no step
+    /// back: the clock of the servers may stand still for a while. After a restore it may even be earlier,
+    /// and there the number of the restore says which one is the later one.
+    pub(crate) fn follows(&self, mine: &Grant) -> Result<(), NotTaken> {
+        match self.place.beside(&mine.place) {
+            Beside::OtherHash => Err(NotTaken::OtherHistory),
+            Beside::Before | Beside::EarlierRestore => Err(NotTaken::OlderList),
+            Beside::LaterRestore => Ok(()),
+            Beside::Same | Beside::After if self.issued < mine.issued => Err(NotTaken::Older),
+            Beside::Same | Beside::After => Ok(()),
+        }
+    }
+
+    /// Whether the key that has signed this credential still counts. After a theft of the key it does not, and
+    /// what the thief has signed with it says nothing about the present.
+    pub(crate) fn still_counts(&self, issuers: &dyn Issuers) -> bool {
+        Credential::decode(&self.credential).is_ok_and(|read| issuers.gave_out(&read).is_ok())
+    }
+
     /// The bytes for the place.
     pub(crate) fn to_record(&self) -> Vec<u8> {
         [
@@ -91,7 +124,9 @@ impl Grant {
         let rest = bytes.strip_prefix(MARK).ok_or(Damaged)?;
         let (came, credential) = rest.split_first_chunk().ok_or(Damaged)?;
         let came = LocalTime::from_secs(u64::from_be_bytes(*came));
-        Grant::of(credential.to_vec(), came, me).map_err(|_| Damaged)
+        // Its signature was checked before it was written down.
+        let read = Credential::decode(credential).map_err(|_| Damaged)?;
+        Grant::of(&read, credential.to_vec(), came, me).map_err(|_| Damaged)
     }
 }
 

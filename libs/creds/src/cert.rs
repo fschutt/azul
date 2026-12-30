@@ -30,8 +30,8 @@
 use azlin_cbor::{decode, IntMap, IntMapBuilder, Value};
 use azlin_keys::{Entropy, Span};
 use azlin_regbase::{
-    document_verifier, AnchorSet, KeyEpoch, LeaderTime, MetaGroupId, SignatureSet, SignerId,
-    SignerPublic,
+    document_verifier, AnchorSet, KeyEpoch, KeyWindow, LeaderTime, MetaGroupId, SignatureSet,
+    SignerId, SignerPublic,
 };
 use azlin_seams::SignatureVerifier;
 use core::fmt;
@@ -227,32 +227,49 @@ impl Certificate {
         if azlin_seams::mutant!("creds_cert_window_unchecked") {
             return true;
         }
-        self.not_before <= issued
-            && issued < self.not_after
-            && window_holds(self.not_before, Some(self.not_after), now)
+        self.covers_issue(issued) && window_holds(self.not_before, Some(self.not_after), now)
+    }
+
+    /// Whether the key of this certificate signed at `issued`, going by its window alone.
+    pub(crate) fn covers_issue(&self, issued: LeaderTime) -> bool {
+        self.not_before <= issued && issued < self.not_after
+    }
+
+    /// The windows of the identity key that the certificate names, in the anchors. A key of another group is not among them.
+    fn identity_windows<'a>(
+        &'a self,
+        anchors: &'a AnchorSet,
+    ) -> impl Iterator<Item = &'a KeyWindow> + 'a {
+        let of_this_group = anchors.identity.iter().filter(|(group, _)| {
+            *group == self.group || azlin_seams::mutant!("creds_identity_any_group")
+        });
+        of_this_group
+            .map(|(_, window)| window)
+            .filter(|window| window.id() == self.identity)
     }
 
     /// The identity key the certificate names, from the anchors: it must be an identity key of THIS
-    /// group (`UnknownIdentity` when it is not, and when the anchors hold none), and a window of that key
-    /// must cover the moment the certificate was made (`not_before`) and, when `now` is given, the moment
-    /// of the check (`IdentityWindow` when it does not). No signature is checked here.
+    /// group (`UnknownIdentity` when it is not, and when the anchors hold none). Neither a signature nor a time is checked here.
     pub(crate) fn identity_key<'a>(
-        &self,
+        &'a self,
         anchors: &'a AnchorSet,
-        now: Option<NodeTime>,
     ) -> Result<&'a SignerPublic, CertError> {
-        let mut key: Option<&SignerPublic> = None;
+        let window = self.identity_windows(anchors).next();
+        window
+            .map(|window| &window.public)
+            .ok_or(CertError::UnknownIdentity)
+    }
+
+    /// Whether the identity key was good when it signed this certificate (`not_before`) and, when `now` is given, is good now
+    /// (`IdentityWindow` when it is not). It is asked after the signature: before, anybody could have written these times.
+    pub(crate) fn check_identity_window(
+        &self,
+        anchors: &AnchorSet,
+        now: Option<NodeTime>,
+    ) -> Result<(), CertError> {
         let mut covers_not_before = false;
         let mut covers_now = now.is_none();
-        for (group, window) in &anchors.identity {
-            let same_group = *group == self.group;
-            if !same_group && !azlin_seams::mutant!("creds_identity_any_group") {
-                continue;
-            }
-            if window.id() != self.identity {
-                continue;
-            }
-            key = Some(&window.public);
+        for window in self.identity_windows(anchors) {
             if window.contains(self.not_before) {
                 covers_not_before = true;
             }
@@ -262,13 +279,11 @@ impl Certificate {
                 }
             }
         }
-        let Some(key) = key else {
-            return Err(CertError::UnknownIdentity);
-        };
-        if !(covers_not_before && covers_now) {
-            return Err(CertError::IdentityWindow);
+        if covers_not_before && covers_now {
+            Ok(())
+        } else {
+            Err(CertError::IdentityWindow)
         }
-        Ok(key)
     }
 
     /// The signature set of `identity`, the key [`Certificate::identity_key`] found, over the body.
@@ -352,8 +367,8 @@ pub fn certify(
 }
 
 /// Whether the certificate is one the anchors vouch for: the window is sane (`Malformed`), its signer
-/// is an identity key of the certificate's group (`UnknownIdentity`) whose window covers the moment the
-/// certificate was made, `not_before` (`IdentityWindow`), and the signature verifies (`BadSignature`).
+/// is an identity key of the certificate's group (`UnknownIdentity`), the signature verifies (`BadSignature`), and the window of that
+/// key covers the moment the certificate was made, `not_before` (`IdentityWindow`).
 /// An empty anchor set refuses everything. It does not look at the clock: whether the certificate is
 /// valid NOW is `verify_credential`'s question.
 ///
@@ -365,6 +380,7 @@ pub fn verify_cert(c: &Certificate, anchors: &AnchorSet) -> Result<(), CertError
     if !c.shape_ok() {
         return Err(CertError::Malformed);
     }
-    let identity = c.identity_key(anchors, None)?;
-    c.check_signature(&document_verifier(), identity)
+    let identity = c.identity_key(anchors)?;
+    c.check_signature(&document_verifier(), identity)?;
+    c.check_identity_window(anchors, None)
 }

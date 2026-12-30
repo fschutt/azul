@@ -116,7 +116,7 @@ fn lets_in_from_above(
     signer: &Member,
     subject: &Member,
 ) -> Result<Vec<MemberId>, Refusal> {
-    match c.state.policy().device_approval {
+    match c.state.policy_for(&subject.id, c.now).device_approval {
         DeviceApproval::SelfOrQuorum => {}
         DeviceApproval::SelfOnly => {
             return Err(Refusal::PolicyForbids(PolicyReason::DeviceApprovalSelfOnly));
@@ -193,7 +193,7 @@ fn room_for_a_device(
             }
         }
         By::OwnDevice(_) | By::Above(_) => {
-            let max = c.state.policy().max_devices_per_member;
+            let max = c.state.policy_for(member, c.now).max_devices_per_member;
             if others.count() >= usize::from(max) {
                 return Err(Refusal::PolicyForbids(PolicyReason::MaxDevices { max }));
             }

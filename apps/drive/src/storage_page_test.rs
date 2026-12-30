@@ -54,7 +54,7 @@ fn an_account_is_opened_only_after_the_paper_was_kept() {
     page.done(StorageDone::Paper(Zeroizing::new(String::from("azlin-paper:1"))));
     assert!(press(&mut page, StorageEvent::Open).is_none(), "the paper is only on the screen");
     assert!(press(&mut page, StorageEvent::PaperKept).is_none());
-    assert!(matches!(press(&mut page, StorageEvent::Open), Some(StorageWork::Open)));
+    assert!(matches!(press(&mut page, StorageEvent::Open), Some(StorageWork::Open(None))));
     assert!(press(&mut page, StorageEvent::Open).is_none(), "the second press of a double click");
 }
 
@@ -68,8 +68,23 @@ fn a_failed_opening_can_be_tried_again_with_the_same_paper() {
     assert!(press(&mut page, StorageEvent::Open).is_some());
     page.done(StorageDone::Failed(Text::key("azdrive-account-offline")));
     assert_eq!(page.error, Text::key("azdrive-account-offline"));
-    assert!(matches!(press(&mut page, StorageEvent::Open), Some(StorageWork::Open)));
+    assert!(matches!(press(&mut page, StorageEvent::Open), Some(StorageWork::Open(None))));
     assert!(page.error.is_empty());
+}
+
+/// Her brother runs the storage and has sent her a line with "&invite=". The secret goes with the account, or she only gets what the
+/// storage gives to everybody.
+#[test]
+fn the_secret_of_an_invitation_goes_with_the_account() {
+    let mut page = connected(&format!("{}&invite={}", storage('5'), "c4".repeat(32)), Found::Nothing);
+    page.then = Then::Paper {
+        text: Zeroizing::new(String::from("azlin-paper:1")),
+        kept: true,
+    };
+    let Some(StorageWork::Open(Some(voucher))) = press(&mut page, StorageEvent::Open) else {
+        panic!("the invitation is handed on");
+    };
+    assert_eq!(voucher.as_bytes(), &[0xc4; 32]);
 }
 
 /// The other computer shows a line with the account. One for another storage is refused here, before anybody is asked.

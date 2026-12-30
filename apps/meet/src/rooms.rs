@@ -130,7 +130,13 @@ fn parse_link_key(input: &str) -> Option<RoomKey> {
     match AzlinText::read(s) {
         Ok(AzlinText::App(text)) if text.app() == App::Meet => return parse_room_key(text.rest()),
         // `azlin://chat/...` is for AzChat, and an address with a port is a storage.
-        Ok(AzlinText::App(_) | AzlinText::Storage(_) | AzlinText::Account(_)) => return None,
+        Ok(
+            AzlinText::App(_)
+            | AzlinText::Storage(_)
+            | AzlinText::Account(_)
+            | AzlinText::Person(_)
+            | AzlinText::Invited(_),
+        ) => return None,
         // A web address, or a room without anything in front of it.
         Err(NotRead::OtherText) => {}
         Err(

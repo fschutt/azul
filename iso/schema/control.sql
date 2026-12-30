@@ -65,7 +65,7 @@ create trigger if not exists master_generations_never_deleted before delete on m
 create table if not exists revocations (     -- immediate cut-off of a drive or member, polled by nodes
   id integer primary key,
   drive text not null, member text, not_before integer not null, created_at integer not null,
-  sig text);                            -- AZLINSEC17: honoured signed or not; signed ones outlive the row
+  sig text);                            -- counts only when signed; a signed one outlives the row
 create table if not exists access_keys (     -- optional long-lived keys for third-party tools only
   id text primary key,                  -- the S3 access key ID
   bucket text not null references buckets(name),
@@ -116,7 +116,7 @@ create table if not exists link_blocks (
   id integer primary key, bucket text not null, link_id text,   -- a public link, or
   object_key text,                                             -- one object (when the link maps to it)
   reason text not null, report_id integer, created_at integer not null, lifted_at integer,
-  sig text);                            -- AZLINSEC17: a block counts signed or not; only a signed lift lifts
+  sig text);                            -- a block counts only when signed; only a signed lift lifts
 create table if not exists node_config (       -- changes that need no reboot (§7.7 rule 8), read on each poll
   key text primary key, value text not null,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
@@ -183,6 +183,10 @@ create table if not exists database_lists (  -- where a server finds the databas
   body text not null,                   -- JSON; each token in it is sealed to this one server
   made_at integer not null,
   primary key (server, number));
+create table if not exists key_ends (   -- the operator's word that a payments key or a key of a metadata group has ended (azlin-keycert): the leader of the group brings it to the servers that vote
+  key text primary key,                 -- the name of the key, 96 hex digits
+  text text not null,                   -- azlin-key-revoke-v1: whose key, since when, and the signature of a map key over both; nothing beside it counts
+  made_at integer not null);
 -- RCONTROL17 RC11: an index for every query that runs often (Turso bills the rows a query reads).
 -- `schema apply` creates them after the tables and their newer columns (hrana::apply_schema).
 create index if not exists buckets_block on buckets(block_id);                 -- every node's poll

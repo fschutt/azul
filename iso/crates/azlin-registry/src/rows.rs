@@ -12,7 +12,7 @@
 //! | [`MemberRow`] | `reg_member` | a person or an app in an account (and an app's facts) |
 //! | [`DeviceRow`] | `reg_device` | a device: keys, state, enrollment hold, last seen, the credential it got last |
 //! | [`InvitationRow`] | `reg_invitation` | a paid plan that waits for the first who shows its secret |
-//! | [`RevocationRow`] | `reg_revocation` | a revoked device, member, credential nonce or key epoch |
+//! | [`RevocationRow`] | `reg_revocation` | a revoked device, member or key epoch |
 //! | [`LogLine`] | `reg_account_log` | one line of an account's bounded log (the old lockdown log) |
 //! | [`KeyEpochRow`] | `reg_key_epoch` | a metadata group's identity or credential key, sealed to the voters |
 //! | [`GroupRow`] | `reg_group` | a user group: kind, state, end day, sealed name, key epoch (modelled for the schema list; the team-log glue writes it) |
@@ -37,11 +37,11 @@ use core::fmt;
 use azlin_contract::ReadOnlyWhy;
 use azlin_keys::Span;
 use azlin_regbase::{
-    verify_key_proof, AccountId, AccountKind, AccountRole, BoundError, ClientVersion,
+    verify_key_proof, AccountId, AccountKind, AccountRole, AsksFrom, BoundError, ClientVersion,
     CredentialNonce, DayStart, DeviceId, Exporter, Features, HardwareKey, KeyEpoch, KeyProof,
-    LeaderTime, MemberId, MemberKind, MetaGroupId, PolicyEpoch, ProofError, ProofKeys,
-    ProofPurpose, RegionId, RegionSet, SealPublic, SealedBlob, SignedBytes, SignerPublic,
-    SmallText, StrongColumns, UserGroupId, VoterId,
+    LeaderTime, MemberId, MemberKind, MetaGroupId, PolicyEpoch, ProofError, ProofKeys, RegionId,
+    RegionSet, SealPublic, SealedBlob, SignedBytes, SignerPublic, SmallText, StrongColumns,
+    UserGroupId, VoterId,
 };
 use azlin_seams::{ByteCount, Hash48, RestoreEpoch};
 
@@ -191,7 +191,7 @@ closed_enum! {
 }
 
 closed_enum! {
-    /// Why a device, a member, a credential nonce or a key was revoked (planning/
+    /// Why a device, a member or a key was revoked (planning/
     /// architecture.md section 5.3 `reg_revocation.reason`). A closed set:
     /// DRIFT X-DELTA-W1S9A-8 (the words are the ones the units' briefs use; an addition is a
     /// request to this lane).
@@ -202,16 +202,15 @@ closed_enum! {
         NeverApproved = 0 => "never_approved",
         /// An enrollment cancelled by an admin or the person's device.
         Cancelled = 1 => "cancelled",
-        /// A lockdown revoked every other device of the member.
-        Lockdown = 2 => "lockdown",
         /// The device was removed.
-        DeviceRemoved = 3 => "device_removed",
+        DeviceRemoved = 2 => "device_removed",
         /// The member was removed.
-        MemberRemoved = 4 => "member_removed",
-        /// The operator revoked it.
-        Operator = 5 => "operator",
+        MemberRemoved = 3 => "member_removed",
         /// A key is compromised.
-        Compromised = 6 => "compromised",
+        Compromised = 4 => "compromised",
+        /// It was out already when the storage came back from an older copy, by the list beside the copies
+        /// ([`crate::restore::out`]). The team log of the copy can still call it active.
+        BeforeRestore = 5 => "before_restore",
     }
 }
 
@@ -234,28 +233,22 @@ closed_enum! {
         BanLocked = 4 => "ban_locked",
         /// The ban was lifted.
         Unban = 5 => "unban",
-        /// A device locked down every other device of its member.
-        Lockdown = 6 => "lockdown",
-        /// A recovery lockdown completed.
-        LockdownCompleted = 7 => "lockdown_completed",
         /// A device was added.
-        DeviceAdd = 8 => "device_add",
+        DeviceAdd = 6 => "device_add",
         /// A device was removed.
-        DeviceRemove = 9 => "device_remove",
+        DeviceRemove = 7 => "device_remove",
         /// A member was removed.
-        MemberRemove = 10 => "member_remove",
+        MemberRemove = 8 => "member_remove",
         /// The account's deletion was requested.
-        DeleteRequested = 11 => "delete_requested",
+        DeleteRequested = 9 => "delete_requested",
         /// The account's deletion was cancelled.
-        DeleteCancelled = 12 => "delete_cancelled",
+        DeleteCancelled = 10 => "delete_cancelled",
         /// The account was archived.
-        Archived = 13 => "archived",
+        Archived = 11 => "archived",
         /// An archived account was restored.
-        ArchiveRestored = 14 => "archive_restored",
-        /// A key was revoked.
-        KeyRevoked = 15 => "key_revoked",
+        ArchiveRestored = 12 => "archive_restored",
         /// The operator set or cleared a hold.
-        OperatorHold = 16 => "operator_hold",
+        OperatorHold = 13 => "operator_hold",
     }
 }
 
@@ -495,9 +488,11 @@ impl Canon for LogActor {
     }
 }
 
-/// What a revocation is about (planning/architecture.md section 5.3 `reg_revocation`: "subject
-/// (device, member, credential nonce)", plus a key epoch of a metadata group). Ordered by kind, then by
-/// id: the order of the digest.
+/// What a revocation is about (planning/architecture.md section 5.3 `reg_revocation`): a device, a member, or a key epoch of a
+/// metadata group. Ordered by kind, then by id: the order of the digest.
+///
+/// A single credential has no row here. It ends when its device asks for the next one, and it ends with the device, the member or the
+/// account.
 ///
 /// Caller: `RevocationRow::subject`, `RegistryRead::revocation`; S9c, S9f, S9g.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -506,8 +501,6 @@ pub enum RevocationSubject {
     Device(DeviceId),
     /// A member of an account.
     Member(AccountId, MemberId),
-    /// One credential, by its nonce.
-    CredentialNonce(CredentialNonce),
     /// A key epoch of a metadata group.
     KeyEpoch(MetaGroupId, KeyEpoch),
 }
@@ -524,12 +517,8 @@ impl Canon for RevocationSubject {
                 account.put(w);
                 member.put(w);
             }
-            RevocationSubject::CredentialNonce(nonce) => {
-                w.u8(2);
-                nonce.put(w);
-            }
             RevocationSubject::KeyEpoch(group, epoch) => {
-                w.u8(3);
+                w.u8(2);
                 group.put(w);
                 epoch.put(w);
             }
@@ -543,8 +532,7 @@ impl Canon for RevocationSubject {
                 AccountId::get(r)?,
                 MemberId::get(r)?,
             )),
-            2 => Ok(RevocationSubject::CredentialNonce(CredentialNonce::get(r)?)),
-            3 => Ok(RevocationSubject::KeyEpoch(
+            2 => Ok(RevocationSubject::KeyEpoch(
                 <MetaGroupId as Canon>::get(r)?,
                 <KeyEpoch as Canon>::get(r)?,
             )),
@@ -639,11 +627,28 @@ canon_struct! {
     pub struct LastGiven {
         /// The credential that the last question named; `None`: it named none.
         pub named: Option<CredentialNonce>,
+        /// The number of that question. The device counts how often it has asked with the same `named`.
+        pub attempt: u32,
         /// The credential that was given for it.
         pub gave: CredentialNonce,
         /// How often the registry had been restored from a backup by then. After another restore the row says
         /// nothing about what the device has: the credentials given out since that backup are not in it.
         pub restores: RestoreEpoch,
+        /// The credentials that never reached the device, as far as its later questions say, the newest one
+        /// last. They open nothing any more. At most [`MAX_LOST`](crate::session::last::MAX_LOST).
+        pub lost: Vec<LostCredential>,
+    }
+}
+
+canon_struct! {
+    /// A credential whose answer was lost on its way to the device.
+    ///
+    /// Caller: [`LastGiven::lost`].
+    pub struct LostCredential {
+        /// Which one.
+        pub credential: CredentialNonce,
+        /// The day on which the device asked again.
+        pub on: DayStart,
     }
 }
 
@@ -811,12 +816,15 @@ registry_tables! {
         pub wipe_requested_at: Option<DayStart> => ["wipe_requested_at" DayStart Time],
         /// `last_seen`: day start.
         pub last_seen: DayStart => ["last_seen" DayStart Time],
-        /// `last_named`, `last_gave`, `last_restores`: the last refresh of the device. See [`LastGiven`].
-        /// `None`: it has not asked for a credential yet.
+        /// `last_named`, `last_attempt`, `last_gave`, `last_restores`, `last_lost`, `last_lost_on`: the last
+        /// refresh of the device. See [`LastGiven`]. `None`: it has not asked for a credential yet.
         pub last_given: Option<LastGiven> => [
             "last_named" NotATime Id,
+            "last_attempt" NotATime Count,
             "last_gave" NotATime Id,
-            "last_restores" NotATime Count
+            "last_restores" NotATime Count,
+            "last_lost" NotATime Id,
+            "last_lost_on" DayStart Time
         ],
         /// `twice_on`: the last day on which two computers seemed to ask with the key of this device. The
         /// person sees it in the list of the devices, and nothing is locked. `None`: never.
@@ -827,19 +835,18 @@ registry_tables! {
         pub removed_seq: Option<u64> => ["removed_seq" NotATime Count],
     }
 
-    /// A row of `reg_revocation` (planning/architecture.md section 5.3): a revoked device, member,
-    /// credential nonce or key epoch.
+    /// A row of `reg_revocation` (planning/architecture.md section 5.3): a revoked device, member or key epoch.
     ///
     /// Caller: `RegistryRead::revocation`, `Change::PutRevocation`; S9c, S9f, S9g.
     table "reg_revocation", pub struct RevocationRow {
-        /// `subject`: device, member, credential nonce (or a key epoch).
+        /// `subject`: device, member or key epoch.
         pub subject: RevocationSubject => ["subject" NotATime Id],
         /// `at`: the day it was revoked.
         pub at: DayStart => ["at" DayStart Time],
         /// `reason`.
         pub reason: RevokeReason => ["reason" NotATime Word],
-        /// ADDITION (D-3): the day from which the row may be pruned (a revoked credential nonce is
-        /// forgotten once the credential has expired); `None`: kept.
+        /// ADDITION (D-3): the day from which the row may be pruned (a revoked key is forgotten once the last credential that it
+        /// signed has expired); `None`: kept.
         pub prune_after: Option<DayStart> => ["prune_after" DayStart Time],
     }
 
@@ -1003,13 +1010,12 @@ pub struct ProofOnConnection {
     pub proof: KeyProof,
 }
 
-/// Whether `shown` is made with the keys of a row, for this purpose, account and subject, over its
+/// Whether `shown` is a signature with the keys of a row, for what `from` says in this account, over its
 /// connection. A row whose suite has been withdrawn has no key that counts any more: every proof under it
 /// is refused.
 fn check_row_proof(
-    purpose: ProofPurpose,
+    from: &AsksFrom,
     account: &AccountId,
-    subject: &[u8; 16],
     keys: &StrongColumns,
     hardware: Option<&HardwareKey>,
     shown: &ProofOnConnection,
@@ -1021,42 +1027,48 @@ fn check_row_proof(
         public: &public,
         hardware,
     };
-    verify_key_proof(
-        purpose,
-        account,
-        subject,
-        &shown.exporter,
-        &keys,
-        &shown.proof,
-    )
+    verify_key_proof(from, account, &shown.exporter, &keys, &shown.proof)
 }
 
 impl DeviceRow {
-    /// Whether `shown` was made by this device for this purpose: its signature set, and the signature
+    /// Whether this device has asked for a new credential on this connection, named `last` as the one that it
+    /// got last, and counted this question as number `attempt`: its signature set says so, and the signature
     /// of its hardware key when the row names one. The account and the device id in the signed message
     /// are the row's own, so a proof is never checked for one device with the keys of another.
     ///
     /// Implements planning/architecture.md section 2.4 ("refresh").
     ///
     /// Caller: `session` (the refresh of a device).
-    pub fn check_proof(
+    pub fn check_question(
         &self,
-        purpose: ProofPurpose,
+        last: Option<CredentialNonce>,
+        attempt: u32,
         shown: &ProofOnConnection,
     ) -> Result<(), ProofError> {
-        check_row_proof(
-            purpose,
-            &self.account,
-            self.device.as_bytes(),
-            &self.keys,
-            self.hardware.as_ref(),
-            shown,
-        )
+        let from = AsksFrom::Device {
+            device: self.device,
+            last,
+            attempt,
+        };
+        let hardware = self.hardware.as_ref();
+        check_row_proof(&from, &self.account, &self.keys, hardware, shown)
+    }
+
+    /// Whether the answer with this credential was lost on its way to the device. Then nobody may use it.
+    /// Whoever does has it from somewhere else, or is the device itself, which gets a new one with its key.
+    ///
+    /// Caller: the server, on each request with a credential. It answers that the credential has expired.
+    #[must_use]
+    pub fn is_lost(&self, credential: &CredentialNonce) -> bool {
+        self.last_given
+            .iter()
+            .flat_map(|given| &given.lost)
+            .any(|lost| lost.credential == *credential)
     }
 }
 
 impl MemberRow {
-    /// Whether `shown` was made with this member's key for this purpose, over the row's own account and
+    /// Whether this app has asked for a new credential on this connection, over the row's own account and
     /// member id. A member has no hardware key: a proof that carries a signature of one is refused.
     ///
     /// A row without keys (somebody who was invited and has not come yet) proves nothing.
@@ -1065,21 +1077,11 @@ impl MemberRow {
     /// non-rotating, scoped, expiring key pair").
     ///
     /// Caller: `session` (the refresh of an app principal).
-    pub fn check_proof(
-        &self,
-        purpose: ProofPurpose,
-        shown: &ProofOnConnection,
-    ) -> Result<(), ProofError> {
+    pub fn check_question(&self, shown: &ProofOnConnection) -> Result<(), ProofError> {
         let Some(keys) = &self.keys else {
             return Err(ProofError::Bad);
         };
-        check_row_proof(
-            purpose,
-            &self.account,
-            self.member.as_bytes(),
-            keys,
-            None,
-            shown,
-        )
+        let from = AsksFrom::App(self.member);
+        check_row_proof(&from, &self.account, keys, None, shown)
     }
 }

@@ -86,7 +86,6 @@ fn writes(bed: &mut Bed, n: u8, log: LogName, number: u64) {
                 log,
                 end: place,
                 time,
-                copies: 0,
                 packed: None,
                 gone: None,
             },
@@ -129,15 +128,9 @@ fn makes_a_key(
         ends: named.map(|table| TableName::of(&bytes(table))),
         guests: None,
     };
-    let sent = Sent {
-        account: account(),
-        space: SPACE,
-        change: SpaceChange {
-            ends: beside.map_or(Setting::Unset, |table| Setting::Is(table.clone())),
-            ..change(bed.entry(ALICE, op.clone()), bed.keys_of(number))
-        },
-    };
-    bed.gives(&order(sent, &op))
+    let mut sent = sent(&op, bed.entry(ALICE, op.clone()), bed.keys_of(number));
+    sent.change.ends = beside.map_or(Setting::Unset, |table| Setting::Is(table.clone()));
+    bed.gives(&sent)
 }
 
 fn wrong(logs: &[LogName]) -> Result<Added, Refused> {
@@ -176,6 +169,23 @@ fn whoever_stays_does_not_hold_up_a_new_key() {
     writes(&mut bed, BOB, CHAT, 2);
     writes(&mut bed, BOB, PLANS, 1);
     let said = makes_a_key(&mut bed, 2, Some(&old), Some(&old));
+    assert!(said.is_ok(), "{said:?}");
+}
+
+/// Somebody signs a table from weeks ago again. The group does not read the whole conversation because of it: it asks for a new one.
+#[test]
+fn a_table_that_is_far_behind_is_a_wrong_one() {
+    let mut bed = three_writers();
+    let far = 2 + u64::try_from(read::BEHIND_MOST).expect("a small number");
+    for number in 1..=far {
+        writes(&mut bed, BOB, CHAT, number);
+    }
+    bed.does(ALICE, revoke(person(CAROL)), Vec::new());
+    let old = table(&bed, SPACE, &[(CHAT, 1)]);
+    let said = makes_a_key(&mut bed, 2, Some(&old), Some(&old));
+    assert_eq!(said, wrong(&[CHAT]));
+    let newer = table(&bed, SPACE, &[(CHAT, 2)]);
+    let said = makes_a_key(&mut bed, 2, Some(&newer), Some(&newer));
     assert!(said.is_ok(), "{said:?}");
 }
 

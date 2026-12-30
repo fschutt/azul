@@ -20,22 +20,27 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+use azlin_cluster_map::keys::MapTrust;
 use azlin_contract::ReadOnlyWhy;
 use azlin_keys::{Entropy, EntropyError, Epoch, Span, UnixTime};
 use azlin_regbase::{
     bundle_lens, new_key_suite, sign_key_proof, AccountId, AccountKind, AccountRole, AnchorSet,
-    AnchorsFrom, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey, Exporter,
-    Features, GroupId, HardwareChip, HardwareKey, HardwareKind, HardwareSignature, KeyEpoch,
-    KeyWindow, LeaderTime, LogIndex, MapEpoch, MapHash, MapMark, MemberId, MemberKind,
-    MetaGroupEpoch, MetaGroupId, PolicyEpoch, ProofPurpose, RegionId, RegionSet, SealPublic,
-    SealedBlob, SignedBytes, SignerId, SignerPublic, SmallText, StrongColumns, UserGroupId,
-    VoterId,
+    AnchorsFrom, AsksFrom, ClientVersion, CredentialNonce, DayStart, DeviceId, DocumentKey,
+    Exporter, Features, GroupId, HardwareChip, HardwareKey, HardwareKind, HardwareSignature,
+    KeyEpoch, KeyWindow, LeaderTime, LogIndex, MapEpoch, MapHash, MapMark, MemberId, MemberKind,
+    MetaGroupEpoch, MetaGroupId, PolicyEpoch, RegionId, RegionSet, SealPublic, SealedBlob,
+    SignedBytes, SignerId, SignerPublic, SmallText, StrongColumns, UserGroupId, VoterId,
 };
 use azlin_seams::{hash48, ByteCount, Hash48, RestoreEpoch};
 
+use crate::account::{
+    apply_key_revocation, KeyRevocationCmd, KeyRevocationFacts, KeyRevocationOutcome,
+    KeyRevocationVerifier, OperatorError, RevokedKind,
+};
 use crate::apply::{Applied, ApplyCtx};
+use crate::devices::{device_revoked_events, revoke_device, revoke_member, Cut, DeviceOutcome};
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf};
-use crate::error::StoreError;
+use crate::error::{ApplyError, StoreError};
 use crate::events::DerivedEvent;
 use crate::policy::{
     AccountPolicy, AuditLevel, DeviceApproval, ExternalSharing, PolicyCore, PolicyRest,
@@ -43,8 +48,8 @@ use crate::policy::{
 use crate::rows::{
     AccountRow, AccountState, AppFacts, AppScopes, DeviceEvidence, DeviceRow, DeviceState,
     EnrolledBy, GroupMemberRow, GroupPolicyRow, GroupRow, Holds, KeyEpochRow, KeyFailure, KeyKind,
-    KeyState, LastGiven, LogAction, LogActor, LogLine, MemberRow, MemberState, ProofOnConnection,
-    RevocationRow, RevocationSubject, RevokeReason, VoterSet,
+    KeyState, LastGiven, LogAction, LogActor, LogLine, LostCredential, MemberRow, MemberState,
+    ProofOnConnection, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
 };
 use crate::store::{
     Change, GroupMemberKey, KeyEpochKey, LogSeq, LoggedLine, MemRegistry, PageLimit, RegistryRead,
@@ -369,22 +374,20 @@ pub fn connection(byte: u8) -> Exporter {
     Exporter::from_bytes([byte; Exporter::LEN])
 }
 
-/// The proof somebody with `key` makes on the connection of this byte. The same arguments give the same
-/// proof.
+/// The proof with which somebody who has `key` asks on the connection of this byte. The same arguments give
+/// the same proof.
 ///
-/// Caller: the tests of S9b and S9c.
+/// Caller: the tests of the session and of the dispatch.
 pub fn key_proof(
-    purpose: ProofPurpose,
+    from: &AsksFrom,
     account: &AccountId,
-    subject: &[u8; 16],
     connection: u8,
     key: &DocumentKey,
 ) -> ProofOnConnection {
     let exporter = self::connection(connection);
     let proof = made(sign_key_proof(
-        purpose,
+        from,
         account,
-        subject,
         &exporter,
         key,
         &mut SeededEntropy::new(0x7072_6f6f),
@@ -703,9 +706,6 @@ impl Vary for RevocationSubject {
             RevocationSubject::Device(id) => RevocationSubject::Device(id.mutated()),
             RevocationSubject::Member(account, member) => {
                 RevocationSubject::Member(*account, member.mutated())
-            }
-            RevocationSubject::CredentialNonce(nonce) => {
-                RevocationSubject::CredentialNonce(nonce.mutated())
             }
             RevocationSubject::KeyEpoch(group, epoch) => {
                 RevocationSubject::KeyEpoch(*group, epoch.mutated())
@@ -1356,8 +1356,13 @@ pub fn golden_changes() -> Vec<Change> {
         last_seen: day(10),
         last_given: Some(LastGiven {
             named: Some(CredentialNonce::from_bytes([0xc1; 16])),
+            attempt: 3,
             gave: CredentialNonce::from_bytes([0xc2; 16]),
             restores: RestoreEpoch::new(1),
+            lost: vec![LostCredential {
+                credential: CredentialNonce::from_bytes([0xc3; 16]),
+                on: day(10),
+            }],
         }),
         twice_on: Some(day(9)),
         added_seq: 2,
@@ -1398,9 +1403,9 @@ pub fn golden_changes() -> Vec<Change> {
             prune_after: None,
         },
         RevocationRow {
-            subject: RevocationSubject::CredentialNonce(CredentialNonce::from_bytes([0xd1; 16])),
+            subject: RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(2)),
             at: day(13),
-            reason: RevokeReason::Operator,
+            reason: RevokeReason::Compromised,
             prune_after: Some(day(14)),
         },
         RevocationRow {
@@ -1485,16 +1490,58 @@ pub fn golden_changes() -> Vec<Change> {
     changes
 }
 
-/// The mark of the team log of `account`, in whose rows is all that counts up to `settled`. A test that waits
-/// for the end of a hold needs it: a device whose log says nothing goes on waiting.
-pub fn settled_log(account: AccountId, settled: LeaderTime) -> Change {
-    Change::PutLogMark(LogMark {
-        account,
-        log: LogOf::Team,
-        run: Hash48::from_bytes([1; 48]),
-        settled,
-        due: None,
+/// What the team log writes when these devices are taken out, for a test that has no log: their rows, why it was, and who hears of
+/// it. The reply says how many went out now.
+///
+/// # Errors
+/// The store did not answer, or one of the devices is not there.
+pub fn devices_out(
+    view: &impl RegistryRead,
+    ctx: &ApplyCtx,
+    devices: &[DeviceId],
+    why: RevokeReason,
+) -> Result<Applied<usize>, ApplyError> {
+    let mut changes = Vec::new();
+    let mut events = Vec::new();
+    let mut out = 0;
+    for device in devices {
+        let row = view.device(device)?;
+        let row = row.ok_or(StoreError::Corrupt(
+            "a test takes out a device without a row",
+        ))?;
+        match revoke_device(&row, DayStart::of(ctx.now), why, None, &mut changes) {
+            Cut::Now => {
+                out += 1;
+                events.extend(device_revoked_events(ctx, &row));
+            }
+            Cut::Before => {}
+        }
+    }
+    Ok(Applied {
+        changes,
+        events,
+        effects: Vec::new(),
+        reply: out,
     })
+}
+
+/// The same for a person with all devices.
+///
+/// # Errors
+/// The store did not answer, or there is no such person.
+pub fn member_out(
+    view: &impl RegistryRead,
+    ctx: &ApplyCtx,
+    account: &AccountId,
+    member: &MemberId,
+) -> Result<Applied<usize>, ApplyError> {
+    let out = revoke_member(view, ctx, account, member, RevokeReason::MemberRemoved)?;
+    match out.reply {
+        DeviceOutcome::Done(devices) => Ok(out.map(|_| devices)),
+        DeviceOutcome::Refused(_) => {
+            Err(StoreError::Corrupt("a test takes out somebody who is not there").into())
+        }
+    }
 }
 
 /// Checks that a registry is consistent the way fixtures are built: every account has exactly one
@@ -1641,6 +1688,42 @@ pub fn for_each_field_mutation(
 /// The log lines of an account as the log shows them, for a test that compares logs.
 pub fn log_of(r: &impl RegistryRead, account: &AccountId) -> Result<Vec<LoggedLine>, StoreError> {
     r.log_page(account, None::<LogSeq>, PageLimit::MAX)
+}
+
+/// The operator's word about a key, as if every signed row said this one.
+///
+/// Caller: [`end_group_key`].
+struct OperatorSays(KeyRevocationFacts);
+
+impl KeyRevocationVerifier for OperatorSays {
+    fn verify(
+        &self,
+        _signed: &SignedBytes,
+        _trust: &MapTrust,
+        _now: LeaderTime,
+    ) -> Result<KeyRevocationFacts, OperatorError> {
+        Ok(self.0)
+    }
+}
+
+/// Ends a key of the metadata group of `ctx` in the one way there is: with the operator's word. It is the word
+/// that the operator signs when a sealed copy was stolen.
+///
+/// Caller: the tests of the keys, here and in azinit.
+pub fn end_group_key(
+    view: &impl RegistryRead,
+    ctx: &ApplyCtx,
+    key: SignerId,
+) -> Result<Applied<KeyRevocationOutcome>, ApplyError> {
+    let says = OperatorSays(KeyRevocationFacts {
+        of: RevokedKind::Group,
+        key,
+        from: ctx.now,
+    });
+    let cmd = KeyRevocationCmd {
+        signed: signed(0xe7, 90),
+    };
+    apply_key_revocation(view, &says, ctx, &cmd)
 }
 
 /// The key of a key epoch row, for a test that pages them.

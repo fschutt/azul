@@ -18,7 +18,8 @@
 //! - when the key that signed the paper in the row was stolen before that day, the row still keeps its
 //!   plan, but neither the version nor the kind of that paper holds anything back (`HeldPaper`);
 //! - a put that does not verify, names another account than the command, or was issued on a day that
-//!   has not begun changes nothing.
+//!   has not begun changes nothing;
+//! - an account that was erased takes no paper any more (`Conflict(erased)`), and this is asked first.
 //!
 //! The registry never computes money: the period is the payments service's, signed. What the period
 //! means for the account's state is the lifecycle's (`lifecycle::derive_state`).
@@ -50,6 +51,7 @@
 
 use core::cmp::Ordering;
 
+use azlin_cluster_map::map::FreeAccount;
 use azlin_creds::SignedEntitlement;
 use azlin_keys::Span;
 use azlin_regbase::{
@@ -64,6 +66,7 @@ use super::refusal::{
     refused, stale, unchanged, AccountOutcome, AccountRefusal, AccountReply, AccountWrite,
 };
 use crate::apply::{Applied, ApplyCtx};
+use crate::erase_rows::erased;
 use crate::error::{ApplyError, StoreError};
 use crate::policy::AccountPolicy;
 use crate::rows::{AccountRow, AccountState, Holds, InvitationRow, LogActor};
@@ -262,7 +265,7 @@ fn write_plan(row: &mut AccountRow, facts: &EntitlementFacts, signed: &SignedByt
 
 /// Applies a signed entitlement to the account's row (see the module documentation for the rules).
 ///
-/// The order of the checks: the group's anchors are read; the verifier answers (a failure is
+/// The order of the checks: an account that was erased takes no paper (`erased`); the group's anchors are read; the verifier answers (a failure is
 /// `bad_entitlement`, a revoked key `key_revoked`, a day that has not begun
 /// `issued_in_the_future`, a paper for somebody else `wrong_account`); its day may lie no more than one day ahead; then the account is read
 /// and the versions compared. A failed read is an `Err`, never an absent account. The result commits
@@ -286,6 +289,9 @@ where
     V: EntitlementVerifier + ?Sized,
     D: PolicyDefaults + ?Sized,
 {
+    if is_erased(view, &cmd.account)? {
+        return Ok(refused(AccountRefusal::Erased));
+    }
     let anchors = view.anchors()?;
     let facts = match begun(
         ver.verify(&cmd.signed, &cmd.account, &anchors, ctx.now),
@@ -298,6 +304,15 @@ where
         None => create(view, defaults, ctx, &cmd.account, &cmd.signed, &facts),
         Some(row) => update(view, defaults, ctx, cmd, &facts, &row),
     }
+}
+
+/// Whether the journal of deletions has a line about this account.
+///
+/// *Example:* Anna's account was erased in May. In June the payments service has to send every paper again that it
+/// signed since April, because the registry came back from a copy. Without this question the paper would make an account
+/// again under the number of the erased one.
+fn is_erased(view: &impl RegistryRead, account: &AccountId) -> Result<bool, StoreError> {
+    Ok(erased(view, *account)?.is_some())
 }
 
 /// The facts of a paper that counts now, or the refusal of one that does not.
@@ -346,6 +361,9 @@ where
     V: EntitlementVerifier + ?Sized,
     D: PolicyDefaults + ?Sized,
 {
+    if is_erased(view, account)? {
+        return Ok(refused(AccountRefusal::Erased));
+    }
     // The row goes away on this day with the next regular work, which may come some minutes later.
     if row.over_from <= DayStart::of(ctx.now) {
         return Ok(refused(AccountRefusal::InvitationOver));
@@ -363,7 +381,33 @@ where
     }
 }
 
-/// The first entitlement of an account: the account is made.
+/// The account of somebody who opens one where the operator gives storage away: it gets what the signed map says.
+///
+/// No paper lies in the row. *Example:* Emil opens a free account, and in May he pays for more. His first paper has the
+/// version 1 and takes the place of what the map gave him.
+///
+/// The caller has asked whether the account is there, and whether it was erased.
+///
+/// # Errors
+/// The store did not answer.
+///
+/// Caller: the order of the first entry of a team log.
+pub(crate) fn open_free<D: PolicyDefaults + ?Sized>(
+    view: &impl RegistryRead,
+    defaults: &D,
+    ctx: &ApplyCtx,
+    account: &AccountId,
+    free: &FreeAccount,
+) -> Result<Applied<AccountOutcome>, ApplyError> {
+    let row = AccountRow {
+        seats: free.seats,
+        quota: ByteCount::new(free.bytes),
+        ..without_a_plan(defaults, ctx, account, free.kind)
+    };
+    made(view, ctx, &row)
+}
+
+/// The first entitlement of an account: the account is made. The caller has asked [`is_erased`].
 fn create<D: PolicyDefaults + ?Sized>(
     view: &impl RegistryRead,
     defaults: &D,
@@ -372,13 +416,23 @@ fn create<D: PolicyDefaults + ?Sized>(
     signed: &SignedBytes,
     facts: &EntitlementFacts,
 ) -> Result<Applied<AccountOutcome>, ApplyError> {
-    // DRIFT X-DELTA-W1S9D-20: an entitlement for an account that was erased makes it again: the
-    // registry holds no deletion journal (S46's), so the dispatcher refuses such a put before it gets here
+    let mut row = without_a_plan(defaults, ctx, account, facts.kind);
+    write_plan(&mut row, facts, signed);
+    made(view, ctx, &row)
+}
+
+/// A new account that has no storage and no seat yet.
+fn without_a_plan<D: PolicyDefaults + ?Sized>(
+    defaults: &D,
+    ctx: &ApplyCtx,
+    account: &AccountId,
+    kind: AccountKind,
+) -> AccountRow {
     // DRIFT X-DELTA-W1S9D-7: `meta_group` is the placement fact (S9g's AccountGroups reads it); it is set
     // here, from the group the entry runs in, and no put changes it
-    let mut row = AccountRow {
+    AccountRow {
         account: *account,
-        kind: facts.kind,
+        kind,
         meta_group: ctx.group,
         region: None,
         state: AccountState::Writable,
@@ -397,15 +451,22 @@ fn create<D: PolicyDefaults + ?Sized>(
         features: Features::empty(),
         operator_seq: 0,
         step_due: None,
-        policy: defaults.policy_for(facts.kind),
+        policy: defaults.policy_for(kind),
         policy_epoch: PolicyEpoch::ZERO,
         genesis_hash: None,
         audit_pub: None,
         escrow_pub: None,
         min_client: None,
-    };
-    write_plan(&mut row, facts, signed);
-    let after = noted(view, settle(&row, ctx.now))?;
+    }
+}
+
+/// Writes the row of a new account.
+fn made(
+    view: &impl RegistryRead,
+    ctx: &ApplyCtx,
+    row: &AccountRow,
+) -> Result<Applied<AccountOutcome>, ApplyError> {
+    let after = noted(view, settle(row, ctx.now))?;
     // an account made already lapsed starts from a writable baseline, so its first lines say so
     let before = AccountRow {
         state: AccountState::Writable,
@@ -456,6 +517,11 @@ enum HeldPaper {
 /// *Example:* somebody steals the payments key and signs a plan for Anna with the highest version that a
 /// number can say. The operator revokes the key. If that version still counted, no honest paper could ever be
 /// newer, and Anna would keep the plan of the thief for good.
+///
+/// Until the payments service has sent its next paper, an older honest one counts again. *Example:* Anna had version 3,
+/// went over to version 5, and the thief wrote version 6. Whoever still has version 3 can bring it once more, and she has
+/// the plan of version 3 until the service sends version 7. The registry keeps one paper of an account and no list, so it
+/// cannot know that there was a version 5.
 ///
 /// The list beside the newest map is asked too: a key that was revoked and is in no map any more is still a
 /// stolen one.

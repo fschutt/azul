@@ -8,29 +8,29 @@ use azlin_contract::{DriveAccess, ReadOnlyWhy};
 use azlin_creds::{OwnDevice, MAX_OWN};
 use azlin_keys::Span;
 use azlin_regbase::{
-    AccountKind, AccountRole, ClientVersion, DeviceId, DocumentKey, Place, PolicyEpoch,
+    AccountKind, AccountRole, ClientVersion, DayStart, DeviceId, DocumentKey, Place, PolicyEpoch,
 };
 use azlin_seams::{ChainSeq, RestoreEpoch};
 
 use crate::apply::Refusal;
 use crate::columns::{ColumnKind, TimeKind, REGISTRY_COLUMNS};
-use crate::devices::{apply_device, DeviceCmd, DeviceOutcome, DeviceRemoveFacts};
 use crate::digest::registry_digest;
 use crate::error::{ApplyError, StoreError};
 use crate::rows::{
-    AccountState, DeviceRow, DeviceState, Holds, LastGiven, MemberState, RevocationRow,
-    RevocationSubject, RevokeReason,
+    AccountState, DeviceRow, DeviceState, Holds, LastGiven, LostCredential, MemberState,
 };
 use crate::session::{
-    apply_refresh, Grant, GrantFacts, Match, Reaches, RefreshOutcome, RefreshRefusal, SsoFacts,
+    apply_refresh, Grant, GrantFacts, Match, Reaches, RefreshCmd, RefreshOutcome, RefreshRefusal,
+    RefreshSubject, SsoFacts,
 };
 use crate::store::{Change, Overlay, RegistryRead, RegistryStore};
 use crate::testkit::{first_entry, CountingRead, FaultyRead, Fixture, SeededRng};
 
 use super::support::{
-    ask, at, changes_nothing, commit, day, day_of, device_cmd, device_proof, device_row,
-    edit_account, edit_device, edit_member, give_device_key, grant_of, key_of, nonce, proof_cmd,
-    refusal_of, run, scenarios, second_account, stamp, text, with_key, DAY, SCENARIO_NOW, TODAY,
+    ask, at, being_erased, changes_nothing, commit, day, day_of, device_cmd, device_proof,
+    device_row, edit_account, edit_device, edit_member, erase, give_device_key, grant_of, key_of,
+    memory, nonce, proof_cmd, question, refusal_of, run, scenarios, second_account, stamp, text,
+    with_key, DAY, SCENARIO_NOW, TODAY,
 };
 
 /// The time of most questions.
@@ -71,8 +71,10 @@ fn s9b_01_a_signed_question_gets_a_credential_and_changes_one_row() {
     let expected = DeviceRow {
         last_given: Some(LastGiven {
             named: None,
+            attempt: 1,
             gave: nonce(1),
             restores: RestoreEpoch::new(4),
+            lost: Vec::new(),
         }),
         last_seen: day(3),
         ..before
@@ -168,7 +170,7 @@ fn every_device_signs_when_it_refreshes() {
     for (asks, _) in &keys {
         for (signs, key) in &keys {
             let proof = device_proof(&fx, *asks, key, 7);
-            let cmd = proof_cmd(&fx, *asks, proof, None, 1);
+            let cmd = proof_cmd(&fx, *asks, proof, 1);
             let applied = run(&fx.reg, &fx, NOW, &cmd);
             if asks == signs {
                 let facts = &grant_of(&applied).facts;
@@ -290,6 +292,14 @@ fn hurdles() -> Vec<Hurdle> {
             RefreshRefusal::AccountLocked,
         ),
         (
+            "an account that is being erased",
+            |fx| {
+                let [line, under_way, _] = being_erased(fx.account);
+                erase(fx, &[line, under_way]);
+            },
+            RefreshRefusal::AccountLocked,
+        ),
+        (
             "a ban whose grace is over",
             |fx| edit_account(fx, |row| row.ban_until = Some(day(2))),
             RefreshRefusal::AccountBanned { until: day(2) },
@@ -297,6 +307,7 @@ fn hurdles() -> Vec<Hurdle> {
         (
             "a client that is too old",
             |fx| {
+                role_is(fx, AccountRole::Member);
                 let min = ClientVersion::new(2, 0, 0);
                 edit_account(fx, |row| row.min_client = Some(min));
             },
@@ -358,95 +369,63 @@ fn s9b_02_a_stranger_hears_the_same_for_everything() {
     // a device that is not there
     let (fx, key) = with_key(SEED);
     let nobody = DeviceId::from_bytes([0x99; 16]);
-    let cmd = proof_cmd(&fx, nobody, device_proof(&fx, nobody, &key, 1), None, 1);
+    let cmd = proof_cmd(&fx, nobody, device_proof(&fx, nobody, &key, 1), 1);
     let applied = run(&fx.reg, &fx, NOW, &cmd);
     assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
     // a device of another account, whose own key has signed
     let (mut fx, _) = with_key(SEED);
     let key = key_of(0x32);
     let (_, foreign) = second_account(&mut fx, &key);
-    let cmd = proof_cmd(&fx, foreign, device_proof(&fx, foreign, &key, 1), None, 1);
+    let cmd = proof_cmd(&fx, foreign, device_proof(&fx, foreign, &key, 1), 1);
     let applied = run(&fx.reg, &fx, NOW, &cmd);
     assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
 }
 
-/// How somebody loses the right to a new credential, as the orders of the registry do it.
-fn ends_of_a_device(fx: &Fixture, phone: DeviceId) -> Vec<(&'static str, Vec<Change>)> {
-    let (account, member, laptop) = (fx.account, fx.owner, fx.device);
-    let ctx = fx.ctx(8, NOW);
-    let done = |cmd: DeviceCmd| {
-        let applied = apply_device(&fx.reg, &ctx, &cmd).unwrap();
-        assert!(matches!(applied.reply, DeviceOutcome::Done(_)), "{cmd:?}");
-        applied.changes
-    };
-    let out = done(DeviceCmd::Remove(DeviceRemoveFacts {
-        account,
-        device: laptop,
-        signer: phone,
-        quorum_met: false,
-        entry_seq: ChainSeq::new(9),
-        entry_hash: [0; 32],
-    }));
-    let person_out = done(DeviceCmd::RevokeMember {
-        account,
-        member,
-        reason: RevokeReason::MemberRemoved,
-    });
-    let lockdown = done(DeviceCmd::Lockdown {
-        account,
-        member,
-        caller: phone,
-    });
-    let mut ends = vec![
-        ("the device is taken out", out),
-        ("the person is taken out with all her devices", person_out),
-        ("a lockdown from the phone", lockdown),
-    ];
+/// How somebody loses the right to a new credential, by the rows that say so.
+fn ends_of_a_device(fx: &Fixture) -> Vec<(&'static str, Change)> {
+    let (account, member) = (fx.account, fx.owner);
+    let mut out = device_row(fx, fx.device);
+    out.state = DeviceState::Revoked;
+    out.removed_seq = Some(9);
+    // the lockdown writes the same row, for each device of the person but the one that asked for it
+    let mut ends = vec![("the device is taken out", Change::PutDevice(out))];
     for state in [MemberState::Removed, MemberState::Suspended] {
         let mut row = fx.reg.member(&account, &member).unwrap().unwrap();
         row.state = state;
-        ends.push(("the row of the person alone", vec![Change::PutMember(row)]));
+        ends.push(("the person is taken out", Change::PutMember(row)));
     }
     for state in [AccountState::Locked, AccountState::Archived] {
         let mut row = fx.reg.account(&account).unwrap().unwrap();
         row.state = state;
-        ends.push(("the account is closed", vec![Change::PutAccount(row)]));
+        ends.push(("the account is closed", Change::PutAccount(row)));
     }
     ends
 }
 
 /// Anna's laptop has a credential that is good for hours, and its connection is open. Then the laptop is
-/// taken out, or Anna is, or the account is closed, or she has used the lockdown on her phone. The laptop
-/// still has its key and signs with it, over the same connection. It gets no new credential.
+/// taken out, or Anna is, or the account is closed. The laptop still has its key and signs with it, over the
+/// same connection. It gets no new credential.
 ///
 /// A row that cannot be read is an error here, whichever row it is. It is never a yes.
 #[test]
 fn a_removed_device_with_its_key_gets_no_new_credential() {
     let (mut fx, key) = with_key(SEED);
-    let (account, member) = (fx.account, fx.owner);
-    let phone = fx.add_device(account, member, DeviceState::Active);
     let first = ask(&mut fx, &key, None, 1, NOW - 60);
     let ends_at = grant_of(&first).facts.expires_at;
     assert!(ends_at > stamp(NOW), "the old credential is good");
 
     // the same connection as before: the proof is over the same exporter
-    let again = proof_cmd(
-        &fx,
-        fx.device,
-        device_proof(&fx, fx.device, &key, 1),
-        Some(1),
-        2,
-    );
+    let again = question(&fx, &key, (Some(1), 1), 1, 2);
     let granted = run(&fx.reg, &fx, NOW, &again);
     assert!(matches!(granted.reply, RefreshOutcome::Granted(_)));
 
     let before = fx.reg.clone();
-    for (what, changes) in ends_of_a_device(&fx, phone) {
+    for (what, change) in ends_of_a_device(&fx) {
         fx.reg = before.clone();
-        fx.reg.commit(&changes).unwrap();
+        fx.reg.commit(&[change]).unwrap();
         let ctx = fx.ctx(9, NOW);
         let counted = CountingRead::new(&fx.reg);
-        let applied = apply_refresh(&counted, &ctx, &again).unwrap();
+        let applied = apply_refresh(&counted, &memory(), &ctx, &again).unwrap();
         assert!(
             matches!(applied.reply, RefreshOutcome::Refused(_)),
             "{what}: {applied:?}"
@@ -455,7 +434,7 @@ fn a_removed_device_with_its_key_gets_no_new_credential() {
         for nth in 1..=counted.total() {
             let broken = FaultyRead::new(&fx.reg, nth);
             assert_eq!(
-                apply_refresh(&broken, &ctx, &again),
+                apply_refresh(&broken, &memory(), &ctx, &again),
                 Err(ApplyError::Store(StoreError::Unavailable)),
                 "{what}, read {nth}"
             );
@@ -476,6 +455,30 @@ fn an_account_in_its_fourteen_days_still_reads() {
     assert_eq!(
         grant_of(&applied).access,
         DriveAccess::ReadOnly(ReadOnlyWhy::Unknown)
+    );
+}
+
+/// After the 14 days the account is erased, and nobody gets a credential for it any more. When a court wants
+/// some of its spaces to stay, whoever could read them still reads them, and nobody writes.
+#[test]
+fn an_account_that_is_erased_gets_no_new_credential() {
+    let (mut fx, key) = with_key(SEED);
+    let [line, under_way, stays] = being_erased(fx.account);
+    let cmd = device_cmd(&fx, &key, None, 1);
+    let whole = fx.reg.clone();
+    for gone in [vec![line.clone()], vec![line, under_way]] {
+        erase(&mut fx, &gone);
+        let applied = run(&fx.reg, &fx, NOW, &cmd);
+        assert_eq!(refusal_of(&applied), RefreshRefusal::AccountLocked);
+        assert!(changes_nothing(&applied));
+    }
+    erase(&mut fx, &[stays]);
+    let applied = run(&fx.reg, &fx, NOW, &cmd);
+    let read_only = DriveAccess::ReadOnly(ReadOnlyWhy::Closing);
+    assert_eq!(grant_of(&applied).access, read_only);
+    assert_eq!(
+        grant_of(&run(&whole, &fx, NOW, &cmd)).access,
+        DriveAccess::Writable
     );
 }
 
@@ -620,11 +623,12 @@ fn s9b_11_a_banned_account_reads_until_its_grace_ends() {
     }
 }
 
-/// S9B-12: a client below the account's least version hears that version; an account without one takes any.
+/// S9B-12: a program below the least version of the account hears that version; an account without one takes any.
 #[test]
 fn s9b_12_client_too_old() {
     let min = ClientVersion::new(2, 0, 0);
     let (mut fx, key) = with_key(SEED);
+    role_is(&mut fx, AccountRole::Member);
     edit_account(&mut fx, |row| row.min_client = Some(min));
     let mut cmd = device_cmd(&fx, &key, None, 1);
     for client in [
@@ -653,6 +657,30 @@ fn s9b_12_client_too_old() {
     cmd.client = ClientVersion::new(0, 0, 1);
     let applied = run(&fx.reg, &fx, NOW, &cmd);
     assert!(matches!(applied.reply, RefreshOutcome::Granted(_)));
+}
+
+/// Somebody who was an admin for a minute has asked for a program that nobody has. An owner gets in with the one
+/// that he has, and takes the rule back. Everybody else waits for that.
+#[test]
+fn an_owner_gets_in_with_an_old_program() {
+    let (mut fx, key) = with_key(SEED);
+    let min = ClientVersion::new(65_535, 0, 0);
+    edit_account(&mut fx, |row| row.min_client = Some(min));
+    let cmd = device_cmd(&fx, &key, None, 1);
+    let applied = run(&fx.reg, &fx, NOW, &cmd);
+    assert!(matches!(applied.reply, RefreshOutcome::Granted(_)));
+    for role in [
+        AccountRole::Admin,
+        AccountRole::GroupAdmin,
+        AccountRole::Helpdesk,
+        AccountRole::Member,
+        AccountRole::Guest,
+    ] {
+        role_is(&mut fx, role);
+        let applied = run(&fx.reg, &fx, NOW, &cmd);
+        let expected = RefreshRefusal::ClientTooOld { min };
+        assert_eq!(refusal_of(&applied), expected, "{role:?}");
+    }
 }
 
 // ---- the sign-in at the company ----------------------------------------------------------------------
@@ -818,6 +846,179 @@ fn a_device_that_lost_its_record_but_not_its_key_goes_on() {
     }
 }
 
+/// A copy of the laptop asks once and lives quietly on that credential. When the laptop has asked too, it opens
+/// nothing any more. So the copy has to ask once more, and that the person sees, also when both computers stand
+/// in one network.
+#[test]
+fn a_copy_that_asked_once_has_to_ask_again() {
+    let (mut fx, key) = with_key(SEED);
+    ask(&mut fx, &key, None, 4, at(0, 60));
+    // Monday: the copy is first
+    ask(&mut fx, &key, Some(4), 5, at(1, 60));
+    // Tuesday: the laptop knows nothing of that. It counts from 1, hears where the registry is, and asks again
+    let first = run(
+        &fx.reg,
+        &fx,
+        at(2, 60),
+        &question(&fx, &key, (Some(4), 1), 6, 6),
+    );
+    assert_eq!(first.reply, RefreshOutcome::NotTheNewest { attempt: 1 });
+    let second = run(
+        &fx.reg,
+        &fx,
+        at(2, 61),
+        &question(&fx, &key, (Some(4), 2), 7, 6),
+    );
+    assert_eq!(grant_of(&second).own[0].twice_on, None, "a lost answer");
+    commit(&mut fx, &second);
+
+    let row = device_row(&fx, fx.device);
+    assert!(row.is_lost(&nonce(5)), "the copy cannot use it any more");
+    assert!(!row.is_lost(&nonce(6)) && !row.is_lost(&nonce(4)));
+    let copy = ask(&mut fx, &key, Some(5), 7, at(2, 120));
+    assert_eq!(grant_of(&copy).facts.nonce, nonce(7), "it is no lock");
+    assert_eq!(grant_of(&copy).own[0].twice_on, Some(day(2)));
+    assert!(
+        !device_row(&fx, fx.device).is_lost(&nonce(6)),
+        "nor for the laptop"
+    );
+}
+
+/// The laptop asks one server, gives up, and asks another one. The first server gets to its question later. It
+/// is an old one, so nothing happens: there is no line, and the credential of the laptop stays good.
+#[test]
+fn a_question_that_comes_late_is_no_copied_key() {
+    let (mut fx, key) = with_key(SEED);
+    ask(&mut fx, &key, None, 4, NOW - 3_600);
+    let slow = question(&fx, &key, (Some(4), 1), 1, 5);
+    let second = question(&fx, &key, (Some(4), 2), 2, 6);
+    let applied = run(&fx.reg, &fx, NOW, &second);
+    commit(&mut fx, &applied);
+    let row = device_row(&fx, fx.device);
+
+    let late = run(&fx.reg, &fx, NOW + 30, &slow);
+    assert_eq!(late.reply, RefreshOutcome::NotTheNewest { attempt: 2 });
+    assert!(changes_nothing(&late));
+    assert_eq!((row.is_lost(&nonce(6)), row.twice_on), (false, None));
+    // the laptop goes on with what it has
+    let next = ask(&mut fx, &key, Some(6), 7, NOW + 3_600);
+    assert_eq!(grant_of(&next).own[0].twice_on, None);
+
+    // the same for a device that has no credential yet
+    let (mut fx, key) = with_key(SEED);
+    let slow = question(&fx, &key, (None, 1), 1, 5);
+    let second = question(&fx, &key, (None, 2), 2, 6);
+    let applied = run(&fx.reg, &fx, NOW, &second);
+    commit(&mut fx, &applied);
+    let late = run(&fx.reg, &fx, NOW + 30, &slow);
+    assert_eq!(late.reply, RefreshOutcome::NotTheNewest { attempt: 2 });
+    assert!(changes_nothing(&late));
+}
+
+/// Somebody has taken over a server. It keeps a question of the laptop and sends it to the group again and
+/// again. The number is signed, so it cannot make a new question out of it.
+#[test]
+fn a_question_that_is_sent_again_ends_no_credential() {
+    let (mut fx, key) = with_key(SEED);
+    ask(&mut fx, &key, None, 4, NOW - 3_600);
+    let kept = question(&fx, &key, (Some(4), 1), 1, 5);
+    let applied = run(&fx.reg, &fx, NOW, &kept);
+    commit(&mut fx, &applied);
+    for gives in 6..9 {
+        let again = RefreshCmd {
+            nonce: nonce(gives),
+            ..kept.clone()
+        };
+        let applied = run(&fx.reg, &fx, NOW + 60, &again);
+        assert_eq!(applied.reply, RefreshOutcome::NotTheNewest { attempt: 1 });
+        assert!(changes_nothing(&applied));
+    }
+    // with a higher number, or about another credential, the signature is wrong
+    for (named, number) in [(Some(4), 2), (Some(5), 1), (None, 1)] {
+        let mut other = kept.clone();
+        let RefreshSubject::Device { last, attempt, .. } = &mut other.subject else {
+            panic!("the question of a device");
+        };
+        (*last, *attempt) = (named.map(nonce), number);
+        let applied = run(&fx.reg, &fx, NOW + 60, &other);
+        assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
+        assert!(changes_nothing(&applied));
+    }
+    // The laptop has a newer one now. The old question makes a false line then, and that is all: the credential
+    // of the laptop is good, and the one that the server gets is worth nothing without the key.
+    ask(&mut fx, &key, Some(5), 9, NOW + 120);
+    let again = RefreshCmd {
+        nonce: nonce(10),
+        ..kept
+    };
+    let applied = run(&fx.reg, &fx, NOW + 180, &again);
+    assert_eq!(grant_of(&applied).facts.holder, key.public().id());
+    commit(&mut fx, &applied);
+    let row = device_row(&fx, fx.device);
+    assert!(!row.is_lost(&nonce(9)));
+    assert_eq!(row.twice_on, Some(day(2)));
+}
+
+/// A server that somebody has taken over tells the laptop that the highest number there is has been used. The
+/// laptop believes it, because nobody signs that word. From then on each question gets a credential, so the
+/// laptop is not shut out. And whoever sends its question again and again does not end the one that it holds. The
+/// person sees a line, because no laptop counts that far by itself.
+#[test]
+fn the_highest_attempt_shuts_nobody_out_and_ends_no_credential() {
+    let (mut fx, key) = with_key(SEED);
+    ask(&mut fx, &key, None, 4, NOW - 3_600);
+    let highest = question(&fx, &key, (Some(4), u32::MAX), 1, 5);
+    let applied = run(&fx.reg, &fx, NOW, &highest);
+    assert_eq!(grant_of(&applied).facts.nonce, nonce(5));
+    commit(&mut fx, &applied);
+    for gives in 6..30 {
+        let again = RefreshCmd {
+            nonce: nonce(gives),
+            ..highest.clone()
+        };
+        let applied = run(&fx.reg, &fx, NOW + 60, &again);
+        assert_eq!(grant_of(&applied).facts.nonce, nonce(gives));
+        commit(&mut fx, &applied);
+        let row = device_row(&fx, fx.device);
+        for good in 4..=gives {
+            assert!(!row.is_lost(&nonce(good)), "{good} after {gives}");
+        }
+    }
+    // the program was started again and counts from 1
+    let applied = run(
+        &fx.reg,
+        &fx,
+        NOW + 90,
+        &question(&fx, &key, (Some(4), 1), 2, 30),
+    );
+    commit(&mut fx, &applied);
+    // with the next credential the count is as usual, and the line keeps its day
+    let next = ask(&mut fx, &key, Some(30), 31, NOW + 120);
+    assert_eq!(grant_of(&next).own[0].twice_on, Some(day(2)));
+    assert_eq!(device_row(&fx, fx.device).last_given.unwrap().attempt, 1);
+    let late = run(
+        &fx.reg,
+        &fx,
+        NOW + 150,
+        &question(&fx, &key, (Some(30), 1), 3, 32),
+    );
+    assert_eq!(late.reply, RefreshOutcome::NotTheNewest { attempt: 1 });
+}
+
+/// Whether a question is a late one is asked last. So somebody whose device was taken out hears that, and not
+/// that he should ask again.
+#[test]
+fn a_late_question_of_a_device_that_was_taken_out_is_refused() {
+    let (mut fx, key) = with_key(SEED);
+    let late = question(&fx, &key, (None, 1), 1, 5);
+    let applied = run(&fx.reg, &fx, NOW, &late);
+    commit(&mut fx, &applied);
+    let device = fx.device;
+    edit_device(&mut fx, device, |row| row.state = DeviceState::Revoked);
+    let applied = run(&fx.reg, &fx, NOW, &late);
+    assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
+}
+
 /// The devices that a person sees: her own ones that count now. The ones with a line stand first.
 #[test]
 fn a_person_sees_her_own_devices_and_the_one_with_a_line_first() {
@@ -874,25 +1075,34 @@ fn the_list_of_devices_has_an_end_and_keeps_the_ones_with_a_line() {
     assert_eq!(own[1].device, fx.device, "the one that asks was seen last");
 }
 
-/// S9B-18: a device has sent its question twice, and both are in one batch. The second one sees what the
-/// first one has written, and counts as the question after a lost answer. The stored rows change with the
-/// commit only.
+/// S9B-18: a device has asked two servers, and both questions are in one batch. The second one sees what the
+/// first one has written, and counts as the question after a lost answer. When they stand there the other way
+/// round, the earlier one changes nothing. The stored rows change with the commit only.
 #[test]
 fn s9b_18_two_questions_in_one_batch() {
     let (mut fx, key) = with_key(SEED);
     ask(&mut fx, &key, None, 1, NOW - 60);
     let base = fx.reg.clone();
     let mut batch = Overlay::new(&base);
-    for gives in [2, 3] {
-        let cmd = device_cmd(&fx, &key, Some(1), gives);
-        let applied = apply_refresh(&batch, &fx.ctx(7, NOW), &cmd).unwrap();
-        assert_eq!(grant_of(&applied).facts.nonce, nonce(gives));
+    let [first, second] = [(1, 2), (2, 3)]
+        .map(|(attempt, gives)| question(&fx, &key, (Some(1), attempt), gives, gives));
+    for cmd in [&first, &second] {
+        let applied = apply_refresh(&batch, &memory(), &fx.ctx(7, NOW), cmd).unwrap();
+        assert_eq!(grant_of(&applied).facts.nonce, cmd.nonce);
         batch.push(&applied.changes);
     }
     let row = batch.device(&fx.device).unwrap().unwrap();
+    assert!(row.is_lost(&nonce(2)));
+    assert_eq!(row.twice_on, None);
     let last = row.last_given.unwrap();
     assert_eq!((last.named, last.gave), (Some(nonce(1)), nonce(3)));
-    assert_eq!(row.twice_on, None);
+
+    let mut other_way = Overlay::new(&base);
+    let applied = apply_refresh(&other_way, &memory(), &fx.ctx(7, NOW), &second).unwrap();
+    other_way.push(&applied.changes);
+    let late = apply_refresh(&other_way, &memory(), &fx.ctx(7, NOW), &first).unwrap();
+    assert_eq!(late.reply, RefreshOutcome::NotTheNewest { attempt: 2 });
+    assert!(changes_nothing(&late));
     let stored = base.device(&fx.device).unwrap().unwrap();
     assert_eq!(stored.last_given.unwrap().gave, nonce(1));
 }
@@ -928,24 +1138,24 @@ fn s9b_22_a_store_failure_is_an_error_not_a_refusal() {
         let name = scenario.name;
         let ctx = scenario.fx.ctx(7, scenario.unix);
         let counting = CountingRead::new(&scenario.fx.reg);
-        let baseline = apply_refresh(&counting, &ctx, &scenario.cmd).unwrap();
+        let baseline = apply_refresh(&counting, &memory(), &ctx, &scenario.cmd).unwrap();
         let reads = counting.total();
         assert!(reads >= 1, "{name}: the apply read nothing");
         for nth in 1..=reads {
             let faulty = FaultyRead::new(&scenario.fx.reg, nth);
             assert_eq!(
-                apply_refresh(&faulty, &ctx, &scenario.cmd),
+                apply_refresh(&faulty, &memory(), &ctx, &scenario.cmd),
                 Err(ApplyError::Store(StoreError::Unavailable)),
                 "{name}: read {nth} of {reads}"
             );
         }
         let faulty = FaultyRead::new(&scenario.fx.reg, reads + 1);
-        let same = apply_refresh(&faulty, &ctx, &scenario.cmd).unwrap();
+        let same = apply_refresh(&faulty, &memory(), &ctx, &scenario.cmd).unwrap();
         assert_eq!(same, baseline, "{name}");
     }
 }
 
-/// S9B-23: the number of the credential is the command's, and it is what a revocation names.
+/// S9B-23: the number of the credential is the command's.
 #[test]
 fn s9b_23_credential_nonces_are_the_commands() {
     for scenario in scenarios() {
@@ -954,21 +1164,6 @@ fn s9b_23_credential_nonces_are_the_commands() {
             assert_eq!(grant.facts.nonce, scenario.cmd.nonce, "{}", scenario.name);
         }
     }
-    let (mut fx, key) = with_key(SEED);
-    let applied = ask(&mut fx, &key, None, 9, NOW);
-    let revoked = RevocationRow {
-        subject: RevocationSubject::CredentialNonce(grant_of(&applied).facts.nonce),
-        at: day(2),
-        reason: RevokeReason::Operator,
-        prune_after: Some(day(3)),
-    };
-    fx.reg.seed(&[Change::PutRevocation(revoked.clone())]);
-    assert_eq!(
-        fx.reg
-            .revocation(&RevocationSubject::CredentialNonce(nonce(9)))
-            .unwrap(),
-        Some(revoked)
-    );
 }
 
 /// S9B-25 (R3): the row that a refresh writes knows the day on which the device was seen, and no hour. An
@@ -1003,53 +1198,122 @@ fn s9b_25_no_time_column_is_exact() {
 
 // ---- a model -----------------------------------------------------------------------------------------
 
-/// The rule about the last credential, written once more without `last::classify`: every question and what it
-/// got, the newest at the end.
-struct Asked(Vec<(Option<u8>, u8)>);
+/// The rule about the last credential, written once more without `session::last`: every question that got a
+/// credential, the newest at the end.
+#[derive(Default)]
+struct History {
+    /// Which one it named, its number, and which one it got.
+    given: Vec<(Option<u8>, u32, u8)>,
+    /// The lost ones, each with the day.
+    lost: Vec<(u8, DayStart)>,
+}
 
-impl Asked {
-    fn says(&self, named: Option<u8>) -> Match {
-        match self.0.last() {
+impl History {
+    fn says(&self, named: Option<u8>, attempt: u32) -> Match {
+        match self.given.last() {
             None => Match::First,
-            Some((_, gave)) if named == Some(*gave) => Match::Current,
-            Some((before, _)) if named == *before => Match::LostAnswer,
+            Some((_, _, gave)) if named == Some(*gave) => Match::Current,
+            Some((before, number, _)) if named == *before => {
+                if attempt > *number {
+                    Match::LostAnswer
+                } else {
+                    Match::NotTheNewest { attempt: *number }
+                }
+            }
             Some(_) => Match::Reused,
         }
     }
+
+    /// The last four that were lost yesterday or today.
+    fn lost_on(&self, today: DayStart) -> Vec<LostCredential> {
+        let yesterday = today.minus_days(Span::days(1)).unwrap();
+        let newest = self.lost.iter().rev().take(4).rev();
+        newest
+            .filter(|(_, on)| [yesterday, today].contains(on))
+            .map(|(credential, on)| LostCredential {
+                credential: nonce(*credential),
+                on: *on,
+            })
+            .collect()
+    }
 }
 
-/// One key on up to three computers, with answers that get lost, for a few weeks. Every question is granted,
-/// and the row always says what the model says.
+/// One of the computers with the key.
+#[derive(Clone, Copy, Default)]
+struct Computer {
+    holds: Option<u8>,
+    asked: u32,
+}
+
+/// One key on up to three computers, for two weeks. Answers get lost, and slow servers bring old questions once
+/// more. Every other question is granted, and the row always says what the model says.
 #[test]
 fn random_questions_agree_with_a_model() {
-    let mut lines = 0;
-    for seed in 0..20u64 {
+    let (mut lines, mut late, mut lost) = (0, 0, 0);
+    for seed in 0..8u64 {
         let mut rng = SeededRng::new(0x9b00 + seed);
         let (mut fx, key) = with_key(SEED);
-        // one proof for all of them: it names the connection, not the credential
-        let proof = device_proof(&fx, fx.device, &key, 1);
-        let mut holds: [Option<u8>; 3] = [None; 3];
-        let mut asked = Asked(Vec::new());
+        let mut computers = [Computer::default(); 3];
+        let mut sent: Vec<(Option<u8>, u32)> = Vec::new();
+        let mut history = History::default();
         let mut twice_on = None;
         for step in 1..=60u8 {
-            let who = usize::try_from(rng.below(3)).unwrap();
             let unix = at(u64::from(step / 4), u64::from(step));
-            let cmd = proof_cmd(&fx, fx.device, proof.clone(), holds[who], step);
-            if asked.says(holds[who]) == Match::Reused {
-                twice_on = Some(day_of(unix));
+            // a new question of one of them, or an old one of any of them
+            let old = usize::try_from(rng.below(4 * 60)).unwrap();
+            let (asks, (named, attempt)) = match sent.get(old) {
+                Some(before) => (None, *before),
+                None => {
+                    let who = usize::try_from(rng.below(3)).unwrap();
+                    computers[who].asked += 1;
+                    (Some(who), (computers[who].holds, computers[who].asked))
+                }
+            };
+            sent.push((named, attempt));
+            let says = history.says(named, attempt);
+            let cmd = question(&fx, &key, (named, attempt), step, step);
+            let applied = run(&fx.reg, &fx, unix, &cmd);
+            if let Match::NotTheNewest { attempt } = says {
+                late += 1;
+                assert_eq!(applied.reply, RefreshOutcome::NotTheNewest { attempt });
+                assert!(changes_nothing(&applied), "seed {seed} step {step}");
+                if let Some(who) = asks {
+                    computers[who].asked = attempt;
+                }
+                continue;
+            }
+            let today = day_of(unix);
+            if says == Match::Reused {
+                twice_on = Some(today);
                 lines += 1;
             }
-            let applied = run(&fx.reg, &fx, unix, &cmd);
+            if says == Match::LostAnswer {
+                let (_, _, gave) = *history.given.last().unwrap();
+                history.lost.push((gave, today));
+                lost += 1;
+            }
+            history.given.push((named, attempt, step));
             assert_eq!(grant_of(&applied).own[0].twice_on, twice_on, "seed {seed}");
             commit(&mut fx, &applied);
             let row = device_row(&fx, fx.device);
             assert_eq!(row.twice_on, twice_on, "seed {seed} step {step}");
-            assert_eq!(row.last_seen, day_of(unix), "seed {seed} step {step}");
-            asked.0.push((holds[who], step));
-            if rng.below(4) > 0 {
-                holds[who] = Some(step);
+            assert_eq!(row.last_seen, today, "seed {seed} step {step}");
+            let given = row.last_given.unwrap();
+            assert_eq!(
+                given.lost,
+                history.lost_on(today),
+                "seed {seed} step {step}"
+            );
+            if let Some(who) = asks.filter(|_| rng.below(4) > 0) {
+                computers[who] = Computer {
+                    holds: Some(step),
+                    asked: 0,
+                };
             }
         }
     }
-    assert!(lines > 100, "{lines} questions looked like a copy");
+    assert!(
+        lines > 40 && late > 20 && lost > 10,
+        "{lines} looked like a copy, {late} came late, {lost} answers were lost"
+    );
 }

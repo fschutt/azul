@@ -404,7 +404,14 @@ pub const MEET_PREFIX: &str = "azlin://meet/";
 fn text_for(app: App, link: &str) -> Option<AppText> {
     match AzlinText::read(link) {
         Ok(AzlinText::App(text)) if text.app() == app => Some(text),
-        Ok(AzlinText::App(_) | AzlinText::Storage(_) | AzlinText::Account(_)) | Err(_) => None,
+        Ok(
+            AzlinText::App(_)
+            | AzlinText::Storage(_)
+            | AzlinText::Account(_)
+            | AzlinText::Person(_)
+            | AzlinText::Invited(_),
+        )
+        | Err(_) => None,
     }
 }
 

@@ -17,7 +17,8 @@ publish = false
 [dependencies]
 # The files: written whole or not at all (durable), the lock two apps share (lock), the HTTP seam
 # of the apps (Transport).
-azlin-storage = { path = "../storage" }
+# The program that packs pictures switches on `pictures` itself.
+azlin-storage = { path = "../storage", default-features = false }
 # The digests of the dictionary files and of the compiled file, by role.
 azlin-crypto = { path = "../crypto" }
 # A text from macOS may hold decomposed letters (u + two dots). In the tree through azlin-storage.

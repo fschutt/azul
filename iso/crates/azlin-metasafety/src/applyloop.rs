@@ -3,9 +3,9 @@
 
 use azlin_regbase::LogIndex;
 
-use crate::crashloop::{MarkerStore, Stuck};
+use crate::crashloop::MarkerStore;
 use crate::entry::EntryHash;
-use crate::guard::{Guard, GuardError, PassOver, Step};
+use crate::guard::{Guard, GuardError, LeftAlone, PassOver, Step};
 use crate::skip::SkipStore;
 
 /// The program died while it applied an entry.
@@ -35,7 +35,7 @@ pub enum RunEnd {
     /// The program died at this entry. Whoever watches it starts it again.
     Died { at: LogIndex },
     /// The server runs and leaves this entry alone.
-    Stuck(Stuck),
+    Stuck(LeftAlone),
     /// The guard gave no answer, and no entry was applied after that.
     Refused(GuardError),
 }

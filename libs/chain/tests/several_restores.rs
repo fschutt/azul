@@ -11,8 +11,8 @@ use std::num::NonZeroU64;
 
 use azlin_chain::{
     reanchor, verify_record, ChainId, Common, Head, HeadPin, HeadRefusal, LogEnd, PinVerdict,
-    RefusalClass, Resend, ResendRange, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow,
-    RestoreRows, Restores, RowName, RowsError, ShownRow, Signed, StrictTrust, TeamHead,
+    RefusalClass, Resend, ResendRange, RestoreNotice, RestoreOf, RestoreRecord, RestoreRefusal,
+    RestoreRow, RestoreRows, Restores, RowName, RowsError, ShownRow, Signed, StrictTrust, TeamHead,
     VerifiedRestore,
 };
 use azlin_merkle::{LeafIndex, MemStore, Tree, TreeAlg};
@@ -59,12 +59,7 @@ fn shown(n: u64, variant: u8, restores: u64) -> Signed<TeamHead> {
 fn device_at(n: u64, restores: u64) -> HeadPin {
     let mut pin = HeadPin::starting_at(epoch(restores));
     assert_eq!(
-        pin.offer_team(
-            ANNA,
-            shown(n, 0, restores),
-            &Restores::new(),
-            &FakeDocuments
-        ),
+        pin.offer_team(ANNA, shown(n, 0, restores), &Restores::new(), documents()),
         PinVerdict::Advanced
     );
     pin
@@ -125,7 +120,7 @@ fn an_honest_storage_raises_no_alarm_after_two_restores() {
     let mut pin = device_at(97, 0);
 
     let now = shown(101, 1, SECOND);
-    let verdict = pin.offer_team(ANNA, now.clone(), &Restores::new(), &FakeDocuments);
+    let verdict = pin.offer_team(ANNA, now.clone(), &Restores::new(), documents());
     let not_seen = HeadRefusal::RestoreNotSeen {
         head: epoch(SECOND),
         known: epoch(0),
@@ -149,7 +144,7 @@ fn an_honest_storage_raises_no_alarm_after_two_restores() {
     assert_eq!(moved.resend(&known), Resend::Range(again(91, 97)));
     assert_eq!(pin.head(&log()), Some(head_at(log(), 99, 0)));
     assert_eq!(
-        pin.offer_team(ANNA, now, &known, &FakeDocuments),
+        pin.offer_team(ANNA, now, &known, documents()),
         PinVerdict::Advanced
     );
 
@@ -311,6 +306,7 @@ fn a_record_with_two_rows_for_one_list_is_refused() {
     let mut record = RestoreRecord {
         epoch: epoch(FIRST),
         at: at(5_000),
+        of: RestoreOf::Storage,
         rows: tree.size(),
         root: tree.root().expect("a tree in memory"),
         signatures: Vec::new(),
@@ -360,6 +356,36 @@ fn a_log_that_was_empty_has_nothing_in_common_and_the_other_lists_do_not_notice(
     let newest = |list| known.newest(&list).map(VerifiedRestore::epoch);
     assert_eq!(newest(RowName::Log(PLANS)), Some(epoch(SECOND)));
     assert_eq!(newest(RowName::Chain(log())), Some(epoch(FIRST)));
+}
+
+/// The second restore brings a copy from before the first one, and the third one a copy from after the second.
+#[test]
+fn a_later_history_goes_on_from_some_of_the_earlier_ones() {
+    const THIRD: u64 = SECOND + 100;
+    let first = back_to(FIRST, 0, 90);
+    let second = back_to(SECOND, 0, 95);
+    let third = back_to(THIRD, SECOND, 97);
+    let known = read(&[&first, &second, &third]);
+    let list = RowName::Chain(log());
+    let goes_on = |later, earlier| known.goes_on_from(&list, epoch(later), epoch(earlier));
+    for restore in [0, FIRST, SECOND, THIRD] {
+        assert_eq!(goes_on(restore, restore), Ok(true));
+        assert_eq!(goes_on(restore, 0), Ok(true));
+    }
+    assert_eq!(goes_on(THIRD, SECOND), Ok(true));
+    // What was written between the first restore and the second one is gone for good.
+    assert_eq!(goes_on(SECOND, FIRST), Ok(false));
+    assert_eq!(goes_on(THIRD, FIRST), Ok(false));
+    // Nobody looks forward.
+    assert_eq!(goes_on(FIRST, SECOND), Ok(false));
+
+    // A record that was not read, and one that was shown without the row of this list.
+    let two = read(&[&first, &third]);
+    let asked = two.goes_on_from(&list, epoch(THIRD), epoch(0));
+    assert_eq!(asked, Err(epoch(SECOND)));
+    let other = RowName::Chain(ChainId::space(PLANS));
+    let asked = known.goes_on_from(&other, epoch(SECOND), epoch(0));
+    assert_eq!(asked, Err(epoch(SECOND)));
 }
 
 /// A state of a storage: the newest restore that it knows, and the numbers of its entries, each with a name

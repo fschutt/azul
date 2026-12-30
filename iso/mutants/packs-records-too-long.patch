@@ -1,0 +1,15 @@
+# row: C1
+# why: a pack of records that no node can read again is stored
+# killers: azinit:s3d::native::packs::tests::a_pack_of_records_that_is_too_long_is_refused
+# replay: iso/scripts/mutants.sh --patch iso/mutants/packs-records-too-long.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/packs.rs
++++ b/iso/crates/azinit/src/s3d/native/packs.rs
+@@ -488,7 +488,7 @@
+ fn sealed(class: ObjectClass, first: &[u8], length: u64) -> Result<(), Refused> {
+     let too_long = Refused::Bad(Bad::OverLimit { field: "length" });
+     match class {
+-        ObjectClass::Records if length > RECORD_PACK_MAX.get() => return Err(too_long),
++        ObjectClass::Records if length > RECORD_PACK_MAX.get().saturating_mul(2) => return Err(too_long),
+         ObjectClass::Records if begins_like_a_record_pack(first) => return Ok(()),
+         ObjectClass::Records => return Err(Refused::NotSealed(NoSealedPack::BadMagic)),
+         ObjectClass::Pack | ObjectClass::Repository | ObjectClass::Drop => {}

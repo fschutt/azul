@@ -16,22 +16,23 @@
 pub use azlin_keys::sign::{signing_input, Domain};
 
 /// The domain of a device's key proof for a refresh (planning/architecture.md section 2.4
-/// "refresh"), of a new device's first one too. Version 2 signs the connection and not a challenge.
+/// "refresh"), of a new device's first one too. Version 2 signs the connection and not a challenge, and
+/// which credential the device got last.
 ///
-/// Caller: `ProofPurpose::Refresh`.
+/// Caller: `AsksFrom::Device`.
 pub const REFRESH_V2: Domain = Domain::new("azlin-refresh-v2");
 
 /// The domain of an app principal's key proof for a refresh (app principals never rotate a token:
 /// planning/architecture.md section 5.3). Version 2 signs the connection and not a challenge.
 ///
-/// Caller: `ProofPurpose::AppRefresh`.
+/// Caller: `AsksFrom::App`.
 pub const APP_REFRESH_V2: Domain = Domain::new("azlin-app-refresh-v2");
 
 /// The domain of the proof with a recovery way, the code on the paper or two contacts: for the
 /// credential with which somebody without a working device lets his next one in, and for the `hello`
 /// with that credential.
 ///
-/// Caller: `ProofPurpose::Recovery`, `HelloFrom::Recovery`.
+/// Caller: `AsksFrom::Recovery`, `HelloFrom::Recovery`.
 pub const RECOVERY_V1: Domain = Domain::new("azlin-recovery-v1");
 
 /// The domain of a device's proof on a new connection (`hello`): the holder of the credential is the

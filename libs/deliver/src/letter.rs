@@ -14,7 +14,7 @@ use std::{
 
 use azlin_content::{pack::pack_name, PackName};
 use azlin_drop::{handover::to_hex, Entropy, EntropyError};
-use azlin_regbase::{sign_sender, DocumentKey, DropId, SealPublic, Sent};
+use azlin_regbase::{sign_sender, DocumentKey, DropId, SealPublic, Sent, SignerPublic};
 use azlin_requests::{seal, Head, Mail, Rest, SealError, Sending, What, PIECE_MOST};
 use azlin_wire::{
     head::Header,
@@ -22,6 +22,7 @@ use azlin_wire::{
     verbs::RequestUpload,
 };
 use azul_crypto::{Policy, Rng, RngError};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use zeroize::Zeroizing;
 
 use crate::proof::Place;
@@ -115,6 +116,24 @@ pub fn sender(state: &Path, random: &mut dyn Entropy) -> Result<DocumentKey, NoS
         Err(e) if e.kind() == ErrorKind::AlreadyExists => read_sender(&path)?.ok_or(NoSender::NotMade),
         Err(_) => Err(NoSender::NotMade),
     }
+}
+
+/// How the server shows the public half of its key. It is no secret.
+const SHOWN: &str = "SENDER=";
+
+/// The line in which `azdrive deliver key` shows the public half.
+#[must_use]
+pub fn sender_line(key: &SignerPublic) -> String {
+    format!("{SHOWN}{}\n", STANDARD.encode(key.to_bytes()))
+}
+
+/// The key in such a line, on the computer that lets the server into the account. Other lines may stand around it: the person has copied
+/// them out of a window.
+#[must_use]
+pub fn sender_from(text: &str) -> Option<SignerPublic> {
+    let mut lines = text.lines().map(str::trim);
+    let line = lines.find_map(|line| line.strip_prefix(SHOWN))?;
+    SignerPublic::from_bytes(&STANDARD.decode(line).ok()?).ok()
 }
 
 /// One piece of a mail, ready for the spool.

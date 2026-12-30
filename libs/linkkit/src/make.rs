@@ -64,18 +64,6 @@ pub enum NoLink {
     Crypto,
 }
 
-/// The two questions that put a link in the place of an older one.
-#[derive(Clone, Debug)]
-pub struct Instead {
-    /// The first `link_update`, for the older link.
-    pub change: LinkUpdating,
-    /// Its body.
-    pub parts: LinkParts,
-    /// The body of the second one, for the new link (`LinkUpdating::Options`). The title and the message are sealed with the
-    /// older key until then, and nobody who opens the link sees them.
-    pub texts: LinkChanges,
-}
-
 impl From<NotSealed> for NoLink {
     fn from(_: NotSealed) -> NoLink {
         NoLink::Crypto
@@ -258,8 +246,11 @@ impl NewLink {
         Ok((ask, self.parts(wish, files, key, entropy)?))
     }
 
-    /// Puts this link in the place of an older one, whose address opens nothing from then on. It is needed when fewer people
-    /// may open the link than before, or when it gets another password. All other options stay as the older link had them.
+    /// The change that puts this link in the place of an older one, and its body. The address of the older one opens nothing
+    /// from then on. It is needed when fewer people may open the link than before, or when it gets another password.
+    ///
+    /// The title, the message and the file request come from `wish`, because they are sealed anew. All other options stay as
+    /// the older link had them.
     ///
     /// # Errors
     ///
@@ -271,7 +262,7 @@ impl NewLink {
         files: &SharedList,
         key: &SealKey,
         entropy: &mut dyn Entropy,
-    ) -> Result<Instead, NoLink> {
+    ) -> Result<(LinkUpdating, LinkParts), NoLink> {
         let change = LinkUpdating::Rotate {
             to: self.id,
             kind: wish.kind,
@@ -279,16 +270,10 @@ impl NewLink {
             audience: wish.options.audience.clone(),
             manifest: ObjectName::Pack { id: stored },
             request: self.request(wish.request, entropy)?,
+            title: self.own.title(wish.title, entropy)?,
+            message: self.own.message(wish.message, entropy)?,
         };
-        let texts = vec![
-            self.own.new_title(wish.title, entropy)?,
-            self.own.new_message(wish.message, entropy)?,
-        ];
-        Ok(Instead {
-            change,
-            parts: self.parts(wish, files, key, entropy)?,
-            texts: changes(texts).ok_or(NoLink::Crypto)?,
-        })
+        Ok((change, self.parts(wish, files, key, entropy)?))
     }
 
     fn request(
@@ -330,10 +315,11 @@ impl Own {
         title: Option<&str>,
         entropy: &mut dyn Entropy,
     ) -> Result<Setting<SealedTitle>, NoLink> {
-        Ok(match title {
-            Some(title) => Setting::Is(seal_title(&self.opens()?, title, entropy)?),
-            None => Setting::Unset,
-        })
+        let Some(title) = title else {
+            return Ok(Setting::Unset);
+        };
+        let key = self.opens()?;
+        Ok(Setting::Is(seal_title(&key, title, entropy)?))
     }
 
     fn message(
@@ -341,10 +327,11 @@ impl Own {
         message: Option<&str>,
         entropy: &mut dyn Entropy,
     ) -> Result<Setting<SealedMessage>, NoLink> {
-        Ok(match message {
-            Some(message) => Setting::Is(seal_message(&self.opens()?, message, entropy)?),
-            None => Setting::Unset,
-        })
+        let Some(message) = message else {
+            return Ok(Setting::Unset);
+        };
+        let key = self.opens()?;
+        Ok(Setting::Is(seal_message(&key, message, entropy)?))
     }
 
     /// Another title for the link, or none.

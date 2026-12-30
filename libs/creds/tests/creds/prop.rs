@@ -103,6 +103,16 @@ fn oracle(c: &Case) -> &'static str {
     if !c.epoch_matches {
         return "CertMismatch";
     }
+    // the identity key and the two signatures
+    if c.anchors != 0 {
+        return "UnknownIdentity";
+    }
+    if !c.cert_sig_ok {
+        return "BadCert";
+    }
+    if !c.cred_sig_ok {
+        return "BadSignature";
+    }
     // time: not before issued - skew, before expires
     if c.issued >= SKEW && c.now < c.issued - SKEW {
         return "NotYetValid";
@@ -115,19 +125,10 @@ fn oracle(c: &Case) -> &'static str {
     if !(inside_cert(c.issued) && inside_cert(c.now)) {
         return "CertWindow";
     }
-    // the identity key
-    if c.anchors != 0 {
-        return "UnknownIdentity";
-    }
+    // the identity key was good then, and is good now
     let inside_identity = |t: u64| c.id_from <= t && c.id_until.is_none_or(|end| t < end);
     if !(inside_identity(c.cert_from) && inside_identity(c.now)) {
         return "IdentityWindow";
-    }
-    if !c.cert_sig_ok {
-        return "BadCert";
-    }
-    if !c.cred_sig_ok {
-        return "BadSignature";
     }
     // the placement of the account: only an authentic chain can be an alarm
     match c.placement {

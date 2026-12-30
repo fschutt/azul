@@ -195,9 +195,10 @@ impl Client {
                             self.nodes.has_answered(node);
                             return Ok((node.id, said, line));
                         }
-                        Ok(Err(why)) => {
+                        Ok(Err((why, body))) => {
                             self.nodes.has_answered(node);
                             self.learn(why.to_ask_next());
+                            self.pool.ends().hears(why.to_ask_next(), &body);
                             attempts.refused(Verb::Watch, why, &mut OsRng)
                         }
                         Err(Broke::NotSent) => attempts.no_link(NoLink::Ended, &mut OsRng),

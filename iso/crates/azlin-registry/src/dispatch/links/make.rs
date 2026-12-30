@@ -37,8 +37,8 @@ pub(super) fn make(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Make) -> D
 
     // the same message a second time, or an id that somebody else has drawn
     if let Some(owner) = view.share_owner(&SharedId::Link(ask.link))? {
-        if owner == cmd.account {
-            if let Some(UnderId::Link(row)) = look::under_id(view, &owner, &ask.link)? {
+        if owner.is(&cmd.account) {
+            if let Some(UnderId::Link(row)) = look::under_id(view, &cmd.account, &ask.link)? {
                 if row.asked == asked {
                     return made(&row, Again::Already);
                 }
@@ -140,6 +140,7 @@ pub(super) fn make(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Make) -> D
         made: now,
         keyed: now,
         pauses: Pauses::NONE,
+        resumed: now,
         ended: None,
         changed: Changed::first(),
         asked,
@@ -322,7 +323,7 @@ pub(super) fn is_free(
 ) -> Result<bool, Stop> {
     match view.share_owner(&SharedId::Name(slug.clone()))? {
         None => return Ok(true),
-        Some(owner) if owner != *account => return Ok(false),
+        Some(owner) if !owner.is(account) => return Ok(false),
         Some(_) => {}
     }
     let row = view.share_row(account, &ShareRowKey::Name(slug.clone()))?;

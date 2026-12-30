@@ -3,6 +3,8 @@
 //! ```text
 //! azlin://203.0.113.7:12611/<key of the server>?map=<name of the root key>    a storage: an address with a port
 //! azlin://203.0.113.7:12611/<key>?map=<root key>&account=<number>             the same, and an account there
+//! azlin://203.0.113.7:12611/<key>?map=<root key>&account=<number>&person=<invitation>   an account that is there, for a new person in it
+//! azlin://203.0.113.7:12611/<key>?map=<root key>&invite=<secret>              the same, and a secret that opens an account there
 //! azlin://meet/...   azlin://chat/...   azlin://drive/...                     one of our apps: a word
 //! azlin://join/...   azlin://tasks/...  azlin://voucher/...
 //! ```
@@ -35,8 +37,12 @@ pub const MOST: usize = 8 * 1024;
 pub enum AzlinText {
     /// A storage, by one of its servers.
     Storage(StorageAddress),
-    /// A storage and an account in it: an invitation, or the square that a phone shows to a new laptop.
+    /// A storage and an account in it: the square that a phone shows to a new laptop.
     Account(AccountAddress),
+    /// An account in a storage, and the invitation of a new person into it. She gets no account of her own with it.
+    Person(PersonAddress),
+    /// A storage and the secret that opens an account in it: the operator has invited somebody.
+    Invited(InvitedAddress),
     /// Something for one of our apps.
     App(AppText),
 }
@@ -215,6 +221,138 @@ impl fmt::Display for AccountAddress {
     }
 }
 
+/// An invitation of a person into an account that is there: `azlin://203.0.113.7:12611/<key>?map=<root>&account=<number>&person=<invitation>`.
+///
+/// Example: Anna writes to Bob "come into my account" and puts this text into the mail. Bob's program asks him before it does anything,
+/// and it opens no account for him. Whoever gets to see the text can answer in Bob's place, so Anna compares six words with Bob before
+/// she lets anybody in, and a log never has the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonAddress {
+    pub account: AccountAddress,
+    pub invitation: PersonInvitation,
+}
+
+impl fmt::Display for PersonAddress {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "{}&person=", self.account)?;
+        self.invitation
+            .bytes()
+            .iter()
+            .try_for_each(|byte| write!(out, "{byte:02x}"))
+    }
+}
+
+/// What an invitation of a person says, as `Invitation` of libs/storage-client writes it: from 50 to 98 bytes with a secret in them,
+/// written as hexadecimal digits in lower case. This program part looks only at the length.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PersonInvitation(Vec<u8>);
+
+/// The fewest and the most bytes of one.
+const PERSON_BYTES: std::ops::RangeInclusive<usize> = 50..=98;
+
+impl PersonInvitation {
+    /// `None`: no invitation has so few or so many bytes.
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Option<PersonInvitation> {
+        PERSON_BYTES
+            .contains(&bytes.len())
+            .then_some(PersonInvitation(bytes))
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    fn parse(text: &str) -> Option<PersonInvitation> {
+        // The length comes first: a long text is refused before anybody reads its digits.
+        if text.len() % 2 != 0 || !PERSON_BYTES.contains(&(text.len() / 2)) {
+            return None;
+        }
+        PersonInvitation::new(digits(text)?)
+    }
+}
+
+/// Without the secret in it.
+impl fmt::Debug for PersonInvitation {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("PersonInvitation(..)")
+    }
+}
+
+/// The bytes of hexadecimal digits in lower case, two for each byte.
+fn digits(text: &str) -> Option<Vec<u8>> {
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let pairs = text.as_bytes().chunks(2);
+    pairs
+        .map(|pair| match pair {
+            [high, low] => Some(digit(*high)? << 4 | digit(*low)?),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An invitation to open an account in a storage: `azlin://203.0.113.7:12611/<key>?map=<root>&invite=<secret>`.
+///
+/// The operator has signed a plan for whoever shows this secret first, and `azctl account invite` shows the text. Whoever else gets to see
+/// it can take the plan away from the one it is for, so a log never has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvitedAddress {
+    pub storage: StorageAddress,
+    pub secret: InvitationSecret,
+}
+
+impl fmt::Display for InvitedAddress {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "{}&invite=", self.storage)?;
+        self.secret
+            .bytes()
+            .iter()
+            .try_for_each(|byte| write!(out, "{byte:02x}"))
+    }
+}
+
+/// The secret of an invitation, as `Voucher` of libs/wire has it: 32 random bytes, written as 64 hexadecimal digits in lower case.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct InvitationSecret([u8; INVITATION_BYTES]);
+
+const INVITATION_BYTES: usize = 32;
+
+impl InvitationSecret {
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; INVITATION_BYTES]) -> InvitationSecret {
+        InvitationSecret(bytes)
+    }
+
+    #[must_use]
+    pub const fn bytes(&self) -> &[u8; INVITATION_BYTES] {
+        &self.0
+    }
+
+    fn parse(text: &str) -> Option<InvitationSecret> {
+        let is_digit = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+        if text.len() != INVITATION_BYTES * 2 || !text.bytes().all(is_digit) {
+            return None;
+        }
+        let mut bytes = [0; INVITATION_BYTES];
+        for (at, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(text.get(at * 2..at * 2 + 2)?, 16).ok()?;
+        }
+        Some(InvitationSecret(bytes))
+    }
+}
+
+/// Without the secret.
+impl fmt::Debug for InvitationSecret {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("InvitationSecret(..)")
+    }
+}
+
 /// Why a text is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NotRead {
@@ -242,8 +380,9 @@ pub enum NotRead {
     /// The name of the root key is not there, or not whole.
     #[error("the root key of the storage is not whole")]
     NoRoot,
-    /// Behind the root key stands something else than one whole number of an account. Example: `&account=12`, `&new=1`.
-    #[error("the text says something that this program does not know, or the number of the account is not whole")]
+    /// Behind the root key stands something else than one whole number of an account, with or without an invitation of a person behind it, or
+    /// one whole secret of an invitation. Example: `&account=12`, `&new=1`, `&person=<invitation>` without an account before it.
+    #[error("the text says something that this program does not know, or the number of the account or the invitation is not whole")]
     OddField,
 }
 
@@ -286,8 +425,9 @@ fn after_scheme(text: &str) -> Option<&str> {
     scheme.eq_ignore_ascii_case(SCHEME).then_some(rest)
 }
 
-/// `<key>?map=<root>`, with `&account=<number>` behind it or nothing. Each field stands there once and in this order, so a text has one
-/// spelling. A field that this program does not know can be one that has to be kept to, so it does not go on without it.
+/// `<key>?map=<root>`, and behind it nothing, `&account=<number>`, `&account=<number>&person=<invitation>`, or `&invite=<secret>`. Each field stands there
+/// once and in this order, so a text has one spelling. A field that this program does not know can be one that has to be kept to, so it does not go on
+/// without it.
 fn storage(server: SocketAddr, rest: &str) -> Result<AzlinText, NotRead> {
     let (key, fields) = rest.split_once('?').unwrap_or((rest, ""));
     let key = LinkId::parse(key).map_err(|_| NotRead::NoKey)?;
@@ -298,12 +438,31 @@ fn storage(server: SocketAddr, rest: &str) -> Result<AzlinText, NotRead> {
     let Some(field) = fields.next() else {
         return Ok(AzlinText::Storage(storage));
     };
+    let behind = fields.next();
+    if fields.next().is_some() {
+        return Err(NotRead::OddField);
+    }
     let account = field
         .strip_prefix("account=")
-        .and_then(AccountNumber::parse);
-    match (account, fields.next()) {
-        (Some(account), None) => Ok(AzlinText::Account(AccountAddress { storage, account })),
-        (None | Some(_), _) => Err(NotRead::OddField),
+        .and_then(AccountNumber::parse)
+        .map(|account| AccountAddress { storage, account });
+    let secret = field
+        .strip_prefix("invite=")
+        .and_then(InvitationSecret::parse);
+    match (account, secret, behind) {
+        (Some(account), _, None) => Ok(AzlinText::Account(account)),
+        (Some(account), _, Some(person)) => {
+            let invitation = person
+                .strip_prefix("person=")
+                .and_then(PersonInvitation::parse)
+                .ok_or(NotRead::OddField)?;
+            Ok(AzlinText::Person(PersonAddress {
+                account,
+                invitation,
+            }))
+        }
+        (None, Some(secret), None) => Ok(AzlinText::Invited(InvitedAddress { storage, secret })),
+        (None, Some(_), Some(_)) | (None, None, _) => Err(NotRead::OddField),
     }
 }
 

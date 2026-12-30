@@ -9,12 +9,9 @@ use azlin_regbase::{
     MetaGroupId, Place, SignerPublic,
 };
 use azlin_registry::check::{About, Asker, Known, Reach, Whether, Who};
-use azlin_registry::devices::{
-    apply_device, DeviceCmd, DeviceOutcome, DeviceRemoveFacts, DeviceReply,
-};
 use azlin_registry::entries::{EntryKey, EntryRow, LogMark, LogOf};
-use azlin_registry::rows::{DeviceState, KeyKind, KeyState, MemberState};
-use azlin_registry::testkit::{filler_keys, first_entry, Fixture};
+use azlin_registry::rows::{DeviceState, KeyKind, KeyState, MemberState, RevokeReason};
+use azlin_registry::testkit::{devices_out, filler_keys, first_entry, Fixture};
 use azlin_registry::{ApplyCtx, Change, KeyEpochRow, PageLimit, RegistryRead, RegistryStore};
 use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_teamlog::{
@@ -71,29 +68,12 @@ pub(crate) fn filled(base: &Fixture) -> MetaDb {
     db
 }
 
-/// The device `by` takes `device` out of the account.
-pub(crate) fn take_out(
-    conn: &Connection,
-    ctx: &ApplyCtx,
-    account: AccountId,
-    device: DeviceId,
-    by: DeviceId,
-) {
-    let order = DeviceCmd::Remove(DeviceRemoveFacts {
-        account,
-        device,
-        signer: by,
-        quorum_met: false,
-        entry_seq: ChainSeq::new(9),
-        entry_hash: [0; 32],
-    });
+/// The device goes out of its account.
+pub(crate) fn take_out(conn: &Connection, ctx: &ApplyCtx, device: DeviceId) {
     let mut registry = SqlRegistry::new(conn);
-    let applied = apply_device(&registry, ctx, &order).unwrap();
+    let applied = devices_out(&registry, ctx, &[device], RevokeReason::DeviceRemoved).unwrap();
     registry.commit(&applied.changes).unwrap();
-    assert_eq!(
-        applied.reply,
-        DeviceOutcome::Done(DeviceReply::Revoked { devices: 1 })
-    );
+    assert_eq!(applied.reply, 1);
     assert!(
         !applied.events.is_empty(),
         "the devices of the person hear of it"
@@ -105,45 +85,25 @@ pub(crate) struct Opened {
     pub(crate) rows: Vec<Change>,
     pub(crate) mark: LogMark,
     pub(crate) owner: Known,
+    /// The newest entry of the team's log.
+    pub(crate) end: Place,
 }
 
 /// The first entry of the account by `owner`, and the rows that come of it. The number of an account hangs on the key of the
 /// first device and on 16 random bytes and not on the person, so two people can open the same one: here with one device.
 pub(crate) fn opened_by(owner: MemberId) -> Opened {
-    let opened = LeaderTime::from_secs(NOW);
     let device_keys = PublicKeys::from_columns(filler_keys(b"device")).unwrap();
     let random = AccountRandom::from_bytes([3; 16]);
     let account = account_number(device_keys.signer(), &random);
-    let key = EntryKey::first_of(LogOf::Team);
-    let entry = entry_bytes(&DecodedEntry {
-        account,
-        seq: key.seq,
-        prev: Hash48::ZERO,
-        at: opened,
-        epoch: RestoreEpoch::ZERO,
-        signer: Signer::Device(DEVICE),
-        op: Op::Genesis {
-            owner,
-            device: DEVICE,
-            member_keys: PublicKeys::from_columns(filler_keys(owner.as_bytes())).unwrap(),
-            device_keys,
-            random,
-            policy: TeamState::empty(account).policy().clone(),
-        },
-    })
-    .unwrap();
-    let place = Place {
-        seq: key.seq,
-        hash: entry_hash(&entry),
-        restores: RestoreEpoch::ZERO,
+    let op = Op::Genesis {
+        owner,
+        device: DEVICE,
+        member_keys: PublicKeys::from_columns(filler_keys(owner.as_bytes())).unwrap(),
+        device_keys,
+        random,
+        policy: TeamState::empty(account).policy().clone(),
     };
-    let row = EntryRow {
-        account,
-        key,
-        time: opened,
-        hash: place.hash,
-        entry: as_sent(entry),
-    };
+    let (row, place) = entry(account, ChainSeq::MIN, Hash48::ZERO, op);
     let mark = LogMark::after(None, &row, None);
     let base = Fixture::new();
     let of_account = base.account_row(account, AccountKind::Personal);
@@ -165,10 +125,46 @@ pub(crate) fn opened_by(owner: MemberId) -> Opened {
         rules,
         place,
         reach: Reach::AllOfThePerson,
-        since: opened,
+        since: LeaderTime::from_secs(NOW),
         until: LeaderTime::from_secs(NOW + TEN_MINUTES),
     };
-    Opened { rows, mark, owner }
+    Opened {
+        rows,
+        mark,
+        owner,
+        end: place,
+    }
+}
+
+/// The entry `seq` of a team's log, signed by the device, after the one with the hash `prev`.
+fn entry(account: AccountId, seq: ChainSeq, prev: Hash48, op: Op) -> (EntryRow, Place) {
+    let at = LeaderTime::from_secs(NOW);
+    let entry = entry_bytes(&DecodedEntry {
+        account,
+        seq,
+        prev,
+        at,
+        epoch: RestoreEpoch::ZERO,
+        signer: Signer::Device(DEVICE),
+        op,
+    })
+    .unwrap();
+    let place = Place {
+        seq,
+        hash: entry_hash(&entry),
+        restores: RestoreEpoch::ZERO,
+    };
+    let row = EntryRow {
+        account,
+        key: EntryKey {
+            log: LogOf::Team,
+            seq,
+        },
+        time: at,
+        hash: place.hash,
+        entry: as_sent(entry),
+    };
+    (row, place)
 }
 
 /// The entry as a message carries it. A server that reads its own rows does not check the signatures again.
@@ -184,6 +180,16 @@ fn as_sent(entry: Vec<u8>) -> Vec<u8> {
 }
 
 impl Opened {
+    /// The owner's device signs the next entry of the log. Its rows come after the others.
+    pub(crate) fn signs(&mut self, op: Op) {
+        let seq = self.end.seq.next().unwrap();
+        let (row, place) = entry(self.owner.who.account, seq, self.end.hash, op);
+        self.mark = LogMark::after(Some(&self.mark), &row, None);
+        self.end = place;
+        self.rows.push(Change::AddEntry(row));
+        self.rows.push(Change::PutLogMark(self.mark.clone()));
+    }
+
     /// The owner writes the file `key` at `at`. Whether he may is looked up when the request applies.
     pub(crate) fn writes(&self, key: &str, at: u64) -> RaftRequest {
         let whether = Whether {

@@ -19,18 +19,13 @@ members = [
     "crates/azlin-drr",
     "crates/azlin-erasure",
     "crates/azlin-entitle",
-    "crates/azlin-iap",
-    "crates/azlin-payadmin",
-    "crates/azlin-pay-router",
-    "crates/azlin-pay-service",
-    "crates/azlin-cfdeploy",
     "crates/azlin-priceview",
     "crates/azlin-idp-groups",
     "crates/azlin-node-setup",
 ]
 # The Workers are built with `worker-build` from their own directories (wasm32); they are excluded so a
 # plain `cargo build` here never needs the wasm target.
-exclude = ["azworker/token", "azworker/watcher", "fuzz"]
+exclude = ["azworker/token", "azworker/watcher", "fuzz", "crates/azlin-pay-service"]
 
 [workspace.package]
 version = "0.1.0"
@@ -49,6 +44,8 @@ azlin-registry = { path = "crates/azlin-registry" }
 azlin-metabatch = { path = "crates/azlin-metabatch" }
 azlin-metasafety = { path = "crates/azlin-metasafety" }
 azlin-timeguard = { path = "crates/azlin-timeguard" }
+azlin-escalate-e2 = { path = "../libs/escalate-e2" }
+azlin-escalate-e34 = { path = "../libs/escalate-e34" }
 azlin-clusterkeys = { path = "crates/azlin-clusterkeys" }
 azlin-keycert = { path = "crates/azlin-keycert" }
 azlin-node-setup = { path = "crates/azlin-node-setup" }
@@ -58,11 +55,6 @@ azlin-fairshare = { path = "crates/azlin-fairshare" }
 azlin-drr = { path = "crates/azlin-drr" }
 azlin-erasure = { path = "crates/azlin-erasure" }
 azlin-entitle = { path = "crates/azlin-entitle" }
-azlin-iap = { path = "crates/azlin-iap" }
-azlin-payadmin = { path = "crates/azlin-payadmin" }
-azlin-pay-router = { path = "crates/azlin-pay-router" }
-azlin-pay-service = { path = "crates/azlin-pay-service" }
-azlin-cfdeploy = { path = "crates/azlin-cfdeploy" }
 azlin-priceview = { path = "crates/azlin-priceview" }
 azlin-idp-groups = { path = "crates/azlin-idp-groups" }
 # The shared engine crates live in azul's libs/. EVERY dependent uses azlin-keys with default-features = false (R3).
@@ -107,8 +99,9 @@ zeroize = "1"
 # What the apps and the services say to each other (serde only).
 azlin-contract = { path = "../libs/contract" }
 # The app's own client of the token server, for the tests that buy a drive with it.
-azlin-cloud-kit = { path = "../libs/cloud-kit" }
-azul-storage = { package = "azlin-storage", path = "../libs/storage" }
+# without the feature `pictures`: no server packs pictures, and its crates stay out of this lock file
+azlin-cloud-kit = { path = "../libs/cloud-kit", default-features = false }
+azul-storage = { package = "azlin-storage", path = "../libs/storage", default-features = false }
 # The prepaid credits: the ledger and what the token server and the payment sandbox share.
 azlin-credits = { path = "../libs/credits" }
 # The payment methods registry and the payment sandbox (test data only).

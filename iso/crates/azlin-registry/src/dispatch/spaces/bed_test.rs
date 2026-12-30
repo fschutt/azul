@@ -33,7 +33,8 @@ use azlin_wire::ids::Cosigner;
 use azlin_wire::refuse::LogNames;
 use azlin_wire::values::{Envelope, List, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes};
 use azlin_wire::verbs::{
-    KeyOf, SpaceChange, SpaceEntry, TeamEntry, WhyUnsound, WrapKind, WrapPlace, WrappedKey,
+    KeyOf, NewWraps, SpaceChange, SpaceEntry, TeamEntry, WhyUnsound, WrapAdded, WrapKind,
+    WrapPlace, WrappedKey,
 };
 use azul_crypto::header::{Header, Kind as HeaderKind};
 use azul_crypto::kem::kem_keygen_from_seed;
@@ -47,15 +48,16 @@ use super::lists::{list_now, NoMemory, RecentSpaces, SpaceStates};
 use super::sealed::Unsound;
 use super::sent::NotAnEntry;
 use super::waits::end_waits;
-use super::{Added, ListSays, Refused, Sent, SpacesCmd, SpacesReply};
+use super::{Added, ListSays, Message, NewKeys, Refused, Sent, SpacesCmd, SpacesReply};
 use crate::apply::{Applied, ApplyCtx};
 use crate::check::{AccountSays, Places};
+use crate::dispatch::sync::refused::HeadIs;
 use crate::dispatch::team_log::{team_now, RecentTeams};
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::{Answer, Checks, Command, Entry};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::ApplyError;
-use crate::space_rows::{Moved, SpaceFact, SpaceRowKey, SpaceRowOf};
+use crate::space_rows::{KeyFor, Moved, SpaceFact, SpaceRowKey, SpaceRowOf};
 use crate::store::{Change, MemRegistry, RegistryRead, RegistryStore};
 use crate::testkit::Fixture;
 
@@ -324,17 +326,38 @@ pub fn point(number: u64) -> LogPoint {
     }
 }
 
-/// The order that carries this entry.
-pub fn order(sent: Sent, op: &SpaceOp) -> SpacesCmd {
+/// The message that carries such an entry.
+pub const fn message(op: &SpaceOp) -> Message {
     match op {
-        SpaceOp::Create { .. } => SpacesCmd::Create(sent),
-        SpaceOp::Grant { .. } => SpacesCmd::GrantSet(sent),
-        SpaceOp::Revoke { .. } | SpaceOp::Stop { .. } => SpacesCmd::GrantRevoke(sent),
-        SpaceOp::Rekey { .. } | SpaceOp::LogEndAdd { .. } => SpacesCmd::KeyRotate(sent),
-        SpaceOp::History { .. } => SpacesCmd::HistorySet(sent),
-        SpaceOp::Keep(_) => SpacesCmd::RetentionSet(sent),
-        SpaceOp::RequestSet(_) => SpacesCmd::RequestCreate(sent),
-        SpaceOp::RequestEnd { .. } => SpacesCmd::RequestRevoke(sent),
+        SpaceOp::Create { .. } => Message::SpaceCreate,
+        SpaceOp::Grant { .. } => Message::GrantSet,
+        SpaceOp::Revoke { .. } | SpaceOp::Stop { .. } => Message::GrantRevoke,
+        SpaceOp::Rekey { .. } | SpaceOp::LogEndAdd { .. } => Message::SpaceKeyRotate,
+        SpaceOp::History { .. } => Message::SpaceHistorySet,
+        SpaceOp::Keep(_) => Message::RetentionSet,
+        SpaceOp::RequestSet(_) => Message::RequestCreate,
+        SpaceOp::RequestEnd { .. } => Message::RequestRevoke,
+    }
+}
+
+pub const MESSAGES: [Message; 8] = [
+    Message::SpaceCreate,
+    Message::SpaceKeyRotate,
+    Message::SpaceHistorySet,
+    Message::GrantSet,
+    Message::GrantRevoke,
+    Message::RetentionSet,
+    Message::RequestCreate,
+    Message::RequestRevoke,
+];
+
+/// An entry with its keys, sent with its own message.
+pub fn sent(op: &SpaceOp, entry: SpaceEntry, keys: Vec<WrappedKey>) -> Sent {
+    Sent {
+        message: message(op),
+        account: account(),
+        space: SPACE,
+        change: change(entry, keys),
     }
 }
 
@@ -348,12 +371,39 @@ pub fn change(entry: SpaceEntry, keys: Vec<WrappedKey>) -> SpaceChange {
     }
 }
 
-fn checks(spaces: &dyn SpaceStates) -> Checks<'_> {
+/// What a server hands in with every order, with these teams and lists in its memory.
+pub fn checks<'a>(teams: &'a RecentTeams, spaces: &'a dyn SpaceStates) -> Checks<'a> {
     Checks {
         signatures: &Sets,
-        teams: &TEAMS,
+        teams,
         spaces,
         ..CHECKS
+    }
+}
+
+/// The key with this number did not come for somebody whose own key has this id.
+pub fn no_key_for(to: &Grantee, recipient: KeyId, number: u32) -> KeyRefused {
+    KeyRefused::NotThere {
+        space: SPACE,
+        to: KeyFor::Somebody(*to),
+        place: WrapPlace {
+            epoch: epoch(number),
+            kind: WrapKind::SpaceKey,
+            recipient,
+        },
+    }
+}
+
+/// Key `number` did not come, sealed to the newest one.
+pub fn no_link(number: u32, newest: u32) -> KeyRefused {
+    KeyRefused::NotThere {
+        space: SPACE,
+        to: KeyFor::LaterKey,
+        place: WrapPlace {
+            epoch: epoch(number),
+            kind: WrapKind::Older,
+            recipient: id_of_key(newest),
+        },
     }
 }
 
@@ -368,15 +418,11 @@ pub fn every_refusal() -> Vec<Refused> {
         space: None,
     };
     let keys = [
-        KeyRefused::NoneFor {
-            to: person(BOB),
-            epoch: epoch(2),
-        },
-        KeyRefused::NoLink { of: epoch(1) },
+        no_key_for(&person(BOB), id_of_key(2), 2),
+        no_link(1, 2),
         KeyRefused::NotNeeded { epoch: epoch(3) },
         KeyRefused::OfSomethingElse { epoch: epoch(4) },
         KeyRefused::NoPublicKey(team_of(SALES)),
-        KeyRefused::NoAddressFor(person(CAROL)),
         KeyRefused::NotAnyMore(person(DAVE)),
         KeyRefused::Envelope(Unsound {
             epoch: epoch(5),
@@ -416,7 +462,7 @@ pub fn every_refusal() -> Vec<Refused> {
             logs: List::new(vec![LogName::from_bytes([1; 16])]).expect("one log"),
         }),
         Refused::Account(AccountSays::Closed),
-        Refused::NamesOldFiles,
+        Refused::NamesOldFiles(no_head()),
         Refused::WriterNotKnown,
     ];
     let own = own.into_iter();
@@ -425,12 +471,23 @@ pub fn every_refusal() -> Vec<Refused> {
         .collect()
 }
 
+/// What a refused key names in a space without files.
+pub const fn no_head() -> HeadIs {
+    HeadIs {
+        restores: RestoreEpoch::ZERO,
+        at: None,
+        value: Vec::new(),
+    }
+}
+
 /// A registry with the account of Alice.
 pub struct Bed {
     pub reg: MemRegistry,
     /// The lists that this server has in its memory.
     pub memory: RecentSpaces,
     pub now: u64,
+    /// The teams that this server has in its memory. One that comes back from a copy starts with an empty one.
+    pub teams: &'static RecentTeams,
     index: u64,
 }
 
@@ -441,6 +498,7 @@ impl Bed {
             reg: MemRegistry::new(),
             memory: RecentSpaces::new(10_000),
             now: TODAY,
+            teams: &TEAMS,
             index: 1,
         };
         let row = Fixture::new().account_row(account(), kind);
@@ -496,7 +554,7 @@ impl Bed {
             seq: head.map_or(ChainSeq::MIN, |head| head.seq.next().expect("a short log")),
             prev: head.map_or(Hash48::ZERO, |head| head.hash),
             at: at(self.now),
-            epoch: RestoreEpoch::ZERO,
+            epoch: head.map_or(RestoreEpoch::ZERO, |head| head.restores),
             signer: Signer::Device(device(by)),
             op,
         };
@@ -581,7 +639,7 @@ impl Bed {
     }
 
     pub fn team(&self) -> Arc<TeamState> {
-        let team = team_now(&self.reg, &TEAMS, &account(), at(self.now));
+        let team = team_now(&self.reg, self.teams, &account(), at(self.now));
         team.expect("a team log that can be read")
     }
 
@@ -622,7 +680,7 @@ impl Bed {
             space: head.map(|head| Place {
                 seq: head.seq,
                 hash: head.hash,
-                restores: RestoreEpoch::ZERO,
+                restores: self.team().tip().epoch(),
             }),
         }
     }
@@ -642,12 +700,24 @@ impl Bed {
     }
 
     pub fn entry_in(&self, space: SpaceId, by: u8, op: SpaceOp, team: Place) -> SpaceEntry {
+        self.entry_after(self.team().tip().epoch(), space, by, op, team)
+    }
+
+    /// An entry that says it was written after this restore of the storage.
+    pub fn entry_after(
+        &self,
+        epoch: RestoreEpoch,
+        space: SpaceId,
+        by: u8,
+        op: SpaceOp,
+        team: Place,
+    ) -> SpaceEntry {
         let head = self.list_of(space).and_then(|list| list.chain_head());
         let text = EntryText {
             space,
             seq: head.map_or(ChainSeq::MIN, |head| head.seq.next().expect("a short list")),
             prev: head.map_or(Hash48::ZERO, |head| head.hash),
-            epoch: RestoreEpoch::ZERO,
+            epoch,
             signer: device(by),
             team,
             op,
@@ -670,7 +740,7 @@ impl Bed {
     ) -> Result<Applied<Answer>, ApplyError> {
         let entry = Entry {
             ctx: self.ctx(),
-            checks: &checks(spaces),
+            checks: &checks(self.teams, spaces),
         };
         crate::dispatch::apply(rows, &entry, &Command::Spaces(cmd.clone()))
     }
@@ -687,7 +757,7 @@ impl Bed {
     ) -> Result<Applied<()>, ApplyError> {
         let entry = Entry {
             ctx: self.ctx(),
-            checks: &checks(spaces),
+            checks: &checks(self.teams, spaces),
         };
         end_waits(rows, &entry, &account(), &SPACE)
     }
@@ -707,20 +777,21 @@ impl Bed {
     }
 
     /// The order comes, and its rows are written.
-    pub fn gives(&mut self, cmd: &SpacesCmd) -> Result<Added, Refused> {
+    pub fn gives(&mut self, sent: &Sent) -> Result<Added, Refused> {
+        let cmd = SpacesCmd::Change(sent.clone());
         let applied = self
-            .applies(&self.reg, &self.memory, cmd)
+            .applies(&self.reg, &self.memory, &cmd)
             .expect("a registry that answers");
         self.commits(&applied.changes);
         self.now += 10;
         match applied.reply {
             Answer::Spaces(SpacesReply::Added(added)) => {
                 // This server goes on with the list that it has worked out. Another one reads it from the rows, and it is the same.
-                let space = cmd.sent().space;
+                let space = sent.space;
                 let kept = list_now(&self.reg, &self.memory, &account(), &space);
                 let kept = kept.expect("a list that can be read").expect("a space");
                 let read = self.list_of(space).expect("a space");
-                assert_eq!(kept.state_hash(), read.state_hash(), "{cmd:?}");
+                assert_eq!(kept.state_hash(), read.state_hash(), "{sent:?}");
                 Ok(added)
             }
             Answer::Spaces(SpacesReply::Refused(why)) => {
@@ -732,6 +803,27 @@ impl Bed {
         }
     }
 
+    /// Keys come without an entry. The answer says for each one what became of it.
+    pub fn brings(&mut self, by: u8, keys: Vec<WrappedKey>) -> Vec<WrapAdded> {
+        let new = NewKeys {
+            account: account(),
+            member: member(by),
+            device: device(by),
+            keys: NewWraps {
+                keys: List::new(keys).expect("a few keys"),
+            },
+        };
+        let applied = self
+            .applies(&self.reg, &self.memory, &SpacesCmd::KeysAdd(new))
+            .expect("a registry that answers");
+        self.commits(&applied.changes);
+        self.now += 10;
+        match applied.reply {
+            Answer::Spaces(SpacesReply::Keys(said)) => said.outcomes.as_slice().to_vec(),
+            other => panic!("no answer about keys: {other:?}"),
+        }
+    }
+
     /// An entry comes with its own message.
     pub fn sends(
         &mut self,
@@ -739,14 +831,7 @@ impl Bed {
         entry: SpaceEntry,
         keys: Vec<WrappedKey>,
     ) -> Result<Added, Refused> {
-        self.gives(&order(
-            Sent {
-                account: account(),
-                space: SPACE,
-                change: change(entry, keys),
-            },
-            op,
-        ))
+        self.gives(&sent(op, entry, keys))
     }
 
     pub fn tries(&mut self, by: u8, op: SpaceOp, keys: Vec<WrappedKey>) -> Result<Added, Refused> {

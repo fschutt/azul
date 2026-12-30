@@ -1,5 +1,6 @@
 //! S9D-01 to S9D-05, S9D-07, S9D-17 and S9D-18: the entitlement path.
 
+use azlin_cluster_map::map::FreeAccount;
 use azlin_contract::ReadOnlyWhy;
 use azlin_creds::SeedSigner;
 use azlin_keys::Span;
@@ -13,6 +14,7 @@ use super::support::{
     account_id, at, ctx_at, day, done, facts, holds_of, op_facts, paper_of, policy_of, row_of,
     signed, FakeDefaults, FnVerifier, Paper, World,
 };
+use crate::account::entitlement::open_free;
 use crate::account::{
     apply_entitlement, AccountOutcome, AccountRefusal, AccountWrite, DeleteFacts, Detail,
     EntitlementError, EntitlementPut, OperatorAction,
@@ -21,7 +23,7 @@ use crate::apply::ApplyCtx;
 use crate::columns::REGISTRY_COLUMNS;
 use crate::digest::{account_digest, registry_digest};
 use crate::rows::{AccountRow, AccountState, Holds, LogAction, LogLine};
-use crate::store::{Change, RegistryStore};
+use crate::store::{Change, RegistryRead, RegistryStore};
 use crate::testkit::{filler_seal_key, filler_signer, from_map, signing_key};
 
 fn small(word: &str) -> SmallText {
@@ -972,4 +974,71 @@ fn s9d_02_an_old_entitlement_is_applied() {
     old.issued_at = DayStart::of(azlin_keys::UnixTime::from_secs(86_400 * 30));
     let outcome = world.put("old", old, at(10, 0));
     assert!(matches!(outcome, AccountOutcome::Done(_)));
+}
+
+/// The registry came back from a copy, and the payments service sends again what it signed since then. Anna's account
+/// was erased meanwhile, and her paper makes no second one.
+#[test]
+fn a_paper_brings_no_erased_account_back() {
+    let anna = account_id(1);
+    let mut world = World::new();
+    world.erase(anna);
+    let gone = AccountOutcome::Refused(AccountRefusal::Erased);
+    let applied = world.put_applied("v7", facts(anna, 7), at(1, 0));
+    assert_eq!((applied.reply, applied.changes.len()), (gone.clone(), 0));
+    assert_eq!(world.reg.account(&anna).unwrap(), None);
+
+    // It is asked before the paper is read, so nobody learns from the answer whether the paper is good.
+    let forged = world.ver.refuse("forged", EntitlementError::BadSignature);
+    assert_eq!(world.put_signed(anna, forged, at(1, 0)).reply, gone);
+    assert_eq!(world.ver.calls().len(), 0);
+
+    let AccountOutcome::Done(done) = world.put("other", facts(account_id(2), 1), at(1, 0)) else {
+        panic!("the account of somebody else is not erased");
+    };
+    assert_eq!(done.write, AccountWrite::Created);
+}
+
+/// While the rows of the account still go, step by step, a payment changes none of them.
+#[test]
+fn a_paper_changes_no_account_whose_rows_still_go() {
+    let row = row_of(account_id(1), AccountKind::Team);
+    let mut world = World::with_account(&row);
+    world.erase(row.account);
+    let gone = AccountOutcome::Refused(AccountRefusal::Erased);
+    assert_eq!(world.put("v7", facts(row.account, 7), at(1, 0)), gone);
+    assert_eq!(world.account(&row.account), row);
+}
+
+/// Emil got 5 GB for nothing. Then he pays for a family plan, and the first paper of the payments service has the version 1. RED when a free
+/// account has a version of its own: the service knows nothing of it, and what he has paid for would be refused as an old paper.
+#[test]
+fn whoever_has_a_free_account_can_pay_for_a_bigger_one() {
+    let emil = account_id(7);
+    let mut world = World::new();
+    let ctx = world.ctx(at(0, 5));
+    let free = FreeAccount {
+        kind: AccountKind::Personal,
+        bytes: 5_000_000_000,
+        seats: 1,
+    };
+    let made = open_free(&world.reg, &FakeDefaults, &ctx, &emil, &free).unwrap();
+    let writable = |write| done(emil, write, AccountState::Writable, Holds::empty());
+    assert_eq!(made.reply, writable(AccountWrite::Created));
+    world.reg.commit(&made.changes).unwrap();
+    let row = world.account(&emil);
+    assert_eq!((row.kind, row.seats), (AccountKind::Personal, 1));
+    assert_eq!(row.quota, ByteCount::new(5_000_000_000));
+    assert_eq!(row.policy, policy_of(AccountKind::Personal));
+
+    let mut family = facts(emil, 1);
+    family.kind = AccountKind::Family;
+    family.seats = 5;
+    family.quota = ByteCount::gib(100);
+    let paid = world.put("family", family, at(3, 0));
+    assert_eq!(paid, writable(AccountWrite::Updated));
+    let row = world.account(&emil);
+    assert_eq!((row.kind, row.seats), (AccountKind::Family, 5));
+    assert_eq!(row.quota, ByteCount::gib(100));
+    assert_eq!(row.policy, policy_of(AccountKind::Family));
 }

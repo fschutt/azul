@@ -79,6 +79,8 @@ pub enum Fate {
     /// Only for `head_set`: it is stuck on the way, and arrives right before the next one does.
     Late,
     Refused(Refusal),
+    /// The same, with something behind it.
+    RefusedWith(Refusal, Vec<u8>),
     /// The node says these bytes and does nothing.
     Says(Vec<u8>),
 }
@@ -86,7 +88,12 @@ pub enum Fate {
 impl Fate {
     /// The node gives this answer and does nothing.
     pub fn says(answer: impl Answer) -> Fate {
-        Fate::Says(done(answer, &[]))
+        Fate::says_with(answer, &[])
+    }
+
+    /// The same, with these bytes behind the answer.
+    pub fn says_with(answer: impl Answer, body: &[u8]) -> Fate {
+        Fate::Says(done(answer, body))
     }
 }
 
@@ -142,6 +149,8 @@ pub struct State {
     pub moves: usize,
     /// The questions as they came: which node, which verb.
     pub asked: Vec<(usize, Verb)>,
+    /// The connections on which somebody has shown a credential, by what only the two ends of each know.
+    known: BTreeSet<[u8; proof::EXPORTER_BYTES]>,
     /// The bytes of all questions, `hello` included.
     pub heard: usize,
     /// What a client did before a [`Proving::Late`] node had proved itself.
@@ -326,6 +335,7 @@ impl Storage {
                 commits: Vec::new(),
                 moves: 0,
                 asked: Vec::new(),
+                known: BTreeSet::new(),
                 heard: 0,
                 early: Vec::new(),
                 made: Vec::new(),
@@ -613,6 +623,7 @@ async fn answer(
             }
             Some(Fate::Says(bytes)) => Said::This(bytes),
             Some(Fate::Refused(why)) => Said::This(refused(why, &[])),
+            Some(Fate::RefusedWith(why, body)) => Said::This(refused(why, &body)),
             Some(Fate::AnswerLost) => {
                 node.reply(&mut state, question, body, &exporter);
                 Said::Cut
@@ -827,8 +838,11 @@ impl Node {
                 let has = HasMap::Map { map: *map };
                 let (body, bytes) = if asked.has == has {
                     (MapBody::Same, &[][..])
-                } else {
+                } else if state.known.contains(exporter) {
                     (MapBody::Map, &bytes[..])
+                } else {
+                    // What stands in the list is written in the tests that need one.
+                    (MapBody::Seeds, &[][..])
                 };
                 done(MapGetAnswer { map: *map, body }, bytes)
             }
@@ -859,7 +873,7 @@ impl Node {
 
     fn hello(
         &self,
-        state: &State,
+        state: &mut State,
         hello: &Hello,
         body: &[u8],
         exporter: &[u8; proof::EXPORTER_BYTES],
@@ -877,6 +891,7 @@ impl Node {
                     &[],
                 );
             }
+            state.known.insert(*exporter);
         }
         let answer = HelloAnswer {
             features: Features::empty(),

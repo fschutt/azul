@@ -897,7 +897,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     and what still needs an object.
   - **`object_restore`** brings deleted objects back as long as they are kept (5.8). Whoever may delete may do it.
 - **0x02 space**: `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`,
-  `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add`.
+  `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add`,
+  `space_list`.
   - `head_get` names beside the head the newest restore whose signed record has a row for this space, 0 when there is
     none, also for a space without a head. The number counts for the space: one that was made after a restore stands in
     no record, so it says 0. The device believes a higher number only with the record, which it reads with `object_get`.
@@ -911,7 +912,14 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     an app may be allowed to change the key of a space, and nothing else about it.
   - `keys_add` leaves wraps of keys that are there already, without an entry. Example: a group gets a new key while the
     key of one member is due. An hour later her phone makes her new key, and then any member of the group leaves her a
-    wrap. A wrap that is there is never replaced. Who has none yet says `space_key_get`.
+    wrap. A wrap that is there is never replaced. Who has none yet says `space_key_get`. Older keys of a person or a
+    space can be sealed to the newest one again, by an own device or a manager. A bad wrap of an old key therefore costs
+    nobody the past.
+  - `space_list` names the spaces in which somebody has a role now, also those of other accounts. Example: Anna loses her
+    only laptop and comes back with the printed code. She has her account and her key again, and learns here which
+    spaces are hers. It is the word of a server: the device reads the list of the members of each space and goes by that.
+    A server that cannot read its rows says `retry_after` and never gives an empty list, because a program would take
+    that for "she has no files".
 - **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`,
   `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
 - **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `member_get`.
@@ -1373,7 +1381,8 @@ servers × 12 disks is about 15 KB and always travels whole.
 - The map key (suite 3: Ed25519[^ed25519] and ML-DSA-87, and both signatures must hold; in AzCtl's Keychain[^keychain]) signs the
   text of the map, byte for byte as it travels, under the domain `azlin-map-v1`[^domain-string]. The root key vouches for each map-key
   generation itself, so a stolen map key cannot name its successor. The payments key never signs maps, so a stolen payments key cannot
-  add a server.
+  add a server. When it is ended, nothing that it signed from that second on counts, and neither does the number of such a
+  paper: the next good entitlement is taken whatever its number. Until it comes, an account keeps what it has.
 - **Nobody signs a change that he has not read.** Before the operator signs, `azctl map plan` and the map editor of AzCtl show the same
   list with a line for each value that is another one than in the published map; of a new key it has the name, of a new server the keys
   and the addresses. Only the epoch, `prev` and the time of the map, which change every time, are left out.
@@ -3448,7 +3457,9 @@ also on a connection that was open before.
 - **Whoever copies the key file of a computer is that computer until it is taken out.** Only a key in a security chip
   prevents that. A copy is noticed, though: a device names the credential that it got last, and the row keeps the newest
   one and the one before it. When a device names one that is older, or one whose answer had been held for lost, two
-  computers have its key. That is a line for the person and no lock.
+  computers have its key. That is a line for the person and no lock. A credential whose answer counts as lost opens
+  nothing any more, so a copy has to ask again. Each question also says which attempt it is, and the device signs both
+  numbers. So a question that arrives late, or that somebody sends a second time, changes nothing.
 - With each new credential a device hears about the person's other devices: the day on which each signed in last, and
   the day of such a line. **App principals[^principal]** sign
 with a scoped key pair that ends on a day. Many instances of an app, such as Worker isolates[^worker-isolate], can use it
@@ -4137,7 +4148,9 @@ The link options, by group; each option names its values and its strength (full 
 - **The URL** is `https://drive.azlin.io/l/<link id or slug>#<share key>`. The link id has ~60 random bits. The key is
   in the URL fragment[^url-fragment], which never reaches a server. **AZS2** is AZS1 plus the chunk tables with chunk
   keys, so the share key opens exactly the shared files. Every link carries its own key, separate from any account key,
-  and Azlin never holds it.
+  and Azlin never holds it. For copying a link again on another device, `reg_link` keeps this key sealed with the key of
+  the space, and gives it only to those who may change the link. When a manager is taken out, the app asks whether the
+  links get new addresses.
   - **A link from another cluster** (self-hosted, a region) also carries a cluster hint in the fragment after the key:
     the cluster's anchor hash and one connection string (2.3), so the recipient's app finds the cluster. Such links
     open in the apps or in that cluster's own browser front end (8.7). The bridge of `drive.azlin.io` serves only
@@ -4246,10 +4259,45 @@ of band (through another channel; exists: `azlin-contact:`).
   2. **He is still there**: his row and its path to the root in the signed head of that team log (5.9). "Not there" is
      proven by the two neighbours in the order. A row that is not shown is "not known".
 
-  The other side learns keys and numbers of the people who write in the space, and no names and no list. That he was let
-  in by the right people is proven. That he is still there today is the word of the metadata group, at most 10 minutes
-  old. The grant also names how far the guest's own team log had come, and a new key names that place for each account
-  of a guest.
+  The other side learns keys and numbers of the people who write in the space, and no names and no list. An invitation
+  also names the groups in it, by their numbers. That he was let in by the right people is proven. That he is still
+  there today is the word of the metadata group, at most 10 minutes old. The grant also names how far the guest's own
+  team log had come, and a new key names that place for each account of a guest.
+- **What a row says** (libs/teamlog, `rows`; checked by libs/guest-proof). The rows stand in the order of a hash over
+  their kind and number. The two neighbours of a missing row come closed, as two hashes each, so whoever asks for a
+  stranger does not learn the numbers of two other people.
+  - A row names the place of the team log from which somebody has his role, and the place from which he is out. So what
+    Bob wrote until he left still counts on a phone that Carol buys a year later.
+  - That somebody belongs to his account now is known only under the newest signed head that the device has seen. Under
+    an older head a row only proves that he was out.
+  - The rows of the people who let him in come along, so an administrator who has left brings nobody in with his old
+    key.
+  - Rows show that somebody is in a group. That he is in no further group they cannot show, so where it matters the
+    answer stays "not known", and the entry waits. Example: Anna writes in her own name, and the group "leads" manages
+    the conversation. What she writes counts at once. When she makes somebody an administrator of the conversation, a
+    guest's device first asks whether she was in "leads".
+- **About whom one may ask.** A member may ask about everybody in his own account. Over a space one may ask about the
+  people whose signature can stand in it: who has a right there or had one, himself or through a group, and those who
+  are or were owner or administrator of the space's account. About a group one may ask only when it has or had a right
+  in the space. For everybody else the answer is the same as for a number that nobody has.
+- **When a guest is out.** Each question of a guest is decided by both logs as they stand at that moment: the member list
+  of the space, and the team log of his own account. So a guest who was taken out of either is refused at his next
+  question, also on a connection that has been open since the morning. When he comes back with his old key, or with a
+  grant that names an old place of his account's log, his account's newest entry decides, and he stays out.
+- **What the word of the metadata group covers.** The entries prove who let somebody in and which role he was given. The
+  signed head says what holds now: who is still there, who is in which group, and until when a device waits. Every
+  member computes the same root from the entries, so a wrong one is found inside the account (5.9). How many signatures
+  an order needed is checked by the metadata group and by the members, who know the policy of that time; an outsider
+  sees that an entry was signed by somebody whose role allows it.
+  - A device never takes a head with a lower place than one that something signed has named: an entry of the space, the
+    grant, the table of a new key.
+  - A head gets a time that is not before the newest entry under it, also when the clock of the server that signs it is
+    a little behind.
+  - A head signed by a key that the device does not know is no lie. It asks for the newest signed map first (2.11),
+    and takes nothing until the key stands there.
+- **Limits of `member_get`.** An answer holds the way back over about nine administrators who let in one another in a
+  row. A longer one gets no answer and is never shortened. The two accounts have to be kept by the same metadata
+  group; a grant for an account of another group is refused as "not known".
 - **What stays open for guests**: a guest writes with the devices of his own account, and only that account's team log
   says which devices it has. When the guest's account removes a device, entries that this device signs under an older
   place of that team log still count in the space. That ends when another entry of the same account names a newer place,
@@ -4379,9 +4427,11 @@ and a duplicate is recognized by its index.
     many they are. The node runs the hash over the records in the pack before it hides the old ones.
   - **The same text twice counts once**, at its first place. Two messages with the same words differ, because each names
     what stood before it.
-  - **The numbers have no gap.** Only after a restore of the whole storage does a log go on with the number of its last
-    record in the copy plus 2^32, and the signed record of the restore says that there was one. Every other gap is an
-    alarm.
+  - **The number of a record** is the number of the newest restore of the whole storage times 2^32, plus the place in the
+    log. The places have no gap, also over a restore. Example: the log has 100 records in the copy, and the restore of
+    Friday is F, so the next record is F·2^32 + 101. The same copy brought back on Saturday goes on with S·2^32 + 101, so
+    two records never have one number. A reader asks for the signed record of the restore that a number names. It says
+    how far he goes back and what was lost. Every other gap is an alarm.
   - **An order is never refused for lack of room** (5.8), and neither is tidying up. The limit counts messages.
   - **What stays open**: a server can hold back the newest message, because nobody has named it yet. So a message shows
     "arrived" only when a signed record of another device stands on it.
@@ -4587,12 +4637,15 @@ under the data-processing agreement (5.15).
 3. Then the metadata group purges it: retention ends early for this account, except legal holds[^legal-hold] and
    compliance locks, which a legal obligation keeps (Art. 17(3)(b), (e)); those spaces are purged when the hold or lock
    ends.
-4. The registry rows go. The team log is append-only and hash-chained[^hash-chain], so its entries stay, but their
+4. The registry rows go, and the ids of the spaces, links and requests name no account any more. The team log is
+   append-only and hash-chained[^hash-chain], so its entries stay, but their
    `sealed` fields (names, emails) become unreadable everywhere, on devices and in the off-site copy: they are encrypted
    under the account's seal key (`reg_wrap` kind `seal`), and deleting that key shreds them[^crypto-shredding].
 5. Backups: Raft[^raft] snapshots[^snapshot] and the off-site copy age out within 30 days (est.). A deletion journal,
-   kept in the metadata group and in every snapshot, is replayed after any restore, so a restore never brings an erased
-   account back.
+   kept in the metadata group and in every snapshot, is replayed after any restore, before a server answers anybody. An
+   erased account that the copy still has is closed at once. When its signed deletion is younger than the copy, the
+   operator says it again with a signed order, which counts only for an account in the journal. So a restore never brings
+   an erased account back.
 6. `biz` keeps payment and invoice records for the statutory retention (8-10 years, AO §147 and HGB §257[^ao-hgb];
    check); they cannot be linked to the account.
 

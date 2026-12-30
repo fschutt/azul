@@ -29,6 +29,7 @@ use std::time::Duration;
 use azlin_keys::OsEntropy;
 use azlin_orders::Zeroizing;
 use azlin_proto::keys::Seed;
+use azlin_proto::placement::map::{ClusterMap, DiskState};
 use azlin_proto::placement::mark::MapMark;
 use azlin_proto::placement::{pg_of, DiskId, Placer, ServerId, DATA_SHARDS, SHARDS};
 use azlin_proto::raft::ObjectMeta;
@@ -36,8 +37,10 @@ use azlin_proto::shard::ShardKey;
 use azlin_regbase::{DocumentKey, KeyFault, LeaderTime};
 use azlin_wire::head::Header;
 use azlin_wire::ids::NodeId;
-use azlin_wire::values::{List, PublicKey, ShardPlace, Signatures};
-use azlin_wire::verbs::{MayLose, PackReceipt, Pieces, ReceiptText, PACK_RECEIPT_V1};
+use azlin_wire::values::{
+    List, PublicKey, Setting, ShardCount, ShardPlace, Signatures, WhyNotKnown,
+};
+use azlin_wire::verbs::{MayLose, ObjectHealth, PackReceipt, Pieces, ReceiptText, PACK_RECEIPT_V1};
 use serde::{Deserialize, Serialize};
 
 use super::cluster::net::Named;
@@ -100,6 +103,36 @@ impl Positions {
     }
 }
 
+/// Whether a server signs for what it finds. A receipt costs it a signature, and whoever only wants to know whether a file is
+/// whole needs none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Signs {
+    Yes,
+    No,
+}
+
+/// Whether the disks of a server have said what they have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Disks {
+    AllSaid,
+    /// The server has given one up, so what lay there counts as gone. The disk can still come back, for example with
+    /// another cable.
+    SomeFailed,
+    /// One gave no answer. What lies there is not known.
+    SomeSilent,
+}
+
+impl Disks {
+    /// The one of the two that says less.
+    const fn and(self, other: Disks) -> Disks {
+        match (self, other) {
+            (Disks::SomeSilent, _) | (_, Disks::SomeSilent) => Disks::SomeSilent,
+            (Disks::SomeFailed, _) | (_, Disks::SomeFailed) => Disks::SomeFailed,
+            (Disks::AllSaid, Disks::AllSaid) => Disks::AllSaid,
+        }
+    }
+}
+
 /// What one server has of one stripe.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stripe {
@@ -116,6 +149,7 @@ pub struct HoldsAsk {
     pub key: String,
     /// The number of the entry that made the object. No other object ever has it.
     pub version: u64,
+    pub signs: Signs,
 }
 
 /// The answer.
@@ -125,7 +159,8 @@ pub struct Holds {
     pub map: MapMark,
     /// One for each stripe, in the order of the object.
     pub stripes: Vec<Stripe>,
-    /// Its [`PackReceipt`], as that is written. `None`: there is no part that it has of all stripes.
+    pub disks: Disks,
+    /// Its [`PackReceipt`], as that is written. `None`: there is no part that it has of all stripes, or nobody wants one.
     pub receipt: Option<Vec<u8>>,
 }
 
@@ -192,6 +227,87 @@ fn weigh(stripes: usize, here: &MapMark, servers: &[Holds]) -> Pieces {
         Pieces::Home { may_lose }
     } else {
         Pieces::NotHome { may_lose }
+    }
+}
+
+/// Whether an object can be read, and how many of its pieces are missing. `answers` has one for each server of the map, and
+/// `None` for one that said nothing.
+///
+/// Only pieces that somebody has looked for count as missing. A server that starts again keeps its pieces meanwhile, so
+/// without its answer nobody says that a file is lost. A server with a newer map than `here` can have given its pieces to
+/// one that this map does not name yet, and nobody has asked that one. So a piece is missing only when all go by one map.
+fn health_of(stripes: usize, here: &MapMark, answers: &[Option<Holds>]) -> ObjectHealth {
+    // one that knows another number of stripes speaks of something else
+    let whole = answers.iter().flatten();
+    let whole: Vec<Holds> = whole
+        .filter(|holds| holds.stripes.len() == stripes)
+        .cloned()
+        .collect();
+    let there = |stripe: usize| {
+        let of_it = whole.iter().filter_map(|holds| holds.stripes.get(stripe));
+        of_it.fold(Positions::NONE, |all, one| all.or(one.there))
+    };
+    // the stripe with the fewest pieces decides: without it the object cannot be read
+    let Some(fewest) = (0..stripes).map(|stripe| there(stripe).count()).min() else {
+        let why = WhyNotKnown::Unreadable;
+        return ObjectHealth::NotKnown { why };
+    };
+    let read = Setting::Unset;
+    let missing = SHARDS.saturating_sub(fewest);
+    if missing == 0 {
+        let pieces = weigh(stripes, here, &whole);
+        return ObjectHealth::Whole { read, pieces };
+    }
+    let disks = whole
+        .iter()
+        .fold(Disks::AllSaid, |all, one| all.and(one.disks));
+    let one_map = whole.iter().all(|holds| holds.map == *here);
+    if whole.len() < answers.len() || !one_map || disks == Disks::SomeSilent {
+        let why = WhyNotKnown::NoAnswer;
+        return ObjectHealth::NotKnown { why };
+    }
+    let count = |number: usize| ShardCount::new(number as u64);
+    let spare = fewest.checked_sub(DATA_SHARDS);
+    match (count(missing), spare.and_then(count), disks) {
+        (Some(missing), Some(spare), _) => ObjectHealth::Short {
+            missing,
+            spare,
+            read,
+        },
+        // too few are left, and a disk that was given up may still have them
+        (_, None, Disks::SomeFailed | Disks::SomeSilent) => ObjectHealth::NotKnown {
+            why: WhyNotKnown::Failed,
+        },
+        (_, None, Disks::AllSaid) => ObjectHealth::Lost,
+        // a count of up to six pieces is always one
+        (None, Some(_), _) => ObjectHealth::NotKnown {
+            why: WhyNotKnown::Unreadable,
+        },
+    }
+}
+
+/// What two looks say together. The second one began when the first had ended.
+///
+/// A piece can move while the servers look: its new server looks before the copy is there, and the old one after it
+/// was deleted. Then nobody has it, and it is safe. The second look finds it, unless another piece moves just then.
+/// So a file is lost only when both looks together do not have enough of it.
+fn health_after(first: &Look, second: &Look) -> ObjectHealth {
+    let said = second.health();
+    match said {
+        ObjectHealth::Lost => {}
+        ObjectHealth::Whole { .. } | ObjectHealth::Short { .. } | ObjectHealth::NotKnown { .. } => {
+            return said
+        }
+    }
+    let both = first.answers.iter().chain(&second.answers);
+    let both: Vec<Option<Holds>> = both.cloned().collect();
+    match health_of(second.stripes, &second.here, &both) {
+        ObjectHealth::Lost => ObjectHealth::Lost,
+        ObjectHealth::Whole { .. } | ObjectHealth::Short { .. } | ObjectHealth::NotKnown { .. } => {
+            ObjectHealth::NotKnown {
+                why: WhyNotKnown::NoAnswer,
+            }
+        }
     }
 }
 
@@ -268,6 +384,9 @@ pub async fn holds_here(node: &Node, ask: &HoldsAsk) -> Result<Holds, NodeError>
     let placer = Placer::new(&current.map);
     let mut stripes = Vec::with_capacity(object.chunks.len());
     let mut of_all = Positions::ALL;
+    let mut said = me.map_or(Disks::SomeSilent, |me| {
+        disks_here(&current.map, me, &disks.store)
+    });
     for chunk in &object.chunks {
         let pg = pg_of(&chunk.id);
         let placement = placer.place(pg);
@@ -282,11 +401,27 @@ pub async fn holds_here(node: &Node, ask: &HoldsAsk) -> Result<Holds, NodeError>
                 pos: u8::try_from(place).unwrap_or(u8::MAX),
             };
             let is_home = homes.get(place).copied().flatten() == me;
-            if is_home && has(&disks.store, Some(home), &key).await {
-                stripe.there = stripe.there.with(place);
-                stripe.at_home = stripe.at_home.with(place);
-            } else if has(&disks.store, None, &key).await {
-                stripe.there = stripe.there.with(place);
+            let at_home = if is_home {
+                has(&disks.store, Some(home), &key).await
+            } else {
+                Found::No
+            };
+            let anywhere = match at_home {
+                Found::Yes => Found::Yes,
+                Found::No | Found::NotSaid => has(&disks.store, None, &key).await,
+            };
+            match (at_home, anywhere) {
+                (Found::Yes, _) => {
+                    stripe.there = stripe.there.with(place);
+                    stripe.at_home = stripe.at_home.with(place);
+                }
+                (Found::No | Found::NotSaid, Found::Yes) => {
+                    stripe.there = stripe.there.with(place);
+                }
+                (Found::No, Found::No) => {}
+                (Found::NotSaid, Found::No | Found::NotSaid) | (Found::No, Found::NotSaid) => {
+                    said = Disks::SomeSilent;
+                }
             }
         }
         of_all = of_all.and(parts(stripe.there, &homes));
@@ -298,16 +433,20 @@ pub async fn holds_here(node: &Node, ask: &HoldsAsk) -> Result<Holds, NodeError>
         of_all
     };
     let map = current.signed.mark;
-    let receipt = match receipt(node, ask, &object, map, of_all).await {
-        Ok(receipt) => receipt,
-        Err(why) => {
-            log::error!(target: "azlin::native", "this server has pieces of an object and cannot sign for them: {why}");
-            None
-        }
+    let receipt = match ask.signs {
+        Signs::No => None,
+        Signs::Yes => match receipt(node, ask, &object, map, of_all).await {
+            Ok(receipt) => receipt,
+            Err(why) => {
+                log::error!(target: "azlin::native", "this server has pieces of an object and cannot sign for them: {why}");
+                None
+            }
+        },
     };
     Ok(Holds {
         map,
         stripes,
+        disks: said,
         receipt,
     })
 }
@@ -336,13 +475,42 @@ async fn row_here(node: &Node, ask: &HoldsAsk) -> Result<Option<ObjectMeta>, Nod
     Ok(row.filter(|row| row.version == ask.version))
 }
 
-/// Whether a disk has a piece. A disk that does not say so has not said that it has it.
-async fn has(disks: &ShardStore, disk: Option<DiskId>, key: &ShardKey) -> bool {
+/// How the disks of this server are, before it looks for a piece. A disk that is being opened or copied is closed meanwhile, and
+/// what lies on it is not gone.
+fn disks_here(map: &ClusterMap, me: ServerId, disks: &ShardStore) -> Disks {
+    let with_pieces = map.disks_of(me).filter(|disk| match disk.state {
+        DiskState::In | DiskState::Draining => true,
+        DiskState::New | DiskState::BurnIn | DiskState::Out => false,
+    });
+    let said = with_pieces.map(|disk| {
+        if disks.is_failed(disk.id) {
+            Disks::SomeFailed
+        } else if disks.has_disk(disk.id) {
+            Disks::AllSaid
+        } else {
+            Disks::SomeSilent
+        }
+    });
+    said.fold(Disks::AllSaid, Disks::and)
+}
+
+/// What came of the look for a piece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Found {
+    Yes,
+    No,
+    /// A disk did not say.
+    NotSaid,
+}
+
+/// Whether a disk has a piece, or any disk when none is named.
+async fn has(disks: &ShardStore, disk: Option<DiskId>, key: &ShardKey) -> Found {
     match disks.has(disk, key).await {
-        Ok(found) => found.is_some(),
+        Ok(Some(_)) => Found::Yes,
+        Ok(None) => Found::No,
         Err(why) => {
             log::warn!(target: "azlin::native", "a disk of this server does not say whether it has a piece: {why}");
-            false
+            Found::NotSaid
         }
     }
 }
@@ -385,12 +553,18 @@ async fn receipt(
 
 // ---- all servers ----
 
-/// Asks all servers of the map what they have of an object.
-///
-/// # Errors
-/// The metadata group does not answer, or it has no such object now. A server that does not answer is no error: nothing
-/// of it counts.
-pub async fn ask(node: &Node, wanted: &Wanted) -> Result<Stored, NodeError> {
+/// What all servers of the map say about one object.
+struct AllSaid {
+    /// The map by which this server asked.
+    here: MapMark,
+    /// How many stripes the object has.
+    stripes: usize,
+    /// One for each server of the map. `None`: it said nothing.
+    answers: Vec<Option<(NodeId, Holds)>>,
+}
+
+/// Asks all servers of the map which pieces of an object they have.
+async fn ask_all(node: &Node, wanted: &Wanted, signs: Signs) -> Result<AllSaid, NodeError> {
     let current = node.control.map().and_then(|map| map.current());
     let current = current.ok_or_else(|| later("this server has no map"))?;
     let (bucket, key) = (wanted.place.bucket().as_str(), wanted.place.key());
@@ -401,19 +575,82 @@ pub async fn ask(node: &Node, wanted: &Wanted) -> Result<Stored, NodeError> {
         bucket: bucket.to_string(),
         key: key.to_string(),
         version: row.version,
+        signs,
     };
     let servers = current.map.members().map(|server| u64::from(server.id));
     let answers = servers.map(|server| one(node, server, &question));
-    let answers = futures::future::join_all(answers).await;
+    Ok(AllSaid {
+        here: current.signed.mark,
+        stripes: row.chunks.len(),
+        answers: futures::future::join_all(answers).await,
+    })
+}
+
+/// Asks all servers of the map what they have of an object, and for their receipts.
+///
+/// # Errors
+/// The metadata group does not answer, or it has no such object now. A server that does not answer is no error: nothing
+/// of it counts.
+pub async fn ask(node: &Node, wanted: &Wanted) -> Result<Stored, NodeError> {
+    let AllSaid {
+        here,
+        stripes,
+        answers,
+    } = ask_all(node, wanted, Signs::Yes).await?;
     let answers: Vec<(NodeId, Holds)> = answers.into_iter().flatten().collect();
-    let here = current.signed.mark;
     let receipts = answers.iter().filter(|(_, holds)| holds.map == here);
     let receipts = receipts.filter_map(|(server, holds)| receipt_of(server, holds));
     let receipts = receipts.collect();
     let holds: Vec<Holds> = answers.into_iter().map(|(_, holds)| holds).collect();
     Ok(Stored {
-        pieces: weigh(row.chunks.len(), &here, &holds),
+        pieces: weigh(stripes, &here, &holds),
         receipts,
+    })
+}
+
+/// Asks all servers of the map whether an object is whole.
+///
+/// # Errors
+/// The metadata group does not answer, or it has no such object now.
+pub async fn health(node: &Node, wanted: &Wanted) -> Result<ObjectHealth, NodeError> {
+    let first = look_everywhere(node, wanted).await?;
+    let said = first.health();
+    match said {
+        // an app takes this word as the last one
+        ObjectHealth::Lost => {}
+        ObjectHealth::Whole { .. } | ObjectHealth::Short { .. } | ObjectHealth::NotKnown { .. } => {
+            return Ok(said)
+        }
+    }
+    let second = look_everywhere(node, wanted).await?;
+    Ok(health_after(&first, &second))
+}
+
+/// One look of all servers for the pieces of an object.
+struct Look {
+    here: MapMark,
+    stripes: usize,
+    /// One for each server of the map. `None`: it said nothing.
+    answers: Vec<Option<Holds>>,
+}
+
+impl Look {
+    fn health(&self) -> ObjectHealth {
+        health_of(self.stripes, &self.here, &self.answers)
+    }
+}
+
+async fn look_everywhere(node: &Node, wanted: &Wanted) -> Result<Look, NodeError> {
+    let AllSaid {
+        here,
+        stripes,
+        answers,
+    } = ask_all(node, wanted, Signs::No).await?;
+    let answers = answers.into_iter();
+    Ok(Look {
+        here,
+        stripes,
+        answers: answers.map(|said| said.map(|(_, holds)| holds)).collect(),
     })
 }
 

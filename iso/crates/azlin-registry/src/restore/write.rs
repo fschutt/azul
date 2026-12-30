@@ -4,9 +4,10 @@
 //!  in the copy: space 7 has head 9
 //!    head 9    -> an old head now, it stays as long as the history of the space
 //!    head 10   -> the value of head 9, "made by the operator", with the number of the restore
-//!    the space -> newest head 10, newest restore, and its logs go on 4,294,967,296 above their last record
+//!    the space -> newest head 10, newest restore
 //!    a row with the signed record and the three rows about space 7: the team log, the member list, the files
-//!  for all: the list of the restores, with this one as the newest
+//!  for account 3: a row with the signed record and the row about its team log
+//!  for all: the list of the restores, with this one as the newest. The numbers in all logs begin with its number from now on
 //! ```
 //!
 //! Which objects a space needs is left as it is: the rows about them come out of the same moment as the heads.
@@ -16,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_chain::{
     ChainId, RestoreNotice, RestoreRecord, RestoreSig, RowName, RowsError, ShownRow,
 };
+use azlin_regbase::AccountId;
 use azlin_wire::head::Header;
 use azlin_wire::restore::NotSendable;
 use azlin_wire::verbs::SignedRestore;
@@ -28,12 +30,12 @@ use crate::rows::AccountRow;
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::{Change, RegistryRead, RegistryStore};
 use crate::sync_rows::{
-    HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads, RestoreRow, SignedRow, SpaceSync,
-    SyncFact, SyncRow, CLUSTER,
+    HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads, NewestRestores, RestoreRow, SignedRow,
+    SpaceSync, SyncFact, SyncRow, CLUSTER,
 };
 
-/// How many spaces go into one step. Each one has a few rows, and their proofs are in the memory for so long.
-const SPACES_AT_ONCE: usize = 1_000;
+/// How many spaces or teams go into one step. Each one has a few rows, and their proofs are in the memory for so long.
+const AT_ONCE: usize = 1_000;
 
 /// Why the rows are not written.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -66,25 +68,46 @@ impl Plan {
         signatures: Vec<RestoreSig>,
     ) -> Result<(), NotWritten> {
         let record = self.signed(signatures);
-        for spaces in self.spaces().chunks(SPACES_AT_ONCE) {
-            let shown = self.shown(spaces)?;
+        for spaces in self.spaces().chunks(AT_ONCE) {
+            let shown = self.shown(spaces.iter().flat_map(names))?;
             let mut changes = Vec::new();
             for space in spaces {
                 changes.extend(of_a_space(&*store, &record, space, &shown)?);
             }
             store.commit(&changes)?;
         }
+        for teams in self.teams().chunks(AT_ONCE) {
+            let log = |team: &AccountId| RowName::Chain(ChainId::team_log(*team));
+            let shown = self.shown(teams.iter().map(log))?;
+            let changes = teams.iter().map(|team| {
+                let row = shown.get(&log(team)).ok_or(NO_ROW)?;
+                let row = signed(&record, vec![row.clone()])?;
+                Ok(put(*team, SyncFact::OfTeam(row)))
+            });
+            let changes = changes.collect::<Result<Vec<Change>, NotWritten>>()?;
+            store.commit(&changes)?;
+        }
         store.commit(&of_the_cluster(&record)?)?;
         Ok(())
     }
 
-    /// The rows about these spaces, each with its proof. One walk over the tree for all of them: a walk for each would take the square of the
+    /// The rows with these names, each with its proof. One walk over the tree for all of them: a walk for each would take the square of the
     /// time.
-    fn shown(&self, spaces: &[Planned]) -> Result<BTreeMap<RowName, ShownRow>, RowsError> {
-        let wanted: BTreeSet<RowName> = spaces.iter().flat_map(names).collect();
+    fn shown(
+        &self,
+        names: impl Iterator<Item = RowName>,
+    ) -> Result<BTreeMap<RowName, ShownRow>, RowsError> {
+        let wanted: BTreeSet<RowName> = names.collect();
         let shown = self.rows().show(|name| wanted.contains(name))?;
         Ok(shown.into_iter().map(|row| (row.row.name(), row)).collect())
     }
+}
+
+const NO_ROW: NotWritten =
+    NotWritten::Store(StoreError::Corrupt("a list that is not in its table"));
+
+fn put(account: AccountId, fact: SyncFact) -> Change {
+    Change::PutSyncRow(SyncRow { account, fact })
 }
 
 /// The three rows that a device of the space reads, in the order in which they stand in the tree.
@@ -108,11 +131,7 @@ fn of_a_space(
         files,
     } = *planned;
     let sync = sync_of(rows, &account, &space)?;
-    let sync = SpaceSync {
-        copies: sync.copies.saturating_add(1),
-        ..sync
-    };
-    let put = |fact| Change::PutSyncRow(SyncRow { account, fact });
+    let put = |fact| put(account, fact);
     let mut changes = Vec::new();
     let sync = match files {
         Files::LeftOut => sync,
@@ -192,19 +211,19 @@ fn space_of(rows: &impl RegistryRead, planned: &Planned) -> Result<Of, StoreErro
 
 /// The number of the newest restore, and its record without the rows of any space.
 fn of_the_cluster(record: &RestoreRecord) -> Result<[Change; 2], NotWritten> {
-    let put = |fact| {
-        Change::PutSyncRow(SyncRow {
-            account: CLUSTER,
-            fact,
-        })
-    };
-    Ok([
-        put(SyncFact::Signed(SignedRow {
-            number: record.epoch,
-            document: document(record, Vec::new())?,
-        })),
-        put(SyncFact::Restores(record.epoch)),
-    ])
+    let signed = SyncFact::Signed(signed(record, Vec::new())?);
+    let newest = SyncFact::Restores(NewestRestores {
+        any: record.epoch,
+        of_storage: record.epoch,
+    });
+    Ok([put(CLUSTER, signed), put(CLUSTER, newest)])
+}
+
+fn signed(record: &RestoreRecord, rows: Vec<ShownRow>) -> Result<SignedRow, NotWritten> {
+    Ok(SignedRow {
+        number: record.epoch,
+        document: document(record, rows)?,
+    })
 }
 
 fn document(record: &RestoreRecord, rows: Vec<ShownRow>) -> Result<Vec<u8>, NotWritten> {

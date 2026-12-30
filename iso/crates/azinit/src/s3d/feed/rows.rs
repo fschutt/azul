@@ -18,7 +18,7 @@ use azlin_regbase::{
 };
 use azlin_registry::events::{Audience, DerivedEvent, EventKind, EventSubject, LogSubject};
 use azlin_registry::sync_rows::{SyncFact, SyncPart, SyncRowKey};
-use azlin_registry::RegistryRead;
+use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::body::Body;
 use azlin_wire::ids::{HeadNumber, ObjectName, RequestId};
 use azlin_wire::values::Amount;
@@ -27,7 +27,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{Part, Parts, Scope};
 use crate::s3d::meta::db::{MetaDb, MetaError};
-use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::native::names::{where_lies, Shelf};
 
 /// `until` is the end of an address, null for everything else. `is_out` is 1 when a row says that somebody may not read in a
@@ -132,7 +131,7 @@ pub fn write(tx: &Connection, events: &[DerivedEvent]) -> Result<()> {
 ///
 /// # Errors
 /// The database did not take it.
-pub fn forget(tx: &Connection, account: &AccountId) -> Result<()> {
+pub fn forget(tx: &Connection, account: &AccountId) -> rusqlite::Result<()> {
     tx.execute(
         "delete from feed where account = ?1",
         params![account.as_bytes()],
@@ -790,16 +789,15 @@ fn drops(conn: &Connection, wanted: &Wanted, space: SpaceId) -> Result<Vec<Item>
 /// The numbers of the heads of these spaces, in their order. `None`: the space has none.
 ///
 /// # Errors
-/// The database did not answer.
+/// The registry did not answer, or is damaged.
 pub fn heads(
-    db: &MetaDb,
+    rows: &dyn RegistryRead,
     spaces: &[(AccountId, SpaceId)],
-) -> Result<Vec<(SpaceId, Option<HeadNumber>)>> {
-    let rows = SqlRegistry::new(&db.conn);
+) -> std::result::Result<Vec<(SpaceId, Option<HeadNumber>)>, StoreError> {
     let mut heads = Vec::with_capacity(spaces.len());
     for (owner, space) in spaces {
         let row = rows.sync_row(owner, &SyncRowKey::Of(*space, SyncPart::Now));
-        let head = match row.map_err(|why| rows.why(why))?.map(|row| row.fact) {
+        let head = match row?.map(|row| row.fact) {
             None => None,
             Some(SyncFact::Now(_, now)) => now.heads.map(|heads| heads.newest.number),
             Some(
@@ -815,8 +813,13 @@ pub fn heads(
                 | SyncFact::Restore(_, _)
                 | SyncFact::Ends(_, _)
                 | SyncFact::Restores(_)
-                | SyncFact::Signed(_),
-            ) => return Err(damaged("the row of a space says something else")),
+                | SyncFact::Signed(_)
+                | SyncFact::OfTeam(_),
+            ) => {
+                return Err(StoreError::Corrupt(
+                    "the row of a space says something else",
+                ))
+            }
         };
         heads.push((*space, head));
     }

@@ -117,7 +117,8 @@ impl Machine {
             least_cost: ByteSize::kib(64),
             per_key_cap: 256,
             total_cap: 1_024,
-            max_keys: 1_024,
+            // more than the customers of a course. Each of them has a place that is kept for him, also while he is away
+            max_keys: 16,
         };
         let disk = Arc::new(Disk {
             a_piece: setup.a_piece,
@@ -143,6 +144,10 @@ impl Machine {
 
     fn share(&self, bucket: &Bucket) -> Share {
         Share::Of(self.customer(bucket))
+    }
+
+    pub(super) fn fair(&self) -> &Fair {
+        &self.fair
     }
 
     pub(super) fn load(&self) -> Load {

@@ -1,32 +1,19 @@
 //! The leader of a group of two servers: who gets a copy of the keys, and what happens when the second server is away, shows a key that is not
 //! its own, or is taken out.
 
-use std::collections::BTreeMap;
-
 use azlin_proto::keys::Seed;
 use azlin_proto::placement::map::ServerState;
 use azlin_regbase::{KeyEpoch, VoterId};
-use azlin_registry::keys::{KeyCmd, SealLabel};
-use azlin_registry::rows::{KeyEpochRow, KeyKind, RevokeReason, VoterSet};
+use azlin_registry::keys::SealLabel;
+use azlin_registry::rows::{KeyEpochRow, KeyKind, VoterSet};
 use azlin_registry::Change;
 
-use super::super::bed::{at, Bed, GROUP, T0};
+use super::super::bed::{at, Bed, Says, GROUP, T0};
 use super::*;
-
-/// What each other server says when it is asked for its box key. One that is not in the list is away.
-struct Says(BTreeMap<ServerId, String>);
-
-impl Voters for Says {
-    async fn box_key(&self, server: ServerId) -> Result<String, String> {
-        self.0.get(&server).cloned().ok_or("away".to_string())
-    }
-}
 
 /// The leader asks the others, which say `says`, and does what the plan says. Gives the reasons of everything that did not go.
 async fn led(bed: &mut Bed, says: &[(ServerId, &Seed)]) -> Vec<String> {
-    let says = says.iter();
-    let says = says.map(|(id, seed)| (*id, seed.box_key().public_b64()));
-    let mut failed = the_others(&Says(says.collect()), &bed.keys).await;
+    let mut failed = the_others(&Says::of(says), &bed.keys).await;
     failed.extend(bed.lead(at(60)).await);
     failed
 }
@@ -49,14 +36,6 @@ fn opens(row: &KeyEpochRow, id: u64, seed: &Seed) -> bool {
             .open_strong(&label.to_bytes(), blob.as_bytes());
         opened.is_ok()
     })
-}
-
-fn revoke_the_first() -> KeyCmd {
-    KeyCmd::Revoke {
-        kind: KeyKind::Credential,
-        epoch: KeyEpoch::new(1),
-        reason: RevokeReason::Lockdown,
-    }
 }
 
 /// A group of two servers whose map names the first identity key.
@@ -109,7 +88,7 @@ async fn another_key_in_the_place_of_a_servers_own_gets_nothing() {
 async fn a_new_key_is_sealed_to_a_voter_that_is_away() {
     let (mut bed, second) = two_servers().await;
     led(&mut bed, &[(2, &second)]).await;
-    bed.apply(&revoke_the_first(), at(60));
+    bed.revoke(KeyEpoch::new(1), at(60));
     bed.restart();
     assert_eq!(led(&mut bed, &[]).await, ALL_WENT);
     let rows = bed.key_rows();
@@ -146,7 +125,7 @@ async fn a_server_that_was_removed_gets_no_new_copy() {
     };
     bed.commit(&[list(&[1, 2])]);
     let before = bed.key_rows();
-    bed.apply(&revoke_the_first(), at(60));
+    bed.revoke(KeyEpoch::new(1), at(60));
     let failed = led(&mut bed, &[(2, &second)]).await;
     assert_ne!(failed, ALL_WENT);
     assert_eq!(bed.key_rows().len(), before.len());

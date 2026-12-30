@@ -86,6 +86,7 @@ async fn the_database_gets_the_text_of_the_list_and_the_token_of_the_program() {
             .answer(Question::Rows {
                 call,
                 steps: steps.clone(),
+                uses: Uses::NodeToml,
             })
             .await;
         let Answer::Said { status: 200, body } = answer else {
@@ -123,6 +124,7 @@ async fn one_wrong_statement_stops_the_whole_question() {
         let question = Question::Rows {
             call: Call::Each,
             steps: vec![row_of(7), wrong],
+            uses: Uses::NodeToml,
         };
         let answer = program.answer(question).await;
         assert!(matches!(answer, Answer::Refused(_)), "{answer:?}");
@@ -139,6 +141,7 @@ async fn an_error_of_the_database_goes_on_to_the_store() {
         .answer(Question::Rows {
             call: Call::Each,
             steps: vec![row_of(7)],
+            uses: Uses::NodeToml,
         })
         .await;
     assert_eq!(
@@ -171,6 +174,7 @@ async fn in_use(db: &Db, program: &Program<Db>) -> String {
         .answer(Question::Rows {
             call: Call::Each,
             steps: vec![row_of(7)],
+            uses: Uses::NodeToml,
         })
         .await;
     db.sent()[0].0.clone()

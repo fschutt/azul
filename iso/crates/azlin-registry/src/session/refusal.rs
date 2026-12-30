@@ -46,7 +46,8 @@ pub enum RefreshRefusal {
         /// When the hold ends.
         hold_until: Option<LeaderTime>,
     },
-    /// The account is locked or archived: no credentials until its owner gets it back.
+    /// The account is locked or archived: no credentials until its owner gets it back. Or it is being erased,
+    /// and then it does not come back.
     AccountLocked,
     /// The account is banned and the ban's grace is over.
     AccountBanned {

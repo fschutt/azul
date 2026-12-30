@@ -112,6 +112,8 @@ pub(crate) trait Host {
 
 /// What the end of a format touches: the system's ([`System`]), a fake in the tests.
 pub(crate) trait Ending {
+    /// Gives the node of the disk back to root. mkfs has a user of its own, who owned it until now.
+    fn take_back(&self, disk: &str);
     /// One look at the node's devices, after mkfs ended.
     fn census(&self) -> Census;
     /// Mounts the data disks `census` found that are not mounted yet (`uid` owns the mounts): the
@@ -199,6 +201,10 @@ impl Host for System {
 }
 
 impl Ending for System {
+    fn take_back(&self, disk: &str) {
+        super::disk_program::mkfs::take_back(disk);
+    }
+
     fn census(&self) -> Census {
         Census::take()
     }
@@ -333,6 +339,7 @@ impl Formats {
     /// and init kept refusing it, until `azctl disk rescan` (X-DELTA-NODE-INIT-13). What the look
     /// found is published BEFORE a failure is answered, so s3d reads the labels with the answer.
     fn finish_on(host: &dyn Ending, r: Running, success: bool, uid: u32) -> Vec<String> {
+        host.take_back(&r.disk);
         let census = host.census();
         if !success {
             initwarn!("mkfs.xfs of /dev/{} as {} failed", r.disk, r.label);
@@ -603,6 +610,10 @@ mod tests {
     }
 
     impl Ending for Ended {
+        fn take_back(&self, disk: &str) {
+            self.events.borrow_mut().push(format!("take back {disk}"));
+        }
+
         fn census(&self) -> Census {
             self.events.borrow_mut().push("census".into());
             self.look.clone()
@@ -648,7 +659,7 @@ mod tests {
             name: name.into(),
             whole: true,
             seen: super::super::census::Seen::Read {
-                xfs: xfs.map(String::from),
+                xfs: xfs.map(super::super::census::Xfs::labelled),
                 fat: None,
                 blank: Some(blank),
             },
@@ -681,6 +692,7 @@ mod tests {
         assert_eq!(
             *failed.events.borrow(),
             [
+                "take back sdm",
                 "census",
                 "publish labels [\"azlin-data0\", \"azlin-data5\"] blank [\"sdn\"]",
                 "answer sdm azlin-data5 failed"
@@ -698,6 +710,7 @@ mod tests {
         assert_eq!(
             *ok.events.borrow(),
             [
+                "take back sdm",
                 "census",
                 "mount uid 1000 of 3 devices",
                 "answer sdm azlin-data5 ok",
@@ -713,7 +726,7 @@ mod tests {
         Formats::finish_on(&unmounted, running("sdm", "azlin-data5"), true, 1000);
         let events = unmounted.events.borrow();
         assert_eq!(
-            events.get(2).map(String::as_str),
+            events.get(3).map(String::as_str),
             Some("answer sdm azlin-data5 failed")
         );
         assert!(events.last().is_some_and(|e| e.starts_with("publish")));

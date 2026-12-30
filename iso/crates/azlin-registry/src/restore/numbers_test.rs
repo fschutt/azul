@@ -3,7 +3,7 @@ use azlin_seams::RestoreEpoch;
 use azlin_space_log::{EntryNumber, MOST_LEFT_OUT};
 use azlin_wire::ids::HeadNumber;
 
-use super::{clocks_agree, head_after, next};
+use super::{clocks_agree, head_after, next, NUMBER_MOST};
 
 fn at(secs: u64) -> LeaderTime {
     LeaderTime::from_secs(secs)
@@ -27,6 +27,8 @@ fn a_restore_has_the_number_of_its_second() {
         assert_eq!(next(now, first).expect("a number").get(), 1_900_000_001);
     }
     assert_eq!(next(friday, RestoreEpoch::new(u64::MAX)), None);
+    assert_eq!(next(friday, NUMBER_MOST), None);
+    assert_eq!(next(at(NUMBER_MOST.get() + 1), RestoreEpoch::ZERO), None);
 }
 
 #[test]

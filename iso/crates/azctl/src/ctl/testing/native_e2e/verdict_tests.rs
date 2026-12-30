@@ -291,7 +291,7 @@ fn the_names_of_all_that_was_confirmed_are_asked_for_and_no_others() {
         number,
         object: format!("log/{number}"),
     };
-    let confirmed = [pack(1, "ab"), entry(1), entry(2), Thing::Head];
+    let confirmed = [pack(1, "ab"), entry(1), entry(2)];
     assert_eq!(ledger.confirmed(), confirmed);
     assert_eq!(ledger.open(), [pack(2, "cd")]);
 }

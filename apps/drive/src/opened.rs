@@ -28,7 +28,9 @@ pub(crate) extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Up
 fn address_in(text: &str) -> Option<String> {
     let text = text.trim();
     match AzlinText::read(text) {
-        Ok(AzlinText::Storage(_) | AzlinText::Account(_)) => Some(text.to_string()),
+        Ok(AzlinText::Storage(_) | AzlinText::Account(_) | AzlinText::Person(_) | AzlinText::Invited(_)) => {
+            Some(text.to_string())
+        }
         Ok(AzlinText::App(_)) => None,
         Err(NotRead::NoKey | NotRead::NoRoot | NotRead::OddField | NotRead::BadAddress) => Some(text.to_string()),
         Err(NotRead::OtherText | NotRead::TooLong | NotRead::Broken | NotRead::Unknown | NotRead::Empty) => None,

@@ -44,7 +44,6 @@ pub(crate) mod step;
 mod bed;
 
 use azlin_regbase::{AccountId, Again, DeviceId, LeaderTime, MemberId, RecordPlace, SpaceId};
-use azlin_seams::Hash48;
 use azlin_wire::verbs as wire;
 
 pub use due::{sweep_sync, SyncSwept};
@@ -144,10 +143,9 @@ pub struct RestoreAsOf {
     /// The account that has the space.
     pub account: AccountId,
     pub ask: wire::RestoreAsOf,
-    /// The signed record. The server has checked its signatures with the keys that sign the map now.
+    /// The signed record. Every server of the group checks its signatures itself, with the keys of the map in its own registry
+    /// ([`restore::MapKeys`]).
     pub record: wire::SignedRestore,
-    /// These keys. The signature of a key that counts no longer makes room for a new one.
-    pub keys: Vec<Hash48>,
 }
 
 /// The answers.
@@ -229,7 +227,11 @@ impl Order for SyncCmd {
     fn kind(&self) -> Kind {
         match self {
             SyncCmd::HeadSet(_) => Kind::HeadSet,
-            SyncCmd::LogAppend(_) => Kind::LogAppend,
+            // Whoever may comment through a link writes a message. The word that old ones are in a pack comes from somebody who may write files.
+            SyncCmd::LogAppend(append) => match append.ask.kind {
+                wire::LogEntryKind::Message => Kind::LogAppend,
+                wire::LogEntryKind::TidyUp => Kind::LogTidy,
+            },
             SyncCmd::Order(order) => match order.way {
                 OrderWay::Delete => Kind::ObjectDelete,
                 OrderWay::Back => Kind::ObjectRestore,
@@ -304,6 +306,12 @@ impl Reply for SyncReply {
 #[cfg(test)]
 #[path = "sync/history_test.rs"]
 mod history_test;
+#[cfg(test)]
+#[path = "sync/orders_test.rs"]
+mod orders_test;
+#[cfg(test)]
+#[path = "sync/records_test.rs"]
+mod records_test;
 #[cfg(test)]
 #[path = "sync/rights_test.rs"]
 mod rights_test;

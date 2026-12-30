@@ -1,0 +1,16 @@
+# row: W1S9I-b-whoever-vouches-is-the-root
+# why: the root key is taken out of the order and not out of the registry, so whoever makes a root key signs maps
+# killers: azlin-registry:the_root_key_comes_with_the_first_map_and_stays
+diff --git a/iso/crates/azlin-registry/src/dispatch/map.rs b/iso/crates/azlin-registry/src/dispatch/map.rs
+--- a/iso/crates/azlin-registry/src/dispatch/map.rs
++++ b/iso/crates/azlin-registry/src/dispatch/map.rs
+@@ -219,7 +219,8 @@
+         return Ok(refused(MapRefused::TooManyKeys));
+     }
+     let held = view.map_keys()?;
+-    let trust = key_trust(Some(&issuer), &held, keys);
++    let claimed = keys.first().and_then(KeyRow::claimed_issuer);
++    let trust = key_trust(claimed.as_ref().or(Some(&issuer)), &held, keys);
+     if trust
+         .refused()
+         .iter()

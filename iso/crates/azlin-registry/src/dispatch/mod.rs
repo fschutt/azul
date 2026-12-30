@@ -9,7 +9,8 @@
 //! |---|---|
 //! | [`command`] | every order, every answer |
 //! | [`bytes`] | their bytes in the log, and the macros to write them |
-//! | [`kinds`] | the table of the orders: number, word, who sends it |
+//! | [`kinds`] | the table of the orders: number, word, who sends it, which right he needs |
+//! | [`by`] | whether the right of whoever asked is the one that his order needs |
 //! | [`origin`] | the services and the jobs of the cluster |
 //! | [`tick`] | the regular work |
 //! | [`map`] | the signed map of the cluster: its keys and the servers that vote |
@@ -20,17 +21,18 @@
 //! 1. In its own file it fills its two enums: the orders (`LinksCmd`) and the answers
 //!    (`LinksReply`). A refusal is one of the answers and implements [`Refusal`].
 //! 2. It implements [`Order`] and [`Reply`] for them. Neither has a default, so the compiler names
-//!    what is missing.
+//!    what is missing. A message with two rights gives two kinds ([`kinds`]).
 //! 3. It writes their bytes, with the macros of [`bytes`].
 //! 4. [`command`] and this file know the two enums already.
 //!
-//! The dispatcher asks the state of the account before it calls [`Order::apply`], by what
-//! [`Order::needs`] says.
+//! The dispatcher compares the order with the right of whoever asked ([`By`]), and it asks the state
+//! of the account before it calls [`Order::apply`], by what [`Order::needs`] says.
 
 // first, because the other files use its macros
 #[macro_use]
 pub mod bytes;
 
+pub mod by;
 pub mod command;
 pub mod enroll;
 pub mod guests;
@@ -38,6 +40,7 @@ pub mod kinds;
 pub mod links;
 pub mod map;
 pub mod origin;
+pub mod proof;
 pub mod requests;
 pub mod spaces;
 pub mod sync;
@@ -48,12 +51,14 @@ pub mod watch;
 use std::borrow::Cow;
 
 use azlin_contract::BucketOp;
+use azlin_erasure::Standing;
 use azlin_regbase::{AccountId, LeaderTime, SignerId};
 use azlin_seams::SignatureVerifier;
 use azlin_teamlog::PasskeyParty;
 
+pub use by::By;
 pub use command::{Answer, Command, Refresh};
-pub use kinds::{Kind, Sender};
+pub use kinds::{Kind, Sender, Touches};
 
 use self::spaces::SpaceStates;
 use self::team_log::TeamStates;
@@ -64,6 +69,8 @@ use crate::account::{
 };
 use crate::apply::{Applied, ApplyCtx, Code, Refusal};
 use crate::check::{rows, takes, AccountSays, NoRow, Which};
+use crate::erase;
+use crate::erase_rows::standing_of;
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::events::from_changes::from_changes;
 use crate::events::{DerivedEvent, Effect};
@@ -282,16 +289,44 @@ fn is_active(view: &impl RegistryRead, ctx: &ApplyCtx, key: &SignerId) -> Result
     }))
 }
 
-/// Applies one order: its changes, its events and its answer. Whoever calls it commits the changes.
+/// Whether the account of an order still takes it when somebody has deleted the account.
+///
+/// Example: Anna has deleted hers last year, and somebody brings the paper once more that says what she had
+/// paid for. Without this question the paper would make the account again.
+fn still_takes(view: &impl RegistryRead, command: &Command) -> Result<bool, StoreError> {
+    // A refresh asks this itself, and only behind the signature: a stranger does not hear what has become of an
+    // account. The other one is the work itself, and it can come once more when the account is gone already.
+    if matches!(command, Command::Refresh(_) | Command::Erase(_)) {
+        return Ok(true);
+    }
+    let Some(account) = command.account() else {
+        return Ok(true);
+    };
+    Ok(match standing_of(view, account)? {
+        Standing::NotErased => true,
+        // A space with a hold on it stays until somebody ends the hold.
+        Standing::Erasing => command.kind() == Kind::HoldSet,
+        // The registry was restored from a backup that is older than the deletion. The account is closed until
+        // the operator has said it again, and that order names no account here.
+        Standing::SetAside | Standing::Gone => false,
+    })
+}
+
+/// Applies one order, whoever sent it: its changes, its events and its answer. Nobody outside of this
+/// crate calls it, because who sent an order has to be asked first: [`apply_batch`] does.
 ///
 /// # Errors
 /// The store did not answer, or the registry contradicts itself. Nothing may be committed then.
-pub fn apply(
+pub(crate) fn apply(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
     command: &Command,
 ) -> Result<Applied<Answer>, ApplyError> {
     let ctx = &entry.ctx;
+    if !still_takes(view, command)? {
+        let stopped = Answer::Stopped(Stopped::NoSuchAccount);
+        return Ok(Applied::nothing(stopped));
+    }
     match command {
         Command::Refresh(Refresh { cmd, signs_with }) => {
             if !is_active(view, ctx, signs_with)? {
@@ -327,6 +362,9 @@ pub fn apply(
         Command::GroupKey(cmd) => Ok(apply_key(view, ctx, cmd)?.map(Answer::GroupKey)),
         Command::Tick(cmd) => Ok(tick::tick(view, entry, cmd)?.map(Answer::Tick)),
         Command::Map(cmd) => Ok(map::apply_map(view, ctx, cmd)?.map(Answer::Map)),
+        Command::Erase(cmd) => {
+            Ok(erase::apply(view, entry.checks.teams, ctx, cmd)?.map(Answer::Erase))
+        }
     }
 }
 
@@ -343,31 +381,30 @@ pub struct Answered {
 
 /// Applies the orders of one entry, one after the other. Each sees what the ones before it wrote,
 /// and each gets its own answer: an order that would make the registry contradict itself is
-/// refused, and the others count.
+/// refused, and the others count. The same holds for an order that needs another right than the one
+/// of `by`.
 ///
-/// `store` is inside the one transaction of the entry.
+/// `store` is inside the one transaction of the entry, and the right in `by` was looked up in it.
 ///
 /// # Errors
 /// The store failed. The caller gives the whole transaction up and applies the entry again.
 pub fn apply_batch(
     store: &mut impl RegistryStore,
     entry: &Entry<'_>,
+    by: By<'_>,
     commands: &[Command],
 ) -> Result<Vec<Answered>, StoreError> {
     let mut answers = Vec::with_capacity(commands.len());
     for command in commands {
-        let applied = match apply(&*store, entry, command) {
+        let applied = match given(&*store, entry, by, command) {
             Ok(applied) => applied,
-            Err(ApplyError::Store(why)) => return Err(why),
+            Err(ApplyError::Store(why)) => contradiction(fault_of_the_order(why)?),
             Err(ApplyError::Invariant(broken)) => contradiction(broken),
         };
-        // what follows from the rows themselves is seen before they are written, and counts when they are
-        let follows = from_changes(&*store, &applied.changes, entry.ctx.index)?;
-        let (mut applied, follows) = match store.commit(&applied.changes) {
-            Ok(()) => (applied, follows),
-            Err(why) => (contradiction(fault_of_the_order(why)?), Vec::new()),
+        let applied = match store.commit(&applied.changes) {
+            Ok(()) => applied,
+            Err(why) => contradiction(fault_of_the_order(why)?),
         };
-        applied.events.extend(follows);
         answers.push(Answered {
             answer: applied.reply,
             events: applied.events,
@@ -377,16 +414,37 @@ pub fn apply_batch(
     Ok(answers)
 }
 
+/// Applies one order of somebody, if his right is the one for it. What he may not write is known
+/// only when the order says what it wants to write, so that is asked behind it. Nothing is written by
+/// then.
+///
+/// Some events follow from the rows, whichever order writes them: a space has a new head, somebody
+/// was let in. They are made here, so no order can forget them.
+fn given(
+    view: &impl RegistryRead,
+    entry: &Entry<'_>,
+    by: By<'_>,
+    command: &Command,
+) -> Result<Applied<Answer>, ApplyError> {
+    by.may_give(command)?;
+    let mut applied = apply(view, entry, command)?;
+    by.may_write(command, &applied.changes)?;
+    let follows = from_changes(view, &applied.changes, entry.ctx.index)?;
+    applied.events.extend(follows);
+    Ok(applied)
+}
+
 fn contradiction(broken: Invariant) -> Applied<Answer> {
     Applied::nothing(Answer::Stopped(Stopped::Contradiction(broken.into())))
 }
 
-/// Whether a commit failed because of what the order wanted to write, and not because of the disk.
-/// The store has written nothing of it in both cases.
+/// Whether the store said no because of the order, and not because of the disk. It has written
+/// nothing in both cases.
 ///
 /// Example: a list has 57 entries, and an order wants to put one at place 60. It finds the same
 /// list on every server and at every try. Were that a failure of the store, the group would apply
-/// the same entry again and again, and nobody could change anything any more.
+/// the same entry again and again, and nobody could change anything any more. The same holds for a
+/// list that is longer than anybody reads.
 fn fault_of_the_order(why: StoreError) -> Result<Invariant, StoreError> {
     match why {
         StoreError::NotNext => Ok(Invariant::new("entry_not_next")),
@@ -401,4 +459,4 @@ fn fault_of_the_order(why: StoreError) -> Result<Invariant, StoreError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

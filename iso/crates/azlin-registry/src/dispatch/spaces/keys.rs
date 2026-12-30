@@ -9,9 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_seams::{DeviceId, Epoch, KeyId};
+use azlin_seams::{DeviceId, Epoch, KeyId, SpaceId};
 use azlin_spaces::{Grantee, SpaceEffects, SpaceState};
-use azlin_teamlog::{KeysNow, NewestKey, SealsTo, TeamState};
+use azlin_teamlog::{KeysNow, NewestKey, PublicKeys, SealsTo, TeamState};
 use azlin_wire::limits::ENVELOPES_MOST;
 use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
 
@@ -33,11 +33,7 @@ pub const fn seals_to(to: &Grantee) -> Option<SealsTo> {
 /// The last public key that the team log names for somebody, also when nothing may be sealed to it any more.
 pub(super) fn last_public_key(team: &TeamState, of: SealsTo) -> Option<KeyId> {
     match of {
-        SealsTo::Member(member) => {
-            let keys = team.member(&member)?.keys.as_ref()?;
-            let columns = keys.columns();
-            Some(KeyId::of_sealing(columns.suite(), columns.kem_pub()))
-        }
+        SealsTo::Member(member) => team.member(&member)?.keys.as_ref().map(id_of),
         SealsTo::Group(group) => {
             let newest = team.head()?.seq;
             let key = team.group_key_at(&group, newest).ok()??;
@@ -47,13 +43,23 @@ pub(super) fn last_public_key(team: &TeamState, of: SealsTo) -> Option<KeyId> {
     }
 }
 
+/// The id of the key to which somebody seals for a person or a device.
+pub(super) fn id_of(keys: &PublicKeys) -> KeyId {
+    let columns = keys.columns();
+    KeyId::of_sealing(columns.suite(), columns.kem_pub())
+}
+
 /// What is wrong with the keys of a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum KeyRefused {
-    #[error("no key {epoch} came for {to:?}")]
-    NoneFor { to: Grantee, epoch: Epoch },
-    #[error("key {of} did not come, wrapped to the next one")]
-    NoLink { of: Epoch },
+    /// This one is missing: a key for somebody who stays, the address of a file request for somebody who may only send files there, or the key before,
+    /// for whoever may read what is older. The device makes this one and sends the change again.
+    #[error("no key came for {to:?} at {place:?}")]
+    NotThere {
+        space: SpaceId,
+        to: KeyFor,
+        place: WrapPlace,
+    },
     /// It came twice, or this change has no place for it.
     #[error("a key {epoch} came that this change does not need")]
     NotNeeded { epoch: Epoch },
@@ -62,9 +68,6 @@ pub enum KeyRefused {
     /// His key lies in the log of another account, or nowhere.
     #[error("this account has no public key of {0:?}")]
     NoPublicKey(Grantee),
-    /// He is let in to send files to a file request, and cannot find it without this.
-    #[error("the address of his file request did not come for {0:?}")]
-    NoAddressFor(Grantee),
     /// His time in the team or in the group is over, or a new public key of his is due.
     #[error("{0:?} gets no key any more")]
     NotAnyMore(Grantee),
@@ -114,7 +117,14 @@ pub(super) fn check(
     let mut wanted: BTreeMap<WrapPlace, Vec<Needed>> = BTreeMap::new();
     let mut left_out: BTreeMap<KeyId, Grantee> = BTreeMap::new();
     for need in of_the_space.chain(addresses) {
-        let whom = seals_to(&need.to).ok_or(KeyRefused::NoPublicKey(need.to))?;
+        let whom = match need.to {
+            // Whoever has a link has the key in the link. Example: a folder has a link that is open to everybody, and Bob is taken out. The new key has to
+            // come all the same, or Bob would keep the only one there is.
+            Grantee::Capability(_) => continue,
+            Grantee::Member(_) | Grantee::Group(_) | Grantee::External { .. } => {
+                seals_to(&need.to).ok_or(KeyRefused::NoPublicKey(need.to))?
+            }
+        };
         match now.of(whom) {
             NewestKey::Good { id } => {
                 wanted.entry(need.inside.place(id)).or_default().push(need);
@@ -167,18 +177,24 @@ pub(super) fn check(
         }
     }
     if let Some(of) = links.first() {
-        return Err(KeyRefused::NoLink { of: *of });
+        // The public key for the link can be worked out only with the newest key. So its id stands here, and not that of the public key.
+        let to = list.commitment(newest).map(|key| key.key_id);
+        return Err(KeyRefused::NotThere {
+            space,
+            to: KeyFor::LaterKey,
+            place: Inside::Older(*of).place(to.unwrap_or(KeyId::from_bytes([0; KeyId::LEN]))),
+        });
     }
     let is_full = u32::try_from(keys.len()).is_ok_and(|came| came >= ENVELOPES_MOST);
-    let left = wanted.values().flatten().next().map(|need| {
-        let to = need.to;
-        match need.inside {
-            Inside::Key(epoch) | Inside::Older(epoch) => KeyRefused::NoneFor { to, epoch },
-            Inside::Address(_) => KeyRefused::NoAddressFor(to),
-        }
-    });
+    let left = wanted
+        .into_iter()
+        .find_map(|(place, needs)| Some((place, needs.first()?.to)));
     match left {
-        Some(why) if !is_full => Err(why),
+        Some((place, to)) if !is_full => Err(KeyRefused::NotThere {
+            space,
+            to: KeyFor::Somebody(to),
+            place,
+        }),
         Some(_) | None => Ok(rows),
     }
 }

@@ -1,31 +1,39 @@
 //! The regular work.
 
-use azlin_keys::UnixTime;
-use azlin_regbase::DeviceId;
+use std::cell::Cell;
 
-use super::support::{entry, TODAY};
+use azlin_keys::UnixTime;
+use azlin_regbase::{DayStart, DeviceId};
+
+use super::support::{entry, Failing, TODAY};
 use crate::dispatch::tick::{tick, TickCmd};
 use crate::dispatch::{apply, Answer, Command};
 use crate::error::{ApplyError, StoreError};
 use crate::rows::DeviceState;
-use crate::store::{PageLimit, RegistryRead};
-use crate::testkit::{settled_log, FaultyRead, Fixture};
+use crate::store::{Change, PageLimit, RegistryRead};
+use crate::testkit::{FaultyRead, Fixture};
 
 const ALL: TickCmd = TickCmd {
     limit: PageLimit::MAX,
 };
 
-/// An account with a new phone that waits for one hour.
+/// The first second after the week in which somebody could have let the phone of [`waiting`] in.
+const A_WEEK_LATER: u64 = 8 * 86_400;
+
+/// An account with a new phone that nobody has let in.
 fn waiting() -> (Fixture, DeviceId) {
     let mut fx = Fixture::personal();
-    let end = UnixTime::from_secs(TODAY + 3_600);
-    let phone = fx.pending_device(fx.account, fx.owner, end);
-    fx.reg.seed(&[settled_log(fx.account, end)]);
+    let phone = fx.add_device(fx.account, fx.owner, DeviceState::Pending);
+    let mut row = fx.reg.device(&phone).expect("the store answers");
+    let row = row.as_mut().expect("it was added");
+    row.last_seen = DayStart::of(UnixTime::from_secs(TODAY));
+    fx.reg.seed(&[Change::PutDevice(row.clone())]);
     (fx, phone)
 }
 
+/// When a phone counts that somebody has let in is tested in `team_log`: its list says it, and no clock.
 #[test]
-fn a_new_phone_counts_when_its_waiting_time_is_over() {
+fn a_phone_that_nobody_lets_in_is_forgotten_after_a_week() {
     let (mut fx, phone) = waiting();
     let state = |fx: &Fixture| {
         fx.reg
@@ -33,7 +41,10 @@ fn a_new_phone_counts_when_its_waiting_time_is_over() {
             .expect("the store answers")
             .map(|row| row.state)
     };
-    for (secs, expected) in [(3_599, DeviceState::Pending), (3_600, DeviceState::Active)] {
+    for (secs, expected) in [
+        (A_WEEK_LATER - 1, DeviceState::Pending),
+        (A_WEEK_LATER, DeviceState::Revoked),
+    ] {
         let applied =
             apply(&fx.reg, &entry(&fx, secs), &Command::Tick(ALL)).expect("the store answers");
         assert!(matches!(applied.reply, Answer::Tick(_)));
@@ -45,20 +56,21 @@ fn a_new_phone_counts_when_its_waiting_time_is_over() {
 #[test]
 fn every_part_goes_through_on_an_account_in_order() {
     let (fx, _) = waiting();
-    let done = tick(&fx.reg, &entry(&fx, 3_600), &ALL).expect("the store answers");
+    let done = tick(&fx.reg, &entry(&fx, A_WEEK_LATER), &ALL).expect("the store answers");
     let parts = done.reply;
     assert!(parts.teams.is_ok(), "{:?}", parts.teams);
-    assert!(parts.holds.is_ok(), "{:?}", parts.holds);
-    assert!(parts.families.is_ok(), "{:?}", parts.families);
+    assert!(parts.begins.is_ok(), "{:?}", parts.begins);
     assert!(parts.revocations.is_ok(), "{:?}", parts.revocations);
+    assert!(parts.invitations.is_ok(), "{:?}", parts.invitations);
     assert!(parts.accounts.is_ok(), "{:?}", parts.accounts);
     assert!(parts.keys.is_ok(), "{:?}", parts.keys);
+    assert!(parts.sync.is_ok(), "{:?}", parts.sync);
 }
 
 #[test]
 fn a_store_that_fails_in_any_read_ends_the_tick() {
     let (fx, _) = waiting();
-    let entry = entry(&fx, 3_600);
+    let entry = entry(&fx, A_WEEK_LATER);
     let counted = FaultyRead::new(&fx.reg, usize::MAX);
     let whole = tick(&counted, &entry, &ALL).expect("no read fails");
     assert!(!whole.changes.is_empty());
@@ -68,5 +80,39 @@ fn a_store_that_fails_in_any_read_ends_the_tick() {
             Err(ApplyError::Store(StoreError::Unavailable)),
             "read {nth}"
         );
+    }
+}
+
+/// A list that is longer than anybody reads is found again in the next run, on every server. It must not keep
+/// an old key of the group alive.
+#[test]
+fn a_list_that_is_too_long_stops_one_part_and_the_others_go_on() {
+    let (fx, _) = waiting();
+    let entry = entry(&fx, A_WEEK_LATER);
+    let counted = FaultyRead::new(&fx.reg, usize::MAX);
+    let whole = tick(&counted, &entry, &ALL).expect("no read fails").reply;
+    for nth in 0..counted.calls() {
+        let store = Failing {
+            reg: fx.reg.clone(),
+            why: StoreError::TooLarge("a list"),
+            commits: None,
+            reads: Cell::new(Some(nth)),
+        };
+        let done = tick(&store, &entry, &ALL).expect("the disk is whole");
+        let parts = done.reply;
+        let stopped = [
+            parts.teams.is_err(),
+            parts.begins.is_err(),
+            parts.revocations.is_err(),
+            parts.invitations.is_err(),
+            parts.accounts.is_err(),
+            parts.keys.is_err(),
+            parts.sync.is_err(),
+        ];
+        let stopped = stopped.into_iter().filter(|stopped| *stopped).count();
+        assert!(stopped <= 1, "read {nth}: {stopped} parts");
+        if parts.keys.is_ok() {
+            assert_eq!(parts.keys, whole.keys, "read {nth}");
+        }
     }
 }
