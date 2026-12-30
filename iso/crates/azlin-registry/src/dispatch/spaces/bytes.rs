@@ -163,6 +163,7 @@ variants_in_bytes! { KeyRefused {
     4 => NoPublicKey(to),
     5 => NotAnyMore(to),
     6 => Envelope(why),
+    7 => NobodyOpens { epoch },
 } }
 
 fields_in_bytes! { Unsound { epoch, why } }

@@ -796,7 +796,7 @@ fn downgrade_asked(body: &[u8]) -> Result<(String, String), AdminError> {
 /// (`azctl rollback --permission`): the node may go to this one
 /// version below its release floor. The permission is kept in its state home until the node
 /// runs that version.
-fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
+pub(super) fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
     let (version, permission) = downgrade_asked(body)?;
     let keys = super::upgrade::trusted_release_keys(&node.cfg.dev.release_pubkeys);
     if let Err(e) = azlin_proto::release::verify_downgrade(&keys, &version, &permission) {

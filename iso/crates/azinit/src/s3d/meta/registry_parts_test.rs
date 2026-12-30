@@ -9,8 +9,10 @@ use azlin_registry::entries::ENTRIES_PAGE_MOST;
 use azlin_registry::share_rows::{NameNow, ShareFact};
 use azlin_registry::space_rows::{SpaceFact, Took};
 use azlin_registry::{Change, MemRegistry, RegistryRead, RegistryStore};
-use azlin_seams::Hash48;
-use azlin_spaces::{HistoryDays, HistoryMode, LockRule, SpaceKind, SpaceRow};
+use azlin_seams::{Hash48, Stamp};
+use azlin_spaces::{
+    Actor, Authority, HistoryDays, HistoryMode, Judged, LockRule, SpaceKind, SpaceRow,
+};
 use rusqlite::Connection;
 
 use super::*;
@@ -46,9 +48,18 @@ fn begin(account: AccountId, space: SpaceId) -> Change {
 
 /// Row number `n` of a space that has begun.
 fn took(account: AccountId, space: SpaceId, n: u64) -> Change {
+    let judged = Judged {
+        by: Actor {
+            account,
+            member: MemberId::from_bytes([1; 16]),
+        },
+        authority: Authority::Creator,
+        counts_from: Stamp::from_secs(3_600),
+        wait: None,
+    };
     let took = Took {
         entry: ChainSeq::new(n),
-        team: ChainSeq::new(n + 1),
+        judged,
     };
     Change::PutSpaceRow(SpaceRowOf {
         account,

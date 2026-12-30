@@ -232,6 +232,7 @@ fn belongs(change: &Change) -> Belongs {
 const fn of_sync(key: &SyncRowKey) -> Option<SpaceId> {
     match key {
         SyncRowKey::Account
+        | SyncRowKey::Person(_)
         | SyncRowKey::Restores
         | SyncRowKey::Signed(_)
         | SyncRowKey::OfTeam(_) => None,

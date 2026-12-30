@@ -1,0 +1,449 @@
+//! What two devices read of a folder that two companies share: Anna's laptop has the log of the company with the folder, and
+//! Carol's phone has the one of her own company. Every entry is a real one, signed with real keys, and the servers show the
+//! rest with real proofs.
+
+use azlin_guest_proof::testkit::{device, member, Company, Servers};
+use azlin_known::Read;
+use azlin_regbase::Place;
+use azlin_seams::{ChainSeq, KeyId, RestoreEpoch, Span};
+use azlin_space_log::{Author, Home, Members, Position, Writer};
+use azlin_spaces::{
+    write_entry, EntryText, GrantRole, GrantTo, HistoryMode, Payer, SpaceKind, SpaceOp,
+    SPACE_CHAIN_DOMAIN,
+};
+use azlin_teamlog::{Role, TrustedKeys};
+use azlin_wire::{
+    values::{List as Row, SpaceEntryBytes},
+    verbs::{SpaceEntry, SpaceRow, TeamRow},
+};
+
+use super::*;
+use crate::signed_in::{MemberList, TeamLog, Who};
+
+const HOUR: u64 = 3600;
+const PLANS: SpaceId = SpaceId::from_bytes([0x51; 16]);
+
+// The people, each with the first device of the same number. Anna has a second one.
+const ANNA: u8 = 1;
+const BOB: u8 = 5;
+const MALLORY: u8 = 6;
+const SECOND_LAPTOP: u8 = 11;
+/// She is in the other company.
+const CAROL: u8 = 3;
+
+/// The two companies, the member list of the folder as the servers keep it, and the servers.
+struct World {
+    servers: Servers,
+    ours: Company,
+    theirs: Company,
+    rows: Vec<SpaceRow>,
+    last: Option<Hash48>,
+}
+
+impl World {
+    /// Anna makes the folder "Plans", lets in Bob, and Carol of the other company. Anna has no passkey, so that waits for a
+    /// day. The day is over.
+    fn new() -> World {
+        let mut ours = Company::new(1);
+        for n in [BOB, MALLORY] {
+            ours.lets_in(ANNA, n, Role::Member, &[]);
+        }
+        ours.gets_a_device(ANNA, SECOND_LAPTOP);
+        let mut theirs = Company::new(2);
+        theirs.lets_in(1, CAROL, Role::Member, &[]);
+        let mut world = World {
+            servers: Servers::default(),
+            ours,
+            theirs,
+            rows: Vec::new(),
+            last: None,
+        };
+        world.waits(0);
+        world.anna_orders(SpaceOp::Create {
+            kind: SpaceKind::Shared,
+            history: HistoryMode::Full,
+            first_manager: member(ANNA),
+            key_id: KeyId::from_bytes([1; 32]),
+        });
+        world.anna_orders(gives(GrantTo::Member(member(BOB)), GrantRole::Editor));
+        let carol = GrantTo::Guest {
+            account: world.theirs.account(),
+            member: member(CAROL),
+            first_entry: world.theirs.first_entry(),
+            log: world.theirs.place(),
+        };
+        world.anna_orders(gives(carol, GrantRole::Editor));
+        world.waits(25 * HOUR);
+        world
+    }
+
+    fn now(&self) -> Stamp {
+        self.ours.now().max(self.theirs.now())
+    }
+
+    /// Lets time go by. Afterwards it is the same time in both companies.
+    fn waits(&mut self, seconds: u64) {
+        let then = self.now().as_secs() + seconds;
+        for company in [&mut self.ours, &mut self.theirs] {
+            company.waits(then - company.now().as_secs());
+        }
+    }
+
+    fn company(&self, account: AccountId) -> &Company {
+        let mut both = [&self.ours, &self.theirs].into_iter();
+        both.find(|company| company.account() == account)
+            .expect("one of the two")
+    }
+
+    fn anna_orders(&mut self, op: SpaceOp) {
+        let row = self.row(&self.ours, ANNA, self.ours.place(), op);
+        self.takes(row);
+    }
+
+    /// The servers put this entry at the end of the list.
+    fn takes(&mut self, (row, hash): (SpaceRow, Hash48)) {
+        self.rows.push(row);
+        self.last = Some(hash);
+    }
+
+    /// The next entry, signed with the key that device `by` has in this company. `team` is the place of the log of Anna's
+    /// company that it names.
+    fn row(&self, company: &Company, by: u8, team: Place, op: SpaceOp) -> (SpaceRow, Hash48) {
+        let text = EntryText {
+            space: PLANS,
+            seq: ChainSeq::new(self.rows.len() as u64),
+            prev: self.last.unwrap_or(Hash48::ZERO),
+            epoch: RestoreEpoch::new(0),
+            signer: device(by),
+            team,
+            op,
+        };
+        let written = write_entry(&text).expect("a short entry");
+        let signatures = company.signs(&device(by), &SPACE_CHAIN_DOMAIN, &written);
+        let bytes = text.preimage().expect("a short entry");
+        let row = SpaceRow {
+            seq: text.seq,
+            time: self.now(),
+            entry: SpaceEntry {
+                entry: SpaceEntryBytes::new(bytes).expect("a short entry"),
+                signatures: signatures.clone(),
+                cosigners: Row::new(Vec::new()).expect("none"),
+                passkeys: Row::new(Vec::new()).expect("none"),
+            },
+        };
+        let entry = text.signed(signatures.as_bytes().to_vec(), Vec::new(), Vec::new());
+        (row, entry.expect("a short entry").hash)
+    }
+
+    fn carol(&self) -> Grantee {
+        Grantee::External {
+            account: self.theirs.account(),
+            member: member(CAROL),
+        }
+    }
+
+    /// Carol's phone, as it signs a file now. It has read the whole log of her company.
+    fn carols_phone(&self) -> Author {
+        Author {
+            home: Home::Elsewhere {
+                account: self.theirs.account(),
+                log: self.theirs.place().seq,
+            },
+            member: member(CAROL),
+            device: device(CAROL),
+            signer: self.theirs.signer(&device(CAROL)).id(),
+        }
+    }
+
+    /// The newest places of the member list and of the log of Anna's company.
+    fn place(&self) -> Position {
+        Position {
+            space_chain: self.rows.last().expect("a first entry").seq,
+            team_log: self.ours.place().seq,
+        }
+    }
+}
+
+fn gives(to: GrantTo, role: GrantRole) -> SpaceOp {
+    SpaceOp::Grant {
+        to,
+        role,
+        cap_bytes: None,
+        payer: Payer::Owner,
+    }
+}
+
+/// What a device has that reads the log of this company now.
+fn log_of(company: &Company) -> TeamLog {
+    let rows = company.log().map(|(sent, entry)| TeamRow {
+        seq: entry.seq,
+        time: entry.at,
+        entry: sent.clone(),
+    });
+    let rows: Vec<TeamRow> = rows.collect();
+    let mut log = TeamLog::new(company.account(), TrustedKeys::none());
+    log.take(&rows, company.now()).expect("a right log");
+    log
+}
+
+/// A device that reads the list, and asks the servers whenever something is missing.
+struct Reader {
+    team: TeamLog,
+    list: MemberList,
+    asked: Vec<ToAsk>,
+}
+
+impl Reader {
+    fn anna(world: &World) -> Reader {
+        let team = log_of(&world.ours);
+        Reader {
+            list: MemberList::new(PLANS, &team),
+            team,
+            asked: Vec::new(),
+        }
+    }
+
+    /// Her invitation names Anna's company and its first entry.
+    fn carol(world: &World) -> Reader {
+        let (account, first_entry) = (world.ours.account(), world.ours.first_entry());
+        Reader {
+            list: MemberList::of_another(PLANS, account, first_entry),
+            team: log_of(&world.theirs),
+            asked: Vec::new(),
+        }
+    }
+
+    /// Reads the own log and the list on to their ends.
+    fn reads(&mut self, world: &World) -> Result<(), BadList> {
+        self.team = log_of(world.company(self.team.account()));
+        for _ in 0..8 {
+            let next = self.list.next().expect("a short list").get() as usize;
+            match self.list.take(&world.rows[next..], &self.team, world.now()) {
+                Err(BadList::AskFirst { who, .. }) => self.asks(world, &who),
+                done => return done,
+            }
+        }
+        panic!("the same questions again and again");
+    }
+
+    /// Honest servers answer.
+    fn asks(&mut self, world: &World, questions: &BTreeSet<ToAsk>) {
+        for question in questions {
+            self.asked.push(*question);
+            let (state, others) = self.list.with_others();
+            let who = others
+                .about(question, state)
+                .expect("somebody to ask about");
+            let company = world.company(question.account());
+            let (head, proof) = company.answers(&world.servers, &who);
+            let now = (
+                world.servers.time(world.now()),
+                Running::since_the_start(Span::ZERO),
+            );
+            let by = world.servers.documents();
+            others
+                .take(&who, &head, &proof, now, by)
+                .expect("a right answer");
+        }
+    }
+
+    /// Asks about the end of every wait.
+    fn ends_waits(&mut self, world: &World) {
+        let first: BTreeSet<ToAsk> = self.list.ended_wait(&self.team).into_iter().collect();
+        self.asks(world, &first);
+        for _ in 0..8 {
+            match self.list.check_waits(&self.team) {
+                Err(BadList::AskFirst { who, .. }) => self.asks(world, &who),
+                done => return done.expect("a right list"),
+            }
+        }
+        panic!("the same questions again and again");
+    }
+
+    fn who(&self, world: &World) -> Who {
+        Who::new(&self.team, &self.list, Arc::default(), world.now()).expect("a right list")
+    }
+
+    /// Asks everything that is needed before somebody can say whether this author may write.
+    fn asks_about(&mut self, world: &World, who: &mut Who, author: &Author, at: &Position) {
+        for _ in 0..8 {
+            let questions = who.ask(|lists| lists.to_ask(author, at));
+            if questions.is_empty() {
+                return;
+            }
+            self.asks(world, &questions.into_iter().collect());
+            who.has_heard(&self.list);
+        }
+        panic!("the same questions again and again");
+    }
+
+    fn role(&self, world: &World, of: Grantee) -> Option<GrantRole> {
+        let who = self.who(world);
+        let grant = who.list().state().grant(&of)?;
+        grant.is_active().then_some(grant.role)
+    }
+}
+
+fn whose(company: &Company, n: u8) -> ToAsk {
+    ToAsk::Device {
+        account: company.account(),
+        device: device(n),
+    }
+}
+
+/// Carol leaves the folder. Her phone signs that, and it stands in no entry of Anna's company. Anna's laptop asks one
+/// question about it, and reads on.
+#[test]
+fn a_guest_who_leaves_is_asked_about_once() {
+    let mut world = World::new();
+    let carol = world.carol();
+    let mut anna = Reader::anna(&world);
+    anna.reads(&world).expect("a right list");
+    assert_eq!(anna.role(&world, carol), Some(GrantRole::Editor));
+    // Nobody is asked about a guest who has signed nothing yet.
+    assert_eq!(anna.asked, []);
+
+    let leaves = SpaceOp::Revoke { grantee: carol };
+    let row = world.row(&world.theirs, CAROL, world.ours.place(), leaves);
+    world.takes(row);
+    anna.reads(&world).expect("a right list");
+    assert_eq!(anna.asked, [whose(&world.theirs, CAROL)]);
+    assert_eq!(anna.role(&world, carol), None);
+}
+
+/// Somebody who has the servers wants Carol out. He signs that with a key of his own, under the number of her phone.
+#[test]
+fn nobody_else_leaves_in_the_name_of_a_guest() {
+    let mut world = World::new();
+    let carol = world.carol();
+    let mut anna = Reader::anna(&world);
+    anna.reads(&world).expect("a right list");
+
+    let his = Company::new(3);
+    let leaves = SpaceOp::Revoke { grantee: carol };
+    let row = world.row(&his, CAROL, world.ours.place(), leaves);
+    world.takes(row);
+    let why = anna.reads(&world).expect_err("a forged entry");
+    assert!(why.is_alarm(), "{why:?}");
+    assert_eq!(anna.asked, [whose(&world.theirs, CAROL)]);
+    assert_eq!(anna.role(&world, carol), Some(GrantRole::Editor));
+}
+
+/// Anna's second laptop was stolen, and she has taken it out. The thief signs an order with it and names a place of the log at
+/// which it was still there. That is an alarm at once, and no question whether the laptop belongs to a guest.
+#[test]
+fn an_own_device_that_was_taken_out_is_no_guest() {
+    let mut world = World::new();
+    let old = world.ours.place();
+    world.ours.takes_out_device(ANNA, SECOND_LAPTOP);
+    world.waits(HOUR);
+    let mut anna = Reader::anna(&world);
+    anna.reads(&world).expect("a right list");
+
+    let order = gives(GrantTo::Member(member(MALLORY)), GrantRole::Editor);
+    let row = world.row(&world.ours, SECOND_LAPTOP, old, order);
+    world.takes(row);
+    let why = anna.reads(&world).expect_err("a stolen laptop");
+    assert!(why.is_alarm(), "{why:?}");
+    assert_eq!(anna.asked, []);
+}
+
+/// Carol changes files in the folder until her company lets her go. Anna's laptop may not read the log of that company, and
+/// finds it out all the same.
+#[test]
+fn a_guest_writes_until_his_company_lets_him_go() {
+    let mut world = World::new();
+    let mut anna = Reader::anna(&world);
+    anna.reads(&world).expect("a right list");
+    let (phone, at) = (world.carols_phone(), world.place());
+    let mut who = anna.who(&world);
+    let not_asked_yet = who.writer(&phone, &at);
+    assert!(
+        matches!(not_asked_yet, Read::NotKnown(_)),
+        "{not_asked_yet:?}"
+    );
+    anna.asks_about(&world, &mut who, &phone, &at);
+    let writer = who.writer(&phone, &at);
+    assert!(matches!(writer, Read::Known(Writer::May(_))), "{writer:?}");
+
+    world.theirs.takes_out(CAROL);
+    world.waits(0);
+    anna.reads(&world).expect("a right list");
+    let phone = world.carols_phone();
+    let mut who = anna.who(&world);
+    anna.asks_about(&world, &mut who, &phone, &at);
+    let writer = who.writer(&phone, &at);
+    assert!(matches!(writer, Read::Known(Writer::MayNot)), "{writer:?}");
+}
+
+/// The first order that let in somebody of the company says with which entry its log begins, and the servers have shown the
+/// entries from there on. A second manager names another beginning by mistake. What was shown stays.
+#[test]
+fn the_beginning_of_a_company_stays_once_it_was_shown() {
+    let world = World::new();
+    let mut anna = Reader::anna(&world);
+    anna.reads(&world).expect("a right list");
+    let (phone, at) = (world.carols_phone(), world.place());
+    let mut who = anna.who(&world);
+    anna.asks_about(&world, &mut who, &phone, &at);
+
+    let (_, others) = anna.list.with_others();
+    others.begin(world.theirs.account(), Hash48::from_bytes([9; 48]));
+    who.has_heard(&anna.list);
+    let writer = who.writer(&phone, &at);
+    assert!(matches!(writer, Read::Known(Writer::May(_))), "{writer:?}");
+}
+
+/// Carol's phone reads who is in the folder. It has no log of Anna's company, so the servers show it whose laptop signed the
+/// list.
+#[test]
+fn a_guest_reads_the_list_of_the_other_company() {
+    let mut world = World::new();
+    let mut carol = Reader::carol(&world);
+    carol.reads(&world).expect("a right list");
+    assert_eq!(carol.asked, [whose(&world.ours, ANNA)]);
+    carol.ends_waits(&world);
+    let bob = Grantee::Member(member(BOB));
+    assert_eq!(carol.role(&world, bob), Some(GrantRole::Editor));
+
+    // She leaves. Her own phone stands in the log that she has.
+    let me = world.carol();
+    let leaves = SpaceOp::Revoke { grantee: me };
+    let row = world.row(&world.theirs, CAROL, world.ours.place(), leaves);
+    world.takes(row);
+    carol.reads(&world).expect("a right list");
+    assert_eq!(carol.role(&world, me), None);
+}
+
+/// A program on Anna's second laptop makes Mallory a manager. Without a passkey that waits for a day. When Anna takes the
+/// laptop out in the evening, it never counts, and Carol's phone finds that out although nobody writes a word into the list.
+#[test]
+fn a_guest_asks_what_became_of_an_order_that_waited() {
+    for (is_taken_out, role) in [(false, Some(GrantRole::Manager)), (true, None)] {
+        let mut world = World::new();
+        let order = gives(GrantTo::Member(member(MALLORY)), GrantRole::Manager);
+        let row = world.row(&world.ours, SECOND_LAPTOP, world.ours.place(), order);
+        world.takes(row);
+        let mut carol = Reader::carol(&world);
+        carol.reads(&world).expect("a right list");
+        carol.ends_waits(&world);
+        let mallory = Grantee::Member(member(MALLORY));
+        assert_eq!(carol.role(&world, mallory), None);
+
+        world.waits(HOUR);
+        if is_taken_out {
+            world.ours.takes_out_device(ANNA, SECOND_LAPTOP);
+        }
+        world.waits(25 * HOUR);
+        carol.reads(&world).expect("a right list");
+        let account = world.ours.account();
+        let how_far = Some(ToAsk::HowFar { account });
+        assert_eq!(carol.list.ended_wait(&carol.team), how_far);
+        // Until somebody has shown it, the order still waits.
+        assert_eq!(carol.role(&world, mallory), None);
+
+        carol.ends_waits(&world);
+        assert_eq!(carol.list.ended_wait(&carol.team), None);
+        assert_eq!(carol.role(&world, mallory), role);
+    }
+}
