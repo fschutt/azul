@@ -149,7 +149,7 @@ fn a_change_that_is_sent_again_is_there_once() {
 #[test]
 fn a_change_after_an_older_entry_hears_of_the_newest() {
     let mut bed = Bed::new(HistoryMode::Full);
-    bed.lets_in(person(BOB), GrantRole::Manager);
+    bed.makes_a_manager(BOB);
     let op = revoke(person(DAVE));
     let late = bed.entry(BOB, op.clone());
     bed.lets_in(person(CAROL), GrantRole::Viewer);
@@ -306,7 +306,7 @@ fn a_member_without_the_right_changes_nothing() {
 #[test]
 fn whoever_left_the_team_changes_nothing() {
     let mut bed = Bed::new(HistoryMode::Full);
-    bed.lets_in(person(CAROL), GrantRole::Manager);
+    bed.makes_a_manager(CAROL);
     bed.leaves(CAROL);
     let refused = bed.is_refused(CAROL, revoke(person(ALICE)), Vec::new());
     assert_eq!(refused, Refused::List(ListSays::Signature));
@@ -417,7 +417,7 @@ fn a_new_key_does_not_name_a_place_before_a_removal() {
 #[test]
 fn an_entry_counts_when_its_signer_is_gone() {
     let mut bed = Bed::new(HistoryMode::Full);
-    bed.lets_in(person(BOB), GrantRole::Manager);
+    bed.makes_a_manager(BOB);
     let key = bed.key_for(&person(DAVE), 1);
     bed.does(BOB, grant(person(DAVE), GrantRole::Viewer), vec![key]);
     let before = bed.list().state_hash();

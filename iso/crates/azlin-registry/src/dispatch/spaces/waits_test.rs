@@ -1,0 +1,122 @@
+//! What happens when an order that waited begins to count.
+
+use azlin_spaces::{GrantRole, HistoryMode, WaitEnd};
+use azlin_wire::verbs::{MissingWrap, Rest, WrapKind};
+
+use super::super::bed::*;
+use super::super::fetch::{missing, NoRight};
+use super::super::lists::NoMemory;
+use super::*;
+use crate::error::StoreError;
+use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
+use crate::testkit::FaultyRead;
+
+/// Alice makes Carol a manager, and no passkey signed it. Nobody has touched the space since.
+fn carol_waits() -> Bed {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.does(ALICE, grant(person(CAROL), GrantRole::Manager), Vec::new());
+    bed
+}
+
+fn her_right(bed: &Bed) -> Option<GrantRole> {
+    let key = SpaceRowKey::Of(SPACE, SpacePart::Grant(person(CAROL)));
+    match bed.row(key) {
+        Some(SpaceFact::Grant(_, grant)) => Some(grant.role),
+        Some(other) => panic!("no right: {other:?}"),
+        None => None,
+    }
+}
+
+fn how_it_ended(bed: &Bed) -> Option<WaitEnd> {
+    let entry = azlin_seams::ChainSeq::new(1);
+    let key = SpaceRowKey::Of(SPACE, SpacePart::Took(entry));
+    match bed.row(key) {
+        Some(SpaceFact::Took(_, took)) => took.judged.wait,
+        other => panic!("no such entry: {other:?}"),
+    }
+}
+
+/// Until the day is over she has no right, however often the regular work comes. Then she has it, and somebody can wrap the key to her.
+#[test]
+fn an_order_that_waited_counts_when_its_time_has_come() {
+    let mut bed = carol_waits();
+    let begins = bed.list().waiting().map(|waiting| waiting.counts_from).min();
+    let begins = begins.expect("an order that waits").as_secs();
+    for now in [begins - 3_600, begins - 1] {
+        bed.now = now;
+        let applied = bed.ends_waits(&bed.reg, &NoMemory);
+        assert_eq!(applied, Ok(Applied::nothing(())));
+        assert_eq!((her_right(&bed), how_it_ended(&bed)), (None, None));
+        assert!(matches!(bed.may_fetch(CAROL), Err(NoRight)));
+    }
+    bed.now = begins;
+    bed.does_the_regular_work();
+    assert_eq!(her_right(&bed), Some(GrantRole::Manager));
+    assert_eq!(how_it_ended(&bed), Some(WaitEnd::Counts));
+    assert!(bed.may_fetch(CAROL).is_ok());
+
+    let team = bed.team();
+    let keys = team.keys_now(at(bed.now)).expect("the whole log");
+    let hers = MissingWrap {
+        kind: WrapKind::SpaceKey,
+        recipient: bed.key_of(&person(CAROL)).expect("her key"),
+    };
+    let who = missing(&bed.reg, &bed.list(), &keys, None, 10);
+    assert_eq!(who, Ok((vec![hers], Rest::End)));
+
+    // It ended once. The next round has nothing to do, and a server without a memory reads the same list.
+    let again = bed.ends_waits(&bed.reg, &NoMemory);
+    assert_eq!(again, Ok(Applied::nothing(())));
+}
+
+/// Mallory's program made Carol a manager. She leaves the team in the evening, and her right never begins.
+#[test]
+fn whoever_left_before_the_time_came_gets_nothing() {
+    let mut bed = carol_waits();
+    bed.leaves(CAROL);
+    bed.now += A_DAY;
+    bed.does_the_regular_work();
+    assert_eq!(her_right(&bed), None);
+    assert_eq!(how_it_ended(&bed), Some(WaitEnd::NotAllowedAnyMore));
+}
+
+/// The next entry of the list ends the wait too, when it comes before the regular work. Afterwards the rows are the same.
+#[test]
+fn an_entry_ends_the_wait_like_the_regular_work() {
+    let rows_after = |regular_work_first: bool| {
+        let mut bed = carol_waits();
+        bed.now += A_DAY;
+        if regular_work_first {
+            bed.does_the_regular_work();
+        } else {
+            bed.now += 10;
+        }
+        bed.lets_in(person(DAVE), GrantRole::Viewer);
+        assert_eq!(her_right(&bed), Some(GrantRole::Manager));
+        bed.rows()
+    };
+    assert_eq!(rows_after(true), rows_after(false));
+}
+
+/// A server whose disk fails says nothing about the wait, whichever row it was.
+#[test]
+fn a_read_that_fails_ends_no_wait() {
+    let mut bed = carol_waits();
+    bed.now += A_DAY;
+    let mut nth = 1;
+    loop {
+        let rows = FaultyRead::new(&bed.reg, nth);
+        let said = bed.ends_waits(&rows, &NoMemory);
+        if rows.calls() < nth {
+            assert!(said.is_ok_and(|applied| !applied.changes.is_empty()));
+            break;
+        }
+        assert_eq!(
+            said,
+            Err(ApplyError::Store(StoreError::Unavailable)),
+            "read {nth}"
+        );
+        nth += 1;
+    }
+    assert!(nth > 3, "{nth} reads");
+}

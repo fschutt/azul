@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use azlin_regbase::{AccountId, SpaceId};
 use azlin_seams::ChainSeq;
-use azlin_spaces::{apply_stored, SpaceEntry, SpaceState};
+use azlin_spaces::{apply_stored, settle_stored, SpaceEntry, SpaceState};
 use azlin_wire::head::Header;
 use azlin_wire::verbs::SpaceEntry as SentEntry;
 
@@ -108,7 +108,8 @@ impl SpaceStates for RecentSpaces {
     }
 }
 
-/// The member list of a space after its newest entry; `None` when the account has no such space.
+/// The member list of a space after its newest entry; `None` when the account has no such space. An order that waited counts here as soon as the
+/// regular work of the group has seen to it ([`super::waits`]). It gives somebody a right, so for these few seconds nobody has too much.
 ///
 /// # Errors
 ///
@@ -167,6 +168,9 @@ fn read_again(
     if read.is_none_or(|read| read.run != mark.run) {
         return Err(StoreError::Corrupt("a member list beside its mark"));
     }
+    // The regular work ended some of the waits after the newest entry had come.
+    settle_stored(&mut state, mark.settled)
+        .map_err(|_| StoreError::Corrupt("a wait that is over without the row that says how"))?;
     Ok(state)
 }
 

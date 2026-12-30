@@ -122,13 +122,12 @@ variants_in_bytes! { ListSays {
     3 => Role,
     4 => Quorum,
     5 => NoPasskey,
-    6 => NotYet,
-    7 => Policy,
-    8 => NoSuchPerson,
-    9 => LastManager,
-    10 => Full,
-    11 => Archived,
-    12 => NotKnown,
+    6 => Policy,
+    7 => NoSuchPerson,
+    8 => LastManager,
+    9 => Full,
+    10 => Archived,
+    11 => NotKnown,
 } }
 
 variants_in_bytes! { KeyRefused {
@@ -137,6 +136,7 @@ variants_in_bytes! { KeyRefused {
     3 => NotNeeded { epoch },
     4 => OfSomethingElse { epoch },
     5 => NoPublicKey(to),
+    6 => NoAddressFor(to),
 } }
 
 #[cfg(test)]

@@ -5,31 +5,29 @@ use std::sync::Arc;
 use azlin_regbase::{AccountId, AccountKind, Again, Place, SpaceId};
 use azlin_seams::ChainSeq;
 use azlin_spaces::{
-    admit, apply, verify_entry, AccountView as _, Grantee, Judged, SpaceDelta, SpaceEffects, SpaceEntry,
-    SpaceKind, SpaceNotice, SpaceOp, SpaceOpName, SpaceRefusal, SpaceState, StopServing,
+    admit, apply, verify_entry, AccountView as _, Grantee, SpaceEntry, SpaceKind, SpaceOp,
+    SpaceOpName, SpaceRefusal, SpaceState,
 };
 use azlin_teamlog::TeamState;
+use azlin_wire::body::Body as _;
 use azlin_wire::head::Header as _;
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::SpaceChange;
 
 use super::account::{Account, RootSpace};
 use super::heads::{self, NotEnough};
-use super::keys::{self, Needs};
+use super::keys;
 use super::refused::{told, Refused};
 use super::sent::{self, NotAnEntry};
+use super::writes::{self, next_due};
 use super::{lists, message_of, Added, Sent, SpacesReply};
 use crate::apply::{Applied, ApplyCtx};
 use crate::check::Places;
-use crate::dispatch::team_log::{team_now, NoTeam};
+use crate::dispatch::team_log::{policy_of, team_now, NoTeam};
 use crate::dispatch::{Entry, Kind};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::{ApplyError, Invariant, StoreError};
-use crate::events::{Audience, DerivedEvent, EventKind, EventSubject};
-use crate::space_rows::{
-    each_space_row, Droppable, Further, KeyFor, KeyRow, SpaceFact, SpacePart, SpaceRowKey,
-    SpaceRowOf, Took,
-};
+use crate::space_rows::{SpaceFact, SpaceRowKey, SpaceRowOf, Took};
 use crate::store::{Change, RegistryRead};
 
 /// Why a change ends early.
@@ -48,6 +46,12 @@ impl From<Refused> for Stop {
 impl From<NotAnEntry> for Stop {
     fn from(why: NotAnEntry) -> Stop {
         Stop::Refused(why.into())
+    }
+}
+
+impl From<ApplyError> for Stop {
+    fn from(why: ApplyError) -> Stop {
+        Stop::Failed(why)
     }
 }
 
@@ -74,6 +78,7 @@ pub(super) fn take(
     let ApplyCtx { now, .. } = entry.ctx;
     let checks = entry.checks;
     let (account, space) = (sent.account, sent.space);
+    sent.change.check().map_err(|_| NotAnEntry::Text)?;
     let signed = sent::read(&sent.change.entry)?;
     names_the_same(&signed, &space, message)?;
 
@@ -101,7 +106,13 @@ pub(super) fn take(
         None => RootSpace::NotYet,
     };
     let signer = signed.text.signer;
-    let people = Account::new(view, &team, &signer, root, now).map_err(|_| Refused::NoTeam)?;
+    let policy = match team.device(&signer) {
+        Some(device) => policy_of(&team, &device.member, now),
+        // Nobody knows the signer, so the entry is refused before a rule asks for his policy.
+        None => team.policy().clone(),
+    };
+    let people = Account::new(view, &team, checks.passkeys, policy, root, now)
+        .map_err(|_| Refused::NoTeam)?;
     let places = Places {
         team: newest_place_of(&team),
         space: list.chain_head().map(|head| Place {
@@ -129,18 +140,10 @@ pub(super) fn take(
         return Err(broken("admitted_entry_not_applied"));
     }
     let team_keys = team.keys_now(now).map_err(|_| broken("team_not_read_so_far"))?;
-    let needs = Needs {
-        wraps: &effects.wraps,
-        links: &effects.chain_wraps,
-    };
+    let newest = state.key_epoch().ok_or_else(|| broken("space_without_a_key"))?;
     let gets_keys = |to: &Grantee| people.gets_keys(to);
-    let keys = keys::check(
-        space,
-        sent.change.keys.as_slice(),
-        &needs,
-        gets_keys,
-        &team_keys,
-    );
+    let keys = sent.change.keys.as_slice();
+    let keys = keys::check(space, keys, &effects, newest, gets_keys, &team_keys);
     let keys = keys.map_err(|why| {
         // Whoever has read the newest entry of the team log knows for whom he makes a key. Everybody else reads on first: Bob may have a new
         // key of his own since then.
@@ -162,30 +165,35 @@ pub(super) fn take(
         hash: signed.hash,
         entry: whole.map_err(|_| NotAnEntry::Text)?,
     };
-    let due = state.waiting().map(|waiting| waiting.counts_from).min();
-    let mark = LogMark::after(before.as_ref(), &row, due);
-    let took = Took {
-        entry: signed.text.seq,
-        judged,
-    };
+    let mark = LogMark::after(before.as_ref(), &row, next_due(&state));
     let added = Added {
         seq: row.key.seq,
         hash: row.hash,
         time: now,
         again: Again::Now,
     };
-    let changes = changes(
-        view,
-        &state,
-        Written {
-            row,
-            mark: mark.clone(),
-            took,
-            keys,
-        },
-        &effects,
-    )?;
-    let events = events(&entry.ctx, account, &effects);
+    let mut changes = writes::follows(view, &state, &effects)?;
+    let put = |fact| Change::PutSpaceRow(SpaceRowOf { account, fact });
+    if let SpaceOp::Create {
+        kind: SpaceKind::Root,
+        ..
+    } = &signed.text.op
+    {
+        changes.push(put(SpaceFact::Root(space)));
+    }
+    changes.push(Change::AddEntry(row));
+    changes.push(Change::PutLogMark(mark.clone()));
+    let took = Took {
+        entry: signed.text.seq,
+        judged,
+    };
+    changes.push(put(SpaceFact::Took(space, took)));
+    // The old keys of somebody who is let in with less went before, and he gets back only what comes with this change.
+    changes.extend(
+        keys.into_iter()
+            .map(|key| put(SpaceFact::Key(space, key))),
+    );
+    let events = writes::events(&entry.ctx, account, space, &effects);
     checks.spaces.keep(&mark, Arc::new(state));
     Ok(Applied {
         changes,
@@ -321,137 +329,4 @@ fn takes_no_tables(change: &SpaceChange) -> Result<(), Refused> {
         (Setting::Unset, Setting::Unset) => Ok(()),
         (Setting::Is(_), _) | (_, Setting::Is(_)) => Err(Refused::TablesNotTaken),
     }
-}
-
-/// The rows that every change of a member list has.
-struct Written {
-    row: EntryRow,
-    mark: LogMark,
-    took: Took,
-    keys: Vec<KeyRow>,
-}
-
-/// Everything that a change writes. The row that says what the space is comes first, because the store takes no other row of a new space before
-/// it.
-fn changes(
-    view: &impl RegistryRead,
-    state: &SpaceState,
-    written: Written,
-    effects: &SpaceEffects,
-) -> Result<Vec<Change>, Stop> {
-    let (account, space) = (state.account(), state.id());
-    let put = |fact| Change::PutSpaceRow(SpaceRowOf { account, fact });
-    let now = state.row().ok_or_else(|| broken("space_without_a_row"))?;
-    let kind = now.kind;
-    let mut changes = vec![put(SpaceFact::Now(now))];
-    if kind == SpaceKind::Root && written.row.key.seq == ChainSeq::MIN {
-        changes.push(put(SpaceFact::Root(space)));
-    }
-    changes.push(Change::AddEntry(written.row));
-    changes.push(Change::PutLogMark(written.mark));
-    changes.push(put(SpaceFact::Took(space, written.took)));
-    for row in &effects.rows {
-        match row {
-            SpaceDelta::Grant(grant) => {
-                changes.push(put(SpaceFact::Grant(space, grant.clone())));
-            }
-            // Whoever works the list out again has to know how it ended.
-            SpaceDelta::WaitingOver { place, how } => {
-                let took = lists::took(view, &account, &space, place.seq).map_err(failed)?;
-                let judged = Judged {
-                    wait: Some(*how),
-                    ..took.judged
-                };
-                changes.push(put(SpaceFact::Took(space, Took { judged, ..took })));
-            }
-            // It is the first of these rows already.
-            SpaceDelta::Space(_)
-            // The state of the list has them, and nobody asks for them without it.
-            | SpaceDelta::Request(_)
-            | SpaceDelta::LogEnd(_)
-            | SpaceDelta::Waiting(_) => {}
-        }
-    }
-    // First the old keys go, then the new ones come: somebody who is let in with less gets nothing back.
-    for stop in &effects.stop_serving {
-        changes.extend(keys_that_go(view, &account, &space, stop).map_err(failed)?);
-    }
-    let keys = written.keys.into_iter();
-    changes.extend(keys.map(|key| put(SpaceFact::Key(space, key))));
-    Ok(changes)
-}
-
-/// The keys that somebody gets no more.
-fn keys_that_go(
-    view: &impl RegistryRead,
-    account: &AccountId,
-    space: &SpaceId,
-    stop: &StopServing,
-) -> Result<Vec<Change>, StoreError> {
-    let to = KeyFor::Somebody(stop.to);
-    let mut changes = Vec::new();
-    let from = SpaceRowKey::Of(*space, SpacePart::first_key(to));
-    each_space_row(view, account, from, |row| {
-        let SpaceRowKey::Of(of, SpacePart::Key { to: whose, place }) = row.key() else {
-            return Ok(Further::Enough);
-        };
-        if of != *space || whose != to || place.epoch > stop.through {
-            return Ok::<Further, StoreError>(Further::Enough);
-        }
-        changes.push(Change::DropSpaceRow {
-            account: *account,
-            space: *space,
-            which: Droppable::Key { to, place },
-        });
-        Ok(Further::Yes)
-    })?;
-    Ok(changes)
-}
-
-/// What the devices hear.
-fn events(ctx: &ApplyCtx, account: AccountId, effects: &SpaceEffects) -> Vec<DerivedEvent> {
-    let event = |kind, subject, audience| DerivedEvent {
-        kind,
-        account,
-        subject,
-        audience,
-        index: ctx.index,
-    };
-    // Whoever may not read the space is left out by the server that he listens to.
-    let readers = Audience::AllDevicesOfAccount;
-    let mut events: Vec<DerivedEvent> = effects
-        .notices
-        .iter()
-        .map(|notice| match *notice {
-            SpaceNotice::LogAppended { space, op: _ } => event(
-                EventKind::LogAppended,
-                EventSubject::Space(space),
-                readers,
-            ),
-            SpaceNotice::KeyEpoch { space, epoch } => event(
-                EventKind::KeyEpoch,
-                EventSubject::SpaceKey { space, epoch },
-                readers,
-            ),
-        })
-        .collect();
-    // Whoever is out is no reader any more, and his devices have to hear that they are to forget the space.
-    let spaces = effects.notices.iter().find_map(|notice| match *notice {
-        SpaceNotice::LogAppended { space, op: _ } => Some(space),
-        SpaceNotice::KeyEpoch { .. } => None,
-    });
-    let out = effects.stop_serving.iter().filter_map(|stop| match stop.to {
-        Grantee::Member(member) => Some(member),
-        Grantee::External { .. } | Grantee::Group(_) | Grantee::Capability(_) => None,
-    });
-    events.extend(spaces.into_iter().flat_map(|space| {
-        out.clone().map(move |member| {
-            event(
-                EventKind::Revoked,
-                EventSubject::Space(space),
-                Audience::MemberDevices(member),
-            )
-        })
-    }));
-    events
 }

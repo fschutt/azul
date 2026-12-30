@@ -19,10 +19,10 @@ use azlin_keys::strong::check::Expected;
 use azlin_keys::strong::{StrongEnvelope, StrongError, StrongPublic};
 use azlin_regbase::SpaceId;
 use azlin_seams::{DeviceId, Epoch, KeyId};
-use azlin_spaces::{ChainWrapNeed, Grantee, WrapNeed};
+use azlin_spaces::{Grantee, SpaceEffects};
 use azlin_teamlog::{KeysNow, NewestKey, SealsTo, TeamState};
 use azlin_wire::limits::ENVELOPES_MOST;
-use azlin_wire::verbs::{KeyOf, WhyUnsound, WrapKind, WrappedKey};
+use azlin_wire::verbs::{KeyOf, WhyUnsound, WrapKind, WrapPlace, WrappedKey};
 use azul_crypto::policy::Policy;
 
 use crate::space_rows::{KeyFor, KeyRow};
@@ -54,15 +54,12 @@ pub enum KeyRefused {
     /// His key lies in the log of another account, or nowhere.
     #[error("this account has no public key of {0:?}")]
     NoPublicKey(Grantee),
+    /// He is let in to send files to a file request, and cannot find it without this.
+    #[error("the address of his file request did not come for {0:?}")]
+    NoAddressFor(Grantee),
 }
 
-/// The keys that a change needs by the rules of the member list.
-pub(super) struct Needs<'a> {
-    pub wraps: &'a [WrapNeed],
-    pub links: &'a [ChainWrapNeed],
-}
-
-/// Checks that exactly the needed keys came, and says which rows they are.
+/// Checks that exactly the needed keys came, and says which rows they are. `newest` is the number of the newest key after the change.
 ///
 /// Whoever has no good public key at the moment is left out. Example: somebody was taken out of the group "sales" this morning, and nobody has
 /// made its new key yet. A new key of the space that is sealed to the old key of "sales" could be opened by the one who left. So the space gets
@@ -76,21 +73,34 @@ pub(super) struct Needs<'a> {
 pub(super) fn check(
     space: SpaceId,
     keys: &[WrappedKey],
-    needs: &Needs<'_>,
+    effects: &SpaceEffects,
+    newest: Epoch,
     gets_keys: impl Fn(&Grantee) -> bool,
     now: &KeysNow<'_>,
 ) -> Result<Vec<KeyRow>, KeyRefused> {
-    let mut wanted: BTreeMap<(Epoch, KeyId), Vec<Grantee>> = BTreeMap::new();
-    for need in needs.wraps.iter().filter(|need| gets_keys(&need.to)) {
-        let whom = seals_to(&need.to).ok_or(KeyRefused::NoPublicKey(need.to))?;
-        match now.of(whom) {
-            NewestKey::Good { id } => {
-                wanted.entry((need.epoch, id)).or_default().push(need.to);
+    let of_the_space = effects.wraps.iter();
+    let of_the_space = of_the_space.map(|need| (WrapKind::SpaceKey, need.epoch, need.to));
+    // The address of a file request has no number of its own, so it stands beside the key that is the newest when it comes.
+    let addresses = effects.request_wraps.iter();
+    let addresses = addresses.map(|need| (WrapKind::RequestAddress, newest, need.to));
+    let mut wanted: BTreeMap<WrapPlace, Vec<Grantee>> = BTreeMap::new();
+    for (kind, epoch, to) in of_the_space.chain(addresses) {
+        if !gets_keys(&to) {
+            continue;
+        }
+        match now.of(seals_to(&to).ok_or(KeyRefused::NoPublicKey(to))?) {
+            NewestKey::Good { id: recipient } => {
+                let place = WrapPlace {
+                    epoch,
+                    kind,
+                    recipient,
+                };
+                wanted.entry(place).or_default().push(to);
             }
             NewestKey::Due | NewestKey::NoneYet | NewestKey::Nobody => {}
         }
     }
-    let mut links: BTreeSet<Epoch> = needs.links.iter().map(|link| link.of).collect();
+    let mut links: BTreeSet<Epoch> = effects.chain_wraps.iter().map(|link| link.of).collect();
     let mut rows = Vec::new();
     for key in keys {
         let epoch = key.epoch;
@@ -98,8 +108,8 @@ pub(super) fn check(
             return Err(KeyRefused::OfSomethingElse { epoch });
         }
         let whose: Vec<KeyFor> = match key.kind {
-            WrapKind::SpaceKey => {
-                let whose = wanted.remove(&(epoch, key.recipient));
+            WrapKind::SpaceKey | WrapKind::RequestAddress => {
+                let whose = wanted.remove(&key.place());
                 let whose = whose.ok_or(KeyRefused::NotNeeded { epoch })?;
                 whose.into_iter().map(KeyFor::Somebody).collect()
             }
@@ -109,13 +119,12 @@ pub(super) fn check(
                 }
                 vec![KeyFor::NextKey]
             }
-            // They belong to a person, a group or the log of the team, or to a grant that only sends files.
+            // They belong to a person, a group or the log of the team.
             WrapKind::MemberKey
             | WrapKind::GroupKey
             | WrapKind::Escrow
             | WrapKind::Names
-            | WrapKind::Recovery
-            | WrapKind::RequestAddress => return Err(KeyRefused::NotNeeded { epoch }),
+            | WrapKind::Recovery => return Err(KeyRefused::NotNeeded { epoch }),
         };
         rows.extend(whose.into_iter().map(|to| KeyRow {
             to,
@@ -126,11 +135,15 @@ pub(super) fn check(
         return Err(KeyRefused::NoLink { of: *of });
     }
     let is_full = u32::try_from(keys.len()).is_ok_and(|came| came >= ENVELOPES_MOST);
-    let left = wanted.iter().find_map(|((epoch, _), whose)| {
-        let to = whose.first()?;
-        Some(KeyRefused::NoneFor {
-            to: *to,
-            epoch: *epoch,
+    let left = wanted.iter().find_map(|(place, whose)| {
+        let to = *whose.first()?;
+        Some(if place.kind == WrapKind::RequestAddress {
+            KeyRefused::NoAddressFor(to)
+        } else {
+            KeyRefused::NoneFor {
+                to,
+                epoch: place.epoch,
+            }
         })
     });
     match left {

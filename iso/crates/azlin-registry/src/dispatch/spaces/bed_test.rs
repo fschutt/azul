@@ -37,7 +37,10 @@ use azul_crypto::kem::kem_keygen_from_seed;
 
 use super::fetch::{may_fetch, MayFetch, NoRight, Reader};
 use super::lists::{list_now, NoMemory, RecentSpaces, SpaceStates};
-use super::{Added, Refused, Sent, SpacesCmd, SpacesReply};
+use super::keys::KeyRefused;
+use super::sent::NotAnEntry;
+use super::waits::end_waits;
+use super::{Added, ListSays, Refused, Sent, SpacesCmd, SpacesReply};
 use crate::apply::{Applied, ApplyCtx};
 use crate::check::Places;
 use crate::dispatch::team_log::{team_now, RecentTeams};
@@ -60,6 +63,9 @@ pub const SALES: u8 = 9;
 
 pub const SPACE: SpaceId = SpaceId::from_bytes([0x51; 16]);
 pub const OTHER_SPACE: SpaceId = SpaceId::from_bytes([0x52; 16]);
+
+/// So long an order waits that gives a lot and that no passkey signed.
+pub const A_DAY: u64 = 24 * 3_600;
 
 /// The memory for the teams of all tests. A team is found by the hash over its whole log, so no test meets the team of another one.
 static TEAMS: RecentTeams = RecentTeams::new(1_000);
@@ -265,6 +271,74 @@ pub fn change(entry: SpaceEntry, keys: Vec<WrappedKey>) -> SpaceChange {
         ends: Setting::Unset,
         guests: Setting::Unset,
     }
+}
+
+fn checks(spaces: &dyn SpaceStates) -> Checks<'_> {
+    Checks {
+        signatures: &Sets,
+        teams: &TEAMS,
+        spaces,
+        ..CHECKS
+    }
+}
+
+/// One refusal of each kind.
+pub fn every_refusal() -> Vec<Refused> {
+    let places = Places {
+        team: Some(Place {
+            seq: ChainSeq::new(4),
+            hash: Hash48::from_bytes([4; 48]),
+            restores: RestoreEpoch::new(1),
+        }),
+        space: None,
+    };
+    let keys = [
+        KeyRefused::NoneFor {
+            to: person(BOB),
+            epoch: epoch(2),
+        },
+        KeyRefused::NoLink { of: epoch(1) },
+        KeyRefused::NotNeeded { epoch: epoch(3) },
+        KeyRefused::OfSomethingElse { epoch: epoch(4) },
+        KeyRefused::NoPublicKey(team_of(SALES)),
+        KeyRefused::NoAddressFor(person(CAROL)),
+    ];
+    let lists = [
+        ListSays::NoEntry,
+        ListSays::Signature,
+        ListSays::Role,
+        ListSays::Quorum,
+        ListSays::NoPasskey,
+        ListSays::Policy,
+        ListSays::NoSuchPerson,
+        ListSays::LastManager,
+        ListSays::Full,
+        ListSays::Archived,
+        ListSays::NotKnown,
+    ];
+    let own = [
+        Refused::NotAnEntry(NotAnEntry::Text),
+        Refused::NotAnEntry(NotAnEntry::SignedByAWayBack),
+        Refused::OtherSpace,
+        Refused::OtherMessage,
+        Refused::NumberTaken,
+        Refused::NoSpace,
+        Refused::NotNewest {
+            seq: ChainSeq::new(3),
+            hash: Hash48::from_bytes([3; 48]),
+        },
+        Refused::ReadOn(places),
+        Refused::OtherAccount,
+        Refused::NotAFamily,
+        Refused::NoTeam,
+        Refused::TablesNotTaken,
+        Refused::NamesOldFiles,
+        Refused::WriterNotKnown,
+    ];
+    let own = own.into_iter();
+    own.chain(keys.map(Refused::Key))
+        .chain(lists.map(Refused::List))
+        .collect()
 }
 
 /// A registry with the account of Alice.
@@ -503,19 +577,42 @@ impl Bed {
         spaces: &dyn SpaceStates,
         cmd: &SpacesCmd,
     ) -> Result<Applied<Answer>, ApplyError> {
-        let passkeys = CHECKS.passkeys;
-        let checks = Checks {
-            signatures: &Sets,
-            teams: &TEAMS,
-            spaces,
-            passkeys,
-            ..CHECKS
-        };
         let entry = Entry {
-            ctx: Fixture::new().ctx(self.index, self.now),
-            checks: &checks,
+            ctx: self.ctx(),
+            checks: &checks(spaces),
         };
         crate::dispatch::apply(rows, &entry, &Command::Spaces(cmd.clone()))
+    }
+
+    fn ctx(&self) -> ApplyCtx {
+        Fixture::new().ctx(self.index, self.now)
+    }
+
+    /// The regular work comes to this list. Nothing is written yet.
+    pub fn ends_waits(
+        &self,
+        rows: &impl RegistryRead,
+        spaces: &dyn SpaceStates,
+    ) -> Result<Applied<()>, ApplyError> {
+        let entry = Entry {
+            ctx: self.ctx(),
+            checks: &checks(spaces),
+        };
+        end_waits(rows, &entry, &account(), &SPACE)
+    }
+
+    /// The regular work of the group, for this list.
+    pub fn does_the_regular_work(&mut self) {
+        let applied = self.ends_waits(&self.reg, &self.memory);
+        self.commits(&applied.expect("a registry that answers").changes);
+        self.now += 10;
+    }
+
+    /// Somebody gets the right to manage. No passkey signed it, so it counts a day later.
+    pub fn makes_a_manager(&mut self, n: u8) {
+        self.does(ALICE, grant(person(n), GrantRole::Manager), Vec::new());
+        self.now += A_DAY;
+        self.does_the_regular_work();
     }
 
     /// The order comes, and its rows are written.
@@ -703,9 +800,4 @@ impl Bed {
         let places = self.keys_that_lie_there(to).into_iter();
         places.map(|place| place.epoch.get()).collect()
     }
-}
-
-/// The context of an entry, for a call that needs nothing else.
-pub fn ctx(bed: &Bed) -> ApplyCtx {
-    Fixture::new().ctx(1, bed.now)
 }

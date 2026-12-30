@@ -20,7 +20,9 @@
 //! | file | what |
 //! |---|---|
 //! | `take` | how a change is taken, step by step |
-//! | [`refused`] | why it is not |
+//! | `writes` | what follows from it in the rows, and who hears of it |
+//! | [`waits`] | an order that waited begins to count |
+//! | [`refused`] | why a change is not taken |
 //! | [`sent`] | an entry of a message in the words of the rules |
 //! | [`lists`] | the state of a member list, from its entries or from the memory of this server |
 //! | [`account`] | the team, as the rules ask about it |
@@ -38,6 +40,8 @@ pub mod lists;
 pub mod refused;
 pub mod sent;
 mod take;
+pub mod waits;
+mod writes;
 
 use azlin_regbase::{AccountId, Again, LeaderTime, SpaceId};
 use azlin_seams::{ChainSeq, Hash48};

@@ -9,6 +9,7 @@
 //! another member list than they.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 
 use azlin_keys::{DirectoryError, StrongKey};
 use azlin_known::{Read, Why};
@@ -19,12 +20,11 @@ use azlin_seams::{
     RestoreEpoch, Stamp, VerifyAt, VerifyKey,
 };
 use azlin_spaces::{
-    AccountView, Actor, Grantee, GuestSays, HistoryDays, PersonSays, SignerFacts, SpaceKind,
-    StampsBy, TakenOut,
+    AccountView, Actor, Grantee, GuestSays, HistoryDays, PersonSays, SignerFacts, SignerThen,
+    SpaceKind, StampsBy, TakenOut,
 };
-use azlin_teamlog::{Device, DeviceState, TeamState, Then};
+use azlin_teamlog::{Device, DeviceState, PasskeyParty, TeamState, Then};
 
-use crate::dispatch::team_log::policy_of;
 use crate::entries::{EntryKey, LogOf};
 use crate::error::StoreError;
 use crate::store::RegistryRead;
@@ -44,6 +44,8 @@ pub struct NoTeam;
 /// The team at its newest place, for one entry.
 pub struct Account<'a, R: ?Sized> {
     team: &'a TeamState,
+    /// For whom the passkeys of our people are made.
+    passkeys: &'a PasskeyParty,
     then: Then<'a>,
     /// The number of the newest entry of the team log.
     newest: ChainSeq,
@@ -55,24 +57,23 @@ pub struct Account<'a, R: ?Sized> {
 }
 
 impl<'a, R: RegistryRead + ?Sized> Account<'a, R> {
+    /// `policy` are the rules that hold for whoever signed the entry.
+    ///
     /// # Errors
     ///
     /// The log is empty.
     pub fn new(
         rows: &'a R,
         team: &'a TeamState,
-        signer: &DeviceId,
+        passkeys: &'a PasskeyParty,
+        policy: Policy,
         root: RootSpace,
         now: Stamp,
     ) -> Result<Account<'a, R>, NoTeam> {
         let newest = team.head().ok_or(NoTeam)?.seq;
-        let policy = match team.device(signer) {
-            Some(device) => policy_of(team, &device.member, now),
-            // Nobody knows the signer, so the entry is refused before a rule asks for his policy.
-            None => team.policy().clone(),
-        };
         Ok(Account {
             team,
+            passkeys,
             then: team.at_place(newest).map_err(|_| NoTeam)?,
             newest,
             policy,
@@ -104,16 +105,16 @@ impl<'a, R: RegistryRead + ?Sized> Account<'a, R> {
     }
 
     fn key_at(&self, device: &DeviceId, at: VerifyAt) -> Result<&'a Device, DirectoryError> {
-        let time = match at {
-            VerifyAt::Now => self.now,
-            VerifyAt::Time(time) => time,
-            // It does not say of which log.
-            VerifyAt::ChainSeq(_) => return Err(DirectoryError::Unavailable),
-        };
+        match at {
+            VerifyAt::Now => {}
+            VerifyAt::Time(time) if time == self.now => {}
+            // This is the team at one time. A place does not say of which log it is.
+            VerifyAt::Time(_) | VerifyAt::ChainSeq(_) => return Err(DirectoryError::Unavailable),
+        }
         let device = self.found(device)?;
         match device.state {
             DeviceState::Active => Ok(device),
-            DeviceState::Pending { hold_until } if hold_until <= time => Ok(device),
+            DeviceState::Pending { hold_until } if hold_until <= self.now => Ok(device),
             DeviceState::Pending { .. } => Err(DirectoryError::NotYetActive),
             DeviceState::Revoked => Err(DirectoryError::Revoked),
         }
@@ -241,6 +242,47 @@ impl<R: RegistryRead + ?Sized> AccountView for Account<'_, R> {
         }
     }
 
+    /// The rows do not say how much of the log a restore kept.
+    fn last_common(&self, _: AccountId, _: &Place) -> Read<ChainSeq> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    fn taken_out_until(&self, place: ChainSeq, time: Stamp) -> Read<Vec<TakenOut>> {
+        let here = self.team.account();
+        let losses = self.team.taken_out_until(place, time);
+        let losses = losses.iter().map(|loss| TakenOut::new(loss, here, here));
+        Read::Known(losses.collect())
+    }
+
+    fn signer_at(&self, device: DeviceId, time: Stamp) -> Read<SignerThen> {
+        let Some(place) = self.team.last_place_before(time) else {
+            return Read::NotThere;
+        };
+        let Ok(then) = self.team.at_place(place) else {
+            return Read::NotKnown(Why::NoAnswer);
+        };
+        let Some(found) = then.device(&device) else {
+            return Read::NotThere;
+        };
+        let id = found.member;
+        let (Some(member), Some(now)) = (then.member_at(&id, time), self.team.member(&id)) else {
+            return Read::NotThere;
+        };
+        Read::Known(SignerThen {
+            facts: SignerFacts {
+                device,
+                member: id,
+                account: self.team.account(),
+                member_kind: now.kind,
+                device_active: found.state.is_active_at(time),
+                member_active: then.is_active(&id, time),
+                account_role: member.role,
+            },
+            groups: then.groups_of(&id, time),
+            external_sharing: then.policy_for(&id, time).external_sharing,
+        })
+    }
+
     fn taken_out_after(&self, of: AccountId, place: ChainSeq) -> Read<Vec<TakenOut>> {
         if !self.same_account(of) {
             return Read::NotKnown(Why::NoAnswer);
@@ -256,8 +298,34 @@ impl<R: RegistryRead + ?Sized> AccountView for Account<'_, R> {
         }
     }
 
-    /// The team log does not say it yet. No rule asks before an entry can wait, and then "not known" lets nobody take out a manager.
-    fn in_group_since(&self, _: MemberId, _: GroupId) -> Read<Stamp> {
+    /// Goes back over the places at which something about him or about the groups changed, until one before which he was not in the group. The log
+    /// can have 50,000 entries, and between two of these places nothing changes.
+    fn in_group_since(&self, member: MemberId, group: GroupId) -> Read<Stamp> {
+        let is_in = |then: &Then<'_>| then.groups_of(&member, self.now).contains(&group);
+        if !is_in(&self.then) {
+            return Read::NotThere;
+        }
+        let of_him = self.team.places_of_member(&member);
+        let mut places: BTreeSet<ChainSeq> = of_him.map(|(place, _)| place).collect();
+        for any in self.team.groups().iter() {
+            places.extend(self.team.places_of_group(&any.id));
+            places.extend(self.team.places_in_group(&member, &any.id));
+        }
+        for place in places.into_iter().rev() {
+            let before = place.get().checked_sub(1).map(ChainSeq::new);
+            let was_in = match before.map(|before| self.team.at_place(before)) {
+                Some(Ok(then)) => is_in(&then),
+                Some(Err(_)) => return Read::NotKnown(Why::NoAnswer),
+                // It is the first entry of the log.
+                None => false,
+            };
+            if !was_in {
+                return match self.team.at_place(place) {
+                    Ok(then) => Read::Known(then.stamp()),
+                    Err(_) => Read::NotKnown(Why::NoAnswer),
+                };
+            }
+        }
         Read::NotKnown(Why::NoAnswer)
     }
 
@@ -271,15 +339,27 @@ impl<R: RegistryRead + ?Sized> AccountView for Account<'_, R> {
         Read::NotKnown(Why::NoAnswer)
     }
 
-    /// Somebody without a passkey is told to set one up. The answer of a passkey is not looked at here yet, so an entry that needs one is
-    /// refused.
-    fn person_says(&self, who: &Actor, _: &Hash48, _: &[PasskeyProof]) -> PersonSays {
+    fn person_says(&self, who: &Actor, entry: &Hash48, passkeys: &[PasskeyProof]) -> PersonSays {
         if !self.same_account(who.account) {
             return PersonSays::NotKnown;
         }
-        match self.team.member(&who.member) {
-            Some(member) if member.passkeys.is_empty() => PersonSays::HasNone,
-            Some(_) | None => PersonSays::NotKnown,
+        let Some(member) = self.team.member(&who.member) else {
+            return PersonSays::NotKnown;
+        };
+        if member.passkeys.is_empty() {
+            return PersonSays::HasNone;
+        }
+        let said_yes = passkeys.iter().any(|answer| {
+            let key = member.passkeys.get(&answer.passkey);
+            key.is_some_and(|key| {
+                let said = key.said_yes(answer, entry.as_bytes(), self.passkeys);
+                said.is_ok()
+            })
+        });
+        if said_yes {
+            PersonSays::Yes
+        } else {
+            PersonSays::No
         }
     }
 }

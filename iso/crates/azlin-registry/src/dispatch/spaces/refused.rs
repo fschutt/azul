@@ -66,9 +66,6 @@ pub enum ListSays {
     Quorum,
     #[error("it needs a passkey of the person")]
     NoPasskey,
-    /// Such an entry waits, or its passkey is looked at. This server can do neither yet.
-    #[error("this kind of entry is not taken yet")]
-    NotYet,
     #[error("a rule of the account forbids it")]
     Policy,
     #[error("nobody has this number, or he is not active")]
@@ -105,7 +102,6 @@ impl Refusal for Refused {
                 | ListSays::Role
                 | ListSays::Quorum
                 | ListSays::NoPasskey
-                | ListSays::NotYet
                 | ListSays::Policy
                 | ListSays::LastManager
                 | ListSays::Full
@@ -138,7 +134,6 @@ impl Refusal for Refused {
                 ListSays::Role => "role",
                 ListSays::Quorum => "quorum",
                 ListSays::NoPasskey => "no_passkey",
-                ListSays::NotYet => "entry_not_taken_yet",
                 ListSays::Policy => "policy",
                 ListSays::NoSuchPerson => "no_such_person",
                 ListSays::LastManager => "last_manager",
@@ -180,6 +175,7 @@ pub(super) fn told(why: &SpaceRefusal, places: Places) -> Refused {
         | SpaceRefusal::CapNeedsWriteRole
         | SpaceRefusal::CapIsZero
         | SpaceRefusal::KeyIdReused
+        | SpaceRefusal::AnotherRequestKey
         | SpaceRefusal::ClearingNeedsAnApp
         | SpaceRefusal::GuestOfAnotherAccount
         | SpaceRefusal::ExternalIsInternal
@@ -197,7 +193,6 @@ pub(super) fn told(why: &SpaceRefusal, places: Places) -> Refused {
         | SpaceRefusal::MayNotStop => ListSays::Role,
         SpaceRefusal::QuorumShort { .. } => ListSays::Quorum,
         SpaceRefusal::NeedsAPasskey { .. } => ListSays::NoPasskey,
-        SpaceRefusal::PasskeysNotKnown | SpaceRefusal::NotYet { .. } => ListSays::NotYet,
         SpaceRefusal::AuditLevelNone
         | SpaceRefusal::ExternalSharingForbidden
         | SpaceRefusal::RequestOverThePolicy => ListSays::Policy,
@@ -213,6 +208,7 @@ pub(super) fn told(why: &SpaceRefusal, places: Places) -> Refused {
         | SpaceRefusal::EpochExhausted => ListSays::Full,
         SpaceRefusal::Archived => ListSays::Archived,
         SpaceRefusal::KeyUnavailable
+        | SpaceRefusal::PasskeysNotKnown
         | SpaceRefusal::TeamLogUnreadable
         | SpaceRefusal::GuestLogNotRead { .. } => ListSays::NotKnown,
     };

@@ -5,7 +5,9 @@ use std::ops::ControlFlow;
 
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
 use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId};
-use azlin_spaces::{chain_visible_to, EpochChainView, Grantee, Source, SpaceState};
+use azlin_spaces::{
+    chain_visible_to, EpochChainView, Grant, GrantRole, Grantee, Source, SpaceState,
+};
 use azlin_teamlog::{KeysNow, NewestKey, TeamState};
 use azlin_wire::verbs::{MissingWrap, Rest, WrapKind, WrapPlace, WrappedKey};
 
@@ -30,10 +32,11 @@ pub struct Reader {
 pub struct NoRight;
 
 /// Which keys of a space somebody gets: those that are wrapped to him or to a group in which he is now, and the older ones that his rights
-/// reach back to.
+/// reach back to. Whoever only sends files gets the address of his file request and no key.
 #[derive(Clone, Debug)]
 pub struct MayFetch {
-    whose: BTreeSet<Grantee>,
+    reads: BTreeSet<Grantee>,
+    sends: BTreeSet<Grantee>,
     older: Vec<EpochChainView>,
 }
 
@@ -59,30 +62,42 @@ pub fn may_fetch(
     let names = groups
         .map(Grantee::Group)
         .chain([Grantee::Member(by.member)]);
-    let rights: Vec<_> = names
+    let rights: Vec<&Grant> = names
         .filter_map(|name| list.grant(&name))
-        .filter(|grant| grant.is_active() && grant.reads())
+        .filter(|grant| grant.is_active())
         .collect();
     if rights.is_empty() {
         return Err(NoRight);
     }
-    let since = rights.iter().filter_map(|grant| match grant.source {
+    let (reads, sends): (Vec<&Grant>, Vec<&Grant>) =
+        rights.into_iter().partition(|grant| grant.reads());
+    let since = reads.iter().filter_map(|grant| match grant.source {
         Source::Chain(place) => Some(place),
         // The holder of a link has no older keys by the list.
         Source::Share(_) => None,
     });
     Ok(MayFetch {
         older: since.map(|place| chain_visible_to(list, place)).collect(),
-        whose: rights.iter().map(|grant| grant.grantee).collect(),
+        reads: reads.iter().map(|grant| grant.grantee).collect(),
+        sends: sends.iter().map(|grant| grant.grantee).collect(),
     })
 }
 
 impl MayFetch {
     /// Whoever may read key 6 and not key 5 gets key 6 itself, and not key 5 wrapped to it.
-    fn reaches(&self, to: KeyFor, epoch: Epoch) -> bool {
+    fn reaches(&self, to: KeyFor, place: &WrapPlace) -> bool {
         match to {
-            KeyFor::Somebody(to) => self.whose.contains(&to),
-            KeyFor::NextKey => self.older.iter().any(|view| view.contains(epoch)),
+            KeyFor::Somebody(to) => match place.kind {
+                WrapKind::RequestAddress => self.reads.contains(&to) || self.sends.contains(&to),
+                WrapKind::MemberKey
+                | WrapKind::GroupKey
+                | WrapKind::SpaceKey
+                | WrapKind::Escrow
+                | WrapKind::Older
+                | WrapKind::Names
+                | WrapKind::Recovery => self.reads.contains(&to),
+            },
+            KeyFor::NextKey => self.older.iter().any(|view| view.contains(place.epoch)),
         }
     }
 }
@@ -140,7 +155,8 @@ pub fn part(
 ) -> Result<Part, StoreError> {
     let most = most.max(1);
     let (account, space) = (list.account(), list.id());
-    let whose = may.whose.iter().copied().map(KeyFor::Somebody);
+    let whose = may.reads.iter().chain(&may.sends).copied();
+    let whose = whose.map(KeyFor::Somebody);
     let mut first: BTreeMap<WrapPlace, WrappedKey> = BTreeMap::new();
     for to in whose.chain([KeyFor::NextKey]) {
         let mut found = 0usize;
@@ -153,7 +169,7 @@ pub fn part(
             if found > most || is_behind {
                 return ControlFlow::Break(());
             }
-            if from.holds(&place) && may.reaches(to, place.epoch) {
+            if from.holds(&place) && may.reaches(to, &place) {
                 found = found.saturating_add(1);
                 first.insert(place, key);
             }
@@ -200,8 +216,9 @@ fn each_key(
     })
 }
 
-/// Everybody who should have the newest key of a space and has no wrap of it, in the order of their public keys, from the one behind `after` on.
-/// Whoever has no good public key at the moment is not among them: nobody could seal to him.
+/// Everybody who should have the newest key of a space and has no wrap of it, and everybody who sends to a file request and does not have its
+/// address. They come in the order of [`MissingWrap`], from the one behind `after` on. Whoever has no good public key at the moment is not among
+/// them: nobody could seal to him.
 ///
 /// # Errors
 ///
@@ -210,41 +227,70 @@ pub fn missing(
     rows: &(impl RegistryRead + ?Sized),
     list: &SpaceState,
     now: &KeysNow<'_>,
-    after: Option<&KeyId>,
+    after: Option<&MissingWrap>,
     most: usize,
 ) -> Result<(Vec<MissingWrap>, Rest), StoreError> {
-    let Some(epoch) = list.key_epoch() else {
+    let Some(newest) = list.key_epoch() else {
         return Ok((Vec::new(), Rest::End));
     };
-    let mut readers: BTreeMap<KeyId, Grantee> = BTreeMap::new();
-    for grant in list.active_grants().filter(|grant| grant.reads()) {
-        if let Some(NewestKey::Good { id }) = seals_to(&grant.grantee).map(|to| now.of(to)) {
-            if after.is_none_or(|after| id > *after) {
-                readers.insert(id, grant.grantee);
+    let mut should: BTreeMap<MissingWrap, Grantee> = BTreeMap::new();
+    for grant in list.active_grants() {
+        let kind = match grant.role {
+            GrantRole::Manager | GrantRole::Editor | GrantRole::Viewer => WrapKind::SpaceKey,
+            GrantRole::Uploader { request: _ } => WrapKind::RequestAddress,
+        };
+        match seals_to(&grant.grantee).map(|to| now.of(to)) {
+            Some(NewestKey::Good { id: recipient }) => {
+                should.insert(MissingWrap { kind, recipient }, grant.grantee);
             }
+            Some(NewestKey::Due | NewestKey::NoneYet | NewestKey::Nobody) | None => {}
         }
     }
     let mut wraps = Vec::new();
-    for (recipient, to) in readers {
-        let place = WrapPlace {
-            epoch,
-            kind: WrapKind::SpaceKey,
-            recipient,
-        };
-        let to = KeyFor::Somebody(to);
-        let key = SpaceRowKey::Of(list.id(), SpacePart::Key { to, place });
-        if rows.space_row(&list.account(), &key)?.is_some() {
+    for (wrap, to) in should {
+        if after.is_some_and(|after| wrap <= *after) || has(rows, list, to, &wrap, newest)? {
             continue;
         }
         if wraps.len() >= most.max(1) {
             return Ok((wraps, Rest::More));
         }
-        wraps.push(MissingWrap {
-            kind: WrapKind::SpaceKey,
-            recipient,
-        });
+        wraps.push(wrap);
     }
     Ok((wraps, Rest::End))
+}
+
+/// Whether this wrap lies there for somebody.
+pub(super) fn has(
+    rows: &(impl RegistryRead + ?Sized),
+    list: &SpaceState,
+    to: Grantee,
+    wrap: &MissingWrap,
+    newest: Epoch,
+) -> Result<bool, StoreError> {
+    let (account, space) = (list.account(), list.id());
+    let place = |epoch, recipient| WrapPlace {
+        epoch,
+        kind: wrap.kind,
+        recipient,
+    };
+    let to = KeyFor::Somebody(to);
+    if wrap.kind == WrapKind::RequestAddress {
+        // It stays good when the space gets a new key.
+        let first = place(Epoch::FIRST, KeyId::from_bytes([0; KeyId::LEN]));
+        let mut lies_there = false;
+        each_key(rows, &account, &space, to, first, |key| {
+            lies_there = key.kind == wrap.kind && key.recipient == wrap.recipient;
+            if lies_there {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })?;
+        return Ok(lies_there);
+    }
+    let place = place(newest, wrap.recipient);
+    let key = SpaceRowKey::Of(space, SpacePart::Key { to, place });
+    Ok(rows.space_row(&account, &key)?.is_some())
 }
 
 /// The most entries of a member list in one answer.
