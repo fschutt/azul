@@ -190,11 +190,30 @@ const READ: &[&str] = &[
     "html", "svg", "txt", "json",
 ];
 
-/// History and plans keep the words of their time, `COMMANDS.md` is made from the program, and the table and this gate name the old words.
+/// Where a variable that carried a secret is looked for. A workflow (`.yml`) may give the variable of its own step any name.
+const VARIABLES_IN: &[&str] = &[".rs", ".md", ".ftl", ".sh", ".py", ".service", ".ps1"];
+
+/// Old names of messages that are ordinary words, or that are still the names of entries in signed records (`space_rekey`,
+/// `space_history`): a text of the plan may say them.
+const ALSO_A_WORD: &[&str] = &[
+    "delete",
+    "cancel",
+    "locate",
+    "verify",
+    "map",
+    "prices",
+    "refresh",
+    "lockdown",
+    "space_rekey",
+    "space_history",
+    "legal_hold",
+];
+
+/// History keeps the words of its time, `COMMANDS.md` is made from the program, and the table and this gate name the old words. The
+/// pages of `planning/` say how it is now, so they are read.
 fn is_read(file: &str) -> bool {
     let name = file.rsplit('/').next().unwrap_or(file);
-    let left_out = file.starts_with("planning/")
-        || file.starts_with("third_party/")
+    let left_out = file.starts_with("third_party/")
         || name.starts_with("CHANGELOG")
         || name == "COMMANDS.md"
         || name == "api.json"
@@ -223,7 +242,7 @@ fn no_old_word_is_left_in_a_command() {
     for file in &files {
         let bytes = std::fs::read(base.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         let text = String::from_utf8_lossy(&bytes);
-        let variables = [".rs", ".md", ".ftl"].iter().any(|end| file.ends_with(end));
+        let variables = VARIABLES_IN.iter().any(|end| file.ends_with(end));
         for (number, line) in lines(&text) {
             let mut here = old_in(&line);
             here.extend(
@@ -276,6 +295,37 @@ fn no_message_of_the_storage_protocol_has_an_old_name() {
             );
         }
     }
+}
+
+#[test]
+fn the_plan_names_every_message_by_its_name_of_today() {
+    let base = workspace();
+    let pages: Vec<String> = tree(&base)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.starts_with("planning/") && f.ends_with(".md"))
+        .collect();
+    assert!(
+        pages.iter().any(|p| p == "planning/architecture.md"),
+        "the plan is not here"
+    );
+    let mut left = Vec::new();
+    for page in &pages {
+        let text =
+            std::fs::read_to_string(base.join(page)).unwrap_or_else(|e| panic!("{page}: {e}"));
+        for (number, line) in text.lines().enumerate() {
+            let old = OLD_MESSAGES
+                .iter()
+                .filter(|(old, _)| !ALSO_A_WORD.contains(old) && names(line, old));
+            left.extend(old.map(|(old, new)| format!("{page}:{}: {old} -> {new}", number + 1)));
+        }
+    }
+    assert!(
+        left.is_empty(),
+        "{} places with an old name of a message:\n{}",
+        left.len(),
+        left.join("\n")
+    );
 }
 
 #[test]
