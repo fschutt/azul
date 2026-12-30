@@ -92,6 +92,24 @@ fn a_device_that_still_sends_keeps_its_account() {
     assert!(!page(&s).busy);
 }
 
+/// Ada deleted her account, and AzMail still has it. The storage has no proof for its word, so AzMail asks her before it deletes the keys.
+#[test]
+fn a_closed_account_goes_only_when_the_person_says_so() {
+    let _words = crate::l10n::in_english();
+    let dir = TempDir::new("space-page-closed");
+    let mut s = at_the_drive(&dir, DriveAt::Servers);
+    assert!(job_of(&mut s, Does::Remove).is_none(), "nobody has asked her yet");
+    let first = job_of(&mut s, Does::Connect);
+    assert!(matches!(first, Some(IoJob::SpaceBegin { if_closed: IfClosed::Ask, .. })));
+    begun(&mut s, &ada(), Err(NotBegun::Closed));
+    assert!(page(&s).asks_about_closed(&ada()) && !page(&s).asks_about_closed("ben@example.org"));
+    assert!(!page(&s).is_in(&ada()) && !page(&s).busy);
+    assert_eq!(error(&s), "", "the question stands on the page");
+
+    let second = job_of(&mut s, Does::Remove);
+    assert!(matches!(second, Some(IoJob::SpaceBegin { if_closed: IfClosed::Remove, .. })));
+}
+
 #[test]
 fn the_page_says_why_a_line_did_not_do() {
     let _words = crate::l10n::in_english();
@@ -120,10 +138,10 @@ fn a_code_stays_on_the_page_until_the_address_is_another_one() {
     let _words = crate::l10n::in_english();
     let dir = TempDir::new("space-page-code");
     let mut s = at_the_drive(&dir, DriveAt::Servers);
-    let Some(IoJob::SpaceBegin { account_id, mailboxes, place }) = job_of(&mut s, Does::Connect) else {
+    let Some(IoJob::SpaceBegin { account_id, mailboxes, place, if_closed }) = job_of(&mut s, Does::Connect) else {
         panic!("no code was asked for");
     };
-    begun(&mut s, &account_id, crate::space_mail::begin(&mailboxes, &place));
+    begun(&mut s, &account_id, crate::space_mail::begin(&mailboxes, &place, if_closed));
     assert!(page(&s).coming(&ada()).is_some(), "{}", error(&s));
 
     let editor = s.editor.as_mut().unwrap();
