@@ -35,14 +35,14 @@ use azlin_regbase::{
 use azlin_seams::ByteCount;
 
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
-use crate::space_rows::{Droppable, SpacePart, SpaceRowKey, SpaceRowOf};
-use crate::team_rows::{TeamRowKey, TeamRowOf};
 use crate::error::StoreError;
 use crate::rows::{
     AccountRow, DeviceRow, DeviceState, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow,
     KeyEpochRow, KeyKind, LogLine, MemberRow, RevocationRow, RevocationSubject, VoterSet,
     VOTERS_MAX,
 };
+use crate::space_rows::{Droppable, SpacePart, SpaceRowKey, SpaceRowOf};
+use crate::team_rows::{TeamRowKey, TeamRowOf};
 
 /// The most rows of a page, whatever limit was asked for (planning/architecture.md section 1.4
 /// rule 4).
@@ -262,15 +262,15 @@ macro_rules! registry_read_methods {
             /// oldest first, ties by account and log.
             fn logs_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<(AccountId, LogOf)>;
             /// One row about a space of an account.
-            fn space_row(&self, account: &AccountId, key: &SpaceRowKey) -> Option<SpaceRowOf>;
+            fn space_row(&self, account: &AccountId, key: &$crate::space_rows::SpaceRowKey) -> Option<$crate::space_rows::SpaceRowOf>;
             /// The rows about the spaces of an account from the key `from` on, that one included.
-            fn space_rows_page(&self, account: &AccountId, from: &SpaceRowKey, limit: EntriesLimit) -> Vec<SpaceRowOf>;
+            fn space_rows_page(&self, account: &AccountId, from: &$crate::space_rows::SpaceRowKey, limit: EntriesLimit) -> Vec<$crate::space_rows::SpaceRowOf>;
             /// The account that has the space with this number, or `None` when there is no such space.
-            fn space_owner(&self, space: &SpaceId) -> Option<AccountId>;
+            fn space_owner(&self, space: &$crate::base::SpaceId) -> Option<AccountId>;
             /// One row beside the team log of an account: a wrapped key, a note, a way back.
-            fn team_row(&self, account: &AccountId, key: &TeamRowKey) -> Option<TeamRowOf>;
+            fn team_row(&self, account: &AccountId, key: &$crate::team_rows::TeamRowKey) -> Option<$crate::team_rows::TeamRowOf>;
             /// The rows beside the team log of an account from the key `from` on, that one included.
-            fn team_rows_page(&self, account: &AccountId, from: &TeamRowKey, limit: EntriesLimit) -> Vec<TeamRowOf>;
+            fn team_rows_page(&self, account: &AccountId, from: &$crate::team_rows::TeamRowKey, limit: EntriesLimit) -> Vec<$crate::team_rows::TeamRowOf>;
             /// The devices whose enrollment hold is over at `now` (`Pending`, `hold_until <= now`),
             /// oldest hold first, ties by id.
             fn devices_hold_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<DeviceId>;
