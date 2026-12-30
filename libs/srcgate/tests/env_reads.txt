@@ -195,6 +195,7 @@
 1 libs/storage-azul/src/azul_transport.rs
 2 libs/storage-sdk/src/seams.rs
 1 libs/storage/src/bin/git-remote-azlin.rs
+1 libs/storage/src/database.rs | sqlx takes PGHOSTADDR, PGOPTIONS and the PGSSL names from the environment by itself. A drive is not connected while one of them is set, and its value is not used. The row goes when sqlx can make a connection without the environment
 1 libs/storage/src/lock.rs
 1 libs/storage/src/security_tool.rs
 2 libs/storage/src/umask_child.rs
