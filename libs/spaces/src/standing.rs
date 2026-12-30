@@ -43,8 +43,9 @@ impl Writers<'_> {
     /// - [`Read::NotThere`]: he had not joined at that moment, or he was suspended or taken out, or the device was
     ///   not his. An order of his has no weight then.
     /// - [`Read::NotKnown`]: one of the lists is not at hand or was not read as far as he names, or the time of a
-    ///   waiting entry has come and [`crate::settle`] was not called. Also when only proofs of a team are at hand and
-    ///   not its log.
+    ///   waiting entry has come and [`crate::settle`] was not called. When only proofs of a team are at hand and not
+    ///   its log, also as long as a group could make him stronger and nobody has shown whether he was in it:
+    ///   [`Writers::to_ask_for_standing`] says what to ask.
     ///
     /// The answer for one entry can rise once. A grant that waits gives its role from the end of the wait on, and
     /// then for the places from the time of the wait too, as it does for `writer`. So whoever keeps what he has
@@ -61,8 +62,11 @@ impl Writers<'_> {
             Home::Elsewhere { account, .. } if account == here => return Read::NotThere,
             Home::Elsewhere { account, log } => (account, log),
         };
-        if self.team(account).is_none() || !self.is_settled() {
+        if !self.is_settled() {
             return Read::NotKnown(Why::NoAnswer);
+        }
+        if self.team(here).is_none() || self.team(account).is_none() {
+            return self.standing_by_proofs(author, at);
         }
         self.team_at(here, at.team_log)
             .and_then(|_| self.entry_at(at.space_chain))
@@ -74,7 +78,7 @@ impl Writers<'_> {
 
     /// The same for the place of his team's log at which he is looked up. `entry` is the entry of the member list
     /// that he names.
-    fn standing_by_the_log(
+    pub(crate) fn standing_by_the_log(
         &self,
         account: AccountId,
         place: ChainSeq,

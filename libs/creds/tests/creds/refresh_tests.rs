@@ -8,9 +8,9 @@ use azlin_creds::{
     RefreshRequest, WireError, CREDENTIAL_MAX, MAX_NOTICES, MAX_OWN,
 };
 use azlin_regbase::{
-    sign_key_proof, AccountId, ClientVersion, CredentialNonce, DayStart, DeviceId,
-    HardwareSignature, KeyProof, MemberId, ProofPurpose, RefusalWord, SetError, SignatureSet,
-    SmallText, Way,
+    sign_key_proof, verify_key_proof, AccountId, AsksFrom, ClientVersion, CredentialNonce,
+    DayStart, DeviceId, HardwareSignature, KeyProof, MemberId, ProofKeys, RefusalWord, SetError,
+    SignatureSet, SmallText, Way,
 };
 
 use crate::support::*;
@@ -28,44 +28,46 @@ fn app() -> MemberId {
     MemberId::from_bytes([0x77; 16])
 }
 
-/// The proof of the fixture's device over the fixture's connection.
+/// The credential that the fixture's device got last.
+const LAST: CredentialNonce = CredentialNonce::from_bytes([0x55; 16]);
+
+/// The third question of the fixture's device since it got that credential.
+const ASKS: AsksFrom = AsksFrom::Device {
+    device: DeviceId::from_bytes([0x33; 16]),
+    last: Some(LAST),
+    attempt: 3,
+};
+
+/// The first question of a device that never had a credential.
+const ASKS_FIRST: AsksFrom = AsksFrom::Device {
+    device: DeviceId::from_bytes([0x33; 16]),
+    last: None,
+    attempt: 1,
+};
+
+/// The proof of `from` over the fixture's connection.
+fn proof_of(from: &AsksFrom, key: &DocumentKey) -> KeyProof {
+    sign_key_proof(from, &account(), &EXPORTER, key, &mut ent()).expect("a proof")
+}
+
+/// The proof of the fixture's device.
 fn key_proof() -> KeyProof {
-    sign_key_proof(
-        ProofPurpose::Refresh,
-        &account(),
-        device().as_bytes(),
-        &EXPORTER,
-        device_key(),
-        &mut ent(),
-    )
-    .expect("a proof")
+    proof_of(&ASKS, device_key())
 }
 
 /// The proof of the fixture's app principal.
 fn app_proof() -> KeyProof {
-    sign_key_proof(
-        ProofPurpose::AppRefresh,
-        &account(),
-        app().as_bytes(),
-        &EXPORTER,
-        app_key(),
-        &mut ent(),
-    )
-    .expect("a proof")
+    proof_of(&AsksFrom::App(app()), app_key())
 }
 
-/// The signatures of somebody who has only the code on his paper. Key 34 is the key that comes out of it.
+/// The key that comes out of the code on somebody's paper.
+fn paper_key() -> DocumentKey {
+    document_key(34)
+}
+
+/// The signatures of somebody who has only that code.
 fn recovery_signatures() -> SignatureSet {
-    sign_key_proof(
-        ProofPurpose::Recovery,
-        &account(),
-        MEMBER.as_bytes(),
-        &EXPORTER,
-        &document_key(34),
-        &mut ent(),
-    )
-    .expect("a proof")
-    .signature
+    proof_of(&AsksFrom::Recovery(MEMBER), &paper_key()).signature
 }
 
 /// 64 bytes in the place of a chip's signature. These tests read and write frames; whether it is one
@@ -86,7 +88,8 @@ fn of_the_device(proof: KeyProof) -> RefreshFrom {
     RefreshFrom::Device {
         device: device(),
         proof,
-        last: Some(CredentialNonce::from_bytes([0x55; 16])),
+        last: Some(LAST),
+        attempt: 3,
     }
 }
 
@@ -94,8 +97,9 @@ fn of_the_device(proof: KeyProof) -> RefreshFrom {
 fn of_a_new_device() -> RefreshFrom {
     RefreshFrom::Device {
         device: device(),
-        proof: key_proof(),
+        proof: proof_of(&ASKS_FIRST, device_key()),
         last: None,
+        attempt: 1,
     }
 }
 
@@ -130,13 +134,20 @@ fn same_from(a: &RefreshFrom, b: &RefreshFrom) -> bool {
                 device,
                 proof,
                 last,
+                attempt,
             },
             RefreshFrom::Device {
                 device: other,
                 proof: other_proof,
                 last: other_last,
+                attempt: other_attempt,
             },
-        ) => device == other && proof == other_proof && last == other_last,
+        ) => {
+            device == other
+                && proof == other_proof
+                && last == other_last
+                && attempt == other_attempt
+        }
         (
             RefreshFrom::App { member, proof },
             RefreshFrom::App {
@@ -195,6 +206,40 @@ fn s9e_refresh_a_request_round_trips_byte_for_byte() {
     }
 }
 
+/// What a question says is what its signature is about, after it was sent and read too.
+#[test]
+fn a_question_says_what_was_signed() {
+    let paper = paper_key();
+    for (name, original) in valid_requests() {
+        let bytes = original.encode().expect("encodes");
+        let read = RefreshRequest::decode(&bytes).expect("decodes");
+        let (key, proof) = match &read.from {
+            RefreshFrom::Device { proof, .. } => (device_key(), proof.clone()),
+            RefreshFrom::App { proof, .. } => (app_key(), proof.clone()),
+            RefreshFrom::Recovering { signatures, .. } => {
+                let signature = signatures.clone();
+                let hardware = None;
+                let proof = KeyProof {
+                    signature,
+                    hardware,
+                };
+                (&paper, proof)
+            }
+        };
+        let keys = ProofKeys {
+            public: key.public(),
+            hardware: None,
+        };
+        // The signature of the chip in one of them is made up, and has its own test.
+        let proof = KeyProof {
+            hardware: None,
+            ..proof
+        };
+        let checked = verify_key_proof(&read.from.says(), &account(), &EXPORTER, &keys, &proof);
+        assert_eq!(checked, Ok(()), "{name}");
+    }
+}
+
 /// The first fields of a request by hand: the account, the case, whose request it is, the version.
 fn by_hand(kind: u64, subject: &[u8; 16]) -> IntMapBuilder {
     by_hand_from(kind, subject, version(ClientVersion::new(3, 14, 159)))
@@ -234,7 +279,8 @@ fn s9e_refresh_the_fields_have_the_numbers_of_the_plan() {
         r.client = client;
         let map = by_hand_from(1, device().as_bytes(), version(client))
             .put(4, set(&key_proof().signature))
-            .put(8, Value::Bytes(vec![0x55; 16]));
+            .put(8, Value::Bytes(vec![0x55; 16]))
+            .put(9, Value::Uint(3));
         assert_eq!(
             r.encode().expect("encodes").as_slice(),
             written(map).as_slice(),
@@ -245,7 +291,9 @@ fn s9e_refresh_the_fields_have_the_numbers_of_the_plan() {
     for (from, map) in [
         (
             of_a_new_device(),
-            by_hand(1, device().as_bytes()).put(4, set(&key_proof().signature)),
+            by_hand(1, device().as_bytes())
+                .put(4, set(&proof_of(&ASKS_FIRST, device_key()).signature))
+                .put(9, Value::Uint(1)),
         ),
         (
             of_the_app(app_proof().with_hardware(chip_signature())),
@@ -280,6 +328,9 @@ fn s9e_refresh_a_document_with_one_signature_of_two_is_refused() {
     ] {
         for left in 0..2 {
             let mut map = by_hand(kind, &[0x33; 16]).put(4, Value::Bytes(half_of(&whole, left)));
+            if kind == 1 {
+                map = map.put(9, Value::Uint(1));
+            }
             if kind == 3 {
                 map = map.put(7, Value::Uint(1));
             }
@@ -300,6 +351,7 @@ fn s9e_refresh_a_chips_signature_stands_beside_a_key_proof_only() {
     let by_key = || {
         by_hand(1, device().as_bytes())
             .put(4, Value::Bytes(key_proof().signature.as_bytes().to_vec()))
+            .put(9, Value::Uint(1))
     };
     let chip = |len: usize| Value::Bytes(vec![0x5b; len]);
     match decode(by_key().put(6, chip(64))) {
@@ -327,6 +379,7 @@ fn s9e_refresh_a_chips_signature_stands_beside_a_key_proof_only() {
 #[test]
 fn s9e_refresh_each_case_has_its_own_fields_and_no_others() {
     let last = |len: usize| (8u64, Value::Bytes(vec![0x55; len]));
+    let attempt = |number: u64| (9u64, Value::Uint(number));
     let set = Value::Bytes(key_proof().signature.as_bytes().to_vec());
     let signed = || (4u64, set.clone());
     let way = |number: u64| (7u64, Value::Uint(number));
@@ -339,8 +392,9 @@ fn s9e_refresh_each_case_has_its_own_fields_and_no_others() {
         RefreshRequest::decode(&written(map))
     };
     for (kind, fields) in [
-        (1, vec![signed()]),
-        (1, vec![signed(), last(16)]),
+        (1, vec![signed(), attempt(1)]),
+        (1, vec![signed(), last(16), attempt(1)]),
+        (1, vec![signed(), last(16), attempt(4_294_967_295)]),
         (2, vec![signed()]),
         (3, vec![signed(), way(1)]),
         (3, vec![signed(), way(2)]),
@@ -348,16 +402,31 @@ fn s9e_refresh_each_case_has_its_own_fields_and_no_others() {
         assert!(made(kind, fields).is_ok(), "the control of case {kind}");
     }
     for (what, kind, fields) in [
-        ("a device without a signature", 1, vec![]),
+        ("a device without a signature", 1, vec![attempt(1)]),
         (
             "a device that only knows its last credential",
             1,
-            vec![last(16)],
+            vec![last(16), attempt(1)],
         ),
-        ("a last credential of 15 bytes", 1, vec![signed(), last(15)]),
-        ("a device with a way", 1, vec![signed(), way(1)]),
+        (
+            "a last credential of 15 bytes",
+            1,
+            vec![signed(), last(15), attempt(1)],
+        ),
+        (
+            "a device that does not count its questions",
+            1,
+            vec![signed(), last(16)],
+        ),
+        (
+            "a number above 32 bits",
+            1,
+            vec![signed(), last(16), attempt(4_294_967_296)],
+        ),
+        ("a device with a way", 1, vec![signed(), way(1), attempt(1)]),
         ("an app without a signature", 2, vec![]),
         ("an app with a last credential", 2, vec![signed(), last(16)]),
+        ("an app that counts", 2, vec![signed(), attempt(1)]),
         ("a recovery without its way", 3, vec![signed()]),
         ("a recovery without a signature", 3, vec![way(1)]),
         (
@@ -371,12 +440,17 @@ fn s9e_refresh_each_case_has_its_own_fields_and_no_others() {
             vec![signed(), way(3)],
         ),
         ("a recovery with way 0", 3, vec![signed(), way(0)]),
+        (
+            "a recovery that counts",
+            3,
+            vec![signed(), way(1), attempt(1)],
+        ),
         ("case 0", 0, vec![signed()]),
         ("case 4", 4, vec![signed()]),
         (
             "64 bytes where a signature set belongs",
             1,
-            vec![(4, Value::Bytes(vec![0x5a; 64]))],
+            vec![(4, Value::Bytes(vec![0x5a; 64])), attempt(1)],
         ),
     ] {
         assert!(made(kind, fields).is_err(), "{what} is accepted");
@@ -435,6 +509,7 @@ fn s9e_refresh_a_hostile_request_is_refused() {
     let from = |client: Value| {
         by_hand_from(1, device().as_bytes(), client)
             .put(4, Value::Bytes(key_proof().signature.as_bytes().to_vec()))
+            .put(9, Value::Uint(1))
     };
     let base = || from(version(ClientVersion::new(3, 14, 159)));
     // Client versions: two parts, a part above u16, a text.
@@ -493,15 +568,6 @@ fn word(w: &str) -> SmallText {
     SmallText::new(w).expect("a word")
 }
 
-fn same_answer(a: &RefreshAnswerWire, b: &RefreshAnswerWire) -> bool {
-    a.credential == b.credential
-        && a.notices == b.notices
-        && a.own == b.own
-        && a.reason == b.reason
-        && a.hold_until == b.hold_until
-        && a.min_client == b.min_client
-}
-
 fn day(n: u64) -> DayStart {
     DayStart::from_start(at(n * 86_400)).expect("a day start")
 }
@@ -550,6 +616,10 @@ fn valid_answers() -> Vec<(&'static str, RefreshAnswerWire)> {
                 Some(ClientVersion::new(2, 0, 70_u16)),
             ),
         ),
+        (
+            "not_the_newest",
+            RefreshAnswerWire::NotTheNewest { attempt: 4 },
+        ),
     ]
 }
 
@@ -558,7 +628,7 @@ fn s9e_refresh_an_answer_round_trips_byte_for_byte() {
     for (name, original) in valid_answers() {
         let bytes = original.encode().expect("encodes");
         let decoded = RefreshAnswerWire::decode(&bytes).expect("decodes");
-        assert!(same_answer(&original, &decoded), "{name}");
+        assert_eq!(original, decoded, "{name}");
         assert_eq!(
             decoded.encode().expect("again").as_slice(),
             bytes.as_slice(),
@@ -568,8 +638,7 @@ fn s9e_refresh_an_answer_round_trips_byte_for_byte() {
     for reason in RefusalWord::ALL {
         let answer = RefreshAnswerWire::refused(*reason, None, None);
         let bytes = answer.encode().expect("encodes");
-        let decoded = RefreshAnswerWire::decode(&bytes).expect("decodes");
-        assert_eq!(decoded.reason, Some(*reason));
+        assert_eq!(RefreshAnswerWire::decode(&bytes), Ok(answer));
     }
 }
 
@@ -579,7 +648,12 @@ fn s9e_refresh_the_credential_in_an_answer_verifies() {
     let answer = RefreshAnswerWire::granted(credential_bytes, Vec::new(), Vec::new());
     let bytes = answer.encode().expect("encodes");
     let decoded = RefreshAnswerWire::decode(&bytes).expect("decodes");
-    let inner = decoded.credential.expect("a credential");
+    let RefreshAnswerWire::Granted {
+        credential: inner, ..
+    } = decoded
+    else {
+        panic!("a credential: {decoded:?}");
+    };
     assert!(Credential::decode(&inner).is_ok());
     assert!(verify_credential_bytes(
         &inner,
@@ -592,53 +666,29 @@ fn s9e_refresh_the_credential_in_an_answer_verifies() {
     .is_ok());
 }
 
+/// Nobody writes a grant that a reader refuses.
 #[test]
-fn s9e_refresh_an_answer_is_a_grant_or_a_refusal_and_nothing_else() {
-    let cred = || Some(vec![9u8; 40]);
-    let mk = |credential: Option<Vec<u8>>, reason: Option<RefusalWord>| RefreshAnswerWire {
-        credential,
-        notices: Vec::new(),
-        own: Vec::new(),
-        reason,
-        hold_until: None,
-        min_client: None,
+fn s9e_refresh_a_grant_keeps_to_its_limits() {
+    let written = |credential: usize, notices: Vec<SmallText>, devices: usize| {
+        let own = own().into_iter().cycle().take(devices).collect();
+        RefreshAnswerWire::granted(vec![9; credential], notices, own).encode()
     };
-    let refused = |a: RefreshAnswerWire| a.encode().err() == Some(CanonicalError::NotCanonical);
-    assert!(mk(cred(), None).encode().is_ok());
-    assert!(mk(None, Some(RefusalWord::Unauthorized)).encode().is_ok());
-    assert!(refused(mk(cred(), Some(RefusalWord::Unauthorized))), "both");
-    assert!(refused(mk(None, None)), "neither");
-    assert!(refused(mk(Some(Vec::new()), None)), "an empty credential");
-    assert!(
-        refused(mk(Some(vec![0; CREDENTIAL_MAX + 1]), None)),
-        "a credential above the limit"
-    );
-    assert!(mk(Some(vec![0; CREDENTIAL_MAX]), None).encode().is_ok());
-    let mut a = mk(None, Some(RefusalWord::Unauthorized));
-    a.notices = vec![word("x")];
-    assert!(refused(a), "notices on a refusal");
-    let mut a = mk(cred(), None);
-    a.hold_until = Some(at(5));
-    assert!(refused(a), "a hold on a grant");
-    let mut a = mk(cred(), None);
-    a.min_client = Some(ClientVersion::new(1, 0, 0));
-    assert!(refused(a), "a minimum version on a grant");
-    let mut a = mk(cred(), None);
-    a.notices = (0..=MAX_NOTICES).map(|i| word(&format!("n{i}"))).collect();
-    assert!(refused(a), "too many notices");
-    let mut a = mk(cred(), None);
-    a.notices = vec![SmallText::new("Not A Word").expect("printable")];
-    assert!(refused(a), "a notice that is no machine word");
-    let mut a = mk(cred(), None);
-    a.notices = (0..MAX_NOTICES).map(|i| word(&format!("n{i}"))).collect();
-    assert!(a.encode().is_ok(), "the most notices");
-    let mut a = mk(None, Some(RefusalWord::Unauthorized));
-    a.own = own();
-    assert!(refused(a), "devices on a refusal");
-    let many = |n: usize| own().into_iter().cycle().take(n).collect::<Vec<_>>();
-    let mut a = mk(cred(), None);
-    a.own = many(MAX_OWN + 1);
-    assert!(refused(a), "too many devices");
+    let words = |n: usize| (0..n).map(|i| word(&format!("n{i}"))).collect::<Vec<_>>();
+    assert!(written(1, Vec::new(), 0).is_ok());
+    assert!(written(CREDENTIAL_MAX, words(MAX_NOTICES), MAX_OWN).is_ok());
+    let odd = vec![SmallText::new("Not A Word").expect("printable")];
+    for (what, answer) in [
+        ("an empty credential", written(0, Vec::new(), 0)),
+        (
+            "a credential above the limit",
+            written(CREDENTIAL_MAX + 1, Vec::new(), 0),
+        ),
+        ("too many notices", written(40, words(MAX_NOTICES + 1), 0)),
+        ("a notice that is no machine word", written(40, odd, 0)),
+        ("too many devices", written(40, Vec::new(), MAX_OWN + 1)),
+    ] {
+        assert_eq!(answer, Err(CanonicalError::NotCanonical), "{what}");
+    }
 }
 
 /// The longest answer there can be fits into the 32 KiB that a client reads.
@@ -657,8 +707,7 @@ fn s9e_refresh_the_longest_answer_fits() {
     );
     let bytes = answer.encode().expect("it fits");
     assert!(bytes.len() <= 32 * 1024, "{} bytes", bytes.len());
-    let back = RefreshAnswerWire::decode(&bytes).expect("and can be read");
-    assert!(same_answer(&answer, &back));
+    assert_eq!(RefreshAnswerWire::decode(&bytes), Ok(answer));
 }
 
 fn answer_map(entries: Vec<(u64, Value)>) -> Vec<u8> {
@@ -682,9 +731,11 @@ fn s9e_refresh_a_hostile_answer_is_refused() {
             .expect("a device")
     };
     let devices = |devices: Vec<Value>| (6u64, Value::Array(devices));
+    let attempt = |number: u64| (7u64, Value::Uint(number));
     // The controls.
     assert!(RefreshAnswerWire::decode(&answer_map(vec![cred()])).is_ok());
     assert!(RefreshAnswerWire::decode(&answer_map(vec![reason("unauthorized")])).is_ok());
+    assert!(RefreshAnswerWire::decode(&answer_map(vec![attempt(4_294_967_295)])).is_ok());
     let good = answer_map(vec![cred(), devices(vec![one(86_400, 0)])]);
     assert!(RefreshAnswerWire::decode(&good).is_ok());
     for (name, bytes, expected) in [
@@ -694,8 +745,33 @@ fn s9e_refresh_a_hostile_answer_is_refused() {
             WireError::Malformed,
         ),
         (
-            "neither",
+            "none of them",
             answer_map(vec![(4, Value::Uint(0))]),
+            WireError::Malformed,
+        ),
+        (
+            "a credential, and that it is not the newest question",
+            answer_map(vec![cred(), attempt(1)]),
+            WireError::Malformed,
+        ),
+        (
+            "a refusal, and that it is not the newest question",
+            answer_map(vec![reason("unauthorized"), attempt(1)]),
+            WireError::Malformed,
+        ),
+        (
+            "the end of a hold on a question that is not the newest",
+            answer_map(vec![(4, Value::Uint(5)), attempt(1)]),
+            WireError::Malformed,
+        ),
+        (
+            "a number above 32 bits",
+            answer_map(vec![attempt(4_294_967_296)]),
+            WireError::OutOfRange(7),
+        ),
+        (
+            "an empty credential",
+            answer_map(vec![(1, Value::Bytes(Vec::new()))]),
             WireError::Malformed,
         ),
         (
@@ -790,7 +866,7 @@ fn request_rows() -> Vec<Row> {
                 "refresh_request",
                 "",
                 &to_hex(&bytes),
-                "nonce 55 x16, exporter e7 x64, device key 31, app key 32, key of the recovery way 34, chip signature 5b x64, client 3.14.159",
+                "last 55 x16 and attempt 3 (a new device: none and 1), exporter e7 x64, device key 31, app key 32, key of the recovery way 34, chip signature 5b x64, client 3.14.159",
                 "ok",
             )
         })
@@ -847,8 +923,9 @@ fn s9e_14_the_refresh_vector_files_decode_without_the_code_that_wrote_them() {
                 "refresh_answer" => {
                     let a = RefreshAnswerWire::decode(&bytes).expect("an answer");
                     // Who reads these files to write a client sees whose credential an answer carries.
-                    if let Some(inner) = &a.credential {
-                        let device = Credential::decode(inner).expect("whole").claims().device;
+                    if let RefreshAnswerWire::Granted { credential, .. } = &a {
+                        let whole = Credential::decode(credential).expect("whole");
+                        let device = whole.claims().device;
                         let for_a_device = row.name == "refresh_answer_granted_device";
                         assert_eq!(device.is_some(), for_a_device, "{}", row.name);
                     }

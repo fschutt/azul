@@ -158,6 +158,22 @@ fn s9e_09_the_new_key_signs_from_its_day_on_and_not_before() {
     );
 }
 
+/// The new key comes at two in the afternoon. A customer who pays at three gets a paper with the date of this
+/// day, and it counts at once and not only after midnight. A paper of the day before does not.
+#[test]
+fn a_new_payments_key_signs_papers_on_the_day_on_which_it_came() {
+    let b = signer(42);
+    let mut anchors = rotated();
+    anchors.payments[1].not_before = at(100 * DAY + 14 * 3_600);
+    let that_day = sign_entitlement(&b, claims(100), &mut ent()).expect("signs");
+    assert!(verify_entitlement(&that_day, &anchors, after(100)).is_ok());
+    let the_day_before = sign_entitlement(&b, claims(99), &mut ent()).expect("signs");
+    assert_eq!(
+        verify_entitlement(&the_day_before, &anchors, after(100)).err(),
+        Some(EntitlementError::KeyWindow)
+    );
+}
+
 #[test]
 fn s9e_09_an_unknown_key_and_a_revoked_key_are_refused() {
     let unknown = signer(99);

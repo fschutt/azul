@@ -89,9 +89,9 @@ const SYNC_ROWS_FOLLOW: u8 = 7;
 /// The root key of the cluster and the newest map follow (only when the registry has taken a map).
 const CLUSTER_FOLLOWS: u8 = 8;
 
-/// The invitations follow, behind everything else (only when there is one).
+/// The invitations follow (only when there is one).
 const INVITATIONS_FOLLOW: u8 = 9;
-/// The digest of the rows about erased accounts follows (only when there is one).
+/// The digest of the rows about erased accounts follows, behind everything else (only when there is one).
 const ERASED_FOLLOW: u8 = 10;
 
 /// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
