@@ -1825,6 +1825,7 @@ mod tests {
         assert!(d.set_country("DE"));
         d.choose_buy();
         d.tiers = TiersState::Loaded(Tiers {
+            list: 7,
             tiers: vec![tier("100GB", 100), tier("1TB", 1000)],
             methods: vec!["sepa".to_string()],
             withdrawal_consent: None,
@@ -1889,6 +1890,7 @@ mod tests {
         assert!(d.set_country("PL"));
         d.choose_buy();
         d.tiers = TiersState::Loaded(Tiers {
+            list: 7,
             tiers: vec![tier("100GB", 100), tier("1TB", 1000)],
             methods: vec!["blik".to_string(), "paypal".to_string()],
             withdrawal_consent: None,
@@ -1948,6 +1950,7 @@ mod tests {
         assert!(d.set_country("DE"));
         d.choose_buy();
         d.tiers = TiersState::Loaded(Tiers {
+            list: 7,
             tiers: vec![Tier {
                 id: String::from("12TB"),
                 quota_bytes: 12_000_000_000_000,

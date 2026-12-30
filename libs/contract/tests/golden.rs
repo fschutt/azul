@@ -522,6 +522,12 @@ fn every_checkout_refusal_reads_and_writes_its_fixture() {
             CheckoutRefusal::TierUnavailable { .. } => {
                 CheckoutRefusal::TierUnavailable { waitlist: true }
             }
+            CheckoutRefusal::PriceChanged { .. } => CheckoutRefusal::PriceChanged {
+                now: Some(Cents {
+                    amount: 599,
+                    currency: Currency::parse("EUR").expect("a currency"),
+                }),
+            },
             other => other,
         })
         .map(|refusal| RefusalRow {

@@ -1,10 +1,11 @@
 //! S9A-04 to S9A-07: the store seam. A failed read is an error; an overlay answers its own writes and
 //! leaves its base alone; a commit applies in order, all or none; pages are bounded and stable.
 
+use azlin_content::PackId;
 use azlin_keys::UnixTime;
 use azlin_regbase::{
     AccountId, AccountRole, AnchorSet, DayStart, DeviceId, FamilyId, KeyEpoch, KeyWindow,
-    LeaderTime, MemberId, MetaGroupId, SpaceId, TokenHash, UserGroupId, VoterId,
+    LeaderTime, MemberId, MetaGroupId, ObjectName, SpaceId, TokenHash, UserGroupId, VoterId,
 };
 
 use crate::digest::registry_digest;
@@ -20,6 +21,7 @@ use crate::space_rows::SpaceRowKey;
 use crate::store::{
     GroupMemberKey, KeyEpochKey, LogSeq, Overlay, RegistryStore, LOG_LINES_KEPT, PAGE_MAX,
 };
+use crate::sync_rows::{ObjectAt, SyncRowKey};
 use crate::team_rows::TeamRowKey;
 use crate::testkit::{filler_signer, CountingRead, FaultyRead, Fixture, SeededRng};
 use crate::{Change, MemRegistry, PageLimit, RegistryRead, StoreError};
@@ -39,6 +41,7 @@ struct Keys {
     device: DeviceId,
     family: FamilyId,
     subject: RevocationSubject,
+    object: ObjectAt,
 }
 
 /// A registry with a bit of everything and the keys to read it with.
@@ -68,11 +71,18 @@ fn registry() -> (MemRegistry, Keys) {
         device,
         family,
         subject: RevocationSubject::Family(family),
+        object: ObjectAt {
+            account,
+            space: SpaceId::from_bytes([1; 16]),
+            name: ObjectName::Pack {
+                id: PackId::from_bytes([1; 16]),
+            },
+        },
     };
     (fixture.reg, keys)
 }
 
-/// Every method of the trait once, in this order, as a unit result (35 methods: 23 before the user groups, 7 for them, 5 for the signed logs).
+/// Every method of the trait once, in this order, as a unit result (44 methods: 23 before the user groups, 7 for them, 5 for the signed logs, 5 for spaces and teams, 4 for the files).
 fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<(), StoreError>)> {
     let limit = PageLimit::MAX;
     let group = UserGroupId::from_bytes([1; 16]);
@@ -208,6 +218,20 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
             view.team_rows_page(&k.account, &TeamRowKey::FIRST, EntriesLimit::MAX)
                 .map(drop),
         ),
+        (
+            "sync_row",
+            view.sync_row(&k.account, &SyncRowKey::Account).map(drop),
+        ),
+        (
+            "sync_rows_page",
+            view.sync_rows_page(&k.account, &SyncRowKey::Account, limit)
+                .map(drop),
+        ),
+        (
+            "sync_due",
+            view.sync_due(at(1_900_000_000), limit).map(drop),
+        ),
+        ("object", view.object(&k.object).map(drop)),
     ]
 }
 
@@ -222,17 +246,17 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
         .iter()
         .map(|(name, _)| *name)
         .collect();
-    assert_eq!(names.len(), 40);
+    assert_eq!(names.len(), 44);
     let counted = counting.counts();
     assert_eq!(
         counted.len(),
-        40,
+        44,
         "every method of the trait is a distinct counted read"
     );
     for name in &names {
         assert_eq!(counted.get(*name), Some(&1), "{name}");
     }
-    for fail_at in 1..=40 {
+    for fail_at in 1..=44 {
         let faulty = FaultyRead::new(&reg, fail_at);
         for (index, (name, result)) in call_each(&faulty, &keys).into_iter().enumerate() {
             if index + 1 == fail_at {
@@ -245,7 +269,7 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
                 assert_eq!(result, Ok(()), "{name} (read {fail_at})");
             }
         }
-        assert_eq!(faulty.calls(), 40);
+        assert_eq!(faulty.calls(), 44);
     }
 }
 

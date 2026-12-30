@@ -1623,14 +1623,23 @@ dependencies = [
 name = "azlin-deliver"
 version = "0.2.0"
 dependencies = [
+ "azlin-client",
+ "azlin-cluster-map",
+ "azlin-content",
+ "azlin-crypto",
  "azlin-drop",
  "azlin-metrics",
+ "azlin-regbase",
+ "azlin-requests",
+ "azlin-seams",
  "azlin-storage",
  "azlin-testroom",
+ "azlin-wire",
  "base64 0.22.1",
  "libc",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

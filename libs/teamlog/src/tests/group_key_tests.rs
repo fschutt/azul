@@ -11,7 +11,7 @@ use azlin_seams::{AccountKind, ChainSeq, Epoch, GroupId, Stamp};
 use azul_crypto::kem::kem_public_len;
 use azul_crypto::registry::SUITE_STRONG_1024;
 
-use super::kit::{at, by, device, group, member, Kit};
+use super::kit::{at, by, device, group, keys, member, Kit};
 use super::signed::SignedKit;
 use crate::admit::{Invalid, Refusal};
 use crate::apply::{apply, Admitted};
@@ -639,6 +639,33 @@ fn nobody_seals_to_a_key_that_somebody_outside_has() {
     assert!(kit.make_group(9, None).applied);
     assert_eq!(of(&kit, SealsTo::Group(group(9))), NewestKey::Nobody);
     assert_eq!(of(&kit, SealsTo::Member(member(77))), NewestKey::Nobody);
+}
+
+#[test]
+fn nobody_seals_to_somebody_whose_laptop_was_stolen() {
+    // Member 7 has a laptop and a phone. The laptop is stolen in the morning and taken out.
+    let mut kit = with_keys();
+    let phone = Op::DeviceAdd {
+        member: member(7),
+        device: device(70),
+        keys: keys(70),
+        note: None,
+    };
+    assert!(kit.step(7, 7, phone).applied);
+    let whom = SealsTo::Member(member(7));
+    let of = |kit: &Kit| kit.state.keys_now(now(kit)).expect("read").of(whom);
+    assert!(matches!(of(&kit), NewestKey::Good { .. }));
+    assert!(kit.step(7, 70, lose_device(7)).applied);
+    assert_eq!(
+        of(&kit),
+        NewestKey::Due,
+        "the thief has the key of member 7"
+    );
+    // He gets the key of his group as soon as he has a new one, and the others are as before.
+    let keys = kit.state.keys_now(now(&kit)).expect("read");
+    assert!(keys.receivers_of_group(&group(4)).contains(&whom));
+    let other = SealsTo::Member(member(6));
+    assert!(matches!(keys.of(other), NewestKey::Good { .. }));
 }
 
 #[test]

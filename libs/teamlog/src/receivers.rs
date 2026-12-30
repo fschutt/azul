@@ -90,7 +90,8 @@ impl TeamState {
     ///
     /// # Errors
     ///
-    /// [`NotReadSoFar`], as [`TeamState::group_keys_now`]. That is no answer about any key.
+    /// [`NotReadSoFar`]: the entries that named the newest keys were not read here, for example because this
+    /// state began at a checkpoint. That is no answer about any key.
     ///
     /// Implements planning/architecture.md section 5.6.
     ///
@@ -102,8 +103,8 @@ impl TeamState {
         Ok(KeysNow {
             state: self,
             now: now.max(newest.stamp()),
-            newest,
             groups: self.group_keys_now(now)?,
+            newest,
         })
     }
 }

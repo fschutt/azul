@@ -96,6 +96,22 @@ class TokenClient:
             value = None
         return status, value, text
 
+    def order(self, body, headers=None):
+        """`POST /v1/checkout` of the order `body` at the price that the token server names. An order
+        carries the price its buyer was shown (`shown`); one without it is refused `price_changed`
+        with the price `now`, which the second try names. Any other answer comes back as it is."""
+        first = self.call('POST', '/v1/checkout', body, headers=headers)
+        status, value, _ = first
+        if status != 409 or (value or {}).get('error') != 'price_changed' or 'shown' in body:
+            return first
+        if body.get('renews'):
+            shown = {'of': 'at_most', 'price': value.get('now')}
+        else:
+            _, tiers, _ = self.call('GET', '/v1/tiers')
+            number = ((tiers or {}).get('ladder') or {}).get('version')
+            shown = {'of': 'list', 'list': number, 'price': value.get('now')}
+        return self.call('POST', '/v1/checkout', dict(body, shown=shown), headers=headers)
+
     def health(self):
         return self.call('GET', '/health')[0]
 
