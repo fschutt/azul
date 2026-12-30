@@ -163,3 +163,19 @@ fn a_piece_is_looked_for_on_one_disk() {
     assert!(!held.has(CHUNK, 0, 4) && !held.has(CHUNK, 1, 1));
     assert!(!held.has("00", 0, 1));
 }
+
+/// Only what the server of the disk has to rebuild itself counts: neither a piece that is there, nor one whose home is
+/// another disk, nor a chunk of which more is missing.
+#[test]
+fn a_first_piece_counts_as_gone_only_at_its_home() {
+    let all: Vec<(u8, DiskId)> = (0..).zip(HOMES).collect();
+    let gone = |pieces: &[(u8, DiskId)], disk| {
+        let chunks = BTreeSet::from([CHUNK.to_string()]);
+        let gone = first_is_gone(&held(pieces), &chunks, disk, |_| Ok(HOMES));
+        gone.unwrap().len()
+    };
+    assert_eq!(gone(&all[1..], 1), 1);
+    assert_eq!(gone(&all, 1), 0);
+    assert_eq!(gone(&all[1..], 4), 0);
+    assert_eq!(gone(&all[2..], 1), 0);
+}
