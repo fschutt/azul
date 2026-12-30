@@ -25,6 +25,8 @@
 //! - [`FakeScheme`] is a keyed-hash "signature" for tests: it verifies only what
 //!   `FakeScheme::sign` made for the same key and preimage. It is NOT a signature scheme and
 //!   anybody can forge it: it never appears in a production composition.
+//! - [`FakeSets`] is the same for signature sets: the tests of a log whose keys are bundles of suite 3 sign
+//!   with it, because a real set takes a hundred times as long.
 
 use azlin_keys::sign::verify_preimage;
 use azlin_keys::{KeyId, Signature, VerifyKey};
@@ -210,6 +212,50 @@ impl SignatureVerifier for FakeScheme {
         }
         if public_key.len() != KeyId::LEN {
             return Err(VerifyError::BadKey);
+        }
+        let tag = <[u8; FAKE_SIG_LEN]>::try_from(sig).map_err(|_| VerifyError::Malformed)?;
+        if ct_eq(&fake_tag(public_key, preimage), &tag) {
+            Ok(())
+        } else {
+            Err(VerifyError::BadSignature)
+        }
+    }
+}
+
+/// A test double of signature sets: `FakeSets::sign(public_key, preimage)` makes a 32-byte tag, and the verifier
+/// accepts exactly the tags it made, for the same bundle of public keys and the same preimage. It poses as
+/// `SigAlg::Set` of every suite and answers `Unsupported` for a single algorithm, like [`SetVerifier`]. So an
+/// entry that the code under test checks with an Ed25519 key alone is refused here.
+///
+/// It is NOT a signature scheme, exactly as [`FakeScheme`].
+///
+/// Implements planning/architecture.md section 5.9 (every entry is signed by a device, with a signature of the
+/// strongest suite).
+///
+/// Caller: the tests of the logs (azlin-teamlog, azlin-escalate-e1); no production caller.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FakeSets;
+
+impl FakeSets {
+    /// The fake signature set of `preimage` by whoever has the bundle `public_key`.
+    pub fn sign(public_key: &[u8], preimage: &[u8]) -> Vec<u8> {
+        fake_tag(public_key, preimage).to_vec()
+    }
+}
+
+impl SignatureVerifier for FakeSets {
+    fn verify(
+        &self,
+        alg: SigAlg,
+        public_key: &[u8],
+        preimage: &[u8],
+        sig: &[u8],
+    ) -> Result<(), VerifyError> {
+        match alg {
+            SigAlg::Set(_) => {}
+            SigAlg::Ed25519 | SigAlg::MlDsa65 | SigAlg::EcdsaP256 => {
+                return Err(VerifyError::Unsupported(alg));
+            }
         }
         let tag = <[u8; FAKE_SIG_LEN]>::try_from(sig).map_err(|_| VerifyError::Malformed)?;
         if ct_eq(&fake_tag(public_key, preimage), &tag) {

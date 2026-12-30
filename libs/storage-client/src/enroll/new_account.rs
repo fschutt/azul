@@ -9,15 +9,12 @@ use std::{
     fmt,
 };
 
-use azlin_keys::{
-    member::KeyBundle,
-    strong::{
-        person::{make_missing, Older, Person, PersonDevice, PersonKey},
-        recovery::{
-            SetNumber, StandingWays, StrongCode, WayForm, WayKeys, WayOwner, WayPublic, WaySet,
-        },
-        Signer as SealedBy,
+use azlin_keys::strong::{
+    person::{make_missing, Older, Person, PersonDevice, PersonKey},
+    recovery::{
+        SetNumber, StandingWays, StrongCode, WayForm, WayKeys, WayOwner, WayPublic, WaySet,
     },
+    KeyBundle, Signer as SealedBy,
 };
 use azlin_policy::Policy as Rules;
 use azlin_seams::{AccountId, AccountKind, ChainSeq, Entropy, Epoch, MemberId, Stamp};

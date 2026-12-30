@@ -24,7 +24,6 @@ use azinit::s3d::cluster::net::id_of;
 use azinit::s3d::control::row_bucket;
 use azinit::util::http::{control_client, ControlClient};
 use azinit::util::now;
-use azlin_proto::control::rows::row_status;
 
 /// Every table of the set: the five schema files in one script (`azlin_proto::schema::all()`), the schema of the ONE physical
 /// database that holds all of it, which is what `schema apply` makes until the physical split (ARCH29 9.12.4). Azlin's own VAT
@@ -421,22 +420,6 @@ impl Ctl {
             anyhow::bail!("the control database gave no clock");
         };
         Ok(azlin_proto::units::UnixSecs::new(secs))
-    }
-
-    /// Every node's heartbeat, with its age on the control database's clock
-    /// ([`NodeStatus::heard_age`]): this computer's clock is not read against a node's.
-    pub async fn statuses(&self) -> anyhow::Result<Vec<NodeStatus>> {
-        let sql = format!(
-            "select *, {} as db_now from node_status",
-            azlin_proto::control::DB_NOW_SQL
-        );
-        Ok(self
-            .client
-            .query(&sql, vec![])
-            .await?
-            .iter()
-            .map(row_status)
-            .collect())
     }
 
     /// Creates a block with a fresh X25519 key; the secret half goes to the keychain

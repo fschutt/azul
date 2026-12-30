@@ -2,7 +2,7 @@
 
 mod common;
 
-use azlin_chain::{NotFresh, PinVerdict};
+use azlin_chain::{NotFresh, PinVerdict, TeamHead};
 use azlin_guest_proof::testkit::{answer, device, invitation, member, Company, Servers, A_WEEK};
 use azlin_guest_proof::{compare, NoProof, OwnRoot, WhoIsWrong};
 use azlin_known::{Read, Why};
@@ -97,7 +97,7 @@ fn an_old_answer_brings_nobody_back() {
     assert_eq!(early.who_is_wrong(), WhoIsWrong::AskAgain);
     assert_eq!(bob.knows.member(&member(3)), Read::NotKnown(Why::NoAnswer));
 
-    // Somebody who knows nothing, eleven minutes later.
+    // A new phone, eleven minutes later.
     let mut dave = Phone::of(&servers, &theirs);
     let later = Stamp::from_secs(then.as_secs() + 11 * MINUTE);
     let refused = dave.takes(&whose(3), &old_head, &old_answer, later);
@@ -152,6 +152,26 @@ fn nobody_comes_back_under_the_same_number() {
     assert_eq!(compared, OwnRoot::Lie);
     let right = compare(theirs.state(), &theirs.head(&servers)).expect("a tree");
     assert_eq!(right, OwnRoot::Right);
+}
+
+/// The servers let an entry come at a later time than the head that covers it. Orders that wait for two days would
+/// count at once with such a time.
+#[test]
+fn an_entry_from_after_its_own_head_is_noticed() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    let before = theirs.now();
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    let root = theirs.settled().rows().expect("a tree").root();
+    let head = servers.sign(TeamHead {
+        signed: before,
+        ..theirs.head_with(root)
+    });
+    let compared = compare(theirs.state(), &head).expect("a tree");
+    assert!(
+        matches!(compared, OwnRoot::LaterThanTheHead(_)),
+        "{compared:?}"
+    );
 }
 
 /// The rows of these members and of their first devices.

@@ -114,7 +114,7 @@ impl Person {
     /// What a node answers to a `session_refresh` on the connection with this exporter: a new credential for this device and its key.
     pub fn refresh(&self, body: &[u8], exporter: &Exporter) -> Vec<u8> {
         let request = RefreshRequest::decode(body).expect("a request");
-        let RefreshFrom::Device { device, proof } = &request.from else {
+        let RefreshFrom::Device { device, proof, .. } = &request.from else {
             panic!("this device has a key");
         };
         let keys = ProofKeys {
@@ -137,7 +137,7 @@ impl Person {
         let mut bytes = said.start().unwrap();
         if is_ours {
             let new = self.next_credential.to_vec();
-            let answer = RefreshAnswerWire::granted(new, None, None, Vec::new());
+            let answer = RefreshAnswerWire::granted(new, Vec::new(), Vec::new());
             bytes.extend_from_slice(&answer.encode().unwrap());
         }
         bytes
@@ -179,6 +179,7 @@ impl Renewal for Renews {
             from: RefreshFrom::Device {
                 device: DEVICE,
                 proof: proof.map_err(|_| NoCredential)?,
+                last: None,
             },
             client: ClientVersion::new(1, 0, 0),
         })

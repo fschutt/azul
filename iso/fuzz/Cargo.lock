@@ -530,6 +530,7 @@ dependencies = [
  "azlin-preflate",
  "azlin-proto",
  "azlin-token",
+ "azlin-wire",
  "crc32fast",
  "flate2",
  "http",

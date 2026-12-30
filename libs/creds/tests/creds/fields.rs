@@ -11,7 +11,7 @@ use azlin_creds::{
     Holder, Scope, Scopes, Shown, Signer, SsoClaim,
 };
 use azlin_regbase::{
-    AccountId, CredentialNonce, DeviceId, FamilyId, HardwareChip, KeyEpoch, MemberId, MetaGroupId,
+    AccountId, CredentialNonce, DeviceId, HardwareChip, KeyEpoch, MemberId, MetaGroupId,
     PolicyEpoch, SignerId, SmallText, SpaceId,
 };
 
@@ -34,7 +34,6 @@ claims_table!(credential_mutations, credential_fields_are_all_listed {
     account => |c| c.account = AccountId::from_bytes([0xEE; 16]),
     member => |c| c.member = MemberId::from_bytes([0xEE; 16]),
     device => |c| c.device = Some(DeviceId::from_bytes([0xEE; 16])),
-    family => |c| c.family = Some(FamilyId::from_bytes([0xEE; 16])),
     policy_epoch => |c| c.policy_epoch = PolicyEpoch::new(c.policy_epoch.get() + 1),
     scopes => |c| c.scopes = if c.scopes.is_some() {
         None
@@ -66,8 +65,8 @@ fn scopes_of_one() -> Scopes {
 }
 
 /// The bases and who shows each: with them every field has a base on which changing it keeps the claims
-/// well shaped (the shape rules refuse a device credential without a family and a credential of no
-/// device without scopes before the signature is looked at).
+/// well shaped (the shape rules refuse a credential of no device without scopes before the signature is
+/// looked at).
 fn bases() -> Vec<(&'static str, CredentialClaims, Shown<'static>)> {
     let sso = || {
         Some(SsoClaim {
@@ -112,8 +111,8 @@ fn s9e_02_any_changed_claim_breaks_the_signature() {
     let mutations = credential_mutations();
     assert_eq!(
         mutations.len(),
-        14,
-        "the claims of 5.11, the family, the holder, the hardware key and the place"
+        13,
+        "the claims of 5.11, the holder, the hardware key and the place"
     );
     let mut covered: Vec<(&str, &str)> = Vec::new();
     for (base_name, base, shown) in bases() {
