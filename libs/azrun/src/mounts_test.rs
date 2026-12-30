@@ -200,7 +200,6 @@ fn a_copy_for_a_preview_takes_no_file_of_another_site_along() {
     assert!(app.stop() > 100);
 }
 
-/// The runner looks for the databases of a site before and after a job.
 /// The app of `blog.test` puts a link to the folder of another site in the place of its own one.
 #[test]
 fn a_link_in_the_place_of_a_folder_of_an_app_ends_its_start_and_leads_nobody_out() {
@@ -227,6 +226,7 @@ fn a_link_in_the_place_of_a_folder_of_an_app_ends_its_start_and_leads_nobody_out
     assert!(larger.join("db").is_dir());
 }
 
+/// The runner looks for the databases of a site before and after a job.
 #[test]
 fn a_named_pipe_beside_a_database_holds_no_job() {
     let scratch = Scratch::new("pipe");
