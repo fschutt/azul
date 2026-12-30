@@ -41,6 +41,46 @@ impl Handle for LocalHandle {
     }
 }
 
+/// Runs `sql` in the SQLite file `path`, which is made when it is new.
+pub fn sqlite_file(path: &Path, sql: &str) {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(sql).unwrap();
+    db.close().unwrap();
+}
+
+/// A SQLite file with a table `t` of many pages, one of which is overwritten: a damaged database.
+pub fn damaged_sqlite_file(path: &Path) {
+    sqlite_file(
+        path,
+        "CREATE TABLE t(a); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) INSERT INTO t SELECT 'row ' || i FROM n;",
+    );
+    let mut bytes = fs::read(path).unwrap();
+    assert!(bytes.len() > 5 * 4096, "{} bytes", bytes.len());
+    bytes[3 * 4096..4 * 4096].fill(0xff);
+    fs::write(path, bytes).unwrap();
+}
+
+/// The first column of what `sql` finds in a SQLite file, as text.
+pub fn in_sqlite_file(path: &Path, sql: &str) -> Vec<String> {
+    let db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    let mut ask = db.prepare(sql).unwrap();
+    let mut rows = ask.query([]).unwrap();
+    let mut found = Vec::new();
+    while let Some(row) = rows.next().unwrap() {
+        found.push(match row.get::<_, rusqlite::types::Value>(0).unwrap() {
+            rusqlite::types::Value::Null => "NULL".to_string(),
+            rusqlite::types::Value::Integer(n) => n.to_string(),
+            rusqlite::types::Value::Real(n) => format!("{n:?}"),
+            rusqlite::types::Value::Text(text) => text,
+            rusqlite::types::Value::Blob(bytes) => format!("{bytes:?}"),
+        });
+    }
+    found
+}
+
 /// Opens the same folder for every link.
 pub struct LocalOpener(pub PathBuf);
 
