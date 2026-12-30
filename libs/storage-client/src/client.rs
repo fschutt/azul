@@ -148,6 +148,15 @@ enum Asks<Q> {
     AsStranger(Write<Q>),
 }
 
+/// Who asks for the map.
+#[derive(Clone, Copy, Debug)]
+enum MapFor {
+    /// The account of [`Client::sign_in`], on the connection that is there anyway.
+    Ourselves,
+    /// A stranger: the credential may have run out, and with it no server lets this device in.
+    AStranger,
+}
+
 /// Where one round of attempts ends.
 enum Stop {
     /// The nodes go by a newer map. The question goes on after it was fetched.
@@ -536,10 +545,23 @@ impl Client {
     /// one, a failure is no reason to ask nothing: a node that needs the newer one says so.
     pub(crate) async fn bring_map(&self) -> Result<(), NotDone> {
         // A stranger gets no map. He goes by the nodes of the settings.
-        if self.pool.is_stranger() || !self.chart.wants_one() {
+        if self.pool.is_stranger() {
             return Ok(());
         }
-        match Box::pin(self.fetch_map()).await {
+        self.bring_map_for(MapFor::Ourselves).await
+    }
+
+    /// The same for a device whose credential may have run out. It was off for a month, and the storage signs its credentials with another
+    /// key by now, which only the newest map names.
+    pub(crate) async fn bring_map_as_stranger(&self) -> Result<(), NotDone> {
+        self.bring_map_for(MapFor::AStranger).await
+    }
+
+    async fn bring_map_for(&self, who: MapFor) -> Result<(), NotDone> {
+        if !self.chart.wants_one() {
+            return Ok(());
+        }
+        match Box::pin(self.fetch_map_for(who)).await {
             Err(_) if self.chart.mark().is_some() => {
                 self.chart.is_newest();
                 Ok(())
@@ -550,6 +572,10 @@ impl Client {
 
     /// Fetches the newest map that a node has.
     pub(crate) async fn fetch_map(&self) -> Result<(), NotDone> {
+        self.fetch_map_for(MapFor::Ourselves).await
+    }
+
+    async fn fetch_map_for(&self, who: MapFor) -> Result<(), NotDone> {
         let before = self.chart.mark();
         let _one = self.chart.fetching.lock().await;
         if self.chart.mark() != before {
@@ -569,7 +595,12 @@ impl Client {
             let sending = Sending::new(question, Bytes::new()).ok_or_else(unwritable)?;
             // The map of a large storage has a few MiB. It counts as one.
             let time = self.limits.time_for(1 << 20);
-            let asks = Asks::AsOurselves(sending);
+            let asks = match who {
+                MapFor::Ourselves => Asks::AsOurselves(sending),
+                MapFor::AStranger => {
+                    Asks::AsStranger(Arc::new(move |_: &Exporter| Ok(sending.clone())))
+                }
+            };
             let asked = Box::pin(self.round(&mut attempts, &asks, time, &mut tour)).await;
             let answer = match asked {
                 Ok(answer) => answer,
