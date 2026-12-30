@@ -12,7 +12,7 @@ use crate::fixture::{
 use crate::map::{
     Classes, GroupKey, KeyNumbers, PaymentsKey, Rule, StorageClass, VoterCount, MAX_TEXT,
 };
-use crate::names::RootId;
+use crate::names::{BoxId, RootId};
 
 const T0: i64 = 1_760_000_000;
 
@@ -1212,7 +1212,8 @@ fn a_server_never_gets_other_keys_under_its_number() {
     let memory = MapMemory::of(&row, &first);
     let link_key = |m: &mut ClusterMap| m.servers[0].link = link(9);
     let sign_key = |m: &mut ClusterMap| m.servers[0].sign_pubkey = "another".into();
-    let changes: [&dyn Fn(&mut ClusterMap); 2] = [&link_key, &sign_key];
+    let box_key = |m: &mut ClusterMap| m.servers[0].seal = crate::fixture::server(9, 1).seal;
+    let changes: [&dyn Fn(&mut ClusterMap); 3] = [&link_key, &sign_key, &box_key];
     for change in changes {
         let mut next = first.successor(T0);
         change(&mut next);
@@ -1428,6 +1429,7 @@ fn golden_in_file() -> ClusterMap {
     map.prev = MapHash::from_bytes([0xcd; 48]);
     for (server, byte) in map.servers.iter_mut().zip([0x01, 0x02]) {
         server.link = LinkId::from_bytes([byte; 48]);
+        server.seal = BoxId::from_bytes([byte + 0x10; 48]);
         server.sign_pubkey = format!("signer {byte}");
     }
     map.servers[1]

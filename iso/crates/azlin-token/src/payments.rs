@@ -16,7 +16,8 @@ use azlin_proto::prices::TierState;
 
 use azlin_contract::{
     Cents, CheckoutAnswer, CheckoutId, CheckoutRefusal, CheckoutStatusWire, Currency, DeclineWire,
-    IdempotentScope, MailTo, Months, PriceNow, ReceiptWire, Rfc3339, Settles, ShownPrice, SHOWN_FIELD,
+    IdempotentScope, MailTo, Months, PriceNow, ReceiptWire, Rfc3339, Settles, ShownPrice,
+    SHOWN_FIELD,
 };
 use serde::Serialize;
 
@@ -243,10 +244,12 @@ impl Priced {
 fn agreed(body: &serde_json::Value, now: &PriceNow) -> Result<(), Response> {
     let shown = match body.get(SHOWN_FIELD) {
         None | Some(serde_json::Value::Null) => None,
-        Some(v) => Some(serde_json::from_value::<ShownPrice>(v.clone()).map_err(|_| {
-            let why = "the price that was shown does not read as one";
-            Response::error(400, "bad_request", why)
-        })?),
+        Some(v) => Some(
+            serde_json::from_value::<ShownPrice>(v.clone()).map_err(|_| {
+                let why = "the price that was shown does not read as one";
+                Response::error(400, "bad_request", why)
+            })?,
+        ),
     };
     now.agreed(shown.as_ref()).map_err(|refusal| {
         let why = "the order does not name what it costs now; no order was made";

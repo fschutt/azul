@@ -20,12 +20,13 @@ fn lock_all_but(stays: &Device) -> Op {
     }
 }
 
-/// The new laptop makes a new key and a new set of ways, as the program does it in the first minute.
+/// The new laptop makes a new set of ways and a new key, as the program does it in the first minute. The set
+/// comes first: with the key the laptop has made its first change, and after that a set waits.
 fn makes_a_new_paper(account: &mut Account, laptop: &Device) -> Result<NewSet, Fault> {
-    let key = next_key(account, laptop.of)?;
-    account.takes("a new key", Draft::new(laptop, key))?;
     let set = new_set(account, laptop.of)?;
     account.takes("a new paper", Draft::new(laptop, set.order.clone()))?;
+    let key = next_key(account, laptop.of)?;
+    account.takes("a new key", Draft::new(laptop, key))?;
     Ok(set)
 }
 

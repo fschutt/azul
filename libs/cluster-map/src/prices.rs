@@ -16,7 +16,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::{issuer_in, key_trust, Issuer, KeyFault, KeyRow, MapTrust, NotSigned, Purpose};
+use crate::keys::{
+    issuer_in, key_trust, numbered, Issuer, KeyFault, KeyRow, MapTrust, NotSigned, Purpose,
+};
 use crate::names::MapKeyId;
 
 /// The most bytes of all signed lists of one answer with the rows of their keys. The answer to `price_list` has the same limit.
@@ -77,8 +79,8 @@ impl SignedPrices {
         if bytes.len() > MAX_SIGNED_PRICES {
             return Err(too_long(bytes.len()));
         }
-        let prices: SignedPrices =
-            serde_json::from_slice(bytes).map_err(|e| NoPrices(format!("no signed prices: {e}")))?;
+        let prices: SignedPrices = serde_json::from_slice(bytes)
+            .map_err(|e| NoPrices(format!("no signed prices: {e}")))?;
         prices.fits(bytes.len())?;
         Ok(prices)
     }
@@ -139,13 +141,6 @@ impl fmt::Display for PriceAnchor {
     }
 }
 
-/// The number and the rest of `g<N>:<rest>`. A number is written in one way only: `g07` and `g+7` are none.
-fn numbered(text: &str) -> Option<(u32, &str)> {
-    let (number, rest) = text.trim().strip_prefix('g')?.split_once(':')?;
-    let read: u32 = number.parse().ok()?;
-    (read.to_string() == number).then_some((read, rest))
-}
-
 /// The map key by which an app was shown prices last, for one [`Issuer`]. The app keeps it where the seller cannot change it. Written
 /// `g<N>:<name of the map key>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,7 +182,9 @@ pub enum NotHisList {
     #[error("map key {gen} signed them: {why}")]
     NotVouched { gen: u32, why: KeyFault },
     /// The app has seen another key under this number before.
-    #[error("map key {gen} signed them, and it is not the map key {gen} that was seen here before")]
+    #[error(
+        "map key {gen} signed them, and it is not the map key {gen} that was seen here before"
+    )]
     OtherKey { gen: u32 },
     /// Below the lowest number of the build or the card, or below a key whose prices were shown here, or a day after its successor.
     #[error("map key {gen} signed them, which was replaced")]

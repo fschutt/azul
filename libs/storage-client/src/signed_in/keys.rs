@@ -9,11 +9,11 @@
 use std::{collections::BTreeMap, fmt};
 
 use azlin_keys::{
-    member::KeyBundle,
-    space::SpaceKey,
     strong::{
-        chain_open_link, hierarchy::open_space_key, person::open_older, StrongDirectory,
-        StrongEnvelope, StrongError, StrongKeys, StrongPublic,
+        person::open_older,
+        space::{open_older_space_key, open_space_key, NamedSpaceKey, SpaceKey},
+        KeyBundle, KeyError, StrongDirectory, StrongEnvelope, StrongError, StrongKeys,
+        StrongPublic,
     },
     DirectoryError, VerifyAt,
 };
@@ -102,14 +102,16 @@ impl SpaceKeys {
     #[must_use]
     pub fn open(
         list: &SpaceState,
-        team: &TeamState,
         person: &OpensWith,
         wraps: &[WrappedKey],
         now: Stamp,
     ) -> SpaceKeys {
         let space = list.id();
         let policy = Policy::strongest().at(now.as_secs());
-        let signers = Known { team };
+        let named = |epoch: Epoch| {
+            let id = list.commitment(epoch)?.key_id;
+            Some(NamedSpaceKey { space, epoch, id })
+        };
         let mut keys = SpaceKeys {
             space,
             newest: list.key_epoch(),
@@ -130,21 +132,13 @@ impl SpaceKeys {
                     links.insert(wrap.epoch, envelope);
                 }
                 WrapKind::SpaceKey => {
-                    let Some(mine) = person.find(&wrap.recipient) else {
+                    let (Some(mine), Some(named)) =
+                        (person.find(&wrap.recipient), named(wrap.epoch))
+                    else {
                         continue;
                     };
-                    let opened = open_space_key(
-                        &policy,
-                        &envelope,
-                        &space,
-                        wrap.epoch,
-                        mine.kem_secret(),
-                        &signers,
-                        VerifyAt::Now,
-                    );
-                    if let Ok(key) = opened {
-                        keys.keep(list, key, *envelope.signer());
-                    }
+                    let opened = open_space_key(&policy, &envelope, &named, mine.kem_secret());
+                    keys.keep(wrap.epoch, opened, *envelope.signer());
                 }
                 WrapKind::MemberKey
                 | WrapKind::GroupKey
@@ -160,29 +154,28 @@ impl SpaceKeys {
                 continue;
             }
             let newer = epoch.next().and_then(|newer| keys.opened.get(&newer));
-            let older = newer.map(|newer| {
-                chain_open_link(&policy, newer, link, &space, &signers, VerifyAt::Now)
-            });
-            if let Some(Ok(key)) = older {
-                keys.keep(list, key, *link.signer());
-            }
+            let (Some(newer), Some(named)) = (newer, named(*epoch)) else {
+                continue;
+            };
+            let opened = open_older_space_key(&policy, link, &named, newer);
+            keys.keep(*epoch, opened, *link.signer());
         }
         keys
     }
 
-    /// Keeps the key when it is the one that the list names.
-    fn keep(&mut self, list: &SpaceState, key: SpaceKey, by: DeviceId) {
-        let epoch = key.epoch;
-        match list.commitment(epoch) {
-            Some(named) if named.key_id == key.key_id() => {
+    /// Keeps the key when it is the one that the list names, or the name of the device that has sealed another one.
+    fn keep(&mut self, epoch: Epoch, opened: Result<SpaceKey, StrongError>, by: DeviceId) {
+        match opened {
+            Ok(key) => {
                 self.wrong.remove(&epoch);
                 self.opened.insert(epoch, key);
             }
-            Some(_) if !self.opened.contains_key(&epoch) => {
+            Err(StrongError::Key(KeyError::BundleMismatch))
+                if !self.opened.contains_key(&epoch) =>
+            {
                 self.wrong.insert(epoch, by);
             }
-            // The right one is here already, or no entry names this number.
-            Some(_) | None => {}
+            Err(_does_not_open) => {}
         }
     }
 

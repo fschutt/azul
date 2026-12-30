@@ -315,6 +315,19 @@ pub async fn reseal<H: HttpPost>(
             args![drive],
         );
     }
+    for r in rows_of(accounts, "select * from paid_accounts")
+        .await?
+        .iter()
+    {
+        let (account, msg) = crate::paid::seal_of(&r);
+        write(
+            &mut kept,
+            &[msg],
+            &r.str("mac"),
+            "update paid_accounts set mac = ? where account = ? and mac = ?",
+            args![account],
+        );
+    }
     for (db, stmts) in [(biz, paid), (accounts, kept)] {
         for chunk in stmts.chunks(100) {
             db.execute_many(chunk).await?;

@@ -292,5 +292,5 @@ pub async fn read_keys(
     let list = who.list().state();
     let of = KeysOf::Space { space: list.id() };
     let wraps = client.wrapped_keys(of, Epoch::FIRST).await?;
-    Ok(SpaceKeys::open(list, who.team(), person, &wraps, who.now()))
+    Ok(SpaceKeys::open(list, person, &wraps, who.now()))
 }
