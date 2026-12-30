@@ -39,7 +39,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use azlin_chain::{Fresh, SpaceHead, TeamHead};
+use azlin_chain::{Fresh, Proven, SpaceHead, TeamHead};
 use azlin_regbase::{Beside, CosignedBy, EntryRead, Place, ReadList};
 use azlin_seams::{
     AccountId, ChainSeq, DeviceId, Hash48, MemberId, MemberKind, SignatureVerifier, SpaceId, Stamp,
@@ -71,18 +71,18 @@ pub struct Me {
     pub member: MemberId,
 }
 
-/// The two signed heads of a proof. A [`Fresh`] one was checked against the keys of the metadata group and is at most
-/// 10 minutes old, and there is no other way to get one.
+/// The two signed heads of a proof about a space. A [`Fresh`] one was checked against the keys of the metadata group and
+/// is at most 10 minutes old, and there is no other way to get one.
 ///
 /// Implements planning/architecture.md section 5.9.
 ///
-/// Caller: `Reader`.
+/// Caller: `Reader::who_made`, `Reader::out_of_a_space`.
 #[derive(Clone, Copy, Debug)]
 pub struct Heads<'a> {
     /// The end of the log of the team.
     pub team: Fresh<'a, TeamHead>,
-    /// The end of the member list of the space. `None`: the proof is about the account.
-    pub space: Option<Fresh<'a, SpaceHead>>,
+    /// The end of the member list of the space.
+    pub space: Fresh<'a, SpaceHead>,
 }
 
 /// The log of the team as this device has read and checked it.
@@ -113,8 +113,8 @@ pub struct OwnList<'a> {
 
 /// Whoever checks a proof, and what he knows without the server.
 ///
-/// Example: a laptop hears `revoked`. It checks the two heads, and then
-/// `reader.out_of_the_account(&me, &proof, &heads)`. The answer names who took it out, and what happens to the disk.
+/// Example: a laptop hears `revoked`. It checks the signature under the head, and then
+/// `reader.out_of_the_account(&me, &proof, head)`. The answer names who took it out, and what happens to the disk.
 ///
 /// Implements planning/architecture.md section 7.5 and section 5.12.
 ///
@@ -278,6 +278,11 @@ impl<'a> Reader<'a> {
     /// Example: a hacked server tells all computers of a company in one night to delete everything. It has no entry that an
     /// administrator signed, so each of them hears an error here and keeps its files.
     ///
+    /// How old the head is does not matter. A device that is out gets no other answer than `revoked`, so it can ask nobody
+    /// what time it is. And an old head says nothing else than a new one: neither a device that was taken out nor a member
+    /// who was locked out ever comes back. An order that waits is counted by the time of the head, so an old one makes a
+    /// wait longer and never shorter.
+    ///
     /// # Errors
     ///
     /// [`NoProof`]. The device closes, keeps everything and asks another server. [`NoProof::who_is_wrong`] says whether
@@ -290,9 +295,9 @@ impl<'a> Reader<'a> {
         &self,
         me: &Me,
         proof: &RightProof,
-        heads: &Heads<'_>,
+        head: Proven<'_, TeamHead>,
     ) -> Result<Out, NoProof> {
-        let ends = self.ends(proof, heads, None)?;
+        let ends = self.end_of_the_team(proof, &head)?;
         self.out(me, proof.team.as_slice(), &ends)
     }
 
@@ -301,54 +306,55 @@ impl<'a> Reader<'a> {
         team.out.ok_or(NoProof::NotAsked)
     }
 
-    /// Where the lists end by the heads. They have to be those of this proof, about this account and this space, and not
-    /// older than what this device has read.
+    /// Where the log of the team ends by the head. It has to be the one of this proof, about this account, and not older than
+    /// what this device has read.
+    fn end_of_the_team(&self, proof: &RightProof, head: &TeamHead) -> Result<Ends, NoProof> {
+        if head != proof.team_head.told() {
+            return Err(NoProof::HeadNotSigned);
+        }
+        if head.account != self.account {
+            return Err(NoProof::OtherAccount);
+        }
+        if let Some(read) = self.own.and_then(|own| own_place(own.team)) {
+            goes_on(read, head.place)?;
+        }
+        Ok(Ends {
+            team: head.place,
+            space: None,
+            now: head.signed,
+        })
+    }
+
+    /// The same for both lists.
     pub(crate) fn ends(
         &self,
         proof: &RightProof,
         heads: &Heads<'_>,
-        space: Option<SpaceId>,
+        space: SpaceId,
     ) -> Result<Ends, NoProof> {
-        let team = *heads.team;
-        if team != *proof.team_head.told() {
+        let ends = self.end_of_the_team(proof, &heads.team)?;
+        let Setting::Is(sent) = &proof.space_head else {
+            return Err(NoProof::NotAsked);
+        };
+        let head = *heads.space;
+        if head != *sent.told() {
             return Err(NoProof::HeadNotSigned);
         }
-        if team.account != self.account {
+        if head.account != self.account || head.space != space {
             return Err(NoProof::OtherAccount);
         }
-        let space = match space {
-            None => None,
-            Some(id) => {
-                let (Some(head), Setting::Is(sent)) = (heads.space, &proof.space_head) else {
-                    return Err(NoProof::NotAsked);
-                };
-                let head = *head;
-                if head != *sent.told() {
-                    return Err(NoProof::HeadNotSigned);
-                }
-                if head.account != self.account || head.space != id {
-                    return Err(NoProof::OtherAccount);
-                }
-                Some(head.place)
-            }
-        };
-        if let Some(read) = self.own.and_then(|own| own_place(own.team)) {
-            goes_on(read, team.place)?;
-        }
-        if let (Some(head), Some(own)) = (space, self.list) {
-            if let Some(newest) = own.space.chain_head() {
-                let read = Place {
-                    seq: newest.seq,
-                    hash: newest.hash,
-                    restores: own.log.restores(),
-                };
-                goes_on(read, head)?;
-            }
+        let own = self.list.filter(|own| own.space.id() == space);
+        if let Some((own, newest)) = own.and_then(|own| Some((own, own.space.chain_head()?))) {
+            let read = Place {
+                seq: newest.seq,
+                hash: newest.hash,
+                restores: own.log.restores(),
+            };
+            goes_on(read, head.place)?;
         }
         Ok(Ends {
-            team: team.place,
-            space,
-            now: team.signed,
+            space: Some(head.place),
+            ..ends
         })
     }
 
