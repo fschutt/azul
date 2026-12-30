@@ -47,6 +47,24 @@ fn the_page_names_a_port_that_changed() {
     assert!(says.len() == 3 && says[1].contains("1143") && says[1].contains("1144"), "{says:?}");
 }
 
+/// "Copy password" is pressed before the port is typed: its sentence stays on the page, and only the one about the password goes.
+#[test]
+fn the_new_port_is_still_said_after_copy_password() {
+    let new_ports = vec![NewPort { server: Server::Imap, before: 1143, now: 1144 }];
+    let mut last = LastLook::Was(LastStart { end: StartEnd::Serves, password: PasswordNote::Renewed, new_ports });
+    now_known(&mut last);
+    let says = said(&BridgeView { now: Now::Serves, last, ..BridgeView::default() });
+    assert!(says.len() == 2 && says[1].contains("1144"), "{says:?}");
+}
+
+/// The bridge was told to end when the mail is out. "Cancel" tells it to go on; under a question it has heard nothing of, it only closes.
+#[test]
+fn cancel_while_the_bridge_sends_tells_it_to_go_on() {
+    assert_eq!(after_cancel(&Question::StillSending), Some(Press::StayOn));
+    assert_eq!(after_cancel(&Question::MailWaits(2)), None);
+    assert_eq!(after_cancel(&Question::Removes), None);
+}
+
 /// "Off" with mail in the bridge is never said without the mail.
 #[test]
 fn a_bridge_that_is_off_says_what_it_has_not_sent() {

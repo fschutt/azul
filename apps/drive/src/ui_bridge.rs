@@ -497,7 +497,18 @@ extern "C" fn on_off_keep(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 /// It stays on.
 extern "C" fn on_keep_on(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |_info, _app, s| s.bridge.question = Question::None)
+    with_state(&mut data, &mut info, |info, app, s| match after_cancel(&s.bridge.question) {
+        Some(tell) => press(info, app, s, tell),
+        None => s.bridge.question = Question::None,
+    })
+}
+
+/// What the bridge has to hear when the person cancels `question`: one that is sending was told to end after that.
+fn after_cancel(question: &Question) -> Option<Press> {
+    match question {
+        Question::StillSending => Some(Press::StayOn),
+        Question::None | Question::MailWaits(_) | Question::NotSent { .. } | Question::Removes => None,
+    }
 }
 
 /// Yes, off its drive.
@@ -530,6 +541,8 @@ pub(crate) enum Press {
     Off,
     SendAndOff,
     OffAndKeep,
+    /// Not off after all, while it is still sending.
+    StayOn,
     NewPassword,
     /// Off its drive: it ends, and its access with it.
     Remove,
@@ -685,6 +698,7 @@ mod on_computer {
                 Press::Off => off(OffWith::NoMail),
                 Press::SendAndOff => off(OffWith::MailSent),
                 Press::OffAndKeep => off(OffWith::MailKept),
+                Press::StayOn => cli::stay_on(&options).map(|()| Done::Done),
                 Press::NewPassword => cli::renew_password(&options).map(|()| Done::Done),
                 Press::Remove => remove(&keyring),
                 Press::LeaveAgain => {
@@ -836,9 +850,17 @@ pub(crate) fn copy_password(info: &mut CallbackInfo, s: &mut DriveState, passwor
         if let Err(why) = bridge::password_is_known(&settings.state) {
             eprintln!("AZDRIVE_BRIDGE_PASSWORD_NOTE {why}");
         }
-        s.bridge.last = LastLook::at(&settings.state);
+        now_known(&mut s.bridge.last);
     }
     s.success(Text::key("azdrive-bridge-password-copied"));
+}
+
+/// The page after "Copy password": the new ports stay on it until it is opened again, because nobody has typed them yet.
+fn now_known(last: &mut LastLook) {
+    match last {
+        LastLook::Was(last) if last.password == PasswordNote::Renewed => last.password = PasswordNote::Known,
+        LastLook::Was(_) | LastLook::Never | LastLook::NotReadable(_) => {}
+    }
 }
 
 /// The bridge's password on the clipboard as a secret ([`clipboard_secret`]); what "Copy

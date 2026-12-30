@@ -140,6 +140,8 @@ const LOOK: Duration = Duration::from_millis(200);
 
 /// What stands in the stop file when the mail that waits is to be sent first.
 const SEND_FIRST: &[u8] = b"send first";
+/// What stands in the stop file when the person has taken "send first" back.
+const GO_ON: &[u8] = b"go on";
 /// The bridge's answer to that question when mail stays: it goes on.
 const LEFT_FILE: &str = "stop-left.json";
 
@@ -151,6 +153,8 @@ pub enum Asked {
     Stop,
     /// Send what waits; end when nothing is left.
     SendThenStop,
+    /// Not to end after all ([`go_on`]).
+    GoOn,
 }
 
 /// What the bridge of `state` was asked; the question is taken with it.
@@ -163,6 +167,7 @@ pub fn take_stop(state: &Path) -> Result<Asked, String> {
     let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let asked = match std::fs::read(&file) {
         Ok(text) if text == SEND_FIRST => Asked::SendThenStop,
+        Ok(text) if text == GO_ON => Asked::GoOn,
         Err(e) if gone(&e) => return Ok(Asked::Nothing),
         Ok(_) | Err(_) => Asked::Stop,
     };
@@ -189,6 +194,40 @@ pub struct Waiting {
 /// It cannot be written: whoever asked waits until the time is up.
 pub fn say_left(state: &Path, left: &Waiting) -> Result<(), String> {
     azcloud_kit::state::write_json(&state.join(LEFT_FILE), left, false).map_err(|e| e.to_string())
+}
+
+/// Takes [`send_then_stop`] back: a bridge that is still sending goes on when it is through.
+///
+/// # Errors
+///
+/// It cannot be told.
+pub fn go_on(state: &Path) -> Result<(), String> {
+    if claim(state).is_ok() {
+        return Ok(()); // it has ended already
+    }
+    std::fs::write(state.join(STOP_FILE), GO_ON).map_err(|e| format!("the bridge could not be told to go on: {e}"))
+}
+
+/// What a bridge does that was to send first, and has sent everything.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllSent {
+    End,
+    /// The person took it back while it was sending.
+    GoOn,
+}
+
+/// Looks whether "send first" was taken back while the mail went out.
+pub fn all_sent(state: &Path) -> AllSent {
+    match take_stop(state) {
+        Ok(Asked::GoOn) => AllSent::GoOn,
+        Ok(Asked::Nothing | Asked::Stop | Asked::SendThenStop) => AllSent::End,
+        // asked all the same; the next start says it too
+        Err(why) => {
+            eprintln!("azul-bridge: {why}");
+            AllSent::End
+        }
+    }
 }
 
 /// How [`send_then_stop`] ended.
@@ -364,6 +403,28 @@ mod tests {
         let serving = bridge(None);
         assert_eq!(send_then_stop(&dir.0), Ok(Sent::AllAndStopped), "the answer of before is no answer now");
         assert!(serving.join().unwrap().is_none());
+    }
+
+    /// "Send first" took too long and the person pressed Cancel: the bridge stays on when the mail is out, now and at the next start.
+    #[test]
+    fn a_bridge_whose_person_takes_send_first_back_goes_on() {
+        let dir = TempDir::new("bridge-go-on");
+        let held = claim(&dir.0).expect("it serves");
+        std::fs::write(dir.0.join(STOP_FILE), SEND_FIRST).unwrap();
+        assert_eq!(take_stop(&dir.0), Ok(Asked::SendThenStop), "it begins to send");
+        assert_eq!(all_sent(&dir.0), AllSent::End);
+        go_on(&dir.0).expect("told");
+        assert_eq!(all_sent(&dir.0), AllSent::GoOn);
+        // before the bridge has seen the question: there is none any more
+        std::fs::write(dir.0.join(STOP_FILE), SEND_FIRST).unwrap();
+        go_on(&dir.0).expect("told");
+        assert_eq!(take_stop(&dir.0), Ok(Asked::GoOn));
+        // pressed "turn off" while it was sending: that stands
+        std::fs::write(dir.0.join(STOP_FILE), b"").unwrap();
+        assert_eq!(all_sent(&dir.0), AllSent::End);
+        drop(held);
+        go_on(&dir.0).expect("it has ended");
+        assert_eq!(take_stop(&dir.0), Ok(Asked::Nothing));
     }
 
     /// A bridge that is asked to end takes the question with it, so that the next one is not ended by it.
