@@ -345,6 +345,20 @@ fn what_is_left_of_a_removed_entry_goes_with_the_next_save_and_is_never_found() 
     assert!(!rest.exists() && shelf.lookup("k-2", &[], &paths).0 == Hit::Exact);
 }
 
+/// Example: nobody gave the run the variable LOCKFILE. The key was `deps-` for every state of the lock file, and the job got the packages of an old one.
+#[test]
+fn a_hash_files_with_a_pattern_that_is_not_known_stays_in_the_key() {
+    let root = scratch("pattern-not-known");
+    put(&root, "a", "one");
+    put(&root, "b", "two");
+    for inner in ["hashFiles(vars.LOCKFILE)", "hashFiles('a', vars.EXTRA)", "hashFiles('a') || hashFiles('b')", "hashFiles('a' 'b')", "hashFiles('a',)", "hashFiles()", "hashFiles('it''s')"] {
+        let key = format!("deps-${{{{ {inner} }}}}");
+        assert_eq!(expand_with(&key, &root), key);
+    }
+    let both = listing(&root).hash_files(&words(&["a", "b"])).unwrap();
+    assert_eq!(expand_with("${{ hashFiles( 'a' , \"b\" ) }}", &root), both);
+}
+
 /// Example: `azci workflows` shows what the steps are and opens no file for it. The text of the key stays, so nobody takes it for a key without files.
 #[test]
 fn a_look_at_the_steps_works_out_no_digest() {

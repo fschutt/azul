@@ -177,6 +177,8 @@ enum NotReady {
     Unknown { part: String, names: Vec<String> },
     /// A `hashFiles` in it has no answer. An empty text in its place would be a wrong one: `if: hashFiles('x') != ''` would leave the step out without a word.
     Fails(String),
+    /// The same in its variables. They are worked out before it starts, so its own `continue-on-error` does not count, as on GitHub.
+    FailsAhead(String),
     Other(String),
 }
 
@@ -458,10 +460,10 @@ impl<'a> Live<'a> {
     /// The next step, ready to be done. `None` when the job is at its end.
     pub fn next(&mut self, work: &Path) -> Option<Planned> {
         loop {
-            let Some(item) = self.queue.pop_front() else { return self.next_post() };
+            let Some(item) = self.queue.pop_front() else { return self.next_post(work) };
             match item {
                 Item::Close(frame) => self.close(frame, work),
-                Item::Pre { prepared, step, key } => return Some(self.pre(&prepared, &step, key)),
+                Item::Pre { prepared, step, key } => return Some(self.pre(&prepared, &step, key, work)),
                 Item::Step { step, frame, raw, number, planned } => {
                     let number = number.unwrap_or_else(|| self.number_in(frame));
                     self.at = if number <= self.plan.steps.len() { number } else { self.at };
@@ -586,6 +588,10 @@ impl<'a> Live<'a> {
                 out.act = match why {
                     NotReady::Unknown { part, names } => self.not_known(frame, &part, &names),
                     NotReady::Fails(why) => Act::Fails(why),
+                    NotReady::FailsAhead(why) => {
+                        self.now.go_on = false;
+                        Act::Fails(why)
+                    }
                     NotReady::Other(why) => Act::NoRun(why),
                 };
             }
@@ -635,6 +641,7 @@ impl<'a> Live<'a> {
                         self.unresolved.push(format!("unresolved: step {number}: {name} = {text}"));
                         open.push((name, names));
                     }
+                    NotReady::Fails(why) => return Err(NotReady::FailsAhead(why)),
                     why => return Err(why),
                 },
             }
@@ -972,21 +979,23 @@ impl<'a> Live<'a> {
         }
     }
 
-    fn pre(&mut self, prepared: &Rc<Prepared>, step: &Rc<Step>, key: String) -> Planned {
+    fn pre(&mut self, prepared: &Rc<Prepared>, step: &Rc<Step>, key: String, work: &Path) -> Planned {
         let number = self.number();
-        let context = self.context(0);
+        let mut context = self.context(0);
+        context.set_folder(work, &self.worker);
         let label = format!("Pre {}", label_of(step, number, &context));
         self.now = Now { key: key.clone(), after: true, ..Now::default() };
         let mut out = Planned { number, label, raw: None, guess: false, act: Act::Skip(String::new()), source: None };
         let Runs::Script(script) = &prepared.meta.runs else { return out };
         let Some(program) = &script.pre else { return out };
-        out.act = match (expr::condition(script.pre_if.as_deref().unwrap_or("always()"), &context), &self.no_container) {
+        let condition = script.pre_if.as_deref().unwrap_or("always()");
+        out.act = match (expr::condition(condition, &context), &self.no_container) {
             (Tri::False, _) => Act::Skip("its `pre-if` is false".to_string()),
-            (Tri::Unknown, _) => Act::NoRun(ctx::missing_text("its `pre-if`", &expr::unknown_in_condition(script.pre_if.as_deref().unwrap_or(""), &context))),
+            (Tri::Unknown, _) => condition_not_known("its `pre-if`", condition, &context),
             (Tri::True, Some(why)) => Act::NoRun(why.clone()),
             (Tri::True, None) => {
                 let with: Result<BTreeMap<String, String>, NotReady> = meta::pairs(workflow_field(&step.raw.step, "with"), "its with").map_err(NotReady::Other).and_then(|pairs| {
-                    pairs.into_iter().map(|(name, text)| ctx::filled(&text, &context).map(|value| (name.clone(), value)).map_err(|names| NotReady::Other(ctx::missing_text(&format!("its input {name}"), &names)))).collect()
+                    pairs.into_iter().map(|(name, text)| ctx::filled(&text, &context).map(|value| (name.clone(), value)).map_err(|names| NotReady::of(format!("its input {name}"), &text, names, &context))).collect()
                 });
                 let mut notes = Vec::new();
                 match with.and_then(|with| self.inputs_of(prepared, &with, &context, &mut notes)) {
@@ -995,7 +1004,7 @@ impl<'a> Live<'a> {
                         let hosts = self.hosts_for(&env);
                                         Act::Action(Box::new(Call { title: prepared.title.clone(), home: prepared.home.clone(), main: program.clone(), env, notes, hosts }))
                     }
-                    Err(NotReady::Fails(why)) => Act::Fails(why),
+                    Err(NotReady::Fails(why) | NotReady::FailsAhead(why)) => Act::Fails(why),
                     Err(NotReady::Other(why)) => Act::NoRun(why),
                     Err(NotReady::Unknown { part, names }) => Act::NoRun(ctx::missing_text(&part, &names)),
                 }
@@ -1005,7 +1014,7 @@ impl<'a> Live<'a> {
     }
 
     /// After the last step: the programs that actions run after the job, the last action first.
-    fn next_post(&mut self) -> Option<Planned> {
+    fn next_post(&mut self, work: &Path) -> Option<Planned> {
         let post = self.posts.pop()?;
         let number = self.number();
         self.now = Now { key: post.key.clone(), after: true, ..Now::default() };
@@ -1016,10 +1025,11 @@ impl<'a> Live<'a> {
             return Some(out);
         }
         let condition = post.condition.as_deref().unwrap_or("always()");
-        let context = self.context(0);
+        let mut context = self.context(0);
+        context.set_folder(work, &self.worker);
         out.act = match expr::condition(condition, &context) {
             Tri::False => Act::Skip("its `post-if` is false".to_string()),
-            Tri::Unknown => Act::NoRun(ctx::missing_text("its `post-if`", &expr::unknown_in_condition(condition, &context))),
+            Tri::Unknown => condition_not_known("its `post-if`", condition, &context),
             Tri::True => {
                 let mut call = post.call;
                 // what the steps since then put into GITHUB_ENV, and what the action noted for itself
@@ -1317,7 +1327,8 @@ impl<'a> Live<'a> {
                     out.insert(name.clone(), json!(value));
                 }
                 Err(names) => {
-                    notes.push(ctx::missing_text(&format!("the output {name} of the job"), &names));
+                    let part = format!("the output {name} of the job");
+                    notes.push(expr::no_digest_in(text, &context).map_or_else(|| ctx::missing_text(&part, &names), |why| format!("{part}: {why}")));
                     open.push(name.clone());
                 }
             }
@@ -1329,6 +1340,14 @@ impl<'a> Live<'a> {
     pub fn payload(&self) -> Json {
         let inputs: Vec<(String, String)> = self.base.under("github.event.inputs").into_iter().filter_map(|(name, value)| Some((name, value.text()?))).collect();
         self.facts.payload(&inputs)
+    }
+}
+
+/// What becomes of a program before or after the job whose condition is not known.
+fn condition_not_known(part: &str, condition: &str, context: &Context) -> Act {
+    match expr::no_digest_in(condition, context) {
+        Some(why) => Act::Fails(format!("{part}: {why}")),
+        None => Act::NoRun(ctx::missing_text(part, &expr::unknown_in_condition(condition, context))),
     }
 }
 

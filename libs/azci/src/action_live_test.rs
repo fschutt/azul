@@ -85,9 +85,26 @@ fn a_step_fails_when_its_hash_files_has_no_answer() {
         assert_eq!(report.verdict(), Verdict::Failed, "{text}");
     }
     assert!(bed.calls.is_empty(), "the action got no wrong value");
+    // as on GitHub, whose runner works out the variables before the step starts and its script while it runs
+    for (text, end) in [("env:\n          T: ${{ hashFiles('*.lock') }}\n        run: exit 0\n", StepEnd::Failed), ("run: echo ${{ hashFiles('*.lock') }}\n", StepEnd::LetPass)] {
+        let report = bed.run(&job(&format!("{before}      - name: x\n        continue-on-error: true\n        {text}")), &source);
+        assert_eq!(step(&report, "x").end, end, "{text}");
+    }
     // no file at all is an answer: the empty text, as on GitHub
     let report = bed.run(&job("      - name: x\n        if: hashFiles('none') == ''\n        run: test -z '${{ hashFiles('none') }}'\n"), &source);
     assert_eq!(states(&report), [("x", StepEnd::Passed)], "{:?}", report.steps);
+}
+
+#[test]
+fn a_program_before_the_job_gets_the_digest_of_the_files_that_are_there() {
+    let mut bed = Bed::new("pre-digest").program(".js", passes);
+    write(&bed.root.join("work"), &[("a.txt", "x")]);
+    let yml = "inputs:\n  text: {}\nruns:\n  using: node20\n  pre: a.js\n  main: b.js\n  post: c.js\n  post-if: hashFiles('a.txt') != ''\n";
+    let (source, _) = serve(&bed.root, "acme/pre", &[("action.yml", yml), ("a.js", ""), ("b.js", ""), ("c.js", "")]);
+    let report = bed.run(&job("      - uses: acme/pre@main\n        with:\n          text: ${{ hashFiles('a.txt') }}\n"), &source);
+    use StepEnd::Passed;
+    assert_eq!(states(&report), [("Pre acme/pre", Passed), ("acme/pre", Passed), ("Post acme/pre", Passed)], "{:?}", report.steps);
+    assert_eq!(env_of(&bed.calls[0], "INPUT_TEXT").len(), 64);
 }
 
 #[test]

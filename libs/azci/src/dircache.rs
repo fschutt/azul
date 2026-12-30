@@ -114,22 +114,22 @@ fn reaches(pattern: &str, folder: &str) -> bool {
     folder.starts_with(fixed) || fixed.starts_with(&folder)
 }
 
-/// The patterns of an expression that is one `hashFiles('a', "b")`.
+/// The patterns of an expression that is one `hashFiles('a', "b")`, quoted words and nothing else. Of `hashFiles('a', vars.X)` a part is not known: the digest
+/// of the rest would be one key for all states of that file.
 fn patterns_of(expression: &str) -> Option<Vec<String>> {
-    expression.strip_prefix("hashFiles(").and_then(|rest| rest.strip_suffix(')')).map(quoted_words)
-}
-
-/// The quoted words of `hashFiles('a', "b")`.
-fn quoted_words(text: &str) -> Vec<String> {
+    let mut rest = expression.strip_prefix("hashFiles(")?.strip_suffix(')')?;
     let mut out = Vec::new();
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\'' || c == '"' {
-            let word: String = chars.by_ref().take_while(|d| *d != c).collect();
-            out.push(word);
+    loop {
+        rest = rest.trim_start();
+        let quote = rest.chars().next().filter(|sign| matches!(sign, '\'' | '"'))?;
+        let (word, after) = rest[1..].split_once(quote)?;
+        out.push(word.to_string());
+        rest = after.trim();
+        if rest.is_empty() {
+            return Some(out);
         }
+        rest = rest.strip_prefix(',')?;
     }
-    out
 }
 
 /// The longest pattern of `hashFiles`: a longer one matches nothing.
