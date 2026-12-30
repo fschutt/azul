@@ -18,7 +18,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::Seed;
+use crate::keys::HasStoreKeys;
 use crate::nodesig::{NodeReport, NodeSigned, Refused};
 use crate::rowsig::Msg;
 
@@ -227,12 +227,11 @@ impl Inventory {
     }
 }
 
-/// The tag of a disk: the first 16 hex characters of BLAKE3, keyed with a key derived from the
-/// node's seed, over the serial. Stable for the disk's life on this node; nobody without the
-/// seed can tell which serial it stands for.
-pub fn disk_tag(seed: &Seed, serial: &str) -> String {
-    let key = blake3::derive_key("azlin disk tag v1", &seed.0);
-    let h = blake3::keyed_hash(&key, serial.trim().as_bytes());
+/// The tag of a disk: the first 16 hex characters of BLAKE3, keyed with a key of this node, over
+/// the serial. Stable for the disk's life on this node; nobody without that key can tell which
+/// serial it stands for.
+pub fn disk_tag(by: &impl HasStoreKeys, serial: &str) -> String {
+    let h = blake3::keyed_hash(by.store_keys().disks(), serial.trim().as_bytes());
     let hex = crate::hex(h.as_bytes());
     hex.get(..16).unwrap_or(&hex).to_string()
 }
@@ -296,7 +295,7 @@ impl NodeReport for InventoryReport<'_> {
 impl InventoryRow {
     /// The node's signed row of `inv`.
     pub fn sign(
-        seed: &Seed,
+        by: &impl HasStoreKeys,
         inv: &Inventory,
         serials_sealed: Option<String>,
     ) -> Result<InventoryRow, String> {
@@ -308,7 +307,7 @@ impl InventoryRow {
                 body: &body,
                 serials_sealed: serials_sealed.as_deref(),
             },
-            seed,
+            by,
         )
         .sig()
         .to_string();
@@ -631,8 +630,8 @@ impl BurnInRecord {
     }
 
     /// The node's signature (base64).
-    pub fn sign(&self, seed: &Seed) -> String {
-        NodeSigned::sign(self, seed).sig().to_string()
+    pub fn sign(&self, by: &impl HasStoreKeys) -> String {
+        NodeSigned::sign(self, by).sig().to_string()
     }
 
     pub fn verifies(&self, sign_pubkey: &str, sig: &str) -> bool {
