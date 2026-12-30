@@ -489,8 +489,8 @@ fn a_rule_of_two_does_not_lock_anybody_out_when_one_is_left() -> Result<(), Faul
     )
 }
 
-/// Somebody says yes to a device that waits already. Whoever could let it in at once does; else the second yes
-/// must not make the order weaker than the first one was.
+/// Somebody says yes to a device that waits already. Whoever stands higher makes it come in sooner. Everybody else
+/// would only make it easier to stop, and the first order goes on without him.
 #[test]
 fn a_second_yes_never_makes_a_waiting_device_easier_to_stop() -> Result<(), Fault> {
     let seconds = [

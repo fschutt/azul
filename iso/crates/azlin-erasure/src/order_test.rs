@@ -1,8 +1,6 @@
 //! Which order erases an account. That only a signed order gets as far as this, and that one person can stop it for 14 days, is tested in
 //! `libs/teamlog`.
 
-use azlin_regbase::AccountKind;
-
 use super::*;
 use crate::testing::{account, at_day, order_of, place, OTHER_ORDER};
 
@@ -24,7 +22,7 @@ fn an_order_that_counts_is_due() {
 
 #[test]
 fn an_account_without_an_order_is_never_due() {
-    let empty = TeamState::empty(account(1), AccountKind::Business);
+    let empty = TeamState::empty(account(1));
     for now in [at_day(0), at_day(4_000), NEVER] {
         assert_eq!(due_order(&empty, now), Err(NotDue::NoOrder));
     }

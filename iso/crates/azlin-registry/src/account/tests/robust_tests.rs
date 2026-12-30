@@ -659,6 +659,7 @@ fn s9d_22_events() {
             not_after: None,
             revoked_from: None,
         }],
+        from: from_map(5),
         ..AnchorSet::default()
     })]);
     let revoked = world.revoke_applied(

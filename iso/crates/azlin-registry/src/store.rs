@@ -30,8 +30,8 @@ use std::ops::Bound;
 
 use azlin_cluster_map::keys::Issuer;
 use azlin_regbase::{
-    AccountId, AnchorSet, DayStart, DeviceId, DropId, FamilyId, KeyEpoch, LeaderTime, MemberId,
-    MetaGroupId, RequestId, SpaceId, UserGroupId,
+    AccountId, AnchorSet, BoundError, DayStart, DeviceId, DropId, FamilyId, KeyEpoch, LeaderTime,
+    MemberId, MetaGroupId, RequestId, SpaceId, UserGroupId,
 };
 use azlin_seams::ByteCount;
 
@@ -235,9 +235,9 @@ macro_rules! registry_read_methods {
             /// The voters of the group (replicated state); the empty set if none was installed.
             fn voters(&self) -> VoterSet;
             /// The root key and the cluster whose maps the group takes. `None`: it has taken none yet.
-            fn issuer(&self) -> Option<Issuer>;
+            fn issuer(&self) -> Option<azlin_cluster_map::keys::Issuer>;
             /// What the group keeps of the newest map that it has taken.
-            fn taken_map(&self) -> Option<TakenMap>;
+            fn taken_map(&self) -> Option<$crate::cluster_rows::TakenMap>;
             /// The key epoch rows of one metadata group in key order; at most
             /// [`KEY_EPOCHS_PER_GROUP_MAX`].
             fn key_epochs(&self, group: MetaGroupId) -> Vec<KeyEpochRow>;
@@ -624,6 +624,27 @@ struct LogBook {
     lines: VecDeque<LoggedLine>,
 }
 
+/// Whether a store may keep these anchors.
+///
+/// # Errors
+///
+/// [`StoreError::TooLarge`] for a list that is too long, [`StoreError::Corrupt`] for keys that say of no map that
+/// it named them.
+///
+/// Caller: every store, before it writes a `PutAnchors`.
+pub fn anchors_fit(anchors: &AnchorSet) -> Result<(), StoreError> {
+    anchors.check().map_err(|why| match why {
+        BoundError::KeysWithoutMap => StoreError::Corrupt("trusted keys without a map"),
+        BoundError::TooMany { .. }
+        | BoundError::TooLong { .. }
+        | BoundError::Empty { .. }
+        | BoundError::BadChar { .. }
+        | BoundError::BadKey { .. }
+        | BoundError::WrongLength { .. }
+        | BoundError::UnknownSuite { .. } => StoreError::TooLarge("anchors"),
+    })
+}
+
 /// The in-memory registry: the implementation every test and the simulation uses, with the same
 /// answers a SQL store gives (bounded pages in key order, work lists oldest first).
 ///
@@ -709,9 +730,7 @@ impl MemRegistry {
     /// Checks what a commit can refuse, before anything is written.
     fn validate(change: &Change) -> Result<(), StoreError> {
         match change {
-            Change::PutAnchors(anchors) => {
-                anchors.check().map_err(|_| StoreError::TooLarge("anchors"))
-            }
+            Change::PutAnchors(anchors) => anchors_fit(anchors),
             Change::PutKeyEpoch(row) if row.sealed.len() > crate::rows::KEY_SEALED_MAX => {
                 Err(StoreError::TooLarge("key epoch sealed blobs"))
             }

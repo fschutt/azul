@@ -223,6 +223,7 @@ fn bound_refusal(e: BoundError) -> WireError {
         | BoundError::BadChar { .. }
         | BoundError::BadKey { .. }
         | BoundError::WrongLength { .. }
+        | BoundError::KeysWithoutMap
         | BoundError::UnknownSuite { .. } => WireError::Malformed,
     }
 }

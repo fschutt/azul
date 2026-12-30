@@ -42,6 +42,15 @@ fn an_account_begins_with_the_rules_of_its_kind() {
     );
 }
 
+/// "No version" and "any version" are one thing in the row, so a refresh has one case to ask.
+#[test]
+fn the_oldest_program_has_a_column_only_when_somebody_set_it() {
+    let mut rules = Policy::defaults(AccountKind::Team);
+    assert_eq!(min_client(&rules), None);
+    rules.min_client = ClientVersion::new(2, 1, 0);
+    assert_eq!(min_client(&rules), Some(ClientVersion::new(2, 1, 0)));
+}
+
 /// What the registry does not read itself lies in the rest, and a store gives it back. Example: a company turns watermarks on for all
 /// links. The registry does not know the word, and the row changes all the same.
 #[test]
