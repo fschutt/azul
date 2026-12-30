@@ -11,6 +11,8 @@
 //!   account_key (also with a `-`) becomes `<redacted>`. That covers `k=v`, `k: v` and `"k":"v"`, and `Authorization: Bearer x` as a
 //!   whole. The value of a key named key, object_key or prefix becomes `<key>`.
 //! - `Bearer <x>` and `Basic <x>` become `Bearer <redacted>` and `Basic <redacted>`.
+//! - The password in an address goes, `ssh://git:<redacted>@host/`, and in a web address the whole user
+//!   part does, `https://<redacted>@host/`: a GitHub token stands there without a password.
 //! - JWTs (`eyJ...`) become `<jwt>`.
 //! - `base64:<x>` (node.toml seeds) becomes `base64:<redacted>`.
 //! - `AGE-SECRET-KEY-1<x>` (an age identity's private key, the secrets store's) becomes
@@ -92,6 +94,7 @@ pub fn scrub(
 ) -> String {
     let s = key_values(line, true);
     let s = credentials(&s);
+    let s = address_users(&s);
     let s = jwts(&s);
     let s = base64_prefixed(&s);
     let s = age_keys(&s);
@@ -102,13 +105,14 @@ pub fn scrub(
 }
 
 /// `line` with its secrets replaced: the secret rules of [`scrub`] only (a value whose key names a
-/// secret, `Bearer`/`Basic` credentials, JWTs, `base64:` values). For the lines azctl shows the
+/// secret, `Bearer`/`Basic` credentials, the credential in an address, JWTs, `base64:` values). For the lines azctl shows the
 /// operator (progress and errors, in the terminal and in the AzCtl GUI): the addresses, hashes,
 /// object keys and e-mail addresses there are what the operator acts on, and they stay on the
 /// operator's machine, so the rules for lines that leave a node do not apply.
 pub fn scrub_secrets(line: &str) -> String {
     let s = key_values(line, false);
     let s = credentials(&s);
+    let s = address_users(&s);
     let s = jwts(&s);
     let s = base64_prefixed(&s);
     age_keys(&s)
@@ -359,6 +363,46 @@ fn credentials(s: &str) -> String {
         }
     }
     edits.sort();
+    apply(s, &edits)
+}
+
+/// `scheme://user:password@host` and `https://token@host` anywhere, as git prints the address of a
+/// remote it could not reach. The user of another scheme (`ssh://git@host`) is a name and stays.
+fn address_users(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut edits = Vec::new();
+    let mut from = 0;
+    while let Some(p) = s.get(from..).and_then(|t| t.find("://")) {
+        let scheme_end = from + p;
+        let start = scheme_end + "://".len();
+        let mut end = start;
+        // the host's part ends at the path, or where the address does
+        while end < b.len()
+            && !matches!(
+                at(b, end),
+                b'/' | b'?' | b'#' | b'"' | b'\'' | b'`' | b'<' | b'>' | b'\\'
+            )
+            && !at(b, end).is_ascii_whitespace()
+        {
+            end += 1;
+        }
+        from = end;
+        // a password may hold an `@` that nobody wrote as %40: the last one ends the user part
+        let Some(user) = s.get(start..end).and_then(|a| a.rfind('@')) else {
+            continue;
+        };
+        let before = s.get(..scheme_end).unwrap_or("").to_ascii_lowercase();
+        let web = before.ends_with("http") || before.ends_with("https");
+        let password = s.get(start..start + user).and_then(|u| u.find(':'));
+        let secret = match password {
+            _ if web => start,
+            Some(colon) => start + colon + 1,
+            None => continue,
+        };
+        if secret < start + user {
+            edits.push((secret, start + user, "<redacted>".to_string()));
+        }
+    }
     apply(s, &edits)
 }
 
@@ -721,6 +765,51 @@ mod tests {
             (0..n)
                 .map(|_| b"0123456789abcdef"[(self.next_u64() % 16) as usize] as char)
                 .collect()
+        }
+    }
+
+    /// The credential in an address, in a line that leaves the machine and in one that azctl shows:
+    /// git names the remote it could not reach with the token in it.
+    #[test]
+    fn the_credential_in_an_address_is_redacted_and_the_rest_of_it_stays() {
+        for (line, want) in [
+            (
+                "fatal: unable to access 'https://ghp_Ab12@github.com/acme/s.git/': 403",
+                "fatal: unable to access 'https://<redacted>@github.com/acme/s.git/': 403",
+            ),
+            (
+                "clone HTTPS://me:hunter2@git.example.org:8443/s failed",
+                "clone HTTPS://<redacted>@git.example.org:8443/s failed",
+            ),
+            (
+                "ssh://git:hunter2@git.example.org/s",
+                "ssh://git:<redacted>@git.example.org/s",
+            ),
+            (
+                "http://me:p@ss@db.example.org",
+                "http://<redacted>@db.example.org",
+            ),
+            (
+                "a http://x:1@one.example/ and http://y:2@two.example?q=a@b",
+                "a http://<redacted>@one.example/ and http://<redacted>@two.example?q=a@b",
+            ),
+        ] {
+            assert_eq!(scrub_secrets(line), want);
+            let leaves = s(line);
+            assert!(leaves.contains("<redacted>"), "{leaves}");
+            for secret in ["ghp_Ab12", "hunter2", "p@ss"] {
+                assert!(!leaves.contains(secret), "{leaves}");
+            }
+        }
+        for stays in [
+            "ssh://git@github.com/acme/s.git",
+            "https://github.com/@acme/s",
+            "https://db.example.org:8443/v2?at=1",
+            "libsql://acme.turso.io",
+            "://",
+            "https://",
+        ] {
+            assert_eq!(scrub_secrets(stays), stays);
         }
     }
 
