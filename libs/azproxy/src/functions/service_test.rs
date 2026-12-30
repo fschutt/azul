@@ -237,6 +237,23 @@ fn a_program_waits_for_a_secret_that_nobody_has_set_and_the_other_versions_go_on
     assert!(state.word == Word::Ready && state.note.contains("NEW_SECRET"), "{state:?}");
 }
 
+/// Version 1 stays for the pages that are open, and it cannot be announced. It stands before version 2 in the list.
+#[test]
+fn a_version_that_cannot_be_announced_keeps_the_live_one_from_nothing() {
+    let dir = TempDir::new("fn-service");
+    set_secret(&store(&dir), "PAY_SECRET", "of-the-owner");
+    let (runner, store, shared) = (runner(&dir), store(&dir), Shared::new(Some(with_a_program(&dir, 1, "server/pay.wasm", ROWS))));
+    let mut service = Service::default();
+    look(&mut service, &store, &shared, 1000);
+    assert!(runner.take().is_empty());
+    shared.set(with_a_program(&dir, 2, "_azl/server/functions.wasm", ROWS));
+    let (again, lines) = look(&mut service, &store, &shared, 1001);
+    let told: Vec<(u64, bool)> = runner.take().iter().map(|(_, call)| (call["version"].as_u64().unwrap(), call["live"] == true)).collect();
+    assert_eq!(told, [(2, true)], "{lines:?}");
+    assert!(again && lines.len() == 1 && lines[0].contains("version 1 waits: ") && lines[0].contains("everybody can download"), "{lines:?}");
+    assert_eq!(ServiceState::load(&store.functions_state_file()).unwrap().word, Word::Ready);
+}
+
 #[test]
 fn a_site_of_files_announces_the_functions_of_its_program_each_with_its_own_variables() {
     let dir = TempDir::new("fn-service");
