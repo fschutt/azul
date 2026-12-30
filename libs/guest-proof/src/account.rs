@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_chain::{Signed, TeamHead, HEAD_AGE_MOST};
 use azlin_known::{Read, Why};
-use azlin_regbase::{Beside, Place, SignerId, SignerPublic, Way};
+use azlin_regbase::{Beside, Fits, Place, SignerId, SignerPublic, Way};
 use azlin_seams::{
     AccountId, ChainSeq, DeviceId, GroupId, Hash48, MemberId, MemberKind, RestoreEpoch, Stamp,
 };
-use azlin_spaces::{Belongs, InGroup, Moment, OtherTeam, Stood};
+use azlin_spaces::{Belongs, InGroup, Moment, OtherTeam, Stood, Whose};
 use azlin_teamlog::rows::{
     is_in, is_in_everyone, DeviceRow, GroupRow, InGroupRow, MemberRow, RowId,
 };
@@ -69,7 +69,9 @@ impl Person {
             return Was::NotKnown;
         };
         if row.out_from.is_some_and(|out| at.place >= out) {
-            return Was::Out { since: *signed };
+            return Was::Out {
+                since: row.out_at.unwrap_or(*signed),
+            };
         }
         if row.out_from.is_none() && at.place > *head {
             return Was::NotKnown;
@@ -79,6 +81,22 @@ impl Person {
             (Some(joined), _) if at.place < joined => Was::NotYet,
             (Some(_), Some(ends)) if at.time >= ends => Was::Out { since: ends },
             (Some(_), Some(_) | None) => Was::There,
+        }
+    }
+
+    /// How he was right before `time`, by his newest row.
+    fn before(&self, time: Stamp) -> Was {
+        let Some(Seen { row, signed, .. }) = &self.row else {
+            return Was::NotKnown;
+        };
+        match (row.out_at, row.ends) {
+            (Some(out), _) if out < time => Was::Out { since: out },
+            (None, _) if *signed < time => Was::NotKnown,
+            (_, Some(ends)) if ends <= time => Was::Out { since: ends },
+            (Some(_) | None, Some(_) | None) => match self.joined {
+                Some(_) => Was::There,
+                None => Was::NotYet,
+            },
         }
     }
 
@@ -119,6 +137,46 @@ impl Machine {
             (Some(hold), _) if at.now < hold => Was::Waits { until: hold },
             (Some(_) | None, _) => Was::There,
         }
+    }
+
+    /// How it was right before `time`, by its newest row.
+    fn before(&self, time: Stamp) -> Was {
+        let Some(Seen { row, signed, .. }) = &self.row else {
+            return Was::NotKnown;
+        };
+        match (row.hold, row.taken_out) {
+            (_, Some(out)) if out < time => Was::Out { since: out },
+            // What it signed in its hold never counts, for it was taken out before the end.
+            (Some(hold), Some(out)) if out <= hold => Was::Out { since: out },
+            (_, None) if *signed < time => Was::NotKnown,
+            (Some(hold), _) if time < hold => Was::Waits { until: hold },
+            (Some(_) | None, _) => Was::There,
+        }
+    }
+
+    /// The same as an answer about the device.
+    fn stood(&self, was: Was) -> Read<Stood> {
+        match was {
+            Was::There => Read::Known(Stood::Is(self.key.clone())),
+            Was::Waits { until } => Read::Known(Stood::NotYet { until }),
+            Was::Out { since } => Read::Known(Stood::Out { since }),
+            Was::NotYet => Read::Known(Stood::IsNot),
+            Was::NotKnown => Read::NotKnown(Why::NoAnswer),
+        }
+    }
+}
+
+/// Of the device and its member together.
+fn of_both(device: Was, member: Was) -> Was {
+    match (device, member) {
+        (Was::Out { since }, Was::Out { since: also }) => Was::Out {
+            since: since.min(also),
+        },
+        (Was::Out { since }, _) | (_, Was::Out { since }) => Was::Out { since },
+        (Was::NotYet, _) | (_, Was::NotYet) => Was::NotYet,
+        (Was::NotKnown, _) | (_, Was::NotKnown) => Was::NotKnown,
+        (Was::Waits { until }, _) | (_, Was::Waits { until }) => Was::Waits { until },
+        (Was::There, Was::There) => Was::There,
     }
 }
 
@@ -183,7 +241,9 @@ pub struct Account {
     pub(crate) delegates: BTreeMap<SignerId, BTreeMap<ChainSeq, Delegate>>,
     pub(crate) ways: BTreeMap<(MemberId, Way), BTreeMap<ChainSeq, SignerPublic>>,
     /// Members and devices that the account does not have, and the head that has shown it.
-    pub(crate) nobody: BTreeMap<RowId, ChainSeq>,
+    pub(crate) nobody: BTreeMap<RowId, Seen<()>>,
+    /// About which groups of whom somebody has asked, and the newest head with which the answer came.
+    pub(crate) asked: BTreeMap<(MemberId, GroupId), ChainSeq>,
 }
 
 impl Account {
@@ -204,6 +264,7 @@ impl Account {
             delegates: BTreeMap::new(),
             ways: BTreeMap::new(),
             nobody: BTreeMap::new(),
+            asked: BTreeMap::new(),
         }
     }
 
@@ -215,12 +276,6 @@ impl Account {
             least,
             ..Account::new(self.account, self.first_entry)
         };
-    }
-
-    /// The hash of the first entry, by which this account is known.
-    #[must_use]
-    pub fn first_entry(&self) -> Hash48 {
-        self.first_entry
     }
 
     /// The newest signed head that was taken, to show it to somebody else.
@@ -268,16 +323,7 @@ impl Account {
         let Some(person) = self.members.get(&device.member) else {
             return Was::NotKnown;
         };
-        match (device.was(at), person.was(at)) {
-            (Was::Out { since }, Was::Out { since: also }) => Was::Out {
-                since: since.min(also),
-            },
-            (Was::Out { since }, _) | (_, Was::Out { since }) => Was::Out { since },
-            (Was::NotYet, _) | (_, Was::NotYet) => Was::NotYet,
-            (Was::NotKnown, _) | (_, Was::NotKnown) => Was::NotKnown,
-            (Was::Waits { until }, _) | (_, Was::Waits { until }) => Was::Waits { until },
-            (Was::There, Was::There) => Was::There,
-        }
+        of_both(device.was(at), person.was(at))
     }
 
     /// Whether the row came with the newest head, or with one of the same place that is at most as much older as a head
@@ -295,7 +341,7 @@ impl Account {
 
     fn is_nobody(&self, id: RowId, place: ChainSeq) -> bool {
         // A row is never taken away, so whoever has none now had none before.
-        self.nobody.get(&id).is_some_and(|head| place <= *head)
+        self.nobody.get(&id).is_some_and(|seen| place <= seen.head)
     }
 
     /// The group as its row was at that place.
@@ -379,12 +425,60 @@ impl OtherTeam for Account {
         if found.member != *member {
             return Read::Known(Stood::IsNot);
         }
-        match self.both(found, at) {
-            Was::There => Read::Known(Stood::Is(found.key.clone())),
-            Was::Waits { until } => Read::Known(Stood::NotYet { until }),
-            Was::Out { since } => Read::Known(Stood::Out { since }),
-            Was::NotYet => Read::Known(Stood::IsNot),
-            Was::NotKnown => Read::NotKnown(Why::NoAnswer),
+        found.stood(self.both(found, at))
+    }
+
+    fn first_entry(&self) -> Hash48 {
+        self.first_entry
+    }
+
+    fn fits(&self, place: &Place) -> Fits {
+        let Some(newest) = &self.newest else {
+            return Fits::NotReadYet;
+        };
+        match place.beside(&newest.told().place) {
+            Beside::Same => Fits::Same,
+            Beside::OtherHash => Fits::OtherHash,
+            Beside::After | Beside::LaterRestore => Fits::NotReadYet,
+            Beside::Before => match self.entries.get(&place.seq) {
+                Some(known) if known.hash != place.hash => Fits::OtherHash,
+                Some(_) | None => Fits::Same,
+            },
+            // Which entries a restore took away is said by its record, and the metadata group of this device may be
+            // another one.
+            Beside::EarlierRestore => Fits::Same,
+        }
+    }
+
+    fn whose(&self, device: &DeviceId, time: Stamp) -> Read<Whose> {
+        let Some(found) = self.devices.get(device) else {
+            let nobody = self.nobody.get(&RowId::Device(*device));
+            return if nobody.is_some_and(|seen| seen.signed >= time) {
+                Read::NotThere
+            } else {
+                Read::NotKnown(Why::NoAnswer)
+            };
+        };
+        match self.members.get(&found.member) {
+            Some(person) => Read::Known(Whose {
+                member: found.member,
+                kind: person.kind,
+                key: found.key.clone(),
+            }),
+            None => Read::NotKnown(Why::NoAnswer),
+        }
+    }
+
+    fn at_time(&self, device: &DeviceId, member: &MemberId, time: Stamp) -> Read<Stood> {
+        let Some(found) = self.devices.get(device) else {
+            return self.whose(device, time).and_then(|_| Read::NotThere);
+        };
+        if found.member != *member {
+            return Read::Known(Stood::IsNot);
+        }
+        match self.members.get(member) {
+            Some(person) => found.stood(of_both(found.before(time), person.before(time))),
+            None => Read::NotKnown(Why::NoAnswer),
         }
     }
 
@@ -397,7 +491,8 @@ impl OtherTeam for Account {
         let not_known = Read::NotKnown(Why::NoAnswer);
         let Some(seen) = self.members.get(member).and_then(|person| person.row) else {
             let newest = self.newest.as_ref().map(|head| head.told().place.seq);
-            let nobody = self.nobody.get(&RowId::Member(*member)).copied();
+            let nobody = self.nobody.get(&RowId::Member(*member));
+            let nobody = nobody.map(|seen| seen.head);
             return if nobody.is_some() && nobody == newest {
                 Read::NotThere
             } else {
@@ -408,7 +503,7 @@ impl OtherTeam for Account {
         match (row.out_from, row.state) {
             (Some(from), _) => Read::Known(Belongs::NoMore {
                 from,
-                since: signed,
+                since: row.out_at.unwrap_or(signed),
             }),
             (None, MemberState::Active) if self.is_of_now(&seen) => Read::Known(Belongs::Yes),
             (None, MemberState::Active) => not_known,
@@ -459,9 +554,11 @@ impl OtherTeam for Account {
             ..seen.row
         };
         if self.shows_in_group(&then, *group, at) {
-            Read::Known(InGroup::Yes)
-        } else {
-            not_shown
+            return Read::Known(InGroup::Yes);
+        }
+        match self.asked.get(&(*member, *group)) {
+            Some(head) if at.place <= *head => Read::Known(InGroup::NotShown),
+            Some(_) | None => not_shown,
         }
     }
 }
