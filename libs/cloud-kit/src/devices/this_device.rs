@@ -121,7 +121,7 @@ impl ThisDevice {
     pub fn open(folder: &AccountFolder, starts: &Starts) -> Result<ThisDevice, Fault> {
         let account = match here(folder)? {
             Here::Nobody => return Err(Fault::NoAccount),
-            Here::Opening(_) => return Err(Fault::HalfOpened),
+            Here::Opening(_) | Here::Coming(_) | Here::Back(_) => return Err(Fault::HalfOpened),
             Here::In(account) => account,
         };
         let own = folder.own_device(&account.address)?;
@@ -196,7 +196,9 @@ impl ThisDevice {
     pub fn spaces(&self) -> Result<Vec<SpaceId>, Fault> {
         match here(&self.0.folder)? {
             Here::In(Account { spaces, .. }) => Ok(spaces),
-            Here::Nobody | Here::Opening(_) => Err(Fault::NoAccount),
+            Here::Nobody | Here::Opening(_) | Here::Coming(_) | Here::Back(_) => {
+                Err(Fault::NoAccount)
+            }
         }
     }
 
