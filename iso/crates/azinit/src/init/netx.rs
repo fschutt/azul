@@ -56,7 +56,7 @@ pub struct NetExtras {
     /// Why the status file was last not written (said once).
     status_error: Option<String>,
     /// node.toml as it looked when last read: a change of `[vswitch]` or `[firewall]` at runtime
-    /// (`POST /admin/vswitch`) is applied without a reboot.
+    /// (an order of the operator, [`super::orders`]) is applied without a reboot.
     node_seen: Option<Stamp>,
     /// node.toml's sections as last applied.
     applied: (

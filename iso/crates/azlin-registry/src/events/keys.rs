@@ -263,7 +263,10 @@ pub fn of_the_team(
         };
         let before = match view.team_row(&row.account, &row.key())?.map(|row| row.fact) {
             Some(TeamFact::Key(before)) => Some(before.called),
-            Some(TeamFact::Note(..) | TeamFact::Way(_)) | None => None,
+            Some(
+                TeamFact::Note(..) | TeamFact::Way(_) | TeamFact::Newest(_) | TeamFact::Gone(_),
+            )
+            | None => None,
         };
         let became = became(before, key.called);
         if became != Became::AsBefore {

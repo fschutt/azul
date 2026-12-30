@@ -20,7 +20,7 @@ use super::shares::LOGS_OF_ALL;
 use super::{Appended, LogAppend, OrderWay};
 use crate::store::{Change, PageLimit, RegistryRead};
 use crate::sync_rows::{
-    AccountLogs, ObjectChange, ObjectMove, SpaceSync, SyncFact, SyncPart, SyncRow, SyncRowKey,
+    AccountUses, ObjectChange, ObjectMove, SpaceSync, SyncFact, SyncPart, SyncRow, SyncRowKey,
 };
 use crate::testkit::filler_signer;
 use Who::{Anna, Bob, Carol, Mallory};
@@ -255,7 +255,10 @@ fn a_full_log_still_takes_a_stop() {
     bed.tells(Anna, With::Finger, OrderWay::Lock, Order::Erase { names })
         .expect("she may");
     let full = LOGS_OF_ALL;
-    bed.has_fact(SyncFact::Account(AccountLogs { bytes: full }));
+    bed.has_fact(SyncFact::Account(AccountUses {
+        bytes: full,
+        spaces: 1,
+    }));
 
     let message = bed.message(Bob, CHAT, b"one more");
     let (used, most) = (full, full);

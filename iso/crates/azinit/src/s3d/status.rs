@@ -977,7 +977,7 @@ async fn handle(
         }
         refused => return refuse(peer, refused, bearer),
     };
-    let mut resp = route(node, peer, which, &method, &path, req).await;
+    let mut resp = route(node, which, &method, &path, req).await;
     use azlin_proto::admin_token::{HEADER_EXPIRES_AT, HEADER_SET_AT};
     let headers = resp.headers_mut();
     headers.insert(HEADER_SET_AT, hyper::header::HeaderValue::from(set_at));
@@ -1074,7 +1074,6 @@ async fn renewal(
 /// [`dispatch`].
 async fn route(
     node: Arc<Node>,
-    peer: std::net::SocketAddr,
     which: Option<Route>,
     method: &hyper::Method,
     path: &str,
@@ -1085,7 +1084,7 @@ async fn route(
         _ => read_body(req).await,
     };
     match body {
-        Ok(body) => dispatch(node, peer, which, method.as_str(), path, body).await,
+        Ok(body) => dispatch(node, which, method.as_str(), path, body).await,
         Err(refused) => refused_body(refused),
     }
 }
@@ -1130,7 +1129,6 @@ async fn pg_answer(
 /// does not compile (ARCH28 RF27 step 8). `None` is a path the table does not know.
 async fn dispatch(
     node: Arc<Node>,
-    peer: std::net::SocketAddr,
     which: Option<Route>,
     method: &str,
     path: &str,
@@ -1163,18 +1161,6 @@ async fn dispatch(
                 Err(e) => admin_error(&e),
             }
         }
-        // the caller's address: a list that would close the admin port to it is refused unless the
-        // body says lock_out (REVIEW28 C2-7)
-        Some(Route::Firewall) => {
-            match super::netops::set_firewall_from(&node, Some(peer.ip()), &body).await {
-                Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
-                Err(e) => admin_error(&e),
-            }
-        }
-        Some(Route::Vswitch) => match super::netops::set_vswitch(&node, &body).await {
-            Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
-            Err(e) => admin_error(&e),
-        },
         Some(Route::MasterKeys) => match master_keys(&node, &body).await {
             Ok(gens) => {
                 let body = json!({ "anchored": gens }).to_string();
@@ -5242,8 +5228,6 @@ mod tests {
         refused::<KeyRequest>(br#"["d-x", "a/b"]"#);
         refused::<azlin_proto::admin_doc::AllowDowngradeRequest>(br#"["v1", "permission"]"#);
         refused::<azlin_proto::admin_doc::MasterKeysRequest>(br#"[["g1:abc"]]"#);
-        refused::<azlin_proto::admin_doc::VswitchRequest>(b"[null]");
-        refused::<azlin_proto::admin_doc::FirewallRequest>(b"[true]");
         // a bare value is no object either, and so is nothing at all
         refused::<PurgeMovedRequest>(b"null");
         refused::<PurgeMovedRequest>(b"\"d-x\"");

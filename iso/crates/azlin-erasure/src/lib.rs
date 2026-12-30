@@ -10,8 +10,8 @@
 //! 4. [`spaces`]: a space on which a legal hold or a compliance lock lies stays until that ends. The law asks for it.
 //! 5. [`journal`]: one line stays for each erased account: its number, the version of its last paper about the payment, the day. When the
 //!    servers are set back to a copy from before the deletion, this line keeps the account closed until the operator signs that it goes once
-//!    more. The same file has a line for each device and each person who was taken out of an account, so that a stolen phone does not come
-//!    back with the copy.
+//!    more. The same file has a line for each device, each person and each key that was taken out of an account, and one for the newest ways
+//!    back of a person, so that a stolen phone or a lost printed code does not come back with the copy.
 //!
 //! The keys go first. Example: the power goes off after the first step. The names of all members are still on the disks, sealed, and the key
 //! that opens them is gone.
@@ -43,7 +43,9 @@ pub mod spaces;
 pub mod steps;
 pub mod store;
 
-pub use journal::{standing, Erased, Journal, JournalFault, Out, Standing, There, Who};
+pub use journal::{
+    standing, Erased, Journal, JournalFault, KeyHalf, Out, SetOfWays, Standing, There, Ways, Who,
+};
 pub use order::{due_order, DueOrder, NotDue};
 pub use parts::{LastPart, Leaves, OncePart, Part, SpacePart, Table};
 pub use propose::{propose, Ask, Command, NotProposed, Proposal};

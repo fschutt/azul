@@ -1,6 +1,8 @@
 use azlin_chain::{Document, SpaceLog};
 use azlin_keys::ChainSeq;
-use azlin_regbase::{document_verifier, AccountId, Place, SignatureSet, SignerPublic, SpaceId};
+use azlin_regbase::{
+    document_verifier, AccountId, LeaderTime, Place, SignatureSet, SignerPublic, SpaceId,
+};
 use azlin_seams::{Hash48, RestoreEpoch};
 
 use super::super::bed::{at, Bed, DAY};
@@ -67,7 +69,9 @@ fn holds<D: Document + PartialEq>(signed: &Signed<D>, says: &D, key: &SignerPubl
 #[tokio::test]
 async fn the_active_key_signs_the_four_documents() {
     let bed = Bed::founded().await;
-    let key = bed.keys.active().await.unwrap().key.signer().public();
+    let id = bed.keys.active().await.unwrap();
+    let mut keys = bed.key_rows().into_iter().map(|row| row.public);
+    let key = keys.find(|key| key.id() == id).unwrap();
     let team = bed.keys.team_head(team_head(7)).await.unwrap();
     assert!(holds(&team, &team_head(7), &key));
     let space = bed.keys.space_head(space_head()).await.unwrap();

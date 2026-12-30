@@ -437,7 +437,7 @@ fn by_recovery_way(
     // the same word for a way that is not there and for a wrong signature: nobody learns who has a paper
     let public = match row.ok_or(RefreshRefusal::Unauthorized)?.fact {
         TeamFact::Way(row) => row.keys.sign,
-        TeamFact::Key(_) | TeamFact::Note(..) => {
+        TeamFact::Key(_) | TeamFact::Note(..) | TeamFact::Newest(_) | TeamFact::Gone(_) => {
             return Err(Invariant::new("way_key_with_another_row").into())
         }
     };

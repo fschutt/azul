@@ -20,7 +20,7 @@
 //! | what the metadata group signs: [`TeamHead`], [`SpaceHead`], [`SignedTime`], [`SignedEnds`] | [`signed`], [`heads`], [`signed_time`], [`ends`] | 5.9, 5.13, 2.4 |
 //! | signed by the group, and a moment ago: [`Proven`], [`Fresh`], [`GroupTime`] | [`fresh`], [`signed_time`] | 5.9 |
 //! | how far an author had read: [`Position`], [`Home`] | [`position`] | 5.9 |
-//! | no entry is older than a head that does not cover it: [`SeenHead`] | [`seen`] | 5.9, 5.13 |
+//! | no entry is older than a head that does not cover it, and none changes its time: [`SeenHead`], [`list_times`] | [`seen`], [`heads`] | 5.9, 5.13 |
 //! | a device's re-anchoring after an announced restore: [`reanchor`], [`RestoreTrust`] | [`restore`] | 2.17, 5.13, 12 E4 |
 //! | what is left of a device's own state after several restores: [`Restores`] | [`restores`] | 2.17, 5.13, 6.10 V3 |
 //!
@@ -90,7 +90,7 @@ pub use entry::{
     require_signed, Alarm, ChainEntry, ChainId, ChainKind, Head, HeadVerifier, SignedHead,
 };
 pub use fresh::{Fresh, NotFresh, Proven, HEAD_AGE_MOST};
-pub use heads::{LastEntry, SpaceHead, SpaceLog, TeamHead};
+pub use heads::{list_times, LastEntry, SpaceHead, SpaceLog, TeamHead};
 pub use link::{verify_from_genesis, Admitted, Chain, ChainRefusal, Placement, RefusalClass, Tip};
 pub use peers::{compare_peer, compare_peer_space, compare_peer_team, PeerVerdict};
 pub use pin::{HeadPin, HeadRefusal, PinVerdict, MAX_PINNED_CHAINS};
@@ -102,7 +102,7 @@ pub use restore::{
     VerifiedRestore, MAX_SHOWN_ROWS, RESTORE_RECORD_V2,
 };
 pub use restores::{Common, Restores};
-pub use seen::{SeenHead, StampedBeforeHead, LEADER_CHANGE};
+pub use seen::{OtherTimes, SeenHead, StampedBeforeHead, LEADER_CHANGE};
 pub use signed::{
     CredentialKey, Document, DocumentRefusal, DocumentVerifier, GroupsOfMap, NoDocument,
     NotByTheGroup, Signed, LOG_ENDS_V1, SPACE_HEAD_V1, TEAM_HEAD_V1, TIME_V1,
