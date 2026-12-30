@@ -1981,6 +1981,8 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         // Handles (Arcs) on the APP's queues and slots, bounded by the
         // app's own limits, not by this window's document.
         app_services: _,
+        // At most `MOST_WAITING` reports of each kind, whatever the document holds.
+        device_inbox: _,
         // One small entry per node animating RIGHT NOW, not per node in the
         // document, and `tick` removes an entry as soon as it settles. A
         // document ten times larger does not make this bigger; only ten times
@@ -2547,6 +2549,8 @@ pub struct LayoutWindow {
     /// app's global hotkeys): its own until [`Self::join_app`] hands it the
     /// app's.
     pub app_services: crate::managers::app_services::AppServices,
+    /// What the gamepads, sensors and other devices reported since this window's last pass.
+    pub device_inbox: crate::managers::device_inbox::DeviceInbox,
     /// The last `layout()` call read `LayoutCallbackInfo::get_locale`: its
     /// DOM depends on the locale, so a locale change rebuilds it.
     pub depends_on_locale: bool,
@@ -4822,6 +4826,7 @@ impl LayoutWindow {
             global_hotkeys: crate::managers::global_hotkey::WindowHotkeys::new(
                 app_services.hotkeys.clone(),
             ),
+            device_inbox: app_services.device_inboxes.open(),
             app_services,
             depends_on_locale: false,
             depends_on_text_direction: false,
@@ -36955,6 +36960,8 @@ impl LayoutWindow {
             global_hotkeys: _,
             // The app's queues and slots, keyed by nothing in this window.
             app_services: _,
+            // Reports of devices, keyed by nothing in this window.
+            device_inbox: _,
             // Flags and languages, keyed by nothing.
             depends_on_locale: _,
             depends_on_text_direction: _,

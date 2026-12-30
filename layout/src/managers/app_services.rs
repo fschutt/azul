@@ -15,6 +15,7 @@ use super::{
     biometric::BiometricChannels,
     clipboard::SystemClipboard,
     device_events::SessionLog,
+    device_inbox::DeviceInboxes,
     eyedropper::EyedropperChannel,
     gamepad::GamepadStates,
     geolocation::GeolocationChannel,
@@ -56,6 +57,9 @@ pub struct AppServices {
     pub hid: Arc<HidChannel>,
     /// The location fixes and errors.
     pub geolocation: Arc<GeolocationChannel>,
+    /// What each window has not read yet of the gamepads, the sensors, the HID devices, the location
+    /// and the permission answers ([`AppServices::hand_out_device_reports`]).
+    pub device_inboxes: DeviceInboxes,
     /// The media keys, seeks and system audio changes the platform's media controls report.
     pub media_keys: MediaKeyQueues,
     /// The "raise this window" requests of the threads that cannot raise it themselves.
@@ -109,6 +113,7 @@ impl LayoutWindow {
         self.device_event_manager.use_session_log(&services.session);
         self.global_hotkeys = WindowHotkeys::new(services.hotkeys.clone());
         self.sound_manager.use_config(&services.sounds);
+        self.device_inbox = services.device_inboxes.open();
         self.app_services = services.clone();
     }
 }

@@ -12743,6 +12743,9 @@ mod tests {
     // (`tests/an_app_hears_what_happens_once.rs`).
     mod an_app_hears_what_happens_once;
 
+    // Two windows of an app both hear of a gamepad or a HID device (`tests/the_reports_of_the_devices_reach_every_window.rs`).
+    mod the_reports_of_the_devices_reach_every_window;
+
     // FocusIn and FocusOut reach the boxes around a field (`tests/a_box_hears_the_focus_of_what_is_inside_it.rs`).
     mod a_box_hears_the_focus_of_what_is_inside_it;
 

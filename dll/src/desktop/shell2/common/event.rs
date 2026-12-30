@@ -10591,6 +10591,12 @@ pub trait PlatformWindow {
             }
         };
 
+        // A gamepad moves the focus only in the window that has the keyboard, since every window of the
+        // app gets the presses. Not in the pass that brings the keyboard either: a window that slept
+        // reads the presses of that time now.
+        let presses_are_for_this_window =
+            activation_result.is_none() && self.get_current_window_state().window_focused;
+
         // Pause caret blink while unfocused and resume when refocused if editing remains active.
         {
             let focus_out = synthetic_events
@@ -11707,7 +11713,7 @@ pub trait PlatformWindow {
         let gamepad_pressed = self
             .get_layout_window_mut()
             .map_or(0, |lw| lw.gamepad_manager.take_pending_pressed());
-        if !prevent_default && gamepad_pressed != 0 {
+        if !prevent_default && gamepad_pressed != 0 && presses_are_for_this_window {
             use azul_layout::managers::focus_cursor::FocusResolution;
 
             let action =

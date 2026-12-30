@@ -43,6 +43,8 @@ pub mod changeset;
 pub mod clipboard;
 pub mod away;
 pub mod device_events;
+/// Every window of an app gets what its gamepads, sensors and other devices report.
+pub mod device_inbox;
 pub mod drag_drop;
 pub mod eyedropper;
 pub mod file_drop;
