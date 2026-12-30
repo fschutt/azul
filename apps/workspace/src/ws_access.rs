@@ -637,6 +637,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
         AccessAct::AskRelease(address) => ws.access_ui.release = address,
         AccessAct::Remove(_) if ws.access_ui.looking > 0 => ws.notice = Some(Words::new("azworkspace-access-wait")),
         AccessAct::Remove(person) => {
+            // the sheet can be open while the other owner says that they stay
+            if let Some(why) = crate::ws_groups::owner_waits(ws, &person) {
+                ws.notice = Some(why);
+                return;
+            }
             let name = person_name(ws, &person);
             let removal = Removal { person, successor: ws.access_ui.successor.clone(), choice: ws.access_ui.choice.clone() };
             let places = all_places(ws);
