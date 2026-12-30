@@ -7,7 +7,7 @@ use azlin_links::{PublicLinkId, Slug};
 use azlin_regbase::MemberId;
 use azlin_registry::entries::ENTRIES_PAGE_MOST;
 use azlin_registry::share_rows::{NameNow, ShareFact};
-use azlin_registry::space_rows::{SpaceFact, Took};
+use azlin_registry::space_rows::{SpaceFact, SpacePart, Took};
 use azlin_registry::{Change, MemRegistry, RegistryRead, RegistryStore};
 use azlin_seams::{Hash48, Stamp};
 use azlin_spaces::{

@@ -16,6 +16,8 @@
 //!
 //! **A second time for the same server** it gets a new key for signing in, the request stays, and the old key is taken out. The mails that
 //! wait on the server are sealed for this request already.
+//!
+//! **Out again** ([`ThisDevice::take_mail_server_out`]): the app leaves the team, and the request ends. The mails that came before stay.
 
 use std::{fmt, num::NonZeroU32};
 
@@ -30,7 +32,7 @@ use azlin_spaces::{
     FileRequest, Grant, GrantRole, GrantTo, Grantee, Payer, RequestRow, SpaceOp, SpaceState,
 };
 use azlin_teamlog::{MemberState, TeamState};
-use azlin_wire::verbs::{GrantRevoke, GrantSet, RequestCreate};
+use azlin_wire::verbs::{GrantRevoke, GrantSet, RequestCreate, RequestRevoke};
 
 use super::{
     change::Sends,
@@ -68,6 +70,15 @@ pub struct MailServer {
     pub request_is: RequestIs,
     /// An older key of the server could not be taken out, so whoever has it can still sign in as this server.
     pub old_key_counts: Option<NotChanged>,
+}
+
+/// A mail server that is in the signed lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MailServerStands {
+    /// The request that takes its mails. AzWorkspace shows the first eight digits of it.
+    pub request: RequestId,
+    /// The numbers under which the team has it. There are two when an older key could not be taken out, and none when only the request is left.
+    pub apps: Vec<MemberId>,
 }
 
 /// The ids, and never the key.
@@ -115,7 +126,7 @@ impl ThisDevice {
                 None => Some(may_send(request.request, member)),
             })
         })?;
-        let old_key_counts = self.older_out(space, request.request, member).err();
+        let old_key_counts = self.apps_out(space, request.request, Some(member)).err();
         Ok(MailServer {
             storage,
             account: self.account(),
@@ -126,6 +137,35 @@ impl ThisDevice {
             seal_to: request.key,
             request_is,
             old_key_counts,
+        })
+    }
+
+    /// The mail servers that may put mails into a space.
+    ///
+    /// # Errors
+    ///
+    /// The lists could not be read.
+    pub fn mail_servers(&self, space: SpaceId) -> Result<Vec<MailServerStands>, Fault> {
+        let (team, list) = self.lists_now(space)?;
+        Ok(standing(list.state(), &team.at(self.now()?)))
+    }
+
+    /// Takes the mail server out that sends to `request`. The mails that it has sent stay there until a mail program takes them in.
+    ///
+    /// Example: somebody broke into `mail.example.org` and has both keys of the server. With the one he cannot sign in any more. With the other one
+    /// he can still sign a mail, and a request takes a signed file also from somebody who does not sign in. So the request ends too.
+    ///
+    /// # Errors
+    ///
+    /// Something of it is still there. The server stays in [`mail_servers`](Self::mail_servers) until everything is done, and another try goes on.
+    pub fn take_mail_server_out(
+        &self,
+        space: SpaceId,
+        request: RequestId,
+    ) -> Result<(), NotChanged> {
+        self.apps_out(space, request, None)?;
+        self.changes_space(space, RequestRevoke { space }, |behind| {
+            Ok(ends(behind.list.state(), request))
         })
     }
 
@@ -160,15 +200,20 @@ impl ThisDevice {
         Ok((made, RequestIs::New))
     }
 
-    /// Takes out the older keys of a server that has a new one: the app from the team, and its right from the list of the space.
-    fn older_out(
+    /// Takes out the apps that may send to a request: each one from the team, and its right from the list of the space. `keeps` is the one with the
+    /// new key of the server.
+    fn apps_out(
         &self,
         space: SpaceId,
         request: RequestId,
-        newest: MemberId,
+        keeps: Option<MemberId>,
     ) -> Result<(), NotChanged> {
         let (team, list) = self.lists_now(space)?;
-        for (app, state) in older_apps(list.state(), &team.at(self.now()?), request, newest) {
+        let apps = apps_of(list.state(), &team.at(self.now()?), request);
+        for (app, state) in apps {
+            if Some(app) == keeps {
+                continue;
+            }
             match state {
                 MemberState::Invited
                 | MemberState::Pending
@@ -200,14 +245,42 @@ fn grant_of<'a>(list: &'a SpaceState, member: &MemberId) -> Option<&'a Grant> {
         .filter(|grant| grant.is_active())
 }
 
-/// The open requests that take files from this key alone and that have no end.
+/// The requests for the mails of a server: they are open, have no end, and take files from one key alone.
+fn mailboxes(list: &SpaceState) -> impl Iterator<Item = (&RequestRow, &SignerPublic)> {
+    list.requests().filter_map(|row| {
+        let is_open = row.ended_at.is_none() && row.request.expires.is_none();
+        let writer = row.request.writer.as_ref()?;
+        is_open.then_some((row, writer))
+    })
+}
+
+/// Those that take the files of this key.
 fn requests_from<'a>(
     list: &'a SpaceState,
     sender: &'a SignerPublic,
 ) -> impl Iterator<Item = &'a RequestRow> {
-    list.requests().filter(move |row| {
-        let is_open = row.ended_at.is_none() && row.request.expires.is_none();
-        is_open && row.request.writer.as_ref() == Some(sender)
+    mailboxes(list).filter_map(move |(row, writer)| (writer == sender).then_some(row))
+}
+
+fn standing(list: &SpaceState, team: &TeamState) -> Vec<MailServerStands> {
+    let stands = |(row, _): (&RequestRow, &SignerPublic)| {
+        let request = row.request.request;
+        let apps = apps_of(list, team, request).into_iter();
+        let apps = apps.filter(|(_, state)| *state != MemberState::Removed);
+        MailServerStands {
+            request,
+            apps: apps.map(|(app, _)| app).collect(),
+        }
+    };
+    mailboxes(list).map(stands).collect()
+}
+
+/// The entry that ends a request. `None`: it is over, or there is none with this number.
+fn ends(list: &SpaceState, request: RequestId) -> Option<SpaceOrder> {
+    let row = list.request(&request)?;
+    row.ended_at.is_none().then(|| SpaceOrder {
+        op: SpaceOp::RequestEnd { request },
+        keys: Vec::new(),
     })
 }
 
@@ -242,26 +315,22 @@ const fn may_send(request: RequestId, app: MemberId) -> SpaceOrder {
     }
 }
 
-/// The other apps that may send files to this request.
-fn older_apps(
+/// The apps that may send files to this request.
+fn apps_of(
     list: &SpaceState,
     team: &TeamState,
     request: RequestId,
-    newest: MemberId,
 ) -> Vec<(MemberId, MemberState)> {
     let sends_there = |grant: &&Grant| grant.role == GrantRole::Uploader { request };
     let apps = list
         .active_grants()
         .filter(sends_there)
         .filter_map(|grant| match grant.grantee {
-            Grantee::Member(member) if member != newest => {
+            Grantee::Member(member) => {
                 let row = team.member(&member)?;
                 (row.kind == MemberKind::App).then_some((member, row.state))
             }
-            Grantee::Member(_)
-            | Grantee::External { .. }
-            | Grantee::Group(_)
-            | Grantee::Capability(_) => None,
+            Grantee::External { .. } | Grantee::Group(_) | Grantee::Capability(_) => None,
         });
     apps.collect()
 }

@@ -12,7 +12,10 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use azcloud_kit::{devices::Fault, StateDir};
+use azcloud_kit::{
+    devices::{self, Fault},
+    StateDir,
+};
 use azmail_core::{
     mail_in::{Stays, TakenIn},
     space_account::{leave, Came, LeaderTime, Left, Mailbox, NotIn, NotOpened, Program},
@@ -24,7 +27,7 @@ use crate::{
     azlin_sync::{self, drive_error, AzlinOptions},
     store::{DriveFolder, MailStore},
     sync::{Progress, SyncError, SyncReport, Waits},
-    ui_space::{Counts, NotBegun, NotConnected},
+    ui_space::{Counts, IfClosed, NotBegun, NotConnected},
 };
 
 pub(crate) use azmail_core::space_account::Coming;
@@ -175,12 +178,12 @@ fn counts_from(until: Option<LeaderTime>) -> Counts {
 /// Draws a code for this device. When it is in an account already and the servers still take it, there is nothing to do.
 ///
 /// A device that the servers do not take any more comes in anew. Its old keys go when the account shows the signed entry about that; until then
-/// there is no code.
+/// there is no code. No server can show an entry about an account that is closed, so the person decides about that one (`if_closed`).
 ///
 /// # Errors
 ///
 /// Why there is no code: the folder cannot be read, or nobody can say whether the device that is here still counts.
-pub(crate) fn begin(mailboxes: &Mailboxes, place: &Place) -> Result<Begun, NotBegun> {
+pub(crate) fn begin(mailboxes: &Mailboxes, place: &Place, if_closed: IfClosed) -> Result<Begun, NotBegun> {
     // Held until the end, so that no Send / Receive opens the folder while its account goes.
     let seat = mailboxes.seat(&place.account_id);
     let mut held = locked(&seat);
@@ -192,10 +195,18 @@ pub(crate) fn begin(mailboxes: &Mailboxes, place: &Place) -> Result<Begun, NotBe
         Ok(None) => {}
         Ok(Some(_)) => return Ok(Begun::In(Counts::Now)),
         Err(NotOpened::Fault(Fault::Waits { until })) => return Ok(Begun::In(counts_from(until))),
-        Err(NotOpened::Fault(Fault::SignedOut(_))) => match leave(&place.state()?, &place.keyring, PROGRAM)? {
-            Left::Nothing => {}
-            Left::StillSends { uploads } => return Err(NotBegun::StillSends(uploads)),
-        },
+        // The second one can be an account that is closed. Whatever else it is, `leave` gives the same answer, and nothing has changed.
+        Err(NotOpened::Fault(Fault::SignedOut(_) | Fault::NoCredential(_))) => {
+            let if_closed = match if_closed {
+                IfClosed::Ask => devices::IfClosed::Ask,
+                IfClosed::Remove => devices::IfClosed::RemoveAnyway,
+            };
+            match leave(&place.state()?, &place.keyring, PROGRAM, if_closed)? {
+                Left::Nothing => {}
+                Left::StillSends { uploads } => return Err(NotBegun::StillSends(uploads)),
+                Left::AccountClosed => return Err(NotBegun::Closed),
+            }
+        }
         Err(why) => return Err(why.into()),
     }
     let coming = Coming::begin(&place.state()?, &place.keyring, PROGRAM)?;

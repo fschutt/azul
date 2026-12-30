@@ -22,8 +22,11 @@ pub(super) fn text_of(notice: AccountNotice) -> String {
             day_of(ended_on)
         ),
         AccountNotice::Banned { closes_on } => format!(
-            "the account is banned and takes no new files. You can copy everything until {}",
+            "the account is banned and takes no new files. Its files can be copied until {}, and nobody opens it from that day on",
             day_of(closes_on)
+        ),
+        AccountNotice::Archived => String::from(
+            "the account is archived: its files are in an offline copy, and none opens here. You can delete the account or stop its deletion",
         ),
     }
 }
@@ -37,6 +40,7 @@ pub(super) fn value_of(notice: AccountNotice) -> Value {
         }
         AccountNotice::ReadOnly { ended_on } => json!({"kind": "read_only", "ended_on": day_of(ended_on)}),
         AccountNotice::Banned { closes_on } => json!({"kind": "banned", "closes_on": day_of(closes_on)}),
+        AccountNotice::Archived => json!({"kind": "archived"}),
     }
 }
 
