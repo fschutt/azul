@@ -41,6 +41,7 @@ use crate::{
     cache_trust::{self, Pool, Signing, Trust, DOMAIN_STEP},
     clock::ago,
     disk_names::{DiskNames, Kind},
+    file_worker::{Tell, Worker},
     git::Repository,
     job_run::glob_match,
     standing::KeptFor,
@@ -761,7 +762,7 @@ impl Record {
 // The entry
 
 /// One output file of an entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileInfo {
     pub path: String,
     pub hash: String,
@@ -926,13 +927,16 @@ fn get_u64(input: &mut impl Read) -> io::Result<u64> {
 
 /// Writes the files of `files` (read below `root`) into one container: the magic, then for each file a 1, the path, the mode, the
 /// size and the zstd frames (stored length, plain length, bytes), and a 0 at the end.
-fn write_archive(root: &Path, files: &[FileInfo], to: &Path) -> Result<(), String> {
-    let fail = |e: io::Error| io_err(to, e);
-    let mut out = BufWriter::new(fs::File::create(to).map_err(fail)?);
+///
+/// This and [`unpack`] run in the process of [`crate::file_worker`].
+pub(crate) fn write_archive(root: &Path, files: &[FileInfo], to: impl Write, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
+    let fail = |e: io::Error| format!("the archive of the step: {e}");
+    let mut out = BufWriter::new(to);
     out.write_all(MAGIC).map_err(fail)?;
     let mut packer = zstd::bulk::Compressor::new(ZSTD_LEVEL).map_err(|e| format!("zstd: {e}"))?;
     let mut buffer = vec![0u8; CHUNK];
     for f in files {
+        tell(Tell::Entry);
         out.write_all(&[1]).map_err(fail)?;
         put_u32(&mut out, u32::try_from(f.path.len()).map_err(|_| "a path is too long".to_string())?).map_err(fail)?;
         out.write_all(f.path.as_bytes()).map_err(fail)?;
@@ -956,7 +960,7 @@ fn write_archive(root: &Path, files: &[FileInfo], to: &Path) -> Result<(), Strin
 
 /// Reads an archive into the new folder `into`, file after file as the entry lists them, and checks the size and the hash of each. It has files only, so there
 /// is no link to write through; two names that are one on this disk are refused.
-fn unpack(archive: &Path, into: &Path, entry: &StepEntry) -> Result<(), String> {
+pub(crate) fn unpack(archive: &Path, into: &Path, entry: &StepEntry, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
     let fail = |e: io::Error| io_err(archive, e);
     let mut input = io::BufReader::new(fs::File::open(archive).map_err(fail)?);
     let mut magic = [0u8; 4];
@@ -967,6 +971,7 @@ fn unpack(archive: &Path, into: &Path, entry: &StepEntry) -> Result<(), String> 
     let mut unpacker = zstd::bulk::Decompressor::new().map_err(|e| format!("zstd: {e}"))?;
     let mut names = DiskNames::of(into);
     for expected in &entry.files {
+        tell(Tell::Entry);
         let mut kind = [0u8; 1];
         input.read_exact(&mut kind).map_err(fail)?;
         if kind[0] != 1 {
@@ -1538,7 +1543,7 @@ pub(crate) fn real_folders_below(root: &Path, rel: &str) -> Result<(), String> {
 }
 
 /// Checks the archive of an entry, unpacks it beside the target and moves the files into place.
-fn bring(entry: &StepEntry, scope: Scope, store: &dyn StepStore, into: &Path) -> Result<Vec<String>, String> {
+fn bring(worker: &Result<Worker, String>, entry: &StepEntry, scope: Scope, store: &dyn StepStore, into: &Path) -> Result<Vec<String>, String> {
     let scratch = store.scratch();
     fs::create_dir_all(&scratch).map_err(|e| io_err(&scratch, e))?;
     let archive = store.archive(scope, &entry.key, &scratch)?;
@@ -1551,18 +1556,16 @@ fn bring(entry: &StepEntry, scope: Scope, store: &dyn StepStore, into: &Path) ->
     }
     let temp = into.join(format!(".azci-step-tmp-{}", entry.name));
     let _ = fs::remove_dir_all(&temp);
-    let placed = unpack(&archive, &temp, entry).and_then(|()| {
+    let placed = fs::create_dir_all(&temp).map_err(|e| io_err(&temp, e)).and_then(|()| {
+        let worker = worker.clone()?;
+        worker.unarchive(&archive, &temp, entry)?;
         // every folder on the way is a real folder: a link committed into the checkout would send the write elsewhere
         for f in &entry.files {
             real_folders_below(into, &f.path)?;
         }
-        let mut files = Vec::new();
         // the move goes through open folders: a link made after the check above is refused there as well
-        for f in &entry.files {
-            crate::step_place::place_below(into, &f.path, &temp.join(&f.path), crate::step_place::Whose::Azci)?;
-            files.push(f.path.clone());
-        }
-        Ok(files)
+        worker.move_into(&temp, into, "", crate::step_place::Whose::Azci)?;
+        Ok(entry.files.iter().map(|f| f.path.clone()).collect())
     });
     let _ = fs::remove_dir_all(&temp);
     if placed.is_ok() && !store.keeps(scope, &entry.key) {
@@ -1573,7 +1576,7 @@ fn bring(entry: &StepEntry, scope: Scope, store: &dyn StepStore, into: &Path) ->
 
 /// The files a step reads were hashed, the entry for their key is looked up, and a hit puts the output files below `into`.
 /// A miss is a result: the step runs. The record in the result is what `save` needs.
-pub fn restore(spec: &StepSpec, run: &StepRun, store: &dyn StepStore, trust: &dyn StepTrust, into: &Path) -> Restored {
+pub fn restore(worker: &Result<Worker, String>, spec: &StepSpec, run: &StepRun, store: &dyn StepStore, trust: &dyn StepTrust, into: &Path) -> Restored {
     let started = Instant::now();
     let mut record = Record::new(spec);
     let missed = |record: Record, reason: String| {
@@ -1594,7 +1597,7 @@ pub fn restore(spec: &StepSpec, run: &StepRun, store: &dyn StepStore, trust: &dy
         Ok(found) => found,
         Err(reason) => return missed(record, reason),
     };
-    match bring(&entry, scope, store, into) {
+    match bring(worker, &entry, scope, store, into) {
         Ok(files) => {
             let line = format!(
                 "azci step-cache: {}: hit (scope {}, {} restored in {:.1} s, saved {})",
@@ -1715,7 +1718,7 @@ fn first_difference(old: &[FileInfo], new: &[FileInfo], volatile: &[String]) -> 
 
 /// Collects the output files after the job and keeps them as the entry of the step in the repository and the scope of `run`. The reasons not to save are
 /// results (a line), and the job goes on after its cache said why.
-pub fn save(record: &Record, run: &StepRun, store: &dyn StepStore, signer: Option<&dyn StepSigner>) -> Result<SaveReport, String> {
+pub fn save(worker: &Result<Worker, String>, record: &Record, run: &StepRun, store: &dyn StepStore, signer: Option<&dyn StepSigner>) -> Result<SaveReport, String> {
     let started = Instant::now();
     let Record { spec, deps, busted } = record;
     let Some(deps) = deps else {
@@ -1775,7 +1778,11 @@ pub fn save(record: &Record, run: &StepRun, store: &dyn StepStore, signer: Optio
     let scratch = store.scratch();
     fs::create_dir_all(&scratch).map_err(|e| io_err(&scratch, e))?;
     let archive = scratch.join(format!("save-{}-{}.azs", std::process::id(), short(&key)));
-    write_archive(&run.root, &files, &archive)?;
+    let made = fs::File::create(&archive).map_err(|e| io_err(&archive, e)).and_then(|out| worker.clone()?.archive(&run.root, &spec.outputs, &files, out));
+    if let Err(why) = made {
+        let _ = fs::remove_file(&archive);
+        return Err(why);
+    }
     let bytes = fs::metadata(&archive).map_err(|e| io_err(&archive, e))?.len();
     if bytes > spec.max_bytes {
         let biggest = files.iter().max_by_key(|f| f.size).map(|f| format!("{}, {}", f.path, crate::textfmt::size(f.size))).unwrap_or_default();
@@ -1854,7 +1861,7 @@ fn entry_line(entry: &StepEntry, now: u64) -> String {
 }
 
 /// `azci cache step VERB ...`, after the arguments were checked against the help table. `dir` is the cache folder.
-pub fn command(dir: &Path, env: &[(String, String)], args: &[String]) -> Result<u8, String> {
+pub fn command(worker: &Result<Worker, String>, dir: &Path, env: &[(String, String)], args: &[String]) -> Result<u8, String> {
     let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
     let (root_text, args) = take_flag(args, "--root");
     let (_, args) = take_flag(&args, "--dir");
@@ -1872,7 +1879,7 @@ pub fn command(dir: &Path, env: &[(String, String)], args: &[String]) -> Result<
             let spec = StepSpec::parse(rest)?;
             let run = StepRun::from_env(&root, &get, env);
             let trust = ListTrust::from_env(&get, dir);
-            let restored = restore(&spec, &run, &store, &trust, &root);
+            let restored = restore(worker, &spec, &run, &store, &trust, &root);
             restored.record.write(dir, &root)?;
             println!("{}", restored.line);
             Ok(0)
@@ -1882,7 +1889,7 @@ pub fn command(dir: &Path, env: &[(String, String)], args: &[String]) -> Result<
             let record = Record::take(dir, &root, name)?;
             let run = StepRun::from_env(&root, &get, env);
             let signer = NodeSigner::from_env(&get)?;
-            let report = save(&record, &run, &store, signer.as_ref().map(|s| s as &dyn StepSigner))?;
+            let report = save(worker, &record, &run, &store, signer.as_ref().map(|s| s as &dyn StepSigner))?;
             println!("{}", report.line);
             Ok(0)
         }

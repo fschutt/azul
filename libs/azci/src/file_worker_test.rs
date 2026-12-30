@@ -96,6 +96,16 @@ fn a_process_that_was_taken_over_reaches_its_two_folders_alone() {
     assert!(wrong.is_empty() && tried.lines().count() == tries(&free).len(), "{wrong:#?}\n{tried}");
 }
 
+/// The cache of a job names some folders of it: the rest of the job stays closed. Example: `node_modules` is kept, and the key that another step wrote is not read.
+#[test]
+fn a_process_that_fills_the_cache_reads_only_the_folder_to_keep() {
+    let (_bed, job, entry) = bed("keep", "hostile");
+    Worker::locked().keep(&job, &entry, &[(0, "src/net".to_string())], 1 << 20).unwrap();
+    let tried = fs::read_to_string(entry.join("tried")).unwrap();
+    let worked: Vec<&str> = tried.lines().filter_map(|line| line.strip_suffix("=true")).collect();
+    assert_eq!(worked, ["may: write into the job", "may: make a link in the job"], "{tried}");
+}
+
 #[test]
 fn a_job_gets_what_git_knows_and_no_env_file() {
     let (_bed, top, work) = bed("copy", "work");

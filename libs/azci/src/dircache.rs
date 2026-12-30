@@ -16,7 +16,7 @@ use std::{
 
 use azul_crypto::hash::{HashAlg, Hasher};
 
-use crate::{job_run::glob_match, job_scripts::Scripts, standing::KeptFor, step_read::{self, Stands}};
+use crate::{file_worker::{Tell, Worker}, job_run::glob_match, job_scripts::Scripts, standing::KeptFor, step_read::{self, Stands}};
 
 /// The most bytes of one entry, and of all caches of this machine together: the oldest entries go when they are larger.
 pub const MOST_ENTRY_BYTES: u64 = 4 << 30;
@@ -261,7 +261,8 @@ fn size_of(path: &Path) -> u64 {
 /// Copies what stands in the folder of a job to a place of azci's own that is not there yet, a folder with everything in it, links as links. An
 /// error when it is more than `room`. `deep`: how many folders are above it. The disk of the cache can take two names of the job for one: the second one would
 /// go through a link that the first one is, so it ends the copy.
-fn copy_into(from: Stands, to: &Path, room: &mut u64, deep: usize) -> Result<(), String> {
+fn copy_into(from: Stands, to: &Path, room: &mut u64, deep: usize, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
+    tell(Tell::Entry);
     let failed = |e: std::io::Error| crate::fsio::io_error(to, &e);
     crate::disk_names::check_beside(to)?;
     match from {
@@ -274,7 +275,7 @@ fn copy_into(from: Stands, to: &Path, room: &mut u64, deep: usize) -> Result<(),
             fs::create_dir(to).map_err(failed)?;
             for name in folder.names()? {
                 if !crate::step_place::is_ours(&name.to_string_lossy()) {
-                    copy_into(folder.at(&name)?, &to.join(&name), room, deep + 1)?;
+                    copy_into(folder.at(&name)?, &to.join(&name), room, deep + 1, tell)?;
                 }
             }
             Ok(())
@@ -329,8 +330,8 @@ impl Shelf {
     }
 
     /// Keeps the paths under `key` in the own cache ([`DirCache::save`]), and makes room for them.
-    pub fn save(&self, key: &str, paths: &[String], work: &Path, most: u64) -> Result<Saved, String> {
-        let saved = (DirCache { root: self.own.clone() }).save(key, paths, work, most);
+    pub fn save(&self, worker: &Result<Worker, String>, key: &str, paths: &[String], work: &Path, most: u64) -> Result<Saved, String> {
+        let saved = (DirCache { root: self.own.clone() }).save(worker, key, paths, work, most);
         if matches!(saved, Ok(Saved::Stored(_))) {
             self.trim(self.most);
         }
@@ -363,9 +364,41 @@ impl Shelf {
     }
 }
 
+/// The paths of an entry with their numbers, as the process that copies them reads them: `0/node_modules`.
+pub(crate) fn numbered(paths: &[(usize, String)]) -> Vec<String> {
+    paths.iter().map(|(number, path)| format!("{number}/{path}")).collect()
+}
+
+/// One of them again: the folder of azci's own that is named by the number, and the path.
+fn place_of(numbered: &str) -> Result<(usize, &str), String> {
+    let place = numbered.split_once('/').and_then(|(number, path)| Some((number.parse().ok()?, path)));
+    place.ok_or_else(|| format!("{numbered:?} is no path of an entry"))
+}
+
+/// Copies paths of the work folder into the new folder `data`. This and [`bring`] run in the process of [`crate::file_worker`].
+pub(crate) fn keep(work: &Path, data: &Path, paths: &[String], most: u64, tell: &mut dyn FnMut(Tell)) -> Result<u64, String> {
+    let mut room = most;
+    for path in paths {
+        let (number, path) = place_of(path)?;
+        copy_into(step_read::below(work, path)?, &data.join(number.to_string()), &mut room, 0, tell)?;
+    }
+    Ok(most - room)
+}
+
+/// Copies them back.
+pub(crate) fn bring(data: &Path, work: &Path, paths: &[String], most: u64, tell: &mut dyn FnMut(Tell)) -> Result<u64, String> {
+    let mut room = most;
+    for path in paths {
+        let (number, path) = place_of(path)?;
+        copy_back(&data.join(number.to_string()), work, path, &mut room, tell)?;
+    }
+    Ok(most - room)
+}
+
 /// Copies an entry of the cache to `rel` below the work folder through open folders: a step can have left a link there that names any
 /// place of this machine.
-fn copy_back(from: &Path, work: &Path, rel: &str, room: &mut u64) -> Result<(), String> {
+fn copy_back(from: &Path, work: &Path, rel: &str, room: &mut u64, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
+    tell(Tell::Entry);
     let meta = fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
     if meta.is_file() {
         *room = room.checked_sub(meta.len()).ok_or_else(|| format!("{}: {} bytes are too big for the {room} bytes of room that are left", from.display(), meta.len()))?;
@@ -376,7 +409,7 @@ fn copy_back(from: &Path, work: &Path, rel: &str, room: &mut u64) -> Result<(), 
     if meta.is_dir() {
         for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
             let entry = entry.map_err(|e| format!("{}: {e}", from.display()))?;
-            copy_back(&entry.path(), work, &crate::step_place::joined(rel, &entry.file_name().to_string_lossy()), room)?;
+            copy_back(&entry.path(), work, &crate::step_place::joined(rel, &entry.file_name().to_string_lossy()), room, tell)?;
         }
     }
     Ok(())
@@ -418,14 +451,28 @@ impl DirCache {
     }
 
     /// Puts the paths of the entry with this key into the folder `work`. The bytes put back.
-    pub fn restore(&self, key: &str, paths: &[String], work: &Path) -> Result<u64, String> {
+    pub fn restore(&self, worker: &Result<Worker, String>, key: &str, paths: &[String], work: &Path) -> Result<u64, String> {
         let entry = self.entry(key);
         let mut room = MOST_ENTRY_BYTES;
-        for (i, path) in paths.iter().enumerate() {
-            let from = entry.join("data").join(i.to_string());
-            if fs::symlink_metadata(&from).is_ok() {
-                copy_back(&from, work, &crate::step_place::joined("", path), &mut room).map_err(|e| format!("cache: {e}"))?;
+        let failed = |why: String| format!("cache: {why}");
+        let data = entry.join("data");
+        let mut folders = Vec::new();
+        for (i, path) in paths.iter().map(|path| crate::step_place::joined("", path)).enumerate() {
+            let from = data.join(i.to_string());
+            match fs::symlink_metadata(&from) {
+                Ok(kept) if kept.is_dir() => {
+                    if !path.is_empty() {
+                        crate::step_place::make_below(work, &path, crate::step_place::Whose::Azci).map_err(failed)?;
+                    }
+                    folders.push((i, path));
+                }
+                // one file or one link: the lock would need the whole folder that it goes to
+                Ok(_) => copy_back(&from, work, &path, &mut room, &mut crate::file_worker::aloud).map_err(failed)?,
+                Err(_) => {}
             }
+        }
+        if !folders.is_empty() {
+            room -= worker.clone()?.bring(&data, work, &folders, room).map_err(failed)?;
         }
         // the entry was used: the oldest go first
         if let Ok(file) = fs::OpenOptions::new().write(true).open(Self::key_file(&entry)) {
@@ -435,7 +482,7 @@ impl DirCache {
     }
 
     /// Keeps the paths of the folder `work` under `key`, when no entry has the key yet and the paths are not larger than `most`.
-    pub fn save(&self, key: &str, paths: &[String], work: &Path, most: u64) -> Result<Saved, String> {
+    pub fn save(&self, worker: &Result<Worker, String>, key: &str, paths: &[String], work: &Path, most: u64) -> Result<Saved, String> {
         let entry = self.entry(key);
         if entry.exists() {
             return Ok(Saved::Exists);
@@ -460,12 +507,9 @@ impl DirCache {
         let tmp = self.root.join(format!(".tmp-{}-{}", std::process::id(), &hex_of(key.as_bytes())[..12]));
         let _ = fs::remove_dir_all(&tmp);
         let made = (|| -> Result<(), String> {
-            let mut room = most;
             let data = tmp.join("data");
             fs::create_dir_all(&data).map_err(|e| crate::fsio::io_error(&data, &e))?;
-            for (i, path) in &present {
-                copy_into(step_read::below(work, path)?, &data.join(i.to_string()), &mut room, 0)?;
-            }
+            worker.clone()?.keep(work, &data, &present, most)?;
             fs::write(tmp.join("paths"), paths.join("\n")).map_err(|e| crate::fsio::io_error(&tmp.join("paths"), &e))?;
             fs::write(Self::key_file(&tmp), key).map_err(|e| crate::fsio::io_error(&Self::key_file(&tmp), &e))
         })();

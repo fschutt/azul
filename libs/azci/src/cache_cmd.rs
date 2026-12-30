@@ -554,9 +554,9 @@ fn pull_command(args: &[String]) -> Result<u8, String> {
     cache_pull::command(&config.dir, config.limit_bytes, &config.env, args)
 }
 
-fn step_command(args: &[String]) -> Result<u8, String> {
+fn step_command(store: &Store, args: &[String]) -> Result<u8, String> {
     let config = config_of(args)?;
-    cache_step::command(&config.dir, &config.env, args)
+    cache_step::command(&crate::file_worker::Worker::of(store), &config.dir, &config.env, args)
 }
 
 /// A line that a person pastes into a shell, or gives to `eval`: it sets the variable, whatever the value holds.
@@ -715,7 +715,7 @@ fn dispatch(store: &Store, name: &str, rest: &[String]) -> Result<u8, String> {
         "materialize" => cache_seed::materialize_command(rest),
         "sync" => sync(store, rest),
         "helper" => helper_command(rest),
-        "step" => step_command(rest),
+        "step" => step_command(store, rest),
         "pull" => pull_command(rest),
         "gc" => {
             let config = config_of(rest)?;

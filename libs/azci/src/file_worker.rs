@@ -23,6 +23,9 @@
 //! | [`Worker::take`] | the folder of the job | the folder of one artifact |
 //! | [`Worker::move_into`] | the folder of one artifact | its folder among the artifacts that are kept |
 //! | [`Worker::give`] | the folder of one artifact | the folder of the job |
+//! | [`Worker::keep`], [`Worker::bring`] | the paths of the job that the cache keeps | the entry of the cache, and the other way |
+//! | [`Worker::archive`] | the outputs of a step | the stream, which azci opens |
+//! | [`Worker::unarchive`] | that archive | one new folder |
 //!
 //! In that process there is no network, no key, no other program and no signal to another process. What it says is read as the word of a stranger: each line
 //! and all lines together have a limit, and the texts are cleaned when they are printed.
@@ -48,6 +51,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     artifact_files::{self, Taken},
+    cache_step::{self, FileInfo, StepEntry},
+    dircache,
     engine_lock::{Lock, Setting},
     job::Store,
     known_files::{Known, Opens},
@@ -128,6 +133,11 @@ enum Order {
     Take { hidden: Hidden, seen: Seen },
     MoveInto { whose: Whose },
     Give,
+    /// At most so many bytes.
+    Keep { most: u64 },
+    Bring { most: u64 },
+    Archive,
+    Unarchive,
 }
 
 /// What came of an order.
@@ -154,6 +164,7 @@ fn not_whole() -> NotPacked {
 /// that is made.
 fn act(order: Order, folders: &[PathBuf], names: &[String], stream: Option<File>, out: Option<File>, tell: &mut dyn FnMut(Tell)) -> Result<Made, NotPacked> {
     let copied = |done: Result<(), String>| done.map(|()| Made::Files(Unpacked::default())).map_err(NotPacked::File);
+    let of_bytes = |bytes: u64| Made::Files(Unpacked { bytes, ..Unpacked::default() });
     match (order, folders, names, stream, out) {
         (Order::CopyIn, [from, to], _, _, _) => copied(crate::runner::copy_files(from, to, names, tell)),
         (Order::CopyBack(lay), [from, to], _, _, _) => copied(crate::runner::copy_made(from, to, names, lay, tell)),
@@ -166,7 +177,14 @@ fn act(order: Order, folders: &[PathBuf], names: &[String], stream: Option<File>
             artifact_files::move_into(from, into, name, whose, tell).map(|of_git| Made::Files(Unpacked { of_git, ..Unpacked::default() })).map_err(NotPacked::File)
         }
         (Order::Give, [from, work], [to], _, _) => copied(artifact_files::give(from, work, to, tell)),
-        (Order::CopyIn | Order::CopyBack(_) | Order::Unpack { .. } | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give, _, _, _, _) => Err(not_whole()),
+        (Order::Keep { most }, [work, data], _, _, _) => dircache::keep(work, data, names, most, tell).map(of_bytes).map_err(NotPacked::File),
+        (Order::Bring { most }, [data, work], _, _, _) => dircache::bring(data, work, names, most, tell).map(of_bytes).map_err(NotPacked::File),
+        (Order::Archive, [root], [files], _, Some(out)) => copied(serde_json::from_str::<Vec<FileInfo>>(files).map_err(|e| e.to_string()).and_then(|files| cache_step::write_archive(root, &files, &out, tell))),
+        (Order::Unarchive, [archive, into], [entry], _, _) => copied(StepEntry::parse(entry).and_then(|entry| cache_step::unpack(archive, into, &entry, tell))),
+        (
+            Order::CopyIn | Order::CopyBack(_) | Order::Unpack { .. } | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give | Order::Keep { .. } | Order::Bring { .. } | Order::Archive | Order::Unarchive,
+            _, _, _, _,
+        ) => Err(not_whole()),
     }
 }
 
@@ -193,9 +211,15 @@ impl<'a> Place<'a> {
         Place { folder, may, only: None }
     }
 
-    /// These entries of it, and the names in it.
+    /// These entries of it, for example `out/web`, and the names in the folders above each. An empty one is the whole folder.
     fn entries(folder: &'a Path, may: May, open: Vec<String>) -> Place<'a> {
-        Place { folder, may, only: Some(Opens { open, listed: vec![String::new()], too_many: Vec::new() }) }
+        if open.iter().any(String::is_empty) {
+            return Place::whole(folder, may);
+        }
+        let mut listed: Vec<String> = open.iter().flat_map(|name| name.match_indices('/').map(|(at, _)| name[..at].to_string())).chain([String::new()]).collect();
+        listed.sort_unstable();
+        listed.dedup();
+        Place { folder, may, only: Some(Opens { open, listed, too_many: Vec::new() }) }
     }
 }
 
@@ -288,14 +312,33 @@ impl Worker {
         }
     }
 
-    /// Moves the files of the artifact `from` to `name` in the folder `into`. The answer is how many files of a `.git` stayed out of a folder of the person.
+    /// Moves everything in the folder `from` of azci to `name` in the folder `into`, or into that folder itself where `name` is empty. The answer is how many
+    /// files of a `.git` stayed out of a folder of the person.
     pub(crate) fn move_into(self, from: &Path, into: &Path, name: &str, whose: Whose) -> Result<usize, String> {
         std::fs::create_dir_all(into).map_err(|e| crate::fsio::io_error(into, &e))?;
-        // refuses a link of that name
-        step_place::make_below(into, name, whose)?;
-        let to = match whose {
-            Whose::Azci => Place::whole(into, May::Write),
-            Whose::Person => Place::entries(into, May::Write, vec![name.to_string()]),
+        let to = if name.is_empty() {
+            // a file at the top would need the whole folder open, so azci moves it itself
+            let mut folders = Vec::new();
+            for (path, kind) in artifact_files::all_in(from)?.into_iter().filter(|(path, _)| !path.contains('/')) {
+                match kind {
+                    artifact_files::Kind::File => step_place::place_below(into, &path, &from.join(&path), whose)?,
+                    artifact_files::Kind::Folder => {
+                        step_place::make_below(into, &path, whose)?;
+                        folders.push(path);
+                    }
+                }
+            }
+            if folders.is_empty() {
+                return Ok(0);
+            }
+            Place::entries(into, May::Write, folders)
+        } else {
+            // refuses a link of that name
+            step_place::make_below(into, name, whose)?;
+            match whose {
+                Whose::Azci => Place::whole(into, May::Write),
+                Whose::Person => Place::entries(into, May::Write, vec![name.to_string()]),
+            }
         };
         let done = self.run(Order::MoveInto { whose }, &[Place::whole(from, May::Write), to], &[name.to_string()], None, None, ON_A_DISK, &mut aloud);
         done.and_then(Made::files).map(|files| files.of_git).map_err(file)
@@ -307,6 +350,32 @@ impl Worker {
         let from = from.canonicalize().map_err(|e| crate::fsio::io_error(from, &e))?;
         let places = [Place::whole(&from, May::Read), Place::whole(work, May::Write)];
         self.run(Order::Give, &places, &[to.to_string()], None, None, ON_A_DISK, &mut aloud).map(drop).map_err(file)
+    }
+
+    /// Copies `paths` of the folder of a job into the folder `data` of an entry of the cache, each below its number. The answer is how many bytes it were.
+    pub(crate) fn keep(self, work: &Path, data: &Path, paths: &[(usize, String)], most: u64) -> Result<u64, String> {
+        let open = paths.iter().map(|(_, path)| path.clone()).collect();
+        let places = [Place::entries(work, May::Read, open), Place::whole(data, May::Write)];
+        self.run(Order::Keep { most }, &places, &dircache::numbered(paths), None, None, ON_A_DISK, &mut aloud).and_then(Made::files).map(|files| files.bytes).map_err(file)
+    }
+
+    /// The way back. Every path is a folder that is there.
+    pub(crate) fn bring(self, data: &Path, work: &Path, paths: &[(usize, String)], most: u64) -> Result<u64, String> {
+        let open = paths.iter().map(|(_, path)| path.clone()).collect();
+        let places = [Place::whole(data, May::Read), Place::entries(work, May::Write, open)];
+        self.run(Order::Bring { most }, &places, &dircache::numbered(paths), None, None, ON_A_DISK, &mut aloud).and_then(Made::files).map(|files| files.bytes).map_err(file)
+    }
+
+    /// Writes `files`, which lie in `outputs` below `root`, as an archive of the step cache into `out`.
+    pub(crate) fn archive(self, root: &Path, outputs: &[String], files: &[FileInfo], out: File) -> Result<(), String> {
+        let list = serde_json::to_string(files).map_err(|e| e.to_string())?;
+        self.run(Order::Archive, &[Place::entries(root, May::Read, outputs.to_vec())], &[list], None, Some(out), ON_A_DISK, &mut aloud).map(drop).map_err(file)
+    }
+
+    /// Unpacks an archive of the step cache into the new folder `into`.
+    pub(crate) fn unarchive(self, archive: &Path, into: &Path, entry: &StepEntry) -> Result<(), String> {
+        let places = [Place::whole(archive, May::Read), Place::whole(into, May::Write)];
+        self.run(Order::Unarchive, &places, &[entry.to_text()], None, None, ON_A_DISK, &mut aloud).map(drop).map_err(file)
     }
 
     /// Packs `names` of the folder `from` as a tar stream into `out`.

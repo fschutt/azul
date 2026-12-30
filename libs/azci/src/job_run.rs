@@ -1928,7 +1928,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                 caches.push(CacheNote { key: key.clone(), what: report.reason.clone() });
             }
             (Act::Cache { key, restore_keys, paths, restore, save, left_out }, _) => {
-                let (reason, outputs) = cache_step(options, &work, key, restore_keys, paths, (*restore, *save), *left_out, live.has_stopped(), &mut caches, &mut saves);
+                let (reason, outputs) = cache_step(&exec.worker(), options, &work, key, restore_keys, paths, (*restore, *save), *left_out, live.has_stopped(), &mut caches, &mut saves);
                 report.set(StepEnd::Provided, reason);
                 report.outputs = Some(outputs);
             }
@@ -2063,7 +2063,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                     caches[at].what = format!("{}; {why}", caches[at].what);
                     continue;
                 }
-                let said = match shelf.save(&key, &paths, &work, dircache::MOST_ENTRY_BYTES) {
+                let said = match shelf.save(&exec.worker(), &key, &paths, &work, dircache::MOST_ENTRY_BYTES) {
                     Ok(dircache::Saved::Stored(bytes)) => format!("saved {bytes} bytes"),
                     Ok(dircache::Saved::Exists) => "an entry with this key is kept already".to_string(),
                     Ok(dircache::Saved::TooBig(bytes)) => format!("not saved: {bytes} bytes are more than an entry may have"),
@@ -2157,6 +2157,7 @@ fn seed_before_step(exec: &mut dyn Exec, root: &Path, work: &Path, place: Place,
 /// its outputs.
 #[allow(clippy::too_many_arguments)]
 fn cache_step(
+    worker: &Result<Worker, String>,
     options: &Options,
     work: &Path,
     key: &str,
@@ -2182,7 +2183,7 @@ fn cache_step(
             Some((dircache::Hit::Miss, _)) | None => (None, false),
         };
         match found {
-            Some((entry, cache)) => match cache.restore(&entry, paths, work) {
+            Some((entry, cache)) => match cache.restore(worker, &entry, paths, work) {
                 Ok(bytes) => {
                     // a path that is not kept here is not there: the step that makes it has to run
                     outputs = dircache::outputs(key, Some((&entry, left_out == 0)));
@@ -2198,7 +2199,7 @@ fn cache_step(
         }
         caches.push(CacheNote { key: key.to_string(), what: said.clone() });
     } else if save && !stopped {
-        let result = match shelf.save(key, paths, work, dircache::MOST_ENTRY_BYTES) {
+        let result = match shelf.save(worker, key, paths, work, dircache::MOST_ENTRY_BYTES) {
             Ok(dircache::Saved::Stored(bytes)) => format!("saved {bytes} bytes"),
             Ok(dircache::Saved::Exists) => "an entry with this key is kept already".to_string(),
             Ok(dircache::Saved::TooBig(bytes)) => format!("not saved: {bytes} bytes are more than an entry may have"),
@@ -2662,11 +2663,11 @@ fn run_with_step_cache(
     let mut cache: Box<dyn step_plan::Cache> = if std::env::var_os(crate::ci_box::SENDER).is_some() {
         Box::new(step_plan::Closed("the job came from another machine, and the step cache is for the jobs of this one".to_string()))
     } else {
-        step_plan::open_cache()
+        step_plan::open_for_a_job(exec.worker())
     };
     let staging = store.root.join("step-staging").join(std::process::id().to_string());
     fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
-    let done = step_plan::restore_all(plan0, &mut *cache, &run_info, &staging);
+    let done = step_plan::restore_all(&exec.worker(), plan0, &mut *cache, &run_info, &staging);
     let _ = fs::remove_dir_all(&staging);
     for item in &done {
         crate::say(&item.line());

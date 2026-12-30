@@ -93,14 +93,14 @@ pub(crate) fn move_into(from: &Path, into: &Path, name: &str, whose: Whose, tell
 
 /// What an artifact holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Folder,
     File,
 }
 
 /// Everything in a folder, each folder before what is in it. What cannot be read ends the list with an error: an artifact with a file missing is worse than
 /// none. So does a link, a pipe or a device.
-fn all_in(root: &Path) -> Result<Vec<(String, Kind)>, String> {
+pub(crate) fn all_in(root: &Path) -> Result<Vec<(String, Kind)>, String> {
     let mut found = Vec::new();
     let mut folders = vec![String::new()];
     while let Some(folder) = folders.pop() {

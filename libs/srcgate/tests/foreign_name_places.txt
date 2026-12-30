@@ -12,7 +12,7 @@
 1 libs/azci/src/bench.rs | the folder of the file that the person names
 4 libs/azci/src/branches.rs | folders of azci's own; git lays the files
 6 libs/azci/src/cache_seed.rs | names are checked against the pins, and no link comes from a seed; the folder is the one of the caller
-15 libs/azci/src/cache_step.rs | an archive goes into a new folder, only files, after `safe_relative` and `DiskNames`; the others are entries of the cache, named by a digest
+16 libs/azci/src/cache_step.rs | an archive goes into a new folder, only files, after `safe_relative` and `DiskNames`, behind the lock of `file_worker`; the others are entries of the cache, named by a digest
 13 libs/azci/src/ci_box.rs | notes beside the job; `src` and `given` are new folders, and the names of the artifacts were checked when the job came
 5 libs/azci/src/ci_cache.rs | entries of the cache, named by a digest or a code of a run
 4 libs/azci/src/ci_handover.rs | the new folder of the pages; the pages are laid by `file_worker`
