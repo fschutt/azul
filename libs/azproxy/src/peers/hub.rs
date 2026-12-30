@@ -7,19 +7,18 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
-        Arc, Mutex, OnceLock, PoisonError, RwLock, Weak,
+        Arc, Mutex, PoisonError, RwLock, Weak,
     },
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use azdrive_cli::tools::exit::Failure;
 use azlin_mesh::{
-    door::{Begun, Door},
     fault::{Fault, Odd},
+    kept::NotCompared,
     peer::Failed,
     standing::{Change, Standing},
-    Me, Members, NetworkKind,
 };
 use azlin_sdt::sitemeta_run::{MountSource, PreviewMode};
 use azrun::{bridge::Link, stands::Stands};
@@ -30,10 +29,12 @@ use super::{
     choose::{self, Fit, Offer},
     files::{Files, Folder},
     health::{self, App, Report, SiteLine, Tells},
+    joined::{Joined, Linked},
     peer::{lock, patient, Peer},
     roster::Roster,
     seat::{self, Choice, Need, Place, Said, Seat, Seen},
     secrets::{self, Missing, Secret, Told},
+    takes::{Partner, Takes},
     told::{Pages, ToldInNumbers, Way},
 };
 use crate::{
@@ -41,9 +42,8 @@ use crate::{
     clock::Clock,
     config::NetworkPages,
     kept::word::What,
-    limits::spread,
+    limits::{spread, Limits},
     orderer,
-    proxylist,
     runner_says::{MemoryCap, Walls},
     server::Shared,
     site::Site,
@@ -51,6 +51,8 @@ use crate::{
     store::Store,
 };
 
+/// How often one server is asked for its list at most, when it has another one than this server.
+const COMPARE_EVERY: Duration = patient(5000);
 /// The version of this program, as the servers tell each other.
 pub static VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The time another server has to say how it stands.
@@ -228,20 +230,22 @@ pub enum Step {
     There { peer: Arc<Peer>, exact: bool },
 }
 
-/// The servers of the networks of this one.
+/// The servers of the network of this one.
 pub struct Hub {
     store: Store,
     clock: Clock,
-    /// Who this server is on the links to the others, and who may open one to it.
-    me: Me,
-    /// Where the others come in: closed until they were asked for a newer list ([`Hub::open_door`]).
-    door: OnceLock<Door>,
+    /// The network that this server is in, as the last look found it. Another one, or none, ends all links of the one before.
+    joined: RwLock<Option<Arc<Joined>>>,
+    /// This server stops: it gets into no network any more.
+    is_over: AtomicBool,
+    /// Held during a look at the list, so that two looks do not make two sets of links.
+    looking: Mutex<()>,
     own: String,
     runner: PathBuf,
     boot: u64,
     cores: u32,
     sites: Weak<Sites>,
-    roster: Arc<RwLock<Arc<Roster>>>,
+    roster: RwLock<Arc<Roster>>,
     peers: RwLock<Vec<Arc<Peer>>>,
     apps: Mutex<BTreeMap<String, Arc<LocalApp>>>,
     runner_version: RwLock<Option<String>>,
@@ -275,6 +279,8 @@ pub struct Hub {
     pub(super) gave_no_page: Mutex<BTreeMap<String, Instant>>,
     /// What was said last about the callers of an address that got no link: each is said once.
     callers: Mutex<BTreeMap<IpAddr, String>>,
+    /// When each server was asked for its list last, and why it gave none or a wrong one, which is said once.
+    compared: Mutex<BTreeMap<String, (Instant, String)>>,
 }
 
 impl std::fmt::Debug for Hub {
@@ -292,10 +298,6 @@ impl Hub {
     pub fn new(store: &Store, sites: &Arc<Sites>, clock: &Clock, network_pages: NetworkPages) -> Result<Hub, Failure> {
         let store = Store::new(store.proxy_root());
         let own = crate::control::proxy_fingerprint(&store)?;
-        let roster = Arc::new(RwLock::new(Arc::new(Roster::read(&store, &own, &Roster::default()).0)));
-        let looks = Arc::clone(&roster);
-        let members = Members::new(NetworkKind::Proxy, move |network, link| looks.read().unwrap_or_else(PoisonError::into_inner).member(network, link));
-        let me = super::me_of(&store, members)?;
         let mut boot = [0u8; 8];
         if OsRng.fill(&mut boot).is_err() {
             boot = clock().to_be_bytes();
@@ -304,11 +306,12 @@ impl Hub {
         let numbered = ToldInNumbers::new(&own, boot);
         let hub = Hub {
             runner: sites.runner().map_or_else(|| crate::runner_says::socket_for(store.root()), std::path::Path::to_path_buf),
-            roster,
+            roster: RwLock::default(),
             store,
             clock: Arc::clone(clock),
-            me,
-            door: OnceLock::new(),
+            joined: RwLock::default(),
+            is_over: AtomicBool::new(false),
+            looking: Mutex::default(),
             own,
             boot,
             cores: thread::available_parallelism().map_or(1, |cores| u32::try_from(cores.get()).unwrap_or(1)),
@@ -333,8 +336,10 @@ impl Hub {
             files: Mutex::default(),
             waits: Mutex::default(),
             callers: Mutex::default(),
+            compared: Mutex::default(),
         };
-        hub.match_peers();
+        // What is wrong with the list says the status, and the first look of [`Hub::run`].
+        drop(hub.look_at_lists());
         Ok(hub)
     }
 
@@ -354,34 +359,73 @@ impl Hub {
         self.boot
     }
 
+    /// The network that this server is in.
     #[must_use]
-    pub fn me(&self) -> &Me {
-        &self.me
+    pub fn joined(&self) -> Option<Arc<Joined>> {
+        self.joined.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Where another server comes in; `None` as long as this one has not asked the others for a newer list.
-    #[must_use]
-    pub fn door(&self) -> Option<&Door> {
-        self.door.get()
-    }
-
-    /// The others were asked for a newer list, and what came is taken: from now on they may open links to this server. One that was off may not know that a
-    /// server was taken out, and would let it in.
-    pub fn open_door(&self, asked: usize, answered: usize) {
-        self.look_at_lists();
-        let door = self.door.get_or_init(|| Door::new(Vec::new()));
-        self.doors_for_lists(door, asked, answered);
-    }
-
-    /// The door knows the servers of every list by their addresses.
-    fn doors_for_lists(&self, door: &Door, asked: usize, answered: usize) {
-        for list in &self.roster().lists {
-            let (looks, network) = (Arc::clone(&self.roster), list.network.clone());
-            let server_at = move |address: IpAddr| looks.read().unwrap_or_else(PoisonError::into_inner).lists.iter().filter(|list| list.network == network).flat_map(|list| &list.members).find(|member| member.addresses.iter().any(|have| have.to_canonical() == address)).map(|member| member.link);
-            let looks = Arc::clone(&self.roster);
-            let members = Members::new(NetworkKind::Proxy, move |network, link| looks.read().unwrap_or_else(PoisonError::into_inner).member(network, link));
-            door.add(Begun::by_itself(&list.network, members, Arc::new(server_at), asked, answered));
+    /// Asks the others for a newer list when that was not done yet, and lets them in after that ([`Joined::begin`]). It takes a few seconds at most.
+    pub fn begin(&self) {
+        if let Some(joined) = self.joined().filter(|joined| joined.door().is_none()) {
+            joined.begin();
+            // What came may have taken a server out, or this one.
+            drop(self.look_at_lists());
         }
+    }
+
+    /// The end of this server: every link ends, also under a question to a server that says nothing, and there is no new one. The threads of [`Hub::run`] end by that.
+    pub fn end(&self) {
+        self.is_over.store(true, Ordering::SeqCst);
+        let _one = lock(&self.looking);
+        let joined = self.joined.write().unwrap_or_else(PoisonError::into_inner).take();
+        joined.iter().for_each(|joined| joined.end());
+    }
+
+    /// Asks `peer` for its list when it has another one than this server, or when nobody has confirmed the one that is here yet. The newer one goes to the side that lacks it.
+    fn compare_with(&self, peer: &Arc<Peer>) {
+        let (Some(joined), Some(report)) = (self.joined(), peer.report().filter(|_| peer.is_up())) else { return };
+        let ours = self.roster().list.as_ref().map(|list| (list.network.clone(), list.serial));
+        if report.list == ours && joined.is_confirmed() {
+            return;
+        }
+        if lock(&self.compared).get(&peer.id).is_none_or(|(at, _)| at.elapsed() >= COMPARE_EVERY) {
+            self.compare(&joined, peer);
+        }
+    }
+
+    /// Whether `peer` said which list it has, and holds the same one as this server now.
+    fn compare(&self, joined: &Joined, peer: &Arc<Peer>) -> bool {
+        let compared = joined.net.compare(peer.links());
+        let why = match &compared {
+            Ok(_) => String::new(),
+            Err(why) => match why.as_ref() {
+                // That one does not answer says how it stands.
+                NotCompared::Failed(_) | NotCompared::Ended => String::new(),
+                NotCompared::TheirsNotRead | NotCompared::Odd | NotCompared::Refused(_) => why.to_string(),
+            },
+        };
+        let before = lock(&self.compared).insert(peer.id.clone(), (Instant::now(), why.clone()));
+        if !why.is_empty() && before.is_none_or(|(_, before)| before != why) {
+            self.say(format!("the list of the servers on {}: {why}", peer.name));
+        }
+        compared.is_ok()
+    }
+
+    /// Takes from the others what they have and this server has not ([`Takes`]). Only the ones are asked that said in this look which list they have.
+    /// `spoke` hears each site of which another server said what it knows of its deploy keys.
+    #[must_use]
+    pub fn take_from_others(&self, limits: &Limits, spoke: &mut dyn FnMut(&str)) -> Vec<String> {
+        let Some(joined) = self.joined().filter(|joined| joined.door().is_some()) else { return Vec::new() };
+        let asked: Vec<Arc<Peer>> = self.peers().into_iter().filter(|peer| self.compare(&joined, peer)).collect();
+        // A list that came may have taken one of them out, or this server.
+        drop(self.look_at_lists());
+        if !self.joined().is_some_and(|now| Arc::ptr_eq(&now, &joined)) {
+            return Vec::new();
+        }
+        let linked: Vec<Linked> = asked.into_iter().filter(|peer| !peer.is_gone()).map(|peer| Linked { joined: Arc::clone(&joined), peer }).collect();
+        let partners: Vec<&dyn Partner> = linked.iter().map(|one| one as &dyn Partner).collect();
+        Takes { store: &self.store, limits, network: joined.net.network(), own: &self.own, partners: &partners }.look(self.now(), spoke)
     }
 
     /// Says once why a caller at an address of the signed list got no link, or why his ended.
@@ -412,18 +456,10 @@ impl Hub {
         Arc::clone(&self.roster.read().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// The other servers, each once.
+    /// The other servers of the network. Everything about an app asks them: requests, secrets, where it runs, its jobs, what is given and what is taken.
     #[must_use]
     pub fn peers(&self) -> Vec<Arc<Peer>> {
         self.peers.read().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    /// The servers this one runs apps with: the others of its network, or nobody when it is in more than one ([`Roster::shares_apps`]).
-    /// Everything about an app asks this and not [`Hub::peers`]: requests, secrets, where it runs, its jobs, what is given and what is
-    /// taken. Only how a server stands goes over any link.
-    #[must_use]
-    pub fn partners(&self) -> Vec<Arc<Peer>> {
-        if self.shares_apps() { self.peers() } else { Vec::new() }
     }
 
     pub(super) fn say(&self, line: String) {
@@ -445,12 +481,6 @@ impl Hub {
         self.sites.upgrade().is_some_and(|sites| sites.get(name).is_some())
     }
 
-    /// Whether this server and the others run the apps of each other ([`Roster::shares_apps`]).
-    #[must_use]
-    pub fn shares_apps(&self) -> bool {
-        self.roster().shares_apps()
-    }
-
     #[must_use]
     pub fn network_pages(&self) -> NetworkPages {
         self.network_pages
@@ -459,7 +489,7 @@ impl Hub {
     /// Whether another server of a network has this address: its links do not count against the caps for visitors.
     #[must_use]
     pub fn is_server_at(&self, address: IpAddr) -> bool {
-        !self.roster().at(None, address, &self.own).is_empty()
+        self.roster().is_at(address, &self.own)
     }
 
     /// The site of an app here.
@@ -485,60 +515,79 @@ impl Hub {
         format!("{running} {}", self.running.load(Ordering::Relaxed))
     }
 
-    /// Puts the peers in line with the roster: a new server is added, one that is no member any more is cut off, one whose address
-    /// changed starts anew.
+    /// Puts the peers in line with the network: a new server is added, one that is no member any more is cut off, one whose address changed starts anew.
     fn match_peers(&self) {
-        let roster = self.roster();
-        let mut wanted: Vec<Peer> = Vec::new();
-        for list in &roster.lists {
-            for member in list.members.iter().filter(|member| member.id != self.own) {
-                if !wanted.iter().any(|have| have.id == member.id) {
-                    wanted.push(Peer::new(&list.network, member));
-                }
-            }
-        }
+        let (joined, roster) = (self.joined(), self.roster());
         let mut peers = self.peers.write().unwrap_or_else(PoisonError::into_inner);
-        let mut kept: Vec<Arc<Peer>> = Vec::new();
-        for want in wanted {
-            match peers.iter().find(|have| have.is_as(&want)) {
-                Some(have) => kept.push(Arc::clone(have)),
-                None => kept.push(Arc::new(want)),
+        let mut stay: Vec<Arc<Peer>> = Vec::new();
+        if let (Some(joined), Some(_)) = (&joined, &roster.list) {
+            for links in joined.net.peers() {
+                // One that came with a newer list a moment ago is there at the next look.
+                let Some(id) = roster.server(&links.id) else { continue };
+                let have = peers.iter().find(|have| Arc::ptr_eq(have.links(), &links) && have.id == id);
+                stay.push(have.map_or_else(|| Arc::new(Peer::new(joined.net.me(), &links, &id)), Arc::clone));
             }
         }
-        for gone in peers.iter().filter(|have| !kept.iter().any(|keep| Arc::ptr_eq(keep, have))) {
+        for gone in peers.iter().filter(|have| !stay.iter().any(|keep| Arc::ptr_eq(keep, have))) {
             gone.dismiss();
         }
-        *peers = kept;
+        *peers = stay;
     }
 
-    /// Reads the signed lists again when one of them changed. Returns why one could not be read: what was read before holds then.
+    /// Looks which list holds now, and does what follows from it. Returns what is wrong with it: the one that was read before holds then.
     pub fn look_at_lists(&self) -> Option<String> {
-        let before = self.roster();
-        let (now, trouble) = Roster::read(&self.store, &self.own, &before);
-        let is_same = before.lists == now.lists && before.unread == now.unread;
-        if is_same && before.stale != now.stale {
+        let _one = lock(&self.looking);
+        if self.is_over.load(Ordering::SeqCst) {
+            return None;
+        }
+        let (had_joined, before) = (self.joined(), self.roster());
+        let (joined, now) = Roster::look(&self.store, &self.own, &self.clock, had_joined.as_ref(), &before);
+        let trouble = now.trouble.clone();
+        let is_same_network = match (&had_joined, &joined) {
+            (None, None) => true,
+            (Some(had), Some(now)) => Arc::ptr_eq(had, now),
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        if is_same_network && before.list == now.list {
             // Nobody joined or left: only the status says something else.
-            *self.roster.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(now);
-        } else if !is_same {
-            let had = self.peers();
-            {
-                let _seats = lock(&self.seats);
+            if before.trouble != now.trouble {
                 *self.roster.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(now);
-                self.match_peers();
             }
-            // The owner has given it just now, so there is nobody to ask for a newer one.
-            if let Some(door) = self.door() {
-                self.doors_for_lists(door, 0, 0);
-            }
-            // What a server that left wrote last is told by nobody any more.
-            let here: BTreeSet<String> = self.peers().iter().map(|peer| peer.id.clone()).collect();
-            had.iter().filter(|peer| !here.contains(&peer.id)).for_each(|peer| self.may_have_missed(&peer.id));
-            match self.network_pages {
-                NetworkPages::Own => {}
-                NetworkPages::Shared => self.forget_who_left(&had),
-            }
+            return trouble;
+        }
+        let had = self.peers();
+        self.say_of_list(&before, &now);
+        {
+            let _seats = lock(&self.seats);
+            *self.joined.write().unwrap_or_else(PoisonError::into_inner) = joined.clone();
+            *self.roster.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(now);
+            self.match_peers();
+        }
+        if let Some(joined) = &joined {
+            joined.cut_who_left();
+        }
+        if !is_same_network {
+            had_joined.iter().for_each(|had| had.end());
+            lock(&self.compared).clear();
+        }
+        // What a server that left wrote last is told by nobody any more.
+        let here: BTreeSet<String> = self.peers().iter().map(|peer| peer.id.clone()).collect();
+        had.iter().filter(|peer| !here.contains(&peer.id)).for_each(|peer| self.may_have_missed(&peer.id));
+        match self.network_pages {
+            NetworkPages::Own => {}
+            NetworkPages::Shared => self.forget_who_left(&had),
         }
         trouble
+    }
+
+    /// Notes for the log that another list holds.
+    fn say_of_list(&self, before: &Roster, now: &Roster) {
+        match (&before.list, &now.list) {
+            (Some(before), Some(now)) if before.network == now.network => self.say(format!("server list of {}: serial {} holds now (it was {})", now.network, now.serial, before.serial)),
+            (_, Some(now)) => self.say(format!("server list of {}: serial {} holds, with {} servers", now.network, now.serial, now.members.len())),
+            (Some(before), None) if now.trouble.is_none() => self.say(format!("this server is out of the network {}", before.network)),
+            (_, None) => {}
+        }
     }
 
     /// Asks the runner of this server how its apps stand.
@@ -577,11 +626,10 @@ impl Hub {
     /// What this server says about itself.
     #[must_use]
     pub fn report(&self) -> Report {
-        // The lists before the seats: whoever reads the new serial here also sees every seat that was given under the old one.
-        let lists = self.roster().lists.iter().map(|list| (list.network.clone(), list.serial)).collect();
-        // A server in two networks runs its apps by itself, so where they run is no word for the others.
-        let seats = lock(&self.seats).known.iter().filter(|_| self.shares_apps()).filter_map(|(name, seat)| Some((name.clone(), seat.clone().ok()?))).collect();
-        let mut report = Report { version: VERSION.to_string(), runner: self.runner_version.read().unwrap_or_else(PoisonError::into_inner).clone(), boot: self.boot, cores: self.cores, running: self.running.load(Ordering::Relaxed), tells: self.tells(), lists, seats, ..Report::default() };
+        // The list before the seats: whoever reads the new serial here also sees every seat that was given under the old one.
+        let list = self.roster().list.as_ref().map(|list| (list.network.clone(), list.serial));
+        let seats = lock(&self.seats).known.iter().filter_map(|(name, seat)| Some((name.clone(), seat.clone().ok()?))).collect();
+        let mut report = Report { version: VERSION.to_string(), runner: self.runner_version.read().unwrap_or_else(PoisonError::into_inner).clone(), boot: self.boot, cores: self.cores, running: self.running.load(Ordering::Relaxed), tells: self.tells(), list, seats, ..Report::default() };
         let Some(sites) = self.sites.upgrade() else { return report };
         for host in sites.hosts() {
             let Some(live) = sites.get(&host).and_then(|shared| shared.get()) else {
@@ -589,8 +637,8 @@ impl Hub {
                     report.sites.push(SiteLine { host, need: Need::Unknown, ..SiteLine::default() });
                 } else if sites.get(&host).is_some_and(|shared| self.with_app(&shared).is_some()) {
                     // No version for visitors yet. The others learn that the app may run here, and pass on who looks at a preview.
-                    let need = if self.shares_apps() { self.app(&host).need() } else { Need::Unknown };
-                    let secrets = if self.shares_apps() { self.held_secrets(&host).iter().map(Secret::told).collect() } else { Vec::new() };
+                    let need = self.app(&host).need();
+                    let secrets = self.held_secrets(&host).iter().map(Secret::told).collect();
                     report.sites.push(SiteLine { host, need, secrets, ..SiteLine::default() });
                 }
                 continue;
@@ -598,9 +646,7 @@ impl Hub {
             let mut line = SiteLine { host: host.clone(), version: live.version, ..SiteLine::default() };
             line.root.copy_from_slice(&live.root[..8]);
             let has_app = live.meta.as_ref().is_some_and(|meta| meta.run.is_some());
-            if has_app && !self.shares_apps() {
-                line.need = Need::Unknown;
-            } else if has_app {
+            if has_app {
                 let app = self.app(&host);
                 let state = app.state();
                 line.app = if state.live == Some(live.version) { state.word_of(live.version) } else { App::None };
@@ -643,7 +689,7 @@ impl Hub {
     #[must_use]
     pub fn shared_folders(&self, name: &str) -> Vec<Folder> {
         let live = self.sites.upgrade().and_then(|sites| sites.get(name)).and_then(|shared| shared.get());
-        let run = live.as_ref().and_then(|live| live.meta.as_ref()).and_then(|meta| meta.run.as_ref()).filter(|_| !self.partners().is_empty());
+        let run = live.as_ref().and_then(|live| live.meta.as_ref()).and_then(|meta| meta.run.as_ref()).filter(|_| !self.peers().is_empty());
         let folders = run.map(|run| run.mounts.iter()).into_iter().flatten().filter_map(|mount| match &mount.source {
             MountSource::Persist { name, quota_mb, everywhere: true, .. } => Some(Folder { name: name.clone(), quota_mb: *quota_mb }),
             _ => None,
@@ -659,7 +705,7 @@ impl Hub {
     /// The word of another server about files that are new there.
     pub fn files_heard(self: &Arc<Hub>, peer: &str, name: &str, text: &str) -> bool {
         let folders = self.shared_folders(name);
-        let Some(peer) = self.partners().into_iter().find(|have| have.id == peer).filter(|_| !folders.is_empty() && self.runner.exists()) else { return false };
+        let Some(peer) = self.peers().into_iter().find(|have| have.id == peer).filter(|_| !folders.is_empty() && self.runner.exists()) else { return false };
         self.files(name).heard(self, &peer, name, &folders, text).is_ok()
     }
 
@@ -680,7 +726,7 @@ impl Hub {
         if self.shared_folders(name).is_empty() {
             return Place::Any;
         }
-        let (files, partners) = (self.files(name), self.partners());
+        let (files, partners) = (self.files(name), self.peers());
         if files.is_ready() || self.app(name).state().live.is_some() {
             return Place::Any;
         }
@@ -724,7 +770,7 @@ impl Hub {
     /// Reads the seats that are written down here, and takes from the others what is newer.
     fn read_seats(&self) {
         let found = seat::all(self.store.root());
-        let reports: Vec<Arc<Report>> = self.partners().iter().filter_map(|peer| peer.report()).collect();
+        let reports: Vec<Arc<Report>> = self.peers().iter().filter_map(|peer| peer.report()).collect();
         let mut seats = lock(&self.seats);
         match found {
             Ok(known) => *seats = Seats { known, trouble: None },
@@ -770,7 +816,7 @@ impl Hub {
         if folders.is_empty() {
             return (self.place_everywhere(name), Need::None);
         }
-        let partners = self.partners();
+        let partners = self.peers();
         let (app, seat) = (self.app(name), lock(&self.seats).known.get(name).cloned());
         let state = app.state();
         let runs = state.live.is_some();
@@ -844,7 +890,7 @@ impl Hub {
             }
             let (place, need) = self.place_of(&name, &site);
             let before = self.app(&name).settle(place.clone(), need);
-            if self.partners().is_empty() {
+            if self.peers().is_empty() {
                 // The time in which the servers have to agree begins with the first other server.
                 self.app(&name).settled.write().unwrap_or_else(PoisonError::into_inner).open = None;
             }
@@ -864,16 +910,16 @@ impl Hub {
     /// answer, hold the same list and have said all they know: a server that is silent may have the files.
     fn give_seats(&self) {
         let mut seats = lock(&self.seats);
-        let partners = self.partners();
+        let partners = self.peers();
         let roster = self.roster();
-        let [list] = roster.lists.as_slice() else { return };
+        let Some(list) = &roster.list else { return };
         if partners.is_empty() || seats.trouble.is_some() || partners.iter().any(|peer| peer.id < self.own) {
             return;
         }
         let mut reports: Vec<(String, Arc<Report>)> = Vec::new();
         for peer in &partners {
             match peer.report() {
-                Some(report) if peer.is_up() && !peer.is_doubtful() && !report.cut && report.lists == [(list.network.clone(), list.serial)] => reports.push((peer.id.clone(), report)),
+                Some(report) if peer.is_up() && !peer.is_doubtful() && !report.cut && report.list == Some((list.network.clone(), list.serial)) => reports.push((peer.id.clone(), report)),
                 _ => return,
             }
         }
@@ -929,7 +975,7 @@ impl Hub {
             offers.push(Offer { local: true, fit: Fit::Same, doubtful: false, knows: knows(&self.own), running: app.running.load(Ordering::Relaxed), places: state.places, all_running: self.running.load(Ordering::Relaxed), cores: self.cores });
             steps.push(Step::Here);
         }
-        let others = self.partners();
+        let others = self.peers();
         for peer in others.into_iter().filter(|peer| peer.is_up() && may(peer)) {
             let Some(report) = peer.report() else { continue };
             let Some(site) = report.site(name).filter(|site| site.app == App::Ready) else { continue };
@@ -948,7 +994,7 @@ impl Hub {
         // A server may have started the app since it said how it stands: it is asked before a visitor is turned away.
         if found.is_empty() {
             let has_site = |peer: &Arc<Peer>| peer.is_up() && may(peer) && peer.report().is_some_and(|report| report.site(name).is_some());
-            found.extend(self.partners().into_iter().filter(has_site).map(|peer| Step::There { peer, exact: apart }));
+            found.extend(self.peers().into_iter().filter(has_site).map(|peer| Step::There { peer, exact: apart }));
         }
         // The runner may know more than the last look at it: it is asked before a visitor is turned away.
         if here && self.runner.exists() && !found.iter().any(|step| matches!(step, Step::Here)) {
@@ -961,7 +1007,7 @@ impl Hub {
     /// loaded later than the first look at the seats, so it is not known when this is asked for the first time.
     #[must_use]
     pub fn may_start_alone(&self, name: &str) -> bool {
-        if !self.partners().is_empty() {
+        if !self.peers().is_empty() {
             return false;
         }
         let seats = lock(&self.seats);
@@ -971,13 +1017,13 @@ impl Hub {
     /// Whether a request of the app is for the hub: there are other servers, or this one alone must not run the app.
     #[must_use]
     pub fn decides(&self, name: &str) -> bool {
-        !self.partners().is_empty() || matches!(self.place(name), Place::There(_) | Place::Stuck(_))
+        !self.peers().is_empty() || matches!(self.place(name), Place::There(_) | Place::Stuck(_))
     }
 
     /// Whether the app runs on another server, for its files, and that one does not answer: nobody else may run it.
     #[must_use]
     pub fn waits_for_seat(&self, name: &str) -> bool {
-        matches!(self.place(name), Place::There(id) if !self.partners().iter().any(|peer| peer.id == id && peer.is_up()))
+        matches!(self.place(name), Place::There(id) if !self.peers().iter().any(|peer| peer.id == id && peer.is_up()))
     }
 
     /// The kept pages of an app, for every host it answers.
@@ -1035,9 +1081,9 @@ impl Hub {
     fn tell(&self, name: &str) {
         let word = format!("changed {name} {} {}", self.boot, self.app(name).writes.load(Ordering::Relaxed));
         // One that missed its last answer is not waited for: it hears of the change when it answers again.
-        let told: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && self.way_to(peer) == Way::Counts && peer.report().is_some_and(|report| report.site(name).is_some())).collect();
+        let told: Vec<Arc<Peer>> = self.peers().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && self.way_to(peer) == Way::Counts && peer.report().is_some_and(|report| report.site(name).is_some())).collect();
         let tell = |peer: &Arc<Peer>| {
-            if !azlin_contain::on_this_thread(|| peer.ask(&self.me, &word, 1024, WORD_TIME).is_ok()).unwrap_or(false) {
+            if !azlin_contain::on_this_thread(|| peer.ask(&word, 1024, WORD_TIME).is_ok()).unwrap_or(false) {
                 peer.look_soon();
             }
         };
@@ -1069,12 +1115,12 @@ impl Hub {
     /// The secret `secret` of the app `name` for another server: only one that azproxy made ([`secrets`]).
     #[must_use]
     pub fn secret_for_others(&self, name: &str, secret: &str) -> Option<Secret> {
-        let known = self.shares_apps() && self.secret_names(name).iter().any(|have| have == secret);
+        let known = self.secret_names(name).iter().any(|have| have == secret);
         known.then(|| Secret::read(self.store.root(), name, secret)).flatten().filter(|secret| secret.made > 0)
     }
 
     fn fetch_secret(&self, peer: &Arc<Peer>, name: &str, secret: &str) -> Result<Secret, String> {
-        let (word, body) = peer.ask(&self.me, &format!("secret {name} {secret}"), 4 * secrets::MOST_VALUE, HEALTH_TIME).map_err(|error| error.to_string())?;
+        let (word, body) = peer.ask(&format!("secret {name} {secret}"), 4 * secrets::MOST_VALUE, HEALTH_TIME).map_err(|error| error.to_string())?;
         let got = (word == "ok").then(|| Secret::parse(&String::from_utf8_lossy(&body), secret, self.now())).flatten();
         got.ok_or_else(|| format!("{} did not give the secret {secret} of {name}", peer.name))
     }
@@ -1088,7 +1134,7 @@ impl Hub {
     /// server being down and this one starting again; it goes when the secret is here, when the server says that it has it no more, and when
     /// it is no server of the network any more.
     fn note_secrets(&self, name: &str) {
-        let partners = self.partners();
+        let partners = self.peers();
         for secret in self.secret_names(name) {
             let set_there = partners.iter().find(|peer| Hub::told_of(peer, name, &secret) == Some(None));
             let before = secrets::elsewhere(self.store.root(), name, &secret);
@@ -1107,7 +1153,7 @@ impl Hub {
     /// minute at most; one that a person set on another server is never made up here.
     #[must_use]
     pub fn missing_secret(&self, name: &str, secret: &str) -> Missing {
-        let partners = self.partners();
+        let partners = self.peers();
         if partners.is_empty() {
             return Missing::Make;
         }
@@ -1160,7 +1206,7 @@ impl Hub {
     /// starts again with the others, or runs on that server until the secret is set here too.
     pub fn settle_secrets(&self) {
         let Some(sites) = self.sites.upgrade() else { return };
-        let up: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.is_up()).collect();
+        let up: Vec<Arc<Peer>> = self.peers().into_iter().filter(|peer| peer.is_up()).collect();
         for name in sites.hosts() {
             self.note_secrets(&name);
             // The ones that another server made are here before they are needed: a person may have the app run here once that server is gone.
@@ -1252,7 +1298,7 @@ impl Hub {
     /// Asks one server how it stands.
     pub fn look_at(&self, peer: &Arc<Peer>) {
         let started = Instant::now();
-        let answer = peer.ask_health(&self.me, health::MOST_BYTES, HEALTH_TIME);
+        let answer = peer.ask_health(health::MOST_BYTES, HEALTH_TIME);
         let report = answer.and_then(|body| Report::parse(&String::from_utf8_lossy(&body)).ok_or(Failed::NoAnswer(Fault::Odd(Odd::Words))));
         match report {
             Ok(report) => {
@@ -1282,6 +1328,7 @@ impl Hub {
             }
             Err(why) => self.note(peer, Err(why)),
         }
+        self.compare_with(peer);
     }
 
     /// Which server runs the jobs on a clock of `name`: one of those that have the app ready, by the same rule on every server.
@@ -1290,7 +1337,7 @@ impl Hub {
         if self.place(name) != Place::Any {
             return self.app(name).runs_here();
         }
-        let mut able: Vec<String> = self.partners().iter().filter(|peer| peer.is_up() && peer.report().is_some_and(|report| report.site(name).is_some_and(|site| site.app == App::Ready))).map(|peer| peer.id.clone()).collect();
+        let mut able: Vec<String> = self.peers().iter().filter(|peer| peer.is_up() && peer.report().is_some_and(|report| report.site(name).is_some_and(|site| site.app == App::Ready))).map(|peer| peer.id.clone()).collect();
         able.push(self.own.clone());
         orderer::orderer(&able, name) == Some(self.own.as_str())
     }
@@ -1341,7 +1388,7 @@ impl Hub {
             }
             for secret in self.secret_names(&site.host) {
                 let Some(id) = secrets::elsewhere(self.store.root(), &site.host, &secret) else { continue };
-                if let Some(peer) = self.partners().into_iter().find(|peer| peer.id == id) {
+                if let Some(peer) = self.peers().into_iter().find(|peer| peer.id == id) {
                     found.push(format!("{}: the secret {secret} was set on {} and is not here, so the app runs there: azproxy set --site {} --secret {secret} --network {}", site.host, peer.name, site.host, peer.network));
                 }
             }
@@ -1356,7 +1403,7 @@ impl Hub {
         // Each of the two was told by a person that it has the files, the one while it was alone.
         let own: Vec<(String, Seat)> = lock(&self.seats).known.iter().filter_map(|(name, seat)| Some((name.clone(), seat.clone().ok()?))).collect();
         let has_files = |report: &Report, name: &str| report.site(name).is_some_and(|site| site.need == Need::Files);
-        for peer in self.partners() {
+        for peer in self.peers() {
             let Some(report) = peer.report() else { continue };
             let clash = |name: &str, seat: &Seat| match report.seats.get(name) {
                 // Two that the rule gave, in two networks that are one now: the servers with files did not give way.
@@ -1372,7 +1419,7 @@ impl Hub {
             if let Place::Stuck(why) = place {
                 found.push(format!("{name}: {why}"));
             } else if let Place::There(id) = place {
-                let peer = self.partners().into_iter().find(|peer| peer.id == id && peer.is_up());
+                let peer = self.peers().into_iter().find(|peer| peer.id == id && peer.is_up());
                 if let Some(peer) = peer.filter(|peer| peer.report().is_some_and(|report| report.runner.is_none() || report.site(&name).is_none())) {
                     found.push(format!("{name}: it runs on {}, which has no runner or no version of the site. Deploy it there, or bring its files to another server: azproxy set --site {name} --runs-on SERVER --network {}", peer.name, peer.network));
                 }
@@ -1381,7 +1428,7 @@ impl Hub {
             } else if need == Need::Files {
                 // One that was told while it was alone that it runs the app, or was given it by the rule, has files too, and says so by its seat.
                 let told = |report: &Report, id: &str| report.seats.get(&name).is_some_and(|seat| seat.said != Said::Network && seat.server == id);
-                let others: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.report().is_some_and(|report| has_files(&report, &name) || told(&report, &peer.id))).collect();
+                let others: Vec<Arc<Peer>> = self.peers().into_iter().filter(|peer| peer.report().is_some_and(|report| has_files(&report, &name) || told(&report, &peer.id))).collect();
                 if let Some(first) = others.first() {
                     let names: Vec<&str> = others.iter().map(|peer| peer.name.as_str()).collect();
                     found.push(format!("{name}: this server and {} each have files of the app, and each runs it with its own. Say whose files count: azproxy set --site {name} --runs-on SERVER --network {}", names.join(" and "), first.network));
@@ -1449,14 +1496,10 @@ impl Hub {
         problems.extend(self.secrets_to_set());
         problems.extend(lock(&self.walls).problem());
         problems.extend(lock(&self.memory_cap).problem());
-        problems.extend(self.roster().lists.iter().filter(|list| list.member(&self.own).is_some_and(|member| member.link != *self.me.id())).map(|list| format!("the list of {} names another key for the links of this server than it has, so no other server lets it in: run azproxy install for it again", list.network)));
-        problems.extend(self.roster().problems());
-        if !self.shares_apps() {
-            problems.push(format!("this server is in {} networks, so it runs its apps by itself: a server takes part with one network only", self.roster().networks()));
-        }
+        problems.extend(self.roster().trouble.clone());
         let taken: u64 = lock(&self.apps).values().map(|app| app.taken.load(Ordering::Relaxed)).sum();
-        let lists: serde_json::Map<String, Value> = self.roster().lists.iter().map(|list| (list.network.clone(), json!(list.serial))).collect();
-        json!({ "checked": self.now(), "id": self.own, "network_pages": self.network_pages.word(), "azproxy": own.version, "azrun": own.runner, "cores": own.cores, "running": own.running, "taken": taken, "sites": own.sites.iter().map(own_site).collect::<Vec<_>>(), "lists": lists, "problems": problems, "peers": peers })
+        let list = self.roster().list.as_ref().map(|list| json!({ "network": list.network, "serial": list.serial }));
+        json!({ "checked": self.now(), "id": self.own, "network_pages": self.network_pages.word(), "azproxy": own.version, "azrun": own.runner, "cores": own.cores, "running": own.running, "taken": taken, "sites": own.sites.iter().map(own_site).collect::<Vec<_>>(), "list": list, "problems": problems, "peers": peers })
     }
 
     /// One look at the runner and what follows from it; `all` with the secrets.
@@ -1469,7 +1512,7 @@ impl Hub {
             NetworkPages::Shared => self.tell_of_changes(Pages::AsTheyWere),
         }
         self.pause_jobs();
-        if !self.partners().is_empty() {
+        if !self.peers().is_empty() {
             self.settle_jobs();
             if all {
                 self.settle_secrets();
@@ -1503,12 +1546,13 @@ impl Hub {
         }
     }
 
-    /// Keeps everything fresh until `stop`: the lists once a second, each server every two, the file for `azproxy status` every five. The
-    /// apps have a thread of their own: a runner that hangs must not keep a server that was taken off the list in the network.
+    /// Keeps everything fresh until `stop`: the list once a second, each server every two, the file for `azproxy status` every five. The
+    /// apps have a thread of their own: a runner that hangs must not keep a server that was taken off the list in the network. Its threads have ended when it returns, and
+    /// after `stop` the links as well ([`Hub::end`]).
     pub fn run(self: &Arc<Hub>, stop: &AtomicBool, log: &mut dyn FnMut(&str)) {
-        let ended = Arc::new(AtomicBool::new(false));
-        // Dropped also after a fault. It stops the threads below before `run` begins anew, so that there are never two that look at the same apps.
-        let _ends = Ends(Arc::clone(&ended));
+        // Dropped also after a fault. It ends the threads below before `run` begins anew, so that there are never two that look at the same apps.
+        let mut threads = Threads::default();
+        let ended = Arc::clone(&threads.ended);
         let (apps, flag) = (Arc::downgrade(self), Arc::clone(&ended));
         let own = Arc::clone(&ended);
         let looks = move || crate::fault::again("the look at the apps", &|| own.load(Ordering::SeqCst), &mut || {
@@ -1521,8 +1565,9 @@ impl Hub {
                 rest(1000, &flag);
             }
         });
-        if let Err(error) = thread::Builder::new().name("azproxy-apps".to_string()).spawn(looks) {
-            log(&format!("no thread for the apps: {error}"));
+        match thread::Builder::new().name("azproxy-apps".to_string()).spawn(looks) {
+            Ok(begun) => threads.begun.push(begun),
+            Err(error) => log(&format!("no thread for the apps: {error}")),
         }
         // The files have a thread of their own, too: a large one takes its time.
         let (hub, flag) = (Arc::downgrade(self), Arc::clone(&ended));
@@ -1535,41 +1580,31 @@ impl Hub {
                 rest(1000, &flag);
             }
         });
-        if let Err(error) = thread::Builder::new().name("azproxy-files".to_string()).spawn(copies) {
-            log(&format!("no thread for the files: {error}"));
+        match thread::Builder::new().name("azproxy-files".to_string()).spawn(copies) {
+            Ok(begun) => threads.begun.push(begun),
+            Err(error) => log(&format!("no thread for the files: {error}")),
         }
-        let mut watched = Watched(Vec::new());
+        let mut watched = Watched::default();
         let mut written = crate::serve::Trouble::new("the state of the network");
-        let mut stamp: Option<Vec<(String, Option<SystemTime>)>> = None;
-        let mut unread = false;
+        let mut said: Option<String> = None;
         let mut round = 0u64;
         while !stop.load(Ordering::SeqCst) {
-            let now: Vec<(String, Option<SystemTime>)> = proxylist::networks(self.store.root()).into_iter().map(|network| { let at = std::fs::metadata(proxylist::dir(self.store.root()).join(format!("{network}.txt"))).and_then(|meta| meta.modified()).ok(); (network, at) }).collect();
-            if stamp.as_ref() != Some(&now) {
-                let trouble = self.look_at_lists();
-                // One that could not be read is looked at again in the next round.
-                stamp = trouble.is_none().then_some(now);
-                if let Some(why) = trouble.as_ref().filter(|_| !unread) {
-                    log(&format!("a list of the network cannot be read, so the last one holds: {why} (said once, until it can be read again)"));
-                }
-                unread = trouble.is_some();
+            // The file alone costs a look; it is read when somebody has written it.
+            let trouble = self.look_at_lists();
+            if let Some(why) = trouble.as_ref().filter(|why| said.as_ref() != Some(*why)) {
+                log(why);
             }
+            said = trouble;
             // Before the others were asked for a newer list nobody is asked for anything else: a server may have been taken out meanwhile.
-            let peers = if self.door().is_some() { self.peers() } else { Vec::new() };
-            watched.0.retain(|(peer, ended)| {
-                let stays = peers.iter().any(|have| Arc::ptr_eq(have, peer));
-                if !stays {
-                    ended.store(true, Ordering::SeqCst);
-                }
-                stays
-            });
-            for peer in peers.iter().filter(|peer| !watched.0.iter().any(|(have, _)| Arc::ptr_eq(have, peer))).cloned().collect::<Vec<_>>() {
+            let peers = if self.joined().is_some_and(|joined| joined.door().is_some()) { self.peers() } else { Vec::new() };
+            watched.keep(&peers);
+            for peer in peers.iter().filter(|peer| !watched.now.iter().any(|one| Arc::ptr_eq(&one.peer, peer))).cloned().collect::<Vec<_>>() {
                 let ended = Arc::new(AtomicBool::new(false));
                 let hub = Arc::downgrade(self);
-                let kept = (Arc::clone(&peer), Arc::clone(&ended));
+                let (watches, ends) = (Arc::clone(&peer), Arc::clone(&ended));
                 let begun = thread::Builder::new().name("azproxy-peer".to_string()).spawn(move || crate::fault::again("the watch of one server of the network", &|| ended.load(Ordering::SeqCst), &mut || watch(&hub, &peer, &ended)));
                 match begun {
-                    Ok(_) => watched.0.push(kept),
+                    Ok(thread) => watched.now.push(OneWatched { peer: watches, ended: ends, thread }),
                     // It is not among the watched ones, so the next round tries again.
                     Err(error) => log(&format!("the system gave no thread to watch one server of the network: {error}")),
                 }
@@ -1587,27 +1622,71 @@ impl Hub {
             round = round.wrapping_add(1);
             rest(1000, stop);
         }
+        // The links first, so that no thread below waits for a server that says nothing.
+        self.end();
     }
 }
 
-/// Ends the threads of one run of [`Hub::run`].
-struct Ends(Arc<AtomicBool>);
-
-impl Drop for Ends {
+impl Drop for Hub {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.end();
     }
 }
 
-/// The servers that a thread watches, each with the flag that ends its thread.
-struct Watched(Vec<(Arc<Peer>, Arc<AtomicBool>)>);
+/// The threads of one run of [`Hub::run`]. They have ended when this is dropped.
+#[derive(Default)]
+struct Threads {
+    ended: Arc<AtomicBool>,
+    begun: Vec<thread::JoinHandle<()>>,
+}
+
+impl Drop for Threads {
+    fn drop(&mut self) {
+        self.ended.store(true, Ordering::SeqCst);
+        // drop: a thread that ended with a fault has ended
+        self.begun.drain(..).for_each(|thread| drop(thread.join()));
+    }
+}
+
+/// A server that a thread watches, with the flag that ends its thread.
+struct OneWatched {
+    peer: Arc<Peer>,
+    ended: Arc<AtomicBool>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl OneWatched {
+    /// Its links end too, so that the thread does not wait for an answer.
+    fn end(self) -> thread::JoinHandle<()> {
+        self.ended.store(true, Ordering::SeqCst);
+        self.peer.cut();
+        self.thread
+    }
+}
+
+/// The servers that are watched. All threads have ended when this is dropped.
+#[derive(Default)]
+struct Watched {
+    now: Vec<OneWatched>,
+    /// The threads of servers that left, which end in a moment.
+    ending: Vec<thread::JoinHandle<()>>,
+}
+
+impl Watched {
+    /// Ends the threads of all servers but `peers`.
+    fn keep(&mut self, peers: &[Arc<Peer>]) {
+        let (stay, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.now).into_iter().partition(|one| peers.iter().any(|peer| Arc::ptr_eq(peer, &one.peer)));
+        self.now = stay;
+        self.ending.extend(gone.into_iter().map(OneWatched::end));
+        self.ending.retain(|thread| !thread.is_finished());
+    }
+}
 
 impl Drop for Watched {
     fn drop(&mut self) {
-        for (peer, ended) in &self.0 {
-            ended.store(true, Ordering::SeqCst);
-            peer.cut();
-        }
+        self.keep(&[]);
+        // drop: a thread that ended with a fault has ended
+        self.ending.drain(..).for_each(|thread| drop(thread.join()));
     }
 }
 

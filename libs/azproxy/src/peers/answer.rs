@@ -25,9 +25,11 @@ use azrun::{
 use super::{
     health,
     hub::Hub,
+    joined::Joined,
     neighbour,
     numbers::Word,
     pass::{run_here, status_of, Refused, Which, MOST_QUESTION},
+    shares,
 };
 use crate::{answers::Hears, app::Reach, limits::Limits};
 
@@ -75,16 +77,25 @@ impl Asker {
 /// Takes a link on `stream` from the server at `from` (behind a balancer the address in its PROXY header) and answers its questions until it
 /// ends. The caller has seen that an address of the signed list is there; who it is says the proof on the link.
 pub(crate) fn serve(hub: &Arc<Hub>, stream: TcpStream, from: IpAddr, limits: &Limits) {
-    let fault = match open(hub, stream, from, limits) {
-        Ok(mut asker) => loop {
-            let answered = asker.link.question(Instant::now() + ANSWERER_WAITS).and_then(|question| {
-                // A newer list may give the key another name.
-                asker.id = hub.roster().server(asker.link.network(), asker.link.peer()).ok_or(Fault::NotMember)?;
-                answer(hub, &mut asker, &String::from_utf8(question).map_err(|_| Fault::Odd(Odd::Words))?, limits)
-            });
-            if let Err(fault) = answered {
-                break fault;
-            }
+    // This link is one of the network that the server is in now. It ends when the server gets into another one.
+    let Some(joined) = hub.joined() else { return };
+    let ends = stream.try_clone();
+    let fault = match open(hub, &joined, stream, from, limits) {
+        Ok(mut asker) => match ends.and_then(|ends| joined.came(asker.link.peer(), &ends)) {
+            Err(error) => Fault::Io(error),
+            Ok(_coming) => loop {
+                let answered = asker.link.question(Instant::now() + ANSWERER_WAITS).and_then(|question| {
+                    // A newer list may give the key another name.
+                    asker.id = hub.roster().server(asker.link.peer()).ok_or(Fault::NotMember)?;
+                    match joined.net.answer(asker.link.peer(), &question) {
+                        Some((first, body)) => asker.say(first, &body, ""),
+                        None => answer(hub, &joined, &mut asker, &String::from_utf8(question).map_err(|_| Fault::Odd(Odd::Words))?, limits),
+                    }
+                });
+                if let Err(fault) = answered {
+                    break fault;
+                }
+            },
         },
         Err(NoAsker::NotYet) => return,
         Err(NoAsker::Full(full)) => return hub.say_of_caller(from, full.to_string()),
@@ -105,18 +116,25 @@ enum NoAsker {
     Fault(Fault),
 }
 
-fn open(hub: &Arc<Hub>, stream: TcpStream, from: IpAddr, limits: &Limits) -> Result<Asker, NoAsker> {
-    let place = hub.door().ok_or(NoAsker::NotYet)?.enter(Caller::At(from)).map_err(NoAsker::Full)?;
-    let link = azlin_mesh::link::answer(hub.me(), place, stream, Vec::new()).map_err(NoAsker::Fault)?;
+fn open(hub: &Arc<Hub>, joined: &Joined, stream: TcpStream, from: IpAddr, limits: &Limits) -> Result<Asker, NoAsker> {
+    let place = joined.door().ok_or(NoAsker::NotYet)?.enter(Caller::At(from)).map_err(NoAsker::Full)?;
+    let link = azlin_mesh::link::answer(joined.net.me(), place, stream, Vec::new()).map_err(NoAsker::Fault)?;
     // It is on the list, or there was no link.
-    let id = hub.roster().server(link.network(), link.peer()).ok_or(NoAsker::Fault(Fault::NotMember))?;
+    let id = hub.roster().server(link.peer()).ok_or(NoAsker::Fault(Fault::NotMember))?;
     Ok(Asker { link, id, each: Duration::from_secs(limits.write_seconds) })
 }
 
-fn answer(hub: &Arc<Hub>, asker: &mut Asker, question: &str, limits: &Limits) -> Result<(), Fault> {
+fn answer(hub: &Arc<Hub>, joined: &Joined, asker: &mut Asker, question: &str, limits: &Limits) -> Result<(), Fault> {
     let (first, rest) = question.split_once('\n').unwrap_or((question, ""));
     let words: Vec<&str> = first.split(' ').collect();
     match words.as_slice() {
+        // [`shares`] looks itself whether the list is confirmed.
+        [word, asked @ ..] if *word == shares::WORD => {
+            let (first, body) = joined.shares.answer(&joined.net, asker.link.peer(), asked);
+            asker.say(first, &body, "")
+        }
+        // The one that asks may have been taken out while this server was off.
+        ["secret" | "files-digest" | "files-index" | "file", ..] if !joined.is_confirmed() => asker.say(shares::WAIT, b"", ""),
         // There is one form; a second one is chosen here.
         ["health", words @ ..] if health::form_for(words).is_some() => asker.say("ok", hub.report().to_text().as_bytes(), ""),
         ["changed", app, boot, writes] => {
@@ -134,7 +152,7 @@ fn answer(hub: &Arc<Hub>, asker: &mut Asker, question: &str, limits: &Limits) ->
             None => asker.say("no", b"", ""),
         },
         ["missed", boot, first, last] => match (boot.parse(), first.parse(), last.parse()) {
-            (Ok(boot), Ok(first), Ok(last)) => match hub.missed_by(boot, first, last).filter(|_| hub.shares_apps()) {
+            (Ok(boot), Ok(first), Ok(last)) => match hub.missed_by(boot, first, last) {
                 Some(word) => asker.say("ok", word.text().as_bytes(), ""),
                 None => asker.say("gone", b"", ""),
             },
@@ -173,7 +191,7 @@ fn answer(hub: &Arc<Hub>, asker: &mut Asker, question: &str, limits: &Limits) ->
         }
         #[cfg(target_os = "linux")]
         ["alert"] => {
-            let (first, body) = crate::alert::answer(&crate::store::Store::new(hub.store_root()), asker.link.network(), hub.me().id(), asker.link.peer(), rest);
+            let (first, body) = crate::alert::answer(&crate::store::Store::new(hub.store_root()), asker.link.network(), joined.net.me().id(), asker.link.peer(), rest);
             asker.say(first, &body, "")
         }
         ["pass", app] => pass(hub, asker, app, rest, limits),
@@ -306,7 +324,7 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
     let refused = |status: u16, text: &str, again: bool| Refused { status, text: text.to_string(), retry_after: again.then_some(5), again, app: Stands::NotKnown };
     let Some(mut passed) = read_pass(text) else { return Err(refused(431, "the request cannot be read on the other server", true)) };
     let not_here = || refused(503, "the app is not ready here", true);
-    let shared = hub.site(app).filter(|_| hub.shares_apps()).ok_or_else(not_here)?;
+    let shared = hub.site(app).ok_or_else(not_here)?;
     // The server that asks may not have heard of the pause. The owner sees the site through a preview link, as there.
     let query = passed.request.target.split('#').next().and_then(|target| target.split_once('?')).map(|(_, query)| query);
     let sees = |shared: &crate::server::Shared| crate::rollout::has_open_preview(shared, query, passed.request.header("Cookie"), hub.now());

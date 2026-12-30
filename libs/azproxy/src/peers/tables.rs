@@ -106,7 +106,7 @@ impl Hub {
         let away: BTreeSet<String> = self.all_names().into_iter().filter(|name| self.is_away_here(name)).collect();
         let is_news = std::mem::replace(&mut *away_here, away.clone()) != away;
         let away = format!("! {}\n", away.into_iter().collect::<Vec<_>>().join(","));
-        for peer in self.partners() {
+        for peer in self.peers() {
             if !peer.is_up() || peer.is_doubtful() {
                 lock(&self.told.missed).insert(peer.id.clone());
                 lock(&self.told.missed_away).insert(peer.id.clone());
@@ -124,7 +124,7 @@ impl Hub {
                 continue;
             }
             let text = format!("written {}\n{away}{lines}", self.boot());
-            if peer.ask(self.me(), &text, 1024, WORD_TIME).is_ok() {
+            if peer.ask(&text, 1024, WORD_TIME).is_ok() {
                 lock(&self.told.missed_away).remove(&peer.id);
                 match way {
                     Way::Counts => {

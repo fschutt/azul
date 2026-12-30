@@ -2,7 +2,6 @@
 
 use std::{
     collections::BTreeMap,
-    net::SocketAddr,
     sync::{
         atomic::{AtomicU32, AtomicU64, Ordering},
         Arc, Mutex, MutexGuard, PoisonError, RwLock,
@@ -12,14 +11,12 @@ use std::{
 
 use azlin_mesh::{
     fault::{Fault, Odd},
-    list::Server,
     peer::{self as links, Failed, Lease, Question},
     standing::{Change, Standing},
     Me,
 };
 
 use super::health::Report;
-use crate::proxylist::Member;
 
 /// A time in milliseconds; ten times as long in the tests, whose arithmetic is not optimized and which share the machine with a build.
 pub(crate) const fn patient(milliseconds: u64) -> Duration {
@@ -37,7 +34,9 @@ pub struct Peer {
     /// The fingerprint of its key.
     pub id: String,
     pub network: String,
-    /// The links to it, and whether it is up.
+    /// Who this server is on the links.
+    me: Arc<Me>,
+    /// The links to it, and whether it is up. They belong to the network ([`azlin_mesh::net::Net`]), and end with it.
     links: Arc<links::Peer>,
     report: RwLock<Option<Arc<Report>>>,
     /// The requests that run there for each app, as it said last, with the ones sent since.
@@ -52,15 +51,15 @@ pub struct Peer {
 }
 
 impl Peer {
+    /// The server that has the links `links` and that the list calls `id`.
     #[must_use]
-    pub fn new(network: &str, member: &Member) -> Peer {
-        let port = member.port.unwrap_or(80);
-        let addresses = member.addresses.iter().map(|address| SocketAddr::new(*address, port)).collect();
+    pub fn new(me: &Arc<Me>, links: &Arc<links::Peer>, id: &str) -> Peer {
         Peer {
-            name: member.name.clone(),
-            id: member.id.clone(),
-            network: network.to_string(),
-            links: Arc::new(links::Peer::new(network, &Server { name: member.name.clone(), id: member.link, addresses, note: String::new() })),
+            name: links.name.clone(),
+            id: id.to_string(),
+            network: links.network.clone(),
+            me: Arc::clone(me),
+            links: Arc::clone(links),
             report: RwLock::new(None),
             running: Mutex::default(),
             all_running: AtomicU32::new(0),
@@ -71,10 +70,10 @@ impl Peer {
         }
     }
 
-    /// Whether the list says the same of both: then the one that is there stays, with its links.
+    /// The links to it.
     #[must_use]
-    pub fn is_as(&self, other: &Peer) -> bool {
-        self.id == other.id && self.name == other.name && self.network == other.network && self.links.id == other.links.id && self.links.addresses == other.links.addresses
+    pub fn links(&self) -> &Arc<links::Peer> {
+        &self.links
     }
 
     pub fn standing(&self) -> Standing {
@@ -201,8 +200,8 @@ impl Peer {
     /// # Errors
     ///
     /// Why there is none; the server has not got anything then.
-    pub fn lease(&self, me: &Me, fresh: bool) -> Result<Lease, Failed> {
-        self.links.lease(me, fresh)
+    pub fn lease(&self, fresh: bool) -> Result<Lease, Failed> {
+        self.links.lease(&self.me, fresh)
     }
 
     /// Asks how the server stands, on a link that is kept for this question alone, so that no number of requests can make it late.
@@ -210,8 +209,8 @@ impl Peer {
     /// # Errors
     ///
     /// As [`Peer::ask`].
-    pub fn ask_health(&self, me: &Me, most: usize, wait: Duration) -> Result<Vec<u8>, Failed> {
-        self.links.ask_health(me, &question("health", most, wait)).map(|reply| reply.body)
+    pub fn ask_health(&self, most: usize, wait: Duration) -> Result<Vec<u8>, Failed> {
+        self.links.ask_health(&self.me, &question("health", most, wait)).map(|reply| reply.body)
     }
 
     /// Asks a short question and reads the whole answer: its first record and its body. Only for questions that do no harm when they are asked twice.
@@ -219,8 +218,8 @@ impl Peer {
     /// # Errors
     ///
     /// Why there is no answer, or none that can be read.
-    pub fn ask(&self, me: &Me, words: &str, most: usize, wait: Duration) -> Result<(String, Vec<u8>), Failed> {
-        let reply = self.links.ask(me, &question(words, most, wait))?;
+    pub fn ask(&self, words: &str, most: usize, wait: Duration) -> Result<(String, Vec<u8>), Failed> {
+        let reply = self.links.ask(&self.me, &question(words, most, wait))?;
         let first = String::from_utf8(reply.first).map_err(|_| Failed::NoAnswer(Fault::Odd(Odd::Words)))?;
         Ok((first, reply.body))
     }

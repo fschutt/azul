@@ -76,7 +76,7 @@ pub fn missing_runner(root: &Path) -> Option<String> {
     match fs::metadata(&socket) {
         Ok(_) => None,
         // The other servers of its network run the app for it.
-        Err(error) if error.kind() == io::ErrorKind::NotFound && crate::peers::roster::has_others(&Store::new(root)) => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && crate::peers::has_others(&Store::new(root)) => None,
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             let group = names_of(root).map_or_else(|| "azrun".to_string(), |names| names.user());
             Some(format!("the app runner is there, and this user cannot reach its socket at {}: add the user of the proxy to the group {group} (azproxy install --runner does it), then try again (sdt-kind-wasix)", socket.display()))

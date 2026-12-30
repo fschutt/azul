@@ -92,11 +92,11 @@ enum Whom {
 impl Hub {
     fn whom(&self, host: &str, name: &str, site: &Site, wanted: &Wanted<'_>) -> Whom {
         // One that is silent may have written what makes the page old, and of one that goes by counts nobody can compare what it wrote.
-        if self.hears(name) != Hears::All || self.partners().iter().any(|peer| self.way_to(peer) == Way::Counts) {
+        if self.hears(name) != Hears::All || self.peers().iter().any(|peer| self.way_to(peer) == Way::Counts) {
             return Whom::Nobody;
         }
         let has = |peer: &Arc<Peer>| peer.report().is_some_and(|report| report.site(host).is_some_and(|line| line.version == site.version && line.root == site.root[..8] && line.app == App::Ready));
-        let mut able: Vec<Arc<Peer>> = self.partners();
+        let mut able: Vec<Arc<Peer>> = self.peers();
         able.retain(has);
         let mut ids: Vec<&str> = able.iter().map(|peer| peer.id.as_str()).collect();
         if self.app(host).state().is_ready(site.version) && self.app(host).runs_here() {
@@ -122,7 +122,7 @@ impl Hub {
             How::Has => HAS_WAIT,
             How::Make => MAKE_WAIT,
         };
-        let asked = read(peer.ask(self.me(), &question(host, wanted), wanted.most, wait));
+        let asked = read(peer.ask(&question(host, wanted), wanted.most, wait));
         if asked == Asked::NoAnswer {
             lock(&self.gave_no_page).insert(peer.id.clone(), Instant::now());
             peer.look_soon();
@@ -138,7 +138,7 @@ impl Hub {
             NetworkPages::Own => return Said::NotAllowed,
             NetworkPages::Shared => {}
         }
-        let Some(shared) = self.site(host).filter(|_| self.shares_apps()) else { return Said::NotAllowed };
+        let Some(shared) = self.site(host) else { return Said::NotAllowed };
         let own = app::OwnApp::alone(self, &shared);
         near::answer(&shared.kept, &own, &question, &|| self.seen(), shared.kept.times(self.now()))
     }

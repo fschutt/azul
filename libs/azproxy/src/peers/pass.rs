@@ -358,7 +358,7 @@ fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, which: Whi
         peer.ended(app, None);
         return Err((Stopped::Refused(Refused { status: 431, text: "the headers of the request are too long to pass them to another server".to_string(), retry_after: None, again: true, app: Stands::NotKnown }), Next::Stop));
     }
-    let mut lease = peer.lease(hub.me(), fresh).map_err(|why| (Stopped::NoLink(why), Next::Stop))?;
+    let mut lease = peer.lease(fresh).map_err(|why| (Stopped::NoLink(why), Next::Stop))?;
     let waited = if lease.reused { Next::NewLink } else { Next::Stop };
     let broken = |saw: Saw| move |why: Fault| Stopped::Broken { saw, why };
     let wait = visit.wait + WAY_TIME;

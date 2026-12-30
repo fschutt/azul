@@ -401,10 +401,10 @@ impl Files {
             let lines: Vec<String> = changed.iter().flat_map(|(folder, paths)| paths.iter().filter_map(|path| Some(format!("{folder} {}", line_of(path, held.get(folder)?.entries.get(path)?)))).collect::<Vec<_>>()).collect();
             if lines.len() > MOST_TOLD { format!("files {app}\nall\n") } else { format!("files {app}\n{}", lines.concat()) }
         };
-        let told: Vec<Arc<Peer>> = hub.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(app).is_some())).collect();
+        let told: Vec<Arc<Peer>> = hub.peers().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(app).is_some())).collect();
         let tell = |peer: &Arc<Peer>| {
             // drop: one that does not take them now finds them at its next comparison
-            crate::fault::hold(&azlin_contain::Wall::new(), "the word of one change", || drop(peer.ask(hub.me(), &word, 1024, WRITE_TIME)));
+            crate::fault::hold(&azlin_contain::Wall::new(), "the word of one change", || drop(peer.ask(&word, 1024, WRITE_TIME)));
         };
         thread::scope(|scope| {
             for (at, peer) in told.iter().enumerate().skip(1) {
@@ -450,7 +450,7 @@ impl Files {
         self.look(hub, app, folders)?;
         let mut count = 0;
         for folder in folders {
-            let (word, body) = peer.ask(hub.me(), &format!("files-index {app} {}", folder.name), MOST_INDEX, CALL_TIME).map_err(|error| format!("{}: {error}", peer.name))?;
+            let (word, body) = peer.ask(&format!("files-index {app} {}", folder.name), MOST_INDEX, CALL_TIME).map_err(|error| format!("{}: {error}", peer.name))?;
             if word != "ok" {
                 return Err(format!("{} does not name its files", peer.name));
             }
@@ -557,7 +557,7 @@ impl Files {
         if !due {
             return;
         }
-        let partners = hub.partners();
+        let partners = hub.peers();
         // A server without a runner, or without the site, has no files of it.
         let with_files: Vec<&Arc<Peer>> = partners.iter().filter(|peer| peer.is_up() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(app).is_some())).collect();
         if with_files.is_empty() && !self.is_ready() && partners.iter().all(|peer| peer.is_known()) {
@@ -568,7 +568,7 @@ impl Files {
                 continue;
             }
             let ours = self.digests(folders);
-            let theirs = peer.ask(hub.me(), &format!("files-digest {app}"), 64 * 1024, CALL_TIME);
+            let theirs = peer.ask(&format!("files-digest {app}"), 64 * 1024, CALL_TIME);
             let result = match theirs {
                 Ok((word, body)) if word == "ok" => {
                     if ours.as_deref() == Some(String::from_utf8_lossy(&body).as_ref()) {
@@ -630,7 +630,7 @@ fn remove(hub: &Hub, app: &str, folder: &Folder, path: &str, was: Option<(u64, u
 fn fetch(hub: &Hub, peer: &Arc<Peer>, app: &str, folder: &Folder, path: &str, (size, modified): (u64, u64), was: Option<(u64, u64)>) -> Result<(), String> {
     let text = |error: io::Error| error.to_string();
     let lost = |fault: Fault| fault.to_string();
-    let mut lease = peer.lease(hub.me(), false).map_err(|why| why.to_string())?;
+    let mut lease = peer.lease(false).map_err(|why| why.to_string())?;
     let link = lease.link().map_err(lost)?;
     link.send(Kind::Ask, format!("file {app} {} {path}", folder.name).as_bytes(), Instant::now() + CALL_TIME).map_err(lost)?;
     let (_, first) = link.receive(Instant::now() + CALL_TIME).map_err(lost)?;

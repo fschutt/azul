@@ -22,7 +22,7 @@ use azdrive_cli::tools::{
 use azlin_sdt::filelock;
 
 use crate::{
-    orderer, proxylist,
+    orderer, serverlist,
     records::FINGERPRINT_DIGITS,
     store::{valid_site_name, Store},
     strict::Lines,
@@ -220,7 +220,7 @@ pub static HERE: &str = "here";
 ///
 /// # Errors
 ///
-/// A refusal for a server that is in no network or in more than one, a name that is not in its list, or a server without a runner that is to
+/// A refusal for a server that is in no network, a name that is not in its list, or a server without a runner that is to
 /// run the app itself; an IO failure.
 pub fn move_to(root: &Path, app: &str, server: &str) -> Result<Seat, Failure> {
     let refused = |why: String| Failure::new(exit::REFUSED, "seat", why);
@@ -230,21 +230,16 @@ pub fn move_to(root: &Path, app: &str, server: &str) -> Result<Seat, Failure> {
         return Err(Failure::new(exit::REFUSED, NO_SITE, format!("this server has no site {app}")));
     }
     let own = crate::control::proxy_fingerprint(&Store::new(root))?;
-    // A server that left a network holds its last list still, which names it no more: that is no network of it.
-    let names_it = |list: &proxylist::ProxyList| list.member(&own).is_some();
     if server == HERE {
         // With a damaged list it is alone too.
-        let lists: Vec<_> = proxylist::networks(root).iter().map(|network| proxylist::held(root, network).ok().flatten()).filter(|list| list.as_ref().is_none_or(names_it)).collect();
-        let said = if matches!(lists.as_slice(), [Some(list)] if list.members.len() > 1) { Said::Network } else { Said::Alone };
+        let said = match serverlist::mine(root) {
+            Ok(Some(list)) if list.member(&own).is_some() && list.members.len() > 1 => Said::Network,
+            Ok(_) | Err(_) => Said::Alone,
+        };
         return set(root, app, &own, said).map_err(io);
     }
-    let networks = proxylist::networks(root);
-    let mut lists = Vec::new();
-    for network in &networks {
-        lists.extend(proxylist::held(root, network)?.filter(names_it));
-    }
-    let [list] = lists.as_slice() else {
-        return Err(refused(format!("this server is in {} networks, so it runs its apps by itself: --runs-on here", lists.len())));
+    let Some(list) = serverlist::mine(root)?.filter(|list| list.member(&own).is_some()) else {
+        return Err(refused("this server is in no network, so it runs its apps by itself: --runs-on here".to_string()));
     };
     let Some(member) = list.members.iter().find(|member| member.name == server || member.id == server) else {
         let names: Vec<&str> = list.members.iter().map(|member| member.name.as_str()).collect();

@@ -17,7 +17,6 @@ use crate::{
     folders,
     home::{proxy_failure, Home},
     networks,
-    outcome,
     serverlist::{self, About, Hears, Leavers, ServerList},
 };
 
@@ -126,6 +125,8 @@ struct Place {
     /// By the files here, by the lists, and by its own word.
     networks: Vec<String>,
     says: Says,
+    /// Why it did not say anything, when no connection to it came about.
+    silent: Option<Failure>,
 }
 
 /// What a command does with one server in one network.
@@ -149,6 +150,7 @@ struct Servers<'a> {
 impl Servers<'_> {
     fn place_of(&self, server: &str) -> Result<Place, Failure> {
         let mut networks = still_in(self.home, server)?;
+        let mut silent = None;
         let says = if self.home.record(server).is_err() {
             Says::NotHeard
         } else {
@@ -156,9 +158,11 @@ impl Servers<'_> {
                 Ok(Named::In(network)) => Says::In(network),
                 Ok(Named::NoNetwork) => Says::NoNetwork,
                 Ok(Named::NotReadable) => Says::NotHeard,
-                // The files here say enough to take it out, and it is told later.
-                Err(failure) if failure.code == outcome::SSH_UNREACHABLE => Says::NotHeard,
-                Err(failure) => return Err(failure),
+                // The question changes nothing there. The files here say enough to take it out, and it is told later.
+                Err(failure) => {
+                    silent = Some(failure);
+                    Says::NotHeard
+                }
             }
         };
         if let Says::In(network) = &says {
@@ -166,7 +170,7 @@ impl Servers<'_> {
         }
         networks.sort();
         networks.dedup();
-        Ok(Place { networks, says })
+        Ok(Place { networks, says, silent })
     }
 
     fn move_to(&self, server: &str, network: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -179,6 +183,10 @@ impl Servers<'_> {
             }
         }
         let place = self.place_of(server)?;
+        // It has to take the new list. Out of its old network and not in the new one it would be in none.
+        if let Some(failure) = place.silent {
+            return Err(Failure { message: format!("{}. Nothing was changed", failure.message), ..failure });
+        }
         let again = format!("azproxy network move {server} {network}");
         let olds: Vec<String> = place.networks.iter().filter(|old| *old != network).cloned().collect();
         let left = self.leave(server, &olds, &place.says, &again, out, err)?;

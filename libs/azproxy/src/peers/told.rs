@@ -125,12 +125,11 @@ impl Hub {
         lock(&self.numbered.changes)
     }
 
-    /// How this server tells, for its report. One in two networks shares no apps, so what it writes is no word for the others.
+    /// How this server tells, for its report.
     pub(super) fn tells(&self) -> Tells {
         match self.network_pages() {
             NetworkPages::Own => Tells::Counts,
-            NetworkPages::Shared if self.shares_apps() => Tells::Numbers(self.changes().numbers().says().1),
-            NetworkPages::Shared => Tells::Numbers(0),
+            NetworkPages::Shared => Tells::Numbers(self.changes().numbers().says().1),
         }
     }
 
@@ -175,12 +174,12 @@ impl Hub {
     pub fn sharers(&self, name: &str) -> usize {
         match self.place(name) {
             Place::Here | Place::There(_) => 1,
-            Place::Any | Place::Open | Place::Stuck(_) => 1 + self.partners().iter().filter(|peer| may_have(peer, name)).count(),
+            Place::Any | Place::Open | Place::Stuck(_) => 1 + self.peers().iter().filter(|peer| may_have(peer, name)).count(),
         }
     }
 
     fn hears_who(&self, writes: impl Fn(&Arc<Peer>) -> bool) -> Hears {
-        if self.partners().iter().filter(|peer| writes(peer)).all(|peer| peer.is_up() && !peer.is_doubtful()) { Hears::All } else { Hears::NotAll }
+        if self.peers().iter().filter(|peer| writes(peer)).all(|peer| peer.is_up() && !peer.is_doubtful()) { Hears::All } else { Hears::NotAll }
     }
 
     /// Notes the changes that `find` finds here, and the last number that is known then. Nobody else finds nothing to tell while this one has them in
@@ -216,7 +215,7 @@ impl Hub {
     /// waited for as well: the visitor of this one may have written it.
     pub(super) fn tell_of_changes(&self, pages: Pages<'_>) {
         // For the servers that go by counts: whoever finds nothing to tell must not go on before them while another one has it in his hands.
-        let _one = self.partners().iter().any(|peer| self.way_to(peer) == Way::Counts).then(|| lock(&self.told.telling));
+        let _one = self.peers().iter().any(|peer| self.way_to(peer) == Way::Counts).then(|| lock(&self.told.telling));
         let mut written = Vec::new();
         let (tables, last) = self.noted(|| {
             written = self.untold();
@@ -245,7 +244,7 @@ impl Hub {
 
     /// Asks `peer` something about the changes, and reads the first word of what it says.
     fn reply_of(&self, peer: &Arc<Peer>, question: &str, most: usize) -> Reply {
-        match peer.ask(self.me(), question, most, WORD_TIME) {
+        match peer.ask(question, most, WORD_TIME) {
             Ok((said, body)) => match said.as_str() {
                 "ok" => Reply::Yes(body),
                 _ => Reply::No,
@@ -257,7 +256,7 @@ impl Hub {
     /// Tells the others that number their changes something, all of them at once, and waits until each has said that he has it. One that missed its
     /// last answer is not waited for: its next look at this server says what it missed.
     fn tell_all(&self, word: &str) {
-        let told: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && self.way_to(peer) == Way::Numbers).collect();
+        let told: Vec<Arc<Peer>> = self.peers().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && self.way_to(peer) == Way::Numbers).collect();
         // A fault of this program at one of them counts as no answer.
         let tell = |peer: &Arc<Peer>| match azlin_contain::on_this_thread(|| self.reply_of(peer, word, 1024)).unwrap_or(Reply::Silent) {
             Reply::Yes(_) => {}

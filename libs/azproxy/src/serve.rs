@@ -42,7 +42,6 @@ use crate::{
     limits::Limits,
     line::{self, Line},
     memory::{pinned_modified, MemoryPool, PinnedList},
-    proxylist::ListPuller,
     pull::Puller,
     runner::Runner,
     server::{Mode, Server, Shared, Stop, Watch},
@@ -505,22 +504,32 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                 });
             })
         });
-        // The signed proxy lists of the networks of this server: one thread asks the peers of each list for a newer one.
+        // What the other servers of the network have and this one has not: one thread asks all of them, first for a newer list of the servers.
         scope.spawn({
             let (flag, tx, uploads, hub) = (Arc::clone(&control_stop), tx.clone(), Arc::clone(started.fleet.sites.uploads()), started.fleet.sites.hub().cloned());
-            move || crate::fault::again("the lists of the networks", &|| flag.load(Ordering::SeqCst), &mut || {
-                let transport = crate::proxylist::peer_transport();
-                let puller = ListPuller { store, limits, transport: &transport };
+            move || crate::fault::again("what the others of the network have", &|| flag.load(Ordering::SeqCst), &mut || {
                 let mut say = |line: &str| {
                     // drop: nobody reads the log only when the program ends
                     let _ = tx.send(format!("list: {line}"));
                 };
-                if let Some(hub) = &hub {
-                    let look = puller.first_look(clock());
-                    look.lines.iter().for_each(|line| say(line));
-                    hub.open_door(look.asked, look.answered);
+                let mut round = 0u64;
+                while !flag.load(Ordering::SeqCst) {
+                    let mut spoke: Vec<String> = Vec::new();
+                    if let Some(hub) = &hub {
+                        hub.begin();
+                        hub.take_from_others(limits, &mut |host| spoke.push(host.to_string())).iter().for_each(|line| say(line));
+                    }
+                    uploads.heard(&spoke).iter().for_each(|line| say(line));
+                    round = round.wrapping_add(1);
+                    // A server that gets into a network meanwhile asks the others at once.
+                    let is_new = || hub.as_ref().and_then(|hub| hub.joined()).is_some_and(|joined| joined.door().is_none());
+                    for _ in 0..limits.wait_spread(0, crate::limits::seed_of(&crate::serverlist::dir(store.root()), round)).saturating_mul(10) {
+                        if flag.load(Ordering::SeqCst) || is_new() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
                 }
-                puller.run_and_tell(clock, &flag, &mut |sites, log| uploads.heard(sites).into_iter().for_each(|line| log(&line)), &mut say);
             })
         });
         // The pages of the apps: made again when their time is up, one thread for the proxy.
