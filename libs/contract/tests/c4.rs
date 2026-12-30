@@ -1461,11 +1461,21 @@ const NOT_SIGNED: &[(&str, &str)] = &[
         "azlin-link-own-v1",
         "seal: the keys of a link, for whoever manages it",
     ),
-    ("azlin-teamlog-sealed-v1", "seal: a field of a team log"),
+    (
+        "azlin-team-names-seal-v1",
+        "seal: the names in an entry of a team log",
+    ),
+    (
+        "azlin-team-names-v1",
+        "hash: these sealed names, for the entry that names them",
+    ),
     ("azlin-workspace-copy-v1", "seal: the copy of a workspace"),
     // The first line or the first bytes of a file.
     ("azlin-account-dump-v3", "file: an account, written out"),
-    ("azlin-account-dump-hash-v1", "hash: all rows of an account, written out"),
+    (
+        "azlin-account-dump-hash-v1",
+        "hash: all rows of an account, written out",
+    ),
     (
         "azlin-approvers-v1",
         "file: the phones that may approve; signed as azlin-approvers-sig-v1",
