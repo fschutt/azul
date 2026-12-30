@@ -308,6 +308,8 @@ if [ "$(systemctl is-active {service} 2>/dev/null || true)" != active ]; then
   $SUDO journalctl -u {service} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true
 fi
 echo "VERSION=$("$BIN" version | head -n 1)"
+# a watch that runs already knows neither the runner nor the group that may ask it: it starts again
+if [ "$CHANGED" = 1 ]; then $SUDO systemctl try-restart {watch_service} 2>/dev/null || true; fi
 if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
 "#,
         stage = sh_quote(stage),
@@ -316,6 +318,7 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
         privilege = privilege_line(&user),
         guard = link_guard("\"$RHOME\""),
         proxy_user = instance.user(),
+        watch_service = instance.watch_service(),
     )
 }
 
