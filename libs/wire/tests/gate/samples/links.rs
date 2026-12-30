@@ -239,7 +239,7 @@ fn listing(rows: &mut Rows) {
             request: Setting::Unset,
             comments: Setting::Is(log()),
             changed: revision(4),
-            own: own(),
+            own: Setting::Is(own()),
         },
     );
 }

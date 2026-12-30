@@ -26,6 +26,7 @@ use azlin_proto::units::{ByteSize, OperatorClock, UnixSecs};
 use serde::{Deserialize, Serialize};
 
 use super::same_content;
+use super::sign_up::sign_up_words;
 use crate::ctl::mapedit::RuleChoice;
 
 /// The share of a disk that takes as much as its size says.
@@ -218,6 +219,8 @@ pub enum MapField {
     VoteCount,
     /// How many servers have to say that they hold their part before an app calls a file stored.
     Receipts,
+    /// How somebody gets an account: `paid`, `invited`, or what a free account has.
+    SignUp,
     /// Pieces with data and spare ones, `4 + 2`.
     Pieces,
     /// Whether every datacenter takes the same share, whatever its size (`yes`, `no`).
@@ -466,6 +469,7 @@ impl<'m> Diff<'m> {
             groups,
             key_numbers,
             payments,
+            sign_up,
             seeds,
         } = new;
         if old.operator != *operator {
@@ -497,6 +501,11 @@ impl<'m> Diff<'m> {
                 MapField::Receipts,
                 shown(old.receipts_needed),
                 shown(receipts_needed),
+            ),
+            (
+                MapField::SignUp,
+                Some(sign_up_words(old.sign_up)),
+                Some(sign_up_words(*sign_up)),
             ),
         ]);
         self.name_of_a_key(
@@ -1015,6 +1024,7 @@ impl fmt::Display for MapField {
             MapField::GroupBits => "number of placement groups, as a power of two,",
             MapField::VoteCount => "number of votes",
             MapField::Receipts => "servers that confirm a file",
+            MapField::SignUp => "way to an account",
             MapField::Pieces => "pieces with data and spare ones",
             MapField::EveryDc => "even share for each datacenter",
             MapField::EveryServer => "even share for each server of a datacenter",

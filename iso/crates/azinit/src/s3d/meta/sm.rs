@@ -36,6 +36,7 @@ use super::db::{MetaDb, MetaError};
 use super::registry::checks::Checker;
 use super::registry::SqlRegistry;
 use crate::s3d::keyholder::Pins;
+use crate::s3d::map::MapState;
 use crate::s3d::memory::cache::ObjectCache;
 use crate::s3d::raft::stops::{Halt, Stops};
 use crate::s3d::raft::{room, Room, TypeConfig, META_FREE_MIN};
@@ -545,6 +546,12 @@ impl StateMachine {
     /// Writes the numbers of the group's keys into `pins` before the entry that raised them counts.
     pub fn with_pins(mut self, pins: Arc<Pins>) -> StateMachine {
         self.pins = Some(pins);
+        self
+    }
+
+    /// Believes the registry only while it follows the root key of this server's own signed map.
+    pub fn with_maps(self, maps: Arc<MapState>) -> StateMachine {
+        self.checker.compare_with(maps);
         self
     }
 

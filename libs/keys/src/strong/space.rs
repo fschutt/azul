@@ -31,10 +31,11 @@ use crate::ids::{Epoch, KeyId, SpaceId};
 use crate::member::KeyError;
 use crate::seam::Entropy;
 
-/// The longest envelope with one wrapped key that azlin/1 carries, in bytes.
+/// The longest envelope with one wrapped key that azlin/1 carries, in bytes. A key of a space makes about
+/// 6.6 KB, the public key of a file request ([`request`](super::request)) about 8.3 KB.
 ///
 /// Caller: the test that `azlin-wire` has the same number.
-pub const ENVELOPE_MOST: usize = 8 * 1024;
+pub const ENVELOPE_MOST: usize = 10 * 1024;
 
 /// A key of a space as the list of the space names it.
 ///
