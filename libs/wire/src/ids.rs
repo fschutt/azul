@@ -11,7 +11,7 @@ pub use azlin_cluster_map::{
 use azlin_content::{PackId, PackName};
 use azlin_links::{PublicLinkId, Slug, ID_BITS, SLUG_MAX_LEN, SLUG_MIN_LEN};
 use azlin_regbase::{
-    AccountId, DeviceId, FamilyId, LeaderTime, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, NotRead,
+    AccountId, DeviceId, LeaderTime, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, NotRead,
     RegionId, SignatureSet, SignerId, SpaceId, UserGroupId, Written,
 };
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, PolicyEpoch, RestoreEpoch};
@@ -57,7 +57,6 @@ foreign_id! {
     MemberId = 16,
     DeviceId = 16,
     UserGroupId = 16,
-    FamilyId = 16,
     KeyId = 32,
     SignerId = 48,
     Hash48 = 48,
