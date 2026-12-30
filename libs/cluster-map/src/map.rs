@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::keys::PublicKeys;
 use crate::names::{BoxId, ClusterName, LinkId, MapHash, RootId};
+use crate::time_servers::TimeServers;
 use crate::{DATA_SHARDS, PARITY_SHARDS, PG_BITS, SHARDS};
 
 pub type DcId = u32;
@@ -108,6 +109,8 @@ pub struct ClusterMap {
     pub payments: Vec<PaymentsKey>,
     /// How somebody gets an account.
     pub sign_up: SignUp,
+    /// Whom the servers ask for the time.
+    pub time_servers: TimeServers,
     /// The servers that an app is told first, before it holds the map.
     pub seeds: Vec<ServerId>,
 }
@@ -932,6 +935,7 @@ impl ClusterMap {
             key_numbers: vec![GroupNumbers::none_yet(0)],
             payments: Vec::new(),
             sign_up: SignUp::Invited,
+            time_servers: TimeServers::OfTheProgram,
             seeds: Vec::new(),
         }
     }
@@ -1010,6 +1014,9 @@ impl ClusterMap {
         self.receipts_ok()?;
         self.keys_ok()?;
         self.sign_up.check()?;
+        self.time_servers
+            .check()
+            .map_err(|why| MapError::Invalid(why.to_string()))?;
         self.key_numbers_ok()
     }
 

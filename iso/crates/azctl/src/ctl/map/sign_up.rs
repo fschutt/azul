@@ -89,8 +89,8 @@ pub fn set_sign_up(map: &mut ClusterMap, sign_up: SignUp) -> anyhow::Result<()> 
 
 /// As the list of the changes shows it. The size stands there to the byte as well: between two sizes that both read `5.0 GB` is a change
 /// that the operator has to see.
-pub fn sign_up_words(sign_up: SignUp) -> String {
-    match sign_up {
+pub fn sign_up_words(sign_up: &SignUp) -> String {
+    match *sign_up {
         SignUp::Paid => "paid".to_string(),
         SignUp::Invited => "invited".to_string(),
         SignUp::Free(FreeAccount { kind, bytes, seats }) => format!(

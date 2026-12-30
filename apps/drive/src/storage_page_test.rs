@@ -45,11 +45,49 @@ fn shown() -> Shown {
     }
 }
 
+/// "New account", a name, and "Continue": what the worker gets.
+fn sign_up(page: &mut StoragePage) -> (AccountKind, String) {
+    assert!(press(page, StorageEvent::NewAccount).is_none(), "her name is asked for first");
+    assert!(press(page, StorageEvent::Name(String::from(" Anna "))).is_none());
+    let Some(StorageWork::SignUp { kind, name: Some(name) }) = press(page, StorageEvent::Named) else {
+        panic!("the account is begun");
+    };
+    (kind, name.to_string())
+}
+
+/// The people whom she lets in later read her name in the list of the account. It cannot be changed, so it is asked for before the keys are drawn.
+#[test]
+fn a_new_account_has_the_name_that_was_typed() {
+    let mut page = connected(&storage('5'), Found::Nothing);
+    assert!(press(&mut page, StorageEvent::NewAccount).is_none());
+    for (text, says) in [("  ", "azdrive-storage-name-empty"), ("a\u{202e}b", "azdrive-storage-name-hidden")] {
+        press(&mut page, StorageEvent::Name(String::from(text)));
+        assert!(press(&mut page, StorageEvent::Named).is_none(), "{text:?}");
+        assert_eq!(page.error, Text::key(says));
+    }
+    press(&mut page, StorageEvent::Back);
+    assert!(matches!(page.then, Then::Ask));
+    assert_eq!(sign_up(&mut page), (AccountKind::Personal, String::from("Anna")));
+}
+
+/// Its first entry can be with the servers already, so another name would not count.
+#[test]
+fn an_account_that_was_begun_here_is_not_asked_for_a_name_again() {
+    let mut page = connected(&storage('5'), Found::Begun);
+    assert!(matches!(press(&mut page, StorageEvent::NewAccount), Some(StorageWork::SignUp { name: None, .. })));
+    // Back from the paper the account has begun too.
+    let mut page = connected(&storage('5'), Found::Nothing);
+    sign_up(&mut page);
+    page.done(StorageDone::Paper(Zeroizing::new(String::from("azlin-paper:1"))));
+    press(&mut page, StorageEvent::Back);
+    assert!(matches!(press(&mut page, StorageEvent::NewAccount), Some(StorageWork::SignUp { name: None, .. })));
+}
+
 /// Without the paper nobody brings the account back. So it is in the hands of the person before the servers hear of the account.
 #[test]
 fn an_account_is_opened_only_after_the_paper_was_kept() {
     let mut page = connected(&storage('5'), Found::Nothing);
-    assert!(matches!(press(&mut page, StorageEvent::NewAccount), Some(StorageWork::SignUp)));
+    sign_up(&mut page);
     assert!(page.busy);
     page.done(StorageDone::Paper(Zeroizing::new(String::from("azlin-paper:1"))));
     assert!(press(&mut page, StorageEvent::Open).is_none(), "the paper is only on the screen");
@@ -76,7 +114,10 @@ fn a_failed_opening_can_be_tried_again_with_the_same_paper() {
 /// storage gives to everybody.
 #[test]
 fn the_secret_of_an_invitation_goes_with_the_account() {
-    let mut page = connected(&format!("{}&invite={}", storage('5'), "c4".repeat(32)), Found::Nothing);
+    let mut page = connected(&format!("{}&invite={}&kind=team", storage('5'), "c4".repeat(32)), Found::Nothing);
+    // Her company begins with the rules of a company.
+    assert_eq!(sign_up(&mut page).0, AccountKind::Team);
+    page.busy = false;
     page.then = Then::Paper {
         text: Zeroizing::new(String::from("azlin-paper:1")),
         kept: true,
