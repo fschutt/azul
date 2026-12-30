@@ -302,13 +302,6 @@ fn only_the_word_is_taken_off_the_address() {
 }
 
 #[test]
-fn the_host_of_an_authority_is_what_stands_before_its_port() {
-    assert_eq!(super::host_of("127.0.0.1:8765"), "127.0.0.1");
-    assert_eq!(super::host_of("localhost"), "localhost");
-    assert_eq!(super::host_of("[::1]:8765"), "::1");
-}
-
-#[test]
 fn the_redirect_never_leaves_this_server() {
     let guard = guarded();
     let word = link(&guard, 7).split_off("/?".len());

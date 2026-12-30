@@ -26,6 +26,7 @@
 
 use std::{sync::Arc, time::Instant};
 
+use azul_core::local_host::names_this_computer;
 use azul_layout::e2e::links::{Links, Secret, Trade, LINK_PARAMETER};
 
 use super::caller::Caller;
@@ -148,7 +149,7 @@ impl Guard {
     pub fn judge(&self, method: &str, target: &str, request: &str, caller: &dyn Fn() -> Caller, now: Instant) -> Access {
         let target = self.inside(target);
         if let Some(host) = header(request, "host") {
-            if !is_local_host(host_of(host)) {
+            if !names_this_computer(host) {
                 return Access::Refuse(REFUSED_HOST);
             }
         }
@@ -226,24 +227,6 @@ fn without_word(target: &str) -> String {
     } else {
         format!("{path}?{}", kept.join("&"))
     }
-}
-
-/// The host of an authority (`host`, `host:port`, `[::1]:port`), without its port.
-fn host_of(authority: &str) -> &str {
-    if let Some(rest) = authority.strip_prefix('[') {
-        return rest.split_once(']').map_or(authority, |(host, _)| host);
-    }
-    match authority.rsplit_once(':') {
-        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
-        _ => authority,
-    }
-}
-
-/// Whether a host names this computer: `localhost`, a name under it, or an IP address (a name
-/// on the internet is the only way a rebound address reaches the server).
-fn is_local_host(host: &str) -> bool {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    host == "localhost" || host.ends_with(".localhost") || host.parse::<std::net::IpAddr>().is_ok()
 }
 
 /// The authority of an `Origin` of a web page (`http://host:port`), without the scheme.
