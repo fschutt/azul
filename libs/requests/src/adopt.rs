@@ -72,8 +72,8 @@ pub enum WhyByHand {
 
 /// What a device does with a piece that the servers list.
 ///
-/// `before` counts what this request had received before this piece, by the device's own count: the pieces
-/// that the signed records name, and the ones that stand before this one in the list.
+/// `before` is the device's own count: the pieces that stand before this one in the list and, when everybody
+/// may send, also the ones that the signed records say were seen to.
 #[must_use]
 pub fn adopt(
     request: Option<&RequestRow>,
