@@ -58,11 +58,13 @@ pub const ONE_DEVICE_ALONE: Span = Span::days(30);
 /// For how long a way back in signs no order but `stop` after somebody who stands higher has stopped what it began.
 ///
 /// Example: somebody has a copy of Anna's paper. Bob, the second owner, stops his laptop, and without this time the thief
-/// would bring in the next one a second later. A new set of ways that Anna's laptop signs alone waits as long, so one stop
-/// covers her until the old paper is worth no more.
+/// would bring in the next one a second later. In these days Anna makes new ways back in, and Bob signs them along. They
+/// count at once, and the old paper is worth no more. A set that only her laptop signs would wait for 30 days, and whoever
+/// has the old paper could stop it.
 ///
 /// The way does not end for good: its key may open files that only Anna has. And it goes on saying no, for example to
-/// the removal of its owner.
+/// the removal of its owner. That is why it keeps its `stop`: when Bob is wrong, or his laptop is hacked, and somebody has
+/// Anna's phone too, her good paper still ends the new set of the thief.
 ///
 /// Implements planning/architecture.md section 7.5.
 ///

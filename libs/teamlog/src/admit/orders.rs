@@ -612,6 +612,46 @@ pub(super) fn stop(c: &Ctx<'_>, entry: &Place) -> Result<Vec<MemberId>, Refusal>
     }
 }
 
+/// Whether a stop bars the ways back in that signed the order which it ends: it comes from somebody who stands higher
+/// than they do, with everybody whom that takes.
+///
+/// Example: a thief has a copy of Anna's paper, takes her devices out and orders them to erase their files. One admin alone
+/// ends the erasing, and so does Anna. When Bob and Carl, both owners, sign the stop together, the paper is barred too.
+pub(super) fn bars(c: &Ctx<'_>) -> Bars {
+    let Op::Stop { entry } = c.op else {
+        return Bars::NoWay;
+    };
+    let Some(waiting) = c.state.waiting.get(&entry.seq) else {
+        return Bars::NoWay;
+    };
+    let about = whom_it_is_about(c.state, &waiting.order);
+    let Some(subject) = about.and_then(|id| c.state.member(&id)) else {
+        return Bars::NoWay;
+    };
+    let stands_higher = match (standing_of(&c.actor(), &subject.id), c.signer_member()) {
+        (Some(Standing::Above), Some(signer)) => {
+            has_the_role_above(signer, subject)
+                && stands_above(c, signer, subject).is_ok()
+                && quorum(c, QuorumClass::QuorumEnrollment).is_ok()
+        }
+        (Some(Standing::Above), None) | (None, _) => false,
+        (
+            Some(
+                mine @ (Standing::NobodySeen
+                | Standing::OneDevice
+                | Standing::TwoContacts
+                | Standing::PaperCode),
+            ),
+            _,
+        ) => who_wins(mine, waiting.standing()) == Wins::First,
+    };
+    if stands_higher {
+        Bars::TheWays
+    } else {
+        Bars::NoWay
+    }
+}
+
 /// Whether this person signed himself: with a device, or with the code on his paper.
 fn signs_for_himself(c: &Ctx<'_>, person: Option<&MemberId>) -> bool {
     match &c.who {
