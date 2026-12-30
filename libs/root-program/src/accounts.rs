@@ -6,15 +6,20 @@
 //! LetIn { key: ssh-..., like: SHA256:... }   the key signs in wherever `like` does
 //! End { account: clara }                     whatever runs for `clara` ends, and does not start again with the server
 //! KeyOpens { key: SHA256:..., opens: only-orders }   the key starts this program and nothing else, not even a shell
-//! TakeKeys { keys: [...], keep: SHA256:... } the keys go out of all key files, and the connections that they opened end
+//! TakeKeys { keys: [...], keep: SHA256:..., ends: their-accounts }  the keys go out of all key files, and every session of their accounts ends
 //! BringBack { account: clara }               what `End` stopped starts again
 //! ```
 //!
 //! Which keys belong to a person who leaves is decided in the app. When everything of the person's own account ends too, the app sends `End` first: a
 //! program that runs can write the key back.
 //!
+//! Whose session of a shared account it is, nobody asks: the name of a key, of a certificate or of a line in the journal does not prove it. So when somebody
+//! leaves who could sign in as `deploy`, everybody is signed out there and signs in again. The one session that stays is the one of the order, known by
+//! its process.
+//!
 //! What this cannot do: put somebody out who was root here and prepared for it. A program of root that writes a key back, another SSH server, or another
-//! account of that person stays. A key that comes back is in the list of the next `Look`.
+//! account of that person stays. A key that comes back is in the list of the next `Look`. And a file that a shell reads when somebody signs in, for example
+//! `~/.profile`, is not looked at.
 
 use std::collections::BTreeSet;
 
@@ -39,9 +44,12 @@ pub enum Order {
     /// With [`Opens::OnlyOrders`] whoever steals the key gets no shell, and an order needs the signature of an owner or an admin besides. The change goes
     /// back by itself without a yes over a new connection, as a lock down does.
     KeyOpens { key: KeyPrint, opens: Opens },
-    /// Takes these keys out of the key files of all accounts, and ends the connections that they opened. `keep` is the key of the app itself. The order is
-    /// refused when that one would no longer let the app in.
-    TakeKeys { keys: BTreeSet<KeyPrint>, keep: KeyPrint },
+    /// Takes these keys out of the key files of all accounts, and then ends the sessions that `ends` says, with all programs in them. `keep` is the key of
+    /// the app itself. The order is refused when that one would no longer let the app in.
+    ///
+    /// Which keys went out of which account is written down before the first file changes. A session that does not end is in [`Accounts::old`] of the next
+    /// looks, also when the answer to this order was lost.
+    TakeKeys { keys: BTreeSet<KeyPrint>, keep: KeyPrint, ends: SessionsOf },
     /// Ends all programs and services of an account. The account, its files and its keys stay. Refused for root and for the account that the app signs in
     /// with.
     End { account: Login },
@@ -90,6 +98,17 @@ impl Order {
             Order::BringBack { .. } => Role::Admin,
         }
     }
+}
+
+/// Which sessions end when keys go out of the key files. The one of the order never ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SessionsOf {
+    /// The ones that these keys opened. For a computer that has a new key and gives up its old one: nobody leaves.
+    TheseKeys,
+    /// Every session of every account that one of the keys could sign in to, and of the accounts in `also`. For somebody who leaves. `also` is for one who
+    /// could come in without a key, for example with the password of `deploy`. The server passes over a name that it does not have.
+    TheirAccounts { also: BTreeSet<Login> },
 }
 
 /// The name of an account, for example `deploy` or `CORP\clara`. It becomes a part of the path of a crontab, so it has no `/` and no control character.
@@ -255,6 +274,8 @@ pub struct Accounts {
     pub other_ways: Seen<BTreeSet<OtherWay>>,
     /// The open connections, without the one of this order.
     pub connections: Seen<Vec<Connection>>,
+    /// The sessions that should have ended, because [`Order::TakeKeys`] took a key out of their account after they began.
+    pub old: Seen<Vec<OldSession>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +285,8 @@ pub struct Account {
     pub keys: Vec<Key>,
     /// How many more lines its key files have. An answer has room for a certain number only.
     pub more_keys: usize,
+    /// The keys that [`Order::TakeKeys`] took out of its files since this program is here. Whoever had one could leave something in the account.
+    pub taken: BTreeSet<KeyPrint>,
     /// Its key files that could not be read. One of them can hold more keys.
     pub unread: Vec<Shown>,
 }
@@ -272,7 +295,9 @@ pub struct Account {
 #[serde(rename_all = "kebab-case")]
 pub enum Whose {
     /// Root, or the account that the app signs in with. [`Order::End`] does not take it.
-    Ours,
+    ///
+    /// `runs` has only what whoever is signed in as it can set up for later: its crontab, its jobs, and the services that it starts itself.
+    Ours { runs: Seen<BTreeSet<Runs>> },
     /// Not known: a part of it could not be read, so it can be the account of a service.
     Other { runs: Seen<BTreeSet<Runs>> },
 }
@@ -337,8 +362,20 @@ pub enum By {
     Key(KeyPrint),
     /// With a password, for example.
     NoKey,
-    /// The journal has no line about it.
+    /// The journal has no line about it, or it was a certificate: its number and its name say nothing about a line of a key file.
     NotKnown,
+}
+
+/// A session that began before a key went out of its account, and that is still there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OldSession {
+    pub login: Login,
+    /// The name that systemd gave it, for example `session-12.scope`, or else the number of its process.
+    pub name: Shown,
+    /// What runs in it, for example `sshd-session` and `bash`, or only `node` when the connection is gone and a program went on.
+    pub programs: BTreeSet<Shown>,
+    /// The keys that went out.
+    pub keys: BTreeSet<KeyPrint>,
 }
 
 /// What came of [`Order::TakeKeys`].
@@ -346,8 +383,10 @@ pub enum By {
 pub struct TookKeys {
     /// Where one of the keys can still be. Empty: they are in no key file any more.
     pub still: Vec<Still>,
-    /// The connections of these keys that did not end, and the ones of which nobody knows how they were signed in. Not known: nobody can say which key
-    /// opened which connection, and none was ended.
+    /// The connections of these keys that did not end, and the ones of other accounts of which nobody knows how they were signed in. Not known: nobody can
+    /// say which key opened which connection. With [`SessionsOf::TheseKeys`] none was ended then.
+    ///
+    /// What is left of the sessions of [`SessionsOf::TheirAccounts`] is in [`Accounts::old`].
     pub open: Seen<Vec<Connection>>,
 }
 
@@ -400,7 +439,8 @@ pub enum No {
     NotWritten,
     /// What runs for the account could not be read.
     Runs,
-    /// What is stopped could not be written down first, so nobody could bring it back.
+    /// What is stopped could not be written down first, so nobody could bring it back. Or which key goes out of which account could not, so nobody would
+    /// hear of a session that stays.
     NotRecorded,
     /// Nothing of this account was stopped here.
     NothingStopped,

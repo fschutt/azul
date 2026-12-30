@@ -35,8 +35,10 @@ const EXACT: u64 = 1000;
 /// A connection, and the processes that sshd has for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Open {
-    process: Process,
+    pub(super) process: Process,
     below: Vec<Process>,
+    /// The number of the account that is signed in.
+    pub(super) user: u32,
     login: Shown,
     pub(super) by: By,
 }
@@ -47,7 +49,7 @@ impl Open {
     }
 }
 
-fn is_sshd(process: &Process) -> bool {
+pub(super) fn is_sshd(process: &Process) -> bool {
     process.name.starts_with("sshd") && process.state == State::Runs
 }
 
@@ -75,13 +77,19 @@ struct Line {
 }
 
 /// `Accepted publickey for deploy from 192.0.2.7 port 50412 ssh2: ED25519 SHA256:...`
+///
+/// With a certificate its name stands at the end, and whoever has it signed can write there what he wants, also ` ssh2: ED25519 SHA256:...`. So only the
+/// first two words behind the first ` ssh2: ` count, and a certificate is no key of a key file.
 fn accepted(message: &str) -> Option<By> {
     let how = message.strip_prefix("Accepted ")?.split(' ').next()?;
     if how != "publickey" {
         return Some(By::NoKey);
     }
-    let print = message.rsplit_once(" ssh2: ").and_then(|(_, key)| key.split(' ').nth(1));
-    Some(print.and_then(|print| KeyPrint::try_from(print.to_string()).ok()).map_or(By::NotKnown, By::Key))
+    let mut key = message.split_once(" ssh2: ").map(|(_, key)| key.split(' ')).into_iter().flatten();
+    Some(match (key.next(), key.next()) {
+        (Some(kind), Some(print)) if !kind.ends_with("-CERT") => KeyPrint::try_from(print.to_string()).map_or(By::NotKnown, By::Key),
+        (Some(_) | None, _) => By::NotKnown,
+    })
 }
 
 /// The lines that sshd wrote about these processes since the machine was started. One that cannot be read says nothing.
@@ -99,21 +107,19 @@ fn journal(system: &dyn System, processes: &[u32]) -> Read<Vec<(u32, Moment, By)
     Read::Known(text.lines().filter_map(read).collect())
 }
 
-/// How each of these was signed in. The number of a process can have belonged to another one before, so only lines from after its beginning count.
-fn signed_in(process: &Process, lines: &[(u32, Moment, By)]) -> By {
-    let Read::Known(Moment(began)) = of_ticks(process.began) else { return By::NotKnown };
+/// What sshd wrote about this process. `None`: there is no line. The number of a process can have belonged to another one before, so only lines from after
+/// its beginning count.
+fn signed_in(process: &Process, lines: &[(u32, Moment, By)]) -> Option<By> {
+    let Read::Known(Moment(began)) = of_ticks(process.began) else { return None };
     let own = lines.iter().filter(|(number, Moment(at), _)| *number == process.number && at.saturating_add(EXACT) >= began);
-    own.max_by_key(|(_, at, _)| *at).map_or(By::NotKnown, |(_, _, by)| by.clone())
+    own.max_by_key(|(_, at, _)| *at).map(|(_, _, by)| by.clone())
 }
 
-/// All open connections but the one of this order.
-///
-/// Not known when the journal has no line about the connection of this order: then lines are missing, and nobody knows which.
-pub(super) fn open(server: Server<'_>, people: &[Person], own: CameBy) -> Read<Vec<Open>> {
-    let Read::Known(processes) = all(server.proc) else { return Read::NotKnown(Why::NoAnswer) };
+/// The connections among these processes, but the one with the process `own`. How they were signed in is not asked here.
+pub(super) fn listed(server: Server<'_>, processes: &[Process], people: &[Person], own: u32) -> Read<Vec<Open>> {
     let mut found = Vec::new();
     let before_sign_in = people.iter().find(|person| person.login.as_str() == BEFORE_SIGN_IN).map(|person| person.account.user);
-    for process in processes.iter().filter(|process| is_sshd(process) && process.user == 0 && process.number != own.process) {
+    for process in processes.iter().filter(|process| is_sshd(process) && process.user == 0 && process.number != own) {
         match title(server, process) {
             Read::Known(title) if is_connection(&title) => {}
             Read::Known(_) => continue,
@@ -128,19 +134,31 @@ pub(super) fn open(server: Server<'_>, people: &[Person], own: CameBy) -> Read<V
         let user = below.iter().map(|other| other.user).find(|user| *user != 0).unwrap_or(0);
         let name = people.iter().find(|person| person.account.user == user).map(|person| person.login.as_str().to_string());
         let login = name.unwrap_or_else(|| user.to_string());
-        found.push(Open { process: process.clone(), below, login: login.into(), by: By::NotKnown });
+        found.push(Open { process: process.clone(), below, user, login: login.into(), by: By::NotKnown });
         if found.len() > MOST {
             return Read::NotKnown(Why::TooLong { most: MOST as u64 });
         }
     }
+    Read::Known(found)
+}
+
+/// All open connections but the one of this order.
+///
+/// Not known when the journal has no line about the connection of this order: then lines are missing, and nobody knows which.
+pub(super) fn open(server: Server<'_>, people: &[Person], own: CameBy) -> Read<Vec<Open>> {
+    let Read::Known(processes) = all(server.proc) else { return Read::NotKnown(Why::NoAnswer) };
+    let mut found = match listed(server, &processes, people, own.process) {
+        Read::Known(found) => found,
+        other => return other,
+    };
     let Some(ours) = processes.iter().find(|process| process.number == own.process) else { return Read::NotKnown(Why::NoAnswer) };
     let numbers: Vec<u32> = found.iter().map(|open| open.process.number).chain([ours.number]).collect();
     journal(server.system, &numbers).and_then(|lines| {
-        if signed_in(ours, &lines) == By::NotKnown {
+        if signed_in(ours, &lines).is_none() {
             return Read::NotKnown(Why::NoAnswer);
         }
         for open in &mut found {
-            open.by = signed_in(&open.process, &lines);
+            open.by = signed_in(&open.process, &lines).unwrap_or(By::NotKnown);
         }
         Read::Known(found)
     })
@@ -152,9 +170,8 @@ pub(super) fn own(server: Server<'_>, own: CameBy) -> By {
     let Some(ours) = processes.iter().find(|process| process.number == own.process) else { return By::NotKnown };
     for _ in 0..3 {
         if let Read::Known(lines) = journal(server.system, &[ours.number]) {
-            match signed_in(ours, &lines) {
-                By::NotKnown => {}
-                by @ (By::Key(_) | By::NoKey) => return by,
+            if let Some(by) = signed_in(ours, &lines) {
+                return by;
             }
         }
         server.system.wait(Duration::from_secs(1));

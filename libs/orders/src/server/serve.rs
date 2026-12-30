@@ -97,6 +97,11 @@ impl<'a, W: Work> Desk<'a, W> {
         self.machine.way_in()
     }
 
+    /// Which start of the machine it is.
+    pub fn boot(&self) -> Read<Boot> {
+        self.machine.boot()
+    }
+
     /// The SSH connection over which the order came.
     pub fn came_by(&self) -> Read<CameBy> {
         self.machine.came_by()

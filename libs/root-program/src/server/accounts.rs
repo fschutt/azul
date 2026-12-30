@@ -1,28 +1,32 @@
 //! Carries out the orders about the accounts of the server.
 //!
-//! The rights of the account are used for its files ([`keys`]), and the kernel is asked about its processes ([`connections`], [`runs`]). What an order says
-//! at its end comes from a look after the change, and never from what a program said while it was made.
+//! The rights of the account are used for its files ([`keys`]), and the kernel is asked about its processes ([`connections`], [`sessions`], [`runs`]). What
+//! an order says at its end comes from a look after the change, and never from what a program said while it was made.
 
 #[cfg(test)]
 mod bed;
 mod connections;
 mod keys;
 mod runs;
+mod sessions;
 mod stopped;
+mod taken;
 
 use std::{collections::BTreeSet, path::Path, time::Duration};
 
 use azlin_known::Read;
 use azlin_orders::{
     send::{Command, Login as SignsInAs},
-    server::{Account as Numbers, CameBy, Carried, Content, Desk, NotChanged, Place, Right},
+    server::{Account as Numbers, Boot, CameBy, Carried, Content, Desk, NotChanged, Place, Right},
 };
 use serde::Serialize;
 
 use self::{
     keys::{KeyFile, Opening, Text, With, Without},
     runs::All,
+    sessions::Own,
     stopped::List,
+    taken::Taken,
 };
 use super::{
     sshd,
@@ -30,7 +34,7 @@ use super::{
     undo_no, Root, LIMIT,
 };
 use crate::{
-    accounts::{Account, Accounts, Done, KeyLine, KeyPrint, Login, No, Opens, Order, OtherWay, Runs, Still, StillWhy, TookKeys, Whose},
+    accounts::{Account, Accounts, By, Done, KeyLine, KeyPrint, Login, No, Opens, Order, OtherWay, Runs, SessionsOf, Still, StillWhy, TookKeys, Whose},
     Seen, SshdNo,
 };
 
@@ -122,7 +126,7 @@ fn connections(open: Read<Vec<connections::Open>>) -> Seen<Vec<crate::accounts::
     }
 }
 
-fn look(server: Server<'_>, came_by: Read<CameBy>) -> Result<Accounts, No> {
+fn look(server: Server<'_>, came_by: Read<CameBy>, taken: Result<Taken<'_>, No>) -> Result<Accounts, No> {
     let people = people(server.system)?;
     let own = own(came_by)?;
     let settings = keys::settings(server, &people)?;
@@ -130,7 +134,9 @@ fn look(server: Server<'_>, came_by: Read<CameBy>) -> Result<Accounts, No> {
     let mut accounts = Vec::new();
     let mut room = ACCOUNTS_MOST;
     for (of, person) in people.iter().enumerate() {
-        let mut account = Account { login: person.login.clone(), whose: Whose::Ours, keys: Vec::new(), more_keys: 0, unread: Vec::new() };
+        // when the list cannot be read, `old` below says it
+        let taken = taken.as_ref().map(|taken| taken.keys_of(person)).unwrap_or_default();
+        let mut account = Account { login: person.login.clone(), whose: Whose::Ours { runs: Seen::NotKnown }, keys: Vec::new(), more_keys: 0, taken, unread: Vec::new() };
         for file in settings.files.iter().filter(|file| file.of == of) {
             match keys::read(server.place, person, &file.path) {
                 Read::Known(text) => {
@@ -143,20 +149,23 @@ fn look(server: Server<'_>, came_by: Read<CameBy>) -> Result<Accounts, No> {
                 Read::NotKnown(_) => account.unread.push((&*file.path.to_string_lossy()).into()),
             }
         }
-        if account.keys.is_empty() && account.unread.is_empty() {
+        if account.keys.is_empty() && account.unread.is_empty() && account.taken.is_empty() {
             continue;
         }
-        if !person.is_ours(own) {
-            account.whose = Whose::Other { runs: all.as_ref().map_or(Seen::NotKnown, |all| seen(all.of(server, person))) };
-        }
+        account.whose = match (&all, person.is_ours(own)) {
+            (Ok(all), true) => Whose::Ours { runs: seen(all.set_up_by(server, person)) },
+            (Ok(all), false) => Whose::Other { runs: seen(all.of(server, person)) },
+            (Err(_), true) => Whose::Ours { runs: Seen::NotKnown },
+            (Err(_), false) => Whose::Other { runs: Seen::NotKnown },
+        };
         match room.checked_sub(length(&account)) {
             Some(left) => room = left,
             // an account can fill its key file with any lines. It must not hide the other accounts by that
             None => {
                 account.more_keys += account.keys.len();
                 account.keys.clear();
-                if matches!(account.whose, Whose::Other { .. }) {
-                    account.whose = Whose::Other { runs: Seen::NotKnown };
+                match &mut account.whose {
+                    Whose::Ours { runs } | Whose::Other { runs } => *runs = Seen::NotKnown,
                 }
             }
         }
@@ -171,6 +180,10 @@ fn look(server: Server<'_>, came_by: Read<CameBy>) -> Result<Accounts, No> {
         sign_in: sshd::sign_in(server.system, server.place).map_or(Seen::NotKnown, Seen::Known),
         other_ways,
         connections: connections(connections::open(server, &people, own)),
+        old: match taken.map(|taken| taken.old(server, &people, own)) {
+            Ok(Read::Known(old)) => fitting(old),
+            Ok(Read::NotThere | Read::NotKnown(_)) | Err(_) => Seen::NotKnown,
+        },
     })
 }
 
@@ -323,7 +336,51 @@ fn key_opens(server: Server<'_>, desk: &Desk<'_, Root>, key: &KeyPrint, opens: O
     Ok(Done::KeyOpens(opens))
 }
 
-fn take_keys(server: Server<'_>, came_by: Read<CameBy>, keys: &BTreeSet<KeyPrint>, keep: &KeyPrint) -> Result<TookKeys, No> {
+/// The accounts that end all their sessions, with the list where that is written down.
+struct Closing<'a> {
+    accounts: Vec<&'a Person>,
+    own: Own,
+    taken: Taken<'a>,
+}
+
+impl<'a> Closing<'a> {
+    /// Everybody who can sign in with one of these keys goes: the accounts with one in a key file, the ones where an earlier order took it out, and the
+    /// ones where a session is open that it opened. `also` are the ones that the app names.
+    fn begin(server: Server<'a>, people: &'a [Person], came_by: CameBy, mut taken: Taken<'a>, changes: &[Change<'_>], keys: &BTreeSet<KeyPrint>, also: &BTreeSet<Login>) -> Result<Closing<'a>, No> {
+        let own = Own::find(server, came_by)?;
+        // not known: the answer to the order says it
+        let open = connections::open(server, people, came_by).or_empty(Vec::new()).unwrap_or_default();
+        let is_theirs = |open: &connections::Open| matches!(&open.by, By::Key(print) if keys.contains(print));
+        let closes = |person: &&Person| {
+            also.contains(&person.login)
+                || changes.iter().any(|change| change.person == *person)
+                || !taken.keys_of(person).is_disjoint(keys)
+                || open.iter().any(|open| open.user == person.account.user && is_theirs(open))
+        };
+        let accounts: Vec<&Person> = people.iter().filter(closes).collect();
+        taken.begin(&accounts, keys)?;
+        Ok(Closing { accounts, own, taken })
+    }
+
+    fn end(&mut self, server: Server<'_>, people: &[Person]) {
+        let left = sessions::end(server, people, &self.accounts, &self.own);
+        // drop: then all sessions of these accounts count as old in the next look, and the next order ends them once more
+        let _ = self.taken.finish(&self.accounts, &left);
+    }
+
+    fn has(&self, user: u32) -> bool {
+        self.accounts.iter().any(|person| person.account.user == user)
+    }
+}
+
+fn take_keys(
+    server: Server<'_>,
+    came_by: Read<CameBy>,
+    taken: Result<Taken<'_>, No>,
+    keys: &BTreeSet<KeyPrint>,
+    keep: &KeyPrint,
+    ends: &SessionsOf,
+) -> Result<TookKeys, No> {
     if keys.contains(keep) {
         return Err(No::WouldTakeOwn);
     }
@@ -331,6 +388,10 @@ fn take_keys(server: Server<'_>, came_by: Read<CameBy>, keys: &BTreeSet<KeyPrint
     let own = own(came_by)?;
     let settings = keys::settings(server, &people)?;
     let (changes, mut all_still) = changes(server, &people, &settings.files, own, keys, keep)?;
+    let mut closing = match ends {
+        SessionsOf::TheseKeys => None,
+        SessionsOf::TheirAccounts { also } => Some(Closing::begin(server, &people, own, taken?, &changes, keys, also)?),
+    };
 
     let mut written = Vec::new();
     for change in changes {
@@ -339,7 +400,13 @@ fn take_keys(server: Server<'_>, came_by: Read<CameBy>, keys: &BTreeSet<KeyPrint
             Err(why) => all_still.push(still(change.person, change.file, why)),
         }
     }
-    let open = connections(connections::end(server, &people, own, keys));
+    // the files are changed: whoever signs in from here on has another key
+    if let Some(closing) = &mut closing {
+        closing.end(server, &people);
+    }
+    // of an account whose sessions all ended nobody has to know who opened the new ones
+    let is_new = |open: &connections::Open| open.by == By::NotKnown && closing.as_ref().is_some_and(|closing| closing.has(open.user));
+    let open = connections(connections::end(server, &people, own, keys).map(|open| open.into_iter().filter(|open| !is_new(open)).collect()));
     if !written.is_empty() {
         server.system.wait(TO_COME_BACK);
     }
@@ -389,12 +456,13 @@ pub(super) fn rights(order: &Order) -> &'static [Right] {
 
 pub(super) fn carry_out(order: Order, root: &Root, desk: &Desk<'_, Root>) -> Carried<Done, No> {
     let server = Server { system: &*root.system, place: desk.place(), proc: &root.proc };
+    let taken = || Taken::load(desk.place(), &desk.folder(), desk.boot());
     let done = match order {
-        Order::Look => look(server, desk.came_by()).map(Done::Accounts),
+        Order::Look => look(server, desk.came_by(), taken()).map(Done::Accounts),
         Order::OwnConnection => own(desk.came_by()).map(|own| Done::OwnConnection(connections::own(server, own))),
         Order::LetIn { key, like } => let_in(server, desk.came_by(), &key, &like).map(|not| Done::LetIn { not }),
         Order::KeyOpens { key, opens } => key_opens(server, desk, &key, opens),
-        Order::TakeKeys { keys, keep } => take_keys(server, desk.came_by(), &keys, &keep).map(Done::TookKeys),
+        Order::TakeKeys { keys, keep, ends } => take_keys(server, desk.came_by(), taken(), &keys, &keep, &ends).map(Done::TookKeys),
         Order::End { account } => end(server, desk.came_by(), &desk.folder(), &account),
         Order::BringBack { account } => bring_back(server, &desk.folder(), &account).map(|stays_away| Done::Back { stays_away }),
     };

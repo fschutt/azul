@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use azlin_known::{bytes_of, Read};
+use azlin_known::Read;
 use azlin_orders::server::{
     as_account,
     processes::{all, Process, Signal, State},
@@ -19,7 +19,10 @@ use azlin_orders::server::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Person, Server};
+use super::{
+    sessions::{groups, is_of},
+    Person, Server,
+};
 use crate::{
     accounts::{No, Runs},
     server::system::{Answered, System},
@@ -160,8 +163,8 @@ impl All {
         let own = format!("user@{}.service", person.account.user);
         for process in self.processes.iter().filter(|process| process.is_of(person.account.user) && process.state == State::Runs) {
             // for example `0::/user.slice/user-1001.slice/user@1001.service/app.slice/site.service`
-            let groups = match bytes_of(&proc.join(process.number.to_string()).join("cgroup"), FILE_MOST) {
-                Read::Known(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            let groups = match groups(proc, process.number) {
+                Read::Known(groups) => groups,
                 // it ended while we looked
                 Read::NotThere => continue,
                 Read::NotKnown(_) => return Err(No::Runs),
@@ -198,11 +201,28 @@ impl All {
         Ok(found)
     }
 
+    /// What starts or goes on without anybody, out of what whoever is signed in as the account can set up. For root and for the account that the app signs
+    /// in with: everything else that runs as they do is the server itself.
+    pub(super) fn set_up_by(&self, server: Server<'_>, person: &Person) -> Result<BTreeSet<Runs>, No> {
+        let mut found = files(server.place, person)?;
+        // without the mark its own services end with its last session
+        if found.contains(&Runs::Lingers) {
+            found.extend(self.programs(server.proc, person, &[])?.into_iter().filter(|run| matches!(run, Runs::OwnUnit(_))));
+        }
+        Ok(found)
+    }
+
     /// What is left after [`stop`]: a unit that is off is no longer in it, and every program is, wherever it belongs.
     pub(super) fn left_of(&self, server: Server<'_>, person: &Person) -> Result<BTreeSet<Runs>, No> {
         let units = self.units_of(server.system, person)?;
-        let programs = self.processes.iter().filter(|process| process.is_of(person.account.user) && process.state == State::Runs);
-        let mut found: BTreeSet<Runs> = programs.map(|process| Runs::Program(process.name.as_str().into())).collect();
+        let mut found = BTreeSet::new();
+        for process in self.processes.iter().filter(|process| process.state == State::Runs) {
+            match is_of(server.proc, process, person.account.user) {
+                Read::Known(true) => _ = found.insert(Runs::Program(process.name.as_str().into())),
+                Read::Known(false) | Read::NotThere => {}
+                Read::NotKnown(_) => return Err(No::Runs),
+            }
+        }
         found.extend(self.jobs_of_root(person));
         found.extend(units.iter().filter(|unit| !unit.is_off()).map(|unit| Runs::Unit(unit.name.as_str().into())));
         found.extend(files(server.place, person)?);
@@ -383,9 +403,10 @@ fn is_job(at: &Path, of: Option<u32>) -> Result<Job, No> {
 }
 
 /// How long systemd has to stop services. It ends one by force after 90 seconds.
-const TO_STOP: Duration = Duration::from_secs(150);
+pub(super) const TO_STOP: Duration = Duration::from_secs(150);
 
-/// Ends the services and programs of the account, and keeps the services from starting with the server. Whether it worked is looked at afterwards
+/// Ends the services and programs of the account, and keeps the services from starting with the server. What somebody started with `sudo` in a session of
+/// the account ends too. Whether it worked is looked at afterwards
 /// ([`All::left_of`]), so nothing is said here.
 pub(super) fn stop(server: Server<'_>, person: &Person, units: &[Unit]) {
     let own = format!("user@{}.service", person.account.user);
@@ -401,7 +422,9 @@ pub(super) fn stop(server: Server<'_>, person: &Person, units: &[Unit]) {
 
     for signal in [Signal::End, Signal::Kill, Signal::Kill, Signal::Kill, Signal::Kill] {
         let Read::Known(processes) = all(server.proc) else { return };
-        let theirs: Vec<&Process> = processes.iter().filter(|process| process.is_of(person.account.user) && process.state == State::Runs).collect();
+        // drop: the look afterwards says it when a process could not be looked at
+        let is_theirs = |process: &&Process| process.state == State::Runs && matches!(is_of(server.proc, process, person.account.user), Read::Known(true));
+        let theirs: Vec<&Process> = processes.iter().filter(is_theirs).collect();
         if theirs.is_empty() {
             return;
         }

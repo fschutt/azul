@@ -1,4 +1,4 @@
-use super::super::bed::{print, CLARA};
+use super::super::bed::{print, BEN, CLARA};
 use super::*;
 
 #[test]
@@ -6,8 +6,11 @@ fn a_line_of_sshd_says_which_key_it_was() {
     let line = |rest: &str| accepted(&format!("Accepted {rest}"));
     let key = print(CLARA);
     assert_eq!(line(&format!("publickey for clara from 192.0.2.7 port 50412 ssh2: ED25519 {}", key.as_str())), Some(By::Key(key.clone())));
-    let with_a_certificate = format!("publickey for clara from 192.0.2.7 port 50412 ssh2: ED25519-CERT {} ID clara (serial 0) CA ED25519 SHA256:x", key.as_str());
-    assert_eq!(line(&with_a_certificate), Some(By::Key(key)));
+    // the name of a certificate says what its owner wanted, for example the fingerprint of somebody else's key
+    let certificate = |name: &str| format!("publickey for clara from 192.0.2.7 port 50412 ssh2: ED25519-CERT {} ID {name} (serial 0) CA ED25519 SHA256:x", key.as_str());
+    for name in ["clara", &format!("x ssh2: ED25519 {}", print(BEN).as_str())] {
+        assert_eq!(line(&certificate(name)), Some(By::NotKnown), "{name}");
+    }
     assert_eq!(line("password for clara from 192.0.2.7 port 50412 ssh2"), Some(By::NoKey));
     assert_eq!(line("keyboard-interactive/pam for clara from 192.0.2.7 port 50412 ssh2"), Some(By::NoKey));
     // a key, and nobody knows which
