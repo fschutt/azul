@@ -170,7 +170,7 @@ def documents(key):
     yield (
         "credential_v3.json", "credential_device_payload", "azlin-credential-v3", credential,
         cbor({
-            0: [13], 1: ACCOUNT, 2: MEMBER, 3: DEVICE, 4: b"\x44" * 16, 5: 3, 7: 100_000, 8: 103_600, 9: 7,
+            0: [13], 1: ACCOUNT, 2: MEMBER, 3: DEVICE, 5: 3, 7: 100_000, 8: 103_600, 9: 7,
             10: b"\x55" * 16, 13: {1: 1, 2: device.id}, 14: PLACE,
         }),
     )

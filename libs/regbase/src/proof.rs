@@ -1,9 +1,9 @@
 //! Key proofs: somebody shows that he holds a key, on this connection and on no other.
 //!
-//! A device proves that it holds its keys in three places: it opens a connection and says `hello` with
-//! a credential ([`HelloProof`]), it asks for a new credential, and a new device asks for its first one
-//! ([`KeyProof`]). An app principal does the first two. Somebody without a working device does them
-//! with the key that comes out of the code on his paper ([`ProofPurpose::Recovery`]).
+//! A device proves that it holds its keys in two places: it opens a connection and says `hello` with
+//! a credential ([`HelloProof`]), and it asks for a new credential ([`KeyProof`]), a new device for its
+//! first one. An app principal does the same. Somebody without a working device does it with the key
+//! that comes out of the code on his paper ([`ProofPurpose::Recovery`]).
 //!
 //! What is signed is the account, the id of the one who signs, and the [`Exporter`] of the connection,
 //! a value that only the two ends of this one connection know. Example: a server in between has one
@@ -25,8 +25,8 @@
 //! and never replaces it.
 //!
 //! `subject` is the 16 bytes of the id the purpose is about: the DEVICE id for
-//! [`ProofPurpose::Refresh`] and [`ProofPurpose::EnrollFinish`], the MEMBER id of the app principal for
-//! [`ProofPurpose::AppRefresh`], the MEMBER id of the person for [`ProofPurpose::Recovery`].
+//! [`ProofPurpose::Refresh`], the MEMBER id of the app principal for [`ProofPurpose::AppRefresh`], the
+//! MEMBER id of the person for [`ProofPurpose::Recovery`].
 
 use core::fmt;
 
@@ -37,8 +37,7 @@ use crate::error::{KeyFault, ProofError};
 use crate::hardware::{check_hardware, HardwareKey, HardwareSignature};
 use crate::ids::{AccountId, DeviceId, MemberId};
 use crate::sign::{
-    signing_input, Domain, APP_HELLO_V1, APP_REFRESH_V2, ENROLL_FINISH_V2, HELLO_V1, RECOVERY_V1,
-    REFRESH_V2,
+    signing_input, Domain, APP_HELLO_V1, APP_REFRESH_V2, HELLO_V1, RECOVERY_V1, REFRESH_V2,
 };
 
 /// A challenge somebody gives another one to sign: 16 random bytes. Public data.
@@ -106,17 +105,14 @@ impl fmt::Debug for Exporter {
 
 /// What a key proof is for: each purpose has its own signature domain.
 ///
-/// Implements planning/architecture.md section 2.4 and section 5.3 (app principals refresh with a
-/// key pair, never a rotating token).
+/// Implements planning/architecture.md section 2.4 and section 5.3.
 ///
 /// Caller: S9b (`Refresh` for devices, `AppRefresh` for app principals, `Recovery` for a person without
-/// a working device), S9c (`EnrollFinish`).
+/// a working device).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ProofPurpose {
-    /// A device asks for a new credential.
+    /// A device asks for a credential, also for its first one.
     Refresh,
-    /// A new device asks for its first credential.
-    EnrollFinish,
     /// An app principal asks for a new credential.
     AppRefresh,
     /// Somebody who has lost his devices asks for a credential with the key of a recovery way. The key
@@ -126,19 +122,17 @@ pub enum ProofPurpose {
 
 impl ProofPurpose {
     /// Every purpose.
-    pub const ALL: [ProofPurpose; 4] = [
+    pub const ALL: [ProofPurpose; 3] = [
         ProofPurpose::Refresh,
-        ProofPurpose::EnrollFinish,
         ProofPurpose::AppRefresh,
         ProofPurpose::Recovery,
     ];
 
-    /// The signature domain of the purpose: `azlin-refresh-v2`, `azlin-enroll-finish-v2`,
-    /// `azlin-app-refresh-v2` or `azlin-recovery-v1`.
+    /// The signature domain of the purpose: `azlin-refresh-v2`, `azlin-app-refresh-v2` or
+    /// `azlin-recovery-v1`.
     pub const fn domain(self) -> Domain {
         match self {
             ProofPurpose::Refresh => REFRESH_V2,
-            ProofPurpose::EnrollFinish => ENROLL_FINISH_V2,
             ProofPurpose::AppRefresh => APP_REFRESH_V2,
             ProofPurpose::Recovery => RECOVERY_V1,
         }
@@ -178,7 +172,7 @@ impl ProofKeys<'_> {
 /// hardware key of the device when it has one. It does not say for which connection it was made: whoever
 /// checks it puts in the exporter of the connection on which it came.
 ///
-/// Caller: S9b (`DeviceProof::Key`), S9c (`EnrollFinish`), azlin-creds' `RefreshProof::Key`.
+/// Caller: the registry's answer to a refresh, azlin-creds' `RefreshFrom`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyProof {
     /// The device's signature set over [`proof_message`].
@@ -230,14 +224,14 @@ pub fn proof_message(
 /// Pure: whether `keys` are the registered ones is the caller's, and `exporter` is the one that the node
 /// computed itself for the connection on which the proof came, never one that somebody sent.
 ///
-/// Implements planning/architecture.md section 2.4 ("refresh: device key or token").
+/// Implements planning/architecture.md section 2.4 ("refresh").
 ///
 /// # Errors
 ///
 /// [`ProofError::Bad`]; [`ProofError::Hardware`] when the device's own signature is good and the one of
 /// its hardware key is missing, wrong or not expected.
 ///
-/// Caller: S9b (`apply_refresh` with `DeviceProof::Key`, app principals), S9c (`EnrollFinish`).
+/// Caller: S9b (`apply_refresh`).
 pub fn verify_key_proof(
     purpose: ProofPurpose,
     account: &AccountId,

@@ -248,10 +248,6 @@ fn s9e_18_a_field_of_the_wrong_type_or_length_is_refused_not_repaired() {
             3,
             Value::Bytes(claims.device.expect("a device").as_bytes().to_vec()),
         )
-        .put(
-            4,
-            Value::Bytes(claims.family.expect("a family").as_bytes().to_vec()),
-        )
         .put(5, Value::Uint(3))
         .put(7, Value::Uint(ISSUED))
         .put(8, Value::Uint(ISSUED + LIFETIME))
@@ -280,7 +276,6 @@ fn s9e_18_a_field_of_the_wrong_type_or_length_is_refused_not_repaired() {
         .put(1, Value::Bytes(vec![0x11; 16]))
         .put(2, Value::Bytes(vec![0x22; 16]))
         .put(3, Value::Bytes(vec![0x33; 16]))
-        .put(4, Value::Bytes(vec![0x44; 16]))
         .put(5, Value::Uint(u64::from(u32::MAX) + 1))
         .put(7, Value::Uint(ISSUED))
         .put(8, Value::Uint(ISSUED + LIFETIME))

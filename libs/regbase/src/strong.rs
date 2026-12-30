@@ -224,8 +224,7 @@ impl StrongColumns {
     /// [`BoundError::UnknownSuite`] when no document may be signed under the suite of the row: the row
     /// was written under a suite that has been withdrawn since.
     ///
-    /// Caller: azlin-registry (a refresh with the device key, the end of an enrollment), the connection
-    /// handler.
+    /// Caller: azlin-registry (a refresh), the connection handler.
     pub fn signer(&self) -> Result<SignerPublic, BoundError> {
         SignerPublic::new(self.suite, &self.sig_pub)
     }

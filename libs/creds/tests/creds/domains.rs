@@ -129,7 +129,7 @@ fn s9e_14_the_preimage_is_the_domain_a_nul_and_the_canonical_bytes() {
     assert_eq!(claims.canonical_bytes().expect("again"), payload);
     assert_eq!(
         payload.first(),
-        Some(&0xac),
-        "a map of twelve entries: the list of what must be understood, keys 1 to 5, 7 to 10, 13 and 14"
+        Some(&0xab),
+        "a map of eleven entries: the list of what must be understood, keys 1 to 3, 5, 7 to 10, 13 and 14"
     );
 }

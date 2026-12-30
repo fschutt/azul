@@ -3,9 +3,8 @@
 //!
 //! - **Credential v3** (`azlin-credential-v3`): `account`, `member`, `device` (who), `policy_epoch` (a
 //!   policy change invalidates older credentials), `scopes` (only narrows), `issued_at`, `expires_at`,
-//!   `key_epoch`, `nonce`, `sso` (identity provider and auth time); plus `family` (DRIFT D-1c, X-D-06:
-//!   the family whose token the refresh spent, so a revoked family cuts exactly its credentials; `None`
-//!   for an app principal and a link), `holder` (who may use the credential: whoever holds the named key,
+//!   `key_epoch`, `nonce`, `sso` (identity provider and auth time); plus
+//!   `holder` (who may use the credential: whoever holds the named key,
 //!   or, for a link and a request, whoever has it) and `hardware` (the key inside the device's chip, when
 //!   it has one), and `place` (the entry of the team log at which it was given out: a server whose copy of
 //!   the log ends before that place says so, and does not decide with rights that are older than the
@@ -29,9 +28,8 @@ use core::fmt;
 use azlin_cbor::{decode, IntMap, IntMapBuilder, Value};
 use azlin_keys::Span;
 use azlin_regbase::{
-    AccountId, AccountRole, CredentialNonce, DeviceId, FamilyId, HardwareChip, HardwareKey,
-    HardwareKind, KeyEpoch, LeaderTime, MemberId, Place, PolicyEpoch, SignerId, SmallText,
-    UserGroupId, Written,
+    AccountId, AccountRole, CredentialNonce, DeviceId, HardwareChip, HardwareKey, HardwareKind,
+    KeyEpoch, LeaderTime, MemberId, Place, PolicyEpoch, SignerId, SmallText, UserGroupId, Written,
 };
 
 use crate::canon::{
@@ -51,11 +49,10 @@ pub const RECOVERY_LIFETIME: Span = Span::minutes(10);
 /// a handful, a large business in a few dozen. est.
 pub const MAX_GROUPS: usize = 256;
 
-// The wire keys of a credential's claims.
+// The wire keys of a credential's claims. 4 is free.
 const K_ACCOUNT: u64 = 1;
 const K_MEMBER: u64 = 2;
 const K_DEVICE: u64 = 3;
-const K_FAMILY: u64 = 4;
 const K_POLICY_EPOCH: u64 = 5;
 const K_SCOPES: u64 = 6;
 const K_ISSUED: u64 = 7;
@@ -205,11 +202,11 @@ impl Holder {
 
 /// The claims of a credential v3.
 ///
-/// A device credential names its device and its family and has no scopes; the credential of an app
-/// principal, a link, a request or a recovery way has no device and no family and always carries scopes
+/// A device credential names its device and has no scopes; the credential of an app
+/// principal, a link, a request or a recovery way has no device and always carries scopes
 /// (a credential of no device without scopes would be unrestricted by anything: it is `Malformed`).
 ///
-/// Implements planning/architecture.md section 5.11 ("Credential") and DRIFT D-1c.
+/// Implements planning/architecture.md section 5.11 ("Credential").
 ///
 /// Caller: S9i (`claims_of` builds the grant's claims, the issuer stamps the key epoch), S9g (reads the
 /// verified claims), the tests.
@@ -221,8 +218,6 @@ pub struct CredentialClaims {
     pub member: MemberId,
     /// The device; `None` for an app principal, a link or a request.
     pub device: Option<DeviceId>,
-    /// The family whose token the refresh spent; `None` for an app principal and a link (D-1c).
-    pub family: Option<FamilyId>,
     /// The account's policy epoch when it was issued: a newer epoch invalidates it.
     pub policy_epoch: PolicyEpoch,
     /// What the credential may do at most (only narrows); `None` for a device credential.
@@ -258,7 +253,6 @@ impl fmt::Debug for CredentialClaims {
                 "device",
                 &self.device.map(|d| format!("{:?}", Short(d.as_bytes()))),
             )
-            .field("family", &self.family)
             .field("policy_epoch", &self.policy_epoch)
             .field("scopes", &self.scopes)
             .field("issued_at", &self.issued_at)
@@ -297,9 +291,6 @@ impl CredentialClaims {
         if let Some(device) = &self.device {
             b = b.put(K_DEVICE, bytes_of(device.as_bytes()));
         }
-        if let Some(family) = &self.family {
-            b = b.put(K_FAMILY, bytes_of(family.as_bytes()));
-        }
         b = b.put(K_POLICY_EPOCH, uint_of(u64::from(self.policy_epoch.get())));
         if let Some(scopes) = &self.scopes {
             b = b.put(K_SCOPES, scopes.to_value());
@@ -336,7 +327,6 @@ impl CredentialClaims {
         let account = AccountId::from_bytes(map.req_bytes_n::<16>(K_ACCOUNT)?);
         let member = MemberId::from_bytes(map.req_bytes_n::<16>(K_MEMBER)?);
         let device = map.opt_bytes_n::<16>(K_DEVICE)?.map(DeviceId::from_bytes);
-        let family = map.opt_bytes_n::<16>(K_FAMILY)?.map(FamilyId::from_bytes);
         let policy_epoch = PolicyEpoch::new(read_u32(&mut map, K_POLICY_EPOCH)?);
         let scopes = match map.opt_array(K_SCOPES)? {
             Some(items) => Some(Scopes::from_values(items)?),
@@ -361,7 +351,6 @@ impl CredentialClaims {
             account,
             member,
             device,
-            family,
             policy_epoch,
             scopes,
             issued_at,
@@ -377,8 +366,8 @@ impl CredentialClaims {
 
     /// The rules of the SHAPE of a credential, checked by the verifier and, before signing, by the
     /// issuer: `expires_at` after `issued_at` (`Malformed`), at most `max_credential_lifetime` long
-    /// (`LifetimeTooLong`), a credential of no device carries scopes and a device credential names its
-    /// family (`Malformed`), scopes that are present are not empty (`Malformed`), a device and an app
+    /// (`LifetimeTooLong`), a credential of no device carries scopes
+    /// (`Malformed`), scopes that are present are not empty (`Malformed`), a device and an app
     /// principal name their key and nobody else does (`Malformed`), only a device has a hardware key
     /// (`Malformed`). The credential of a recovery way names the key of the way, has no other scope beside
     /// `Recovering` (`Malformed`) and lives for ten minutes at most (`LifetimeTooLong`).
@@ -393,9 +382,6 @@ impl CredentialClaims {
         if self.device.is_none() && self.scopes.is_none() {
             return Err(CredError::Malformed);
         }
-        if self.device.is_some() && self.family.is_none() {
-            return Err(CredError::Malformed);
-        }
         if self.scopes.as_ref().is_some_and(Scopes::is_empty) {
             return Err(CredError::Malformed);
         }
@@ -404,9 +390,7 @@ impl CredentialClaims {
         }
         let recovering = self.scopes.as_ref().is_some_and(Scopes::names_recovery);
         if recovering {
-            if self.device.is_some()
-                || self.family.is_some()
-                || self.scopes.as_ref().is_some_and(|scopes| scopes.len() != 1)
+            if self.device.is_some() || self.scopes.as_ref().is_some_and(|scopes| scopes.len() != 1)
             {
                 return Err(CredError::Malformed);
             }
@@ -444,8 +428,6 @@ pub struct GrantClaims {
     pub member: MemberId,
     /// The device; `None` for an app principal, a link or a request.
     pub device: Option<DeviceId>,
-    /// The family whose token the refresh spent; `None` for an app principal and a link.
-    pub family: Option<FamilyId>,
     /// The account's policy epoch.
     pub policy_epoch: PolicyEpoch,
     /// What the credential may do at most; `None` for a device credential.
@@ -473,7 +455,6 @@ impl GrantClaims {
             account: self.account,
             member: self.member,
             device: self.device,
-            family: self.family,
             policy_epoch: self.policy_epoch,
             scopes: self.scopes,
             issued_at: self.issued_at,
@@ -497,7 +478,6 @@ impl fmt::Debug for GrantClaims {
                 "device",
                 &self.device.map(|d| format!("{:?}", Short(d.as_bytes()))),
             )
-            .field("family", &self.family)
             .field("policy_epoch", &self.policy_epoch)
             .field("scopes", &self.scopes)
             .field("issued_at", &self.issued_at)

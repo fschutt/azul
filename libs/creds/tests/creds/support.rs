@@ -18,7 +18,7 @@ use azlin_creds::{
 use azlin_keys::{Entropy, EntropyError, Span};
 use azlin_regbase::{
     document_verifier, new_key_suite, sign_hello_proof, signing_input, AccountId, AnchorSet,
-    AnchorsFrom, CredentialNonce, DeviceId, DocumentKey, Domain, Exporter, FamilyId, HardwareChip,
+    AnchorsFrom, CredentialNonce, DeviceId, DocumentKey, Domain, Exporter, HardwareChip,
     HardwareKey, HardwareKind, HelloFrom, HelloProof, KeyEpoch, KeyWindow, LeaderTime, MapEpoch,
     MapHash, MapMark, MemberId, MetaGroupId, Place, PolicyEpoch, SignatureSet, SignerPublic,
 };
@@ -432,13 +432,12 @@ pub fn placement() -> FixedGroups {
     FixedGroups::of(&[(grant().account, GROUP)])
 }
 
-/// The claims of a device credential: a device, its family and its key, no scopes.
+/// The claims of a device credential: a device and its key, no scopes.
 pub fn grant() -> GrantClaims {
     GrantClaims {
         account: ACCOUNT,
         member: MEMBER,
         device: Some(DEVICE),
-        family: Some(FamilyId::from_bytes([0x44; 16])),
         policy_epoch: PolicyEpoch::new(3),
         scopes: None,
         issued_at: at(ISSUED),
@@ -451,19 +450,17 @@ pub fn grant() -> GrantClaims {
     }
 }
 
-/// The same claims for an app principal: no device, no family, the app's key, these scopes.
+/// The same claims for an app principal: no device, the app's key, these scopes.
 pub fn as_app(mut c: CredentialClaims, scopes: Scopes) -> CredentialClaims {
     c.device = None;
-    c.family = None;
     c.scopes = Some(scopes);
     c.holder = Holder::Key(app_key().public().id());
     c
 }
 
-/// The same claims for a link or a request: no device, no family and no key, these scopes.
+/// The same claims for a link or a request: no device and no key, these scopes.
 pub fn as_link(mut c: CredentialClaims, scopes: Option<Scopes>) -> CredentialClaims {
     c.device = None;
-    c.family = None;
     c.scopes = scopes;
     c.holder = Holder::WhoeverHasIt;
     c
@@ -489,7 +486,6 @@ pub fn claims_of(g: GrantClaims) -> CredentialClaims {
         account: g.account,
         member: g.member,
         device: g.device,
-        family: g.family,
         policy_epoch: g.policy_epoch,
         scopes: g.scopes,
         issued_at: g.issued_at,
@@ -623,9 +619,6 @@ pub fn payload_map_without_holder(c: &CredentialClaims) -> IntMapBuilder {
         .put(2, Value::Bytes(c.member.as_bytes().to_vec()));
     if let Some(device) = &c.device {
         b = b.put(3, Value::Bytes(device.as_bytes().to_vec()));
-    }
-    if let Some(family) = &c.family {
-        b = b.put(4, Value::Bytes(family.as_bytes().to_vec()));
     }
     b.put(5, Value::Uint(u64::from(c.policy_epoch.get())))
         .put(7, Value::Uint(c.issued_at.as_secs()))

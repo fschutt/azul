@@ -157,7 +157,7 @@ pub enum CredError {
     #[error("the node's clock is not trusted: no decision by time")]
     ClockUntrusted,
     /// The signed bytes do not parse, or the claims break a rule of their shape: `expires_at <=
-    /// issued_at`, a device credential without its family, a credential of no device without scopes,
+    /// issued_at`, a credential of no device without scopes,
     /// scopes that are present and empty, a device or an app without the key it signs with.
     #[error("the credential is malformed")]
     Malformed,
