@@ -10,7 +10,6 @@ use azlin_client::{
     first::{AccountAddress, PersonAddress},
     Client, ClientVersion, NotDone,
 };
-use azlin_contract::native::Status;
 use azlin_keys::strong::recovery::WayForm;
 use azlin_seams::{MemberId, OsEntropy};
 use azlin_session::Ended;
@@ -19,6 +18,7 @@ use azul_storage::runtime::block_on;
 use zeroize::Zeroizing;
 
 use super::{
+    change::may_be_there,
     fault::{Fault, NotByInvitation},
     folder::{here, AccountFolder, Here},
     join::{first_credential, Shown},
@@ -209,15 +209,12 @@ impl PersonComing {
 
 /// Why the servers did not take the entry of somebody whom they do not know.
 fn not_taken(why: NotDone) -> Fault {
-    let is_conflict = match &why {
-        NotDone::Refused(why) => why.to_ask_next().status() == Status::Conflict,
-        _ => false,
-    };
-    if is_conflict {
+    match why {
+        // Whether they have it, nobody knows. The same text can be sent again.
+        NotDone::Unknown(_) => why.into(),
         // Another entry stands at the place that the text names.
-        NotByInvitation::TooOld.into()
-    } else {
-        why.into()
+        why if may_be_there(&why) => NotByInvitation::TooOld.into(),
+        why => why.into(),
     }
 }
 
