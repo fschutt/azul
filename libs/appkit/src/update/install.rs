@@ -10,13 +10,13 @@ use std::path::Path;
 
 use azul_app_release::{
     files, package,
-    swap::{self, Disk, Folders, Settled},
+    swap::{self, Disk, Folders, Installed, Settled},
     Refusal, Why,
 };
 
 use super::{
-    engine::refused, opened, read_json, read_small_text, write_bytes, write_json, AppPaths, Registration,
-    Release, Verified, RELEASE_FILE,
+    engine::refused, opened, read_json, read_small_text, write_bytes, write_json, AppPaths,
+    Registration, Release, Verified, RELEASE_FILE,
 };
 use crate::azlin_config::Channel;
 
@@ -34,6 +34,8 @@ pub struct Installing<'a> {
     pub channel: Channel,
     /// Seconds since 1970.
     pub now_unix: u64,
+    /// Whether a process is still there.
+    pub is_running: fn(u32) -> bool,
 }
 
 fn folders(paths: &AppPaths) -> Folders {
@@ -70,7 +72,8 @@ pub fn remove_versions(paths: &AppPaths, _lock: &swap::Lock) -> Result<(), Strin
 }
 
 /// Installs the verified file as the app's version, keeps the one before it, and registers it. Wherever
-/// this stops, a whole version is in place or comes back with [`settle`].
+/// this stops, a whole version is in place or comes back with [`settle`]. A version that is known not to
+/// have opened is not kept: the one before it stays the version to go back to.
 ///
 /// # Errors
 ///
@@ -90,7 +93,14 @@ pub fn place(
     if is_there && !release.digest.is_empty() && check_files(&current).is_ok() {
         return register(i.paths, i.name, i.channel.name(), i.now_unix);
     }
-    let put = swap::put(&Disk, &folders(i.paths), &mut |into| {
+    let at = folders(i.paths);
+    // An interrupted update comes first: which version is in place, and has it opened?
+    swap::settle(&Disk, &at).map_err(|refusal| refused(&refusal))?;
+    let installed = match opened::did_not_open(i.paths, i.now_unix, i.is_running) {
+        Some(_) => Installed::Goes,
+        None => Installed::Kept,
+    };
+    let put = swap::put_over(&Disk, &at, installed, &mut |into| {
         let disk = |e: std::io::Error| Refusal::disk(into, &e, Why::NotWritable);
         let (entries, program) = match verified.file() {
             Some(file) => (

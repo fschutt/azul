@@ -62,6 +62,7 @@ impl Bed {
             program: "AzWriter",
             channel: Channel::Stable,
             now_unix,
+            is_running: |_| false,
         }
     }
 
@@ -274,29 +275,34 @@ fn one_install_of_an_app_at_a_time() {
 }
 
 #[test]
-fn a_version_that_did_not_open_is_named_with_the_hole_of_the_one_before() {
-    use opened::{did_not_open, file, started, Hole};
+fn a_version_that_did_not_open_does_not_take_the_place_of_the_one_before() {
+    use opened::{drawn, file, started};
     let bed = Bed::new("install-did-not-open");
     let paths = &bed.paths;
+    let back = || previous_release(paths).unwrap().version;
     bed.install("1.0.0", "0", 10);
     bed.install("1.1.0", "1.0.0", 20);
-    let hole = || {
-        let _due = started(paths, "1.1.0", 100);
-        did_not_open(paths, 200, |_| true).expect("a line").hole
-    };
-    assert_eq!(hole(), Hole::NoneKnown);
-    let record = paths.current().join(RELEASE_FILE);
-    let text = std::fs::read_to_string(&record).unwrap();
-    assert!(text.contains("safe-from none"));
-    std::fs::write(&record, text.replace("safe-from none", "safe-from 1.1.0")).unwrap();
-    assert_eq!(hole(), Hole::Known);
-    std::fs::write(&record, text.replace("safe-from none", "safe-from ?")).unwrap();
-    assert_eq!(hole(), Hole::NotKnown);
-
-    // The next version, and the one before, start with a clean page.
+    let _due = started(paths, "1.1.0", 25);
     bed.install("1.2.0", "1.1.0", 30);
-    assert!(!file(paths).exists());
-    let _due = started(paths, "1.2.0", 100);
-    revert(paths, "AzWriter", 40).unwrap();
+    assert_eq!(back(), "1.0.0", "1.1.0 never opened");
+    assert!(
+        !file(paths).exists(),
+        "the next version starts with a clean page"
+    );
+
+    // 1.2.0 opens, and nobody knows it of 1.3.0.
+    let _due = started(paths, "1.2.0", 35);
+    drawn(paths, "1.2.0");
+    bed.install("1.3.0", "1.2.0", 40);
+    assert_eq!(back(), "1.2.0");
+    bed.install("1.4.0", "1.3.0", 50);
+    assert_eq!(back(), "1.3.0");
+
+    let _due = started(paths, "1.4.0", 55);
+    let (left, now) = revert(paths, "AzWriter", 60).unwrap();
+    assert_eq!(
+        (left.as_str(), says(&now).as_str()),
+        ("1.4.0", "AzWriter 1.3.0")
+    );
     assert!(!file(paths).exists());
 }

@@ -751,7 +751,7 @@ pub fn place(
 ) -> Result<Registration, String> {
     let paths = places.app(entry.key);
     let program = entry.file_name(places.os);
-    let installing = install::Installing { paths: &paths, name: entry.name, program: &program, channel, now_unix };
+    let installing = install::Installing { paths: &paths, name: entry.name, program: &program, channel, now_unix, is_running: process_alive };
     let registration = install::place(&installing, verified, release)?;
     forget_staged(&paths, &release.version);
     Ok(registration)
