@@ -14,6 +14,7 @@ pub mod disks;
 pub mod ec;
 pub mod feed;
 pub mod gc;
+pub mod group_signs;
 pub mod health;
 pub mod ingest;
 pub mod inventory;
@@ -28,6 +29,7 @@ pub mod node_rows;
 pub mod node_token;
 pub mod offsite;
 pub mod owner;
+pub mod papers;
 pub mod pg;
 pub mod placed;
 pub mod platform;
@@ -38,7 +40,6 @@ pub mod remote;
 pub mod repair;
 pub mod restore;
 pub mod s3;
-#[cfg(target_os = "linux")]
 #[cfg(target_os = "linux")]
 pub mod smart;
 pub mod startup;
@@ -362,6 +363,9 @@ pub struct Node {
     pub sm: meta::StateMachine,
     /// The RPC client to the block's other nodes.
     pub cluster: Arc<ClusterClient>,
+    /// The operator's signed papers: the lists of the databases, and what this server hands on to the others. None on a node without a
+    /// map, as in the local test cluster.
+    pub papers: Option<papers::Papers>,
     /// Who this node is on the links to the other servers, and who they are: the list is written again from
     /// the `nodes` rows on every poll.
     pub net: cluster::Net,
@@ -988,6 +992,23 @@ impl Node {
         .await
     }
 
+    /// The time of the metadata group: the clock of the server that leads it now, and never less than the time of an entry
+    /// that counts. So a device that hears it finds no entry of the future in a list.
+    pub async fn group_time(&self) -> Result<azlin_regbase::LeaderTime, NodeError> {
+        let seconds: u64 = self
+            .at_leader("/rpc/registry/time", &(), || self.time_here())
+            .await?;
+        Ok(azlin_regbase::LeaderTime::from_secs(seconds))
+    }
+
+    /// What this server says while it leads the group.
+    async fn time_here(&self) -> Result<u64, NodeError> {
+        let newest = self.sm.read(|db| db.leader_time()).await;
+        let newest = newest.map_err(|e| NodeError::Internal(e.to_string()))?;
+        u64::try_from(newest.max(crate::util::now()))
+            .map_err(|_| NodeError::Internal("the clock stands before 1970".into()))
+    }
+
     /// Linearizable read of an object's metadata.
     pub async fn meta_get(
         &self,
@@ -1579,6 +1600,13 @@ impl Node {
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
             }
+            ("POST", "/rpc/registry/time") => {
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => Some(self.time_here().await.map_err(internal)?),
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
             ("POST", "/rpc/registry/refresh") => {
                 let asked = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
@@ -1630,6 +1658,17 @@ impl Node {
             }
             ("GET", "/rpc/gc") => Ok(Bytes::from(rpc::encode(&self.gc.swept_from()))),
             ("GET", "/rpc/box-key") => Ok(Bytes::from(rpc::encode(&self.keys.box_key()))),
+            ("POST", "/rpc/papers") => {
+                let (Some(papers), Some(map)) = (&self.papers, self.control.map()) else {
+                    return Err((
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "this server holds no papers".into(),
+                    ));
+                };
+                papers::answer(papers, map, &body)
+                    .map(Bytes::from)
+                    .map_err(bad)
+            }
             ("GET", "/rpc/at-home") => match upgrade::at_home::AtHome::of_node(self) {
                 Ok(said) => Ok(Bytes::from(rpc::encode(&said))),
                 Err(why) => Err((StatusCode::SERVICE_UNAVAILABLE, why)),
@@ -2101,6 +2140,7 @@ fn native_door(
     if sockets.is_empty() {
         return Ok(None);
     }
+    // a memory that cannot be read is an error: with a wrong size the door would promise more than there is
     let memory = memory::budget::mem_total()?;
     let settings = native::settings::Settings {
         sockets,
@@ -2472,7 +2512,11 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     )
     .map_err(|e| meta::sm::open_error(&meta_dir, e))?;
     // every applied entry reaches the object cache, so a changed name gives its blocks back
-    let sm = sm.with_cache(cache.clone()).with_pins(key_pins.clone());
+    let sm = sm
+        .with_cache(cache.clone())
+        .with_pins(key_pins.clone())
+        // a registry that follows another root key than this server was set up with answers no question
+        .with_maps(maps.clone());
     // an entry that stopped this node three times is left alone, and one that the operator had passed over is not applied. A node that
     // cannot read its notes about them does not start
     let sm = raft::stops_door::guarded(sm, &meta_dir, &cfg.map.cluster, Some(&maps), &release)
@@ -2484,6 +2528,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
             );
             Fault::environment(format!("the notes about entries that stop this node: {e}"))
         })?;
+    let my_papers = control
+        .map()
+        .map(|map| papers::Papers::load(me, Some(home.dir().to_path_buf()), map));
     let keys = keyholder::Keys::new(&cfg.seed, me, home.dir(), key_pins, maps, sm.clone());
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");
@@ -2583,6 +2630,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         raft: raft.clone(),
         sm,
         cluster: cluster_client,
+        papers: my_papers,
         net,
         draining: AtomicBool::new(false),
         preparing: AtomicBool::new(false),
@@ -2694,6 +2742,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // background work
     tokio::spawn(membership_loop(node.clone()));
+    tokio::spawn(papers::papers_loop(node.clone()));
     // the keys of the metadata group, the signed map, and what is due in the group's registry
     tokio::spawn(upkeep::run(node.clone()));
     tokio::spawn(roster_loop(node.clone(), roster, dirs.clone(), earlier));
