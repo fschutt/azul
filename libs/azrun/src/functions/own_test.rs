@@ -73,6 +73,18 @@ fn what_a_version_had_compiled_goes_with_it() {
     assert_ne!(own(&sandboxes, &sets[0]).folder.0, folders[0], "one that comes back begins anew");
 }
 
+/// The engine tests met this: each begins with a new home, and its path was the one of the test before, whose last host was still ending.
+#[test]
+fn a_host_that_ends_late_leaves_the_folder_of_the_next_runner() {
+    let dir = Scratch::new("own");
+    let set = version(&dir, "a.test", 1);
+    let late = Arc::clone(&own(&sandboxes(&dir, Caps::default()), &set).folder);
+    let next = sandboxes(&dir, Caps::default());
+    let folder = own(&next, &set).folder.0.clone();
+    drop(late);
+    assert!(folder.is_dir(), "{} is gone", folder.display());
+}
+
 #[test]
 fn a_program_that_is_too_large_is_not_even_read() {
     let dir = Scratch::new("own");
