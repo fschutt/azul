@@ -234,14 +234,43 @@ impl Bed {
     }
 
     pub fn genesis(&self) -> Op {
+        self.genesis_of(ALICES_LAPTOP)
+    }
+
+    /// Alice opens the account with this device.
+    fn genesis_of(&self, first: u8) -> Op {
         Op::Genesis {
             owner: member(ALICE),
-            device: device(ALICES_LAPTOP),
+            device: device(first),
             member_keys: self.public(ALICE),
-            device_keys: self.public(ALICES_LAPTOP),
+            device_keys: self.public(first),
             random: RANDOM,
             policy: Policy::defaults(AccountKind::Team),
         }
+    }
+
+    /// The first change of this account, signed by this device.
+    pub fn first_change_of(&self, first: u8, now: u64) -> TeamChange {
+        self.change(
+            vec![
+                says(first, self.genesis_of(first)),
+                says(first, self.ways(ALICE, ALICES_PAPER)),
+            ],
+            vec![
+                self.wrap(ALICE, WrapKind::MemberKey, 1, first),
+                self.wrap(ALICE, WrapKind::Recovery, 1, ALICES_PAPER),
+            ],
+            now,
+        )
+    }
+
+    /// An account whose number comes out of the key of this device, and its first change. Everything about it is right.
+    pub fn account_of(&mut self, first: u8) -> (AccountId, TeamChange) {
+        let number = account_number(self.public(first).signer(), &RANDOM);
+        let before = std::mem::replace(&mut self.account, number);
+        let change = self.first_change_of(first, 0);
+        self.account = before;
+        (number, change)
     }
 
     /// The first set of ways back: a paper.
@@ -286,17 +315,7 @@ impl Bed {
 
     /// Alice's first change: the account, a paper, and her key for both of them.
     pub fn first_change(&self, now: u64) -> TeamChange {
-        self.change(
-            vec![
-                says(ALICES_LAPTOP, self.genesis()),
-                says(ALICES_LAPTOP, self.ways(ALICE, ALICES_PAPER)),
-            ],
-            vec![
-                self.wrap(ALICE, WrapKind::MemberKey, 1, ALICES_LAPTOP),
-                self.wrap(ALICE, WrapKind::Recovery, 1, ALICES_PAPER),
-            ],
-            now,
-        )
+        self.first_change_of(ALICES_LAPTOP, now)
     }
 
     /// Bob's first change. Alice has compared his key and signs along.

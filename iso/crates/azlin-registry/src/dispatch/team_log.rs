@@ -17,11 +17,19 @@
 //! | [`recent`] | that memory |
 //! | `rows` | what an entry changes in the tables, and who hears of it |
 //! | [`keys`] | the wrapped keys that come with a change |
+//! | [`outside`] | what has to stand on the outside of a wrapped key |
+//! | [`door`] | what a server looks at before the group hears of a change: the signatures of the wrapped keys |
+//! | `later` | wrapped keys that come without an entry (`keys_add`) |
+//! | `new_account` | where the row of an account comes from that begins with this change |
 //! | [`due`] | orders that waited and count now: the regular work |
 //! | [`refused`] | why a change does not stand in the log |
 
+pub mod door;
 pub mod due;
 pub mod keys;
+pub(crate) mod later;
+mod new_account;
+pub mod outside;
 pub mod recent;
 pub mod refused;
 mod rows;
@@ -47,7 +55,7 @@ use super::{account_takes, AccountNeeds, Entry, Halt, Kind, Order, Reply, Stoppe
 use crate::apply::{Applied, Refusal};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::error::{ApplyError, StoreError};
-use crate::store::RegistryRead;
+use crate::store::{Overlay, RegistryRead};
 
 use keys::NotKept;
 use refused::RuleSays;
@@ -71,7 +79,7 @@ pub enum AddsAs {
     },
     /// The account has no entry yet.
     First {
-        /// The hash of the secret, when the operator has invited somebody to open an account.
+        /// The hash of the secret, when the operator has invited somebody to open an account. `None`: somebody has paid for this one.
         invitation: Option<Hash48>,
     },
     /// He came back with his paper or with two of his contacts, and this change brings his new device.
@@ -152,7 +160,7 @@ impl Order for TeamLogCmd {
         view: &impl RegistryRead,
         entry: &Entry<'_>,
     ) -> Result<Applied<TeamLogReply>, ApplyError> {
-        match append(view, entry, self) {
+        match open_and_append(view, entry, self) {
             Ok(applied) => Ok(applied),
             Err(Stop::Refused(why)) => Ok(Applied::nothing(TeamLogReply::Refused(why))),
             Err(Stop::Failed(why)) => Err(why),
@@ -290,6 +298,9 @@ impl From<NotKept> for Stop {
     fn from(why: NotKept) -> Stop {
         match why {
             NotKept::Refused(why) => Stop::Refused(NotAdded::Key(why)),
+            NotKept::LeftOut { member, place } => {
+                Stop::Refused(NotAdded::LeftOut { member, place })
+            }
             NotKept::Failed(why) => why.into(),
         }
     }
@@ -457,6 +468,26 @@ fn trusted_keys(view: &impl RegistryRead, entry: &Entry<'_>) -> Result<TrustedKe
     Ok(TrustedKeys::new(payments).with_passkeys_of(entry.checks.passkeys.clone()))
 }
 
+/// Makes the row of a new account first when an invitation says so, and then takes the change. Both count or neither.
+fn open_and_append(
+    view: &impl RegistryRead,
+    entry: &Entry<'_>,
+    cmd: &TeamLogCmd,
+) -> Result<Applied<TeamLogReply>, Stop> {
+    let change = cmd.change();
+    let Some(opened) = new_account::opened(view, entry, &change.account, &change.by)? else {
+        return append(view, entry, cmd);
+    };
+    let mut seen = Overlay::new(view);
+    seen.push(&opened.changes);
+    let added = append(&seen, entry, cmd)?;
+    let mut all = opened;
+    all.changes.extend(added.changes);
+    all.events.extend(added.events);
+    all.effects.extend(added.effects);
+    Ok(all.map(|()| added.reply))
+}
+
 fn append(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
@@ -465,9 +496,6 @@ fn append(
     let now = entry.ctx.now;
     let change = cmd.change();
     let account = change.account;
-    if view.account(&account)?.is_none() {
-        return Err(NotAdded::NoAccount.into());
-    }
     let sent = read(change)?;
     says_what_it_is(cmd, &sent)?;
 
@@ -528,8 +556,9 @@ fn append(
         return Err(NotAdded::NoEntry.into());
     };
 
+    let sealer = outside::who_seals(&raw);
     let ops: Vec<Op> = raw.into_iter().map(|raw| raw.op).collect();
-    keys::take(&mut rows, &change.change, &ops, &state, now)?;
+    keys::take(&mut rows, &change.change, &ops, sealer, &state, now)?;
     if let Some((device, note)) = keys::note(&change.change, &ops).map_err(NotAdded::Key)? {
         rows.note(device, note);
     }

@@ -11,7 +11,7 @@ use azlin_wire::verbs::{EntryAdded, KeyOf, TeamChange, WrapKind, WrapPlace, Wrap
 
 use super::due::Contradicts;
 use super::keys::KeyRefused;
-use super::refused::{Apart, RuleSays};
+use super::refused::{Apart, InvitationSays, RuleSays};
 use super::state::TeamStates;
 use super::{takes_out_only, AddsAs, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
 use crate::apply::refusal_defects;
@@ -275,6 +275,50 @@ fn an_entry_of_a_clock_that_runs_ahead_is_refused() {
     );
     let ten_minutes = entry(&bed, 5 + 600);
     bed.must(AddsAs::Member, ten_minutes, 5);
+}
+
+// ---- who may have an account ----
+
+/// Mallory draws a number for an account and signs its first entry with her own key, all as it should be. Nobody has paid for it and nobody
+/// has invited her, so there is no storage for her, whatever secret she makes up.
+#[test]
+fn without_a_word_of_the_operator_nobody_gets_free_storage() {
+    let mut bed = Bed::empty();
+    let paid = bed.account;
+    let (account, change) = bed.account_of(MALLORY);
+    bed.account = account;
+    let before = digest(&bed);
+    assert_eq!(
+        bed.refused(bed.first(), change.clone(), 0),
+        NotAdded::NoAccount
+    );
+    let made_up = AddsAs::First {
+        invitation: Some(Hash48::from_bytes([7; 48])),
+    };
+    assert_eq!(
+        bed.refused(made_up, change.clone(), 0),
+        NotAdded::Invitation(InvitationSays::Unknown)
+    );
+
+    // the account that Alice has paid for: the entries say another one
+    bed.account = paid;
+    assert_eq!(bed.refused(bed.first(), change, 0), NotAdded::OtherAccount);
+    assert_eq!(digest(&bed), before);
+}
+
+/// Alice has paid, and the number of her account came out of the key of her laptop. Mallory knows the number and signs the first entry of
+/// this very account. A server that takes it would give her what Alice has paid for.
+#[test]
+fn a_paid_account_is_opened_by_its_own_first_device_only() {
+    let mut bed = Bed::empty();
+    let of_mallory = bed.first_change_of(MALLORY, 0);
+    assert_eq!(
+        bed.refused(bed.first(), of_mallory, 0),
+        NotAdded::Rules(RuleSays::NotItsNumber)
+    );
+    let of_alice = bed.first_change(0);
+    bed.must(bed.first(), of_alice, 0);
+    assert_eq!(role(&bed, ALICE), Some((Role::Owner, MemberState::Active)));
 }
 
 // ---- the message and its entries ----
@@ -739,6 +783,11 @@ fn an_order_and_its_answers_come_back_from_their_bytes() {
 fn refusals() -> Vec<NotAdded> {
     vec![
         NotAdded::NoAccount,
+        NotAdded::Invitation(InvitationSays::Unknown),
+        NotAdded::Invitation(InvitationSays::Used),
+        NotAdded::Invitation(InvitationSays::DoesNotCount(
+            crate::account::AccountRefusal::KeyRevoked,
+        )),
         NotAdded::Account(AccountSays::Banned),
         NotAdded::Deletion(crate::account::AccountRefusal::NotDeleting),
         NotAdded::NoEntry,

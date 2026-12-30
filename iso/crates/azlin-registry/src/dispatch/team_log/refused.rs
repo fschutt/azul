@@ -4,10 +4,11 @@
 //! sentence from its own copy. Example: the server says `role_too_new`, and the app says "Bob is an admin since Monday, so he can do
 //! this from next Monday on".
 
-use azlin_regbase::DeviceId;
+use azlin_regbase::{DeviceId, MemberId};
 use azlin_seams::{ChainSeq, Hash48};
 use azlin_teamlog as log;
 use azlin_teamlog::{BadChange, DeviceState};
+use azlin_wire::verbs::WrapPlace;
 
 use super::keys::KeyRefused;
 use crate::account::AccountRefusal;
@@ -17,8 +18,10 @@ use crate::check::{AccountSays, NoRow, Which};
 /// Why a change does not stand in the log. Nothing of it was written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotAdded {
-    /// There is no such account.
+    /// There is no such account, and nobody has paid for one.
     NoAccount,
+    /// The invitation to open an account gives this one nothing.
+    Invitation(InvitationSays),
     /// The account does not take one of the entries now. Example: nobody has paid, and somebody new is to come in.
     Account(AccountSays),
     /// The account cannot be deleted now. Example: it is banned.
@@ -40,8 +43,11 @@ pub enum NotAdded {
     NotBegun,
     /// Another device has this id, or this device was taken out before.
     DeviceTaken(DeviceId),
-    /// A wrapped key belongs to no entry of the change, or one is missing.
+    /// A wrapped key belongs to no entry of the change.
     Key(KeyRefused),
+    /// Somebody has a new key, or new ways back, and one who needs the key gets no wrap of it: a device, a way back, or the company that may
+    /// open his files.
+    LeftOut { member: MemberId, place: WrapPlace },
     /// The entries do not belong together.
     Together(Apart),
     /// The rules of the team log do not allow an entry.
@@ -61,17 +67,21 @@ variants_in_bytes! { NotAdded {
     10 => Key(why),
     11 => Together(why),
     12 => Rules(why),
+    13 => Invitation(why),
+    14 => LeftOut { member, place },
 } }
 
 impl Refusal for NotAdded {
     fn code(&self) -> Code {
         match self {
             NotAdded::NoAccount => NoRow::Missing(Which::Account).code(),
+            NotAdded::Invitation(why) => why.code(),
             NotAdded::Account(why) => why.code(),
             NotAdded::Deletion(why) => why.code(),
             NotAdded::NotNewest { .. } => Code::Conflict,
             NotAdded::DeviceTaken(_) | NotAdded::Together(_) => Code::Forbidden,
             NotAdded::NoEntry
+            | NotAdded::LeftOut { .. }
             | NotAdded::OtherAccount
             | NotAdded::NotWhatItSays
             | NotAdded::NotBegun => Code::BadRequest,
@@ -80,7 +90,7 @@ impl Refusal for NotAdded {
                 KeyRefused::NotNewest | KeyRefused::Due | KeyRefused::NoClaim => Code::Conflict,
                 KeyRefused::NotOfTheTeam
                 | KeyRefused::NoEntry
-                | KeyRefused::LeftOut
+                | KeyRefused::SaysAnother
                 | KeyRefused::Unusable
                 | KeyRefused::NoteWithoutHash
                 | KeyRefused::HashWithoutNote
@@ -93,6 +103,7 @@ impl Refusal for NotAdded {
     fn reason(&self) -> &'static str {
         match self {
             NotAdded::NoAccount => NoRow::Missing(Which::Account).reason(),
+            NotAdded::Invitation(why) => why.reason(),
             NotAdded::Account(why) => why.reason(),
             NotAdded::Deletion(why) => why.reason(),
             NotAdded::NoEntry => "not_an_entry",
@@ -102,6 +113,7 @@ impl Refusal for NotAdded {
             NotAdded::NotBegun => "no_team_log",
             NotAdded::DeviceTaken(_) => "device_id_taken",
             NotAdded::Key(why) => why.as_str(),
+            NotAdded::LeftOut { .. } => "key_leaves_somebody_out",
             NotAdded::Together(why) => why.as_str(),
             NotAdded::Rules(why) => why.as_str(),
         }
@@ -109,6 +121,41 @@ impl Refusal for NotAdded {
 
     fn spent_nothing(&self) -> bool {
         true
+    }
+}
+
+/// Why an invitation opens no account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvitationSays {
+    /// No paper lies under the hash of this secret. It was never signed, or its last day is over.
+    Unknown,
+    /// Somebody has opened an account with it.
+    Used,
+    /// The paper does not count. Example: the key that signed it was revoked.
+    DoesNotCount(AccountRefusal),
+}
+
+variants_in_bytes! { InvitationSays {
+    1 => Unknown,
+    2 => Used,
+    3 => DoesNotCount(why),
+} }
+
+impl InvitationSays {
+    fn code(self) -> Code {
+        match self {
+            InvitationSays::Unknown => Code::NotFound,
+            InvitationSays::Used => Code::Forbidden,
+            InvitationSays::DoesNotCount(why) => why.code(),
+        }
+    }
+
+    fn reason(self) -> &'static str {
+        match self {
+            InvitationSays::Unknown => "invitation_unknown",
+            InvitationSays::Used => "invitation_used",
+            InvitationSays::DoesNotCount(why) => why.reason(),
+        }
     }
 }
 
