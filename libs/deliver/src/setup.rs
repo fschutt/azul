@@ -14,13 +14,22 @@
 
 use std::fmt;
 
-use azlin_client::first::AzlinText;
-use azlin_seams::{AccountId, MemberId};
+use azlin_client::{
+    first::{AzlinText, StorageAddress},
+    Anchors,
+};
+use azlin_cluster_map::names::{LinkId, RootId};
+use azlin_regbase::{new_key_suite, RequestId, SealPublic};
+use azlin_seams::{AccountId, MemberId, SpaceId};
+use azul_crypto::kem::kem_public_len;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::dropfile::{read, DropFile, Dropped};
+use crate::{
+    dropfile::{read, DropFile, Dropped},
+    proof::Place,
+};
 
 /// How every such line begins, up to its number.
 const BEGINS: &str = "azlin-mail-copy-";
@@ -79,6 +88,34 @@ struct Text {
 }
 
 impl SetUp {
+    /// A server of nobody, for a page that is shown without one: a screenshot, a test. Its address is one of the documentation (RFC 5737),
+    /// and its keys are made of zeros, so they open nothing. `member` tells two of them apart.
+    #[must_use]
+    pub fn of_nobody(member: [u8; 16]) -> Option<SetUp> {
+        let root = RootId::from_bytes([0xcd; 48]);
+        let suite = new_key_suite();
+        let public = vec![0; kem_public_len(suite).ok()?];
+        let server = std::net::SocketAddr::from(([203, 0, 113, 7], 12611));
+        Some(SetUp {
+            storage: StorageAddress::new(server, LinkId::from_bytes([0xab; 48]), root).ok()?.to_string(),
+            drop: Dropped {
+                place: Place {
+                    anchors: Anchors {
+                        root,
+                        cluster: Some(String::from("eu1")),
+                    },
+                    space: SpaceId::from_bytes([0x22; 16]),
+                    request: RequestId::from_bytes([0x33; 16]),
+                },
+                key: SealPublic::new(suite, public).ok()?,
+            },
+            account: AccountId::from_bytes([0x11; 16]),
+            member: MemberId::from_bytes(member),
+            // the number of its kind, and then two seeds
+            key: Zeroizing::new(format!("{:04x}{}", suite.0, "0".repeat(128))),
+        })
+    }
+
     /// The line. `None`: there is no room for it, which does not happen with a key that this program knows.
     #[must_use]
     pub fn to_line(&self) -> Option<Zeroizing<String>> {

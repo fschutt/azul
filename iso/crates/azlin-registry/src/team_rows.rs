@@ -14,7 +14,7 @@
 
 use azlin_keys::{Epoch, KeyId};
 use azlin_regbase::{AccountId, DeviceId, MemberId, SealPublic, SignerPublic, UserGroupId, Way};
-use azlin_seams::ChainSeq;
+use azlin_seams::{ChainSeq, Hash48, Hash48Writer};
 use azlin_teamlog::WayKeys;
 use azlin_wire::limits::{ENVELOPE_MOST, NOTE_MOST};
 use azlin_wire::values::{Envelope, SealedNote};
@@ -387,16 +387,15 @@ where
 pub fn team_rows_digest<R: RegistryRead + ?Sized>(
     r: &R,
     account: &AccountId,
-) -> Result<Option<[u8; 32]>, StoreError> {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(TEAM_ROWS_DOMAIN.as_bytes());
+) -> Result<Option<Hash48>, StoreError> {
+    let mut hash = Hash48Writer::new(TEAM_ROWS_DOMAIN);
     let mut any = false;
     each_team_row(r, account, TeamRowKey::FIRST, |row| {
         any = true;
         let mut w = Writer::new();
         row.put(&mut w);
-        hasher.update(w.as_bytes());
+        hash.part(w.as_bytes());
         Ok::<Further, StoreError>(Further::Yes)
     })?;
-    Ok(any.then(|| *hasher.finalize().as_bytes()))
+    Ok(any.then(|| hash.finish()))
 }

@@ -19,6 +19,7 @@
 //! Who may do what is decided in `azlin_teamlog`, by the servers and by every device that reads the log.
 
 mod app;
+mod cards;
 mod entry;
 mod join;
 mod new_account;
@@ -32,6 +33,7 @@ mod take_out;
 mod way_back;
 
 pub use app::{take_app_out, NewApp};
+pub use cards::{Cards, NewCards, NoCards};
 pub(crate) use entry::Signed;
 pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Shown, IN_TIME};
 pub use join::{NewDevice, NotLetIn, OtherAccount, SeenCode, Standing, TooOld, Vouched, CODE_LIFE};
@@ -41,6 +43,6 @@ pub(crate) use opens::wraps_of;
 pub use opens::{person_key, NoPersonKey};
 pub use own_keys::{NoKeys, OwnDevice};
 pub use paper::{paper_text, NoPaper, Paper};
-pub use renew::{missing_wraps, new_ways, NewWays, Renewed};
+pub use renew::{missing_wraps, new_ways, ways_with, NewWays, Renewed};
 pub use take_out::{MayForget, NoLock, SignOut, TakeOut, Whom};
 pub use way_back::{OldDevices, WayBack, WayStanding};

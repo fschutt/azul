@@ -90,8 +90,7 @@ impl AdminQuorum {
 /// Implements planning/architecture.md section 5.10 (row `device_approval`: self or quorum for every
 /// kind, and an account may close it) and section 7.5 ("A new device for an existing person").
 ///
-/// Caller: `Policy`; Seam: S17e (`azlin-enroll` refuses a quorum enrollment under `SelfOnly`),
-/// S17c1 (`device_add` by quorum).
+/// Caller: `Policy`; the team log (`device_add` by a quorum is refused under `SelfOnly`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DeviceApproval {
     /// Only an existing device of the member approves ("self").
@@ -277,8 +276,7 @@ impl RequestPolicy {
 /// the account or a group; subgroups inherit and may tighten, never loosen").
 ///
 /// Seam: S17c1 (`azlin-teamlog` `AccountView`, `policy_set`), S16c1 (`azlin-links`), S16f
-/// (`azlin-requests`), S16b (`azlin-spaces`), S17e (`azlin-enroll`), the registry glue of S9
-/// (`From<&Policy>`, COMMON-W1R R11).
+/// (`azlin-requests`), S16b (`azlin-spaces`), the registry glue of S9 (`From<&Policy>`, COMMON-W1R R11).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
     /// `credential_ttl_s`: how long a credential lives (12 h; a business 1 h).

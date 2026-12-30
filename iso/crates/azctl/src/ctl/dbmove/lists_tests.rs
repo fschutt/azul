@@ -216,7 +216,9 @@ fn a_new_list_is_newer_than_every_other_and_sealed_to_its_server() {
         assert_eq!(numbers, [7, 1]);
         hand_out(&ctl, &new).await.expect("handed out");
 
-        let there = newest(&ctl, &trust(), &[1, 2]).await.expect("a read");
+        let there = newest(&ctl, &trust(), &[1, 2], |_| true)
+            .await
+            .expect("a read");
         let opened = |list: ServerId, by: u64| {
             let me = key_of(by).box_key();
             there[&list].open(list, |bound, envelope| me.open_strong(bound, envelope))
@@ -267,7 +269,9 @@ fn a_new_map_key_signs_no_list_that_leads_to_somebody_elses_database() {
         let again = again.expect("signed again");
         assert_eq!(again.lists, 1);
         assert!(again.left[0].contains("list 4 of server 2"), "{again:?}");
-        let there = newest(&ctl, &both, &[1, 2]).await.expect("a read");
+        let there = newest(&ctl, &both, &[1, 2], |_| true)
+            .await
+            .expect("a read");
         let one = there[&1].signed();
         assert_eq!((there[&1].number(), one.key_gen), (3, 1));
         assert_eq!(one.body, ours.body, "no server has to try anything");
@@ -275,6 +279,18 @@ fn a_new_map_key_signs_no_list_that_leads_to_somebody_elses_database() {
 
         let twice = sign_lists_again(&ctl, &both, &next, &own, &[1, 2]).await;
         assert_eq!(twice.expect("a second run").lists, 0);
+
+        // whoever stole key 0 writes a list above ours. When key 2 comes, it is passed over, and ours goes on
+        let above = fixture::databases_at(1, 90, &key, |_| url_of(Db::Ctl));
+        let above = put(1, 90, &above).expect("a row");
+        ctl.client.transaction(&[above]).await.expect("the row");
+        let third = fixture::map_key(2);
+        let rows = [&key, &next, &third].map(|key| fixture::vouched(key, T0 + i64::from(key.gen)));
+        let all = key_trust(Some(&fixture::issuer()), &[], &rows);
+        let again = sign_lists_again(&ctl, &all, &third, &own, &[1]).await;
+        assert_eq!(again.expect("signed again").lists, 1);
+        let there = newest(&ctl, &all, &[1], |gen| gen == 2).await;
+        assert_eq!(there.expect("a read")[&1].number(), 3);
     });
 }
 

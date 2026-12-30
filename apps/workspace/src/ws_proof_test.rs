@@ -219,7 +219,7 @@ fn no_secret_is_touched_without_a_proof() {
         Act::Buy(BuyAct::KeySave),
         Act::Move(MoveAct::SaveKey),
         Act::Move(MoveAct::Start),
-        Act::Drive(DriveAct::GiveKey),
+        Act::Drive(DriveAct::Run),
         Act::Drive(DriveAct::TakeKey),
         Act::Mail(MailAct::Relay(RelayAct::SwitchOn)),
         Act::Mail(MailAct::Relay(RelayAct::SwitchOff(id()))),

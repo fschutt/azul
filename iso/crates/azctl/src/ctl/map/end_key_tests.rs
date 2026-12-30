@@ -240,6 +240,23 @@ fn a_key_that_has_ended_stays_so_under_the_next_map_key() {
         assert_eq!(counts().await, [(4, 5), (7, 5)]);
         let twice = sign_ends_again(&ctl, &trust, &next).await;
         assert_eq!(twice.expect("a second run"), EndsAgain::default());
+
+        // key 0 was stolen, and its thief can write into the table. Key 1 is replaced a year later: his word stays without effect
+        put(&ctl, 5, &ended_by(5, &old)).await;
+        let third = fixture::map_key(2);
+        let rows = [&rows[..], &[fixture::vouched(&third, now() - HOUR)]].concat();
+        let trust = key_trust(Some(&fixture::issuer()), &[], &rows);
+        let again = sign_ends_again(&ctl, &trust, &third).await.expect("signed");
+        let of = |lines: &[String], byte| lines.iter().any(|line| line.contains(&name(byte)));
+        assert_eq!((again.signed.len(), again.left.len()), (2, 1), "{again:?}");
+        assert!(of(&again.signed, 4) && of(&again.signed, 7), "{again:?}");
+        assert!(of(&again.left, 5), "{again:?}");
+        let key = id(&public(5).signer_id());
+        let his_word = word_before(&ctl, &trust, &key, now()).await;
+        assert!(matches!(
+            his_word.expect("a read"),
+            Before::DoesNotCount { .. }
+        ));
     });
 }
 

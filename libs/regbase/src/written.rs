@@ -192,8 +192,38 @@ macro_rules! written_number {
 }
 
 written_number! {
-    ChainSeq,
     RestoreEpoch,
+}
+
+/// The number of an entry in the text of that same entry, and in the three fields of a [`Place`](crate::Place).
+///
+/// A signed thing that names *another* entry by its number alone does not compile, because a
+/// [`ChainSeq`] has no form of its own. A hacked server can show Anna and Carl two entries with the number
+/// 57, and both would sign "I had read up to 57" without noticing. So whoever names an entry signs its place,
+/// with the hash.
+///
+/// ```compile_fail
+/// use azlin_regbase::Written;
+///
+/// let read_up_to = azlin_seams::ChainSeq::new(57).to_value();
+/// ```
+///
+/// Caller: the text of an entry of a team log and of a member list, a head, a place. A gate of azlin-srcgate
+/// has the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnNumber(pub ChainSeq);
+
+impl Written for OwnNumber {
+    fn to_value(&self) -> Value {
+        Value::Uint(self.0.get())
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        value
+            .as_uint()
+            .map(|number| OwnNumber(ChainSeq::new(number)))
+            .ok_or(NotRead::OtherKind)
+    }
 }
 
 impl Written for MetaGroupId {

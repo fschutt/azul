@@ -107,7 +107,7 @@ statements! {
     TokenUntil, Own::Arg(1), "update node_status set token_until = ?1 where node_id = ?2";
     Conditions, Own::Arg(1), "update node_status set conditions = ?1 where node_id = ?2";
     RaftProtocol, Own::Arg(1), "update node_status set raft_protocol = ?1 where node_id = ?2";
-    MapEpoch, Own::Arg(1), "update node_status set map_epoch = ?1 where node_id = ?2";
+    MapEpoch, Own::Arg(2), "update node_status set map_epoch = ?1, map_hash = ?2 where node_id = ?3";
     GroupHealth, Own::Arg(1), "update node_status set pg_health = ?1 where node_id = ?2";
     Event, Own::Arg(0), format!("insert into node_events(node_id, at, level, kind, message, count, received_at) select ?1, ?2, ?3, ?4, ?5, ?6, {DB_NOW_SQL} where not exists (select 1 from node_events where node_id = ?1 and at = ?2 and level = ?3 and kind = ?4 and message = ?5 and count = ?6)");
     DiskHealth, Own::Arg(0), format!("insert or replace into disk_health(node_id, disk, at, healthy, reallocated, pending, temp_c, power_on_hours, io_errors, received_at) values(?1,?2,?3,?4,?5,?6,?7,?8,?9,{DB_NOW_SQL})");

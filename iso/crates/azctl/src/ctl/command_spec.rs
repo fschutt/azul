@@ -234,6 +234,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("schema apply").on(ENV).asks(),
     read("db check-scope"),
     change("db setup").on(ENV),
+    change("db token rotate").on(ENV).plan(),
+    destructive("db move").on(ENV).plan(),
     change("block create").on(BLOCK),
     read("block list"),
     read("block placement"),
@@ -608,6 +610,14 @@ pub const COMMANDS: &[CommandSpec] = &[
     // to take a row before, and a restored trail would write over one (X-DELTA-OPS-CMD-7)
     destructive("backup restore")
         .on(BACKUP)
+        .lease("restore")
+        .if_set_up()
+        .asks(),
+    read("kit check"),
+    // as `backup restore`: the database is empty when it begins, and has the trail of the old one when it ends
+    destructive("kit restore")
+        .on(BACKUP)
+        .plan()
         .lease("restore")
         .if_set_up()
         .asks(),
@@ -1095,7 +1105,9 @@ fn lease_target(
         "meta skip" | "meta retry" => Some(super::meta::lease_target(&arg("cluster")?)),
         // one restore of the control database at a time (X-AR1-7): a database that has tables has a
         // `leases` table, and two restores over one `--force` would interleave their pages
-        "backup restore" => Some(super::backup::RESTORE_LEASE_TARGET.to_string()),
+        "backup restore" | "kit restore" => {
+            Some(super::backup::RESTORE_LEASE_TARGET.to_string())
+        }
         // `rollback` takes the lease over after its confirmation, through its row ([`LeaseMode`])
         _ if spec.lease_mode == LeaseMode::TakesOverAfterConfirm => None,
         // a leased row that no rule keys is refused, never run without its lease: a new row with

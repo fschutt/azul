@@ -174,7 +174,8 @@ impl Phone {
         });
         let start = starts.recv().await.expect("an answer");
         let header = &start.bytes[azlin_proto::contract4::native::RESPONSE_PREFIX_BYTES..];
-        match Answered::<WatchAnswer>::decode(start.status, header).unwrap() {
+        let answered = Answered::<WatchAnswer>::decode(start.status, header).unwrap();
+        match answered.to_check() {
             Answered::Refused(refusal) => Err(refusal),
             Answered::Done(answer) => {
                 assert_eq!(start.status, Status::Ok);

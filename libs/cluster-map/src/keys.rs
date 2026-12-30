@@ -63,7 +63,8 @@ pub enum Purpose {
     Endpoints,
     /// The operator's word that a key below the map keys has ended: a payments key, or the identity key of a metadata group.
     KeyRevoke,
-    /// The operator's word about an account: it is locked, its links are off, or its files are archived.
+    /// The operator's word about an account: it is locked, its links are off, its files are archived, or it came back with a restore
+    /// and is erased again.
     AccountOrder,
     /// The root's word about two maps with one number ([`crate::dispute`]).
     Settle,
@@ -157,7 +158,7 @@ impl Use {
 pub enum Order {
     /// A key below the map keys has ended: a payments key, or the identity key of a metadata group.
     KeyRevoke,
-    /// An account is locked, its links are off, or its files are archived.
+    /// An account is locked, its links are off, or its files are archived. Or it came back with a restore, and is erased again.
     Account,
 }
 
@@ -490,10 +491,21 @@ impl RootKey {
         lowest: u32,
         activated_at: i64,
     ) -> Result<KeyRow, CryptoError> {
+        self.vouch_in_words(key, uses.to_string(), lowest, activated_at)
+    }
+
+    /// The same with `uses` as it stands in the row, so also with a word that only a later release knows.
+    pub(crate) fn vouch_in_words(
+        &self,
+        key: &MapKey,
+        uses: String,
+        lowest: u32,
+        activated_at: i64,
+    ) -> Result<KeyRow, CryptoError> {
         let mut row = KeyRow {
             gen: key.gen,
             cluster: key.issuer.cluster.to_string(),
-            uses: uses.to_string(),
+            uses,
             lowest,
             pubkey: key.public().to_string(),
             vouch: String::new(),
@@ -658,6 +670,14 @@ impl MapKey {
         self.secret.sign_bytes(order.purpose(), bytes)
     }
 
+    /// The key itself, for an order to one server: `azlin_orders::seal` signs under a domain of its own (`azlin-orders/1`), so its
+    /// signature never counts as one of the signatures here. Everything else is signed by the methods of this type, each for its
+    /// [`Purpose`].
+    #[must_use]
+    pub fn order_keys(&self) -> &SigningKeys {
+        &self.secret.keys
+    }
+
     pub(crate) fn sign_map(&self, body: &str) -> Result<String, CryptoError> {
         self.secret.sign(Purpose::Map, body.as_bytes())
     }
@@ -781,6 +801,10 @@ impl KeyRow {
 
     /// The one place that says whether the root key of `issuer` vouches for this key: for the servers, for azctl, for the token server
     /// and for the apps.
+    ///
+    /// What the key may sign is read last, when the root's signature holds. So [`KeyFault::NoUses`] is the word of the root itself, and
+    /// a server may stop for it until it is updated. Example: anybody who can write into the database adds a row with the word
+    /// `everything`. It is refused as one that the root never signed, and no server stops.
     fn check(&self, issuer: &Issuer) -> Result<MapPin, KeyFault> {
         let key = PublicKeys::parse(&self.pubkey).map_err(|_| KeyFault::NotAKey)?;
         let (voucher, signature) = self.vouch.split_once('.').ok_or(KeyFault::NoVouch)?;
@@ -788,16 +812,16 @@ impl KeyRow {
         if voucher.root_id() != issuer.root {
             return Err(KeyFault::OtherRoot);
         }
-        let uses = Uses::parse(&self.uses).map_err(|_| KeyFault::NoUses)?;
+        voucher
+            .verify(Purpose::Vouch, self.vouched_text().as_bytes(), signature)
+            .map_err(|_| KeyFault::BadVouch)?;
         if ClusterName::parse(&self.cluster) != Ok(issuer.cluster) {
             return Err(KeyFault::OtherCluster);
         }
         if self.lowest > self.gen {
             return Err(KeyFault::EndsItself);
         }
-        voucher
-            .verify(Purpose::Vouch, self.vouched_text().as_bytes(), signature)
-            .map_err(|_| KeyFault::BadVouch)?;
+        let uses = Uses::parse(&self.uses).map_err(|_| KeyFault::NoUses)?;
         Ok(MapPin {
             gen: self.gen,
             key,
@@ -874,7 +898,8 @@ pub enum KeyFault {
     /// The root key vouches for it in another of the operator's clusters.
     #[error("it is a key of another cluster")]
     OtherCluster,
-    #[error("it does not say what the key may sign")]
+    /// The root signed this row, and it lets the key sign something that this program does not know. A later release has added a use.
+    #[error("the root key lets it sign something that this release does not know")]
     NoUses,
     /// The lowest generation that still signs is above its own.
     #[error("it ends its own generation")]
@@ -1014,6 +1039,24 @@ impl MapTrust {
         self.pin(gen).is_some()
             && gen >= self.lowest()
             && self.retires_at(gen).is_none_or(|end| now < end)
+    }
+
+    /// The map keys that may give an order to one server at `now`, each with its generation: those that the root lets sign `orders` and
+    /// that still sign.
+    #[must_use]
+    pub fn order_signers(&self, now: i64) -> Vec<(u32, PublicKeys)> {
+        self.trusted
+            .iter()
+            .filter(|pin| pin.uses.holds(Use::Orders) && self.accepts(pin.gen, now))
+            .map(|pin| (pin.gen, pin.key.clone()))
+            .collect()
+    }
+
+    /// The public half of the root key, out of a row whose signature it made. `None` as long as this reader believes no map key.
+    #[must_use]
+    pub fn root_key(&self) -> Option<PublicKeys> {
+        let (root, _) = self.rows.first()?.vouch.split_once('.')?;
+        PublicKeys::parse(root).ok()
     }
 
     /// Whether `signature` is that of the map key `key` under `bytes`, the record of a restore, and this key still signs at `now`.

@@ -15,7 +15,7 @@
 //! links, codes, records and sealed files against their readers, `hostile_text.rs` looks at what a person sees.
 //!
 //! Each library tests its own readers beside them. Here stands what goes through several of them, and one rule for
-//! all. The steps of a new device in every order are in `libs/enroll/tests/props.rs`.
+//! all. How a new device comes in, and who can stop it, is tested in `libs/escalate-e2`.
 //!
 //! It is a library for tests and nobody ships it. It reads no clock and no file, and all its random bytes come from a
 //! number, so each run is the same.

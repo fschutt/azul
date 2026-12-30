@@ -1,0 +1,16 @@
+# row: session-a-question-counts-twice
+# why: a question that comes a second time counts: a server that keeps one ends the credential of the device with it
+# killers: azlin-registry:a_question_that_is_sent_again_ends_no_credential,
+#   azlin-registry:a_question_is_judged_by_the_credential_that_it_names_and_by_its_number
+diff --git a/iso/crates/azlin-registry/src/session/last.rs b/iso/crates/azlin-registry/src/session/last.rs
+--- a/iso/crates/azlin-registry/src/session/last.rs
++++ b/iso/crates/azlin-registry/src/session/last.rs
+@@ -122,7 +122,7 @@
+     if row.attempt == u32::MAX {
+         return Match::NumbersUsedUp;
+     }
+-    if asked.attempt <= row.attempt {
++    if asked.attempt < row.attempt {
+         return Match::NotTheNewest {
+             attempt: row.attempt,
+         };

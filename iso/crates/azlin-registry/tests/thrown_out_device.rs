@@ -17,7 +17,7 @@ use azlin_escalate_e2::account::{add, remove_one, Account, Draft};
 use azlin_escalate_e2::people::Device;
 use azlin_escalate_e2::world::{next_key, team, AnnaIs, Has, People};
 use azlin_escalate_e2::{check, Fault};
-use azlin_regbase::Place;
+use azlin_regbase::{LeaderTime, Place};
 use azlin_seams::{Hash48, RestoreEpoch, Span, VerifyError};
 use azlin_teamlog::{Op, RawEntry};
 
@@ -130,8 +130,8 @@ fn a_device_that_stayed_comes_in_after_the_fire() -> Result<(), Fault> {
         .everybody_opens("three o'clock, the laptop", &fire.laptop)
 }
 
-/// The phone still has the credential that it got in the morning. Its time is not over, and the place that it names is in the copy. But it
-/// was given out before the restore, so it says nothing about who is in the team now.
+/// Both devices still have the credential that they got in the morning. Its time is not over, and the place that it names is in the copy. But
+/// it was given out before the restore, so it says nothing about who is in the team now. The laptop gets a new one, the phone does not.
 #[test]
 fn a_credential_from_before_the_fire_counts_no_more() -> Result<(), Fault> {
     let fire = Fire::of(5_002)?;
@@ -147,6 +147,7 @@ fn a_credential_from_before_the_fire_counts_no_more() -> Result<(), Fault> {
     ];
     for (what, place) in given_out_at {
         fire.group.nobody_takes(what, &fire.phone, place)?;
+        fire.group.nobody_takes(what, &fire.laptop, place)?;
     }
     Ok(())
 }
@@ -154,8 +155,8 @@ fn a_credential_from_before_the_fire_counts_no_more() -> Result<(), Fault> {
 /// The copy says that the phone is one of Anna's devices, and only her laptop knows better. It may be asleep until Monday. Until then the
 /// phone gets no new credential, and without one it reads and writes nothing in her name.
 ///
-/// So the new storage has to know from somewhere else than from the copy who was thrown out since. It is the same as with an account that was
-/// erased after the copy: a list beside the copies, which is read before the new storage answers anybody.
+/// So the new storage knows from somewhere else than from the copy who was thrown out since: from a list beside the copies, which it reads
+/// before it answers anybody. An account that was erased after the copy stands in the same list.
 #[test]
 fn the_phone_stays_out_while_the_laptop_sleeps() -> Result<(), Fault> {
     let mut fire = Fire::of(5_003)?;
@@ -248,6 +249,42 @@ fn the_laptop_throws_the_phone_out_again() -> Result<(), Fault> {
 
 // ---- a device that had not come in yet ----
 
+/// Anna's laptop is broken, and at ten the paper with her code lets a new one in. The copy is of noon, and at three all servers burn down. The
+/// new laptop has waited for five hours by then. It gets its key when the 48 hours are over: not earlier, and not later either.
+#[test]
+fn a_restore_changes_no_wait() -> Result<(), Fault> {
+    let (mut account, people) = team(AnnaIs::OneOfTwoOwners, Has::OnlyALaptop, 5_010)?;
+    let mut group = Group::of(3, &account)?;
+    let laptop = Device::draw(people.anna.id, account.dice())?;
+    let paper = people.anna.paper.typed()?;
+    account.takes("the paper", Draft::new(&paper, add(&laptop)))?;
+    group.hears(&account)?;
+    let laptop = Asks::of(account.number(), &laptop, account.dice())?;
+    let ends = group.waits_until(&laptop)?;
+    group.passes(Span::hours(2));
+    let copy = group.backup()?;
+    group.passes(Span::hours(3));
+    group.comes_back(&copy)?;
+
+    check(
+        "it waits as long as before",
+        group.waits_until(&laptop)? == ends,
+    )?;
+    group.nobody_opens("three o'clock", &laptop)?;
+    group.regular_work()?;
+    group.nobody_opens("the first regular work", &laptop)?;
+    let left = ends
+        .elapsed_since(group.now())
+        .and_then(|left| left.checked_sub(Span::secs(1)))
+        .ok_or_else(|| Fault::new("the wait is over already"))?;
+    group.passes(left);
+    group.regular_work()?;
+    group.nobody_opens("one second is left", &laptop)?;
+    group.passes(Span::secs(1));
+    group.regular_work()?;
+    group.everybody_opens("the wait is over", &laptop)
+}
+
 /// A thief has the paper with Anna's code. At ten his laptop begins to wait, and at one Bob stops it. The copy is of noon.
 struct Stopped {
     account: Account,
@@ -256,6 +293,8 @@ struct Stopped {
     copy: Backup,
     restored: Restored,
     thief: Asks,
+    /// When the laptop would have come in.
+    ends: LeaderTime,
     /// What Bob signed at one o'clock.
     stop: Op,
 }
@@ -286,10 +325,6 @@ impl Stopped {
         account.passes(Span::hours(2))?;
         group.passes(Span::hours(2));
         let restored = group.comes_back(&copy)?;
-        check(
-            "the laptop waits again, and as long as before",
-            group.waits_until(&thief)? == ends,
-        )?;
         Ok(Stopped {
             stop: waits.stop(),
             account,
@@ -298,33 +333,35 @@ impl Stopped {
             copy,
             restored,
             thief,
+            ends,
         })
     }
 }
 
-/// The word of Bob burnt. The laptop waits again, and the fire does not make that any shorter.
+/// The word of Bob burnt, and in the copy the laptop still waits. Bob is on a journey and sends nothing again. The laptop stays out all the
+/// same, also when the 48 hours are over.
 #[test]
-fn a_restore_makes_no_wait_shorter() -> Result<(), Fault> {
-    let mut story = Stopped::of(5_010)?;
-    let ends = story.group.waits_until(&story.thief)?;
-    story.group.nobody_opens("three o'clock", &story.thief)?;
+fn a_laptop_that_was_stopped_waits_no_second_time() -> Result<(), Fault> {
+    let mut story = Stopped::of(5_011)?;
+    story.group.is_out("three o'clock", &story.thief)?;
     story.group.regular_work()?;
-    story
-        .group
-        .nobody_opens("the first regular work", &story.thief)?;
-    let left = ends
+    story.group.is_out("the first regular work", &story.thief)?;
+    let left = story
+        .ends
         .elapsed_since(story.group.now())
-        .and_then(|left| left.checked_sub(Span::secs(1)))
         .ok_or_else(|| Fault::new("the wait is over already"))?;
     story.group.passes(left);
     story.group.regular_work()?;
-    story.group.nobody_opens("one second is left", &story.thief)
+    story.group.is_out("48 hours", &story.thief)?;
+    story.group.passes(Span::days(3));
+    story.group.regular_work()?;
+    story.group.is_out("three days later", &story.thief)
 }
 
 /// Bob's laptop finds out that his order burnt, and signs it again. He does not have to remember it.
 #[test]
 fn a_no_counts_again_when_it_is_sent_again() -> Result<(), Fault> {
-    let mut story = Stopped::of(5_011)?;
+    let mut story = Stopped::of(5_012)?;
     let burnt = reads_the_restore(
         &mut story.account,
         &mut story.group,
