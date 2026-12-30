@@ -103,6 +103,11 @@ fn what_goes_on(home: &Home, name: &str, servers: &[String]) -> String {
         }
         Err(failure) => text.push_str(&format!("  whether a server that was taken out is still let in is not known: {}\n", failure.message)),
     }
+    match account::is_open(home, name) {
+        Ok(false) => {}
+        Ok(true) => text.push_str("  the change of its ACME account that is not at its end goes on with the next commands. To end it first: azproxy acme go-on\n"),
+        Err(failure) => text.push_str(&format!("  whether a change of its ACME account is open is not known: {}\n", failure.message)),
+    }
     let notes = match serverlist::notes(home, name) {
         Ok(Some(notes)) => format!(" in {}", notes.dir().display()),
         // drop: a damaged list is a reason to forget the network, and the folder has the id that nobody can read
@@ -140,6 +145,9 @@ fn delete(home: &Home, name: &str, which: Delete, ask: &mut dyn FnMut(&str) -> b
             note_leaving(home, &server, &noted.into_iter().filter(|network| network != name).collect::<Vec<_>>())?;
         }
     }
+    // While the list is there: it says who goes on with the ACME account of the network.
+    serverlist::note_who_knows(home, name)?;
+    crate::acme_change::network_goes(home, name, &home.network(name)?.members)?;
     // The list first: when the file of the network could not be taken away after it, the same command does the rest.
     serverlist::forget(home, name)?;
     if !servers.is_empty() {

@@ -12,6 +12,9 @@
 //! - `leaves/SCOPE`: the servers that are being taken out, written before the first step of the removal. A removal that is cut off is made up for by this file.
 //! - `ACCOUNT.directory`: the address of the authority.
 //!
+//! `knows/SCOPE` names the servers that know the accounts of a network ([`Knowers`]). The link key of a server would not find them: it changes when a server comes
+//! back into a network, and the server knows the accounts of before all the same. The file stays when the network is deleted or forgotten here.
+//!
 //! Each later command about the network tries the rest again ([`finish`]), and `azproxy status` names it. The old account is ended first and waits for nobody: a
 //! server that still has the old key renews nothing until it gets the new one, and its certificates are good for weeks.
 
@@ -79,6 +82,112 @@ pub fn accounts_of(home: &Home, scope: &str) -> Result<Vec<AccountName>, Failure
         None => scope.len() == 32 && account.as_str().strip_prefix("account-").is_some_and(|rest| rest.starts_with(&format!("{scope}-"))),
     };
     Ok(accounts(home)?.into_iter().filter(is_of).collect())
+}
+
+/// What this computer has to do with a network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stand {
+    /// It is one of the networks of this computer.
+    Here,
+    /// It was deleted when no server was in it any more. Its servers went to other networks, and may still show its sites.
+    Deleted,
+    /// This computer let go of it, and its servers go on.
+    Forgotten,
+}
+
+impl Stand {
+    fn word(self) -> &'static str {
+        match self {
+            Stand::Here => "here",
+            Stand::Deleted => "deleted",
+            Stand::Forgotten => "forgotten",
+        }
+    }
+
+    fn of_word(word: &str) -> Option<Stand> {
+        [Stand::Here, Stand::Deleted, Stand::Forgotten].into_iter().find(|stand| stand.word() == word)
+    }
+}
+
+/// The servers that know the accounts of a network, since it was founded or since the last change of the accounts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Knowers {
+    /// [`acme::Holder::scope`], the id of the network.
+    pub scope: String,
+    pub network: String,
+    pub stand: Stand,
+    pub servers: BTreeSet<String>,
+}
+
+fn knows_dir(home: &Home) -> PathBuf {
+    acme::acme_dir(home).join("knows")
+}
+
+/// The notes about all networks that this computer ever had a list of.
+///
+/// # Errors
+///
+/// (78, `acme-knows`) for a note that is damaged: a server that is named by it could be passed over. An IO failure (74).
+pub fn knowers(home: &Home) -> Result<Vec<Knowers>, Failure> {
+    let mut found = Vec::new();
+    for scope in stems(&knows_dir(home), "")? {
+        let file = knows_dir(home).join(&scope);
+        let text = String::from_utf8_lossy(&perm::read_capped(&file, TEXT_MAX)?).into_owned();
+        let read = || {
+            let (first, names) = text.strip_suffix('\n')?.split_once('\n').or_else(|| Some((text.trim_end(), "")))?;
+            let (stand, network) = first.split_once(' ')?;
+            let servers: BTreeSet<String> = names.lines().map(str::to_string).collect();
+            (crate::home::valid_name(network) && servers.iter().all(|name| crate::home::valid_name(name))).then_some((Stand::of_word(stand)?, network.to_string(), servers))
+        };
+        let (stand, network, servers) = read().ok_or_else(|| Failure::config("acme-knows", format!("{} says which servers know an ACME account, and cannot be read", file.display())))?;
+        found.push(Knowers { scope, network, stand, servers });
+    }
+    Ok(found)
+}
+
+fn write_knowers(home: &Home, known: &Knowers) -> Result<(), Failure> {
+    for folder in [acme::acme_dir(home), knows_dir(home)] {
+        perm::make_private_dir(&folder)?;
+    }
+    let names: String = known.servers.iter().map(|name| format!("{name}\n")).collect();
+    perm::write_file(&knows_dir(home).join(&known.scope), format!("{} {}\n{names}", known.stand.word(), known.network).as_bytes(), 0o600, true)
+}
+
+/// Notes that `servers` are in the network `network`, whose id is `scope`: from now on they know its accounts, also after they go out of it.
+///
+/// # Errors
+///
+/// As [`knowers`].
+pub fn know(home: &Home, scope: &str, network: &str, servers: BTreeSet<String>) -> Result<(), Failure> {
+    let all = knowers(home)?;
+    let before = all.iter().find(|known| known.scope == scope);
+    let known = Knowers { scope: scope.to_string(), network: network.to_string(), stand: Stand::Here, servers: before.iter().flat_map(|known| known.servers.iter().cloned()).chain(servers).collect() };
+    if before != Some(&known) {
+        write_knowers(home, &known)?;
+    }
+    // Another network has this name now: the one of before was founded again.
+    for other in all.iter().filter(|other| other.scope != scope && other.network == network && other.stand == Stand::Here) {
+        write_knowers(home, &Knowers { stand: Stand::Deleted, ..other.clone() })?;
+    }
+    Ok(())
+}
+
+/// The network `network` goes from this computer. `members` are still in it: a removal of one of them that did not get anywhere is over, because the servers go on
+/// with it. A removal that got through and whose accounts are not changed yet stays noted.
+///
+/// # Errors
+///
+/// As [`knowers`].
+pub fn network_goes(home: &Home, network: &str, members: &[String]) -> Result<(), Failure> {
+    let stand = if members.is_empty() { Stand::Deleted } else { Stand::Forgotten };
+    for known in knowers(home)?.into_iter().filter(|known| known.network == network && known.stand == Stand::Here) {
+        for mut leaving in leaving(home)?.into_iter().filter(|leaving| leaving.scope == known.scope) {
+            leaving.servers.retain(|name| !members.contains(name));
+            write_leaving(home, &leaving)?;
+        }
+        write_knowers(home, &Knowers { stand, ..known })?;
+    }
+    Ok(())
 }
 
 /// A removal whose accounts are not changed yet ([`will_leave`]).
@@ -272,6 +381,10 @@ pub fn begin(home: &Home, scope: &str, staying: &[String], rng: &mut dyn Rng) ->
             renew(home, &account, rng)?;
             changed.push(Changed { account, old });
         }
+    }
+    // Only who gets the new key knows the accounts from here on.
+    if let Some(known) = knowers(home)?.into_iter().find(|known| known.scope == scope) {
+        write_knowers(home, &Knowers { servers: staying.iter().cloned().collect(), ..known })?;
     }
     remove(&leaves_file(home, scope))?;
     Ok(changed)
