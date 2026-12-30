@@ -731,15 +731,15 @@ fn a_repository_that_a_job_can_have_made_runs_nothing() {
     assert_eq!(worktrees(&repo.join(".git"), &repo), [PathBuf::from("tree")]);
     fs::write(repo.join(".git/worktrees/tree/gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
     // its .git is a file that a job may write: one that names another repository, or a folder that only says that it belongs to this one, is no worktree
-    let refused = Refused::OfAJob { made: tree.clone(), inside: repo.clone() };
     fs::write(tree.join(".git"), format!("gitdir: {}\n", planted.join(".git").display())).unwrap();
-    assert_eq!(admitted(&base, &tree).unwrap_err(), refused);
+    let away = |to: PathBuf| Refused::PointsAway { made: tree.clone(), to };
+    assert_eq!(admitted(&base, &tree).unwrap_err(), away(planted.join(".git")));
     fs::create_dir_all(repo.join("made")).unwrap();
     fs::write(repo.join("made/HEAD"), head_of(&repo).unwrap()).unwrap();
     fs::write(repo.join("made/commondir"), repo.join(".git").display().to_string()).unwrap();
     fs::write(tree.join(".git"), format!("gitdir: {}\n", repo.join("made").display())).unwrap();
-    assert_eq!(common_folder(&tree).map(|path| fs::canonicalize(path).unwrap()), Some(repo.join(".git")), "git takes it for one, or this shows nothing");
-    assert_eq!(admitted(&base, &tree).unwrap_err(), refused);
+    assert_eq!(in_git(&tree, &["rev-parse", "--git-common-dir"]), repo.join(".git").display().to_string(), "git takes it for one, or this shows nothing");
+    assert_eq!(admitted(&base, &tree).unwrap_err(), away(repo.join("made")));
     // a repository of another name around it, such as the one of a home folder, says nothing about it
     in_git(&planted, &["remote", "set-url", "origin", "https://github.com/alice/other"]);
     assert_eq!(admitted_with(&base, &planted, "origin", &of(&["alice/other"])).unwrap().repo, "alice/other");

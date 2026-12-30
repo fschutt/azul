@@ -445,7 +445,10 @@ fn checkout_with(folder: &Path) -> Result<(PathBuf, PathBuf), Refused> {
     if own.is_dir() && fs::symlink_metadata(own.join("commondir")).is_ok() {
         return Err(away(common_folder(top).unwrap_or_else(|| own.join("commondir"))));
     }
-    let repository = git::Repository::at(top).map_err(|why| none(why.into()))?;
+    let repository = git::Repository::at(top).map_err(|why| match why {
+        git::Trouble::LeadsAway { made: _, to } => away(to),
+        why => none(why.into()),
+    })?;
     // the git of a step, and that of the person, go where the settings say
     let says = repository.settings.last("core", None, "worktree").map(|to| repository.folder.join(to));
     if let Some(says) = says.filter(|says| fs::canonicalize(says).ok().as_deref() != Some(top)) {

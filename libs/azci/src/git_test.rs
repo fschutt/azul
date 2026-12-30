@@ -639,6 +639,76 @@ fn a_repository_of_another_user_is_safe_when_the_settings_of_the_person_name_it(
     assert!(owned(&found(&at).unwrap()).is_ok());
 }
 
+/// An archive that a person unpacks beside a private repository can hold a `.git` that names it. A worktree and a submodule are named back.
+#[test]
+fn a_folder_that_names_a_repository_which_does_not_know_it_is_refused() {
+    let bench = Bench::new("away-from-here");
+    let (private, sent) = (bench.0.join("private"), bench.0.join("sent"));
+    repository(&private);
+    let away = |to: PathBuf| Trouble::LeadsAway { made: sent.clone(), to };
+    let own = private.join(".git");
+    // the file in the place of .git
+    fs::create_dir_all(sent.join("sub")).unwrap();
+    fs::write(sent.join(".git"), "gitdir: ../private/.git\n").unwrap();
+    assert_eq!(plain_git(&sent, &["log", "-1", "--format=%s"]), "first", "git goes there, or this shows nothing");
+    let trouble = Repository::at(&sent.join("sub")).unwrap_err();
+    assert_eq!(trouble, away(own.clone()));
+    assert!(trouble.to_string().contains("safe.directory"));
+    // a worktree of the person, named by a folder that is not this worktree
+    let tree = bench.0.join("tree");
+    plain_git(&private, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+    assert_eq!(Repository::at(&tree).unwrap().common, own);
+    fs::write(sent.join(".git"), "gitdir: ../private/.git/worktrees/tree\n").unwrap();
+    assert_eq!(Repository::at(&sent).unwrap_err(), away(own.join("worktrees/tree")));
+    // a folder .git with the objects of another one
+    fs::remove_file(sent.join(".git")).unwrap();
+    plain_git(&sent, &["init", "-q"]);
+    Repository::at(&sent).unwrap();
+    fs::write(sent.join(".git/commondir"), "../../private/.git\n").unwrap();
+    assert_eq!(Repository::at(&sent).unwrap_err(), away(own.clone()));
+    fs::remove_file(sent.join(".git/commondir")).unwrap();
+    // the person said that it is safe: `stays` asks for nothing else
+    let place = Found { top: Some(sent.clone()), folder: own.clone(), common: own.clone() };
+    assert_eq!(stays(&place, &Settings::default(), &|named| Ok(named == sent)), Ok(()));
+    assert_eq!(stays(&place, &Settings::default(), &|_| Ok(false)), Err(away(own)));
+    // a submodule lies in the repository around it, which names its folder
+    let other = bench.0.join("other");
+    repository(&other);
+    plain_git(&private, &["submodule", "--quiet", "add", &other.display().to_string(), "part"]);
+    let part = Repository::at(&private.join("part")).unwrap();
+    assert_eq!((part.top, part.common), (Some(private.join("part")), private.join(".git/modules/part")));
+    // and `--separate-git-dir` into the checkout itself
+    let apart = bench.0.join("apart");
+    plain_git(&bench.0, &["init", "-q", &format!("--separate-git-dir={}", apart.join("own").display()), apart.to_str().unwrap()]);
+    assert_eq!(Repository::at(&apart).unwrap().folder, apart.join("own"));
+}
+
+/// The links that an archive can hold: `.git` itself, and any folder in it that git reads objects and refs from.
+#[cfg(unix)]
+#[test]
+fn a_link_in_a_repository_leads_nowhere_else() {
+    let bench = Bench::new("links");
+    let (private, sent) = (bench.0.join("private"), bench.0.join("sent"));
+    repository(&private);
+    repository(&sent);
+    let (theirs, own) = (private.join(".git"), sent.join(".git"));
+    for part in ["objects", "objects/pack", "refs", "refs/heads", "refs/heads/main", "config"] {
+        let (at, kept) = (own.join(part), bench.0.join("kept"));
+        fs::rename(&at, &kept).unwrap();
+        std::os::unix::fs::symlink(theirs.join(part), &at).unwrap();
+        assert_eq!(Repository::at(&sent).unwrap_err(), Trouble::LeadsAway { made: sent.clone(), to: theirs.join(part) }, "{part}");
+        fs::remove_file(&at).unwrap();
+        fs::rename(&kept, &at).unwrap();
+    }
+    // one that stays in the repository is followed, and one that leads to a folder above itself ends
+    std::os::unix::fs::symlink("..", own.join("refs/around")).unwrap();
+    std::os::unix::fs::symlink("heads/main", own.join("refs/same")).unwrap();
+    Repository::at(&sent).unwrap();
+    fs::rename(&own, bench.0.join("kept")).unwrap();
+    std::os::unix::fs::symlink(&theirs, &own).unwrap();
+    assert_eq!(Repository::at(&sent).unwrap_err(), Trouble::LeadsAway { made: sent, to: theirs });
+}
+
 /// The same on every system: another user made the repository, or a part of it, or the system does not say who did.
 #[test]
 fn a_repository_whose_owner_is_another_one_or_cannot_be_read_is_refused() {

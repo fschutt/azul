@@ -64,6 +64,8 @@ pub enum Trouble {
     OfAnother { at: PathBuf, owner: Account },
     /// The system does not say whom it belongs to, so it is taken for one of somebody else.
     OwnerNotRead { at: PathBuf, why: String },
+    /// The `.git` of the folder `made` leads to a repository that does not know this folder: whoever sent the folder can have written that.
+    LeadsAway { made: PathBuf, to: PathBuf },
     /// The settings say that it is kept in a way that this file does not know.
     Newer { at: PathBuf, what: String },
     /// There is no git on this machine.
@@ -113,6 +115,15 @@ impl fmt::Display for Trouble {
             }
             Trouble::OwnerNotRead { at, why } => {
                 write!(to, "whom {} belongs to cannot be read ({why}). If you trust it: git config --global --add safe.directory '{}'", at.display(), at.display())
+            }
+            Trouble::LeadsAway { made, to: other } => {
+                write!(
+                    to,
+                    "the .git of {} leads to {}, which does not name this folder. For a worktree that was moved: git worktree repair. If you trust it: git config --global --add safe.directory '{}'",
+                    made.display(),
+                    other.display(),
+                    made.display()
+                )
             }
             Trouble::Newer { at, what } => write!(to, "{}: azci does not know this kind of repository ({what})", at.display()),
             Trouble::NoGit => write!(to, "this machine has no git"),
@@ -778,6 +789,67 @@ fn owned_by(found: &Found, ours: &[Account], owner: &dyn Fn(&Path) -> io::Result
     Ok(())
 }
 
+/// Refuses a checkout whose `.git` leads to a repository that does not know it. An unpacked archive can hold such a `.git`, a link in it or a `commondir`:
+/// a run there would read the private repository of the person that lies beside it.
+fn stays(found: &Found, settings: &Settings, is_named_safe: &dyn Fn(&Path) -> Result<bool, Trouble>) -> Result<(), Trouble> {
+    let made = found.top.as_ref().unwrap_or(&found.folder);
+    let to = if is_known(found, settings)? { way_out(found)? } else { Some(if found.folder.starts_with(made) { found.common.clone() } else { found.folder.clone() }) };
+    match to {
+        Some(to) if !is_named_safe(made)? => Err(Trouble::LeadsAway { made: made.clone(), to }),
+        Some(_) | None => Ok(()),
+    }
+}
+
+/// Whether the repository belongs to the folder: it lies in it, or it names it. git writes the way back for a worktree (`gitdir`) and for a submodule
+/// (`core.worktree`).
+fn is_known(found: &Found, settings: &Settings) -> Result<bool, Trouble> {
+    let Some(top) = &found.top else { return Ok(found.folder.starts_with(&found.common)) };
+    if found.folder.starts_with(top) && found.common.starts_with(top) {
+        return Ok(true);
+    }
+    let is_top = |at: &Path| fs::canonicalize(at).is_ok_and(|at| plain(at) == *top);
+    if found.folder == found.common {
+        return Ok(settings.last("core", None, "worktree").is_some_and(|to| is_top(&found.folder.join(to))));
+    }
+    if found.folder.parent() != Some(found.common.join("worktrees").as_path()) {
+        return Ok(false);
+    }
+    let named = small(&found.folder.join("gitdir"), LARGEST_NAME)?.map(|text| found.folder.join(text.trim_end_matches(['\n', '\r'])));
+    Ok(named.is_some_and(|own| own.file_name() == Some(".git".as_ref()) && own.parent().is_some_and(is_top)))
+}
+
+/// Where a link in the repository leads out of it. The links are looked for where git reads its objects, its refs and its settings.
+fn way_out(found: &Found) -> Result<Option<PathBuf>, Trouble> {
+    // how many folders are looked through: a ref is a file in folders in folders, and an object lies in a folder of `objects`
+    const ALL: usize = usize::MAX;
+    let parts = [("config", 0), ("packed-refs", 0), ("shallow", 0), ("reftable", 0), ("objects", 1), ("refs", ALL)];
+    let mut todo: Vec<(PathBuf, usize)> = parts.iter().map(|(name, deep)| (found.common.join(name), *deep)).collect();
+    todo.extend(["config.worktree", "index"].map(|name| (found.folder.join(name), 0)));
+    let mut seen = BTreeSet::new();
+    while let Some((at, deep)) = todo.pop() {
+        let to = match fs::canonicalize(&at) {
+            Ok(to) => plain(to),
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => continue,
+            Err(e) => return Err(broken(&at)(e)),
+        };
+        if !to.starts_with(&found.common) && !to.starts_with(&found.folder) {
+            return Ok(Some(to));
+        }
+        // a link can lead back to a folder above it
+        if deep == 0 || !to.is_dir() || !seen.insert((to.clone(), deep > 1)) {
+            continue;
+        }
+        for entry in fs::read_dir(&to).map_err(broken(&to))? {
+            let entry = entry.map_err(broken(&to))?;
+            let kind = entry.file_type().map_err(broken(&to))?;
+            if kind.is_symlink() || (deep > 1 && kind.is_dir()) {
+                todo.push((entry.path(), deep - 1));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Whether the settings of the person say that a repository is safe: by its folder, by one above it (`/srv/*`) or all of them (`*`). An empty one takes
 /// back what stands before it.
 fn is_safe(person: &Settings, at: &Path) -> bool {
@@ -845,8 +917,9 @@ impl Repository {
     fn opened(from: &Path, whose: Whose) -> Result<Repository, Trouble> {
         let place = found(from)?;
         owned(&place)?;
+        let settings = settings_in(&place.common, &place.folder)?;
+        stays(&place, &settings, &|named| Ok(is_safe(&of_the_person(&place.folder, &Settings::default())?, named)))?;
         let Found { top, folder, common } = place;
-        let settings = settings_in(&common, &folder)?;
         if let Some(what) = unknown_format(&settings) {
             return Err(Trouble::Newer { at: common, what });
         }
