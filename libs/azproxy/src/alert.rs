@@ -696,8 +696,9 @@ mod from_afar {
         let all = network.map_or_else(|| Ok(names.clone()), |network| remote::names_of(home, &Servers::Network(network.to_string())))?;
         let members = all.iter().map(|name| Ok((home.record(name)?.link.to_string(), name.clone()))).collect::<Result<std::collections::BTreeMap<_, _>, Failure>>()?;
         let keys = Arc::new(home.control_keys(false)?.keys);
-        let id = network.map(|network| crate::serverlist::origin_of(home, network)).transpose()?.map(|origin| azlin_sdt::text::hex(&origin));
-        let folder = home.dir().join("watch").join(id.as_deref().unwrap_or("alone"));
+        let origin = network.map(|network| crate::serverlist::origin_of(home, network)).transpose()?;
+        let id = origin.map(|origin| azlin_sdt::text::hex(&origin));
+        let folder = origin.map_or_else(|| home.dir().join("watch-alone"), |origin| home.notes_of(&origin).watch_dir());
         let desk = Desk::new(&folder, id.as_deref().unwrap_or(""), &Id::of(&keys.verify_keys()), keys.verify_keys().clone(), Arc::new(move || Ok(members.clone())));
         Ok(Owner { desk, home, ssh, keys, names })
     }

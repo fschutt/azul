@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     control::Seen,
-    home::{valid_name, Home, ProxyRecord},
+    home::{valid_name, Home, NetworkNotes, ProxyRecord},
     keychain::Keychain,
     machines::networks_of,
     serverlist::{owner::owner_text, saved, Saved},
@@ -38,8 +38,8 @@ const FILES_MOST: usize = 1000;
 const FILE_MAX: u64 = 256 * 1024;
 
 /// The folders whose files are copied when this home has no file of that name: the ids of the sites, the places, the list of
-/// the builds, the folder a site was deployed from, the name in DNS.
-static PLAIN: [&str; 6] = ["sites", "network-sites", "places", "builds", "folders", "dns"];
+/// the builds, the folder a site was deployed from.
+static PLAIN: [&str; 5] = ["sites", "network-sites", "places", "builds", "folders"];
 
 /// What came over.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -81,7 +81,7 @@ fn key_text(file: &Path) -> Result<Zeroizing<String>, Failure> {
 /// A file of this home that the import writes, with its text.
 struct Write {
     /// The folder in the home.
-    folder: &'static str,
+    folder: PathBuf,
     name: String,
     bytes: Vec<u8>,
 }
@@ -194,7 +194,7 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
         for (name, file) in files(&dir.join(sub)) {
             // a page as a file can be large, and is made again by the next deploy
             if !name.ends_with(".sdt") && !to.dir().join(sub).join(&name).exists() {
-                found.push(Write { folder: sub, name, bytes: perm::read_capped(&file, FILE_MAX)? });
+                found.push(Write { folder: sub.into(), name, bytes: perm::read_capped(&file, FILE_MAX)? });
             }
         }
     }
@@ -209,10 +209,15 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
     let (their_owner, my_owner) = (owner_text(&from), owner_text(to));
     let is_one_owner = my_owner.is_none() || my_owner == their_owner;
     if let (Some((name, bytes)), None) = (their_owner, my_owner) {
-        found.push(Write { folder: "lists", name: name.to_string(), bytes });
+        found.push(Write { folder: "lists".into(), name: name.to_string(), bytes });
     }
     for network in done.networks.iter().filter(|_| is_one_owner) {
-        let newer = match (saved(&from, &network.name)?, saved(to, &network.name)?) {
+        let (theirs, mine) = (saved(&from, &network.name)?, saved(to, &network.name)?);
+        // The notes go by the id of the network, so the ones of two networks with one name lie apart.
+        if let Saved::List(list) = &theirs {
+            found.extend(notes(&from.notes_of(&list.origin), &from, to)?);
+        }
+        let newer = match (theirs, mine) {
             // Of two networks with one name that were founded at different times neither is the newer one: the one of this computer stays.
             (Saved::List(theirs), Saved::List(mine)) => theirs.origin == mine.origin && theirs.serial > mine.serial,
             (Saved::List(_), Saved::Nothing | Saved::Damaged(_)) => true,
@@ -221,11 +226,25 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
         if newer {
             let name = format!("{}.txt", network.name);
             let bytes = perm::read_capped(&dir.join("lists").join(&name), FILE_MAX)?;
-            found.push(Write { folder: "lists", name, bytes });
+            found.push(Write { folder: "lists".into(), name, bytes });
         }
     }
     let hosts = host_keys(&from, to, &done.proxies)?;
     Ok(Planned { done, owner, control, files: found, counters, hosts, renamed })
+}
+
+/// The notes about one network that `to` has none of. A note that both have stays as it is here: this computer signed later than any copy of it says.
+fn notes(theirs: &NetworkNotes, from: &Home, to: &Home) -> Result<Vec<Write>, Failure> {
+    let of_hosts = NetworkNotes::OF_HOSTS.iter().flat_map(|folder| files(&theirs.dir().join(folder)));
+    let of_network = NetworkNotes::OF_NETWORK.iter().map(|name| ((*name).to_string(), theirs.dir().join(name))).filter(|(_, file)| file.is_file());
+    let mut found = Vec::new();
+    for (name, file) in of_hosts.chain(of_network) {
+        let Some(folder) = file.parent().and_then(|folder| folder.strip_prefix(from.dir()).ok()).map(Path::to_path_buf) else { continue };
+        if !to.dir().join(&folder).join(&name).exists() {
+            found.push(Write { folder, name, bytes: perm::read_capped(&file, FILE_MAX)? });
+        }
+    }
+    Ok(found)
 }
 
 /// Brings the home in `folder` into `to`, and its keys into the keyring `keychain`.
@@ -255,8 +274,11 @@ pub fn import(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Imported,
     }
     let _lock = to.lock()?;
     for file in &plan.files {
-        let sub = to.dir().join(file.folder);
-        perm::make_private_dir(&sub)?;
+        let mut sub = to.dir().to_path_buf();
+        for part in &file.folder {
+            sub.push(part);
+            perm::make_private_dir(&sub)?;
+        }
         perm::write_file(&sub.join(&file.name), &file.bytes, 0o600, true)?;
     }
     for (name, counters) in &plan.counters {

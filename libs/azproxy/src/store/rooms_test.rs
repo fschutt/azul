@@ -279,13 +279,9 @@ fn a_command_that_hangs_does_not_hold_a_move_up_for_ever() {
     base.enter(Whose::Network([1; 16]), Duration::ZERO, &fill("shop")).unwrap();
 }
 
-/// The places outside of `store.rs` that still put a path of the state together or open a store by a path, with how many there are. The list gets shorter with
-/// every step of the change (N304) and is empty at its end.
-static LEFT_OVER: &[(&str, usize)] = &[];
-
-/// Who puts a path together can put together the one of another network. So only `store.rs` and what belongs to it know where something lies.
+/// Who puts a path together can put together the one of another network. So only `store.rs` and what belongs to it know where something lies. The computer of the
+/// owner has folders with the same names (`home.rs`, `home.dir()`), and no server state in them.
 #[test]
-#[ignore = "the callers change in the next steps (N304)"]
 fn nobody_but_the_store_knows_where_the_state_of_a_network_lies() {
     let signs = ["Store::new(", ".proxy_root()", "join(\"sites\")", "join(\"secrets\")", "join(\"networks\")", "join(\"now\")"];
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -298,17 +294,13 @@ fn nobody_but_the_store_knows_where_the_state_of_a_network_lies() {
                 continue;
             }
             let name = path.strip_prefix(&src).unwrap().to_str().unwrap().to_string();
-            if !name.ends_with(".rs") || name.ends_with("_test.rs") || name == "store.rs" || name.starts_with("store/") {
+            if !name.ends_with(".rs") || name.ends_with("_test.rs") || matches!(name.as_str(), "store.rs" | "home.rs") || name.starts_with("store/") {
                 continue;
             }
             let text = fs::read_to_string(&path).unwrap();
-            let count = text.lines().filter(|line| !line.trim_start().starts_with("//") && signs.iter().any(|sign| line.contains(sign))).count();
-            if count > 0 {
-                found.push((name, count));
-            }
+            let lines = text.lines().filter(|line| !line.trim_start().starts_with("//") && !line.contains("home.dir()") && signs.iter().any(|sign| line.contains(sign)));
+            found.extend(lines.map(|line| format!("{name}: {}", line.trim())));
         }
     }
-    found.sort();
-    let found: Vec<(&str, usize)> = found.iter().map(|(name, count)| (name.as_str(), *count)).collect();
-    assert_eq!(found, LEFT_OVER);
+    assert_eq!(found, Vec::<String>::new());
 }

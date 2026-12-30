@@ -458,7 +458,7 @@ pub(crate) fn doors(proxy: &Store, host: &str) -> Result<Vec<PathBuf>, Failure> 
             }
         }
     }
-    found.extend(secrets(root, host, None)?.passwords.iter().map(|name| root.join("secrets").join(host).join(name)));
+    found.extend(secrets(root, host, None)?.passwords.iter().map(|name| proxy.secrets_dir().join(host).join(name)));
     Ok(found)
 }
 

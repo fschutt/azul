@@ -175,6 +175,15 @@ fn the_list_of_a_network_comes_over_with_the_key_of_its_owner_and_never_beside_a
     let new = Home::new(dir.path().join("new"));
     import(old.dir(), &new, &keychain).unwrap();
     assert_eq!(saved(&new, "mesh").unwrap(), Saved::List(list.clone()));
+    // What this computer said to the network comes too, and nothing that is here already is replaced.
+    let (theirs, mine) = (old.notes_of(&list.origin), new.notes_of(&list.origin));
+    for (file, text) in [(theirs.pause_file("a.test"), "old"), (theirs.pause_file("b.test"), "paused"), (theirs.site_file("a.test"), "gone"), (theirs.dns_file(), "name"), (theirs.came_file(), "vps1 a.test\n")] {
+        theirs.write(&file, text.as_bytes()).unwrap();
+    }
+    mine.write(&mine.pause_file("a.test"), b"new").unwrap();
+    import(old.dir(), &new, &keychain).unwrap();
+    let there = [mine.pause_file("a.test"), mine.pause_file("b.test"), mine.site_file("a.test"), mine.dns_file(), mine.came_file()].map(|file| fs::read_to_string(file).unwrap());
+    assert_eq!(there, ["new", "paused", "gone", "name", "vps1 a.test\n"]);
     // The network was founded again on the old computer: a higher number of another network makes no newer list.
     let again = crate::serverlist::ServerList { origin: [9; 16], serial: 9, ..list.clone() };
     crate::fixtures::keep_list(&old, &again, &old.control_keys(false).unwrap().keys);

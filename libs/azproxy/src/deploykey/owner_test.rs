@@ -227,6 +227,35 @@ mod on_servers {
         assert_eq!(other(net.now() + 5).code, "deploy-no-key");
     }
 
+    /// The site is in two networks of one owner, and the note of this computer has the name of the site alone. RED when a key that opens the site in the one
+    /// network opens it in the other one too, without a word of the owner.
+    #[test]
+    fn the_keys_of_one_network_do_not_go_to_another_one() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b"], &["a", "b"]);
+        let owner = home.control_keys(false).unwrap().keys;
+        for (name, id, server) in [("main", [0xa0; 16], "a"), ("other", [0xb0; 16], "b")] {
+            home.save_network(&azlin_sdt::network::Network { name: name.to_string(), epoch: 0, members: names(&[server]) }).unwrap();
+            let store = &ssh.servers.iter().find(|(known, _)| known == server).unwrap().1;
+            let list = crate::serverlist::ServerList { origin: id, members: vec![crate::fixtures::member_of(server, store, "203.0.113.1")], ..crate::fixtures::no_servers(name) };
+            crate::fixtures::give_list(&list, &owner, &[store]);
+            crate::fixtures::keep_list(&home, &list, &owner);
+        }
+        let adds = |server: &str, key: &str| {
+            owner::change(&ssh, &home, &names(&[server]), HOST, &add(key), net.now(), &mut OsRng, &mut Vec::new()).unwrap();
+        };
+        adds("b", "Codeberg");
+        // The list for `a` has the higher number now, and it is the one that this computer noted.
+        for key in ["GitHub", "GitLab", "Laptop"] {
+            adds("a", key);
+        }
+        adds("b", "Sourcehut");
+        assert_eq!(keys_on(&ssh, "b", net.now()), names(&["Codeberg", "Sourcehut"]));
+        assert_eq!(keys_on(&ssh, "a", net.now()), names(&["GitHub", "GitLab", "Laptop"]));
+        adds("a", "Phone");
+        assert_eq!(keys_on(&ssh, "a", net.now()), names(&["GitHub", "GitLab", "Laptop", "Phone"]));
+    }
+
     #[test]
     fn a_new_server_of_the_site_is_told_the_keys() {
         let net = Net::new();

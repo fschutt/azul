@@ -118,7 +118,7 @@ fn room(listing: &Listing, parts: &[Part], to: &Path) -> Result<(), Failure> {
     let is_elsewhere = |path: PathBuf| !disk(&path).is_ok_and(|disk| disk == target);
     let mut needed = 0u64;
     for (site, part) in listing.sites.iter().filter_map(|site| Some((site, parts.iter().find(|part| part.from == site.from)?))) {
-        if let Some((_, amount)) = site.version.filter(|_| is_elsewhere(part.store.room_root().join("sites"))) {
+        if let Some((_, amount)) = site.version.filter(|_| is_elsewhere(part.store.sites_dir())) {
             needed = needed.saturating_add(amount.bytes);
         }
         let Some(runner) = &part.runner else { continue };
@@ -236,7 +236,7 @@ fn fill_from(of: &Part, listing: &Listing, part: &Path, run: &mut Run) -> Result
         if !keys.is_empty() {
             folder(&to.join("keys"))?;
             for key in &keys {
-                file(&root.join("secrets").join(&site.host).join(key), &to.join("keys").join(key))?;
+                file(&of.store.secrets_dir().join(&site.host).join(key), &to.join("keys").join(key))?;
             }
             sync(&to.join("keys"))?;
         }

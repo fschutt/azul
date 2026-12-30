@@ -347,7 +347,7 @@ so and the same command finishes it.
   one server with `--proxy` stays there. The certificate comes from the others too (`certshare.rs`),
   sealed to the key of the server that asks: for a server that has none, or whose own ends within 30 days. So a renewal on one server
   is one on all, and one that was exchanged early stays exchanged.
-* `--dns NAME` gives the network a name in DNS (`dns/NETWORK`, kept once): an address record for each address of each server,
+* `--dns NAME` gives the network a name in DNS (kept once on your computer, in the notes about this network: `rooms/ID/dns`): an address record for each address of each server,
   so a browser that finds one address dead tries the next. After every `install --network` and `remove` a line names the
   records the name has to have (not proxied, TTL 300). With `--token - < FILE` the records are written at Cloudflare (the token
   needs Zone DNS Edit): the missing ones are made, the ones of a server that left are deleted, and a record of the name that

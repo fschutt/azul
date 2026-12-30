@@ -338,6 +338,7 @@ fn the_owner_signs_a_site_once_and_again_when_something_changed() {
     let dir = TempDir::new("azproxy-netsite");
     let home = crate::home::Home::new(dir.path().join("owner"));
     let owner = home.control_keys(true).unwrap().keys;
+    crate::fixtures::keep_list(&home, &crate::fixtures::no_servers("main"), &owner);
     let store = bench(&owner, &dir);
     let record = crate::home::ProxyRecord { name: "a".to_string(), login: "deploy@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], link: crate::fixtures::link(4), version: "azproxy_0.3.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
@@ -372,6 +373,12 @@ fn the_owner_signs_a_site_once_and_again_when_something_changed() {
     assert_eq!(say(&gone, NOW + 83), Some(servers.to_vec()));
     assert!(store.site_names().is_empty());
     assert_eq!(say(&text(&keys, NOW + 84), NOW + 84), Some(servers.to_vec()));
+    // The network was deleted and founded again: what was said to the one from before does not count in it, whatever it says.
+    let again = crate::serverlist::ServerList { origin: [9; 16], ..crate::fixtures::no_servers("main") };
+    crate::fixtures::keep_list(&home, &again, &home.control_keys(false).unwrap().keys);
+    assert_eq!(last(&home, "main", HOST).unwrap(), None);
+    crate::fixtures::keep_list(&home, &crate::fixtures::no_servers("main"), &home.control_keys(false).unwrap().keys);
+    assert!(last(&home, "main", HOST).unwrap().is_some());
     // Another computer of the owner has a clock that is ahead: this command is the last word all the same.
     accept(&store, &sign(&NetworkSite { closed: true, ..text(&keys, NOW + 3_600) }, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     assert_eq!(say(&NetworkSite { mode: Mode::Auto, ..text(&keys, NOW + 90) }, NOW + 90), Some(servers.to_vec()));

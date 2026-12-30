@@ -377,14 +377,11 @@ mod owner {
         outcome::{self, Answers},
     };
 
-    fn note(home: &Home, network: &str, host: &str) -> std::path::PathBuf {
-        home.dir().join("pauses").join(network).join(format!("{host}.txt"))
-    }
-
     /// The word about `host` in `network` that this computer signed last.
     #[must_use]
     pub fn last(home: &Home, network: &str, host: &str) -> Option<Pause> {
-        let bytes = perm::read_capped(&note(home, network, host), MAX_BYTES as u64).ok()?;
+        let path = crate::serverlist::notes(home, network).ok()??.pause_file(host);
+        let bytes = perm::read_capped(&path, MAX_BYTES as u64).ok()?;
         Pause::parse_body(&String::from_utf8(bytes).ok()?).ok()
     }
 
@@ -400,14 +397,12 @@ mod owner {
     pub fn tell(ssh: &dyn SshTransport, home: &Home, network: &str, host: &str, paused: bool, servers: &[String], now: u64, rng: &mut dyn Rng) -> Result<Answers<()>, Failure> {
         let keys = home.control_keys(false)?;
         let origin = crate::serverlist::origin_of(home, network)?;
-        let path = note(home, network, host);
+        let notes = home.notes_of(&origin);
         let before = last(home, network, host).map(|pause| pause.issued);
         let issued = before.filter(|before| *before <= now.saturating_add(MAX_SKEW_SECONDS)).map_or(now, |before| now.max(before.saturating_add(1)));
         let pause = Pause { network: network.to_string(), origin, host: host.to_string(), paused, issued };
         let text = sign(&pause, &keys.keys, now, rng).map_err(|refusal| Failure::new(exit::FAILED, refusal.code, refusal.text))?;
-        perm::make_private_dir(&home.dir().join("pauses"))?;
-        perm::make_private_dir(&home.dir().join("pauses").join(network))?;
-        perm::write_file(&path, pause.body().as_bytes(), 0o600, true)?;
+        notes.write(&notes.pause_file(host), pause.body().as_bytes())?;
         Ok(Answers::ask(servers, |name| {
             let (mut said, mut quiet): (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
             outcome::of(crate::issue::deliver(ssh, home, name, &text, false, rng, &mut said as &mut dyn Write, &mut quiet).map(|_| ()))

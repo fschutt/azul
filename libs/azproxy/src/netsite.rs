@@ -704,36 +704,30 @@ pub use owner::{forget_last, last, note, tell, tell_again};
 mod owner {
     use std::io::Write;
 
-    use azdrive_cli::tools::{
-        exit::{self, Failure},
-        perm,
-    };
+    use azdrive_cli::tools::exit::{self, Failure};
     use azul_crypto::Rng;
     use azworkspace_core::ssh::SshTransport;
 
     use super::{damaged, read, sign, Found, NetworkSite};
-    use crate::{home::Home, records::MAX_SKEW_SECONDS, released, serverlist};
-
-    fn last_file(home: &Home, network: &str, host: &str) -> std::path::PathBuf {
-        home.dir().join("network-sites").join(network).join(format!("{host}.txt"))
-    }
+    use crate::{
+        home::{Home, NetworkNotes},
+        records::MAX_SKEW_SECONDS,
+        released, serverlist,
+    };
 
     /// The text of `host` for `network` that this computer signed last and that a server took. The word that the site is gone is noted when no server
-    /// took it too. A text of another network with this name, one from before, does not say that the site is on this one. That the owner took a site away counts
-    /// until he puts it on a network again.
+    /// took it too. What was said to another network with this name, one from before, is not known to this one.
     ///
     /// # Errors
     ///
-    /// A failure (74) when the note is there and cannot be read: it may say that the site was taken away.
+    /// A failure (74) when the note is there and cannot be read: it may say that the site was taken away. (78) for a server list that is damaged: nobody knows then
+    /// which notes are the ones of the network.
     pub fn last(home: &Home, network: &str, host: &str) -> Result<Option<NetworkSite>, Failure> {
-        let Some(site) = noted(home, network, host)? else { return Ok(None) };
-        let list = serverlist::saved(home, network)?.list();
-        Ok((site.gone || list.is_none_or(|list| list.is_of(&site.network, &site.origin))).then_some(site))
+        serverlist::notes(home, network)?.map_or(Ok(None), |notes| noted(&notes, network, host))
     }
 
-    /// The note of what was said last under the name `network`.
-    fn noted(home: &Home, network: &str, host: &str) -> Result<Option<NetworkSite>, Failure> {
-        let path = last_file(home, network, host);
+    fn noted(notes: &NetworkNotes, network: &str, host: &str) -> Result<Option<NetworkSite>, Failure> {
+        let path = notes.site_file(host);
         let site = match read(&path, released::MAX_RELEASE_BYTES as u64)? {
             Found::Nothing => return Ok(None),
             Found::Good(text) => NetworkSite::parse_body(&text).ok().filter(|site| site.network == network && site.host == host),
@@ -749,8 +743,9 @@ mod owner {
     ///
     /// A failure (74) for a note that cannot be read, which may say that the site is gone, and for one that cannot be removed.
     pub fn forget_last(home: &Home, network: &str, host: &str) -> Result<(), Failure> {
-        let path = last_file(home, network, host);
-        if last(home, network, host)?.is_some_and(|site| site.gone) {
+        let Some(notes) = serverlist::notes(home, network)? else { return Ok(()) };
+        let path = notes.site_file(host);
+        if noted(&notes, network, host)?.is_some_and(|site| site.gone) {
             return Ok(());
         }
         match std::fs::remove_file(&path) {
@@ -765,10 +760,8 @@ mod owner {
     ///
     /// An IO failure (74).
     pub fn note(home: &Home, site: &NetworkSite) -> Result<(), Failure> {
-        for folder in [home.dir().join("network-sites"), home.dir().join("network-sites").join(&site.network)] {
-            perm::make_private_dir(&folder)?;
-        }
-        perm::write_file(&last_file(home, &site.network, &site.host), site.body().as_bytes(), 0o600, true)
+        let notes = home.notes_of(&site.origin);
+        notes.write(&notes.site_file(&site.host), site.body().as_bytes())
     }
 
     /// Signs `site` with the control key of this computer and gives it to `servers`; they tell the others. Nothing is signed when the servers
@@ -799,7 +792,7 @@ mod owner {
 
     /// The text that was noted. A damaged note is written anew by what is said now.
     fn noted_or_said(home: &Home, site: &NetworkSite, err: &mut dyn Write) -> Option<NetworkSite> {
-        noted(home, &site.network, &site.host).unwrap_or_else(|failure| {
+        noted(&home.notes_of(&site.origin), &site.network, &site.host).unwrap_or_else(|failure| {
             let _ = writeln!(err, "azproxy: {}", failure.message);
             None
         })

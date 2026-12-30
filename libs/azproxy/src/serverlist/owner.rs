@@ -25,7 +25,7 @@ use azworkspace_core::ssh::SshTransport;
 use super::{refusal, unread, Member, Origin, ServerList, MOST_ADDRESSES};
 use crate::{
     fleet::Holding,
-    home::{proxy_failure, Home},
+    home::{proxy_failure, Home, NetworkNotes},
     mesh::Resolve,
     records::ForServer,
 };
@@ -167,6 +167,19 @@ pub fn origin_of(home: &Home, network: &str) -> Result<Origin, Failure> {
     list_of(home, network).map(|list| list.origin)
 }
 
+/// What this computer keeps about the network that has the name `network` now; `None` for one without a list, which got no text from here yet.
+///
+/// # Errors
+///
+/// (78, `list-damaged`) for a list that does not say which network it is; the failure of a file that cannot be read.
+pub fn notes(home: &Home, network: &str) -> Result<Option<NetworkNotes>, Failure> {
+    match saved(home, network)? {
+        Saved::Nothing => Ok(None),
+        Saved::List(list) => Ok(Some(home.notes_of(&list.origin))),
+        Saved::Damaged(why) => Err(Failure::config("list-damaged", format!("the notes about the network {network} are not found, because its server list on this computer cannot be read: {why}"))),
+    }
+}
+
 /// The servers with the fingerprints `ids` as a signed text names them: each with the network whose list, signed by this computer, names it. One that no list names
 /// and that this computer knows is in no network; one that it does not know keeps what `before`, the text that is replaced, says.
 ///
@@ -232,14 +245,10 @@ fn leaving(home: &Home, network: &str) -> Result<Vec<String>, Failure> {
     }
 }
 
-/// The file that says what the servers that this computer moved into the network have from the one before: `SERVER HOST` in a line, for each site with files of
-/// its visitors or secrets of its app.
-fn came_file(home: &Home, network: &str) -> PathBuf {
-    home.dir().join("lists").join(format!("{network}.came"))
-}
-
-fn came(home: &Home, network: &str) -> Result<Vec<String>, Failure> {
-    let path = came_file(home, network);
+/// What the servers that this computer moved into the network have from the one before: `SERVER HOST` in a line, for each site with files of its visitors or secrets
+/// of its app.
+fn came(notes: &NetworkNotes) -> Result<Vec<String>, Failure> {
+    let path = notes.came_file();
     match std::fs::read_to_string(&path) {
         Ok(text) => Ok(text.lines().map(str::to_string).collect()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -254,10 +263,14 @@ fn came(home: &Home, network: &str) -> Result<Vec<String>, Failure> {
 ///
 /// The disk.
 pub fn note_came(home: &Home, network: &str, server: &str, hosts: &[String]) -> Result<(), Failure> {
-    let mut lines = came(home, network)?;
+    let notes = home.notes_of(&origin_of(home, network)?);
+    let mut lines = came(&notes)?;
     lines.retain(|line| line.split_once(' ').is_none_or(|(name, _)| name != server));
     lines.extend(hosts.iter().map(|host| format!("{server} {host}")));
-    save_names(&came_file(home, network), &lines)
+    if lines.is_empty() {
+        return save_names(&notes.came_file(), &[]);
+    }
+    notes.write(&notes.came_file(), (lines.join("\n") + "\n").as_bytes())
 }
 
 /// The servers that came into `network` with files or secrets of `host` ([`note_came`]).
@@ -266,7 +279,8 @@ pub fn note_came(home: &Home, network: &str, server: &str, hosts: &[String]) -> 
 ///
 /// The disk.
 pub fn came_with(home: &Home, network: &str, host: &str) -> Result<Vec<String>, Failure> {
-    Ok(came(home, network)?.iter().filter_map(|line| line.split_once(' ')).filter(|(_, of)| *of == host).map(|(server, _)| server.to_string()).collect())
+    let Some(notes) = notes(home, network)? else { return Ok(Vec::new()) };
+    Ok(came(&notes)?.iter().filter_map(|line| line.split_once(' ')).filter(|(_, of)| *of == host).map(|(server, _)| server.to_string()).collect())
 }
 
 /// Whether `server` was taken out of `network` here, and not every server has a list without it yet ([`will_leave`]).
@@ -1278,7 +1292,7 @@ pub fn who_waits(home: &Home, network: &str) -> Result<Vec<String>, Failure> {
 ///
 /// The disk.
 pub fn forget(home: &Home, network: &str) -> Result<(), Failure> {
-    for end in ["txt", "txt.left", "txt.damaged", "undelivered", "leaving", "came"] {
+    for end in ["txt", "txt.left", "txt.damaged", "undelivered", "leaving"] {
         save_names(&lists(home).join(format!("{network}.{end}")), &[])?;
     }
     Ok(())

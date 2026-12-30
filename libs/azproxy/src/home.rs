@@ -11,6 +11,8 @@
 //!                         through this library; the `/deploy` of AzDrive does not read it, it puts a page on one proxy)
 //! <home>/network-sites/<name>@<host>
 //!                         the id of the site of that host in that network
+//! <home>/rooms/<id>/       what this computer said last to one network, by the id of the network ([`NetworkNotes`]): the texts about its sites, the pauses,
+//!                         the name in DNS, the alerts, and which servers came into it with files
 //! <home>/places/<name>  where a proxy is declared to be: latitude, longitude and a label (`position`; `install --location`)
 //! <home>/builds/<host>.txt, <host>.sdt
 //!                         the builds of a site that this computer made (`builds`), and the newest file of `deploy`
@@ -215,6 +217,68 @@ impl ProxyRecord {
     }
 }
 
+/// What this computer keeps about one network: `rooms/ID/`. The folder has the id of the network and not its name. Example: the owner deletes `main` and founds a
+/// new `main`. A pause or a removal that he said for the first one says nothing about the second.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkNotes {
+    home: PathBuf,
+    dir: PathBuf,
+}
+
+impl NetworkNotes {
+    /// The folders that hold a file for each host.
+    pub(crate) const OF_HOSTS: [&'static str; 2] = ["network-sites", "pauses"];
+    /// The files of the network as a whole.
+    pub(crate) const OF_NETWORK: [&'static str; 2] = ["dns", "came"];
+
+    #[must_use]
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The text about the site `host` that was signed last ([`crate::netsite`]).
+    #[must_use]
+    pub fn site_file(&self, host: &str) -> PathBuf {
+        self.dir.join("network-sites").join(format!("{host}.txt"))
+    }
+
+    /// The word about the site `host` that was signed last: it is paused, or goes on ([`crate::pause`]).
+    #[must_use]
+    pub fn pause_file(&self, host: &str) -> PathBuf {
+        self.dir.join("pauses").join(format!("{host}.txt"))
+    }
+
+    /// The name of the network in DNS ([`crate::steer`]).
+    #[must_use]
+    pub fn dns_file(&self) -> PathBuf {
+        self.dir.join("dns")
+    }
+
+    /// The servers that came into the network with files of a site ([`crate::serverlist::note_came`]).
+    #[must_use]
+    pub fn came_file(&self) -> PathBuf {
+        self.dir.join("came")
+    }
+
+    /// The alerts of the network ([`crate::alert`]).
+    #[must_use]
+    pub fn watch_dir(&self) -> PathBuf {
+        self.dir.join("watch")
+    }
+
+    /// Writes a file of these notes, and makes its folders.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn write(&self, file: &Path, bytes: &[u8]) -> Result<(), Failure> {
+        for folder in [self.home.join("rooms"), self.dir.clone()].iter().map(PathBuf::as_path).chain(file.parent()) {
+            perm::make_private_dir(folder)?;
+        }
+        perm::write_file(file, bytes, 0o600, true)
+    }
+}
+
 /// The owner's folder.
 #[derive(Clone, Debug)]
 pub struct Home {
@@ -327,6 +391,12 @@ impl Home {
     #[must_use]
     pub fn sites_dir(&self) -> PathBuf {
         self.dir.join("sites")
+    }
+
+    /// What this computer keeps about the network with the id `id`. [`crate::serverlist::notes`] goes by the name of a network.
+    #[must_use]
+    pub fn notes_of(&self, id: &crate::serverlist::Origin) -> NetworkNotes {
+        NetworkNotes { home: self.dir.clone(), dir: self.dir.join("rooms").join(hex(id)) }
     }
 
     #[must_use]

@@ -2601,14 +2601,17 @@ fn a_site_that_was_taken_from_the_network_is_not_brought_to_a_new_server() {
     let shown = |host: &str| SiteInfo::from_json(&serde_json::json!({"host": host, "mode": "auto", "live": {"version": 1, "root": "00"}, "staged": [], "previews": {"count": 0, "open": 0, "last_end": 0}, "bytes": 0, "changed": 0})).unwrap();
     let hosts = ["both.test", "gone.test", "here.test", "never.test", "torn.test"];
     let server = |name: &str, sites: Vec<SiteInfo>| ProxySites { proxy: name.to_string(), address: String::new(), sites: Ok(sites), memory: None, peers: None, disk: None, before: Ok(Vec::new()) };
+    let owner = home.control_keys(true).unwrap().keys;
+    let id = |network: &str| if network == "main" { crate::fixtures::ORIGIN } else { [0xc0; 16] };
     for network in ["main", "other"] {
         home.save_network(&azlin_sdt::network::Network { name: network.to_string(), epoch: 1, members: vec!["fra1".to_string()] }).unwrap();
+        crate::fixtures::keep_list(&home, &crate::serverlist::ServerList { origin: id(network), ..crate::fixtures::no_servers(network) }, &owner);
     }
     for (network, host, gone) in [("main", "gone.test", true), ("main", "both.test", true), ("other", "both.test", false), ("main", "here.test", false)] {
-        let text = NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, list: 1, host: host.to_string(), publisher: [3; 32], mode: crate::plan::Mode::Auto, closed: false, approval: None, start: None, gone, issued: 1_800_000_000 };
+        let text = NetworkSite { network: network.to_string(), origin: id(network), list: 1, host: host.to_string(), publisher: [3; 32], mode: crate::plan::Mode::Auto, closed: false, approval: None, start: None, gone, issued: 1_800_000_000 };
         crate::netsite::note(&home, &text).unwrap();
     }
-    let torn = home.dir().join("network-sites/main/torn.test.txt");
+    let torn = home.notes_of(&id("main")).site_file("torn.test");
     std::fs::write(&torn, "azproxy-netw").unwrap();
     // Nobody knows what it says: the removal from one server leaves it.
     assert!(crate::netsite::forget_last(&home, "main", "torn.test").is_err() && torn.is_file());

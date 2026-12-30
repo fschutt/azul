@@ -507,7 +507,10 @@ mod remote {
         if !crate::store::valid_site_name(site) {
             return Err(Failure::usage(format!("{site:?} is not a host name")));
         }
-        let mut ours = remembered(home, site, now)?;
+        // The note of this computer has the name of the site alone. The keys that it names for one network open nothing in another one.
+        let ids: Vec<String> = servers.iter().filter_map(|name| id_of(home, name).ok()).collect();
+        let asked_in: Vec<Option<crate::serverlist::Origin>> = for_servers(home, &ids, &[])?.into_iter().map(|server| server.network).collect();
+        let mut ours = remembered(home, site, now)?.filter(|keys| keys.servers.iter().any(|server| asked_in.contains(&server.network)));
         let mut stopped = over_before(home, site)?;
         let mut asked: Vec<(String, Result<Holding, Failure>)> = servers.iter().map(|name| (name.clone(), on_server(ssh, home, name, site, now))).collect();
         let lists = |asked: &[(String, Result<Holding, Failure>)], ours: &Option<Keys>| -> Vec<Keys> { asked.iter().filter_map(|(_, holding)| holding.as_ref().ok()?.keys.clone()).chain(ours.clone()).collect() };
