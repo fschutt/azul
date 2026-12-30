@@ -7,7 +7,7 @@ use azlin_teamlog::{entry_hash, Op, TooLong, Which, Wipe};
 use azlin_wire::verbs::TeamChange;
 
 use super::{
-    entry::{shown, Inside, NoEntry, Shown, Signed},
+    entry::{shown, Inside, NoEntry, Shown, Signed, WithKey},
     person::only_entries,
     renew::NextKey,
 };
@@ -51,7 +51,7 @@ impl TakeOut {
     ///
     /// See [`NoLock`].
     pub fn make(
-        inside: &Inside<'_>,
+        inside: &WithKey<'_>,
         whom: Whom,
         wipe: Wipe,
         ent: &mut dyn Entropy,

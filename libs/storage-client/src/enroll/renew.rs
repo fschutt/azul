@@ -1,7 +1,9 @@
 //! The next key of a person, and a new set of ways back.
 
+use std::collections::BTreeSet;
+
 use azlin_keys::strong::{
-    person::Older,
+    person::{Older, WrapName},
     recovery::{SetNumber, WayPublic, WaySet},
     KeyBundle,
 };
@@ -13,7 +15,7 @@ use azlin_wire::{
 };
 
 use super::{
-    entry::{Inside, NoEntry},
+    entry::{Inside, NoEntry, WithKey},
     own_keys::{public_of, NoKeys},
     person::{all_wrapped, change_of, key_in, older_of, person_in, seal, way_for_log},
 };
@@ -57,18 +59,30 @@ impl NextKey {
     /// person has after them. The key before it is sealed to it: what was written until today still opens.
     pub(super) fn change(
         self,
-        inside: &Inside<'_>,
+        inside: &WithKey<'_>,
         orders: Vec<Op>,
         ent: &mut dyn Entropy,
     ) -> Result<(TeamChange, KeyBundle), NoEntry> {
         let before = key_in(&inside.log, &self.member)?;
-        let signed = inside.sign(orders, ent)?;
-        let person = person_in(&signed.after, &self.member, inside.now)?;
         let older = Older::Held {
             key: inside.person,
             named: &before,
         };
-        let envelopes = seal(inside, &person, &self.key, older, ent)?;
+        self.change_behind(older, inside, inside.stored, orders, ent)
+    }
+
+    /// The same for a device that says itself whether it has the key before.
+    pub(super) fn change_behind(
+        self,
+        older: Older<'_>,
+        inside: &Inside<'_>,
+        stored: &BTreeSet<WrapName>,
+        orders: Vec<Op>,
+        ent: &mut dyn Entropy,
+    ) -> Result<(TeamChange, KeyBundle), NoEntry> {
+        let signed = inside.sign(orders, ent)?;
+        let person = person_in(&signed.after, &self.member, inside.now)?;
+        let envelopes = seal(inside, stored, &person, &self.key, older, ent)?;
         let change = change_of(signed.entries, envelopes, &person, Setting::Unset)?;
         Ok((change, self.key))
     }
@@ -100,7 +114,7 @@ impl Renewed {
     ///
     /// This device is not in the account, or the rules of the log do not take the change.
     pub fn make(
-        inside: &Inside<'_>,
+        inside: &WithKey<'_>,
         ways: NewWays<'_>,
         ent: &mut dyn Entropy,
     ) -> Result<Renewed, NoEntry> {
@@ -152,7 +166,7 @@ pub fn ways_with(inside: &Inside<'_>, new: &[WayPublic]) -> Result<Vec<WayPublic
 ///
 /// This device is not in the account, or the rules of the log do not take the set.
 pub fn new_ways(
-    inside: &Inside<'_>,
+    inside: &WithKey<'_>,
     ways: &[WayPublic],
     ent: &mut dyn Entropy,
 ) -> Result<TeamChange, NoEntry> {
@@ -160,7 +174,7 @@ pub fn new_ways(
     let signed = inside.sign(vec![set_of(&inside.log, &member, ways)?], ent)?;
     let person = person_in(&signed.after, &member, inside.now)?;
     let older = older_of(&person);
-    let envelopes = seal(inside, &person, inside.person, older, ent)?;
+    let envelopes = seal(inside, inside.stored, &person, inside.person, older, ent)?;
     change_of(signed.entries, envelopes, &person, Setting::Unset)
 }
 
@@ -176,13 +190,14 @@ pub fn new_ways(
 ///
 /// This device is not in the account.
 pub fn missing_wraps(
-    inside: &Inside<'_>,
+    inside: &WithKey<'_>,
     missing: &[MissingWrap],
     ent: &mut dyn Entropy,
 ) -> Result<Option<NewWraps>, NoEntry> {
     let member = inside.own()?.member;
     let person = person_in(&inside.log, &member, inside.now)?;
-    let envelopes = seal(inside, &person, inside.person, older_of(&person), ent)?;
+    let older = older_of(&person);
+    let envelopes = seal(inside, inside.stored, &person, inside.person, older, ent)?;
     let mut keys = all_wrapped(envelopes, &person)?;
     keys.retain(|key| {
         missing.contains(&MissingWrap {

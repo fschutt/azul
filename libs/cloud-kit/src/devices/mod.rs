@@ -40,6 +40,7 @@ mod change;
 mod fault;
 mod folder;
 mod join;
+mod link_drive;
 mod link_visit;
 mod links;
 #[cfg(any(test, feature = "testing"))]
@@ -66,6 +67,7 @@ pub use change::Listed;
 pub use fault::{Fault, NotByPaper};
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
 pub use join::{Joining, Shown};
+pub use link_drive::LinkDrive;
 pub use link_visit::{Does, LinkVisit, NoFile};
 pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
 pub use mail_server::{MailServer, RequestIs};

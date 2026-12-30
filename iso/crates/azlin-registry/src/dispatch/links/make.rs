@@ -12,6 +12,7 @@ use azlin_wire::ids::LinkRevision;
 use azlin_wire::values::{List, Setting};
 use azlin_wire::verbs::{LinkCreateAnswer, LinkMade};
 
+use super::files::Files;
 use super::look::{self, UnderId};
 use super::{
     contradicting, mark, named, stored, unwritten, Done, LinksReply, Make, NoLink, Stop, When,
@@ -111,7 +112,9 @@ pub(super) fn make(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Make) -> D
         &ask.manifest,
         parts.grants.as_slice(),
     )?;
-    let mut changes = Vec::new();
+    let mut files = Files::default();
+    files.opens(ask.space, &ask.manifest, parts.grants.as_slice());
+    let mut changes = files.changes(view, cmd.account)?;
     if let Setting::Is(request) = &ask.request {
         let paired = pair(view, &cmd.account, &ask.space, &request.id, &ask.link)?;
         let paired = paired.ok_or_else(|| contradicts(vec![OptionName::AllowUpload]))?;

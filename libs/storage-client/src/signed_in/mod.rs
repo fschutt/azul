@@ -16,12 +16,14 @@
 //! | `view` | what the rules of a space ask about the team |
 //! | `keys` | the keys of a space, opened, each compared with the signed list |
 //! | `new_space` | the first entry and the first key of a space |
+//! | `share` | who gets into a space, and who goes out of it |
 //! | `read` | the way to the servers |
 
 mod bad;
 mod keys;
 mod new_space;
 mod read;
+mod share;
 mod space;
 mod team;
 mod view;
@@ -30,5 +32,6 @@ pub use bad::{BadList, List, WhyNot};
 pub use keys::{NoSpaceKey, OpensWith, SpaceKeys};
 pub use new_space::{NewSpace, NoSpace};
 pub use read::{read_keys, read_person, read_space, read_team, NotRead, Remembered};
+pub use share::{NotShared, RightChange, RightStands, SharedAs, SharedWith};
 pub use space::{MemberList, Who};
 pub use team::TeamLog;

@@ -3,7 +3,7 @@
 use azlin_regbase::{DeviceId, LogIndex, MemberId, MetaGroupId};
 use azlin_registry::rows::DeviceState;
 use azlin_registry::testkit::Fixture;
-use azlin_registry::{ApplyCtx, Change, RegistryStore};
+use azlin_registry::{ApplyCtx, Change, RegistryStore, Sure};
 
 use super::super::bed_tests::{opened_by, put, take_out, Opened, DEVICE, NOW, TEN_MINUTES};
 use super::*;
@@ -45,7 +45,7 @@ fn a_change_of_a_removed_device_is_refused_in_both_orders_of_the_two_entries() {
     let writes = anna.writes("photo", NOW + 2);
     let removes = |db: &MetaDb, index| {
         let at = LeaderTime::from_secs(NOW + 1);
-        let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(index), at);
+        let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(index), at, Sure::Agreed);
         take_out(&db.conn, &ctx, DEVICE);
     };
 

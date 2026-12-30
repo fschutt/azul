@@ -685,12 +685,14 @@ impl MetaDb {
             RaftRequest::Registry {
                 from,
                 at,
+                sure,
                 order,
                 objects,
             } => {
                 let logged = Logged {
                     from: *from,
                     at: *at,
+                    sure: *sure,
                     order,
                     objects: objects.as_deref(),
                 };
