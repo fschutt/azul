@@ -1,4 +1,4 @@
-use azlin_keys::{member::KeyBundle, strong::StrongKeys};
+use azlin_keys::strong::{KeyBundle, StrongKeys};
 use azlin_regbase::StrongColumns;
 use azlin_seams::{DeviceId, Epoch, MemberId};
 use azlin_teamlog::{NextMemberKeys, PublicKeys, Which, Wipe};
