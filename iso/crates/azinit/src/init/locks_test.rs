@@ -184,6 +184,32 @@ fn the_words_of_init_fit_and_are_read_back() {
     );
 }
 
+/// They have a token and a password, so the ways out are the one server each of them asks, and the resolvers.
+#[test]
+fn what_asks_for_the_store_connects_to_its_own_server_and_writes_no_file() {
+    let node = node(
+        "dns = [\"192.0.2.53:5353\"]\n[offsite]\nurl = \"https://dav.example.net:8443/azlin/\"\n",
+    );
+    let copy = CopySettings::of(&node).unwrap().reach().unwrap();
+    let rows = RowsSettings::of(&node).reach().unwrap();
+    for reach in [&copy, &rows] {
+        assert!(reach.tcp.listens.is_empty() && reach.udp.listens.is_empty());
+        assert_eq!(reach.udp.sends, Sends::To(vec![53, 5353]));
+        let reads_only = [
+            reads("/proc/self"),
+            reads("/etc"),
+            reads_if_there("/dev/urandom"),
+        ];
+        assert_eq!(reach.places, reads_only);
+    }
+    let to = |reach: &Reach, port: u16| match &reach.tcp.connects {
+        Connects::To(ports) => ports.contains(&port),
+        Connects::ToAnyPort => true,
+    };
+    assert!(to(&copy, 8443) && !to(&rows, 8443));
+    assert!(!to(&copy, node.ports.cluster) && !to(&rows, node.ports.cluster));
+}
+
 /// The door has no file and no port of its own, whatever its settings say.
 #[test]
 fn the_door_reaches_no_file_and_connects_to_nobody() {

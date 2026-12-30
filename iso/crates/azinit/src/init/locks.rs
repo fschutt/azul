@@ -31,6 +31,8 @@ use crate::contract::started::{
     read_settings, DoorSettings, Handed, LineName, Lines, Locks, LogSettings, Settings, Started,
     StoreSettings, ToInit, LOCKED, SOCKETS_MAX,
 };
+use crate::s3d::node_rows::RowsSettings;
+use crate::s3d::offsite::program::CopySettings;
 use crate::util::http::port_of;
 
 /// The folder below which init mounts the data disks and the metadata SSD.
@@ -145,6 +147,68 @@ impl Locked for DoorSettings {
     }
 }
 
+impl Locked for RowsSettings {
+    const PROGRAM: Node = Node::Rows;
+
+    fn reach(&self) -> Result<Reach, String> {
+        let database = match self.address(crate::s3d::BUILD) {
+            None => None,
+            Some(url) => Some(port_of(&url).ok_or("control_url has no port that reads")?),
+        };
+        Ok(asks_one_address(database, &self.dns, &self.dns_fallback))
+    }
+}
+
+impl Locked for CopySettings {
+    const PROGRAM: Node = Node::Copy;
+
+    fn reach(&self) -> Result<Reach, String> {
+        let target = match self.target.url.as_deref() {
+            None => None,
+            Some(url) => Some(port_of(url).ok_or("[offsite] url has no port that reads")?),
+        };
+        Ok(asks_one_address(target, &self.dns, &self.dns_fallback))
+    }
+}
+
+/// What a program reaches that asks one server on the internet for the store: this server, and the resolvers for its name. It writes no
+/// file, and no folder of the node is open to it.
+fn asks_one_address(port: Option<u16>, dns: &[String], dns_fallback: &[String]) -> Reach {
+    let resolvers = ports_of(dns.iter().chain(dns_fallback));
+    let mut connects = vec![HTTPS, DOT, DNS];
+    connects.extend(port);
+    connects.extend(&resolvers);
+    connects.sort_unstable();
+    connects.dedup();
+    let mut sends = resolvers;
+    sends.push(DNS);
+    sends.sort_unstable();
+    sends.dedup();
+    Reach {
+        places: vec![
+            reads("/proc/self"),
+            // resolv.conf, which init replaces at a new lease: the folder, so that the new file counts
+            reads("/etc"),
+            reads_if_there("/dev/urandom"),
+        ],
+        tcp: Tcp {
+            listens: vec![],
+            connects: Connects::To(connects),
+        },
+        udp: Udp {
+            listens: vec![],
+            sends: Sends::To(sends),
+        },
+    }
+}
+
+/// The ports of the resolvers of node.toml. An entry that does not read is said by the resolver, which goes on without it.
+fn ports_of<'a>(resolvers: impl Iterator<Item = &'a String>) -> Vec<u16> {
+    resolvers
+        .filter_map(|s| Some(crate::util::dns::parse_server(s).ok()?.addr.port()))
+        .collect()
+}
+
 /// What the store reads of the kernel: its own state, the memory, the processors, the disks and the
 /// network cards. `/sys` differs from machine to machine, so a folder that is not there is passed over.
 fn what_the_machine_says() -> Vec<Place> {
@@ -209,11 +273,7 @@ fn ports_asked(node: &NodeToml) -> Result<Vec<u16>, String> {
     for (key, url) in addresses {
         ports.push(port_of(url).ok_or_else(|| format!("{key} has no port that reads"))?);
     }
-    // an entry that does not read is said by the resolver, which goes on without it
-    let resolvers = node.dns.iter().chain(&node.dns_fallback);
-    ports.extend(
-        resolvers.filter_map(|s| Some(crate::util::dns::parse_server(s).ok()?.addr.port())),
-    );
+    ports.extend(ports_of(node.dns.iter().chain(&node.dns_fallback)));
     // a build for servers has none of `[dev]`
     let (dev, _) = crate::s3d::dev_knobs(node.dev.clone(), crate::s3d::BUILD);
     ports.extend(dev.peer_ports);

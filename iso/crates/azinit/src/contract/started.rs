@@ -28,6 +28,8 @@ use serde::{Deserialize, Serialize};
 
 use super::exit::Fault;
 use super::roles;
+use crate::s3d::node_rows::RowsSettings;
+use crate::s3d::offsite::program::CopySettings;
 
 /// The most bytes of the settings of one program. A pipe holds this much, so init can write them all
 /// before the program is there to read them.
@@ -294,6 +296,30 @@ impl Settings for LogSettings {
 
     fn lines(&self) -> Vec<(LineName, Side)> {
         vec![]
+    }
+}
+
+impl Settings for RowsSettings {
+    const ROLE: &'static str = roles::ROWS;
+
+    fn sockets(&self) -> TakesSockets {
+        TakesSockets::None
+    }
+
+    fn lines(&self) -> Vec<(LineName, Side)> {
+        vec![(LineName::Rows, Side::Answers)]
+    }
+}
+
+impl Settings for CopySettings {
+    const ROLE: &'static str = roles::COPY;
+
+    fn sockets(&self) -> TakesSockets {
+        TakesSockets::None
+    }
+
+    fn lines(&self) -> Vec<(LineName, Side)> {
+        vec![(LineName::Copies, Side::Answers)]
     }
 }
 

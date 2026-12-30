@@ -197,9 +197,15 @@ mod lines {
     /// Two programs with the same end would both ask, and nobody would answer.
     #[test]
     fn the_two_programs_of_a_line_have_different_ends_of_it() {
-        let store = StoreSettings::of(&node(), &[]).with(&LineName::ALL);
-        for (name, side) in door().lines() {
-            let (_, other) = *store.lines().iter().find(|(n, _)| *n == name).unwrap();
+        let mut node = node();
+        node.offsite.url = Some("https://dav.example/azlin/".into());
+        let store = StoreSettings::of(&node, &[]).with(&LineName::ALL);
+        let mut others = door().lines();
+        others.extend(RowsSettings::of(&node).lines());
+        others.extend(CopySettings::of(&node).unwrap().lines());
+        others.sort_by_key(|(name, _)| *name);
+        for ((name, side), (of_store, other)) in others.into_iter().zip(store.lines()) {
+            assert_eq!(name, of_store);
             assert_ne!(side, other, "{name:?}");
         }
     }
