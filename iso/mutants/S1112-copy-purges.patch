@@ -5,11 +5,11 @@
 --- a/iso/crates/azinit/src/s3d/offsite.rs
 +++ b/iso/crates/azinit/src/s3d/offsite.rs
 @@ -2066,13 +2066,8 @@ pub async fn round_within<S: Source + ?Sized>(
-     // time does not count for the grace
+     // after it the grace starts anew
      let (grace, hold) = src.purge_policy().await;
      let trash = src.trash();
 -    let hold = hold || matches!(trash.may_delete, MayDelete::No(_));
-     let due = super::repair::active_time_ago(now, grace.to_i64(), &trash.pauses);
+     let due = trash.over_before(now, grace.to_i64());
      for p in purges.into_iter().take_while(|p| !hold && p.at <= due) {
 -        match src.trash().may_delete {
 -            MayDelete::Yes => {}

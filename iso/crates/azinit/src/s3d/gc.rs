@@ -43,6 +43,7 @@ use azlin_proto::units::{Secs, UnixSecs};
 
 use super::map::MayDelete;
 use super::meta::db::{MetaDb, MetaError};
+use super::placed::Trash;
 use super::store::shard::ShardStore;
 use super::{Node, NodeError};
 
@@ -607,6 +608,8 @@ pub(crate) trait GcHost: Send + Sync + 'static {
     fn disk_away(&self, store: &ShardStore) -> bool;
     fn time_sync_failed(&self) -> bool;
     async fn is_leader(&self) -> bool;
+    /// From when the time of the rows counts, after a dispute.
+    fn trash(&self) -> Trash;
     /// What each server says it has swept.
     async fn reports(&self) -> Vec<Read<i64>>;
     /// Ends the rows older than `before` in the whole group.
@@ -653,6 +656,10 @@ impl GcHost for Node {
 
     async fn is_leader(&self) -> bool {
         self.raft.is_leader().await
+    }
+
+    fn trash(&self) -> Trash {
+        self.maps.trash()
     }
 
     async fn reports(&self) -> Vec<Read<i64>> {
@@ -831,7 +838,9 @@ pub(crate) async fn gc_loop<H: GcHost>(node: Arc<H>) {
         {
             asked_at = t;
             let reports = node.reports().await;
-            let before = gc_end_before(t, GC_GRACE_SECS, GC_HOLD_MAX, &reports);
+            // no server swept anything during a dispute, so they all get the whole hold again after it
+            let held_to = node.trash().over_before(t, GC_HOLD_MAX.to_i64());
+            let before = gc_end_before(t, GC_GRACE_SECS, held_to, &reports);
             // the rows older than what every server swept
             if oldest.is_some_and(|o| o < before) {
                 match node.end_rows(before).await {
@@ -848,9 +857,10 @@ pub(crate) async fn gc_loop<H: GcHost>(node: Arc<H>) {
 
 /// Where the leader ends the delete queues: the clock rule, held back by any server that has not
 /// completed a clean sweep since ([`Read::Absent`]: it said it has none yet) or could not be asked
-/// ([`Read::Failed`]: it is not counted as swept), but never further back than `hold` (a server gone
-/// for good must not pin the rows for ever).
-pub fn gc_end_before(t: i64, grace: Secs, hold: Secs, swept: &[Read<i64>]) -> i64 {
+/// ([`Read::Failed`]: it is not counted as swept), but never further back than `held_to`, the
+/// time [`GC_HOLD_MAX`] ago (a server gone for good must not pin the rows for ever). After a dispute `held_to` is 0 until that
+/// time has passed again ([`Trash::over_before`]).
+pub fn gc_end_before(t: i64, grace: Secs, held_to: i64, swept: &[Read<i64>]) -> i64 {
     let by_clock = t.saturating_sub(grace.to_i64());
     let progress = swept
         .iter()
@@ -860,7 +870,7 @@ pub fn gc_end_before(t: i64, grace: Secs, hold: Secs, swept: &[Read<i64>]) -> i6
         })
         .min()
         .unwrap_or(by_clock);
-    by_clock.min(progress).max(t.saturating_sub(hold.to_i64()))
+    by_clock.min(progress).max(held_to)
 }
 
 /// What each server of the map says it has swept, one [`Read`] each: this one's own, and the
@@ -1084,6 +1094,7 @@ mod tests {
         gc: GcState,
         turns: crate::s3d::turns_test::Turns,
         ended: std::sync::Mutex<Vec<i64>>,
+        anew_from: Option<i64>,
     }
 
     impl GcHost for Leader {
@@ -1123,6 +1134,13 @@ mod tests {
             true
         }
 
+        fn trash(&self) -> Trash {
+            Trash {
+                may_delete: self.store.may_delete(),
+                anew_from: self.anew_from,
+            }
+        }
+
         /// Another server says that it has not swept: only the clock ends the rows.
         async fn reports(&self) -> Vec<Read<i64>> {
             vec![Read::Absent]
@@ -1136,43 +1154,49 @@ mod tests {
 
     /// The loop of a server that leads, during a dispute and after it. RED when the loop does not ask: the disks refuse each
     /// shard, but the leader ends the rows because they are older than [`GC_HOLD_MAX`], and nobody drops the shards after that.
-    /// iso/mutants/S1112-gc-loop.patch takes the question out.
+    /// iso/mutants/S1112-gc-loop.patch takes the question out. RED too when the rows go right after the dispute: the other server
+    /// had no time to drop its shards.
     #[tokio::test]
     async fn the_loop_drops_nothing_and_ends_no_row_during_a_dispute() {
-        let dir = tempfile::tempdir().unwrap();
-        let switch = Switch::default();
-        let store = Arc::new(store_asking(dir.path(), &[1], switch.ask()));
-        let nonce = [9u8; 32];
-        let dead = chunk_id(&nonce, 0, 0);
-        put(&store, dead, 0).await;
-        let mut db = MetaDb::open_memory().unwrap();
-        assert_eq!(apply(&mut db, 1, open(3, nonce)), RaftResponse::Ok);
-        assert_eq!(apply(&mut db, 2, abort(3, 13)), RaftResponse::Ok);
-        let leader = Arc::new(Leader {
-            dir,
-            store,
-            db: std::sync::Mutex::new(db),
-            gc: GcState::default(),
-            turns: Default::default(),
-            ended: Default::default(),
-        });
-        let there = || async {
-            let held = leader.store.peek(1, vec![key(dead, 0)]).await.unwrap();
-            matches!(held[0], Held::Live { .. })
-        };
-        let running = tokio::spawn(gc_loop(leader.clone()));
-        switch.begin();
-        for _ in 0..2 {
+        let now = crate::util::now();
+        // settled just now, and settled so long ago that the hold is over
+        for (settled, ends) in [(now, 0), (now - GC_HOLD_MAX.to_i64(), 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let switch = Switch::default();
+            let store = Arc::new(store_asking(dir.path(), &[1], switch.ask()));
+            let nonce = [9u8; 32];
+            let dead = chunk_id(&nonce, 0, 0);
+            put(&store, dead, 0).await;
+            let mut db = MetaDb::open_memory().unwrap();
+            assert_eq!(apply(&mut db, 1, open(3, nonce)), RaftResponse::Ok);
+            assert_eq!(apply(&mut db, 2, abort(3, 13)), RaftResponse::Ok);
+            let leader = Arc::new(Leader {
+                dir,
+                store,
+                db: std::sync::Mutex::new(db),
+                gc: GcState::default(),
+                turns: Default::default(),
+                ended: Default::default(),
+                anew_from: Some(settled),
+            });
+            let there = || async {
+                let held = leader.store.peek(1, vec![key(dead, 0)]).await.unwrap();
+                matches!(held[0], Held::Live { .. })
+            };
+            let running = tokio::spawn(gc_loop(leader.clone()));
+            switch.begin();
+            for _ in 0..2 {
+                leader.turns.one().await;
+                assert_eq!(*leader.ended.lock().unwrap(), [0i64; 0]);
+                assert!(leader.gc.status().last.is_none(), "no pass was made");
+                assert!(there().await);
+            }
+            switch.settle();
             leader.turns.one().await;
-            assert_eq!(*leader.ended.lock().unwrap(), [0i64; 0]);
-            assert!(leader.gc.status().last.is_none(), "no pass was made");
-            assert!(there().await);
+            assert!(!there().await, "this server drops its shard at once");
+            assert_eq!(leader.ended.lock().unwrap().len(), ends, "{settled}");
+            running.abort();
         }
-        switch.settle();
-        leader.turns.one().await;
-        assert!(!there().await);
-        assert_eq!(leader.ended.lock().unwrap().len(), 1);
-        running.abort();
     }
 
     /// TESTREVIEW27 (gc.rs:182): a disk out of service during a pass is not skipped for good.
@@ -1676,7 +1700,7 @@ mod tests {
     fn b3_3_the_queues_end_at_the_sweep_every_server_finished_not_at_the_clock() {
         let t = 100 * 86_400;
         let g = GC_GRACE_SECS;
-        let h = GC_HOLD_MAX;
+        let h = t - GC_HOLD_MAX.to_i64();
         let day = g.to_i64();
         assert_eq!(
             gc_end_before(t, g, h, &[Read::Found(t - 3600), Read::Found(t - 10)]),
@@ -1695,17 +1719,17 @@ mod tests {
         );
         assert_eq!(
             gc_end_before(t, g, h, &[Read::Found(t - 10), Read::Absent]),
-            t - h.to_i64(),
+            h,
             "a server that has no clean sweep yet holds the rows to the cap"
         );
         assert_eq!(
             gc_end_before(t, g, h, &[Read::Found(t - 10), Read::Failed("no answer".into())]),
-            t - h.to_i64(),
+            h,
             "a server that could not be asked is not counted as swept: the rows are held to the cap"
         );
         assert_eq!(
             gc_end_before(t, g, h, &[Read::Found(t - 40 * 86_400)]),
-            t - h.to_i64(),
+            h,
             "never further back than the cap"
         );
         assert_eq!(gc_end_before(t, g, h, &[]), t - day, "no reports");
@@ -1803,7 +1827,7 @@ mod tests {
             }
         }
         // a failed ask is not a sweep, whatever else the leader knows: the rows are held to the cap
-        let (g, h) = (GC_GRACE_SECS, GC_HOLD_MAX);
+        let (g, h) = (GC_GRACE_SECS, t - GC_HOLD_MAX.to_i64());
         assert_eq!(
             gc_end_before(t, g, h, &reports[..1]),
             t - g.to_i64(),
@@ -1813,7 +1837,7 @@ mod tests {
             let both = [Read::Found(t - 10), failed.clone()];
             assert_eq!(
                 gc_end_before(t, g, h, &both),
-                t - h.to_i64(),
+                h,
                 "{failed:?} counted as swept"
             );
         }

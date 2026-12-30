@@ -13,12 +13,6 @@ use crate::names::RootId;
 
 const T0: i64 = 1_760_000_000;
 
-/// How long the disputes here are open.
-const PAUSE: Pause = Pause {
-    from: T0 - 3 * 86_400,
-    until: T0,
-};
-
 fn chain(key: &MapKey, n: u64) -> Vec<(ClusterMap, MapRow)> {
     let mut out = Vec::new();
     let mut m = grid(1, 1, 12, Rule::ONE_SERVER, even);
@@ -345,7 +339,7 @@ impl TwoSides {
     /// Map 4 on top of `one`, with the word of `root` about `counts`.
     fn settled_by(&self, root: &RootKey, counts: &[(u64, MapHash)]) -> MapRow {
         let row = self.key.sign(&self.one[2].0.successor(T0)).expect("signs");
-        root.settle(&row, counts.iter().copied().collect(), PAUSE)
+        root.settle(&row, counts.iter().copied().collect())
             .expect("settles")
     }
 
@@ -357,7 +351,7 @@ impl TwoSides {
         map.root = stranger.id();
         let theirs = map_key_of(&stranger, 0, 7).sign(&map).expect("signs");
         let word = stranger
-            .settle(&theirs, counts.iter().copied().collect(), PAUSE)
+            .settle(&theirs, counts.iter().copied().collect())
             .expect("settles");
         let word = word.word().expect("a word");
         MapRow {
@@ -503,7 +497,7 @@ fn the_root_key_settles_a_dispute() {
             let (out, after) = sides.look(held, &rows);
             assert_eq!(taken(&out), Some((4, 0)), "{who}: {:?}", out.refused);
             assert_eq!(after.dispute, None, "{who}");
-            assert_eq!(out.settled, [PAUSE], "{who}");
+            assert_eq!(out.anew_from, Some(T0), "{who}");
             // and the chain goes on from there
             let fifth = out.take.expect("map 4").1.successor(T0);
             let fifth = sides.key.sign(&fifth).expect("signs");
@@ -588,7 +582,7 @@ fn a_word_of_the_root_key_is_found_behind_a_map_that_does_not_fit() {
     let fifth = key.sign(&fourth.successor(T0)).expect("signs");
     let counts = [(2, map_hash(&ours)), (4, map_hash(&fourth))];
     let word = root()
-        .settle(&fifth, counts.into_iter().collect(), PAUSE)
+        .settle(&fifth, counts.into_iter().collect())
         .expect("settles");
     let fourth = key.sign(&fourth).expect("signs");
     let look = |rows: &[MapRow]| accept_over(&trust, Some(&held), Some(&theirs), "eu1", rows, T0);
@@ -597,26 +591,32 @@ fn a_word_of_the_root_key_is_found_behind_a_map_that_does_not_fit() {
     assert_eq!(taken(&out), Some((5, 0)), "{:?}", out.refused);
 }
 
-/// RED when a server changes the signed times by its own clock. The clock may be ten days behind when a server starts: a dispute of the
-/// last five days would be none, for good, and files would leave the trash five days early.
+/// Files lie in the trash while nobody can fetch them back. RED when their time does not start anew with the map that settles the
+/// dispute: also on a server that sees that map only together with later ones, or not at all, and on one that starts with a clock that is
+/// ten days behind. RED too when an ordinary next map starts it anew.
 #[test]
-fn the_times_of_a_dispute_stay_as_they_were_signed() {
+fn the_time_of_the_trash_starts_anew_with_the_map_that_settles_a_dispute() {
     let sides = TwoSides::new();
     let held = memory(&sides.one[1].0);
-    let row = sides.key.sign(&sides.one[2].0.successor(T0)).expect("4");
-    let (day, month) = (86_400, 30 * 86_400);
-    for (from, until) in [
-        (T0 - day, T0 - 60),
-        (T0 - day, T0 + month),
-        (T0 + day, T0 + month),
-    ] {
-        let pause = Pause { from, until };
-        let counts = [(2, sides.hashes(2)[0])].into_iter().collect();
-        let word = root().settle(&row, counts, pause).expect("settles");
-        let (out, _) = sides.look(&held, &[sides.rows(&[], &[2]), vec![word]].concat());
-        assert_eq!(taken(&out), Some((4, 0)), "{:?}", out.refused);
-        assert_eq!(out.settled, [pause]);
-    }
+    let settled = sides.settled();
+    let fifth = settled.parse().expect("a map").successor(T0);
+    let sixth = sides.key.sign(&fifth.successor(T0)).expect("signs");
+    let year = 365 * 86_400;
+    let ahead = sides.key.sign(&fifth.successor(T0 + year)).expect("signs");
+    let fifth = sides.key.sign(&fifth).expect("signs");
+    let look = |rows: &[MapRow], now: i64| {
+        let out = accept(&sides.trust, Some(&held), "eu1", rows, now);
+        (taken(&out).map(|(epoch, _)| epoch), out.anew_from)
+    };
+    let day = 86_400;
+    let third = sides.rows(&[3], &[]);
+    assert_eq!(look(&third, T0), (Some(3), None));
+    let all = [third, vec![settled.clone(), fifth, sixth.clone()]].concat();
+    assert_eq!(look(&all, T0 + day), (Some(6), Some(T0 + day)));
+    assert_eq!(look(&[settled], T0 - 10 * day), (Some(4), Some(T0)));
+    assert_eq!(look(&[sixth], T0 + day), (Some(6), Some(T0 + day)));
+    // the map key alone cannot say until when the trash is kept
+    assert_eq!(look(&[ahead], T0), (Some(6), Some(T0)));
 }
 
 /// RED when a server whose copy of its map is damaged does not take the same map from a row that has lost the word of the root key: it
@@ -730,7 +730,7 @@ fn what_no_map_may_change_holds_for_one_that_settles_too() {
     fifth.key_numbers = counted;
     let row = sides.key.sign(&fifth).expect("signs");
     let counts = std::collections::BTreeMap::from([(2, sides.hashes(2)[0])]);
-    let row = root().settle(&row, counts, PAUSE).expect("settles");
+    let row = root().settle(&row, counts).expect("settles");
     let (out, after) = sides.look(&keeps, &[fourth, row]);
     assert_eq!((taken(&out), after.dispute), (Some((5, 0)), None));
 }
@@ -754,7 +754,7 @@ fn a_server_with_the_map_that_lost_takes_the_one_that_counts() {
         change(&mut next);
         let row = key.sign(&next).expect("signs");
         let counts = std::collections::BTreeMap::from([(2, map_hash(&ours))]);
-        root().settle(&row, counts, PAUSE).expect("settles")
+        root().settle(&row, counts).expect("settles")
     };
     let look = |row: MapRow| accept_over(&trust, Some(&held), Some(&theirs), "eu1", &[row], T0);
     let out = look(third(&|_| ()));
@@ -857,25 +857,12 @@ fn the_root_key_settles_only_what_lies_below_the_map() {
     let sides = TwoSides::new();
     let row = &sides.one[2].1;
     let hash = sides.hashes(2)[0];
-    let settle =
-        |counts: &[(u64, MapHash)]| root().settle(row, counts.iter().copied().collect(), PAUSE);
+    let settle = |counts: &[(u64, MapHash)]| root().settle(row, counts.iter().copied().collect());
     assert!(settle(&[(2, hash)]).is_ok());
     assert!(settle(&[]).is_err());
     assert!(settle(&[(2, hash), (3, hash)]).is_err());
     let counts = std::collections::BTreeMap::from([(2, hash)]);
-    assert!(root_of(2).settle(row, counts.clone(), PAUSE).is_err());
-    for (from, until) in [
-        (T0 + 1, T0),
-        (T0, T0 + LONGEST_PAUSE_SECS + 1),
-        (0, T0),
-        (i64::MIN, i64::MAX),
-    ] {
-        let pause = Pause { from, until };
-        assert!(
-            root().settle(row, counts.clone(), pause).is_err(),
-            "{pause:?}"
-        );
-    }
+    assert!(root_of(2).settle(row, counts).is_err());
 }
 
 #[test]

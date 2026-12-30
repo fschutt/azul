@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
-use azlin_proto::placement::sign::Pause;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -1669,19 +1668,16 @@ async fn snapshots_and_purged_versions_stay_in_the_copy_during_a_dispute() {
     assert!(snapshots().await >= KEEP_SNAPSHOTS + 2);
     assert!(copied().await);
 
-    // settled: it was open from 400 to 1000, and the purge at 400 has a grace of 100 seconds
+    // settled at 1000: the grace of 100 seconds counts from there, although the purge was at 400
     *src.trash.lock().unwrap() = Trash {
         may_delete: MayDelete::Yes,
-        pauses: vec![Pause {
-            from: 400,
-            until: 1_000,
-        }],
+        anew_from: Some(1_000),
     };
     *src.purge_policy.lock().unwrap() = (Secs::new(100), false);
     cut(103 + most);
-    round(&src, &c, &mut st, 1_050).await.unwrap();
+    round(&src, &c, &mut st, 1_099).await.unwrap();
     assert_eq!(snapshots().await, KEEP_SNAPSHOTS);
-    assert!(copied().await, "50 of the 100 seconds are left");
+    assert!(copied().await, "a second is left");
     round(&src, &c, &mut st, 1_100).await.unwrap();
     assert!(!copied().await);
 }
@@ -1714,7 +1710,7 @@ async fn old_exports_stay_in_the_copy_during_a_dispute() {
         listed.iter().filter(|n| n.ends_with(".azlb")).count()
     };
     let no = AskDelete::of(|| MayDelete::No(a_dispute()));
-    assert_eq!(prune_old(&c, &plan, now, &no).await, [""; 0]);
+    assert_eq!(prune_old(&c, &plan, now, None, &no).await, [""; 0]);
     assert_eq!(there().await, 4);
     // the dispute comes up after the first one is gone
     let asked = std::sync::atomic::AtomicU32::new(0);
@@ -1725,9 +1721,12 @@ async fn old_exports_stay_in_the_copy_during_a_dispute() {
                 _ => MayDelete::No(a_dispute()),
             },
         );
-    assert_eq!(prune_old(&c, &plan, now, &once).await.len(), 1);
+    assert_eq!(prune_old(&c, &plan, now, None, &once).await.len(), 1);
     assert_eq!(there().await, 3);
-    let gone = prune_old(&c, &plan, now, &AskDelete::always()).await;
+    // settled today: the older ones get their days again
+    let yes = AskDelete::always();
+    assert_eq!(prune_old(&c, &plan, now, Some(now), &yes).await, [""; 0]);
+    let gone = prune_old(&c, &plan, now, Some(now - 86_400), &yes).await;
     assert_eq!(gone.len(), 2);
     assert_eq!(there().await, 1);
 }

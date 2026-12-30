@@ -24,7 +24,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use azlin_proto::outcome::Read;
-use azlin_proto::placement::sign::Pause;
 use azlin_proto::raft::{
     Locator, RaftRequest, RaftResponse, CANCELLED_BUCKET_SECS, DELETE_FLAG_SECS, UPLOAD_EXPIRY_SECS,
 };
@@ -762,12 +761,12 @@ pub struct RetentionCutoffs {
 /// every bucket's window in dev builds. A bucket with no window gets no cutoff and is named in
 /// `no_window`. None while this node's clock sync fails (`time_sync_failed`): a leader whose clock
 /// may run ahead purges nothing, since a cutoff from a clock ahead takes deleted versions still
-/// inside their window. The time of the settled disputes `pauses` does not count ([`active_time_ago`]).
+/// inside their window. `trash` says from when the time counts ([`Trash::over_before`]).
 pub fn retention_cutoffs(
     t: i64,
     buckets: &[(String, Option<azlin_proto::units::Secs>)],
     dev_window: Option<i64>,
-    pauses: &[Pause],
+    trash: &Trash,
     time_sync_failed: bool,
 ) -> Option<RetentionCutoffs> {
     if time_sync_failed {
@@ -777,37 +776,11 @@ pub fn retention_cutoffs(
     for (name, window) in buckets {
         // a dev build's window is its own choice: it stands where the row's window is none
         match dev_window.or_else(|| window.map(azlin_proto::units::Secs::to_i64)) {
-            Some(span) => cut
-                .purge
-                .push((name.clone(), active_time_ago(t, span, pauses))),
+            Some(span) => cut.purge.push((name.clone(), trash.over_before(t, span))),
             None => cut.no_window.push(name.clone()),
         }
     }
     Some(cut)
-}
-
-/// The time `window` before `t`, where the time of a dispute between two maps does not count: a person
-/// cannot fetch a file back from the trash while the drive stands still, so the file's days wait too.
-/// Example: a file has 3 of its 30 days left when a dispute begins, and the dispute lasts a week. At its
-/// end the file still has 3 days. `pauses` are the settled disputes. Each second counts once, also when two
-/// of them overlap, and one that is not over at `t` counts as far as it lies before `t`.
-pub(super) fn active_time_ago(t: i64, window: i64, pauses: &[Pause]) -> i64 {
-    let mut newest_first = pauses.to_vec();
-    newest_first.sort_by_key(|pause| std::cmp::Reverse(pause.until));
-    let (mut at, mut left) = (t, window.max(0));
-    for pause in newest_first {
-        let (from, until) = (pause.from, pause.until.min(at));
-        if from >= until {
-            continue;
-        }
-        let since = at.saturating_sub(until);
-        if left <= since {
-            break;
-        }
-        left = left.saturating_sub(since);
-        at = from;
-    }
-    at.saturating_sub(left)
 }
 
 /// Why nothing is purged now: two maps are in dispute, or the control state is too old
@@ -863,7 +836,7 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
     let st = node.control.get();
     let t = now();
     let trash = node.maps.trash();
-    let cancelled_before = active_time_ago(t, CANCELLED_BUCKET_SECS.to_i64(), &trash.pauses);
+    let cancelled_before = trash.over_before(t, CANCELLED_BUCKET_SECS.to_i64());
     let inputs = RetentionInputs {
         t,
         control_age: control_age(node),
@@ -908,8 +881,8 @@ pub struct RetentionInputs {
     /// How old the control state is ([`control_age`]): a purge waits for a fresh one
     /// ([`PURGE_CONTROL_MAX_AGE`]).
     pub control_age: azlin_proto::units::Secs,
-    /// While two maps are in dispute the tick purges nothing, and the time of a settled dispute does not count for a
-    /// deleted version, a cancelled bucket or an upload that was begun.
+    /// While two maps are in dispute the tick purges nothing. After it a deleted version, a cancelled bucket and an
+    /// upload that was begun get their whole time again.
     pub trash: Trash,
     pub flag: i64,
     /// Each bucket's window ([`purge_window`] of its retention days): none where that makes no
@@ -937,13 +910,9 @@ where
 {
     let t = i.t;
     let time_sync_failed = super::netops::time_sync_failed_since(i.init_status.as_ref()).is_some();
-    let Some(RetentionCutoffs { purge, no_window }) = retention_cutoffs(
-        t,
-        &i.buckets,
-        i.dev_window,
-        &i.trash.pauses,
-        time_sync_failed,
-    ) else {
+    let Some(RetentionCutoffs { purge, no_window }) =
+        retention_cutoffs(t, &i.buckets, i.dev_window, &i.trash, time_sync_failed)
+    else {
         crate::event!(
             log::Level::Warn,
             "retention",
@@ -985,7 +954,7 @@ where
             }
         );
     }
-    let uploads_before = active_time_ago(t, UPLOAD_EXPIRY_SECS.to_i64(), &i.trash.pauses);
+    let uploads_before = i.trash.over_before(t, UPLOAD_EXPIRY_SECS.to_i64());
     let r = if i.paged {
         let (mut objects, mut bytes) = (0u64, 0u64);
         let mut done = false;
@@ -2200,7 +2169,7 @@ mod tests {
                 ("ok".into(), purge_window(30)),
             ],
             None,
-            &[],
+            &Trash::always(),
             false,
         )
         .unwrap()
@@ -2213,9 +2182,15 @@ mod tests {
         assert_eq!(cut[1], ("neg".into(), t - RETENTION_DAYS_MIN * 86_400));
         assert_eq!(cut[2], ("ok".into(), t - 30 * 86_400));
         // a dev build's short window stays the dev build's
-        let dev = retention_cutoffs(t, &[("b".into(), purge_window(30))], Some(60), &[], false)
-            .unwrap()
-            .purge;
+        let dev = retention_cutoffs(
+            t,
+            &[("b".into(), purge_window(30))],
+            Some(60),
+            &Trash::always(),
+            false,
+        )
+        .unwrap()
+        .purge;
         assert_eq!(dev[0].1, t - 60);
     }
 
@@ -2268,7 +2243,7 @@ mod tests {
             ("lost".to_string(), None),
             ("long".to_string(), days(3650)),
         ];
-        let cut = retention_cutoffs(t, &buckets, None, &[], false).unwrap();
+        let cut = retention_cutoffs(t, &buckets, None, &Trash::always(), false).unwrap();
         assert_eq!(
             cut.purge,
             [
@@ -2283,50 +2258,45 @@ mod tests {
             "a cutoff of now takes every deleted version: {cut:?}"
         );
         // a dev build's window is its own choice: it stands for a bucket with none too
-        let dev = retention_cutoffs(t, &buckets, Some(60), &[], false).unwrap();
+        let dev = retention_cutoffs(t, &buckets, Some(60), &Trash::always(), false).unwrap();
         assert_eq!(dev.purge.len(), 3);
         assert!(dev.purge.iter().all(|(_, before)| *before == t - 60));
         assert!(dev.no_window.is_empty());
         // a leader whose clock sync fails still purges nothing at all
-        assert_eq!(retention_cutoffs(t, &buckets, None, &[], true), None);
+        assert_eq!(
+            retention_cutoffs(t, &buckets, None, &Trash::always(), true),
+            None
+        );
     }
 
-    /// A file has 3 of its 30 days left when a dispute of 7 days begins. RED when its days run on meanwhile: it is then gone
-    /// at the moment the dispute is settled. RED too when a second is left out twice because two disputes overlap, or
-    /// when the order of the list decides.
+    /// A file has 3 of its 30 days left when a dispute of 7 days begins. RED when its days run on: it is then gone at the moment the
+    /// dispute is settled, and nobody could fetch it back meanwhile. RED too when it never goes, or when a file that was deleted
+    /// after the dispute gets more than its 30 days.
     #[test]
-    fn the_time_of_the_trash_stands_still_during_a_dispute() {
+    fn the_time_of_the_trash_starts_anew_after_a_dispute() {
         const DAY: i64 = 86_400;
         let window = 30 * DAY;
-        let begins = 500 * DAY;
-        let deleted = begins - 27 * DAY;
-        let ends = begins + 7 * DAY;
-        let pause = |from, until| Pause { from, until };
-        let one = [pause(begins, ends)];
-        let kept = |t: i64, pauses: &[Pause]| deleted > active_time_ago(t, window, pauses);
-        assert!(kept(ends, &one));
-        assert!(kept(ends + 3 * DAY - 1, &one));
-        assert!(!kept(ends + 3 * DAY, &one));
-        assert!(!kept(ends, &[]), "setup: without the pause it is gone");
-        // a dispute that was over before the file was deleted gives it no days
-        assert!(!kept(
-            begins + 3 * DAY,
-            &[pause(deleted - 9 * DAY, deleted - DAY)]
-        ));
-        // the same 7 days in two parts that overlap, in both orders
-        let mut parts = [
-            pause(begins, begins + 5 * DAY),
-            pause(begins + 2 * DAY, ends),
-        ];
-        for _ in 0..2 {
-            assert!(kept(ends + 3 * DAY - 1, &parts));
-            assert!(!kept(ends + 3 * DAY, &parts));
-            parts.reverse();
-        }
+        let settled = 500 * DAY;
+        let trash = Trash {
+            may_delete: MayDelete::Yes,
+            anew_from: Some(settled),
+        };
+        let kept = |deleted: i64, t: i64| deleted > trash.over_before(t, window);
+        let old = settled - 34 * DAY;
+        assert!(kept(old, settled));
+        assert!(kept(old, settled + 30 * DAY - 1));
+        assert!(!kept(old, settled + 30 * DAY));
+        let later = settled + DAY;
+        assert!(kept(later, settled + 31 * DAY - 1));
+        assert!(!kept(later, settled + 31 * DAY));
         // the tick goes by it, for every bucket with a window
         let buckets = [("b".to_string(), purge_window(30))];
-        let cut = retention_cutoffs(ends, &buckets, None, &one, false).unwrap();
-        assert_eq!(cut.purge, [("b".to_string(), ends - 37 * DAY)]);
+        let cut = |t| {
+            let cut = retention_cutoffs(t, &buckets, None, &trash, false).unwrap();
+            cut.purge[0].1
+        };
+        assert_eq!(cut(settled + 29 * DAY), 0);
+        assert_eq!(cut(settled + 31 * DAY), settled + DAY);
     }
 
     /// RED when the tick or the purge of a whole bucket, also the one an operator orders, goes on during a dispute, or when it
@@ -2339,10 +2309,7 @@ mod tests {
             control_age: azlin_proto::units::Secs::ZERO,
             trash: Trash {
                 may_delete: MayDelete::No(super::super::store::shard::a_dispute()),
-                pauses: vec![Pause {
-                    from: t - 10 * 86_400,
-                    until: t - 86_400,
-                }],
+                anew_from: Some(t),
             },
             flag: DELETE_FLAG_SECS.to_i64(),
             buckets: vec![("b".into(), purge_window(30))],
@@ -2374,15 +2341,19 @@ mod tests {
             assert!(why.contains(part), "{part}: {why}");
         }
         assert!(purge_order("gone", &MayDelete::Yes, fresh).is_ok());
-        // the same tick once it is settled: the 9 days of the dispute do not count for an upload that was begun either
+        // the same tick at the moment at which it is settled: nothing is over yet, whatever its date says
         inputs.trash.may_delete = MayDelete::Yes;
         retention_run(&inputs, propose).await.unwrap();
         let first = asked.borrow().first().cloned();
-        let Some(RaftRequest::Retention { uploads_before, .. }) = first else {
+        let Some(RaftRequest::Retention {
+            uploads_before,
+            purge,
+            ..
+        }) = first
+        else {
             panic!("{first:?}");
         };
-        let expiry = UPLOAD_EXPIRY_SECS.to_i64();
-        assert_eq!(uploads_before, t - expiry - 9 * 86_400);
+        assert_eq!((uploads_before, purge), (0, vec![("b".to_string(), 0)]));
     }
 
     /// P1-7 through the leader's own loop (`retention_run`, what `retention_tick` runs) over a

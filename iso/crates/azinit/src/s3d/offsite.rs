@@ -1662,7 +1662,7 @@ pub trait Source: Send + Sync {
     fn purge_policy(&self) -> impl std::future::Future<Output = (Secs, bool)> + Send {
         async { (PURGE_GRACE, false) }
     }
-    /// Whether something may leave the copy now, and the time that does not count for a purge's grace
+    /// Whether something may leave the copy now, and from when a purge's grace counts
     /// ([`super::placed::MapCache::trash`]). Every source says it: one that forgot would delete during a dispute.
     fn trash(&self) -> Trash;
     /// How many purges follow `seq` in the log: the versions that wait to leave the copy. An error
@@ -2062,12 +2062,12 @@ pub async fn round_within<S: Source + ?Sized>(
     };
     // a purge leaves the copy once its grace has passed, never before (REVIEW28 B4-5): the rows
     // are in the order of the log, so the first one not due yet ends this round's purges, and a
-    // hold ends them all. A dispute between two maps is a hold too, asked again before each purge, and its
-    // time does not count for the grace
+    // hold ends them all. A dispute between two maps is a hold too, asked again before each purge, and
+    // after it the grace starts anew
     let (grace, hold) = src.purge_policy().await;
     let trash = src.trash();
     let hold = hold || matches!(trash.may_delete, MayDelete::No(_));
-    let due = super::repair::active_time_ago(now, grace.to_i64(), &trash.pauses);
+    let due = trash.over_before(now, grace.to_i64());
     for p in purges.into_iter().take_while(|p| !hold && p.at <= due) {
         match src.trash().may_delete {
             MayDelete::Yes => {}

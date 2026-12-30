@@ -17,7 +17,7 @@ use azinit::s3d::map::MapState;
 use azinit::s3d::BuildKind;
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::map::{Dc, Rule, Server};
-use azlin_proto::placement::sign::{MapKey, MapRow, Pause, Refusal};
+use azlin_proto::placement::sign::{MapKey, MapRow, Refusal};
 use azlin_proto::rowsig;
 
 use super::*;
@@ -163,12 +163,8 @@ fn d7_a_node_keeps_the_newest_map_it_took_when_the_database_goes_back_to_an_olde
                 .iter()
                 .map(|row| (row.epoch, row.hash_of_body()))
                 .collect();
-            let pause = Pause {
-                from: T0,
-                until: T0 + 10,
-            };
             let settled = fixture::root()
-                .settle(&next, counts, pause)
+                .settle(&next, counts)
                 .expect("the root key settles it");
             crate::ctl::map::publish(&ctl, &settled)
                 .await

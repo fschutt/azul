@@ -7,7 +7,7 @@ use azlin_proto::placement::fixture::{
 use azlin_proto::placement::map::{DiskState, GroupNumbers, LaterRelease, Rule, ServerState};
 use azlin_proto::placement::names::MapHash;
 use azlin_proto::placement::open::{open, open_seeds, Anchors, Seen};
-use azlin_proto::placement::sign::{Dispute, MapKey, Pause, Refusal, KEY_OVERLAP_SECS};
+use azlin_proto::placement::sign::{Dispute, MapKey, Refusal, KEY_OVERLAP_SECS};
 
 const T0: i64 = 1_760_000_000;
 
@@ -156,12 +156,6 @@ fn k10_only_a_dev_node_picks_its_root_itself() {
     assert_eq!(report.took, None, "the root that was seen first stays");
 }
 
-/// How long the disputes here are open, as the operator signs it.
-const PAUSE: Pause = Pause {
-    from: T0,
-    until: T0 + 5 * 86_400,
-};
-
 fn a_dispute() -> Dispute {
     Dispute {
         epoch: 2,
@@ -204,7 +198,7 @@ impl TwoMaps {
     fn settled(&self) -> MapRow {
         let row = self.key.sign(&self.ours[2].0.successor(T0)).unwrap();
         let counts = [1, 2].map(|i| (self.ours[i].0.epoch, self.ours[i].1.hash_of_body()));
-        root().settle(&row, counts.into(), PAUSE).unwrap()
+        root().settle(&row, counts.into()).unwrap()
     }
 
     /// A node that holds 2 and has then seen the other one in its place.
@@ -242,25 +236,35 @@ fn a_dispute_is_remembered_after_its_row_is_deleted_and_after_a_restart() {
     assert_eq!(node(maps.dir.path()).may_delete(), MayDelete::Yes);
 }
 
-/// Every server must count the same time: a file with three days left in the trash still has them after the dispute, whichever server
-/// leads. RED when a server that saw nothing of the dispute, or that was started again, does not know from when to when it was open.
+/// Whichever server leads, a file in the trash must get its whole time again after a dispute. RED when a server that saw nothing of the
+/// dispute, or that was started again, does not know the moment from which the time counts anew, or when a later map moves it.
 #[test]
-fn every_node_knows_how_long_a_settled_dispute_was_open() {
+fn every_node_knows_from_when_the_time_of_the_trash_counts_anew() {
     let maps = TwoMaps::new();
     let s = maps.in_dispute();
-    assert_eq!(s.dispute().map(|d| d.since), Some(T0));
-    assert_eq!(s.pauses(), []);
+    assert_eq!(
+        s.anew_from(),
+        Some(T0),
+        "it began with map 2 and never saw map 1"
+    );
     let away = tempfile::tempdir().unwrap();
     let other = node(away.path());
     assert_eq!(other.judge(&maps.keys, &[maps.row(1)], T0).took, Some(1));
+    assert_eq!(other.anew_from(), None);
     // map 5 is there as well when the two look again
     let fifth = maps.settled().parse().unwrap().successor(T0);
+    let sixth = maps.key.sign(&fifth.successor(T0)).unwrap();
     let rows = [maps.settled(), maps.key.sign(&fifth).unwrap()];
+    let took = T0 + 5 * 86_400;
     for (s, dir) in [(s, maps.dir.path()), (other, away.path())] {
-        assert_eq!(s.judge(&maps.keys, &rows, PAUSE.until).took, Some(5));
-        assert_eq!(s.judge(&maps.keys, &rows, PAUSE.until).took, None);
-        assert_eq!(s.pauses(), [PAUSE]);
-        assert_eq!(node(dir).pauses(), [PAUSE]);
+        assert_eq!(s.judge(&maps.keys, &rows, took).took, Some(5));
+        assert_eq!(s.judge(&maps.keys, &rows, took + 60).took, None);
+        assert_eq!(
+            s.judge(&maps.keys, &[sixth.clone()], took + 90).took,
+            Some(6)
+        );
+        assert_eq!(s.anew_from(), Some(took));
+        assert_eq!(node(dir).anew_from(), Some(took));
     }
 }
 

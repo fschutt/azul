@@ -33,7 +33,7 @@ use azlin_proto::placement::map::{
 };
 use azlin_proto::placement::names::{LinkId, MapHash, RootId};
 use azlin_proto::placement::rows::POLL_ROWS;
-use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow, MapTrust, Pause, RootKey};
+use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow, MapTrust, RootKey};
 use azlin_proto::placement::{pg_of, Placer, DATA_SHARDS, SHARDS};
 use azlin_proto::raft::ChunkRef;
 use azlin_proto::receipt::Receipt;
@@ -389,9 +389,9 @@ struct Sim {
     operator_key: MapKey,
     /// The operator's chain: epoch -> (hash, map).
     chain: BTreeMap<u64, (MapHash, ClusterMap)>,
-    /// The first number that two maps have, and since when (unix seconds). None when there is no such number, or when the owner has
+    /// The first number that two maps have, XX when there is no such number, or when the owner has
     /// settled it.
-    disputed: Option<(u64, i64)>,
+    disputed: Option<u64>,
     /// One-way cuts until a time.
     cuts: BTreeMap<(Node, Node), Ms>,
     jitter_until: Ms,
@@ -830,21 +830,17 @@ impl Sim {
     /// The owner says that the maps of the operator's chain count, from the first number on that two maps have. The word of the root key
     /// comes with a new map, which changes nothing else.
     fn settle(&mut self) {
-        let Some((first, since)) = self.disputed.take() else {
+        let Some(first) = self.disputed.take() else {
             return;
         };
         let now = self.time();
         let counts = self.chain.range(first..).map(|(n, (hash, _))| (*n, *hash));
         let counts = counts.collect();
-        let pause = Pause {
-            from: since,
-            until: now,
-        };
         let map = self.current().successor(now);
         let signed = self
             .operator_key
             .sign(&map)
-            .and_then(|row| self.root.settle(&row, counts, pause));
+            .and_then(|row| self.root.settle(&row, counts));
         self.last_change = Some(self.now);
         self.report.settled += 1;
         self.trace("settle", first, map.epoch);
@@ -924,7 +920,7 @@ impl Sim {
                     row.epoch
                 ));
             }
-            if let Some((first, _)) = self.disputed.filter(|(first, _)| row.epoch >= *first) {
+            if let Some(first) = self.disputed.filter(|first| row.epoch >= *first) {
                 self.report.problems.push(format!(
                     "server {sid} took epoch {}, and two maps have the number {first}",
                     row.epoch
@@ -2039,7 +2035,7 @@ impl Sim {
                     let signed = self.operator_key.sign(&second);
                     self.post_beside("the second map of a fork", signed);
                     if self.disputed.is_none() {
-                        self.disputed = Some((second.epoch, self.time()));
+                        self.disputed = Some(second.epoch);
                         self.at(SETTLE_AFTER, Event::Settle);
                     }
                 } else {

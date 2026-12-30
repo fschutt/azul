@@ -12,7 +12,7 @@ use super::super::super::map_tests::with_a_published_epoch;
 use super::super::super::out::{self, Action};
 use super::super::super::seen::Seen;
 use super::super::{self as map, map_key, own_trust, Answers, Root};
-use super::{clocks_agree, short, since, Known};
+use super::{clocks_apart, short};
 
 const DAY: i64 = 86_400;
 
@@ -353,53 +353,13 @@ fn a_disk_that_was_in_use_on_the_other_side_stays_listed() {
     });
 }
 
-/// RED when the signed time begins after this computer met the dispute, before both maps were there, or at a time that a map only claims
-/// to have been signed at.
+/// RED when a wrong clock is not said, in either direction, or when a minute already is.
 #[test]
-fn the_dispute_begins_when_both_maps_were_there() {
+fn a_wrong_clock_is_said() {
     let now = 1_760_000_000;
-    let trust = azlin_proto::placement::sign::key_trust(
-        Some(&fixture::root().id()),
-        &[],
-        &[fixture::vouched(&fixture::map_key(0), 0)],
-    );
-    let base = fixture::grid(
-        1,
-        1,
-        6,
-        azlin_proto::placement::Rule::ONE_SERVER,
-        fixture::even,
-    );
-    let signed = |at: i64| {
-        let row = fixture::map_key(0).sign(&base.successor(at)).unwrap();
-        Known::of(&trust, "test", row).expect("a good map")
-    };
-    let ours = signed(now - 10 * DAY);
-    let from = |theirs: i64, here: Option<i64>| {
-        let held = here.map(|since| MapMemory {
-            dispute: Some(Dispute {
-                epoch: 2,
-                since,
-                hashes: Default::default(),
-            }),
-            ..ours.memory()
-        });
-        since(Some(&ours), &[&signed(theirs)], held.as_ref(), now)
-    };
-    assert_eq!(from(now - 5 * DAY, None), now - 5 * DAY);
-    assert_eq!(from(now - 90 * DAY, None), now - 10 * DAY);
-    assert_eq!(from(now + 90 * DAY, None), now - 10 * DAY);
-    assert_eq!(from(now - 5 * DAY, Some(now - DAY)), now - 5 * DAY);
-    assert_eq!(from(now - DAY, Some(now - 5 * DAY)), now - 5 * DAY);
-}
-
-/// RED when the root key signs times by a clock that is wrong, in either direction.
-#[test]
-fn a_wrong_clock_signs_nothing() {
-    let now = 1_760_000_000;
-    clocks_agree(now, now + 60).expect("a minute");
+    assert_eq!(clocks_apart(now, now + 60), None);
     for (here, said) in [(now + DAY, "ahead of"), (now - DAY, "behind")] {
-        let e = clocks_agree(here, now).expect_err("a day");
-        assert!(format!("{e:#}").contains(said), "{e:#}");
+        let says = clocks_apart(here, now).expect("a day");
+        assert!(says.contains(said), "{says}");
     }
 }

@@ -18,9 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_proto::placement::map::{ClusterMap, Disk, DiskState, Server, ServerState};
 use azlin_proto::placement::names::MapHash;
-use azlin_proto::placement::sign::{
-    self, Dispute, MapKey, MapMemory, MapRow, MapTrust, Pause, RootKey, LONGEST_PAUSE_SECS,
-};
+use azlin_proto::placement::sign::{self, Dispute, MapKey, MapMemory, MapRow, MapTrust, RootKey};
 use azlin_proto::time::rfc3339;
 use serde_json::json;
 
@@ -42,8 +40,8 @@ use super::{
 /// So many of the newest maps are looked at. A dispute is noticed within minutes, and an operator signs a few maps in a week.
 const LOOK_BACK: u32 = 64;
 
-/// This computer's clock may differ from the database's by so much. The times of the dispute are signed with it, and the servers count
-/// the days of the trash with them.
+/// This computer's clock may differ from the database's by so much before the person hears of it. The date of the new map comes from
+/// it, and when that one lies ahead, files stay in the trash for so much longer.
 const CLOCK_MAY_DIFFER_SECS: i64 = 120;
 
 /// What the person has said already.
@@ -322,21 +320,6 @@ impl Sides {
     }
 }
 
-/// Since when the dispute was open. No server can have met it before both sides were signed. This computer may have met it before that,
-/// when a time in a map is not true. An earlier time only keeps the trash longer. `first`: the map with the first disputed number that
-/// counts, when there is a copy of it.
-fn since(first: Option<&Known>, given_up: &[&Known], held: Option<&MapMemory>, now: i64) -> i64 {
-    let signed = |map: &Known| map.map.created_at;
-    let ours = first.map_or(0, signed);
-    let theirs = given_up.iter().copied().map(signed).min();
-    let both = theirs
-        .filter(|at| *at <= now)
-        .map_or(ours, |at| at.max(ours));
-    let here = held.and_then(|held| held.dispute.as_ref()).map(|d| d.since);
-    here.map_or(both, |here| here.min(both))
-        .clamp(now.saturating_sub(LONGEST_PAUSE_SECS).max(1), now.max(1))
-}
-
 /// The next map on top of the one that counts, and a line for each thing that comes over from a side that is given up.
 fn next_map(
     counting: &Known,
@@ -461,19 +444,17 @@ fn next_number(found: &Found, held: &[super::HeldEpoch], members: &[i64]) -> (u6
     (number, warnings)
 }
 
-/// Whether this computer's clock agrees with the one of the control database.
-fn clocks_agree(here: i64, there: i64) -> anyhow::Result<()> {
+/// What the person hears when this computer's clock and the one of the control database are more than two minutes apart. It stops
+/// nobody: files stay in the trash for longer then, never for less.
+fn clocks_apart(here: i64, there: i64) -> Option<String> {
     let apart = here.saturating_sub(there);
     if apart.saturating_abs() <= CLOCK_MAY_DIFFER_SECS {
-        return Ok(());
+        return None;
     }
     let way = if apart > 0 { "ahead of" } else { "behind" };
-    Err(out::err(
-        out::REFUSED,
-        format!(
-            "this computer's clock is {} {way} the control database's. The root key signs from when to when the dispute was open, and with a wrong time files leave the trash too early or too late: set the clock and run this again",
-            super::duration(apart.unsigned_abs())
-        ),
+    Some(format!(
+        "this computer's clock is {} {way} the control database's, and the new map gets its date from it. With a date that lies ahead, files stay in the trash for so much longer",
+        super::duration(apart.unsigned_abs())
     ))
 }
 
@@ -488,7 +469,6 @@ async fn database_clock(ctl: &Ctl) -> anyhow::Result<i64> {
 struct Order {
     next: ClusterMap,
     counts: BTreeMap<u64, MapHash>,
-    pause: Pause,
     /// The dispute as the servers know it.
     dispute: Dispute,
 }
@@ -508,7 +488,7 @@ impl Order {
         let refused = |e: sign::Refusal| out::err(out::REFUSED, e.to_string());
         let row = key.sign(&self.next).map_err(|e| refused(e.into()))?;
         let row = root
-            .settle(&row, self.counts.clone(), self.pause)
+            .settle(&row, self.counts.clone())
             .map_err(|e| refused(e.into()))?;
         for side in sides {
             let held = MapMemory {
@@ -549,7 +529,7 @@ impl Order {
 ///
 /// # Errors
 /// No two maps have one number. `counts` is missing, or it names no map or more than one. The root key is needed and not named, or is the
-/// one of another cluster. This computer's clock is wrong. A server that holds one of the maps would not take the new one. The keychain or
+/// one of another cluster. A server that holds one of the maps would not take the new one. The keychain or
 /// the database does not answer. In all of these cases no map was published.
 pub async fn settle(
     ctl: &Ctl,
@@ -611,7 +591,7 @@ pub async fn settle(
             "this computer has no map key to sign the new map with: `--new-key` makes the next one",
         ));
     }
-    clocks_agree(now(), database_clock(ctl).await?)?;
+    let clock = clocks_apart(now(), database_clock(ctl).await?);
 
     let mut members: BTreeSet<i64> = BTreeSet::new();
     for map in std::iter::once(counting).chain(lost.iter().copied()) {
@@ -623,10 +603,6 @@ pub async fn settle(
     let (next, brought) = next_map(counting, &lost, number, now());
     next.validate()
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
-    let first = counts
-        .get(&sides.first)
-        .and_then(|hash| found.map(sides.first, hash));
-    let since = since(first, &lost, found.held.as_ref(), now());
 
     let mut a = Action::destructive(
         "map settle",
@@ -649,11 +625,8 @@ pub async fn settle(
     );
     a.steps = vec![
         format!("publish what {} says as map {number}", counting.name()),
-        format!(
-            "sign with the root key that it settles the dispute, which was open since {}: that time does not count for files in the trash",
-            rfc3339(since)
-        ),
-        "every server takes it on its next poll, whichever map it holds".to_string(),
+        "sign with the root key that it settles the dispute".to_string(),
+        "every server takes it on its next poll, whichever map it holds; the time of everything in the trash starts anew then".to_string(),
     ];
     if new_key {
         a.steps.insert(
@@ -675,12 +648,12 @@ pub async fn settle(
     }
     a.warnings.extend(brought);
     a.warnings.extend(about_servers);
+    a.warnings.extend(clock);
     a.details = json!({
         "cluster": cluster,
         "epoch": number,
         "counts": counts,
         "given_up": given_up,
-        "since": since,
     });
     if dry_run {
         return Ok(a);
@@ -712,13 +685,9 @@ pub async fn settle(
     let mut order = Order {
         next,
         counts,
-        pause: Pause {
-            from: since,
-            until: now(),
-        },
-        dispute: sides.as_seen(since),
+        dispute: sides.as_seen(now()),
     };
-    order.next.created_at = order.pause.until;
+    order.next.created_at = now();
     let holders: Vec<&Known> = found
         .known
         .iter()

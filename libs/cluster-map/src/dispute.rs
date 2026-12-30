@@ -28,10 +28,9 @@
 //!
 //! The word names every number of the history that counts, from the first disputed one on: here 2 and 3. Any other map from 2 on has lost.
 //!
-//! It also says from when to when the dispute was open ([`Pause`]). No time runs out in between: a file with three days left in the trash
-//! still has them afterwards. The times stand in the signed word because every server must count the same ones, also one that was
-//! off all the while. A server keeps them as they were signed and counts them only as far as they lie in its past. It does not cut them when
-//! it takes the map: with a clock that is behind at that moment, five days would be cut to none, and files would leave the trash early.
+//! **Afterwards the time of everything in the trash starts anew**, from the moment at which a server takes the map with the word
+//! ([`crate::sign::Outcome::anew_from`]). Nobody could fetch a file back meanwhile, and nobody has to agree on how long that was. A file
+//! stays longer than promised, at most by one more period, and never shorter.
 //!
 //! The root key and not the map key: the map key has signed both maps, so it may be the thing that was stolen.
 
@@ -57,8 +56,7 @@ const MAX_WORD: usize = 64 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct Dispute {
     pub epoch: u64,
-    /// When this reader first saw two of them, unix seconds by its own clock. While a dispute is open no time runs out, e.g. for a file
-    /// in the trash.
+    /// When this reader first saw two of them, unix seconds by its own clock.
     pub since: i64,
     /// The maps with this number that this reader has seen.
     pub hashes: BTreeSet<MapHash>,
@@ -100,36 +98,10 @@ impl Dispute {
     }
 }
 
-/// From when to when a dispute was open, unix seconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Pause {
-    pub from: i64,
-    pub until: i64,
-}
-
-/// The longest pause that the root key signs, a leap year.
-pub const LONGEST_PAUSE_SECS: i64 = 366 * 86_400;
-
-impl Pause {
-    fn check(self) -> Result<Pause, MapError> {
-        let secs = self.until.saturating_sub(self.from);
-        if self.from > 0 && (0..=LONGEST_PAUSE_SECS).contains(&secs) {
-            Ok(self)
-        } else {
-            Err(MapError::Invalid(format!(
-                "a dispute that was open from {} to {} (unix seconds): it ends after it begins, and within a year",
-                self.from, self.until
-            )))
-        }
-    }
-}
-
 /// The word of the root key, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settlement {
     counts: BTreeMap<u64, MapHash>,
-    pause: Pause,
 }
 
 impl Settlement {
@@ -147,12 +119,6 @@ impl Settlement {
                 .first_key_value()
                 .is_some_and(|(first, _)| *first < dispute.epoch),
         }
-    }
-
-    /// How long the dispute was open.
-    #[must_use]
-    pub const fn pause(&self) -> Pause {
-        self.pause
     }
 
     /// Whether the map `hash` with the number `epoch` is one that does not count: it lies at or above the first number that the word
@@ -191,7 +157,6 @@ impl Settlement {
         }
         Ok(Some(Settlement {
             counts: word.counts,
-            pause: word.pause,
         }))
     }
 }
@@ -219,7 +184,6 @@ struct Word {
     map: MapHash,
     /// Each disputed number with the map that counts.
     counts: BTreeMap<u64, MapHash>,
-    pause: Pause,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -236,15 +200,8 @@ impl RootKey {
     /// first disputed one on. A word that the row had before is replaced.
     ///
     /// # Errors
-    /// `counts` is empty or names a number that is not below the map's, `pause` ends before it begins or is longer than
-    /// [`LONGEST_PAUSE_SECS`], the map is of another root, or the random source fails.
-    pub fn settle(
-        &self,
-        row: &MapRow,
-        counts: BTreeMap<u64, MapHash>,
-        pause: Pause,
-    ) -> Result<MapRow, MapError> {
-        let pause = pause.check()?;
+    /// `counts` is empty or names a number that is not below the map's, the map is of another root, or the random source fails.
+    pub fn settle(&self, row: &MapRow, counts: BTreeMap<u64, MapHash>) -> Result<MapRow, MapError> {
         let invalid = |why: &str| MapError::Invalid(why.to_string());
         if row.parse()?.root != self.id() {
             return Err(invalid("the map names another root key"));
@@ -263,7 +220,6 @@ impl RootKey {
             epoch: row.epoch,
             map: row.hash_of_body(),
             counts,
-            pause,
         })
         .map_err(written)?;
         let sig = self

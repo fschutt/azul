@@ -35,7 +35,7 @@ use azlin_proto::outcome::{Read, ReadFailed};
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerState};
 use azlin_proto::placement::names::MapHash;
-use azlin_proto::placement::sign::{Dispute, Pause};
+use azlin_proto::placement::sign::Dispute;
 use azlin_proto::raft::{
     ChunkRef, LiveFact, ObjectMeta, PartMeta, Proof, QuotaCheck, RaftRequest, RaftResponse,
     SESSION_SECS,
@@ -401,12 +401,18 @@ pub struct MapCache {
 /// advised to drain.
 type PreparedView = (u64, OutSet, OutSet, BTreeSet<DiskId>, Arc<Placed>);
 
-/// Whether something may be deleted now, and the time that does not count for what is deleted after a time.
+/// Whether something may be deleted now, and from when the time counts for what is deleted after a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trash {
     pub may_delete: MayDelete,
-    /// The settled disputes ([`MapState::pauses`]).
-    pub pauses: Vec<Pause>,
+    /// After a dispute everything in the trash gets its whole time again, from this moment on ([`MapState::anew_from`]).
+    pub anew_from: Option<i64>,
+}
+
+/// Whether at `t` less than `window` seconds have passed since the time of the trash began anew at `anew_from`. Then nothing in it
+/// is over yet, whatever its own time says.
+pub fn counts_anew(anew_from: Option<i64>, t: i64, window: i64) -> bool {
+    anew_from.is_some_and(|from| t.saturating_sub(from) < window)
 }
 
 impl Trash {
@@ -415,7 +421,18 @@ impl Trash {
     pub fn always() -> Trash {
         Trash {
             may_delete: MayDelete::Yes,
-            pauses: Vec::new(),
+            anew_from: None,
+        }
+    }
+
+    /// Before when something must have come into the trash so that its `window` seconds are over at `t`. Example: a file has 3 of its 30
+    /// days left when a dispute begins, and it is settled a week later. Then the file has 30 days again. 0 when nothing in the
+    /// trash is over.
+    pub fn over_before(&self, t: i64, window: i64) -> i64 {
+        if counts_anew(self.anew_from, t, window) {
+            0
+        } else {
+            t.saturating_sub(window)
         }
     }
 }
@@ -453,13 +470,13 @@ impl MapCache {
     }
 
     /// What whoever deletes something after a time goes by. The order of the two reads counts: a map that settles a dispute
-    /// writes the pause first and ends the dispute then. Read the other way round, the answer could be the old pauses and
-    /// "yes", and files whose days stood still would go.
+    /// writes the moment first from which the time counts anew, and ends the dispute then. Read the other way round, the answer
+    /// could be "yes" without that moment, and files that nobody could fetch back would go.
     pub fn trash(&self) -> Trash {
         let may_delete = self.state.may_delete();
         Trash {
             may_delete,
-            pauses: self.state.pauses(),
+            anew_from: self.state.anew_from(),
         }
     }
 

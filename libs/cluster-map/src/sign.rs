@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::dispute::{Dispute, Pause, Settlement, LONGEST_PAUSE_SECS};
+pub use crate::dispute::{Dispute, Settlement};
 pub use crate::keys::{
     key_trust, KeyFault, KeyRefusal, KeyRow, MapKey, MapKeyCard, MapPin, MapTrust, PublicKeys,
     Purpose, RestoreSigRefusal, RootKey, KEY_OVERLAP_SECS,
@@ -599,9 +599,13 @@ pub struct Outcome {
     /// The dispute that is open after this look: one that the memory had already, or a new one. The node writes it down with the
     /// map it has, or with the one in `take`.
     pub dispute: Option<Dispute>,
-    /// The disputes that the maps up to the one in `take` have settled, oldest first: from when to when each was open, as
-    /// the root key signed it. The operator's clock wrote the times, so `until` may lie ahead of this reader's.
-    pub settled: Vec<Pause>,
+    /// The time of everything in the trash starts anew at this moment: a map up to the one in `take` has settled a dispute, or may have,
+    /// because this reader did not see the maps before it, e.g. a server that has just joined. None: nothing starts anew.
+    ///
+    /// It is the time of this look. When the date in the map that settles the dispute is later, it is that date: a server may start with a
+    /// clock that is ten days behind. The date of any other map does not count, since the root key has not vouched for it: whoever
+    /// has a stolen map key could write the year 2100 there, and then no file would ever leave the trash.
+    pub anew_from: Option<i64>,
 }
 
 /// What `next`, the epoch right after `below`, changes that no map may change: a disk moves in a way
@@ -1017,8 +1021,12 @@ fn take_from(
         }
         out.dispute = None;
         unfit = 0;
-        out.settled
-            .extend(next.settles.as_ref().map(Settlement::pause));
+        let unseen_below = next.map.epoch > 1 && last.hash != Some(next.map.prev);
+        let anew_from = match &next.settles {
+            Some(_) => Some(now.max(next.map.created_at)),
+            None => unseen_below.then_some(now),
+        };
+        out.anew_from = out.anew_from.max(anew_from);
         last = Last {
             epoch: next.map.epoch,
             hash: Some(next.hash),
