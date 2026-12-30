@@ -46,6 +46,7 @@ use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    guest_lists::{not_shown, About, Hidden, Source, Whom},
     keys::{id16, PublicKeys, SecretKeys},
     places::{self, is_newer, Act, Added, Behind, Fork, Kept, Loose, Fixed, Places, Settles, Side, Step, Two, Unfixed},
     util::{b64, conflict, corrupt, create, denied, hex, now, unb64, unhex, Result, RECORD_LIMIT},
@@ -234,6 +235,8 @@ struct Locked {
 /// The state the log gives.
 #[derive(Clone, Debug)]
 pub(crate) struct People {
+    /// Where it is read. From a desk it has only some of the entries, and then what follows from counting all of them is not known here.
+    source: Source,
     pub(crate) account: AccountId,
     /// The device that made the account.
     pub(crate) founder: DeviceId,
@@ -244,6 +247,8 @@ pub(crate) struct People {
     /// The places that were passed over, and those whose entry was refused.
     passed: BTreeSet<u64>,
     refused: BTreeSet<u64>,
+    /// The entries that hold, each with whom it is about: a desk shows a guest only some of them.
+    pub(crate) abouts: Vec<About>,
     /// How many entries hold, and how many each member signed.
     held: u64,
     wrote: BTreeMap<MemberId, u64>,
@@ -377,6 +382,15 @@ impl People {
         people.has_no_damage(drive)?;
         kept.take_over(&people.kept)?;
         people.kept = kept;
+        Ok(Some(people))
+    }
+
+    /// The log as the desk of another device shows it to a guest. Nothing is kept of it on this device.
+    pub(crate) fn load_shown(desk: &dyn Drive) -> Result<Option<People>> {
+        let key = key_of(0);
+        let Some(first) = places::place(desk, &key, RECORD_LIMIT)? else { return Ok(None) };
+        let mut people = People { source: Source::Desk, ..People::found(&key, &first)? };
+        people.refresh(desk)?;
         Ok(Some(people))
     }
 
@@ -576,8 +590,28 @@ impl People {
         self.append(drive, &PeopleOp::Never { files: vec![places::file_hash(&there)] }, keys, None)
     }
 
+    /// Takes the next place as the desk of another device shows it: an entry that holds, or that one is hidden there.
+    fn take_shown(&mut self, bytes: &[u8]) -> Result<Step> {
+        if let Some(hidden) = Hidden::decode(bytes) {
+            self.head = hidden.hash;
+            self.hashes.push(self.head);
+            self.next += 1;
+            return Ok(Step::Held);
+        }
+        let key = key_of(self.next);
+        match self.take(bytes) {
+            Ok(None) => Ok(Step::Held),
+            Err(e) if is_newer(&e) => Err(e),
+            Ok(Some(_)) | Err(_) => Err(not_shown(&key)),
+        }
+    }
+
     /// Judges the bytes of the next place, and applies them when they hold.
     fn judge(&mut self, bytes: &[u8]) -> Result<Step> {
+        match self.source {
+            Source::Drive => {}
+            Source::Desk => return self.take_shown(bytes),
+        }
         match self.take(bytes) {
             Ok(None) => Ok(Step::Held),
             Ok(Some(_)) => Ok(Step::Refused),
@@ -626,6 +660,7 @@ impl People {
         account.copy_from_slice(head.as_bytes().get(..16).unwrap_or(&[0; 16]));
         let member_id = MemberId::from_bytes(id16(key, &member)?);
         Ok(People {
+            source: Source::Drive,
             account: AccountId::from_bytes(account),
             founder: device,
             next: 1,
@@ -633,6 +668,7 @@ impl People {
             hashes: vec![head],
             passed: BTreeSet::new(),
             refused: BTreeSet::new(),
+            abouts: vec![About { seq: 0, by: Some(member_id), whom: Whom::Everybody }],
             held: 1,
             wrote: BTreeMap::new(),
             settled: BTreeMap::new(),
@@ -946,7 +982,7 @@ impl People {
                 let by = DeviceId::from_bytes(id16(key, by)?);
                 let maker = |device: &DeviceId| self.devices.get(device).map(|device| device.member);
                 let open = self.invites.values().filter(|i| i.state == InviteState::Open && maker(&i.by) == maker(&by)).count();
-                if open >= OPEN_INVITES_MAX {
+                if open >= OPEN_INVITES_MAX && self.source == Source::Drive {
                     return Err(denied(format!("a member has at most {OPEN_INVITES_MAX} join codes that nobody has used: take some back first")));
                 }
                 match (self.members.get(&id), name) {
@@ -1010,14 +1046,14 @@ impl People {
             }
             PeopleOp::Rank { member, rank } => {
                 let id = MemberId::from_bytes(id16(key, member)?);
-                let owners = self.owners();
+                let is_last = self.has_one_owner();
                 let has_joined = self.devices.values().any(|device| device.member == id);
                 let before = self.members.get(&id).filter(|m| m.removed.is_none()).ok_or_else(|| crate::util::missing("the member"))?.rank();
                 // Else an account could be left with an owner who never comes.
                 if *rank > Rank::Member && !has_joined {
                     return Err(denied("this member has not joined yet"));
                 }
-                if before == Rank::Owner && *rank != Rank::Owner && owners <= 1 {
+                if before == Rank::Owner && *rank != Rank::Owner && is_last {
                     return Err(denied("the last owner of an account stays one"));
                 }
                 if before == Rank::Owner && *rank != Rank::Owner {
@@ -1035,10 +1071,10 @@ impl People {
             }
             PeopleOp::RemoveMember { member } => {
                 let id = MemberId::from_bytes(id16(key, member)?);
-                let owners = self.owners();
+                let is_last = self.has_one_owner();
                 let gone = self.members.get(&id).filter(|m| m.removed.is_none()).ok_or_else(|| crate::util::missing("the member"))?;
                 if gone.is_owner() {
-                    if owners <= 1 {
+                    if is_last {
                         return Err(denied("the last owner of an account stays"));
                     }
                     self.end_code_of(&id, seq)?;
@@ -1112,7 +1148,27 @@ impl People {
                 }
             }
         }
+        let about = self.about(seq, what, by);
+        self.abouts.push(about);
         Ok(())
+    }
+
+    /// Whom the entry `what` is about, which was applied.
+    fn about(&self, seq: u64, what: &PeopleOp, by: &str) -> About {
+        let member = |id: &str| id16("", id).ok().map(MemberId::from_bytes);
+        let device = |id: &str| id16("", id).ok().and_then(|id| self.devices.get(&DeviceId::from_bytes(id))).map(|device| device.member);
+        let invited = |id: &str| self.invite_of(id).ok().map(|invite| invite.member);
+        let whom = match what {
+            PeopleOp::Found { .. } | PeopleOp::Never { .. } => Some(Whom::Everybody),
+            PeopleOp::Invite { member: id, .. } | PeopleOp::Rank { member: id, .. } | PeopleOp::RemoveMember { member: id } => member(id).map(Whom::Member),
+            PeopleOp::Join { invite, .. } | PeopleOp::Withdraw { invite } => invited(invite).map(Whom::Member),
+            PeopleOp::RemoveDevice { device: id } => device(id).map(Whom::Member),
+            PeopleOp::Space { space, .. } => id16("", space).ok().map(|id| Whom::Space(SpaceId::from_bytes(id))),
+            PeopleOp::Recovery { .. } | PeopleOp::Lockdown | PeopleOp::LockdownCancel { .. } => Some(Whom::Lockdown),
+            PeopleOp::Expire => Some(Whom::Nobody),
+        };
+        // (An entry about somebody who is not there was refused above.)
+        About { seq, by: device(by), whom: whom.unwrap_or(Whom::Nobody) }
     }
 
     /// Whether a signed entry says that the file with these bytes names a state of this log, with `named` entries, that never was.
@@ -1125,9 +1181,13 @@ impl People {
         self.recovery.is_some() && self.recovery_by == Some(*id)
     }
 
-    /// How many owners there are. Each has a device: nobody is one before joining, and the only device of a member stays.
-    fn owners(&self) -> usize {
-        self.members.values().filter(|m| m.is_owner() && m.removed.is_none()).count()
+    /// Whether only one owner is left. Each has a device: nobody is one before joining, and the only device of a member stays. A guest is not shown who else
+    /// is an owner: there the device that shows the entry has looked.
+    fn has_one_owner(&self) -> bool {
+        match self.source {
+            Source::Drive => self.members.values().filter(|m| m.is_owner() && m.removed.is_none()).count() <= 1,
+            Source::Desk => false,
+        }
     }
 
     /// The owner `id` is none from the entry `seq` on: the recovery code that he set ends, or he would open with it what comes after him.
@@ -1182,6 +1242,11 @@ impl People {
         let PeopleOp::RemoveDevice { device } = what else { return false };
         let member = id16("", device).ok().and_then(|id| self.devices.get(&DeviceId::from_bytes(id))).map(|device| device.member);
         member.is_some_and(|member| self.active_devices(&member).len() == 1)
+    }
+
+    /// Whether the account ever was locked down.
+    pub(crate) fn was_locked_down(&self) -> bool {
+        !self.locks.is_empty()
     }
 
     /// The device that locked the account down, while it is.

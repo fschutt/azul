@@ -1,1 +1,39 @@
-//! Opening an account, letting a device in and taking one out, over the calls of [`crate::Client`].
+//! Opening an account, letting a device in, and taking one out: what a device puts into the messages, and what it
+//! makes of the answers. The messages themselves are sent by [`Client`](crate::Client).
+//!
+//! Example: Anna's new laptop shows its public keys as a [`JoinCode`](azlin_enroll::join_code::JoinCode)
+//! ([`NewDevice::code`]). Her phone reads it, both show the same six words, and the phone signs the entry that lets
+//! the laptop in ([`Vouched::let_in`]). Then the phone shows the address of the storage with the number of the
+//! account. The laptop reads the team log of that account, and [`NewDevice::standing`] finds its own entry there.
+//!
+//! When the laptop is lost, the code on Anna's paper brings the next one in ([`WayBack`]), two days later. The paper is made
+//! with the account, and nobody has an account without one.
+//!
+//! No answer of a server is enough for "it is done". A server that was broken into says "done" and does nothing, so
+//! each step ends with what the signed log says: [`Standing`] for a device that comes in, [`Shown`] for an entry that
+//! was sent.
+//!
+//! Who may do what is decided in `azlin_teamlog`, by the servers and by every device that reads the log.
+
+mod entry;
+mod join;
+mod new_account;
+mod note;
+mod opens;
+mod own_keys;
+mod paper;
+mod person;
+mod renew;
+mod take_out;
+mod way_back;
+
+pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Shown, IN_TIME};
+pub use join::{NewDevice, NotLetIn, OtherAccount, SeenCode, Standing, TooOld, Vouched, CODE_LIFE};
+pub use new_account::{NewAccount, KEPT_ACCOUNT};
+pub use note::{BadNote, DeviceNote, Foreknown, SpaceNote, NOTE_SPACES};
+pub use opens::{person_key, NoPersonKey, SignersInLog};
+pub use own_keys::{NoKeys, OwnDevice, KEPT_DEVICE};
+pub use paper::{paper_text, NoPaper, Paper};
+pub use renew::{new_ways, NewWays, Renewed};
+pub use take_out::{MayForget, NoLock, SignOut, TakeOut, Whom};
+pub use way_back::{OldDevices, WayBack, WayStanding};

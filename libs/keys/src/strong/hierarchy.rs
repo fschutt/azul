@@ -1,8 +1,8 @@
-//! The key hierarchy on the strong lane: the member key to a device, the group key to a member,
-//! the space key to a member or a group (planning/architecture.md section 5.5 "Key hierarchy";
-//! crypto audit 2026-12-09, rows CRYPTO-30 to 34).
+//! The key hierarchy on the strong lane: the member key to a device, the group key to a member
+//! (planning/architecture.md section 5.5 "Key hierarchy"; crypto audit 2026-12-09, rows CRYPTO-30 to
+//! 34). The keys of a space are in [`space`](super::space).
 //!
-//! The contexts are `member/<id>/key`, `group/<id>/epoch/<n>` and `space/<id>/epoch/<n>`. Every
+//! The contexts are `member/<id>/key` and `group/<id>/epoch/<n>`. Every
 //! function writes a [`StrongEnvelope`] and signs it with the strong keys of the wrapping device.
 //! The recipient is a [`KemPublic`]: the `kem` of a [`StrongPublic`](super::StrongPublic) for a
 //! member or a device, the public half of its key for a group.
@@ -14,15 +14,13 @@
 use azul_crypto::kem::{kem_keygen, KemPublic, KemSecret};
 use azul_crypto::policy::Policy;
 use azul_crypto::{seal, SuiteId};
-use zeroize::Zeroizing;
 
-use super::{open, open_with, wrap, EntropyRng, Signer, StrongDirectory, StrongEnvelope, StrongError, StrongKeys, Target};
+use super::{open, wrap, EntropyRng, Signer, StrongDirectory, StrongEnvelope, StrongError, StrongKeys, Target};
 use crate::envelope::Ctx;
-use crate::ids::{Epoch, GroupId, MemberId, SpaceId};
+use crate::ids::{Epoch, GroupId, MemberId};
 use crate::member::{KeyBundle, KeyError, PublicBundle};
 use crate::seam::Entropy;
 use crate::sign::VerifyAt;
-use crate::space::SpaceKey;
 
 /// Wraps the member key `m` to the device whose strong KEM key is `to`, for the context
 /// `member/<member id>/key`, signed by the wrapping device. Adding a device is exactly ONE such
@@ -133,41 +131,4 @@ pub fn open_group_key(
     } else {
         Err(StrongError::Key(KeyError::BundleMismatch))
     }
-}
-
-/// Wraps the space key `k` to `to` (a member's or a group's strong KEM key) for the context
-/// `space/<space id>/epoch/<n>`. `space` must be the key's own space.
-///
-/// Caller: S15c2 (`execute` of a rekey), INT-S15-1 (a grant, a join, `space_create`).
-pub fn wrap_space_key(
-    policy: &Policy,
-    k: &SpaceKey,
-    space: &SpaceId,
-    to: &KemPublic,
-    signer: &Signer<'_>,
-    ent: &mut dyn Entropy,
-) -> Result<StrongEnvelope, StrongError> {
-    if k.space() != space {
-        return Err(StrongError::Key(KeyError::WrongSpace));
-    }
-    let plaintext = k.to_plaintext();
-    let ctx = Ctx::space_epoch(space, k.epoch);
-    wrap(policy, &Target { to, ctx: &ctx }, plaintext.expose(), signer, ent)
-}
-
-/// Opens the wrap of the space key of `epoch` with the KEM secret it was wrapped to: a member's
-/// (`StrongKeys::kem_secret`) or a group's (`azlin_groupkeys::KeyRing::get`).
-///
-/// Caller: a member's or a group's way into a space, S15c2 (a keyring adopts what a member opens).
-pub fn open_space_key(
-    policy: &Policy,
-    envelope: &StrongEnvelope,
-    space: &SpaceId,
-    epoch: Epoch,
-    kem: &KemSecret,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<SpaceKey, StrongError> {
-    let plaintext: Zeroizing<Vec<u8>> = open_with(policy, envelope, kem, &Ctx::space_epoch(space, epoch), dir, at)?;
-    SpaceKey::from_plaintext(space, epoch, &plaintext).map_err(StrongError::Key)
 }

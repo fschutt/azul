@@ -16,6 +16,8 @@ azlin-merkle = { path = "../merkle" }
 # The check of a passkey that signed an order.
 azlin-webauthn = { path = "../webauthn" }
 azlin-seams = { path = "../seams" }
+# The rules about the envelopes of a person's key, which a device and a server ask in the same way.
+azlin-keys = { path = "../keys", default-features = false }
 azlin-chain = { path = "../chain" }
 azlin-policy = { path = "../policy" }
 azlin-directory = { path = "../directory" }

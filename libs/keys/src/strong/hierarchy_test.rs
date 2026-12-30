@@ -1,12 +1,10 @@
-//! The key hierarchy on the strong lane: the member key to a device, the group key to a member, the
-//! space key to a member and to a group. The keys are made from fixed seeds and are throw-away
-//! test keys.
+//! The key hierarchy on the strong lane: the member key to a device, the group key to a member. The keys are
+//! made from fixed seeds and are throw-away test keys.
 
 use super::hierarchy::*;
 use super::*;
-use crate::ids::{Epoch, GroupId, MemberId, SpaceId};
+use crate::ids::{Epoch, GroupId, MemberId};
 use crate::seam::{FailingEntropy, SeededEntropy};
-use crate::space::DedupChoice;
 
 struct Party {
     keys: StrongKeys,
@@ -103,42 +101,4 @@ fn the_group_key_opens_when_the_device_that_wrapped_it_was_taken_out() {
     let opened = open_group_key(&policy, &wrap, &group, Epoch::FIRST, &named, anna.keys.kem_secret());
     assert!(opened.is_ok());
     assert_eq!(*wrap.signer(), ben.device, "and the envelope says whose device made it");
-}
-
-#[test]
-fn a_space_key_goes_to_a_member_and_to_a_group() {
-    let policy = Policy::strongest();
-    let manager = party(1, 1);
-    let member = party(2, 2);
-    let stranger = party(3, 3);
-    let space = SpaceId::from_bytes([9u8; 16]);
-    let dir = directory(&[&manager]);
-    let k = SpaceKey::generate(&space, Epoch::FIRST, DedupChoice::Fresh, None, &mut SeededEntropy::from_u64(30)).expect("a space key");
-
-    // To a member.
-    let to_member = wrap_space_key(&policy, &k, &space, &kem_of_party(&member), &signer(&manager), &mut SeededEntropy::from_u64(31)).expect("a wrap");
-    let opened = open_space_key(&policy, &to_member, &space, Epoch::FIRST, member.keys.kem_secret(), &dir, VerifyAt::Now).expect("opens");
-    assert_eq!(opened.to_plaintext().expose(), k.to_plaintext().expose());
-    let outcome = open_space_key(&policy, &to_member, &space, Epoch::FIRST, stranger.keys.kem_secret(), &dir, VerifyAt::Now);
-    assert_eq!(outcome.err(), Some(StrongError::Crypto(CryptoError::WrongKey)));
-
-    // To a group: whoever has the key of the group opens it.
-    let (group_public, group_secret) = new_group_key(STRONG_SUITE, &mut SeededEntropy::from_u64(32)).expect("a group key");
-    let to_group = wrap_space_key(&policy, &k, &space, &group_public, &signer(&manager), &mut SeededEntropy::from_u64(34)).expect("a wrap to the group");
-    let via = open_space_key(&policy, &to_group, &space, Epoch::FIRST, &group_secret, &dir, VerifyAt::Now).expect("opens");
-    assert_eq!(via.to_plaintext().expose(), k.to_plaintext().expose());
-    // The space key does not open with the member's own key: it was wrapped to the group.
-    let outcome = open_space_key(&policy, &to_group, &space, Epoch::FIRST, member.keys.kem_secret(), &dir, VerifyAt::Now);
-    assert_eq!(outcome.err(), Some(StrongError::Crypto(CryptoError::WrongKey)));
-
-    // Another space is refused before anything is drawn.
-    let elsewhere = wrap_space_key(
-        &policy,
-        &k,
-        &SpaceId::from_bytes([1u8; 16]),
-        &kem_of_party(&member),
-        &signer(&manager),
-        &mut FailingEntropy::after(0),
-    );
-    assert_eq!(elsewhere.err(), Some(StrongError::Key(KeyError::WrongSpace)));
 }
