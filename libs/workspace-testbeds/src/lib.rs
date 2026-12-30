@@ -46,6 +46,8 @@ pub mod handler_site;
 pub mod host_sim;
 pub mod lab;
 pub mod loopback;
+#[cfg(any(test, feature = "mailcopy"))]
+pub mod mail_copy_line;
 pub mod move_dns_sim;
 pub mod net;
 pub mod owner;

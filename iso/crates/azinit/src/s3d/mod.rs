@@ -82,9 +82,9 @@ use self::meta::registry::{look, upkeep};
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
 use crate::contract::exit::Fault;
+use crate::contract::started::{Handed, LineName, Started, StoreSettings};
 #[cfg(feature = "local")]
 use crate::contract::started::{Settings, ToInit};
-use crate::contract::started::{Handed, LineName, Started, StoreSettings};
 use crate::util::now;
 use crate::util::serve;
 
@@ -2243,11 +2243,7 @@ fn native_door(
         }
     };
     tokio::spawn(verbs.clone().clear_away());
-    Ok(Some(NativeDoor {
-        front,
-        verbs,
-        feed,
-    }))
+    Ok(Some(NativeDoor { front, verbs, feed }))
 }
 
 /// How long a node that shuts down waits for the requests it is answering.
@@ -2510,6 +2506,20 @@ async fn start_beside(
         keyholder::Before::of(!newcomer, &maps),
     ));
     let control = Arc::new(control);
+    // the databases that this server used last, before the first question goes to one of them: node.toml can name an address that a
+    // database has left, and there its tables are gone
+    let my_papers = control
+        .map()
+        .map(|map| papers::Papers::load(me, Some(home.dir().to_path_buf()), map));
+    if let (Some(papers), Some(map), Some(client)) = (&my_papers, control.map(), control.client()) {
+        let unseal = |bound: &[u8], envelope: &[u8]| {
+            let key = cfg.seed.box_key();
+            key.open_strong(bound, envelope)
+        };
+        papers::enter_again(papers, map, unseal, client)
+            .await
+            .tell();
+    }
     control.start().await;
     for i in 0..600 {
         if control.is_loaded() && control.get().my_node.is_some() {
@@ -2616,9 +2626,6 @@ async fn start_beside(
             );
             Fault::environment(format!("the notes about entries that stop this node: {e}"))
         })?;
-    let my_papers = control
-        .map()
-        .map(|map| papers::Papers::load(me, Some(home.dir().to_path_buf()), map));
     let keys = keyholder::Keys::new(&cfg.seed, me, home.dir(), key_pins, maps, sm.clone());
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");

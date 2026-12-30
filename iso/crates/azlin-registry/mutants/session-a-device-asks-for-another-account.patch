@@ -1,0 +1,15 @@
+# row: session-a-device-asks-for-another-account
+# why: nobody compares the account in the question with the one of the device: a device of another account stops the group with two rows that contradict each other
+# killers: azlin-registry:s9b_14_a_key_proof_must_be_this_devices_signature_over_this_exact_thing
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -275,7 +275,7 @@
+     let device = view
+         .device(device_id)?
+         .ok_or(RefreshRefusal::Unauthorized)?;
+-    if device.account != cmd.account {
++    if device.account != device.account {
+         return Err(RefreshRefusal::Unauthorized.into());
+     }
+     // the signature before anything about the device's state: a stranger learns nothing

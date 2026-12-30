@@ -10,7 +10,7 @@ use azlin_proto::raft::{OrderFrom, RaftRequest};
 use azlin_regbase::LeaderTime;
 use azlin_registry::canon::from_slice;
 use azlin_registry::dispatch::origin::Job;
-use azlin_registry::dispatch::{Command, Sender};
+use azlin_registry::dispatch::{Command, Kind, Sender};
 use azlin_timeguard::MassKind;
 
 /// Whether an entry deletes by the clock.
@@ -60,7 +60,7 @@ pub fn deletes(request: &RaftRequest) -> Deletes {
             order,
             objects,
         } => match (of_the_registry(order), objects) {
-            (Regular::Work, _) => by_time(MassKind::Purge, [*at]),
+            (Regular::Work(kind), _) => by_time(kind, [*at]),
             (Regular::Other, Some(objects)) => deletes(objects),
             (Regular::Other, None) => Deletes::NotByTime,
         },
@@ -107,8 +107,8 @@ fn by_time(kind: MassKind, dates: impl IntoIterator<Item = i64>) -> Deletes {
 
 /// Whether an order of the registry is its regular work.
 enum Regular {
-    /// It is: new devices that nobody confirmed end, and the data of accounts that were closed long enough ago.
-    Work,
+    /// It is, and it deletes this: waits end and old rows go, or the next part of an account that its owner deleted.
+    Work(MassKind),
     /// Another order.
     Other,
 }
@@ -119,7 +119,11 @@ fn of_the_registry(order: &[u8]) -> Regular {
         return Regular::Other;
     };
     match order.kind().sender() {
-        Sender::Cluster(Job::Tick) => Regular::Work,
+        // the leader has just asked for this permit ([`crate::s3d::meta::registry::deletions`]), so nobody is asked twice
+        Sender::Cluster(Job::Tick) if order.kind() == Kind::AccountErase => {
+            Regular::Work(MassKind::AccountErase)
+        }
+        Sender::Cluster(Job::Tick) => Regular::Work(MassKind::Purge),
         Sender::Cluster(Job::Keys | Job::LinkCounts | Job::Map)
         | Sender::People
         | Sender::Service(_) => Regular::Other,

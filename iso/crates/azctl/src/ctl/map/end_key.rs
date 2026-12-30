@@ -17,7 +17,7 @@ use azlin_proto::args;
 use azlin_proto::placement::address::fingerprint;
 use azlin_proto::placement::map::ClusterMap;
 use azlin_proto::placement::names;
-use azlin_proto::placement::sign::MapTrust;
+use azlin_proto::placement::sign::{MapKey, MapTrust, RestoreSigRefusal};
 use azlin_proto::time::rfc3339;
 use azlin_proto::units::{AnyClock, UnixSecs};
 use serde_json::json;
@@ -285,6 +285,90 @@ pub async fn ended_payments(
         ));
     }
     Ok(ended)
+}
+
+/// The words that got a new signature, and those that did not, a sentence for each.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EndsAgain {
+    pub signed: Vec<String>,
+    pub left: Vec<String>,
+}
+
+/// Signs every word about an ended key again with `by`, the map key that takes the place of the one before. A word counts for as long as
+/// the map key that signed it, so without this a stolen payments key would be good again a day after the next map key begins.
+///
+/// The map key directly before `by` may have been stolen, and then the thief may have ended a key that is good. That is found out quickly
+/// and a new key helps, while a stolen key that goes on is not seen at all. So his word is signed again as well, and the answer names
+/// every word for the person to read.
+///
+/// A word of an older map key counted for nobody before today, and it stays so. *Example:* map key 0 was stolen a year ago. Its thief
+/// writes into the table today that the payments key has ended. When map key 2 takes the place of key 1, this word goes into
+/// [`EndsAgain::left`].
+///
+/// # Errors
+/// The database does not answer. What was signed stays, and another run signs the rest.
+pub async fn sign_ends_again(
+    ctl: &Ctl,
+    trust: &MapTrust,
+    by: &MapKey,
+) -> anyhow::Result<EndsAgain> {
+    let sql = "select key, text from key_ends where key > ? order by key limit 100";
+    let mut again = EndsAgain::default();
+    let mut last = String::new();
+    let gens = trust.trusted().iter().map(|pin| pin.gen);
+    let before = gens.filter(|gen| *gen < by.gen).max();
+    loop {
+        let page = ctl.client.query(sql, args![last.as_str()]).await?;
+        if page.is_empty() {
+            return Ok(again);
+        }
+        for row in page.iter() {
+            last = row.text("key")?;
+            let text = row.text("text")?;
+            let Ok(word) = SignerRevocation::parse(&text) else {
+                continue;
+            };
+            if digits(&word.key) != last || word.voucher == by.public().map_key_id() {
+                continue;
+            }
+            let (role, since) = (word.role, rfc3339(word.from.get()));
+            let named = format!("the {role} key {last}, which has ended since {since}");
+            match word.check(trust, now()) {
+                Ok(()) => {}
+                Err(RestoreSigRefusal::RetiredKey { key_gen }) if Some(key_gen) == before => {}
+                Err(RestoreSigRefusal::RetiredKey { key_gen }) => {
+                    again.left.push(format!(
+                        "{named}: signed by map key {key_gen}, which had ended before. If it is right, `azctl map {} revoke` says it again",
+                        word_of(role)
+                    ));
+                    continue;
+                }
+                Err(
+                    RestoreSigRefusal::UnknownKey { .. }
+                    | RestoreSigRefusal::NotItsUse { .. }
+                    | RestoreSigRefusal::BadSignature { .. },
+                ) => continue,
+            }
+            let new = SignerRevocation::issue(word.role, word.key, word.from, by)
+                .map_err(|e| e.to_string())
+                .and_then(|new| match new.check(trust, now()) {
+                    Ok(()) => Ok(new),
+                    Err(e) => Err(e.to_string()),
+                });
+            match new {
+                Ok(new) => {
+                    let put = args![last.as_str(), new.to_text(), now(), text];
+                    if ctl.client.execute(PUT, put).await? == 0 {
+                        let why = "somebody else has just written about this key";
+                        again.left.push(format!("{named}: {why}"));
+                    } else {
+                        again.signed.push(named);
+                    }
+                }
+                Err(why) => again.left.push(format!("{named}: {why}")),
+            }
+        }
+    }
 }
 
 /// What stops working, a sentence for each.

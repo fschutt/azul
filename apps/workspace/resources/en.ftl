@@ -510,7 +510,7 @@ azworkspace-drift-action-check-again = Check again
 # The four steps after the mail server; each says in its last sentence how it is undone
 azworkspace-install-step-deliver = Install the two programs that move your mail to the drive, without starting them. To undo: stop and remove both services and both programs. Mail that waits in their folder stays.
 azworkspace-install-step-names = Add the DNS records of your domain. To undo: remove the DNS records that Azlin added. The app lists them.
-azworkspace-install-step-drive = Link the server to your drive. The two services start once it has its upload key. To undo: stop the services and remove the link. Mail that is already in the drive stays there.
+azworkspace-install-step-drive = Link the server to your drive. The two services start once it has its key for the storage. To undo: stop the services and remove the link. Mail that is already in the drive stays there.
 azworkspace-install-step-sync-rule = Set the rules for the mail sync: what is deleted once it is in the drive, and when. To undo: restore the old rules.
 azworkspace-deliver-binaries = The list of programs has no file of azlin-deliver and azdrive for the CPU { $target }.
 azworkspace-deliver-binary-bad = The program { $name } cannot be installed: the field { $field } is not valid.
@@ -1655,8 +1655,8 @@ azworkspace-sync-none-lead = Mail is on the server only. Add storage to keep a c
 azworkspace-sync-add-storage = Add storage
 azworkspace-sync-not-looked = Not checked yet
 azworkspace-sync-missing-title = Backup program missing on server
-azworkspace-sync-idle-title = Upload key missing
-azworkspace-sync-idle = The backup program starts once the server has its upload key.
+azworkspace-sync-idle-title = Server has no key for the storage
+azworkspace-sync-idle = The backup program starts once the server has its key for the storage.
 azworkspace-sync-setting-title = Delete mail from server after backup
 azworkspace-sync-setting-lead = The server deletes a message once it is in the storage and checked. Mail apps (IMAP) only show what is still on the server.
 azworkspace-sync-on = On
@@ -1704,9 +1704,13 @@ azworkspace-sync-step-skipped = left on server
 azworkspace-sync-step-failed = could not be copied
 azworkspace-sync-code-storage-down = Storage is unreachable. The copy resumes once it is back.
 azworkspace-sync-code-storage-denied = The storage rejected the server's sign-in.
+azworkspace-sync-code-storage-other = Another storage answers at this address. The server sends no mail there.
+azworkspace-sync-code-request = The file request takes no more mail from this server. Paste a new line under Mail > Backup.
+azworkspace-sync-code-request-key = The server was given a different public key for the same file request. The backup has stopped, and no mail is deleted. Check who has access to the server.
+azworkspace-sync-code-map = The server list of the storage does not match the one from before. No mail is deleted.
 azworkspace-sync-code-storage-full = The storage is full or cannot be written to.
 azworkspace-sync-code-clock = The server's clock is wrong, so the storage rejects the server. Set the clock.
-azworkspace-sync-code-credentials = The upload key is missing or has expired. Change it under Mail > Backup.
+azworkspace-sync-code-credentials = The server has no valid key for the storage. Paste a new line under Mail > Backup.
 azworkspace-sync-code-update = Update Azlin on the server.
 azworkspace-sync-code-disk = The disk of the server is nearly full. The copy waits.
 azworkspace-sync-code-jmap-down = The mail server did not answer the backup program.
@@ -3163,9 +3167,9 @@ azworkspace-rep-card-open = Open { $title }
 
 # ---- the copy to the drive: what the user gives, the four steps ----
 azworkspace-drive-title = Mail backup to your drive
-azworkspace-drive-info = The server needs the bucket, the region and the public key of the drive.
+azworkspace-drive-info = The server can add mail to the drive. It cannot read or delete it there.
 azworkspace-drive-enter = Enter details
-azworkspace-drive-summary = Bucket { $bucket }, region { $region }, key { $key }.
+azworkspace-drive-summary = Storage { $storage }, file request { $request }.
 azworkspace-drive-run = Set up backup
 azworkspace-drive-run-again = Run steps again
 azworkspace-drive-change = Change details
@@ -3180,13 +3184,12 @@ azworkspace-drive-saved = Saved. Press “Set up backup” to run the steps.
 azworkspace-drive-removed = The details were removed from the app. Nothing changes on the server.
 azworkspace-drive-needs-mail = Set up the mail server first.
 azworkspace-drive-needs-storage = Choose a drive for your mail under Settings first.
-azworkspace-drive-needs-key = The public key of the drive is missing. Paste it into the form.
-azworkspace-drive-drop-bad = { $why ->
-    [empty] Paste the drive's public key first.
-    [too-big] The text is too long to be a key.
-    [not-json] The text is not a key. Paste the record that the drive shows.
-    [other-drive] This key belongs to another drive.
-   *[other] The text holds no key.
+azworkspace-drive-needs-key = Enter the bucket with the older copies first.
+azworkspace-drive-needs-line = Paste the line from mail-copy.txt first.
+azworkspace-drive-line-bad = { $why ->
+    [newer] This line needs a newer version of the app. Update the app.
+    [damaged] The line is not complete. Copy it again.
+   *[other] This is not the line from mail-copy.txt.
 }
 azworkspace-drive-list-bad = The list of programs cannot be read.
 azworkspace-drive-list-unpublished = The programs for the server are not published for this version of the app. Update the app.
@@ -3194,55 +3197,43 @@ azworkspace-drive-folder-bad = The folder is not a valid path.
 azworkspace-drive-folder-missing = The folder { $folder } does not exist on this computer.
 azworkspace-drive-names-none = Your domain has no DNS records for mail yet. Install the mail server first.
 azworkspace-drive-sheet-form = Backup details
+azworkspace-drive-sender-ask = Get command
+azworkspace-busy-drive-sender = Reading public key of server
+azworkspace-drive-command = Run the command on a computer that is signed in to the drive. Then paste the line from mail-copy.txt.
+azworkspace-drive-command-copy = Copy command
+azworkspace-drive-command-copied = The command was copied.
+azworkspace-drive-line = Line from mail-copy.txt
+azworkspace-drive-line-placeholder = Paste line
+azworkspace-drive-line-kept = File request { $request } is saved. Leave this empty to keep it.
 azworkspace-drive-sheet-remove = Remove details
-azworkspace-drive-bucket = Bucket
+azworkspace-drive-bucket = Bucket with older copies (optional)
 azworkspace-drive-bucket-placeholder = for example mail-drops
-azworkspace-drive-region = Region
+azworkspace-drive-region = Region of bucket
 azworkspace-drive-region-placeholder = auto
-azworkspace-drive-key = Public key of drive
-azworkspace-drive-key-placeholder = Paste key or text of drop.json
-azworkspace-drive-key-kept = A key is saved ({ $key }). Leave this empty to keep it.
 azworkspace-drive-folder = Drive folder on this computer (optional)
 azworkspace-drive-folder-placeholder = for example /home/anna/AzDrive/team
 azworkspace-drive-save = Save
-azworkspace-drive-remove-lead = Removes the bucket, the region, the key and the folder from the app. Nothing changes on the server.
+azworkspace-drive-remove-lead = Removes the file request, the bucket and the folder from the app. Nothing changes on the server.
 azworkspace-drive-remove-go = Remove
 
-# ---- the upload key of the mail server (ws_drive_key.rs) ----
-azworkspace-drive-done-no-key = The steps are done. The upload key is still missing.
-azworkspace-busy-drive-key = Changing upload key
-azworkspace-drive-key-missing = Upload key missing
-azworkspace-drive-key-add = Add upload key
-azworkspace-drive-key-there = Upload key ending in { $key }, added { $ago }.
-azworkspace-drive-key-change = Change key
+# ---- the key of the mail server for the storage (ws_drive_key.rs) ----
+azworkspace-drive-done-no-key = The steps are done. The server still needs a key for the storage. Paste a new line.
+azworkspace-busy-drive-key = Removing key from server
+azworkspace-drive-key-missing = Server has no key for the storage
+azworkspace-drive-key-title = Server key
+azworkspace-drive-key-add = Paste new line
+azworkspace-drive-key-there = Server key ending in { $key }, added { $ago }.
 azworkspace-drive-key-take = Remove key
-azworkspace-drive-sheet-upload-key = Upload key for server
-azworkspace-drive-sheet-take-key = Remove upload key
-azworkspace-drive-key-rights = Copy permissions
-azworkspace-drive-key-rights-copied = The permissions were copied.
-azworkspace-drive-key-id = Key ID
-azworkspace-drive-key-id-placeholder = Paste key ID
-azworkspace-drive-key-secret = Secret key
-azworkspace-drive-key-secret-placeholder = Paste secret key
-azworkspace-drive-key-go = Add to server
-azworkspace-drive-key-given = The upload key works. The mail backup is running.
-azworkspace-drive-key-changed = The new upload key works. Delete the key ending in { $key } at your storage.
-azworkspace-drive-key-taken = The mail backup has stopped. Delete the key ending in { $key } at your storage.
-azworkspace-drive-key-take-lead = The mail backup stops. The mail stays on the server and in the storage.
-azworkspace-drive-key-end-it = Then delete the key ending in { $key } at your storage.
-azworkspace-drive-key-bad = { $field ->
-    [id] The key ID is empty or contains an invalid character.
-    [secret] The secret key is empty or contains an invalid character.
-   *[other] The key is not valid.
-}
+azworkspace-drive-sheet-take-key = Remove server key
+azworkspace-drive-key-given = The server key works. The mail backup is running.
+azworkspace-drive-key-taken = The mail backup has stopped. The server has no key for the storage any more.
+azworkspace-drive-key-take-lead = The mail backup stops. The mail stays on the server and in the drive.
 azworkspace-drive-key-no-link = Set up the backup first.
 azworkspace-drive-key-no-seal = The server cannot store the key encrypted. It needs systemd 250 or later.
 azworkspace-drive-key-not-loaded = The backup program did not start with the key.
-azworkspace-drive-key-denied = The storage refused the key.
-azworkspace-drive-key-ended = The upload key has expired.
-azworkspace-drive-key-wide = This key can do more than add mail copies, so the server does not keep it. Delete it at your storage.
+azworkspace-drive-key-denied = The storage does not accept the server key. Paste a new line.
 azworkspace-drive-key-old-program = The backup program on the server is too old. Run the steps again.
-azworkspace-drive-key-stuck = The server did not take the change. Check the server, then add the key again.
+azworkspace-drive-key-stuck = The server did not take the change. Check the server, then run the steps again.
 azworkspace-drive-key-not-running = The storage accepts the key, but the backup program stops by itself. The key was not saved.
 azworkspace-drive-key-still-running = The backup program did not stop. Restart the server.
 
