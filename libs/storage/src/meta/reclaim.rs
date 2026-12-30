@@ -1489,7 +1489,7 @@ impl<'a> Walk<'a> {
         // nothing is seen to name is deleted (X-DELTA-AZDRIVE-SYNC-6).
         let entry =
             pointer::decode_strict(bytes).map_err(|reason| NotYet::unreadable(name, reason))?;
-        if let Some(object) = entry.object {
+        if let Some(object) = entry.object() {
             let stored = object
                 .packed
                 .as_ref()
