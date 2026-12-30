@@ -174,10 +174,10 @@ fn a_person_without_devices_and_paper_opens_her_account_again() {
 
     let team = account.log.at(now);
     let hers = person_key(&team, laptop.own(), &account.keys, now).unwrap();
-    assert_ne!(hers.public(), anna.person().public());
+    assert_ne!(hers.signer().verify_key(), anna.person().signer().verify_key());
     assert_eq!(paper.standing(&team), WayStanding::Counts);
     let by_paper = paper.person_key(&team, &account.keys, now).unwrap();
-    assert_eq!(by_paper.public(), hers.public());
+    assert_eq!(by_paper.signer().verify_key(), hers.signer().verify_key());
 }
 
 /// A laptop is in the account beside her phone, and it has never got her key. The phone is stolen. RED when the laptop makes a key while the phone may

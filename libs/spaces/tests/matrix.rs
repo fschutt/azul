@@ -527,6 +527,39 @@ fn admin_override_adds_managers_only_and_only_to_an_orphaned_space() {
     );
 }
 
+/// Anna (1) shares a space with Carol of another company (guest 1), makes her a manager and leaves. Whether Carol
+/// still belongs to her company nobody has to know: an administrator can name somebody of this company, and only
+/// then can the role of Carol end.
+#[test]
+fn a_guest_who_manages_alone_does_not_stop_an_administrator() {
+    let mut w = World::created(AccountKind::Business, SpaceKind::Shared, HistoryMode::Full);
+    w.do_by(1, grant_op(x(1), SpaceRole::Manager));
+    let names_bob = grant_op(m(8), SpaceRole::Manager);
+    let no = SpaceRefusal::NotAManager {
+        op: SpaceOpName::Grant,
+    };
+    let early = w.try_admit_as(device(2), names_bob.clone(), &[device(1)]);
+    assert_eq!(refusal_of(early), no, "Anna manages it");
+
+    w.do_by(1, revoke_op(m(1)));
+    assert_eq!(w.refused_by(2, revoke_op(x(1))), SpaceRefusal::LastManager);
+    assert_eq!(
+        w.refused_by(2, names_bob.clone()),
+        SpaceRefusal::QuorumShort { have: 1, need: 2 }
+    );
+    let admitted = w.try_admit_as(device(2), names_bob.clone(), &[device(1)]);
+    let admitted = admitted.expect("nobody of the company manages it");
+    assert_eq!(admitted.authority(), Authority::AdminOverride);
+    w.submit_as(device(2), names_bob, &[device(1)])
+        .expect("applied");
+    let carol = w.state.grant(&x(1)).expect("the row is there");
+    assert!(carol.is_active() && carol.role.word() == SpaceRole::Manager);
+
+    let another = w.try_admit_as(device(2), grant_op(m(9), SpaceRole::Manager), &[device(1)]);
+    assert_eq!(refusal_of(another), no, "Bob manages it now");
+    w.do_by(2, revoke_op(x(1)));
+}
+
 #[test]
 fn an_external_member_never_gets_the_admin_override() {
     // A team space made for the member 7, who shares it with the external member 1 and is then suspended:

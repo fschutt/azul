@@ -117,11 +117,11 @@ fn a_new_paper_counts_at_once_with_an_owner_and_his_passkey() {
     assert_eq!(new.standing(&team), WayStanding::Counts);
     assert_eq!(old.standing(&team), WayStanding::NotKnown);
     // The new paper opens her key. The old one is no way of hers any more.
-    let key = company.carol.person().public();
+    let key = company.carol.person().signer().verify_key();
     let opened = new.person_key(&team, &company.servers.wraps, now).unwrap();
-    assert_eq!(opened.public(), key);
+    assert_eq!(opened.signer().verify_key(), key);
     let on_her_phone = person_key(&team, company.carols(), &company.servers.wraps, now);
-    assert_eq!(on_her_phone.unwrap().public(), key);
+    assert_eq!(on_her_phone.unwrap().signer().verify_key(), key);
 }
 
 /// Nobody has a passkey with him. The set waits for a day, and the servers and the devices say the same time.

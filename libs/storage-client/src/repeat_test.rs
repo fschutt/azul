@@ -421,10 +421,10 @@ fn no_question_is_asked_more_than_five_times() {
     assert_eq!(asked, 5);
 }
 
-/// Another device can have moved the head on after this one, and the repeat would hear only that. Every other write says `Already` to the
-/// second one.
+/// Another device can have moved the head on after this one, and the repeat would hear only that. An order to a server could be carried out
+/// twice. Every other write says `Already` to the second one.
 #[test]
-fn only_a_head_is_looked_for_before_it_is_sent_again() {
+fn only_a_head_and_an_order_to_a_server_are_looked_for_before_they_are_sent_again() {
     let losts = [
         Lost::Late,
         Lost::Ended,
@@ -434,8 +434,10 @@ fn only_a_head_is_looked_for_before_it_is_sent_again() {
         Lost::NotSaid,
     ];
     for lost in losts {
-        let next = attempts().no_answer(Verb::HeadSet, lost, &mut Always(0));
-        assert_eq!(next, Next::Look(lost));
+        for verb in [Verb::HeadSet, Verb::NodeOrder] {
+            let next = attempts().no_answer(verb, lost, &mut Always(0));
+            assert_eq!(next, Next::Look(lost), "{verb:?}");
+        }
         for verb in [Verb::LogAppend, Verb::TeamLogAppend, Verb::PackCommit] {
             let next = attempts().no_answer(verb, lost, &mut Always(0));
             assert!(matches!(next, Next::Again { .. }), "{verb:?}: {next:?}");
