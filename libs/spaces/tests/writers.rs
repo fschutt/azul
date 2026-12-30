@@ -10,6 +10,7 @@ use azlin_chain::{
     RestoreRows, RestoreTrust, Restores,
 };
 use azlin_known::{Read, Why};
+use azlin_policy::Policy;
 use azlin_regbase::{CosignedBy, DocumentKey, StrongColumns};
 use azlin_seams::{
     AccountId, AccountKind, ChainSeq, DeviceId, Entropy, EntropyError, Epoch, FakeScheme, Hash48,
@@ -21,9 +22,9 @@ use azlin_space_log::{
     Versions, WithTheKey, Writer,
 };
 use azlin_spaces::{
-    access, admit, Due, DueReason, GrantRole, GrantTo, Grantee, HistoryMode, Obligation, Payer,
-    Principal, RekeyReason, SpaceKind, SpaceOp, SpaceRefusal, SpaceRole, SpaceState, TakenOut,
-    Writers,
+    access, admit, settle, Due, DueReason, GrantRole, GrantTo, Grantee, HistoryMode, Obligation,
+    Payer, PersonSays, Principal, RekeyReason, SpaceKind, SpaceOp, SpaceRefusal, SpaceRole,
+    SpaceState, TakenOut, Writers,
 };
 use azlin_teamlog::{
     entry_bytes, read_entry, DecodedEntry, DeviceState, EntryCodec, GroupKind, GroupRole,
@@ -100,7 +101,7 @@ impl Team {
     fn new(n: u8) -> Team {
         let mut team = Team {
             account: account(n),
-            state: TeamState::empty(account(n), AccountKind::Team),
+            state: TeamState::empty(account(n)),
             entries: Vec::new(),
             after: Vec::new(),
             restores: Restores::new(),
@@ -111,6 +112,7 @@ impl Team {
             member_keys: keys(vec![201; SIGNING_KEYS]),
             device_keys: keys(vec![1; SIGNING_KEYS]),
             random: account_random(n),
+            policy: Policy::defaults(AccountKind::Team),
         };
         team.adds(1, &[], genesis, 1_000);
         team
@@ -161,6 +163,7 @@ impl Team {
             &TrustedKeys::none(),
             &EntryCodec,
             &[stamp],
+            stamp,
         )
         .expect("the entry is right");
         self.entries.push((entry, stamp));
@@ -869,8 +872,10 @@ fn an_editor_who_becomes_a_viewer_makes_a_new_key_due() {
 
 /// What a manager's computer that has read these lists says at `now` about the next key.
 fn due(w: &World, teams: &[&Team], now: UnixTime) -> Read<Vec<Due>> {
+    let none = Restores::new();
+    let restores = teams.first().map_or(&none, |team| &team.restores);
     let teams: Vec<&TeamState> = teams.iter().map(|team| &team.state).collect();
-    Writers::new(&w.state, &teams, &Restores::new(), now).key_is_due()
+    Writers::new(&w.state, &teams, restores, now).key_is_due()
 }
 
 /// Member `n` of the account `home` has lost a right.
@@ -929,6 +934,21 @@ fn a_membership_that_ended_on_its_day_makes_a_new_key_due() {
     assert_eq!(due(&w, &[], LATER), Read::NotKnown(Why::NoAnswer));
     w.clock = FRIDAY.as_secs() + 1_000;
     entries.end_with_a_new_key(&mut w, &team);
+    assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+}
+
+/// A key that the leader stamps with the very second of an end was made for the people of the second before.
+#[test]
+fn a_key_of_the_second_in_which_a_membership_ends_does_not_know_it() {
+    let (mut w, team) = a_group_until_friday(&Laptop::new());
+    let bob = Read::Known(vec![lost_since(FRIDAY, 1, 5)]);
+    for (stamp, number) in [(a_second_before(FRIDAY), 2), (FRIDAY, 3)] {
+        w.clock = stamp.as_secs() - 10;
+        gets_a_key(&mut w, &team, number);
+        assert_eq!(due(&w, &[&team], LATER), bob, "{stamp:?}");
+    }
+    w.clock = FRIDAY.as_secs() - 9;
+    gets_a_key(&mut w, &team, 4);
     assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
 }
 
@@ -1100,6 +1120,33 @@ fn a_group_that_moves_away_makes_a_new_key_due_for_everybody_in_it() {
         let lost = who.into_iter().map(|n| lost_since(at(2_000), 1, n));
         assert_eq!(due(&w, &[&team], LATER), Read::Known(lost.collect()));
     }
+}
+
+/// Anna makes a new key and names place 11 of the team log. Then the servers are set back to a copy that ends
+/// with entry 9, and Bob (5) is out with the new entry 10. She did not know that, although 10 is less than 11.
+#[test]
+fn a_key_from_before_a_restore_does_not_know_what_came_after_it() {
+    let (mut w, mut team) = an_office(&[(g(2), SpaceRole::Editor)]);
+    let kept = team.place();
+    team.joins(9, 1_000);
+    let named = team.place();
+    w.clock = 2_000;
+    gets_a_key(&mut w, &team, 2);
+    team.is_set_back_to(kept);
+    w.account.log.is_restored_to(kept);
+    w.restore = RestoreEpoch::new(1);
+    assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+    team.puts(5, 2, false, 3_000);
+    assert!(kept < team.place() && team.place() < named);
+    let bob = lost_since(at(3_000), 1, 5);
+    assert_eq!(due(&w, &[&team], LATER), Read::Known(vec![bob]));
+    // Without the record of the restore nobody can say what she had read.
+    let records = std::mem::replace(&mut team.restores, Restores::new());
+    assert_eq!(due(&w, &[&team], LATER), Read::NotKnown(Why::NoAnswer));
+    team.restores = records;
+    w.clock = 4_000;
+    gets_a_key(&mut w, &team, 3);
+    assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
 }
 
 /// The key names no place in the log of a guest's own account, so there the time says whether it knew.
@@ -1377,7 +1424,8 @@ fn a_new_key_is_judged_at_the_place_that_it_names() {
     let again = team.place();
     let with_a_key = |w: &World, place, now| {
         let place = w.account.log.place(place);
-        let writers = Writers::new(&w.state, &[&team.state], &team.restores, now);
+        let teams = [&team.state];
+        let writers = Writers::new(&w.state, &teams, &team.restores, now);
         writers.with_a_new_key(&author(5), &place)
     };
     let (counts, falls) = (
@@ -1403,7 +1451,7 @@ fn a_new_key_is_judged_at_the_place_that_it_names() {
     ));
 }
 
-/// An administrator lets in a second laptop for Bob (5), so it has to wait for two days. Whoever has it
+/// An administrator lets in a second laptop for Bob (5), so it has to wait for a day. Whoever has it
 /// makes an entry at once, and a hacked server shows it to everybody.
 struct InItsHold {
     w: World,
@@ -1519,4 +1567,166 @@ fn a_removal_that_arrives_after_the_hold_takes_nothing_out_of_the_log() {
         look(&it.w, &it.team, at(arrives), &later),
         Err(NotTaken::Refused(Refusal::NoRightAtTheNewKey { .. }))
     ));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Grants that wait
+// ---------------------------------------------------------------------------------------------
+
+/// When the grant of [`sales_wait_for_a_day`] counts: 24 hours after 3,000.
+const NEXT_DAY: UnixTime = UnixTime::from_secs(3_000 + 86_400);
+
+/// Bob (5) is in "sales" (2), and member 7 is not. "Sales" shall manage the space. No passkey signed that, so
+/// the entry waits for a day.
+fn sales_wait_for_a_day() -> (World, Team) {
+    let (mut w, team) = an_office(&[]);
+    has_read(&mut w, &team);
+    w.account.person = PersonSays::No;
+    w.clock = 2_990;
+    w.do_by(1, grant_op(g(2), SpaceRole::Manager));
+    assert_eq!(w.state.waiting().count(), 1);
+    (w, team)
+}
+
+fn asked_at(w: &World, team: &Team, author: &Author, at: Position, now: UnixTime) -> Read<Writer> {
+    let teams = [&team.state];
+    Writers::new(&w.state, &teams, &team.restores, now).writer(author, &at)
+}
+
+fn is_yes(answer: &Read<Writer>) -> bool {
+    matches!(answer, Read::Known(Writer::May(_)))
+}
+
+#[test]
+fn a_role_that_waits_lets_nobody_write_yet() {
+    let (mut w, team) = sales_wait_for_a_day();
+    let (bob, carol) = (author(5), author(8));
+    let now = places(1, team.place());
+    let not_yet = Read::Known(Writer::NotYet { until: NEXT_DAY });
+    let no = Read::Known(Writer::MayNot);
+    for time in [at(3_000), a_second_before(NEXT_DAY)] {
+        assert_eq!(asked_at(&w, &team, &bob, now, time), not_yet);
+        assert_eq!(asked_at(&w, &team, &carol, now, time), no);
+        assert_eq!(due(&w, &[&team], time), Read::Known(Vec::new()));
+    }
+    // The time has come, and this device has not looked at the waits yet.
+    let not_known = Read::NotKnown(Why::NoAnswer);
+    assert_eq!(asked_at(&w, &team, &bob, now, NEXT_DAY), not_known);
+    assert_eq!(due(&w, &[&team], NEXT_DAY), Read::NotKnown(Why::NoAnswer));
+
+    settle(&mut w.state, &w.account, NEXT_DAY).expect("the log of the team is at hand");
+    // The member list has no later place yet, so the old one is good.
+    assert!(is_yes(&asked_at(&w, &team, &bob, now, NEXT_DAY)));
+    assert_eq!(asked_at(&w, &team, &carol, now, NEXT_DAY), no);
+    let before_it = places(0, team.place());
+    assert_eq!(asked_at(&w, &team, &bob, before_it, NEXT_DAY), no);
+    assert_eq!(due(&w, &[&team], NEXT_DAY), Read::Known(Vec::new()));
+    let teams = [&team.state];
+    let writers = Writers::new(&w.state, &teams, &team.restores, NEXT_DAY);
+    assert_eq!(writers.still(&bob), Read::Known(MayWrite::Still));
+
+    w.clock = NEXT_DAY.as_secs();
+    w.do_by(1, grant_op(m(8), SpaceRole::Editor));
+    for place in [1, 2] {
+        let there = places(place, team.place());
+        assert!(
+            is_yes(&asked_at(&w, &team, &bob, there, LATER_THAN_THAT)),
+            "{place}"
+        );
+        let hers = asked_at(&w, &team, &carol, there, LATER_THAN_THAT);
+        assert_eq!(is_yes(&hers), place == 2);
+    }
+}
+
+const LATER_THAN_THAT: UnixTime = UnixTime::from_secs(3_000 + 2 * 86_400);
+
+#[test]
+fn a_role_that_was_stopped_never_counts() {
+    let (mut w, team) = sales_wait_for_a_day();
+    let entry = w.state.waiting().next().expect("it waits").place;
+    w.do_by(1, SpaceOp::Stop { entry });
+    for place in [1, 2] {
+        let there = places(place, team.place());
+        for now in [at(3_100), NEXT_DAY, LATER_THAN_THAT] {
+            let answer = asked_at(&w, &team, &author(5), there, now);
+            assert_eq!(answer, Read::Known(Writer::MayNot));
+        }
+    }
+}
+
+/// Bob (5) is an editor, and the grant that makes him a manager waits. In that time he goes on as before.
+#[test]
+fn a_role_that_waits_takes_nothing_from_the_one_before_it() {
+    let (mut w, team) = an_office(&[(m(5), SpaceRole::Editor)]);
+    has_read(&mut w, &team);
+    w.account.person = PersonSays::No;
+    w.clock = 2_990;
+    w.do_by(1, grant_op(m(5), SpaceRole::Manager));
+    let bob = author(5);
+    for place in [1, 2] {
+        let there = places(place, team.place());
+        assert!(is_yes(&asked_at(&w, &team, &bob, there, at(3_000))));
+    }
+    settle(&mut w.state, &w.account, NEXT_DAY).expect("the log of the team is at hand");
+    w.clock = NEXT_DAY.as_secs();
+    w.do_by(1, grant_op(m(5), SpaceRole::Viewer));
+    // From entry 3 on he only reads. For the older places a new key is due, as after every such order.
+    let answer = |place| {
+        asked_at(
+            &w,
+            &team,
+            &bob,
+            places(place, team.place()),
+            LATER_THAN_THAT,
+        )
+    };
+    assert!(is_yes(&answer(1)) && is_yes(&answer(2)));
+    assert_eq!(answer(3), Read::Known(Writer::MayNot));
+}
+
+/// The grant for a guest waits, and he leaves his own account in that time. The member list does not say it,
+/// because not everybody who reads it has the log of his account.
+#[test]
+fn a_guest_who_left_during_the_wait_writes_nothing() {
+    let guest = Grantee::External {
+        account: account(2),
+        member: member(GUEST),
+    };
+    for (leaves, may) in [
+        (None, true),
+        (Some(a_second_before(NEXT_DAY)), false),
+        // Afterwards the new key takes the right from him, as from everybody.
+        (Some(a_second_after(NEXT_DAY)), true),
+    ] {
+        let (mut w, team) = an_office(&[]);
+        let mut home = Team::new(2);
+        home.lets_in(GUEST, 1_000);
+        let from = home.place();
+        has_read(&mut w, &team);
+        w.account.person = PersonSays::No;
+        w.clock = 2_990;
+        w.do_by(1, grant_op(guest, SpaceRole::Editor));
+        if let Some(time) = leaves {
+            let out = Op::MemberRemove {
+                member: member(GUEST),
+            };
+            home.adds(1, &[], out, time.as_secs());
+        }
+        settle(&mut w.state, &w.account, NEXT_DAY).expect("the log of the team is at hand");
+        let teams = [&team.state, &home.state];
+        let writers = Writers::new(&w.state, &teams, &team.restores, LATER_THAN_THAT);
+        let author = Author {
+            home: Home::Elsewhere {
+                account: account(2),
+                log: seq(from),
+            },
+            ..author(GUEST)
+        };
+        let answer = writers.writer(&author, &places(1, team.place()));
+        assert_eq!(is_yes(&answer), may, "{leaves:?}: {answer:?}");
+    }
+}
+
+fn a_second_after(time: UnixTime) -> UnixTime {
+    at(time.as_secs() + 1)
 }

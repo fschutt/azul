@@ -554,7 +554,12 @@ fn an_order_with_another_list_amount_or_currency_is_refused() {
             sql.starts_with("insert into checkouts") || sql.starts_with("update checkouts")
         });
         let body = body_of(&r);
-        (r.status, body["error"].clone(), body["now"].clone(), written)
+        (
+            r.status,
+            body["error"].clone(),
+            body["now"].clone(),
+            written,
+        )
     };
     let lock = Some(("ck_old", key.as_str()));
     let refused = |now: u64| {
@@ -614,7 +619,10 @@ fn a_renewal_keeps_the_price_of_the_version_its_checkout_locked() {
     assert_eq!(r.status, 201, "{body}");
     assert_eq!(body["amount_cents"], 5999, "the locked price: {body}");
     assert_eq!(body["ladder_version"], 1, "{body}");
-    let wrong = ready(svc.handle(checkout("1TB", 12, most(), Some(("ck_old", "not-the-key"))), T0));
+    let wrong = ready(svc.handle(
+        checkout("1TB", 12, most(), Some(("ck_old", "not-the-key"))),
+        T0,
+    ));
     assert_eq!(wrong.status, 403, "{}", body_of(&wrong));
 }
 

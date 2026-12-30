@@ -33,7 +33,7 @@ use azlin_proto::placement::map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, MapError, Rule, Server, ServerId,
     ServerState, VoterCount,
 };
-use azlin_proto::placement::names::{ClusterName, LinkId, MapHash, RootId};
+use azlin_proto::placement::names::{BoxId, ClusterName, LinkId, MapHash, RootId};
 use azlin_proto::placement::rows::POLL_ROWS;
 use azlin_proto::placement::sign::{
     self, Issuer, MapKey, MapMemory, MapRow, MapTrust, RootKey, Uses,
@@ -512,6 +512,7 @@ fn stage_map(stage: u8, root: RootId, keys: &BTreeMap<ServerId, SigningKey>) -> 
                 dc: d,
                 name: format!("s{sid}"),
                 link: LinkId::from_bytes(azul_crypto::hash::sha384(pubkey.as_bytes())),
+                seal: BoxId::from_bytes(azul_crypto::hash::sha384(format!("box {sid}").as_bytes())),
                 sign_pubkey: pubkey,
                 state: ServerState::Member,
                 cluster_addr: format!("10.0.{d}.{sid}:7000"),

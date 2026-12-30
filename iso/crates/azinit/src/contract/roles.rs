@@ -11,3 +11,7 @@ pub const S3D: &str = "s3d";
 pub const LOGSHIP: &str = "logship";
 /// What the kernel's `poweroff_cmd` runs: it asks PID 1 for an orderly power-off.
 pub const POWEROFF: &str = "poweroff";
+/// On a server that was started from the ISO: carries out one order of its owner.
+pub const SETUP: &str = "setup";
+/// On the same server: takes one connection of the owner, and hands the order in it to init. It has no rights.
+pub const SETUP_DOOR: &str = "setup-door";

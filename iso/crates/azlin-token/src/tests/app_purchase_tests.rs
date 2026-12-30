@@ -761,9 +761,7 @@ fn order(client: &TokenServer<'_>, what: &str, claim: &ClaimKey) {
     let earlier = lock("ck_earlier", EARLIER_KEY);
     let (new, via) = (CheckoutFor::NewDrive, by_card());
     let sent = match what {
-        "a new drive, by a provider" => {
-            client.checkout_via(&shown(), &via, claim, new).map(|_| ())
-        }
+        "a new drive, by a provider" => client.checkout_via(&shown(), &via, claim, new).map(|_| ()),
         "a new drive, by cash" => client
             .checkout_cash(&shown(), "DE", None, true, claim, new)
             .map(|_| ()),

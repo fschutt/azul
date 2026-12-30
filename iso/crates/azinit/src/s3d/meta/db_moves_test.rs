@@ -1,4 +1,4 @@
-use azlin_proto::raft::{ChunkRef, ObjectMeta};
+use azlin_proto::raft::{ChunkRef, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
 use azlin_proto::units::ByteSize;
 
 use super::super::MetaDb;
@@ -112,4 +112,51 @@ fn an_object_that_is_there_cannot_be_given_up() {
     let db = with_one_object();
     give_up(&db.conn, BUCKET, KEY).unwrap();
     assert_eq!(there(&db).deleted_at, None);
+}
+
+/// The same pack once more, as a device sends it: only when nobody has it yet.
+fn sent_again(db: &mut MetaDb, index: u64) -> RaftResponse {
+    let pack = RaftRequest::Put {
+        bucket: BUCKET.into(),
+        key: KEY.into(),
+        meta: ObjectMeta {
+            size: ByteSize::new(100),
+            etag: "pack-1".into(),
+            created_at: 40,
+            ..ObjectMeta::default()
+        },
+        if_match: None,
+        if_none_match_any: true,
+        quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+    };
+    let request = RaftRequest::PutIfAbsent {
+        inner: Box::new(pack),
+    };
+    db.apply_for_test(index, &request)
+}
+
+/// Anna deleted the pack for good, and nobody can bring it back. Her other computer still has it and sends it once more. The row of the
+/// old version may stand there for a while longer.
+#[test]
+fn a_pack_that_was_given_up_can_be_sent_again() {
+    let mut db = with_one_object();
+    hide(&db.conn, BUCKET, KEY, 20).unwrap();
+    give_up(&db.conn, BUCKET, KEY).unwrap();
+    let said = sent_again(&mut db, 7);
+    assert!(
+        matches!(said, RaftResponse::Written { version: 7, .. }),
+        "{said:?}"
+    );
+    assert_eq!((there(&db).version, there(&db).deleted_at), (7, None));
+    assert_eq!(counted(&db), (100, 100));
+}
+
+/// While Anna can still bring it back, a second version would stand beside the one that the registry counts, and its purge would
+/// later take the new one.
+#[test]
+fn a_hidden_pack_is_not_written_a_second_time() {
+    let mut db = with_one_object();
+    hide(&db.conn, BUCKET, KEY, 20).unwrap();
+    assert_eq!(sent_again(&mut db, 7), RaftResponse::PreconditionFailed);
+    assert_eq!((there(&db).version, there(&db).deleted_at), (1, Some(20)));
 }

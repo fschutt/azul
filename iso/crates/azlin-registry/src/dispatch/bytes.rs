@@ -111,6 +111,7 @@ macro_rules! messages_in_bytes {
     };
 }
 
+mod map;
 mod own;
 mod session;
 
@@ -152,6 +153,7 @@ variants_in_bytes! { Command {
     12 => KeyRevocation(cmd),
     13 => GroupKey(cmd),
     14 => Tick(cmd),
+    15 => Map(cmd),
 } }
 
 variants_in_bytes! { Answer {
@@ -169,6 +171,7 @@ variants_in_bytes! { Answer {
     12 => KeyRevocation(outcome),
     13 => GroupKey(outcome),
     14 => Tick(done),
+    15 => Map(reply),
 } }
 
 fields_in_bytes! { Refresh { cmd, signs_with } }
@@ -287,9 +290,7 @@ empty_so_far!(enroll::EnrollCmd, enroll::EnrollReply);
 
 empty_so_far!(guests::GuestsCmd, guests::GuestsReply);
 
-empty_so_far!(links::LinksCmd, links::LinksReply);
 
-empty_so_far!(requests::RequestsCmd, requests::RequestsReply);
 
 empty_so_far!(spaces::SpacesCmd, spaces::SpacesReply);
 

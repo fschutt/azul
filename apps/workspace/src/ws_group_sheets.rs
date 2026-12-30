@@ -48,6 +48,7 @@ pub(crate) fn name(sheet: &GroupSheet) -> &'static str {
         GroupSheet::Owner { .. } => "access-owner",
         GroupSheet::Lost { .. } => "access-lost",
         GroupSheet::Places { .. } => "access-places",
+        GroupSheet::HandOver => "hand-over",
         GroupSheet::Log => "access-log",
     }
 }
@@ -72,6 +73,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &GroupSheet) -> (&'static str,
         GroupSheet::Owner { place, item } => ("azworkspace-access-sheet-owner", crate::ws_access_ui::owner(ws, app, place, item)),
         GroupSheet::Lost { person, device } => ("azworkspace-access-sheet-lost", crate::ws_access_ui::lost(ws, app, person, device)),
         GroupSheet::Places { group } => ("azworkspace-access-sheet-places", crate::ws_access_ui::places_of_group(ws, app, group)),
+        GroupSheet::HandOver => ("azworkspace-groups-sheet-hand-over", hand_over(ws, app)),
         GroupSheet::Log => ("azworkspace-access-sheet-log", crate::ws_access_ui::log(ws, app)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
@@ -101,6 +103,31 @@ fn foot(app: &RefAny, back: Option<&str>, label: &str, id: &str, go: Act) -> Dom
 /// The name of a group, or what stands for one that is gone.
 fn name_of(ws: &Ws, id: &str) -> String {
     ws.workspace.groups.get(id).map_or_else(|| id.to_string(), group_name)
+}
+
+// ---- the right owner ----
+
+/// To whom a workspace belongs that was shared under the wrong name.
+fn hand_over(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let me = ws.actor();
+    let mut rows: Vec<Dom> = said(ws).into_iter().collect();
+    rows.push(plain(&t_args("azworkspace-hand-over-what", &[("name", Arg::from(person_name(ws, &me)))])));
+    let pick = |(at, person): (usize, &azworkspace_core::admin_model::Person)| {
+        let picked = ws.groups_ui.pick.as_deref() == Some(person.id.as_str());
+        chip(app, &person_name(ws, &person.id), &format!("workspace-hand-over-pick-{at}"), act(PeopleAct::PickPerson(person.id.clone())), picked)
+    };
+    let others: Vec<Dom> = ws.workspace.people.iter().filter(|person| person.id != me).enumerate().map(pick).collect();
+    if !others.is_empty() {
+        rows.push(pieces::flex_row("gap: 6px; flex-wrap: wrap;", others).with_id("workspace-hand-over-people"));
+    }
+    rows.push(controls(vec![button(app, "azworkspace-person-add-title", "workspace-hand-over-new", Act::Team(crate::ws_team::TeamAct::AddPerson))]));
+    let go = act(PeopleAct::HandOver);
+    let last = match &ws.groups_ui.pick {
+        Some(_) => primary(app, "azworkspace-hand-over-go", "workspace-hand-over-go", go),
+        None => ws_look::idle_button(app, "azworkspace-hand-over-go", "workspace-hand-over-go", go, "azworkspace-groups-pick-person"),
+    };
+    rows.push(controls(vec![button(app, "azworkspace-groups-cancel", "workspace-sheet-cancel", Act::CloseSheet), last]));
+    rows
 }
 
 // ---- one group, one person ----

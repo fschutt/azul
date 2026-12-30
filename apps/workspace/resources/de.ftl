@@ -1996,6 +1996,26 @@ azworkspace-people-your-address = Eigene Adresse hinzufügen
 azworkspace-people-is-me = Als eigenen Eintrag festlegen
 azworkspace-people-not-me = Konto von diesem Eintrag lösen
 azworkspace-people-not-me-shared = In einem freigegebenen Arbeitsbereich behält jede Person ihr Konto.
+azworkspace-groups-sheet-hand-over = Wem gehört dieser Arbeitsbereich?
+azworkspace-hand-over-what = Dieser Arbeitsbereich wurde als { $name } freigegeben. Wählen Sie den richtigen Inhaber. { $name } kann 48 Stunden später entfernt werden.
+azworkspace-hand-over-go = Zum Inhaber machen
+azworkspace-owner-ask = In 48 Stunden entfernen
+azworkspace-owner-waits = Ein Inhaber kann erst 48 Stunden nach der Ankündigung durch einen anderen Inhaber entfernt oder geändert werden.
+azworkspace-owner-no-wait = Diese Person ist kein Inhaber des freigegebenen Arbeitsbereichs. Es gibt keine Wartezeit.
+azworkspace-owner-goes-in = { $hours ->
+    [one] { $name } kann in einer Stunde entfernt werden.
+   *[other] { $name } kann in { $hours } Stunden entfernt werden.
+}
+azworkspace-owner-goes = { $name } kann jetzt entfernt werden.
+azworkspace-owner-you-go-in = { $hours ->
+    [one] Ein anderer Inhaber kann Sie in einer Stunde entfernen.
+   *[other] Ein anderer Inhaber kann Sie in { $hours } Stunden entfernen.
+}
+azworkspace-owner-you-go = Ein anderer Inhaber kann Sie jetzt entfernen.
+azworkspace-owner-stay = Nicht entfernen
+azworkspace-owner-i-stay = Ich bleibe
+azworkspace-owner-asked-you = { $by } möchte Sie als Inhaber entfernen. Das ist in { $hours } Stunden möglich. Wenn Sie nicht einverstanden sind, klicken Sie auf der Seite "Personen" auf "Ich bleibe".
+azworkspace-owner-asked = { $by } möchte den Inhaber { $name } entfernen. Das ist in { $hours } Stunden möglich.
 azworkspace-people-gone = Diese Person steht nicht mehr in der Liste.
 azworkspace-people-no-groups = Keine Gruppe
 azworkspace-people-role = Rolle
@@ -5172,6 +5192,8 @@ azworkspace-ask-team = Dieser Computer verlässt die gemeinsame Liste, die er ni
 azworkspace-ask-team-go = Neu freigeben
 azworkspace-ask-is-me-title = Ihr Eintrag?
 azworkspace-ask-is-me = Ihr Konto wird zu { $name }, Inhaber dieses Arbeitsbereichs.
+azworkspace-ask-owner-title = Inhaber entfernen?
+azworkspace-ask-owner = { $name } wird jetzt informiert und kann 48 Stunden lang widersprechen. Danach können Sie { $name } entfernen.
 azworkspace-ask-not-me-title = Nicht Ihr Eintrag?
 azworkspace-ask-not-me = { $name } wird Mitglied, ohne Konto. Die Schlüssel auf Servern, die bei { $name } vermerkt sind, werden entfernt. Der Arbeitsbereich gehört weiter Ihnen.
 azworkspace-server-confirm = Server bestätigen
@@ -5491,6 +5513,8 @@ azworkspace-access-log-started = Begonnen
 azworkspace-access-log-ran-out = Von selbst beendet
 azworkspace-access-log-assigned = Zugeordnet
 azworkspace-access-log-owner = Ist jetzt Inhaber
+azworkspace-access-log-asked-to-go = Kann nach 48 Stunden entfernt werden
+azworkspace-access-log-stays = Bleibt Inhaber
 azworkspace-access-log-not-owner = Gehört nicht mehr zum Konto des Arbeitsbereichs
 azworkspace-access-log-handed-over = Neues Passwort für die Nachfolge
 azworkspace-access-log-released = Adresse freigegeben
@@ -5500,6 +5524,10 @@ azworkspace-access-log-by = Von { $name }
 azworkspace-access-log-whole = { $count ->
     [one] 1 Eintrag, unverändert
    *[other] { $count } Einträge, unverändert
+}
+azworkspace-access-log-missing = { $count ->
+    [one] Ein Eintrag wurde von diesem Computer signiert und fehlt in seiner Datei
+   *[other] { $count } Einträge wurden von diesem Computer signiert und fehlen in seiner Datei
 }
 azworkspace-access-log-broken = Zeile { $line } wurde geändert oder fehlt
 azworkspace-access-rule-nowhere = Noch nicht aktiv

@@ -48,10 +48,10 @@ pub(crate) fn counted(value: &Value) -> Result<NonZeroU64, NotRead> {
 }
 
 /// The hash of something that is there. Zeros mean "none", and nobody signs that.
-pub(crate) fn hash(value: &Value) -> Result<Hash48, NotRead> {
-    let hash = Hash48::from_bytes(exactly(value)?);
+pub(crate) fn something(hash: &Hash48) -> Result<(), NoDocument> {
     if hash.is_zero() {
-        return Err(NotRead::NotAllowed);
+        Err(NoDocument::NotAllowed)
+    } else {
+        Ok(())
     }
-    Ok(hash)
 }

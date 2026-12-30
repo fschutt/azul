@@ -10,18 +10,18 @@ use common::*;
 #[test]
 fn a_state_without_entries_has_the_known_hash() {
     let state = SpaceState::new(space(1), AccountId::from_bytes([1; 16]));
-    // Its fields, written by hand in the order of the layout: the space, the account, "no core", nine
+    // Its fields, written by hand in the order of the layout: the space, the account, "no core", eleven
     // empty collections, no rekey due, not archived, no head, the restore epoch 0 and no entries.
     let (id, zero, none) = ([1u8; 16], 0u64.to_le_bytes(), [0u8]);
-    let fields: [&[u8]; 17] = [
-        &id, &id, &none, &zero, &zero, &zero, &zero, &zero, &zero, &zero, &zero, &zero, &none,
-        &none, &none, &zero, &zero,
+    let fields: [&[u8]; 19] = [
+        &id, &id, &none, &zero, &zero, &zero, &zero, &zero, &zero, &zero, &zero, &zero, &zero,
+        &zero, &none, &none, &none, &zero, &zero,
     ];
     assert_eq!(state.state_hash(), hash48(STATE_HASH_DOMAIN, &fields));
     // Made with Python's hashlib over the same layout.
     assert_eq!(
         state.state_hash().to_string(),
-        "dc3f5149a2f3f755e40a6b9d932fc82c449fc1abcc1e21dbc3c6f33ef3657c0f135fb4475b26aea46b3d39aff04dbe62"
+        "e0ae2fab8da329378afd0d91a3625cf854fa261cad771ae732ef9a1e77403026e68d809f2f4ffe80bbd93a698cc1df95"
     );
 }
 

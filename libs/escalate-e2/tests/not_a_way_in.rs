@@ -78,8 +78,9 @@ fn stays_out(account: &mut Account, people: &People, emil: &Someone) -> Result<(
         let draft = Draft::new(&people.anna.device, set.order).with(key);
         if let Ok(sent) = account.send("a set with a removed admin beside it", draft)? {
             account.waits_until(&sent, OpName::RecoverySet, order::DEVICE_ALONE)?;
-            let carl = &people.other(0)?.device;
-            account.takes("Carl says stop", Draft::new(carl, sent.stop()))?;
+            let (carl, dora) = (people.other(0)?, people.other(1)?);
+            let stop = Draft::new(&carl.device, sent.stop()).with(&dora.device);
+            account.takes("Carl and Dora say stop", stop)?;
         }
     }
     account.a_sleeper_reads_the_same()
@@ -493,6 +494,75 @@ fn a_list_of_passkeys_that_gets_shorter_step_by_step_opens_no_door() -> Result<(
     let his = Device::draw(anna.id, account.dice())?;
     let sent = account.takes("a device", Draft::new(&anna.device, add(&his)))?;
     account.waits_until(&sent, OpName::DeviceAdd, order::WITHOUT_PASSKEY)
+}
+
+/// Anna has no passkey at all, so nobody can ask for one, and her laptop lets a device in by itself. The program
+/// lets its own device in, and that one brings its own passkey along. If this list counted at once, every order
+/// that asks for a finger would have one a second later. So the list waits a day, and the phone can end it.
+#[test]
+fn a_passkey_that_a_new_device_brings_is_nobodys_finger_yet() -> Result<(), Fault> {
+    for (number, end) in [(2041, End::ThePhoneSaysStop), (2042, End::NobodyLooks)] {
+        let (mut account, people) = team(AnnaIs::OneOfTwoOwners, Has::LaptopAndPhone, number)?;
+        let anna = &people.anna;
+        let friend = people.friend()?;
+        let none = list_of(anna.id, &[])?;
+        let draft = Draft::new(&anna.device, none).seen_by(&anna.passkey);
+        account.takes("Anna wants no passkey any more", draft)?;
+        account.passes(Span::days(2))?;
+
+        let his = Device::draw(anna.id, account.dice())?;
+        let made = Passkey::draw(account.dice())?;
+        account.takes("his device", Draft::new(&anna.device, add(&his)))?;
+        check("it is in at once", account.works(&his)?)?;
+        let list = list_of(anna.id, &[&made])?;
+        // His own passkey says yes to its own list, and that is nobody's word.
+        let draft = Draft::new(&his, list.clone()).seen_by(&made);
+        let why = account.refuses("a list that confirms itself", draft)?;
+        let not_listed = Refusal::Passkey(PasskeyRefusal::NotListed);
+        check("the passkey is in no list yet", why == not_listed)?;
+        let listed = account.takes("the list", Draft::new(&his, list))?;
+        account.waits_until(&listed, OpName::PasskeysSet, order::WITHOUT_PASSKEY)?;
+
+        account.passes(Span::secs(1))?;
+        let role = Op::MemberRole {
+            member: friend.id,
+            role: Role::Owner,
+            admin_scope: None,
+        };
+        let draft = Draft::new(&his, role.clone()).seen_by(&made);
+        let why = account.refuses("a role, one second later", draft)?;
+        check("the passkey still says nothing", why == not_listed)?;
+        let given = account.takes("a role without a finger", Draft::new(&his, role))?;
+        account.waits_until(&given, OpName::MemberRole, order::WITHOUT_PASSKEY)?;
+        check("the friend is no owner", !account.is_owner(&friend.id))?;
+
+        let phone = people.phone()?;
+        match end {
+            End::ThePhoneSaysStop => {
+                for sent in [&listed, &given] {
+                    account.takes("the phone says stop", Draft::new(phone, sent.stop()))?;
+                }
+                account.takes("his device goes", Draft::new(phone, remove_one(his.id)))?;
+                account.passes(Span::days(2))?;
+                check("the friend never was one", !account.is_owner(&friend.id))?;
+                check("his device is out", account.is_out(&his))?;
+            }
+            End::NobodyLooks => {
+                account.passes(order::WITHOUT_PASSKEY)?;
+                check("a day later both count", account.is_owner(&friend.id))?;
+                check("the list too", !account.waits(&listed))?;
+            }
+        }
+        account.a_sleeper_reads_the_same()?;
+    }
+    Ok(())
+}
+
+/// How the day after such an order ends.
+#[derive(Clone, Copy)]
+enum End {
+    ThePhoneSaysStop,
+    NobodyLooks,
 }
 
 /// Anna herself takes a passkey out, with her finger. She waits for nothing.

@@ -10,7 +10,7 @@ use azlin_escalate_e2::people::{party, Device};
 use azlin_escalate_e2::world::{new_set, team, AnnaIs, Has};
 use azlin_escalate_e2::{check, Fault};
 use azlin_regbase::Place;
-use azlin_seams::{AccountKind, Span, Stamp};
+use azlin_seams::{Span, Stamp};
 use azlin_teamlog::{
     entry_bytes, entry_hash, replay, DecodedEntry, EntryCodec, Op, OpName, RawEntry, Refusal,
     TeamState, TrustedKeys,
@@ -22,12 +22,13 @@ type Log = Vec<(RawEntry, Stamp)>;
 fn read(account: &Account, log: &Log) -> Result<TeamState, (usize, Refusal)> {
     let (entries, stamps): (Vec<RawEntry>, Vec<Stamp>) = log.iter().cloned().unzip();
     replay(
-        TeamState::empty(account.number(), AccountKind::Team),
+        TeamState::empty(account.number()),
         &entries,
         &verifier(),
         &TrustedKeys::none().with_passkeys_of(party()),
         &EntryCodec,
         &stamps,
+        account.now(),
     )
 }
 

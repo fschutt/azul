@@ -16,9 +16,9 @@
 //!
 //! Whatever is refused on the way leaves every byte of the note as it was.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use azlin_chain::{LogEnd, Signed, SpaceHead, VerifiedRestore};
+use azlin_chain::{LogEnd, NotFresh, Signed, SpaceHead, VerifiedRestore};
 use azlin_known::Read;
 use azlin_seams::{AccountId, Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
@@ -87,7 +87,7 @@ fn boxed<T>(make: impl FnOnce() -> T) -> Box<T> {
 struct Said {
     shown: Shown,
     /// For a space without a head: what the metadata group has signed about it.
-    signed: Option<Box<Signed<SpaceHead>>>,
+    signed: Option<Arc<Signed<SpaceHead>>>,
 }
 
 /// What one node says about the head of a space.
@@ -177,6 +177,25 @@ impl Client {
     ) -> Result<(), NotDone> {
         self.joined(space, Memory::noted(restore, space, newest))
             .await
+    }
+
+    /// The newest head of a space that this device has accepted, or that another device has told it ([`Client::join_noted`]). It goes into
+    /// the note for a new device. `None`: this device never joined the space, or has seen no head there.
+    ///
+    /// # Errors
+    ///
+    /// The note of this device cannot be read, or the client was stopped.
+    pub async fn newest_seen(&self, space: SpaceId) -> Result<Option<Served>, NotDone> {
+        self.until_stopped(Box::pin(async {
+            // Not in the middle of a look, which writes the note anew.
+            let _turn = self.heads.take(space).await;
+            match self.memory(space).await? {
+                Read::Known(memory) => Ok(memory.newest_known()),
+                Read::NotThere => Ok(None),
+                Read::NotKnown(why) => Err(NotDone::Disk(Trouble::NotReadable(why))),
+            }
+        }))
+        .await
     }
 
     async fn joined(&self, space: SpaceId, fresh: Memory) -> Result<(), NotDone> {
@@ -479,26 +498,33 @@ impl Client {
         restores: RestoreEpoch,
         said: &Said,
     ) -> Result<Result<EntryNumber, NoWord>, NotDone> {
-        let Some(signed) = said.signed.clone() else {
+        let Some(signed) = &said.signed else {
             return Ok(Err(NoWord::NotSigned));
         };
-        // How old the signature is says a signed time, and never the clock of this computer.
-        let now = match self.known_time() {
-            Some(now) => Some(now),
-            None => Box::pin(self.asked_time()).await?.ok(),
+        let weigh = |now| {
+            let (key, signed) = (self.group_key(), Arc::clone(signed));
+            self.tasks.blocking(move || {
+                let key = key();
+                let by = never::Measure {
+                    account,
+                    space,
+                    key: key.as_ref().map_err(|why| *why),
+                    now,
+                };
+                never::counts(restores, Some(&signed), &by)
+            })
         };
-        let key = self.group_key();
-        let checking = self.tasks.blocking(move || {
-            let key = key();
-            let by = never::Measure {
-                account,
-                space,
-                key: key.as_ref().map_err(|why| *why),
-                now,
-            };
-            never::counts(restores, Some(&signed), &by)
-        });
-        checking.await.map_err(|_| NotDone::Stopped)
+        // How old the signature is says a signed time, and never the clock of this computer.
+        if let Some(now) = self.known_time() {
+            let word = weigh(Some(now)).await.map_err(|_| NotDone::Stopped)?;
+            // The clock of this computer may have stood still since it was told the time. Only a new answer says whether it is that, or
+            // a clock of the servers that is wrong.
+            if !matches!(word, Err(NoWord::NotFresh(NotFresh::Ahead { .. }))) {
+                return Ok(word);
+            }
+        }
+        let now = Box::pin(self.asked_time()).await?.ok();
+        weigh(now).await.map_err(|_| NotDone::Stopped)
     }
 
     /// The notices of the restores before the newest one. The numbers go through all restores of the
@@ -544,7 +570,7 @@ impl Client {
             self.nodes.leads(Some(from));
         }
         let signed = match said.to_check().signed {
-            Setting::Is(signed) => Some(Box::new(signed)),
+            Setting::Is(signed) => Some(Arc::new(signed)),
             Setting::Unset => None,
         };
         let shown = shown(head, body).map_err(NotDone::NoAnswer)?;

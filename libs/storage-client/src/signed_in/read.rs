@@ -14,6 +14,7 @@ use azlin_wire::verbs::{KeysOf, Reading, Rest};
 
 use crate::{
     client::Client,
+    clock::NoTime,
     disk::{Name, Trouble},
     enroll::{person_key, DeviceNote, NoPersonKey, OwnDevice},
     fault::NotDone,
@@ -42,6 +43,9 @@ pub enum NotRead {
     /// This device does not have the key of its person.
     #[error(transparent)]
     Person(#[from] NoPersonKey),
+    /// The storage says no signed time, so nobody can say whether an order that waits counts by now.
+    #[error(transparent)]
+    Time(#[from] NoTime),
 }
 
 impl NotRead {
@@ -183,7 +187,9 @@ async fn team_once(
         // Behind the last number of all there is none. Whatever a server sends then stands at no place.
         let from = log.next().unwrap_or(ChainSeq::MIN);
         let part = client.team_log(log.account(), from, reading).await?;
-        log.take(&part.rows).map_err(bad)?;
+        // Asked after the answer: an entry that came in meanwhile does not lie ahead then.
+        let now = client.time().await??;
+        log.take(&part.rows, now).map_err(bad)?;
         match part.rest {
             // Such a part has at least one entry, else the client would not have taken it.
             Rest::More => {}
@@ -292,5 +298,5 @@ pub async fn read_keys(
     let list = who.list().state();
     let of = KeysOf::Space { space: list.id() };
     let wraps = client.wrapped_keys(of, Epoch::FIRST).await?;
-    Ok(SpaceKeys::open(list, who.team(), person, &wraps, who.now()))
+    Ok(SpaceKeys::open(list, person, &wraps, who.now()))
 }

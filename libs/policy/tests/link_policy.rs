@@ -13,10 +13,10 @@ use std::fs;
 use std::str::FromStr;
 
 use azlin_policy::{
-    AccountKind, AudienceClass, AudienceSet, Field, LinkPolicy, Policy, RequestPolicy,
+    AccountKind, AudienceClass, AudienceSet, Field, LinkMakers, LinkPolicy, Policy, RequestPolicy,
     LINK_OPTION_NAMES,
 };
-use common::{backticked, plan_text, root, table_rows, KINDS};
+use common::{backticked, root, table_rows, tables_text, KINDS};
 
 /// The cell of the row `name` of the table of 5.10.
 fn policy_cell(plan: &str, name: &str) -> Result<String, String> {
@@ -34,10 +34,18 @@ fn policy_cell(plan: &str, name: &str) -> Result<String, String> {
     Err(format!("the table of 5.10 has no row {name}"))
 }
 
-/// The items the `link_policy` cell names, one text for each: the cell with its ` and ` read as a
-/// comma, split at the commas, and the filler words `whether` and `are allowed` taken off.
+/// The items the `link_policy` cell names, one text for each: the cell up to its `;` with its ` and `
+/// read as a comma, split at the commas, and the filler words `whether` and `are allowed` taken off. After
+/// the `;` there are items with start values for the four kinds, for example
+/// "`makers`: readers / readers / editors / editors": the name is the text before the colon.
 fn link_items(cell: &str) -> Vec<String> {
-    let text = cell
+    let mut parts = cell.split(';');
+    let first = parts.next().unwrap_or(cell);
+    let with_values = parts.map(|part| match part.split_once(':') {
+        Some((name, _)) => name.trim().to_string(),
+        None => part.trim().to_string(),
+    });
+    let text = first
         .trim()
         .trim_end_matches("(5.12)")
         .trim()
@@ -49,6 +57,7 @@ fn link_items(cell: &str) -> Vec<String> {
             let item = item.strip_suffix(" are allowed").unwrap_or(item);
             item.trim().to_string()
         })
+        .chain(with_values)
         .collect()
 }
 
@@ -62,7 +71,7 @@ fn request_items(cell: &str) -> Vec<String> {
 }
 
 /// The item of the plan's cell and the field(s) of the struct that carry it.
-const LINK_ITEMS: [(&str, &[&str]); 11] = [
+const LINK_ITEMS: [(&str, &[&str]); 12] = [
     ("the audiences allowed", &["audiences"]),
     ("the maximum expiry", &["max_expiry"]),
     ("a password required for `anyone`", &["password_for_anyone"]),
@@ -74,6 +83,7 @@ const LINK_ITEMS: [(&str, &[&str]); 11] = [
     ("comments", &["comments"]),
     ("open logs", &["open_logs"]),
     ("slugs", &["slugs"]),
+    ("`makers`", &["makers"]),
 ];
 
 const REQUEST_ITEMS: [(&str, &[&str]); 3] = [
@@ -182,9 +192,7 @@ fn check_policy_rows(plan: &str) -> Result<(), Vec<String>> {
 
 #[test]
 fn link_policy_covers_every_item_of_the_5_10_row() {
-    let Some(plan) = plan_text() else {
-        return;
-    };
+    let plan = tables_text();
     if let Err(problems) = check_policy_rows(&plan) {
         panic!(
             "the policy and the rows of 5.10 differ:\n{}",
@@ -193,7 +201,7 @@ fn link_policy_covers_every_item_of_the_5_10_row() {
     }
     // The items, as the plan words them (so that the test above reads what it says it reads).
     let cell = policy_cell(&plan, "link_policy").expect("the row");
-    assert_eq!(link_items(&cell).len(), 11, "{cell}");
+    assert_eq!(link_items(&cell).len(), 12, "{cell}");
     let cell = policy_cell(&plan, "request_policy").expect("the row");
     assert_eq!(
         request_items(&cell),
@@ -213,9 +221,7 @@ fn edited(plan: &str, old: &str, new: &str) -> String {
 
 #[test]
 fn link_policy_test_fails_when_the_row_is_edited() {
-    let Some(plan) = plan_text() else {
-        return;
-    };
+    let plan = tables_text();
     assert_eq!(check_policy_rows(&plan), Ok(()));
     let edits = [
         // An item dropped from the link row.
@@ -226,6 +232,12 @@ fn link_policy_test_fails_when_the_row_is_edited() {
             "open logs and slugs are allowed",
             "open logs, tags and slugs are allowed",
             "tags",
+        ),
+        // The item with start values dropped.
+        (
+            "; `makers`: readers / readers / editors / editors |",
+            " |",
+            "makers",
         ),
         // The request row loses and gains an item.
         (
@@ -286,9 +298,7 @@ fn option_names(plan: &str) -> Result<Vec<String>, String> {
 
 #[test]
 fn link_options_table_of_5_12_parses() {
-    let Some(plan) = plan_text() else {
-        return;
-    };
+    let plan = tables_text();
     let names = option_names(&plan).expect("the table of 5.12 parses");
     let listed: Vec<String> = LINK_OPTION_NAMES.iter().map(|n| n.to_string()).collect();
     assert_eq!(
@@ -309,9 +319,7 @@ fn link_options_table_of_5_12_parses() {
 
 #[test]
 fn link_options_test_fails_when_the_document_adds_or_drops_an_option() {
-    let Some(plan) = plan_text() else {
-        return;
-    };
+    let plan = tables_text();
     let listed: Vec<String> = LINK_OPTION_NAMES.iter().map(|n| n.to_string()).collect();
     assert_eq!(option_names(&plan), Ok(listed.clone()));
     // An option dropped (a row of the table, and one name of a row that names two).
@@ -416,14 +424,25 @@ fn a_workspace_can_switch_public_links_off() {
 }
 
 #[test]
-fn the_default_link_and_request_policies_bound_nothing() {
-    // 5.10 gives no value of `link_policy` or `request_policy` for any kind (drift register).
-    for kind in KINDS {
+fn the_default_link_and_request_policies_bound_only_who_makes_a_link() {
+    // 5.10: "`makers`: readers / readers / editors / editors", and no other start value.
+    let makers = [
+        LinkMakers::Readers,
+        LinkMakers::Readers,
+        LinkMakers::Editors,
+        LinkMakers::Editors,
+    ];
+    for (kind, makers) in KINDS.into_iter().zip(makers) {
         let policy = Policy::defaults(kind);
-        assert_eq!(policy.link_policy, LinkPolicy::allow_all(), "{kind}");
+        let want = LinkPolicy {
+            makers,
+            ..LinkPolicy::allow_all()
+        };
+        assert_eq!(policy.link_policy, want, "{kind}");
         assert_eq!(policy.request_policy, RequestPolicy::unbounded(), "{kind}");
     }
     let link = LinkPolicy::allow_all();
+    assert_eq!(link.makers, LinkMakers::Readers);
     assert_eq!(link.audiences, AudienceSet::ALL);
     assert_eq!(link.max_expiry, None);
     assert!(
