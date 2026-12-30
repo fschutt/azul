@@ -99,6 +99,7 @@ pub(crate) fn serve(hub: &Arc<Hub>, stream: TcpStream, from: IpAddr, limits: &Li
         },
         Err(NoAsker::NotYet) => return,
         Err(NoAsker::Full(full)) => return hub.say_of_caller(from, full.to_string()),
+        Err(NoAsker::OtherAddress(id)) => return hub.say_of_caller(from, format!("it has the key of the server {id}, and the list names other addresses for that one")),
         Err(NoAsker::Fault(fault)) => fault,
     };
     match fault {
@@ -113,6 +114,8 @@ enum NoAsker {
     /// This server has just started and has not asked the others for a newer list yet.
     NotYet,
     Full(azlin_mesh::door::Full),
+    /// It proved that it is this server, and the list has other addresses for that one.
+    OtherAddress(String),
     Fault(Fault),
 }
 
@@ -120,7 +123,11 @@ fn open(hub: &Arc<Hub>, joined: &Joined, stream: TcpStream, from: IpAddr, limits
     let place = joined.door().ok_or(NoAsker::NotYet)?.enter(Caller::At(from)).map_err(NoAsker::Full)?;
     let link = azlin_mesh::link::answer(joined.net.me(), place, stream, Vec::new()).map_err(NoAsker::Fault)?;
     // It is on the list, or there was no link.
-    let id = hub.roster().server(link.peer()).ok_or(NoAsker::Fault(Fault::NotMember))?;
+    let roster = hub.roster();
+    let id = roster.server(link.peer()).ok_or(NoAsker::Fault(Fault::NotMember))?;
+    if !roster.comes_from(link.peer(), from) {
+        return Err(NoAsker::OtherAddress(id));
+    }
     Ok(Asker { link, id, each: Duration::from_secs(limits.write_seconds) })
 }
 

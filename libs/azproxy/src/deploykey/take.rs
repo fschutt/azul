@@ -498,6 +498,8 @@ pub fn settle(site: &Store, limits: &Limits, now: u64) -> Vec<String> {
 /// The files were not brought in line: the loop of the site tries it again.
 pub fn settle_now(site: &Store, limits: &Limits, now: u64) -> Result<Vec<String>, Failure> {
     if !list::dir(site).is_dir() {
+        // A site without deploy keys has files from the other servers of its network.
+        clean_incoming(site);
         return Ok(Vec::new());
     }
     settle_all(site, limits, now)
@@ -576,12 +578,12 @@ fn settle_all(site: &Store, limits: &Limits, now: u64) -> Result<Vec<String>, Fa
     Ok(lines)
 }
 
-/// Takes away the packages of uploads that a stop of the program cut off.
+/// Takes away the packages of uploads, and the files from other servers, that did not come whole and that nobody has gone on with for a day.
 fn clean_incoming(site: &Store) {
     for entry in fs::read_dir(site.incoming_dir()).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let old = entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age.as_secs() >= DAY);
-        if old && (name.starts_with("upload-") || name.starts_with("shared-")) {
+        if old && (name.starts_with("upload-") || name.starts_with(crate::peers::takes::SHARED)) {
             let _ = fs::remove_file(entry.path());
         }
     }
