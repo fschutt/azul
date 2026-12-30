@@ -18,8 +18,8 @@ use azlin_registry::check::{may, About, Asker, Known, May, Whether};
 use azlin_registry::dispatch::team_log::{team_now, NoTeam};
 use azlin_registry::dispatch::Checks;
 use azlin_registry::entries::team_place;
+use azlin_registry::restore::newest_of_storage;
 use azlin_registry::{RegistryRead, StoreError};
-use azlin_seams::RestoreEpoch;
 use azlin_wire::refuse::WhatRevoked;
 use serde::{Deserialize, Serialize};
 
@@ -98,8 +98,8 @@ pub async fn assert_member(leader: &impl Leads, asked: &AskedPaper) -> Result<Pa
         Ok(key) => key,
         Err(why) => return Ok(not_now("no credential key", &why)),
     };
-    let (now, restores) = (leader.now(), leader.restores());
-    let found = leader.look_with(move |view, checks| facts(view, checks, &known, now, restores));
+    let now = leader.now();
+    let found = leader.look_with(move |view, checks| facts(view, checks, &known, now));
     let facts = match found.await? {
         Facts::Member(facts) => *facts,
         Facts::MayNot(why) => {
@@ -128,7 +128,6 @@ fn facts(
     checks: &Checks<'_>,
     known: &Known,
     now: LeaderTime,
-    restores: RestoreEpoch,
 ) -> Result<Facts, StoreError> {
     let who = known.who;
     // An app has no device, and neither has a link. The paper names one, and so nobody can use the paper of an app.
@@ -157,7 +156,7 @@ fn facts(
     // `may` has just read these three, in this very state
     let gone = StoreError::Corrupt("a member who may ask and is not there");
     let member = team.member(&who.member).ok_or(gone)?;
-    let place = team_place(view, &who.account, restores)?.ok_or(gone)?;
+    let place = team_place(view, &who.account, newest_of_storage(view)?)?.ok_or(gone)?;
     let row = view.device(&device)?.ok_or(gone)?;
     // a key of a kind that is no longer in use signs nothing, so the paper would be good for nobody
     let Ok(signer) = row.keys.signer() else {
