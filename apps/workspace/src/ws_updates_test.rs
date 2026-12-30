@@ -160,3 +160,22 @@ fn automatic_updates_that_are_off_are_said_and_the_apps_are_checked_all_the_same
     }
     assert!(!says(&m) && !apps::has_one_to_check(&m), "nobody updates these any more");
 }
+
+#[test]
+fn a_revert_to_a_version_with_a_hole_says_so_and_does_not_promise_a_skip() {
+    use azul_appkit::update::seen::Hole;
+    let _words = crate::l10n::in_english();
+    for (hole, says, is_skipped) in [
+        (Hole::Known, "has a known security hole", false),
+        (Hole::NoneKnown, "is skipped from now on", true),
+        (Hole::NotKnown, "is skipped from now on", true),
+    ] {
+        let mut m = manager();
+        m.apps = sample_installed(1_800_000_000);
+        let key = m.apps[0].entry.key;
+        let registration = m.apps[0].registration.clone();
+        apps::reverted(&mut m, key, Ok(("9.9.9".into(), registration)), hole);
+        assert!(m.notice.contains(says), "{hole:?}: {}", m.notice);
+        assert_eq!(matches!(m.apps[0].status, Status::Skipped(_)), is_skipped, "{hole:?}");
+    }
+}

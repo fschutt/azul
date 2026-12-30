@@ -767,9 +767,9 @@ pub(crate) extern "C" fn on_progress(
             apps::updated(m, &key, result);
             m.ws.updates_ready = apps::updatable_count(m);
         }
-        Progress::Reverted { key, result } => {
+        Progress::Reverted { key, result, hole } => {
             m.apps_failed |= result.is_err();
-            apps::reverted(m, &key, result);
+            apps::reverted(m, &key, result, hole);
             m.ws.updates_ready = apps::updatable_count(m);
         }
         Progress::DidNotOpen { apps } => {

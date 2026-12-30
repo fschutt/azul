@@ -167,6 +167,7 @@ azworkspace-copied-command = Kopiert: { $command }
 azworkspace-updated = { $app } ist jetzt { $version }.
 azworkspace-update-failed = { $app } wurde nicht aktualisiert: { $reason }
 azworkspace-reverted = { $app } ist zurück auf { $version }. Version { $skipped } wird ab jetzt übersprungen; eine neuere wird wieder angeboten.
+azworkspace-reverted-has-hole = { $app } ist zurück auf { $version }. Diese Version hat eine bekannte Sicherheitslücke.
 azworkspace-uninstalled = { $app } wurde deinstalliert
 azworkspace-all-up-to-date = Alle Apps sind aktuell.
 azworkspace-updates-found = { $count ->
