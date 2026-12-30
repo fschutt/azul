@@ -3,7 +3,7 @@
 //! There are no signed lists here. Who somebody is says [`People`], so a test about a lock does not need a team first. The tests in `rights_test`
 //! go through the real lists.
 
-use azlin_chain::{Head, Home, Position};
+use azlin_chain::{ChainId, Head, Home, Position};
 use azlin_content::pack::{pack_id, pack_name};
 use azlin_regbase::{
     AccountKind, Again, DeviceId, LeaderTime, LogName, MemberId, Named, ObjectName,
@@ -213,6 +213,7 @@ impl Bed {
             key_epoch: Epoch::FIRST,
             history: HistoryMode::Full,
             chain_head: Head {
+                chain: ChainId::space(SPACE),
                 seq: ChainSeq::MIN,
                 hash: Hash48::from_bytes([9; 48]),
             },
@@ -663,8 +664,8 @@ impl Bed {
         } = applied.expect("a registry that answers");
         assert_eq!(again(&reply), reply, "another answer");
         if let SyncReply::No(why) = reply {
-            assert!(changes.is_empty(), "{why}, and it wrote something");
-            assert!(events.is_empty(), "{why}, and somebody hears of it");
+            assert!(changes.is_empty(), "{why:?}, and it wrote something");
+            assert!(events.is_empty(), "{why:?}, and somebody hears of it");
             return Err(why);
         }
         self.commits(&changes);
