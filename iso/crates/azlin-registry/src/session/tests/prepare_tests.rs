@@ -3,7 +3,7 @@
 
 use azlin_creds::{RefreshFrom, RefreshRequest as WireRequest};
 use azlin_keys::EntropyError;
-use azlin_regbase::{ClientVersion, CredentialNonce, KeyProof, Way};
+use azlin_regbase::{AsksFrom, ClientVersion, CredentialNonce, KeyProof, Way};
 use azlin_seams::RestoreEpoch;
 
 use crate::rows::{MemberState, ProofOnConnection};
@@ -11,7 +11,7 @@ use crate::session::{
     apply_refresh, prepare_refresh, AttestationFacts, PrepareError, RefreshCmd, RefreshOutcome,
     RefreshRefusal, RefreshRequest, RefreshSubject, SsoFacts,
 };
-use crate::testkit::{connection, Fixture};
+use crate::testkit::{connection, key_proof, Fixture};
 
 use super::support::{
     add_app, app_proof, commit, day, device_proof, device_row, grant_of, key_of, nonce, refusal_of,
@@ -37,16 +37,23 @@ fn request(fx: &Fixture, from: RefreshFrom, shown: &ProofOnConnection) -> Refres
     }
 }
 
-/// The question of the fixture's device.
-fn of_device(
+/// The first question of the fixture's device.
+fn of_device(fx: &Fixture, shown: &ProofOnConnection) -> RefreshRequest {
+    question_of_device(fx, shown, None, 1)
+}
+
+/// A question of the fixture's device.
+fn question_of_device(
     fx: &Fixture,
     shown: &ProofOnConnection,
     last: Option<CredentialNonce>,
+    attempt: u32,
 ) -> RefreshRequest {
     let from = RefreshFrom::Device {
         device: fx.device,
         proof: shown.proof.clone(),
         last,
+        attempt,
     };
     request(fx, from, shown)
 }
@@ -57,7 +64,7 @@ fn of_device(
 fn s9b_16_the_command_says_what_the_frame_says() {
     let (mut fx, key) = with_key(0x61);
     let shown = device_proof(&fx, fx.device, &key, 0x91);
-    let mut asks = of_device(&fx, &shown, Some(nonce(8)));
+    let mut asks = question_of_device(&fx, &shown, Some(nonce(8)), 5);
     let sso = Some(SsoFacts {
         provider: text("acme"),
         auth_time: stamp(NOW - 60),
@@ -74,6 +81,7 @@ fn s9b_16_the_command_says_what_the_frame_says() {
             device: fx.device,
             proof: shown,
             last: Some(nonce(8)),
+            attempt: 5,
         },
         nonce: cmd.nonce,
         client: ClientVersion::new(1, 2, 3),
@@ -127,9 +135,8 @@ fn s9b_16_a_way_back_signs_without_a_chip() {
 fn s9b_16_prepare_is_deterministic_per_seed() {
     let (fx, key) = with_key(0x64);
     let shown = device_proof(&fx, fx.device, &key, 0x96);
-    let make = |seed: u64| {
-        prepare_refresh(&mut SeededEntropy::new(seed), of_device(&fx, &shown, None)).unwrap()
-    };
+    let make =
+        |seed: u64| prepare_refresh(&mut SeededEntropy::new(seed), of_device(&fx, &shown)).unwrap();
     assert_eq!(make(5), make(5));
     assert_ne!(make(5).nonce, make(6).nonce);
     assert_eq!(make(5).subject, make(6).subject);
@@ -141,8 +148,7 @@ fn s9b_16_prepare_is_deterministic_per_seed() {
 fn s9b_16_a_failing_random_source_is_an_error_and_never_a_number_of_zeroes() {
     let (fx, key) = with_key(0x65);
     let shown = device_proof(&fx, fx.device, &key, 0x97);
-    let ask =
-        |draws: usize| prepare_refresh(&mut FailsAfter::new(draws), of_device(&fx, &shown, None));
+    let ask = |draws: usize| prepare_refresh(&mut FailsAfter::new(draws), of_device(&fx, &shown));
     let exhausted = PrepareError::Entropy(EntropyError::Exhausted);
     assert_eq!(ask(0).unwrap_err(), exhausted);
     let cmd = ask(1).unwrap();
@@ -155,30 +161,38 @@ fn s9b_16_a_failing_random_source_is_an_error_and_never_a_number_of_zeroes() {
 fn s9b_16_a_frame_from_another_connection_is_refused() {
     let (fx, key) = with_key(0x67);
     let shown = device_proof(&fx, fx.device, &key, 0x98);
-    let mut asks = of_device(&fx, &shown, None);
+    let mut asks = of_device(&fx, &shown);
     asks.exporter = connection(0x99);
     let cmd = prepare_refresh(&mut SeededEntropy::new(4), asks).unwrap();
     let applied = apply_refresh(&fx.reg, &fx.ctx(7, NOW), &cmd).unwrap();
     assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
 }
 
-/// Three questions of a laptop through the frames: the first answer comes, the second one is lost, and the third
-/// question names the first credential once more.
+/// Four questions of a laptop through the frames: the first answer comes, the second one is lost, and the third
+/// question names the first credential once more, with the next number.
 #[test]
 fn s9b_03_a_lost_answer_through_the_frames() {
     let (mut fx, key) = with_key(0x68);
     let mut entropy = SeededEntropy::new(0x303);
     let mut holds = None;
-    for (connection, comes) in [(1, true), (2, false), (3, true), (4, true)] {
-        let shown = device_proof(&fx, fx.device, &key, connection);
-        let cmd = prepare_refresh(&mut entropy, of_device(&fx, &shown, holds)).unwrap();
+    for (connection, attempt, comes) in [(1, 1, true), (2, 1, false), (3, 2, true), (4, 1, true)] {
+        let from = AsksFrom::Device {
+            device: fx.device,
+            last: holds,
+            attempt,
+        };
+        let shown = key_proof(&from, &fx.account, connection, &key);
+        let asks = question_of_device(&fx, &shown, holds, attempt);
+        assert_eq!(asks.wire.from.says(), from);
+        let cmd = prepare_refresh(&mut entropy, asks).unwrap();
         let unix = NOW + u64::from(connection);
         let applied = apply_refresh(&fx.reg, &fx.ctx(7, unix), &cmd).unwrap();
         assert!(matches!(applied.reply, RefreshOutcome::Granted(_)));
         commit(&mut fx, &applied);
         let row = device_row(&fx, fx.device);
         let last = row.last_given.unwrap();
-        assert_eq!((last.named, last.gave), (holds, cmd.nonce));
+        assert_eq!(last.named, holds);
+        assert_eq!((last.attempt, last.gave), (attempt, cmd.nonce));
         assert_eq!(row.twice_on, None);
         if comes {
             holds = Some(grant_of(&applied).facts.nonce);

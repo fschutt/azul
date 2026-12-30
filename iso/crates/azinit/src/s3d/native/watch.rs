@@ -47,6 +47,7 @@ use super::allowed::orders::Order;
 use super::allowed::{may, About, Allowed, Asked, Right, Who};
 use super::answer::Refused;
 use super::between::{After, Body, Out, Start};
+use super::limits::Watching;
 use super::reply::{ours, tell, whole, Reply};
 use super::session::Guest;
 use super::store::Store;
@@ -122,6 +123,9 @@ struct Talk<S: Store> {
     ear: Ear,
     /// Before this moment nothing is compared.
     compares_from: Instant,
+    /// The place among the streams of news of this server, of which one account gets a part only. It is free again when
+    /// the watch ends.
+    _place: Watching,
 }
 
 impl<S: Store> Talk<S> {
@@ -133,6 +137,7 @@ impl<S: Store> Talk<S> {
         let allowed: Allowed<S, may::Own> = inner.enter(guest, ask).await?;
         let allowed = allowed.sits_apart();
         let who = allowed.who().ok_or(Refused::Stranger)?;
+        let place = allowed.watching()?;
         let places = ask.cursor.as_slice();
         let ear = allowed.feed().listen(who, places, ask.first.get()).await;
         let (ear, begins) = ear.map_err(|why| match why {
@@ -145,6 +150,7 @@ impl<S: Store> Talk<S> {
             connection: guest.exporter(),
             ear,
             compares_from: Instant::now(),
+            _place: place,
         };
         Ok((talk, begins))
     }

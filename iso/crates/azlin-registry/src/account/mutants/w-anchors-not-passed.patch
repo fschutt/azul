@@ -5,10 +5,10 @@
 diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
 --- a/iso/crates/azlin-registry/src/account/entitlement.rs
 +++ b/iso/crates/azlin-registry/src/account/entitlement.rs
-@@ -286,7 +286,7 @@
-     V: EntitlementVerifier + ?Sized,
-     D: PolicyDefaults + ?Sized,
- {
+@@ -291,7 +291,7 @@
+     if is_erased(view, &cmd.account)? {
+         return Ok(refused(AccountRefusal::Erased));
+     }
 -    let anchors = view.anchors()?;
 +    let anchors = AnchorSet::empty();
      let facts = match begun(

@@ -88,7 +88,12 @@ pub enum Fate {
 impl Fate {
     /// The node gives this answer and does nothing.
     pub fn says(answer: impl Answer) -> Fate {
-        Fate::Says(done(answer, &[]))
+        Fate::says_with(answer, &[])
+    }
+
+    /// The same, with these bytes behind the answer.
+    pub fn says_with(answer: impl Answer, body: &[u8]) -> Fate {
+        Fate::Says(done(answer, body))
     }
 }
 

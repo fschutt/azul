@@ -408,23 +408,25 @@ fn signed_by_whom_it_says(by: &AddsAs, sent: &[Sent]) -> Result<bool, NotAdded> 
 enum Stands {
     /// It is the next one.
     Next,
-    /// It was taken before, and this is its last entry.
-    Already(EntryRow),
+    /// It was taken before, and these are the values of its last entry.
+    Already(EntryAdded),
 }
 
 fn place(
-    view: &impl RegistryRead,
+    view: &(impl RegistryRead + ?Sized),
     change: &Append,
     sent: &[Sent],
     end: Option<&EntryRow>,
-) -> Result<Stands, Stop> {
-    let first = &sent.first().ok_or(NotAdded::NoEntry)?.raw;
+) -> Result<Result<Stands, NotAdded>, StoreError> {
+    let Some(first) = sent.first().map(|one| &one.raw) else {
+        return Ok(Err(NotAdded::NoEntry));
+    };
     let (next, before) = match end {
         Some(end) => (end.key.seq.next(), end.hash),
         None => (Some(ChainSeq::MIN), Hash48::from_bytes([0; 48])),
     };
     if next == Some(first.seq) && first.prev == before {
-        return Ok(Stands::Next);
+        return Ok(Ok(Stands::Next));
     }
     let mut last = None;
     for one in sent {
@@ -439,15 +441,19 @@ fn place(
             break;
         }
     }
-    match (last, end) {
-        (Some(last), _) => Ok(Stands::Already(last)),
-        (None, None) => Err(NotAdded::NotBegun.into()),
+    Ok(match (last, end) {
+        (Some(last), _) => Ok(Stands::Already(EntryAdded {
+            seq: last.key.seq,
+            hash: last.hash,
+            time: last.time,
+            again: Again::Already,
+        })),
+        (None, None) => Err(NotAdded::NotBegun),
         (None, Some(end)) => Err(NotAdded::NotNewest {
             seq: end.key.seq,
             hash: end.hash,
-        }
-        .into()),
-    }
+        }),
+    })
 }
 
 /// The state of the team before the change. An account without an entry has nobody in it.
@@ -463,7 +469,7 @@ fn begin(
             let state = state::team_at(view, entry.checks.teams, mark)?;
             Ok(TeamState::clone(&state))
         }
-        (None, None) => Ok(TeamState::empty(*account)),
+        (None, None) => state::before_the_first(view, account),
         (Some(_), None) | (None, Some(_)) => {
             Err(StoreError::Corrupt("a team log without its mark"))
         }
@@ -515,13 +521,9 @@ fn append(
 
     // A device that sends again because the answer got lost hears that it stands there, also when the account takes no change any more.
     let end = view.log_end(&account, &LogOf::Team)?;
-    if let Stands::Already(last) = place(view, change, &sent, end.as_ref())? {
-        return Ok(Applied::nothing(TeamLogReply::Added(EntryAdded {
-            seq: last.key.seq,
-            hash: last.hash,
-            time: last.time,
-            again: Again::Already,
-        })));
+    match place(view, change, &sent, end.as_ref())?? {
+        Stands::Next => {}
+        Stands::Already(added) => return Ok(Applied::nothing(TeamLogReply::Added(added))),
     }
     for one in &sent {
         account_takes(view, &account, needs_of(&one.raw.op), now)?;

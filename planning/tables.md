@@ -253,7 +253,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `head_get` | `Read` | never a link |
 | `head_set` | `Change` | - |
 | `head_list` | `Read` | - |
-| `restore_as_of` | `Service` | the operator |
+| `restore_as_of` | `Service` | anybody with a record that the operator signed |
 | `space_key_get` | `Own` | only what is sealed to this person, their groups and this device; an app gets the keys of its spaces; the proof of the key of a file request only who may send files to it |
 | `space_create` | `Signed` | - |
 | `space_key_rotate` | `Signed` | - |
@@ -265,8 +265,8 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `keys_add` | `Own` | each wrap for itself, and only of a key that the sender may have too |
 | `link_create` | `Read` | and the account's rule about who may make links (5.10); never a guest of another account |
 | `link_update` | `Manage` | or whoever made the link; a newer version of the same file also with `Change` |
-| `link_revoke` | `Manage` | or whoever made the link |
-| `link_list` | `Read` | a manager sees all, everybody else their own |
+| `link_revoke` | `Own` | then `Manage` for each link by itself, or whoever made it |
+| `link_list` | `Read` | `Own` when it asks for all links, and then each link is looked up by itself; a manager sees all, everybody else their own |
 | `link_resolve` | `Anybody` | - |
 | `link_login` | `Anybody` | - |
 | `grant_set` | `Signed` | - |
@@ -274,10 +274,10 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `request_create` | `Signed` | - |
 | `request_upload` | `Drop` | - |
 | `request_revoke` | `Signed` | - |
-| `inbox_list` | `Change` | - |
+| `inbox_list` | `Change` | `Own` when it asks for all requests, and then the space of each request is looked up by itself |
 | `team_log_append` | `Signed` | `Joining` for the first entry of an account and for whoever accepts an invitation, `Recovering` for a way back |
 | `team_log_get` | `Member` | or `Recovering` |
-| `entitlement_put` | `Service` | the payments service |
+| `entitlement_put` | `Service` | anybody with a paper that the payments service signed, at most 24 KiB |
 | `member_get` | `Member` | with a space `Read`: a guest of a space that this account owns, about people of that space |
 | `object_verify` | `Read` | - |
 | `lock_set` | `Signed` | - |
@@ -340,7 +340,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | EntitlementPut | `entitlement_put` question | none | 1 |
 | EntitlementPutAnswer | `entitlement_put` answer | 1 outcome: (1 Now: number number from 1 / 2 Already / 3 Older: newest number from 1 / 4 AnotherWithThisNumber) | 13 |
 | EntryAdded | `device_remove` answer, `grant_revoke` answer, `grant_set` answer, `request_create` answer, `request_revoke` answer, `retention_set` answer, `space_create` answer, `space_history_set` answer, `space_key_rotate` answer, `team_log_append` answer | 1 seq: number; 2 hash: 48 bytes; 3 time: 0 to 253402300799; 4 again: (1 Now / 2 Already) | 74 |
-| Forbidden | `forbidden` refusal | 1 why: (1 Stranger / 2 Role / 3 Operator / 4 Refresh / 5 NotProven / 6 Expired / 7 Unpaid / 8 ReadOnly / 9 Ended: how (1 ByEntry: place {1 seq: number; 2 hash: 48 bytes; 3 restores: number} / 2 OnDay: time 0 to 253402300799) / 10 Quorum / 11 EntrySignature / 12 Policy / 13 Plan / 14 NoPerson / 15 NotYet) | 78 |
+| Forbidden | `forbidden` refusal | 1 why: (1 Stranger / 2 Role / 3 Operator / 4 Refresh / 5 NotProven / 6 Expired / 7 Unpaid / 8 ReadOnly / 9 Ended: how (1 ByEntry: place {1 seq: number; 2 hash: 48 bytes; 3 restores: number} / 2 OnDay: time 0 to 253402300799) / 10 Quorum / 11 EntrySignature / 12 Policy / 13 Plan / 14 NoPerson / 15 NotYet / 16 NewAccount: why (1 NobodyPaid / 2 InvitationUnknown / 3 InvitationUsed / 4 InvitationOver) / 17 NewerThanThis: most [0 to 65535, 0 to 65535, 0 to 65535]) | 78 |
 | GrantRevoke | `grant_revoke` question | 1 space: 16 bytes | 19 |
 | GrantSet | `grant_set` question | 1 space: 16 bytes | 19 |
 | HeadGet | `head_get` question | 1 space: 16 bytes; 2 newest: (1 Never / 2 Head: number number from 1) | 31 |

@@ -77,13 +77,14 @@ use self::cluster::{Client as ClusterClient, RpcHandler};
 use self::control::Control;
 use self::ec::Layout;
 use self::meta::registry::issue::{self, AskedRefresh, Refreshed};
+use self::meta::registry::member::{self, AskedPaper, Paper};
 use self::meta::registry::{look, upkeep};
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
 use crate::contract::exit::Fault;
 #[cfg(feature = "local")]
-use crate::contract::started::{Handed, Settings, ToInit};
-use crate::contract::started::{Started, StoreSettings};
+use crate::contract::started::{Settings, ToInit};
+use crate::contract::started::{Handed, LineName, Started, StoreSettings};
 use crate::util::now;
 use crate::util::serve;
 
@@ -993,6 +994,14 @@ impl Node {
         .await
     }
 
+    /// Has the leader of the metadata group sign a paper that says who somebody is in his account.
+    pub async fn assert_member(&self, asked: &AskedPaper) -> Result<Paper, NodeError> {
+        self.at_leader("/rpc/registry/member", asked, || async {
+            member::assert_member(self, asked).await
+        })
+        .await
+    }
+
     /// The time of the metadata group: the clock of the server that leads it now, and never less than the time of an entry
     /// that counts. So a device that hears it finds no entry of the future in a list.
     pub async fn group_time(&self) -> Result<azlin_regbase::LeaderTime, NodeError> {
@@ -1616,6 +1625,17 @@ impl Node {
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
             }
+            ("POST", "/rpc/registry/member") => {
+                let asked = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => {
+                        let signed = member::assert_member(self, &asked).await;
+                        Some(signed.map_err(internal)?)
+                    }
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
             ("POST", "/rpc/registry/identity") => {
                 let order: Vec<u8> = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
@@ -2056,7 +2076,7 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
         .map_err(|e| anyhow::anyhow!("a line from init: {e}"))?;
     let node = start_beside(cfg, a, beside).await?;
     let native = match judge {
-        Some(judge) => native_door(handed.native, judge, &node)?,
+        Some(judge) => native_door(handed, judge, &node)?,
         None => None,
     };
     disks::resume(&node);
@@ -2112,9 +2132,31 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
 
 /// The door for `azlin/1` and what stands behind it.
 struct NativeDoor {
-    door: native::door::Door,
+    front: Front,
     verbs: native::verbs::Verbs<native::store::NodeStore>,
     feed: Arc<feed::Feed>,
+}
+
+/// Who reads what the clients send.
+enum Front {
+    /// This program.
+    Here(native::door::Door),
+    /// The program `door`. Its questions come over a line of init, and the proof that it shows to a client is made here.
+    #[cfg(target_os = "linux")]
+    Beside {
+        served: native::served::Served,
+        _proves: native::served::Proves,
+    },
+}
+
+impl Front {
+    async fn close(self, within: Duration) {
+        match self {
+            Front::Here(door) => door.close(within).await,
+            #[cfg(target_os = "linux")]
+            Front::Beside { served, .. } => served.close(within).await,
+        }
+    }
 }
 
 impl NativeDoor {
@@ -2125,7 +2167,7 @@ impl NativeDoor {
         self.feed.close();
         let all = async {
             // the questions that were taken get most of the time
-            self.door.close(within.mul_f32(0.8)).await;
+            self.front.close(within.mul_f32(0.8)).await;
             self.verbs.close().await;
         };
         if tokio::time::timeout(within, all).await.is_err() {
@@ -2134,25 +2176,23 @@ impl NativeDoor {
     }
 }
 
-/// Opens the door for `azlin/1` on the sockets that init opened. None: it opened none.
+/// Takes the questions of the program `door` when init gave the lines to it, and opens the door here when init gave its sockets. None: it gave neither.
 fn native_door(
-    sockets: Vec<std::net::UdpSocket>,
+    handed: Handed,
     judge: native::credential::Judge,
     node: &Arc<Node>,
 ) -> anyhow::Result<Option<NativeDoor>> {
-    if sockets.is_empty() {
+    let Handed {
+        native: sockets,
+        mut lines,
+    } = handed;
+    let connections = lines.take(LineName::Connections);
+    if sockets.is_empty() && connections.is_none() {
         return Ok(None);
     }
     // a memory that cannot be read is an error: with a wrong size the door would promise more than there is
     let memory = memory::budget::mem_total()?;
-    let settings = native::settings::Settings {
-        sockets,
-        limits: native::settings::Limits::for_memory(memory),
-    };
-    let tls = native::door::Tls {
-        provider: Arc::new(cluster::tls::hybrid_provider()),
-        exporter: azlin_mesh::proof::CLIENT_EXPORTER,
-    };
+    let limits = native::settings::Limits::for_memory(memory);
     let prover = native::keys::OwnKeys::new(Arc::clone(node.net.me()));
     // the same ones that S3 takes from: an account has one share of the node and not one for each door
     let shares = native::store::Shares {
@@ -2169,10 +2209,37 @@ fn native_door(
     let fair = native::limits::Fair::new(sizes, native::limits::pace::Rates::STANDARD);
     let store = native::store::NodeStore::new(Arc::clone(node), shares, fair, Arc::clone(&feed));
     let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
-    let door = native::door::open(settings, tls, prover, verbs.clone())
-        .map_err(|e| anyhow::anyhow!("the door for azlin/1: {e}"))?;
+    let front = match connections {
+        #[cfg(target_os = "linux")]
+        Some(connections) => {
+            let proofs = lines
+                .take(LineName::Proofs)
+                .ok_or_else(|| anyhow::anyhow!("init gave no line `proofs`"))?;
+            let most = native::served::Most::of(&limits);
+            Front::Beside {
+                _proves: native::served::prove_for(proofs, prover)?,
+                served: native::served::serve(connections, verbs.clone(), most)?,
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        Some(_) => anyhow::bail!("a line from init, and it runs on Linux only"),
+        None => {
+            let settings = native::settings::Settings { sockets, limits };
+            let tls = native::door::Tls {
+                provider: Arc::new(cluster::tls::hybrid_provider()),
+                exporter: azlin_mesh::proof::CLIENT_EXPORTER,
+            };
+            let door = native::door::open(settings, tls, prover, verbs.clone())
+                .map_err(|e| anyhow::anyhow!("the door for azlin/1: {e}"))?;
+            Front::Here(door)
+        }
+    };
     tokio::spawn(verbs.clone().clear_away());
-    Ok(Some(NativeDoor { door, verbs, feed }))
+    Ok(Some(NativeDoor {
+        front,
+        verbs,
+        feed,
+    }))
 }
 
 /// How long a node that shuts down waits for the requests it is answering.

@@ -280,6 +280,36 @@ fn an_older_map_is_refused_after_a_restart() {
     assert!(view.trusted, "the key is good: {:?}", view.problems);
 }
 
+/// Somebody has a token for the control database and writes rows with higher numbers than the newest map. RED when a server that starts
+/// after that looks only at the newest rows: it finds no map, and sells nothing.
+#[test]
+fn rows_that_nobody_signed_do_not_hide_the_newest_map() {
+    let epoch = one_server().epoch;
+    let started = |junk: u32, known: bool| {
+        let (svc, db) = crate::sqlite_db::priced_sqlite(&[(decided(1, 0), true)]);
+        db.exec(&format!(
+            "insert into cluster_maps(cluster, epoch, body, hash, key_gen, sig, created_at) \
+             with recursive n(i) as (select 1 union all select i + 1 from n where i < {junk}) \
+             select 'eu1', {epoch} + i, '{{}}', 'x', 0, 'x', 0 from n"
+        ));
+        if known {
+            let root = fixture::root().id();
+            db.exec(&format!(
+                "insert into credit_marks(name, value) values('map_epoch:{root}:eu1', {epoch})"
+            ));
+        }
+        let view = ready(tiers::view(&svc, T0));
+        assert!(!view.map_refused.is_empty(), "the operator hears of it");
+        view.capacity().map(|c| c.epoch)
+    };
+    for junk in [1, 16, 40] {
+        assert_eq!(started(junk, false), Some(epoch), "{junk} rows");
+    }
+    // more than anybody reads: a server that took the map before begins there
+    assert_eq!(started(500, true), Some(epoch));
+    assert_eq!(started(500, false), None);
+}
+
 /// The statement among `sent` that keeps the mark `name`.
 fn kept_mark(sent: &[Value], name: &str) -> Option<Value> {
     let keeps = |s: &&Value| {
