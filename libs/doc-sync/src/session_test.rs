@@ -202,6 +202,92 @@ fn a_device_that_was_away_for_longer_than_the_document_remembers_merges_too() {
     assert_ne!(w.replica(2).me(), me, "its steps were done again");
 }
 
+/// A manager with a changed program says that everybody lets go of all lines, while Cleo's device is away with words that it has not sent. Nobody does: Ben
+/// can still take his steps back, and Cleo's words come in as they are, by their ids.
+#[test]
+fn a_floor_that_is_too_young_is_refused_by_everybody() {
+    let mut w = World::new(48, 3);
+    w.shared.borrow_mut().members.history = crate::HISTORY;
+    write(&mut w, 0, 0, "hello ");
+    w.settle();
+    w.shared.borrow_mut().log_up[2] = false;
+    w.shared.borrow_mut().island[2] = 7;
+    write(&mut w, 2, 6, "FROM CLEO ");
+    let me = w.replica(2).me();
+    for k in 0..20 {
+        write(&mut w, k % 2, 0, "word ");
+        rounds(&mut w, &[2], 1, 5_000);
+    }
+    rounds(&mut w, &[2], 3, 5_000);
+    let covers = w.replica(0).line();
+    assert_eq!(covers, w.shared.borrow().log.len() as u64);
+    // The snapshot itself is right, so only the floor is wrong.
+    sign(&w, 0, 0, &Line::Mark { covers, digest: w.replica(0).settled().digest(), floor: covers });
+    write(&mut w, 1, 0, "and on ");
+    rounds(&mut w, &[2], 3, 5_000);
+    for site in 0..2 {
+        assert_eq!((w.replica(site).settled().horizon, tick(&mut w.sites[site]).standing), (0, Standing::Saved));
+    }
+    w.shared.borrow_mut().log_up[2] = true;
+    w.shared.borrow_mut().island[2] = 0;
+    w.settle();
+    w.check();
+    let all = text(w.replica(0));
+    assert!(all.starts_with("and on word ") && all.contains("FROM CLEO "), "{all}");
+    assert_eq!(w.replica(2).me(), me, "its steps count as they are");
+}
+
+/// The youngest floor that counts, line by line.
+#[test]
+fn a_floor_counts_from_so_many_lines_before_the_snapshot() {
+    let mut members = crate::sim::members(1);
+    members.history = crate::HISTORY;
+    let mut state = State::new();
+    for number in 1..=crate::HISTORY + 100 {
+        state.fold(&Entry { number, by: person(0), rights: 0, body: Vec::new() }, &members).expect("a line of no form");
+    }
+    for (before, counts) in [(crate::HISTORY - 1, false), (crate::HISTORY, true)] {
+        let covers = state.line;
+        let floor = covers - before;
+        let body = Line::Mark { covers, digest: state.digest(), floor }.encode();
+        let folded = state.fold(&Entry { number: covers + 1, by: person(0), rights: 0, body }, &members).expect("folds");
+        assert_eq!((folded.why.is_none(), state.horizon), (counts, if counts { floor } else { 0 }));
+    }
+}
+
+/// Cleo's device was away while more lines were written than stay. Her words are not lost: her program does her steps again on what is there now.
+#[test]
+fn who_comes_back_after_more_lines_than_stay_keeps_the_own_words() {
+    let mut w = World::new(49, 3);
+    w.shared.borrow_mut().members.history = crate::HISTORY;
+    w.set_pace(Pace { snapshot_every: 100, keep: 86_400_000, ..Pace::default() });
+    write(&mut w, 0, 0, "The first. The last.");
+    w.settle();
+    w.shared.borrow_mut().log_up[2] = false;
+    w.shared.borrow_mut().island[2] = 7;
+    write(&mut w, 2, 11, "FROM CLEO. ");
+    let me = w.replica(2).me();
+    let lines = |w: &World| w.shared.borrow().log.len() as u64;
+    while lines(&w) < crate::HISTORY + 150 {
+        write(&mut w, 0, 0, "x");
+        rounds(&mut w, &[2], 1, 5_000);
+    }
+    w.shared.borrow_mut().now += 3 * 86_400_000;
+    for _ in 0..110 {
+        write(&mut w, 0, 0, "y");
+        rounds(&mut w, &[2], 1, 5_000);
+    }
+    let (line, horizon) = (w.replica(0).line(), w.replica(0).settled().horizon);
+    assert!(horizon > 100 && horizon + crate::HISTORY <= line, "{horizon} of {line}");
+    w.shared.borrow_mut().log_up[2] = true;
+    w.shared.borrow_mut().island[2] = 0;
+    w.settle();
+    w.check();
+    let all = text(w.replica(0));
+    assert!(all.ends_with("xThe first. FROM CLEO. The last."), "{all}");
+    assert_ne!(w.replica(2).me(), me, "its steps were done again");
+}
+
 #[test]
 fn an_old_app_stops_at_what_it_does_not_know_and_says_so() {
     let mut w = World::new(16, 3);

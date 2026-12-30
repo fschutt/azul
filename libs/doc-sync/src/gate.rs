@@ -29,12 +29,37 @@ pub struct Entry {
     pub body: Vec<u8>,
 }
 
+/// So many lines before a snapshot stay as they are: whoever wrote without a network and had read one of them still merges by ids, and may take own steps
+/// back. An editor with a changed program cannot take that from the others, because a line that lets go of younger ones is of a wrong form for everybody.
+/// (A line does not say when it was written, so the rule cannot be one of days.) The number is part of the log's rules: two programs with two numbers
+/// would read one log differently.
+pub const HISTORY: u64 = 400;
+
 /// The signed list of who may do what.
 pub trait Rights {
     /// The number of its last entry.
     fn latest(&self) -> u64;
     /// What `who` might do after the entry `at`. `None`: the list does not reach there yet.
     fn role(&self, who: Person, at: u64) -> Option<Role>;
+    /// [`HISTORY`]. Only the tests of this crate say less: their logs have a few lines, and they are about what happens when text goes.
+    #[cfg(test)]
+    fn history(&self) -> u64 {
+        HISTORY
+    }
+}
+
+#[cfg(not(test))]
+fn history(_: &dyn Rights) -> u64 {
+    HISTORY
+}
+#[cfg(test)]
+fn history(rights: &dyn Rights) -> u64 {
+    rights.history()
+}
+
+/// The youngest line that a snapshot after the line `covers` lets go of; 0: of none.
+pub(crate) fn youngest_floor(covers: u64, rights: &dyn Rights) -> u64 {
+    covers.saturating_sub(history(rights))
 }
 
 /// Why the log is not read on. Nothing is dropped: the same line is tried again later.
@@ -124,7 +149,7 @@ impl State {
             (Ok(role), Ok(Line::Mark { covers, floor, .. })) => {
                 if role < Role::Edit {
                     out.why = Some(Why::NotAllowed);
-                } else if covers > self.line || floor > covers {
+                } else if covers > self.line || floor > youngest_floor(covers, rights) {
                     out.why = Some(Why::Form);
                 } else {
                     let before = self.horizon;

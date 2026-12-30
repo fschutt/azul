@@ -48,6 +48,8 @@ pub(crate) fn person(n: u8) -> Person {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Members {
     pub entries: Vec<BTreeMap<Person, Role>>,
+    /// How many lines stay before a snapshot. 0 in most worlds: a test about text that goes would need hundreds of lines else.
+    pub history: u64,
 }
 
 impl Rights for Members {
@@ -58,11 +60,15 @@ impl Rights for Members {
     fn role(&self, who: Person, at: u64) -> Option<Role> {
         self.entries.get(at as usize).map(|e| e.get(&who).copied().unwrap_or(Role::None))
     }
+
+    fn history(&self) -> u64 {
+        self.history
+    }
 }
 
 pub(crate) fn members(n: u8) -> Members {
     let all = (0..n).map(|i| (person(i), if i == 0 { Role::Manage } else { Role::Edit })).collect();
-    Members { entries: vec![all] }
+    Members { entries: vec![all], history: 0 }
 }
 
 #[derive(Default)]

@@ -14,7 +14,7 @@ use azul_crypto::{
 };
 
 use crate::{
-    gate::{Entry, Rights, Stop},
+    gate::{youngest_floor, Entry, Rights, Stop},
     id::{Id, Person},
     model::{read, Node},
     op::{Line, Owner},
@@ -33,7 +33,7 @@ pub struct Pace {
     /// A snapshot is made after so many lines.
     pub snapshot_every: u64,
     /// How long removed text and older values are kept for devices that were away. A device that comes back
-    /// later merges too, by what stands around its steps instead of by ids.
+    /// later merges too, by what stands around its steps instead of by ids. The last [`HISTORY`](crate::HISTORY) lines stay longer, however old they are.
     pub keep: u64,
     /// How long a peer's steps show that do not come in the log.
     pub patience: u64,
@@ -885,7 +885,8 @@ impl Session {
         }
         let bytes = settled.encode();
         let digest = hash_role(HashRole::Content, &bytes);
-        let (covers, floor) = (settled.line, settled.line_before(now, self.pace.keep));
+        let covers = settled.line;
+        let floor = settled.line_before(now, self.pace.keep).min(youngest_floor(covers, links.rights));
         links.store.put(&snapshot_name(covers, &digest), &bytes)?;
         links.log.add(&Line::Mark { covers, digest, floor }.encode())?;
         self.marked = covers;

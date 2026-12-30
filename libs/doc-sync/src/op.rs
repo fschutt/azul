@@ -375,7 +375,7 @@ impl Change {
 pub enum Line {
     Changes(Vec<Change>),
     /// A snapshot of the state after the line `covers` is stored under `digest`. Everybody lets go of
-    /// what only an author who had not read the line `floor` could still need.
+    /// what only an author who had not read the line `floor` could still need. It is at least [`HISTORY`](crate::HISTORY) lines before `covers`, or 0.
     Mark { covers: u64, digest: Digest, floor: u64 },
     /// The snapshot is not what the log says; nobody opens it.
     Reject { digest: Digest },
