@@ -1155,7 +1155,7 @@ impl Space {
     pub(crate) fn takes_from(&self, id: &MemberId) -> Result<bool> {
         let mut live = self.lock();
         self.look(&mut live)?;
-        Ok(live.chain.role(id).is_some_and(|role| role_caps(role).can_write()))
+        Ok(live.chain.role(id).is_some_and(|role| role_caps(role).can_send_files()))
     }
 
     /// [`Space::take_in_uploads`] before the member `id` may send nothing here any more.
