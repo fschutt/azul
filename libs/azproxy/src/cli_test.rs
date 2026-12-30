@@ -1149,14 +1149,6 @@ mod cert_acme {
     }
 
     #[test]
-    fn the_line_for_a_server_that_still_holds_the_key_names_the_command_that_makes_a_new_account() {
-        let line = acme_key_left("web", "azproxy cert HOST --acme --new-account");
-        assert!(line.starts_with("Next: azproxy cert HOST --acme --new-account   (") && line.contains("is still on web;") && line.ends_with(")\n"), "{line}");
-        assert!(line.contains("The token of a zone that was given with --dns-01 is still there too"), "{line}");
-        assert_eq!(line.lines().count(), 1);
-    }
-
-    #[test]
     fn the_help_of_cert_says_what_is_the_way_in_and_how_the_dns_proof_is_renewed() {
         let dir = TempDir::new("azproxy-cli");
         let env = env(&dir);
@@ -2328,7 +2320,7 @@ mod deploy_acme {
     }
 
     fn target(bed: &Bed, certificates: Option<CertificateRound>) -> Target {
-        Target { host: bed.host.clone(), scoped: bed.parsed.clone(), binding: None, held: None, certificates, standing: folders::Staging::New, newcomer: false }
+        Target { host: bed.host.clone(), scoped: bed.parsed.clone(), binding: None, held: None, certificates, standing: folders::Staging::New, newcomer: false, word: None }
     }
 
     fn job<'a>(bed: &'a Bed, limits: &'a Limits) -> Job<'a> {

@@ -329,10 +329,9 @@ impl Served {
         std::iter::once((None, self.now.clone())).chain(self.older.iter().map(|room| (Some(room.name()), room.store().clone()))).collect()
     }
 
-    /// The folders that the server went out of, the last one first.
-    #[must_use]
-    pub fn older(&self) -> &[OldRoom] {
-        &self.older
+    /// The folders that the server went out of, the last one first, for the order that takes copies away ([`crate::control`]).
+    pub(crate) fn to_clean(&self) -> impl Iterator<Item = &Store> {
+        self.older.iter().map(OldRoom::store)
     }
 }
 

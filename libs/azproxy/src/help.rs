@@ -47,7 +47,8 @@ static MCP_FLAGS: [Flag; 2] = [
     Flag { name: "tools", value: None, help: "print the tools and what they cost a session, and end" },
 ];
 
-static ACME_FLAGS: [Flag; 3] = [
+static ACME_FLAGS: [Flag; 4] = [
+    JSON_FLAG,
     Flag { name: "network", value: Some("NAME"), help: "every server of this network" },
     Flag { name: "proxy", value: Some("NAME"), help: "the one server (made by install)" },
     Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer; run as the user the proxy runs as" },
@@ -763,12 +764,12 @@ pub static COMMANDS: [Command; 48] = [
     },
     Command {
         name: "acme",
-        summary: "take a site off ACME: its certificate serves until it ends and is renewed by hand",
-        usage: "acme off HOST (--network NAME | --proxy NAME | --root DIR)",
-        details: "acme off HOST deletes what the servers keep to renew the certificate of HOST: the settings, the server that orders, the token of the zone, the state of the last tries. The certificate in place stays and serves until it ends; the answer names its days. The account key stays, for the other sites. To be renewed again: azproxy cert HOST --acme.",
+        summary: "take a site off ACME, or give a network a new account at the certificate authority",
+        usage: "acme (off HOST | new-account | go-on | accounts | take-account ACCOUNT) (--network NAME | --proxy NAME | --root DIR) [--json]",
+        details: "acme new-account makes a new account key for the network, gives it to each of its servers and ends the old account at the authority: whoever still has the old key can order nothing with it. A removal (azproxy network remove, azproxy remove) does this by itself, because the server that goes knows the key. When a server or the authority does not answer, the removal holds and the rest is written down: azproxy status names it, each later command about the network tries it again, and acme go-on tries it now. acme accounts and acme take-account are what this computer runs on a server (--root): the new key comes on the standard input.\n\nacme off HOST deletes what the servers keep to renew the certificate of HOST: the settings, the server that orders, the token of the zone, the state of the last tries. The certificate in place stays and serves until it ends; the answer names its days. The account key stays, for the other sites. To be renewed again: azproxy cert HOST --acme.",
         flags: &ACME_FLAGS,
         positionals: 2,
-        examples: &["azproxy acme off pages.example.org --network main"],
+        examples: &["azproxy acme off pages.example.org --network main", "azproxy acme new-account --network main", "azproxy acme go-on"],
     },
     Command {
         name: "serve",

@@ -278,6 +278,19 @@ pub fn said(list: &ServerList) -> (u64, Vec<String>) {
     (list.serial, list.members.iter().map(|member| member.name.clone()).collect())
 }
 
+/// What the program on a server does for `acme take-account ACCOUNT` and `acme accounts`.
+fn accounts_answer(store: &crate::store::Store, script: &str) -> serde_json::Value {
+    let Some((_, rest)) = script.split_once("take-account") else {
+        let names: Vec<String> = crate::acme_site::accounts(store).unwrap().iter().map(|account| account.as_str().to_string()).collect();
+        return serde_json::json!({ "ok": true, "accounts": names });
+    };
+    let name: String = rest.trim_start_matches(|char: char| !char.is_ascii_alphanumeric()).chars().take_while(|char| char.is_ascii_alphanumeric() || matches!(char, '-' | '_' | '.')).collect();
+    let end = "-----END PRIVATE KEY-----\n";
+    let key = &script[script.find("-----BEGIN").unwrap()..script.find(end).unwrap() + end.len()];
+    let had = crate::acme_site::change_account(store, &crate::acme::AccountName::parse(&name).unwrap(), key).unwrap();
+    serde_json::json!({ "ok": true, "had": had.word() })
+}
+
 impl SshTransport for Servers {
     fn scan_host_key(&self, host: &str, _port: u16) -> Outcome<HostKey> {
         self.at(host).map(Running::host_key)
@@ -300,6 +313,10 @@ impl SshTransport for Servers {
         }
         if script.contains("LIST_READ=yes") {
             return output(0, &format!("{}\nLIST_READ=yes\n", server.lists()), "");
+        }
+        if script.contains("take-account") || script.contains("accounts") {
+            let said = accounts_answer(&server.store, script);
+            return output(0, &format!("AZ-RC=0\nAZ-JSON={said}\nAZ-ERR=\n"), "");
         }
         if script.contains("AZ-JSON=") {
             let said = crate::sitelist::list_root(&server.store, 1_800_000_000, None).unwrap().to_json();

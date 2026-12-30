@@ -1,0 +1,359 @@
+//! A new account at the certificate authority in the place of the old one, on the computer of the owner.
+//!
+//! Every server of a network has the key of its account. A server that goes out of the network still knows it, and with it could order certificates for the
+//! websites of the network for as long as the authority remembers that the account has proven them (30 days at Let's Encrypt). So a removal makes a new key, gives
+//! it to the servers that stay, and ends the old account at the authority. The sites notice nothing: the account keeps its name ([`AccountName`]), and the servers
+//! put the new key in the place of the old one.
+//!
+//! None of these steps can stop a removal. A server may be off and the authority may not answer, so what is open is written down first, in the folder `acme`:
+//!
+//! - `ended/ACCOUNT.THUMBPRINT.key`: an old key whose account is not ended yet. Then it becomes the empty file `ended/ACCOUNT.THUMBPRINT.done`.
+//! - `waits/ACCOUNT`: the servers that do not have the new key, one in each line.
+//! - `ACCOUNT.directory`: the address of the authority.
+//!
+//! Each later command about the network tries the rest again ([`finish`]), and `azproxy status` names it. The old account is ended first and waits for nobody: a
+//! server that still has the old key renews nothing until it gets the new one, and its certificates are good for weeks.
+
+use std::{collections::BTreeSet, fs, io::Write, path::PathBuf};
+
+use azdrive_cli::tools::{exit::Failure, perm};
+use azul_crypto::rng::Rng;
+use zeroize::Zeroizing;
+
+use crate::{
+    acme::{self, AccountName, Client, Settings},
+    acme_owner::Connect,
+    home::Home,
+};
+
+/// The most bytes of a file with an address or with names of servers.
+const TEXT_MAX: u64 = 64 * 1024;
+
+fn ended_dir(home: &Home) -> PathBuf {
+    acme::acme_dir(home).join("ended")
+}
+
+fn waits_file(home: &Home, account: &AccountName) -> PathBuf {
+    acme::acme_dir(home).join("waits").join(account.as_str())
+}
+
+fn key_file(home: &Home, account: &AccountName) -> PathBuf {
+    acme::acme_dir(home).join(format!("{}.key", account.as_str()))
+}
+
+/// The names of the files in `folder` that end with `ending`, without it. A folder that is not there has none.
+fn stems(folder: &PathBuf, ending: &str) -> Result<BTreeSet<String>, Failure> {
+    let read = match fs::read_dir(folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        read => read.and_then(Iterator::collect::<std::io::Result<Vec<_>>>).map_err(|error| Failure::io(&folder.display().to_string(), &error))?,
+    };
+    Ok(read.iter().filter_map(|entry| entry.file_name().to_str()?.strip_suffix(ending).map(str::to_string)).collect())
+}
+
+fn remove(path: &PathBuf) -> Result<(), Failure> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Failure::io(&path.display().to_string(), &error)),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+/// The accounts that this computer has a key of.
+fn accounts(home: &Home) -> Result<Vec<AccountName>, Failure> {
+    Ok(stems(&acme::acme_dir(home), ".key")?.iter().filter_map(|stem| AccountName::parse(stem).ok()).collect())
+}
+
+/// The accounts of `scope` ([`acme::Holder::scope`]) that this computer has a key of.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn accounts_of(home: &Home, scope: &str) -> Result<Vec<AccountName>, Failure> {
+    let is_of = |account: &AccountName| match acme::directory_of_account(home, account) {
+        Some(directory) => AccountName::of(scope, &directory).is_ok_and(|name| name == *account),
+        // The id of a network is not the beginning of a longer one, as the name of a proxy may be.
+        None => scope.len() == 32 && account.as_str().strip_prefix("account-").is_some_and(|rest| rest.starts_with(&format!("{scope}-"))),
+    };
+    Ok(accounts(home)?.into_iter().filter(is_of).collect())
+}
+
+/// An old key whose account the authority has not ended yet.
+struct OldKey {
+    thumbprint: String,
+    file: PathBuf,
+}
+
+/// What is open about one account.
+pub struct Rest {
+    pub account: AccountName,
+    old: Vec<OldKey>,
+    /// The servers that do not have the new key.
+    pub waits: Vec<String>,
+}
+
+impl Rest {
+    fn is_empty(&self) -> bool {
+        self.old.is_empty() && self.waits.is_empty()
+    }
+
+    /// One sentence about it. `whose` is the network or the proxy of the account.
+    #[must_use]
+    pub fn line(&self, whose: &str) -> String {
+        let mut parts = Vec::new();
+        if !self.old.is_empty() {
+            parts.push("the old account is not ended at the certificate authority, so a server that was taken out can still use its key".to_string());
+        }
+        if !self.waits.is_empty() {
+            parts.push(format!("{} {} the key of the new account, and {} no certificate until then", self.waits.join(", "), if self.waits.len() == 1 { "does not have" } else { "do not have" }, if self.waits.len() == 1 { "renews" } else { "renew" }));
+        }
+        format!("ACME account of {whose}: {}", parts.join("; "))
+    }
+}
+
+/// The open rest of every change that was begun.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn open(home: &Home) -> Result<Vec<Rest>, Failure> {
+    let old = stems(&ended_dir(home), ".key")?;
+    let mut names: BTreeSet<String> = old.iter().filter_map(|stem| stem.rsplit_once('.').map(|(name, _)| name.to_string())).collect();
+    names.extend(stems(&acme::acme_dir(home).join("waits"), "")?);
+    let mut rests = Vec::new();
+    for account in names.iter().filter_map(|name| AccountName::parse(name).ok()) {
+        let old = old.iter().filter_map(|stem| {
+            let (name, thumbprint) = stem.rsplit_once('.')?;
+            (name == account.as_str()).then(|| OldKey { thumbprint: thumbprint.to_string(), file: ended_dir(home).join(format!("{stem}.key")) })
+        });
+        rests.push(Rest { old: old.collect(), waits: waits(home, &account)?, account });
+    }
+    rests.retain(|rest| !rest.is_empty());
+    Ok(rests)
+}
+
+fn waits(home: &Home, account: &AccountName) -> Result<Vec<String>, Failure> {
+    let file = waits_file(home, account);
+    if !file.exists() {
+        return Ok(Vec::new());
+    }
+    let bytes = perm::read_capped(&file, TEXT_MAX)?;
+    Ok(String::from_utf8_lossy(&bytes).lines().filter(|line| crate::home::valid_name(line)).map(str::to_string).collect())
+}
+
+fn write_waits(home: &Home, account: &AccountName, servers: &[String]) -> Result<(), Failure> {
+    let file = waits_file(home, account);
+    if servers.is_empty() {
+        return remove(&file);
+    }
+    perm::make_private_dir(&acme::acme_dir(home).join("waits"))?;
+    perm::write_file(&file, format!("{}\n", servers.join("\n")).as_bytes(), 0o600, true)
+}
+
+/// Keeps `key` as one whose account is to be ended. Called before another key takes its place, so no key gets lost while its account is good.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub(crate) fn keep_old(home: &Home, account: &AccountName, key: &azul_crypto::sig::Es256Key) -> Result<(), Failure> {
+    perm::make_private_dir(&ended_dir(home))?;
+    let stem = format!("{}.{}", account.as_str(), acme::thumbprint(key));
+    perm::write_file(&ended_dir(home).join(format!("{stem}.key")), acme::key_pem(key).as_bytes(), 0o600, true)
+}
+
+/// Makes a new key for every account of `scope`; `staying` are the servers that get it. Without one the key goes, and the next certificate makes a new one. The names
+/// of the accounts; none when this computer has no key of the scope.
+///
+/// # Errors
+///
+/// An IO failure (74), and a key file that cannot be read (65).
+pub fn begin(home: &Home, scope: &str, staying: &[String], rng: &mut dyn Rng) -> Result<Vec<AccountName>, Failure> {
+    let found = accounts_of(home, scope)?;
+    if found.is_empty() {
+        return Ok(found);
+    }
+    let _lock = home.lock()?;
+    for account in &found {
+        let key = read_key(home, account)?;
+        // First who needs a key. When the power goes after it, these servers get the key that they have, and the same command begins again.
+        write_waits(home, account, staying)?;
+        keep_old(home, account, &key)?;
+        renew(home, account, rng)?;
+    }
+    Ok(found)
+}
+
+fn read_key(home: &Home, account: &AccountName) -> Result<azul_crypto::sig::Es256Key, Failure> {
+    acme::read_key(&key_file(home, account), &format!("the key of the {}", account.as_str()))
+}
+
+/// Puts a new key in the place of an old one, or takes the old one away when nobody waits for a key.
+fn renew(home: &Home, account: &AccountName, rng: &mut dyn Rng) -> Result<(), Failure> {
+    let file = key_file(home, account);
+    if waits(home, account)?.is_empty() {
+        return remove(&file);
+    }
+    perm::write_file(&file, acme::key_pem(&acme::new_key(rng)?).as_bytes(), 0o600, true)
+}
+
+/// Which key a server had until now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Had {
+    /// It has no such account, and got no key: it orders no certificate with it.
+    None,
+    /// The one with this thumbprint.
+    Key(String),
+    /// Its file could not be read.
+    Unread,
+}
+
+impl Had {
+    #[must_use]
+    pub fn word(&self) -> &str {
+        match self {
+            Had::None => "none",
+            Had::Key(thumbprint) => thumbprint,
+            Had::Unread => "unread",
+        }
+    }
+
+    #[must_use]
+    pub fn of_word(word: &str) -> Option<Had> {
+        match word {
+            "none" => Some(Had::None),
+            "unread" => Some(Had::Unread),
+            // SHA-256 in base64url.
+            _ => (word.len() == 43 && word.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))).then(|| Had::Key(word.to_string())),
+        }
+    }
+}
+
+/// Whose an account is, as the computer of the owner knows it now.
+pub struct Whose {
+    /// For a person: `the network main`.
+    pub name: String,
+    /// The servers that may have its key.
+    pub servers: Vec<String>,
+}
+
+/// The ways out of this computer.
+pub struct Ways<'a> {
+    pub connect: Connect<'a>,
+    pub sleep: &'a dyn Fn(u64),
+    /// Puts the key (PEM) on a server.
+    #[allow(clippy::type_complexity)]
+    pub give: &'a dyn Fn(&str, &AccountName, &str) -> Result<Had, Failure>,
+    pub whose: &'a dyn Fn(&AccountName) -> Whose,
+}
+
+/// Whether something is still open after a try.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    Nothing,
+    /// It is written down, and each later command tries it again.
+    Something,
+}
+
+/// Does what is open: ends the old accounts, and gives the new keys to the servers that wait. What does not work is a line on `err` and stays open.
+///
+/// # Errors
+///
+/// An IO failure (74) on this computer; the output cannot be written.
+pub fn finish(home: &Home, ways: &Ways<'_>, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Left, Failure> {
+    let mut left = Left::Nothing;
+    for rest in open(home)? {
+        let whose = (ways.whose)(&rest.account);
+        let own: Vec<String> = known(home, &rest)?;
+        go_on(home, &rest, rng)?;
+        for old in &rest.old {
+            match end(home, &rest.account, old, ways) {
+                Ok(()) => say(out, &format!("The old ACME account of {} is ended: its key is good for nothing\n", whose.name))?,
+                Err(failure) => {
+                    left = Left::Something;
+                    say(err, &format!("azproxy: the old ACME account of {} is not ended yet: {}\n", whose.name, failure.message))?;
+                }
+            }
+        }
+        let waits = give(home, &rest, &whose, &own, ways, out, err)?;
+        if !waits.is_empty() {
+            left = Left::Something;
+        }
+        write_waits(home, &rest.account, &waits)?;
+    }
+    if left == Left::Something {
+        say(err, "azproxy: what is open is written down, and tried again by each later command about the network. To try it now: azproxy acme go-on\n")?;
+    }
+    Ok(left)
+}
+
+fn say(to: &mut dyn Write, text: &str) -> Result<(), Failure> {
+    to.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error))
+}
+
+/// The thumbprints of the keys that this computer made for the account.
+fn known(home: &Home, rest: &Rest) -> Result<Vec<String>, Failure> {
+    let done = stems(&ended_dir(home), ".done")?;
+    let mut known: Vec<String> = done.iter().filter_map(|stem| stem.rsplit_once('.')).filter(|(name, _)| *name == rest.account.as_str()).map(|(_, thumbprint)| thumbprint.to_string()).collect();
+    known.extend(rest.old.iter().map(|old| old.thumbprint.clone()));
+    // One that waits may have the key of now already: the answer of the last try was lost.
+    if key_file(home, &rest.account).exists() {
+        known.push(acme::thumbprint(&read_key(home, &rest.account)?));
+    }
+    Ok(known)
+}
+
+/// The step of [`begin`] that a power cut may have left out: a key that is to be ended is still the one of now.
+fn go_on(home: &Home, rest: &Rest, rng: &mut dyn Rng) -> Result<(), Failure> {
+    if !key_file(home, &rest.account).exists() {
+        return Ok(());
+    }
+    let _lock = home.lock()?;
+    let now = acme::thumbprint(&read_key(home, &rest.account)?);
+    if rest.old.iter().any(|old| old.thumbprint == now) { renew(home, &rest.account, rng) } else { Ok(()) }
+}
+
+/// Ends the account of an old key at its authority, and forgets the key.
+fn end(home: &Home, account: &AccountName, old: &OldKey, ways: &Ways<'_>) -> Result<(), Failure> {
+    let directory = acme::directory_of_account(home, account).ok_or_else(|| Failure::config("acme-directory", format!("nobody noted the address of the authority. Write it into {}", acme::directory_file(home, account).display())))?;
+    let key = acme::read_key(&old.file, "an old account key")?;
+    let transport = (ways.connect)(&directory).map_err(|why| crate::acme_owner::no_transport(&why))?;
+    let settings = Settings { directory, email: None, agree_terms: false, dns_wait: 0 };
+    let _how = Client::new(&*transport, &key, settings, ways.sleep)?.deactivate()?;
+    // The mark first, then the key: the thumbprint says later whose key a server still has.
+    perm::write_file(&old.file.with_extension("done"), b"", 0o600, true)?;
+    remove(&old.file)
+}
+
+/// Gives the key of now to the servers that wait for it. The ones that still wait.
+fn give(home: &Home, rest: &Rest, whose: &Whose, own: &[String], ways: &Ways<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<Vec<String>, Failure> {
+    // One that went away meanwhile gets no key.
+    let servers: Vec<&String> = rest.waits.iter().filter(|name| whose.servers.contains(name)).collect();
+    if servers.is_empty() || !key_file(home, &rest.account).exists() {
+        return Ok(Vec::new());
+    }
+    let pem: Zeroizing<String> = acme::key_pem(&read_key(home, &rest.account)?);
+    let (mut waits, mut took) = (Vec::new(), Vec::new());
+    for server in servers {
+        match (ways.give)(server, &rest.account, &pem) {
+            Ok(Had::None) => {}
+            Ok(Had::Unread) => took.push(server.as_str()),
+            Ok(Had::Key(before)) => {
+                took.push(server.as_str());
+                if !own.contains(&before) {
+                    say(err, &format!("azproxy: {server} had an ACME account of {} that this computer did not make (key {before}), and has the one of this computer now. The other one is not ended: on the computer that made it, azproxy acme new-account ends it\n", whose.name))?;
+                }
+            }
+            Err(failure) => {
+                waits.push(server.clone());
+                say(err, &format!("azproxy: {server} does not have the new ACME account of {}: {}\n", whose.name, failure.message))?;
+            }
+        }
+    }
+    if !took.is_empty() {
+        say(out, &format!("The new ACME account of {} is on {}\n", whose.name, took.join(", ")))?;
+    }
+    Ok(waits)
+}
+
+#[cfg(test)]
+#[path = "acme_change_test.rs"]
+mod tests;

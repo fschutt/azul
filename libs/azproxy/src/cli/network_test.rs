@@ -812,16 +812,31 @@ fn a_move_names_the_sites_that_stay_behind_and_those_that_come() {
     assert!(out.contains(stays) && !out.contains("gets the sites"), "{out}");
 }
 
-/// The server that is out still has the key of the account at the certificate authority.
+/// The server that is out still has the key of the account at the certificate authority. RED when the removal waits for the authority, or when nobody learns that
+/// the old key is good still.
 #[test]
-fn after_a_removal_the_next_line_says_how_to_make_the_account_key_good_for_nothing() {
+fn a_removal_holds_when_the_authority_is_away_and_the_old_account_is_named_until_it_is_ended() {
+    use crate::{acme, acme_change};
     let (servers, home) = Servers::new(&["one", "three", "two"]);
     servers.found(&home, "main", &["one", "three", "two"]);
-    let (out, _) = done(&servers, &home, "remove three");
-    assert!(!out.contains("--new-account"), "a computer that has asked no authority for anything has no account key to give up: {out}");
-    std::fs::create_dir_all(crate::acme::acme_dir(&home)).unwrap();
-    let (out, _) = done(&servers, &home, "remove two");
-    assert!(out.contains("Next: azproxy cert HOST --acme --network main --new-account"), "{out}");
+    let (out, err) = done(&servers, &home, "remove three");
+    assert!(!out.contains("ACME") && !err.contains("another computer"), "no certificate was asked for yet: {out}{err}");
+    let scope = azlin_sdt::text::hex(&serverlist::origin_of(&home, "main").unwrap());
+    // Nobody listens there.
+    let directory = "https://127.0.0.1:1/dir";
+    let (old, _) = acme::account_key(&home, &scope, directory, &mut OsRng, false).unwrap();
+    let account = acme::AccountName::of(&scope, directory).unwrap();
+    crate::acme_site::keep_account(&servers.store("one"), &account, &acme::key_pem(&old), &acme::thumbprint(&old)).unwrap();
+    let (status, out, err) = typed(&servers, &home, "remove two");
+    assert_eq!((status.unwrap(), kept(&home).unwrap().1), (exit::TRY_LATER, names(&["one"])), "{out}{err}");
+    assert!(err.contains("is not ended yet") && err.contains("azproxy acme go-on"), "{err}");
+    assert!(out.contains("The new ACME account of the network main is on one\n"), "{out}");
+    let new = acme::read_key(&acme::account_file(&home, &scope, directory).unwrap(), "the new key").unwrap();
+    assert_ne!(acme::thumbprint(&new), acme::thumbprint(&old));
+    let there = std::fs::read_to_string(servers.store("one").acme_thumbprint_file(&account)).unwrap();
+    assert_eq!(there.trim(), acme::thumbprint(&new));
+    let rests = acme_change::open(&home).unwrap();
+    assert!(matches!(rests.as_slice(), [rest] if rest.waits.is_empty() && rest.line("the network main").contains("the old account is not ended")));
 }
 
 /// RED when a network goes while a server of it, or one that was taken out and has not heard of it, still goes by its list.

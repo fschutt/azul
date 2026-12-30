@@ -44,6 +44,7 @@ use azul_crypto::compat::sha256;
 
 use crate::{
     acme::{self, AccountName},
+    acme_change::Had,
     certs, der,
     limits::Limits,
     store::{served::Served, Store},
@@ -680,6 +681,39 @@ pub fn keep_account(proxy: &Store, account: &AccountName, key_pem: &str, thumbpr
     perm::make_private_dir(&proxy.acme_dir())?;
     perm::write_file(&proxy.acme_account_file(account), key_pem.as_bytes(), 0o600, true)?;
     perm::write_file(&proxy.acme_thumbprint_file(account), format!("{thumbprint}\n").as_bytes(), 0o600, true)
+}
+
+/// Puts another key in the place of the one of `account`, for every site that is kept with it, and says which one was there. A server that has no such account
+/// gets no key.
+///
+/// # Errors
+///
+/// A failure (65) for text that is no key, and an IO failure (74).
+pub fn change_account(proxy: &Store, account: &AccountName, key_pem: &str) -> Result<Had, Failure> {
+    let key = acme::key_from_pem(key_pem, "the new key")?;
+    let file = proxy.acme_account_file(account);
+    if !file.exists() {
+        return Ok(Had::None);
+    }
+    let had = acme::read_key(&file, "the account key").map_or(Had::Unread, |old| Had::Key(acme::thumbprint(&old)));
+    keep_account(proxy, account, key_pem, &acme::thumbprint(&key))?;
+    Ok(had)
+}
+
+/// The accounts that this server has a key of, in the network that it is in now.
+///
+/// # Errors
+///
+/// An IO failure (74) for a folder that cannot be read.
+pub fn accounts(proxy: &Store) -> Result<Vec<AccountName>, Failure> {
+    let folder = proxy.acme_dir();
+    let read = match std::fs::read_dir(&folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        read => read.and_then(Iterator::collect::<std::io::Result<Vec<_>>>).map_err(|error| Failure::io(&folder.display().to_string(), &error))?,
+    };
+    let mut found: Vec<AccountName> = read.iter().filter_map(|entry| AccountName::parse(entry.file_name().to_str()?.strip_suffix(".key")?).ok()).collect();
+    found.sort_by(|one, other| one.as_str().cmp(other.as_str()));
+    Ok(found)
 }
 
 /// Says with which account a site is kept from now on.

@@ -681,12 +681,12 @@ pub(crate) fn remove_from_before(store: &Store, host: Option<&str>, now: u64) ->
         }
         // The mark first: when the power goes after it, the copy is over, and the same order does the rest.
         served::end_before(store, &name)?;
-        for room in served.older() {
-            if room.store().site(&name)?.root().is_dir() {
-                let to = take_out(room.store(), &name, now)?;
+        for room in served.to_clean() {
+            if room.site(&name)?.root().is_dir() {
+                let to = take_out(room, &name, now)?;
                 gone.push(format!("the copy of {name} from the network before is taken away; its folder is kept as {}", to.display()));
             }
-            drop_keys(room.store(), &name)?;
+            drop_keys(room, &name)?;
         }
     }
     Ok(gone)
@@ -704,7 +704,7 @@ fn still_needed(store: &Store, served: &served::Served, host: &str) -> Result<Op
         }
     }
     let has_one = |room: &Store| room.site(host).is_ok_and(|site| site.bundle_file().is_file());
-    let shows_the_old_one = crate::store::live_of(&site).is_some() && !has_one(store) && served.older().iter().any(|room| has_one(room.store()));
+    let shows_the_old_one = crate::store::live_of(&site).is_some() && !has_one(store) && served.to_clean().any(has_one);
     Ok(shows_the_old_one.then(|| format!("the site still shows its certificate. Order one first: azproxy cert {host} --acme --network NAME")))
 }
 

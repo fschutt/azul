@@ -618,6 +618,17 @@ struct Pending {
     record: String,
 }
 
+/// How an account came to its end.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Now,
+    /// It was ended before.
+    Before,
+    /// The authority never had an account for this key.
+    NeverThere,
+}
+
 /// One session with an authority: its directory, the nonce it gave last, the account.
 pub struct Client<'a> {
     transport: &'a dyn Transport,
@@ -829,6 +840,32 @@ impl<'a> Client<'a> {
         let kid = reply.header("location").map(str::trim).filter(|url| url_ok(url)).ok_or_else(|| fail(exit::FAILED, "acme-answer", "the account has no Location that is an https address"))?;
         self.kid = Some(kid.to_string());
         Ok(kid.to_string())
+    }
+
+    /// Ends the account of this key at the authority for good (RFC 8555, section 7.3.6). Its key signs nothing more, and what it has proven is forgotten.
+    ///
+    /// # Errors
+    ///
+    /// The failures of a request; (1, `acme-answer`) for an answer that does not say that the account is ended.
+    pub fn deactivate(&mut self) -> Result<Ended, Failure> {
+        let url = self.directory()?.new_account;
+        let reply = self.post(&url, Some("{\"onlyReturnExisting\":true}"), self.json_limits(), "application/json", "the account")?;
+        // Let's Encrypt answers `unauthorized` for a key whose account is ended.
+        match Self::problem_name(&reply).rsplit(':').next() {
+            Some("accountDoesNotExist") => return Ok(Ended::NeverThere),
+            Some("unauthorized") => return Ok(Ended::Before),
+            Some(_) | None => {}
+        }
+        if !matches!(reply.status, 200 | 201) {
+            return Err(self.problem(&reply, "the question for the account"));
+        }
+        let kid = reply.header("location").map(str::trim).filter(|url| url_ok(url)).ok_or_else(|| fail(exit::FAILED, "acme-answer", "the account has no Location that is an https address"))?.to_string();
+        self.kid = Some(kid.clone());
+        let (value, _) = self.post_json(&kid, Some("{\"status\":\"deactivated\"}"), &[200], "the end of the account")?;
+        match value.get("status").and_then(Value::as_str) {
+            Some("deactivated") => Ok(Ended::Now),
+            other => Err(fail(exit::FAILED, "acme-answer", format!("the authority was asked to end the account and says that it is {:?}", words(other.unwrap_or(""))))),
+        }
     }
 
     /// Reads `url` (POST-as-GET) until its status is one of `done` (the document is returned). `wait` statuses are read again after a
@@ -1159,6 +1196,27 @@ pub fn read_key(path: &Path, what: &str) -> Result<Es256Key, Failure> {
     key_from_pem(text, &path.display().to_string())
 }
 
+/// A new account key.
+///
+/// # Errors
+///
+/// (1, `entropy`) when the random source does not answer.
+pub(crate) fn new_key(rng: &mut dyn Rng) -> Result<Es256Key, Failure> {
+    Es256Key::generate(rng).map_err(|_| fail(exit::FAILED, "entropy", "the random source of this computer did not answer"))
+}
+
+/// The file with the address of the authority of an account. The name of the account has the host of the authority alone.
+pub(crate) fn directory_file(home: &Home, account: &AccountName) -> PathBuf {
+    acme_dir(home).join(format!("{}.directory", account.as_str()))
+}
+
+/// The address of the authority of an account; `None` when nobody noted it and it is not one of Let's Encrypt.
+pub(crate) fn directory_of_account(home: &Home, account: &AccountName) -> Option<String> {
+    let noted = perm::read_capped(&directory_file(home, account), URL_MAX as u64 + 1).ok().and_then(|bytes| String::from_utf8(bytes).ok()).map(|text| text.trim().to_string());
+    let is_of_it = |directory: &str| url_ok(directory) && directory_stem(directory).is_ok_and(|stem| account.as_str().ends_with(&format!("-{stem}")));
+    noted.into_iter().chain([LETS_ENCRYPT.to_string(), LETS_ENCRYPT_STAGING.to_string()]).find(|directory| is_of_it(directory))
+}
+
 /// The account key of a scope for an authority: the one in the file, or a new one that is written (once, under the lock of the folder)
 /// when there is none, or when `replace` is set (`--new-account`). The second value is true for a new key.
 ///
@@ -1167,16 +1225,25 @@ pub fn read_key(path: &Path, what: &str) -> Result<Es256Key, Failure> {
 /// A failure for a file that is not a key of this program, one that other users can read (the mode is the check), or the disk.
 pub fn account_key(home: &Home, scope: &str, directory: &str, rng: &mut dyn Rng, replace: bool) -> Result<(Es256Key, bool), Failure> {
     let path = account_file(home, scope, directory)?;
+    let account = AccountName::of(scope, directory)?;
     let what = format!("the account key for {}", host_of(directory));
     if path.exists() && !replace {
         return Ok((read_key(&path, &what)?, false));
     }
     let _lock = home.lock()?;
-    if path.exists() && !replace {
-        return Ok((read_key(&path, &what)?, false));
+    if path.exists() {
+        if !replace {
+            return Ok((read_key(&path, &what)?, false));
+        }
+        // A file that is damaged holds no key that could be ended.
+        if let Ok(old) = read_key(&path, &what) {
+            crate::acme_change::keep_old(home, &account, &old)?;
+        }
     }
-    let key = Es256Key::generate(rng).map_err(|_| fail(exit::FAILED, "entropy", "the random source of this computer did not answer"))?;
+    let key = new_key(rng)?;
     perm::make_private_dir(&acme_dir(home))?;
+    // First the address: the old account of a key is ended there.
+    perm::write_file(&directory_file(home, &account), format!("{directory}\n").as_bytes(), 0o600, true)?;
     perm::write_file(&path, key_pem(&key).as_bytes(), 0o600, replace)?;
     Ok((key, true))
 }

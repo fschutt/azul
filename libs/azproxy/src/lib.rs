@@ -39,6 +39,7 @@ pub use azdrive_cli::tools::exit::Failure;
 pub use azlin_sdt::network::Network;
 
 pub mod acme;
+pub mod acme_change;
 pub mod acme_dns;
 pub mod acme_owner;
 pub mod acme_serve;

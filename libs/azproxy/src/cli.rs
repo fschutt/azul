@@ -48,6 +48,7 @@ use crate::{
 use crate::serverlist::{About, CaughtUp, Hears, Leavers, Renewed, Saved};
 
 #[cfg(feature = "install")]
+mod account;
 mod network;
 mod uploads;
 
@@ -1676,7 +1677,9 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
     // The command of the person runs here: for a proxy of this computer the proxy runs it itself at every renewal, for a server the
     // certificate goes there as a file.
     if parsed.has("dns-hook") && !matches!(target, CertTarget::Root(_)) {
-        return cert_hook_command(parsed, env, host, &target, out, err);
+        let done = cert_hook_command(parsed, env, host, &target, out, err);
+        accounts_go_on(env, &home_of(env)?, out, err);
+        return done;
     }
     let dns = cert_dns_of(parsed, env)?;
     let home = home_of(env)?;
@@ -1698,7 +1701,9 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
     match target {
         CertTarget::Root(root) => {
             let proxy = Store::open(Path::new(root))?;
-            acme_owner::run_local(&home, &proxy, &ask, &connect, &mut rng, &sleep, out, err)
+            let done = acme_owner::run_local(&home, &proxy, &ask, &connect, &mut rng, &sleep, out, err);
+            accounts_go_on(env, &home, out, err);
+            done
         }
         CertTarget::Proxy(name) => cert_acme_remote(env, &home, acme_owner::Scope::Proxy(name), &ask, &connect, &sleep, out, err),
         CertTarget::Network(name) => cert_acme_remote(env, &home, acme_owner::Scope::Network(name), &ask, &connect, &sleep, out, err),
@@ -1708,7 +1713,17 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
 #[cfg(feature = "install")]
 fn cert_acme_remote(env: &Env, home: &Home, scope: acme_owner::Scope<'_>, ask: &acme_owner::Ask<'_>, connect: acme_owner::Connect<'_>, sleep: &dyn Fn(u64), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let ssh = CliSsh::of(env);
-    acme_owner::run_remote(&ssh, home, scope, ask, connect, &mut azul_crypto::rng::OsRng, sleep, out, err)
+    if ask.new_account {
+        let (holder, servers) = match scope {
+            acme_owner::Scope::Network(network) => (network_holder(home, network)?, networks::all_servers(home, network)?),
+            acme_owner::Scope::Proxy(name) => (acme::Holder::proxy(name), vec![name.to_string()]),
+        };
+        account::renew(env, &ssh, home, &holder, &servers, out, err)?;
+    }
+    // The account is new already, and the servers have it.
+    let done = acme_owner::run_remote(&ssh, home, scope, &acme_owner::Ask { new_account: false, ..ask.clone() }, connect, &mut azul_crypto::rng::OsRng, sleep, out, err);
+    accounts_go_on(env, home, out, err);
+    done
 }
 
 #[cfg(not(feature = "install"))]
@@ -1792,8 +1807,11 @@ fn cert_hook_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget
 /// `acme off HOST`: the site is not kept by ACME any more; the certificate in place serves until it ends.
 fn acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
-    let ["off", host] = words.as_slice() else {
-        return Err(Failure::usage("acme: say what to do and for which site: azproxy acme off HOST (to ask for a certificate: azproxy cert HOST --acme)"));
+    let host = match words.as_slice() {
+        ["off", host] => host,
+        ["accounts"] | ["take-account", _] => return account::on_server(parsed, env, &words, out),
+        [word @ ("new-account" | "go-on")] => return change_account(parsed, env, word, out, err),
+        _ => return Err(Failure::usage("acme: say what to do: azproxy acme off HOST, acme new-account --network NAME, or acme go-on (to ask for a certificate: azproxy cert HOST --acme)")),
     };
     let host = host_of_site("acme off", host)?;
     let parsed = &placed("acme off", parsed, &home_of(env)?, Some(host))?;
@@ -1803,6 +1821,26 @@ fn acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
         CertTarget::Network(name) => acme_off_remote(env, acme_owner::Scope::Network(name), host, out, err),
     }
 }
+
+#[cfg(feature = "install")]
+fn change_account(parsed: &Parsed, env: &Env, word: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    account::command(parsed, env, word, out, err)
+}
+
+#[cfg(not(feature = "install"))]
+fn change_account(_parsed: &Parsed, _env: &Env, _word: &str, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
+}
+
+/// Tries the rest of an earlier change of an ACME account again, after a command that talks to the authority anyway.
+#[cfg(feature = "install")]
+fn accounts_go_on(env: &Env, home: &Home, out: &mut dyn Write, err: &mut dyn Write) {
+    // drop: what is open was said, and `azproxy status` names it
+    let _ = account::go_on(env, &CliSsh::of(env), home, out, err);
+}
+
+#[cfg(not(feature = "install"))]
+fn accounts_go_on(_env: &Env, _home: &Home, _out: &mut dyn Write, _err: &mut dyn Write) {}
 
 #[cfg(feature = "install")]
 fn acme_off_remote(env: &Env, scope: acme_owner::Scope<'_>, host: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -1997,6 +2035,9 @@ fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, e
         How::TakeAway => farewell::find(&home, name)?,
     };
     let networks = still_in(&home, name)?;
+    // Read now: the lists of the networks are signed anew below.
+    let mut knew = vec![(acme::Holder::proxy(name), None)];
+    knew.extend(account::of_networks(&home, &networks, err));
     let json = parsed.has("json");
     let found = match how {
         How::Forget => None,
@@ -2103,10 +2144,21 @@ fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, e
         say(out, &String::from_utf8_lossy(&lines))?;
         say(out, &removed.to_text())?;
     }
-    if !json && how == How::Forget && acme::acme_dir(&home).is_dir() {
-        say(out, &acme_key_left(name, "azproxy cert HOST --acme --new-account"))?;
+    let mut text = Vec::new();
+    let after = account::after_removal(env, ssh, &home, &knew, &mut text, err);
+    let text = String::from_utf8_lossy(&text).into_owned();
+    if json {
+        err.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error))?;
+    } else {
+        say(out, &text)?;
+        if how == How::Forget && after.had_account {
+            say(out, &zone_token_left(name))?;
+        }
     }
-    Ok(status)
+    Ok(match after.left {
+        crate::acme_change::Left::Something if status == exit::OK => exit::TRY_LATER,
+        crate::acme_change::Left::Something | crate::acme_change::Left::Nothing => status,
+    })
 }
 
 /// The code of a change of a network that every server heard of, and the DNS host did not take.
@@ -2162,11 +2214,11 @@ fn note_leaving(home: &Home, name: &str, networks: &[String]) -> Result<(), Fail
     azdrive_cli::tools::perm::write_file(&file, format!("{}\n", networks.join("\n")).as_bytes(), 0o600, true)
 }
 
-/// The line for a server that left a network, or was taken out of the list with `--forget`, while the owner's computer has an ACME account: the
-/// account key is still on that server, and the token of a zone when one was given; new ones make them good for nothing.
+/// The line for a server that left a network, or was taken out of the list with `--forget`: a token of a DNS zone that was given to it cannot be taken back
+/// from here.
 #[cfg(feature = "install")]
-pub(crate) fn acme_key_left(name: &str, command: &str) -> String {
-    format!("Next: {command}   (the account key of the certificate authority is still on {name}; a new account makes it good for nothing, and the servers that stay get the new key. The token of a zone that was given with --dns-01 is still there too: delete it at the DNS host and give a new one)\n")
+pub(crate) fn zone_token_left(name: &str) -> String {
+    format!("If a certificate was ordered with --dns-01, the token of that DNS zone is still on {name}: delete it at the DNS host, and give the others a new one: azproxy cert HOST --acme --dns-01 cloudflare --token -\n")
 }
 
 #[cfg(not(feature = "install"))]
@@ -2847,6 +2899,15 @@ fn network_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool
     network::command(parsed, env, ask, out, err)
 }
 
+/// What is open of a change of an ACME account; empty when nothing is.
+#[cfg(feature = "install")]
+fn acme_open_text(open: &[String]) -> String {
+    if open.is_empty() {
+        return String::new();
+    }
+    format!("{}\n  Next: azproxy acme go-on\n", open.join("\n"))
+}
+
 /// `azproxy network`: every network with its servers, and whether each one answers ([`crate::network_overview`]). Exit status 75 when one does not.
 #[cfg(feature = "install")]
 fn network_overview(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
@@ -2854,7 +2915,14 @@ fn network_overview(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Pars
     let home = home_of(env)?;
     let listing = sitelist::listing_of(ssh, &home, &home.names(), None);
     let shown = Overview::of(&home, &listing, &|name| networks::without_login(&home, &home.network(name)?));
-    say(out, &if parsed.has("json") { crate::json::pretty(&shown.to_json()) } else { shown.text() })?;
+    let open = account::open_lines(&home);
+    if parsed.has("json") {
+        let mut value = shown.to_json();
+        value["acme_open"] = serde_json::json!(open);
+        say(out, &crate::json::pretty(&value))?;
+    } else {
+        say(out, &format!("{}{}", acme_open_text(&open), shown.text()))?;
+    }
     Ok(match shown.reach() {
         Reach::All => exit::OK,
         Reach::NotAll => exit::TRY_LATER,
@@ -4519,6 +4587,7 @@ fn status_overview(parsed: &Parsed, env: &Env, named: Option<&str>, network: Opt
         Some(name) => dns_status(&home, name, &listing, env.resolve.unwrap_or(crate::mesh::system_resolve))?,
         None => None,
     };
+    let open = account::open_lines(&home);
     if parsed.has("json") {
         let mut value = with_network(listing.to_json(), shared.as_deref());
         if let Some(mesh) = &mesh {
@@ -4529,6 +4598,7 @@ fn status_overview(parsed: &Parsed, env: &Env, named: Option<&str>, network: Opt
         if let Some((name, line)) = &dns {
             value["dns"] = serde_json::json!({ "name": name, "problem": line.as_deref().map(str::trim_end) });
         }
+        value["acme_open"] = serde_json::json!(open);
         say(out, &crate::json::pretty(&value))?;
     } else {
         let mut extra = mesh.map_or_else(String::new, |mesh| mesh.lines());
@@ -4540,6 +4610,7 @@ fn status_overview(parsed: &Parsed, env: &Env, named: Option<&str>, network: Opt
         if let Some((_, Some(line))) = &dns {
             extra.push_str(line);
         }
+        extra.push_str(&acme_open_text(&open));
         say(out, &listing.status_text_with(shared.as_deref(), &flags, &extra))?;
     }
     Ok(if listing.proxies.iter().any(|proxy| proxy.sites.is_err()) { exit::TRY_LATER } else { exit::OK })

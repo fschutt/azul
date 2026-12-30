@@ -10,8 +10,9 @@ use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::network::{Network, MAX_MEMBERS};
 use azworkspace_core::ssh::SshTransport;
 
-use super::{bring_sites, home_of, network_changed, note_leaving, noted_leaving, say, secrets_left, still_in, CliSsh, Env};
+use super::{account, bring_sites, home_of, network_changed, note_leaving, noted_leaving, say, secrets_left, still_in, CliSsh, Env};
 use crate::{
+    acme_change::Left,
     args::Parsed,
     fleet::Named,
     folders,
@@ -45,7 +46,12 @@ pub(super) fn with(ssh: &dyn SshTransport, bring: &Bring<'_>, parsed: &Parsed, e
     let to = Servers { ssh, bring, home: &home, env };
     let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["move", server, network] => to.move_to(server, network, &mut ask, out, err),
+        ["move", server, network] => {
+            let done = to.move_to(server, network, &mut ask, out, err)?;
+            // drop: what is open was said, and `azproxy status` names it
+            let _ = account::go_on(env, ssh, &home, out, err);
+            Ok(done)
+        }
         ["move", ..] => Err(Failure::usage("network move: say which server and which network: azproxy network move SERVER NAME")),
         ["remove", server] => to.remove(server, out, err),
         ["remove", ..] => Err(Failure::usage("network remove: say which server: azproxy network remove SERVER")),
@@ -360,16 +366,22 @@ impl Servers<'_> {
                 }
             },
         };
-        let Some(first) = networks.first() else {
+        if networks.is_empty() {
             // One that does not answer may be in a network that another computer put it in.
             return Err(place.silent.unwrap_or_else(|| Failure::new(exit::REFUSED, "not-a-member", format!("{server} is in no network"))));
-        };
+        }
+        // Read now: with its last server a network may go.
+        let knew = account::of_networks(self.home, &networks, err);
         let status = self.leave(server, &networks, &place.says, &format!("azproxy network remove {server}"), out, err)?;
         self.say_what_stays(server, None, out, err)?;
-        if crate::acme::acme_dir(self.home).is_dir() {
-            say(out, &super::acme_key_left(server, &format!("azproxy cert HOST --acme --network {first} --new-account")))?;
+        let after = account::after_removal(self.env, self.ssh, self.home, &knew, out, err);
+        if after.had_account {
+            say(out, &super::zone_token_left(server))?;
         }
-        Ok(status)
+        Ok(match after.left {
+            Left::Something if status == exit::OK => exit::TRY_LATER,
+            Left::Something | Left::Nothing => status,
+        })
     }
 
     /// Takes `server` out of `networks`. They are written down until every server of them knows it, so that the same command again does the rest.
