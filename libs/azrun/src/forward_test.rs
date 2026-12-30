@@ -583,6 +583,50 @@ fn a_page_whose_visitor_has_gone_keeps_its_place_until_it_ends_or_its_time_is_ov
     runner.shutdown();
 }
 
+/// A visitor who reads 2.5 MB in a second.
+struct Slow(Vec<u8>);
+
+impl Write for Slow {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        thread::sleep(Duration::from_nanos(400 * buffer.len() as u64));
+        self.0.extend_from_slice(buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The app has one place, and a page of 8 MB is on its way to a visitor who needs over three seconds for it: longer than a request may take.
+#[test]
+fn a_visitor_who_reads_slowly_holds_no_place_of_the_app() {
+    for target in ["/big?n=8000000", "/nolen?n=8000000"] {
+        let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
+        let runner = live(&rig, "memory_mb = 64, request_seconds = 2, queue_seconds = 1");
+        let instance = runner.lookup("blog.test", None).unwrap();
+        let pid = instance.view()["pid"].clone();
+        thread::scope(|scope| {
+            let slow = scope.spawn(|| {
+                let mut visitor = Slow(Vec::new());
+                let began = Instant::now();
+                serve(&runner, &request("GET", target, &[]), &mut Cursor::new(Vec::new()), &mut visitor);
+                (visitor.0, began.elapsed())
+            });
+            thread::sleep(Duration::from_millis(1000));
+            let began = Instant::now();
+            let (head, _, _) = visit(&runner, &request("GET", "/ok", &[]), b"");
+            assert!(status_of(&head) == 200 && began.elapsed() < Duration::from_millis(900), "{target}: {head} {:?}", began.elapsed());
+            let (read, took) = slow.join().unwrap();
+            assert!(took > Duration::from_secs(2), "{target}: {took:?}");
+            let letters = read.iter().filter(|byte| matches!(byte, b'x' | b'y')).count();
+            assert!(letters >= 8_000_000 && letters < 8_000_100, "{target}: {letters}");
+        });
+        assert_eq!(instance.view()["pid"], pid, "{target}: the app was not started again");
+        runner.shutdown();
+    }
+}
+
 /// Pages without an end take the places of their own site, and no more than its share of the runner.
 #[test]
 fn pages_without_an_end_stop_their_own_site_for_a_while_and_no_other_one() {

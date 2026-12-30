@@ -11,6 +11,8 @@
 //! The answer goes back with `Connection: close`: a body with a length keeps it, any other goes in chunks, so the proxy can tell a
 //! whole answer from one that the app broke off (the last chunk is missing then). `Server` and `X-Powered-By` of the app are dropped.
 //!
+//! The app has its place for as long as it writes its answer, and not for as long as the visitor reads it ([`crate::ahead`]).
+//!
 //! A request has `request_seconds`, whatever it does with them: compute, write or wait for a database. Then the visitor gets a 504, or an
 //! answer that ends early, and the process is restarted, because a thread of PHP cannot be interrupted.
 //!
@@ -27,7 +29,8 @@ use std::{
     net::TcpStream,
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -35,6 +38,7 @@ use azlin_sdt::rng::{OsRng, Rng};
 use azul_storage::beneath::Stat;
 
 use crate::{
+    ahead::{Ahead, End, Next, Pace},
     bodies::{NoSpace, Space},
     files,
     gate::{Denied, Permit, Rank},
@@ -176,25 +180,21 @@ impl Read for Limited {
 /// How long an app may go on writing after the visitor has closed the page. Then azrun closes the connection to the app.
 static WRITES_ON: Duration = Duration::from_secs(1);
 
-/// Passes an answer on to the visitor and counts the bytes. When the visitor closes the page early, the rest of the answer is read and dropped, because
+/// Passes an answer on to what is kept for the visitor. When the visitor closes the page early, the rest of the answer is read and dropped, because
 /// the app still works on that request: the next visitor gets the process when it has finished. An app that keeps writing gets a closed connection
 /// after [`WRITES_ON`], which ends the page.
-struct Counting<'a> {
+struct UntilGone<'a> {
     inner: &'a mut dyn Write,
-    count: u64,
     gone: Option<Instant>,
 }
 
-impl Write for Counting<'_> {
+impl Write for UntilGone<'_> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         match self.gone {
             Some(since) if since.elapsed() > WRITES_ON => Err(io::Error::from(io::ErrorKind::BrokenPipe)),
             Some(_) => Ok(buffer.len()),
             None => match self.inner.write(buffer) {
-                Ok(written) => {
-                    self.count += written as u64;
-                    Ok(written)
-                }
+                Ok(written) => Ok(written),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => Err(error),
                 Err(_) => {
                     self.gone = Some(Instant::now());
@@ -313,26 +313,70 @@ enum Body {
 /// How the copy of a body ended.
 struct Copied {
     app: Result<(), ReadError>,
-    bytes: u64,
     /// The visitor was gone before the end.
     gone: bool,
 }
 
-/// Copies the body of an answer to a visitor who is there, or has `gone` before.
-fn send_body(app: &mut BufReader<Limited>, body: &Body, writer: &mut dyn Write, gone: Option<Instant>) -> Copied {
-    let mut sink = Counting { inner: writer, count: 0, gone };
+/// Copies the body of an answer for a visitor who is there, or has `gone` before.
+fn take_body(app: &mut BufReader<Limited>, body: &Body, kept: &mut dyn Write, gone: Option<Instant>) -> Copied {
+    let mut sink = UntilGone { inner: kept, gone };
     let copied = match body {
         Body::None => Ok(()),
         Body::Fixed(length) => http::copy_fixed(app, *length, &mut sink),
         Body::Chunked => http::read_chunked(app, u64::MAX, &mut sink).map(|_| ()),
         Body::UntilClose => io::copy(app, &mut sink).map(|_| ()).map_err(ReadError::Io),
     };
-    let _ = sink.flush();
-    Copied { app: copied, bytes: sink.count, gone: sink.gone.is_some() }
+    Copied { app: copied, gone: sink.gone.is_some() }
+}
+
+/// What a request holds of the app: the process that makes its page, the place at the gate, and the version. It gives them back once, when the app has
+/// written its answer.
+struct Places<'a> {
+    instance: &'a Instance,
+    held: Mutex<Option<(Reached, Permit, Entered)>>,
+}
+
+impl Places<'_> {
+    fn leave(&self, restart: bool) {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some((reached, permit, entered)) = held {
+            // Before the place is free: the next one in the queue must not be given to a process that hangs.
+            if restart {
+                self.instance.over_time(&reached);
+            }
+            drop(reached);
+            drop(permit);
+            drop(entered);
+        }
+    }
+}
+
+/// Sends the visitor what is kept for him, until the end of the answer. Returns the bytes of the body that he took.
+fn send_ahead(ahead: &Ahead, in_chunks: bool, writer: &mut dyn Write) -> u64 {
+    let mut buffer = Vec::new();
+    let mut bytes = 0;
+    loop {
+        let sent = match ahead.next(&mut buffer) {
+            Ok(Next::Bytes) if in_chunks => http::Chunks::new(&mut *writer).write_all(&buffer),
+            Ok(Next::Bytes) => writer.write_all(&buffer),
+            Ok(Next::End(end)) => {
+                // Without its last chunk the proxy sees that the answer is not whole.
+                // drop: whoever is gone now has read all of it but its end
+                let _ = if in_chunks && end == End::Whole { http::Chunks::new(&mut *writer).end() } else { writer.flush() };
+                return bytes;
+            }
+            Err(error) => Err(error),
+        };
+        if sent.is_err() {
+            ahead.visitor_is_gone();
+            return bytes;
+        }
+        bytes += buffer.len() as u64;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool, mut stream: TcpStream, writer: &mut dyn Write, deadline: Instant, head_bytes: usize, head_sent: &mut bool) -> Result<Done, Failure> {
+fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool, mut stream: TcpStream, writer: &mut dyn Write, deadline: Instant, head_bytes: usize, head_sent: &mut bool, ahead: &Ahead, places: &Places<'_>) -> Result<Done, Failure> {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_write_timeout(Some(Duration::from_secs(instance.plan.run.limits.request_seconds.max(1))));
     let sent = (|| {
@@ -392,24 +436,53 @@ fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool,
     head.push_str("\r\n");
     *head_sent = true;
     let gone = writer.write_all(head.as_bytes()).err().map(|_| Instant::now());
-    let copied = if in_chunks {
-        let mut chunks = http::Chunks::new(&mut *writer);
-        let done = send_body(&mut app, &body, &mut chunks, gone);
-        if done.app.is_ok() && !done.gone {
-            let _ = chunks.end();
-        }
-        done
-    } else {
-        send_body(&mut app, &body, writer, gone)
+    if gone.is_some() {
+        ahead.visitor_is_gone();
+    }
+    let app = Mutex::new(Some(app));
+    let ended = Mutex::new(None);
+    // Takes the answer of the app, and then the app is free. A fault in it costs this answer.
+    let take = || {
+        crate::fault::hold("azrun", &azlin_contain::Wall::new(), "one answer", || {
+            let mut kept = ahead.from_the_app(deadline);
+            let Some(mut app) = app.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+            let copied = take_body(&mut app, &body, &mut kept, gone);
+            // The connection closes before the next request goes to the app.
+            drop(app);
+            if copied.app.is_ok() && !copied.gone {
+                kept.is_whole();
+            }
+            let how = how_it_ended(copied, ahead.pace(), instance, deadline);
+            places.leave(how.1);
+            *ended.lock().unwrap_or_else(PoisonError::into_inner) = Some(how);
+        });
     };
-    let (note, restart) = match copied.app {
+    let bytes = if matches!(body, Body::None) {
+        take();
+        send_ahead(ahead, in_chunks, writer)
+    } else {
+        thread::scope(|scope| {
+            // Without another thread the answer is taken first and sent then.
+            if thread::Builder::new().name("azrun-answer".to_string()).spawn_scoped(scope, take).is_err() {
+                take();
+            }
+            send_ahead(ahead, in_chunks, writer)
+        })
+    };
+    let (note, restart) = ended.into_inner().unwrap_or_else(PoisonError::into_inner).unwrap_or((Some("azrun has a fault".to_string()), false));
+    Ok(Done { status: answer.status, bytes, note, restart })
+}
+
+/// The words for the log, and whether the app is started again: it held the request over its time.
+fn how_it_ended(copied: Copied, pace: Pace, instance: &Instance, deadline: Instant) -> (Option<String>, bool) {
+    match copied.app {
+        _ if pace == Pace::OfTheVisitor => (Some("the visitor reads too slowly, and there is no room on the disk to keep the answer".to_string()), false),
         Ok(()) if copied.gone => (Some("the visitor went away".to_string()), false),
         Ok(()) => (None, false),
         Err(error) if Instant::now() >= deadline || error.is_timeout() => (Some(format!("the app did not finish its answer within {} seconds", instance.plan.run.limits.request_seconds)), true),
         Err(_) if copied.gone => (Some("the visitor went away".to_string()), false),
         Err(error) => (Some(format!("the answer ended early: {error:?}")), false),
-    };
-    Ok(Done { status: answer.status, bytes: copied.bytes, note, restart })
+    }
 }
 
 /// The type of a file for the visitor, by its extension. Types that a browser runs on the page of the site (html, svg, js, xml) are sent
@@ -739,14 +812,11 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     };
     let deadline = Instant::now() + Duration::from_secs(run_limits.request_seconds.max(1));
     let mut head_sent = false;
-    let outcome = exchange(&instance, request, &id, &mut spool, app, writer, deadline, limits.head_bytes, &mut head_sent);
-    // Before the place is free: the next one in the queue must not be given to a process that hangs.
-    if matches!(&outcome, Ok(Done { restart: true, .. }) | Err(Failure { restart: true, .. })) {
-        instance.over_time(&reached);
-    }
-    drop(reached);
-    drop(permit);
-    drop(entered);
+    let ahead = Ahead::new(runner.context().home.join("spool"), format!("{}-{id}-answer", std::process::id()), limits.memory_body_bytes, instance.bodies().space(&runner.context().on_disk, limits.answers_on_disk()));
+    let places = Places { instance: &instance, held: Mutex::new(Some((reached, permit, entered))) };
+    let outcome = exchange(&instance, request, &id, &mut spool, app, writer, deadline, limits.head_bytes, &mut head_sent, &ahead, &places);
+    // When the app has answered they are free already.
+    places.leave(matches!(&outcome, Ok(Done { restart: true, .. }) | Err(Failure { restart: true, .. })));
     let done = match outcome {
         Ok(done) => done,
         Err(failure) => {
