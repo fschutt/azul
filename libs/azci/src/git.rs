@@ -594,19 +594,17 @@ fn lent(from: &Path, to: &Path) -> Result<(), Trouble> {
         return Ok(());
     }
     let from = real(from)?;
-    let meta = fs::metadata(&from).map_err(broken(&from))?;
-    if !meta.is_file() {
-        return Err(Trouble::Broken { at: from, why: "not a file".to_string() });
-    }
     if fs::hard_link(&from, to).is_ok() {
-        return Ok(());
+        // looked at under the new name, which is the one that git reads
+        let is_file = fs::symlink_metadata(to).map_err(broken(to))?.is_file();
+        return if is_file { Ok(()) } else { Err(Trouble::Broken { at: from, why: "not a file".to_string() }) };
     }
     copy_index(&from, to)
 }
 
 /// Copies an index with its time.
 pub fn copy_index(from: &Path, to: &Path) -> Result<(), Trouble> {
-    let mut old = fs::File::open(from).map_err(broken(from))?;
+    let mut old = opened(from)?.ok_or_else(|| Trouble::Broken { at: from.to_path_buf(), why: "it is gone".to_string() })?;
     let meta = old.metadata().map_err(broken(from))?;
     if meta.len() > LARGEST_INDEX {
         return Err(Trouble::Broken { at: from.to_path_buf(), why: format!("larger than {LARGEST_INDEX} bytes") });
@@ -647,26 +645,31 @@ fn copied(from: &Path, to: &Path) -> Result<(), Trouble> {
 
 /// The text of a small file; `None`: there is none.
 fn small(file: &Path, most: u64) -> Result<Option<String>, Trouble> {
-    match fs::metadata(file) {
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
-        Err(e) => Err(broken(file)(e)),
-        // a pipe would keep the reader waiting
-        Ok(meta) if !meta.is_file() => Err(Trouble::Broken { at: file.to_path_buf(), why: "not a file".to_string() }),
-        Ok(meta) if meta.len() > most => Err(Trouble::Broken { at: file.to_path_buf(), why: format!("larger than {most} bytes") }),
-        Ok(_) => fs::read(file).map(|bytes| Some(String::from_utf8_lossy(&bytes).into_owned())).map_err(broken(file)),
+    let Some(open) = opened(file)? else { return Ok(None) };
+    let mut bytes = Vec::new();
+    open.take(most.saturating_add(1)).read_to_end(&mut bytes).map_err(broken(file))?;
+    if bytes.len() as u64 > most {
+        return Err(Trouble::Broken { at: file.to_path_buf(), why: format!("larger than {most} bytes") });
     }
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// A file of a repository, open; `None`: there is none. What is looked at is the open file: another program can change what stands at the name.
+fn opened(file: &Path) -> Result<Option<fs::File>, Trouble> {
+    let open = match crate::fsio::open_to_read(file) {
+        Ok(open) => open,
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
+        Err(e) => return Err(broken(file)(e)),
+    };
+    // a pipe would keep the reader waiting
+    if open.metadata().map_err(broken(file))?.is_file() { Ok(Some(open)) } else { Err(Trouble::Broken { at: file.to_path_buf(), why: "not a file".to_string() }) }
 }
 
 /// The first line of a file that can be long; `None`: there is none.
 fn first_line(file: &Path) -> Result<Option<String>, Trouble> {
-    match fs::metadata(file) {
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
-        Err(e) => return Err(broken(file)(e)),
-        Ok(meta) if !meta.is_file() => return Err(Trouble::Broken { at: file.to_path_buf(), why: "not a file".to_string() }),
-        Ok(_) => {}
-    }
+    let Some(open) = opened(file)? else { return Ok(None) };
     let mut start = Vec::new();
-    fs::File::open(file).and_then(|open| open.take(LARGEST_NAME).read_to_end(&mut start)).map_err(broken(file))?;
+    open.take(LARGEST_NAME).read_to_end(&mut start).map_err(broken(file))?;
     Ok(String::from_utf8_lossy(&start).lines().next().map(|line| format!("{line}\n")))
 }
 

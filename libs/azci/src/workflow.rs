@@ -1443,11 +1443,27 @@ fn is_outside(root: &Path, path: &Path) -> bool {
     !real.starts_with(&root)
 }
 
-/// Whether the name `path` stands in the checkout `root`, and the file behind it does not. Example: `.github/workflows/ci.yml -> /home/me/.netrc`,
-/// whose lines would come back in the message that says why it is no workflow.
-fn leads_out(root: &Path, path: &Path) -> bool {
-    let (Ok(root), Ok(real)) = (root.canonicalize(), path.canonicalize()) else { return false };
-    in_its_folder(path).starts_with(&root) && !real.starts_with(&root)
+/// The way from the checkout `root` to a path that is written as one of its files; `None`: the path begins elsewhere. No link behind the checkout is
+/// followed for it: `.github` can be one that leads out.
+fn way_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let whole = std::path::absolute(path).ok()?;
+    let above = whole.ancestors().skip(1).find(|above| above.canonicalize().is_ok_and(|above| above == root))?;
+    let way = whole.strip_prefix(above).ok()?;
+    way.components().all(|part| matches!(part, Component::Normal(_))).then(|| way.to_path_buf())
+}
+
+/// The text of a workflow file. One of the checkout `root` is opened below its folder, and what is open is what is read: `.github/workflows/ci.yml ->
+/// /home/me/.netrc` would bring the lines of that file into the message that says why it is no workflow. A file elsewhere is one that a person named.
+pub(crate) fn text_in(root: Option<&Path>, path: &Path, name: &str) -> Result<String, String> {
+    let Some((root, way)) = root.and_then(|root| Some((root, way_in(root, path)?))) else { return crate::fsio::read_text_capped_as(path, name, LARGEST_FILE) };
+    let failed = |why: std::io::Error| format!("{name}: {why}");
+    let root = root.canonicalize().map_err(failed)?;
+    let real = root.join(way).canonicalize().map_err(failed)?;
+    let below = real.strip_prefix(&root).map_err(|_| format!("{name}: a link that leads out of the checkout is no workflow of it"))?;
+    let below = below.to_str().ok_or_else(|| format!("{name}: its name is not UTF-8"))?.replace('\\', "/");
+    // a link that was put there since then is refused here
+    crate::step_read::file(&root, &below)?.text(LARGEST_FILE)
 }
 
 /// The path with the links of its folders followed, and not the one that may stand at its end.
@@ -1466,10 +1482,7 @@ pub fn read_file(path: &Path, options: &Options) -> Result<Workflow, String> {
 
 fn read_path(path: &Path, options: &Options, top: bool) -> Result<Workflow, String> {
     let name = path.display().to_string();
-    if options.root.as_deref().is_some_and(|root| leads_out(root, path)) {
-        return Err(format!("{name}: a link that leads out of the checkout is no workflow of it"));
-    }
-    let text = crate::fsio::read_text_capped_as(path, &name, LARGEST_FILE)?;
+    let text = text_in(options.root.as_deref(), path, &name)?;
     let short = path.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned());
     read_inner(&text, &short, options, top)
 }

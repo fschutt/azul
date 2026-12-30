@@ -462,6 +462,40 @@ fn a_link_that_leads_out_of_the_checkout_is_no_workflow_and_no_action_of_it() {
     assert_eq!(workflow.action("./.github/actions/a").unwrap().kind, ActionKind::Missing);
 }
 
+/// `uses: ./shared/deploy.yml`, and `shared` is a link to a folder beside the checkout: the text there is neither run nor told.
+#[cfg(unix)]
+#[test]
+fn a_called_workflow_behind_a_folder_that_leads_out_is_not_read() {
+    use std::os::unix::fs::symlink;
+    let place = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-called-links-{}", std::process::id())));
+    let (root, folder) = (place.join("checkout"), place.join("checkout/.github/workflows"));
+    for made in [&folder, &root.join("ci"), &place.join("private")] {
+        fs::create_dir_all(made).unwrap();
+    }
+    let called = "on: workflow_call\njobs:\n  inner:\n    runs-on: x\n    steps:\n      - run: the-secret-word\n";
+    fs::write(place.join("private/deploy.yml"), called).unwrap();
+    fs::write(place.join("private/broken.yml"), "the-secret-word: [\n").unwrap();
+    fs::write(root.join("ci/deploy.yml"), called).unwrap();
+    symlink(place.join("private"), root.join("out")).unwrap();
+    symlink("ci", root.join("in")).unwrap();
+    let read_with = |uses: &str| {
+        let file = folder.join("ci.yml");
+        fs::write(&file, format!("on: push\njobs:\n  a:\n    uses: ./{uses}\n")).unwrap();
+        read_file(&file, &options_near(&file)).unwrap()
+    };
+    for uses in ["out/deploy.yml", "out/broken.yml"] {
+        let workflow = read_with(uses);
+        assert!(workflow.diagnostics.iter().any(|line| line.contains(uses) && line.contains("leads out")), "{:?}", workflow.diagnostics);
+        assert!(!format!("{workflow:?}").contains("the-secret-word"), "{workflow:?}");
+    }
+    // a folder link that stays in the checkout is followed
+    let workflow = read_with("in/deploy.yml");
+    assert!(format!("{workflow:?}").contains("the-secret-word"), "{:?}", workflow.diagnostics);
+    // and a file that is not there is told as that
+    let workflow = read_with("in/none.yml");
+    assert!(workflow.diagnostics.iter().any(|line| line.contains("in/none.yml") && !line.contains("leads out")), "{:?}", workflow.diagnostics);
+}
+
 #[test]
 fn text_that_is_not_a_workflow_is_an_error_and_not_a_crash() {
     for text in ["", "[", "jobs: 3", "jobs:\n  - a", "just text", "jobs: {}\n: :", "\u{0}\u{1}"] {

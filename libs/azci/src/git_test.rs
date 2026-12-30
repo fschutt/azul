@@ -683,6 +683,24 @@ fn a_folder_that_names_a_repository_which_does_not_know_it_is_refused() {
     assert_eq!(Repository::at(&apart).unwrap().folder, apart.join("own"));
 }
 
+/// A pipe where git has a file: nobody writes into it, and azci does not wait for that.
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_a_repository_keeps_nobody_waiting() {
+    let bench = Bench::new("pipe");
+    let (pipe, copy) = (bench.0.join("pipe"), bench.0.join("copy"));
+    crate::step_read::tests::pipe(&pipe);
+    let not_a_file = || Trouble::Broken { at: pipe.clone(), why: "not a file".to_string() };
+    assert_eq!(small(&pipe, LARGEST_NAME), Err(not_a_file()));
+    assert_eq!(first_line(&pipe), Err(not_a_file()));
+    assert_eq!(copy_index(&pipe, &copy), Err(not_a_file()));
+    assert_eq!(lent(&pipe, &copy), Err(not_a_file()));
+    // a file of the largest size is read, and one byte more is too much
+    fs::write(bench.0.join("text"), "four").unwrap();
+    assert_eq!(small(&bench.0.join("text"), 4), Ok(Some("four".to_string())));
+    assert!(matches!(small(&bench.0.join("text"), 3), Err(Trouble::Broken { why, .. }) if why == "larger than 3 bytes"));
+}
+
 /// The links that an archive can hold: `.git` itself, and any folder in it that git reads objects and refs from.
 #[cfg(unix)]
 #[test]

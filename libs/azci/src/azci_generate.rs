@@ -495,9 +495,7 @@ impl Reader<'_> {
         if !crate::job_run::plain_relative(path) {
             return String::new();
         }
-        let file = self.root.join(path);
-        let is_file = std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file());
-        if is_file { crate::fsio::read_text_capped(&file, most).unwrap_or_default() } else { String::new() }
+        crate::step_read::text_inside(self.root, path, most).unwrap_or_default()
     }
 
     /// Reads what the files of the repository say about registries.
@@ -843,7 +841,7 @@ impl Reader<'_> {
 
     fn workflow(&mut self, path: &Path, shown: &str) -> Result<(), String> {
         let name = azci_json::name_of_workflow(self.root, path);
-        self.steps(&crate::fsio::read_text_capped(path, 4 << 20)?, shown, &|job| Who::Job { file: name.clone(), job: job.to_string() })
+        self.steps(&workflow::text_in(Some(self.root), path, shown)?, shown, &|job| Who::Job { file: name.clone(), job: job.to_string() })
     }
 
     /// The jobs of the file that need the machine itself.

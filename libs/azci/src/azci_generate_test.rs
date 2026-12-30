@@ -183,6 +183,17 @@ fn the_file_is_not_written_through_a_link_of_the_repository() {
     assert_eq!(fs::read_to_string(root.join("theirs")).unwrap(), "export A=1\n");
 }
 
+/// `out -> ../private` in the repository: no file behind it is read.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_leads_out_of_the_repository_is_not_read() {
+    let private = repository("private", &[("notes.txt", "the-secret-word")]);
+    let root = repository("folder-link", &[("own/notes.txt", "a note")]);
+    std::os::unix::fs::symlink(private.canonicalize().unwrap(), root.join("out")).unwrap();
+    let reader = reader(&root, None).unwrap();
+    assert_eq!((reader.text_of("out/notes.txt"), reader.text_of("own/notes.txt")), (String::new(), "a note".to_string()));
+}
+
 #[test]
 fn a_secret_goes_to_no_host_that_the_command_only_mentions() {
     let steps = concat!(

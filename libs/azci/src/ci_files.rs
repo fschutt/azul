@@ -89,7 +89,7 @@ pub fn select(root: &Path, event: &str, at: Option<&RunRef>) -> Result<Selection
     let mut selection = Selection { event: event.to_string(), ..Selection::default() };
     for file in found {
         let shown = file.strip_prefix(root).unwrap_or(&file).display().to_string();
-        let text = crate::fsio::read_text_capped_as(&file, &shown, LARGEST_FILE)?;
+        let text = crate::workflow::text_in(Some(root), &file, &shown)?;
         let yaml: Yaml = crate::yaml_read::read(&text).map_err(|e| format!("{shown}: {e}"))?;
         match starts(&yaml, event, at) {
             Start::No(why) => selection.notes.push(format!("{shown}: not started by {event} ({why})")),
