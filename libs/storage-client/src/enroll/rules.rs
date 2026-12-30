@@ -33,7 +33,7 @@ use azlin_wire::{
 };
 
 use super::{
-    entry::{signs, Inside, NoEntry, Signed},
+    entry::{signs, Inside, NoEntry, Order, Signed},
     person::only_entries,
 };
 
@@ -151,7 +151,7 @@ impl AdminOrder {
     /// example because this person is no admin, is not made at all.
     pub(super) fn make(
         inside: &Inside<'_>,
-        order: Op,
+        order: impl Into<Order>,
         ent: &mut dyn Entropy,
     ) -> Result<AdminOrder, NoEntry> {
         inside.own()?;
