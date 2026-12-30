@@ -49,6 +49,7 @@ pub(super) enum Counts {
     /// More than half of all, as it has to be.
     WithMostOfAll,
     /// One is enough. No group is like that: the tests show with it that the checks of the simulation find what is wrong.
+    #[cfg(test)]
     WithOne,
 }
 
@@ -77,7 +78,8 @@ struct Logged {
 struct Server {
     term: u64,
     role: Role,
-    log: Vec<Logged>,
+    /// Shared with the messages that carry it: a leader sends the whole log each time.
+    log: Vec<Arc<Logged>>,
     /// So many entries from the beginning of the log count.
     counted: usize,
     /// What `meta.db` said to each entry that it has applied.
@@ -94,7 +96,7 @@ struct Server {
 struct Sent {
     term: u64,
     leader: u64,
-    log: Vec<Logged>,
+    log: Vec<Arc<Logged>>,
     counted: usize,
 }
 
@@ -124,7 +126,7 @@ struct World {
 
 pub(super) struct Group {
     world: Mutex<World>,
-    /// The rows of the control database: one account.
+    /// The rows of the control database: the accounts.
     rows: ControlSnapshot,
     counts: Counts,
     began: Instant,
@@ -207,7 +209,7 @@ struct Told<'a> {
 
 impl Group {
     /// Servers that have heard of no leader yet. [`Group::live`] has to run beside them.
-    pub(super) fn new(servers: u64, seed: u64, counts: Counts, account: Row) -> Arc<Group> {
+    pub(super) fn new(servers: u64, seed: u64, counts: Counts, accounts: Vec<Row>) -> Arc<Group> {
         let began = Instant::now();
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let (least, most) = SILENCE_MS;
@@ -235,7 +237,7 @@ impl Group {
                 taken_back: 0,
             }),
             rows: ControlSnapshot {
-                buckets: vec![account],
+                buckets: accounts,
                 ..ControlSnapshot::default()
             },
             counts,
@@ -334,6 +336,7 @@ impl Group {
     fn enough(&self, servers: usize, of: usize) -> bool {
         match self.counts {
             Counts::WithMostOfAll => servers * 2 > of,
+            #[cfg(test)]
             Counts::WithOne => servers > 0,
         }
     }
@@ -406,11 +409,11 @@ impl Group {
         candidate.role = Role::Leads;
         // an entry of an earlier term counts only together with one of its own
         let request = RaftRequest::Noop;
-        candidate.log.push(Logged {
+        candidate.log.push(Arc::new(Logged {
             term,
             leader: me,
             request,
-        });
+        }));
         candidate.matched = vec![0; size];
         *leaders += 1;
         drop(world);
@@ -643,11 +646,11 @@ impl Seat {
             }
             let term = server.term;
             let request = self.sealed(server, entry, from, id)?;
-            server.log.push(Logged {
+            server.log.push(Arc::new(Logged {
                 term,
                 leader: self.me,
                 request,
-            });
+            }));
             (term, server.log.len())
         };
         self.group.counts_now(self.me);
