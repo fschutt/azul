@@ -53,7 +53,7 @@ fn link(id: &str, space: SpaceId) -> Link {
         made: time(),
         kind: LinkKind::File,
         manifest: ObjectName::Pack {
-            id: azlin_content::PackId::from_bytes([5; 32]),
+            id: azlin_content::PackId::from_bytes([5; 16]),
         },
         options,
         password: Switch::Off,
@@ -68,6 +68,7 @@ fn link(id: &str, space: SpaceId) -> Link {
         request: Setting::Unset,
         comments: Setting::Unset,
         changed: LinkRevision::new(1).unwrap(),
+        own: Setting::Unset,
     }
 }
 
@@ -112,7 +113,7 @@ fn a_change_of_a_link_goes_out_with_its_own_body_only() {
         grants: List::new(Vec::new()).unwrap(),
     };
     let manifest = || ObjectName::Pack {
-        id: azlin_content::PackId::from_bytes([5; 32]),
+        id: azlin_content::PackId::from_bytes([5; 16]),
     };
     let repoint = LinkUpdating::Repoint {
         manifest: manifest(),
