@@ -2,6 +2,7 @@
 //! are the real ones of a server that has made its first credential key.
 
 use std::num::NonZeroU64;
+use std::sync::atomic::Ordering;
 
 use azlin_chain::{LogRecordEnd, SpaceLog};
 use azlin_regbase::{LogName, Place, RecordNumber, RecordPlace};
@@ -124,8 +125,11 @@ async fn a_list_that_has_moved_gets_a_new_head() {
 /// has come: no device takes a head from the future.
 #[tokio::test]
 async fn a_head_from_the_future_is_not_given_out() {
-    let (signs, _folder) = signs().await;
+    let bed = Bed::founded().await;
+    let signs = GroupSigns::new(bed.keys.clone());
     for seconds in [NOW + 3_600, NOW] {
+        // the keys look at the same clock
+        bed.time.store(seconds, Ordering::SeqCst);
         let head = space(3, seconds);
         let signed = got(signs.space_head(head).await);
         assert_eq!(*signed.told(), head);

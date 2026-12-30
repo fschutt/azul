@@ -13,6 +13,7 @@ use std::sync::{Mutex, PoisonError};
 
 use azlin_keys::OsEntropy;
 use azlin_proto::keys::{seal_strong, BoxKey};
+use azlin_proto::placement::address::fingerprint;
 use azlin_proto::placement::ServerId;
 use azlin_regbase::{DocumentKey, SignerPublic};
 use azlin_registry::keys::KeyRows;
@@ -50,6 +51,9 @@ impl Waiting {
         match waiting.read() {
             Ok(found) => {
                 let public = found.map(|key| key.public().clone());
+                if let Some(public) = &public {
+                    say(public, "waits for a signed map");
+                }
                 *waiting.public.lock().unwrap_or_else(PoisonError::into_inner) = public;
             }
             Err(why) => crate::event!(
@@ -76,6 +80,7 @@ impl Waiting {
         let sealed = sealed.map_err(|why| why.to_string())?;
         let written = DurableFile::secret(&self.place).replace(&sealed);
         written.map_err(|why| format!("{}: {why}", self.place.display()))?;
+        say(key.public(), "is new");
         Ok(public.insert(key.public().clone()).clone())
     }
 
@@ -119,6 +124,16 @@ impl Waiting {
         let key = DocumentKey::from_secret(&secret).map_err(|why| why.to_string())?;
         Ok(Some(key))
     }
+}
+
+/// The check code of a key, for example `3F7A-91C2-0B5D-77E0-A41C`. AzCtl shows the same one beside the key that it was told, and the operator
+/// compares the two before he signs a map with it.
+pub fn code(key: &SignerPublic) -> String {
+    fingerprint(&azlin_proto::hex(key.id().as_bytes()))
+}
+
+fn say(key: &SignerPublic, what: &str) {
+    log::info!(target: "azlin::group_keys", "the identity key {} of the metadata group, made by this server, {what}", code(key));
 }
 
 #[cfg(test)]
