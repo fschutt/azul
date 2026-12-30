@@ -38,7 +38,7 @@ use azlin_sdt::rng::{OsRng, Rng};
 use azul_storage::beneath::Stat;
 
 use crate::{
-    ahead::{Ahead, End, Next, Pace},
+    ahead::{self, Ahead, End, Next, Pace},
     bodies::{NoSpace, Space},
     files,
     gate::{Denied, Permit, Rank},
@@ -812,7 +812,7 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     };
     let deadline = Instant::now() + Duration::from_secs(run_limits.request_seconds.max(1));
     let mut head_sent = false;
-    let ahead = Ahead::new(runner.context().home.join("spool"), format!("{}-{id}-answer", std::process::id()), limits.memory_body_bytes, instance.bodies().space(&runner.context().on_disk, limits.answers_on_disk()));
+    let ahead = Ahead::new(runner.context().home.join("spool"), format!("{}-{id}-answer", std::process::id()), limits.memory_body_bytes.min(ahead::IN_MEMORY), instance.bodies().space(&runner.context().on_disk, limits.answers_on_disk()));
     let places = Places { instance: &instance, held: Mutex::new(Some((reached, permit, entered))) };
     let outcome = exchange(&instance, request, &id, &mut spool, app, writer, deadline, limits.head_bytes, &mut head_sent, &ahead, &places);
     // When the app has answered they are free already.

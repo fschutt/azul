@@ -18,6 +18,10 @@ use std::{
 
 use crate::{bodies::Space, mounts};
 
+/// The most bytes of one answer that wait in memory; its other bytes wait in the file. A thousand visitors with a slow line are nothing special, and the
+/// runner shares its memory with the apps.
+pub(crate) const IN_MEMORY: usize = 64 * 1024;
+
 /// The most bytes that are read from the file at once.
 const PIECE: u64 = 64 * 1024;
 
