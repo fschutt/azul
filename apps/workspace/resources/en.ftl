@@ -1878,6 +1878,19 @@ azworkspace-upgrade-step-start = Start new version
 azworkspace-upgrade-step-health = Check mail server, ports and domains
 azworkspace-upgrade-step-open = Accept mail again
 azworkspace-upgrade-step-rollback = Go back to old version
+azworkspace-upgrade-step-fetch = Send new version
+azworkspace-upgrade-step-copies = Copy mail and settings
+azworkspace-upgrade-step-tests = Test new version
+azworkspace-upgrade-step-opens = Accept mail again
+azworkspace-upgrade-step-goes-back = Go back to old version
+azworkspace-upgrade-step-worse = This step failed.
+azworkspace-upgrade-trouble-copy = Your mail could not be copied.
+azworkspace-upgrade-trouble-put-back = The copy of your mail could not be put back.
+azworkspace-upgrade-trouble-service = The service of the mail server could not be changed.
+azworkspace-upgrade-trouble-firewall = The firewall could not be changed for the test.
+azworkspace-upgrade-trouble-start = The mail server did not start.
+azworkspace-upgrade-trouble-answer = The mail server did not answer.
+azworkspace-upgrade-still = The upgrade is still running on the server. Check it later.
 azworkspace-upgrade-differs-service = { $state ->
     [failed] The mail server stopped with an error.
     [activating] The mail server is starting.

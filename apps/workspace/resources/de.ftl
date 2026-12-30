@@ -1878,6 +1878,19 @@ azworkspace-upgrade-step-start = Neue Version starten
 azworkspace-upgrade-step-health = Mailserver, Ports und Domains prüfen
 azworkspace-upgrade-step-open = Wieder E-Mails annehmen
 azworkspace-upgrade-step-rollback = Zur alten Version zurückkehren
+azworkspace-upgrade-step-fetch = Neue Version übertragen
+azworkspace-upgrade-step-copies = Mails und Einstellungen kopieren
+azworkspace-upgrade-step-tests = Neue Version testen
+azworkspace-upgrade-step-opens = Wieder Mails annehmen
+azworkspace-upgrade-step-goes-back = Zur alten Version zurückkehren
+azworkspace-upgrade-step-worse = Dieser Schritt ist fehlgeschlagen.
+azworkspace-upgrade-trouble-copy = Ihre Mails konnten nicht kopiert werden.
+azworkspace-upgrade-trouble-put-back = Die Kopie Ihrer Mails konnte nicht zurückgespielt werden.
+azworkspace-upgrade-trouble-service = Der Dienst des Mailservers konnte nicht geändert werden.
+azworkspace-upgrade-trouble-firewall = Die Firewall konnte für den Test nicht geändert werden.
+azworkspace-upgrade-trouble-start = Der Mailserver ist nicht gestartet.
+azworkspace-upgrade-trouble-answer = Der Mailserver hat nicht geantwortet.
+azworkspace-upgrade-still = Die Aktualisierung läuft auf dem Server noch. Sehen Sie später nach.
 azworkspace-upgrade-differs-service = { $state ->
     [failed] Der Mailserver ist mit einem Fehler ausgefallen.
     [activating] Der Mailserver startet gerade.

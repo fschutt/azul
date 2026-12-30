@@ -12,18 +12,18 @@ use crate::{
 };
 
 const NOW: i64 = 1_798_700_000;
-const FILE: &[u8] = b"the archive";
+pub(crate) const FILE: &[u8] = b"the archive";
 
 /// A server with the firewall of a lock down.
-struct Server {
-    mail: SampleMail,
+pub(crate) struct Server {
+    pub(crate) mail: SampleMail,
     open: Mutex<BTreeSet<Port>>,
     /// Ports at which nothing listens, whatever is told.
     silent: BTreeSet<Port>,
 }
 
 impl Server {
-    fn new(mail: SampleMail) -> Server {
+    pub(crate) fn new(mail: SampleMail) -> Server {
         Server { mail, open: Mutex::new(BTreeSet::new()), silent: BTreeSet::new() }
     }
 }
@@ -56,12 +56,12 @@ impl MailOrders for Server {
 }
 
 /// The addresses that were asked, and what each gives.
-struct Files {
+pub(crate) struct Files {
     asked: Mutex<Vec<String>>,
     has: fn(&str) -> Option<&'static [u8]>,
 }
 
-fn files(has: fn(&str) -> Option<&'static [u8]>) -> Files {
+pub(crate) fn files(has: fn(&str) -> Option<&'static [u8]>) -> Files {
     Files { asked: Mutex::new(Vec::new()), has }
 }
 
@@ -77,7 +77,7 @@ impl Transport for Files {
 }
 
 /// The version of this app, whose file has two addresses.
-fn spec() -> Spec {
+pub(crate) fn spec() -> Spec {
     let sha256 = hash(HashAlg::Sha256, FILE).bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let mut file = ReleaseFile::published(stalwart_files::Program::Server, "v1.4.0", "x86_64-unknown-linux-musl", &sha256, FILE.len() as u64);
     file.addresses = vec!["https://one.example/file".to_string(), "https://two.example/file".to_string()];

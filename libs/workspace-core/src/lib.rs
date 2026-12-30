@@ -43,6 +43,7 @@
 //! | [`stalwart_flow`] | the whole set-up as eleven steps: the Stalwart install, then Deliver, Names, Drive, SyncRule |
 //! | [`test_mail`] | the test mail of the set-up: one mail sent to the new mailbox and read back, as a check line |
 //! | [`mail_setup`] | the set-up of the mail server by orders, step by step, and the look at one that runs |
+//! | [`mail_upgrade`] | the upgrade of the mail server: the app begins it and looks how far it is, and the server does it |
 //! | [`mail_setup_fake`] | a mail server that is not there, for the sample run and the tests |
 //! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
 //! | [`access`] | who can still get in where: the look at every system, the plan, the jobs that take access away and what is still open, the log |
@@ -180,6 +181,7 @@ pub mod mail_relay_probe;
 pub mod mail_settings;
 pub mod mail_setup;
 pub mod mail_setup_fake;
+pub mod mail_upgrade;
 pub mod port25_probe;
 pub mod port25_ticket;
 pub mod presets;
