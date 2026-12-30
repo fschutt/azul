@@ -1,8 +1,9 @@
 //! What a computer writes down about the people whom it lets in. No server is asked.
 
 use azlin_client::enroll::{Invitation, NewPerson};
-use azlin_seams::AccountId;
-use azlin_teamlog::InviteSecret;
+use azlin_regbase::Place;
+use azlin_seams::{AccountId, ChainSeq, DeviceId, RestoreEpoch};
+use azlin_teamlog::{Actor, InviteSecret};
 
 use super::*;
 
@@ -97,4 +98,52 @@ fn a_right_that_is_there_is_not_given_again() {
     assert!(has(waits, SharedAs::Manager));
     assert!(!has(waits, SharedAs::Editor));
     assert!(!has(RightStands::NotThere, SharedAs::Viewer));
+}
+
+/// Anna makes Bob an administrator at three o'clock, and it counts a day later. RED when a program that looks each minute does not see that the order
+/// waits, and gives it again each minute.
+#[test]
+fn an_order_that_waits_stands_beside_the_person_whom_it_is_about() {
+    let day = Stamp::from_secs(1_800_086_400);
+    let waits = |order: Op, counts_from: Stamp| Waiting {
+        place: Place {
+            seq: ChainSeq::new(9),
+            hash: Hash48::ZERO,
+            restores: RestoreEpoch::ZERO,
+        },
+        order,
+        by: Actor::Device {
+            device: DeviceId::from_bytes([3; 16]),
+            member: CAROL,
+        },
+        helpers: Vec::new(),
+        asked_at: Stamp::from_secs(1_800_000_000),
+        counts_from,
+        names: None,
+    };
+    let role = Op::MemberRole {
+        member: BOB,
+        role: Role::Admin,
+        admin_scope: None,
+    };
+    let next_day = Stamp::from_secs(1_800_172_800);
+    let all = [
+        waits(Op::MemberRemove { member: BOB }, next_day),
+        waits(role, day),
+        waits(Op::MemberSuspend { member: CAROL }, day),
+        waits(
+            Op::DeviceRevoke {
+                device: DeviceId::from_bytes([4; 16]),
+                wipe: azlin_teamlog::Wipe::Keep,
+            },
+            day,
+        ),
+    ];
+    let of = |whom: MemberId| {
+        let found = later(all.iter(), &whom).into_iter();
+        found.map(|later| (later.is, later.from)).collect::<Vec<_>>()
+    };
+    let bobs = [(LaterIs::Role(Role::Admin), day), (LaterIs::Out, next_day)];
+    assert_eq!(of(BOB), bobs, "the earliest first");
+    assert_eq!(of(CAROL), [(LaterIs::Suspended, day)]);
 }

@@ -50,6 +50,7 @@ mod change;
 mod coming;
 mod fault;
 mod folder;
+mod is_out;
 mod join;
 mod keep;
 mod link_drive;
@@ -60,6 +61,7 @@ pub mod links_memory;
 mod mail_server;
 mod months;
 mod names;
+mod new_space;
 mod new_ways;
 mod notice;
 mod own_spaces;
@@ -93,6 +95,7 @@ pub use change::{FilesThere, Listed, NewKey, TakenOut};
 pub use coming::{CameIn, PersonComing};
 pub use fault::{Fault, NotByInvitation, NotByPaper};
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
+pub use is_out::{leaves_if_out, IfOut};
 pub use join::{Joining, Shown};
 pub use keep::{KeysNow, NextKeyBy, SpaceKeyNow};
 pub use link_drive::LinkDrive;
@@ -105,7 +108,9 @@ pub use paying::{
     kind_of, GivenUp, MonthsFor, NeverCounts, NotPaid, OnSale, OrderIs, OrderStands, PaidUntil,
     Paying, PayingParts, SoldBy, Stand, StorageHas, TakesPaper, ToPay, With,
 };
-pub use people::{AnswerSeen, Colleague, ColleagueStands, Decided, Invited, Invitee, NameIs};
+pub use people::{
+    AnswerSeen, Colleague, ColleagueStands, Decided, Invited, Invitee, Later, LaterIs, NameIs,
+};
 pub use requests::{Came, SpaceRequests};
 pub use send_back::NotSent;
 pub use sign_out::{sign_out, IfClosed, SignedOut, StillOnTheWay};

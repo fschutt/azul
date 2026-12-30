@@ -32,7 +32,7 @@ use azlin_client::{
     signed_in::{orders::NoOrder, shared, RightChange, RightStands, SharedAs, SharedWith},
 };
 use azlin_seams::{GroupId, Hash48, MemberId, MemberKind, OsEntropy, SpaceId, Stamp};
-use azlin_teamlog::{Member, MemberState, Role};
+use azlin_teamlog::{Member, MemberState, Op, Role, Waiting};
 use azlin_wire::verbs::{GrantRevoke, GrantSet};
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +57,27 @@ pub struct Colleague {
     pub name: Option<Name>,
     /// The address to which her invitation went.
     pub mail: Option<Name>,
+    /// The orders about her that are in the log and do not count yet, the earliest first. A program that has given one waits for it, and does not
+    /// give it again with each look.
+    pub later: Vec<Later>,
+}
+
+/// An order about somebody that counts from a later time on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Later {
+    pub is: LaterIs,
+    /// Until then somebody else who stands above her can stop it.
+    pub from: Stamp,
+}
+
+/// What somebody is then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaterIs {
+    Role(Role),
+    Suspended,
+    /// The suspension is over.
+    In,
+    Out,
 }
 
 /// How far somebody is in the account.
@@ -142,6 +163,7 @@ impl ThisDevice {
                 stands: stands(row)?,
                 name: names.person(&row.id).cloned(),
                 mail: names.mail(&row.id).cloned(),
+                later: later(log.waiting(), &row.id),
             })
         });
         Ok(people.collect())
@@ -377,6 +399,25 @@ impl ThisDevice {
         let who = who(&team, &list, self.now()?)?;
         Ok(RightStands::of(who.list().state(), whom))
     }
+}
+
+/// The orders that wait and are about this person.
+fn later<'a>(waiting: impl Iterator<Item = &'a Waiting>, whom: &MemberId) -> Vec<Later> {
+    let of_her = waiting.filter_map(|waiting| {
+        let (member, is) = match waiting.order {
+            Op::MemberRole { member, role, .. } => (member, LaterIs::Role(role)),
+            Op::MemberSuspend { member } => (member, LaterIs::Suspended),
+            Op::MemberResume { member } => (member, LaterIs::In),
+            Op::MemberRemove { member } => (member, LaterIs::Out),
+            // Orders about devices, groups, rules and the account.
+            _ => return None,
+        };
+        let from = waiting.counts_from;
+        (member == *whom).then_some(Later { is, from })
+    });
+    let mut all: Vec<Later> = of_her.collect();
+    all.sort_by_key(|later| later.from);
+    all
 }
 
 /// `None`: she was taken out.

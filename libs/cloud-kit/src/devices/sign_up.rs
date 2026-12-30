@@ -157,7 +157,7 @@ impl ThisDevice {
             record.making.get_or_insert(drawn);
         })?;
         let space = record.making.ok_or(Fault::NoAccount)?;
-        let sent = self.make_space(space, &team);
+        let sent = self.make_space(space, SpaceKind::Root, &team);
         match (self.space(space, HowNew::Now), sent) {
             (Ok(seen), _) if seen.list.state().is_created() => {}
             (_, Err(why)) | (Err(why), Ok(())) => return Err(why),
@@ -179,16 +179,14 @@ impl ThisDevice {
             .is_some_and(|device| device.enrolled_by == EnrolledBy::Genesis))
     }
 
-    fn make_space(&self, space: SpaceId, team: &TeamLog) -> Result<(), Fault> {
+    pub(super) fn make_space(
+        &self,
+        space: SpaceId,
+        kind: SpaceKind,
+        team: &TeamLog,
+    ) -> Result<(), Fault> {
         let now = self.now()?;
-        let new = NewSpace::make(
-            space,
-            SpaceKind::Root,
-            team,
-            self.own(),
-            now,
-            &mut OsEntropy,
-        )?;
+        let new = NewSpace::make(space, kind, team, self.own(), now, &mut OsEntropy)?;
         block_on(self.client().change_space(new.ask(), new.change()))??;
         Ok(())
     }

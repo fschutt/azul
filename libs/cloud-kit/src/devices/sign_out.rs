@@ -185,7 +185,7 @@ impl ThisDevice {
     }
 
     /// Asks until a server shows the signed entry that takes this computer out. The one that is asked first can be behind.
-    fn is_shown_out(&self, member: MemberId) -> Result<Out, Fault> {
+    pub(super) fn is_shown_out(&self, member: MemberId) -> Result<Out, Fault> {
         let me = Me {
             device: self.id(),
             member,
