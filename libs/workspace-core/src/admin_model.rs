@@ -868,6 +868,9 @@ pub struct Workspace {
     /// The keys moved into the keyring and the agent's policies. Left out while it holds nothing.
     #[serde(default, skip_serializing_if = "crate::ssh_vault::SshVault::is_empty")]
     pub ssh: crate::ssh_vault::SshVault,
+    /// Another signing key for this computer, after the recovery code brought the one of the computer before. Left out while there is nothing to do.
+    #[serde(default, skip_serializing_if = "crate::signing_change::SigningChange::is_settled")]
+    pub signing: crate::signing_change::SigningChange,
     /// Who holds what, the access that is being taken away and what is still open. Left out while it holds nothing.
     #[serde(default, skip_serializing_if = "crate::access::Book::is_empty")]
     pub access: crate::access::Book,
@@ -892,7 +895,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), sent: Vec::new(), leftovers: Vec::new(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), sent: Vec::new(), leftovers: Vec::new(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), signing: crate::signing_change::SigningChange::default(), access: crate::access::Book::default(), list_read: 0 }
     }
 }
 
@@ -1037,6 +1040,7 @@ impl Workspace {
             server.checked_at = 0;
             server.openssh.clear();
             server.orders = TakesOrders::NotYet;
+            self.signing.gone(id);
             self.plan_lines_of(id);
         }
         Ok(moved)
@@ -1076,6 +1080,7 @@ impl Workspace {
         }
         self.forget_server_in_pages(id);
         self.ssh.forget_server(id);
+        self.signing.gone(id);
         self.access.stopped.retain(|one| one.server != id);
         self.servers.len() != before
     }

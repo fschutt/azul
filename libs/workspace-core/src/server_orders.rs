@@ -70,6 +70,47 @@ pub struct Taken {
     pub signers: Signers,
 }
 
+/// Why a server does not take the orders of this computer.
+enum NotTaken {
+    /// It takes orders, and the key of this computer is not in its list.
+    OtherKeys(Words),
+    Not(Words),
+}
+
+impl From<NotTaken> for Words {
+    fn from(not: NotTaken) -> Words {
+        match not {
+            NotTaken::OtherKeys(words) | NotTaken::Not(words) => words,
+        }
+    }
+}
+
+/// What a server does with the key of today when it takes the orders of one of before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewKey {
+    /// It puts it in the place of the old one.
+    TakesOver,
+    /// Another computer has the key of today too, so no server learns it from here.
+    NotAlone,
+}
+
+/// Which key of this computer a server takes.
+pub enum Signs {
+    /// The one of today.
+    Now,
+    /// Still this one of before.
+    Before { keys: Box<SigningKeys>, stays: Stay },
+}
+
+/// Why a server still takes a key of before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stay {
+    /// It was not asked to change it ([`NewKey::NotAlone`]).
+    NotAsked,
+    /// It did not change it.
+    Refused(Words),
+}
+
 /// Which program a server has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProgramThere {
@@ -212,12 +253,46 @@ impl OwnedServer<'_> {
     ///
     /// The words of the connection, those of the source of the program, or `azworkspace-orders-<reason>`.
     pub fn take_orders(&self, kept: Option<Known>, rng: &mut dyn Rng) -> Outcome<Taken> {
+        Ok(self.take(kept, rng)?)
+    }
+
+    /// The same for a computer that had other signing keys `before`, the newest first. They are read only when the server does not know the one of today.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`OwnedServer::take_orders`] and of `before`.
+    pub fn take_orders_since(&self, before: &dyn Fn() -> Outcome<Vec<SigningKeys>>, new: NewKey, kept: Option<Known>, rng: &mut dyn Rng) -> Outcome<(Taken, Signs)> {
+        let nobody = match self.take(kept, rng) {
+            Ok(taken) => return Ok((taken, Signs::Now)),
+            Err(NotTaken::Not(words)) => return Err(words),
+            Err(NotTaken::OtherKeys(words)) => words,
+        };
+        for keys in before()? {
+            let was = OwnedServer { keys: &keys, ..*self };
+            let mut taken = match was.take(kept, rng) {
+                Ok(taken) => taken,
+                Err(NotTaken::OtherKeys(_)) => continue,
+                Err(NotTaken::Not(words)) => return Err(words),
+            };
+            let stays = match new {
+                NewKey::NotAlone => Stay::NotAsked,
+                NewKey::TakesOver => match was.change_key(&mut taken.known, &taken.signers, self.keys, rng) {
+                    Ok(signers) => return Ok((Taken { signers, ..taken }, Signs::Now)),
+                    Err(words) => Stay::Refused(words),
+                },
+            };
+            return Ok((taken, Signs::Before { keys: Box::new(keys), stays }));
+        }
+        Err(nobody)
+    }
+
+    fn take(&self, kept: Option<Known>, rng: &mut dyn Rng) -> Result<Taken, NotTaken> {
         let of_look = |sent: Sent<frame::Done, frame::No, Words>| match self.done(sent, |why| self.refused(&why)) {
             // an answer to another question
             Ok(_) => self.no_answer(),
             Err(words) => words,
         };
-        Err(match self.with(|sender| ready::<Order, _, _>(sender, kept, self.program, rng)) {
+        Err(NotTaken::Not(match self.with(|sender| ready::<Order, _, _>(sender, kept, self.program, rng)) {
             Ready::Takes { known, looked, .. } => return Ok(Taken { known, program: ProgramThere::Newest, signers: Signers::of(looked, self.keys) }),
             Ready::TakesOld { known, looked, why } => {
                 let why = match why {
@@ -229,6 +304,9 @@ impl OwnedServer<'_> {
                 let program = ProgramThere::Old { says: self.words("azworkspace-orders-old-program").arg("version", looked.program.version), why };
                 return Ok(Taken { known, program, signers: Signers::of(looked, self.keys) });
             }
+            Ready::NotBrought(Brought::Claim(Ended::No(ClaimNo::OtherOwner))) | Ready::NotLooked(Sent::Ended(Ended::Refused(Refusal::NotSigned))) => {
+                return Err(NotTaken::OtherKeys(self.words("azworkspace-orders-other-owner")));
+            }
             Ready::NotStarted(words) | Ready::NoFile(words) => words,
             Ready::NoAnswer => self.no_answer(),
             Ready::OtherMachine => self.words("azworkspace-orders-other-machine"),
@@ -236,7 +314,7 @@ impl OwnedServer<'_> {
             Ready::NotLooked(sent) | Ready::NotReplaced(sent) => of_look(sent),
             Ready::AppOlder { .. } => self.words("azworkspace-orders-app-older"),
             Ready::FileOlder { .. } => self.words("azworkspace-orders-file-older"),
-        })
+        }))
     }
 
     /// How the server stands. Nothing is changed.

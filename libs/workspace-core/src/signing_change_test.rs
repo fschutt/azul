@@ -1,0 +1,72 @@
+use azul_crypto::rng::OsRng;
+
+use super::*;
+use crate::key_store::MemoryKeyStore;
+
+fn key(text: &str) -> Secret {
+    Secret::from_string(text.to_string())
+}
+
+fn at(store: &dyn KeyStore, name: &str) -> Option<String> {
+    store.get(name).unwrap().map(|key| key.expose().to_string())
+}
+
+/// A store that says yes and keeps nothing.
+struct Forgets(MemoryKeyStore);
+
+impl KeyStore for Forgets {
+    fn put(&self, _name: &str, _key: &Secret) -> Outcome<()> {
+        Ok(())
+    }
+
+    fn get(&self, name: &str) -> Outcome<Option<Secret>> {
+        self.0.get(name)
+    }
+}
+
+#[test]
+fn a_key_of_before_is_never_lost() {
+    let store = MemoryKeyStore::new();
+    let mut made = Vec::new();
+    for _ in 0..3 {
+        change(&store, &mut OsRng).unwrap();
+        made.push(at(&store, SIGNING_KEY_NAME).unwrap());
+    }
+    let before = keys_before(&store).unwrap();
+    // the newest first
+    assert_eq!(before.iter().map(|keys| keys_text(keys).expose().to_string()).collect::<Vec<_>>(), [made[1].clone(), made[0].clone()]);
+    // the same key takes no second place
+    put_aside(&store, &key(&made[0])).unwrap();
+    assert_eq!(keys_before(&store).unwrap().len(), 2);
+}
+
+#[test]
+fn a_full_store_or_one_that_forgets_leaves_the_key_of_today() {
+    let store = MemoryKeyStore::new();
+    store.put(SIGNING_KEY_NAME, &key("today")).unwrap();
+    for name in names_before() {
+        store.put(&name, &key(&name)).unwrap();
+    }
+    assert_eq!(change(&store, &mut OsRng).unwrap_err().key, "azworkspace-new-key-full");
+    assert_eq!(at(&store, SIGNING_KEY_NAME).as_deref(), Some("today"));
+
+    let store = Forgets(MemoryKeyStore::new());
+    store.0.put(SIGNING_KEY_NAME, &key("today")).unwrap();
+    assert_eq!(change(&store, &mut OsRng).unwrap_err().key, "azworkspace-key-store-failed");
+}
+
+#[test]
+fn a_server_is_done_when_it_took_an_order_of_the_new_key() {
+    let mut signing = SigningChange::default();
+    signing.came_back(vec!["one".into(), "two".into()]);
+    // the key of today is still the one that the lost computer has too
+    signing.takes("one");
+    assert_eq!((signing.step, signing.still.len()), (Step::Waits, 2));
+    signing.changed();
+    signing.takes("one");
+    assert_eq!((signing.step, signing.still.clone()), (Step::Changed, vec!["two".to_string()]));
+    signing.takes("other");
+    assert!(!signing.is_settled());
+    signing.gone("two");
+    assert_eq!(signing, SigningChange::default());
+}

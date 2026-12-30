@@ -208,6 +208,7 @@ pub mod server_files;
 pub mod server_key;
 pub mod server_orders;
 pub mod signer_client;
+pub mod signing_change;
 pub mod site_day;
 pub mod site_numbers;
 pub mod ssh;
