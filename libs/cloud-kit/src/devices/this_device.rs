@@ -80,7 +80,7 @@ impl SpaceSeen {
     }
 }
 
-fn who(team: &TeamLog, list: &MemberList, now: Stamp) -> Result<Who, Fault> {
+pub(super) fn who(team: &TeamLog, list: &MemberList, now: Stamp) -> Result<Who, Fault> {
     // The restores are not read yet, so an entry after one has a writer who is not known.
     Who::new(team, list, Arc::new(Restores::new()), now).map_err(|why| Fault::BadList {
         list: List::Space(list.space()),
@@ -95,6 +95,8 @@ pub enum HowNew {
     Minutes,
     /// Some seconds old at most.
     Now,
+    /// Read again, because this computer has just changed them.
+    Anew,
 }
 
 impl HowNew {
@@ -102,6 +104,7 @@ impl HowNew {
         match self {
             HowNew::Minutes => LISTS_LAST,
             HowNew::Now => JUST_READ,
+            HowNew::Anew => Duration::ZERO,
         }
     }
 }
@@ -358,6 +361,25 @@ impl ThisDevice {
         })
     }
 
+    /// What this person opens keys with: her own keys and those of her groups. Somebody can be in a space only by a group, and then the key of the
+    /// space is sealed to the key of the group.
+    pub(super) fn opens(&self, team: &TeamLog, now: Stamp) -> Result<OpensWith, Fault> {
+        self.opens_with(team, &self.person(team, now)?, now)
+    }
+
+    fn opens_with(
+        &self,
+        team: &TeamLog,
+        person: &[KeyBundle],
+        now: Stamp,
+    ) -> Result<OpensWith, Fault> {
+        let member = self.member(&team.at(now))?;
+        self.asked(|| {
+            let own = OpensWith::new(member, person).map_err(NoKeys::from)?;
+            Ok(block_on(read_groups(&self.0.client, team, own, now))??)
+        })
+    }
+
     /// The person of this computer.
     pub(super) fn member(&self, team: &TeamState) -> Result<MemberId, Fault> {
         let device = team.device(&self.0.own.id());
@@ -388,17 +410,7 @@ impl ThisDevice {
         self.asked(|| Ok(block_on(read_space(&self.0.client, &mut list, team))??))?;
         let now = self.now()?;
         let person = self.person(&lists.team, now)?;
-        let member = self.member(&lists.team.at(now))?;
-        // Somebody can be in a space only by a group, and then the key of the space is sealed to the key of the group.
-        let opens = self.asked(|| {
-            let own = OpensWith::new(member, &person).map_err(NoKeys::from)?;
-            Ok(block_on(read_groups(
-                &self.0.client,
-                &lists.team,
-                own,
-                now,
-            ))??)
-        })?;
+        let opens = self.opens_with(&lists.team, &person, now)?;
         let who = who(&lists.team, &list, now)?;
         let keys = self.asked(|| Ok(block_on(read_keys(&self.0.client, &who, &opens))??))?;
         // drop: a phone without the key waits a little longer, and the next reading or another computer gives it one

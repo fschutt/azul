@@ -4,6 +4,7 @@
 //! |---|---|
 //! | `account/account.json` | the line of the storage with the number of the account, and the spaces that this computer knows. No secret. |
 //! | `account/credential` | what the servers gave last. It names a key of this computer and is worth nothing without that key. |
+//! | `account/people.json` | for which people that this person has invited the six words were compared. No secret. |
 //! | `account/client/` | the client: which entries and heads it has seen, and which uploads are on their way |
 //! | `account/spaces/<number>/` | the copy of the index of one space |
 //! | the keychain ([`AccountFolder::with_keys`]) | the keys of this computer, and a new account or a new person until the servers have it |
@@ -30,6 +31,7 @@ use crate::{
 const DIR: &str = "account";
 const RECORD: &str = "account.json";
 const CREDENTIAL: &str = "credential";
+const PEOPLE: &str = "people.json";
 const CLIENT: &str = "client";
 const SPACES: &str = "spaces";
 const LOCKS: &str = "locks";
@@ -293,6 +295,10 @@ impl AccountFolder {
         self.dir().join(CREDENTIAL)
     }
 
+    pub(super) fn people(&self) -> PathBuf {
+        self.dir().join(PEOPLE)
+    }
+
     pub(super) fn space(&self, space: SpaceId) -> PathBuf {
         self.dir().join(SPACES).join(space.to_string())
     }
@@ -301,8 +307,8 @@ impl AccountFolder {
         LockDir::new(self.dir().join(LOCKS))
     }
 
-    /// Whoever changes the record or the keys holds this.
-    fn alone(&self) -> Result<HeldLock, Fault> {
+    /// Whoever changes the record, the keys or the file of the people holds this.
+    pub(super) fn alone(&self) -> Result<HeldLock, Fault> {
         let held = self.locks().lock(RECORD, OTHER_WRITES);
         held.map_err(|why| {
             if why.is_busy() {
