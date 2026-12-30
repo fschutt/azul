@@ -1246,7 +1246,7 @@ pub fn first_look_delay() -> u64 {
 
 /// The most tokens one look redeems and the most months it issues: more than any period needs
 /// at once (a lapsed drive is bought a month from tomorrow, one token at a time).
-const MAX_ROUNDS: usize = 2 * MAX_BLINDED + 2;
+pub(crate) const MAX_ROUNDS: usize = 2 * MAX_BLINDED + 2;
 
 /// What [`redeem_due`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1602,7 +1602,7 @@ pub fn look_at_drive(
 /// How many tokens one look may find refused on a word that may be the server's fault - a lost
 /// issuer key, a year set wrong ([`Doubt`]) - before it stops asking: more than that is the
 /// server's state, not the tokens', and each question costs a request.
-const DOUBTS_PER_LOOK: usize = 3;
+pub(crate) const DOUBTS_PER_LOOK: usize = 3;
 
 /// Whether `token`, refused on the doubt `doubt`, is as expired on this computer's own clock as
 /// the token server says: the doubt is the issuer YEAR's (`token_expired`) and the token's year
@@ -1611,7 +1611,7 @@ const DOUBTS_PER_LOOK: usize = 3;
 /// clocks that agree - not a token server whose issuer year is set wrong: the refusal is the
 /// token's, and the token may go without another token to show it. A clock that cannot be read as
 /// a year (never) says nothing.
-fn known_expired(doubt: Doubt, token: &PeriodToken, now: u64) -> bool {
+pub(crate) fn known_expired(doubt: Doubt, token: &PeriodToken, now: u64) -> bool {
     let this_year = azul_storage::time::iso8601(now)
         .get(..4)
         .and_then(|year| year.parse::<u32>().ok());
@@ -1622,7 +1622,7 @@ fn known_expired(doubt: Doubt, token: &PeriodToken, now: u64) -> bool {
 /// The tokens of `doubted` - refused on a word that may be the server's fault, and kept - that
 /// the server's taking of `redeemed` shows really bad ([`Doubt::is_settled_by`]) are spent in the
 /// vaults and leave `doubted`; the rest stay, for the next look.
-fn spend_settled(
+pub(crate) fn spend_settled(
     tokens: &DriveTokens,
     doubted: &mut Vec<(PeriodToken, Doubt)>,
     redeemed: &PeriodToken,
@@ -2027,7 +2027,7 @@ pub fn reminder_due(status: &DriveStatus, kept: &VaultState, now: u64) -> Option
 
 /// Issues the next month of the first grant of `tier` (any tier when the server named none)
 /// whose month is due or that has a request waiting: whether a token came.
-fn issue_for(
+pub(crate) fn issue_for(
     server: &TokenServer<'_>,
     tokens: &DriveTokens,
     state: &VaultState,
