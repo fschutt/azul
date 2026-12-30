@@ -38,7 +38,7 @@ use crate::{
     pull, push, random,
     records::{self, Body, PageState, PreviewGrant},
     shows, sitelist,
-    store::{pick_site, valid_site_name, Store},
+    store::{pick_site, rooms, valid_site_name, Store},
     tls::Policy,
     unit::{Instance, Mode, CONFIG_PATH},
     webclient::switch::Order,
@@ -203,8 +203,15 @@ fn root_of(parsed: &Parsed, config: &Config) -> Result<PathBuf, Failure> {
     }
 }
 
-/// The settings of a run: the file, then the flags over it.
+/// The settings of a run, and the folder of the network that this server is in. The server stays in that network until the command drops the store.
 pub(crate) fn resolve(parsed: &Parsed) -> Result<(Config, Store), Failure> {
+    let config = settings_of(parsed)?;
+    let store = Store::open(&config.root)?;
+    Ok((config, store))
+}
+
+/// The settings of a run: the file, then the flags over it.
+pub(crate) fn settings_of(parsed: &Parsed) -> Result<Config, Failure> {
     let explicit = parsed.value("config");
     let path = explicit.map_or_else(|| PathBuf::from(CONFIG_PATH), PathBuf::from);
     let mut config = if path.is_file() {
@@ -224,14 +231,13 @@ pub(crate) fn resolve(parsed: &Parsed) -> Result<(Config, Store), Failure> {
     if let Some(port) = parsed.value("port") {
         config.port = port.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage("--port is from 1 to 65535"))?;
     }
-    let store = Store::new(config.root.clone());
-    Ok((config, store))
+    Ok(config)
 }
 
 pub(crate) fn limits_of(parsed: &Parsed, config: &Config) -> Result<Limits, Failure> {
     let mut limits = Limits { poll_seconds: config.poll_seconds, ..Limits::default() };
     // The settings of the owner's last record come over the settings file and under the flags of the person at the server.
-    control::load_limits(&Store::new(config.root.clone()), &mut limits)?;
+    control::load_limits(&Store::open(&config.root)?, &mut limits)?;
     limits.set_all(&parsed.values("limit"))?;
     Ok(limits)
 }
@@ -678,10 +684,10 @@ fn push_all(job: &Job<'_>, target: &Target, put: push::Put, out: &mut dyn Write,
     let file = job.file.display().to_string();
     let limit_args = job.parsed.values("limit");
     if let Some(root) = scoped.value("root") {
-        let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+        let proxy = Store::open(Path::new(root))?;
         let store = pick_site(&proxy, Some(host), true, job.limits)?;
         push::accept_report(&store, job.limits, job.env.now, job.file, put, out)?;
-        return Ok(Answers::ask(&[proxy.root().display().to_string()], |_| Answer::Done(())));
+        return Ok(Answers::ask(&[proxy.base_root().display().to_string()], |_| Answer::Done(())));
     }
     let push = |name: &str, out: &mut dyn Write, err: &mut dyn Write| outcome::of(push_proxy(name, Some(host), &file, job.limits, &limit_args, put, job.env, out, err));
     if let Some(name) = scoped.value("proxy") {
@@ -726,7 +732,7 @@ fn look(parsed: &Parsed, env: &Env, home: &Home, answers: Answers<()>, want: &sh
     let mut door = Door::Open;
     let seen = shows::settle(answers, want, &env.patience, &mut |names| {
         let listing = match parsed.value("root") {
-            Some(root) => sitelist::list_root(&Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?), env.now, Some(want.host)),
+            Some(root) => sitelist::list_root(&Store::open(Path::new(root))?, env.now, Some(want.host)),
             None => listing_of(env, home, names, want.host),
         }?;
         let sites = listing.proxies.iter().filter_map(|proxy| proxy.sites.as_ref().ok()).flatten();
@@ -752,7 +758,7 @@ fn listing_of(_env: &Env, _home: &Home, _names: &[String], _host: &str) -> Resul
 /// A folder of this computer that the command is for (`--root`) and in which no server runs, so that nobody gets anything from it.
 fn idle_folder<'a>(parsed: &'a Parsed, host: &str) -> Result<Option<&'a str>, Failure> {
     let Some(root) = parsed.value("root") else { return Ok(None) };
-    let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+    let proxy = Store::open(Path::new(root))?;
     let site = pick_site(&proxy, Some(host), false, &Limits::default())?;
     Ok(if crate::serving::given(&site).is_none() { Some(root) } else { None })
 }
@@ -1608,7 +1614,7 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
     let mut rng = azul_crypto::rng::OsRng;
     match target {
         CertTarget::Root(root) => {
-            let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            let proxy = Store::open(Path::new(root))?;
             acme_owner::run_local(&home, &proxy, &ask, &connect, &mut rng, &sleep, out, err)
         }
         CertTarget::Proxy(name) => cert_acme_remote(env, &home, acme_owner::Scope::Proxy(name), &ask, &connect, &sleep, out, err),
@@ -1709,7 +1715,7 @@ fn acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
     let host = host_of_site("acme off", host)?;
     let parsed = &placed("acme off", parsed, &home_of(env)?, Some(host))?;
     match cert_target(parsed).map_err(|failure| Failure::usage(failure.message.replacen("cert:", "acme off:", 1)))? {
-        CertTarget::Root(root) => acme_owner::off_local(&Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?), host, env.now, out),
+        CertTarget::Root(root) => acme_owner::off_local(&Store::open(Path::new(root))?, host, env.now, out),
         CertTarget::Proxy(name) => acme_off_remote(env, acme_owner::Scope::Proxy(name), host, out, err),
         CertTarget::Network(name) => acme_off_remote(env, acme_owner::Scope::Network(name), host, out, err),
     }
@@ -1763,7 +1769,7 @@ fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
         (Some(_), Some(_)) => Err(Failure::usage("cert: give --proxy, --network or --root, only one of them")),
         (None, None) => Err(Failure::usage("cert: say which proxy: --proxy NAME (installed from this computer), --network NAME (every server of a network) or --root DIR (running on this computer)")),
         (None, Some(root)) => {
-            let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            let proxy = Store::open(Path::new(root))?;
             // A site is only made for a certificate that names it.
             certs::check(&bytes, &limits, Policy::Hybrid, env.now, site)?;
             let store = pick_site(&proxy, site, true, &limits)?;
@@ -1772,7 +1778,7 @@ fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
             if store.acme_file().is_file() {
                 say(out, &format!("{}\n", certs::acme_goes_on(&store.site_name().unwrap_or_default())))?;
             }
-            say(out, &format!("Next: azproxy status --root {}\n", proxy.root().display()))?;
+            say(out, &format!("Next: azproxy status --root {}\n", proxy.base_root().display()))?;
             Ok(exit::OK)
         }
         (Some(name), None) => {
@@ -2811,12 +2817,12 @@ fn connect_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         (Some(_), Some(_)) => Err(Failure::usage("connect: give --proxy or --root, not both")),
         (None, None) => Err(Failure::usage("connect: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
         (None, Some(root)) => {
-            let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            let proxy = Store::open(Path::new(root))?;
             let store = pick_site(&proxy, parsed.value("site"), true, &Limits::default())?;
             let publisher = pinned_publisher(parsed, env, err)?;
             let bundle = prepare(Path::new(place_file), &store.drive_file(), env.now, publisher)?;
             connect_local(&store, &bundle)?;
-            say(out, &format!("connected {} to {}\nNext: azproxy serve --root {}\n", store.root().display(), connect::summary(&bundle.place), proxy.root().display()))?;
+            say(out, &format!("connected {} to {}\nNext: azproxy serve --root {}\n", store.root().display(), connect::summary(&bundle.place), proxy.base_root().display()))?;
             Ok(exit::OK)
         }
         (Some(name), None) => {
@@ -2865,10 +2871,10 @@ fn follow_link(verb: &str, parsed: &Parsed, env: &Env, out: &mut dyn Write, err:
         (Some(_), Some(_)) => Err(Failure::usage(format!("{verb}: give --proxy or --root, not both"))),
         (None, None) => Err(Failure::usage(format!("{verb}: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)"))),
         (None, Some(root)) => {
-            let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            let proxy = Store::open(Path::new(root))?;
             let store = pick_site(&proxy, parsed.value("site"), true, &Limits::default())?;
             connect_local(&store, &bundle)?;
-            say(out, &format!("connected {} to {}\nNext: azproxy serve --root {}\n", store.root().display(), connect::summary(&bundle.place), proxy.root().display()))?;
+            say(out, &format!("connected {} to {}\nNext: azproxy serve --root {}\n", store.root().display(), connect::summary(&bundle.place), proxy.base_root().display()))?;
             Ok(exit::OK)
         }
         (Some(name), None) => on_one(env, name, err, &mut |err| follow_proxy(name, parsed.value("site"), &bundle, env, out, err)),
@@ -2943,7 +2949,7 @@ fn trust_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     let text = Store::read_text(Path::new(file))?;
     let trusted = control::trust(&store, &text, parsed.has("replace"))?;
     if let Some(key) = control::read_trusted(&store)?.filter(|_| trusted != control::Trusted::Unchanged) {
-        changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::OWNER_KEY, name: &changes::owner(&key), ..Change::default() });
+        changes::note_or_say(store.base_root(), env.now, &Change { who: &changes::login(env), what: changes::what::OWNER_KEY, name: &changes::owner(&key), ..Change::default() });
     }
     let said = match trusted {
         control::Trusted::Set => "this proxy takes records signed by that owner key from now on",
@@ -2956,12 +2962,13 @@ fn trust_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
 
 fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let file = parsed.positionals.first().ok_or_else(|| Failure::usage("apply: the file of records is needed. Try: azproxy help apply"))?;
-    let (config, store) = resolve(parsed)?;
     let bundle = control::read_bundle(Path::new(file))?;
     // The signed list of the servers of a network comes the same way as a bundle of records.
     if bundle.starts_with(crate::serverlist::LIST_START) {
         use crate::serverlist::Taken;
-        let was = crate::serverlist::joined(store.root())?;
+        // It may move the server, and a move waits for every command that is under way in the folder of now: this one is not one of them.
+        let store = rooms::open(&settings_of(parsed)?.root)?;
+        let was = crate::serverlist::joined(&store)?;
         let taken = crate::serverlist::accept(&store, &bundle)?;
         let is_change = match &taken {
             Taken::New { .. } | Taken::InPlaceOfDamaged { .. } => true,
@@ -2969,11 +2976,12 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
             Taken::Same { .. } => false,
         };
         if let (true, Taken::New { network, serial, .. } | Taken::InPlaceOfDamaged { network, serial } | Taken::Same { network, serial } | Taken::Out { network, serial }) = (is_change, &taken) {
-            changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::NETWORK, name: network, more: &format!("list {serial}"), ..Change::default() });
+            changes::note_or_say(store.base_root(), env.now, &Change { who: &changes::login(env), what: changes::what::NETWORK, name: network, more: &format!("list {serial}"), ..Change::default() });
         }
         say(out, &format!("{}\n", taken.line()))?;
         return Ok(exit::OK);
     }
+    let (config, store) = resolve(parsed)?;
     // The access settings of a site come the same way too.
     if bundle.starts_with(crate::visitor::access::HEADER) {
         let taken = crate::visitor::access::accept(&store, &bundle, crate::visitor::access::From::Owner(&limits_of(parsed, &config)?), env.now)?;
@@ -3079,9 +3087,9 @@ fn aim_of(command: &str, parsed: &Parsed, home: &Home) -> Result<Aim, Failure> {
             Ok(Aim { fingerprint: records::fingerprint(&record.bridge_public), public: record.bridge_public, label: name.to_string(), root: None, proxy: Some(name.to_string()), valid_days })
         }
         (None, Some(root)) => {
-            let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            let store = Store::open(Path::new(root))?;
             let public = store.bridge_public()?;
-            Ok(Aim { fingerprint: records::fingerprint(&public), public, label: store.root().display().to_string(), root: Some(store), proxy: None, valid_days })
+            Ok(Aim { fingerprint: records::fingerprint(&public), public, label: store.base_root().display().to_string(), root: Some(store), proxy: None, valid_days })
         }
     }
 }
@@ -3412,7 +3420,7 @@ fn site_listing(parsed: &Parsed, env: &Env, site: Option<&str>) -> Result<(sitel
         if parsed.has("proxy") || parsed.has("network") {
             return Err(Failure::usage("site list: give --proxy, --network or --root, only one of them"));
         }
-        let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+        let store = Store::open(Path::new(root))?;
         return Ok((sitelist::list_root(&store, env.now, site)?, format!(" --root {root}"), None));
     }
     site_listing_remote(parsed, env, site)
@@ -3453,7 +3461,7 @@ fn site_goes(env: &Env, home: &Home, aims: &[Aim], host: &str) -> String {
     let mut text = String::new();
     for aim in aims {
         let found = match (&aim.root, &aim.proxy) {
-            (Some(store), _) => crate::takeaway::look(store.root(), None, Some(host)).map(|listing| listing.sites.into_iter().next()),
+            (Some(store), _) => crate::takeaway::look(store, None, Some(host)).map(|listing| listing.sites.into_iter().next()),
             #[cfg(feature = "install")]
             (None, Some(name)) => crate::farewell::look_at_site(&CliSsh::of(env), home, name, host),
             (None, _) => Ok(None),
@@ -4167,15 +4175,15 @@ fn control_link_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &m
         (Some(_), Some(_)) => Err(Failure::usage("control-link: give --proxy or --root, not both")),
         (None, None) => Err(Failure::usage("control-link: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
         (None, Some(root)) => {
-            let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            let store = Store::open(Path::new(root))?;
             match link {
                 Some(text) => {
                     let found = pull::set_link(&store, text)?;
-                    changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::CONTROL_LINK, name: "on", ..Change::default() });
-                    say(out, &format!("this proxy takes records from the bundle at {}\nNext: azproxy status --root {}\n", found.endpoint(), store.root().display()))?;
+                    changes::note_or_say(store.base_root(), env.now, &Change { who: &changes::login(env), what: changes::what::CONTROL_LINK, name: "on", ..Change::default() });
+                    say(out, &format!("this proxy takes records from the bundle at {}\nNext: azproxy status --root {}\n", found.endpoint(), store.base_root().display()))?;
                 }
                 None if pull::clear_link(&store)? => {
-                    changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::CONTROL_LINK, name: "off", ..Change::default() });
+                    changes::note_or_say(store.base_root(), env.now, &Change { who: &changes::login(env), what: changes::what::CONTROL_LINK, name: "off", ..Change::default() });
                     say(out, "this proxy follows no control link now; what it applied stays applied\n")?;
                 }
                 None => say(out, "this proxy followed no control link\n")?,
@@ -4217,11 +4225,11 @@ fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
     }
     // On a server, where nothing was installed from, the status is the one of the proxy that runs there.
     if local || (named.is_none() && network.is_none() && !has_servers(env)) {
-        let (config, store) = resolve(parsed)?;
-        if !local && !parsed.has("json") && !store.root().exists() {
+        if !local && !parsed.has("json") && !settings_of(parsed)?.root.exists() {
             say(out, "no server yet\nNext: azproxy install USER@HOST\n")?;
             return Ok(exit::OK);
         }
+        let (config, store) = resolve(parsed)?;
         let limits = limits_of(parsed, &config)?;
         if parsed.has("json") {
             let listing = sitelist::list_root(&store, env.now, parsed.value("site"))?;
@@ -4507,7 +4515,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "discover" => discover_command(&parsed, out),
         "announce" => announce_command(&parsed, env, out, err),
         "keygen" => {
-            let (config, _) = resolve(&parsed)?;
+            let config = settings_of(&parsed)?;
             commands::keygen(&root_of(&parsed, &config)?, if parsed.has("new-link-key") { commands::Keys::NewLink } else { commands::Keys::Missing }, out)?;
             Ok(exit::OK)
         }
@@ -4519,7 +4527,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
             let root = if parsed.value("root").is_none() && instance.name().is_some() && mode == Mode::System {
                 PathBuf::from(instance.root())
             } else {
-                let (config, _) = resolve(&parsed)?;
+                let config = settings_of(&parsed)?;
                 root_of(&parsed, &config)?
             };
             commands::print_unit(&root.display().to_string(), &instance, out)?;

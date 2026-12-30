@@ -11,7 +11,7 @@
 //!
 //! The runner is a service of its own (`azrun`, unit written by `azproxy install --runner`). Its socket is where the names of the instance
 //! put it; a proxy with another state folder (a test, a trial) has it at `ROOT/azrun.sock`. `ROOT` is always the folder of the proxy
-//! itself ([`Store::proxy_root`]), never the folder of one of its sites (`ROOT/sites/HOST`).
+//! itself ([`Store::base_root`]), never the folder of one of its sites (`ROOT/sites/HOST`).
 
 use std::{
     cell::RefCell,
@@ -97,7 +97,7 @@ pub(crate) fn name_for(store: &Store, site: &Site) -> Option<String> {
     if *first == own || store.site_name().is_none() {
         return Some(own);
     }
-    let main = Store::new(store.proxy_root()).site(first).ok()?;
+    let main = store.proxy().site(first).ok()?;
     let same = crate::adopt::publisher_of(store).is_some_and(|key| crate::adopt::publisher_of(&main) == Some(key));
     Some(if same && crate::store::live_of(&main).is_some() { first.clone() } else { own })
 }
@@ -184,12 +184,12 @@ impl From<String> for NoSecrets {
 
 /// The value of each secret that the app names, from the files of the proxy (`ROOT/secrets/HOST/NAME`, mode 0600, in folders of mode 0700
 /// that the runner cannot enter). A non-DB secret that has no file yet, or whose file is empty, is made from the random source of the system and
-/// kept, so a site that names `WP_SECRET` has one from its first start. `root` is the folder of the proxy ([`Store::proxy_root`]).
-pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Option<&RelayLink>, hub: Option<&Hub>) -> Result<Vec<(String, String)>, NoSecrets> {
-    let folder = root.join("secrets").join(host);
-    perm::make_private_dir(&root.join("secrets")).map_err(|failure| failure.message)?;
+/// kept, so a site that names `WP_SECRET` has one from its first start. `root` is the folder of the proxy ([`Store::base_root`]).
+pub(crate) fn secrets_of(store: &Store, host: &str, names: &[String], relay: Option<&RelayLink>, hub: Option<&Hub>) -> Result<Vec<(String, String)>, NoSecrets> {
+    let folder = store.secrets_dir().join(host);
+    perm::make_private_dir(&store.secrets_dir()).map_err(|failure| failure.message)?;
     perm::make_private_dir(&folder).map_err(|failure| failure.message)?;
-    let held = Store::new(root).site(host).map(|site| crate::relay::store::secrets_named(&site.relay_dir())).unwrap_or_default();
+    let held = store.site(host).map(|site| crate::relay::store::secrets_named(&site.relay_dir())).unwrap_or_default();
     let (mut out, mut unset) = (Vec::new(), Vec::new());
     for name in names {
         if name.is_empty() || name.contains(['/', '\\', '\0']) || name.starts_with('.') {
@@ -217,7 +217,7 @@ pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Optio
             Err(error) => return Err(NoSecrets::Why(format!("{}: {error}", file.display()))),
         };
         // What the proxy made itself is no password of a database. Of everything else that cannot be told while the configuration is damaged.
-        if held.unsure && !kept.is_empty() && !is_made(root, host, name, &kept) {
+        if held.unsure && !kept.is_empty() && !is_made(store, host, name, &kept) {
             return Err(NoSecrets::Why(format!("the configuration of the database of {host} is damaged, and {name} may be its password: the app does not get it (azproxy relay bind or unbind)")));
         }
         if !kept.is_empty() {
@@ -247,22 +247,22 @@ pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Optio
         let fresh = crate::random::key_text(&mut azul_crypto::rng::OsRng).map_err(|failure| failure.message)?;
         perm::write_file(&file, fresh.as_bytes(), 0o600, true).map_err(|failure| failure.message)?;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).map_err(|error| format!("{}: {error}", file.display()))?;
-        crate::peers::secrets::mark_made(root, host, name, &fresh);
+        crate::peers::secrets::mark_made(store, host, name, &fresh);
         out.push((name.clone(), fresh));
     }
     if unset.is_empty() { Ok(out) } else { Err(NoSecrets::Unset(unset)) }
 }
 
 /// Whether the proxy made this value itself: it has its mark, or the form of the ones that were made before there were marks.
-fn is_made(root: &Path, host: &str, name: &str, value: &str) -> bool {
-    crate::peers::secrets::is_marked(root, host, name, value) || (value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+fn is_made(store: &Store, host: &str, name: &str, value: &str) -> bool {
+    crate::peers::secrets::is_marked(store, host, name, value) || (value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// The names of the secrets of `site` that are in the mark of a program ([`given::Mark`]). The passwords that its relay gives it are no part of
 /// it: a program that has another database is started again for that ([`RelayLink::id`]).
 fn marked_names<'s>(store: &Store, host: &str, site: &'s Site, relay: Option<&RelayLink>) -> Vec<&'s String> {
     let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.as_slice()).unwrap_or_default();
-    let held = Store::new(store.proxy_root()).site(host).map(|site| crate::relay::store::secrets_named(&site.relay_dir())).unwrap_or_default();
+    let held = store.proxy().site(host).map(|site| crate::relay::store::secrets_named(&site.relay_dir())).unwrap_or_default();
     names.iter().filter(|name| relay.is_none() || (name.as_str() != "DB_PASSWORD" && !held.names.contains(*name))).collect()
 }
 
@@ -433,7 +433,7 @@ impl Done {
 /// The group of the app runner that goes with this proxy; `None` for a proxy whose runner is the same user (a trial, a test).
 #[must_use]
 pub fn runner_group(store: &Store) -> Option<u32> {
-    names_of(store.proxy_root()).and_then(|names| bridge::group_id(&names.user()))
+    names_of(store.base_root()).and_then(|names| bridge::group_id(&names.user()))
 }
 
 /// The way to its database for the app of the site. While a site has a database and its relay has no door yet, the app waits: started
@@ -465,7 +465,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
     }
     let group = runner_group(store);
     if let (Some(group), Some((first, _))) = (group, wanted.first()) {
-        open_the_way(store.proxy_root(), first.dir(), group)?;
+        open_the_way(store.base_root(), first.dir(), group)?;
     }
     for (site, mode) in wanted {
         let version = site.version;
@@ -484,8 +484,8 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         let other_ways = have.is_some_and(|known| outside.as_ref().is_ok_and(|now| known.outside.is_old(&known.state, now)));
         let other_database = have.is_some_and(|known| known.relay != wanted_relay);
         let marked = marked_names(store, &host, site, relay.as_ref());
-        let in_the_files = given::Mark::of(store.proxy_root(), &host, &marked);
-        let other_secrets = match given::look(store.proxy_root(), &host, version, in_the_files.as_ref()) {
+        let in_the_files = given::Mark::of(store, &host, &marked);
+        let other_secrets = match given::look(store, &host, version, in_the_files.as_ref()) {
             Given::Old => true,
             Given::Same | Given::NotKnown => false,
         };
@@ -578,7 +578,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         }
         bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
-        let secrets = match secrets_of(store.proxy_root(), &host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref)) {
+        let secrets = match secrets_of(store, &host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref)) {
             Ok(secrets) => secrets,
             // It waits for its owner, and the other versions go on.
             Err(NoSecrets::Unset(names)) => {
@@ -594,7 +594,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         let mark = given::Mark::of_values(secrets.iter().filter(|(name, _)| marked.contains(&name)).map(|(name, value)| (name.as_str(), value.as_str())));
         let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone(), outside: outside.ok(), apart: *mode == AppMode::Preview && crate::deploykey::take::is_beside(site.dir()) };
         // Before the announcement: a program that runs and has no line here never hears of a secret that is set later.
-        given::note(store.proxy_root(), &host, version, Some(&mark));
+        given::note(store, &host, version, Some(&mark));
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
         done.starting = true;
         done.started.push(version);
@@ -626,7 +626,7 @@ fn stop_unshown(link: &Link, host: &str, running: &[Known], shown: &BTreeSet<u64
 fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
     let mut done = Done::new();
     let Some(host) = shared.get().and_then(|live| host_of(&live)) else { return Ok(done) };
-    let socket = socket_for(store.proxy_root());
+    let socket = socket_for(store.base_root());
     if fs::metadata(&socket).is_err() {
         return Ok(done);
     }
@@ -677,7 +677,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
         // The app of another site of the same publisher answers for this one: nothing is started twice.
         let elsewhere = name.is_some() && name != host_of(site);
         shared.set_app_name(name);
-        let no_runner = fs::metadata(socket_for(store.proxy_root())).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        let no_runner = fs::metadata(socket_for(store.base_root())).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
         if elsewhere || (no_runner && crate::peers::has_others(store)) {
             // It is that app, or another server, that is asked for the pages of this site, whatever version it has.
             for (site, _) in &list {
@@ -701,7 +701,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
             }
         }
     }
-    let result = if let Some(why) = stuck { Err(why) } else if list.is_empty() { release(store, shared) } else { pass(store, shared, &Link::new(socket_for(store.proxy_root())), &list, now) };
+    let result = if let Some(why) = stuck { Err(why) } else if list.is_empty() { release(store, shared) } else { pass(store, shared, &Link::new(socket_for(store.base_root())), &list, now) };
     if let Some(line) = firstrun::expire(store, now) {
         log(&line);
     }
@@ -1011,7 +1011,7 @@ impl Here {
 
 impl Around for Here {
     fn app(&self, _host: &str, shared: &Arc<Shared>) -> Option<Arc<dyn App>> {
-        Some(Arc::new(OwnApp::new(shared, socket_for(self.proxy.proxy_root()), shared.hub().cloned())))
+        Some(Arc::new(OwnApp::new(shared, socket_for(self.proxy.base_root()), shared.hub().cloned())))
     }
 
     fn folder(&self, host: &str) -> Option<PathBuf> {

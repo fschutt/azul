@@ -134,8 +134,8 @@ impl Stand {
 }
 
 /// How the mail of `host` stands, in the folder `root` of a proxy.
-pub fn stand(root: &Path, host: &str) -> Stand {
-    let secrets = root.join("secrets");
+pub fn stand(store: &Store, host: &str) -> Stand {
+    let secrets = store.secrets_dir();
     match fs::symlink_metadata(secrets.join(host).join(FILE)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Stand::NotSetUp,
         Err(error) => return Stand::Unreadable { why: error.to_string() },
@@ -157,9 +157,9 @@ pub fn stand(root: &Path, host: &str) -> Stand {
 /// # Errors
 ///
 /// A usage failure for a name that is none, the failures of the disk.
-pub fn keep(root: &Path, host: &str, settings: &MailSettings) -> Result<(), Failure> {
+pub fn keep(store: &Store, host: &str, settings: &MailSettings) -> Result<(), Failure> {
     let text = Zeroizing::new(settings.to_json(true).to_string());
-    secret_write(&root.join("secrets"), host, FILE, text.as_bytes()).map(|_| ())
+    secret_write(&store.secrets_dir(), host, FILE, text.as_bytes()).map(|_| ())
 }
 
 /// Takes the settings away.
@@ -167,11 +167,11 @@ pub fn keep(root: &Path, host: &str, settings: &MailSettings) -> Result<(), Fail
 /// # Errors
 ///
 /// The failures of the disk.
-pub fn forget(root: &Path, host: &str) -> Result<(), Failure> {
+pub fn forget(store: &Store, host: &str) -> Result<(), Failure> {
     if !crate::store::valid_site_name(host) {
         return Err(Failure::new(exit::USAGE, "mail", format!("{host:?} is no host name")));
     }
-    let file = root.join("secrets").join(host).join(FILE);
+    let file = store.secrets_dir().join(host).join(FILE);
     match fs::remove_file(&file) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(Failure::io(&file.display().to_string(), &error)),
         _ => Ok(()),

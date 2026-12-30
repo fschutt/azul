@@ -146,7 +146,7 @@ pub fn key_that_brought(version: &Path) -> Option<[u8; 32]> {
 /// Whether the owner took the build back: his rollout, or his release for the network, gives everybody another one in its place.
 fn was_taken_back(site: &Store, build: &[u8; 32]) -> Result<bool, Failure> {
     let planned = Plan::load(site)?.rollout.is_some_and(|rollout| rollout.percent == 0 && rollout.new == *build);
-    let released = site.site_name().and_then(|host| crate::released::held(site.proxy_root(), &host)).is_some_and(|release| release.percent == 0 && release.new == *build);
+    let released = site.site_name().and_then(|host| crate::released::held(site, &host)).is_some_and(|release| release.percent == 0 && release.new == *build);
     Ok(planned || released)
 }
 
@@ -634,7 +634,7 @@ fn let_live(site: &Store, keys: &Keys, signed: &Signed, limits: &Limits, now: u6
     // From here on it is what the owner let.
     let _ = let_by_owner(site, keys, &limits.sdt)?;
     let number = ticket.version.to_string();
-    crate::changes::note_or_say(site.proxy_root(), now, &crate::changes::Change { who: &who(key), what: crate::changes::what::VERSION, site: &keys.site, name: &number, more: "let live by the owner" });
+    crate::changes::note_or_say(site.base_root(), now, &crate::changes::Change { who: &who(key), what: crate::changes::what::VERSION, site: &keys.site, name: &number, more: "let live by the owner" });
     Ok(Some(format!("version {number} of the deploy key {} is live: the owner let it", key.name)))
 }
 

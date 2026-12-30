@@ -311,7 +311,7 @@ impl Hub {
     ///
     /// The failure of the key of the proxy.
     pub fn new(store: &Store, sites: &Arc<Sites>, clock: &Clock, network_pages: NetworkPages) -> Result<Hub, Failure> {
-        let store = Store::new(store.proxy_root());
+        let store = store.proxy();
         let own = crate::control::proxy_fingerprint(&store)?;
         let mut boot = [0u8; 8];
         if OsRng.fill(&mut boot).is_err() {
@@ -320,7 +320,7 @@ impl Hub {
         let boot = u64::from_be_bytes(boot);
         let numbered = ToldInNumbers::new(&own, boot);
         let hub = Hub {
-            runner: sites.runner().map_or_else(|| crate::runner_says::socket_for(store.root()), std::path::Path::to_path_buf),
+            runner: sites.runner().map_or_else(|| crate::runner_says::socket_for(store.base_root()), std::path::Path::to_path_buf),
             roster: RwLock::default(),
             store,
             clock: Arc::clone(clock),
@@ -458,10 +458,10 @@ impl Hub {
         &self.runner
     }
 
-    /// The folder of the proxy.
+    /// The store of the proxy.
     #[must_use]
-    pub fn store_root(&self) -> &std::path::Path {
-        self.store.root()
+    pub fn store(&self) -> &Store {
+        &self.store
     }
 
     #[must_use]
@@ -840,7 +840,7 @@ impl Hub {
     fn has_files(&self, name: &str, folders: &[String]) -> Need {
         if !self.runner.exists() {
             // A runner that is only stopped has its files still.
-            return if crate::runner_says::may_have_files(self.store.root()) { Need::Unknown } else { Need::Empty };
+            return if crate::runner_says::may_have_files(self.store.base_root()) { Need::Unknown } else { Need::Empty };
         }
         let link = Link::new(self.runner.clone());
         let mut need = Need::Empty;
@@ -856,7 +856,7 @@ impl Hub {
 
     /// Reads the seats that are written down here, and takes from the others what is newer.
     fn read_seats(&self) {
-        let found = seat::all(self.store.root());
+        let found = seat::all(&self.store);
         let reports: Vec<Arc<Report>> = self.peers().iter().filter_map(|peer| peer.report()).collect();
         let mut seats = lock(&self.seats);
         match found {
@@ -888,7 +888,7 @@ impl Hub {
             };
             if better {
                 // What cannot be written down holds as long as the other server says it.
-                let taken = seat::take(self.store.root(), name, theirs).unwrap_or_else(|why| {
+                let taken = seat::take(&self.store, name, theirs).unwrap_or_else(|why| {
                     seats.trouble = Some(why);
                     theirs.clone()
                 });
@@ -1023,7 +1023,7 @@ impl Hub {
             let mut seen = vec![Seen { id: self.own.clone(), need, runs }];
             seen.extend(reports.iter().filter_map(|(id, report)| Some(Seen { id: id.clone(), need: report.site(&name)?.need, runs: report.runner.is_some() })));
             let Choice::Give(server) = seat::choose(&name, &seen) else { continue };
-            match seat::take(self.store.root(), &name, &Seat { number: 1, server, said: Said::Given }) {
+            match seat::take(&self.store, &name, &Seat { number: 1, server, said: Said::Given }) {
                 Ok(seat) => {
                     self.say(format!("{name} keeps files, so it runs on one server: {}", self.name_of(&seat.server)));
                     seats.known.insert(name, Ok(seat));
@@ -1196,14 +1196,14 @@ impl Hub {
 
     #[must_use]
     pub fn held_secrets(&self, name: &str) -> Vec<Secret> {
-        Secret::all(self.store.root(), name, &self.secret_names(name))
+        Secret::all(&self.store, name, &self.secret_names(name))
     }
 
     /// The secret `secret` of the app `name` for another server: only one that azproxy made ([`secrets`]).
     #[must_use]
     pub fn secret_for_others(&self, name: &str, secret: &str) -> Option<Secret> {
         let known = self.is_shared(name) && self.secret_names(name).iter().any(|have| have == secret);
-        known.then(|| Secret::read(self.store.root(), name, secret)).flatten().filter(|secret| secret.made > 0)
+        known.then(|| Secret::read(&self.store, name, secret)).flatten().filter(|secret| secret.made > 0)
     }
 
     fn fetch_secret(&self, peer: &Arc<Peer>, name: &str, secret: &str) -> Result<Secret, String> {
@@ -1224,14 +1224,14 @@ impl Hub {
         let partners = self.partners(name);
         for secret in self.secret_names(name) {
             let set_there = partners.iter().find(|peer| Hub::told_of(peer, name, &secret) == Some(None));
-            let before = secrets::elsewhere(self.store.root(), name, &secret);
+            let before = secrets::elsewhere(&self.store, name, &secret);
             // Nothing was heard of that server since this one started, or it says something of the secret that this version cannot read.
             let stands = before.as_ref().is_some_and(|id| partners.iter().any(|peer| peer.id == *id && peer.report().is_none_or(|report| report.site(name).is_some_and(|site| site.is_unclear(&secret)))));
-            let set_here = Secret::read(self.store.root(), name, &secret).is_some_and(|own| own.made == 0);
+            let set_here = Secret::read(&self.store, name, &secret).is_some_and(|own| own.made == 0);
             match set_there {
-                Some(peer) if !set_here => secrets::note_elsewhere(self.store.root(), name, &secret, Some(&peer.id)),
+                Some(peer) if !set_here => secrets::note_elsewhere(&self.store, name, &secret, Some(&peer.id)),
                 None if stands && !set_here => {}
-                _ => secrets::note_elsewhere(self.store.root(), name, &secret, None),
+                _ => secrets::note_elsewhere(&self.store, name, &secret, None),
             }
         }
     }
@@ -1258,13 +1258,13 @@ impl Hub {
 
     fn look_for_secret(&self, partners: &[Arc<Peer>], name: &str, secret: &str) -> Missing {
         self.note_secrets(name);
-        if let Some(id) = secrets::elsewhere(self.store.root(), name, secret) {
+        if let Some(id) = secrets::elsewhere(&self.store, name, secret) {
             return Missing::Set(partners.iter().find(|peer| peer.id == id).map_or(id, |peer| peer.name.clone()));
         }
         let since = *lock(&self.waits).entry(name.to_string()).or_insert_with(Instant::now);
         let late = since.elapsed() >= Duration::from_secs(SECRET_SECONDS);
         if let Some(peer) = partners.iter().find(|peer| peer.is_up() && matches!(Hub::told_of(peer, name, secret), Some(Some(_)))) {
-            let fetched = self.fetch_secret(peer, name, secret).and_then(|got| got.keep(self.store.root(), name));
+            let fetched = self.fetch_secret(peer, name, secret).and_then(|got| got.keep(&self.store, name));
             return match fetched {
                 Ok(()) => {
                     self.say(format!("{name}: the secret {secret} of the app comes from {}", peer.name));
@@ -1303,8 +1303,8 @@ impl Hub {
             // The ones that another server made are here before they are needed: a person may have the app run here once that server is gone.
             for secret in self.secret_names(&name) {
                 let made = |peer: &&Arc<Peer>| matches!(Hub::told_of(peer, &name, &secret), Some(Some(_)));
-                if let Some(peer) = up.iter().find(made).filter(|_| Secret::read(self.store.root(), &name, &secret).is_none()) {
-                    if self.fetch_secret(peer, &name, &secret).and_then(|got| got.keep(self.store.root(), &name)).is_ok() {
+                if let Some(peer) = up.iter().find(made).filter(|_| Secret::read(&self.store, &name, &secret).is_none()) {
+                    if self.fetch_secret(peer, &name, &secret).and_then(|got| got.keep(&self.store, &name)).is_ok() {
                         self.say(format!("{name}: the secret {secret} of the app comes from {}", peer.name));
                     }
                 }
@@ -1313,11 +1313,11 @@ impl Hub {
             for own in self.held_secrets(&name).into_iter().filter(|own| own.made > 0) {
                 if let Some(peer) = up.iter().find(|peer| Hub::told_of(peer, &name, &own.name) == Some(None)) {
                     self.say(format!("{name}: the secret {} was set on {}: the one that was made here goes", own.name, peer.name));
-                    own.drop_made(self.store.root(), &name);
+                    own.drop_made(&self.store, &name);
                     changed = true;
                 } else if let Some(peer) = up.iter().find(|peer| Hub::told_of(peer, &name, &own.name).flatten().is_some_and(|theirs| own.gives_way_to(theirs))) {
                     let Ok(taken) = self.fetch_secret(peer, &name, &own.name) else { continue };
-                    if taken.value != own.value && taken.keep(self.store.root(), &name).is_ok() {
+                    if taken.value != own.value && taken.keep(&self.store, &name).is_ok() {
                         self.say(format!("{name}: {} made the secret {} of the app first: it is taken, and the app starts again", peer.name, own.name));
                         changed = true;
                     }
@@ -1479,7 +1479,7 @@ impl Hub {
                 continue;
             }
             for secret in self.secret_names(&site.host) {
-                let Some(id) = secrets::elsewhere(self.store.root(), &site.host, &secret) else { continue };
+                let Some(id) = secrets::elsewhere(&self.store, &site.host, &secret) else { continue };
                 if let Some(peer) = self.partners(&site.host).into_iter().find(|peer| peer.id == id) {
                     found.push(format!("{}: the secret {secret} was set on {} and is not here, so the app runs there: azproxy set --site {} --secret {secret} --network {}", site.host, peer.name, site.host, peer.network));
                 }
@@ -1703,7 +1703,7 @@ impl Hub {
             }
             if round % 5 == 0 {
                 let text = self.status().to_string();
-                let result = azdrive_cli::tools::perm::write_file(&self.store.root().join(super::STATUS_FILE), text.as_bytes(), 0o600, true);
+                let result = azdrive_cli::tools::perm::write_file(&self.store.room_root().join(super::STATUS_FILE), text.as_bytes(), 0o600, true);
                 if let Some(line) = written.note(result.map_err(|failure| failure.message)) {
                     log(&line);
                 }

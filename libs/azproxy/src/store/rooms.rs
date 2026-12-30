@@ -7,7 +7,7 @@
 //!   networks/
 //!     local-07..c1.1/               the time before the first network
 //!     3f..9a.2/                     the network 3f..9a, the second folder of this server
-//!       list.txt                    the signed list of its servers
+//!       network/NAME.txt            the signed list of its servers
 //!       sites/ secrets/ files/ ...  what is known of its sites
 //! ```
 //!
@@ -23,6 +23,7 @@ use std::{
     io::ErrorKind,
     ops::Deref,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use azdrive_cli::tools::{
@@ -200,7 +201,7 @@ impl Base {
 
     fn store(&self, name: RoomName) -> Store {
         let room = self.networks().join(name.to_string());
-        Store { base: self.root.clone(), root: room.clone(), room }
+        Store { base: self.root.clone(), root: room.clone(), room, under_way: None }
     }
 
     /// Why the folder that counts is not known. Nobody may take that for a server without a network, or make a new folder because of it.
@@ -216,6 +217,7 @@ impl Base {
     pub fn now(&self) -> Result<RoomName, Failure> {
         let target = fs::read_link(self.root.join(NOW)).map_err(|error| match error.kind() {
             ErrorKind::NotFound if self.bridge_key_is_there() && !self.networks().exists() => self.unread("it is not there. This folder was made by an older version of azproxy, whose layout is not read any more: install the server anew"),
+            ErrorKind::NotFound if !self.networks().exists() => self.unread("it is not there. azproxy keygen --root DIR makes the folder of a server"),
             _ => self.unread(&error.to_string()),
         })?;
         let name = target.to_str().and_then(|text| text.strip_prefix(NETWORKS)?.strip_prefix('/')).and_then(RoomName::parse).ok_or_else(|| self.unread(&format!("it names {}, which is no folder of a network", target.display())))?;
@@ -251,19 +253,23 @@ impl Base {
         Err(Failure::new(exit::TRY_LATER, "moved-meanwhile", "this server was moved to another network meanwhile: run it again"))
     }
 
+    /// The file of the lock. Only a move makes it, since the first folder of a server comes with one: a command of another user would make a file that the server
+    /// cannot open.
     fn lock_file(&self) -> Result<fs::File, Failure> {
         let path = self.root.join(LOCK);
         fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|error| Failure::io(&path.display().to_string(), &error))
     }
 
-    /// Opens the folder that counts for a command that changes something in it. No move comes in between until the command drops the second value.
+    /// Opens the folder that counts for a command. No move comes in between until the command drops the second value.
     ///
     /// # Errors
     ///
     /// As [`Base::now`], and an IO failure (74).
     pub fn open_to_change(&self) -> Result<(NetworkRoom, UnderWay), Failure> {
-        let lock = self.lock_file()?;
-        lock.lock_shared().map_err(|error| Failure::io(&self.root.join(LOCK).display().to_string(), &error))?;
+        // First, for its sentence: a folder without a link has no lock either.
+        self.now()?;
+        let path = self.root.join(LOCK);
+        let lock = fs::File::open(&path).and_then(|lock| lock.lock_shared().map(|()| lock)).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
         Ok((self.open()?, UnderWay { _lock: lock }))
     }
 
@@ -325,18 +331,7 @@ impl Base {
                 return Err(self.unread(&format!("it is not there, and {} is not empty", folder.display())));
             }
         }
-        self.enter(self.no_network(rng)?, &|_| Ok(()))
-    }
-
-    /// Whose folder a server gets that goes out of its network.
-    ///
-    /// # Errors
-    ///
-    /// The failure of the random source (1).
-    pub fn no_network(&self, rng: &mut dyn Rng) -> Result<Whose, Failure> {
-        let mut id = [0; 16];
-        rng.fill(&mut id).map_err(|error| Failure::new(exit::FAILED, "entropy", format!("the system gave no randomness: {error:?}")))?;
-        Ok(Whose::NoNetwork(id))
+        self.enter(no_network(rng)?, &|_| Ok(()))
     }
 
     /// Goes into a new and empty folder for `whose`. `fill` puts the signed list of the network into it. The folder counts from the moment in which the link has
@@ -384,6 +379,121 @@ impl Base {
         reached(Step::Entered)?;
         perm::sync_dir(&self.root).map_err(|error| failed(&self.root, &error))?;
         Ok(NetworkRoom { name, store })
+    }
+}
+
+/// The folder of the network that the server with the state folder `root` is in, for a program that runs for long. It does not keep a move from happening: the
+/// program looks with [`Base::still_in`] whether it is in the right folder still.
+///
+/// # Errors
+///
+/// As [`Base::now`].
+pub fn open(root: &Path) -> Result<NetworkRoom, Failure> {
+    let base = Base::new(absolute(root)?);
+    #[cfg(test)]
+    if let Some(store) = flat(base.root()) {
+        return Ok(NetworkRoom::of_test(&store));
+    }
+    base.open()
+}
+
+/// [`Store::open`].
+pub(super) fn open_to_change(root: &Path) -> Result<Store, Failure> {
+    let base = Base::new(absolute(root)?);
+    #[cfg(test)]
+    if let Some(store) = flat(base.root()) {
+        return Ok(store);
+    }
+    let (room, under_way) = base.open_to_change()?;
+    Ok(Store { under_way: Some(Arc::new(under_way)), ..room.store })
+}
+
+fn absolute(root: &Path) -> Result<PathBuf, Failure> {
+    std::path::absolute(root).map_err(|error| Failure::io(&root.display().to_string(), &error))
+}
+
+/// Whose folder a server gets that goes out of its network.
+///
+/// # Errors
+///
+/// The failure of the random source (1).
+pub fn no_network(rng: &mut dyn Rng) -> Result<Whose, Failure> {
+    let mut id = [0; 16];
+    rng.fill(&mut id).map_err(|error| Failure::new(exit::FAILED, "entropy", format!("the system gave no randomness: {error:?}")))?;
+    Ok(Whose::NoNetwork(id))
+}
+
+/// Whether `root` is the state folder of a server.
+#[must_use]
+pub fn is_server(root: &Path) -> bool {
+    #[cfg(test)]
+    if root.join("sites").is_dir() {
+        return true;
+    }
+    Base::new(root).bridge_key_is_there() || fs::symlink_metadata(root.join(NOW)).is_ok()
+}
+
+/// Most tests are about one site and have all of a server in one folder ([`Store::new`]).
+#[cfg(test)]
+fn flat(root: &Path) -> Option<Store> {
+    let has_rooms = [NOW, NETWORKS].iter().any(|name| fs::symlink_metadata(root.join(name)).is_ok());
+    (!has_rooms).then(|| Store::new(root))
+}
+
+#[cfg(test)]
+impl NetworkRoom {
+    /// The one folder of a test as the folder of its network.
+    pub(crate) fn of_test(store: &Store) -> NetworkRoom {
+        NetworkRoom { name: store.room_name().unwrap_or(RoomName { whose: Whose::NoNetwork([0; 16]), number: 0 }), store: store.proxy() }
+    }
+}
+
+/// Whether the folder of `store` is the one that counts now.
+///
+/// # Errors
+///
+/// As [`Base::now`].
+pub fn counts(store: &Store) -> Result<bool, Failure> {
+    match store.room_name() {
+        // The one folder of a test.
+        None => Ok(true),
+        Some(name) => Ok(Base::new(store.base_root()).now()? == name),
+    }
+}
+
+/// The store of the server of `store` in the folder that counts now, which may be another one than when `store` was opened.
+///
+/// # Errors
+///
+/// As [`Base::now`].
+pub fn again(store: &Store) -> Result<Store, Failure> {
+    match store.room_name() {
+        None => Ok(store.proxy()),
+        Some(_) => Ok(Base::new(store.base_root()).open()?.store),
+    }
+}
+
+/// The folder in which the server was the last time that it was in the network `id`, when it is not in it now.
+///
+/// # Errors
+///
+/// As [`Base::old`].
+pub fn last_time_in(store: &Store, id: &Origin) -> Result<Option<Store>, Failure> {
+    if store.room_name().is_none() {
+        return Ok(None);
+    }
+    Ok(Base::new(store.base_root()).old()?.into_iter().find(|room| room.name.whose == Whose::Network(*id)).map(|room| room.store))
+}
+
+/// [`Base::enter`] for the server of `store`. The one folder of a test stays the same one.
+///
+/// # Errors
+///
+/// As [`Base::enter`].
+pub fn enter(store: &Store, whose: Whose, fill: &dyn Fn(&Store) -> Result<(), Failure>) -> Result<(), Failure> {
+    match store.room_name() {
+        None => fill(&store.proxy()),
+        Some(_) => Base::new(store.base_root()).enter(whose, fill).map(|_| ()),
     }
 }
 

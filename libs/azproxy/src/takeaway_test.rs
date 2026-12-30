@@ -43,7 +43,7 @@ fn a_removed_folder_names_its_host() {
 #[test]
 fn the_list_has_every_website_with_what_is_kept_and_what_goes() {
     let (_dir, root, runner) = server();
-    let listing = look(&root, Some(&runner), None).unwrap();
+    let listing = look(&Store::new(&root), Some(&runner), None).unwrap();
     let hosts: Vec<(&str, Standing)> = listing.sites.iter().map(|site| (site.host.as_str(), site.standing)).collect();
     assert_eq!(hosts, [("blog.example.org", Standing::TakenAway), (HOST, Standing::Here)]);
     assert_eq!(listing.sites[0].version.map(|(number, _)| number), Some(5), "the newest of the removed folders");
@@ -54,29 +54,29 @@ fn the_list_has_every_website_with_what_is_kept_and_what_goes() {
     assert!(shop.passwords.contains(&"DB_PASSWORD".to_string()) && shop.passwords.len() == 2, "{shop:?}");
     assert!(shop.access && !listing.sites[0].access && shop.kept_text().contains("the settings of the sign-in"), "{}", shop.kept_text());
     assert_eq!(Listing::parse(&listing.to_json().to_string()), Some(listing.clone()));
-    assert_eq!(look(&root, Some(&runner), Some(HOST)).unwrap().sites.len(), 1);
+    assert_eq!(look(&Store::new(&root), Some(&runner), Some(HOST)).unwrap().sites.len(), 1);
 }
 
 #[test]
 fn a_link_and_a_folder_of_nobody_end_the_list() {
     let (_dir, root, runner) = server();
     write(&runner, "mounts/Not A Site/file", "x");
-    assert_eq!(look(&root, Some(&runner), None).unwrap_err().code, "unknown-folder");
+    assert_eq!(look(&Store::new(&root), Some(&runner), None).unwrap_err().code, "unknown-folder");
     let (dir, root, runner) = server();
     fs::rename(runner.join("mounts"), dir.path().join("elsewhere")).unwrap();
     std::os::unix::fs::symlink(dir.path().join("elsewhere"), runner.join("mounts")).unwrap();
-    assert_eq!(look(&root, Some(&runner), None).unwrap_err().code, "link");
+    assert_eq!(look(&Store::new(&root), Some(&runner), None).unwrap_err().code, "link");
 }
 
 #[test]
 fn only_what_opens_a_door_elsewhere_goes_with_a_website() {
     let (_dir, root, _) = server();
     fs::rename(root.join("sites").join(HOST), root.join(format!("sites/.removed/{HOST}-1800000000"))).unwrap();
-    let gone = doors(&root, HOST).unwrap();
+    let gone = doors(&Store::new(&root), HOST).unwrap();
     assert!(gone.iter().all(|path| path.exists()), "{gone:?}");
     let ends: Vec<&str> = gone.iter().filter_map(|path| path.file_name()?.to_str()).collect();
     assert!(ends.contains(&"DB_PASSWORD") && !ends.contains(&"APP_KEY") && gone.len() == 3, "{gone:?}");
-    assert!(doors(&root, "blog.example.org").unwrap().is_empty());
+    assert!(doors(&Store::new(&root), "blog.example.org").unwrap().is_empty());
 }
 
 /// What an older folder of the site called the password of its relay can be a key of the app by now: the list and the removal read the same folder.
@@ -90,9 +90,9 @@ fn the_newest_settings_of_the_relay_say_which_name_is_a_password() {
     relay(&format!(".removed/{HOST}-1700000000"), "OLD_WORD");
     relay(HOST, "NEW_WORD");
     assert!(Store::new(root.join("sites").join(HOST)).relay_dir().join("config.toml").is_file());
-    let shop = look(&root, Some(&runner), Some(HOST)).unwrap().sites.remove(0);
+    let shop = look(&Store::new(&root), Some(&runner), Some(HOST)).unwrap().sites.remove(0);
     assert!(shop.passwords.contains(&"NEW_WORD".to_string()) && shop.keys.contains(&"OLD_WORD".to_string()), "{shop:?}");
     fs::rename(root.join("sites").join(HOST), root.join(format!("sites/.removed/{HOST}-1800000000"))).unwrap();
-    let gone: Vec<String> = doors(&root, HOST).unwrap().iter().filter_map(|path| Some(path.file_name()?.to_str()?.to_string())).collect();
+    let gone: Vec<String> = doors(&Store::new(&root), HOST).unwrap().iter().filter_map(|path| Some(path.file_name()?.to_str()?.to_string())).collect();
     assert!(gone.contains(&"NEW_WORD".to_string()) && !gone.contains(&"OLD_WORD".to_string()), "{gone:?}");
 }

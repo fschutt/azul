@@ -38,6 +38,11 @@ pub fn link_beside(id: &str) -> azlin_mesh::Id {
     azlin_mesh::Id::parse(&id.repeat(3)).unwrap()
 }
 
+/// The folder of the network that the server with the state folder `root` is in, or the one folder that a test made.
+pub fn server_at(root: impl AsRef<Path>) -> Store {
+    crate::store::rooms::open(root.as_ref()).unwrap().store().clone()
+}
+
 /// The id on the links of the server with this state folder.
 pub fn link_of(store: &Store) -> azlin_mesh::Id {
     azlin_mesh::Id::of(&store.link_key().unwrap().verify_keys())
@@ -69,7 +74,7 @@ pub fn give_list(list: &ServerList, owner: &SigningKeys, stores: &[&Store]) {
     for store in stores {
         let _state = crate::control::trust(store, &crate::records::public_text(&owner.verify_keys()), false).unwrap();
         let _taken = crate::serverlist::accept(store, &text).unwrap();
-        assert_eq!(crate::serverlist::held(store.root(), &list.network).unwrap().as_ref(), Some(list), "the server took the list and is in it");
+        assert_eq!(crate::serverlist::held(&store, &list.network).unwrap().as_ref(), Some(list), "the server took the list and is in it");
     }
 }
 
@@ -78,7 +83,7 @@ pub fn give_list(list: &ServerList, owner: &SigningKeys, stores: &[&Store]) {
 pub fn in_network(network: &str, serial: u64, owner: &SigningKeys, servers: &[(&str, &Store)]) -> ServerList {
     let mut members: Vec<Member> = Vec::new();
     for (at, (name, store)) in servers.iter().enumerate() {
-        crate::commands::keygen(store.root(), crate::commands::Keys::Missing, &mut Vec::new()).unwrap();
+        crate::commands::make_keys(&store, crate::commands::Keys::Missing, &mut Vec::new()).unwrap();
         members.push(member_of(name, store, &format!("203.0.113.{}", at + 1)));
     }
     members.sort_by(|left, right| left.name.cmp(&right.name));

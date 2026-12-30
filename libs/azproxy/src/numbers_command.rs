@@ -58,8 +58,8 @@ pub static COLUMNS: [(&str, What); 24] = [
 /// # Errors
 ///
 /// A refusal for a site that is not there, an IO failure (74) for a folder that cannot be read.
-pub fn view(root: &Path, host: &str, days: u32, now: u64) -> Result<View, Failure> {
-    let site = Store::new(root).site(host)?;
+pub fn view(store: &Store, host: &str, days: u32, now: u64) -> Result<View, Failure> {
+    let site = store.site(host)?;
     if !site.root().is_dir() {
         return Err(Failure::new(azdrive_cli::tools::exit::REFUSED, "no-site", format!("{host} is not a site of this server")));
     }
@@ -117,7 +117,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         Some(text) => text.parse::<u32>().ok().filter(|days| (1..=MOST_DAYS).contains(days)).ok_or_else(|| Failure::usage(format!("numbers: --days is from 1 to {MOST_DAYS}")))?,
     };
     let (view, end) = match parsed.value("root") {
-        Some(root) => (view(Path::new(root), host, days, env.now)?, End::Done),
+        Some(root) => (view(&Store::open(Path::new(root))?, host, days, env.now)?, End::Done),
         None => {
             let (view, answers) = remote(parsed, env, host, days)?;
             env.heard.note(&answers);

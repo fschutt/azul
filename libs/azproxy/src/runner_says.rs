@@ -69,14 +69,15 @@ fn state_at(_: PathBuf) -> Result<serde_json::Value, String> {
 }
 
 /// The sentence for a proxy that has no runner, or has one that this user cannot reach; `None` when the socket of the runner can be
-/// seen. `root` is the folder of the proxy ([`Store::proxy_root`]).
+/// seen.
 #[must_use]
-pub fn missing_runner(root: &Path) -> Option<String> {
+pub fn missing_runner(store: &Store) -> Option<String> {
+    let root = store.base_root();
     let socket = socket_for(root);
     match fs::metadata(&socket) {
         Ok(_) => None,
         // The other servers of its network run the app for it.
-        Err(error) if error.kind() == io::ErrorKind::NotFound && crate::peers::has_others(&Store::new(root)) => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && crate::peers::has_others(store) => None,
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             let group = names_of(root).map_or_else(|| "azrun".to_string(), |names| names.user());
             Some(format!("the app runner is there, and this user cannot reach its socket at {}: add the user of the proxy to the group {group} (azproxy install --runner does it), then try again (sdt-kind-wasix)", socket.display()))
@@ -88,7 +89,7 @@ pub fn missing_runner(root: &Path) -> Option<String> {
 /// Whether an app can be started on this server: the socket of the runner is there.
 #[must_use]
 pub fn has_runner(store: &Store) -> bool {
-    fs::metadata(socket_for(store.proxy_root())).is_ok()
+    fs::metadata(socket_for(store.base_root())).is_ok()
 }
 
 /// A word that the runner says about itself, and that counts for all of its apps.

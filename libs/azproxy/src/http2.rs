@@ -68,7 +68,7 @@ fn is_off(folder: &Path) -> Option<bool> {
 /// What is written down for a site.
 #[must_use]
 pub fn said(site: &Store) -> Said {
-    if is_off(site.proxy_root()) == Some(true) {
+    if is_off(site.base_root()) == Some(true) {
         Said::OffForServer
     } else if is_off(site.root()) == Some(true) {
         Said::Off
@@ -132,12 +132,12 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
 }
 
 fn here(parsed: &Parsed, env: &Env, word: &str, host: Option<&str>, out: &mut dyn Write) -> Result<i32, Failure> {
-    let server = Store::new(&root_of(parsed, "http2")?);
+    let server = Store::open(&root_of(parsed, "http2")?)?;
     let site = host.map(|host| server.site(host)).transpose()?;
     if let Some(host) = host.filter(|_| site.as_ref().is_some_and(|site| !site.root().is_dir())) {
         return Err(Failure::new(exit::REFUSED, "no-site", format!("this proxy has no site {host}")));
     }
-    let folder = site.as_ref().map_or_else(|| server.root(), Store::root);
+    let folder = site.as_ref().map_or_else(|| server.base_root(), Store::root);
     let path = file(folder);
     let was = path.exists();
     match word {

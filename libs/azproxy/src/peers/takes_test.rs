@@ -70,7 +70,7 @@ impl Other {
 
     /// The same before any other server has said which list it has.
     pub fn just_started(store: &Store, asker: &Store) -> Other {
-        let list = serverlist::mine(store.root()).unwrap().unwrap();
+        let list = serverlist::mine(store).unwrap().unwrap();
         let own = list.members.iter().find(|member| member.link == link_of(store)).unwrap();
         let clock: Clock = Arc::new(|| NOW);
         Other {
@@ -229,7 +229,7 @@ fn true_file(other: &Other, id: &Digest, to: &Path, most: u64) -> Result<(), Not
 /// One look of `store` at `partners`.
 pub(crate) fn look_with(store: &Store, limits: &Limits, partners: &[&dyn Partner], now: u64) -> Vec<String> {
     let own = crate::control::proxy_fingerprint(store).unwrap();
-    let list = serverlist::mine(store.root()).unwrap().unwrap();
+    let list = serverlist::mine(store).unwrap().unwrap();
     Takes { store, limits, list: &list, own: &own, partners, each: LOOK_TIME }.look(now, &mut |_| ())
 }
 
@@ -248,7 +248,7 @@ pub(crate) fn servers<const N: usize>(dir: &TempDir, names: [&str; N]) -> ([Stor
 
 /// The owner takes `store` out of its network. What it was told about its sites stays in its folder.
 pub(crate) fn leaves(store: &Store, owner: &SigningKeys) {
-    let list = serverlist::mine(store.root()).unwrap().unwrap();
+    let list = serverlist::mine(store).unwrap().unwrap();
     let out = serverlist::ServerList { serial: list.serial + 1, members: Vec::new(), ..list };
     let taken = serverlist::accept(store, &signed_list(&out, owner)).unwrap();
     assert!(matches!(taken, serverlist::Taken::Out { .. }), "{taken:?}");
@@ -271,7 +271,7 @@ pub(crate) fn deploy(dir: &TempDir, proxy: &Store, keys: &Keyset, version: u64, 
 
 /// What `proxy` tells the server `asker`, which is in the same network.
 pub(crate) fn live_text(proxy: &Store, asker: &Store) -> String {
-    let list = serverlist::mine(proxy.root()).unwrap().unwrap();
+    let list = serverlist::mine(proxy).unwrap().unwrap();
     let peer = Peer::of(proxy, &list, &link_of(asker), NOW).unwrap();
     peer.live_text()
 }
@@ -578,13 +578,13 @@ fn a_server_that_was_off_hears_of_a_pause_and_of_its_end() {
     say(&a, true, NOW - 10);
     let lines = look();
     assert!(lines.len() == 1 && lines[0].contains("is paused") && lines[0].contains("heard from a"), "{lines:?}");
-    assert_eq!(crate::pause::since(b.root(), HOST), Some(NOW - 10));
+    assert_eq!(crate::pause::since(&b, HOST), Some(NOW - 10));
     assert!(look().is_empty(), "nothing new");
     say(&a, false, NOW - 5);
-    assert!(look()[0].contains("goes on") && crate::pause::since(b.root(), HOST).is_none());
+    assert!(look()[0].contains("goes on") && crate::pause::since(&b, HOST).is_none());
     // b hears something later from the owner himself: what a still has does not take it back
     say(&b, true, NOW - 1);
-    assert!(look().is_empty() && crate::pause::since(b.root(), HOST).is_some());
+    assert!(look().is_empty() && crate::pause::since(&b, HOST).is_some());
 }
 
 /// `azproxy deploy --percent 100 --proxy a`: the owner tries a version on one server. The others fetch it and show nothing of it.
@@ -615,8 +615,8 @@ fn a_release_from_before_the_address_starts_no_new_server_on_a_file() {
         let lines = look(&b, &[&Other::of(&a, &b)], NOW);
         assert!(lines.iter().any(|line| line.contains("release of site.example.org")), "{lines:?}");
         // The order of the owner comes over in both cases: a server that lives on a file already goes by it.
-        assert_eq!(released::held(b.root(), HOST), Some(release));
-        assert_eq!(released::database_of(b.root(), HOST), says);
+        assert_eq!(released::held(&b, HOST), Some(release));
+        assert_eq!(released::database_of(&b, HOST), says);
     }
 }
 
@@ -627,12 +627,12 @@ fn a_member_cannot_release_anything_itself() {
     let ([a, b], keys, _) = staged(&dir, ["a", "b"]);
     let two = two_is_live_on_a(&dir, &a, &keys);
     let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
-    fs::create_dir_all(released::dir(a.root())).unwrap();
-    fs::write(released::dir(a.root()).join(format!("{HOST}.txt")), signed(&release(two, None, 100, NOW), &stranger)).unwrap();
+    fs::create_dir_all(released::dir(&a)).unwrap();
+    fs::write(released::dir(&a).join(format!("{HOST}.txt")), signed(&release(two, None, 100, NOW), &stranger)).unwrap();
     let lines = look(&b, &[&Other::of(&a, &b)], NOW);
     assert!(lines.iter().any(|line| line.contains("releases of a that are refused: 1") && line.contains("does not verify")), "{lines:?}");
     assert_eq!(plan_of(&b).rollout, None);
-    assert!(released::held(b.root(), HOST).is_none());
+    assert!(released::held(&b, HOST).is_none());
 }
 
 /// A member that a stranger took over names one site in line after line, with a time that no release can have, and answers with nothing or with
@@ -667,7 +667,7 @@ fn a_site_that_is_made_again_does_not_get_the_release_from_before_its_removal() 
     let of_a = Other::of(&a, &b);
     let lines = look(&b, &[&of_a], NOW + 100);
     assert!(lines.len() == 1 && lines[0].contains("version 2 taken from a"), "{lines:?}");
-    assert!(released::held(b.root(), HOST).is_none() && plan_of(&b).rollout.is_none(), "it waits for the owner");
+    assert!(released::held(&b, HOST).is_none() && plan_of(&b).rollout.is_none(), "it waits for the owner");
     // What the owner releases after that is followed.
     released::apply(&a, &signed(&release(two, None, 100, NOW + 90), &owner), NOW + 90).unwrap();
     assert!(look(&b, &[&of_a], NOW + 100).iter().any(|line| line.contains("is followed")));
@@ -687,7 +687,7 @@ fn a_version_that_was_taken_back_is_not_shown_while_the_other_peers_are_still_to
     let log = Log::default();
     let (of_a, of_c) = (Other::of(&a, &b).with(&log), Other::of(&c, &b).with(&log));
     let lines = look(&b, &[&of_a, &of_c], NOW);
-    assert_eq!(released::held(b.root(), HOST).map(|held| (held.percent, held.issued)), Some((0, NOW + 1)));
+    assert_eq!(released::held(&b, HOST).map(|held| (held.percent, held.issued)), Some((0, NOW + 1)));
     assert!(!lines.iter().any(|line| line.contains("is followed (100 of 100")), "version 2 was never followed: {lines:?}");
     let asked = log.lock().unwrap().clone();
     let last_release = asked.iter().rposition(|asked| asked.words.starts_with("release")).unwrap();
@@ -934,7 +934,7 @@ fn a_slow_server_uses_up_its_own_time_and_not_that_of_the_next_one() {
     };
     let (slow, of_c) = (Bent::new(&answers, &no_file), Other::of(&c, &b));
     let own = crate::control::proxy_fingerprint(&b).unwrap();
-    let list = serverlist::mine(b.root()).unwrap().unwrap();
+    let list = serverlist::mine(&b).unwrap().unwrap();
     let lines = Takes { store: &b, limits: &Limits::default(), list: &list, own: &own, partners: &[&slow, &of_c], each }.look(NOW, &mut |_| ());
     assert!(slow.asked().contains(&format!("certificate {HOST}")), "it was asked, and before c");
     assert!(lines.iter().any(|line| line.contains("certificate") && line.ends_with("from c")), "{lines:?}");

@@ -29,7 +29,7 @@ fn what_the_owner_approved_in_a_network_of_the_same_name_from_before_does_not_co
     desk.take_baseline(&approved(desk.network())).unwrap();
     assert!(desk.baseline(desk.own()).is_some() && desk.members().is_ok());
 
-    std::fs::remove_file(serverlist::dir(store.root()).join("main.txt")).unwrap();
+    std::fs::remove_file(serverlist::dir(&store).join("main.txt")).unwrap();
     let new = ServerList { origin: [7; 16], serial: 1, ..old.clone() };
     crate::fixtures::give_list(&new, &owner, &[&store]);
     let now = desk_of(&store, Some(&new), &own).unwrap();

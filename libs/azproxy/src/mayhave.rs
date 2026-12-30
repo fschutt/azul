@@ -90,12 +90,12 @@ enum Settings {
 }
 
 fn word(proxy: &Store, list: &ServerList, host: &str) -> Word {
-    match netsite::held_in(proxy.root(), list, host) {
+    match netsite::held_in(proxy, list, host) {
         Ok(Some(text)) if text.gone => Word::Away,
         Ok(Some(text)) => Word::On { closed: text.closed },
-        Ok(None) if released::held(proxy.root(), host).is_some_and(|release| list.is_of(&release.network, &release.origin)) => Word::On { closed: false },
+        Ok(None) if released::held(proxy, host).is_some_and(|release| list.is_of(&release.network, &release.origin)) => Word::On { closed: false },
         // A release that is there and cannot be read may be one for this network.
-        Ok(None) if released::held(proxy.root(), host).is_none() && released::is_there(proxy.root(), host) => Word::NotRead,
+        Ok(None) if released::held(proxy, host).is_none() && released::is_there(proxy, host) => Word::NotRead,
         Ok(None) => Word::Silent,
         Err(_) => Word::NotRead,
     }
@@ -209,7 +209,7 @@ impl<'a> Peer<'a> {
     /// The signed text about one of them. One that cannot be read is said by the look of this server.
     #[must_use]
     pub fn site_word(&self, host: &str) -> Option<String> {
-        netsite::held_text(self.proxy.root(), self.list, host).ok()?
+        netsite::held_text(&self.proxy, self.list, host).ok()?
     }
 
     /// The sites with a release of the network, and when each was issued.
@@ -220,8 +220,8 @@ impl<'a> Peer<'a> {
 
     #[must_use]
     pub fn release(&self, host: &str) -> Option<String> {
-        released::held(self.proxy.root(), host).filter(|release| self.list.is_of(&release.network, &release.origin))?;
-        released::held_text(self.proxy.root(), host)
+        released::held(&self.proxy, host).filter(|release| self.list.is_of(&release.network, &release.origin))?;
+        released::held_text(&self.proxy, host)
     }
 
     /// The sites with a word of the owner about a pause on the network.
@@ -232,8 +232,8 @@ impl<'a> Peer<'a> {
 
     #[must_use]
     pub fn pause(&self, host: &str) -> Option<String> {
-        crate::pause::held_in(self.proxy.root(), self.list, host)?;
-        crate::pause::held_text(self.proxy.root(), &self.list.network, host)
+        crate::pause::held_in(&self.proxy, self.list, host)?;
+        crate::pause::held_text(&self.proxy, &self.list.network, host)
     }
 }
 

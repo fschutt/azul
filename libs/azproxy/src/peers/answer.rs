@@ -201,7 +201,7 @@ fn answer(hub: &Arc<Hub>, joined: &Joined, asker: &mut Asker, question: &str, li
         ["alert"] => {
             // Without a list nobody can say who is in the network.
             let Some(list) = &hub.roster().list else { return asker.say("no", b"", "") };
-            let (first, body) = crate::alert::answer(&crate::store::Store::new(hub.store_root()), list, joined.net.me().id(), asker.link.peer(), rest);
+            let (first, body) = crate::alert::answer(hub.store(), list, joined.net.me().id(), asker.link.peer(), rest);
             asker.say(first, &body, "")
         }
         ["pass", app] => pass(hub, asker, app, rest, limits),

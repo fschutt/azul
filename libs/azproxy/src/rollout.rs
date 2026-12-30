@@ -322,7 +322,7 @@ fn add_previews_of_keys(store: &Store, limits: &Limits, plan: &mut Plan) -> Vec<
         return Vec::new();
     }
     let host = store.site_name().unwrap_or_default();
-    let proxy = Store::new(store.proxy_root());
+    let proxy = store.proxy();
     let pinned = crate::memory::PinnedList::load(&proxy).unwrap_or_default();
     let is_pinned = pinned.contains(&host);
     let needs = |dir: PathBuf| {
@@ -357,7 +357,7 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
         return None;
     }
     let host = store.site_name().unwrap_or_default();
-    let proxy = Store::new(store.proxy_root());
+    let proxy = store.proxy();
     let pinned_list = crate::memory::PinnedList::load(&proxy).unwrap_or_default();
     let is_pinned = pinned_list.contains(&host);
     let other_pinned = if is_pinned {

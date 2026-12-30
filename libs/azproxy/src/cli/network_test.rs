@@ -76,7 +76,7 @@ fn kept(home: &Home) -> Option<(u64, Vec<String>)> {
 
 /// The number and the names of the list of `network` that a server holds.
 fn held_of(servers: &Servers, server: &str, network: &str) -> Option<(u64, Vec<String>)> {
-    serverlist::held(servers.store(server).root(), network).unwrap().map(|list| said(&list))
+    serverlist::held(&servers.store(server), network).unwrap().map(|list| said(&list))
 }
 
 fn names(names: &[&str]) -> Vec<String> {
@@ -742,7 +742,7 @@ fn a_server_that_another_computer_has_moved_stays_where_it_is() {
 fn a_server_that_only_says_that_it_was_moved_is_taken_out_of_the_network_that_still_names_it() {
     let (servers, home) = Servers::new(&["blog1", "fra1", "shop1"]);
     servers.found(&home, "blog", &["blog1", "fra1"]);
-    let [old, list] = ["blog", "shop"].map(|network| serverlist::file(servers.store("fra1").root(), network));
+    let [old, list] = ["blog", "shop"].map(|network| serverlist::file(&servers.store("fra1"), network));
     let signed = std::fs::read(&old).unwrap();
     // The computer that types the command knows `shop` alone.
     done(&servers, &home, "remove fra1");
@@ -869,7 +869,7 @@ fn a_computer_that_has_the_network_from_before_signs_nothing_and_the_servers_tha
     let old = text(&first);
     let second = second(&servers, &first, &["one", "thief"], "one");
     // The thief shows the old list again, whatever it is told.
-    let theirs = serverlist::file(servers.store("thief").root(), "main");
+    let theirs = serverlist::file(&servers.store("thief"), "main");
     let shown = std::fs::read(&theirs).unwrap();
     for line in ["remove thief", "remove one", "delete main", "create main", "move one main"] {
         std::fs::write(&theirs, &shown).unwrap();
@@ -889,7 +889,7 @@ fn a_computer_that_has_the_network_from_before_signs_nothing_and_the_servers_tha
         assert!(failure.message.contains("main was founded again on another computer, and one is in the new one") && failure.message.contains("azproxy network delete main --forget"), "{line}: {}", failure.message);
         assert_eq!((text(&first), first.network("main").unwrap().members, servers.given()), (old.clone(), names(&["one", "thief"]), Vec::new()), "{line}");
     }
-    assert_eq!(std::fs::read_to_string(serverlist::file(servers.store("one").root(), "main")).unwrap(), new);
+    assert_eq!(std::fs::read_to_string(serverlist::file(&servers.store("one"), "main")).unwrap(), new);
     // The way out that the refusal names. The thief shows the other network, and nobody guesses which one is meant.
     let (out, _) = done(&servers, &first, "delete main --forget");
     assert!(out.contains("this computer does not know it any more") && out.contains("one, thief"), "{out}");
@@ -909,7 +909,7 @@ fn a_computer_that_has_the_network_from_before_signs_nothing_and_the_servers_tha
 fn a_server_that_shows_the_network_from_before_does_not_hold_up_its_own_removal() {
     let (servers, home) = Servers::new(&["one", "two"]);
     servers.found(&home, "main", &["one", "two"]);
-    let theirs = serverlist::file(servers.store("two").root(), "main");
+    let theirs = serverlist::file(&servers.store("two"), "main");
     let shown = std::fs::read(&theirs).unwrap();
     for line in ["remove two", "remove one", "delete main", "create main", "move one main", "move two main"] {
         done(&servers, &home, line);

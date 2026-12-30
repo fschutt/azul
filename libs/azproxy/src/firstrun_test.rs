@@ -13,7 +13,7 @@ fn proxy() -> (TempDir, Store) {
     let dir = TempDir::new("azproxy-firstrun");
     let store = Store::new(dir.path());
     let mut out = Vec::new();
-    crate::commands::keygen(dir.path(), crate::commands::Keys::Missing, &mut out).unwrap();
+    crate::commands::make_keys(&Store::new(dir.path()), crate::commands::Keys::Missing, &mut out).unwrap();
     store.site(HOST).unwrap().ensure().unwrap();
     (dir, store)
 }

@@ -431,7 +431,7 @@ fn a_file_of_the_old_form_becomes_the_zip_form_with_the_next_version() {
     let env = env(&dir);
     let root = dir.path().join("lib");
     go(&env, &format!("keygen --root {}", root.display()));
-    let bridge = Store::new(&root).bridge_key().unwrap();
+    let bridge = crate::fixtures::server_at(&root).bridge_key().unwrap();
     let home = Home::new(env.home.clone().unwrap());
     let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), link: crate::fixtures::link(1), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
@@ -528,7 +528,7 @@ fn follow_ties_a_proxy_to_a_link_and_sync_takes_the_file_the_link_serves() {
     go(&env, &format!("keygen --root {}", root.display()));
     let sim = LinkSim::new();
     let server = HttpSim::start(&sim);
-    let bridge = Store::new(&root).bridge_key().unwrap();
+    let bridge = crate::fixtures::server_at(&root).bridge_key().unwrap();
     let keys = Keyset { owner: OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap(), bridge };
     let link = format!("{}#pk={}", server.link("abcdefghijkl"), azlin_sdt::text::hex(&keys.owner.publisher()));
     let (code, out, err) = go(&env, &format!("follow {link} --root {} --site pages.test", root.display()));
@@ -557,7 +557,7 @@ fn deploy_takes_a_public_link_as_follow_does_and_names_its_own_verb_when_it_refu
     go(&env, &format!("keygen --root {}", root.display()));
     let sim = LinkSim::new();
     let server = HttpSim::start(&sim);
-    let bridge = Store::new(&root).bridge_key().unwrap();
+    let bridge = crate::fixtures::server_at(&root).bridge_key().unwrap();
     let keys = Keyset { owner: OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap(), bridge };
     let link = format!("{}#pk={}", server.link("abcdefghijkl"), azlin_sdt::text::hex(&keys.owner.publisher()));
     let (code, out, err) = go(&env, &format!("deploy {link} --root {} --site pages.test", root.display()));
@@ -788,7 +788,7 @@ mod cert {
         assert_eq!(code, 0, "{err}");
         assert!(out.starts_with("certificate for example.test: "), "{out}");
         assert!(out.lines().last().unwrap().starts_with("Next: azproxy status --root "), "{out}");
-        let written = std::fs::read(Store::new(&root).site("example.test").unwrap().bundle_file()).unwrap();
+        let written = std::fs::read(crate::fixtures::server_at(&root).site("example.test").unwrap().bundle_file()).unwrap();
         assert_eq!(written, certs::join_bundle(&pki.chain_pem, &pki.key_pem));
     }
 
@@ -981,7 +981,7 @@ mod cert_acme {
             let (code, out, err) = go(&env, line);
             assert!(code == 64 && out.is_empty() && err.contains(says), "{line}: {code} {err}");
         }
-        let site = Store::new(&root).ensure_site("example.test").unwrap();
+        let site = crate::fixtures::server_at(&root).ensure_site("example.test").unwrap();
         std::fs::write(site.acme_file(), Settings { directory: acme::LETS_ENCRYPT.to_string(), contact: None, terms: None, way: crate::acme_site::Way::Http, names: Vec::new() }.to_text()).unwrap();
         let (code, out, err) = go(&env, &format!("acme off example.test --root {}", root.display()));
         assert!(code == 0 && out.contains("example.test is off ACME; certificate none: the self-signed pair answers"), "{out}{err}");
@@ -1054,7 +1054,7 @@ mod cert_acme {
             out.lines().find_map(|line| line.strip_prefix("AZ-ACME-ORDER=")).unwrap().to_string()
         };
         assert_eq!(order(), "changed");
-        let site = Store::new(dir.path().join("lib")).ensure_site("example.test").unwrap();
+        let site = crate::fixtures::server_at(dir.path().join("lib")).ensure_site("example.test").unwrap();
         std::fs::copy(&settings, site.acme_file()).unwrap();
         assert_eq!(order(), "again", "no certificate yet");
         let pki = crate::pki::make(&["example.test"], crate::pki::LONG, 1);
@@ -1178,7 +1178,7 @@ fn trust_and_apply_take_a_signed_removal_once_and_the_settings_reach_the_next_st
     let root = dir.path().join("lib");
     let root_flag = format!("--root {}", root.display());
     assert_eq!(go(&env, &format!("keygen {root_flag}")).0, 0);
-    let store = Store::new(root.clone());
+    let store = crate::fixtures::server_at(root.clone());
     let proxy = fingerprint(&store.bridge_public().unwrap());
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
     let key_file = dir.path().join("owner-control.pub");
@@ -1226,7 +1226,7 @@ fn proxy_that_trusts_this_computer(dir: &TempDir, env: &Env) -> (PathBuf, Store,
     let key_file = dir.path().join("owner-control.pub");
     std::fs::write(&key_file, &public).unwrap();
     assert_eq!(go(env, &format!("trust {} {root_flag}", key_file.display())).0, 0);
-    let store = Store::new(root.clone());
+    let store = crate::fixtures::server_at(root.clone());
     (root, store, root_flag)
 }
 
@@ -1503,7 +1503,7 @@ fn control_link_sets_and_takes_away_the_link_of_a_proxy_and_status_says_so() {
 }
 
 fn read_link_of(root: &std::path::Path) -> Option<crate::link::PublicLink> {
-    crate::pull::read_link(&Store::new(root.to_path_buf())).unwrap()
+    crate::pull::read_link(&crate::fixtures::server_at(root.to_path_buf())).unwrap()
 }
 
 #[test]
@@ -1791,7 +1791,7 @@ fn preview_says_what_is_wrong_before_it_makes_anything_and_names_the_command_for
 fn deploy_bench(dir: &TempDir, env: &Env, networks: &[&str]) -> (Home, PathBuf) {
     let root = dir.path().join("lib");
     go(env, &format!("keygen --root {}", root.display()));
-    let bridge = Store::new(&root).bridge_key().unwrap();
+    let bridge = crate::fixtures::server_at(&root).bridge_key().unwrap();
     let home = Home::new(env.home.clone().unwrap());
     home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), link: crate::fixtures::link(1), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     for name in networks {
@@ -1907,7 +1907,7 @@ fn a_new_site_on_a_database_in_a_file_stays_a_preview_and_the_deploy_says_so() {
     }
     let (code, out, err) = go(&env, &format!("deploy --percent 100 --site shop.example.org --root {}", root.display()));
     assert!(code == 2 && format!("{out}{err}").contains("no database address"), "{code}: {out} {err}");
-    let site = crate::store::Store::new(&root).site("shop.example.org").unwrap();
+    let site = crate::fixtures::server_at(&root).site("shop.example.org").unwrap();
     assert!(site.current().unwrap().is_none());
     crate::relay::store::save_config(&site.relay_dir(), &crate::fixtures::database_of_an_app()).unwrap();
     let (code, out, err) = go(&env, &format!("deploy --percent 100 --setup-later --site shop.example.org --root {}", root.display()));
@@ -2084,7 +2084,7 @@ fn a_share_that_the_server_took_and_does_not_give_is_not_called_live() {
     let env = env(&dir);
     let (root, site) = local_proxy(&dir, &env);
     assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
-    let store = Store::new(&root).site("pages.test").unwrap();
+    let store = crate::fixtures::server_at(&root).site("pages.test").unwrap();
     let first = crate::site::Site::load(&store.current().unwrap().unwrap()).unwrap();
     let mut stuck = crate::serving::Holder::take(&store).unwrap();
     stuck.tell(crate::serving::Gives { live: Some((first.version, first.root)), ..crate::serving::Gives::default() });
@@ -2106,7 +2106,7 @@ fn a_deploy_to_a_paused_site_does_not_say_that_everybody_sees_it() {
     let (root, site) = local_proxy(&dir, &env);
     let _server = crate::fixtures::visited(&root);
     assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
-    let store = Store::new(&root);
+    let store = crate::fixtures::server_at(&root);
     let keys = Home::new(env.home.clone().unwrap()).control_keys(false).unwrap();
     crate::fixtures::in_network("main", 1, &keys.keys, &[("a", &store)]);
     let pause = crate::pause::Pause { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: "pages.test".to_string(), paused: true, issued: env.now };
@@ -2128,7 +2128,7 @@ fn a_first_deploy_without_a_control_key_sends_nothing() {
     let site = static_site(&env, &dir, "pages.test");
     let (code, out, err) = go(&env, &format!("deploy {} --root {}", site.display(), root.display()));
     assert_ne!(code, 0, "{out}{err}");
-    assert_eq!(Store::new(&root).site("pages.test").unwrap().current().unwrap(), None, "{out}{err}");
+    assert_eq!(crate::fixtures::server_at(&root).site("pages.test").unwrap().current().unwrap(), None, "{out}{err}");
     assert!(!out.contains("is live"), "{out}");
 }
 

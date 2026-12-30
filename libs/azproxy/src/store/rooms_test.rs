@@ -184,7 +184,7 @@ fn a_list_that_cannot_be_written_moves_nobody() {
 fn a_beginning_is_done_again_only_when_there_is_nothing_to_lose() {
     let dir = TempDir::new("azproxy-rooms");
     let base = Base::new(dir.path());
-    let whose = base.no_network(&mut OsRng).unwrap();
+    let whose = no_network(&mut OsRng).unwrap();
     let cut = |step| if step == Step::Synced { Err(Failure::new(exit::FAILED, "killed", "killed")) } else { Ok(()) };
     base.enter_by_steps(whose, &|_| Ok(()), &cut).unwrap_err();
     let room = base.begin(&mut OsRng).unwrap();

@@ -22,7 +22,7 @@ use crate::{
     push::{self, Put},
     random,
     site::Site,
-    store::Store,
+    store::{rooms::Base, Store},
 };
 
 /// The host name of the site that a preview serves.
@@ -116,7 +116,7 @@ impl Bench {
     pub fn in_folder(dir: &Path, first: u64, rng: &mut dyn Rng) -> Result<Bench, Failure> {
         let keys = OwnerKeys::generate(Suite::DEFAULT, rng).map_err(|error| packager::failure(&error))?;
         let state = dir.join("state");
-        let root = Store::new(state.clone());
+        let root = Base::new(state.clone()).begin(rng)?.store().clone();
         root.ensure_site(LOCAL_SITE)?;
         // A server takes a site with an app only when the socket of its runner is there. This file stands in its place: the files of the site are shown, and
         // the addresses of the app say that a preview does not run it.
@@ -135,7 +135,7 @@ impl Bench {
     /// The state folder, as `--root` names one.
     #[must_use]
     pub fn root(&self) -> &Path {
-        self.root.root()
+        self.root.base_root()
     }
 
     /// Packs `source` when it is a folder, and takes the file.

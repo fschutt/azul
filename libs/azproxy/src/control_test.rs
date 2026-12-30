@@ -22,7 +22,7 @@ struct Bench {
 fn bench() -> Bench {
     let dir = TempDir::new("azproxy-control");
     let store = Store::new(dir.path().join("root"));
-    commands::keygen(store.root(), commands::Keys::Missing, &mut Vec::new()).unwrap();
+    commands::make_keys(&store, commands::Keys::Missing, &mut Vec::new()).unwrap();
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
     let proxy = records::fingerprint(&store.bridge_public().unwrap());
     Bench { dir, store, public: public_text(&public), secret, proxy }
@@ -259,7 +259,7 @@ fn a_rollout_and_a_removal_end_the_releases_from_before() {
     let bench = trusting();
     let host = "a.example.org";
     make_site(&bench, host);
-    let marks = || crate::released::marks(bench.store.root(), host);
+    let marks = || crate::released::marks(&bench.store, host);
     let refused = apply(&bench.store, &bundle(&bench, &[rollout(&bench, 1, host, 10)]), NOW).unwrap();
     assert_eq!((refused.refused, marks().follow), (1, 0), "refused in the mode auto: {:?}", refused.lines);
     let taken = apply(&bench.store, &bundle(&bench, &[page_state(&bench, 1, host, PageState::Staged), rollout(&bench, 2, host, 10)]), NOW).unwrap();

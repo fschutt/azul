@@ -23,7 +23,7 @@ use crate::{
     place::Source,
     runner_says::RunnerMemory,
     status::{Status, State},
-    store::Store,
+    store::{rooms::Base, Store},
     unit,
 };
 
@@ -48,8 +48,11 @@ pub enum Keys {
 /// A failure when the folder cannot be made (74), the random source fails (1), or the key file that is
 /// there is not one (78).
 pub fn keygen(root: &Path, which: Keys, out: &mut dyn Write) -> Result<(), Failure> {
-    let store = Store::new(root);
-    perm::make_private_dir(root)?;
+    make_keys(&Base::new(root).begin(&mut OsRng)?, which, out)
+}
+
+/// The keys of the server of `store`.
+pub(crate) fn make_keys(store: &Store, which: Keys, out: &mut dyn Write) -> Result<(), Failure> {
     let is_new = which == Keys::NewLink || !store.bridge_key_file().is_file() || !store.link_key_file().is_file();
     let key = if store.bridge_key_file().is_file() {
         store.bridge_key()?
@@ -319,7 +322,7 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
 /// A config failure (78) for a state file that is damaged, a usage failure (64) for a site that does not exist.
 pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: Option<&str>, out: &mut dyn Write) -> Result<(), Failure> {
     say(out, &format!("azproxy {}", env!("CARGO_PKG_VERSION")))?;
-    say(out, &format!("folder        {}", proxy.root().display()))?;
+    say(out, &format!("folder        {}", proxy.base_root().display()))?;
     say(out, &format!("listens on    {}:{} (plain HTTP, this computer only)", config.bind, config.port))?;
     if let Some(https) = &config.https {
         let redirect = https.redirect_port.map_or_else(String::new, |port| format!(", port {port} sends visitors to https"));
@@ -355,13 +358,13 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
         )?;
     }
     say(out, &format!("disk          {}", crate::deploykey::room::describe(proxy, limits)))?;
-    if let Some(walls) = crate::runner_says::Walls::ask(proxy.proxy_root()).line() {
+    if let Some(walls) = crate::runner_says::Walls::ask(proxy.base_root()).line() {
         say(out, &format!("app walls     {walls}"))?;
     }
-    if let Some(cap) = crate::runner_says::MemoryCap::ask(proxy.proxy_root()).line() {
+    if let Some(cap) = crate::runner_says::MemoryCap::ask(proxy.base_root()).line() {
         say(out, &format!("memory cap    {cap}"))?;
     }
-    match crate::runner_says::memory_of_runner(proxy.proxy_root()) {
+    match crate::runner_says::memory_of_runner(proxy.base_root()) {
         RunnerMemory::Holds { held_mib, most_mib, more_processes } => {
             let more = match more_processes {
                 0 => String::new(),

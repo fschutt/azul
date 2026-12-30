@@ -8,7 +8,7 @@ use super::joined::Joined;
 use crate::{
     clock::Clock,
     serverlist::{self, LinkId, ServerList, Stays},
-    store::Store,
+    store::{rooms, Store},
 };
 
 /// The signed list that names this server.
@@ -48,7 +48,13 @@ impl Roster {
     /// took it for no list would leave its network for that moment, close its links and run the apps by itself.
     pub(super) fn look(store: &Store, own: &str, clock: &Clock, had: Option<&Arc<Joined>>, before: &Roster) -> (Option<Arc<Joined>>, Roster) {
         let stays = |why: String| (had.cloned(), Roster { list: before.list.clone(), trouble: Some(why) });
-        let name = match serverlist::joined(store.root()) {
+        match rooms::counts(store) {
+            Ok(true) => {}
+            // A command moved the server. This program still shows the sites of the folder that it was started in, and it is in no network with it any more.
+            Ok(false) => return (None, Roster::default()),
+            Err(failure) => return stays(failure.message),
+        }
+        let name = match serverlist::joined(store) {
             Ok(serverlist::Joined::NoNetwork) => return (None, Roster::default()),
             Ok(serverlist::Joined::In(name)) => name,
             Err(failure) => return stays(failure.message),

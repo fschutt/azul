@@ -14,14 +14,14 @@ use azdrive_cli::{
 
 use crate::{
     args::Parsed,
-    cli::{limits_of, resolve, say, Env},
+    cli::{limits_of, resolve, say, settings_of, Env},
     clock::{self, Clock},
     ending::stop_on_signal,
     runner::Runner,
     serve::load_current,
     server::Shared,
     status::State,
-    store::pick_site,
+    store::{pick_site, rooms},
 };
 
 /// What `main` does before anything else. `azproxy serve` that no service manager started gets a process above it, which starts it again after a
@@ -72,7 +72,9 @@ pub fn sync(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write
 ///
 /// A usage failure (64), the failures of the settings file, and the one that ended the server.
 pub fn serve(parsed: &Parsed, env: &Env, err: &mut dyn Write) -> Result<i32, Failure> {
-    let (mut config, store) = resolve(parsed)?;
+    let mut config = settings_of(parsed)?;
+    // The server is in this folder from its start to its end. It does not keep the owner from moving it: it ends then, and begins again in the other one.
+    let store = rooms::open(&config.root)?;
     config.runtime = env.vars.get("RUNTIME_DIRECTORY").and_then(|dirs| dirs.split(':').next().map(PathBuf::from));
     let limits = limits_of(parsed, &config)?;
     let clock: Clock = Arc::new(clock::now);

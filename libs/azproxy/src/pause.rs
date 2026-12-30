@@ -152,12 +152,12 @@ pub fn open(owner: &VerifyKeys, text: &str, now: u64) -> Result<Pause, Refusal> 
     Ok(pause)
 }
 
-fn dir(root: &Path) -> PathBuf {
-    root.join("pauses")
+fn dir(store: &Store) -> PathBuf {
+    store.room_root().join("pauses")
 }
 
-fn file(root: &Path, network: &str, host: &str) -> Option<PathBuf> {
-    (crate::home::valid_name(network) && valid_site_name(host)).then(|| dir(root).join(network).join(format!("{host}.txt")))
+fn file(store: &Store, network: &str, host: &str) -> Option<PathBuf> {
+    (crate::home::valid_name(network) && valid_site_name(host)).then(|| dir(store).join(network).join(format!("{host}.txt")))
 }
 
 /// The names in a folder; none when it is not there. A folder that cannot be read is said in the log: until it can, the sites in it are
@@ -177,47 +177,47 @@ fn names(folder: &Path) -> Vec<String> {
 }
 
 /// The networks of which the server holds a word.
-fn networks(root: &Path) -> Vec<String> {
-    names(&dir(root))
+fn networks(store: &Store) -> Vec<String> {
+    names(&dir(store))
 }
 
 /// Whether any site of this server is paused.
 #[must_use]
-pub fn any(root: &Path) -> bool {
-    networks(root).iter().any(|network| {
-        names(&dir(root).join(network)).iter().filter_map(|name| name.strip_suffix(".txt")).any(|host| since(root, host).is_some())
+pub fn any(store: &Store) -> bool {
+    networks(store).iter().any(|network| {
+        names(&dir(store).join(network)).iter().filter_map(|name| name.strip_suffix(".txt")).any(|host| since(store, host).is_some())
     })
 }
 
 /// The signed text that the server holds for `host` in `network`.
 #[must_use]
-pub fn held_text(root: &Path, network: &str, host: &str) -> Option<String> {
-    String::from_utf8(perm::read_capped(&file(root, network, host)?, MAX_BYTES as u64).ok()?).ok()
+pub fn held_text(store: &Store, network: &str, host: &str) -> Option<String> {
+    String::from_utf8(perm::read_capped(&file(store, network, host)?, MAX_BYTES as u64).ok()?).ok()
 }
 
 /// [`held`], when it is a word about the network of `list` and not about another one with the same name.
 #[must_use]
-pub fn held_in(root: &Path, list: &ServerList, host: &str) -> Option<Pause> {
-    held(root, &list.network, host).filter(|pause| list.is_of(&pause.network, &pause.origin))
+pub fn held_in(store: &Store, list: &ServerList, host: &str) -> Option<Pause> {
+    held(store, &list.network, host).filter(|pause| list.is_of(&pause.network, &pause.origin))
 }
 
 /// What the server holds for `host` in `network` (the signature was checked when it was taken).
 #[must_use]
-pub fn held(root: &Path, network: &str, host: &str) -> Option<Pause> {
-    let text = held_text(root, network, host)?;
+pub fn held(store: &Store, network: &str, host: &str) -> Option<Pause> {
+    let text = held_text(store, network, host)?;
     Pause::parse_body(split_signed(&text).ok()?.0).ok()
 }
 
 /// Since when `host` is paused here; `None` for a site that is shown.
 #[must_use]
-pub fn since(root: &Path, host: &str) -> Option<u64> {
-    networks(root).iter().filter_map(|network| held(root, network, host)).max_by_key(|pause| (pause.issued, pause.paused)).filter(|pause| pause.paused).map(|pause| pause.issued)
+pub fn since(store: &Store, host: &str) -> Option<u64> {
+    networks(store).iter().filter_map(|network| held(store, network, host)).max_by_key(|pause| (pause.issued, pause.paused)).filter(|pause| pause.paused).map(|pause| pause.issued)
 }
 
 /// `HOST ISSUED` for each text of the network of `list` that is held here, one line each, at most [`crate::released::MOST_RELEASES`].
 #[must_use]
 pub fn list_text(proxy: &Store, list: &ServerList) -> String {
-    let of_network = proxy.site_names().iter().filter_map(|host| held_in(proxy.root(), list, host)).take(crate::released::MOST_RELEASES).map(|pause| format!("{} {}\n", pause.host, pause.issued)).collect::<Vec<_>>();
+    let of_network = proxy.site_names().iter().filter_map(|host| held_in(proxy, list, host)).take(crate::released::MOST_RELEASES).map(|pause| format!("{} {}\n", pause.host, pause.issued)).collect::<Vec<_>>();
     of_network.concat()
 }
 
@@ -234,15 +234,15 @@ pub fn accept(store: &Store, text: &str, now: u64) -> Result<Option<Pause>, Fail
     let pause = open(&owner, text, now).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
     serverlist::has_to_be_in(store, &pause.network, &pause.origin, "pause-network")?;
     // A site that was taken away and comes back is a new one: no word from before counts for it.
-    if pause.issued < crate::released::marks(store.root(), &pause.host).take {
+    if pause.issued < crate::released::marks(store, &pause.host).take {
         return Err(refused("pause-older", format!("the pause of {} is not taken: the site was taken away after it", pause.host)));
     }
-    let path = file(store.root(), &pause.network, &pause.host).ok_or_else(|| refused("pause-malformed", "it names no network and no site".to_string()))?;
-    perm::make_private_dir(&dir(store.root()))?;
-    perm::make_private_dir(&dir(store.root()).join(&pause.network))?;
+    let path = file(store, &pause.network, &pause.host).ok_or_else(|| refused("pause-malformed", "it names no network and no site".to_string()))?;
+    perm::make_private_dir(&dir(store))?;
+    perm::make_private_dir(&dir(store).join(&pause.network))?;
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
     // The word about another network with this name gives way: the two were signed on different computers, and their times say nothing.
-    if let Some(before) = held(store.root(), &pause.network, &pause.host).filter(|before| before.origin == pause.origin) {
+    if let Some(before) = held(store, &pause.network, &pause.host).filter(|before| before.origin == pause.origin) {
         if before == pause {
             return Ok(None);
         }
@@ -253,7 +253,7 @@ pub fn accept(store: &Store, text: &str, now: u64) -> Result<Option<Pause>, Fail
     }
     perm::write_file(&path, text.as_bytes(), 0o600, true)?;
     let change = crate::changes::Change { who: &crate::changes::owner(&owner), what: crate::changes::what::PAUSE, site: &pause.host, name: if pause.paused { "on" } else { "off" }, more: &format!("signed {}", crate::http::http_date(pause.issued)) };
-    crate::changes::note_or_say(store.proxy_root(), now, &change);
+    crate::changes::note_or_say(store.base_root(), now, &change);
     Ok(Some(pause))
 }
 
@@ -263,7 +263,7 @@ pub fn accept(store: &Store, text: &str, now: u64) -> Result<Option<Pause>, Fail
 ///
 /// An IO failure (74).
 pub fn forget(store: &Store, host: &str) -> Result<(), Failure> {
-    for path in networks(store.root()).iter().filter_map(|network| file(store.root(), network, host)) {
+    for path in networks(store).iter().filter_map(|network| file(store, network, host)) {
         match std::fs::remove_file(&path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Failure::io(&path.display().to_string(), &error)),
             _ => {}
@@ -275,9 +275,9 @@ pub fn forget(store: &Store, host: &str) -> Result<(), Failure> {
 /// Whether visitors of a site get the page of a pause: the host is paused, or another host that its live version names, because that is the
 /// same site under another name.
 #[must_use]
-pub fn holds(root: &Path, host: &str, site: Option<&crate::site::Site>) -> bool {
+pub fn holds(store: &Store, host: &str, site: Option<&crate::site::Site>) -> bool {
     let named = site.and_then(|site| site.meta.as_ref()).map(|meta| meta.site.hosts.as_slice()).unwrap_or_default();
-    since(root, host).is_some() || named.iter().any(|name| name != host && since(root, name).is_some())
+    since(store, host).is_some() || named.iter().any(|name| name != host && since(store, name).is_some())
 }
 
 /// What a visitor of a paused site gets.

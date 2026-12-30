@@ -515,7 +515,7 @@ impl Origin {
 pub fn provider_of(site: &Store, limits: &Limits) -> Option<(String, Store)> {
     let own = site.site_name()?;
     let origin = Origin::of(site, limits)?;
-    let provider = Store::new(site.proxy_root()).site(&origin.host).ok()?;
+    let provider = site.proxy().site(&origin.host).ok()?;
     let settings = Settings::load(&provider).ok()?;
     tls::names_host(&settings.names, &own).then_some((origin.host, provider))
 }

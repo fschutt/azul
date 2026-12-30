@@ -58,7 +58,7 @@ impl Net {
     /// A proxy that trusts the owner and has the site with `version`.
     fn proxy(&self, name: &str) -> Store {
         let proxy = Store::new(self.dir.path().join(name));
-        commands::keygen(proxy.root(), commands::Keys::Missing, &mut Vec::new()).unwrap();
+        commands::make_keys(&proxy, commands::Keys::Missing, &mut Vec::new()).unwrap();
         trust(&proxy, &public_text(&self.keys.verify_keys()), false).unwrap();
         proxy
     }

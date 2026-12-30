@@ -240,36 +240,36 @@ pub fn open(owner: &VerifyKeys, text: &str, now: u64) -> Result<Release, Refusal
 
 /// The folder of the releases in the state folder of a server.
 #[must_use]
-pub fn dir(root: &Path) -> PathBuf {
-    root.join("releases")
+pub fn dir(store: &Store) -> PathBuf {
+    store.room_root().join("releases")
 }
 
-fn file(root: &Path, host: &str) -> PathBuf {
-    dir(root).join(format!("{host}.txt"))
+fn file(store: &Store, host: &str) -> PathBuf {
+    dir(store).join(format!("{host}.txt"))
 }
 
 /// The signed text of the release of `host` that the server holds, when it holds one and the name can be a site.
 #[must_use]
-pub fn held_text(root: &Path, host: &str) -> Option<String> {
+pub fn held_text(store: &Store, host: &str) -> Option<String> {
     if !valid_site_name(host) {
         return None;
     }
-    String::from_utf8(perm::read_capped(&file(root, host), MAX_RELEASE_BYTES as u64).ok()?).ok()
+    String::from_utf8(perm::read_capped(&file(store, host), MAX_RELEASE_BYTES as u64).ok()?).ok()
 }
 
 /// The release of `host` that the server holds (read without the signature, which was checked when it was taken). A file that is damaged
 /// counts as none: the next one of the owner or of a peer takes its place.
 #[must_use]
-pub fn held(root: &Path, host: &str) -> Option<Release> {
-    let text = held_text(root, host)?;
+pub fn held(store: &Store, host: &str) -> Option<Release> {
+    let text = held_text(store, host)?;
     let (body, _) = split_signed(&text).ok()?;
     Release::parse_body(body).ok()
 }
 
 /// Whether a file with a release is here, also one that cannot be read.
 #[must_use]
-pub fn is_there(root: &Path, host: &str) -> bool {
-    valid_site_name(host) && file(root, host).exists()
+pub fn is_there(store: &Store, host: &str) -> bool {
+    valid_site_name(host) && file(store, host).exists()
 }
 
 /// What a server remembers for a site beside the release it holds.
@@ -285,24 +285,24 @@ pub struct Marks {
 
 /// In a folder of their own: a lock lies beside its file under the name without the ending, and [`forget`] holds the lock of the release while
 /// it raises the marks.
-fn marks_file(root: &Path, host: &str) -> PathBuf {
-    dir(root).join("marks").join(format!("{host}.txt"))
+fn marks_file(store: &Store, host: &str) -> PathBuf {
+    dir(store).join("marks").join(format!("{host}.txt"))
 }
 
 /// The marks of `host`; zeros when there are none.
 #[must_use]
-pub fn marks(root: &Path, host: &str) -> Marks {
-    let text = if valid_site_name(host) { perm::read_capped(&marks_file(root, host), 200).ok().and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_default() } else { String::new() };
+pub fn marks(store: &Store, host: &str) -> Marks {
+    let text = if valid_site_name(host) { perm::read_capped(&marks_file(store, host), 200).ok().and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_default() } else { String::new() };
     let number = |name: &str| text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse::<u64>().ok()).unwrap_or(0);
     Marks { follow: number("follow"), take: number("take"), address: number("address") }
 }
 
 /// Raises the marks of `host`: they never go down.
 fn raise(store: &Store, host: &str, to: Marks) -> Result<(), Failure> {
-    let path = marks_file(store.root(), host);
-    perm::make_private_dir(&dir(store.root()).join("marks"))?;
+    let path = marks_file(store, host);
+    perm::make_private_dir(&dir(store).join("marks"))?;
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
-    let before = marks(store.root(), host);
+    let before = marks(store, host);
     let after = Marks { follow: before.follow.max(to.follow), take: before.take.max(to.take), address: before.address.max(to.address) };
     if after == before {
         return Ok(());
@@ -317,7 +317,7 @@ fn raise(store: &Store, host: &str, to: Marks) -> Result<(), Failure> {
 ///
 /// An IO failure (74).
 pub fn ordered(store: &Store, host: &str, issued: u64) -> Result<(), Failure> {
-    let held = held(store.root(), host).map_or(0, |release| release.issued);
+    let held = held(store, host).map_or(0, |release| release.issued);
     raise(store, host, Marks { follow: held.max(issued).saturating_add(1), ..Marks::default() })
 }
 
@@ -326,10 +326,10 @@ pub fn ordered(store: &Store, host: &str, issued: u64) -> Result<(), Failure> {
 #[must_use]
 pub fn list_text(proxy: &Store, list: &ServerList) -> String {
     let mut text = String::new();
-    for release in proxy.site_names().iter().filter_map(|host| held(proxy.root(), host)).filter(|release| list.is_of(&release.network, &release.origin)).take(MOST_RELEASES) {
+    for release in proxy.site_names().iter().filter_map(|host| held(proxy, host)).filter(|release| list.is_of(&release.network, &release.origin)).take(MOST_RELEASES) {
         // Also what another server said: it may be away when a new one asks.
         let database = match crate::app_database::address_of(proxy, &release.host) {
-            Address::Missing => database_of(proxy.root(), &release.host),
+            Address::Missing => database_of(proxy, &release.host),
             Address::Known | Address::Unreadable => Database::NotOnAFile,
         };
         text.push_str(&format!("{} {} {}\n", release.host, release.issued, database.word()));
@@ -348,9 +348,9 @@ pub fn read_line(line: &str) -> Option<(&str, u64, Database)> {
 /// What the release that is held for `host` says about the database of the site. [`Database::OnAFile`] only as long as no server of the network
 /// said that it has an address: this server would begin with an empty file then.
 #[must_use]
-pub fn database_of(root: &Path, host: &str) -> Database {
-    match held(root, host) {
-        Some(release) if release.issued > marks(root, host).address => release.database,
+pub fn database_of(store: &Store, host: &str) -> Database {
+    match held(store, host) {
+        Some(release) if release.issued > marks(store, host).address => release.database,
         Some(_) | None => Database::NotOnAFile,
     }
 }
@@ -362,7 +362,7 @@ pub fn database_of(root: &Path, host: &str) -> Database {
 ///
 /// An IO failure (74).
 pub fn note_address(store: &Store, host: &str, issued: u64) -> Result<(), Failure> {
-    match held(store.root(), host) {
+    match held(store, host) {
         Some(release) if release.issued == issued && release.database == Database::OnAFile => raise(store, host, Marks { address: issued, ..Marks::default() }),
         Some(_) | None => Ok(()),
     }
@@ -410,15 +410,15 @@ pub fn accept(store: &Store, text: &str, now: u64, record_days: u64) -> Result<T
         return Err(refused("release-expired", format!("the release was signed more than {record_days} days ago (the setting record-days): the owner deploys again")));
     }
     let root = store.root();
-    perm::make_private_dir(&dir(root))?;
-    let path = file(root, &release.host);
+    perm::make_private_dir(&dir(store))?;
+    let path = file(store, &release.host);
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
     let too_early = |why: &str, dated: u64| format!("the release of {} is not taken: {why}, dated {dated}", release.host);
-    let take = marks(root, &release.host).take;
+    let take = marks(store, &release.host).take;
     if release.issued < take {
         return Err(refused("release-older", too_early("the site was taken away after it", take - 1)));
     }
-    if let Some(before) = held(root, &release.host) {
+    if let Some(before) = held(store, &release.host) {
         if before.issued > release.issued {
             return Err(refused("release-older", too_early("this server holds a later one", before.issued)));
         }
@@ -478,9 +478,9 @@ fn wanted(site: &Store, plan: &Plan, release: &Release, marks: Marks) -> Option<
 ///
 /// A config failure (78) for a plan file that is damaged; an IO failure (74).
 pub fn settle(store: &Store, host: &str) -> Result<Option<String>, Failure> {
-    let Some(release) = held(store.root(), host) else { return Ok(None) };
+    let Some(release) = held(store, host) else { return Ok(None) };
     let site = store.site(host)?;
-    let asks = |plan: &Plan| wanted(&site, plan, &release, marks(store.root(), host));
+    let asks = |plan: &Plan| wanted(&site, plan, &release, marks(store, host));
     // Looked at without the lock first: the plan is written only when it changes, because the loop of the site wakes up when it is.
     if !site.root().is_dir() || asks(&Plan::load(&site)?).is_none() {
         return Ok(None);
@@ -510,10 +510,10 @@ pub fn settle_all(store: &Store) -> Vec<String> {
 /// site takes every version at once.
 #[must_use]
 pub fn waits(store: &Store, host: &str) -> Option<String> {
-    let release = held(store.root(), host)?;
+    let release = held(store, host)?;
     let site = store.site(host).ok()?;
     let plan = Plan::load(&site).ok()?;
-    if plan.mode != Mode::Staged || release.issued < marks(store.root(), host).follow || plan.rollout.as_ref().is_some_and(|rollout| rollout.issued >= release.issued) {
+    if plan.mode != Mode::Staged || release.issued < marks(store, host).follow || plan.rollout.as_ref().is_some_and(|rollout| rollout.issued >= release.issued) {
         return None;
     }
     let needed = if release.percent == 100 { Some(release.new) } else { release.old };
@@ -545,10 +545,10 @@ pub fn apply(store: &Store, text: &str, now: u64) -> Result<Vec<String>, Failure
 ///
 /// An IO failure (74).
 pub fn forget(store: &Store, host: &str, issued: u64) -> Result<(), Failure> {
-    let path = file(store.root(), host);
-    perm::make_private_dir(&dir(store.root()))?;
+    let path = file(store, host);
+    perm::make_private_dir(&dir(store))?;
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
-    let gone = held(store.root(), host).map_or(0, |release| release.issued).max(issued).saturating_add(1);
+    let gone = held(store, host).map_or(0, |release| release.issued).max(issued).saturating_add(1);
     raise(store, host, Marks { follow: gone, take: gone, ..Marks::default() })?;
     match fs::remove_file(&path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Failure::io(&path.display().to_string(), &error)),

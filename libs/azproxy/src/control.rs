@@ -48,7 +48,7 @@ pub const MAX_SEEN: usize = 4096;
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 
 pub(crate) fn dir(store: &Store) -> PathBuf {
-    store.root().join("control")
+    store.base_root().join("control")
 }
 
 fn owner_file(store: &Store) -> PathBuf {
@@ -447,7 +447,7 @@ fn end_wait(site: &Store, plan: &mut Plan) -> Result<Option<u64>, Failure> {
 /// Whether an admin still wants the version `name`: he may have asked for approvals after it came, or approved another build.
 fn is_approved(site: &Store, name: &str, number: u64) -> Result<bool, Failure> {
     let Some(host) = site.site_name() else { return Ok(true) };
-    let Some(approval) = crate::approval::load(&Store::new(site.proxy_root()), &host)? else { return Ok(true) };
+    let Some(approval) = crate::approval::load(&site.proxy(), &host)? else { return Ok(true) };
     let root = name.split_once('-').and_then(|(_, root)| azlin_sdt::text::unhex::<32>(root));
     let of_its_publisher = crate::status::load_publisher(site)? == Some(approval.build.publisher);
     Ok(of_its_publisher && (root == Some(approval.build.root) || (approval.build.later && approval.version.is_some_and(|approved| approved < number))))
@@ -647,7 +647,7 @@ pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> R
 /// services. The own keys of its app stay with its files, which cannot be read without them.
 fn drop_keys(store: &Store, host: &str) -> Result<(), Failure> {
     let root = store.root();
-    for path in crate::takeaway::doors(root, host)? {
+    for path in crate::takeaway::doors(store, host)? {
         let gone = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
         if let Some(error) = gone.err().filter(|error| error.kind() != std::io::ErrorKind::NotFound) {
             return Err(Failure::io(&path.display().to_string(), &error));

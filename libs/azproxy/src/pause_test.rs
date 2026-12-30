@@ -44,18 +44,18 @@ fn the_text_is_read_back_and_no_other_way_to_write_it_is() {
 #[test]
 fn a_server_without_the_site_keeps_the_word_and_the_later_one_counts() {
     let (_dir, store, owner) = bench();
-    assert_eq!(since(store.root(), HOST), None);
+    assert_eq!(since(&store, HOST), None);
     assert_eq!(take(&store, &owner, &word(true, NOW)).unwrap(), Some(word(true, NOW)));
-    assert_eq!(since(store.root(), HOST), Some(NOW));
-    let log = |store: &Store| std::fs::read_to_string(store.proxy_root().join("control").join(crate::changes::FILE)).unwrap_or_default().lines().filter(|line| line.contains("\"pause\"") && line.contains(HOST)).count();
+    assert_eq!(since(&store, HOST), Some(NOW));
+    let log = |store: &Store| std::fs::read_to_string(store.base_root().join("control").join(crate::changes::FILE)).unwrap_or_default().lines().filter(|line| line.contains("\"pause\"") && line.contains(HOST)).count();
     assert_eq!(log(&store), 1, "the log of the changes says it");
     assert_eq!(take(&store, &owner, &word(true, NOW)).unwrap(), None, "held already");
     // an older end of a pause, and one of the same second, that somebody kept
     assert_eq!(code(take(&store, &owner, &word(false, NOW - 5))), "pause-older");
     assert_eq!(code(take(&store, &owner, &word(false, NOW))), "pause-older");
-    assert_eq!(since(store.root(), HOST), Some(NOW));
+    assert_eq!(since(store, HOST), Some(NOW));
     take(&store, &owner, &word(false, NOW + 1)).unwrap();
-    assert_eq!(since(store.root(), HOST), None);
+    assert_eq!(since(store, HOST), None);
     assert_eq!(code(take(&store, &owner, &word(true, NOW))), "pause-older", "the pause from before does not come back");
 }
 
@@ -73,7 +73,7 @@ fn nobody_but_the_owner_pauses_or_ends_a_pause() {
     assert_eq!(code(accept(&store, &format!("{body}sig {}\n", hex(&set.to_bytes())), NOW)), "pause-signature");
     assert_eq!(code(take(&store, &owner, &Pause { network: "other".to_string(), origin: crate::fixtures::ORIGIN, ..word(false, NOW + 1) })), "pause-network");
     assert_eq!(code(take(&store, &owner, &word(false, NOW + MAX_SKEW_SECONDS + 60))), "pause-future");
-    assert_eq!(since(store.root(), HOST), Some(NOW), "it is paused still");
+    assert_eq!(since(&store, HOST), Some(NOW), "it is paused still");
 }
 
 #[test]
@@ -81,9 +81,9 @@ fn neither_a_pause_nor_its_end_gets_old() {
     let (_dir, store, owner) = bench();
     // a server that was off for months hears of the pause, and of its end
     take(&store, &owner, &word(true, NOW - 200 * 86_400)).unwrap();
-    assert_eq!(since(store.root(), HOST), Some(NOW - 200 * 86_400));
+    assert_eq!(since(&store, HOST), Some(NOW - 200 * 86_400));
     take(&store, &owner, &word(false, NOW - 100 * 86_400)).unwrap();
-    assert!(since(store.root(), HOST).is_none() && !any(store.root()));
+    assert!(since(&store, HOST).is_none() && !any(&store));
     assert_eq!(code(take(&store, &owner, &word(true, NOW - 200 * 86_400))), "pause-older");
 }
 
@@ -94,14 +94,14 @@ fn a_server_that_was_moved_holds_a_word_of_each_network_and_the_latest_counts() 
     take(&store, &owner, &word(true, NOW)).unwrap();
     moves_to(&store, "side", 1, &owner);
     take(&store, &owner, &side(false, NOW + 1)).unwrap();
-    assert_eq!(since(store.root(), HOST), None);
+    assert_eq!(since(&store, HOST), None);
     take(&store, &owner, &side(true, NOW + 2)).unwrap();
-    assert!(since(store.root(), HOST) == Some(NOW + 2) && any(store.root()));
+    assert!(since(&store, HOST) == Some(NOW + 2) && any(&store));
     // each network hands on its own word
     store.ensure_site(HOST).unwrap();
     assert_eq!((list_text(&store, &crate::fixtures::no_servers("main")), list_text(&store, &crate::fixtures::no_servers("side"))), (format!("{HOST} {NOW}\n"), format!("{HOST} {}\n", NOW + 2)));
     forget(&store, HOST).unwrap();
-    assert!(!any(store.root()) && held(store.root(), "side", HOST).is_none());
+    assert!(!any(&store) && held(&store, "side", HOST).is_none());
 }
 
 #[test]
@@ -123,7 +123,7 @@ fn a_site_that_was_taken_away_comes_back_without_its_pause() {
     assert_eq!(list_text(&store, &crate::fixtures::no_servers("other")), "");
     crate::released::forget(&store, HOST, NOW + 5).unwrap();
     forget(&store, HOST).unwrap();
-    assert_eq!(since(store.root(), HOST), None);
+    assert_eq!(since(&store, HOST), None);
     assert_eq!(code(take(&store, &owner, &word(true, NOW))), "pause-older", "a server that kept the text hands it out in vain");
 }
 

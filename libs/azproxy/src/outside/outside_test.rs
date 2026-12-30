@@ -57,11 +57,11 @@ fn the_way_out_is_the_same_after_a_start_and_another_for_another_version() {
     assert_eq!(one, link(&store, HOST, 1, Stands::OnSite, &[]).unwrap(), "an app that runs goes on when the proxy starts again");
     let two = link(&store, HOST, 2, Stands::OnSite, &[]).unwrap();
     assert!(one.mail.password != two.mail.password && one.id() != two.id() && one.mail.socket == two.mail.socket);
-    let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
+    let key = made_secret(&store, HOST, KEY).unwrap();
     assert!(!one.mail.password.contains(key.as_str()));
     // The key and the login of the mail server are for no app, whatever its file asks for.
     for name in [KEY, "AZL_MAIL", "azl_mail"] {
-        assert!(app::secrets_of(store.proxy_root(), HOST, &[name.to_string()], None, None).is_err(), "{name}");
+        assert!(app::secrets_of(store.base_root(), HOST, &[name.to_string()], None, None).is_err(), "{name}");
     }
 }
 
@@ -70,7 +70,7 @@ fn the_way_out_is_the_same_after_a_start_and_another_for_another_version() {
 fn a_mail_goes_from_the_door_to_the_server_and_leaves_one_line_without_an_address() {
     let dir = TempDir::new("outside");
     let store = Store::new(dir.path().join("r")).ensure_site(HOST).unwrap();
-    let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
+    let key = made_secret(&store, HOST, KEY).unwrap();
     let service = Service { host: HOST.to_string(), key, ..Service::default() };
     let door = service.open_mail(&store, None).unwrap();
     let way = link(&store, HOST, 4, Stands::OnSite, &[]).unwrap().mail;
@@ -86,7 +86,7 @@ fn a_mail_goes_from_the_door_to_the_server_and_leaves_one_line_without_an_addres
     assert!(ask(&mut stream, &mut reader, "MAIL FROM:<a@b.example>").starts_with("554 5.3.5 "));
     // The owner sets the server: the next mail goes out, on the same connection.
     let server = Server::new(Mood::NoSuchUser);
-    settings::keep(store.proxy_root(), HOST, &server.settings()).unwrap();
+    settings::keep(&store, HOST, &server.settings()).unwrap();
     assert!(ask(&mut stream, &mut reader, "MAIL FROM:<a@b.example>").starts_with("250 "));
     assert!(ask(&mut stream, &mut reader, "RCPT TO:<anna@example.net>").starts_with("250 "));
     assert!(ask(&mut stream, &mut reader, "DATA").starts_with("354 "));
@@ -110,9 +110,9 @@ fn a_mail_goes_from_the_door_to_the_server_and_leaves_one_line_without_an_addres
 fn a_mail_of_a_preview_reaches_nobody_until_the_owner_wants_it() {
     let dir = TempDir::new("outside");
     let store = Store::new(dir.path().join("r")).ensure_site(HOST).unwrap();
-    let service = Service { host: HOST.to_string(), key: made_secret(store.proxy_root(), HOST, KEY).unwrap(), ..Service::default() };
+    let service = Service { host: HOST.to_string(), key: made_secret(&store, HOST, KEY).unwrap(), ..Service::default() };
     let server = Server::new(Mood::Good);
-    settings::keep(store.proxy_root(), HOST, &server.settings()).unwrap();
+    settings::keep(&store, HOST, &server.settings()).unwrap();
     let _door = service.open_mail(&store, None).unwrap();
     let stands = |version: u64| if version == 5 { Stands::Preview } else { Stands::OnSite };
     service.versions.note(&[(4, stands(4), Vec::new()), (5, stands(5), Vec::new())], crate::clock::now(), &|_| Vec::new());
@@ -138,7 +138,7 @@ fn a_mail_of_a_preview_reaches_nobody_until_the_owner_wants_it() {
     assert!(last.iter().all(|line| !line.reason.contains('@') && !line.stmt.contains('@')), "{last:?}");
     assert_eq!(sent_lately(&store, now), [(last[0].ts, 1)], "the hour of the site is for its own mails");
     // The owner wants them: the next one goes out.
-    settings::keep(store.proxy_root(), HOST, &settings::MailSettings { previews: settings::Previews::Send, ..server.settings() }).unwrap();
+    settings::keep(&store, HOST, &settings::MailSettings { previews: settings::Previews::Send, ..server.settings() }).unwrap();
     assert!(send(5, "dora@example.net").starts_with("250 "));
     assert!(server.heard(2).iter().any(|text| text.contains("dora@example.net")));
 }
@@ -220,9 +220,9 @@ fn what_the_visitors_are_shown_counts_before_the_last_look() {
 fn a_preview_that_gets_visitors_of_the_site_hears_that_it_changes() {
     let dir = TempDir::new("outside");
     let store = Store::new(dir.path().join("r")).ensure_site(HOST).unwrap();
-    let service = Service { host: HOST.to_string(), key: made_secret(store.proxy_root(), HOST, KEY).unwrap(), ..Service::default() };
+    let service = Service { host: HOST.to_string(), key: made_secret(&store, HOST, KEY).unwrap(), ..Service::default() };
     let server = Server::new(Mood::Good);
-    settings::keep(store.proxy_root(), HOST, &server.settings()).unwrap();
+    settings::keep(&store, HOST, &server.settings()).unwrap();
     let _door = service.open_mail(&store, None).unwrap();
     service.versions.note(&[(5, Stands::Preview, Vec::new())], crate::clock::now(), &|_| Vec::new());
     let way = link(&store, HOST, 5, Stands::Preview, &[]).unwrap().mail;
@@ -275,7 +275,7 @@ fn a_version_reaches_its_own_hosts_and_a_refused_one_is_written_down_once() {
     let names = ["localhost".to_string()];
     let way = link(&store, HOST, 4, stands(4), &names).unwrap().hosts.unwrap();
     assert_eq!((way.names.as_slice(), way.door.password == link(&store, HOST, 4, stands(4), &names).unwrap().mail.password), (&names[..], false));
-    let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
+    let key = made_secret(&store, HOST, KEY).unwrap();
     let mut service = Service { host: HOST.to_string(), key, ..Service::default() };
     service.versions.note(&[(4, stands(4), names.to_vec()), (5, stands(5), Vec::new())], crate::clock::now(), &|_| Vec::new());
     service.note(&store).unwrap();
@@ -307,7 +307,7 @@ fn a_version_reaches_its_own_hosts_and_a_refused_one_is_written_down_once() {
 fn a_disk_that_takes_nothing_keeps_the_door_open() {
     let dir = TempDir::new("outside");
     let store = Store::new(dir.path().join("r")).ensure_site(HOST).unwrap();
-    let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
+    let key = made_secret(&store, HOST, KEY).unwrap();
     let mut service = Service { host: HOST.to_string(), key, ..Service::default() };
     service.versions.note(&[(4, Stands::OnSite, vec!["api.example.org".to_string()])], 1, &|_| Vec::new());
     // A folder where the file should be.
@@ -332,7 +332,7 @@ fn a_damaged_log_stops_nothing_and_goes_on_when_it_is_fixed() {
     std::fs::create_dir_all(store.mail_log_file().parent().unwrap()).unwrap();
     std::fs::write(store.mail_log_file().with_file_name("log.jsonl.anchor"), "{").unwrap();
     assert!(AuditLog::open(file.clone(), LOG_BYTES, LOG_FILES).is_err() && AuditLog::open(store.mail_log_file(), LOG_BYTES, LOG_FILES).is_err());
-    let service = Service { host: HOST.to_string(), key: made_secret(store.proxy_root(), HOST, KEY).unwrap(), ..Service::default() };
+    let service = Service { host: HOST.to_string(), key: made_secret(&store, HOST, KEY).unwrap(), ..Service::default() };
     for door in [service.open_hosts(&store, None).unwrap(), service.open_mail(&store, None).unwrap()] {
         assert!(UnixStream::connect(door.socket()).is_ok());
     }

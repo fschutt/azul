@@ -353,7 +353,7 @@ pub fn collect(proxy: &Store, now: u64, only: Option<&str>) -> Result<Vec<SiteIn
         info.monitor.traffic = crate::traffic::Report::load(&store).map(|report| report.to_json(only.is_some()));
         info.monitor.asked = only.and_then(|_| crate::asked::load(&store.asked_file()));
         if info.services.app.is_some() {
-            let state = runner.get_or_insert_with(|| crate::runner_says::state_of_runner(proxy.proxy_root()));
+            let state = runner.get_or_insert_with(|| crate::runner_says::state_of_runner(proxy.base_root()));
             info.monitor.app_memory = Some(crate::runner_says::memory_of_site(state.as_ref(), host));
         }
         infos.push(info);
@@ -435,7 +435,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
             (idx, if pinned { bodies } else { 0 }, 0)
         }
     };
-    let approval = match crate::approval::load(&Store::new(store.proxy_root()), host) {
+    let approval = match crate::approval::load(&store.proxy(), host) {
         Ok(approval) => approval.map(|approval| crate::approval::word_of(&approval.build)),
         Err(failure) => {
             problems.push(failure.message);
@@ -470,7 +470,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
         publisher: crate::adopt::publisher_of(store).map(|key| azlin_sdt::text::hex(&key)),
         approval,
         pinned,
-        paused: store.site_name().and_then(|host| crate::pause::since(store.proxy_root(), &host)),
+        paused: store.site_name().and_then(|host| crate::pause::since(store, &host)),
         memory_index_bytes,
         memory_body_bytes,
         app_cache_bytes,
@@ -1357,7 +1357,7 @@ fn cut(text: &str, max: usize) -> String {
 ///
 /// As [`collect`].
 pub fn list_root(proxy: &Store, now: u64, only: Option<&str>) -> Result<Listing, Failure> {
-    let label = proxy.root().display().to_string();
+    let label = proxy.base_root().display().to_string();
     let sites = if only.is_some_and(|host| !proxy.site_names().iter().any(|name| name == host)) { Vec::new() } else { collect(proxy, now, only)? };
     let memory = MemoryStatus::load_fresh(proxy, now).map(|status| ProxyMemory::from_status(&status));
     let mut limits = Limits::default();
@@ -1546,7 +1546,7 @@ mod remote_list {
             }
         }
         let names: Vec<String> = match scope {
-            Scope::Root(root) => return super::list_root(&Store::new(std::path::absolute(root).map_err(|error| Failure::io(&root.display().to_string(), &error))?), now, site),
+            Scope::Root(root) => return super::list_root(&Store::open(root)?, now, site),
             Scope::Proxy(name) => {
                 home.record(name)?;
                 vec![name.clone()]

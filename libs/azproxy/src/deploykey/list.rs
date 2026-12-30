@@ -371,7 +371,7 @@ pub fn held_text(site: &Store) -> Result<Option<String>, Failure> {
 
 /// The control key that the proxy of `store` (the proxy or one of its sites) trusts.
 fn owner_of(store: &Store) -> Result<VerifyKeys, Failure> {
-    control::read_trusted(&Store::new(store.proxy_root()))?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner"))
+    control::read_trusted(&store.proxy())?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner"))
 }
 
 fn stopped_file(site: &Store) -> PathBuf {
@@ -486,7 +486,7 @@ pub fn accept(proxy: &Store, text: &str, now: u64) -> Result<Taken, Failure> {
     if !proxy.site_names().contains(&keys.site) {
         return Err(refuse("deploy-no-site", format!("this server has no site {}: put its first version there (azproxy deploy FOLDER)", keys.site)));
     }
-    if keys.issued < crate::released::marks(proxy.root(), &keys.site).take {
+    if keys.issued < crate::released::marks(proxy, &keys.site).take {
         return Err(refuse("deploy-gone", format!("these deploy keys of {} are from before the site was taken away here: make new ones", keys.site)));
     }
     let site = proxy.site(&keys.site)?;
@@ -518,7 +518,7 @@ pub fn accept(proxy: &Store, text: &str, now: u64) -> Result<Taken, Failure> {
     perm::write_file(&path, text.as_bytes(), 0o600, true)?;
     let names: Vec<&str> = keys.keys.iter().map(|key| key.name.as_str()).collect();
     let more = if names.is_empty() { "none".to_string() } else { names.join(", ") };
-    crate::changes::note_or_say(proxy.proxy_root(), now, &crate::changes::Change { who: &crate::changes::owner(&owner), what: crate::changes::what::DEPLOY_KEYS, site: &keys.site, name: &format!("number {}", keys.serial), more: &more });
+    crate::changes::note_or_say(proxy.base_root(), now, &crate::changes::Change { who: &crate::changes::owner(&owner), what: crate::changes::what::DEPLOY_KEYS, site: &keys.site, name: &format!("number {}", keys.serial), more: &more });
     Ok(Taken { site: keys.site, serial: keys.serial, new: true })
 }
 

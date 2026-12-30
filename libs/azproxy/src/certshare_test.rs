@@ -15,9 +15,9 @@ const WWW: &str = "www.a.test";
 /// A server with the site `a.test`, which the owner put on the network `main` (the text was checked when it was taken).
 fn server(dir: &TempDir, name: &str, hosts: &[&str]) -> Store {
     let store = Store::new(dir.path().join(name));
-    let folder = netsite::dir(store.root()).join("main");
+    let folder = netsite::dir(&store).join("main");
     perm::make_private_dir(store.root()).unwrap();
-    perm::make_private_dir(&netsite::dir(store.root())).unwrap();
+    perm::make_private_dir(&netsite::dir(&store)).unwrap();
     perm::make_private_dir(&folder).unwrap();
     for host in hosts {
         store.ensure_site(host).unwrap();

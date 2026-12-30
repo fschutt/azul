@@ -73,7 +73,7 @@ pub fn server_id(proxy: &Store) -> Option<ServerId> {
 
 /// The name the server has in the signed list of its network, and since when.
 fn name_of(proxy: &Store, server: ServerId) -> Option<(u64, String)> {
-    let list = serverlist::mine(proxy.root()).ok().flatten()?;
+    let list = serverlist::mine(proxy).ok().flatten()?;
     list.members.iter().find(|member| ServerId::parse(&member.id) == Some(server)).map(|member| (list.serial, member.name.clone()))
 }
 

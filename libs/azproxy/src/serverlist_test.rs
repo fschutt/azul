@@ -10,7 +10,7 @@ use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
-    commands::{keygen, Keys},
+    commands::{make_keys, Keys},
     control::{trust, Trusted},
     fixtures::{link, link_of, member_of},
     records::{fingerprint, generate_control_key, public_text},
@@ -29,7 +29,7 @@ fn member(name: &str, byte: u8) -> Member {
 /// A server with its keys that trusts the control key `owner`.
 fn server(dir: &TempDir, name: &str, owner: &VerifyKeys) -> Store {
     let store = Store::new(dir.path().join(name));
-    keygen(store.root(), Keys::Missing, &mut Vec::new()).unwrap();
+    make_keys(&store, Keys::Missing, &mut Vec::new()).unwrap();
     assert_eq!(trust(&store, &public_text(owner), false).unwrap(), Trusted::Set);
     store
 }
@@ -61,7 +61,7 @@ fn refused(store: &Store, text: &str) -> String {
 
 /// The serial and the names of the list of `main` that the server holds.
 fn holds(store: &Store) -> Option<(u64, Vec<String>)> {
-    held(store.root(), "main").unwrap().map(|list| (list.serial, list.members.into_iter().map(|member| member.name).collect()))
+    held(store, "main").unwrap().map(|list| (list.serial, list.members.into_iter().map(|member| member.name).collect()))
 }
 
 fn listed(serial: u64, names: &[&str]) -> Option<(u64, Vec<String>)> {
@@ -127,7 +127,7 @@ fn an_entry_that_is_not_one_of_a_web_server_is_refused_with_the_reason() {
     let text = sign(List { servers: vec![noted(String::new())], ..list(1, &[]) }, &secret);
     let failure = accept(&store, &text).unwrap_err();
     assert_eq!((failure.code.as_str(), failure.exit), ("list-malformed", exit::REFUSED), "{}", failure.message);
-    assert!(!file(store.root(), "main").exists());
+    assert!(!file(&store, "main").exists());
 }
 
 /// The fingerprint is the name of a server inside azproxy. Fails when two servers of a list may have the same one: a pause or a share for one would count for both.
@@ -149,15 +149,15 @@ fn a_server_takes_a_higher_serial_keeps_the_same_and_refuses_older_and_twins() {
     let two = sign(list(2, &[&a]), &secret);
     assert_eq!(accept(&store, &two).unwrap(), new(2, None));
     assert_eq!(accept(&store, &two).unwrap(), Taken::Same { network: "main".to_string(), serial: 2 });
-    let before = fs::read_to_string(file(store.root(), "main")).unwrap();
+    let before = fs::read_to_string(file(&store, "main")).unwrap();
     assert_eq!(refused(&store, &sign(list(1, &[&a, &b]), &secret)), "list-older");
     assert_eq!(refused(&store, &sign(list(2, &[&a, &b]), &secret)), "list-conflict");
-    assert_eq!(fs::read_to_string(file(store.root(), "main")).unwrap(), before, "what was refused changed the file");
+    assert_eq!(fs::read_to_string(file(&store, "main")).unwrap(), before, "what was refused changed the file");
     // The clock of the owner was years ahead when he signed this one, and right again for the next.
     let ahead = List { issued: NOW + 300_000_000, ..list(3, &[&a, &b]) };
     assert_eq!(accept(&store, &sign(ahead, &secret)).unwrap(), new(3, Some(2)));
     assert_eq!(accept(&store, &sign(list(4, &[&a]), &secret)).unwrap(), new(4, Some(3)));
-    assert_eq!((holds(&store), joined(store.root()).unwrap()), (listed(4, &["a"]), Joined::In("main".to_string())));
+    assert_eq!((holds(&store), joined(&store).unwrap()), (listed(4, &["a"]), Joined::In("main".to_string())));
 }
 
 /// Each code is one reason, and none of these lists changes what the server holds. Fails when one of the checks is missing.
@@ -186,7 +186,7 @@ fn a_list_that_the_owner_did_not_sign_for_this_network_is_refused_with_its_reaso
     };
     for (text, code) in cases(false) {
         assert_eq!(refused(&store, &text), code);
-        assert!(!file(store.root(), "main").exists(), "{code}: the server had no list, and has one now");
+        assert!(!file(&store, "main").exists(), "{code}: the server had no list, and has one now");
     }
     let _taken = accept(&store, &sign(list(1, &[&a]), &secret)).unwrap();
     for (text, code) in cases(true) {
@@ -202,10 +202,10 @@ fn a_server_that_trusts_no_owner_takes_no_list() {
     let dir = TempDir::new("azproxy-list");
     let (_, secret) = generate_control_key(&mut OsRng).unwrap();
     let store = Store::new(dir.path().join("lone"));
-    keygen(store.root(), Keys::Missing, &mut Vec::new()).unwrap();
+    make_keys(&store, Keys::Missing, &mut Vec::new()).unwrap();
     let text = sign(list(1, &[&member_of("a", &store, "203.0.113.1")]), &secret);
     assert_eq!(refused(&store, &text), "no-owner-control-key");
-    assert_eq!((joined(store.root()).unwrap(), mine(store.root()).unwrap()), (Joined::NoNetwork, None));
+    assert_eq!((joined(&store).unwrap(), mine(&store).unwrap()), (Joined::NoNetwork, None));
 }
 
 /// Nobody can read which number the damaged file had. So another server may not replace it (its list may be one from before a removal), and the owner may. Fails
@@ -217,11 +217,11 @@ fn a_damaged_list_gives_way_to_the_next_one_of_the_owner_and_to_no_other() {
     let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
     let store = server(&dir, "a", &public);
     let (a, b) = (member_of("a", &store, "203.0.113.1"), member("b", 2));
-    let path = file(store.root(), "main");
+    let path = file(&store, "main");
     perm::make_private_dir(&super::dir(store.root())).unwrap();
     fs::write(&path, "torn\n").unwrap();
     let says_damaged = |what: &str| {
-        let answers = [held(store.root(), "main").unwrap_err(), mine(store.root()).unwrap_err(), has_to_be_in(&store, "main", &ORIGIN, "other").unwrap_err()];
+        let answers = [held(&store, "main").unwrap_err(), mine(&store).unwrap_err(), has_to_be_in(&store, "main", &ORIGIN, "other").unwrap_err()];
         for failure in answers {
             assert_eq!((failure.code.as_str(), failure.exit), ("list-damaged", 78), "{what}: {}", failure.message);
         }
@@ -235,7 +235,7 @@ fn a_damaged_list_gives_way_to_the_next_one_of_the_owner_and_to_no_other() {
     let in_place = Taken::InPlaceOfDamaged { network: "main".to_string(), serial: 1 };
     assert_eq!(accept(&store, &one).unwrap(), in_place);
     assert_eq!(fs::read_to_string(super::dir(store.root()).join("main.txt.damaged")).unwrap(), "torn\n");
-    assert_eq!((holds(&store), joined(store.root()).unwrap()), (listed(1, &["a", "b"]), Joined::In("main".to_string())), "the file beside it is no second network");
+    assert_eq!((holds(&store), joined(&store).unwrap()), (listed(1, &["a", "b"]), Joined::In("main".to_string())), "the file beside it is no second network");
     assert_eq!(accept(&store, &one).unwrap(), Taken::Same { network: "main".to_string(), serial: 1 });
     // One byte of a list that the server took is another one.
     fs::write(&path, one.replacen(&format!("issued {NOW}"), &format!("issued {}", NOW + 1), 1)).unwrap();
@@ -260,8 +260,8 @@ fn the_list_of_another_network_neither_moves_a_server_nor_takes_it_out() {
     assert_eq!((failure.code.as_str(), failure.exit), ("other-network", exit::REFUSED));
     assert!(failure.message.contains("in the network main") && failure.message.contains("azproxy network move SERVER side"), "{}", failure.message);
     assert_eq!(accept(&store, &sign(list_of("side", 9, &[&member("b", 2)]), &secret)).unwrap(), out("side", 9));
-    assert!(!file(store.root(), "side").exists());
-    assert_eq!(mine(store.root()).unwrap().map(|list| (list.network, list.serial)), Some(("main".to_string(), 1)));
+    assert!(!file(&store, "side").exists());
+    assert_eq!(mine(&store).unwrap().map(|list| (list.network, list.serial)), Some(("main".to_string(), 1)));
 }
 
 /// Fails when a server goes on in a network whose list does not name it any more, or when it cannot come back.
@@ -272,14 +272,14 @@ fn a_list_that_does_not_name_the_server_takes_it_out_and_a_later_one_puts_it_in_
     let store = server(&dir, "a", &public);
     let (a, b) = (member_of("a", &store, "203.0.113.1"), member("b", 2));
     assert_eq!(accept(&store, &sign(list(1, &[&b]), &secret)).unwrap(), out("main", 1), "it never was in it");
-    assert!(!file(store.root(), "main").exists());
+    assert!(!file(&store, "main").exists());
     let _taken = accept(&store, &sign(list(2, &[&a, &b]), &secret)).unwrap();
     let taken = accept(&store, &sign(without(list(3, &[&b]), &[&a]), &secret)).unwrap();
     assert_eq!(taken, out("main", 3));
     assert!(taken.line().contains(NOT_NAMED), "the owner's computer looks for these words: {}", taken.line());
-    assert_eq!((joined(store.root()).unwrap(), holds(&store)), (Joined::NoNetwork, None));
+    assert_eq!((joined(&store).unwrap(), holds(&store)), (Joined::NoNetwork, None));
     // The owner puts it in again, and it has a new key for its links.
-    keygen(store.root(), Keys::NewLink, &mut Vec::new()).unwrap();
+    make_keys(&store, Keys::NewLink, &mut Vec::new()).unwrap();
     let again = member_of("a", &store, "203.0.113.1");
     assert_ne!(again.link, a.link);
     assert_eq!(accept(&store, &sign(without(list(4, &[&again, &b]), &[&a]), &secret)).unwrap(), new(4, None));
@@ -302,7 +302,7 @@ fn a_removal_in_an_older_list_counts_as_well() {
     assert_eq!(accept(&store, &older).unwrap(), new(3, Some(3)));
     assert_eq!(holds(&store), listed(3, &["a", "b"]), "the number stays, and c is out");
     assert_eq!(accept(&other, &older).unwrap(), out("main", 3), "c itself is out as well");
-    assert_eq!(joined(other.root()).unwrap(), Joined::NoNetwork);
+    assert_eq!(joined(&other).unwrap(), Joined::NoNetwork);
 }
 
 /// A removal is for ever. Fails when the removed server comes back with a list from before, or with a later one that forgot the removal.
@@ -334,7 +334,7 @@ fn a_list_with_another_key_for_this_server_is_refused_and_does_not_take_it_out()
     let old = member_of("a", &store, "203.0.113.1");
     let two = sign(list(2, &[&old, &member("b", 2)]), &secret);
     let _taken = accept(&store, &sign(list(1, &[&old]), &secret)).unwrap();
-    keygen(store.root(), Keys::NewLink, &mut Vec::new()).unwrap();
+    make_keys(&store, Keys::NewLink, &mut Vec::new()).unwrap();
     let failure = accept(&store, &two).unwrap_err();
     assert_eq!((failure.code.as_str(), failure.exit), ("list-other-key", exit::REFUSED));
     assert!(failure.message.contains("azproxy network move SERVER main"), "{}", failure.message);
@@ -355,14 +355,14 @@ fn the_lists_of_two_networks_on_one_server_are_a_failure_and_not_a_choice() {
     for name in ["main.txt.damaged", "side.txt~", "side", "a b.txt"] {
         fs::write(super::dir(store.root()).join(name), "x").unwrap();
     }
-    assert_eq!(joined(store.root()).unwrap(), Joined::In("main".to_string()));
-    fs::write(file(store.root(), "side"), sign(list_of("side", 1, &[&a]), &secret)).unwrap();
+    assert_eq!(joined(&store).unwrap(), Joined::In("main".to_string()));
+    fs::write(file(&store, "side"), sign(list_of("side", 1, &[&a]), &secret)).unwrap();
     let next = sign(list(2, &[&a]), &secret);
-    for failure in [joined(store.root()).unwrap_err(), mine(store.root()).unwrap_err(), accept(&store, &next).unwrap_err()] {
+    for failure in [joined(&store).unwrap_err(), mine(&store).unwrap_err(), accept(&store, &next).unwrap_err()] {
         assert_eq!((failure.code.as_str(), failure.exit), ("two-networks", 78));
         assert!(failure.message.contains("main, side"), "{}", failure.message);
     }
-    fs::remove_file(file(store.root(), "side")).unwrap();
+    fs::remove_file(file(&store, "side")).unwrap();
     assert_eq!(accept(&store, &next).unwrap(), new(2, Some(1)));
 }
 
@@ -379,7 +379,7 @@ fn a_word_for_a_network_counts_only_on_a_server_that_the_list_names() {
     let _taken = accept(&store, &sign(list(1, &[&a, &b]), &secret)).unwrap();
     assert_eq!((code("main"), code("side")), (Ok(()), refusal.clone()));
     // Another server brought this one: the file is there, and this server is not in it.
-    fs::write(file(store.root(), "main"), sign(without(list(2, &[&b]), &[&a]), &secret)).unwrap();
+    fs::write(file(&store, "main"), sign(without(list(2, &[&b]), &[&a]), &secret)).unwrap();
     assert_eq!(code("main"), refusal);
 }
 
@@ -390,7 +390,7 @@ fn a_server_leaves_when_the_list_in_its_file_names_it_by_no_key() {
     let dir = TempDir::new("azproxy-list");
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
     let store = server(&dir, "a", &public);
-    let (a, b, path) = (member_of("a", &store, "203.0.113.1"), member("b", 2), file(store.root(), "main"));
+    let (a, b, path) = (member_of("a", &store, "203.0.113.1"), member("b", 2), file(&store, "main"));
     let own = link_of(&store);
     assert_eq!(leave_when_out(&store, "main").unwrap(), Stays::Out, "without a list");
     perm::make_private_dir(&super::dir(store.root())).unwrap();
@@ -408,7 +408,7 @@ fn a_server_leaves_when_the_list_in_its_file_names_it_by_no_key() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "torn");
     fs::write(&path, sign(without(list(3, &[&b]), &[&a]), &secret)).unwrap();
     assert_eq!(leave_when_out(&store, "main").unwrap(), Stays::Out);
-    assert_eq!((path.exists(), joined(store.root()).unwrap()), (false, Joined::NoNetwork));
+    assert_eq!((path.exists(), joined(&store).unwrap()), (false, Joined::NoNetwork));
 }
 
 /// The side of the owner's computer, with servers that take and refuse a list as real ones do.

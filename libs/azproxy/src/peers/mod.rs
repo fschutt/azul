@@ -72,9 +72,9 @@ pub mod told;
 /// Whether the server of `store` is in a network with others: they run the apps it has no runner for. A list that cannot be read names nobody.
 #[must_use]
 pub fn has_others(store: &Store) -> bool {
-    let proxy = Store::new(store.proxy_root());
+    let proxy = store.proxy();
     let Ok(own) = crate::control::proxy_fingerprint(&proxy) else { return false };
-    crate::serverlist::mine(proxy.root()).is_ok_and(|list| list.is_some_and(|list| list.member(&own).is_some() && list.members.len() > 1))
+    crate::serverlist::mine(&proxy).is_ok_and(|list| list.is_some_and(|list| list.member(&own).is_some() && list.members.len() > 1))
 }
 
 /// The file in the folder of the proxy that says how the servers stand, written every five seconds by `azproxy serve`.
@@ -86,7 +86,7 @@ const FRESH_SECONDS: u64 = 30;
 /// How the servers stand, as the proxy of `store` wrote it last; `None` when it does not run, or is alone and has nothing to say.
 #[must_use]
 pub fn status(store: &Store, now: u64) -> Option<Value> {
-    let bytes = perm::read_capped(&store.proxy_root().join(STATUS_FILE), MOST_STATUS_BYTES).ok()?;
+    let bytes = perm::read_capped(&store.room_root().join(STATUS_FILE), MOST_STATUS_BYTES).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     let fresh = value["checked"].as_u64().is_some_and(|checked| checked.abs_diff(now) <= FRESH_SECONDS);
     // A server that is alone has something to say when an app must not run on it.

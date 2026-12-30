@@ -78,14 +78,14 @@ fn digest(name: &str, value: &str) -> [u8; 32] {
     Suite::DEFAULT.digest(&[b"azproxy-app-secret\0", name.as_bytes(), b"\0", value.as_bytes()])
 }
 
-fn folder(root: &Path, app: &str) -> std::path::PathBuf {
-    root.join("secrets").join(app)
+fn folder(store: &Store, app: &str) -> std::path::PathBuf {
+    store.secrets_dir().join(app)
 }
 
 /// The mark that says azproxy made a secret: it holds the digest of the value, so it says nothing about one that was set later. The marks
 /// have a folder of their own (no host starts with a dot): the folder of an app holds its secrets and nothing else.
-fn mark(root: &Path, app: &str, name: &str) -> std::path::PathBuf {
-    root.join("secrets").join(".made").join(app).join(name)
+fn mark(store: &Store, app: &str, name: &str) -> std::path::PathBuf {
+    store.secrets_dir().join(".made").join(app).join(name)
 }
 
 fn mark_text(name: &str, value: &str) -> String {
@@ -94,17 +94,17 @@ fn mark_text(name: &str, value: &str) -> String {
 
 /// The note that another server (its id is in it) has this secret, set by a person: no value is made up here, also while that server is
 /// down and after a restart of this one.
-fn elsewhere_file(root: &Path, app: &str, name: &str) -> std::path::PathBuf {
-    root.join("secrets").join(".elsewhere").join(app).join(name)
+fn elsewhere_file(store: &Store, app: &str, name: &str) -> std::path::PathBuf {
+    store.secrets_dir().join(".elsewhere").join(app).join(name)
 }
 
 /// Keeps or takes away the note that `server` has the secret and this one is to have it from a person.
-pub fn note_elsewhere(root: &Path, app: &str, name: &str, server: Option<&str>) {
-    let file = elsewhere_file(root, app, name);
+pub fn note_elsewhere(store: &Store, app: &str, name: &str, server: Option<&str>) {
+    let file = elsewhere_file(store, app, name);
     match server {
-        Some(server) if elsewhere(root, app, name).as_deref() != Some(server) => {
-            let dir = root.join("secrets").join(".elsewhere");
-            let _ = perm::make_private_dir(&root.join("secrets")).and_then(|()| perm::make_private_dir(&dir)).and_then(|()| perm::make_private_dir(&dir.join(app))).and_then(|()| perm::write_file(&file, server.as_bytes(), 0o600, true));
+        Some(server) if elsewhere(store, app, name).as_deref() != Some(server) => {
+            let dir = store.secrets_dir().join(".elsewhere");
+            let _ = perm::make_private_dir(&store.secrets_dir()).and_then(|()| perm::make_private_dir(&dir)).and_then(|()| perm::make_private_dir(&dir.join(app))).and_then(|()| perm::write_file(&file, server.as_bytes(), 0o600, true));
         }
         Some(_) => {}
         None if file.is_file() => drop(fs::remove_file(&file)),
@@ -114,44 +114,44 @@ pub fn note_elsewhere(root: &Path, app: &str, name: &str, server: Option<&str>) 
 
 /// The id of the server that has the secret, by the note of [`note_elsewhere`].
 #[must_use]
-pub fn elsewhere(root: &Path, app: &str, name: &str) -> Option<String> {
-    fs::read_to_string(elsewhere_file(root, app, name)).ok().map(|text| text.trim().to_string()).filter(|id| !id.is_empty())
+pub fn elsewhere(store: &Store, app: &str, name: &str) -> Option<String> {
+    fs::read_to_string(elsewhere_file(store, app, name)).ok().map(|text| text.trim().to_string()).filter(|id| !id.is_empty())
 }
 
 /// Notes that the value of `name` was made here (or by another server of the network).
-pub fn mark_made(root: &Path, app: &str, name: &str, value: &str) {
+pub fn mark_made(store: &Store, app: &str, name: &str, value: &str) {
     // A mark that cannot be written costs only that the secret counts as one that a person set.
-    let _ = perm::make_private_dir(&root.join("secrets").join(".made")).and_then(|()| perm::make_private_dir(&root.join("secrets").join(".made").join(app)));
-    let _ = perm::write_file(&mark(root, app, name), mark_text(name, value).as_bytes(), 0o600, true);
+    let _ = perm::make_private_dir(&store.secrets_dir().join(".made")).and_then(|()| perm::make_private_dir(&store.secrets_dir().join(".made").join(app)));
+    let _ = perm::write_file(&mark(store, app, name), mark_text(name, value).as_bytes(), 0o600, true);
 }
 
 /// Whether azproxy marked this value of `name` as made by itself.
 #[must_use]
-pub fn is_marked(root: &Path, app: &str, name: &str, value: &str) -> bool {
-    fs::read_to_string(mark(root, app, name)).is_ok_and(|text| text.trim() == mark_text(name, value))
+pub fn is_marked(store: &Store, app: &str, name: &str, value: &str) -> bool {
+    fs::read_to_string(mark(store, app, name)).is_ok_and(|text| text.trim() == mark_text(name, value))
 }
 
 impl Secret {
     /// The secret `name` of `app`; `None` when it is not there or empty.
     #[must_use]
-    pub fn read(root: &Path, app: &str, name: &str) -> Option<Secret> {
+    pub fn read(store: &Store, app: &str, name: &str) -> Option<Secret> {
         if !name_ok(name) {
             return None;
         }
-        let file = folder(root, app).join(name);
+        let file = folder(store, app).join(name);
         let value = String::from_utf8(perm::read_capped(&file, MOST_VALUE as u64).ok()?).ok()?.trim().to_string();
         if value.is_empty() {
             return None;
         }
-        let ours = is_marked(root, app, name, &value);
+        let ours = is_marked(store, app, name, &value);
         let made = if ours { fs::metadata(&file).and_then(|meta| meta.modified()).ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(0, |at| at.as_secs()) } else { 0 };
         Some(Secret { name: name.to_string(), value, made })
     }
 
     /// The secrets `names` of `app` that are there.
     #[must_use]
-    pub fn all(root: &Path, app: &str, names: &[String]) -> Vec<Secret> {
-        names.iter().take(MOST).filter_map(|name| Secret::read(root, app, name)).collect()
+    pub fn all(store: &Store, app: &str, names: &[String]) -> Vec<Secret> {
+        names.iter().take(MOST).filter_map(|name| Secret::read(store, app, name)).collect()
     }
 
     #[must_use]
@@ -193,23 +193,23 @@ impl Secret {
     /// # Errors
     ///
     /// The words of the disk.
-    pub fn keep(&self, root: &Path, app: &str) -> Result<(), String> {
-        perm::make_private_dir(&root.join("secrets")).map_err(|failure| failure.message)?;
-        perm::make_private_dir(&folder(root, app)).map_err(|failure| failure.message)?;
-        let file = folder(root, app).join(&self.name);
+    pub fn keep(&self, store: &Store, app: &str) -> Result<(), String> {
+        perm::make_private_dir(&store.secrets_dir()).map_err(|failure| failure.message)?;
+        perm::make_private_dir(&folder(store, app)).map_err(|failure| failure.message)?;
+        let file = folder(store, app).join(&self.name);
         perm::write_file(&file, self.value.as_bytes(), 0o600, true).map_err(|failure| failure.message)?;
         if let Some(at) = UNIX_EPOCH.checked_add(std::time::Duration::from_secs(self.made)) {
             let _ = fs::OpenOptions::new().write(true).open(&file).and_then(|file| file.set_modified(at));
         }
-        mark_made(root, app, &self.name, &self.value);
+        mark_made(store, app, &self.name, &self.value);
         Ok(())
     }
 
     /// Takes away a secret that azproxy made here, because a person set one on another server.
-    pub fn drop_made(&self, root: &Path, app: &str) {
+    pub fn drop_made(&self, store: &Store, app: &str) {
         if self.made > 0 {
-            let _ = fs::remove_file(folder(root, app).join(&self.name));
-            let _ = fs::remove_file(mark(root, app, &self.name));
+            let _ = fs::remove_file(folder(store, app).join(&self.name));
+            let _ = fs::remove_file(mark(store, app, &self.name));
         }
     }
 }

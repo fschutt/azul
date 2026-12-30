@@ -31,7 +31,7 @@ struct Setup {
 fn setup() -> Setup {
     let dir = TempDir::new("azproxy-approval");
     let proxy = Store::new(dir.path().join("root"));
-    crate::commands::keygen(proxy.root(), crate::commands::Keys::Missing, &mut Vec::new()).unwrap();
+    crate::commands::make_keys(&proxy, crate::commands::Keys::Missing, &mut Vec::new()).unwrap();
     let site = proxy.ensure_site(HOST).unwrap();
     Setup { dir, proxy, site, keys: keyset() }
 }

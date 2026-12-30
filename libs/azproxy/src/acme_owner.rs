@@ -571,7 +571,7 @@ pub fn run_local(home: &Home, proxy: &Store, ask: &Ask<'_>, connect: Connect<'_>
         let left = acme_site::held_of_site(&site, host, &crate::limits::Limits::default(), ask.now).map_or(0, |held| held.not_after.saturating_sub(ask.now) / acme_site::DAY);
         let _ = writeln!(out, "in place for {host} already: a certificate with these names, {left} days left. The proxy renews it by itself; --renew asks for a new one now");
     }
-    let _ = writeln!(out, "Next: azproxy status --root {}   (the line cert note says what came of it)", proxy.root().display());
+    let _ = writeln!(out, "Next: azproxy status --root {}   (the line cert note says what came of it)", proxy.base_root().display());
     Ok(exit::OK)
 }
 
@@ -597,7 +597,7 @@ pub fn off_local(proxy: &Store, host: &str, now: u64, out: &mut dyn Write) -> Re
         return Err(Failure::new(exit::REFUSED, "unknown-site", format!("acme off: this proxy has no site {host}")));
     }
     let was = acme_site::leave(&site)?;
-    let root = proxy.root().display().to_string();
+    let root = proxy.base_root().display().to_string();
     let certificate = acme_site::held_of_site(&site, host, &crate::limits::Limits::default(), now).map_or_else(|| "none: the self-signed pair answers".to_string(), |held| format!("serving until {}", crate::der::utc_text(held.not_after)));
     let _ = writeln!(out, "{}", off_words(&root, host, was, &certificate));
     let _ = writeln!(out, "{}", off_next(host, &format!("--root {root}")));

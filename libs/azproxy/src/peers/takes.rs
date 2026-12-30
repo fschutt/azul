@@ -308,7 +308,7 @@ impl Takes<'_> {
             if asked.contains(&host) || !valid_site_name(host) {
                 continue;
             }
-            match netsite::is_wanted(self.store.root(), self.list, host, issued) {
+            match netsite::is_wanted(&self.store, self.list, host, issued) {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(failure) => {
@@ -501,7 +501,7 @@ impl Takes<'_> {
             return Err(Failure::new(exit::REFUSED, "other-version", format!("it is version {other}")));
         }
         // In the mode auto a version is live as soon as it is taken, and a server that a stranger took over still has the one that went.
-        let gone = site.site_name().and_then(|host| released::held(self.store.root(), &host)).filter(|release| release.percent == 0).map(|release| release.new);
+        let gone = site.site_name().and_then(|host| released::held(&self.store, &host)).filter(|release| release.percent == 0).map(|release| release.new);
         let auto = || crate::plan::Plan::load(site).is_ok_and(|plan| plan.mode == crate::plan::Mode::Auto);
         if gone.is_some() && auto() && said.map(|(_, root)| root) == gone {
             return Err(Failure::new(exit::REFUSED, "taken-back", "the owner took this version back"));
@@ -554,8 +554,8 @@ impl Takes<'_> {
         let mut asked: Vec<&str> = Vec::new();
         for (host, issued) in text.lines().take(released::MOST_RELEASES).filter_map(|line| line.split_once(' ')) {
             let Ok(issued) = issued.parse::<u64>() else { continue };
-            let old = issued < released::marks(self.store.root(), host).take;
-            if old || asked.contains(&host) || !here.iter().any(|name| name == host) || crate::pause::held_in(self.store.root(), self.list, host).is_some_and(|held| held.issued >= issued) {
+            let old = issued < released::marks(&self.store, host).take;
+            if old || asked.contains(&host) || !here.iter().any(|name| name == host) || crate::pause::held_in(&self.store, self.list, host).is_some_and(|held| held.issued >= issued) {
                 continue;
             }
             if since.elapsed() > self.each {
@@ -588,7 +588,7 @@ impl Takes<'_> {
             if too_old || asked.contains(&host) || shut.iter().any(|name| name == host) || !here.iter().any(|name| name == host) {
                 continue;
             }
-            if issued < released::marks(self.store.root(), host).take || released::held(self.store.root(), host).is_some_and(|held| held.issued >= issued) {
+            if issued < released::marks(&self.store, host).take || released::held(&self.store, host).is_some_and(|held| held.issued >= issued) {
                 self.note_database(host, issued, database, &mut lines);
                 continue;
             }

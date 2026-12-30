@@ -249,7 +249,7 @@ impl Runner<'_> {
         let mut outside = crate::outside::Service::default();
         let mut refresh = crate::refresh::Refresh::default();
         let mut functions = crate::functions::service::Service::default();
-        let mut mark = crate::app::runner_mark(self.store.proxy_root());
+        let mut mark = crate::app::runner_mark(self.store.base_root());
         // A site that is new, or that was not loaded when the ports opened ([`crate::serve::load_first`]).
         // A version that this program has a fault with must not keep the loop below from the next one.
         let wall = azlin_contain::Wall::new();
@@ -339,7 +339,7 @@ impl Runner<'_> {
                         break;
                     }
                     // A runner that started again knows no version: it is told at once, and not at the end of the wait.
-                    let now_there = crate::app::runner_mark(self.store.proxy_root());
+                    let now_there = crate::app::runner_mark(self.store.base_root());
                     if now_there.is_some() && now_there != mark {
                         mark = now_there;
                         hurry = true;

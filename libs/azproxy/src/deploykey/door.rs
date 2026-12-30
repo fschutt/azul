@@ -390,7 +390,7 @@ impl Upload<'_> {
             return Ok(answer(
                 200,
                 &json!({
-                    "v": 1, "server": crate::control::proxy_fingerprint(&Store::new(self.site.proxy_root()))?, "site": keys.site, "key": key.name, "may": key.may.word(), "until": key.until, "next": next,
+                    "v": 1, "server": crate::control::proxy_fingerprint(&self.site.proxy())?, "site": keys.site, "key": key.name, "may": key.may.word(), "until": key.until, "next": next,
                     "site_id": live.as_ref().map(|live| hex(&live.site_id)), "live": live.as_ref().map(|live| live.version),
                     "app": services.app.as_ref().map(|app| app.word.text()), "app_version": services.app.as_ref().map(|app| app.version), "setup": setup.as_ref().map(Outcome::to_json),
                 }),

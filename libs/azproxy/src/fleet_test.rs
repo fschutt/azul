@@ -426,7 +426,7 @@ fn a_server_says_which_network_it_is_in() {
     assert_eq!((network_on(&servers, &home, "one").unwrap(), holds("main")), (Named::NotReadable, Holding::Damaged));
     // One that was cut off in its last line, the signature, was not signed by another key.
     servers.found(&home, "shop", &["two"]);
-    let file = serverlist::file(servers.store("two").root(), "shop");
+    let file = serverlist::file(&servers.store("two"), "shop");
     let text = std::fs::read_to_string(&file).unwrap();
     let two_holds = |owner: &VerifyKeys| read_list(&servers, &home, "two", "shop", owner).unwrap();
     let other = crate::records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap().1.verify_keys();

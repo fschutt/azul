@@ -150,7 +150,7 @@ impl Running {
 
     /// Every file with a list, as `fleet::list_script` prints it: a line with the name, then each line of the file behind the same word.
     fn lists(&self) -> String {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(serverlist::dir(self.store.root())).into_iter().flatten().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|end| end == "txt")).collect();
+        let mut files: Vec<PathBuf> = std::fs::read_dir(serverlist::dir(&self.store)).into_iter().flatten().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|end| end == "txt")).collect();
         files.sort();
         let mut said = String::new();
         for file in files {
@@ -179,7 +179,7 @@ impl Servers {
     fn begins(&mut self, name: &str, last: u8, owner: &VerifyKeys) {
         let host = format!("192.0.2.{last}");
         let store = Store::new(self.dir.path().join(name));
-        crate::commands::keygen(store.root(), crate::commands::Keys::Missing, &mut Vec::new()).unwrap();
+        crate::commands::make_keys(&store, crate::commands::Keys::Missing, &mut Vec::new()).unwrap();
         assert_eq!(crate::control::trust(&store, &crate::records::public_text(owner), false).unwrap(), crate::control::Trusted::Set);
         self.all.push(Running { name: name.to_string(), host: Mutex::new(host), last, store, is_silent: AtomicBool::new(false) });
     }
@@ -230,7 +230,7 @@ impl Servers {
 
     /// The disk of `name` has another text where the list of the network `main` was.
     pub fn loses_its_list(&self, name: &str) {
-        std::fs::write(serverlist::dir(self.server(name).store.root()).join("main.txt"), "torn").unwrap();
+        std::fs::write(serverlist::dir(&self.server(name).store).join("main.txt"), "torn").unwrap();
     }
 
     /// What a computer notes about the server `name`.
@@ -250,12 +250,12 @@ impl Servers {
 
     /// The serial and the names of the list of the network `main` that `name` holds.
     pub fn held(&self, name: &str) -> Option<(u64, Vec<String>)> {
-        serverlist::held(self.server(name).store.root(), "main").unwrap().map(|list| said(&list))
+        serverlist::held(&self.server(name).store, "main").unwrap().map(|list| said(&list))
     }
 
     /// The network that `name` is in, by its own files.
     pub fn joined(&self, name: &str) -> Joined {
-        serverlist::joined(self.server(name).store.root()).unwrap()
+        serverlist::joined(&self.server(name).store).unwrap()
     }
 
     /// The state folder of `name`.
@@ -295,7 +295,7 @@ impl SshTransport for Servers {
         }
         if script.contains("--new-link-key") {
             let mut said = Vec::new();
-            crate::commands::keygen(server.store.root(), crate::commands::Keys::NewLink, &mut said).unwrap();
+            crate::commands::make_keys(&server.store, crate::commands::Keys::NewLink, &mut said).unwrap();
             return output(0, &String::from_utf8(said).unwrap(), "");
         }
         if script.contains("LIST_READ=yes") {

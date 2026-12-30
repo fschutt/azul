@@ -13,18 +13,18 @@ fn given(user: Value, password: Value) -> Value {
 #[test]
 fn the_settings_are_one_private_file_and_come_back_as_they_were() {
     let dir = TempDir::new("mail-settings");
-    assert_eq!(stand(dir.path(), HOST), Stand::NotSetUp);
+    assert_eq!(stand(&Store::new(dir.path()), HOST), Stand::NotSetUp);
     let settings = MailSettings::from_json(&given(json!("blog"), json!("s3cret \"pass\"")), None).unwrap();
     assert_eq!((settings.server.host.as_str(), settings.server.port, settings.per_hour), ("mail.example.org", 587, 30));
-    keep(dir.path(), HOST, &settings).unwrap();
-    assert_eq!(stand(dir.path(), HOST), Stand::Set(Box::new(settings.clone())));
+    keep(&Store::new(dir.path()), HOST, &settings).unwrap();
+    assert_eq!(stand(&Store::new(dir.path()), HOST), Stand::Set(Box::new(settings.clone())));
     let file = dir.path().join("secrets").join(HOST).join(FILE);
     assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     assert!(!settings.to_json(false).to_string().contains("s3cret"), "a screen never gets the password");
     assert_eq!(settings.to_json(false)["server"]["password"], true);
     forget(dir.path(), HOST).unwrap();
     forget(dir.path(), HOST).unwrap();
-    assert_eq!(stand(dir.path(), HOST), Stand::NotSetUp);
+    assert_eq!(stand(&Store::new(dir.path()), HOST), Stand::NotSetUp);
     assert!(forget(dir.path(), "../other").is_err());
 }
 
@@ -36,13 +36,13 @@ fn a_damaged_file_is_not_a_site_without_mail() {
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join(FILE), text).unwrap();
         fs::set_permissions(folder.join(FILE), fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(matches!(stand(dir.path(), HOST), Stand::Unreadable { .. }), "{text:?}");
+        assert!(matches!(stand(&Store::new(dir.path()), HOST), Stand::Unreadable { .. }), "{text:?}");
     }
     // A file that others can read may have been read by them, so it is not used.
     let settings = MailSettings::from_json(&given(Value::Null, Value::Null), None).unwrap();
-    keep(dir.path(), HOST, &settings).unwrap();
+    keep(&Store::new(dir.path()), HOST, &settings).unwrap();
     fs::set_permissions(folder.join(FILE), fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(matches!(stand(dir.path(), HOST), Stand::Unreadable { .. }));
+    assert!(matches!(stand(&Store::new(dir.path()), HOST), Stand::Unreadable { .. }));
 }
 
 #[test]

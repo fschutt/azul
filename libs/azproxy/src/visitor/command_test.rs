@@ -23,7 +23,7 @@ fn the_settings_of_a_proxy_on_this_computer_are_set_shown_and_changed() {
     let dir = TempDir::new("azproxy-access-command");
     let env = Env { home: Some(dir.path().join("home")), now: 1_800_000_000, ..Env::default() };
     let store = Store::new(dir.path().join("proxy"));
-    commands::keygen(store.root(), commands::Keys::Missing, &mut Vec::new()).unwrap();
+    commands::make_keys(&store, commands::Keys::Missing, &mut Vec::new()).unwrap();
     store.ensure_site(SITE).unwrap();
     let keys = cli::home_of(&env).unwrap().control_keys(true).unwrap();
     trust(&store, &public_text(&keys.keys.verify_keys()), false).unwrap();

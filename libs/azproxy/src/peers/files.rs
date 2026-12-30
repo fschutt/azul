@@ -279,14 +279,14 @@ struct State {
     later: BTreeMap<String, (Instant, u32)>,
 }
 
-fn index_file(root: &Path, app: &str, folder: &str) -> PathBuf {
-    root.join("files").join(format!("{app}.{folder}.txt"))
+fn index_file(store: &Store, app: &str, folder: &str) -> PathBuf {
+    store.room_root().join("files").join(format!("{app}.{folder}.txt"))
 }
 
 /// What is on its way: written down before a file is replaced, so that a program that ends between the two does not take it for a change
 /// of the app.
-fn coming_file(root: &Path, app: &str, folder: &str) -> PathBuf {
-    root.join("files").join(format!("{app}.{folder}.coming"))
+fn coming_file(store: &Store, app: &str, folder: &str) -> PathBuf {
+    store.room_root().join("files").join(format!("{app}.{folder}.coming"))
 }
 
 impl Files {
@@ -330,8 +330,8 @@ impl Files {
     fn load(hub: &Hub, app: &str, folder: &str, there: &BTreeMap<&str, (u64, u64)>) -> Index {
         let read = |file: PathBuf| perm::read_capped(&file, MOST_INDEX as u64).ok().and_then(|bytes| String::from_utf8(bytes).ok());
         let now = now_ms();
-        let mut index = read(index_file(hub.store_root(), app, folder)).and_then(|text| Index::parse(&text, now)).unwrap_or_default();
-        for line in read(coming_file(hub.store_root(), app, folder)).unwrap_or_default().lines() {
+        let mut index = read(index_file(hub.store(), app, folder)).and_then(|text| Index::parse(&text, now)).unwrap_or_default();
+        for line in read(coming_file(hub.store(), app, folder)).unwrap_or_default().lines() {
             let Some((path, entry)) = read_line(line, now) else { continue };
             if there.get(path.as_str()).copied() == entry.file && index.is_later(&path, &entry) {
                 index.entries.insert(path, entry);
@@ -341,10 +341,10 @@ impl Files {
     }
 
     fn save(hub: &Hub, app: &str, folder: &str, index: &Index) -> Result<(), String> {
-        let file = index_file(hub.store_root(), app, folder);
+        let file = index_file(hub.store(), app, folder);
         let made = file.parent().map_or(Ok(()), perm::make_private_dir).and_then(|()| perm::write_file(&file, index.to_text().as_bytes(), 0o600, true));
         made.map_err(|failure| failure.message)?;
-        let _ = std::fs::remove_file(coming_file(hub.store_root(), app, folder));
+        let _ = std::fs::remove_file(coming_file(hub.store(), app, folder));
         Ok(())
     }
 
@@ -478,7 +478,7 @@ impl Files {
             return 0;
         }
         let coming: String = work.iter().map(|(path, entry, _)| line_of(path, entry)).collect();
-        let file = coming_file(hub.store_root(), app, &folder.name);
+        let file = coming_file(hub.store(), app, &folder.name);
         if let Err(failure) = file.parent().map_or(Ok(()), perm::make_private_dir).and_then(|()| perm::write_file(&file, coming.as_bytes(), 0o600, true)) {
             self.trouble(&format!("nothing is taken from {}: {}", peer.name, failure.message));
             return 0;

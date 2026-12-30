@@ -48,7 +48,7 @@ use crate::{
     site::Site,
     sites::Sites,
     status::{Connections, MOST_ADDRESSES},
-    store::Store,
+    store::{rooms, Store},
     tls::{self, Certificates, Policy},
 };
 
@@ -128,7 +128,7 @@ impl Fleet {
             }
         };
         let pinned_mtime = pinned_modified(proxy);
-        let sites = Arc::new(Sites::with_memory(crate::runner_says::socket_for(proxy.proxy_root()), memory).with_line(Arc::new(Line::new(line::Most::within(crate::limits::open_files_limit(), limits.connections), line::Outside::default()))));
+        let sites = Arc::new(Sites::with_memory(crate::runner_says::socket_for(proxy.base_root()), memory).with_line(Arc::new(Line::new(line::Most::within(crate::limits::open_files_limit(), limits.connections), line::Outside::default()))));
         sites.uploads().open(proxy.clone());
         Fleet {
             proxy: proxy.clone(),
@@ -198,7 +198,7 @@ impl Fleet {
     fn is_paused(&self, host: &str, store: &Store, shared: &Shared) -> bool {
         let live = shared.get();
         let waits = || live.is_none() && store.current().is_ok_and(|current| current.is_some());
-        crate::pause::holds(self.proxy.root(), host, live.as_deref()) || (waits() && crate::pause::any(self.proxy.root()))
+        crate::pause::holds(&self.proxy, host, live.as_deref()) || (waits() && crate::pause::any(&self.proxy))
     }
 
     /// Looks at the folders: a new one is started, one that is gone is taken out. Returns the sites that were added and
@@ -253,7 +253,7 @@ impl Fleet {
             }
         }
         self.settle_pauses(log);
-        self.sites.http2().look(self.proxy.root(), self.runs.iter().map(|(host, run)| (host.as_str(), &run.store)));
+        self.sites.http2().look(self.proxy.base_root(), self.runs.iter().map(|(host, run)| (host.as_str(), &run.store)));
         (added, gone)
     }
 
@@ -523,7 +523,7 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                     round = round.wrapping_add(1);
                     // A server that gets into a network meanwhile asks the others at once.
                     let is_new = || hub.as_ref().and_then(|hub| hub.joined()).is_some_and(|joined| joined.door().is_none());
-                    for _ in 0..limits.wait_spread(0, crate::limits::seed_of(&crate::serverlist::dir(store.root()), round)).saturating_mul(10) {
+                    for _ in 0..limits.wait_spread(0, crate::limits::seed_of(&crate::serverlist::dir(store), round)).saturating_mul(10) {
                         if flag.load(Ordering::SeqCst) || is_new() {
                             break;
                         }
@@ -619,6 +619,12 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                 restarting = true;
                 break;
             }
+            // A command moved this server to another network: a new start opens the folder of that one, and nothing of this one is carried over in the memory.
+            if ticks.is_multiple_of(10) && matches!(rooms::counts(store), Ok(false)) {
+                log("this server went into another network or out of its own");
+                restarting = true;
+                break;
+            }
             thread::sleep(Duration::from_millis(100));
             ticks = ticks.wrapping_add(1);
             turns.fetch_add(1, Ordering::SeqCst);
@@ -659,7 +665,7 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
     }
     started.stop();
     if restarting {
-        return Err(Failure::new(exit::TRY_LATER, "restart", "the settings of a signed record are to be read: the proxy ends and is started again"));
+        return Err(Failure::new(exit::TRY_LATER, "restart", "the settings or the network of this server are other ones: the proxy ends and is started again"));
     }
     Ok(())
 }

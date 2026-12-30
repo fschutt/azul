@@ -59,7 +59,7 @@ impl Bed {
 
     /// What `look` finds of what the other server may have.
     fn with<T>(&self, look: impl FnOnce(&Peer<'_>) -> T) -> T {
-        let list = serverlist::mine(self.here.root()).unwrap().unwrap();
+        let list = serverlist::mine(&self.here).unwrap().unwrap();
         look(&Peer::of(&self.here, &list, &link_of(&self.other), NOW).unwrap())
     }
 
@@ -112,7 +112,7 @@ fn a_server_of_one_network_hears_of_a_site_of_another_one_what_it_hears_of_a_nam
 fn a_server_that_the_list_does_not_name_may_have_nothing_at_all() {
     let bed = Bed::new();
     bed.says("main", |_| ());
-    let list = serverlist::mine(bed.here.root()).unwrap().unwrap();
+    let list = serverlist::mine(&bed.here).unwrap().unwrap();
     assert!(Peer::of(&bed.here, &list, &link(9), NOW).is_none());
     let list = in_network("main", 2, &bed.owner, &[("here", &bed.here)]);
     assert!(Peer::of(&bed.here, &list, &link_of(&bed.other), NOW).is_none());
@@ -147,10 +147,10 @@ fn a_site_that_the_owner_took_away_from_the_network_is_no_site_of_it_and_a_text_
     bed.says("main", |site| (site.gone, site.issued) = (true, NOW + 1));
     // That it is gone is told to the others: they take it away too.
     assert_eq!((bed.live(), bed.gets(HOST)), (String::new(), vec!["site"]));
-    std::fs::write(netsite::dir(bed.here.root()).join("main").join(format!("{HOST}.txt")), b"half a te").unwrap();
+    std::fs::write(netsite::dir(&bed.here).join("main").join(format!("{HOST}.txt")), b"half a te").unwrap();
     assert_eq!((bed.live(), bed.gets(HOST)), (String::new(), Vec::new()));
     // And this server does not take it for a site that it has alone.
-    let list = serverlist::mine(bed.here.root()).unwrap().unwrap();
+    let list = serverlist::mine(&bed.here).unwrap().unwrap();
     assert_eq!((of_network(&bed.here, &list, HOST), is_shared(&bed.here, &list, HOST)), (OfNetwork::NotRead, false));
     assert_eq!(of_network(&bed.here, &list, NOBODY), OfNetwork::No);
 }
@@ -161,7 +161,7 @@ fn a_site_that_the_owner_took_away_from_the_network_is_no_site_of_it_and_a_text_
 fn a_word_about_a_network_of_the_same_name_that_was_there_before_binds_nothing() {
     let bed = Bed::new();
     bed.says("main", |_| ());
-    let mut list = serverlist::mine(bed.here.root()).unwrap().unwrap();
+    let mut list = serverlist::mine(&bed.here).unwrap().unwrap();
     assert_eq!(of_network(&bed.here, &list, HOST), OfNetwork::Yes);
     list.origin = [0x77; 16];
     assert_eq!(of_network(&bed.here, &list, HOST), OfNetwork::No);

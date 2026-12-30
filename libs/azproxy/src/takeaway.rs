@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use crate::{
     relay::command::is_own,
-    store::{is_version_name, live_of, valid_site_name, Store, SIGNED_FILE},
+    store::{is_version_name, live_of, rooms, valid_site_name, Store, SIGNED_FILE},
 };
 
 #[cfg(feature = "server")]
@@ -353,7 +353,7 @@ fn places(root: &Path, runner: Option<&Path>) -> Result<BTreeMap<String, Places>
 fn version_of(folder: &Path) -> Result<Option<(u64, String)>, Failure> {
     let Some(versions) = below(folder, &["versions"])? else { return Ok(None) };
     let names: Vec<String> = entries(&versions)?.into_iter().filter(|(name, kind)| kind.is_dir() && is_version_name(name)).map(|(name, _)| name).collect();
-    let live = live_of(&Store::new(folder)).map(|(_, name)| name).filter(|name| names.contains(name));
+    let live = live_of(&Store::taken_away(folder)).map(|(_, name)| name).filter(|name| names.contains(name));
     let Some(name) = live.or_else(|| names.last().cloned()) else { return Ok(None) };
     Ok(name.split_once('-').and_then(|(number, _)| number.parse().ok()).map(|number| (number, name)))
 }
@@ -373,7 +373,7 @@ fn secrets(root: &Path, host: &str, folder: Option<&Path>) -> Result<Secrets, Fa
     // The newest folder of the site that has settings of a relay says which name is its password. A name that only an older one used can be a key
     // of the app by now.
     let removed = removed_of(root, host)?.into_iter().rev();
-    let relay = folder.map(Path::to_path_buf).into_iter().chain(removed).map(|folder| crate::relay::store::secrets_named(&Store::new(&folder).relay_dir())).find(|named| !named.names.is_empty()).unwrap_or_default();
+    let relay = folder.map(Path::to_path_buf).into_iter().chain(removed).map(|folder| crate::relay::store::secrets_named(&Store::taken_away(&folder).relay_dir())).find(|named| !named.names.is_empty()).unwrap_or_default();
     for (name, kind) in entries(&dir)? {
         if !kind.is_file() || name.starts_with('.') {
             continue;
@@ -404,7 +404,7 @@ fn removed_of(root: &Path, host: &str) -> Result<Vec<PathBuf>, Failure> {
 
 /// The files with people in a folder of a website, and the names under which they are kept.
 pub(crate) fn people(folder: &Path) -> Result<Vec<(PathBuf, &'static str)>, Failure> {
-    let store = Store::new(folder);
+    let store = Store::taken_away(folder);
     let mut found = Vec::new();
     for (path, name) in [(crate::visitor::journal::file(&store), "visitors.txt"), (crate::visitor::access::file(&store), "access.txt")] {
         if is_file(&path)? {
@@ -433,10 +433,11 @@ pub(crate) fn earlier_of(root: &Path, host: &str, place: Option<&Path>) -> Resul
 /// # Errors
 ///
 /// As [`look`].
-pub(crate) fn doors(root: &Path, host: &str) -> Result<Vec<PathBuf>, Failure> {
+pub(crate) fn doors(proxy: &Store, host: &str) -> Result<Vec<PathBuf>, Failure> {
+    let root = proxy.room_root();
     let mut found = Vec::new();
     for folder in &removed_of(root, host)? {
-        if let Some(tls) = Store::new(folder).bundle_file().parent() {
+        if let Some(tls) = Store::taken_away(folder).bundle_file().parent() {
             if let Some(tls) = tls.file_name().and_then(|name| name.to_str()).map(|name| below(folder, &[name])).transpose()?.flatten() {
                 found.push(tls);
             }
@@ -451,13 +452,14 @@ pub(crate) fn is_database_password(name: &str) -> bool {
     matches!(name, "MYSQL_PASSWORD" | "DATABASE_URL") || name.starts_with("DB_")
 }
 
-/// Lists what this server has: `root` is the folder of the proxy, `runner` the one of the app runner when there is one, `only` one website of it.
+/// Lists what this server has in the folder of a network: `runner` the one of the app runner when there is one, `only` one website of it.
 ///
 /// # Errors
 ///
 /// An IO failure (74) for whatever cannot be read, and `link` for a link where a folder has to be: a list with a gap would let somebody agree to lose
 /// what it does not name.
-pub fn look(root: &Path, runner: Option<&Path>, only: Option<&str>) -> Result<Listing, Failure> {
+pub fn look(proxy: &Store, runner: Option<&Path>, only: Option<&str>) -> Result<Listing, Failure> {
+    let root = proxy.room_root();
     let mut sites = Vec::new();
     for (host, place) in places(root, runner)? {
         if only.is_some_and(|only| only != host) {
@@ -492,15 +494,15 @@ pub fn look(root: &Path, runner: Option<&Path>, only: Option<&str>) -> Result<Li
         }
         let Secrets { keys, passwords } = secrets(root, &host, folder)?;
         let certificate = match folder {
-            Some(folder) => is_file(&Store::new(folder).bundle_file())?,
+            Some(folder) => is_file(&Store::taken_away(folder).bundle_file())?,
             None => false,
         };
         let visitors = match folder {
-            Some(folder) => is_file(&crate::visitor::journal::file(&Store::new(folder)))?,
+            Some(folder) => is_file(&crate::visitor::journal::file(&Store::taken_away(folder)))?,
             None => false,
         };
         let access = match folder {
-            Some(folder) => is_file(&crate::visitor::access::file(&Store::new(folder)))?,
+            Some(folder) => is_file(&crate::visitor::access::file(&Store::taken_away(folder)))?,
             None => false,
         };
         let earlier = earlier_of(root, &host, folder)?.into_iter().map(|(name, _)| name).collect();
@@ -524,11 +526,13 @@ pub(crate) fn command(parsed: &crate::args::Parsed, now: u64, out: &mut dyn io::
         return Err(Failure::usage("keep: --site is a host name in lower case letters, digits, - and ."));
     }
     let say = |out: &mut dyn io::Write, line: String| writeln!(out, "{line}").map_err(|error| Failure::io("the output", &error));
+    // A server that nobody has set up has nothing.
+    let proxy = if root.exists() { Some(rooms::open(&root)?) } else { None };
     match folder("to")? {
-        None => say(out, format!("KEEP={}", look(&root, runner.as_deref(), only)?.to_json()))?,
+        None => say(out, format!("KEEP={}", proxy.map_or_else(|| Ok(Listing { sites: Vec::new() }), |proxy| look(&proxy, runner.as_deref(), only))?.to_json()))?,
         #[cfg(feature = "server")]
         Some(to) if only.is_none() => {
-            let kept = save::save(&root, runner.as_deref(), &to, now)?;
+            let kept = proxy.map(|proxy| save::save(&proxy, runner.as_deref(), &to, now)).transpose()?.flatten();
             say(out, format!("KEPT={}", kept.map(|path| path.display().to_string()).unwrap_or_default()))?;
         }
         Some(_) => {

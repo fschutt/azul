@@ -170,7 +170,7 @@ fn a_server_that_is_taken_off_the_list_does_not_get_the_rest_of_a_file() {
     let bed = Bed::confirmed();
     let (b, digest) = (link_of(&bed.b), bed.digest(HOST, 1));
     assert_eq!(bed.file(&b, &digest), ["sheet", "all", "piece"]);
-    let mut list = serverlist::mine(bed.a.root()).unwrap().unwrap();
+    let mut list = serverlist::mine(&bed.a).unwrap().unwrap();
     list.serial += 1;
     list.members.retain(|member| member.name == "a");
     let _taken = bed.joined.net.kept().offer(&signed_list(&list, &bed.owner)).unwrap();

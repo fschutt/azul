@@ -45,7 +45,7 @@ pub struct Bed {
 /// A proxy that trusts `owner`, without a site.
 pub fn proxy_of(dir: &TempDir, name: &str, owner: &SigningKeys) -> Store {
     let proxy = Store::new(dir.path().join(name));
-    commands::keygen(proxy.root(), commands::Keys::Missing, &mut Vec::new()).unwrap();
+    commands::make_keys(&proxy, commands::Keys::Missing, &mut Vec::new()).unwrap();
     trust(&proxy, &public_text(&owner.verify_keys()), false).unwrap();
     proxy
 }

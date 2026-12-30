@@ -264,7 +264,7 @@ struct Made {
 /// The files a relay is made from. The names of the secrets come from the configuration, so a changed one is read with it.
 fn files_of(store: &Store, host: &str) -> Vec<PathBuf> {
     let dir = store.relay_dir();
-    let secrets = store.proxy_root().join("secrets").join(host);
+    let secrets = store.secrets_dir().join(host);
     let mut files: Vec<PathBuf> = ["config.toml", CA_FILE, "statements.json", "statements.toml", "statements.text.toml", "disabled.txt"].iter().map(|name| dir.join(name)).collect();
     if let Ok(cfg) = store::load_config(&dir) {
         files.extend(std::iter::once(cfg.secret_name).chain(cfg.token_secret_name).map(|name| secrets.join(name)));
@@ -274,7 +274,7 @@ fn files_of(store: &Store, host: &str) -> Vec<PathBuf> {
 
 /// Makes a new relay from the files. The audit log is one for all of them: it has one end.
 fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<AuditLog>, String>, shared: &Shared) -> Result<Made, String> {
-    let (dir, secrets) = (store.relay_dir(), store.proxy_root().join("secrets"));
+    let (dir, secrets) = (store.relay_dir(), store.secrets_dir());
     let said = |error: super::backend::RelayError| error.to_string();
     let backend = store::backend_of(&cfg, &secrets, host)?;
     // The list is for the visitors alone: whatever is wrong with it, the app of the site keeps its database.
@@ -297,7 +297,7 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
     let pool = Arc::new(Timed::new(build_pool_with(&backend, cfg.pool_max, visitor_rules(&cfg)).map_err(said)?, Arc::clone(&shared.traffic)));
     let offers = cfg.browser != BrowserAccess::Off && list.len() > 0;
     let (read_only, most, mode) = (cfg.who_may_write == WritePolicy::ReadOnly, cfg.pool_max, cfg.mode);
-    let answers = Arc::new(Answers::new(crate::answers::cap(crate::answers::server_memory(), Store::new(store.proxy_root()).site_names().len())));
+    let answers = Arc::new(Answers::new(crate::answers::cap(crate::answers::server_memory(), store.proxy().site_names().len())));
     if cfg.only_our_writes {
         answers.set_word(OwnersWord::OnlyOurs);
     }
@@ -328,8 +328,8 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
 }
 
 /// The password of the app of the site at the door of its database.
-fn app_password(root: &Path, host: &str) -> Result<Zeroizing<String>, String> {
-    store::made_secret(root, host, APP_SECRET)
+fn app_password(store: &Store, host: &str) -> Result<Zeroizing<String>, String> {
+    store::made_secret(store, host, APP_SECRET)
 }
 
 fn pause(tries: u32) -> Duration {
@@ -519,7 +519,7 @@ impl Service {
                 front.set_target(target);
                 front
             }
-            None => Front::open(&store.relay_socket(host), group, app_password(store.proxy_root(), host)?, target)?,
+            None => Front::open(&store.relay_socket(host), group, app_password(store, host)?, target)?,
         };
         let link = RelayLink { socket: store.relay_socket(host), user: APP_USER.to_string(), password: front.password().to_string(), database, port: None, client: Some(super::client::path()) };
         self.front = Some(front);

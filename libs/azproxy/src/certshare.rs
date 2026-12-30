@@ -46,7 +46,7 @@ pub fn most_bytes(limits: &Limits) -> u64 {
 
 /// Whether the certificate of `host` is one of the network of `list`: the owner put the site on it.
 fn of_network(proxy: &Store, host: &str, list: &ServerList) -> bool {
-    matches!(netsite::held_in(proxy.root(), list, host), Ok(Some(text)) if !text.gone)
+    matches!(netsite::held_in(proxy, list, host), Ok(Some(text)) if !text.gone)
 }
 
 /// The certificate that this server shows for a site: its digest, and when it ends. `None` for the self-signed one of this server, for one

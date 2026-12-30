@@ -139,8 +139,9 @@ fn room(listing: &Listing, root: &Path, runner: Option<&Path>, to: &Path) -> Res
 /// # Errors
 ///
 /// Every failure leaves the server as it was: the part that was made is taken away again.
-pub fn save(root: &Path, runner: Option<&Path>, to: &Path, now: u64) -> Result<Option<PathBuf>, Failure> {
-    let listing = look(root, runner, None)?;
+pub fn save(proxy: &Store, runner: Option<&Path>, to: &Path, now: u64) -> Result<Option<PathBuf>, Failure> {
+    let root = proxy.room_root();
+    let listing = look(proxy, runner, None)?;
     if listing.has_nothing() {
         return Ok(None);
     }
@@ -160,7 +161,7 @@ pub fn save(root: &Path, runner: Option<&Path>, to: &Path, now: u64) -> Result<O
     let name = std::iter::once(stamp.clone()).chain((2..1000).map(|number| format!("{stamp}-{number}"))).find(|name| !taken(name)).ok_or_else(|| Failure::new(exit::FAILED, "exists", format!("{} is full of folders of this second", to.display())))?;
     let (part, whole) = (to.join(format!("{name}.part")), to.join(&name));
     folder(&part)?;
-    let done = fill(root, runner, &listing, &part, &whole, now).and_then(|()| fs::rename(&part, &whole).map_err(|error| trouble(&whole, &error))).and_then(|()| sync(to));
+    let done = fill(proxy.base_root(), root, runner, &listing, &part, &whole, now).and_then(|()| fs::rename(&part, &whole).map_err(|error| trouble(&whole, &error))).and_then(|()| sync(to));
     if let Err(failure) = done {
         // The folder was made above and holds second names and copies: the originals are where they were.
         let left = if part.exists() { fs::remove_dir_all(&part).err() } else { None };
@@ -172,7 +173,7 @@ pub fn save(root: &Path, runner: Option<&Path>, to: &Path, now: u64) -> Result<O
     Ok(Some(whole))
 }
 
-fn fill(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, whole: &Path, now: u64) -> Result<(), Failure> {
+fn fill(base: &Path, root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, whole: &Path, now: u64) -> Result<(), Failure> {
     let mut run = Run::default();
     let places = places(root, runner)?;
     for site in &listing.sites {
@@ -225,16 +226,18 @@ fn fill(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, whol
     if !run.others.is_empty() {
         perm::write_file(&part.join("not-kept.txt"), format!("{}\n", run.others.join("\n")).as_bytes(), 0o600, false)?;
     }
-    perm::write_file(&part.join("PUT-BACK.txt"), how_to(root, runner, listing, part, whole, !run.others.is_empty(), now).as_bytes(), 0o600, false)?;
+    perm::write_file(&part.join("PUT-BACK.txt"), how_to(base, runner, listing, part, whole, !run.others.is_empty(), now).as_bytes(), 0o600, false)?;
     sync(part)
 }
 
 /// The commands that put it back, for a person who reads the folder a year later.
 #[allow(clippy::too_many_arguments)]
-fn how_to(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, whole: &Path, others: bool, now: u64) -> String {
+fn how_to(base: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, whole: &Path, others: bool, now: u64) -> String {
     let user_of = |folder: &Path| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     // A service of the system has a folder and a user of the same name; one of a user has its files in his home.
-    let of_the_system = root.starts_with("/var/lib");
+    let of_the_system = base.starts_with("/var/lib");
+    // The folder of the network that the server is in when the files come back.
+    let root = &base.join(crate::store::rooms::NOW);
     let owner = |folder: &Path| if of_the_system { format!(" -o {0} -g {0}", user_of(folder)) } else { String::new() };
     let mut text = format!(
         "This is what azproxy kept when it was taken away from this server on {} UTC.\n\nTo put a website back, install azproxy on a server first (azproxy install USER@HOST, with --runner for a website with an app). Copy this\nfolder there, go into it and run the commands of the website{}, in this order.\n",
@@ -245,7 +248,7 @@ fn how_to(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, wh
         let host = &site.host;
         text.push_str(&format!("\n== {host}\n{}\n", site.kept_text()));
         if !site.keys.is_empty() {
-            let (root, own) = (root.display(), owner(root));
+            let (root, own) = (root.display(), owner(base));
             text.push_str(&format!("  # the keys of the app; in a network on every server\n  install -d -m 0700{own} {root}/secrets {root}/secrets/{host}\n  install -m 0600{own} {host}/keys/* {root}/secrets/{host}/\n"));
         }
         if let Some(runner) = runner.filter(|_| !site.data.is_empty()) {
@@ -253,13 +256,13 @@ fn how_to(root: &Path, runner: Option<&Path>, listing: &Listing, part: &Path, wh
             text.push_str(&format!("  # the files of the app\n  install -d -m 0750{own} {at}/mounts {at}/mounts/{host}\n  cp -R {host}/data/. {at}/mounts/{host}/\n  chown -R {user}:{user} {at}/mounts/{host}\n  find {at}/mounts/{host} -type d -exec chmod 0750 {{}} +\n  find {at}/mounts/{host} -type f -exec chmod 0640 {{}} +\n"));
         }
         if site.access {
-            text.push_str(&format!("  # how visitors sign in, before the deploy: without it the website would be open, and its visitors would be strangers to the app\n  install -d -m 0700{own} {root}/sites {root}/sites/{host} {root}/sites/{host}/visitor\n  install -m 0600{own} {host}/access.txt {root}/sites/{host}/visitor/access.txt\n", own = owner(root), root = root.display()));
+            text.push_str(&format!("  # how visitors sign in, before the deploy: without it the website would be open, and its visitors would be strangers to the app\n  install -d -m 0700{own} {root}/sites {root}/sites/{host} {root}/sites/{host}/visitor\n  install -m 0600{own} {host}/access.txt {root}/sites/{host}/visitor/access.txt\n", own = owner(base), root = root.display()));
         }
         if site.version.is_some() {
             text.push_str(&how_to_deploy(site, whole, part.join(host).join("site.sdt").is_file(), of_the_system));
         }
         if site.visitors {
-            text.push_str(&format!("  # the visitors with their passkeys, after the deploy\n  install -d -m 0700{own} {root}/sites/{host}/visitor\n  install -m 0600{own} {host}/visitors.txt {root}/sites/{host}/visitor/visitors.txt\n", own = owner(root), root = root.display()));
+            text.push_str(&format!("  # the visitors with their passkeys, after the deploy\n  install -d -m 0700{own} {root}/sites/{host}/visitor\n  install -m 0600{own} {host}/visitors.txt {root}/sites/{host}/visitor/visitors.txt\n", own = owner(base), root = root.display()));
         }
         if !site.earlier.is_empty() {
             text.push_str(&format!("  # {host}/earlier holds the visitors and the sign-in of the times before the website was taken away and came again. Nothing uses them\n"));

@@ -16,7 +16,7 @@ fn read(path: PathBuf) -> String {
 fn everything_of_the_list_is_in_the_folder_and_no_password_is() {
     let (dir, root, runner) = server();
     std::os::unix::fs::symlink("/etc/passwd", runner.join(format!("mounts/{HOST}/uploads/link"))).unwrap();
-    let kept = save(&root, Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap();
+    let kept = save(&Store::new(&root), Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap();
     let shop = kept.join(HOST);
     assert_eq!(read(shop.join("site.sdt")), "signed");
     assert_eq!(read(shop.join("data/uploads/2026/a.jpg")), "picture");
@@ -35,7 +35,7 @@ fn everything_of_the_list_is_in_the_folder_and_no_password_is() {
     assert_eq!(fs::metadata(dir.path().join("kept")).unwrap().permissions().mode() & 0o077, 0);
     // The originals are where they were, and a second save is a second folder.
     assert_eq!(read(runner.join(format!("mounts/{HOST}/uploads/2026/a.jpg"))), "picture");
-    assert_ne!(save(&root, Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap(), kept);
+    assert_ne!(save(&Store::new(&root), Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap(), kept);
 }
 
 /// `site remove`, a new deploy, and then everything goes.
@@ -44,17 +44,17 @@ fn the_people_of_a_website_that_came_again_are_kept_too() {
     let (dir, root, runner) = server();
     let before = Store::new(root.join(format!("sites/.removed/{HOST}-1700000000")));
     crate::takeaway::tests::write(&crate::visitor::journal::file(&before), "", "first visitors");
-    let listing = look(&root, Some(&runner), None).unwrap();
+    let listing = look(&Store::new(&root), Some(&runner), None).unwrap();
     let shop = listing.sites.iter().find(|site| site.host == HOST).unwrap();
     assert!(shop.earlier == [format!("{HOST}-1700000000")] && shop.kept_text().contains("earlier times"), "{shop:?}");
-    let kept = save(&root, Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap();
+    let kept = save(&Store::new(&root), Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap();
     assert_eq!(read(kept.join(format!("{HOST}/earlier/{HOST}-1700000000/visitors.txt"))), "first visitors");
 }
 
 #[test]
 fn the_kept_files_outlive_the_folders_they_came_from() {
     let (dir, root, runner) = server();
-    let kept = save(&root, Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap();
+    let kept = save(&Store::new(&root), Some(&runner), &dir.path().join("kept"), NOW).unwrap().unwrap();
     fs::remove_dir_all(&root).unwrap();
     fs::remove_dir_all(&runner).unwrap();
     assert_eq!(read(kept.join(HOST).join("data/data.sqlite")), "database");
@@ -66,7 +66,7 @@ fn a_folder_that_others_can_read_gets_nothing() {
     let to = dir.path().join("kept");
     fs::create_dir(&to).unwrap();
     fs::set_permissions(&to, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(save(&root, Some(&runner), &to, NOW).unwrap_err().code, "dir-too-open");
+    assert_eq!(save(&Store::new(&root), Some(&runner), &to, NOW).unwrap_err().code, "dir-too-open");
     assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
 }
 
@@ -74,6 +74,6 @@ fn a_folder_that_others_can_read_gets_nothing() {
 fn a_server_without_a_website_gets_no_folder() {
     let (dir, _, _) = server();
     let to = dir.path().join("kept");
-    assert_eq!(save(&dir.path().join("none"), None, &to, NOW).unwrap(), None);
+    assert_eq!(save(&Store::new(&dir.path().join("none")), None, &to, NOW).unwrap(), None);
     assert!(!to.exists());
 }

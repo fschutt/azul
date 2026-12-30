@@ -52,7 +52,7 @@ pub struct Approval {
 }
 
 fn dir(proxy: &Store) -> PathBuf {
-    crate::control::dir(proxy).join("approvals")
+    proxy.room_root().join("approvals")
 }
 
 fn file(proxy: &Store, host: &str) -> PathBuf {

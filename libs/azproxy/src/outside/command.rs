@@ -86,12 +86,12 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
 
 /// The command on the server itself.
 fn here(parsed: &Parsed, env: &Env, host: &str, verb: Verb, password: Option<Zeroizing<Vec<u8>>>, out: &mut dyn Write) -> Result<i32, Failure> {
-    let proxy = Store::new(&root_of(parsed, "mail")?);
+    let proxy = Store::open(&root_of(parsed, "mail")?)?;
     let site = proxy.site(host)?;
     if !site.root().is_dir() {
         return Err(Failure::new(exit::REFUSED, "no-site", format!("this proxy has no site {host}")));
     }
-    let root = proxy.proxy_root();
+    let root = proxy.base_root();
     let note = |name: &str, more: &str| changes::note_or_say(root, env.now, &Change { who: &changes::login(env), what: changes::what::MAIL, site: host, name, more });
     // Two commands at once, each with one new value: the second one reads what the first one wrote.
     let turn = || lock::turn(site.root(), Thing::MailServer, lock::OWN_NAME, lock::WAIT);
@@ -99,22 +99,22 @@ fn here(parsed: &Parsed, env: &Env, host: &str, verb: Verb, password: Option<Zer
         Verb::Set => {
             let _turn = turn()?;
             let password = password.map(|bytes| String::from_utf8(bytes.to_vec()).map(Zeroizing::new)).transpose().map_err(|_| Failure::usage("mail set: the password has to be text"))?;
-            let settings = changed(parsed, password.as_ref().map(|text| text.as_str()), &settings::stand(root, host))?;
-            settings::keep(root, host, &settings)?;
+            let settings = changed(parsed, password.as_ref().map(|text| text.as_str()), &settings::stand(&proxy, host))?;
+            settings::keep(&proxy, host, &settings)?;
             note(&settings.server.host, of_previews(settings.previews));
             json!({ "ok": true, "message": format!("{host} sends its mails through {} as {}; {}", settings.server.host, settings.server.from, of_previews(settings.previews)) })
         }
         Verb::Off => {
             let _turn = turn()?;
-            settings::forget(root, host)?;
+            settings::forget(&proxy, host)?;
             note("off", "");
             json!({ "ok": true, "message": format!("{host} has no mail server") })
         }
         Verb::Test => {
             let to = parsed.value("to").ok_or_else(|| Failure::usage("mail test: say who gets it: --to ADDRESS"))?;
-            tested(&test(&settings::stand(root, host), host, to, env.now)?)
+            tested(&test(&settings::stand(&proxy, host), host, to, env.now)?)
         }
-        Verb::Status => status(&site, &settings::stand(root, host), host, limit_of(parsed)?, env.now)?,
+        Verb::Status => status(&site, &settings::stand(&proxy, host), host, limit_of(parsed)?, env.now)?,
     };
     say(out, &if parsed.has("json") { crate::json::pretty(&answer) } else { answer_text(&answer) })?;
     Ok(rows::of_value(answer).end().code())

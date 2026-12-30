@@ -748,7 +748,7 @@ pub fn held_text(site: &Store) -> Result<Option<Zeroizing<String>>, Failure> {
 
 /// The owner key that the proxy of `store` (the proxy or one of its sites) trusts.
 fn owner_of(store: &Store) -> Result<VerifyKeys, Failure> {
-    control::read_trusted(&Store::new(store.proxy_root()))?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner"))
+    control::read_trusted(&store.proxy())?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner"))
 }
 
 /// Notes in `state/access.txt` how the sign-in of the site stands, for `azproxy status` and the site list. It is also the mark that the site has
@@ -782,7 +782,7 @@ pub fn held(site: &Store, now: u64) -> Result<Option<Access>, Failure> {
     let Some(text) = held_text(site)? else { return Ok(None) };
     let mut opened = open(&owner_of(site)?, &text, now);
     if opened.as_ref().is_err_and(|refusal| refusal.code == "access-signature") {
-        opened = control::former_owners(&Store::new(site.proxy_root())).iter().find_map(|key| open(key, &text, now).ok()).map_or(opened, Ok);
+        opened = control::former_owners(&site.proxy()).iter().find_map(|key| open(key, &text, now).ok()).map_or(opened, Ok);
     }
     let access = opened.map_err(|refusal| Failure::new(exit::CONFIG, refusal.code, refusal.text))?;
     if site.site_name().is_some_and(|name| name != access.site) {
@@ -862,7 +862,7 @@ pub fn accept(proxy: &Store, text: &str, from: From<'_>, now: u64) -> Result<Tak
     mark(&site, Word::Starting, access.serial, access.settings.mode.word(), now)?;
     perm::write_file(&path, text.as_bytes(), 0o600, true)?;
     let change = crate::changes::Change { who: &crate::changes::owner(&owner), what: crate::changes::what::ACCESS, site: &access.site, name: access.settings.mode.word(), more: &format!("number {}", access.serial) };
-    crate::changes::note_or_say(proxy.proxy_root(), now, &change);
+    crate::changes::note_or_say(proxy.base_root(), now, &change);
     Ok(Taken { site: access.site, serial: access.serial, new: true })
 }
 

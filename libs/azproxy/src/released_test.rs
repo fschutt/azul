@@ -128,7 +128,7 @@ fn a_server_keeps_the_release_that_was_signed_last_and_none_of_another_network()
     assert!(matches!(bench.take(&sample()).unwrap(), Taken::Same(_)), "the same one again is no error");
     assert_eq!(code(&Release { issued: NOW - 1, ..sample() }), "release-older");
     assert_eq!(code(&Release { percent: 50, ..sample() }), "release-conflict");
-    assert_eq!(held(bench.store.root(), HOST), Some(sample()), "what is held stays");
+    assert_eq!(held(&bench.store, HOST), Some(sample()), "what is held stays");
     assert!(matches!(bench.take(&Release { percent: 50, issued: NOW + 1, ..sample() }).unwrap(), Taken::New(_)));
     assert_eq!(code(&Release { network: "other".to_string(), origin: crate::fixtures::ORIGIN, issued: NOW + 2, ..sample() }), "release-network");
     let old = bench.signed(&Release { issued: NOW + 3, ..sample() });
@@ -248,7 +248,7 @@ fn a_site_that_is_taken_away_takes_its_release_with_it() {
     assert_eq!(list_text(&bench.store, &crate::fixtures::no_servers("main")), format!("{HOST} {NOW} -\n"));
     assert_eq!(list_text(&bench.store, &crate::fixtures::no_servers("other")), "", "a member of another network learns nothing");
     forget(&bench.store, HOST, NOW + 60).unwrap();
-    assert!(held(bench.store.root(), HOST).is_none() && list_text(&bench.store, &crate::fixtures::no_servers("main")).is_empty());
+    assert!(held(&bench.store, HOST).is_none() && list_text(&bench.store, &crate::fixtures::no_servers("main")).is_empty());
     // Another server that was off hands out the release from before: it is not taken again, and the next one of the owner is.
     assert_eq!(bench.take(&sample()).unwrap_err().code, "release-older");
     assert_eq!(bench.take(&Release { issued: NOW + 60, ..sample() }).unwrap_err().code, "release-older");
@@ -389,7 +389,7 @@ fn the_release_of_the_last_command_is_the_one_that_the_servers_hold() {
     let before = ssh.given.lock().unwrap().len();
     let (last, told) = give(two, None, 100, NOW + 70);
     assert_eq!((last.issued, told.len(), ssh.given.lock().unwrap().len()), (NOW + 3_601, 1, before + 2), "refused once, then signed again");
-    assert_eq!(held(bench.store.root(), HOST), Some(last));
+    assert_eq!(held(&bench.store, HOST), Some(last));
     assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
 }
 

@@ -23,6 +23,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -62,6 +63,8 @@ pub struct Store {
     room: PathBuf,
     /// The folder of this store: the one of a site, or the one of the network.
     root: PathBuf,
+    /// The command that opened it is under way, so no move takes the server to another network. It ends with the last copy of this store.
+    under_way: Option<Arc<rooms::UnderWay>>,
 }
 
 /// How old a half-decoded folder must be before a pruning removes it: a decode that is still running in another
@@ -133,10 +136,28 @@ pub(crate) fn keeps(site: &Store, version: u64) -> bool {
 }
 
 impl Store {
+    /// A store in one folder, with the keys of the server beside its sites. Only a test has one: a server opens the folder of its network ([`Store::open`]).
+    #[cfg(test)]
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Store {
-        let root = root.into();
-        Store { base: root.clone(), room: root.clone(), root }
+        Store::taken_away(root.into())
+    }
+
+    /// The parts of a site in a folder that lies aside, such as `sites/.removed/HOST.TIME`: where its certificate is, and the list of its people. It belongs to
+    /// no server, so it has no key and no network.
+    pub(crate) fn taken_away(folder: impl Into<PathBuf>) -> Store {
+        let folder = folder.into();
+        Store { base: folder.clone(), room: folder.clone(), root: folder, under_way: None }
+    }
+
+    /// Opens the folder of the network that the server with the state folder `root` is in, for a command. The server stays in that network until the last copy of
+    /// the store is dropped, so a program that runs for long takes [`rooms::open`].
+    ///
+    /// # Errors
+    ///
+    /// As [`rooms::Base::now`], and an IO failure (74).
+    pub fn open(root: &Path) -> Result<Store, Failure> {
+        rooms::open_to_change(root)
     }
 
     /// The folder that holds the sites.
@@ -154,7 +175,7 @@ impl Store {
         if !valid_site_name(host) {
             return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
         }
-        Ok(Store { root: self.sites_dir().join(host), base: self.base.clone(), room: self.room.clone() })
+        Ok(Store { root: self.sites_dir().join(host), ..self.clone() })
     }
 
     /// Makes the folders of one site, and the folder of the sites.
@@ -189,16 +210,28 @@ impl Store {
     }
 
     /// The folder of the network that the server is in: the same for the store of the proxy and for the store of each of its sites, whose own folder is
-    /// [`Store::root`].
+    /// [`Store::root`]. What is known of a network lies in it, and what belongs to the server itself lies in [`Store::base_root`].
     #[must_use]
-    pub fn proxy_root(&self) -> &Path {
+    pub fn room_root(&self) -> &Path {
         &self.room
+    }
+
+    /// The folder of the secrets: a folder for each site, and beside them what the server remembers of a secret (`.made`, `.elsewhere`, `.given`).
+    #[must_use]
+    pub fn secrets_dir(&self) -> PathBuf {
+        self.room.join("secrets")
     }
 
     /// The folder of the server itself, which stays when it goes to another network: its keys, the key of the owner, the socket of its runner.
     #[must_use]
     pub fn base_root(&self) -> &Path {
         &self.base
+    }
+
+    /// The name of the folder of the network; `None` for the one folder of a test.
+    #[must_use]
+    pub fn room_name(&self) -> Option<rooms::RoomName> {
+        if self.room == self.base { None } else { rooms::RoomName::parse(self.room.file_name()?.to_str()?) }
     }
 
     /// The store of the proxy that this one belongs to.

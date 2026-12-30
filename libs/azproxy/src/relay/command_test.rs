@@ -84,8 +84,8 @@ fn a_secret_is_written_for_the_proxy_and_unbind_takes_it_away_with_the_configura
     let cfg = store::load_config(&site.relay_dir()).unwrap();
     let backend = store::backend_of(&cfg, &dir.path().join("r/secrets"), SITE).unwrap();
     assert!(!format!("{backend:?}").contains("s3cret"));
-    write_secret(&dir.path().join("r"), SITE, APP_SECRET, b"app").unwrap();
-    write_secret(&dir.path().join("r"), SITE, "WP_SECRET", b"stays").unwrap();
+    write_secret(&Store::new(&dir.path().join("r")), SITE, APP_SECRET, b"app").unwrap();
+    write_secret(&Store::new(&dir.path().join("r")), SITE, "WP_SECRET", b"stays").unwrap();
     assert_eq!(go(&dir, None, "relay unbind --site wp.example.org --root ROOT").0, 0);
     assert!(!file.exists() && !file.with_file_name(APP_SECRET).exists() && !site.relay_dir().join("config.toml").exists());
     assert!(file.with_file_name("WP_SECRET").exists(), "the other secrets of the site stay");
@@ -175,7 +175,7 @@ fn unbind_finds_the_password_of_a_damaged_configuration_and_names_what_stays() {
     let root = dir.path().join("r");
     let unbind = |config: &str| {
         for name in ["SHOP_DB", "WP_SECRET"] {
-            write_secret(&root, SITE, name, b"x").unwrap();
+            write_secret(&Store::new(&root), SITE, name, b"x").unwrap();
         }
         std::fs::create_dir_all(site.relay_dir()).unwrap();
         std::fs::write(site.relay_dir().join("config.toml"), config).unwrap();

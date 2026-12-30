@@ -18,7 +18,7 @@ use crate::{
     cli::{say, Env},
     control,
     serverlist::{self, ServerList},
-    store::Store,
+    store::{rooms, Store},
 };
 
 /// The word of the watch itself, of a question from the owner's computer, and of an orderly end.
@@ -51,17 +51,17 @@ fn words_of(parsed: &Parsed) -> Vec<String> {
 /// alone tells.
 pub(crate) fn desk_of(store: &Store, network: Option<&ServerList>, own: &Id) -> Result<Desk, String> {
     let owner = control::read_trusted(store).map_err(|failure| failure.message)?.ok_or("this server has no owner yet: azproxy trust")?;
-    let (root, own_id) = (store.root().to_path_buf(), own.to_string());
+    let (of_list, own_id) = (store.clone(), own.to_string());
     let id = network.map(ServerList::id);
     let mine = network.map(|list| (list.network.clone(), list.origin));
     let members = move || match &mine {
         None => Ok([(own_id.clone(), "this server".to_string())].into()),
         Some((name, origin)) => {
-            let list = serverlist::held(&root, name).map_err(|failure| failure.message)?.filter(|list| list.is_of(name, origin)).ok_or_else(|| format!("this server is not in this network {name} any more"))?;
+            let list = serverlist::held(&of_list, name).map_err(|failure| failure.message)?.filter(|list| list.is_of(name, origin)).ok_or_else(|| format!("this server is not in this network {name} any more"))?;
             Ok(list.members.into_iter().map(|member| (member.link.to_string(), member.name)).collect())
         }
     };
-    let folder = store.root().join("watch").join(id.as_deref().unwrap_or("alone"));
+    let folder = store.room_root().join("watch");
     Ok(Desk::new(&folder, id.as_deref().unwrap_or(""), own, owner, Arc::new(members)))
 }
 
@@ -103,8 +103,9 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         return from_afar::run(parsed, env, &servers, out);
     }
     let _ = env;
-    let store = Store::new(crate::relay::command::root_of(parsed, "alert")?);
-    let network = serverlist::mine(store.root())?;
+    // The watch runs for months, so it does not keep the owner from moving the server.
+    let store = rooms::open(&crate::relay::command::root_of(parsed, "alert")?)?;
+    let network = serverlist::mine(&store)?;
     let own = Id::of(&store.link_key()?.verify_keys());
     let desk = desk_of(&store, network.as_ref(), &own).map_err(failed)?;
     match parsed.positionals.first().map(String::as_str) {
@@ -173,7 +174,7 @@ mod here {
         acme,
         acme_dns::{Config, Provider},
         server_program::{self, ServerSource},
-        serverlist::{Origin, ServerList},
+        serverlist::ServerList,
         unit::{in_home, Instance},
     };
 
@@ -352,16 +353,17 @@ mod here {
 
     /// Ends the watch when the server gets into another network, or out of its own: the folder and the links of a watch are the ones of one network. systemd
     /// starts it again a second later, as after an update.
-    fn end_with_network(root: PathBuf, network: Option<(String, Origin)>) -> std::io::Result<()> {
+    fn end_with_network(store: Store) -> std::io::Result<()> {
         let looks = move || {
             crate::fault::again("the look at the network of the watch", &|| false, &mut || loop {
                 thread::sleep(LOOK_NETWORK);
                 // One that cannot be read says nothing about where the server is.
-                let Ok(list) = serverlist::mine(&root) else { continue };
-                let now = list.map(|list| (list.network, list.origin));
-                if now != network {
-                    println!("this server is in {} now: the watch starts again", now.as_ref().map_or_else(|| "no network".to_string(), |(name, _)| format!("the network {name}")));
-                    std::process::exit(exit::OK);
+                match rooms::counts(&store) {
+                    Ok(false) => {
+                        println!("this server went into another network or out of its own: the watch starts again");
+                        std::process::exit(exit::OK);
+                    }
+                    Ok(true) | Err(_) => {}
                 }
             });
         };
@@ -410,7 +412,7 @@ mod here {
         let program = std::env::current_exe().map_err(own_error)?;
         let runner = program.with_file_name("azrun");
         let account = crate::relay::command::own_user().ok_or_else(|| failed("/proc cannot be read".to_string()))?;
-        end_with_network(store.root().to_path_buf(), network.map(|list| (list.network.clone(), list.origin))).map_err(own_error)?;
+        end_with_network(store.clone()).map_err(own_error)?;
         let line: Arc<dyn Line> = match network {
             None => Arc::new(Alone),
             Some(network) => {
@@ -420,7 +422,7 @@ mod here {
             }
         };
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
-        let units = units_of(store.root(), home.as_deref(), &program, runner.is_file().then_some(runner.as_path()));
+        let units = units_of(store.base_root(), home.as_deref(), &program, runner.is_file().then_some(runner.as_path()));
         let setup = Setup {
             left: azlin_watch::left::places(home.as_deref(), account),
             root: PathBuf::from("/"),
@@ -434,9 +436,9 @@ mod here {
             account,
             desk,
             keys: Arc::new(store.link_key()?),
-            host: Box::new(Azproxy { store: store.clone(), units, refused: ask_runner(store.proxy_root().to_path_buf()).map_err(own_error)? }),
+            host: Box::new(Azproxy { store: store.clone(), units, refused: ask_runner(store.base_root().to_path_buf()).map_err(own_error)? }),
             packages: packages::here(),
-            fetch: Some(Box::new(Releases { cache: store.root().join("programs") })),
+            fetch: Some(Box::new(Releases { cache: store.base_root().join("programs") })),
         };
         watch::run(setup, line, Arc::new(|text: &str| println!("{text}"))).map_err(failed)
     }
