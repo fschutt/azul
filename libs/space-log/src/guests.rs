@@ -8,16 +8,20 @@
 //! false, only the places up to the entry that both histories have still count. Example: entry 88 names place 25, entry 91 names place 26,
 //! and the storage is set back to entry 90. The 26 is forgotten, because every device that was not ahead of the copy takes a 25 next. The
 //! 25 stays.
+//!
+//! The account of the guest can be set back itself. Then some places are gone from its log and the numbers are given out again, so a place is
+//! compared only when it is in the log of today ([`crate::Members::fits`]).
 
 use std::collections::BTreeMap;
 
-use azlin_chain::is_earlier;
 use azlin_regbase::Place;
 use azlin_seams::AccountId;
 
 use crate::body::{Author, Body, Home};
 use crate::check::Refusal;
 use crate::names::EntryNumber;
+use crate::places::{is_there, Fits, WhichList};
+use crate::space::Space;
 
 /// The most accounts of guests whose places a device keeps. It takes entries of further ones and does not notice when their place falls.
 pub const MOST_GUESTS: usize = 1_024;
@@ -35,8 +39,7 @@ pub(crate) struct GuestPlace {
     pub(crate) named_by: EntryNumber,
 }
 
-/// The places of the guests, for each account the older one first. Each is a later one than the one before it, by the number of the restore
-/// first and then by its own number.
+/// The places of the guests, for each account the older one first. Each is a later one than the one before it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GuestPlaces(BTreeMap<AccountId, Vec<GuestPlace>>);
 
@@ -52,23 +55,32 @@ impl Author {
 
 impl GuestPlaces {
     /// Notes what an entry names, when a guest made it. The entries come in the order of the log.
-    pub(crate) fn note_entry(&mut self, body: &Body) {
-        if let Some((account, log)) = body.author.guest_place() {
-            let named_by = body.number;
-            self.note(account, GuestPlace { log, named_by });
+    pub(crate) fn note_entry(&mut self, body: &Body, space: &Space<'_>) {
+        let Some((account, log)) = body.author.guest_place() else {
+            return;
+        };
+        if !is_there(space, WhichList::Guest(account), &log) {
+            return;
         }
+        if let Some(places) = self.0.get_mut(&account) {
+            places.retain(|it| match space.members.fits(WhichList::Guest(account), &it.log) {
+                Fits::Same | Fits::NotReadYet | Fits::NotKnown => true,
+                Fits::OtherHash | Fits::LostWithRestore => false,
+            });
+        }
+        let named_by = body.number;
+        self.note(account, GuestPlace { log, named_by });
     }
 
+    /// Notes a place that comes after all those that are here, or is no later one than the last of them.
     pub(crate) fn note(&mut self, account: AccountId, place: GuestPlace) {
         if self.0.len() >= MOST_GUESTS && !self.0.contains_key(&account) {
             return;
         }
         let places = self.0.entry(account).or_default();
-        // With one number and another hash one of the two guests has invented his place. The first one stays, and no later one is refused
-        // for it.
         if places
             .last()
-            .is_some_and(|last| !is_earlier(&last.log, &place.log))
+            .is_some_and(|last| place.log.seq <= last.log.seq)
         {
             return;
         }
@@ -87,13 +99,20 @@ impl GuestPlaces {
     }
 
     /// Whether the place of an entry is no earlier one than those that the entries before it have named.
-    pub(crate) fn check(&self, body: &Body) -> Result<(), Refusal> {
+    pub(crate) fn check(&self, body: &Body, space: &Space<'_>) -> Result<(), Refusal> {
         let Some((account, log)) = body.author.guest_place() else {
             return Ok(());
         };
+        let is_there = |log: &Place| is_there(space, WhichList::Guest(account), log);
+        if !is_there(&log) {
+            return Ok(());
+        }
         let places = self.0.get(&account).into_iter().flatten();
-        match places.rev().find(|it| it.named_by < body.number) {
-            Some(last) if is_earlier(&log, &last.log) => Err(Refusal::GuestFell {
+        let mut before = places
+            .rev()
+            .filter(|it| it.named_by < body.number && is_there(&it.log));
+        match before.next() {
+            Some(last) if log.seq < last.log.seq => Err(Refusal::GuestFell {
                 number: body.number,
                 named: log,
                 before: last.log,

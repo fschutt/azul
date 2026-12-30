@@ -4,15 +4,18 @@
 //! storage would have nothing in common. So it reads back to the newest checkpoint once, and notes the entries on the way and those that the
 //! checkpoint lists.
 
+use std::collections::BTreeMap;
+
 use azlin_known::Read;
 
 use crate::body::Kind;
-use crate::check::{check_named, Checked};
+use crate::check::Checked;
 use crate::guests::GuestPlaces;
 use crate::history::History;
-use crate::names::EntryRef;
+use crate::links::{named_by, read_named, Link, OnTheWay};
+use crate::names::{EntryRef, LogPoint};
 use crate::space::Space;
-use crate::walk::{named_by, Facts, Link, Remembered, Step, MOST_OPENED};
+use crate::walk::{Remembered, Step, MOST_OPENED};
 
 /// The way back from the entry that a device has just taken to the newest checkpoint. It asks for entries as [`crate::Walk`] does.
 ///
@@ -24,7 +27,9 @@ pub struct LookBack<'a> {
     note: Remembered,
     /// Every entry that was read, the newest first.
     way: Vec<Checked>,
-    next: Option<(EntryRef, Link)>,
+    /// What is still to be read, and what the later ones say about it. The highest number comes first. It is one entry, or some more where
+    /// the files were set back.
+    open: BTreeMap<LogPoint, (EntryRef, Vec<Link>)>,
 }
 
 impl<'a> LookBack<'a> {
@@ -38,30 +43,29 @@ impl<'a> LookBack<'a> {
             space,
             note,
             way: Vec::new(),
-            next: None,
+            open: BTreeMap::new(),
         };
-        look.enter(newest.clone());
+        look.enter(newest.clone(), &[]);
         look
     }
 
     /// What it needs next. Until [`LookBack::give`] is called the answer stays the same.
     pub fn step(&self) -> Step<()> {
-        match self.next {
-            Some((entry, _)) => Step::Open(entry),
+        match self.open.last_key_value() {
+            Some((_, (entry, _))) => Step::Open(*entry),
             None => Step::Done(()),
         }
     }
 
     /// The entry that [`LookBack::step`] asked for, fetched and opened. Without a question before it nothing happens.
     pub fn give(&mut self, opened: Read<&[u8]>) {
-        let Some((entry, link)) = self.next.take() else {
+        let Some((_, (entry, links))) = self.open.pop_last() else {
             return;
         };
-        let Ok(entry) = check_named(opened, &self.space, &entry) else {
-            return;
-        };
-        if link.fits(&Facts::of(entry.body())).is_ok() {
-            self.enter(entry);
+        match read_named(opened, &self.space, &entry, &links) {
+            Ok(OnTheWay::Taken(entry)) => self.enter(entry, &links),
+            Ok(OnTheWay::LeftOut(_)) => {}
+            Err(_) => self.open.clear(),
         }
     }
 
@@ -69,24 +73,23 @@ impl<'a> LookBack<'a> {
     #[must_use]
     pub fn remember(&self) -> Remembered {
         let mut note = self.note.clone();
-        note.go_on(self.way.iter().rev());
+        note.go_on(self.way.iter().rev(), &self.space);
         note
     }
 
-    fn enter(&mut self, entry: Checked) {
-        self.next = match entry.body().kind {
-            Kind::Checkpoint { .. } => None,
-            Kind::Change { .. }
-            | Kind::Compaction { .. }
-            | Kind::SetBack { .. }
-            | Kind::Yes { .. } => {
-                // Where two entries can stand side by side nobody sets anything back.
-                match named_by(entry.body(), &self.space).as_slice() {
-                    [before] if self.way.len() < MOST_OPENED => Some(*before),
-                    _ => None,
-                }
+    fn enter(&mut self, entry: Checked, links: &[Link]) {
+        let is_the_end = matches!(entry.body().kind, Kind::Checkpoint { .. });
+        // Where two entries can stand side by side nobody sets anything back.
+        let is_merged = entry.body().before.entries().count() > 1;
+        if is_the_end || is_merged || self.way.len() >= MOST_OPENED {
+            self.open.clear();
+        } else {
+            for (earlier, link) in named_by(&entry, &self.space, links) {
+                let open = self.open.entry(earlier.point);
+                let (_, links) = open.or_insert_with(|| (earlier, Vec::new()));
+                links.push(link);
             }
-        };
+        }
         self.way.push(entry);
     }
 }

@@ -17,6 +17,7 @@
 //! | the gap after a restore is longer than [`MOST_LEFT_OUT`], for an entry or for the head | [`Refusal::TooManyLeftOut`] |
 //! | it is the first one after a restore, and does not stand on the entry that the signed restore names | [`Refusal::NotOnTheRestored`] |
 //! | the signed member list names a newer entry, or another one with this number | [`Refusal::Behind`], [`Refusal::OtherHistory`] |
+//! | it names a place in one of the lists that was never there, or one that a restore has taken away | [`Refusal::NoSuchPlace`], [`Refusal::LostPlace`] |
 //! | its author may not write, or could not any more when the space got its new key | [`Refusal::NoRight`], [`Refusal::NoRightAtTheNewKey`] |
 //! | it is sealed with an older key than the one that the space had at the place that it names, or with a newer one | [`Refusal::OldKey`], [`Refusal::KeyNotThereYet`] |
 //! | one of its two signatures is missing or wrong | [`Refusal::Signatures`], [`Refusal::BadSignature`] |
@@ -26,7 +27,7 @@
 use core::cmp::Ordering;
 
 use azlin_known::{Read, Why};
-use azlin_regbase::{document_verifier, Place as PlaceInAList, SetError, SignerPublic};
+use azlin_regbase::{document_verifier, LeaderTime, Place as PlaceInAList, SetError, SignerPublic};
 use azlin_seams::{
     DeviceId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, UnixTime, VerifyError,
 };
@@ -35,6 +36,7 @@ use crate::body::{Author, Before, Body, FilesRoot, Flaw, Kind, Position};
 use crate::codec::{self, RawEntry};
 use crate::entry::{hash_of, signed_input};
 use crate::names::{EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
+use crate::places::{self, Stand, WhichList};
 use crate::space::{KeyChange, Place, Space, Writer};
 
 /// The most numbers that a head or an entry leaves out after a restore. The storage goes on above the highest number that it ever gave out,
@@ -166,6 +168,86 @@ pub enum NotTaken {
     NotKnown(#[from] Unknown),
 }
 
+impl NotTaken {
+    /// Whether every device of the space comes to the same answer, today and tomorrow. Then a program may set the files back over the
+    /// entry without asking anybody ([`crate::last_good`]).
+    ///
+    /// Where the answer is no, a person decides. Example: the storage says that it does not have the entry. A server that works with
+    /// somebody can say so about good work of Anna's, and a program that set the files back at once would help it.
+    #[must_use]
+    pub const fn is_final(&self) -> bool {
+        match self {
+            NotTaken::Refused(why) => match why {
+                // The notice of the restore, or the newest list, can come late.
+                Refusal::NotAnnounced { .. }
+                | Refusal::BeforeTheRestore { .. }
+                | Refusal::NotTheRestored { .. }
+                | Refusal::Behind { .. }
+                | Refusal::OtherHistory { .. }
+                // The record that names the entry can be one that this device has not read.
+                | Refusal::LostPlace { .. }
+                // The bytes are not the ones that are meant, and the storage may have those too.
+                | Refusal::Contradiction(Contradiction::Hash { .. }) => false,
+                Refusal::Contradiction(
+                    Contradiction::Number { .. } | Contradiction::RestoreEpoch { .. },
+                )
+                | Refusal::OtherSpace { .. }
+                | Refusal::NotOnTheRestored { .. }
+                | Refusal::MergedHere
+                | Refusal::Numbers { .. }
+                | Refusal::TooManyLeftOut { .. }
+                | Refusal::NoSuchPlace { .. }
+                | Refusal::NoRight { .. }
+                | Refusal::NoRightAtTheNewKey { .. }
+                | Refusal::OldKey { .. }
+                | Refusal::KeyNotThereYet { .. }
+                | Refusal::Signatures(_)
+                | Refusal::BadSignature(_)
+                | Refusal::PositionFell { .. }
+                | Refusal::GuestFell { .. }
+                | Refusal::RestoreEpochFell { .. }
+                | Refusal::OtherFiles { .. }
+                | Refusal::OtherRows { .. }
+                | Refusal::NotInItsHistory { .. }
+                | Refusal::OverOurs { .. } => true,
+            },
+            NotTaken::NotKnown(why) => match why {
+                Unknown::Unreadable | Unknown::Flaw(_) | Unknown::Author { .. } => true,
+                Unknown::HeadValue
+                | Unknown::Missing
+                | Unknown::NotRead(_)
+                | Unknown::Newer { .. }
+                | Unknown::Waiting { .. }
+                | Unknown::Members(_)
+                | Unknown::NotReadYet { .. }
+                | Unknown::ListNotRead { .. }
+                | Unknown::Note
+                | Unknown::TooFar => false,
+            },
+        }
+    }
+
+    /// Whether an entry that somebody has set the files back over is left out for this. It is, whatever is wrong with it, or the device
+    /// would need the answer that it cannot get. There are two exceptions: the connection is gone, so the device asks again; and the
+    /// signed member list names another entry with this number, so this is another log.
+    pub(crate) const fn leaves_it_out(&self) -> bool {
+        match self {
+            NotTaken::NotKnown(Unknown::NotRead(why)) => stays_unread(why),
+            NotTaken::NotKnown(_) => true,
+            NotTaken::Refused(Refusal::OtherHistory { .. }) => false,
+            NotTaken::Refused(_) => true,
+        }
+    }
+}
+
+/// Whether the same question for the bytes has the same answer again: a seal that this device never opens, or more bytes than an entry has.
+pub(crate) const fn stays_unread(why: &Why) -> bool {
+    match why {
+        Why::Unreadable | Why::TooLong { .. } => true,
+        Why::Refused | Why::Failed(_) | Why::Ended { .. } | Why::NoAnswer => false,
+    }
+}
+
 /// What is wrong with a head or an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
@@ -254,6 +336,37 @@ pub enum Refusal {
         /// The number.
         number: EntryNumber,
     },
+    /// The author names a place in a list, and there never was such a place: the list has another entry there, or no head of it that is
+    /// younger than the entry reaches so far. Nobody can have read it, so he has invented it. That says something about him and nothing
+    /// about the server or the others.
+    #[error("the entry says that it is from member {member} (device {device}), and it names place {} of {list}, which there never was", .place.seq)]
+    NoSuchPlace {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// The member that the entry names.
+        member: MemberId,
+        /// The device that the entry names.
+        device: DeviceId,
+        /// The list.
+        list: WhichList,
+        /// The place that it names.
+        place: PlaceInAList,
+    },
+    /// The author names a place that a restore has taken away, and nothing signed names this entry or a later one. So it was made after the
+    /// restore, by somebody who names what is gone, or it never was in the log.
+    #[error("the entry says that it is from member {member} (device {device}), and it names place {} of {list}, which a restore has taken away", .place.seq)]
+    LostPlace {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// The member that the entry names.
+        member: MemberId,
+        /// The device that the entry names.
+        device: DeviceId,
+        /// The list.
+        list: WhichList,
+        /// The place that it names.
+        place: PlaceInAList,
+    },
     /// The author may not write in this space.
     #[error("the entry was made by somebody who may not write in this space (member {member}, device {device}, looked up at {at})")]
     NoRight {
@@ -326,6 +439,45 @@ pub enum Refusal {
         number: EntryNumber,
         /// The restore epoch of the entry before it.
         before: RestoreEpoch,
+    },
+    /// An entry says that it leaves the files as another one has them, and it has other files: one that sets the files back to that entry,
+    /// or a yes to it.
+    #[error("entry {number} says that the files are those of entry {like}, and they are not")]
+    OtherFiles {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// The number of the entry whose files it should have.
+        like: EntryNumber,
+    },
+    /// The rows of the entry do not name what it did to the files ([`Checked::names_the_difference`]). No program of ours makes such an
+    /// entry, because it makes the rows from the same difference.
+    #[error("entry {number} says that it takes away {says} files, and {gone} of them are missing")]
+    OtherRows {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// How many files it says that it takes away.
+        says: u64,
+        /// How many are gone.
+        gone: u64,
+    },
+    /// The entry sets the files back to one that is not in its own history.
+    #[error("entry {number} sets the files back to entry {to}, which is not in the log before it")]
+    NotInItsHistory {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// The number of the entry that it names.
+        to: EntryNumber,
+    },
+    /// The entry sets the files back over some that nobody can read, and further back than to the last good one: this device has a later one,
+    /// and nothing in the storage's history names that.
+    #[error("entry {number} sets the files back to entry {to}, and entry {ours} of this device would be gone without a word")]
+    OverOurs {
+        /// The number of the entry.
+        number: EntryNumber,
+        /// The number of the entry that it goes back to.
+        to: EntryNumber,
+        /// The number of the entry of this device.
+        ours: EntryNumber,
     },
 }
 
@@ -404,11 +556,25 @@ pub enum Unknown {
     /// Who may write in the space cannot be found out now.
     #[error("who may write in this space is not known now: {0}")]
     Members(Why),
-    /// This program does not judge an entry of this kind yet.
-    #[error("this version of the program cannot judge entry {number} yet")]
-    NotYet {
-        /// The number of the entry.
-        number: EntryNumber,
+    /// The entry names a place in a list that this device has not read: the list goes on after the last one that it has, or the device began
+    /// with a checkpoint of the list and the place lies before that. The program reads on, or reads the older part, and asks again.
+    ///
+    /// It gives this to [`crate::Waits::heard`]. A place that was invented is a [`Refusal::NoSuchPlace`] after ten minutes at most.
+    #[error("entry {} names place {} of {list}, which this device has not read yet", .entry.number, .place.seq)]
+    NotReadYet {
+        /// The entry.
+        entry: LogPoint,
+        /// The list.
+        list: WhichList,
+        /// The place that it names.
+        place: PlaceInAList,
+    },
+    /// One of the lists, or the record of a restore, could not be read. The entry says something about it, and nobody can say whether that is
+    /// right.
+    #[error("{list} could not be read")]
+    ListNotRead {
+        /// The list.
+        list: WhichList,
     },
     /// The note about the last entry that this device took cannot be read.
     #[error("the note about the last entry of this space cannot be read")]
@@ -433,7 +599,14 @@ pub fn check(opened: Read<&[u8]>, space: &Space<'_>, head: &ShownHead) -> Result
     if let (Stands::AtItsEntry, Place::OneAfterTheOther) = (stands, space.place) {
         not_behind(changes, raw.body.number)?;
     }
-    let entry = judge(raw, space, changes, &head.entry, Shown::Alone)?;
+    let entry = judge(
+        raw,
+        space,
+        changes,
+        &head.entry,
+        Shown::Alone,
+        Ahead::default(),
+    )?;
     Ok(match stands {
         Stands::AtItsEntry => Taken::Newest(entry),
         Stands::SetBack => Taken::Restored {
@@ -444,14 +617,31 @@ pub fn check(opened: Read<&[u8]>, space: &Space<'_>, head: &ShownHead) -> Result
     })
 }
 
+/// What is known of an entry from the ones after it, before anybody has read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Ahead {
+    /// Something signed names an entry that has this one in its history, so everybody took it at that time ([`Space::is_named`]).
+    pub(crate) vouched: bool,
+    /// When this device had the first of the entries after it. Each of them names this one with its hash, so it was there at that time.
+    pub(crate) since: Option<LeaderTime>,
+}
+
 /// Checks an entry that a later, checked entry names.
 pub(crate) fn check_named(
     opened: Read<&[u8]>,
     space: &Space<'_>,
     entry: &EntryRef,
+    ahead: Ahead,
 ) -> Result<Checked, NotTaken> {
     let raw = read(opened, space.id, entry)?;
-    judge(raw, space, key_changes(space)?, entry, Shown::ByALaterOne)
+    judge(
+        raw,
+        space,
+        key_changes(space)?,
+        entry,
+        Shown::ByALaterOne,
+        ahead,
+    )
 }
 
 /// What an entry says that a checked entry or a checked head names. The bytes are compared with the hash, the space and the number of
@@ -619,29 +809,28 @@ fn judge(
     changes: &[KeyChange],
     entry: &EntryRef,
     shown: Shown,
+    ahead: Ahead,
 ) -> Result<Checked, NotTaken> {
     let RawEntry {
         body,
         text,
         signatures,
     } = raw;
-    // What these two say has no check yet, and nobody goes on from an entry that was not judged.
-    if let Kind::SetBack { .. } | Kind::Yes { .. } = body.kind {
-        return Err(Unknown::NotYet {
-            number: body.number,
-        }
-        .into());
-    }
     place_of_the_entry(&body, space)?;
     let claim = Claim {
         point: entry.point,
         author: &body.author,
         position: body.position,
     };
-    let key = may_write(space, changes, &claim, shown)?;
-    its_key(&body, changes)?;
-    key.check(&document_verifier(), &signed_input(&text), &signatures)
-        .map_err(Refusal::BadSignature)?;
+    match may_write(space, changes, &claim, shown, ahead)? {
+        Right::With(key) => {
+            its_key(&body, changes)?;
+            key.check(&document_verifier(), &signed_input(&text), &signatures)
+                .map_err(Refusal::BadSignature)?;
+        }
+        // Its hash stands below a signed name, so these are the bytes that everybody has checked.
+        Right::WasTaken => {}
+    }
     Ok(Checked {
         entry: *entry,
         body,
@@ -726,17 +915,44 @@ fn on_the_restored(body: &Body, space: &Space<'_>) -> Result<(), Refusal> {
     }
 }
 
-/// Whether the author of an entry could write there, and the key of its device.
+/// Why an entry counts.
+pub(crate) enum Right {
+    /// Its author could write, and this is the key of his device.
+    With(SignerPublic),
+    /// A restore has taken away the places at which he could be looked up. Everybody took the entry before that.
+    WasTaken,
+}
+
+/// Whether the author of an entry could write there.
 ///
 /// The author is looked up at the position that the entry names. That position is a claim. Somebody who has left can name an old one, so
 /// an entry after a new key is looked up a second time, at the position of that key.
-pub(crate) fn may_write(
+fn may_write(
     space: &Space<'_>,
     changes: &[KeyChange],
     claim: &Claim<'_>,
     shown: Shown,
-) -> Result<SignerPublic, NotTaken> {
+    ahead: Ahead,
+) -> Result<Right, NotTaken> {
     let Author { member, device, .. } = *claim.author;
+    let noted = space.waits.since(&claim.point);
+    let since = ahead.since.into_iter().chain(noted).min();
+    match places::look(space, claim.point, claim.author, &claim.position, since)? {
+        Stand::Today => {}
+        Stand::Lost { .. } if ahead.vouched || space.is_named(&claim.point) => {
+            return Ok(Right::WasTaken);
+        }
+        Stand::Lost { list, place } => {
+            return Err(Refusal::LostPlace {
+                number: claim.point.number,
+                member,
+                device,
+                list,
+                place,
+            }
+            .into());
+        }
+    }
     let Some(key) = writer(space, claim.author, &claim.position)? else {
         return Err(Refusal::NoRight {
             member,
@@ -750,7 +966,7 @@ pub(crate) fn may_write(
         if !counts_only_with_a_right || claim.position.reaches(&change.at) {
             continue;
         }
-        let at = claim.position.later_of(change.at);
+        let at = claim.position.later_of(&change.at);
         if writer(space, claim.author, &at)?.is_none() {
             return Err(Refusal::NoRightAtTheNewKey {
                 member,
@@ -760,7 +976,7 @@ pub(crate) fn may_write(
             .into());
         }
     }
-    Ok(key)
+    Ok(Right::With(key))
 }
 
 /// The key of an author who may write at this position; `None` for one who may not.
@@ -817,16 +1033,22 @@ fn comes_after(
     }
 }
 
+/// This device took the entry itself. When a restore has taken away the places that it names, it still counts.
+const TAKEN_BY_US: Ahead = Ahead {
+    vouched: true,
+    since: None,
+};
+
 /// Whether an entry that this device took earlier still counts with what is known today.
 pub(crate) fn still_counts(space: &Space<'_>, claim: &Claim<'_>) -> Result<(), NotTaken> {
     let changes = key_changes(space)?;
-    may_write(space, changes, claim, Shown::ByALaterOne).map(|_| ())
+    may_write(space, changes, claim, Shown::ByALaterOne, TAKEN_BY_US).map(|_| ())
 }
 
 /// The same for an entry that is not in the history of the storage: its author needs the right at each new key, whatever its number says.
 pub(crate) fn counts_in_no_history(space: &Space<'_>, claim: &Claim<'_>) -> Result<(), NotTaken> {
     let changes = key_changes(space)?;
-    may_write(space, changes, claim, Shown::InNoHistory).map(|_| ())
+    may_write(space, changes, claim, Shown::InNoHistory, TAKEN_BY_US).map(|_| ())
 }
 
 /// Reads an entry that this device took earlier, without the question who wrote it.
@@ -861,7 +1083,15 @@ pub(crate) fn judge_said(
     let raw = read(opened, space.id, entry)?;
     let body = raw.body.clone();
     let claim = claim_of(&body, entry);
-    let judged = judge(raw, space, key_changes(space)?, entry, Shown::ByALaterOne);
+    let changes = key_changes(space)?;
+    let judged = judge(
+        raw,
+        space,
+        changes,
+        entry,
+        Shown::ByALaterOne,
+        Ahead::default(),
+    );
     let counts = answer(judged.and_then(|_| counts_in_no_history(space, &claim)))?;
     Ok((body, counts))
 }
