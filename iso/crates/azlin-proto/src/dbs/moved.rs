@@ -94,8 +94,8 @@ impl Moved {
                     Some(before) if before == here => {}
                     Some(before) => {
                         return Err(HranaError::WrongDatabase {
-                            table: name,
                             home: home(&name).name(),
+                            table: name,
                             handle: before.unwrap_or(Db::Ctl).name(),
                         })
                     }
