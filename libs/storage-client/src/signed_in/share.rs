@@ -213,7 +213,8 @@ impl RightChange {
     /// Takes the space away from somebody. Whatever would give him another right later ends with it.
     ///
     /// Somebody who has no right yet and would get one tomorrow has nothing that could be taken away. Then the order that waits is stopped,
-    /// the oldest one first.
+    /// the oldest one first. Two orders can wait for one person, and one call ends one of them. So the button reads the list again when the
+    /// servers have the entry, and asks again until [`RightStands::of`] says [`RightStands::NotThere`].
     ///
     /// # Errors
     ///
