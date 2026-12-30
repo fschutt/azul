@@ -1196,9 +1196,10 @@ pub fn own_store_line() -> Option<String> {
 fn own_store_line_in(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     [OWN_TOOLS, crate::tools::OWN_FILE, crate::tools::OWN_SERVER].into_iter().find_map(|name| {
         let at = get(name).filter(|at| !at.is_empty())?;
-        // an address can carry a token behind the question mark
-        let at = at.split('?').next().unwrap_or_default();
-        Some(format!("every tool comes from your own store {at} ({name}), and no signed list judges it"))
+        // An address can carry a token, as `https://name:token@host` or behind a question mark, and this line stands in the log of the run. So
+        // only the path of a folder or a file is printed.
+        let store = if at.contains("://") { format!("your own tool store ({name})") } else { format!("your own tool store {at} ({name})") };
+        Some(format!("every tool comes from {store}, and no signed list judges it"))
     })
 }
 

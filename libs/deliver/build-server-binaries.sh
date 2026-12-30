@@ -28,8 +28,7 @@ mkdir -p "$2"
 OUT="$(cd "$2" && pwd)"
 WORK="${WORK:-$HOME/warm/azdrive-release}"
 JOBS="${JOBS:-4}"
-CARGO_FILES="${CARGO_HOME:-$HOME/.cargo}"
-case "$WORK$CARGO_FILES" in *[[:space:]=]*) die "WORK and the folder of cargo must have no space and no = in their paths" ;; esac
+case "$WORK" in *[[:space:]=]*) die "WORK must have no space and no = in its path" ;; esac
 mkdir -p "$WORK/deb"
 WORK="$(cd "$WORK" && pwd)"
 # a script over ssh has no login shell: the tools of rustup are named here
@@ -78,8 +77,8 @@ pinned="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 version="$(sed -n '1,/^\[dependencies\]/s/^version = "\(.*\)"$/\1/p' apps/drive-cli/Cargo.toml)"
 [ -n "$version" ] || die "apps/drive-cli/Cargo.toml names no version"
 
-# the programs read the mail of a server: nothing that another build left goes into them, so no compiler cache of the host and a new,
-# empty folder for every build
+# the programs read the mail of a server: nothing that another build left goes into them, so no compiler cache of the host and new,
+# empty folders for every build, one for the crates and one for what is compiled
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET CARGO_BUILD_RUSTFLAGS
 export RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
 export CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=symbols
@@ -89,7 +88,9 @@ export SOURCE_DATE_EPOCH
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl > /dev/null
 CARGO_TARGET_DIR="$(mktemp -d "$WORK/target.XXXXXXXX")"
 export CARGO_TARGET_DIR
-trap 'rm -rf -- "${CARGO_TARGET_DIR:?}"' EXIT
+. libs/azci-tools/install/pinned-cc.sh
+own_cargo_folder
+trap 'rm -rf -- "${CARGO_TARGET_DIR:?}" "${CARGO_FILES:?}"' EXIT
 
 for arch in x86_64 aarch64; do
   target="$arch-unknown-linux-musl" file="$OUT/azdrive-$arch-unknown-linux-musl"

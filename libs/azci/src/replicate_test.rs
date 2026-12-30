@@ -1419,7 +1419,9 @@ fn a_run_with_a_store_of_the_persons_own_says_so() {
     let with = |name: &'static str, value: &'static str| own_store_line_in(&move |asked| (asked == name).then(|| value.to_string()));
     let line = with("AZCI_TOOLS", "/srv/tools").unwrap();
     assert!(line.contains("/srv/tools (AZCI_TOOLS)") && line.contains("no signed list"), "{line}");
-    let line = with("AZCI_TURSO_URL", "libsql://a.example?authToken=a-token").unwrap();
-    assert!(line.contains("libsql://a.example (AZCI_TURSO_URL)") && !line.contains("a-token"), "{line}");
+    for address in ["libsql://a.example?authToken=a-token", "https://name:a-token@a.example/store"] {
+        let line = with("AZCI_TURSO_URL", address).unwrap();
+        assert!(line.contains("your own tool store (AZCI_TURSO_URL)") && !line.contains("a-token"), "{line}");
+    }
     assert_eq!((with("AZCI_TOOLS", ""), with("AZCI_MASTER_URL", "https://other.example")), (None, None), "the list judges every master");
 }
