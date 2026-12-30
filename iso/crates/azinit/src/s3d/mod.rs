@@ -45,6 +45,7 @@ pub mod startup;
 pub mod state;
 pub mod status;
 pub mod store;
+pub mod stored;
 pub mod tls;
 pub mod tls_node;
 #[cfg(test)]
@@ -1619,6 +1620,13 @@ impl Node {
                 Ok(said) => Ok(Bytes::from(rpc::encode(&said))),
                 Err(why) => Err((StatusCode::SERVICE_UNAVAILABLE, why)),
             },
+            ("POST", "/rpc/object/holds") => {
+                let ask: stored::HoldsAsk = rpc::decode(&body).map_err(bad)?;
+                match stored::holds_here(self, &ask).await {
+                    Ok(holds) => Ok(Bytes::from(rpc::encode(&holds))),
+                    Err(why) => Err((StatusCode::SERVICE_UNAVAILABLE, why.to_string())),
+                }
+            }
             (_, p) if p.starts_with(azlin_proto::shard::PREFIX) => {
                 let Some(svc) = self.shards.get() else {
                     return Err((

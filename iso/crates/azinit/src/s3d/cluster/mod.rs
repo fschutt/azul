@@ -543,6 +543,16 @@ impl Client {
         rpc::decode(&body).map_err(ClusterError::Decode)
     }
 
+    /// `/rpc/object/holds`: which pieces of an object the peer has, with its receipt.
+    pub async fn holds(
+        &self,
+        node: u64,
+        ask: &crate::s3d::stored::HoldsAsk,
+        wait: Duration,
+    ) -> Result<crate::s3d::stored::Holds, ClusterError> {
+        self.post(node, "/rpc/object/holds", ask, wait).await
+    }
+
     /// `/rpc/gc`: the leader time before which the peer's last clean sweep of the delete queues
     /// had seen every row (none: no clean sweep yet). An old release answers 404.
     pub async fn gc_swept(&self, node: u64) -> Result<Option<i64>, ClusterError> {
