@@ -218,7 +218,7 @@ forbidden refusal: a1018105
 unsupported_verb refusal: a0
 bad_request refusal: a1018105
 not_sealed refusal: a10105
-revoked refusal: a201020201
+revoked refusal: a201010201
 quota_exceeded refusal: a30101021b00000002540be401031b00000002540be400
 locked refusal: a1018102
 client_too_old refusal: a10183010000
