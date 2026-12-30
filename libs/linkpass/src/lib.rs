@@ -52,9 +52,6 @@ pub const COST_LINK: KdfCost = KdfCost {
     passes: 3,
     lanes: 4,
 };
-/// The wrong passwords a link takes in an hour.
-pub const GUESSES_PER_HOUR: u32 = 5;
-const HOUR: u64 = 3600;
 
 /// Why a password step failed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -263,45 +260,6 @@ impl Record {
             challenge: Challenge::from_bytes(challenge)?,
             stored: stored.try_into().map_err(|_| PassError::Record)?,
         })
-    }
-}
-
-/// How many wrong passwords a link had, for a program that keeps its links in a folder and sees one
-/// visitor at a time. Five an hour, then the link takes none until the hour is over. A server counts
-/// with [`guesses::Guesses`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct GuessLedger {
-    /// When the hour began, in seconds since 1970.
-    pub from: u64,
-    /// The wrong passwords since.
-    pub wrong: u32,
-}
-
-impl GuessLedger {
-    /// Whether a password is looked at now; else how many seconds to wait.
-    ///
-    /// # Errors
-    ///
-    /// The seconds until the next try.
-    pub fn admit(&mut self, now: u64) -> Result<(), u64> {
-        if now >= self.from.saturating_add(HOUR) || now < self.from {
-            *self = GuessLedger {
-                from: now,
-                wrong: 0,
-            };
-        }
-        if self.wrong >= GUESSES_PER_HOUR {
-            return Err((self.from + HOUR).saturating_sub(now).max(1));
-        }
-        Ok(())
-    }
-
-    /// Counts a password that was looked at. A right one does not wipe the wrong ones before it, so
-    /// that a visitor who knows the password does not make guesses free for another one.
-    pub fn count(&mut self, right: bool) {
-        if !right {
-            self.wrong = self.wrong.saturating_add(1);
-        }
     }
 }
 
