@@ -1069,8 +1069,8 @@ Every default is an estimate (est.). There are eleven limits, each with its own 
 
 (full table: tables.md, 2.5 limits)
 
-**What the people of one account share**: the metadata group counts two things for each person, over all servers and all
-spaces of the account. A second device brings no second share, and all visitors of one link count as one person. Both
+**What the people of one account share**: the metadata group counts three things for each person, over all servers and
+all spaces of the account. A second device brings no second share, and all visitors of one link count as one person. The
 numbers are estimates (est.).
 - **The room in the logs**, 2 GiB. Somebody adds a message only while he holds no more than is free afterwards. So a
   person who is alone gets up to 1 GiB, and whoever comes later still finds room.
@@ -1082,6 +1082,8 @@ numbers are estimates (est.).
 - **New heads**: 10,000 at once, and after that one every 30 seconds. Whoever is faster gets `retry_after` with the time
   to wait. No head is left out of the history to save room. Otherwise somebody who has overwritten every file could
   write heads until the good state is gone.
+- **Spaces**: a person makes 10,000 at most, and all people of an account 100,000. An archived space counts too, because
+  the list of its members stays. The answer is `quota_exceeded`, and it says which of the two numbers is reached.
 
 **What limits the number of connections** is noq's[^noq] memory, not the kernel's:
 - A node has one UDP socket per core (2.8) and no conntrack[^conntrack] on the QUIC port (3.4). A connection
