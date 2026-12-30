@@ -1,4 +1,4 @@
-//! The ping of a monitoring service (healthchecks.io style): `<url>/start` when a backup begins,
+//! The report about a backup to a monitoring service (healthchecks.io style), its "ping": `<url>/start` when a backup begins,
 //! `<url>` when it ends well, `<url>/fail` when it does not. The URL is a secret, so it is read from
 //! the environment or the config file (mode 0600), never from a flag, and never printed: an error
 //! message that holds it has it taken out. A ping that does not go through never fails a backup.
