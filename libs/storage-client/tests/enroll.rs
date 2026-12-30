@@ -9,11 +9,11 @@ use std::{
 use azlin_chain::ChainRefusal;
 use azlin_client::{
     enroll::{
-        arrived, new_ways, paper_text, person_key, shown, Arrived, BadNote, DeviceNote, Foreknown,
-        Inside, NewAccount, NewDevice, NewWays, NoEntry, NoKeys, NoLock, NoPaper, NoPersonKey,
-        NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper, Renewed, SeenCode, Shown, SignOut,
-        SignersInLog, SpaceNote, Standing, TakeOut, TooOld, WayBack, WayStanding, Whom, CODE_LIFE,
-        IN_TIME,
+        arrived, missing_wraps, new_ways, paper_text, person_key, shown, Arrived, BadNote,
+        DeviceNote, Foreknown, Inside, NewAccount, NewDevice, NewWays, NoEntry, NoKeys, NoLock,
+        NoPaper, NoPersonKey, NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper, Renewed,
+        SeenCode, Shown, SignOut, SignersInLog, SpaceNote, Standing, TakeOut, TooOld, WayBack,
+        WayStanding, Whom, CODE_LIFE, IN_TIME,
     },
     first::{AccountAddress, AzlinText},
 };
@@ -42,7 +42,7 @@ use azlin_teamlog::{
 };
 use azlin_wire::{
     values::{List, SealedNote, Setting, Signatures, TeamEntryBytes},
-    verbs::{KeyOf, TeamChange, TeamEntry, WrapKind, WrappedKey},
+    verbs::{KeyOf, MissingWrap, TeamChange, TeamEntry, WrapKind, WrappedKey},
 };
 use azul_crypto::policy::Policy;
 
@@ -80,7 +80,7 @@ struct Server {
 impl Server {
     fn empty(account: AccountId) -> Server {
         Server {
-            log: TeamState::empty(account, AccountKind::Personal),
+            log: TeamState::empty(account),
             keys: Vec::new(),
             named: None,
             note: None,
@@ -204,7 +204,7 @@ fn strong(keys: &azlin_teamlog::PublicKeys) -> StrongPublic {
 
 /// Anna's account, opened on her phone.
 fn anna() -> (NewAccount, Server) {
-    let new = NewAccount::draw(at(0), &mut drawn(1)).unwrap();
+    let new = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(1)).unwrap();
     let mut server = Server::empty(new.account());
     server.take(&first_change(&new), at(0)).unwrap();
     (new, server)
@@ -287,8 +287,8 @@ fn a_new_account_with_one_device_signs_in() {
 
 #[test]
 fn nobody_else_opens_this_account() {
-    let new = NewAccount::draw(at(0), &mut drawn(1)).unwrap();
-    let thief = NewAccount::draw(at(0), &mut drawn(3)).unwrap();
+    let new = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(1)).unwrap();
+    let thief = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(3)).unwrap();
     let mut server = Server::empty(new.account());
     let theirs = first_change(&thief);
     assert_eq!(
@@ -307,9 +307,9 @@ fn nobody_else_opens_this_account() {
 
 #[test]
 fn an_account_that_was_kept_sends_the_same_entries_again() {
-    let new = NewAccount::draw(at(0), &mut drawn(1)).unwrap();
-    let kept = new.to_secret_bytes();
-    let again = NewAccount::from_secret_bytes(kept.expose()).unwrap();
+    let new = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(1)).unwrap();
+    let kept = new.to_secret_bytes().unwrap();
+    let again = NewAccount::from_secret_bytes(&kept).unwrap();
     assert_eq!(again.account(), new.account());
     let entries = |account: &NewAccount, seed| {
         let change = account
@@ -347,11 +347,11 @@ fn no_damage_is_taken<T>(kept: &[u8], read: impl Fn(&[u8]) -> Result<T, NoKeys>)
 
 #[test]
 fn a_damaged_file_opens_no_account_and_no_device() {
-    let new = NewAccount::draw(at(0), &mut drawn(1)).unwrap();
-    let kept = new.to_secret_bytes();
-    no_damage_is_taken(kept.expose(), NewAccount::from_secret_bytes);
+    let new = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(1)).unwrap();
+    let kept = new.to_secret_bytes().unwrap();
+    no_damage_is_taken(&kept, NewAccount::from_secret_bytes);
     let kept = new.first_device().to_secret_bytes();
-    no_damage_is_taken(kept.expose(), OwnDevice::from_secret_bytes);
+    no_damage_is_taken(&kept, OwnDevice::from_secret_bytes);
 }
 
 #[test]
@@ -360,7 +360,7 @@ fn a_device_that_was_kept_signs_with_the_key_in_the_log() {
     let public = laptop.own().public().clone();
     let own = laptop.into_own();
     let kept = own.to_secret_bytes();
-    let again = OwnDevice::from_secret_bytes(kept.expose()).unwrap();
+    let again = OwnDevice::from_secret_bytes(&kept).unwrap();
     assert_eq!(again.id(), own.id());
     assert_eq!(*again.public(), public);
     assert_eq!(again.signing_key().unwrap().public(), public.signer());
@@ -424,7 +424,7 @@ fn a_laptop_is_not_in_when_the_entry_has_the_keys_of_somebody_else() {
 #[test]
 fn the_log_of_another_account_says_nothing() {
     let (new, _) = anna();
-    let other = NewAccount::draw(at(0), &mut drawn(3)).unwrap();
+    let other = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(3)).unwrap();
     let mut server = Server::empty(other.account());
     server.take(&first_change(&other), at(0)).unwrap();
     assert_eq!(
@@ -487,7 +487,7 @@ fn a_key_that_a_server_made_up_is_not_taken() {
     );
 
     // Mallory's laptop has an envelope of Mallory's phone. The server puts it under the name of Anna's.
-    let mallory = NewAccount::draw(at(0), &mut drawn(3)).unwrap();
+    let mallory = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(3)).unwrap();
     let mut theirs = Server::empty(mallory.account());
     theirs.take(&first_change(&mallory), at(0)).unwrap();
     let_in(&mut theirs, &mallory, &laptop, at(60));
@@ -502,6 +502,38 @@ fn a_key_that_a_server_made_up_is_not_taken() {
 
     server.keys = right;
     assert!(server.key_of(own, at(61)).is_ok());
+}
+
+/// The laptop is in the log, and the servers have no key for it. It could not come in with one when it had to wait.
+#[test]
+fn a_device_without_the_key_gets_it_from_another_one() {
+    let (new, mut server) = anna();
+    let laptop = laptop(Instant::now());
+    let_in(&mut server, &new, &laptop, at(60));
+    let to = KeyId::of_kem(&laptop.own().strong().unwrap().public().unwrap().kem);
+    server.keys.retain(|key| key.recipient != to);
+    let without = server.key_of(laptop.own(), at(120)).err();
+    assert_eq!(without, Some(NoPersonKey::NotGiven));
+
+    let kind = WrapKind::MemberKey;
+    let laptops = MissingWrap {
+        kind,
+        recipient: to,
+    };
+    let of_a_stranger = MissingWrap {
+        kind,
+        recipient: KeyId::from_bytes([7; 32]),
+    };
+    let ent = &mut drawn(9);
+    let inside = server.inside(new.first_device(), new.person(), at(120));
+    let none = missing_wraps(&inside, &[of_a_stranger], ent).unwrap();
+    assert_eq!(none, None);
+    let wraps = missing_wraps(&inside, &[of_a_stranger, laptops], ent).unwrap();
+    let wraps = wraps.unwrap().keys.into_vec();
+    assert_eq!(wraps.len(), 1);
+    server.keys.extend(wraps);
+    let key = server.key_of(laptop.own(), at(121)).unwrap();
+    assert_eq!(key.public(), new.person().public());
 }
 
 #[test]
@@ -635,7 +667,7 @@ fn a_device_that_signs_out_keeps_its_keys_until_its_entry_is_in_the_log() {
 
 #[test]
 fn signing_out_the_only_device_without_a_way_back_is_refused() {
-    let new = NewAccount::draw(at(0), &mut drawn(1)).unwrap();
+    let new = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(1)).unwrap();
     let whole = first_change(&new);
     // The first entry alone: a server that kept the second one back says that this is the account.
     let genesis = whole.entries.as_slice().first().unwrap().clone();
