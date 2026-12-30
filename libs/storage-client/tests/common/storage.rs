@@ -22,6 +22,7 @@ use azlin_cluster_map::{
     map::Rule,
     names::{LinkId, MapHash as MapName},
     open::SignedMap,
+    pay_at::PayAt,
 };
 use azlin_content::{PackId, PackName};
 use azlin_contract::native::{RequestPrefix, Verb, REQUEST_PREFIX_BYTES};
@@ -170,6 +171,8 @@ pub struct State {
     pub unlisted: BTreeSet<ObjectName>,
     /// These nodes are in no map that is made from now on.
     pub taken_out: BTreeSet<usize>,
+    /// Where a person pays, in every map that is made from now on.
+    pub pay_at: PayAt,
     /// The node that leads.
     pub leader: usize,
     /// What these nodes hold for the time of the storage. All others say [`NOW`].
@@ -330,6 +333,7 @@ impl Storage {
                 cut_off: BTreeSet::new(),
                 unlisted: BTreeSet::new(),
                 taken_out: BTreeSet::new(),
+                pay_at: PayAt::Nobody,
                 leader: 0,
                 clocks: BTreeMap::new(),
                 signs_nothing: false,
@@ -411,6 +415,7 @@ impl Storage {
         let taken_out = {
             let state = self.state();
             state.group.stands_in(&mut map);
+            map.pay_at = state.pay_at.clone();
             state.taken_out.clone()
         };
         for (number, node) in (1..).zip(&self.nodes) {

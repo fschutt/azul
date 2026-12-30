@@ -133,6 +133,7 @@ pub use calls::{
     Renewal, Renewed, SpaceEnds, SpacePart, Spaces, TeamPart, WhoIsThere, WrapsLeft,
 };
 pub use changes::{Changes, Differing, Places, Reads, Told};
+pub use chart::Seller;
 pub use client::{Client, NoStart};
 pub use clock::{ComputerClock, NoTime, Now};
 pub use disk::Trouble;
