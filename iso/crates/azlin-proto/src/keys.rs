@@ -353,8 +353,13 @@ pub fn is_strong(pubkey: &str) -> bool {
 
 /// Whether `pubkey` is a strong public key that can be sealed to, in full.
 pub fn check_strong(pubkey: &str) -> Result<(), KeyError> {
-    let text = pubkey.trim().strip_prefix(STRONG).ok_or(KeyError::Form)?;
-    strong_public(text).map(drop)
+    strong_public_of(pubkey).map(drop)
+}
+
+/// The strong public key that `pubkey` names. The signed map has the hash of it (`BoxId`), and a key is the one of a server only when
+/// both fit.
+pub fn strong_public_of(pubkey: &str) -> Result<KemPublic, KeyError> {
+    strong_public(pubkey.trim().strip_prefix(STRONG).ok_or(KeyError::Form)?)
 }
 
 /// Seals `plaintext` to a public key of either form, as it is stored in Turso: a strong key gets

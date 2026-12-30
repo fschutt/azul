@@ -1327,8 +1327,8 @@ flowchart TB
 a tree **datacenter > server > disk**, plus:
 - **the number of the form**, which stands before everything else. A program reads it before the fields and gives two different
   answers: "this map is newer than this program, update it" and "broken, or not ours". The first one it gives only after the signature
-  was checked, or anybody could stop a program with a high number. The form is number 1. A field more is a new form; no program reads
-  an older one, and a field that the form does not have is refused;
+  was checked, or anybody could stop a program with a high number. The form is number 2. Once maps are in use, a field more is a new
+  form; no program reads an older one, and a field that the form does not have is refused;
 - `cluster` (one map per cluster, `eu1`), `epoch` (strictly increasing), `prev` (SHA-384 of the previous epoch's signed text,
   so nobody can fork the chain quietly[^hash-chain]) and `created_at`;
 - `operator` (who runs the cluster, as an app shows it) and `root` (the hash of the root key, the same one that stands in an `azlin://`
@@ -1343,8 +1343,11 @@ a tree **datacenter > server > disk**, plus:
   Without them a database that was set back to last week would make a key good again that was stolen and replaced since. There is one
   entry for each group, always one for group 0, and in the first map all numbers are 0. No later map has a lower one, and a map
   without the entry of a group is refused;
-- servers: id, datacenter, signing key, the hash of its key for links and `azlin/1`, addresses (between the servers, and over UDP
-  for apps), and whether it was removed. A removed server stays listed: it never becomes a server again, and its key joins under no
+- servers: id, datacenter, signing key, the hash of its key for links and `azlin/1`, the hash of the key that secrets for it are
+  sealed to (`seal`: SHA-384 over `azlin-box-id-v1`, a zero byte, the number of the suite and the key), addresses (between the
+  servers, and over UDP for apps), and whether it was removed. Whoever seals a secret for a server, such as a key of a metadata group
+  or the token of a database, has the whole key from the server or from a row, and uses it only when its hash is the one in the newest
+  map. The three keys and the number of a server belong together for good: a machine with other keys is a new server. A removed server stays listed: it never becomes a server again, and its key joins under no
   other number;
 - disks: id (never reused), server, a tag that only the node can tell the serial from, capacity, `weight_milli` (1000 = a full share
   for its capacity; lower for an old or suspect disk).

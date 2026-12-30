@@ -64,6 +64,11 @@ fn a_stored_map_key_reads_back_and_is_never_printed() {
     let (cut, _) = entry.rsplit_once(':').expect("the cluster");
     assert!(MapKey::from_entry(cut).is_err());
     assert!(MapKey::from_entry(&entry.replacen(secret, "AAAA", 1)).is_err());
+    // the generation has one spelling
+    for other in ["g03:", "g+3:", "3:"] {
+        let text = entry.replacen("g3:", other, 1);
+        assert!(MapKey::from_entry(&text).is_err(), "{other}");
+    }
 }
 
 /// What lies open beside the key in the operator's keychain finds the key's row and gives nothing away.
@@ -73,6 +78,10 @@ fn the_open_half_of_a_map_key_finds_its_row() {
     let card = key.card();
     assert_eq!(MapKeyCard::parse(&card.to_string()), Ok(card));
     assert!(MapKeyCard::parse(&key.entry()).is_err());
+    for other in ["g03:", "g+3:"] {
+        let text = card.to_string().replacen("g3:", other, 1);
+        assert_eq!(MapKeyCard::parse(&text), Err(NotACard), "{other}");
+    }
     assert!(vouched(&key, T0).is_of(&card));
     let same_number = map_key_of(&root(), 3, 77);
     assert!(!vouched(&same_number, T0).is_of(&card));
@@ -300,7 +309,10 @@ fn the_word_of_the_root_key_is_the_written_one() {
 
 #[test]
 fn what_a_key_may_sign_has_one_spelling() {
-    assert_eq!(Uses::ALL.to_string(), "map,seeds,prices,restores,skips");
+    assert_eq!(
+        Uses::ALL.to_string(),
+        "map,seeds,prices,restores,skips,endpoints"
+    );
     let two = Uses::of(&[Use::Restores, Use::Seeds]);
     assert_eq!(two.to_string(), "seeds,restores");
     assert_eq!(Uses::parse("seeds,restores"), Ok(two));

@@ -884,7 +884,7 @@ azctl-mapedit-change-server-ready = { $disks ->
     [one] 1 disk takes data at once
    *[other] { $disks } disks take data at once
 }
-azctl-mapedit-change-server-key = Key { $key }, key for links { $link }, address { $address }, for apps { $apps }
+azctl-mapedit-change-server-key = Key { $key }, key for links { $link }, key for secrets { $seal }, address { $address }, for apps { $apps }
 azctl-mapedit-change-drain = Empty server { $name }: its data moves to the other servers
 azctl-mapedit-change-leave = Remove server { $name } from the map
 azctl-mapedit-change-leave-votes = Remove server { $name } from the map. If it still runs, leave it on until the others vote without it
@@ -924,6 +924,7 @@ azctl-mapedit-field-metro = region
 azctl-mapedit-field-dc = datacenter
 azctl-mapedit-field-key = key
 azctl-mapedit-field-link-key = key for links
+azctl-mapedit-field-box-key = key for secrets
 azctl-mapedit-field-address = address
 azctl-mapedit-field-app-address = address for apps
 azctl-mapedit-field-server = server
