@@ -72,7 +72,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Fix(_) => Need::Person,
         // the names, the servers, and the first setup, which makes both
         // the check may read the token of the company that this computer keeps
-        Act::AddDomain | Act::ConnectAt(_) | Act::CfCheck(_) | Act::CfWrite { .. } | Act::MoveMail(_) | Act::CfForget(_) => servers(ANY),
+        Act::AddDomain | Act::ConnectAt(_) | Act::CfCheck(_) | Act::CfWrite { .. } | Act::MoveMail(_) | Act::CfKeep(_) | Act::CfForget(_) => servers(ANY),
         Act::AddServerSheet | Act::SubmitServer | Act::KeySheet | Act::UseKey | Act::MakeKey | Act::ConfirmHostKey | Act::RefuseHostKey | Act::DropKey | Act::RemoveServer(_) => servers(ANY),
         Act::ChangeServerSheet(_) | Act::ChangeServer | Act::RemoveDomain(_) => servers(ANY),
         Act::ServerFix(..) | Act::ApplyStep(..) | Act::KeepStep(..) => servers(ANY),

@@ -1489,7 +1489,6 @@ azworkspace-wait-no = No, not mine
 azworkspace-cf-title = Add DNS records at { $host }
 azworkspace-cf-where = At Cloudflare: My Profile, API Tokens, Create Token, template “Edit zone DNS”, only this domain.
 azworkspace-cf-key = Cloudflare token
-azworkspace-cf-key-placeholder = Paste here
 azworkspace-cf-token-shape = This is not a token. Copy it again from Cloudflare, without spaces.
 azworkspace-cf-check = Check access
 azworkspace-cf-write = Add DNS records
@@ -5740,6 +5739,8 @@ azworkspace-busy-zone-list = Reading DNS records…
 azworkspace-busy-zone-write = Sending DNS record to Cloudflare…
 azworkspace-busy-zone-delete = Deleting DNS record at Cloudflare…
 azworkspace-cf-key-placeholder-saved = Paste token, or leave empty for the saved one
+azworkspace-cf-key-placeholder-saved-key = Paste key, or leave empty for the saved one
+azworkspace-cf-key-saved = Saved on this computer.
 azworkspace-cf-no-token = No token is saved for this domain. Paste one.
 
 # ---- a new site (23 December) ----

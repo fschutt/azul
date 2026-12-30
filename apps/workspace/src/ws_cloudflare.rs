@@ -3,9 +3,10 @@
 //! works, the domain is in the account), then the lines are added. A line of the user's own that is
 //! in the way is left alone unless the user says to replace it.
 //!
-//! A pasted key is in the field and in the one job that uses it, and nowhere else. For Cloudflare the field may stay empty: the
-//! job takes the token that is saved for the zone (`ws_zone`, `ws_connect`). A key is not in `workspace.json`, not in a log, not on
-//! a command line. The client, the plan and the writing are the core crate's (`cloudflare`, `providers`, `dns_writer`). This file
+//! A pasted key is in the field and in the one job that uses it, until the person presses "Save": then it is in the keychain, under the
+//! entry that the website page (`ws_connect`) and "Advanced" (`ws_zone`) read too, so one key is pasted once for the mail and the website
+//! of a domain. With an empty field the job takes the saved one. A key is not in `workspace.json`, not in a log, not on a command line.
+//! The client, the plan and the writing are the core crate's (`cloudflare`, `providers`, `dns_writer`). This file
 //! holds what the page knows and draws it.
 
 use azul::prelude::*;
@@ -250,18 +251,39 @@ pub(crate) fn check_ended(ws: &mut Ws, domain: &str, company: Company, key: &Key
 pub(crate) enum KeyFrom {
     /// The field.
     Typed(Secret),
-    /// The field is empty: the token that "Advanced" or "Connect" of a page saved for the zone. The job reads it.
+    /// The field is empty: the key in the keychain, saved here, by "Advanced" or by the page of a website. The job reads it.
     Saved(SavedTokens),
+}
+
+/// A key in the form that its company takes.
+#[derive(Clone)]
+pub(crate) enum CompanyKey {
+    Cloudflare(Secret),
+    Other(ProviderId, SavedKey),
+}
+
+impl CompanyKey {
+    /// The key in the text that was pasted for `company`.
+    fn of(company: Company, text: &str) -> Result<CompanyKey, Words> {
+        match company {
+            Company::Cloudflare => Ok(CompanyKey::Cloudflare(Secret::new(text))),
+            Company::Other(id) => Ok(CompanyKey::Other(id, SavedKey::new(id, &pasted_fields(id, text)?)?)),
+        }
+    }
 }
 
 impl KeyFrom {
     /// The key itself. Blocking: a worker calls it.
-    pub(crate) fn read(self, keyring: &dyn KeyringStore, domain: &str) -> Result<Secret, Words> {
-        match self {
-            KeyFrom::Typed(key) => Ok(key),
-            KeyFrom::Saved(_) => match ws_zone::load(keyring, domain)? {
-                LoadEnd::Found(kept) => Ok(kept.token),
+    pub(crate) fn read(self, keyring: &dyn KeyringStore, domain: &str, company: Company) -> Result<CompanyKey, Words> {
+        match (self, company) {
+            (KeyFrom::Typed(key), _) => CompanyKey::of(company, key.expose()),
+            (KeyFrom::Saved(_), Company::Cloudflare) => match ws_zone::load(keyring, domain)? {
+                LoadEnd::Found(kept) => Ok(CompanyKey::Cloudflare(kept.token)),
                 LoadEnd::Nothing => Err(Words::new("azworkspace-cf-no-token")),
+            },
+            (KeyFrom::Saved(_), Company::Other(id)) => match SavedKey::load(id, keyring)? {
+                Some(key) => Ok(CompanyKey::Other(id, key)),
+                None => Err(Words::new("azworkspace-pageconnect-no-provider-key").arg("provider", id.name())),
             },
         }
     }
@@ -273,14 +295,13 @@ pub(crate) fn token(ws: &Ws, domain: &str) -> Result<(Company, KeyFrom), Words> 
         return Err(Words::new("azworkspace-cf-no-company").arg("domain", domain));
     };
     let text = ws.drafts.cf_token.text_for(&KeyFor { domain: domain.to_string(), company }).trim();
+    if text.is_empty() {
+        return Ok((company, KeyFrom::Saved(ws.saved_tokens)));
+    }
     match company {
-        Company::Other(id) => {
-            if text.is_empty() {
-                return Err(Words::new("azworkspace-pageconnect-provider-key-empty"));
-            }
-            SavedKey::new(id, &pasted_fields(id, text)?)?;
+        Company::Other(_) => {
+            let _in_its_form = CompanyKey::of(company, text)?;
         }
-        Company::Cloudflare if text.is_empty() => return Ok((company, KeyFrom::Saved(ws.saved_tokens))),
         Company::Cloudflare => {
             if text.len() > KEY_MAX || text.chars().any(char::is_whitespace) {
                 return Err(Words::new("azworkspace-cf-token-shape"));
@@ -323,42 +344,81 @@ fn in_use(found: Option<Zone>, domain: &str) -> Result<Works, Words> {
 }
 
 /// Asks the company whether the key works and the domain is in its account, and in use there.
-pub(crate) fn check(http: &dyn Transport, limits: &Limits, domain: &str, company: Company, key: Secret) -> Result<Works, Words> {
-    let Company::Other(id) = company else {
-        let client = Cloudflare::new(http, key, Endpoints::production(), limits.clone());
-        client.verify_token()?;
-        return in_use(client.find_zone(domain)?, domain);
-    };
-    let key = SavedKey::new(id, &pasted_fields(id, key.expose())?)?;
-    let pace = SystemPace;
-    providers::connect(id, &key, &Site::Production, http, &pace, limits.clone())?.check(domain)?;
-    Ok(Works::At(id))
+pub(crate) fn check(http: &dyn Transport, limits: &Limits, domain: &str, key: &CompanyKey) -> Result<Works, Words> {
+    match key {
+        CompanyKey::Cloudflare(token) => {
+            let client = Cloudflare::new(http, token.clone(), Endpoints::production(), limits.clone());
+            client.verify_token()?;
+            in_use(client.find_zone(domain)?, domain)
+        }
+        CompanyKey::Other(id, key) => {
+            let pace = SystemPace;
+            providers::connect(*id, key, &Site::Production, http, &pace, limits.clone())?.check(domain)?;
+            Ok(Works::At(*id))
+        }
+    }
 }
 
 /// Writes the lines at the company.
-fn write(http: &dyn Transport, limits: &Limits, wanted: &Wanted, company: Company, key: Secret, in_the_way: InTheWay) -> Result<WriteReport, Words> {
-    let Company::Other(id) = company else {
-        let client = Cloudflare::new(http, key, Endpoints::production(), limits.clone());
-        return CloudflareWriter { client: &client, in_the_way }.write(wanted);
-    };
-    let key = SavedKey::new(id, &pasted_fields(id, key.expose())?)?;
-    let pace = SystemPace;
-    let api = providers::connect(id, &key, &Site::Production, http, &pace, limits.clone())?;
-    ProviderWriter { api: api.as_ref(), in_the_way }.write(wanted)
+fn write(http: &dyn Transport, limits: &Limits, wanted: &Wanted, key: CompanyKey, in_the_way: InTheWay) -> Result<WriteReport, Words> {
+    match key {
+        CompanyKey::Cloudflare(token) => {
+            let client = Cloudflare::new(http, token, Endpoints::production(), limits.clone());
+            CloudflareWriter { client: &client, in_the_way }.write(wanted)
+        }
+        CompanyKey::Other(id, key) => {
+            let pace = SystemPace;
+            let api = providers::connect(id, &key, &Site::Production, http, &pace, limits.clone())?;
+            ProviderWriter { api: api.as_ref(), in_the_way }.write(wanted)
+        }
+    }
 }
 
 /// Writes with the key that `from` names. The saved token is read only now, and the keychain may hold another one than when the card was
 /// checked: it is checked once more first. Blocking: a worker calls it.
 pub(crate) fn write_from(http: &dyn Transport, keyring: &dyn KeyringStore, limits: &Limits, wanted: &Wanted, company: Company, from: KeyFrom, in_the_way: InTheWay) -> Result<WriteReport, Words> {
-    let key = match from {
-        KeyFrom::Typed(key) => key,
-        KeyFrom::Saved(_) => {
-            let key = from.read(keyring, &wanted.zone)?;
-            let _works = check(http, limits, &wanted.zone, company, key.clone())?;
-            key
-        }
-    };
-    write(http, limits, wanted, company, key, in_the_way)
+    let is_saved = matches!(from, KeyFrom::Saved(_));
+    let key = from.read(keyring, &wanted.zone, company)?;
+    if is_saved {
+        let _works = check(http, limits, &wanted.zone, &key)?;
+    }
+    write(http, limits, wanted, key, in_the_way)
+}
+
+/// "Save": puts the typed key into the keychain, where the website page and "Advanced" find it. It is checked once more first: only a key
+/// that works for `domain` takes the place of the saved one. A token of Cloudflare is saved for its zone, a key of another company for that
+/// company. Blocking: a worker calls it.
+pub(crate) fn keep(http: &dyn Transport, keyring: &dyn KeyringStore, limits: &Limits, domain: &str, company: Company, typed: &Secret) -> Result<(), Words> {
+    let key = CompanyKey::of(company, typed.expose())?;
+    match (check(http, limits, domain, &key)?, key) {
+        (Works::Cloudflare(zone), CompanyKey::Cloudflare(token)) => ws_zone::replace(keyring, domain, zone.name, token),
+        (Works::At(_), CompanyKey::Other(_, key)) => key.save(keyring),
+        (Works::Cloudflare(_), CompanyKey::Other(..)) | (Works::At(_), CompanyKey::Cloudflare(_)) => Err(Words::new("azworkspace-cf-need-check")),
+    }
+}
+
+/// Puts the end of "Save" into the window. The field is empty after it, and the card goes on with the saved key, which is the one that was
+/// checked. A key that was typed meanwhile stays in the field and is checked by itself.
+pub(crate) fn kept(ws: &mut Ws, domain: &str, company: Company, typed: &Secret, result: Result<(), Words>) {
+    let before = ws.domain_view_of(domain).map(|view| view.cf.clone()).unwrap_or_default();
+    let is_same = token(ws, domain).is_ok_and(|(of, now)| of == company && now == KeyFrom::Typed(typed.clone()));
+    // a refusal counts: how far the keychain came is not known
+    saved_tokens_changed(ws);
+    if let Err(words) = result {
+        ws.notice = Some(words);
+        return;
+    }
+    if ws.zone_ui.open.as_deref() == Some(domain) {
+        // it shows the token from before; opened again, it reads the new one
+        leave_zone(ws);
+    }
+    if is_same {
+        ws.drafts.cf_token = PastedKey::None;
+        let view = ws.domain_view(domain);
+        view.cf = before;
+        view.cf_key = KeyCheck::Good;
+    }
+    ws.notice = Some(Words::new("azworkspace-cf-key-saved"));
 }
 
 /// What a check of the key found: the domain's zone, or why not.
@@ -399,7 +459,7 @@ fn line(id: &str, level: Level, text: &str) -> Dom {
 fn key_part(ws: &Ws, app: &RefAny, owner: &KeyFor) -> Vec<Dom> {
     let placeholder = match owner.company {
         Company::Cloudflare => "azworkspace-cf-key-placeholder-saved",
-        Company::Other(_) => "azworkspace-cf-key-placeholder",
+        Company::Other(_) => "azworkspace-cf-key-placeholder-saved-key",
     };
     let field = |label: &str| secret_field(app, Field::CfToken(owner.clone()), ws.drafts.cf_token.text_for(owner), label, placeholder, "workspace-cf-token", "gap: 3px; max-width: 420px;");
     let Company::Other(id) = owner.company else {
@@ -433,6 +493,7 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, li
     let list = if ready { list.main(write).with(check) } else { list.main(check).with(write) };
     let is_kept = !ws.drafts.cf_token.text_for(&owner).is_empty();
     // only the field is emptied
+    let list = list.with_some((is_kept && ready).then(|| Command::new("workspace-cf-keep", "azworkspace-pageconnect-save-key", "save", Act::CfKeep(domain.clone())).held_while(running, BUSY)));
     let list = list.with_some(is_kept.then(|| Command::new("workspace-cf-forget", "azworkspace-cf-forget", "backspace", Act::CfForget(domain.clone()))));
     out.push(page_bar(app, &list));
     match &view.cf {

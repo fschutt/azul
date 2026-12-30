@@ -229,7 +229,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         Act::NewSite(NewAct::NewPassword(_)) => touches(),
         // the files with the private keys
         Act::Fleet(FleetAct::DeleteKeys) => touches(),
-        Act::CfForget(_) => touches(),
+        Act::CfKeep(_) | Act::CfForget(_) => touches(),
         // whoever gets a key can use it from then on
         Act::OldKeys(OldKeysAct::Assign) => Wants::Proof(Words::new("azworkspace-old-keys-reason")),
         Act::OldKeys(OldKeysAct::Open | OldKeysAct::For { .. }) => Wants::Nothing,

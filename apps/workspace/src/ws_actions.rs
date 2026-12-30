@@ -104,6 +104,8 @@ pub(crate) enum Act {
     CfWrite { domain: String, in_the_way: InTheWay },
     /// "Move mail": from now on new mail comes to our server.
     MoveMail(String),
+    /// "Save": the typed key goes into the keychain, for the website and for "Advanced" too.
+    CfKeep(String),
     /// "Take the key away".
     CfForget(String),
     /// The page of a link in the browser.
@@ -1270,6 +1272,16 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                     out.extend(reduce(ws, Act::ConnectAt(domain)));
                 }
             }
+        },
+        Act::CfKeep(domain) if !ws.domain_view_of(&domain).is_some_and(ws_cloudflare::may_write) => ws.notice = Some(Words::new("azworkspace-cf-need-check")),
+        Act::CfKeep(domain) => match ws_cloudflare::token(ws, &domain) {
+            Ok((company, ws_cloudflare::KeyFrom::Typed(typed))) => {
+                let services = ws.services.clone();
+                work(ws, "azworkspace-busy-zone-key", WsJob::CfKeep { domain, company, typed, services }, &mut out);
+            }
+            // a button from before: the field is empty by now, and the saved key is in use
+            Ok((_, ws_cloudflare::KeyFrom::Saved(_))) => {}
+            Err(words) => ws.notice = Some(words),
         },
         Act::CfForget(domain) => {
             ws.drafts.cf_token = ws_cloudflare::PastedKey::None;

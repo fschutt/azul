@@ -79,6 +79,8 @@ pub(crate) enum WsJob {
     /// Check a key at the company that keeps the names (`company`: another one than Cloudflare): it works, and the
     /// domain is in its account. The key is in this job and nowhere else; the job prints no more than its name.
     CfCheck { domain: String, company: crate::ws_cloudflare::Company, token: crate::ws_cloudflare::KeyFrom, services: Services },
+    /// Check the typed key once more and save it in the keychain.
+    CfKeep { domain: String, company: crate::ws_cloudflare::Company, typed: Secret, services: Services },
     /// Write the lines at that company.
     CfWrite { domain: String, company: crate::ws_cloudflare::Company, token: crate::ws_cloudflare::KeyFrom, records: Vec<Expected>, in_the_way: InTheWay, services: Services },
     /// Read the lines of `domain` back from DNS: `source` says whom to ask (the zone's own name
@@ -205,6 +207,7 @@ impl WsJob {
             WsJob::Available { .. } => "available",
             WsJob::Wait { .. } => "wait",
             WsJob::CfCheck { .. } => "cf-check",
+            WsJob::CfKeep { .. } => "cf-keep",
             WsJob::CfWrite { .. } => "cf-write",
             WsJob::Look { .. } => "look",
             WsJob::ApplyLink { .. } => "apply-link",
@@ -291,6 +294,8 @@ pub(crate) enum WsResult {
     Waited { result: Result<Box<WaitStep>, Words>, at: u64 },
     /// What the check of the key at Cloudflare found.
     CfChecked { domain: String, company: crate::ws_cloudflare::Company, key: crate::ws_cloudflare::KeyFrom, result: Result<crate::ws_cloudflare::Works, Words> },
+    /// Whether the typed key is in the keychain now.
+    CfKept { domain: String, company: crate::ws_cloudflare::Company, typed: Secret, result: Result<(), Words> },
     /// What was written at Cloudflare.
     CfWritten { domain: String, company: crate::ws_cloudflare::Company, result: Result<WriteReport, Words> },
     Looked { domain: String, records: Vec<Expected>, view: Box<AdvancedView>, at: u64 },
@@ -687,8 +692,12 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             WsResult::Waited { result, at }
         }
         WsJob::CfCheck { domain, company, token, services } => {
-            let result = token.clone().read(services.keyring.as_ref(), &domain).and_then(|key| crate::ws_cloudflare::check(services.http.as_ref(), limits, &domain, company, key));
+            let result = token.clone().read(services.keyring.as_ref(), &domain, company).and_then(|key| crate::ws_cloudflare::check(services.http.as_ref(), limits, &domain, &key));
             WsResult::CfChecked { domain, company, key: token, result }
+        }
+        WsJob::CfKeep { domain, company, typed, services } => {
+            let result = crate::ws_cloudflare::keep(services.http.as_ref(), services.keyring.as_ref(), limits, &domain, company, &typed);
+            WsResult::CfKept { domain, company, typed, result }
         }
         WsJob::CfWrite { domain, company, token, records, in_the_way, services } => {
             let wanted = Wanted { zone: domain.clone(), records, template: None };
@@ -886,6 +895,10 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         }
         WsResult::CfChecked { domain, company, key, result } => {
             crate::ws_cloudflare::check_ended(ws, &domain, company, &key, crate::ws_cloudflare::checked(result));
+            Next::nothing()
+        }
+        WsResult::CfKept { domain, company, typed, result } => {
+            crate::ws_cloudflare::kept(ws, &domain, company, &typed, result);
             Next::nothing()
         }
         WsResult::CfWritten { domain, company, result } => {
