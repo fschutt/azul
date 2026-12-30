@@ -196,7 +196,6 @@ pub struct Sandboxes {
     /// The programs that sites brought, by site and version, and the folder with a folder for each.
     own: Mutex<BTreeMap<(String, u64), Arc<Own>>>,
     own_folder: PathBuf,
-    /// The number of the next folder: a version that ended and comes back does not get the one that is being removed.
     pub(super) turns: Turns,
     pub(super) limits: ProgramLimits,
     pub(super) caps: Arc<Caps>,
