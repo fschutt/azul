@@ -1,0 +1,16 @@
+# row: W1S9G-f-a-closed-account-has-its-devices
+# why: the operator has closed the account, and the thief reads on with the credential that he has
+# killers: azlin-registry:a_closed_account_gives_the_thief_nothing_more
+diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-registry/src/check/rights.rs
+--- a/iso/crates/azlin-registry/src/check/rights.rs
++++ b/iso/crates/azlin-registry/src/check/rights.rs
+@@ -401,9 +401,6 @@
+             OpenTo::All | OpenTo::KeptSpaces => {}
+             // The operator has closed it. Whoever comes back with his paper goes on, and the device of the thief does not.
+             OpenTo::WaysBack => {
+-                if !matches!(with, With::ComingBack) {
+-                    return Err(No::Is(May::Expired));
+-                }
+             }
+             // The answer to `session_refresh` says that the account is gone.
+             OpenTo::Nobody => return Err(No::Is(May::Expired)),
