@@ -53,8 +53,8 @@ pub fn opened(path: &Path, opens: Opens, bits: Bits) -> Result<(), String> {
     };
     #[cfg(unix)]
     set_bits(path, mode)?;
-    // drop: a path and a number, and only unix has bits for them
     #[cfg(not(unix))]
+    // drop: a path and a number, and only unix has bits for them
     let _ = (path, mode);
     Ok(())
 }
