@@ -1094,6 +1094,7 @@ name = "azlin-registry"
 version = "0.1.0"
 dependencies = [
  "azlin-chain",
+ "azlin-content",
  "azlin-contract",
  "azlin-creds",
  "azlin-keys",
