@@ -3,27 +3,50 @@
 //! | row | written | what |
 //! |---|---|---|
 //! | [`Issuer`] | once, with the first map | the names of the root key and of the cluster |
-//! | [`TakenMap`] | with every map | what keeps an older map out, and the keys that were revoked |
+//! | [`TakenMap`] | with every map | what keeps an older map out, who gets an account, and the keys that were revoked |
+//! | [`KeyRow`] | when the operator makes a map key | the key, and the word of the root key for it |
 //!
 //! Every server of the group checks a map against these two rows and not against a file of its own. So
 //! all of them come to one answer, also one whose disk has an older map.
 //!
 //! The root key has a row of its own, and no map writes it. Otherwise a map could bring the key that
 //! it is checked with.
+//!
+//! The map keys stay for good, also the ones that were replaced. Example: somebody steals map key 1, and
+//! the operator makes key 2, whose word says "from 2 on". Whoever has the row of key 2 takes no map of key 1
+//! any more. If that row could go away again, the stolen key would count again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_cluster_map::keys::Issuer;
-use azlin_cluster_map::map::{GroupNumbers, KeyNumbers};
+use azlin_cluster_map::keys::{Issuer, KeyRow};
+use azlin_cluster_map::map::{ClusterMap, FreeAccount, GroupNumbers, KeyNumbers, SignUp};
 use azlin_cluster_map::names::{ClusterName, LinkId, RootId};
-use azlin_cluster_map::sign::{Dispute, Gone, MapMemory};
+use azlin_cluster_map::sign::{Dispute, Gone, MapMemory, MapRow};
 use azlin_regbase::{AnchorSet, LeaderTime, MapHash, SignerId};
 
 use crate::canon::{Canon, Reader, Writer};
-use crate::error::CanonError;
+use crate::error::{CanonError, StoreError};
 
 /// The most bytes of the name of a cluster that are read. [`ClusterName`] takes at most 32.
 const NAME_MOST: usize = 256;
+
+/// The most map keys that the registry keeps. There is a new one when the operator replaces the one before, so with one each month this is
+/// enough for twenty years.
+pub const MAP_KEYS_MAX: usize = 256;
+
+/// Whether a store writes the map key `row`. `held` is the one that it has under the same number. `false`: it is this one.
+///
+/// # Errors
+/// [`StoreError::Corrupt`] when another key has the number. The order that brings keys refuses such a one before it gets here.
+///
+/// Caller: every store, before it writes a `Change::AddMapKey`.
+pub fn adds_map_key(held: Option<&KeyRow>, row: &KeyRow) -> Result<bool, StoreError> {
+    match held {
+        None => Ok(true),
+        Some(held) if held == row => Ok(false),
+        Some(_) => Err(StoreError::Corrupt("two map keys with one number")),
+    }
+}
 
 /// The newest map that the group has taken.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,8 +55,22 @@ pub struct TakenMap {
     /// that signed it, the servers that are out for good. An open dispute about two maps with one
     /// number stands in it as well.
     pub memory: MapMemory,
+    /// How somebody gets an account. It stands in the map, which every server of the group has checked, so a leader that somebody took
+    /// over gives no storage away.
+    pub sign_up: SignUp,
     /// The keys of the payments service that no longer count, also those that the map leaves out.
     pub revoked: RevokedKeys,
+}
+
+impl TakenMap {
+    /// What stays of `map`, the one in `row`.
+    pub fn of(row: &MapRow, map: &ClusterMap, revoked: RevokedKeys) -> TakenMap {
+        TakenMap {
+            memory: MapMemory::of(row, map),
+            sign_up: map.sign_up,
+            revoked,
+        }
+    }
 }
 
 /// The keys of the payments service that were revoked, each with the first second from which it does
@@ -157,16 +194,50 @@ impl Canon for RevokedKeys {
 
 impl Canon for TakenMap {
     fn put(&self, w: &mut Writer) {
-        let TakenMap { memory, revoked } = self;
+        let TakenMap {
+            memory,
+            sign_up,
+            revoked,
+        } = self;
         memory.put(w);
+        sign_up.put(w);
         revoked.put(w);
     }
 
     fn get(r: &mut Reader<'_>) -> Result<TakenMap, CanonError> {
         Ok(TakenMap {
             memory: MapMemory::get(r)?,
+            sign_up: SignUp::get(r)?,
             revoked: RevokedKeys::get(r)?,
         })
+    }
+}
+
+impl Canon for SignUp {
+    fn put(&self, w: &mut Writer) {
+        match self {
+            SignUp::Paid => w.u8(1),
+            SignUp::Invited => w.u8(2),
+            SignUp::Free(FreeAccount { kind, bytes, seats }) => {
+                w.u8(3);
+                kind.put(w);
+                w.u64(*bytes);
+                w.u32(*seats);
+            }
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<SignUp, CanonError> {
+        match r.u8()? {
+            1 => Ok(SignUp::Paid),
+            2 => Ok(SignUp::Invited),
+            3 => Ok(SignUp::Free(FreeAccount {
+                kind: Canon::get(r)?,
+                bytes: r.u64()?,
+                seats: r.u32()?,
+            })),
+            _ => Err(CanonError::BadValue("SignUp")),
+        }
     }
 }
 

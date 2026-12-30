@@ -154,6 +154,7 @@ fn orders() -> Vec<Command> {
             map: map(),
         }),
         Command::Map(MapCmd::Next(map())),
+        Command::Map(MapCmd::Keys(map().keys)),
     ]);
     orders
 }
@@ -164,7 +165,10 @@ fn map() -> SentMap {
     let map = fixture::grid(1, 1, 1, Rule::ONE_SERVER, fixture::even);
     SentMap {
         row: key.sign(&map).expect("a signature"),
-        key: fixture::vouched(&key, 5),
+        keys: vec![
+            fixture::vouched(&key, 5),
+            fixture::vouched(&fixture::map_key(2), 9),
+        ],
     }
 }
 
@@ -300,10 +304,15 @@ fn answers() -> Vec<Answer> {
     answers.push(Answer::Refresh(RefreshOutcome::NotTheNewest { attempt: 3 }));
     answers.extend(stopped.into_iter().map(Answer::Stopped));
     answers.extend(
-        [MapReply::Taken, MapReply::Settled, MapReply::Same]
-            .into_iter()
-            .chain(MapRefused::VARIANTS.map(MapReply::Refused))
-            .map(Answer::Map),
+        [
+            MapReply::Taken,
+            MapReply::Settled,
+            MapReply::Same,
+            MapReply::KeysTaken,
+        ]
+        .into_iter()
+        .chain(MapRefused::VARIANTS.map(MapReply::Refused))
+        .map(Answer::Map),
     );
     answers.extend(accounts.into_iter().map(Answer::Account));
     answers.extend(
