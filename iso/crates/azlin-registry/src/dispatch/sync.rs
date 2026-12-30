@@ -229,7 +229,11 @@ impl Order for SyncCmd {
     fn kind(&self) -> Kind {
         match self {
             SyncCmd::HeadSet(_) => Kind::HeadSet,
-            SyncCmd::LogAppend(_) => Kind::LogAppend,
+            // Whoever may comment through a link writes a message. The word that old ones are in a pack comes from somebody who may write files.
+            SyncCmd::LogAppend(append) => match append.ask.kind {
+                wire::LogEntryKind::Message => Kind::LogAppend,
+                wire::LogEntryKind::TidyUp => Kind::LogTidy,
+            },
             SyncCmd::Order(order) => match order.way {
                 OrderWay::Delete => Kind::ObjectDelete,
                 OrderWay::Back => Kind::ObjectRestore,

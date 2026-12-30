@@ -78,11 +78,15 @@ pub enum AccountRefusal {
     /// The account was erased: `conflict`, `erased`. No paper brings it back, so the payments service sends no
     /// other one and tells its operator.
     Erased,
+    /// The operator says that an account goes once more, and the journal of deletions has no line for it, or
+    /// one with another day: `conflict`, `not_erased`. An account that was never erased goes by the order in its
+    /// own team log only.
+    NotErased,
 }
 
 impl AccountRefusal {
     /// Every refusal, in declaration order.
-    pub const ALL: [AccountRefusal; 17] = [
+    pub const ALL: [AccountRefusal; 18] = [
         AccountRefusal::BadEntitlement,
         AccountRefusal::KeyRevoked,
         AccountRefusal::WrongAccount,
@@ -100,6 +104,7 @@ impl AccountRefusal {
         AccountRefusal::InvitationUsed,
         AccountRefusal::InvitationOver,
         AccountRefusal::Erased,
+        AccountRefusal::NotErased,
     ];
 }
 
@@ -120,7 +125,8 @@ impl Refusal for AccountRefusal {
             | AccountRefusal::KindGoesDown
             | AccountRefusal::InvitationUsed
             | AccountRefusal::InvitationOver
-            | AccountRefusal::Erased => Code::Conflict,
+            | AccountRefusal::Erased
+            | AccountRefusal::NotErased => Code::Conflict,
             AccountRefusal::NoSuchAccount | AccountRefusal::NoSuchKey => Code::NotFound,
         }
     }
@@ -144,6 +150,7 @@ impl Refusal for AccountRefusal {
             AccountRefusal::InvitationUsed => "invitation_used",
             AccountRefusal::InvitationOver => "invitation_over",
             AccountRefusal::Erased => "erased",
+            AccountRefusal::NotErased => "not_erased",
         }
     }
 

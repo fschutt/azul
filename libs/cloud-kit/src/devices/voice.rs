@@ -20,8 +20,8 @@ use azlin_creds::{OwnDevice as Seen, RefreshAnswerWire, RefreshRequest};
 use azlin_regbase::{DocumentKey, Exporter};
 use azlin_seams::{AccountId, OsEntropy};
 use azlin_session::{
-    Answered, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, QuestionNumber, Session,
-    Show, Signs, Stored, Turn, Who,
+    Answered, Issuers, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, QuestionNumber,
+    Session, Show, Signs, Stored, Turn, Who,
 };
 use azlin_wire::values::CredentialBytes;
 use azul_storage::runtime::block_on;
@@ -225,17 +225,22 @@ impl Renewal for Asks {
         Ok(asked.request)
     }
 
-    fn answered(&self, answer: RefreshAnswerWire) -> Renewed<Result<Answered, NotTaken>> {
+    fn answered(
+        &self,
+        answer: RefreshAnswerWire,
+        issuers: &dyn Issuers,
+    ) -> Renewed<Result<Answered, NotTaken>> {
         // The client gives an answer only to a question that went out.
         let Some(number) = *self.last() else {
             return Renewed::Over(Err(NotTaken::Unreadable));
         };
-        match self.turn.answered(number, answer, local_time()) {
+        match self.turn.answered(number, answer, issuers, local_time()) {
             // One server says something that does not count, and the others may be well.
             Ok(Answered::AskAgain)
             | Err(
                 NotTaken::Unreadable
                 | NotTaken::ForSomebodyElse
+                | NotTaken::NotGivenOut(_)
                 | NotTaken::Older
                 | NotTaken::OlderList,
             ) => Renewed::AskAnother,

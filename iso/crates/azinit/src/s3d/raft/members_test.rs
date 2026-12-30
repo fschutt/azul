@@ -20,12 +20,16 @@ use azlin_proto::raft::{
     ChunkRef, ObjectMeta, Proof, QuotaCheck, RaftRequest, RaftResponse, StoredBytes, PROTOCOL,
 };
 use azlin_proto::rpc;
+use azlin_timeguard::VoterSays;
 use bytes::Bytes;
 use hyper::StatusCode;
 use openraft::BasicNode;
 use tokio::time::Instant;
 
-use super::{network, Earlier, Group, OwnCopy, RaftNode, Voters, VotersStay};
+use super::clock::testing::{keeper, tick, wait_until_certain, word_of, Clock, World, FAR_AHEAD};
+use super::clock::TimeKeeper;
+use super::tests::put;
+use super::{network, Earlier, Group, OwnCopy, ProposeError, RaftNode, Voters, VotersStay};
 use crate::s3d::cluster::net::id_of;
 use crate::s3d::cluster::{bind, serve, Client, ControlPlane, Net, Peer, RpcHandler};
 use crate::s3d::control::Control;
@@ -109,6 +113,11 @@ struct Server {
 impl Server {
     /// A server with an empty log, which knows nobody yet.
     async fn start(id: u64) -> Server {
+        Server::with_clocks(id, TimeKeeper::of_this_server(id)).await
+    }
+
+    /// The same with the clocks of a test.
+    async fn with_clocks(id: u64, time: Arc<TimeKeeper>) -> Server {
         crate::util::install_crypto_provider();
         let dir = tempfile::tempdir().unwrap();
         let seed = Seed::generate();
@@ -132,7 +141,8 @@ impl Server {
         let log = LogStore::open(&dir.path().join("raft.db")).unwrap();
         let sm =
             StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snapshots")).unwrap();
-        let raft = RaftNode::start(id, RaftNode::config(true), factory, log, sm.clone())
+        let config = RaftNode::config(true);
+        let raft = RaftNode::start_with(id, config, factory, log, sm.clone(), time)
             .await
             .unwrap();
         let answers = Arc::new(Answers {
@@ -434,6 +444,122 @@ async fn a_server_without_a_vote_that_is_away_holds_up_nothing() {
         servers[1].metadata().freshness().await == Freshness::UpToDate
     })
     .await;
+    for server in &servers {
+        server.raft.shutdown().await;
+    }
+}
+
+/// The leader's clock is `ahead[0]` seconds ahead, those of the two others `ahead[1]` and `ahead[2]`. The leader has heard that, and sends
+/// the tick that ends the kept versions, by its own clock.
+async fn tick_with_clocks(
+    servers: &[Server],
+    clocks: &[Arc<Clock>],
+    ahead: [i64; 3],
+) -> Result<RaftResponse, ProposeError> {
+    loop {
+        let first = leader(servers).await;
+        let (mine, others): (Vec<_>, Vec<_>) = servers
+            .iter()
+            .zip(clocks)
+            .partition(|(server, _)| server.id == first.id);
+        let in_order: Vec<_> = mine.into_iter().chain(others).zip(ahead).collect();
+        for ((_, clock), ahead) in &in_order {
+            clock.set_ahead(*ahead);
+        }
+        until("the leader hears the clocks of the others", || async {
+            let time = first.raft.time();
+            let heard = in_order.iter().skip(1).all(|((server, _), ahead)| {
+                match word_of(time, server.id) {
+                    Some(VoterSays::NoTrustedClock) => *ahead != 0,
+                    Some(VoterSays::Clock(_)) => *ahead == 0,
+                    None => false,
+                }
+            });
+            heard || !first.raft.is_leader().await
+        })
+        .await;
+        let now = in_order[0].0 .1.secs();
+        match first.raft.propose_to_log(tick(now)).await {
+            Err(ProposeError::NotLeader(_)) => {}
+            answer => return answer,
+        }
+    }
+}
+
+/// The time service of a data center is wrong, and two of three servers believe it. They agree with each other and are the majority, but
+/// the signed time servers contradict them. RED when the voters alone decide (iso/mutants/TIME-VOTERS-NOT-ASKED.patch leaves them out), or
+/// when a server says what its clock shows although it does not trust it (iso/mutants/TIME-WORD-WITHOUT-CHECK.patch).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_majority_with_a_wrong_clock_deletes_nothing_either() {
+    let world = World::at_noon();
+    let clocks = [world.clock(0), world.clock(0), world.clock(0)];
+    let mut servers = Vec::new();
+    for (id, clock) in (1u64..).zip(&clocks) {
+        servers.push(Server::with_clocks(id, keeper(id, clock)).await);
+    }
+    introduce(&servers);
+    for server in &servers {
+        server.raft.time().begin(world.clone());
+        wait_until_certain(server.raft.time()).await;
+    }
+    let alone = group(&servers[..1]).voting();
+    servers[0].raft.initialize(alone).await.unwrap();
+    becomes(&servers, &group(&servers)).await;
+
+    // a file was deleted an hour ago and can be restored for thirty days
+    let first = leader(&servers).await;
+    let written = first.raft.propose_to_log(put("k", 0)).await;
+    assert!(
+        matches!(written, Ok(RaftResponse::Written { .. })),
+        "{written:?}"
+    );
+    let delete = RaftRequest::Delete {
+        bucket: "b".into(),
+        key: "k".into(),
+        at: world.secs() - 3600,
+        if_match: None,
+    };
+    let deleted = leader(&servers).await.raft.propose_to_log(delete).await;
+    assert!(
+        matches!(deleted, Ok(RaftResponse::Deleted { .. })),
+        "{deleted:?}"
+    );
+    let kept = || {
+        servers
+            .iter()
+            .all(|s| s.sm.lock().object("b", "k", true).unwrap().is_some())
+    };
+    until("every server has the file", || async { kept() }).await;
+
+    // the leader is one of the two whose clock is wrong
+    let answer = tick_with_clocks(&servers, &clocks, [FAR_AHEAD, FAR_AHEAD, 0]).await;
+    assert!(
+        matches!(&answer, Err(ProposeError::NotProposed(why)) if why.contains("does not trust its clock")),
+        "{answer:?}"
+    );
+    // the leader is the one whose clock is right
+    let answer = tick_with_clocks(&servers, &clocks, [0, FAR_AHEAD, FAR_AHEAD]).await;
+    assert!(
+        matches!(&answer, Err(ProposeError::NotProposed(why)) if why.contains("1 voters fit the signed time, 2 are needed")),
+        "{answer:?}"
+    );
+    // uploads go on all the time
+    let upload = leader(&servers)
+        .await
+        .raft
+        .propose_to_log(put("l", 0))
+        .await;
+    assert!(
+        matches!(upload, Ok(RaftResponse::Written { .. })),
+        "{upload:?}"
+    );
+    // with one wrong clock of three the tick goes on, and by the right time the file is not due
+    let answer = tick_with_clocks(&servers, &clocks, [0, FAR_AHEAD, 0]).await;
+    assert!(
+        matches!(answer, Ok(RaftResponse::Purged { objects: 0, .. })),
+        "{answer:?}"
+    );
+    assert!(kept(), "the file was deleted an hour ago");
     for server in &servers {
         server.raft.shutdown().await;
     }

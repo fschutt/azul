@@ -4,14 +4,14 @@
 diff --git a/iso/crates/azlin-registry/src/account/keyrev.rs b/iso/crates/azlin-registry/src/account/keyrev.rs
 --- a/iso/crates/azlin-registry/src/account/keyrev.rs
 +++ b/iso/crates/azlin-registry/src/account/keyrev.rs
-@@ -186,9 +186,10 @@
+@@ -179,9 +179,10 @@
          Ok(facts) => facts,
          Err(_) => return Ok(refused(AccountRefusal::BadOperatorRow)),
      };
 -    match facts.of {
--        RevokedKind::Payments => Ok(end_payments_key(anchors, &facts)),
+-        RevokedKind::Payments => Ok(end_payments_key(view.anchors()?, &facts)),
 -        RevokedKind::Group => end_group_key(view, ctx, facts.key),
-+    let paid = end_payments_key(anchors, &facts);
++    let paid = end_payments_key(view.anchors()?, &facts);
 +    match paid.reply {
 +        KeyRevocationOutcome::Done(_) => Ok(paid),
 +        KeyRevocationOutcome::Refused(_) => end_group_key(view, ctx, facts.key),

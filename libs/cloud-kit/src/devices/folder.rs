@@ -6,7 +6,7 @@
 //! | `account/credential` | what the servers gave last. It names a key of this computer and is worth nothing without that key. |
 //! | `account/client/` | the client: which entries and heads it has seen, and which uploads are on their way |
 //! | `account/spaces/<number>/` | the copy of the index of one space |
-//! | the keychain ([`AccountFolder::with_keys`]) | the keys of this computer, and a new account until the servers have it |
+//! | the keychain ([`AccountFolder::with_keys`]) | the keys of this computer, and a new account or a new person until the servers have it |
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -51,6 +51,10 @@ pub enum Here {
     Nobody,
     /// A new account was begun, and nobody knows whether the servers have it.
     Opening(AccountAddress),
+    /// Somebody was invited into this account. Her keys are drawn, and whoever invited her has not let her in yet, or nobody knows it.
+    Coming(AccountAddress),
+    /// Somebody came with the paper. This computer was signed in with it, and it counts when the wait is over.
+    Back(AccountAddress),
     /// This computer is one of the devices of an account. Whether it still is, only the servers know.
     In(Account),
 }
@@ -77,6 +81,16 @@ pub fn here(folder: &AccountFolder) -> Result<Here, Fault> {
             address,
             ..
         }) => Here::Opening(address),
+        Some(Record {
+            stage: Stage::Coming,
+            address,
+            ..
+        }) => Here::Coming(address),
+        Some(Record {
+            stage: Stage::Back,
+            address,
+            ..
+        }) => Here::Back(address),
         Some(Record {
             stage: Stage::In,
             address,
@@ -153,11 +167,13 @@ fn not_started(why: NoStart) -> Fault {
     }
 }
 
-/// How far a new account has come.
+/// How far this computer has come into the account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Stage {
     Opening,
+    Coming,
+    Back,
     In,
 }
 
@@ -219,6 +235,8 @@ impl Record {
 enum Named {
     /// A new account that the servers may not have yet, with the code of its paper.
     New,
+    /// Somebody who was invited: her keys, the keys of this computer and the code of her paper.
+    Person,
     /// The keys of this computer.
     Device,
 }
@@ -227,6 +245,7 @@ impl Named {
     fn entry(self, address: &AccountAddress) -> String {
         let word = match self {
             Named::New => "new",
+            Named::Person => "person",
             Named::Device => "device",
         };
         format!("azlin-account/{}/{word}", address.account)
@@ -337,7 +356,8 @@ impl AccountFolder {
         let _alone = self.alone()?;
         match self.record()? {
             Some(Record {
-                stage: Stage::In, ..
+                stage: Stage::In | Stage::Coming | Stage::Back,
+                ..
             }) => Err(Fault::HasAccount),
             Some(Record {
                 stage: Stage::Opening,
@@ -369,6 +389,78 @@ impl AccountFolder {
         }
     }
 
+    /// Writes down the keys of somebody who was invited into the account `address`, before anybody else hears of them. A day can lie between her
+    /// answer and the line that lets her in. When there are keys for this account already, those go on: whoever invited her may have
+    /// compared their words. `draw` and the answer are what `azlin_client::enroll::NewPerson` keeps.
+    pub(super) fn begin_person(
+        &self,
+        address: AccountAddress,
+        draw: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, Fault>,
+    ) -> Result<Zeroizing<Vec<u8>>, Fault> {
+        self.begin_with(Stage::Coming, Named::Person, address, draw)
+    }
+
+    /// The same for the keys of a computer that comes with the paper. They lie here for the days until it counts.
+    pub(super) fn begin_back(
+        &self,
+        address: &AccountAddress,
+        draw: impl FnOnce() -> Result<OwnDevice, Fault>,
+    ) -> Result<OwnDevice, Fault> {
+        let kept = self.begin_with(Stage::Back, Named::Device, *address, || {
+            Ok(draw()?.to_secret_bytes())
+        })?;
+        Ok(OwnDevice::from_secret_bytes(&kept)?)
+    }
+
+    /// Keeps a secret and writes down for which account it is, or gives the one that is there for the same account and the same step.
+    fn begin_with(
+        &self,
+        stage: Stage,
+        named: Named,
+        address: AccountAddress,
+        draw: impl FnOnce() -> Result<Zeroizing<Vec<u8>>, Fault>,
+    ) -> Result<Zeroizing<Vec<u8>>, Fault> {
+        let _alone = self.alone()?;
+        match self.record()? {
+            Some(there) if there.stage == stage && there.address.account == address.account => self
+                .secret(named, &there.address)?
+                .ok_or(Fault::HalfOpened),
+            Some(_) => Err(Fault::HasAccount),
+            None => {
+                let secret = draw()?;
+                // The keys first, as for a new account.
+                self.keep(named, &address, &secret)?;
+                self.write(&Record {
+                    address,
+                    stage,
+                    spaces: Vec::new(),
+                    making: None,
+                })?;
+                Ok(secret)
+            }
+        }
+    }
+
+    /// Forgets somebody who was invited and does not come, so that the folder is free again. The caller has asked the servers before: they do
+    /// not know this computer.
+    pub(super) fn forgets_person(&self, address: &AccountAddress) -> Result<(), Fault> {
+        let _alone = self.alone()?;
+        match self.record()? {
+            Some(Record {
+                stage: Stage::Coming,
+                address: there,
+                ..
+            }) if there.account == address.account => {}
+            Some(_) | None => return Err(Fault::NoAccount),
+        }
+        // The record first: one without keys would keep the folder taken for ever.
+        std::fs::remove_file(self.dir().join(RECORD))
+            .map_err(|why| Fault::Computer(why.to_string()))?;
+        self.keys
+            .delete(&Named::Person.entry(address))
+            .map_err(Fault::Keychain)
+    }
+
     /// Writes down that this computer is in an account, with its keys.
     pub(super) fn is_in(
         &self,
@@ -390,10 +482,12 @@ impl AccountFolder {
             spaces,
             making: None,
         })?;
-        // The code of the paper is not kept any longer than it takes to open the account.
-        self.keys
-            .delete(&Named::New.entry(&address))
-            .map_err(Fault::Keychain)
+        // The code of the paper is not kept any longer than it takes to come into the account.
+        [Named::New, Named::Person].into_iter().try_for_each(|named| {
+            self.keys
+                .delete(&named.entry(&address))
+                .map_err(Fault::Keychain)
+        })
     }
 
     /// The keys of this computer.

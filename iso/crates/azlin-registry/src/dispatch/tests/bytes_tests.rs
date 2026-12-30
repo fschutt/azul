@@ -27,7 +27,7 @@ use crate::account::{
 };
 use crate::canon::{from_slice, to_vec, Canon};
 use crate::check::AccountSays;
-use crate::devices;
+use crate::devices::{BeginSweep, RevocationSweep};
 use crate::dispatch::map::{MapCmd, MapRefused, MapReply, SentMap};
 use crate::dispatch::sync::SyncSwept;
 use crate::dispatch::team_log::due::{Contradicts, TeamsSettled};
@@ -339,10 +339,8 @@ fn answers() -> Vec<Answer> {
                 }],
                 more: true,
             }),
-            holds: Ok(devices::SweepReport {
-                activated: 1,
+            begins: Ok(BeginSweep {
                 expired: 2,
-                pruned: 3,
                 more: true,
             }),
             revocations: Err(broken),
@@ -408,6 +406,10 @@ fn every_order_has_one_form() {
 #[test]
 fn every_answer_has_one_form() {
     answers().iter().for_each(has_one_form);
+    has_one_form(&RevocationSweep {
+        pruned: 3,
+        more: true,
+    });
 }
 
 #[test]

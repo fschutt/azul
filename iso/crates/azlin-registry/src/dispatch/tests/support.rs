@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use azlin_cluster_map::keys::MapTrust;
 use azlin_contract::native::Right;
 use azlin_keys::UnixTime;
 use azlin_regbase::{
@@ -60,7 +61,7 @@ impl OperatorVerifier for SaysNo {
     fn verify(
         &self,
         _signed: &SignedBytes,
-        _anchors: &AnchorSet,
+        _trust: &MapTrust,
         _now: LeaderTime,
     ) -> Result<OperatorFacts, OperatorError> {
         Err(OperatorError::KeyRevoked)
@@ -71,7 +72,7 @@ impl KeyRevocationVerifier for SaysNo {
     fn verify(
         &self,
         _signed: &SignedBytes,
-        _anchors: &AnchorSet,
+        _trust: &MapTrust,
         _now: LeaderTime,
     ) -> Result<KeyRevocationFacts, OperatorError> {
         Err(OperatorError::KeyRevoked)

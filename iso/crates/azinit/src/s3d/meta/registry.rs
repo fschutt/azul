@@ -53,6 +53,7 @@ pub mod member;
 pub mod order;
 mod parts;
 pub mod right;
+mod signed;
 pub mod sync;
 pub mod upkeep;
 
@@ -81,10 +82,9 @@ create table if not exists reg_account(id blob primary key, step_due blob, row b
 create index if not exists reg_account_due on reg_account(step_due, id) where step_due is not null;
 create table if not exists reg_member(id blob primary key, row blob not null);
 create table if not exists reg_device(id blob primary key, account blob not null, member blob not null,
-  hold_due blob, unapproved blob, row blob not null);
+  unapproved blob, row blob not null);
 create index if not exists reg_device_account on reg_device(account, id);
 create index if not exists reg_device_member on reg_device(account, member, id);
-create index if not exists reg_device_hold on reg_device(hold_due, id) where hold_due is not null;
 create index if not exists reg_device_unapproved on reg_device(unapproved, id) where unapproved is not null;
 create table if not exists reg_revocation(id blob primary key, prune_after blob, row blob not null);
 create index if not exists reg_revocation_prune on reg_revocation(prune_after, id) where prune_after is not null;
@@ -368,19 +368,19 @@ impl<'a> SqlRegistry<'a> {
     }
 
     fn put_device(&self, row: &DeviceRow) -> Result<(), StoreError> {
-        // a device waits either for the end of its time or for somebody who lets it in, never for both
-        let (hold_due, unapproved) = match (row.state, row.hold_until) {
-            (DeviceState::Pending, Some(until)) => (Some(to_vec(&until)), None),
-            (DeviceState::Pending, None) => (None, Some(to_vec(&row.last_seen))),
-            (DeviceState::Active | DeviceState::Revoked, _) => (None, None),
+        // Nobody has let it in. One that waits for the end of its time is let in, and the log of its team says when it counts.
+        let unapproved = match (row.state, row.hold_until) {
+            (DeviceState::Pending, None) => Some(to_vec(&row.last_seen)),
+            (DeviceState::Pending, Some(_)) | (DeviceState::Active | DeviceState::Revoked, _) => {
+                None
+            }
         };
         self.run(
-            "insert or replace into reg_device(id, account, member, hold_due, unapproved, row) values(?1, ?2, ?3, ?4, ?5, ?6)",
+            "insert or replace into reg_device(id, account, member, unapproved, row) values(?1, ?2, ?3, ?4, ?5)",
             params![
                 row.id(),
                 to_vec(&row.account),
                 to_vec(&row.member),
-                hold_due,
                 unapproved,
                 to_vec(row)
             ],
@@ -973,19 +973,6 @@ impl RegistryRead for SqlRegistry<'_> {
         limit: PageLimit,
     ) -> Result<Vec<EraseRow>, StoreError> {
         self.erase_rows_from(from, limit)
-    }
-
-    fn devices_hold_due(
-        &self,
-        now: LeaderTime,
-        limit: PageLimit,
-    ) -> Result<Vec<DeviceId>, StoreError> {
-        self.due(
-            "select id from reg_device where hold_due <= ?1 order by hold_due, id limit ?2",
-            to_vec(&now),
-            limit,
-            DeviceRow::TABLE,
-        )
     }
 
     fn devices_unapproved_before(
