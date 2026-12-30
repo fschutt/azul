@@ -7,6 +7,7 @@
 use std::ops::Bound;
 
 use azlin_regbase::{AccountId, ObjectName, SpaceId};
+use azlin_registry::as_guest;
 use azlin_registry::canon::to_vec;
 use azlin_registry::entries::{EntryKey, LogOf};
 use azlin_registry::erase_rows::{erasing, EraseRow, EraseRowKey, TakeOut, Taken};
@@ -94,6 +95,7 @@ impl SqlRegistry<'_> {
             ),
             Taken::SpaceRow(key) => {
                 self.drop_part::<SpaceRowOf>(&account, key)?;
+                self.put_guest(as_guest::taken(key))?;
                 match key.begins() {
                     Some(space) => self.nobody_has_space(&space),
                     None => Ok(()),

@@ -27,6 +27,7 @@ fn pop3(id: &str) -> Account {
 fn drive(id: &str) -> Account {
     Account {
         azlin: Some(AzlinLink {
+            at: crate::account::DriveAt::Bucket,
             token_url: String::new(),
             drive_id: String::from("d_1"),
         }),

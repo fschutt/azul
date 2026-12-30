@@ -15,7 +15,7 @@ use azlin_client::{
     first::{AzlinText, StorageAddress},
     new_keys::{
         names::{EntryNames, Name},
-        Files, JustRead, NextSpaceKey, NoNewKey, Outcome, Why,
+        Files, JustRead, NextSpaceKey, NoNewKey, Outcome, ReadSoFar, Why,
     },
     signed_in::{
         orders::NoOrder, BadList, MemberList, NewSpace, NoSpaceKey, OpensWith, RightChange,
@@ -80,7 +80,10 @@ const A_DAY: u64 = 24 * 60 * 60;
 
 /// The space has no file yet, and no log.
 const NO_FILES: Files<'static> = Files {
-    after: UpTo::Nothing,
+    read: ReadSoFar {
+        files: UpTo::Nothing,
+        logs: &[],
+    },
     ends: &SpaceEnds::NoLog,
 };
 
@@ -572,9 +575,11 @@ fn a_second_signature_is_for_the_same_answer_only() {
 
     // Mallory has read the mail with the line, and sends his own answer in the place of Bob's.
     let mallory = opens_the_line(&line, 31);
+    assert_ne!(seen(&mallory).answer().words(), first.answer().words());
     assert_eq!(seen(&mallory).compared_before(&mark), Err(OtherAnswer));
 
     let again = seen(&bob).compared_before(&mark).unwrap();
+    assert_eq!(again.answer().words(), bob.answer().unwrap().words());
     let welcome = account.welcomes(&again, at(130)).unwrap();
     account
         .takes(&comes_in(&bob, &welcome).unwrap(), at(140))

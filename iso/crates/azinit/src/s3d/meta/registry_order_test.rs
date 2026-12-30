@@ -18,7 +18,9 @@ use azlin_registry::dispatch::{Answer, Answered, By, Command, Entry, Refresh, St
 use azlin_registry::registry_digest;
 use azlin_registry::rows::KeyState;
 use azlin_registry::session::{RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject};
-use azlin_registry::testkit::{filler_signer, key_proof, keys_with, signing_key, Fixture};
+use azlin_registry::testkit::{
+    filler_signer, key_proof, keys_with, signing_key, Fixture, FIRST_KEY,
+};
 use azlin_seams::{ChainSeq, RestoreEpoch};
 use rusqlite::Transaction;
 
@@ -181,6 +183,7 @@ fn of_the_laptop(bed: &Bed) -> (Whether, Yes) {
     let known = Known {
         who,
         nonce: credential(1),
+        signed_with: FIRST_KEY,
         rules: PolicyEpoch::ZERO,
         place: Place {
             seq: ChainSeq::MIN,
