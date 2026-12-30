@@ -13,6 +13,7 @@ use azlin_token::payments::RefundBooks;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use super::case::Said;
 use super::config::{self, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action};
@@ -626,7 +627,7 @@ pub async fn refund(
     env: &str,
     code: &str,
     amount: Option<i64>,
-    account: Option<&str>,
+    said: Said<'_>,
     yes: bool,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
@@ -655,7 +656,7 @@ pub async fn refund(
         return Err(out::err(out::REFUSED, why));
     }
     let whole = amount.is_none_or(|cents| cents >= books.left());
-    let ends = super::payments::ends(ctl, &id, whole, account).await?;
+    let ends = super::payments::ends(ctl, &id, whole, said).await?;
     let asked = amount;
     let amount = match (amount, &ends) {
         (Some(cents), _) => cents,
@@ -687,8 +688,7 @@ pub async fn refund(
     );
     let mut a = Action::new("payments cash refund", dry_run, summary);
     if let Some(e) = &ends {
-        a.steps
-            .extend(super::case::steps(&id, e.drive.as_deref(), &e.settled));
+        a.steps.extend(super::case::steps(&id, &e.at, &e.settled));
         a.warnings
             .extend(e.more_than_due(asked, azlin_token::cash::CURRENCY));
     }

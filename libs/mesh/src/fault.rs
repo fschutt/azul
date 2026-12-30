@@ -2,9 +2,7 @@
 
 use std::{fmt, io};
 
-use azul_crypto::CryptoError;
-
-use crate::proof::NoProof;
+use crate::{me::NotProved, proof::NoProof};
 
 /// What came over a link and does not belong there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +68,7 @@ pub enum Fault {
     /// The other side sent something that does not belong there.
     Odd(Odd),
     /// This server could not make its own proof.
-    Own(CryptoError),
+    Own(NotProved),
     /// The system of this server.
     Io(io::Error),
 }

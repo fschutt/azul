@@ -532,7 +532,8 @@ fn hold<V: RegistryRead>(
     place: RecordPlace,
 ) -> Result<Done, Stop> {
     match open_to(&step.rows, step.account.account)? {
-        OpenTo::All => {}
+        // A court can want the files of an account that the operator has closed.
+        OpenTo::All | OpenTo::WaysBack => {}
         OpenTo::KeptSpaces | OpenTo::Nobody => {
             let closing = AccountSays::ReadOnly(ReadOnlyWhy::Closing);
             return Err(NoSync::Account(closing).into());

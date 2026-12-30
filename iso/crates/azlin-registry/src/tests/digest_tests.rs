@@ -7,18 +7,21 @@ use std::collections::BTreeSet;
 use azlin_keys::UnixTime;
 use azlin_regbase::{AccountId, DayStart, MemberId, SmallText, VoterId};
 use azlin_seams::hash48;
+use azlin_wire::verbs::{Audience, LinkKind};
 
 use crate::digest::{
     account_digest, registry_digest, registry_parts, ACCOUNT_STATE_DOMAIN, REGISTRY_STATE_DOMAIN,
 };
+use crate::entries::entries_digest;
 use crate::policy::PolicyCore;
 use crate::rows::{
     AccountRow, AppFacts, DeviceRow, KeyEpochRow, LastGiven, LogAction, LogLine, MemberRow,
     RevocationRow, VoterSet,
 };
+use crate::share_rows::{example, share_rows_digest, ShareFact, ShareRowOf};
 use crate::testkit::{
-    filler_signer, for_each_field_mutation, from_map, golden_changes, golden_registry, Fixture,
-    SeededRng,
+    filler_signer, first_entry, for_each_field_mutation, from_map, golden_changes, golden_registry,
+    Fixture, SeededRng,
 };
 use crate::{Change, MemRegistry, PageLimit, RegistryRead, RegistryStore};
 
@@ -33,11 +36,11 @@ fn hex(bytes: &[u8]) -> String {
 /// parts together from the tables in `canon.rs` and `digest.rs` and hashes them with the SHA-384 of Python.
 /// Whoever changes the format changes that program too, and does not copy the values out of the failed test.
 const GOLDEN_REGISTRY_DIGEST: &str =
-    "7fb7ea3d4b75a360ab5f99cc59eb6c27b8d95be638b96ad44a81d458276d9db102c20e84530bf8bf33b789afa534bf70";
+    "09b121a80bc915d7bdc5674c0f0172df91fdab5287136100db4cf7f85e025678aaec6cc692f0f72c06a835d622b611ee";
 
 /// The digest of the golden account (its one account).
 const GOLDEN_ACCOUNT_DIGEST: &str =
-    "4f7403a2f62b3e4762792b19716adfa0c8c2bda6dfa29fb966c1d9d672efef83131ba25f71f7d431c986434bcf8a65cc";
+    "98562ed392c8c8d4a903339a31663558e15622f64dd062bb8f94f5566b1f3f149c10ef76ec4567e0727b213e35f6e15f";
 
 /// S9A-08 `state_digest_golden`: the digest of the golden registry equals a hex literal, and it is the hash of
 /// its parts under the domain `azlin-registry-state-v1`.
@@ -72,6 +75,43 @@ fn s9a_08_state_digest_golden() {
     assert_ne!(empty, digest);
     // the domains separate the two digests: an account digest is not a registry digest
     assert_ne!(ACCOUNT_STATE_DOMAIN, REGISTRY_STATE_DOMAIN);
+}
+
+/// The digests of the rows beside an account stand behind the one of its own tables, each behind its number. An account without such rows has
+/// nothing there, so the golden values say nothing about the numbers. Here the account has an entry in its team log and a link.
+#[test]
+fn the_rows_beside_an_account_stand_behind_their_numbers() {
+    let mut registry = golden_registry();
+    let account = AccountId::from_bytes([0x11; 16]);
+    let link = example::link(
+        example::none_set(Audience::Anyone),
+        LinkKind::File,
+        example::parts(Vec::new()),
+    );
+    registry
+        .commit(&[
+            Change::AddEntry(first_entry(account)),
+            Change::PutShareRow(ShareRowOf {
+                account,
+                fact: ShareFact::Link(link),
+            }),
+        ])
+        .unwrap();
+    let own = account_digest(&registry, &account).unwrap();
+    let entries = entries_digest(&registry, &account).unwrap().unwrap();
+    let shares = share_rows_digest(&registry, &account).unwrap().unwrap();
+    let parts = registry_parts(&registry).unwrap();
+    let expected: [&[u8]; 8] = [
+        &[1],
+        account.as_bytes(),
+        own.as_bytes(),
+        &[3],
+        entries.as_bytes(),
+        &[6],
+        shares.as_bytes(),
+        &[0],
+    ];
+    assert_eq!(parts[..expected.len()], expected);
 }
 
 /// S9A-09 `digest_is_insertion_order_independent_and_field_sensitive`: the same rows put in 20 seeded

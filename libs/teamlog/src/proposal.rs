@@ -24,7 +24,7 @@ use azlin_seams::{
 };
 
 use crate::hash::entry_hash;
-use crate::ops::{Op, OpName};
+use crate::ops::{Names, Op, OpName};
 use crate::passkeys::PasskeyParty;
 
 /// The signature domain of a team-log entry (planning/architecture.md section 2.5: "azlin-team-log-v1").
@@ -88,8 +88,8 @@ pub enum Signer {
 /// fields). Every field is plain data: nothing in it has been checked. The account, the position, `at`,
 /// the restore epoch, the signer and the op are SIGNED fields: `verify_signatures` checks each against
 /// the decode of `preimage`. `sig`, `cosigs` and `passkeys` are not part of the signed bytes (they sign
-/// or vouch for them); `sealed` is bound to them by its authentication tag instead (its associated
-/// data is the entry hash), so it is outside the preimage.
+/// or vouch for them). `sealed` is not part of them either: `names` is, and it says which sealed names belong
+/// to the entry.
 ///
 /// `at` decides nothing by itself: time is the leader's stamp (section 2.4), and `admit` refuses an entry
 /// whose `at` lies ahead of it ([`MAX_AHEAD`](crate::MAX_AHEAD)); `epoch` is
@@ -116,6 +116,8 @@ pub struct RawEntry {
     pub signer: Signer,
     /// The op and its arguments.
     pub op: Op,
+    /// The hash of the sealed names ([`crate::names_hash`]); `None`: the entry names nobody.
+    pub names: Option<Hash48>,
     /// The signer's signature set over the preimage.
     pub sig: Vec<u8>,
     /// Further signature sets over the same preimage, by devices (a quorum, a confirmation) and by the
@@ -126,7 +128,8 @@ pub struct RawEntry {
     pub passkeys: Vec<PasskeyProof>,
     /// The bytes every signature covers.
     pub preimage: Vec<u8>,
-    /// Display data (names, emails) encrypted under the account's seal key.
+    /// The names (of a person, a device, a group) encrypted with the key of the names. `None` beside a hash in
+    /// `names`: whoever gave the entry did not give them.
     pub sealed: Option<Vec<u8>>,
 }
 
@@ -138,6 +141,14 @@ impl RawEntry {
     /// Caller: the glue (the wire op word), the tests.
     pub fn op_name(&self) -> OpName {
         self.op.name()
+    }
+
+    /// The names of the entry as this copy has them; `None`: the entry names nobody.
+    pub(crate) fn names_here(&self) -> Option<Names> {
+        self.names.map(|hash| Names {
+            hash,
+            sealed: self.sealed.clone(),
+        })
     }
 
     /// Whether this copy is intact: its hash is the hash of its preimage. A copy that is not is

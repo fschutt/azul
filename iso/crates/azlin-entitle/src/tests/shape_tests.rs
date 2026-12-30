@@ -232,6 +232,11 @@ fn n21_no_payer_anywhere() {
             source,
             of: eid(2),
         },
+        Event::TakenBack {
+            account: acct(1),
+            days: Days::new(1),
+            source,
+        },
         Event::TierChanged {
             account: acct(1),
             tier: tier("P1"),
@@ -248,9 +253,10 @@ fn n21_no_payer_anywhere() {
         &["account", "tier", "days", "rest", "source"],
     );
     clean("PeriodReduced", &["account", "days", "source", "of"]);
+    clean("TakenBack", &["account", "days", "source"]);
     clean("TierChanged", &["account", "tier", "source"]);
     clean("Invited", &["account", "tier", "until"]);
-    assert_eq!(events.len(), 4);
+    assert_eq!(events.len(), 5);
 
     let state = AccountState {
         rev: 0,
@@ -261,6 +267,7 @@ fn n21_no_payer_anywhere() {
         handed_over: 0,
         seen: SeenIds::new(),
         pending: PendingReversals::new(),
+        gifts: Days::new(0),
     };
     clean(
         "AccountState",
@@ -273,6 +280,7 @@ fn n21_no_payer_anywhere() {
             "handed_over",
             "seen",
             "pending",
+            "gifts",
         ],
     );
     let _ = state;

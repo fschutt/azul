@@ -85,15 +85,19 @@ fn a_change_of_the_network_goes_back_to_what_was_there() {
         NetChange::Firewall(Filter::Off),
         NetChange::Vswitch(PrivateNet::Is(net)),
     ];
+    let read = |text: &str| NodeToml::parse(text).unwrap();
     for change in changes {
-        let before = NodeToml::parse(NODE_TOML).unwrap();
+        let before = NetSettings::of(&read(NODE_TOML));
         let changed = change.apply(NODE_TOML).unwrap();
-        let after = NodeToml::parse(&changed).unwrap();
-        assert_ne!(change.back(&after), change.back(&before), "{change:?}");
-        let again = NodeToml::parse(&change.back(&before).apply(&changed).unwrap()).unwrap();
-        assert_eq!(again.firewall, before.firewall);
-        assert_eq!(again.vswitch, before.vswitch);
-        assert_eq!(again.control_token, before.control_token);
+        assert_ne!(NetSettings::of(&read(&changed)), before, "{change:?}");
+        let again = read(&change.back(&before).apply(&changed).unwrap());
+        assert_eq!(NetSettings::of(&again), before);
+        // the rest of the file stays as it was
+        assert_eq!(again.node_id, 7);
+        assert_eq!(
+            again.control_token.expose(),
+            read(NODE_TOML).control_token.expose()
+        );
     }
 }
 

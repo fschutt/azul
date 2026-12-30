@@ -39,7 +39,7 @@ use crate::devices::PublicKeys;
 use crate::effects::Effects;
 use crate::hash::entry_hash;
 use crate::invite::invite_hash;
-use crate::ops::{InviteSecret, Op};
+use crate::ops::{names_hash, InviteSecret, Op};
 use crate::passkeys::PasskeyParty;
 use crate::proposal::{RawEntry, Signer, TrustedKeys};
 use crate::roles::needs_scope;
@@ -279,6 +279,7 @@ impl SignedKit {
             epoch: shape.epoch.unwrap_or_else(|| self.state.tip().epoch()),
             signer,
             op,
+            names: sealed.as_deref().map(names_hash),
         };
         self.build(signed, cosigners, sealed)
     }
@@ -303,6 +304,7 @@ impl SignedKit {
             epoch: shape.epoch.unwrap_or(entry.epoch),
             signer: entry.signer,
             op: entry.op.clone(),
+            names: entry.names,
         };
         self.build(signed, &cosigners, entry.sealed.clone())
     }
@@ -333,6 +335,7 @@ impl SignedKit {
             epoch: signed.epoch,
             signer: signed.signer,
             op: signed.op,
+            names: signed.names,
             sig,
             cosigs,
             passkeys: Vec::new(),

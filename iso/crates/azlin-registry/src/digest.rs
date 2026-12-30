@@ -24,8 +24,11 @@
 //!   ([`crate::space_rows::space_rows_digest`]), and behind them the wrapped keys, the notes and the ways
 //!   back of its team ([`crate::team_rows::team_rows_digest`]), and then its links and its file requests
 //!   ([`crate::share_rows::share_rows_digest`]). At the end stand the rows about erased accounts
-//!   ([`crate::erase_rows::erase_rows_digest`]), and the signed log of each account that has a line and no row
+//!   ([`crate::erase_rows::erase_rows_digest`]), and everything that is left of each account that has a line and no row
 //!   any more, so two servers that kept different entries of it do not have the same digest.
+//!
+//! Two things are not in it. The mark of a log without an entry ([`crate::entries::entries_digest`] says when there is one). And the rows of
+//! an account that has neither a row nor a line about its erasure: no order leaves one behind, and nobody can ask for such an account.
 //!
 //! What is hashed is the domain, and then one part after the other, each behind its length. A section is one part
 //! for each row, `0x01` and the row, and then the part `0x00`. The format is pinned by a golden digest: a change of
@@ -326,8 +329,22 @@ fn write_rows_beside(
     Ok(())
 }
 
-/// The rows about erased accounts, and what is left of an account that is gone: the entries of its team log. It has no row of its own any
-/// more, so the accounts before do not cover it.
+/// One account in the digest of the whole registry: the digest of its own tables, and those of the rows beside them.
+fn write_whole_account(
+    r: &impl RegistryRead,
+    sink: &mut impl Sink,
+    account: &AccountId,
+) -> Result<(), StoreError> {
+    let digest = account_digest(r, account)?;
+    sink.put(&[ROW_FOLLOWS]);
+    sink.put(account.as_bytes());
+    sink.put(digest.as_bytes());
+    write_rows_beside(r, sink, account)
+}
+
+/// The rows about erased accounts, and what is left of an account that is gone, such as the entries of its team log. It has no row of its own
+/// any more, so the accounts before do not cover it. Its people, devices and groups should be gone too: the digest reads them all the same, so
+/// a server on which one of them stayed is found.
 fn write_erased(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), StoreError> {
     let Some(rows) = erase_rows_digest(r)? else {
         return Ok(());
@@ -339,9 +356,7 @@ fn write_erased(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Store
             return Ok(Further::Enough);
         };
         if r.account(&line.account)?.is_none() {
-            sink.put(&[ROW_FOLLOWS]);
-            sink.put(line.account.as_bytes());
-            write_rows_beside(r, sink, &line.account)?;
+            write_whole_account(r, sink, &line.account)?;
         }
         Ok::<Further, StoreError>(Further::Yes)
     })?;
@@ -363,11 +378,7 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
         }
         let done = page.len() < PAGE_MAX;
         for row in &page {
-            let digest = account_digest(r, &row.account)?;
-            sink.put(&[ROW_FOLLOWS]);
-            sink.put(row.account.as_bytes());
-            sink.put(digest.as_bytes());
-            write_rows_beside(r, sink, &row.account)?;
+            write_whole_account(r, sink, &row.account)?;
         }
         if done {
             break;

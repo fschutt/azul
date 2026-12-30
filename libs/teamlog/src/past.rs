@@ -40,7 +40,7 @@ use crate::member_keys::MemberKeys;
 use crate::members::MemberState;
 use crate::ops::{GroupKind, Op};
 use crate::roles::{is_admin_class, Role};
-use crate::settle::settled_to;
+use crate::settle::{held, settled_to};
 use crate::state::TeamState;
 use crate::waiting::Waiting;
 
@@ -447,6 +447,20 @@ impl Past {
         for coming in self.coming.values_mut().flatten() {
             if coming.asked == asked {
                 coming.over = Some(place);
+            }
+        }
+    }
+
+    /// See [`crate::settle_and_hold`]: a wait that is open at `until` has no end in this copy.
+    pub(crate) fn hold_the_waits(&mut self, until: Stamp) {
+        for coming in self.coming.values_mut().flatten() {
+            coming.from = held(coming.from, until);
+        }
+        for line in self.devices.values_mut() {
+            for (_, state) in &mut line.0 {
+                if let DeviceState::Pending { hold_until } = state {
+                    *hold_until = held(*hold_until, until);
+                }
             }
         }
     }

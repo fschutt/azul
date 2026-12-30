@@ -57,6 +57,7 @@ pub fn deletes(request: &RaftRequest) -> Deletes {
         RaftRequest::Registry {
             from: _,
             at,
+            sure: _,
             order,
             objects,
         } => match (of_the_registry(order), objects) {

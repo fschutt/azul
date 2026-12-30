@@ -96,6 +96,16 @@ impl<'a> Inside<'a> {
             .ok_or(NoEntry::NotIn)
     }
 
+    /// The last entry that this device has read.
+    pub(super) fn end(&self) -> Result<Place, NoEntry> {
+        let last = self.log.head().ok_or(NoEntry::Empty)?;
+        Ok(Place {
+            seq: last.seq,
+            hash: last.hash,
+            restores: self.log.tip().epoch(),
+        })
+    }
+
     /// Signs the orders, one entry after the other, behind everything that was read.
     pub(super) fn sign(&self, orders: Vec<Op>, ent: &mut dyn Entropy) -> Result<Signed, NoEntry> {
         let key = self.me.signing_key()?;
@@ -115,12 +125,7 @@ impl<'a> Inside<'a> {
         joins: Op,
         ent: &mut dyn Entropy,
     ) -> Result<(Place, Stamp, SignatureSet), NoEntry> {
-        let last = self.log.head().ok_or(NoEntry::Empty)?;
-        let behind = Place {
-            seq: last.seq,
-            hash: last.hash,
-            restores: self.log.tip().epoch(),
-        };
+        let behind = self.end()?;
         let spot = Spot::behind(self.log.account(), &behind)?;
         let entry = spot.entry(Signer::Device(first), self.signs_at, joins)?;
         let signatures = signs(&self.me.signing_key()?, &entry, ent)?;
@@ -317,6 +322,7 @@ impl Spot {
             epoch: self.epoch,
             signer,
             op,
+            names: None,
         })
     }
 }

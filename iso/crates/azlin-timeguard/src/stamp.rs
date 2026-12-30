@@ -26,6 +26,7 @@
 //! Example: the last entry has 12:00:00. Five seconds later the clock of the leader shows 12:00:14, because somebody set it by nine
 //! seconds. The stamp is 12:00:05. The clock and the line come together again over the next hours.
 
+pub use azlin_proto::raft::Sure;
 use azlin_proto::units::Millis;
 use azlin_regbase::{LeaderTime, VoterId};
 
@@ -120,16 +121,6 @@ pub enum How {
     SlowedByVoters(Millis),
     /// The stamp is the one of the last entry again.
     Held(Held),
-}
-
-/// Whether the group is sure that the time of an entry is the right one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sure {
-    /// The clock of the leader fits the signed time, more than half of the voters say by such clocks that the stamp has passed, and the
-    /// stamp is not far behind the clock.
-    Agreed,
-    /// One of the three is missing. A wait that gives somebody a key or a right neither begins nor ends with this entry.
-    NotAgreed,
 }
 
 /// A stamp for one entry.
@@ -313,6 +304,8 @@ impl Stamper {
         }
     }
 
+    /// The clock of the leader fits the signed time, more than half of the voters say that the stamp has passed, and the stamp is not far behind
+    /// the clock. One that stands still while the time runs would let a wait begin too early, and so end too early.
     fn sure(&self, health: ClockHealth, how: How, agreed: Passed) -> Sure {
         let near = match how {
             How::Clock => true,
