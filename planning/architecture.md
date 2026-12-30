@@ -804,7 +804,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 - **Raft is not Byzantine-tolerant**[^byzantine]: a malicious voter can destroy metadata. Voters are chosen by the
   operator.
 - **Entitlements come in signed**: the payments service (or the cluster itself for `free` signup, or AzCtl for `invite`)
-  submits `azlin-entitlement-v2` to the account's metadata group through the protocol. The group verifies the payments
+  submits `azlin-entitlement-v3` to the account's metadata group through the protocol. The group verifies the payments
   key and applies it to `reg_account`.
 - **Failure behaviour**:
   - payments down: new payments wait to be confirmed; every existing device keeps working;
@@ -895,7 +895,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     and what still needs an object.
   - **`object_restore`** brings deleted objects back as long as they are kept (5.8). Whoever may delete may do it.
 - **0x02 space**: `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`,
-  `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`.
+  `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add`.
   - `head_get` names beside the head the newest restore whose signed record has a row for this space, 0 when there is
     none, also for a space without a head. The number counts for the space: one that was made after a restore stands in
     no record, so it says 0. The device believes a higher number only with the record, which it reads with `object_get`.
@@ -907,6 +907,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
   - `space_history_set` says whether somebody who joins gets the older keys (5.4). It is no part of `space_key_rotate`:
     an app may be allowed to change the key of a space, and nothing else about it.
+  - `keys_add` leaves wraps of keys that are there already, without an entry. Example: a group gets a new key while the
+    key of one member is due. An hour later her phone makes her new key, and then any member of the group leaves her a
+    wrap. A wrap that is there is never replaced. Who has none yet says `space_key_get`.
 - **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`,
   `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
 - **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `member_get`.
@@ -3988,13 +3991,13 @@ the smallest value. How long a new device waits is no rule of the account: the w
 
 ### 5.11 Access: entitlements, credentials, assertions, attestations
 
-- **Entitlement v2** (`azlin-entitlement-v2`)[^entitlement] is signed[^digital-signature] by the payments key and
+- **Entitlement v3** (`azlin-entitlement-v3`)[^entitlement] is signed[^digital-signature] by the payments key and
   submitted with `entitlement_put`. Its fields are `account`, `kind`, `seats`, `quota_bytes`, `retention_days`,
   `features` (team, sso, lock, audit, residency_choice, escrow, requests...), `period_until`, `state`, `regions_allowed`
   and `issued_at`. For an invitation it names the hash of a secret in place of the account, and counts once, for the
   first account that shows the secret. Consumer entitlements stay unlinkable to their payer. Business entitlements are
   linkable by design, because invoices name the company.
-- **Credential v2** (`azlin-credential-v2`) is signed by the metadata group's credential key. Every signature of this
+- **Credential v3** (`azlin-credential-v3`) is signed by the metadata group's credential key. Every signature of this
   section is a set of two, Ed25519[^ed25519] and ML-DSA-87[^ml-dsa] (suite 3, 5.5): a document with one of the two is
   refused. Its fields are:
   - **`account`, `member`, `device`**: who the credential is for.

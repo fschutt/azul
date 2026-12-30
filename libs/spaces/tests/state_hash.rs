@@ -3,13 +3,13 @@
 
 mod common;
 
-use azlin_seams::{hash48, AccountKind, Hash48};
+use azlin_seams::{hash48, AccountId, AccountKind, Hash48};
 use azlin_spaces::{HistoryMode, SpaceKind, SpaceRole, SpaceState, STATE_HASH_DOMAIN};
 use common::*;
 
 #[test]
 fn a_state_without_entries_has_the_known_hash() {
-    let state = SpaceState::new(space(1), account(1));
+    let state = SpaceState::new(space(1), AccountId::from_bytes([1; 16]));
     // Its fields, written by hand in the order of the layout: the space, the account, "no core", nine
     // empty collections, no rekey due, not archived, no head, the restore epoch 0 and no entries.
     let (id, zero, none) = ([1u8; 16], 0u64.to_le_bytes(), [0u8]);

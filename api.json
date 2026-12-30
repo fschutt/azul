@@ -307189,6 +307189,12 @@
                                         "On how many devices it opens. 0 for no limit."
                                     ]
                                 },
+                                "max_upload_bytes": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "How many bytes visitors may add with it, all files together. 0 for the usual 10 GB."
+                                    ]
+                                },
                                 "preview_only": {
                                     "type": "bool",
                                     "doc": [

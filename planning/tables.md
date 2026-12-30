@@ -219,7 +219,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 |---|---|
 | 0x00 session | `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `member_assert`, `push_register` |
 | 0x01 data | `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get` (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel` (D30), `object_list`, `object_restore` |
-| 0x02 space | `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`, `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set` |
+| 0x02 space | `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`, `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add` |
 | 0x03 sharing | `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`, `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list` |
 | 0x04 team | `team_log_append`, `team_log_get`, `entitlement_put`, `member_get` |
 | 0x05 durability | `object_verify`, `lock_set`, `lock_get`, `hold_set` |
@@ -263,6 +263,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `retention_set` | `Signed` | - |
 | `space_chain_get` | `Read` | and owners and admins of the account |
 | `space_history_set` | `Signed` | - |
+| `keys_add` | `Own` | each wrap for itself, and only of a key that the sender may have too |
 | `link_create` | `Read` | and the account's rule about who may make links (5.10); never a guest of another account |
 | `link_update` | `Manage` | or whoever made the link; a newer version of the same file also with `Change` |
 | `link_revoke` | `Manage` | or whoever made the link |
@@ -486,21 +487,24 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 
 Somebody with another library can check each of these documents with what stands here. `libs/creds/tests/vectors/by_hand.py` does it with OpenSSL.
 
-**The document's bytes.** The first five are CBOR maps in the deterministic form of RFC 8949 section 4.2.1, with the numbers here as keys. A field with
+**The document's bytes.** The first six are CBOR maps in the deterministic form of RFC 8949 section 4.2.1, with the numbers here as keys. A field with
 `?` is left out when there is nothing to say. Key 0 lists the keys that a reader has to know: a reader that does not know one of them refuses the
 document. Times are seconds since 1970. The others are the named values one after the other, 16 bytes each unless the row says otherwise.
+H48(name, part) is SHA-384 over `"azlin-hash48-v1"`, a zero byte, then the name and the part, each behind its length in 8 bytes, the lowest first.
 
 | Signed document | Domain | Signed by | The bytes |
 |---|---|---|---|
 | Certificate of a credential key | `azlin-credential-cert-v1` | the metadata group's identity key | 1 metadata group; 2 number of the key; 3 the credential key: 2626 bytes; 4 id of the identity key: 48 bytes; 5 first second; 6 first second after it |
-| Credential | `azlin-credential-v2` | the metadata group's credential key | 0 `[13]`, or `[12, 13]` when 12 is there; 1 account: 16 bytes; 2 member: 16 bytes; 3 device?: 16 bytes; 4 token family?: 16 bytes; 5 policy epoch; 6 scopes?: list of [1, link] / [2, request] / [3, log] / [4, space, 1 read + 2 write], ids of 16 bytes; 7 issued; 8 expires; 9 number of the credential key; 10 nonce: 16 bytes; 11 single sign-on?: {1 provider: text; 2 time}; 12 hardware key?: {1 kind: 1 P-256; 2 chip; 3 point: 65 bytes}; 13 holder: {1: 1 a key, 2 whoever has it; 2 id of that key?: 48 bytes} |
-| Member assertion | `azlin-member-assert-v1` | the metadata group's credential key | 1 account: 16 bytes; 2 member: 16 bytes; 3 device: 16 bytes; 4 role: text; 5 groups: list of 16 bytes, sorted; 6 issued; 7 expires |
-| Entitlement | `azlin-entitlement-v2` | the payments key | 1 account: 16 bytes; 2 kind: text; 3 seats; 4 quota in bytes; 5 retention in days; 6 features: list of text, sorted; 7 paid until?: the first second of a day; 8 state: text; 9 regions: list of numbers, sorted; 10 issued: the first second of a day; 11 version |
+| Credential | `azlin-credential-v3` | the metadata group's credential key | 0 `[13]`, or `[12, 13]` when 12 is there; 1 account: 16 bytes; 2 member: 16 bytes; 3 device?: 16 bytes; 4 token family?: 16 bytes; 5 policy epoch; 6 scopes?: list of [1, link] / [2, request] / [3, log] / [4, space, 1 read + 2 write + 4 manage], ids of 16 bytes, or [5] alone for a recovery; 7 issued; 8 expires; 9 number of the credential key; 10 nonce: 16 bytes; 11 single sign-on?: {1 provider: text; 2 time}; 12 hardware key?: {1 kind: 1 P-256; 2 chip; 3 point: 65 bytes}; 13 holder: {1: 1 a key, 2 whoever has it; 2 id of that key?: 48 bytes}; 14 place in the team log: {1 number of the entry; 2 its hash: 48 bytes; 3 number of the newest restore} |
+| Member assertion | `azlin-member-assert-v2` | the metadata group's credential key | 1 account: 16 bytes; 2 member: 16 bytes; 3 device: 16 bytes; 4 role: text; 5 groups: list of 16 bytes, sorted; 6 issued; 7 expires; 8 id of the holder's key: 48 bytes; 9 place in the team log: as in a credential |
+| An assertion is shown | `azlin-shown-v1` | the holder of the assertion | 1 the paper: H48(`azlin-paper-v1`, the document's bytes of the assertion); 2 to whom: [1, the connection's exporter: 64 bytes] / [2, the room: text, H48 of the holder's key in this room: 48 bytes] / [3, the service: text, its challenge: 16 bytes] |
+| Entitlement | `azlin-entitlement-v3` | the payments key | 1 for whom: [1, account: 16 bytes] / [2, H48(`azlin-invitation-v1`, the secret of 32 bytes)]; 2 kind: text; 3 seats; 4 quota in bytes; 5 retention in days; 6 features: list of text, sorted; 7 paid until?: the first second of a day; 8 state: text; 9 regions: list of numbers, sorted; 10 issued: the first second of a day; 11 version |
 | Probe of a new key | `azlin-key-probe-v1` | that key | 1 which: 0 identity key, 1 credential key; 2 metadata group; 3 number of the key; 4 id of the key: 48 bytes |
-| Refresh with the device's key | `azlin-refresh-v1` | the device's key | account, device, the node's challenge |
-| Refresh of an app | `azlin-app-refresh-v1` | the app's key | account, member, the node's challenge |
-| End of an enrolment | `azlin-enroll-finish-v1` | the new device's key | account, device, the node's challenge |
-| `hello` of a device | `azlin-hello-v1` | the device's key | account, device, the connection's exporter (RFC 8446 section 7.5): 64 bytes |
+| Refresh with the device's key | `azlin-refresh-v2` | the device's key | account, device, the connection's exporter (RFC 8446 section 7.5): 64 bytes |
+| Refresh of an app | `azlin-app-refresh-v2` | the app's key | account, member, the connection's exporter: 64 bytes |
+| End of an enrolment | `azlin-enroll-finish-v2` | the new device's key | account, device, the connection's exporter: 64 bytes |
+| Somebody comes back | `azlin-recovery-v1` | the key of the recovery way | account, member, the connection's exporter: 64 bytes; the same bytes for the refresh and for `hello` |
+| `hello` of a device | `azlin-hello-v1` | the device's key | account, device, the connection's exporter: 64 bytes |
 | `hello` of an app | `azlin-app-hello-v1` | the app's key | account, member, the connection's exporter: 64 bytes |
 
 **What is signed.** Every number is big-endian, `u16` has two bytes, `u32` four and `u64` eight; `||` puts one after the other. Both algorithms sign the

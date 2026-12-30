@@ -32,6 +32,10 @@ pub enum StoreError {
     /// replaced, and no log gets a gap.
     #[error("an entry does not have the next number of its log")]
     NotNext,
+    /// A row of a space whose number another account has, or that no account has. Nothing is written: otherwise somebody who knows the number
+    /// of a space of another account could make a space of his own out of it.
+    #[error("a row of a space that this account does not have")]
+    NotItsSpace,
 }
 
 /// A broken invariant of the registry (planning/architecture.md section 1.4 rule 11: "A broken

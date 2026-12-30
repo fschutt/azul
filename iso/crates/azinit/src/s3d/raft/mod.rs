@@ -17,6 +17,8 @@
 mod batch;
 pub mod group;
 pub mod network;
+pub mod stops;
+mod trial;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -24,7 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_metabatch::BatchStats;
-use azlin_proto::raft::{RaftRequest, RaftResponse};
+use azlin_proto::raft::{RaftRequest, RaftResponse, BATCH_PROTOCOL};
 use futures::future::BoxFuture;
 use openraft::error::{CheckIsLeaderError, ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
@@ -191,12 +193,18 @@ pub struct RaftNode {
     heard: std::sync::Mutex<group::Heard>,
     /// The writes that wait for the next entry. One entry takes up to a thousand of them.
     queue: batch::Queue,
+    /// Whoever logs holds it until the entries are applied, so that the next ones are tried on what these left.
+    turn: tokio::sync::Mutex<()>,
 }
 
 /// How long a proposal waits for its entry to commit and apply: a leader cut off from its
 /// majority answers 503 after this instead of holding the request for the whole partition
 /// (R23).
 const PROPOSE_WAIT: Duration = Duration::from_secs(10);
+
+/// How long the leader waits before a trial until its own copy has everything that is in the log. A new leader has to catch
+/// up first, and one that is cut off from the others does not get there: then the writes hear that they were not logged.
+const COPY_WAIT: Duration = Duration::from_secs(5);
 
 /// How often every member is asked for its Raft protocol, by every node, leader or not: a node
 /// that becomes the leader already knows what the members said, a member that comes back from an
@@ -494,8 +502,38 @@ pub fn entry_chunks(req: &RaftRequest) -> usize {
         RaftRequest::Charged { inner, .. }
         | RaftRequest::PutIfMoved { inner }
         | RaftRequest::PutIfAbsent { inner }
+        | RaftRequest::Asked { inner, .. }
         | RaftRequest::Proposed { inner, .. } => entry_chunks(inner),
-        _ => 0,
+        RaftRequest::Registry { objects, .. } => match objects {
+            Some(objects) => entry_chunks(objects),
+            None => 0,
+        },
+        RaftRequest::Batch { requests } => requests
+            .iter()
+            .map(entry_chunks)
+            .fold(0, usize::saturating_add),
+        // no arm for "everything else": a new request that carries chunks has to be counted here
+        RaftRequest::Delete { .. }
+        | RaftRequest::DeleteMoved { .. }
+        | RaftRequest::MultipartCreate { .. }
+        | RaftRequest::MultipartComplete { .. }
+        | RaftRequest::MultipartAbort { .. }
+        | RaftRequest::BucketPurge { .. }
+        | RaftRequest::PurgeBucketPage { .. }
+        | RaftRequest::Restore { .. }
+        | RaftRequest::RestorePage { .. }
+        | RaftRequest::Retention { .. }
+        | RaftRequest::RetentionPage { .. }
+        | RaftRequest::SessionOpen { .. }
+        | RaftRequest::SessionAbort { .. }
+        | RaftRequest::PieceRelocated { .. }
+        | RaftRequest::PieceMissing { .. }
+        | RaftRequest::ColdMoved { .. }
+        | RaftRequest::Liveness { .. }
+        | RaftRequest::DrainAdvice { .. }
+        | RaftRequest::GcDone { .. }
+        | RaftRequest::FoundGroup { .. }
+        | RaftRequest::Noop => 0,
     }
 }
 
@@ -845,6 +883,7 @@ impl RaftNode {
             upgrade_pending: AtomicBool::new(false),
             heard: std::sync::Mutex::default(),
             queue,
+            turn: tokio::sync::Mutex::new(()),
             words,
             asker,
             no_votes_until,
@@ -1030,8 +1069,112 @@ impl RaftNode {
         self.gate(&req).await.map_err(ProposeError::NotProposed)?;
         match batch::way_of(&req)? {
             batch::Way::Together(place) => self.queue.write(req, place, PROPOSE_WAIT).await,
-            batch::Way::Alone => self.log_entry(req).await,
+            batch::Way::Alone => {
+                let answers = self.log_tried(vec![vec![req]]).await;
+                let answer = answers.into_iter().flatten().next();
+                answer.unwrap_or_else(|| Err(batch::no_answer()))
+            }
         }
+    }
+
+    /// Tries `entries` on this server's own copy, logs what passed, one entry behind the other, and gives every request its
+    /// answer: one list for each entry.
+    async fn log_tried(&self, entries: Vec<Vec<RaftRequest>>) -> Vec<Vec<batch::Answer>> {
+        let sizes: Vec<usize> = entries.iter().map(Vec::len).collect();
+        let none = |why: ProposeError| -> Vec<Vec<batch::Answer>> {
+            let all = |many: usize| vec![Err(why.clone()); many];
+            sizes.iter().copied().map(all).collect()
+        };
+        let Ok(_turn) = tokio::time::timeout(PROPOSE_WAIT, self.turn.lock()).await else {
+            return none(ProposeError::NotProposed(format!(
+                "the entries before this one did not commit within {} s",
+                PROPOSE_WAIT.as_secs()
+            )));
+        };
+        let tried = match self.try_first(entries).await {
+            Ok(tried) => tried,
+            Err(why) => return none(why),
+        };
+        let more_than_one = tried.iter().any(|entry| entry.passed.len() > 1);
+        let form = if more_than_one && self.speaks(BATCH_PROTOCOL).await {
+            Form::Together
+        } else {
+            Form::EachAlone
+        };
+        // `join_all` begins them in their order, and each is on its way to the log before it waits: they stand in the log as
+        // they were tried
+        let logged = tried.into_iter().map(|entry| async move {
+            let said = self.log_passed(entry.passed, form).await;
+            entry.fates.answers(said)
+        });
+        futures::future::join_all(logged).await
+    }
+
+    /// Logs the requests of one entry that passed their trial. One answer for each.
+    async fn log_passed(&self, passed: Vec<RaftRequest>, form: Form) -> Vec<batch::Answer> {
+        match (passed.len(), form) {
+            // all were refused: there is no entry
+            (0, Form::Together | Form::EachAlone) => Vec::new(),
+            (1, Form::Together | Form::EachAlone) | (_, Form::EachAlone) => {
+                futures::future::join_all(passed.into_iter().map(|one| self.log_entry(one))).await
+            }
+            (many, Form::Together) => {
+                let entry = RaftRequest::Batch { requests: passed };
+                batch::deal(many, self.log_entry(entry).await)
+            }
+        }
+    }
+
+    /// The trial of `entries` on this server's copy, once that has all entries of the log ([`trial::try_entries`]).
+    async fn try_first(
+        &self,
+        entries: Vec<Vec<RaftRequest>>,
+    ) -> Result<Vec<trial::Tried>, ProposeError> {
+        let log_end = self.caught_up().await?;
+        let (db, leader) = (self.sm.db.clone(), self.id);
+        let tried = tokio::task::spawn_blocking(move || {
+            let db = db.lock().unwrap_or_else(|p| p.into_inner());
+            trial::try_entries(&db, leader, log_end, entries)
+        })
+        .await;
+        match tried {
+            Ok(Ok(tried)) => Ok(tried),
+            Ok(Err(why)) => Err(ProposeError::NotProposed(format!(
+                "the leader could not try the entry on its own copy ({why}), so it was not logged"
+            ))),
+            Err(why) => Err(ProposeError::NotProposed(format!(
+                "the trial of the entry ended early ({why}), so it was not logged"
+            ))),
+        }
+    }
+
+    /// Waits until this server, which has to lead, has applied its whole log. The number of the last entry.
+    async fn caught_up(&self) -> Result<u64, ProposeError> {
+        let Some(raft) = self.handle() else {
+            return Err(ProposeError::NotProposed(NO_CORE.into()));
+        };
+        let settled = |m: &Metrics| {
+            m.running_state.is_err()
+                || m.current_leader != Some(self.id)
+                || m.last_applied.map(|l| l.index) == m.last_log_index
+        };
+        let m = raft
+            .wait(Some(COPY_WAIT))
+            .metrics(settled, "the leader applies its log")
+            .await
+            .map_err(|_| {
+                ProposeError::NotProposed(format!(
+                    "the leader did not apply its whole log within {} s (no majority answers it, or it has just begun to lead)",
+                    COPY_WAIT.as_secs()
+                ))
+            })?;
+        if m.running_state.is_err() {
+            return Err(ProposeError::NotProposed(NO_CORE.into()));
+        }
+        if m.current_leader != Some(self.id) {
+            return Err(ProposeError::NotLeader(m.current_leader));
+        }
+        Ok(m.last_log_index.unwrap_or(0))
     }
 
     /// Logs one entry and waits until it is applied, for at most [`PROPOSE_WAIT`].
@@ -1626,11 +1769,18 @@ impl RaftNode {
 }
 
 impl batch::Log for RaftNode {
-    /// Each request is an entry of its own as long as the log has no kind of entry that holds several.
-    async fn append(&self, requests: Vec<RaftRequest>) -> Vec<batch::Answer> {
-        let entries = requests.into_iter().map(|entry| self.log_entry(entry));
-        futures::future::join_all(entries).await
+    async fn append(&self, entries: Vec<Vec<RaftRequest>>) -> Vec<Vec<batch::Answer>> {
+        self.log_tried(entries).await
     }
+}
+
+/// How several requests of one entry get into the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// As one entry.
+    Together,
+    /// As an entry each, while a server of the group runs a release that cannot read the other form.
+    EachAlone,
 }
 
 /// Asks the members which Raft protocol they speak, at once and every [`SPOKE_EVERY`], on every
@@ -1881,7 +2031,8 @@ mod tests {
                 .execute_batch(&format!("pragma max_page_count = {pages}"))
                 .unwrap();
         }
-        let r = node.propose_to_log(put("k2", 256 << 10)).await;
+        // the disk filled up after the trial of this entry
+        let r = node.log_entry(put("k2", 256 << 10)).await;
         assert!(!matches!(r, Ok(RaftResponse::Written { .. })), "{r:?}");
         // space is freed
         sm.lock()
@@ -1953,7 +2104,8 @@ mod tests {
                 .unwrap();
             pages
         };
-        let r = node.propose_to_log(put("k2", 256 << 10)).await;
+        // the disk filled up after the trial of this entry
+        let r = node.log_entry(put("k2", 256 << 10)).await;
         assert!(!matches!(r, Ok(RaftResponse::Written { .. })), "{r:?}");
         node.shutdown().await;
         drop(node);
@@ -2228,7 +2380,8 @@ mod tests {
                 .unwrap();
             pages
         };
-        let r = node.propose_to_log(put("k2", 256 << 10)).await;
+        // the disk filled up after the trial of this entry
+        let r = node.log_entry(put("k2", 256 << 10)).await;
         assert!(!matches!(r, Ok(RaftResponse::Written { .. })), "{r:?}");
         node.shutdown().await;
         drop(node);

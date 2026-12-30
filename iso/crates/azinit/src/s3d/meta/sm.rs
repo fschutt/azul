@@ -1338,6 +1338,11 @@ fn short(req: &RaftRequest) -> String {
         RaftRequest::PutIfAbsent { inner } => format!("{} (if absent)", short(inner)),
         RaftRequest::Proposed { inner, from, .. } => format!("{} (from n{from})", short(inner)),
         RaftRequest::Batch { requests } => format!("a batch of {}", requests.len()),
+        RaftRequest::Asked { inner, .. } => format!("{} (asked for)", short(inner)),
+        RaftRequest::Registry { objects, .. } => match objects {
+            Some(objects) => format!("an order of the registry with {}", short(objects)),
+            None => "an order of the registry".into(),
+        },
         other => format!("{:?}", std::mem::discriminant(other)),
     }
 }
