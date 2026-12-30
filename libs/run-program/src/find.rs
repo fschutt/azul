@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::Program;
+
 /// Where to look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Places {
@@ -43,6 +45,15 @@ pub fn find_in(name: &str, path: Option<&OsStr>, places: Places) -> Result<PathB
         folders.extend(usual());
     }
     among(name, &folders, &has_developer_tools)
+}
+
+/// The program `name` that was installed together with `own`, the file of a program of ours: the one in the same folder. An older one that `PATH` names first
+/// is not taken for it. When there is none beside `own`, it is the one on `PATH`.
+#[must_use]
+pub fn installed_with(own: &Path, name: &'static str) -> Program {
+    // the second is where the file is, when `own` is a link to it
+    let folders: Vec<PathBuf> = [Some(own.to_path_buf()), own.canonicalize().ok()].into_iter().flatten().filter_map(|own| own.parent().map(Path::to_path_buf)).collect();
+    among(name, &folders, &|| true).map_or(Program::on_path(name), Program::File)
 }
 
 /// The value of `PATH` without its empty and relative parts. `None` when no other part is there.

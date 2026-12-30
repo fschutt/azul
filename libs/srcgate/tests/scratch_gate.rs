@@ -194,22 +194,12 @@ const ALLOWED: &[Allow] = &[
          its mark, its mode and its record",
     ),
     Allow::exactly(
-        "libs/storage/src/transfer.rs",
+        "libs/storage/src/durable.rs",
         COPY_PIECE,
         1,
-        "copy_object_when: the destination of a drive-to-disk transfer (a Download, a Paste, the \
-         rescue copy of a read-only drive) carries the system's `downloaded from elsewhere` mark \
-         (AZ-W20); it is the user's file in a folder they chose, no copy handed to an app (that \
-         is Scratch::open_copy)",
-    ),
-    Allow::exactly(
-        "libs/cloud-kit/src/sync/mod.rs",
-        COPY_PIECE,
-        1,
-        "mark_from_elsewhere: a file the sync writes into the synced folder or its trash, and that \
-         this device did not make, carries the mark (AZ-W20); it is a file of the user's folder, no copy handed to an app \
-         (the decrypted copy of an encrypted pairing is session.rs's `decrypt`, which asks \
-         Scratch::open_copy)",
+        "ComesFrom::mark: a file that a transfer (a Download, a Paste, the rescue copy of a read-only drive) or the sync puts into a folder of the \
+         person, and that this device did not make, carries the mark (AZ-W20) before it has its name; it is a file of the person, no copy handed to \
+         an app (that is Scratch::open_copy)",
     ),
     Allow::exactly(
         "apps/drive/src/picker.rs",
@@ -224,7 +214,7 @@ const ALLOWED: &[Allow] = &[
         "apps/drive/src/e2e/",
         TEMP,
         2,
-        "the E2E commands (registered only when AZ_E2E or AZ_DEBUG is set) make their working \
+        "the E2E commands (in a build with test-hooks only) make their working \
          folders in the system's temp folder, as another program on the computer would; counted, \
          so a new one is seen",
     ),
