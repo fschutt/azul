@@ -2,9 +2,9 @@
 //! refund, a tier change and an invite. Every test enters through `Ledger::apply`.
 
 use super::*;
+use crate::sim::payload_of;
 use crate::{
-    AccountStore, Applied, Canon, Effect, EntState, EntitlementDraft, LedgerError,
-    ProvisionalCanon, StoreError, MAX_PENDING, MAX_SEEN,
+    AccountStore, Applied, Effect, EntitlementDraft, LedgerError, StoreError, MAX_PENDING, MAX_SEEN,
 };
 
 fn apply(l: &mut Ledger<'_, MemStore, PlanTable>, today: u32, event: Event) -> Applied {
@@ -12,7 +12,7 @@ fn apply(l: &mut Ledger<'_, MemStore, PlanTable>, today: u32, event: Event) -> A
 }
 
 fn bytes_of(draft: &EntitlementDraft) -> Vec<u8> {
-    ProvisionalCanon.signing_bytes(draft).unwrap()
+    payload_of(draft)
 }
 
 #[test]
@@ -27,7 +27,7 @@ fn n2_a_granted_period_extends_period_until_by_the_days_paid() {
     assert_eq!(d.period_until, Some(day(1030)));
     assert_eq!(
         (d.version, d.issued_at, d.state),
-        (1, day(1000), EntState::Active)
+        (1, day(1000), EntitlementState::Active)
     );
 
     // from an unexpired period: the old end + days (paying early never loses days)
@@ -42,7 +42,7 @@ fn n2_a_granted_period_extends_period_until_by_the_days_paid() {
     let d = apply(&mut l, 1200, grant(1, "P1", 30, 4)).draft.unwrap();
     assert_eq!(
         (d.period_until, d.version, d.state),
-        (Some(day(1230)), 4, EntState::Active)
+        (Some(day(1230)), 4, EntitlementState::Active)
     );
 
     // accounts are independent
@@ -61,7 +61,7 @@ fn n2_the_period_is_kept_in_the_store_and_the_plan_comes_from_the_book() {
         (st.period_until, st.version, st.last_issued),
         (Some(day(1030)), 1, Some(day(1000)))
     );
-    assert_eq!((d.kind, d.seats), (Kind::Team, 25));
+    assert_eq!((d.kind, d.seats), (AccountKind::Team, 25));
     assert_eq!(d.quota, ByteSize::gb(5_000));
     assert_eq!(d.retention, Days::new(90));
     assert!(d.features.contains("sso") && d.features.contains("audit"));
@@ -327,14 +327,14 @@ fn n6_a_refund_shortens_the_period_and_issues_a_new_version() {
         (d.period_until, d.version, d.issued_at),
         (Some(day(1040)), 3, day(1010))
     );
-    assert_eq!(d.state, EntState::Active);
+    assert_eq!(d.state, EntitlementState::Active);
 
     // never below today: a shortened period ends now, not in the past
     let d = apply(&mut l, 1020, reduce(1, 100, 11, 1)).draft.unwrap();
     assert_eq!((d.period_until, d.version), (Some(day(1020)), 4));
     assert_eq!(
         d.state,
-        EntState::Active,
+        EntitlementState::Active,
         "a period that ends today is still today's"
     );
 
@@ -343,7 +343,7 @@ fn n6_a_refund_shortens_the_period_and_issues_a_new_version() {
     let word = apply(&mut l, 1100, reduce(1, 5, 12, 1)).draft.unwrap();
     assert_eq!(
         (word.period_until, word.state, word.version),
-        (Some(day(1020)), EntState::Lapsed, 5)
+        (Some(day(1020)), EntitlementState::Lapsed, 5)
     );
     assert_eq!(state(&l, 1).period_until, Some(day(1020)));
     // now the registry knows: a second refund changes nothing it reads
@@ -371,7 +371,12 @@ fn n7_a_tier_change_changes_the_plan_fields_not_the_period() {
     );
     assert_eq!(
         (d.kind, d.seats, d.quota, d.retention),
-        (Kind::Business, 100, ByteSize::gb(10_000), Days::new(365))
+        (
+            AccountKind::Business,
+            100,
+            ByteSize::gb(10_000),
+            Days::new(365)
+        )
     );
     assert!(d.features.contains("escrow") && d.features.contains("residency_choice"));
     assert_eq!(d.regions_allowed.len(), 4);
@@ -382,7 +387,7 @@ fn n7_a_tier_change_changes_the_plan_fields_not_the_period() {
     let d = apply(&mut l, 1011, change(1, "P2", 21)).draft.unwrap();
     assert_eq!(
         (d.kind, d.quota, d.version),
-        (Kind::Personal, ByteSize::gb(2_000), 3)
+        (AccountKind::Personal, ByteSize::gb(2_000), 3)
     );
 
     // the same tier again changes nothing the registry reads: no draft, but the id is remembered
@@ -437,13 +442,18 @@ fn n20_invite_entitlements() {
         .unwrap();
     assert_eq!(
         (d.kind, d.period_until, d.version, d.state),
-        (Kind::Business, Some(day(2000)), 1, EntState::Active)
+        (
+            AccountKind::Business,
+            Some(day(2000)),
+            1,
+            EntitlementState::Active
+        )
     );
     assert_eq!(d.seats, 100);
 
     // no end
     let d = apply(&mut l, 1000, invite(2, "F2", None)).draft.unwrap();
-    assert_eq!((d.period_until, d.state), (None, EntState::Active));
+    assert_eq!((d.period_until, d.state), (None, EntitlementState::Active));
 
     // the same invite twice: the second changes nothing
     let again = apply(&mut l, 1001, invite(1, "B10", Some(2000)));
@@ -462,14 +472,14 @@ fn n20_invite_entitlements() {
         .unwrap();
     assert_eq!(
         (d.kind, d.period_until, d.version),
-        (Kind::Team, Some(day(2500)), 2)
+        (AccountKind::Team, Some(day(2500)), 2)
     );
 
     // an invite whose end is already past is a lapsed account
     let d = apply(&mut l, 3000, invite(3, "P1", Some(2999)))
         .draft
         .unwrap();
-    assert_eq!(d.state, EntState::Lapsed);
+    assert_eq!(d.state, EntitlementState::Lapsed);
 }
 
 #[test]

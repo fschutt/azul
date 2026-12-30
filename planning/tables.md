@@ -196,8 +196,8 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 
 | Session plane: in the metadata group | Account plane: the apps' shop screen and the payments service |
 |---|---|
-| refresh: device key or token -> short-lived credentials | signup, checkout, payment webhooks, refunds |
-| token families, reuse detection | blind period-token issuance (D37) |
+| refresh: a signature of the device key -> a short-lived credential | signup, checkout, payment webhooks, refunds |
+| devices, revocations | blind period-token issuance (D37) |
 | map, seeds, node list, **prices** (`price_list` verb, the signed price ladder from `ctl`) | cash-by-post codes, tax, capacity gate |
 | lockdown, revocation, devices, recovery requests | entitlements, signed with the payments key and submitted through the protocol |
 | member assertions, link and request resolution | |
@@ -494,21 +494,24 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 
 Somebody with another library can check each of these documents with what stands here. `libs/creds/tests/vectors/by_hand.py` does it with OpenSSL.
 
-**The document's bytes.** The first five are CBOR maps in the deterministic form of RFC 8949 section 4.2.1, with the numbers here as keys. A field with
+**The document's bytes.** The first six are CBOR maps in the deterministic form of RFC 8949 section 4.2.1, with the numbers here as keys. A field with
 `?` is left out when there is nothing to say. Key 0 lists the keys that a reader has to know: a reader that does not know one of them refuses the
 document. Times are seconds since 1970. The others are the named values one after the other, 16 bytes each unless the row says otherwise.
+H48(name, part) is SHA-384 over `"azlin-hash48-v1"`, a zero byte, then the name and the part, each behind its length in 8 bytes, the lowest first.
 
 | Signed document | Domain | Signed by | The bytes |
 |---|---|---|---|
 | Certificate of a credential key | `azlin-credential-cert-v1` | the metadata group's identity key | 1 metadata group; 2 number of the key; 3 the credential key: 2626 bytes; 4 id of the identity key: 48 bytes; 5 first second; 6 first second after it |
-| Credential | `azlin-credential-v2` | the metadata group's credential key | 0 `[13]`, or `[12, 13]` when 12 is there; 1 account: 16 bytes; 2 member: 16 bytes; 3 device?: 16 bytes; 4 token family?: 16 bytes; 5 policy epoch; 6 scopes?: list of [1, link] / [2, request] / [3, log] / [4, space, 1 read + 2 write], ids of 16 bytes; 7 issued; 8 expires; 9 number of the credential key; 10 nonce: 16 bytes; 11 single sign-on?: {1 provider: text; 2 time}; 12 hardware key?: {1 kind: 1 P-256; 2 chip; 3 point: 65 bytes}; 13 holder: {1: 1 a key, 2 whoever has it; 2 id of that key?: 48 bytes} |
-| Member assertion | `azlin-member-assert-v1` | the metadata group's credential key | 1 account: 16 bytes; 2 member: 16 bytes; 3 device: 16 bytes; 4 role: text; 5 groups: list of 16 bytes, sorted; 6 issued; 7 expires |
-| Entitlement | `azlin-entitlement-v2` | the payments key | 1 account: 16 bytes; 2 kind: text; 3 seats; 4 quota in bytes; 5 retention in days; 6 features: list of text, sorted; 7 paid until?: the first second of a day; 8 state: text; 9 regions: list of numbers, sorted; 10 issued: the first second of a day; 11 version |
+| Credential | `azlin-credential-v3` | the metadata group's credential key | 0 `[13]`, or `[12, 13]` when 12 is there; 1 account: 16 bytes; 2 member: 16 bytes; 3 device?: 16 bytes; 5 policy epoch; 6 scopes?: list of [1, link] / [2, request] / [3, log] / [4, space, 1 read + 2 write + 4 manage], ids of 16 bytes, or [5] alone for a recovery; 7 issued; 8 expires; 9 number of the credential key; 10 nonce: 16 bytes; 11 single sign-on?: {1 provider: text; 2 time}; 12 hardware key?: {1 kind: 1 P-256; 2 chip; 3 point: 65 bytes}; 13 holder: {1: 1 a key, 2 whoever has it; 2 id of that key?: 48 bytes}; 14 place in the team log: {1 number of the entry; 2 its hash: 48 bytes; 3 number of the newest restore} |
+| Member assertion | `azlin-member-assert-v2` | the metadata group's credential key | 1 account: 16 bytes; 2 member: 16 bytes; 3 device: 16 bytes; 4 role: text; 5 groups: list of 16 bytes, sorted; 6 issued; 7 expires; 8 id of the holder's key: 48 bytes; 9 place in the team log: as in a credential |
+| An assertion is shown | `azlin-shown-v1` | the holder of the assertion | 1 the paper: H48(`azlin-paper-v1`, the document's bytes of the assertion); 2 to whom: [1, the connection's exporter: 64 bytes] / [2, the room: text, H48 of the holder's key in this room: 48 bytes] / [3, the service: text, its challenge: 16 bytes] |
+| Entitlement | `azlin-entitlement-v3` | the payments key | 1 for whom: [1, account: 16 bytes] / [2, H48(`azlin-invitation-v1`, the secret of 32 bytes)]; 2 kind: text; 3 seats; 4 quota in bytes; 5 retention in days; 6 features: list of text, sorted; 7 paid until?: the first second of a day; 8 state: text; 9 regions: list of numbers, sorted; 10 issued: the first second of a day; 11 version |
 | Probe of a new key | `azlin-key-probe-v1` | that key | 1 which: 0 identity key, 1 credential key; 2 metadata group; 3 number of the key; 4 id of the key: 48 bytes |
-| Refresh with the device's key | `azlin-refresh-v1` | the device's key | account, device, the node's challenge |
-| Refresh of an app | `azlin-app-refresh-v1` | the app's key | account, member, the node's challenge |
-| End of an enrolment | `azlin-enroll-finish-v1` | the new device's key | account, device, the node's challenge |
-| `hello` of a device | `azlin-hello-v1` | the device's key | account, device, the connection's exporter (RFC 8446 section 7.5): 64 bytes |
+| Refresh with the device's key | `azlin-refresh-v2` | the device's key | account, device, the connection's exporter (RFC 8446 section 7.5): 64 bytes |
+| Refresh of an app | `azlin-app-refresh-v2` | the app's key | account, member, the connection's exporter: 64 bytes |
+| End of an enrolment | `azlin-enroll-finish-v2` | the new device's key | account, device, the connection's exporter: 64 bytes |
+| Somebody comes back | `azlin-recovery-v1` | the key of the recovery way | account, member, the connection's exporter: 64 bytes; the same bytes for the refresh and for `hello` |
+| `hello` of a device | `azlin-hello-v1` | the device's key | account, device, the connection's exporter: 64 bytes |
 | `hello` of an app | `azlin-app-hello-v1` | the app's key | account, member, the connection's exporter: 64 bytes |
 
 **What is signed.** Every number is big-endian, `u16` has two bytes, `u32` four and `u64` eight; `||` puts one after the other. Both algorithms sign the
@@ -1059,7 +1062,7 @@ original layout). The bullet versions are in architecture.md.
 |---|---|---|
 | Account | billing and admin unit: `personal`, `family`, `team`, `business` | a drive |
 | Member | a person or an app principal (`kind`), with a member key | a member of a drive |
-| Device | one installation with its own keys | a device key and token family |
+| Device | one installation with its own keys | a device key |
 | Group | a set of members; groups nest (departments) | none |
 | Space | key scope, membership scope and sync root: prefix `s/<space>/` of a bucket | an encrypted drive |
 | Grant | a member's or group's role on a space, possibly a member of another account | a share grant |
@@ -1294,7 +1297,7 @@ original layout). The bullet versions are in architecture.md.
 |---|---|
 | `head_changed` | space, version |
 | `log_appended` | team log: op, subject; space chain: space |
-| `revoked` | family, device or member |
+| `revoked` | device or member |
 | `key_epoch` | space or group, epoch |
 | `policy_changed` | policy epoch |
 | `inbox_item` | request, count |
@@ -2066,10 +2069,10 @@ original layout). The bullet versions are in architecture.md.
 | E2 | recovery and enrollment: the paper code, two contacts, QR enrollment, escrow opening, the key agent's approvals, enrollment by admins (7.4, 7.5) | no key is released before its wait ends on any path; every device sees every request, and whoever stands higher can stop it | every path tried with the hold not elapsed, a clock that jumps (refused by the Roughtime check), a veto, a lost notice |
 | E3 | the key agent's check of the identity provider's token (7.3, 7.6) | only a valid token for the right user opens a share | negative cases on top of A5's conformance matrix: wrong issuer or audience, expired, a reused nonce, `alg: none`, key rollover, a confused `kid` |
 | E4 | restore announcements (2.17, 5.13) | devices accept going back only through a restore signed by the map key | an announcement signed by the group alone, a replayed old one, one older than a device's newest head |
-| E5 | commands before sign-in: `hello`, `ping`, `link_resolve`, `link_login`, `request_upload`, enrollment, `session_refresh` (2.5) | nothing beyond the command's own effect; limits hold | a fuzz target per command and state-machine tests: guesses counted at the first message, upload caps, enrollment steps out of order, an old refresh token revoking its family |
+| E5 | commands before sign-in: `hello`, `ping`, `link_resolve`, `link_login`, `request_upload`, enrollment, `session_refresh` (2.5) | nothing beyond the command's own effect; limits hold | a fuzz target per command and state-machine tests: guesses counted at the first message, upload caps, enrollment steps out of order, a proof that was made for another connection |
 | E6 | AzCtl reading `fleet`, `tele`, `bulk`, provider answers and QR codes (6.12) | hostile rows cannot crash, mislead or reach the signing prompt | fuzzed parsers; display tests with control characters, bidirectional overrides and huge strings |
 | E7 | revocation on replicas (2.4) | a revoked device gets no answer once the lag bound has passed | a replica held behind in the simulation forwards access checks instead of answering |
-| E8 | refresh races between the app and its extensions (5.3) | no legitimate token family revokes itself; a stolen old token revokes its family | concurrent refreshes from the app, the notification and File Provider extensions in the simulation |
+| E8 | refresh races between the app and its extensions (5.3) | each of them gets its credential, and none ends another; a device that was taken out gets none | concurrent refreshes from the app, the notification and File Provider extensions in the simulation |
 | E9 | maps, voters and endpoints documents (2.11, 2.4, 4.2) | two versions with one number and different content raise an alarm and neither wins; only eligible servers vote | forked epochs, a promotion of a server not in `meta_eligible`, replayed and forked endpoints documents, each checked on every node |
 | E10 | names and bytes from other people on the client (6.10, 6.12) | nothing is written outside the synced folder; decoders stay inside their limits | the sync scenarios S1-S8 and a fuzz target per decoder with time and memory limits |
 
@@ -2084,7 +2087,7 @@ original layout). The bullet versions are in architecture.md.
 | D12 | CPU mitigations stay on everywhere; a guard test refuses `mitigations=off` |
 | D17 | Compression and encryption on the client only: whole-file transforms, then compression, then encryption (amended by 5.7: content-defined chunks with per-space keys) |
 | D18 | Each space holds an encrypted metadata repository (a write-ahead log updated by compare-and-swap); its CAS is `head_set` and devices learn of changes through `watch` |
-| D25 | Devices hold no long-lived secret: a rotating device token buys short-lived credentials, which every node verifies (amended by 2.4: credentials signed by the metadata group, grants checked in the registry) |
+| D25 | A device holds no secret of the storage: it signs with its own key and gets short-lived credentials, which every node verifies (amended by 2.4: credentials signed by the metadata group, grants checked in the registry) |
 | D28 | The quota counts stored (compressed) bytes, so compression benefits the customer |
 | D29 | No on-call: only loss of redundancy pages, plus `service-lost` (a cluster that stops serving without losing redundancy) and mail to the legal address on the Impressum (3.9, 4.1); everything else waits for the daily report |
 | D30 | Uploads, deletes and copies can be cancelled at any time; unfinished data becomes garbage at once and is never visible |

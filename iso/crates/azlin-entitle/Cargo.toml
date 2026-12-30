@@ -1,5 +1,4 @@
 # W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
-# No dependency on azlin-creds in wave 1: at N24 sign() calls azlin_creds::sign_entitlement.
 
 [package]
 name = "azlin-entitle"
@@ -11,9 +10,11 @@ rust-version.workspace = true
 description = "The payments service's entitlements: the ledger, signing with the payments key, the submission outbox, the daily pass, re-submission after a restore"
 
 [dependencies]
-azlin-proto = { workspace = true }
-azlin-keycert = { workspace = true }
+azlin-creds = { workspace = true }
 azlin-keys = { workspace = true }
+azlin-proto = { workspace = true }
+azlin-regbase = { workspace = true }
+azlin-seams = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

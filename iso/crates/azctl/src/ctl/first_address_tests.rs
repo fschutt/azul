@@ -55,6 +55,54 @@ fn a_map_without_a_seed_has_no_line() {
     assert!(why.contains("no server"), "{why}");
 }
 
+/// An app reads sixteen records of a name. Nine servers with two addresses have eighteen, and then every server still has one.
+#[test]
+fn a_name_gets_no_more_records_than_an_app_reads() {
+    let mut map = fixture::first("eu1", Rule::ONE_SERVER, 0);
+    map.dcs.push(fixture::dc(1));
+    for id in 1..=9 {
+        let mut server = fixture::server(id, 1);
+        let second = format!("[2001:db8::{id}]:12611");
+        server.udp.push(second.parse().unwrap());
+        map.servers.push(server);
+        map.disks.push(fixture::disk(id, id));
+        map.seeds.push(id);
+    }
+    let doc = doc_of(&map).unwrap();
+    assert_eq!(
+        (doc.lines.len(), doc.records.len(), doc.without_record),
+        (18, MOST_RECORDS, 2)
+    );
+
+    let read = SeedRecord::read_all(&doc.records);
+    assert_eq!(read.len(), MOST_RECORDS);
+    for server in &map.servers {
+        assert!(
+            read.iter().any(|one| one.key() == server.link),
+            "{}",
+            server.name
+        );
+    }
+    let text = text_of(&doc);
+    assert!(
+        text.contains("there is none for 2 of the addresses above"),
+        "{text}"
+    );
+
+    // Somebody added all eighteen. The two that are too many could hide two good ones.
+    let mut found = doc.records.clone();
+    let last = &map.servers[8];
+    let too_many = SeedRecord::new(last.udp[1], last.link).unwrap().to_string();
+    found.push(too_many.clone());
+    let dns = compare("storage.example.org", &doc.records, &found);
+    assert_eq!((dns.add, dns.remove), (vec![], vec![too_many]));
+
+    // Two servers have fewer, and nobody hears a word about it.
+    let few = doc_of(&a_map()).unwrap();
+    assert_eq!(few.without_record, 0);
+    assert!(!text_of(&few).contains("Apps read"));
+}
+
 /// A server was taken out of the cluster. A new device that finds it by the name gets an old list from it, with a good signature.
 #[test]
 fn a_record_of_a_server_that_is_gone_has_to_go() {
