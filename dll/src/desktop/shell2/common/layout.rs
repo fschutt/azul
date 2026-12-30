@@ -1565,7 +1565,8 @@ pub fn regenerate_layout(
                 .iter()
                 .map(|c| format!("{c:?}"))
                 .collect();
-            format!("{:?} {}", nd.get_node_type(), classes.join(" "))
+            // The kind of the node, not the node: the node of a text holds the text.
+            format!("{:?} {}", nd.get_node_type().get_path(), classes.join(" "))
         };
         let nodes = styled_dom.node_data.as_container();
         let unmatched: Vec<String> = pending

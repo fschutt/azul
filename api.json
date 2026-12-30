@@ -11498,6 +11498,11 @@
                                         "A keyring store / get / delete operation completed."
                                     ]
                                 },
+                                "CopyAnswered": {
+                                    "doc": [
+                                        "The system answered a copy that a callback asked for (read it via `get_copy_answer`)."
+                                    ]
+                                },
                                 "BackMouseDown": {
                                     "doc": [
                                         "Mouse thumb \"back\" button pressed anywhere in the window.",
@@ -18521,7 +18526,10 @@
                                 "follow_redirects": {
                                     "type": "bool",
                                     "doc": [
-                                        "Whether to automatically follow HTTP redirects (default: `true`, up to 10 hops); `false` returns the raw `3xx` response and `Location` header directly."
+                                        "Whether to automatically follow HTTP redirects (default: `true`, up to 10 hops); `false` returns the raw `3xx` response and `Location` header directly.",
+                                        "",
+                                        "- A redirect to another host or port takes along only headers that say nothing about the app (`Accept`, `Range`, `If-None-Match` and the like), so a key in a header of your own stays with the server you named. `Authorization` and `Cookie` never go along.",
+                                        "- A redirect from `https` to `http` is an error."
                                     ]
                                 }
                             }
@@ -22523,6 +22531,12 @@
                                     "doc": [
                                         "Extension for future ABI stability (mutable data)"
                                     ]
+                                },
+                                "call": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The call this info was handed to, 0 before that. The info answers only while that call runs."
+                                    ]
                                 }
                             }
                         ],
@@ -22707,6 +22721,12 @@
                                     "doc": [
                                         "All changes made by the callback, applied atomically after callback returns",
                                         "Stored as raw pointer so `CallbackInfo` remains Copy"
+                                    ]
+                                },
+                                "call": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The call this info was handed to, 0 before that. The info answers only while that call runs."
                                     ]
                                 }
                             }
@@ -25442,6 +25462,25 @@
                                     ]
                                 },
                                 "fn_body": "object.inspect_cut_changeset(target).into()"
+                            },
+                            "get_copy_answer": {
+                                "doc": [
+                                    "What became of the last copy this window's callbacks asked for (`set_clipboard_content`, `set_copy_content`, `set_cut_content`), or `None` while the system has not answered it.",
+                                    "",
+                                    "Read it in a `WindowEventFilter::CopyAnswered` callback, and say \"Copied\" there and not where the copy was asked for: it can be refused. A copy made in a popup is answered in the window the popup belongs to. Emptying the clipboard is not a copy and gets no answer."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionCopyAnswer",
+                                    "doc": [
+                                        "`OptionCopyAnswer::Some(CopyAnswer)` when available, or `OptionCopyAnswer::None` if absent."
+                                    ]
+                                },
+                                "fn_body": "object.get_copy_answer().into()"
                             },
                             "set_clipboard_content": {
                                 "doc": [
@@ -32772,6 +32811,12 @@
                                     "doc": [
                                         "Extension for future ABI stability (mutable data)"
                                     ]
+                                },
+                                "call": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The call this info was handed to, 0 before that. The info answers only while that call runs."
+                                    ]
                                 }
                             }
                         ],
@@ -34608,9 +34653,9 @@
                             }
                         ],
                         "functions": {
-                            "can_be_shared": {
+                            "try_borrow": {
                                 "doc": [
-                                    "Returns true if this RefCount can be shared (no mutable borrows active)"
+                                    "Takes a shared borrow of the data, in one step"
                                 ],
                                 "fn_args": [
                                     {
@@ -34618,13 +34663,16 @@
                                     }
                                 ],
                                 "returns": {
-                                    "type": "bool"
+                                    "type": "BorrowAnswer",
+                                    "doc": [
+                                        "`BorrowAnswer::Taken` when the borrow is held now; end it with `decrease_ref`."
+                                    ]
                                 },
-                                "fn_body": "self.can_be_shared()"
+                                "fn_body": "self.try_borrow()"
                             },
-                            "can_be_shared_mut": {
+                            "try_borrow_mut": {
                                 "doc": [
-                                    "Returns true if this RefCount can be mutably shared (no borrows active)"
+                                    "Takes the exclusive borrow of the data, in one step: of two threads that ask at the same moment at most one gets it"
                                 ],
                                 "fn_args": [
                                     {
@@ -34632,24 +34680,16 @@
                                     }
                                 ],
                                 "returns": {
-                                    "type": "bool"
+                                    "type": "BorrowAnswer",
+                                    "doc": [
+                                        "`BorrowAnswer::Taken` when the borrow is held now; end it with `decrease_refmut`."
+                                    ]
                                 },
-                                "fn_body": "self.can_be_shared_mut()"
-                            },
-                            "increase_ref": {
-                                "doc": [
-                                    "Increases the shared reference count"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    }
-                                ],
-                                "fn_body": "self.increase_ref()"
+                                "fn_body": "self.try_borrow_mut()"
                             },
                             "decrease_ref": {
                                 "doc": [
-                                    "Decreases the shared reference count"
+                                    "Ends a shared borrow that `try_borrow` took"
                                 ],
                                 "fn_args": [
                                     {
@@ -34658,20 +34698,9 @@
                                 ],
                                 "fn_body": "self.decrease_ref()"
                             },
-                            "increase_refmut": {
-                                "doc": [
-                                    "Increases the mutable reference count"
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "ref"
-                                    }
-                                ],
-                                "fn_body": "self.increase_refmut()"
-                            },
                             "decrease_refmut": {
                                 "doc": [
-                                    "Decreases the mutable reference count"
+                                    "Ends the exclusive borrow that `try_borrow_mut` took"
                                 ],
                                 "fn_args": [
                                     {
@@ -34681,6 +34710,42 @@
                                 "fn_body": "self.decrease_refmut()"
                             }
                         },
+                        "repr": "C"
+                    },
+                    "BorrowAnswer": {
+                        "doc": [
+                            "Whether a borrow of the data behind a `RefAny` was taken (`RefCount::try_borrow`, `RefCount::try_borrow_mut`)."
+                        ],
+                        "external": "azul_core::refany::BorrowAnswer",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Taken": {
+                                    "doc": [
+                                        "The borrow is taken and counted. It ends with `decrease_ref` (`decrease_refmut`)."
+                                    ]
+                                },
+                                "InUse": {
+                                    "doc": [
+                                        "Another borrow is in the way: nothing was taken, ask again later."
+                                    ]
+                                },
+                                "Gone": {
+                                    "doc": [
+                                        "The data was already released: there is nothing to borrow any more."
+                                    ]
+                                }
+                            }
+                        ],
                         "repr": "C"
                     },
                     "RenderImageCallbackInfo": {
@@ -34741,6 +34806,12 @@
                                     "ref_kind": "mutptr",
                                     "doc": [
                                         "Extension for future ABI stability (mutable data)"
+                                    ]
+                                },
+                                "call": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The call this info was handed to, 0 before that. The info answers only while that call runs."
                                     ]
                                 }
                             }
@@ -52162,6 +52233,84 @@
                                     "type": "CoreRenderImageCallback",
                                     "doc": [
                                         "Callback function generating the image contents."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "CopyAnswer": {
+                        "doc": [
+                            "What became of a copy that a callback asked for, read with `CallbackInfo::get_copy_answer()`.",
+                            "",
+                            "Match every variant by name: \"accepted but not marked as a secret\" is not the same answer as \"accepted\"."
+                        ],
+                        "external": "azul_core::clipboard::CopyAnswer",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Accepted": {
+                                    "doc": [
+                                        "It is on the clipboard. A secret (`ClipboardContent::concealed`) carries the mark that keeps it out of clipboard",
+                                        "histories."
+                                    ]
+                                },
+                                "AcceptedUnmarked": {
+                                    "doc": [
+                                        "A secret is on the clipboard, but without that mark: a clipboard history may keep it. Tell the person, and clear",
+                                        "the clipboard sooner."
+                                    ]
+                                },
+                                "Refused": {
+                                    "type": "CopyRefusal",
+                                    "doc": [
+                                        "It is not on the clipboard: a paste gives what was copied before."
+                                    ]
+                                },
+                                "NotKnown": {
+                                    "doc": [
+                                        "The system did not say whether it took the copy."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "CopyRefusal": {
+                        "doc": [
+                            "Why a copy is not on the clipboard."
+                        ],
+                        "external": "azul_core::clipboard::CopyRefusal",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Content": {
+                                    "doc": [
+                                        "The content cannot be written in any form a clipboard takes. The same copy will be refused again."
+                                    ]
+                                },
+                                "System": {
+                                    "doc": [
+                                        "The system did not take it: another program holds the clipboard, the system denied it, or there is none here.",
+                                        "A second try can work."
                                     ]
                                 }
                             }
@@ -76144,6 +76293,11 @@
                                 "KeyringResult": {
                                     "doc": [
                                         "A keyring store / get / delete operation completed."
+                                    ]
+                                },
+                                "CopyAnswered": {
+                                    "doc": [
+                                        "The system answered a copy that a callback asked for (read it via `get_copy_answer`)."
                                     ]
                                 },
                                 "BackMouseDown": {
@@ -194846,6 +195000,12 @@
                                     "doc": [
                                         "Top-level XML/HTML child nodes in document order."
                                     ]
+                                },
+                                "extent": {
+                                    "type": "DocumentExtent",
+                                    "doc": [
+                                        "Whether the document was read to its end. An app that shows a document of somebody else says so where it was not."
+                                    ]
                                 }
                             }
                         ],
@@ -195460,6 +195620,42 @@
                                     "type": "usize",
                                     "doc": [
                                         "Number of elements in the slice"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "DocumentExtent": {
+                        "doc": [
+                            "Whether a document was read to its end, or a limit of the engine left something out."
+                        ],
+                        "external": "azul_core::xml::DocumentExtent",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Whole": {
+                                    "doc": [
+                                        "Nothing was left out."
+                                    ]
+                                },
+                                "AttributesLeftOut": {
+                                    "doc": [
+                                        "All of the text is there, but an element had more attributes than are read."
+                                    ]
+                                },
+                                "RestLeftOut": {
+                                    "doc": [
+                                        "The document was too long: it ends early, and what came after is missing."
                                     ]
                                 }
                             }
@@ -250447,6 +250643,28 @@
                         ],
                         "repr": "C, u8"
                     },
+                    "OptionCopyAnswer": {
+                        "external": "azul_core::clipboard::OptionCopyAnswer",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {},
+                                "Some": {
+                                    "type": "CopyAnswer"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
                     "OptionKeyringResult": {
                         "external": "azul_core::keyring::OptionKeyringResult",
                         "derive": [
@@ -264744,6 +264962,12 @@
                                     "ref_kind": "mutptr",
                                     "doc": [
                                         "Extension for future ABI stability (mutable data)"
+                                    ]
+                                },
+                                "call": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The call this info was handed to, 0 before that. The info answers only while that call runs."
                                     ]
                                 }
                             }

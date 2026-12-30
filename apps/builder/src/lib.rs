@@ -25,15 +25,15 @@ use azul::{prelude::*, widgets::Button};
 
 mod editor;
 
-use editor::{Link, Notice, Offer};
+use editor::{Link, LinkCopy, Notice, Offer};
 
 /// What the app's windows share: the window that tells the user something shows this.
 #[derive(Default)]
 struct Builder {
     /// What the start has to say (`editor::Outcome::notice`); `None` while nothing does.
     notice: Option<Notice>,
-    /// The link was copied: the button says so.
-    copied: bool,
+    /// What became of the link that was copied last: the button says it.
+    copied: LinkCopy,
 }
 
 /// The canvas: an empty body (see the module documentation).
@@ -112,13 +112,14 @@ extern "C" fn notice_layout(mut data: RefAny, _: LayoutCallbackInfo) -> Dom {
         .with_child(Dom::create_p_with_text(notice.text).with_css("margin: 0 0 12px 0;"));
     let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row;");
     if notice.offer == Offer::CopyLink {
-        let mut copy = Button::create(editor::copy_label(copied));
+        let mut copy = Button::create(copied.label());
         copy.set_on_click(data.clone(), on_copy);
         buttons = buttons.with_child(copy.dom().with_css("margin-right: 8px;"));
     }
     let mut close = Button::create("Close");
     close.set_on_click(data.clone(), on_close);
     body.with_child(buttons.with_child(close.dom()))
+        .with_callback(EventFilter::Window(WindowEventFilter::CopyAnswered), data, on_copy_answer)
 }
 
 /// The copy button: a new link on the clipboard, at each press.
@@ -128,11 +129,24 @@ extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     match new_link() {
         Link::To(address) => {
-            builder.copied = true;
+            // the button says "Link copied" when the clipboard has taken it (`on_copy_answer`)
+            builder.copied = LinkCopy::NotYet;
             info.set_clipboard_content(plain_text(&address));
         }
         Link::NoServer => builder.notice = Some(editor::no_editor()),
     }
+    Update::RefreshDom
+}
+
+/// The clipboard has answered: the button says what became of the link.
+extern "C" fn on_copy_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(answer) = info.get_copy_answer().into_option() else {
+        return Update::DoNothing;
+    };
+    let Some(mut builder) = data.downcast_mut::<Builder>() else {
+        return Update::DoNothing;
+    };
+    builder.copied = LinkCopy::of(answer);
     Update::RefreshDom
 }
 

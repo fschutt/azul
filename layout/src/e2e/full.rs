@@ -10702,7 +10702,7 @@ fn eval_assert_scroll(
 /// OFF by default, on purpose: a missing reference must be RED, never a silent
 /// "record whatever azul does today and call it expected".
 #[cfg(feature = "std")]
-const fn e2e_record_mode(callback_info: &azul_layout::callbacks::CallbackInfo) -> bool {
+fn e2e_record_mode(callback_info: &azul_layout::callbacks::CallbackInfo) -> bool {
     callback_info
         .get_layout_window()
         .settings
@@ -15854,9 +15854,10 @@ fn fp_clipboard(m: &azul_layout::managers::clipboard::ClipboardManager) -> Manag
     ManagerFingerprint::new(
         usize::from(m.has_paste_content()) + usize::from(m.has_copy_content()),
         format!(
-            "paste={}({paste}) copy={}({copy})",
+            "paste={}({paste}) copy={}({copy}) answer={:?}",
             m.has_paste_content(),
-            m.has_copy_content()
+            m.has_copy_content(),
+            m.copy_answer()
         ),
     )
 }

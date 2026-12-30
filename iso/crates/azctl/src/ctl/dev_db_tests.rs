@@ -153,7 +153,7 @@ fn a_program_that_does_not_start_is_named_with_how_to_get_it() {
     let sqld = super::super::tools::spawn_error("sqld", OsStr::new("sqld"), &missing).to_string();
     assert!(sqld.contains("sqld") && sqld.contains("built-in"), "{sqld}");
     let node =
-        super::super::tools::spawn_error("worker-meet", OsStr::new("npx"), &missing).to_string();
+        super::super::tools::spawn_error("worker-meet", OsStr::new("npm"), &missing).to_string();
     assert!(node.contains("Node.js"), "{node}");
     let other =
         super::super::tools::spawn_error("x", OsStr::new("frobnicate"), &missing).to_string();

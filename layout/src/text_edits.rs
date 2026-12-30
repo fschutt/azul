@@ -111,7 +111,7 @@ impl LayoutWindow {
             return false;
         };
         self.show_step(&step, true);
-        self.text_edit_manager.pending_edit_notifications.push(host);
+        self.text_edit_manager.owe_edit_notice(host, seat_id);
         self.undo_redo_manager.redo.push(step);
         true
     }
@@ -122,7 +122,7 @@ impl LayoutWindow {
             return false;
         };
         self.show_step(&step, false);
-        self.text_edit_manager.pending_edit_notifications.push(host);
+        self.text_edit_manager.owe_edit_notice(host, seat_id);
         self.undo_redo_manager.undo.push(step);
         true
     }

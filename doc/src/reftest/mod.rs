@@ -39,6 +39,7 @@ pub mod autoreview;
 pub mod comment_context;
 pub mod style_guard;
 pub mod debug;
+mod own_builds;
 pub mod pipeline;
 pub mod regression;
 pub mod rewrite_source;

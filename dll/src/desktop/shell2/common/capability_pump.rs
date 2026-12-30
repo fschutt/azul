@@ -262,6 +262,8 @@ pub fn desired_interval_ms(lw: &LayoutWindow) -> Option<u64> {
         // must come even when nothing else wakes an idle app.
         || lw.keyring_manager.pending_event
         || lw.biometric_manager.pending_event
+        // A copy of the app: the system has not answered it, or the app has not heard the answer.
+        || lw.clipboard_manager.has_pending_copy()
     {
         want(ASYNC_RESULT_INTERVAL_MS);
     }

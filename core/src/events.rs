@@ -745,6 +745,8 @@ pub struct TextInputEventData {
     pub inserted_text: String,
     /// The text content of the node *before* this edit was applied.
     pub old_text: String,
+    /// The keyboard that wrote it (`PRIMARY_POINTER_SEAT` for the first one): the callback reads the caret of that one.
+    pub seat_id: u64,
 }
 
 /// Identifies which pending structural changeset an `EventType::DocumentEdit`
@@ -1035,6 +1037,9 @@ pub enum EventType {
     /// A keyring store / get / delete operation completed. Read the outcome
     /// via `CallbackInfo::get_keyring_result`.
     KeyringResult,
+    /// The system answered a copy that a callback asked for (`CallbackInfo::set_clipboard_content`).
+    /// Read what became of it via `CallbackInfo::get_copy_answer`.
+    CopyAnswered,
 
     // Structural document editing (synthesized once per recorded changeset by `LayoutWindow`).
     /// A structural document edit (split, merge, wrap, or range replace) was
@@ -2066,7 +2071,7 @@ fn matches_hover_filter(
     _phase: EventPhase,
 ) -> bool {
     use HoverEventFilter::{
-        BiometricResult, DoubleClick, Drag, DragEnd, DragEnter, DragLeave, DragOver, DragStart,
+        BiometricResult, CopyAnswered, DoubleClick, Drag, DragEnd, DragEnter, DragLeave, DragOver, DragStart,
         Drop, DroppedFile, GamepadInput, GeolocationError, GeolocationFix, HoveredFile,
         HoveredFileCancelled, KeyringResult, LeftMouseDown, LeftMouseUp, MiddleMouseDown,
         MiddleMouseUp, MouseDown, MouseEnter, MouseLeave, MouseMove, MouseOver, MouseUp,
@@ -2142,6 +2147,7 @@ fn matches_hover_filter(
         (BiometricResult, EventType::BiometricResult) => true,
         (ScreenColorPicked, EventType::ScreenColorPicked) => true,
         (KeyringResult, EventType::KeyringResult) => true,
+        (CopyAnswered, EventType::CopyAnswered) => true,
         // Gestures. These filters existed, the detectors produced the events,
         // and this table had no arm for them — a `PinchOut` handler on a map
         // could never fire, whatever the gesture manager saw.
@@ -2370,7 +2376,7 @@ fn matches_window_filter(
     _phase: EventPhase,
 ) -> bool {
     use WindowEventFilter::{
-        BiometricResult, CloseRequested, Drag, DragEnd, DragEnter, DragLeave, DragOver, DragStart,
+        BiometricResult, CloseRequested, CopyAnswered, Drag, DragEnd, DragEnter, DragLeave, DragOver, DragStart,
         Drop, DroppedFile, FocusLost, FocusReceived, FrameChanged, GamepadInput, GeolocationError,
         GeolocationFix, HoveredFile, HoveredFileCancelled, KeyringResult, LeftMouseDown,
         LeftMouseUp, MiddleMouseDown, MiddleMouseUp, ModifiersChanged, MouseDown, MouseEnter,
@@ -2450,6 +2456,7 @@ fn matches_window_filter(
         (BiometricResult, EventType::BiometricResult) => true,
         (ScreenColorPicked, EventType::ScreenColorPicked) => true,
         (KeyringResult, EventType::KeyringResult) => true,
+        (CopyAnswered, EventType::CopyAnswered) => true,
         (DragStart, EventType::DragStart) => true,
         (Drag, EventType::Drag) => true,
         (DragEnd, EventType::DragEnd) => true,
@@ -2974,6 +2981,8 @@ pub enum HoverEventFilter {
     ScreenColorPicked,
     /// A keyring store / get / delete operation completed.
     KeyringResult,
+    /// The system answered a copy that a callback asked for (read it via `get_copy_answer`).
+    CopyAnswered,
     /// Mouse thumb "back" button pressed on the hovered element.
     ///
     /// Routed from Win32 `WM_XBUTTONDOWN`, macOS `otherMouseDown:`, and X11 button 8
@@ -3096,6 +3105,7 @@ impl HoverEventFilter {
             Self::BiometricResult => None,
             Self::ScreenColorPicked => None,
             Self::KeyringResult => None,
+            Self::CopyAnswered => None,
             // Thumb buttons have a Focus twin; the rest of the additions do
             // not (a HID report and a modifier change belong to the window).
             Self::BackMouseDown => Some(FocusEventFilter::BackMouseDown),
@@ -3415,6 +3425,8 @@ pub enum WindowEventFilter {
     ScreenColorPicked,
     /// A keyring store / get / delete operation completed.
     KeyringResult,
+    /// The system answered a copy that a callback asked for (read it via `get_copy_answer`).
+    CopyAnswered,
     /// Mouse thumb "back" button pressed anywhere in the window.
     ///
     /// Routed from Win32 `WM_XBUTTONDOWN`, macOS `otherMouseDown:`, and X11 button 8
@@ -3548,6 +3560,7 @@ impl WindowEventFilter {
             Self::BiometricResult => Some(HoverEventFilter::BiometricResult),
             Self::ScreenColorPicked => Some(HoverEventFilter::ScreenColorPicked),
             Self::KeyringResult => Some(HoverEventFilter::KeyringResult),
+            Self::CopyAnswered => Some(HoverEventFilter::CopyAnswered),
             Self::BackMouseDown => Some(HoverEventFilter::BackMouseDown),
             Self::BackMouseUp => Some(HoverEventFilter::BackMouseUp),
             Self::ForwardMouseDown => Some(HoverEventFilter::ForwardMouseDown),
@@ -3907,6 +3920,7 @@ static ALL_HOVER: &[HoverEventFilter] = &[
     HoverEventFilter::BiometricResult,
     HoverEventFilter::ScreenColorPicked,
     HoverEventFilter::KeyringResult,
+    HoverEventFilter::CopyAnswered,
     // Form events (included so derived planning emits them).
     HoverEventFilter::Submit,
     HoverEventFilter::Change,
@@ -4060,6 +4074,7 @@ static ALL_WINDOW: &[WindowEventFilter] = &[
     WindowEventFilter::BiometricResult,
     WindowEventFilter::ScreenColorPicked,
     WindowEventFilter::KeyringResult,
+    WindowEventFilter::CopyAnswered,
     WindowEventFilter::DialRotate,
     WindowEventFilter::DialClick,
     // Media events (included so derived planning emits them).

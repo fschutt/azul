@@ -12,7 +12,7 @@
 //!
 //! On stdout, for scripts (`scripts/workspace_e2e.py`): `AZWORKSPACE_SCREEN <screen>`,
 //! `AZWORKSPACE_STEP <index> <step>`, `AZWORKSPACE_TOTAL <bytes>`, `AZWORKSPACE_PATH <path>`,
-//! `AZWORKSPACE_CHANNEL <channel> autoupdate=<bool>`, `AZWORKSPACE_COPIED <command>`,
+//! `AZWORKSPACE_CHANNEL <channel> autoupdate=<bool>`, `AZWORKSPACE_COPIED <command>` (the clipboard was asked),
 //! `AZWORKSPACE_INSTALLED <key> <version>`, `AZWORKSPACE_INSTALL_FAILED <key> <why>`,
 //! `AZWORKSPACE_PROGRESS <percent>`, `AZWORKSPACE_DONE installed=<n> failed=<n>`,
 //! `AZWORKSPACE_STORAGE server=<address or -> drive=<id or ->`, `AZWORKSPACE_FINISHED show_apps=<bool>`, `AZWORKSPACE_ROW <key> <installed> <available>
@@ -50,6 +50,7 @@ mod ws_buy_sheets;
 mod ws_cli;
 mod ws_cloudflare;
 mod ws_connect;
+mod ws_copying;
 mod ws_claims;
 mod ws_close;
 mod ws_commands;
@@ -494,6 +495,8 @@ pub(crate) struct Manager {
     pub(crate) did_not_open: Vec<(String, update::opened::DidNotOpen)>,
     /// The last thing to tell the user, under the table (empty: nothing).
     pub(crate) notice: String,
+    /// The copy that the clipboard has not answered yet.
+    pub(crate) copying: azul_appkit::copying::Copying<ws_copying::Copied>,
     /// Why the update source last typed was not kept (not a web address), shown under its
     /// field on the settings screen and the wizard's Updates page; empty: nothing to say.
     pub(crate) source_problem: String,
@@ -558,6 +561,7 @@ impl Manager {
             polling: false,
             did_not_open: Vec::new(),
             notice: String::new(),
+            copying: azul_appkit::copying::Copying::default(),
             source_problem: String::new(),
             storage: model::StorageAnswer::default(),
             storage_wrong: None,
@@ -703,7 +707,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 
 /// `root`, and the window locks when the person was not at it for more than `seconds`. A secret he copied does not outlast the window.
 fn locks_after(root: Dom, seconds: u64, app: &RefAny) -> Dom {
-    let root = root.with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), app.clone(), on_close_requested);
+    let root = root
+        .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), app.clone(), on_close_requested)
+        .with_callback(EventFilter::Window(WindowEventFilter::CopyAnswered), app.clone(), ws_copying::on_answer);
     let root = azul_appkit::suspend::after(root, seconds, app.clone(), on_suspended);
     azul_appkit::away::after(root, seconds, app.clone(), on_away)
 }
@@ -1198,6 +1204,7 @@ pub fn start() {
         polling: false,
         did_not_open: Vec::new(),
         notice: String::new(),
+        copying: azul_appkit::copying::Copying::default(),
         source_problem: String::new(),
         storage,
         storage_wrong: None,

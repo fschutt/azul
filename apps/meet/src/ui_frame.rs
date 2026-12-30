@@ -231,6 +231,7 @@ pub(crate) fn window(
             data.clone(),
             actions.permission,
         )
+        .with_callback(EventFilter::Window(WindowEventFilter::CopyAnswered), data.clone(), crate::share::on_copy_answer)
         .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), data.clone(), crate::closing::on_close_requested);
     // Ctrl / Cmd + F, the one key of the search and command bar, from anywhere in the window.
     azul_appkit::command_bar::attach_shortcut::<crate::MeetState>(body, data)

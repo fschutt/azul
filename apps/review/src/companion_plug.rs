@@ -29,6 +29,7 @@ use azul::{
     widgets::{Segmented, SegmentedState},
 };
 use azul_appkit::{
+    copying::{self, Copying, Heard},
     l10n::{label, labels, t, t_args, Arg},
     qr::QrCode,
     ui as kit,
@@ -95,8 +96,10 @@ pub struct Offer {
     /// The picture of it, when it is short enough for one (a ticket with many addresses is longer than a QR code of the size AzReview makes).
     pub qr: Option<QrCode>,
     pub opened_at: Millis,
-    /// The user copied it (the window says so).
-    pub copied: bool,
+    /// The code is on its way to the clipboard, which has not answered yet.
+    copying: Copying<()>,
+    /// What became of the copy, the key of the line under the code: copied, or why not. `None` until the clipboard has answered.
+    pub copy_says: Option<&'static str>,
 }
 
 /// A phone that proved the one-time secret and waits for the person at this computer to say that the six digits are the same on both
@@ -701,7 +704,7 @@ impl Glue {
         };
         let text = offer.to_text();
         let qr = QrCode::encode(text.as_bytes()).ok();
-        self.offer = Some(Offer { text, qr, opened_at: now, copied: false });
+        self.offer = Some(Offer { text, qr, opened_at: now, copying: Copying::default(), copy_says: None });
         self.asked = None;
         self.note("a pairing code was made");
         Ok(())
@@ -722,11 +725,25 @@ impl Glue {
         self.offer.as_ref()
     }
 
-    /// The user copied the code: it is marked so (the window says "Copied"), and its text is handed back to be put on the clipboard.
-    pub fn mark_copied(&mut self) -> Option<String> {
+    /// The user copies the code: its text, to be put on the clipboard. The window says "Copied" when the clipboard has taken it
+    /// ([`Self::copy_answered`]).
+    pub fn copy_offer(&mut self) -> Option<String> {
         let offer = self.offer.as_mut()?;
-        offer.copied = true;
+        offer.copy_says = None;
+        offer.copying.asked(());
         Some(offer.text.clone())
+    }
+
+    /// The clipboard has answered the last copy, and `hear` reads what it said. Whether that was the copy of the code.
+    pub fn copy_answered(&mut self, hear: impl FnOnce(&mut Copying<()>) -> Option<Heard<()>>) -> bool {
+        let Some(offer) = self.offer.as_mut() else {
+            return false;
+        };
+        let Some(heard) = hear(&mut offer.copying) else {
+            return false;
+        };
+        offer.copy_says = Some(copying::trouble(heard.answer).unwrap_or("azreview-companion-copied"));
+        true
     }
 
     /// The phone that waits for the person to say that the six digits are the same.

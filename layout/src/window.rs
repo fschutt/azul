@@ -32,7 +32,10 @@ use azul_core::{
     dom::{
         AccessibilityAction, AttributeType, Dom, DomId, DomIdVec, DomNodeId, NodeId, NodeType, On,
     },
-    events::{EasingFunction, EventFilter, FocusEventFilter, FocusMovedBy, HoverEventFilter},
+    events::{
+        EasingFunction, EventData, EventFilter, EventType, FocusEventFilter, FocusMovedBy,
+        HoverEventFilter, TextInputEventData,
+    },
     geom::{LogicalPosition, LogicalRect, LogicalSize, OptionLogicalPosition},
     gl::OptionGlContextPtr,
     gpu::{GpuScrollbarOpacityEvent, GpuValueCache},
@@ -80,7 +83,7 @@ use crate::{
     left_editing::{BlockPlace, CaretAfterEdit, PlacedCarets},
     managers::{
         gpu_state::GpuStateManager, scroll_state::ScrollManager, selection::ClipboardExtract,
-        virtual_view::VirtualViewManager,
+        text_edit::EditNotice, virtual_view::VirtualViewManager,
     },
     settings::window::WindowSettings,
     solver3::{
@@ -2267,6 +2270,15 @@ pub enum PasteOutcome {
     /// relayout.
     Structural,
 }
+
+/// Whether the event tells of the text of a field: its target is that field, or a node in it.
+#[must_use]
+pub const fn is_text_of_a_field(event_type: EventType) -> bool {
+    matches!(event_type, EventType::Input | EventType::TextChanged)
+}
+
+/// The `Input` events and the `TextChanged` events of a pass, each with its node ([`LayoutWindow::take_text_events`]).
+pub type TextEvents = (Vec<(DomNodeId, EventData)>, Vec<(DomNodeId, EventData)>);
 
 /// What the callbacks of its field say to a text that was recorded, before it lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6544,13 +6556,97 @@ impl LayoutWindow {
     /// Drain the notifications of the edits that did not come through the queue of typed text
     /// (deduplicated, order-preserving). The host pass dispatches one
     /// `EventType::Input` per returned host.
-    pub fn take_text_edit_notifications(&mut self) -> Vec<DomNodeId> {
+    pub fn take_text_edit_notifications(&mut self) -> Vec<EditNotice> {
         let mut seen = BTreeSet::new();
         self.text_edit_manager
             .pending_edit_notifications
             .drain(..)
-            .filter(|id| seen.insert(*id))
+            .filter(|notice| seen.insert(*notice))
             .collect()
+    }
+
+    /// The two, as the events they are told with: where, and by which keyboard. The text stands there already, so an
+    /// `Input` of these carries none.
+    pub fn take_text_events(&mut self) -> TextEvents {
+        let edited =
+            self.take_text_edit_notifications()
+                .into_iter()
+                .map(|EditNotice { host, seat_id }| {
+                    let nothing_waits = TextInputEventData {
+                        inserted_text: String::new(),
+                        old_text: String::new(),
+                        seat_id,
+                    };
+                    (host, EventData::TextInput(nothing_waits))
+                });
+        let edited = edited.collect();
+        let changed = self
+            .take_text_changed_notifications()
+            .into_iter()
+            .map(|node| (node, EventData::None));
+        (edited, changed.collect())
+    }
+
+    /// The node whose callbacks hear of a text at `target`, which can be a node inside of the field: the focused one in
+    /// the field, whoever's focus it is, else the field itself. (An app can write into a field that nobody has the focus
+    /// in, and a second person writes in theirs.)
+    #[must_use]
+    pub fn listener_of_text(&self, target: DomNodeId) -> DomNodeId {
+        let holds = |outer: DomNodeId, inner: DomNodeId| {
+            let nodes = (
+                outer.node.into_crate_internal(),
+                inner.node.into_crate_internal(),
+            );
+            outer.dom == inner.dom
+                && matches!(nodes, (Some(outer), Some(node)) if self.node_is_self_or_descendant(inner.dom, node, outer))
+        };
+        let host = self
+            .find_contenteditable_host(target)
+            .map(crate::text_block::EditHost::dom_node);
+        let focused = &self.focus_manager;
+        focused
+            .focused_node
+            .iter()
+            .chain(focused.seat_focus.values())
+            .copied()
+            .find(|focus| holds(*focus, target) && host.is_none_or(|host| holds(host, *focus)))
+            .or(host)
+            .unwrap_or(target)
+    }
+
+    /// The caret in `node` of the keyboard whose text its callback hears of.
+    #[must_use]
+    pub fn heard_caret(&self, node: DomNodeId) -> Option<TextCursor> {
+        let seat = self.text_edit_manager.heard_seat;
+        if !self.focus_manager.has_focus_for(seat, &node) {
+            return None;
+        }
+        self.text_edit_manager
+            .carets_of(seat)
+            .and_then(MultiCursorState::get_primary_cursor)
+    }
+
+    /// What that keyboard has selected in `node` ([`Self::node_selection_ranges`]).
+    #[must_use]
+    pub fn heard_selection(&self, node: DomNodeId) -> Vec<SelectionRange> {
+        let seat = self.text_edit_manager.heard_seat;
+        if seat == azul_core::window::PRIMARY_POINTER_SEAT {
+            return self.node_selection_ranges(node);
+        }
+        self.text_edit_manager
+            .carets_of(seat)
+            .map_or_default(|carets| {
+                let selected = carets
+                    .selections
+                    .iter()
+                    .filter(|selection| self.is_in_node(selection.block, node));
+                selected
+                    .filter_map(|selection| match &selection.selection {
+                        Selection::Range(range) => Some(*range),
+                        Selection::Cursor(_) => None,
+                    })
+                    .collect()
+            })
     }
 
     /// Drain the post-commit text-change queue filled by
@@ -30303,11 +30399,12 @@ impl LayoutWindow {
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
     pub fn apply_text_changeset(&mut self) -> LandedTextEdit {
         let mut landed = LandedTextEdit::default();
-        // The callbacks of a pass read the oldest of its texts (`CallbackInfo::get_text_changeset`): a field that got
-        // several hears once more what stands in it.
+        // Only the oldest text of a pass was told before it lands: the fields hear once more what stands in them.
         if self.text_input_manager.pending_changesets.len() > 1 {
-            let fields = self.text_input_manager.pending_changesets.iter().map(|queued| queued.edit.node);
-            self.text_edit_manager.pending_edit_notifications.extend(fields);
+            for queued in &self.text_input_manager.pending_changesets {
+                self.text_edit_manager
+                    .owe_edit_notice(queued.edit.node, queued.seat_id);
+            }
         }
         while let Some(queued) = self.text_input_manager.pending_changesets.pop_front() {
             // An edit the LOCAL user's keyboard landed is an input that asks
@@ -30354,6 +30451,10 @@ impl LayoutWindow {
     /// The app's `InsertText` (`CallbackChange::InsertText`): `text` typed at the caret of the node,
     /// recorded as programmatic input and landed at once, so that the next op reads the new text and
     /// the next undo finds the edit. The one body the shells and the headless runner apply.
+    ///
+    /// The callbacks of the field hear of it at the end of the pass. Not of the answer of a callback that heard of a text
+    /// itself (a bracket closed behind the one that was typed): it would answer its own answer. A password hears of that
+    /// too, for the letters stand there readable until it does.
     pub fn insert_text_from_app(
         &mut self,
         dom_id: DomId,
@@ -30365,7 +30466,13 @@ impl LayoutWindow {
             node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
         };
         self.record_text_from_outside(node, text, TextInputSource::Programmatic);
-        self.apply_pending_text_and_reveal()
+        let landed = self.apply_pending_text_and_reveal();
+        if landed.landed() && (!self.text_edit_manager.is_answering || self.is_password_field(node))
+        {
+            self.text_edit_manager
+                .owe_edit_notice(node, azul_core::window::PRIMARY_POINTER_SEAT);
+        }
+        landed
     }
 
     /// One queued edit, at every caret of the keyboard that typed it; a keyboard without a caret there types at
@@ -34527,7 +34634,8 @@ impl LayoutWindow {
             self.caret_after_document_edit = CaretAfterEdit::StaysWhereItIs;
         }
         if !dirty.is_empty() {
-            self.text_edit_manager.pending_edit_notifications.push(host);
+            self.text_edit_manager
+                .owe_edit_notice(host, azul_core::window::PRIMARY_POINTER_SEAT);
         }
         dirty
     }
@@ -35769,7 +35877,7 @@ impl LayoutWindow {
         if self.edit(seat, target, &self.blocks_to_edit(seat, target), edits).is_empty() {
             return false;
         }
-        self.text_edit_manager.pending_edit_notifications.push(target);
+        self.text_edit_manager.owe_edit_notice(target, seat);
         self.text_edit_manager.mark_dirty();
         true
     }
@@ -35868,7 +35976,7 @@ impl LayoutWindow {
         if self.edit(seat_id, target, &blocks, &[edit]).is_empty() {
             return None;
         }
-        self.text_edit_manager.pending_edit_notifications.push(target);
+        self.text_edit_manager.owe_edit_notice(target, seat_id);
         self.repaint_carets(dom_id);
         Some(vec![target])
     }

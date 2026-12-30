@@ -158,8 +158,7 @@ pub(crate) fn copy_rights(ws: &mut Ws, out: &mut Vec<Effect>) {
     let endpoint = endpoint_of(&ws.workspace.onboarding.storage.server).unwrap_or_default();
     match server_key::policy_text(&ws.workspace.drive.bucket, &endpoint) {
         Some(text) => {
-            out.push(Effect::Copy(text));
-            ws.notice = Some(Words::new("azworkspace-drive-key-rights-copied"));
+            out.push(Effect::CopySays(text, Words::new("azworkspace-drive-key-rights-copied")));
         }
         None => ws.notice = Some(Words::new("azworkspace-drive-link-bad").arg("field", "bucket")),
     }

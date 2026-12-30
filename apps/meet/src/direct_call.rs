@@ -891,7 +891,8 @@ pub(crate) extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Up
         if address.is_empty() {
             return Update::DoNothing;
         }
-        guard.direct.copied = true;
+        guard.direct.copied = false;
+        guard.copying.asked(crate::share::CopiedText::Address);
         address
     };
     copy_text(&mut info, &address);

@@ -31,6 +31,7 @@ use azul_storage_azul::{azul_transport::AzulTransport};
 use crate::{
     browse::{self, Column, Place},
     command_line::{self, Platform},
+    copying::Copied,
     fileops::{self, ConflictChoice, Plan, SourceItem, TransferKind, TransferReport},
     go,
     jobs::{Job, PreviewContent},
@@ -577,10 +578,19 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
     match action {
         Action::Pin => toggle_pin(info, app, s),
         Action::Copy => {
-            copy_selected(s, false);
-            offer_files(info, s);
+            if let Some(said) = copy_selected(s, false) {
+                if offer_files(info, s) {
+                    s.copying.asked(Copied::Files(said));
+                } else {
+                    s.info(said);
+                }
+            }
         }
-        Action::Cut => copy_selected(s, true),
+        Action::Cut => {
+            if let Some(said) = copy_selected(s, true) {
+                s.info(said);
+            }
+        }
         Action::Paste => {
             if !paste_from_system(info, app, s) {
                 paste(info, app, s);
@@ -1994,14 +2004,12 @@ pub(crate) fn opening_phrase(drive: &dyn Drive, key: &str, name: &str) -> Phrase
 
 // ==== Clipboard ====
 
-/// Ctrl+C / Ctrl+X: the selected items wait for a paste.
-fn copy_selected(s: &mut DriveState, cut: bool) {
-    let Some(drive) = s.current_drive_id() else {
-        return;
-    };
+/// Ctrl+C / Ctrl+X: the selected items wait for a paste. Answers what is said about it; `None`: nothing is selected.
+fn copy_selected(s: &mut DriveState, cut: bool) -> Option<Text> {
+    let drive = s.current_drive_id()?;
     let items = s.selected_items();
     if items.is_empty() {
-        return;
+        return None;
     }
     println!(
         "AZDRIVE_CLIPBOARD {} {}",
@@ -2013,8 +2021,9 @@ fn copy_selected(s: &mut DriveState, cut: bool) {
     } else {
         "azdrive-clipboard-copied"
     };
-    s.info(Phrase::new(said).arg("count", items.len()));
+    let said = Text::from(Phrase::new(said).arg("count", items.len()));
     s.clipboard = Some(ClipboardItems { drive, items, cut });
+    Some(said)
 }
 
 /// The paths of the items `keys` of the drive in the folder `root`, as the system's clipboard takes
@@ -2041,14 +2050,14 @@ fn files_for_others(s: &DriveState, index: usize, keys: Vec<String>) -> Vec<Stri
 }
 
 /// Copy of items on this computer: other apps can paste them too (a mail, Finder, Explorer). The
-/// items of a cloud drive have no file here, and a cut is this window's own.
-fn offer_files(info: &mut CallbackInfo, s: &DriveState) {
+/// items of a cloud drive have no file here, and a cut is this window's own. Whether there is one for them.
+fn offer_files(info: &mut CallbackInfo, s: &DriveState) -> bool {
     let Some(index) = s.current_drive() else {
-        return;
+        return false;
     };
     let paths = files_for_others(s, index, s.selected_items().into_iter().map(|item| item.key).collect());
     if paths.is_empty() {
-        return;
+        return false;
     }
     let files: Vec<AzString> = paths.iter().map(|path| AzString::from(path.as_str())).collect();
     info.set_clipboard_content(ClipboardContent {
@@ -2060,6 +2069,7 @@ fn offer_files(info: &mut CallbackInfo, s: &DriveState) {
         link: azul::option::OptionString::None,
         concealed: false,
     });
+    true
 }
 
 /// The files of the system's clipboard that a paste takes instead of what was copied here:
@@ -2185,7 +2195,7 @@ fn copy_path(info: &mut CallbackInfo, s: &mut DriveState) {
         concealed: false,
     });
     println!("AZDRIVE_DONE copied-path {lines}");
-    s.info(Phrase::new("azdrive-copied-paths").arg("count", lines));
+    s.copying.asked(Copied::Info(Phrase::new("azdrive-copied-paths").arg("count", lines).into()));
 }
 
 // ==== The transfer queue ====
@@ -3460,6 +3470,16 @@ pub(crate) fn load_preview(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
 
 // ==== Share ====
 
+/// The words on the button for [`Action::Share`] on the open drive: on an encrypted drive it opens a dialog (`links`), on every
+/// other drive the link is in the clipboard at once.
+pub(crate) fn share_words(s: &DriveState) -> &'static str {
+    if s.current_drive().is_some_and(|at| crate::names_from_drive_index(&s.slots[at])) {
+        "azdrive-sheet-share"
+    } else {
+        "azdrive-ribbon-copy-link"
+    }
+}
+
 /// Share > Copy link: on a cloud drive a link to each selected file that anyone holding it can
 /// download for seven days - an S3 presigned URL, signed here with the drive's keys (nothing is
 /// sent); a folder has no such link, its address goes along. On a drive on this computer, the
@@ -3472,7 +3492,7 @@ fn share_link(info: &mut CallbackInfo, s: &mut DriveState) {
     };
     let Some(config) = s.slots[index].entry.s3_config() else {
         copy_path(info, s);
-        s.info(Text::key("azdrive-link-local"));
+        s.copying.asked(Copied::Info(Text::key("azdrive-link-local")));
         return;
     };
     let Some(credentials) = s.slots[index].credentials() else {
@@ -3539,10 +3559,11 @@ fn share_link(info: &mut CallbackInfo, s: &mut DriveState) {
     });
     println!("AZDRIVE_DONE link {files}");
     // A folder has no download link (S3 signs one object per link), so its address went along.
-    s.info(match files {
+    let said = match files {
         0 => Phrase::new("azdrive-link-folder"),
         n => Phrase::new("azdrive-links-copied").arg("count", n),
-    });
+    };
+    s.copying.asked(Copied::Info(said.into()));
 }
 
 /// Email: a new message in the mail app with the items' addresses.

@@ -5,6 +5,7 @@
 //! the simplified tree construction differs.
 
 use super::*;
+use crate::xml::{DocumentExtent, Xml};
 
 /// The node named `tag`, depth first.
 fn find_element<'a>(nodes: &'a [XmlNodeChild], tag: &str) -> Option<&'a XmlNode> {
@@ -1224,4 +1225,25 @@ fn a_document_over_a_limit_ends_there_and_says_so() {
     let (nodes, extent) = parse_html_nodes_within(page, &limits);
     assert_eq!(outline(&nodes, true), "html{head body{p{\"a\"}}}");
     assert_eq!(extent, Extent::Cut(Limit::InputBytes));
+}
+
+/// The app gets the same word from the tree it is given: a letter that ends early can say so, and
+/// one whose text is all there does not.
+#[test]
+fn a_tree_says_whether_its_document_was_read_to_the_end() {
+    let extent = |html: String| Xml::create_from_html(html.into()).extent;
+    assert_eq!(extent("<p>a<p>b".into()), DocumentExtent::Whole);
+
+    let many_attributes: String = (0..300).map(|n| format!(" a{n}=1")).collect();
+    assert_eq!(
+        extent(format!("<p{many_attributes}>a")),
+        DocumentExtent::AttributesLeftOut
+    );
+    let too_long = "<br>".repeat(ContentLimits::standard().nodes);
+    assert_eq!(extent(too_long.clone()), DocumentExtent::RestLeftOut);
+    assert_eq!(
+        extent(format!("<p{many_attributes}>a{too_long}")),
+        DocumentExtent::RestLeftOut,
+        "text that is missing counts more than an attribute"
+    );
 }

@@ -226,11 +226,10 @@ pub fn ReflectModel(comptime T: type) type {
             /// mutable borrow is live. Release with `deinit()`.
             pub fn borrow(self: *const Ref) ?Borrow {
                 var b = Borrow{ .ptr = undefined, .sharing_info = C.AzRefCount_clone(&self.inner.sharing_info) };
-                if (!C.AzRefCount_canBeShared(&b.sharing_info)) {
+                if (C.AzRefCount_tryBorrow(&b.sharing_info) != C.AzBorrowAnswer_Taken) {
                     C.AzRefCount_delete(&b.sharing_info);
                     return null;
                 }
-                C.AzRefCount_increaseRef(&b.sharing_info);
                 b.ptr = self.get();
                 return b;
             }
@@ -239,11 +238,10 @@ pub fn ReflectModel(comptime T: type) type {
             /// any other borrow is live. Release with `deinit()`.
             pub fn borrowMut(self: *const Ref) ?BorrowMut {
                 var b = BorrowMut{ .ptr = undefined, .sharing_info = C.AzRefCount_clone(&self.inner.sharing_info) };
-                if (!C.AzRefCount_canBeSharedMut(&b.sharing_info)) {
+                if (C.AzRefCount_tryBorrowMut(&b.sharing_info) != C.AzBorrowAnswer_Taken) {
                     C.AzRefCount_delete(&b.sharing_info);
                     return null;
                 }
-                C.AzRefCount_increaseRefmut(&b.sharing_info);
                 b.ptr = self.get();
                 return b;
             }

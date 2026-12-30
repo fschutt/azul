@@ -243,7 +243,8 @@ pub(crate) extern "C" fn on_copy_update_command(mut data: RefAny, mut info: Call
         link: azul::option::OptionString::None,
         concealed: false,
     });
-    m.notice = t_args("azworkspace-copied-command", &[("command", Arg::from(command.as_str()))]);
+    let says = t_args("azworkspace-copied-command", &[("command", Arg::from(command.as_str()))]);
+    m.copies(crate::ws_copying::Copied::UpdateCommand(says));
     println!("AZWORKSPACE_COPIED {command}");
     Update::RefreshDom
 }

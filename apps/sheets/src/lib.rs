@@ -376,6 +376,8 @@ pub struct AppState {
     pub show_replace: bool,
     /// A line for the user (an error, a result).
     pub message: String,
+    /// What the message says about the last copy when the clipboard has answered it: nothing for one that the grid made (Ctrl+C).
+    pub(crate) copying: azul_appkit::copying::Copying<Option<String>>,
     /// A workbook the person asked for is being read ("Opening ..." is the message): when it is open the message says so. A workbook
     /// opened at the start is no such request, and says nothing.
     pub opening: bool,
@@ -534,6 +536,7 @@ impl AppState {
             bar: azul_appkit::command_bar::BarState::default(),
             show_replace: false,
             message: String::new(),
+            copying: azul_appkit::copying::Copying::default(),
             opening: false,
             board: Board::default(),
             opening_jobs: Vec::new(),
@@ -1570,6 +1573,9 @@ fn apply_reply(
             if let (Some(text), Some(clip)) = (&reply.csv, s.clipboard.as_mut().filter(|clip| clip.area == *area && reply.csv.as_ref() != Some(&clip.text))) {
                 info.set_clipboard_content(plain_text(text));
                 clip.text.clone_from(text);
+                // the clipboard answers the last copy only
+                let says = s.copying.taken_back().flatten();
+                s.copying.asked(says);
             }
         }
         Pending::Pdf => write_pdf(info, app, s, &ViewCache::of(reply.snapshot.clone())),
@@ -2249,6 +2255,11 @@ fn copy(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, area: CellArea,
     if !by_grid {
         info.set_clipboard_content(plain_text(&text));
     }
+    let says = (!by_grid).then(|| {
+        let said = if cut { "azsheets-cut-area" } else { "azsheets-copied-area" };
+        t_args(said, &[("area", Arg::from(a1_area(area)))])
+    });
+    s.copying.asked(says);
     s.clipboard = Some(clip::Clip { book: s.doc.id.clone(), area, cut, text });
     // the engine takes the cells themselves, as they are now
     run_with(info, app, s, Command::CopyText { area }, Pending::Copied(area));
@@ -3451,6 +3462,11 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_accent(ShellThemeAccent::Leaf)
         .body()
         .with_callback(
+            EventFilter::Window(WindowEventFilter::CopyAnswered),
+            app.clone(),
+            on_copy_answer,
+        )
+        .with_callback(
             EventFilter::Window(WindowEventFilter::VirtualKeyDown),
             app,
             on_window_key,
@@ -3458,6 +3474,18 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 }
 
 // ==== Callbacks ====
+
+/// The clipboard has answered the last copy: the message says what is copied, or why it is not.
+extern "C" fn on_copy_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_app(&mut data, &mut info, |info, _, s| {
+        let Some(heard) = s.copying.heard(info) else { return };
+        match (azul_appkit::copying::trouble(heard.answer), heard.kept) {
+            (Some(key), _) => s.message = t(key),
+            (None, Some(says)) => s.message = says,
+            (None, None) => {}
+        }
+    })
+}
 
 /// The close guard's answers: ask, save then close, close without saving,
 /// or stay.
@@ -3768,8 +3796,6 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         Action::Redo => run(info, app, s, Command::Redo),
         Action::Copy | Action::Cut => {
             copy(info, app, s, area, action == Action::Cut, false);
-            let said = if action == Action::Cut { "azsheets-cut-area" } else { "azsheets-copied-area" };
-            s.message = t_args(said, &[("area", Arg::from(a1_area(area)))]);
         }
         Action::Paste => {
             let text = info.get_system_clipboard().into_option().map(|content| content.plain_text.as_str().to_string());
