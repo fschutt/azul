@@ -346,8 +346,7 @@ fn a_head_waits_while_the_files_are_set_back() {
     let set_back = Claimed::of(asks_to_wait(WhyWait::SetBack));
     let next = attempts().refused(Verb::HeadSet, set_back.clone(), &mut Always(0));
     assert!(matches!(next, Next::Again { at: At::Same, .. }), "{next:?}");
-    let end =
-        end_of(|attempts| attempts.refused(Verb::HeadSet, set_back.clone(), &mut Always(0)));
+    let end = end_of(|attempts| attempts.refused(Verb::HeadSet, set_back.clone(), &mut Always(0)));
     assert_eq!(
         end.to_string(),
         "the files of this folder are being set back right now; it goes on by itself"

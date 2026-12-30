@@ -161,10 +161,7 @@ impl Client {
     ///
     /// The storage could not be asked. After [`NotDone::Unknown`] some of them may be there, and the same call again is safe: a wrap that
     /// is there stays, and the answer says so.
-    pub async fn add_keys(
-        &self,
-        wraps: &NewWraps,
-    ) -> Result<Claimed<WrapsLeft>, NotDone> {
+    pub async fn add_keys(&self, wraps: &NewWraps) -> Result<Claimed<WrapsLeft>, NotDone> {
         let body = checked(wraps)?;
         self.until_stopped(Box::pin(async {
             let make = |_| Ok(KeysAdd {});
