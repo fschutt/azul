@@ -125,12 +125,22 @@ class Parts(Folder):
 
         def lists():
             with unittest.mock.patch.object(sign_apps, "fetch", fetch):
-                return [(channel, path.read_bytes()) for channel, path in sign_apps.online_lists(self.root, ["one/{channel}", "two/{channel}"])]
+                addresses = ["one/{channel}", "two/{channel}"]
+                said.clear()
+                return [(channel, path.read_bytes()) for channel, path in sign_apps.online_lists(self.root, addresses, said.append)]
+        said = []
         self.assertEqual(lists(), [], "no channel has a list yet")
+        self.assertEqual(said, [f"{channel}: no list online" for channel in sign_apps.CHANNELS])
         web["one/stable"], web["two/stable"] = b"a", b"b"
         self.assertEqual(lists(), [("stable", b"a"), ("stable", b"b")])
+        web["two/stable"] = None
+        self.assertEqual(lists(), [("stable", b"a")])
+        self.assertIn("stable: no list at two/stable", said)
+        # the one that answers may have an older list
         web["two/stable"] = OSError("away")
-        self.assertEqual(lists(), [("stable", b"a")], "one of the two addresses is enough")
+        with self.assertRaisesRegex(sign_apps.Refused, "the stable list could not be fetched"):
+            lists()
+        web["two/stable"] = None
         # the beta list may be there: one address does not answer, the other one says that there is none
         web["one/beta"] = urllib.error.HTTPError("one/beta", 503, "busy", None, None)
         with self.assertRaisesRegex(sign_apps.Refused, "the beta list could not be fetched"):
@@ -347,6 +357,17 @@ class Signing(Folder):
             code, said = self.sign("0.4.0-beta.2", "away.json", "--channel", "beta")
             self.assertEqual((code, (self.root / "away.json").exists()), (1, False), said)
             self.assertIn(why, said)
+
+    def test_a_list_that_is_online_and_not_here_is_not_started_anew_in_silence(self):
+        self.assertEqual(self.sign("0.3.0", "first.json", "--rollout", "everyone")[0], 0)
+        time.sleep(1.1)
+        (self.statements / "signed-stable.json").unlink()
+        self.upload("first.json", "stable")
+        code, said = self.sign("0.3.1", "second.json")
+        self.assertEqual((code, (self.root / "second.json").exists()), (1, False), said)
+        self.assertIn("a stable list is online", said)
+        code, said = self.sign("0.3.1", "anew.json", "--before", "none")
+        self.assertEqual(code, 0, said)
 
     def test_a_halted_fix_opens_the_hole_again_and_asks_for_a_yes(self):
         self.assertEqual(self.sign("0.3.0", "first.json", "--rollout", "everyone")[0], 0)

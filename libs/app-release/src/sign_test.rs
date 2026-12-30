@@ -554,13 +554,57 @@ fn a_hole_that_one_channel_names_is_known_in_the_others() {
     assert!(made("stable", "0.3.2", 5, "none", Some(&first), &[&fixed]).is_err());
     let closed = made("stable", "0.3.2", 5, "0.3.2", Some(&first), &[&fixed]).unwrap();
     assert_eq!(said(&closed), "0.3.2");
-    // From then on stable has its own answer. The preview still asks, because the beta may have closed another hole since.
-    let next = made("stable", "0.3.3", 6, "", Some(&closed), &[&fixed, &closed]).unwrap();
+    // The next stable list has to say it again, because the beta may have closed another hole since. The preview shows the question.
+    assert!(made("stable", "0.3.3", 6, "", Some(&closed), &[&fixed, &closed]).is_err());
+    let next = made(
+        "stable",
+        "0.3.3",
+        6,
+        "0.3.2",
+        Some(&closed),
+        &[&fixed, &closed],
+    )
+    .unwrap();
     assert_eq!(said(&next), "0.3.2");
     assert!(preview(&next, Some(&closed), &[fixed]).contains("is that hole closed here too?"));
 
     // Whoever closes a hole on one channel hears that the other one does not know it.
     assert!(preview(&fix, Some(&first), &[early]).contains("the beta list says safe-from none"));
+}
+
+/// The beta knows an old hole already, and stable finds a new one whose fix has a number above everything on the beta.
+#[test]
+fn a_hole_that_is_ahead_is_asked_about_also_when_the_channel_names_an_older_one() {
+    let dir = TempDir::new("sign-channels-ahead");
+    let assets = writer(dir.path());
+    let made = |channel: &str, version: &str, day: u64, safe: &str, before, others: &[List]| {
+        let safe = SafeFrom::parse(safe).map(|safe| ("azwriter".to_string(), safe));
+        let plan = Plan {
+            channel: channel.into(),
+            issued: NOW + day * DAY,
+            safe_from: safe.into_iter().collect(),
+            ..plan(version)
+        };
+        list_of(dir.path(), &assets, &plan, before, others)
+    };
+    let old = made("beta", "0.4.8", 0, "0.3.1", None, &[]).unwrap();
+    let stable = [made("stable", "0.5.0", 1, "0.5.0", None, &[]).unwrap()];
+    let silent = made("beta", "0.4.9", 2, "", Some(&old), &stable).unwrap_err();
+    assert_eq!(silent.why, Why::Older);
+    assert!(
+        silent.detail.contains("0.5.0") && silent.detail.contains("--safe-from azwriter="),
+        "{silent:?}"
+    );
+    for (safe, is_shown) in [("not-yet", false), ("0.4.9", true), ("0.3.1", true)] {
+        let list = made("beta", "0.4.9", 2, safe, Some(&old), &stable).unwrap();
+        assert_eq!(list.safe_from("azwriter").text(), safe);
+        let shown = preview(&list, Some(&old), &stable);
+        assert_eq!(
+            shown.contains("is that hole closed here too?"),
+            is_shown,
+            "{safe}: {shown}"
+        );
+    }
 }
 
 /// AzSheets is not in the new beta release, and stays in the list with what the stable list knows by now.

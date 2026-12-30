@@ -21,8 +21,9 @@ What stays from it is signed again, so it has to be the owner's own, never a dow
 more: --before none, with every app in the folder.
 
 One thing is read online: the lists of all channels, for the holes that they name. A hole that stable knows is known in the next beta list too, and the
-other way round. A list that cannot be fetched stops the signing; an address that answers "not found" means that the channel has no list yet. The list of
-another channel that was signed here and is not online yet counts too.
+other way round. Every address has to answer: one that cannot be reached stops the signing, and "not found" is shown. The list of another channel that was
+signed here and is not online yet counts too. A hole whose fix has a number above everything in this list is asked about at every signing: name the value
+with --safe-from.
 
 --closes-hole azmail,azdrive: this release closes a security hole in these apps. Everyone gets them at once, whatever --rollout says (but halted), and
 the apps tell everybody with an older version. Every app has its own copy of the toolkit in it, so a hole there is one of `all`. The lists after this one
@@ -103,11 +104,12 @@ def fetch(url):
     return data
 
 
-def online_lists(folder, addresses=None):
-    """The lists of all channels that are online, written into `folder`: [(channel, path)]. The tool checks their signatures."""
+def online_lists(folder, addresses=None, say=print):
+    """The lists of all channels that are online, written into `folder`: [(channel, path)]. The tool checks their signatures. Every address has to
+    answer: a list at one of them can be older than the one at the other. An address without a list is said."""
     out = []
     for channel in CHANNELS:
-        found, failed = [], []
+        found, failed, empty = [], [], []
         for number, address in enumerate(addresses or list_addresses()):
             url = address.replace("{channel}", channel)
             try:
@@ -115,12 +117,18 @@ def online_lists(folder, addresses=None):
             except (OSError, http.client.HTTPException) as e:  # URLError, HTTPError and a time-out are an OSError
                 failed.append(f"{url}: {e}")
                 continue
-            if data is not None:
+            if data is None:
+                empty.append(url)
+            else:
                 path = pathlib.Path(folder) / f"online-{channel}-{number}.json"
                 path.write_bytes(data)
                 found.append((channel, path))
-        if failed and not found:
+        if failed:
             raise Refused(f"nothing was signed: the {channel} list could not be fetched, so nobody knows which holes it names ({'; '.join(failed)})")
+        if not found:
+            say(f"{channel}: no list online")
+        elif empty:
+            say(f"{channel}: no list at {', '.join(empty)}")
         out += found
     return out
 
@@ -292,7 +300,11 @@ def sign(args, say=print, agree=ask, agree_hole=ask_open_hole):
             "channel": args.channel, "version": args.version, "tag": args.tag or args.version, "rollout": args.rollout,
             "safe_from": safe_from, "notes": notes_of(args.notes), "folders": folders_of(desktop),
         }), encoding="utf-8")
-        lists = [f"{channel}={path}" for channel, path in online_lists(work)]
+        online = online_lists(work, say=say)
+        if str(before) == "none" and not args.before and any(channel == args.channel for channel, _ in online):
+            raise Refused(f"nothing was signed: a {args.channel} list is online, and {signed_before} is not here. The apps that are only in that list would "
+                          "drop out. Fetch the owner's copy, or start anew with --before none")
+        lists = [f"{channel}={path}" for channel, path in online]
         # signed here and perhaps not online yet
         copies = [(channel, pathlib.Path(args.statements) / f"signed-{channel}.json") for channel in CHANNELS if channel != args.channel]
         lists += [f"{channel}={path}" for channel, path in copies if path.is_file()]
