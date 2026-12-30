@@ -41,8 +41,8 @@ use azlin_regbase::{AccountId, Again, LeaderTime, MemberId};
 use azlin_seams::{ChainSeq, Hash48};
 use azlin_teamlog as log;
 use azlin_teamlog::{
-    admit, apply, check_change, verify_signatures, EntryCodec, Op, RawEntry, Signer, TeamState,
-    TrustedKeys,
+    admit, apply, check_change, next_end, verify_signatures, EntryCodec, Op, RawEntry, Signer,
+    TeamState, TrustedKeys,
 };
 use azlin_wire::head::Header;
 use azlin_wire::ids::Voucher;
@@ -51,10 +51,12 @@ use azlin_wire::verbs::{EntryAdded, TeamChange, TeamEntry};
 pub use new_account::lies_under;
 pub use recent::RecentTeams;
 pub use refused::NotAdded;
-pub use state::{locked_at, member_policy, policy_of, team_now, NoTeam, TeamStates};
+pub use state::{
+    locked_at, member_policy, policy_of, team_as_it_stands, team_now, NoTeam, TeamStates,
+};
 
 use super::{account_takes, AccountNeeds, Checks, Entry, Halt, Kind, Order, Reply, Stopped};
-use crate::apply::{Applied, Refusal};
+use crate::apply::{settles_to, Applied, Refusal};
 use crate::canon::{Canon, Reader, Writer};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::error::{ApplyError, CanonError, StoreError};
@@ -572,7 +574,7 @@ fn append(
     entry: &Entry<'_>,
     cmd: &TeamLogCmd,
 ) -> Result<Applied<TeamLogReply>, Stop> {
-    let now = entry.ctx.now;
+    let clock = entry.ctx.now;
     let change = cmd.change();
     let account = change.account;
     let sent = read(change)?;
@@ -580,12 +582,12 @@ fn append(
 
     // A device that sends again because the answer got lost hears that it stands there, also when the account takes no change any more.
     let end = view.log_end(&account, &LogOf::Team)?;
-    match place(view, entry.checks, change, &sent, end.as_ref(), now)?? {
+    match place(view, entry.checks, change, &sent, end.as_ref(), clock)?? {
         Stands::Next => {}
         Stands::Already(added) => return Ok(Applied::nothing(TeamLogReply::Added(added))),
     }
     for one in &sent {
-        account_takes(view, &account, needs_of(&one.raw.op), now)?;
+        account_takes(view, &account, needs_of(&one.raw.op), clock)?;
     }
 
     let mut mark = view.log_mark(&account, &LogOf::Team)?;
@@ -593,7 +595,13 @@ fn append(
     let mut rows = Rows::new(view, entry.ctx, account);
     // What waited until now counts first. Example: Bob was to be out from ten o'clock on. At eleven he sends an entry, and the regular
     // work has not come to this account yet. When one of these orders does not fit to the tables, that says nothing against the change here.
-    due::catch_up(&mut rows, &mut state, now).map_err(due::of_the_tables)?;
+    let until = settles_to(view, clock)?;
+    due::catch_up(&mut rows, &mut state, until).map_err(due::of_the_tables)?;
+    // Sometimes the servers cannot agree how late it is. Then this entry gets a time before the end of the first wait that is open. Example: a
+    // thief's phone waits until noon, and at three Alice stops it. The entry says 11:59:59. Every device works out from the times in the log
+    // when something counts, so for none of them the phone was in for three hours.
+    let now = entry.ctx.time_in_log(next_end(&state, until));
+    rows.goes_on_at(now);
 
     let raw: Vec<RawEntry> = sent.iter().map(|one| one.raw.clone()).collect();
     if needs_somebody_out(rows.seen(), &account, &raw)? {
@@ -615,6 +623,10 @@ fn append(
             seq: raw.seq,
             by: raw.signer,
         };
+        let waits = state.waiting().any(|waiting| waiting.place.seq == raw.seq);
+        if waits {
+            entry.ctx.waits_begin().map_err(NotAdded::from)?;
+        }
         rows.take(&effects, &before, &state, cause)?;
         let row = EntryRow {
             account,
@@ -657,3 +669,6 @@ pub(crate) mod bed;
 #[cfg(test)]
 #[path = "team_log/tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "team_log/time_test.rs"]
+mod time_tests;

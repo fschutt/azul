@@ -455,7 +455,9 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         if me != *member {
             match self.team.member(&me).map(|asks| asks.role) {
                 Some(Role::Owner | Role::Admin) => {}
-                Some(Role::Member | Role::Guest) | None => return Err(NotGiven::NoRight.into()),
+                Some(Role::GroupAdmin | Role::Helpdesk | Role::Member | Role::Guest) | None => {
+                    return Err(NotGiven::NoRight.into());
+                }
             }
         }
         let row = self.team.member(member).ok_or(NotGiven::NoRight)?;

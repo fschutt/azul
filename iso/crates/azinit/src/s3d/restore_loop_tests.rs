@@ -6,6 +6,7 @@
 
 use super::*;
 use azlin_proto::hrana::{Rows, Stmt, Value};
+use azlin_proto::keys::HasStoreKeys;
 use azlin_proto::master::{evaluate, GenerationRow, MasterKey, Pin};
 use azlin_proto::nodesig::NodeSigned;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, StoredBytes};
@@ -313,7 +314,7 @@ impl Bed {
                     speaks: true,
                     t: leader_clock,
                     page_keys: 2,
-                    signer: Some((&self.seed, NODE)),
+                    signer: Some((self.seed.store_keys(), NODE)),
                 }
             },
             |req, rid| {
@@ -959,7 +960,7 @@ async fn a_latch_that_appears_in_the_middle_of_a_run_stops_nothing() {
                 speaks: true,
                 t: bed.t,
                 page_keys: 1,
-                signer: Some((&bed.seed, NODE)),
+                signer: Some((bed.seed.store_keys(), NODE)),
             }
         },
         |req, rid| {

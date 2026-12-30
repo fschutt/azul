@@ -4,7 +4,8 @@ use azlin_regbase::{DeviceId, LogIndex, MemberId, PolicyEpoch};
 use azlin_registry::space_rows::{SpaceFact, SpaceRowOf, Took};
 use azlin_registry::testkit::Fixture;
 use azlin_registry::{Change, MemRegistry};
-use azlin_seams::ChainSeq;
+use azlin_seams::{ChainSeq, Stamp};
+use azlin_spaces::{Actor, Authority, Judged};
 use azlin_wire::refuse::WhatRevoked;
 use azlin_wire::values::{Amount, List};
 use azlin_wire::verbs::{News, Watch};
@@ -154,8 +155,19 @@ async fn admins_hear_what_is_for_admins_as_long_as_they_are_some() {
 
 /// A row of a space. A space has one for each person and each key.
 fn row(account: AccountId, space: SpaceId, entry: u64) -> Change {
-    let entry = ChainSeq::new(entry);
-    let took = Took { entry, team: entry };
+    let judged = Judged {
+        by: Actor {
+            account,
+            member: MemberId::from_bytes([1; 16]),
+        },
+        authority: Authority::Creator,
+        counts_from: Stamp::from_secs(HOUR),
+        wait: None,
+    };
+    let took = Took {
+        entry: ChainSeq::new(entry),
+        judged,
+    };
     Change::PutSpaceRow(SpaceRowOf {
         account,
         fact: SpaceFact::Took(space, took),

@@ -53,7 +53,7 @@ impl Opens for Line {
         let (here, there) = tokio::io::duplex(4096);
         self.to
             .try_send(Box::new(there))
-            .map_err(io::Error::other)?;
+            .map_err(|why| io::Error::other(why.to_string()))?;
         Ok(Box::new(here))
     }
 }
