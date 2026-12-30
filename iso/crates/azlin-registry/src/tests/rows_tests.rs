@@ -13,8 +13,8 @@ use crate::columns::{ColumnKind, TimeKind, NODE_STATE_COLUMNS, REGISTRY_COLUMNS}
 use crate::digest::registry_digest;
 use crate::error::CanonError;
 use crate::rows::{
-    AccountRow, AppFacts, DeviceRow, FamilyRow, Holds, KeyEpochRow, LogLine, MemberRow,
-    RevocationRow, VoterSet,
+    AccountRow, AppFacts, DeviceRow, FamilyRow, Holds, InvitationRow, KeyEpochRow, LogLine,
+    MemberRow, RevocationRow, VoterSet,
 };
 use crate::store::{PageLimit, RegistryRead};
 use crate::testkit::{
@@ -729,6 +729,11 @@ fn s9a_every_field_of_a_row_is_in_its_bytes() {
             "reg_revocation",
             RevocationRow::COLUMN_FIELDS,
             RevocationRow::FIELDS,
+        ),
+        (
+            "reg_invitation",
+            InvitationRow::COLUMN_FIELDS,
+            InvitationRow::FIELDS,
         ),
         ("reg_account_log", LogLine::COLUMN_FIELDS, LogLine::FIELDS),
         (

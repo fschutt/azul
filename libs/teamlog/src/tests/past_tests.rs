@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 use azlin_seams::sim::Rng;
 use azlin_seams::{AccountKind, ChainSeq, MemberKind, RestoreEpoch, Stamp};
 
-use super::kit::{account, at, device, group, hash, keys, member, secret_hash, Kit};
+use super::kit::{
+    account, at, device, device_remove_op, group, hash, keys, member, secret_hash, Kit,
+};
 use crate::devices::DeviceState;
 use crate::members::{AppSpec, MemberState};
 use crate::ops::{GroupKind, GroupRole, GroupState, Op};
@@ -82,8 +84,9 @@ fn any_op(rng: &mut Rng, now: u64) -> Op {
             member: member(a),
             device: device(b),
             keys: keys(c),
+            note: None,
         },
-        10 => Op::DeviceRemove { device: device(a) },
+        10 => device_remove_op(a),
         // Groups 7 and 8 are projects with a day.
         11 | 12 => Op::GroupKind {
             group: group(7 + a % 2),
@@ -294,7 +297,7 @@ fn a_loss_names_exactly_what_was_lost() {
         ),
         // Whoever has the device had all that its owner has.
         (
-            Op::DeviceRemove { device: device(6) },
+            device_remove_op(6),
             Some(LostBy::Device {
                 member: member(6),
                 device: device(6),
@@ -447,7 +450,7 @@ fn a_day_that_comes_or_comes_earlier_is_a_loss() {
 /// "Not read" and "he was no member" are two answers.
 #[test]
 fn a_place_that_was_not_read_is_no_answer_about_anybody() {
-    let empty = TeamState::empty(account(), AccountKind::Business);
+    let empty = TeamState::empty(account());
     assert_eq!(
         empty.at_place(ChainSeq::MIN).err(),
         Some(NotReadSoFar {

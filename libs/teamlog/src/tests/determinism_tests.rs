@@ -7,34 +7,36 @@ use azlin_policy::QuorumClass;
 
 use crate::admit::MUTANT_IDS;
 use crate::authority::{
-    role_assignable, role_touchable, row, QuorumFacts, QuorumRule, Reach, Row, ROLE_ASSIGNMENT,
-    TABLE,
+    role_assignable, role_touchable, row, Gives, Person, PersonFacts, PersonRule, QuorumFacts,
+    QuorumRule, Reach, Row, ROLE_ASSIGNMENT, TABLE,
 };
 use crate::ops::OpName;
 use crate::roles::Role;
 
-/// Every source file of the crate that is not a test, with its text.
-const SOURCES: [(&str, &str); 19] = [
-    ("admit.rs", include_str!("../admit.rs")),
-    ("apply.rs", include_str!("../apply.rs")),
-    ("authority.rs", include_str!("../authority.rs")),
-    ("decode.rs", include_str!("../decode.rs")),
-    ("delegate.rs", include_str!("../delegate.rs")),
-    ("devices.rs", include_str!("../devices.rs")),
-    ("effects.rs", include_str!("../effects.rs")),
-    ("groups.rs", include_str!("../groups.rs")),
-    ("hash.rs", include_str!("../hash.rs")),
-    ("invite.rs", include_str!("../invite.rs")),
-    ("lib.rs", include_str!("../lib.rs")),
-    ("members.rs", include_str!("../members.rs")),
-    ("ops.rs", include_str!("../ops.rs")),
-    ("proposal.rs", include_str!("../proposal.rs")),
-    ("replay.rs", include_str!("../replay.rs")),
-    ("roles.rs", include_str!("../roles.rs")),
-    ("sealed.rs", include_str!("../sealed.rs")),
-    ("state.rs", include_str!("../state.rs")),
-    ("verify.rs", include_str!("../verify.rs")),
-];
+/// Every source file of the crate that is not a test, by its path under `src`, with its text.
+fn sources() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    texts_below("", &mut found);
+    assert!(found.len() > 30, "only {} files", found.len());
+    found
+}
+
+fn texts_below(folder: &str, found: &mut Vec<(String, String)>) {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in std::fs::read_dir(src.join(folder)).expect("a folder of the crate") {
+        let entry = entry.expect("an entry");
+        let name = entry.file_name().to_string_lossy().to_string();
+        let path = format!("{folder}{name}");
+        if entry.path().is_dir() {
+            if path != "tests" {
+                texts_below(&format!("{path}/"), found);
+            }
+        } else if name.ends_with(".rs") {
+            let text = std::fs::read_to_string(entry.path()).expect("a source file");
+            found.push((path, text));
+        }
+    }
+}
 
 /// The test files of the crate that carry the killers, with their text.
 const TEST_SOURCES: [(&str, &str); 9] = [
@@ -141,8 +143,8 @@ fn mutant_ids_are_the_guards_in_the_source() {
     let listed: BTreeSet<&str> = MUTANT_IDS.iter().copied().collect();
     assert_eq!(listed.len(), 12, "twelve distinct ids");
     let mut sites: Vec<String> = Vec::new();
-    for (name, text) in SOURCES {
-        for id in guards_of(text) {
+    for (name, text) in sources() {
+        for id in guards_of(&text) {
             assert!(
                 listed.contains(id.as_str()),
                 "{name}: the guard {id} is not in MUTANT_IDS"
@@ -196,7 +198,7 @@ fn every_killer_names_a_test_that_exists() {
 
 #[test]
 fn the_table_has_one_row_for_each_op_in_order() {
-    assert_eq!(TABLE.len(), 20);
+    assert_eq!(TABLE.len(), OpName::ALL.len());
     for (row_of_table, op) in TABLE.iter().zip(OpName::ALL) {
         assert_eq!(row_of_table.op, op);
         assert_eq!(row(op), row_of_table);
@@ -227,93 +229,154 @@ fn describe(row: &Row) -> String {
         QuorumRule::ManagedToPrivate(class) => format!("managed_to_private:{class}"),
         QuorumRule::MoveLoosensPolicy(class) => format!("move_loosens_policy:{class}"),
     };
+    let person = match row.person {
+        PersonRule::Always(person) => words_of(person),
+        PersonRule::WhenItGives(person) => format!("gives:{}", words_of(person)),
+        PersonRule::ByTheRole => "by_the_role".to_string(),
+    };
     format!(
-        "{} | own:{} | delegable:{} | {}",
+        "{} | own:{} | delegable:{} | {} | {}",
         roles.join(" "),
         row.own_member,
         row.delegable,
-        quorum
+        quorum,
+        person
     )
+}
+
+fn words_of(person: Person) -> String {
+    match person {
+        Person::Never => "never".to_string(),
+        Person::PersonIfAny => "if_any".to_string(),
+        Person::PersonOrDay => "or_day".to_string(),
+        Person::PersonAndWait(wait) => format!("and_wait:{}h", wait.as_secs() / 3_600),
+        Person::PersonAndWaitOfThePolicy => "and_wait_of_the_policy".to_string(),
+        Person::ByTheOrder => "by_the_order".to_string(),
+    }
 }
 
 #[test]
 fn the_table_says_what_the_brief_says() {
-    // The authority table v0 of the brief of lane S17c, typed here as words, column by column: who may
-    // sign (a group admin and helpdesk "in scope"), the member's own device, a delegate key, the quorum.
-    let brief: [(OpName, &str); 20] = [
-        (OpName::Genesis, " | own:false | delegable:false | none"),
+    // The table of section 5.9, typed here as words, column by column: who may sign (a group admin and
+    // helpdesk "in scope"), the member's own device, a delegate key, the quorum, and whether a person is asked.
+    let brief: [(OpName, &str); 31] = [
+        (OpName::Genesis, " | own:false | delegable:false | none | if_any"),
         (
             OpName::DeviceAdd,
-            "owner admin | own:true | delegable:false | not_own_device:quorum_enrollment",
+            "owner admin | own:true | delegable:false | not_own_device:quorum_enrollment | by_the_order",
         ),
         (
             OpName::DeviceRemove,
-            "owner admin | own:true | delegable:false | subject_admin:admin_change",
+            "owner admin | own:true | delegable:false | subject_admin:admin_change | gives:or_day",
         ),
         (
             OpName::MemberInvite,
-            "owner admin group_admin@scope | own:false | delegable:true | none",
+            "owner admin group_admin@scope | own:false | delegable:true | none | never",
         ),
-        (OpName::MemberJoin, " | own:false | delegable:false | none"),
+        (OpName::MemberJoin, " | own:false | delegable:false | none | if_any"),
         (
             OpName::MemberRole,
-            "owner admin group_admin@scope | own:false | delegable:false | role_change_admin:admin_change",
+            "owner admin group_admin@scope | own:false | delegable:false | role_change_admin:admin_change | by_the_role",
         ),
         (
             OpName::MemberSuspend,
-            "owner admin group_admin@scope helpdesk@scope | own:false | delegable:true | subject_admin:admin_change",
+            "owner admin group_admin@scope helpdesk@scope | own:false | delegable:true | subject_admin:admin_change | by_the_role",
         ),
         (
             OpName::MemberRemove,
-            "owner admin group_admin@scope | own:false | delegable:false | subject_admin:admin_change",
+            "owner admin group_admin@scope | own:false | delegable:false | subject_admin:admin_change | by_the_role",
         ),
         (
             OpName::MemberManaged,
-            "owner admin | own:false | delegable:false | managed_to_private:escrow_change",
+            "owner admin | own:false | delegable:false | managed_to_private:escrow_change | never",
         ),
         (
             OpName::GroupCreate,
-            "owner admin group_admin@scope | own:false | delegable:false | none",
+            "owner admin group_admin@scope | own:false | delegable:false | none | never",
         ),
         (
             OpName::GroupMember,
-            "owner admin group_admin@scope | own:false | delegable:false | none",
+            "owner admin group_admin@scope | own:false | delegable:false | none | never",
         ),
         // The one cell that lane W1-S17c3 added to the brief's table (X-DELTA-W1S47A-2, D-W1S17C3): a move
         // that would loosen the effective policy of a group of the moved subtree asks the quorum of a
         // policy change (and is for an owner or an admin: a group admin only tightens).
         (
             OpName::GroupMove,
-            "owner admin group_admin@scope | own:false | delegable:false | move_loosens_policy:policy_change",
+            "owner admin group_admin@scope | own:false | delegable:false | move_loosens_policy:policy_change | gives:or_day",
         ),
         (
             OpName::PolicySet,
-            "owner admin group_admin@scope | own:false | delegable:false | always:policy_change",
+            "owner admin group_admin@scope | own:false | delegable:false | always:policy_change | gives:or_day",
         ),
         (
             OpName::EscrowSet,
-            "owner admin | own:false | delegable:false | always:escrow_change",
+            "owner admin | own:false | delegable:false | always:escrow_change | or_day",
         ),
         (
             OpName::AuditKeySet,
-            "owner admin | own:false | delegable:false | always:policy_change",
+            "owner admin | own:false | delegable:false | always:policy_change | never",
         ),
         (
             OpName::AdminQuorumSet,
-            "owner admin | own:false | delegable:false | always:policy_change",
+            "owner admin | own:false | delegable:false | always:policy_change | or_day",
         ),
         (
             OpName::EscrowOpen,
-            "owner admin | own:false | delegable:false | always:escrow_open",
+            "owner admin | own:false | delegable:false | always:escrow_open | and_wait_of_the_policy",
         ),
         (
             OpName::Delegate,
-            "owner admin | own:false | delegable:false | always:admin_change",
+            "owner admin | own:false | delegable:false | always:admin_change | gives:or_day",
         ),
-        (OpName::Entitlement, " | own:false | delegable:false | none"),
+        (OpName::Entitlement, " | own:false | delegable:false | none | never"),
         (
             OpName::App,
-            "owner admin group_admin helpdesk member | own:false | delegable:false | none",
+            "owner admin group_admin helpdesk member | own:false | delegable:false | none | never",
+        ),
+        (
+            OpName::GroupKind,
+            "owner admin group_admin@scope | own:false | delegable:false | none | never",
+        ),
+        (
+            OpName::GroupRename,
+            "owner admin group_admin@scope | own:false | delegable:false | none | never",
+        ),
+        (
+            OpName::GroupState,
+            "owner admin group_admin@scope | own:false | delegable:false | none | never",
+        ),
+        (
+            OpName::GroupRole,
+            "owner admin group_admin@scope | own:false | delegable:false | none | never",
+        ),
+        (
+            OpName::DeviceRefuse,
+            "owner admin | own:true | delegable:false | none | never",
+        ),
+        (
+            OpName::MemberRekey,
+            " | own:true | delegable:false | none | never",
+        ),
+        (
+            OpName::GroupRekey,
+            "owner admin group_admin@scope | own:false | delegable:false | none | never",
+        ),
+        (
+            OpName::PasskeysSet,
+            " | own:true | delegable:false | none | gives:or_day",
+        ),
+        (
+            OpName::RecoverySet,
+            " | own:true | delegable:false | none | by_the_order",
+        ),
+        (
+            OpName::Stop,
+            " | own:true | delegable:false | none | never",
+        ),
+        (
+            OpName::AccountDelete,
+            "owner admin | own:false | delegable:false | always:admin_change | and_wait:336h",
         ),
     ];
     for (op, words) in brief {
@@ -373,6 +436,42 @@ fn a_quorum_rule_asks_for_its_class_exactly_when_its_condition_holds() {
         QuorumRule::MoveLoosensPolicy(class).class(loosens),
         Some(class)
     );
+}
+
+/// Taking away counts at once, giving asks for a person, and an owner can say no for 48 hours.
+#[test]
+fn the_column_person_asks_by_the_case() {
+    let case = |had, gets, gives| PersonFacts { had, gets, gives };
+    let day = Person::PersonOrDay;
+    let when_it_gives = PersonRule::WhenItGives(day);
+    assert_eq!(when_it_gives.of(case(None, None, Gives::Gives)), day);
+    assert_eq!(
+        when_it_gives.of(case(None, None, Gives::Takes)),
+        Person::Never
+    );
+    let an_owner_can_say_no = Person::PersonAndWait(azlin_seams::Span::hours(48));
+    let (owner, admin) = (Some(Role::Owner), Some(Role::Admin));
+    let (group_admin, member) = (Some(Role::GroupAdmin), Some(Role::Member));
+    for (had, gets, person) in [
+        (owner, None, an_owner_can_say_no),
+        (owner, admin, an_owner_can_say_no),
+        (owner, member, an_owner_can_say_no),
+        (owner, owner, Person::Never),
+        (admin, None, day),
+        (admin, owner, day),
+        (admin, member, day),
+        (member, owner, day),
+        (member, admin, day),
+        (group_admin, None, Person::Never),
+        (member, group_admin, Person::Never),
+        (member, None, Person::Never),
+        (None, None, Person::Never),
+    ] {
+        for gives in [Gives::Gives, Gives::Takes] {
+            let asked = PersonRule::ByTheRole.of(case(had, gets, gives));
+            assert_eq!(asked, person, "{had:?} becomes {gets:?}");
+        }
+    }
 }
 
 /// The order of privilege, typed here from the brief.
@@ -479,8 +578,8 @@ fn no_function_of_this_crate_reads_a_clock_or_the_environment() {
         "HashSet",
         "tokio",
     ];
-    for (name, text) in SOURCES {
-        for line in code_lines(text) {
+    for (name, text) in sources() {
+        for line in code_lines(&text) {
             for word in forbidden {
                 assert!(!line.contains(word), "{name}: `{word}` in `{line}`");
             }
@@ -503,11 +602,17 @@ fn the_library_names_no_panicking_call_and_no_lenient_default() {
         "map_or(0",
         "unwrap_or(false",
     ];
-    for (name, text) in SOURCES {
+    for (name, text) in sources() {
+        // The reader of the signed bytes says `None` for everything that is no entry, whatever is wrong with it:
+        // the caller refuses the entry then. Everywhere else an error keeps its reason.
+        let reads_bytes = name == "codec.rs" || name.starts_with("codec/");
         // The test-only helpers of a source file sit under `#[cfg(test)]`: they are not the library.
         let library = text.split("#[cfg(test)]").next().unwrap_or("");
         for line in code_lines(library) {
             for word in forbidden {
+                if word == ".ok()" && reads_bytes {
+                    continue;
+                }
                 assert!(!line.contains(word), "{name}: `{word}` in `{line}`");
             }
         }
@@ -534,7 +639,7 @@ fn every_source_file_is_declared_and_cites_the_plan() {
             "src/{module}.rs is not declared in lib.rs"
         );
     }
-    for (name, text) in SOURCES {
+    for (name, text) in sources() {
         assert!(
             text.contains("planning/architecture.md"),
             "{name} cites the plan"
