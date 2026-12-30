@@ -20,7 +20,7 @@ use super::refused::{by_the_rules, Refused};
 use super::sent::{self, NotAnEntry};
 use super::writes::{self, next_due};
 use super::{lists, message_of, Added, Message, Sent, SpacesReply};
-use crate::apply::{Applied, ApplyCtx};
+use crate::apply::Applied;
 use crate::check::Places;
 use crate::dispatch::team_log::{policy_of, team_now, NoTeam};
 use crate::dispatch::{account_takes, Entry, Halt, Stopped};
@@ -88,7 +88,6 @@ pub(super) fn take(
     entry: &Entry<'_>,
     sent: &Sent,
 ) -> Result<Applied<SpacesReply>, Stop> {
-    let ApplyCtx { now, .. } = entry.ctx;
     let checks = entry.checks;
     let (account, space) = (sent.account, sent.space);
     let signed = read(sent)?;
@@ -99,6 +98,9 @@ pub(super) fn take(
         Some(mark) => lists::list_at(view, checks.spaces, &space, mark).map_err(failed)?,
         None => Arc::new(SpaceState::new(space, account)),
     };
+    // As long as the servers are not sure of the time, this is before the end of each open wait of the list. A stop then stands before the end of
+    // what it stops, for everybody who reads the list later.
+    let now = entry.ctx.time_in_log(next_due(&list));
     // A device that sends again because the answer got lost hears that the entry stands there, also when the account takes no change any more.
     if let Some(added) = stands_there(&signed, &list)? {
         return Ok(Applied::nothing(SpacesReply::Added(added)));
@@ -151,6 +153,9 @@ pub(super) fn take(
     heads::names_enough(view, &list, &team, &signed.text, now)?;
 
     let judged = admitted.judged();
+    if judged.counts_from > now {
+        entry.ctx.waits_begin().map_err(Refused::from)?;
+    }
     let mut state = SpaceState::clone(&list);
     let effects = apply(&mut state, admitted);
     if !effects.applied {

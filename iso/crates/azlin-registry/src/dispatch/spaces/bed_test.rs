@@ -49,7 +49,7 @@ use super::sealed::Unsound;
 use super::sent::NotAnEntry;
 use super::waits::end_waits;
 use super::{Added, ListSays, Message, NewKeys, Refused, Sent, SpacesCmd, SpacesReply};
-use crate::apply::{Applied, ApplyCtx};
+use crate::apply::{Applied, ApplyCtx, Sure, TimeNotAgreed};
 use crate::check::{AccountSays, Places};
 use crate::dispatch::sync::refused::HeadIs;
 use crate::dispatch::team_log::{team_now, RecentTeams};
@@ -465,6 +465,7 @@ pub fn every_refusal() -> Vec<Refused> {
         Refused::Account(AccountSays::Closed),
         Refused::NamesOldFiles(no_head()),
         Refused::WriterNotKnown,
+        Refused::TimeNotAgreed(TimeNotAgreed),
     ];
     let own = own.into_iter();
     own.chain(keys.map(Refused::Key))
@@ -487,6 +488,8 @@ pub struct Bed {
     /// The lists that this server has in its memory.
     pub memory: RecentSpaces,
     pub now: u64,
+    /// Whether the servers agree on that time.
+    pub sure: Sure,
     /// The teams that this server has in its memory. One that comes back from a copy starts with an empty one.
     pub teams: &'static RecentTeams,
     index: u64,
@@ -499,6 +502,7 @@ impl Bed {
             reg: MemRegistry::new(),
             memory: RecentSpaces::new(10_000),
             now: TODAY,
+            sure: Sure::Agreed,
             teams: &TEAMS,
             index: 1,
         };
@@ -767,7 +771,10 @@ impl Bed {
     }
 
     fn ctx(&self) -> ApplyCtx {
-        Fixture::new().ctx(self.index, self.now)
+        ApplyCtx {
+            sure: self.sure,
+            ..Fixture::new().ctx(self.index, self.now)
+        }
     }
 
     /// The regular work comes to this list. Nothing is written yet.
