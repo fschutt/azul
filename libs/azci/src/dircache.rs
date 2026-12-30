@@ -7,16 +7,16 @@
 //! no entry yet is saved, as on GitHub, and an entry is made whole before it gets its name.
 
 use std::{
-    cell::RefCell,
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::SystemTime,
 };
 
 use azul_crypto::hash::{HashAlg, Hasher};
 
-use crate::{file_worker::{Tell, Worker}, job_run::glob_match, job_scripts::Scripts, standing::KeptFor, step_read::{self, Stands}};
+use crate::{cache_step, expr, file_worker::{Tell, Worker}, job_run::glob_match, job_scripts::Scripts, standing::KeptFor, step_look::Room, step_read::{self, Stands}};
 
 /// The most bytes of one entry, and of all caches of this machine together: the oldest entries go when they are larger.
 pub const MOST_ENTRY_BYTES: u64 = 4 << 30;
@@ -74,7 +74,7 @@ fn files_below(root: &Path, patterns: &[String], tell: &mut dyn FnMut(Tell)) -> 
                 return Err(format!("more than {MOST_FILES} files and folders below the checkout"));
             }
             let relative = folder.join(&name);
-            let shown = relative.to_string_lossy().replace('\\', "/");
+            let shown = shown(&relative);
             match entry.file_type() {
                 Ok(kind) if kind.is_dir() => {
                     if patterns.iter().any(|pattern| reaches(pattern, &shown)) {
@@ -84,6 +84,10 @@ fn files_below(root: &Path, patterns: &[String], tell: &mut dyn FnMut(Tell)) -> 
                 Ok(kind) if kind.is_file() && patterns.iter().any(|pattern| matches_pattern(pattern, &shown)) => {
                     if relative.to_str().is_none() {
                         return Err(format!("{shown}: the name has bytes outside UTF-8"));
+                    }
+                    // `a\b.lock` is one name here and two on Windows, so no digest of it is the same on both
+                    if shown.contains('\\') {
+                        return Err(format!("{shown}: the name has a backslash"));
                     }
                     out.push(shown);
                 }
@@ -97,11 +101,22 @@ fn files_below(root: &Path, patterns: &[String], tell: &mut dyn FnMut(Tell)) -> 
     Ok(out)
 }
 
+/// The path as a pattern names it, with `/` between its parts.
+fn shown(relative: &Path) -> String {
+    let text = relative.to_string_lossy();
+    if cfg!(windows) { text.replace('\\', "/") } else { text.into_owned() }
+}
+
 /// Whether the pattern can name something in the folder. Example: `web/*.lock` names files in `web` and none in `data`, so `data` stays closed.
 fn reaches(pattern: &str, folder: &str) -> bool {
     let fixed = &pattern[..pattern.find('*').unwrap_or(pattern.len())];
     let folder = format!("{folder}/");
     folder.starts_with(fixed) || fixed.starts_with(&folder)
+}
+
+/// The patterns of an expression that is one `hashFiles('a', "b")`.
+fn patterns_of(expression: &str) -> Option<Vec<String>> {
+    expression.strip_prefix("hashFiles(").and_then(|rest| rest.strip_suffix(')')).map(quoted_words)
 }
 
 /// The quoted words of `hashFiles('a', "b")`.
@@ -147,13 +162,15 @@ fn hex_of_file(mut file: impl std::io::Read) -> std::io::Result<String> {
 }
 
 /// The digest of the files below `root` that match one of the patterns: the names and the contents, in the order of the names. It is empty when there is no
-/// such file, and one that cannot be read is an error. It runs in the process of [`crate::file_worker`].
+/// such file, and one that cannot be read is an error. So are files of more than 16 GiB together. It runs in the process of [`crate::file_worker`].
 pub(crate) fn digest_below(root: &Path, patterns: &[String], tell: &mut dyn FnMut(Tell)) -> Result<String, String> {
     let mut hasher = Hasher::new(HashAlg::Sha256);
     let mut any = false;
+    let mut room = Room::of(cache_step::MOST_PLAIN_BYTES);
     for name in files_below(root, patterns, tell)? {
         tell(Tell::Entry);
         let Some(open) = step_read::file_if_there(root, &name)? else { continue };
+        room.take(open.size).map_err(|why| format!("{name}: {why}"))?;
         let digest = hex_of_file(open.bytes()).map_err(|e| format!("{name}: {e}"))?;
         any = true;
         hasher.update(name.as_bytes());
@@ -163,12 +180,13 @@ pub(crate) fn digest_below(root: &Path, patterns: &[String], tell: &mut dyn FnMu
     Ok(if any { azul_crypto::vectors::encode_hex(&hasher.finalize().bytes) } else { String::new() })
 }
 
-/// Says why a `hashFiles` has no answer. The key that it is a part of is not known then, and the step goes on without its cache.
-pub(crate) fn say_no_digest(patterns: &[String], why: &str) {
-    eprintln!("AzCI: hashFiles({}) has no answer: {}", crate::terminal::plain(&patterns.join(", ")), crate::terminal::plain(why));
+/// Says why a `hashFiles` has no answer, where no step fails of it.
+pub(crate) fn say_no_digest(what: &str, why: &str) {
+    eprintln!("AzCI: {}", crate::terminal::plain(&format!("{what}: {why}")));
 }
 
 /// Who reads the files for `hashFiles`.
+#[derive(Clone, Debug)]
 enum Reader {
     /// The plan is only looked at, so its keys do not matter.
     NotAsked,
@@ -179,11 +197,57 @@ enum Reader {
     Nobody(String),
 }
 
+type Answers = BTreeMap<Vec<String>, Result<String, String>>;
+
+/// What `hashFiles` says of one folder. Each expression is worked out once, also when it has no answer, and a clone knows what this one knows: a cache step
+/// asks for its key four times, and a folder that cannot be read would cost the time of all four. The steps of a job change the files, so each gets a new one.
+#[derive(Clone, Debug)]
+pub struct Digests {
+    root: PathBuf,
+    reader: Reader,
+    answers: Arc<Mutex<Answers>>,
+}
+
+impl Digests {
+    fn with(root: &Path, reader: Reader) -> Digests {
+        Digests { root: root.to_path_buf(), reader, answers: Arc::default() }
+    }
+
+    /// The process of `worker` opens the files. Without one there is no answer, and the reason is that of `worker`.
+    pub fn of(root: &Path, worker: &Result<Worker, String>) -> Digests {
+        Digests::with(root, worker.as_ref().map_or_else(|why| Reader::Nobody(why.clone()), |worker| Reader::By(*worker)))
+    }
+
+    fn answers(&self) -> MutexGuard<'_, Answers> {
+        self.answers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The digest of the files that match the patterns ([`digest_below`]). It is empty when no file does. The error names the patterns and the reason.
+    pub fn hash(&self, patterns: &[String]) -> Result<String, String> {
+        if let Some(known) = self.known(patterns) {
+            return known;
+        }
+        let digest = match &self.reader {
+            Reader::NotAsked => return Err("this plan reads no files for hashFiles".to_string()),
+            Reader::NoFiles => Ok(String::new()),
+            Reader::By(worker) => worker.hash_files(&self.root, patterns),
+            Reader::Nobody(why) => Err(why.clone()),
+        }
+        .map_err(|why| format!("hashFiles({}) has no answer: {why}", patterns.join(", ")));
+        self.answers().insert(patterns.to_vec(), digest.clone());
+        digest
+    }
+
+    /// The answer that was worked out before. No file is read.
+    pub fn known(&self, patterns: &[String]) -> Option<Result<String, String>> {
+        self.answers().get(patterns).cloned()
+    }
+}
+
 /// The checkout of a run. The digests of `hashFiles` are worked out once: the jobs of a run read the same files again and again.
 pub struct Listing {
     root: PathBuf,
-    reader: Reader,
-    digests: RefCell<BTreeMap<Vec<String>, Result<String, String>>>,
+    digests: Digests,
     scripts: Scripts,
     answers: bool,
     gh: bool,
@@ -193,17 +257,23 @@ pub struct Listing {
 impl Listing {
     /// Without [`Listing::read_by`] it opens no file for `hashFiles`. That is enough for a look at what the steps are, which does not need the key of a cache.
     pub fn new(root: &Path) -> Listing {
-        Listing { root: root.to_path_buf(), reader: Reader::NotAsked, digests: RefCell::new(BTreeMap::new()), scripts: Scripts::of(root), answers: false, gh: false, pages: false }
+        Listing { root: root.to_path_buf(), digests: Digests::with(root, Reader::NotAsked), scripts: Scripts::of(root), answers: false, gh: false, pages: false }
     }
 
     /// The files of a workflow that is in no repository: there are none.
     pub fn none() -> Listing {
-        Listing { reader: Reader::NoFiles, ..Listing::new(Path::new("")) }
+        Listing { digests: Digests::with(Path::new(""), Reader::NoFiles), ..Listing::new(Path::new("")) }
     }
 
     /// For a run, which needs the keys of its caches. The process of `worker` opens the files.
-    pub fn read_by(mut self, worker: Result<Worker, String>) -> Listing {
-        self.reader = worker.map_or_else(Reader::Nobody, Reader::By);
+    pub fn read_by(self, worker: &Result<Worker, String>) -> Listing {
+        let digests = Digests::of(&self.root, worker);
+        self.knowing(digests)
+    }
+
+    /// For a step whose parts were worked out before: what they asked for is not worked out again.
+    pub fn knowing(mut self, digests: Digests) -> Listing {
+        self.digests = digests;
         self
     }
 
@@ -238,22 +308,14 @@ impl Listing {
         &self.scripts
     }
 
-    /// The digest of the files that match the patterns ([`digest_below`]). No file, no digest. Why there is no answer is said once.
+    /// The digest of the files that match the patterns ([`Digests::hash`]).
     pub fn hash_files(&self, patterns: &[String]) -> Result<String, String> {
-        if let Some(known) = self.digests.borrow().get(patterns) {
-            return known.clone();
-        }
-        let digest = match &self.reader {
-            Reader::NotAsked => return Err("this plan reads no files for hashFiles".to_string()),
-            Reader::NoFiles => Ok(String::new()),
-            Reader::By(worker) => worker.hash_files(&self.root, patterns),
-            Reader::Nobody(why) => Err(why.clone()),
-        };
-        if let Err(why) = &digest {
-            say_no_digest(patterns, why);
-        }
-        self.digests.borrow_mut().insert(patterns.to_vec(), digest.clone());
-        digest
+        self.digests.hash(patterns)
+    }
+
+    /// Why a `${{ hashFiles('x') }}` that [`Listing::expand`] left in a text has no answer.
+    pub fn no_digest_in(&self, text: &str) -> Option<String> {
+        expr::parts(text).iter().find_map(|part| self.digests.known(&patterns_of(part.trim())?)?.err())
     }
 
     /// The text with each `${{ hashFiles('x') }}` put in as the digest of the files. What else is in `${{ }}` stays as it is, and so does a digest that
@@ -269,10 +331,10 @@ impl Listing {
                 return out;
             };
             let inner = after[..end].trim();
-            match inner.strip_prefix("hashFiles(").and_then(|r| r.strip_suffix(')')) {
-                Some(args) => match self.hash_files(&quoted_words(args)) {
+            match patterns_of(inner) {
+                Some(patterns) => match self.hash_files(&patterns) {
                     Ok(digest) => out.push_str(&digest),
-                    // `hash_files` said why
+                    // `no_digest_in` says why
                     Err(_) => out.push_str(&rest[start..start + 3 + end + 2]),
                 },
                 None => out.push_str(&rest[start..start + 3 + end + 2]),

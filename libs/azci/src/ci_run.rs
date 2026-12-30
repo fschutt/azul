@@ -223,6 +223,7 @@ pub(crate) fn stays_out(act: &Act, listing: &Listing) -> bool {
         | Act::Skip(_)
         | Act::Own(..)
         | Act::NoRun(_)
+        | Act::Fails(_)
         | Act::Opens(_)
         | Act::Restore { .. }
         | Act::SaveStep { .. }
@@ -2008,7 +2009,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let doors = door.as_ref().is_some_and(Has::in_a_run);
     // the engine has a network inside of a job, for its services
     let loopback = doors && crate::door_guest::machine_has(store, Feature::Loopback, !options.dry).in_a_run();
-    let listing = Listing::new(root).read_by(Worker::of(store));
+    let listing = Listing::new(root).read_by(&Worker::of(store));
     // a commit that this clone has from a pull request only is one of somebody else, whatever the run calls it
     let foreign = || native.is_none() && own_lane::head_of(root).is_ok_and(|sha| own_lane::own_commit(root, &sha).is_err());
     let pull = is_pull(event.as_ref().map(|event| event.name.as_str()), at) || foreign();

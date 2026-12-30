@@ -353,6 +353,24 @@ fn hash_files_reads_the_folder_of_the_running_job() {
     let Value::Text(first) = evaluate("hashFiles('*.lock')", &context) else { panic!("no digest") };
     assert_eq!(first.len(), 64);
     std::fs::write(folder.join("a.lock"), "two").unwrap();
-    assert_ne!(evaluate("hashFiles('*.lock')", &context), Value::Text(first));
+    assert_eq!(evaluate("hashFiles('*.lock')", &context), Value::Text(first.clone()), "one step works it out once");
+    context.set_folder(&folder, &Ok(crate::file_worker::Worker::locked()));
+    assert_ne!(evaluate("hashFiles('*.lock')", &context), Value::Text(first), "the next step reads the files again");
     assert_eq!(evaluate("hashFiles('*.none')", &context), Value::Text(String::new()));
+    assert_eq!(no_digest_in("hashFiles('*.none') || github.nobody", &context), None, "no file is an answer");
+}
+
+/// Example: this system has no lock for the process that reads the files.
+#[test]
+fn hash_files_without_an_answer_is_unknown_and_says_why() {
+    let mut context = Context::new();
+    context.set_folder(Path::new("/there-is-no-such-folder"), &Err("no lock here".to_string()));
+    for text in ["hashFiles('a', 'b') != ''", "${{ format('x-{0}', hashFiles('a', 'b')) }}", "github.nobody || !hashFiles('a', 'b')"] {
+        assert_eq!(condition(text, &context), Tri::Unknown, "{text}");
+        assert_eq!(no_digest_in(text, &context).as_deref(), Some("hashFiles(a, b) has no answer: no lock here"), "{text}");
+    }
+    // what decides without it does not ask
+    assert_eq!(condition("false && hashFiles('c')", &context), Tri::False);
+    assert_eq!(no_digest_in("false && hashFiles('c')", &context), None);
+    assert_eq!(no_digest_in("${{ github.nobody }}", &context), None);
 }

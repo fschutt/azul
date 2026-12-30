@@ -65,17 +65,17 @@ pub(crate) struct Found {
 
 /// How many bytes the files of one order may still have. It is asked before a file is read: a job can leave a file of 1 TB that takes no room on the disk, and
 /// its digest would keep the machine busy for an hour.
-struct Room {
+pub(crate) struct Room {
     most: u64,
     left: u64,
 }
 
 impl Room {
-    fn of(most: u64) -> Room {
+    pub fn of(most: u64) -> Room {
         Room { most, left: most }
     }
 
-    fn take(&mut self, bytes: u64) -> Result<(), String> {
+    pub fn take(&mut self, bytes: u64) -> Result<(), String> {
         self.left = self.left.checked_sub(bytes).ok_or_else(|| format!("with it the files hold more than {}", crate::textfmt::size(self.most)))?;
         Ok(())
     }

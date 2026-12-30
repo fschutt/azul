@@ -100,6 +100,8 @@ pub enum Act {
     Asks(Box<Act>, Cause, String, bool),
     /// A step that cannot run here, and the reason.
     NoRun(String),
+    /// A step that fails before it starts, as on GitHub, and the reason: a `hashFiles` in it met a folder that cannot be read.
+    Fails(String),
     /// A step of a local action: its own steps follow.
     Opens(String),
     /// `azci cache step restore NAME ...`: the outputs of the step come from the step cache ahead of the first step.
@@ -271,7 +273,8 @@ fn cache_act(action: &str, with: &std::collections::BTreeMap<String, String>, li
     };
     let key = with.get("key").map(|k| listing.expand(k.trim())).unwrap_or_default();
     if key.is_empty() || key.contains("${{") {
-        return Act::Own(format!("the key of the cache is not known here: {key:?}"), dircache::outputs(&key, None));
+        let why = listing.no_digest_in(&key).map(|why| format!("; {why}")).unwrap_or_default();
+        return Act::Own(format!("the key of the cache is not known here: {key:?}{why}"), dircache::outputs(&key, None));
     }
     let restore_keys: Vec<String> = lines("restore-keys").into_iter().filter(|k| !k.contains("${{")).collect();
     let all = lines("path");
@@ -385,6 +388,7 @@ fn senders_of(plan: &Plan) -> Vec<String> {
         | Act::Skip(_)
         | Act::Own(..)
         | Act::NoRun(_)
+        | Act::Fails(_)
         | Act::Opens(_)
         | Act::Restore { .. }
         | Act::SaveStep { .. }
@@ -411,7 +415,7 @@ pub(crate) fn is_marketplace(action: &str) -> bool {
 /// The plan of a job. `root` is the checkout, where scripts are read to see whether a step publishes.
 #[cfg(test)]
 pub fn plan(workflow: &Workflow, job: &Job, unknown: Unknown, root: &Path) -> Result<Plan, String> {
-    plan_with(workflow, job, unknown, &dircache::Listing::new(root).read_by(Ok(Worker::locked())))
+    plan_with(workflow, job, unknown, &dircache::Listing::new(root).read_by(&Ok(Worker::locked())))
 }
 
 /// The plan of a job, with the files of the checkout listed by the caller: the plans of the jobs of a run share the listing.
@@ -1870,6 +1874,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
             }
             // a step that writes to GitHub was made a script or one that is left out
             (Act::Asks(_, _, why, _) | Act::NoRun(why), _) => report.reason = why.clone(),
+            (Act::Fails(why), _) => report.set(StepEnd::Failed, why.clone()),
             (Act::Checkout { whole, unknown, .. }, _) => {
                 report.end = StepEnd::Provided;
                 report.reason = match (place, &options.repository) {
@@ -2622,7 +2627,7 @@ fn read_plan(ask: &ReadAsk<'_>, facts: &[(String, String)], say_cells: bool) -> 
     }
     let id = job.id.clone();
     let at = workflow.jobs.iter().position(|j| j.id == id).ok_or_else(|| format!("job {id} is missing in {}", ask.file))?;
-    let planned = plan_with(&workflow, &workflow.jobs[at], ask.unknown, &dircache::Listing::new(ask.root).read_by(ask.worker.clone()))?;
+    let planned = plan_with(&workflow, &workflow.jobs[at], ask.unknown, &dircache::Listing::new(ask.root).read_by(ask.worker))?;
     Ok((workflow, at, planned))
 }
 

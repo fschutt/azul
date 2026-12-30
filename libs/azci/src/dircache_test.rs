@@ -19,7 +19,7 @@ fn expand_with(text: &str, root: &Path) -> String {
 }
 
 fn listing(root: &Path) -> Listing {
-    Listing::new(root).read_by(Ok(Worker::locked()))
+    Listing::new(root).read_by(&Ok(Worker::locked()))
 }
 
 fn words(list: &[&str]) -> Vec<String> {
@@ -383,6 +383,54 @@ fn a_folder_or_a_file_that_cannot_be_read_gives_no_digest() {
     close("data/Cargo.lock", 0o644);
     assert!(closed.unwrap_err().contains("data/Cargo.lock"));
     assert_eq!(hash("**/Cargo.lock"), Ok(open));
+}
+
+/// One name on Linux and on a Mac, and a folder with a file on Windows. A digest that leaves it out would be the one of other files.
+#[cfg(unix)]
+#[test]
+fn a_file_with_a_backslash_in_its_name_gives_no_digest_and_is_named() {
+    let root = scratch("hash-backslash");
+    put(&root, "a.lock", "one");
+    put(&root, "b\\c.lock", "two");
+    let why = listing(&root).hash_files(&words(&["*.lock"])).unwrap_err();
+    assert!(why.contains("hashFiles(*.lock) has no answer") && why.contains("b\\c.lock: the name has a backslash"), "{why}");
+    assert_eq!(listing(&root).hash_files(&words(&["a.lock"])).unwrap().len(), 64, "no pattern names it");
+}
+
+/// The process would start, read the folder and fail once more for each part of a step that asks.
+#[cfg(unix)]
+#[test]
+fn an_answer_is_worked_out_once_also_when_there_is_none() {
+    let root = scratch("hash-once");
+    put(&root, "b\\c.lock", "two");
+    let digests = Digests::of(&root, &Ok(Worker::locked()));
+    let asked = words(&["*.lock"]);
+    assert_eq!(digests.known(&asked), None);
+    let first = digests.clone().hash(&asked);
+    assert!(first.is_err());
+    fs::remove_file(root.join("b\\c.lock")).unwrap();
+    assert_eq!((digests.known(&asked), digests.hash(&asked)), (Some(first.clone()), first), "it did not look at the files again");
+    let step = Listing::new(&root).knowing(digests);
+    assert!(step.no_digest_in("k-${{ hashFiles('*.lock') }}").unwrap().contains("backslash"));
+    assert_eq!(listing(&root).hash_files(&asked), Ok(String::new()), "the next step looks again");
+}
+
+/// Example: the system has no lock for the process that reads the files.
+#[test]
+fn without_the_process_that_reads_there_is_no_digest_and_the_reason_is_told() {
+    let root = scratch("hash-nobody");
+    put(&root, "a.lock", "one");
+    let listing = Listing::new(&root).read_by(&Err("no lock here".to_string()));
+    let key = "k-${{ hashFiles('a.lock') }}";
+    assert_eq!(listing.expand(key), key);
+    assert_eq!(listing.no_digest_in(key).as_deref(), Some("hashFiles(a.lock) has no answer: no lock here"));
+}
+
+#[test]
+fn a_file_over_the_limit_is_not_read_for_a_digest() {
+    let root = scratch("hash-huge");
+    fs::File::create(root.join("a.lock")).unwrap().set_len(1 << 40).unwrap();
+    assert!(listing(&root).hash_files(&words(&["a.lock"])).unwrap_err().contains("more than 16.0 GiB"));
 }
 
 #[test]

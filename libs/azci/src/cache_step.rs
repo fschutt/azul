@@ -65,7 +65,7 @@ const ZSTD_LEVEL: i32 = 3;
 /// What one entry holds as stored, unless `--max-mb` lowers it: the limit of a blob of the cache.
 pub const DEFAULT_MAX_BYTES: u64 = 1 << 30;
 /// The most plain bytes one entry may hold, before it is packed. The files that a step reads have no more either.
-const MOST_PLAIN_BYTES: u64 = 16 << 30;
+pub(crate) const MOST_PLAIN_BYTES: u64 = 16 << 30;
 /// The newest entries of one step (repository, name, scope) that stay on a machine.
 const KEPT_PER_STEP: usize = 3;
 /// The most files one step lists, as dependencies or as outputs.
