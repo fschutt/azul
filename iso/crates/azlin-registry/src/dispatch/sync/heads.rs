@@ -13,7 +13,7 @@
 
 use azlin_regbase::{Again, LeaderTime, Named, ObjectName};
 use azlin_seams::{Epoch, RestoreEpoch, Span};
-use azlin_space_log::EntryRef;
+use azlin_space_log::{EntryRef, LogPoint};
 use azlin_spaces::LockRule;
 use azlin_sync_node::{HeadValue, LockKind};
 use azlin_wire::body::Body;
@@ -76,7 +76,7 @@ pub(super) fn set<V: RegistryRead>(
         sync,
         NextHead {
             writer: HeadWriter::Device(set.by.device),
-            restored: None,
+            made: Made::OnTheNewest,
             restores: sync.restores,
             locked,
             key_epoch: newest,
@@ -222,10 +222,22 @@ pub(super) fn is_there(thing: &Thing, named: &Named) -> bool {
     thing.fact.hash == named.hash && thing.fact.seen == ObjectSeen::There
 }
 
+/// Where the value of a new head comes from.
+pub(super) enum Made {
+    /// A device has built it on the newest head.
+    OnTheNewest,
+    /// It is the value of a former head, which a restore brings back. `before` is what that head says of itself: its entry comes back together with the
+    /// log up to there, and the entries behind it are no part of the log any more.
+    Of {
+        head: HeadNumber,
+        before: Option<LogPoint>,
+    },
+}
+
 /// What a new head says beside its place.
 pub(super) struct NextHead {
     pub writer: HeadWriter,
-    pub restored: Option<HeadNumber>,
+    pub made: Made,
     pub restores: RestoreEpoch,
     pub locked: Option<Lock>,
     pub key_epoch: Epoch,
@@ -252,9 +264,13 @@ pub(super) fn put_head<V: RegistryRead>(
         hash: hash_of(&next.value),
         time: step.now,
     };
+    let mut replaced = None;
     if let Some(kept) = &sync.heads {
         let old = head_row(step, kept.newest.number)?;
         let old = old.ok_or(StoreError::Corrupt("the newest head without its row"))?;
+        let entry = EntryRef::from_head_value(&old.value);
+        let entry = entry.map_err(|_| StoreError::Corrupt("a head that names no entry"))?;
+        replaced = Some(entry.point);
         let stays = stays_until(&old, step.now, step.history());
         let space = step.space.space;
         step.put(SyncFact::Head(
@@ -265,12 +281,17 @@ pub(super) fn put_head<V: RegistryRead>(
             },
         ));
     }
+    let (restored, before) = match next.made {
+        Made::OnTheNewest => (None, replaced),
+        Made::Of { head, before } => (Some(head), before),
+    };
     let row = HeadRow {
         at: place,
         writer: next.writer,
         key_epoch: next.key_epoch,
         restores: next.restores,
-        restored: next.restored,
+        restored,
+        before,
         locked: next.locked,
         stays: HeadStays::Newest,
         value: next.value,

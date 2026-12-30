@@ -51,6 +51,9 @@ use azlin_wire::ids::{HeadHash, HeadNumber};
 use azlin_wire::limits::{LOG_ENDS_BODY_MOST, RESTORE_MOST, TIME_MOST};
 use azlin_wire::verbs::Record;
 
+/// The place of an entry in the log of a space, as the row of a head has it.
+pub use azlin_space_log::{EntryNumber, LogPoint};
+
 use crate::canon::{Canon, Reader, Writer};
 use crate::columns::{Column, ColumnKind, TimeKind};
 use crate::error::{CanonError, StoreError};
@@ -260,6 +263,9 @@ pub struct HeadRow {
     pub restores: RestoreEpoch,
     /// The head whose value a restore brought back with this one.
     pub restored: Option<HeadNumber>,
+    /// The entry that stood there before the entry of this head. When a restore made the head, it is the one that stood before the entry which came back.
+    /// `None`: this is the first entry of the space.
+    pub before: Option<LogPoint>,
     /// The lock that the rule of the space for new objects gave it.
     pub locked: Option<Lock>,
     pub stays: HeadStays,
@@ -1208,6 +1214,14 @@ impl Canon for HeadRow {
         self.key_epoch.put(w);
         w.u64(self.restores.get());
         self.restored.map(HeadNumber::get).put(w);
+        match &self.before {
+            None => w.u8(0),
+            Some(point) => {
+                w.u8(1);
+                w.u64(point.number.get());
+                w.raw(point.hash.as_bytes());
+            }
+        }
         match &self.locked {
             None => w.u8(0),
             Some(lock) => {
@@ -1240,6 +1254,14 @@ impl Canon for HeadRow {
                 Some(HeadNumber::new(number).ok_or(CanonError::BadValue("HeadNumber"))?)
             }
         };
+        let before = match r.u8()? {
+            0 => None,
+            1 => Some(LogPoint {
+                number: EntryNumber::new(r.u64()?).ok_or(CanonError::BadValue("EntryNumber"))?,
+                hash: Hash48::from_bytes(r.array::<48>()?),
+            }),
+            _ => return Err(CanonError::BadTag("LogPoint")),
+        };
         let locked = match r.u8()? {
             0 => None,
             1 => Some(get_lock(r)?),
@@ -1257,6 +1279,7 @@ impl Canon for HeadRow {
             key_epoch,
             restores,
             restored,
+            before,
             locked,
             stays,
             value: r.blob(most)?.to_vec(),

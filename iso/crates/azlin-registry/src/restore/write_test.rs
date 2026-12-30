@@ -54,6 +54,7 @@ fn the_head_of_the_copy_comes_back_with_a_new_number() {
     assert_eq!(row.writer, HeadWriter::Operator);
     assert_eq!(row.stays, HeadStays::Newest);
     assert_eq!(row.value, entry(9, 1).to_head_value());
+    assert_eq!(row.before, Some(entry(8, 1).point));
     assert_eq!(row.at.time.as_secs(), FRIDAY);
 
     // Head 9 is an old one now, and stays as long as the history does.

@@ -16,7 +16,7 @@ use azlin_teamlog::TeamState;
 use azlin_wire::verbs::HeadNow;
 
 use super::Refused;
-use crate::dispatch::sync::read::head_now;
+use crate::dispatch::sync::read::{head_now, NewestHead};
 use crate::dispatch::sync::refused::HeadIs;
 use crate::dispatch::sync::restore::restores;
 use crate::error::StoreError;
@@ -104,7 +104,7 @@ fn head_is(
     account: &AccountId,
     space: &SpaceId,
 ) -> Result<HeadIs, StoreError> {
-    let (now, value) = head_now(rows, account, space)?;
+    let NewestHead { now, value, .. } = head_now(rows, account, space)?;
     let (restores, at) = match now {
         HeadNow::Never { restores } => (restores, None),
         HeadNow::At {

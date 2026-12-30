@@ -23,7 +23,7 @@ use super::sealed::{before, Inside, Opens};
 use super::writes::next_end;
 use crate::apply::settles_to;
 use crate::damaged::{Brings, Next, Room, Whose};
-use crate::dispatch::sync::read::head_now;
+use crate::dispatch::sync::read::{head_now, NewestHead};
 use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
 use crate::entries::{EntryKey, LogOf};
@@ -572,7 +572,7 @@ fn files_now(
     space: &SpaceId,
 ) -> Result<SpaceLog, StoreError> {
     const DAMAGED: StoreError = StoreError::Corrupt("a head that names no entry");
-    let (now, value) = head_now(rows, account, space)?;
+    let NewestHead { now, value, .. } = head_now(rows, account, space)?;
     match now {
         HeadNow::Never { restores } => Ok(SpaceLog::Never { restores }),
         HeadNow::At { restores, .. } => {
