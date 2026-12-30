@@ -10293,6 +10293,8 @@ pub trait PlatformWindow {
                 &w.media_session_manager,
                 // Include media-player playback provider.
                 &w.media_player_manager,
+                // The reports of HID devices (`HidReport`).
+                &w.hid_manager,
             )
         });
 
@@ -10312,7 +10314,7 @@ pub trait PlatformWindow {
         if let Some(p) = system_style_provider.as_ref() {
             event_providers.push(p as &dyn azul_core::events::EventProvider);
         }
-        if let Some((tm, sm, gm, geo, pm, bm, km, ed, scroll, te, dev, dial, media, player)) =
+        if let Some((tm, sm, gm, geo, pm, bm, km, ed, scroll, te, dev, dial, media, player, hid)) =
             providers_ref
         {
             event_providers.push(tm as &dyn azul_core::events::EventProvider);
@@ -10329,6 +10331,7 @@ pub trait PlatformWindow {
             event_providers.push(dial as &dyn azul_core::events::EventProvider);
             event_providers.push(media as &dyn azul_core::events::EventProvider);
             event_providers.push(player as &dyn azul_core::events::EventProvider);
+            event_providers.push(hid as &dyn azul_core::events::EventProvider);
         }
 
         // Get current timestamp
@@ -10417,6 +10420,8 @@ pub trait PlatformWindow {
             w.file_drop_manager.mark_events_delivered();
             w.sensor_manager.clear_pending_event();
             w.gamepad_manager.clear_pending_event();
+            // The reports themselves stay for the callback (`CallbackInfo::get_hid_reports`) until the next pump.
+            w.hid_manager.clear_pending_event();
             w.media_session_manager.clear_pending_requests();
             w.geolocation_manager.clear_pending_event();
             // The answer to a request is an event for a callback of the window's DOM. One that came

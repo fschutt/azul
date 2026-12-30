@@ -10,6 +10,8 @@ use azul_layout::window::LayoutWindow;
 
 /// Poll cadence while a `GamepadInput` listener exists (~60 Hz; pad input is latency-sensitive).
 pub const GAMEPAD_INTERVAL_MS: u64 = 16;
+/// Poll cadence while a `HidReport` listener exists: a steering wheel or a flight stick is input like a pad.
+pub const HID_INTERVAL_MS: u64 = GAMEPAD_INTERVAL_MS;
 /// Poll cadence while a `SensorChanged` listener exists (20Hz is plenty for
 /// UI-driving motion sensors).
 pub const SENSOR_INTERVAL_MS: u64 = 50;
@@ -235,6 +237,9 @@ pub fn desired_interval_ms(lw: &LayoutWindow) -> Option<u64> {
 
     if lw.gamepad_manager.has_listeners() {
         want(GAMEPAD_INTERVAL_MS);
+    }
+    if lw.hid_manager.has_listeners() {
+        want(HID_INTERVAL_MS);
     }
     // A `SensorChanged` node, or an app that keeps reading a sensor (a read wants its kind for a lease) and the
     // backend groups that run until the pump has stopped them.
