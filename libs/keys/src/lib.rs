@@ -9,7 +9,7 @@
 //!
 //! | module | what | lane |
 //! |---|---|---|
-//! | [`ids`] | `AccountId`, `MemberId`, `DeviceId`, `SpaceId`, `GroupId`, `KeyId`, `Epoch`, `ChainSeq` | S15a |
+//! | [`ids`] | `AccountId`, `MemberId`, `DeviceId`, `SpaceId`, `GroupId`, `RequestId`, `KeyId`, `Epoch`, `ChainSeq` | S15a |
 //! | [`secret`] | `Secret<N>`: no copy, no print, wiped on drop | S15a |
 //! | [`seam`] | `Entropy`, `Clock`, `UnixTime`, `Span`, `SpaceChainView`, `Commitment`; the test doubles | S15a |
 //! | [`mod@derive`] | the registry of every BLAKE3 `derive_key` context, `derive`, `derive_public` | S15a |
@@ -84,7 +84,7 @@ pub mod binding;
 pub use error::{
     ChainError, ClockError, DirectoryError, EntropyError, IdError, KeysError, SignError,
 };
-pub use ids::{AccountId, ChainSeq, DeviceId, Epoch, GroupId, KeyId, MemberId, SpaceId};
+pub use ids::{AccountId, ChainSeq, DeviceId, Epoch, GroupId, KeyId, MemberId, RequestId, SpaceId};
 pub use seam::{
     Clock, CommitKind, Commitment, Entropy, SpaceChainView, Span, SystemClockSeam, UnixTime,
 };
