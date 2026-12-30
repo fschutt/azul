@@ -1,6 +1,6 @@
 //! Taking a device out, all but this one, or this one itself.
 
-use azlin_keys::member::KeyBundle;
+use azlin_keys::strong::KeyBundle;
 use azlin_regbase::{Place, ReadList};
 use azlin_seams::{DeviceId, Entropy, Hash48};
 use azlin_teamlog::{entry_hash, Op, TooLong, Which, Wipe};

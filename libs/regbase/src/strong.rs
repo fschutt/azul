@@ -226,8 +226,7 @@ impl StrongColumns {
     /// The refusals of [`SignerPublic::new`]. The columns have a suite that documents are signed under and a bundle
     /// of its length, so there is none today.
     ///
-    /// Caller: azlin-registry (a refresh with the device key, the end of an enrollment), the connection
-    /// handler.
+    /// Caller: azlin-registry (a refresh), the connection handler.
     pub fn signer(&self) -> Result<SignerPublic, BoundError> {
         SignerPublic::new(self.suite, &self.sig_pub)
     }

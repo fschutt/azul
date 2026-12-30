@@ -1,9 +1,8 @@
-//! The key hierarchy on the strong lane: the member key to a device, the group key to a member. The keys are
-//! made from fixed seeds and are throw-away test keys.
+//! The key of a group: from one member to another. The keys are made from fixed seeds and are throw-away test keys.
 
 use super::hierarchy::*;
 use super::*;
-use crate::ids::{Epoch, GroupId, MemberId};
+use crate::ids::{Epoch, GroupId};
 use crate::seam::{FailingEntropy, SeededEntropy};
 
 struct Party {
@@ -17,44 +16,12 @@ fn party(seed: u64, device: u8) -> Party {
     Party { keys, device: DeviceId::from_bytes([device; 16]) }
 }
 
-fn directory(parties: &[&Party]) -> MapStrongDirectory {
-    let mut dir = MapStrongDirectory::new();
-    for party in parties {
-        dir.insert_active(party.device, party.keys.public().expect("public keys").verify);
-    }
-    dir
-}
-
 fn signer(party: &Party) -> Signer<'_> {
     Signer { device: &party.device, keys: &party.keys }
 }
 
 fn kem_of_party(party: &Party) -> KemPublic {
     party.keys.public().expect("public keys").kem
-}
-
-#[test]
-fn the_member_key_goes_to_a_device_and_only_the_registered_key_is_adopted() {
-    let policy = Policy::strongest();
-    let old_device = party(1, 1);
-    let new_device = party(2, 2);
-    let member = MemberId::from_bytes([7u8; 16]);
-    let m = KeyBundle::generate(&mut SeededEntropy::from_u64(10)).expect("a member key");
-    let dir = directory(&[&old_device]);
-
-    let wrap = wrap_member_key_to_device(&policy, &m, &kem_of_party(&new_device), &member, &signer(&old_device), &mut SeededEntropy::from_u64(11))
-        .expect("a wrap");
-    assert_eq!(wrap.header().expect("a header").suite, STRONG_SUITE);
-    let opened = open_member_key(&policy, &wrap, &new_device.keys, &member, &m.public(), &dir, VerifyAt::Now).expect("opens");
-    assert_eq!(opened.public(), m.public());
-
-    // A member key the registry does not name is not adopted.
-    let other = KeyBundle::generate(&mut SeededEntropy::from_u64(12)).expect("another key");
-    let outcome = open_member_key(&policy, &wrap, &new_device.keys, &member, &other.public(), &dir, VerifyAt::Now);
-    assert_eq!(outcome.err(), Some(StrongError::Key(KeyError::BundleMismatch)));
-    // Another member's context is refused before anything is decrypted.
-    let outcome = open_member_key(&policy, &wrap, &new_device.keys, &MemberId::from_bytes([8u8; 16]), &m.public(), &dir, VerifyAt::Now);
-    assert_eq!(outcome.err(), Some(StrongError::CtxMismatch));
 }
 
 #[test]
@@ -79,9 +46,14 @@ fn the_group_key_goes_to_a_member_for_its_own_group_and_epoch() {
         let outcome = open_group_key(&policy, &wrap, &group, epoch, &named, me);
         assert_eq!(outcome.err(), Some(StrongError::CtxMismatch));
     }
-    // A member cannot give Anna another key than the one that the log names.
-    let (other, _) = new_group_key(STRONG_SUITE, &mut SeededEntropy::from_u64(22)).expect("another key");
+    // A member cannot give Anna another key than the one that the log names: neither under its own name, nor
+    // under the name of the right one.
+    let (other, planted) = new_group_key(STRONG_SUITE, &mut SeededEntropy::from_u64(22)).expect("another key");
     let outcome = open_group_key(&policy, &wrap, &group, first, &other, me);
+    assert_eq!(outcome.err(), Some(StrongError::CtxMismatch));
+    let (to, ctx) = (kem_of_party(&member), group_ctx(&group, first, &named));
+    let lies = super::wrap(&policy, &Target { to: &to, ctx: &ctx }, &planted.to_bytes(), &signer(&manager), &mut SeededEntropy::from_u64(23)).expect("a wrap");
+    let outcome = open_group_key(&policy, &lies, &group, first, &named, me);
     assert_eq!(outcome.err(), Some(StrongError::Key(KeyError::BundleMismatch)));
     // Without randomness there is no key.
     let outcome = new_group_key(STRONG_SUITE, &mut FailingEntropy::after(0));

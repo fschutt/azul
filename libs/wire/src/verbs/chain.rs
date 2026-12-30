@@ -363,6 +363,8 @@ header! {
     /// Gives a space its next key. The body is a [`SpaceChange`] with the entry `space_rekey` and the new key, wrapped to everybody who stays. The entry
     /// names the last change of the files and the ends of the logs with the old key. When one of them is not the last any more, the answer is
     /// `conflict` with [`crate::refuse::Lost::Head`] or [`crate::refuse::Lost::Ends`], and the device makes the key again.
+    ///
+    /// The entry `log_end_add` comes this way too. It adds the end of one log that the entry of the key left out, and brings no key.
     SpaceKeyRotate {
         1 must space: SpaceId,
     }
@@ -426,6 +428,8 @@ impl Ask for GrantSet {
 header! {
     /// Takes a right in a space back. The body is a [`SpaceChange`] with the entry `space_revoke`. A `space_key_rotate` follows, because the one who left
     /// still has the old key.
+    ///
+    /// The entry `stop` comes this way too: it stops an order that waits, for example a shorter `keep_set` that would count in 48 hours.
     GrantRevoke {
         1 must space: SpaceId,
     }

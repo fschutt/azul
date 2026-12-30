@@ -468,7 +468,6 @@ impl Authority {
             account,
             member,
             device: None,
-            family: None,
             policy_epoch: PolicyEpoch::ZERO,
             scopes: Some(Scopes::new(vec![scope]).expect("one scope")),
             issued_at: at(NOW),

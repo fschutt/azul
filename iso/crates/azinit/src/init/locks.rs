@@ -1,7 +1,7 @@
 //! The locks a program of the node closes on itself, before it reads the first byte from outside
 //! (S0208, S0210), and how it gets its sockets after that.
 //!
-//! [`begin`] is the first thing `azinit s3d` and `azinit logship` do. The program reads its settings,
+//! [`begin`] is the first thing `azinit s3d`, `azinit logship` and `azinit door` do. The program reads its settings,
 //! closes every file and port that is not on its list here (Landlock), and every system call that is
 //! not on its list in `azlin_syscalls` (`node.txt`). Then it says so to init on handle 3 and waits:
 //! init looks at it from outside, and only then sends the sockets ([`send`]).
@@ -12,7 +12,7 @@
 use std::io::{self, IoSlice, IoSliceMut, Write};
 use std::mem::MaybeUninit;
 use std::net::UdpSocket;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
 use azlin_proto::node_toml::NodeToml;
@@ -28,9 +28,11 @@ use rustix::net::{
 use crate::contract::exit::Fault;
 use crate::contract::files;
 use crate::contract::started::{
-    read_settings, Handed, Locks, LogSettings, Settings, Started, StoreSettings, ToInit, LOCKED,
-    SOCKETS_MAX,
+    read_settings, DoorSettings, Handed, LineName, Lines, Locks, LogSettings, Settings, Started,
+    StoreSettings, ToInit, LOCKED, SOCKETS_MAX,
 };
+use crate::s3d::node_rows::RowsSettings;
+use crate::s3d::offsite::program::CopySettings;
 use crate::util::http::port_of;
 
 /// The folder below which init mounts the data disks and the metadata SSD.
@@ -124,6 +126,89 @@ impl Locked for LogSettings {
     }
 }
 
+/// The door reaches no file and no port. Its sockets and its lines come from init, and the only thing it does with the network is to answer
+/// on these sockets.
+impl Locked for DoorSettings {
+    const PROGRAM: Node = Node::Door;
+
+    fn reach(&self) -> Result<Reach, String> {
+        Ok(Reach {
+            places: vec![],
+            tcp: Tcp {
+                listens: vec![],
+                connects: Connects::To(vec![]),
+            },
+            udp: Udp {
+                listens: vec![],
+                // the answer goes to the port of the client, and a client has any
+                sends: Sends::ToAnyPort,
+            },
+        })
+    }
+}
+
+impl Locked for RowsSettings {
+    const PROGRAM: Node = Node::Rows;
+
+    fn reach(&self) -> Result<Reach, String> {
+        let database = match self.address(crate::s3d::BUILD) {
+            None => None,
+            Some(url) => Some(port_of(&url).ok_or("control_url has no port that reads")?),
+        };
+        Ok(asks_one_address(database, &self.dns, &self.dns_fallback))
+    }
+}
+
+impl Locked for CopySettings {
+    const PROGRAM: Node = Node::Copy;
+
+    fn reach(&self) -> Result<Reach, String> {
+        let target = match self.target.url.as_deref() {
+            None => None,
+            Some(url) => Some(port_of(url).ok_or("[offsite] url has no port that reads")?),
+        };
+        Ok(asks_one_address(target, &self.dns, &self.dns_fallback))
+    }
+}
+
+/// What a program reaches that asks one server on the internet for the store: this server, and the resolvers for its name. It writes no
+/// file, and no folder of the node is open to it.
+fn asks_one_address(port: Option<u16>, dns: &[String], dns_fallback: &[String]) -> Reach {
+    let resolvers = ports_of(dns.iter().chain(dns_fallback));
+    let mut connects = vec![HTTPS, DOT, DNS];
+    connects.extend(port);
+    connects.extend(&resolvers);
+    connects.sort_unstable();
+    connects.dedup();
+    let mut sends = resolvers;
+    sends.push(DNS);
+    sends.sort_unstable();
+    sends.dedup();
+    Reach {
+        places: vec![
+            reads("/proc/self"),
+            // resolv.conf, which init replaces at a new lease: the folder, so that the new file counts
+            reads("/etc"),
+            reads_if_there("/dev/urandom"),
+        ],
+        tcp: Tcp {
+            listens: vec![],
+            connects: Connects::To(connects),
+        },
+        udp: Udp {
+            listens: vec![],
+            sends: Sends::To(sends),
+        },
+    }
+}
+
+/// The ports of the resolvers of node.toml. An entry that does not read is said by the resolver, which goes on without it.
+fn ports_of<'a>(resolvers: impl Iterator<Item = &'a String>) -> Vec<u16> {
+    resolvers
+        .filter_map(|s| Some(crate::util::dns::parse_server(s).ok()?.addr.port()))
+        .collect()
+}
+
 /// What the store reads of the kernel: its own state, the memory, the processors, the disks and the
 /// network cards. `/sys` differs from machine to machine, so a folder that is not there is passed over.
 fn what_the_machine_says() -> Vec<Place> {
@@ -188,11 +273,7 @@ fn ports_asked(node: &NodeToml) -> Result<Vec<u16>, String> {
     for (key, url) in addresses {
         ports.push(port_of(url).ok_or_else(|| format!("{key} has no port that reads"))?);
     }
-    // an entry that does not read is said by the resolver, which goes on without it
-    let resolvers = node.dns.iter().chain(&node.dns_fallback);
-    ports.extend(
-        resolvers.filter_map(|s| Some(crate::util::dns::parse_server(s).ok()?.addr.port())),
-    );
+    ports.extend(ports_of(node.dns.iter().chain(&node.dns_fallback)));
     // a build for servers has none of `[dev]`
     let (dev, _) = crate::s3d::dev_knobs(node.dev.clone(), crate::s3d::BUILD);
     ports.extend(dev.peer_ports);
@@ -302,34 +383,43 @@ fn local_reach(node: &NodeToml, folders: &[std::path::PathBuf]) -> Reach {
     }
 }
 
-/// What init says with the sockets: how many there are.
-fn go(sockets: usize) -> String {
-    format!("go {sockets}\n")
+/// What init says with the handles: how many sockets there are, and then the name of each line. Example: `go 4 connections proofs`.
+fn go(sockets: usize, lines: &[LineName]) -> String {
+    let names: String = lines.iter().map(|l| format!(" {}", l.word())).collect();
+    format!("go {sockets}{names}\n")
 }
 
 /// Longer than any [`go`].
-const GO_MAX: usize = 16;
+const GO_MAX: usize = 128;
 
-/// init's half of the hand-over: sends the sockets of `handed` over `line`. The sender's own handles
+/// The most handles that go over at once: each line comes once.
+const HANDLES_MAX: usize = SOCKETS_MAX + LineName::ALL.len();
+
+/// init's half of the hand-over: sends the sockets and the ends of `handed` over `line`. The sender's own handles
 /// stay open until it drops them.
 ///
 /// # Errors
 /// There are more than [`SOCKETS_MAX`], or the program is gone.
 pub fn send(line: &UnixStream, handed: &Handed) -> io::Result<()> {
-    let handles: Vec<BorrowedFd<'_>> = handed.native.iter().map(AsFd::as_fd).collect();
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(SOCKETS_MAX))];
-    let mut control = SendAncillaryBuffer::new(&mut space);
-    // The room is no limit: it has a few bytes more than it needs, and two sockets more fit into them.
-    let is_too_many = handles.len() > SOCKETS_MAX;
-    if is_too_many
-        || !handles.is_empty() && !control.push(SendAncillaryMessage::ScmRights(&handles))
-    {
+    let sockets = handed.native.len();
+    let names: Vec<LineName> = handed.lines.iter().map(|(name, _)| name).collect();
+    // The room of the message is no limit: it has a few bytes more than it needs, and two handles more fit into them.
+    if sockets > SOCKETS_MAX || names.len() > LineName::ALL.len() {
         return Err(io::Error::other(format!(
-            "{} sockets, and at most {SOCKETS_MAX} go over at once",
-            handles.len()
+            "{sockets} sockets and {} lines, and at most {SOCKETS_MAX} and {} go over at once",
+            names.len(),
+            LineName::ALL.len()
         )));
     }
-    let text = go(handles.len());
+    let sockets_first = handed.native.iter().map(AsFd::as_fd);
+    let ends = handed.lines.iter().map(|(_, end)| end.as_fd());
+    let handles: Vec<BorrowedFd<'_>> = sockets_first.chain(ends).collect();
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(HANDLES_MAX))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    if !handles.is_empty() && !control.push(SendAncillaryMessage::ScmRights(&handles)) {
+        return Err(io::Error::other("the handles do not fit into one message"));
+    }
+    let text = go(sockets, &names);
     let sent = rustix::net::sendmsg(
         line,
         &[IoSlice::new(text.as_bytes())],
@@ -345,10 +435,10 @@ pub fn send(line: &UnixStream, handed: &Handed) -> io::Result<()> {
 /// The program's half: waits for [`send`].
 ///
 /// # Errors
-/// init is gone, or it says another number of sockets than came.
+/// init is gone, or what it says is not what came.
 pub fn receive(line: &UnixStream) -> io::Result<Handed> {
     let mut text = [0u8; GO_MAX];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(SOCKETS_MAX))];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(HANDLES_MAX))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let got = rustix::io::retry_on_intr(|| {
         rustix::net::recvmsg(
@@ -358,24 +448,42 @@ pub fn receive(line: &UnixStream) -> io::Result<Handed> {
             RecvFlags::CMSG_CLOEXEC,
         )
     })?;
-    let mut native: Vec<UdpSocket> = Vec::new();
+    let mut came: Vec<OwnedFd> = Vec::new();
     for message in control.drain() {
         if let RecvAncillaryMessage::ScmRights(handles) = message {
-            native.extend(handles.map(UdpSocket::from));
+            came.extend(handles);
         }
     }
     let said = text.get(..got.bytes).unwrap_or_default();
     if said.is_empty() {
         return Err(io::Error::other("init closed the line"));
     }
-    if said != go(native.len()).as_bytes() {
+    let names = names_in(said);
+    let sockets = came.len().checked_sub(names.len());
+    let sockets = sockets.filter(|many| go(*many, &names).as_bytes() == said);
+    let Some(sockets) = sockets else {
         return Err(io::Error::other(format!(
             "init said {:?}, and {} came",
             String::from_utf8_lossy(said),
-            native.len()
+            came.len()
         )));
+    };
+    let ends = came.split_off(sockets);
+    let mut lines = Lines::default();
+    for (name, end) in names.into_iter().zip(ends) {
+        lines.put(name, end);
     }
-    Ok(Handed { native })
+    Ok(Handed {
+        native: came.into_iter().map(UdpSocket::from).collect(),
+        lines,
+    })
+}
+
+/// The lines that [`go`] names in `said`. A word that is none is left out, and the comparison with [`go`] then fails.
+fn names_in(said: &[u8]) -> Vec<LineName> {
+    let text = String::from_utf8_lossy(said);
+    let line_of = |word: &str| LineName::ALL.into_iter().find(|l| l.word() == word);
+    text.split_ascii_whitespace().filter_map(line_of).collect()
 }
 
 #[cfg(test)]

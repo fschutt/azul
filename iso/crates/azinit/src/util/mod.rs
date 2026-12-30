@@ -9,6 +9,8 @@ pub mod durable;
 pub mod exclusive;
 pub mod http;
 pub mod ioclass;
+#[cfg(target_os = "linux")]
+pub mod line;
 pub mod logging;
 pub mod logrec;
 pub mod native_sockets;

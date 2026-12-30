@@ -9,7 +9,7 @@
 //! - [`EntitlementState`]: `Active` or `Lapsed` (COMMON-W1R R10; the words of S13a's entitlement,
 //!   strict: an unknown word is refused, never read as a default);
 //! - [`RefusalWord`]: the closed set of machine words a REFRESH refusal carries beside its
-//!   status, so a client tells `token_reuse` from `credentials_revoked` and `device_pending` from
+//!   status, so a client tells `credentials_revoked` from `unauthorized` and `device_pending` from
 //!   `account_locked` (DRIFT X-D-07/D-10 of S9b: the reason is a header key of the answer). The
 //!   client crate azlin-session reads the same type.
 //!
@@ -86,8 +86,8 @@ words! {
     /// The machine word of a refused refresh, beside the status (planning/architecture.md section
     /// 2.5 status codes: `revoked`, `locked`, `retry_after`, `forbidden`, `client_too_old`). The
     /// status gives the class (retry, elsewhere, after, fatal); the word tells the client WHICH
-    /// refusal it was, so it can sign in again (`token_reuse`, `credentials_revoked`), wait for a
-    /// hold (`device_pending`), show a lock or a ban, or ask for an update.
+    /// refusal it was, so it can sign in again (`credentials_revoked`), wait for a hold
+    /// (`device_pending`), show a lock or a ban, or ask for an update.
     ///
     /// These are exactly the words of S9b's `RefreshRefusal` (its brief, section 4, DRIFT D-10);
     /// the refusals of the other registry units (devices, account, keys, checks) carry their own
@@ -96,11 +96,9 @@ words! {
     /// Caller: S9b (`RefreshRefusal::word`), S9e (`RefreshAnswerWire::reason`), S9h (the client's
     /// decision table).
     RefusalWord, "refusal word", {
-        /// The token or proof is not one this device holds.
+        /// The proof is not one that this device can make.
         Unauthorized => "unauthorized",
-        /// An old token was presented again: the family is revoked.
-        TokenReuse => "token_reuse",
-        /// The family, the device or the member is revoked or removed.
+        /// The device or the member is revoked or removed.
         CredentialsRevoked => "credentials_revoked",
         /// The device is still in its enrollment hold.
         DevicePending => "device_pending",
