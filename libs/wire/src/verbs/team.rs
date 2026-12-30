@@ -112,7 +112,8 @@ header! {
     MemberProof {
         /// The entries that made the rows what they are, for whoever may not read the team log.
         1 must entries: List<TeamEntry, 0, PROOF_ENTRIES_MOST>,
-        /// How many rows the tree has. It is not signed: with a wrong number no way leads to the signed root.
+        /// How many rows the tree has. It is not signed and proves nothing. The sides of the ways come from it, so two rows that are neighbours under
+        /// one number are neighbours in the signed tree, and the same holds for the first and the last row. Nobody shows or remembers this number.
         2 must size: TreeRows,
         /// The rows that are there: the device, its member, the groups on the way.
         3 must rows: List<ProvenRow, 0, PROOF_ROWS_MOST>,
