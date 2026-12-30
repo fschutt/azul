@@ -184,6 +184,12 @@ impl Number {
         self.0 <= last.0.saturating_add(Number::AHEAD_MOST)
     }
 
+    /// The highest one from which an app that counts still comes to a number that a machine with this last one takes.
+    #[must_use]
+    pub const fn furthest(self) -> Number {
+        Number(self.0.saturating_add(Number::AHEAD_MOST - 1))
+    }
+
     /// The one after this. `None` at the end of all numbers, which only a machine that lies about its last number can reach.
     #[must_use]
     pub const fn next(self) -> Option<Number> {

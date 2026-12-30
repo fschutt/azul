@@ -317,6 +317,14 @@ pub struct Known {
     pub server: ServerId,
     /// The highest number that this computer has used. Another computer can be further.
     pub last: Number,
+    /// The number of the last order that changed something, as the machine said it at the last look. When it says a lower one later, its disk was set back
+    /// to an older copy.
+    #[serde(default = "before_the_first")]
+    pub changed: Number,
+}
+
+const fn before_the_first() -> Number {
+    Number::NONE
 }
 
 /// What came of sending an order.
@@ -462,8 +470,10 @@ impl<W: Way> Sender<'_, W> {
         let last = match self.once(known, act, file, rng) {
             // another computer has given orders since
             Sent::Ended(Ended::Refused(Refusal::Used { last })) if last >= known.last => last,
-            // this one counts on from a number that another server named in the place of this one
-            Sent::Ended(Ended::Refused(Refusal::TooFar { last })) if last < known.last => last,
+            // This one counts on from a number that another server named in the place of this one, or the disk was set back to a copy that is years old. In
+            // the second case somebody may have kept the orders since then, and each number in between would fit again. So this goes as far as the machine
+            // lets it, and not to the next number.
+            Sent::Ended(Ended::Refused(Refusal::TooFar { last })) if last < known.last => last.furthest(),
             other => return other,
         };
         match last.next() {

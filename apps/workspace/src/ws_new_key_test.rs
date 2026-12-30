@@ -14,7 +14,11 @@ use crate::{
     has_id,
     ws::Services,
     ws_fakes::SampleDoor,
-    ws_orders::{keep_looked, ws_orders_test::signers, Learned, Met, Told},
+    ws_orders::{
+        keep_looked,
+        ws_orders_test::{says, signers},
+        Has, Learned, Met, Told,
+    },
 };
 
 /// A window with one server that takes orders.
@@ -22,7 +26,7 @@ fn window(dir: &Path, door: SampleDoor) -> (Ws, Id) {
     let mut ws = Ws::with(dir.to_path_buf(), admin_model::sample(), Limits::default(), Services { door: Arc::new(door), ..Services::sample() }, None);
     ws.workspace.servers.truncate(1);
     ws.workspace.servers[0].key = Some(generate_in_store(&MemoryKeyStore::new(), "k").unwrap());
-    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last: Number::new(3) }, lock: Lock::Open, opens: azworkspace_core::server_orders::accounts::Opens::Shell };
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last: Number::new(3), changed: Number::NONE }, lock: Lock::Open, opens: azworkspace_core::server_orders::accounts::Opens::Shell };
     ws.sheet = Sheet::None;
     let id = ws.workspace.servers[0].id.clone();
     (ws, id)
@@ -117,9 +121,9 @@ fn a_server_that_was_not_reached_stays_until_any_later_look_changes_it() {
     let told = |met| vec![Told { of: of.clone(), orders: at.orders, met }];
     // this computer is no owner there, so an owner has to do it
     let stay = Stay::Refused(Words::new("azworkspace-orders-only-owner"));
-    assert_eq!(keep_looked(&mut ws, told(Met::Old { signers: signers(May::Admin, May::Owner), stay })), Learned::Numbers);
+    assert_eq!(keep_looked(&mut ws, told(Met::Old { says: says(signers(May::Admin, May::Owner), Has::Newest), stay })), Learned::Numbers);
     assert_eq!(ws.ssh_ui.new_key.why[&id].key, "azworkspace-orders-only-owner");
     // the look of the minute reached it
-    assert_eq!(keep_looked(&mut ws, told(Met::Said(signers(May::Owner, May::Admin)))), Learned::More);
+    assert_eq!(keep_looked(&mut ws, told(Met::Said(says(signers(May::Owner, May::Admin), Has::Newest)))), Learned::More);
     assert!(ws.workspace.signing.is_settled() && ws.sheet == Sheet::None);
 }

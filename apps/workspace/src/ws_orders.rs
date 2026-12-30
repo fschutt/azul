@@ -44,7 +44,7 @@ use azworkspace_core::{
         relays::{Active, OldRelays},
         signers::{Digest, Role, Signers},
         watch::{self, Asks},
-        Around, Firewall, Known, NewKey, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, ServerId, SignIn, Signs, Stay, Taken,
+        Around, Disk, Firewall, Known, NewKey, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, ServerId, SignIn, Signs, Stay, Taken,
     },
     signed_doc::{signing_keys, stored_signing_keys},
     signing_change::{self, SigningChange},
@@ -94,9 +94,27 @@ pub(crate) struct Place {
 pub(crate) enum Met {
     /// It was not asked, or did not answer.
     Not,
-    Said(Signers),
+    Said(Says),
     /// It takes only a key that this computer had before.
-    Old { signers: Signers, stay: Stay },
+    Old { says: Says, stay: Stay },
+}
+
+/// What a server says of itself with every order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Says {
+    pub(crate) signers: Signers,
+    pub(crate) program: Has,
+    pub(crate) disk: Disk,
+}
+
+/// Which program for orders a server has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Has {
+    Newest,
+    /// `says` names its version, and `why` the reason that it was not replaced.
+    Old { says: Words, why: Words },
+    /// It is old. The timer brings no program, so it does not know why the old one stayed.
+    StillOld { says: Words },
 }
 
 /// What came of the orders of one piece of work, and what the window keeps of the server from now on. The caller keeps `orders` also when the result is an
@@ -272,15 +290,21 @@ impl RealDoor {
             TakesOrders::Yes { known, lock, opens } => (Some(known), lock, opens),
         };
         let before = || signing_change::keys_before(&KeyringKeys::new(self.keyring.clone()));
-        let (Taken { mut known, program, signers }, signs) = match server.take_orders_since(&before, at.new_key, kept, &mut OsRng) {
+        let (Taken { mut known, program, signers, disk }, signs) = match server.take_orders_since(&before, at.new_key, kept, &mut OsRng) {
             Ok(taken) => taken,
             Err(words) => return not(words),
         };
         // a server that was set up anew has another id, and nobody locked it down
         let (lock, opens) = if kept.is_some_and(|kept| kept.server == known.server) { (was, opened) } else { (Lock::Open, Opens::Shell) };
+        let has = match (&program, &self.home) {
+            (ProgramThere::Newest, _) => Has::Newest,
+            (ProgramThere::Old { says, why }, Some(_)) => Has::Old { says: says.clone(), why: why.clone() },
+            (ProgramThere::Old { says, why: _ }, None) => Has::StillOld { says: says.clone() },
+        };
+        let says = Says { signers, program: has, disk };
         let (result, met) = match signs {
-            Signs::Now => (orders(&server, &mut known, program), Met::Said(signers)),
-            Signs::Before { keys, stays } => (orders(&OwnedServer { keys: &keys, ..server }, &mut known, program), Met::Old { signers, stay: stays }),
+            Signs::Now => (orders(&server, &mut known, program), Met::Said(says)),
+            Signs::Before { keys, stays } => (orders(&OwnedServer { keys: &keys, ..server }, &mut known, program), Met::Old { says, stay: stays }),
         };
         Came { orders: TakesOrders::Yes { known, lock, opens }, met, result: Ok(result) }
     }
@@ -956,22 +980,51 @@ pub(crate) fn keep(ws: &mut Ws, of: &Whose, orders: TakesOrders, met: Met) -> Op
     server.orders = newer(of.was, server.orders, orders);
     let name = server.name.clone();
     match met {
-        Met::Said(signers) => {
-            ws.ssh_ui.signers.insert(of.server.clone(), signers);
+        Met::Said(says) => {
+            keep_says(ws, &of.server, &name, says);
             let was_settled = ws.workspace.signing.is_settled();
             ws.workspace.signing.takes(&of.server);
             if !was_settled && ws.workspace.signing.is_settled() {
                 crate::ws_new_key::settled(ws);
             }
         }
-        Met::Old { signers, stay } => {
-            ws.ssh_ui.signers.insert(of.server.clone(), signers);
+        Met::Old { says, stay } => {
+            keep_says(ws, &of.server, &name, says);
             ws.workspace.signing.keeps(&of.server);
             crate::ws_new_key::stays(ws, &of.server, stay);
         }
         Met::Not => {}
     }
     Some(name)
+}
+
+fn keep_says(ws: &mut Ws, server: &str, name: &str, says: Says) {
+    let Says { signers, program, disk } = says;
+    ws.ssh_ui.signers.insert(server.to_string(), signers);
+    let old = &mut ws.ssh_ui.old_programs;
+    match program {
+        Has::Newest => {
+            old.remove(server);
+        }
+        Has::Old { says, why } => {
+            old.insert(server.to_string(), vec![says, why]);
+        }
+        // the reason that an earlier work heard stays, as long as it is about the same version
+        Has::StillOld { says } => {
+            let lines = old.entry(server.to_string()).or_default();
+            if lines.first() != Some(&says) {
+                *lines = vec![says];
+            }
+        }
+    }
+    match disk {
+        Disk::AsBefore => {}
+        Disk::OlderCopy => {
+            let words = Words::new("azworkspace-orders-set-back").arg("server", name);
+            ws.workspace.note_done(server, azul_appkit::update::unix_now(), Went::Wrong, words.clone());
+            ws.notice = Some(words);
+        }
+    }
 }
 
 /// Keeps what some work heard of servers.
@@ -1002,8 +1055,13 @@ fn who_takes_orders(ws: &Ws) -> (Vec<Option<(ServerId, Lock, Opens)>>, SigningCh
 /// Keeps what a look heard of servers.
 pub(crate) fn keep_looked(ws: &mut Ws, heard: Vec<Told>) -> Learned {
     let before = who_takes_orders(ws);
+    // the server says it once, so the line about it has to stay
+    let one_was_set_back = heard.iter().any(|told| match &told.met {
+        Met::Said(says) | Met::Old { says, .. } => says.disk == Disk::OlderCopy,
+        Met::Not => false,
+    });
     keep_all(ws, heard);
-    if who_takes_orders(ws) == before {
+    if who_takes_orders(ws) == before && !one_was_set_back {
         Learned::Numbers
     } else {
         Learned::More

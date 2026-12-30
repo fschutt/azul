@@ -24,7 +24,7 @@ fn window(ssh: Arc<dyn SshTransport>) -> (Ws, Arc<SampleDoor>, MemoryKeyStore) {
 }
 
 fn takes_orders(ws: &mut Ws) {
-    let known = Known { server: ServerId([7; 32]), last: azworkspace_core::server_orders::Number::new(3) };
+    let known = Known { server: ServerId([7; 32]), last: azworkspace_core::server_orders::Number::new(3), changed: azworkspace_core::server_orders::Number::NONE };
     ws.workspace.servers[0].orders = TakesOrders::Yes { known, lock: azworkspace_core::admin_model::Lock::Open, opens: azworkspace_core::server_orders::accounts::Opens::Shell };
 }
 

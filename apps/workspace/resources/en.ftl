@@ -1730,6 +1730,7 @@ azworkspace-orders-other-owner = { $host } takes no orders from this computer.
 azworkspace-orders-app-older = The program on { $host } is newer than this app. Update the app first.
 azworkspace-orders-file-older = The newest program for { $host } is older than this app. Try again after the next release.
 azworkspace-orders-old-program = { $host } still has version { $version } of our program.
+azworkspace-orders-set-back = { $server } runs on an older copy of its disk. Changes made after that copy are missing.
 azworkspace-orders-busy = Another change runs on { $host }. Try again in a minute.
 azworkspace-orders-waiting = A change on { $host } is not confirmed yet. Try again in five minutes.
 azworkspace-orders-no-room = The disk of { $host } is full.

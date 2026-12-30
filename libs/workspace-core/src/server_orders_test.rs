@@ -4,9 +4,9 @@ use std::{path::PathBuf, sync::Mutex};
 
 use azlin_orders::{
     answer_line,
-    frame::{Facts, LastOrder, Looked, Undo},
+    frame::{CameTo, Facts, Last, LastOrder, Looked, Undo},
     send::{Command, Door, Reached},
-    Claimed, Digest, Entry, Keys, Number, OrderSet, OsRng, PublicKey, Release, ServerId, StatePart, Unsure, Zeroizing,
+    Claimed, Digest, Entry, Keys, Number, OrderSet, OsRng, PublicKey, Release, ServerId, Signer, StatePart, Unsure, Zeroizing,
 };
 use azlin_root::{Firewall, Protocol, Seen, SignIn, Updates, UpdatesNo};
 use azul_crypto::sig::{default_suite, sig_keygen};
@@ -73,7 +73,7 @@ pub(super) fn with<T>(answers: Vec<(Door, Reached<Words>)>, work: impl FnOnce(&O
         Processor::Aarch64 => Err(Words::new("azworkspace-ssh-no-client")),
     };
     let server = OwnedServer { ssh: &ssh, target: &target, keys: &keys, name: "Anna", program: &program, limit: Duration::from_secs(1) };
-    let came = work(&server, &mut Known { server: ServerId([5; 32]), last: Number::new(41) });
+    let came = work(&server, &mut Known { server: ServerId([5; 32]), last: Number::new(41), changed: Number::NONE });
     assert!(ssh.0.lock().unwrap().is_empty(), "the server was asked for less");
     came
 }
@@ -93,6 +93,29 @@ fn a_new_server_gets_the_program_and_then_takes_orders() {
     assert_eq!((known.server, known.last, program), (server, Number::new(1), ProgramThere::Newest));
     // one that is known is only looked at
     assert!(with(vec![looked(Order::VERSION)], |owned, known| owned.take_orders(Some(*known), &mut OsRng)).is_ok());
+}
+
+#[test]
+fn a_server_whose_disk_was_set_back_is_noticed_once() {
+    let says = |number: Option<u64>| {
+        let by = Signer { name: "Anna".into(), key: Digest::of(b"anna") };
+        let last = number.map_or(LastOrder::None, |number| LastOrder::Was(Last { number: Number::new(number), order: "lock-down".to_string(), by, came_to: CameTo::Done }));
+        let program = Facts { name: Order::NAME.to_string(), orders: Order::VERSION, version: Order::RELEASE, sha384: Digest::of(b"program") };
+        framed(Ended::Done(frame::Done::Looked(Looked { program, keys: list(&[]), last, undo: Undo::Quiet })))
+    };
+    let look = |kept: u64, number| {
+        with(vec![says(number)], |owned, known| {
+            let kept = Known { changed: Number::new(kept), ..*known };
+            let Taken { known, disk, .. } = owned.take_orders(Some(kept), &mut OsRng).unwrap();
+            (disk, known.changed)
+        })
+    };
+    assert_eq!(look(0, Some(40)), (Disk::AsBefore, Number::new(40)));
+    assert_eq!(look(40, Some(40)), (Disk::AsBefore, Number::new(40)));
+    // from now on it is compared with the copy
+    assert_eq!(look(40, Some(12)), (Disk::OlderCopy, Number::new(12)));
+    assert_eq!(look(12, Some(12)), (Disk::AsBefore, Number::new(12)));
+    assert_eq!(look(12, None), (Disk::OlderCopy, Number::NONE));
 }
 
 /// It can be used, and the person is told.

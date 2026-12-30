@@ -46,7 +46,7 @@ impl Way for Wire<'_> {
 /// Locks the server down, and lets the time on it pass while the app waits.
 fn run(bed: &Bed, works: &dyn Fn(u32) -> Line) -> LockedDown<&'static str> {
     let wire = Wire { bed, made: Cell::new(0), works };
-    let mut known = Known { server: bed.owned.server, last: Number::NONE };
+    let mut known = Known { server: bed.owned.server, last: Number::NONE, changed: Number::NONE };
     let sender = Sender { way: &wire, login: Login::Root, keys: &bed.owned.keys, name: "Anna" };
     lock_down(&sender, &mut known, BTreeSet::new(), &mut OsRng, &mut |time| bed.owned.bed.later(time))
 }
@@ -89,7 +89,7 @@ fn a_change_of_before_that_went_back_is_not_this_one() {
     bed.owned.bed.later(Duration::from_secs(300));
     let Ok(Undo::CameBack { of }) = bed.owned.timer() else { panic!("no undo") };
     let wire = Wire { bed: &bed, made: Cell::new(0), works: &|_| Line::Good };
-    let mut known = Known { server: bed.owned.server, last: Number::NONE };
+    let mut known = Known { server: bed.owned.server, last: Number::NONE, changed: Number::NONE };
     let sender = Sender { way: &wire, login: Login::Root, keys: &bed.owned.keys, name: "Anna" };
     assert!(matches!(standing(&sender, &mut known, of, &mut OsRng), Standing::WentBack));
     assert!(matches!(standing(&sender, &mut known, Number::new(999), &mut OsRng), Standing::Stay));

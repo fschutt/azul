@@ -8,7 +8,7 @@ fn a_server_is_changed_and_another_address_needs_its_key_confirmed_again() {
     let id = ws.servers[0].id.clone();
     ws.servers[0].programs.clear();
     ws.servers[0].host_key = Some("SHA256:known".to_string());
-    let known = Known { server: azlin_orders::ServerId([5; 32]), last: azlin_orders::Number::new(7) };
+    let known = Known { server: azlin_orders::ServerId([5; 32]), last: azlin_orders::Number::new(7), changed: azlin_orders::Number::NONE };
     let orders = TakesOrders::Yes { known, lock: Lock::Down { at: 1_800_000_000 }, opens: crate::server_orders::accounts::Opens::OnlyOrders };
     ws.servers[0].orders = orders;
     let kept: Workspace = serde_json::from_str(&serde_json::to_string(&ws).expect("text")).expect("a workspace");

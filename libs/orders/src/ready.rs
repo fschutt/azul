@@ -128,7 +128,7 @@ fn place<S: OrderSet, W: Way, P>(sender: &Sender<'_, W>, program: &dyn Fn(Proces
                 // it has the key in its list. The machine says which number was the last one when it gets an old one
                 Claimed::Already { .. } => Came::WasThere,
             };
-            Ok((Known { server: claimed.server(), last: Number::NONE }, came))
+            Ok((Known { server: claimed.server(), last: Number::NONE, changed: Number::NONE }, came))
         }
         not => Err(Ready::NotBrought(not)),
     }

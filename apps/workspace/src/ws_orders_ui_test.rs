@@ -67,7 +67,7 @@ fn the_page_says_whether_scripts_run_and_only_an_owner_changes_it() {
     let _words = crate::l10n::in_english();
     let shown = |opens, role| {
         let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), admin_model::sample(), Limits::default(), Services::sample(), None);
-        let known = Known { server: ServerId([7; 32]), last: Number::new(3) };
+        let known = Known { server: ServerId([7; 32]), last: Number::new(3), changed: Number::NONE };
         let server = &mut ws.workspace.servers[0];
         server.key = Some(generate_in_store(&MemoryKeyStore::new(), "k").unwrap());
         (server.user, server.orders) = ("root".to_string(), TakesOrders::Yes { known, lock: Lock::Down { at: 1 }, opens });
@@ -85,6 +85,20 @@ fn the_page_says_whether_scripts_run_and_only_an_owner_changes_it() {
         let (words, allow, refuse) = shown(opens, Role::Admin);
         assert!(!allow && !refuse, "{words}");
     }
+}
+
+#[test]
+fn the_page_says_that_a_server_kept_an_old_program_and_why() {
+    let _words = crate::l10n::in_english();
+    let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), admin_model::sample(), Limits::default(), Services::sample(), None);
+    let server = ws.workspace.servers[0].clone();
+    assert!(!has_id(&state(&ws, &RefAny::new(()), &server), "workspace-server-old-program"));
+    let words = |key: &str| Words::new(key).arg("host", "web").arg("version", "0.0.1");
+    ws.ssh_ui.old_programs.insert(server.id.clone(), vec![words("azworkspace-orders-old-program"), words("azworkspace-orders-file-older")]);
+    let (dom, mut out) = (state(&ws, &RefAny::new(()), &server), Vec::new());
+    texts(&dom, &mut out);
+    let shown = out.join("\n");
+    assert!(has_id(&dom, "workspace-server-old-program") && shown.contains("version 0.0.1") && shown.contains("next release"), "{shown}");
 }
 
 #[test]

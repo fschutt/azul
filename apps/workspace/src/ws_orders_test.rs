@@ -65,6 +65,10 @@ pub(crate) fn signers(own: Role, other: Role) -> Signers {
     Signers::new(Keys::try_from(entries).unwrap(), own, LastOrder::None)
 }
 
+pub(crate) fn says(signers: Signers, program: Has) -> Says {
+    Says { signers, program, disk: Disk::AsBefore }
+}
+
 /// Locks a sample server down. Mail, HTTPS and SSH stay open.
 pub(crate) fn locked(ws: &mut Ws, id: &str) {
     press(ws, LockAct::Bring(id.to_string()));
@@ -203,7 +207,7 @@ fn a_program_that_comes_after_the_lock_down_gets_its_ports() {
 #[test]
 fn a_lock_down_that_somebody_took_back_is_told() {
     let (mut ws, id) = window(Services::sample());
-    let known = Known { server: ServerId([7; 32]), last: Number::new(3) };
+    let known = Known { server: ServerId([7; 32]), last: Number::new(3), changed: Number::NONE };
     ws.workspace.servers[0].orders = TakesOrders::Yes { known, lock: Lock::Down { at: 1 }, opens: Opens::Shell };
     let ports = BTreeSet::from([tcp(443)]);
     let _next = open(&mut ws, &id, &ports);
@@ -253,7 +257,7 @@ fn an_answer_about_an_address_of_before_is_not_kept() {
 
 #[test]
 fn the_highest_number_of_a_server_stays() {
-    let record = |server: u8, last: u64, lock, opens| TakesOrders::Yes { known: Known { server: ServerId([server; 32]), last: Number::new(last) }, lock, opens };
+    let record = |server: u8, last: u64, lock, opens| TakesOrders::Yes { known: Known { server: ServerId([server; 32]), last: Number::new(last), changed: Number::NONE }, lock, opens };
     let yes = |server, last, lock| record(server, last, lock, Opens::Shell);
     let (down, before) = (Lock::Down { at: 1 }, yes(1, 6, Lock::Open));
     assert_eq!(newer(before, yes(1, 9, Lock::Open), yes(1, 7, down)), yes(1, 9, down));
@@ -385,7 +389,7 @@ fn a_key_that_a_server_takes_is_kept_and_goes_with_a_press_of_an_owner() {
     let clara = seen.unknown().next().unwrap().key.print();
     // what one piece of work heard stays when the next one heard nothing
     let told = |met| Told { of: of.clone(), orders: at.orders, met };
-    keep_all(&mut ws, vec![told(Met::Said(seen.clone())), told(Met::Not)]);
+    keep_all(&mut ws, vec![told(Met::Said(says(seen.clone(), Has::Newest))), told(Met::Not)]);
     assert_eq!(ws.ssh_ui.signers.get(&id), Some(&seen));
     press(&mut ws, LockAct::TakeOut { server: id.clone(), key: clara });
     assert_eq!(ws.ssh_ui.signers[&id].unknown().count(), 0);
@@ -400,12 +404,44 @@ fn a_key_that_a_server_takes_is_kept_and_goes_with_a_press_of_an_owner() {
     assert_eq!(ws.notice.take().unwrap(), Words::new("azworkspace-orders-only-owner"));
 }
 
+/// Work that brings a program knows why the server kept the old one, and the look of the minute after it does not.
+#[test]
+fn the_reason_for_an_old_program_stays_until_there_is_another_version() {
+    let (mut ws, id) = window(Services::sample());
+    let (of, at) = place_of(&ws, &id).unwrap();
+    let old = |version: &str| Words::new("azworkspace-orders-old-program").arg("host", "web").arg("version", version);
+    let why = || Words::new("azworkspace-orders-file-older").arg("host", "web");
+    let mut kept = |program| {
+        keep_all(&mut ws, vec![Told { of: of.clone(), orders: at.orders, met: Met::Said(says(signers(Role::Owner, Role::Admin), program)) }]);
+        ws.ssh_ui.old_programs.get(&id).cloned()
+    };
+    assert_eq!(kept(Has::StillOld { says: old("0.1.0") }), Some(vec![old("0.1.0")]));
+    assert_eq!(kept(Has::Old { says: old("0.1.0"), why: why() }), Some(vec![old("0.1.0"), why()]));
+    assert_eq!(kept(Has::StillOld { says: old("0.1.0") }), Some(vec![old("0.1.0"), why()]));
+    assert_eq!(kept(Has::StillOld { says: old("0.1.1") }), Some(vec![old("0.1.1")]));
+    assert_eq!(kept(Has::Newest), None);
+}
+
+/// The server says it only once, so the line about it is saved also after a look that learned nothing else.
+#[test]
+fn an_old_copy_of_the_disk_is_a_line_of_the_server() {
+    let (mut ws, id) = window(Services::sample());
+    let (of, at) = place_of(&ws, &id).unwrap();
+    let told = |disk| vec![Told { of: of.clone(), orders: at.orders, met: Met::Said(Says { disk, ..says(signers(Role::Owner, Role::Admin), Has::Newest) }) }];
+    let _first = keep_looked(&mut ws, told(Disk::AsBefore));
+    assert_eq!(keep_looked(&mut ws, told(Disk::AsBefore)), Learned::Numbers);
+    assert_eq!(keep_looked(&mut ws, told(Disk::OlderCopy)), Learned::More);
+    let server = ws.workspace.server(&id).unwrap();
+    assert_eq!((server.history[0].words.key.as_str(), server.history[0].words.get("server")), ("azworkspace-orders-set-back", Some(server.name.as_str())));
+    assert_eq!(ws.notice.as_ref().unwrap().key, "azworkspace-orders-set-back");
+}
+
 #[test]
 fn a_server_that_knows_a_key_gets_no_order_with_a_new_one() {
     let (server, keyring) = (Arc::new(Linux::default()), Arc::new(SampleKeyring::default()));
     let door = RealDoor { keyring: keyring.clone(), home: None };
     let target = Target { host: "203.0.113.8".to_string(), port: 22, user: "root".to_string(), key_path: PathBuf::new(), known_hosts: PathBuf::new() };
-    let known = Known { server: ServerId([5; 32]), last: Number::new(7) };
+    let known = Known { server: ServerId([5; 32]), last: Number::new(7), changed: Number::NONE };
     let orders = TakesOrders::Yes { known, lock: Lock::Open, opens: Opens::Shell };
     let mut at = Place { ssh: server.clone(), target, orders, own: String::new(), person: "Anna".to_string(), new_key: NewKey::TakesOver };
     let came = door.look(&at);

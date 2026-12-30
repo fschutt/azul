@@ -71,7 +71,7 @@ impl Bed {
     }
 
     fn send(&self, order: Orders) -> (Sent<(), (), String>, Known) {
-        let mut known = Known { server: ServerId([5; 32]), last: Number::new(41) };
+        let mut known = Known { server: ServerId([5; 32]), last: Number::new(41), changed: Number::NONE };
         let way = ToServer { ssh: &self.ssh, target: &self.target, limit: Duration::from_secs(20) };
         let sent = Sender { way: &way, login: Login::of(&self.target.user), keys: &self.keys, name: "Anna" }.own(&mut known, order, &[], &mut OsRng);
         let sent = match sent {

@@ -145,7 +145,13 @@ pub(crate) fn state(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
     };
     let mut parts = vec![muted(&t(key)).with_id("workspace-server-lock-state")];
     parts.extend(change);
-    controls(parts)
+    match ws.ssh_ui.old_programs.get(&server.id) {
+        None => controls(parts),
+        Some(old) => {
+            let old = old.iter().map(say).collect::<Vec<_>>().join(" ");
+            pieces::column("gap: 4px; min-width: 0px;", vec![controls(parts), muted(&old).with_id("workspace-server-old-program")])
+        }
+    }
 }
 
 /// The start of the digest of a key in groups of four, as two people read it to each other.

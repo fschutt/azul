@@ -54,7 +54,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     ws_mail_fakes::{knocked, reputation, Port25Sample},
-    ws_orders::{with_opens, Came, Deleting, Door, Down, Met, Place, Stands},
+    ws_orders::{with_opens, Came, Deleting, Door, Down, Has, Met, Place, Says, Stands},
     ws_password::Asked,
     ws_password_fakes::SampleMailboxes,
 };
@@ -580,11 +580,14 @@ impl Default for SampleDoor {
 
 /// What a server says that takes orders only of this computer.
 fn sample_met() -> Met {
-    use azworkspace_core::server_orders::signers::{Entry, Keys, LastOrder, PublicKey, Role, Signers};
+    use azworkspace_core::server_orders::{
+        signers::{Entry, Keys, LastOrder, PublicKey, Role, Signers},
+        Disk,
+    };
     let Ok((public, _)) = azul_crypto::sig::sig_keygen(azul_crypto::sig::default_suite(false), &mut azul_crypto::rng::OsRng) else { return Met::Not };
     let entry = Entry { name: "Anna, laptop".into(), role: Role::Owner, key: PublicKey::of(&public) };
     let own = entry.key.print();
-    Keys::try_from(vec![entry]).map_or(Met::Not, |keys| Met::Said(Signers::new(keys, own, LastOrder::None)))
+    Keys::try_from(vec![entry]).map_or(Met::Not, |keys| Met::Said(Says { signers: Signers::new(keys, own, LastOrder::None), program: Has::Newest, disk: Disk::AsBefore }))
 }
 
 /// A certificate that is valid for 61 days, also half a day from now.
@@ -704,7 +707,7 @@ impl SampleDoor {
             TakesOrders::NotYet => Opens::Shell,
             TakesOrders::Yes { opens, .. } => opens,
         };
-        let orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last }, lock, opens };
+        let orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last, changed: Number::NONE }, lock, opens };
         match &self.refuses {
             Some(words) => Came { orders: at.orders, met: Met::Not, result: Err(words.clone()) },
             None => Came { orders, met: Met::Not, result: Ok(answer) },

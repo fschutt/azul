@@ -1730,6 +1730,7 @@ azworkspace-orders-other-owner = { $host } nimmt von diesem Computer keine Auftr
 azworkspace-orders-app-older = Das Programm auf { $host } ist neuer als diese App. Aktualisieren Sie zuerst die App.
 azworkspace-orders-file-older = Das neueste Programm für { $host } ist älter als diese App. Versuchen Sie es nach der nächsten Version erneut.
 azworkspace-orders-old-program = { $host } hat noch Version { $version } unseres Programms.
+azworkspace-orders-set-back = { $server } läuft mit einer älteren Kopie der Festplatte. Änderungen nach dieser Kopie fehlen.
 azworkspace-orders-busy = Auf { $host } läuft eine andere Änderung. Versuchen Sie es in einer Minute erneut.
 azworkspace-orders-waiting = Eine Änderung auf { $host } ist noch nicht bestätigt. Versuchen Sie es in fünf Minuten erneut.
 azworkspace-orders-no-room = Die Festplatte von { $host } ist voll.

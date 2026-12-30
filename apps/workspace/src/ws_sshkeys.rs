@@ -60,6 +60,8 @@ pub(crate) struct SshUi {
     pub(crate) new_key: crate::ws_new_key::NewKeyUi,
     /// Whose orders each server takes, by the id of the server, as it said when this window last asked it.
     pub(crate) signers: std::collections::BTreeMap<String, azworkspace_core::server_orders::signers::Signers>,
+    /// The servers that kept an old program for orders: its version, and why it stayed when that is known.
+    pub(crate) old_programs: std::collections::BTreeMap<String, Vec<azworkspace_core::words::Words>>,
     /// The public lines shown whole (by the line itself); every other long line is shortened.
     pub(crate) whole_keys: Vec<String>,
 }

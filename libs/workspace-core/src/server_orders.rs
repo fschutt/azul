@@ -5,7 +5,7 @@
 //!
 //! ```ignore
 //! let server = OwnedServer { ssh, target, keys: &signing_keys, name: "Anna, laptop", program: &|processor| fetch(processor), limit };
-//! let Taken { mut known, program, signers } = server.take_orders(kept, &mut OsRng)?;   // the caller keeps `known`, and shows `signers.unknown()`
+//! let Taken { mut known, program, signers, disk } = server.take_orders(kept, &mut OsRng)?;   // the caller keeps `known`, and shows `signers.unknown()`
 //! let around = server.look_around(&mut known, &mut OsRng)?;        // what listens, for the person to choose from
 //! let locked = server.lock_down(&mut known, open, &mut OsRng, &mut std::thread::sleep)?;
 //! let opened = server.open_ports(&mut known, &installed.reached_by.ports(), &mut OsRng);   // after a program was installed
@@ -68,6 +68,27 @@ pub struct Taken {
     pub known: Known,
     pub program: ProgramThere,
     pub signers: Signers,
+    pub disk: Disk,
+}
+
+/// Whether the server still has everything that was changed on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disk {
+    AsBefore,
+    /// It names an older order as the last one than it did before: somebody put an old copy of its disk back. What was changed since then is gone.
+    OlderCopy,
+}
+
+/// What the look says about the disk, compared with what this app knew when it began. The number goes into `known`, so that the next look compares with it.
+fn disk(kept: Option<Known>, known: &mut Known, looked: &frame::Looked) -> Disk {
+    known.changed = match &looked.last {
+        frame::LastOrder::Was(last) => last.number,
+        frame::LastOrder::None => Number::NONE,
+    };
+    match kept {
+        Some(kept) if kept.server == known.server && known.changed < kept.changed => Disk::OlderCopy,
+        Some(_) | None => Disk::AsBefore,
+    }
 }
 
 /// Why a server does not take the orders of this computer.
@@ -293,8 +314,11 @@ impl OwnedServer<'_> {
             Err(words) => words,
         };
         Err(NotTaken::Not(match self.with(|sender| ready::<Order, _, _>(sender, kept, self.program, rng)) {
-            Ready::Takes { known, looked, .. } => return Ok(Taken { known, program: ProgramThere::Newest, signers: Signers::of(looked, self.keys) }),
-            Ready::TakesOld { known, looked, why } => {
+            Ready::Takes { mut known, looked, .. } => {
+                let disk = disk(kept, &mut known, &looked);
+                return Ok(Taken { known, program: ProgramThere::Newest, signers: Signers::of(looked, self.keys), disk });
+            }
+            Ready::TakesOld { mut known, looked, why } => {
                 let why = match why {
                     Stays::NoFile(words) => words,
                     Stays::NoNewer => self.words("azworkspace-orders-file-older"),
@@ -302,7 +326,8 @@ impl OwnedServer<'_> {
                     Stays::Refused(refusal) => self.of_refusal(&refusal),
                 };
                 let program = ProgramThere::Old { says: self.words("azworkspace-orders-old-program").arg("version", looked.program.version), why };
-                return Ok(Taken { known, program, signers: Signers::of(looked, self.keys) });
+                let disk = disk(kept, &mut known, &looked);
+                return Ok(Taken { known, program, signers: Signers::of(looked, self.keys), disk });
             }
             Ready::NotBrought(Brought::Claim(Ended::No(ClaimNo::OtherOwner))) | Ready::NotLooked(Sent::Ended(Ended::Refused(Refusal::NotSigned))) => {
                 return Err(NotTaken::OtherKeys(self.words("azworkspace-orders-other-owner")));

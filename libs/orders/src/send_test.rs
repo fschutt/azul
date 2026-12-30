@@ -11,7 +11,7 @@ use crate::{
 
 fn claimed(wire: &Wire, keys: &SigningKeys) -> Known {
     match bring::<Toy, _>(wire, Login::Root, b"program", "Anna".into(), PublicKey::of(&keys.verify_keys())) {
-        Brought::Claim(Ended::Done(claimed)) => Known { server: claimed.server(), last: Number::NONE },
+        Brought::Claim(Ended::Done(claimed)) => Known { server: claimed.server(), last: Number::NONE, changed: Number::NONE },
         other => panic!("{other:?}"),
     }
 }
@@ -205,7 +205,7 @@ fn the_highest_number_of_all_is_not_taken_from_a_machine() {
         }
     }
     let keys = keys();
-    let mut known = Known { server: ServerId([1; 32]), last: Number::NONE };
+    let mut known = Known { server: ServerId([1; 32]), last: Number::NONE, changed: Number::NONE };
     let sender = Sender { way: &Liar, login: Login::Root, keys: &keys, name: "Anna" };
     assert_eq!(sender.own(&mut known, name("a"), &[], &mut OsRng), Sent::NoNumber);
     assert_eq!(known.last, Number::new(1), "and what the app keeps stays usable");
@@ -219,7 +219,10 @@ fn a_computer_that_counted_too_far_comes_back() {
     known.last = Number::new(u64::MAX - 5);
     let sender = Sender { way: &wire, login: Login::Root, keys: &keys, name: "Anna" };
     assert_eq!(sender.own(&mut known, name("a"), &[], &mut OsRng), named("a"));
-    assert_eq!(known.last, Number::new(1));
+    // not 1: orders from before the disk was set back would fit in between
+    assert_eq!(known.last, Number::new(Number::AHEAD_MOST));
+    assert_eq!(wire.bed.home.record().unwrap().number, known.last);
+    assert_eq!(sender.own(&mut known, name("b"), &[], &mut OsRng), named("b"));
 }
 
 /// Both looked at the same list. The second one hears of the change before anything of it is lost.

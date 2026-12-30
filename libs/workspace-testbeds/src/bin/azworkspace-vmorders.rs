@@ -108,8 +108,8 @@ impl Trial {
         let words = |words: Words| words.to_string();
         if step == "take" {
             self.pin_host()?;
-            let Taken { known, program, signers } = server.take_orders(self.owner.known()?, &mut OsRng).map_err(words)?;
-            println!("it takes the orders of this folder: {known:?}, {program:?}, {signers:?}");
+            let Taken { known, program, signers, disk } = server.take_orders(self.owner.known()?, &mut OsRng).map_err(words)?;
+            println!("it takes the orders of this folder: {known:?}, {program:?}, {signers:?}, {disk:?}");
             return self.owner.keep(known);
         }
         let mut known = self.owner.known()?.ok_or("run `take` first")?;
