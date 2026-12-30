@@ -184,6 +184,6 @@ fn a_name_that_is_not_plain_gets_no_command() {
             "{command}"
         );
     }
-    let apt = "sudo apt update && sudo apt install --only-upgrade azlin-writer";
+    let apt = "sudo apt update\nsudo apt install --only-upgrade azlin-writer";
     assert_eq!(Owner::Apt.update_command(&writer()), apt);
 }
