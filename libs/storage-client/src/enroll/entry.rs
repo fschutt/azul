@@ -154,6 +154,19 @@ impl Spot {
             epoch: log.tip().epoch(),
         })
     }
+
+    /// The bytes that are signed for an order at this place.
+    pub(super) fn entry(&self, signer: Signer, at: Stamp, op: Op) -> Result<Vec<u8>, TooLong> {
+        entry_bytes(&DecodedEntry {
+            account: self.account,
+            seq: self.seq,
+            prev: self.prev,
+            at,
+            epoch: self.epoch,
+            signer,
+            op,
+        })
+    }
 }
 
 /// Signs the orders. Each entry names the hash of the one before it.
@@ -167,15 +180,7 @@ pub(super) fn sign_all(
     let (signer, key) = by;
     let mut signed = Vec::with_capacity(orders.len());
     for op in orders {
-        let entry = entry_bytes(&DecodedEntry {
-            account: spot.account,
-            seq: spot.seq,
-            prev: spot.prev,
-            at,
-            epoch: spot.epoch,
-            signer,
-            op,
-        })?;
+        let entry = spot.entry(signer, at, op)?;
         let text = canonical_of(&entry).ok_or(TooLong)?;
         let signatures = key
             .sign(&TEAM_LOG_DOMAIN, text, ent)

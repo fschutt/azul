@@ -188,7 +188,7 @@ def documents(key):
     })
     yield "member_assert_v2.json", "assertion_admin_payload", "azlin-member-assert-v2", credential, paper
     for name, to in [
-        ("connection", [1, EXPORTER]),
+        ("connection", [1, EXPORTER, 1]),
         ("room", [2, "monday", b"\xc3" * 48]),
         ("service", [3, "mail.azlin.io", b"\x0c" * 16]),
     ]:

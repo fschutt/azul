@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use azlin_cbor::{encode, IntMapBuilder, Limits, Map, Value};
 use azlin_creds::{
     sign_shown, AccountGroups, Assertion, Canonical, CertBody, Certificate, Credential,
-    CredentialClaims, CredentialIssuer, GrantClaims, Holder, HolderProof, NodeTime, Scopes,
+    CredentialClaims, CredentialIssuer, End, GrantClaims, Holder, HolderProof, NodeTime, Scopes,
     SeedSigner, Shown, ShownPaper, ShownTo, SignError, SignOrder, Signer, VerifierNow, VerifyRules,
     CREDENTIAL_CERT_V1, CREDENTIAL_V3, SHOWN_V1,
 };
@@ -284,9 +284,13 @@ pub fn from_map(number: u64) -> AnchorsFrom {
     AnchorsFrom::Map(mark.expect("the mark of a map"))
 }
 
-/// To whom the assertions of the tests are shown: the other end of the connection with [`EXPORTER`].
+/// To whom the assertions of the tests are shown: us, who took the connection with [`EXPORTER`]. The holder
+/// opened it.
 pub fn to_us() -> ShownTo {
-    ShownTo::Connection { exporter: EXPORTER }
+    ShownTo::Connection {
+        exporter: EXPORTER,
+        by: End::Caller,
+    }
 }
 
 /// An assertion as somebody shows it, with what the receiver sees himself.

@@ -26,9 +26,8 @@
 //! is read (`azlin_regbase::SignatureSet`). Each signature covers `domain || 0x00 || canonical CBOR`,
 //! framed once by azlin-keys' `signing_input`. A [`Signer`] takes a typed [`SignOrder`] and never loose
 //! bytes. The bytes are written and read with
-//! `azlin-cbor`; a signed structure keeps the exact bytes its signature covers, so a field a newer
-//! issuer adds does not break an older verifier (a reader ignores a key it does not know and refuses one
-//! `crit` lists).
+//! `azlin-cbor`; a signed structure keeps the exact bytes its signature covers. A paper with a field that the
+//! reader does not know is refused: an older server does not skip a "for this space only".
 //!
 //! THE CHAIN (section 2.4): the metadata group's long-lived IDENTITY key (named by the cluster map and
 //! carried in the [`AnchorSet`](azlin_regbase::AnchorSet)) certifies each CREDENTIAL key, and every
@@ -96,7 +95,7 @@ pub use credential::{
 };
 pub use entitlement::{
     sign_entitlement, verify_entitlement, verify_entitlement_with, EntitlementClaims,
-    EntitlementFor, SignedEntitlement, VerifiedEntitlement, ISSUE_SKEW,
+    EntitlementFor, GenuineEntitlement, SignedEntitlement, VerifiedEntitlement, ISSUE_SKEW,
 };
 pub use error::{
     AssertError, CanonicalError, CertError, CredError, EntitlementError, IssueError, IssuerError,
@@ -113,6 +112,6 @@ pub use scopes::{
     AppPerms, AppScope, LinkRef, LogRef, RequestRef, Scope, ScopedOp, Scopes, ScopesError,
     MAX_SCOPES,
 };
-pub use shown::{sign_shown, HolderProof, ShownPaper, ShownTo};
+pub use shown::{sign_shown, End, HolderProof, ShownPaper, ShownTo};
 pub use signer::{SeedSigner, SignError, Signer};
 pub use verify::{ClockTrust, NodeTime, VerifierNow, VerifyRules};

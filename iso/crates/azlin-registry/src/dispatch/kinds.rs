@@ -132,4 +132,6 @@ kinds! {
     GroupKey = 96, "group_key", Sender::Cluster(Job::Keys);
     /// The regular work: holds that end, accounts whose next step is due, keys that are over.
     Tick = 97, "tick", Sender::Cluster(Job::Tick);
+    /// A signed map: its keys and the servers that vote.
+    Map = 98, "map", Sender::Cluster(Job::Map);
 }

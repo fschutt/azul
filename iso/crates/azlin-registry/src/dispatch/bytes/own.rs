@@ -52,6 +52,7 @@ variants_in_bytes! { AccountRefusal {
     11 => NotDeleting,
     12 => NotLocked,
     13 => AccountBanned,
+    14 => KindGoesDown,
 } }
 
 variants_in_bytes! { KeyRevocationOutcome {

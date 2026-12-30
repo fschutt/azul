@@ -97,7 +97,7 @@ impl Safe for Proof {
 /// Seals real chunks and real packs for one space.
 pub(crate) struct Sealer {
     pub(crate) space: SpaceId,
-    key: KChunk,
+    pub(crate) key: KChunk,
     pub(crate) ent: SeededEntropy,
 }
 
@@ -143,11 +143,20 @@ impl Sealer {
 
     /// One pack with these contents, sealed with the key of an epoch.
     pub(crate) fn pack(&mut self, epoch: u32, contents: &[Vec<u8>]) -> SealedPack {
+        let chunks = contents.iter().map(|content| self.seal(content)).collect();
+        self.pack_that_says(epoch, chunks)
+    }
+
+    /// One pack with a list of the member's choice: under an id there can be other bytes than the id says.
+    pub(crate) fn pack_that_says(
+        &mut self,
+        epoch: u32,
+        chunks: Vec<(ChunkId, SealedChunk)>,
+    ) -> SealedPack {
         let key = seal_key(epoch);
         let class = PackClass::Content;
         let mut builder = PackBuilder::new(self.space, class, key, SMALL, Padding::Buckets);
-        for content in contents {
-            let (id, sealed) = self.seal(content);
+        for (id, sealed) in chunks {
             assert_eq!(builder.add(id, &sealed), Ok(AddOutcome::Fits));
         }
         builder.finish(true, &mut self.ent).unwrap()

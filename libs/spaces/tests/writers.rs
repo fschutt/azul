@@ -163,6 +163,7 @@ impl Team {
             &TrustedKeys::none(),
             &EntryCodec,
             &[stamp],
+            stamp,
         )
         .expect("the entry is right");
         self.entries.push((entry, stamp));

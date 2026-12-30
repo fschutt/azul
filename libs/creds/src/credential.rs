@@ -36,7 +36,9 @@ use azlin_regbase::{
 };
 use azlin_seams::SignatureVerifier;
 
-use crate::canon::{build, bytes_of, preimage_of, read_set, write, Canonical, OUTER_LIMITS};
+use crate::canon::{
+    build, bytes_of, finish_closed, preimage_of, read_set, write, Canonical, OUTER_LIMITS,
+};
 use crate::cert::Certificate;
 use crate::claims::{CredentialClaims, Holder, SsoClaim};
 use crate::error::{CanonicalError, CredError, WireError};
@@ -137,7 +139,7 @@ impl Credential {
 
     /// The credential of canonical bytes, STRICTLY: the codec's checks, a certificate of exactly its
     /// keys, a complete signature set, claims that parse (an unknown scope kind is `UnknownScope`). A
-    /// key of the wrapper or of the claims that nobody knows is ignored unless `crit` lists it.
+    /// key of the wrapper or of the claims that nobody knows is refused.
     ///
     /// Caller: the nodes' connection handler (S6), S9g's tests, `verify_credential_bytes`.
     pub fn decode(bytes: &[u8]) -> Result<Credential, WireError> {
@@ -146,7 +148,7 @@ impl Credential {
         let payload = map.req_bytes(K_CLAIMS)?;
         let cert = Certificate::from_value(map.req_value(K_CERT)?)?;
         let sig = read_set(&mut map, K_SIG)?;
-        map.finish()?;
+        finish_closed(map)?;
         let claims = CredentialClaims::decode_payload(payload)?;
         Ok(Credential {
             claims,
