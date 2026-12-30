@@ -129,7 +129,7 @@ pub use evidence::{
     SSO_FRESH,
 };
 pub use hold::{
-    hold_for, hold_length, life_after, HoldKind, EXPIRES_AFTER_HOLD, OFFBOARDING_QUORUM_MIN,
+    hold_for, hold_length, life_after, HoldKind, ENROLL_HOLD, EXPIRES_AFTER_HOLD, OFFBOARDING_QUORUM_MIN,
     OWN_DEVICE_LIFE,
 };
 pub use limits::{

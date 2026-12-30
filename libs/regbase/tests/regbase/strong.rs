@@ -7,7 +7,9 @@ use azlin_regbase::{
     bundle_lens, new_key_suite, strong_columns_len, strong_columns_len_max, BoundError, SealPublic,
     SignerPublic, StrongColumns,
 };
-use azul_crypto::registry::SUITE_STRONG_1024;
+use azul_crypto::kem::kem_public_len;
+use azul_crypto::registry::{suites, SUITE_STRONG_1024};
+use azul_crypto::sig::sig_public_len;
 use azul_crypto::SuiteId;
 
 /// The public keys of a member made from three seeds that follow `seed`.
@@ -190,4 +192,49 @@ fn a_key_to_seal_to_has_the_length_of_its_suite() {
         "SealPublic(suite 3, 1665 bytes)",
         "the length, no byte of the key"
     );
+}
+
+/// A key that things are sealed to has suite 3, for a device as for a team. A bundle of another suite is refused although it has
+/// exactly the length of its own suite, so that the length alone is not what refuses it.
+#[test]
+fn a_bundle_of_another_suite_is_refused() {
+    let mut refused = Vec::new();
+    for suite in suites()
+        .iter()
+        .filter(|suite| suite.id != SUITE_STRONG_1024)
+    {
+        let id = suite.id;
+        let unknown = |what| Err::<(), _>(BoundError::UnknownSuite { what, suite: id.0 });
+        // a suite without keys of its own is refused too, whatever is in the bundle
+        let kem = vec![7; kem_public_len(id).unwrap_or(1_665)];
+        let sig = vec![7; sig_public_len(id).unwrap_or(2_624)];
+        assert_eq!(
+            SealPublic::new(id, kem.clone()).map(drop),
+            unknown("StrongColumns"),
+            "a key to seal to of suite {}",
+            id.0
+        );
+        assert_eq!(
+            SealPublic::from_bytes(&[&id.0.to_be_bytes()[..], &kem].concat()).map(drop),
+            unknown("StrongColumns"),
+        );
+        assert_eq!(
+            StrongColumns::new(id, kem.clone(), sig.clone()).map(drop),
+            unknown("StrongColumns"),
+            "the keys of a device of suite {}",
+            id.0
+        );
+        assert_eq!(
+            StrongColumns::from_bytes(&[&id.0.to_be_bytes()[..], &kem, &sig].concat()).map(drop),
+            unknown("StrongColumns"),
+        );
+        assert_eq!(
+            SignerPublic::new(id, &sig).map(drop),
+            unknown("SignerPublic"),
+        );
+        refused.push(id.0);
+    }
+    for id in [1, 2, 4, 5] {
+        assert!(refused.contains(&id), "suite {id} was not tried");
+    }
 }
