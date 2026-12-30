@@ -301,3 +301,42 @@ fn a_folder_is_not_kept_behind_a_link_in_the_place_where_it_goes() {
     }
     assert_eq!(fs::read_dir(bed.join("home")).unwrap().count(), 0);
 }
+
+/// Before, the first of these was a hit with 0 bytes, and the job left out the step that installs its packages.
+#[test]
+fn an_entry_whose_files_are_gone_is_an_error_and_puts_nothing_back() {
+    let keep = scratch("damaged");
+    let (work, into) = (keep.join("work"), keep.join("into"));
+    put(&work, "deps/a.txt", "a");
+    put(&work, "one.txt", "1");
+    fs::create_dir_all(&into).unwrap();
+    let cache = DirCache { root: keep.join("cache") };
+    let paths = words(&["one.txt", "deps"]);
+    cache.save(&Ok(Worker::locked()), "k", &paths, &work, 1 << 20).unwrap();
+    let why = cache.restore(&Err("no lock here".to_string()), "k", &paths, &into).unwrap_err();
+    assert!(why.contains("no lock here"), "{why}");
+    assert_eq!(fs::read_dir(&into).unwrap().count(), 0, "one.txt is not there without deps");
+
+    let data = cache.entry("k").join("data");
+    fs::remove_dir_all(&data).unwrap();
+    let why = cache.restore(&Ok(Worker::locked()), "k", &paths, &into).unwrap_err();
+    assert!(why.contains("none of its paths"), "{why}");
+    fs::write(&data, "a file in the place of the folder").unwrap();
+    assert!(cache.restore(&Ok(Worker::locked()), "k", &paths, &into).is_err());
+    assert_eq!(fs::read_dir(&into).unwrap().count(), 0);
+}
+
+#[test]
+fn what_is_left_of_a_removed_entry_goes_with_the_next_save_and_is_never_found() {
+    let (node, work) = (scratch("half-node"), scratch("half-work"));
+    put(&work, "deps/a.txt", "a");
+    let shelf = Shelf::of(&node, None, "r", &KeptFor::Main);
+    let paths = words(&["deps"]);
+    shelf.save(&Ok(Worker::locked()), "k-1", &paths, &work, 1 << 20).unwrap();
+    let entry = DirCache { root: shelf.own.clone() }.entry("k-1");
+    let rest = entry.with_file_name(format!("{GONE}{}", entry.file_name().unwrap().to_str().unwrap()));
+    fs::rename(&entry, &rest).unwrap();
+    assert_eq!(shelf.lookup("k-1", &words(&["k-"]), &paths).0, Hit::Miss);
+    shelf.save(&Ok(Worker::locked()), "k-2", &paths, &work, 1 << 20).unwrap();
+    assert!(!rest.exists() && shelf.lookup("k-2", &[], &paths).0 == Hit::Exact);
+}

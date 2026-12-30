@@ -21,6 +21,8 @@ use crate::{file_worker::{Tell, Worker}, job_run::glob_match, job_scripts::Scrip
 /// The most bytes of one entry, and of all caches of this machine together: the oldest entries go when they are larger.
 pub const MOST_ENTRY_BYTES: u64 = 4 << 30;
 const MOST_TOTAL_BYTES: u64 = 20 << 30;
+/// So the name of an entry begins that is being removed. No search looks at a name with a dot in front.
+static GONE: &str = ".gone-";
 /// The most letters of a cache key on a job line.
 const SHOWN_KEY: usize = 24;
 /// The most files read to work out a `hashFiles`, and the most in one entry.
@@ -344,6 +346,11 @@ impl Shelf {
         let folders = |of: &Path| fs::read_dir(of).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir())).map(|e| e.path()).collect::<Vec<_>>();
         let mut entries: Vec<(bool, SystemTime, u64, PathBuf)> = Vec::new();
         for cache in folders(&self.all).iter().flat_map(|repository| folders(repository)) {
+            // an azci that was ended while it removed them left these
+            for rest in folders(&cache).iter().filter(|entry| entry.file_name().is_some_and(|name| name.to_string_lossy().starts_with(GONE))) {
+                // drop: the next save tries again
+                let _ = fs::remove_dir_all(rest);
+            }
             let is_main = cache.ends_with(KeptFor::Main.folder());
             let kept = folders(&cache).into_iter().filter(|entry| !entry.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')));
             entries.extend(kept.map(|entry| (is_main, mtime(&DirCache::key_file(&entry)), size_of(&entry), entry)));
@@ -355,7 +362,9 @@ impl Shelf {
             if total <= most {
                 break;
             }
-            if fs::remove_dir_all(&path).is_ok() {
+            // under its own name a half removed entry would still be found, for example without its files
+            let gone_to = path.with_file_name(format!("{GONE}{}", path.file_name().unwrap_or_default().to_string_lossy()));
+            if fs::rename(&path, &gone_to).and_then(|()| fs::remove_dir_all(&gone_to)).is_ok() {
                 total = total.saturating_sub(size);
                 gone += 1;
             }
@@ -438,7 +447,7 @@ impl DirCache {
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|e| e.path().is_dir() && Self::same_paths(&e.path(), paths))
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.') && e.path().is_dir() && Self::same_paths(&e.path(), paths))
             .filter_map(|e| Some((e.path(), fs::read_to_string(Self::key_file(&e.path())).ok()?)))
             .collect();
         for restore in restore_keys.iter().filter(|r| !r.is_empty()) {
@@ -453,28 +462,35 @@ impl DirCache {
     /// Puts the paths of the entry with this key into the folder `work`. The bytes put back.
     pub fn restore(&self, worker: &Result<Worker, String>, key: &str, paths: &[String], work: &Path) -> Result<u64, String> {
         let entry = self.entry(key);
-        let mut room = MOST_ENTRY_BYTES;
         let failed = |why: String| format!("cache: {why}");
         let data = entry.join("data");
-        let mut folders = Vec::new();
+        // all of them are looked at before the first one is put back: a job whose cache is a miss should not find a part of it
+        let (mut folders, mut single) = (Vec::new(), Vec::new());
         for (i, path) in paths.iter().map(|path| crate::step_place::joined("", path)).enumerate() {
             let from = data.join(i.to_string());
             match fs::symlink_metadata(&from) {
-                Ok(kept) if kept.is_dir() => {
-                    if !path.is_empty() {
-                        crate::step_place::make_below(work, &path, crate::step_place::Whose::Azci).map_err(failed)?;
-                    }
-                    folders.push((i, path));
-                }
-                // one file or one link: the lock would need the whole folder that it goes to
-                Ok(_) => copy_back(&from, work, &path, &mut room, &mut crate::file_worker::aloud).map_err(failed)?,
+                Ok(kept) if kept.is_dir() => folders.push((i, path)),
+                Ok(_) => single.push((from, path)),
                 // the job that saved the entry did not have this path
                 Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
                 Err(why) => return Err(failed(crate::fsio::io_error(&from, &why))),
             }
         }
-        if !folders.is_empty() {
-            room -= worker.clone()?.bring(&data, work, &folders, room).map_err(failed)?;
+        // no entry is saved without a path, so somebody has removed them since
+        if folders.is_empty() && single.is_empty() {
+            return Err(failed("the entry has none of its paths any more".to_string()));
+        }
+        let worker = if folders.is_empty() { None } else { Some(worker.clone().map_err(failed)?) };
+        let mut room = MOST_ENTRY_BYTES;
+        for (from, path) in single {
+            // one file or one link: the lock would need the whole folder that it goes to
+            copy_back(&from, work, &path, &mut room, &mut crate::file_worker::aloud).map_err(failed)?;
+        }
+        for (_, path) in folders.iter().filter(|(_, path)| !path.is_empty()) {
+            crate::step_place::make_below(work, path, crate::step_place::Whose::Azci).map_err(failed)?;
+        }
+        if let Some(worker) = worker {
+            room -= worker.bring(&data, work, &folders, room).map_err(failed)?;
         }
         // the entry was used: the oldest go first
         if let Ok(file) = fs::OpenOptions::new().write(true).open(Self::key_file(&entry)) {
