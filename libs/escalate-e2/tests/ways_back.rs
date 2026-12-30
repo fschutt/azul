@@ -538,14 +538,14 @@ fn a_new_laptop(
     }
 }
 
-/// The new laptop makes a new key and a new paper. It has had its wait, so both count at once.
+/// The new laptop makes a new paper and a new key. It has had its wait, so both count at once.
 fn goes_on(account: &mut Account, people: &People, new: &Device) -> Result<(), Fault> {
-    let key = next_key(account, people.anna.id)?;
-    account.takes("a new key for Anna", Draft::new(new, key))?;
     let set = new_set(account, people.anna.id)?;
     let order = set.order.clone();
     let sent = account.takes("the new paper", Draft::new(new, order))?;
     is_told(&sent, OpName::RecoverySet, &Subject::Member(people.anna.id))?;
+    let key = next_key(account, people.anna.id)?;
+    account.takes("a new key for Anna", Draft::new(new, key))?;
     only_the_new_one_counts(account, people, &set, new)?;
 
     // That was the one that is free. The next one of this laptop is like every other one.

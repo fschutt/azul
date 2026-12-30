@@ -110,6 +110,17 @@ pub const fn stops(stopper: Row, begun: Row) -> bool {
     }
 }
 
+/// How many people of row 1 it takes to stop what `begun` has begun. What waits because no person was behind the
+/// signature, one of them ends. Everything else takes as many as letting somebody in does. *Example:* the rule
+/// says 2. If Dora alone could stop Anna's paper, she could keep her out for ever.
+#[must_use]
+pub const fn needed_to_stop(begun: Row, rule: u8, standing_above: u8) -> u8 {
+    match begun {
+        Row::Above => 1,
+        Row::Paper | Row::Contacts | Row::OwnDevice => needed(rule, standing_above),
+    }
+}
+
 /// How many people of row 1 have to sign: what the rule of the account asks for, but never more than there are.
 /// *Example:* the rule says 2, and the only other admin than the one it is about is Emil. Then Emil is enough, or
 /// nobody could ever help.
