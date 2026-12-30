@@ -128,8 +128,8 @@ pub use ops::{
     WayKeys, Which, Wipe, APP_BODY_MAX, APP_NAME_MAX_LEN, MOST_PASSKEYS, MOST_WAYS, SEALED_MAX,
 };
 pub use passkeys::{BadPasskeyKey, PasskeyKey, PasskeyParty, PasskeyRefusal, PASSKEY_KEY_MOST};
-pub use person_keys::NoPersonKeys;
 pub use past::{Counts, DeviceThen, Loss, LostBy, MemberThen, NotReadSoFar, Then};
+pub use person_keys::NoPersonKeys;
 pub use proposal::{
     Proposal, RawEntry, Signer, TrustedKeys, ASSERTIONS_MAX, COSIGS_MAX, PREIMAGE_MAX,
     TEAM_LOG_DOMAIN,
