@@ -285,8 +285,8 @@ fn highest(marks: &[&Mark<'_>]) -> SafeFrom {
 /// Gives the newest version of each app its `safe-from`: the one that the plan names, or the highest one that the list before and the lists of all
 /// channels name. An app of the release (`fresh`) whose hole it closes goes to everyone at once, unless the release is halted.
 ///
-/// A mark of another channel can be ahead of everything that this list offers. It cannot be taken over then, and `none` would forget it: the plan has to
-/// name a value for this channel.
+/// A mark of another channel can be ahead of everything that this list offers. It cannot be taken over then, and what this channel said before does not
+/// answer it: the plan has to name a value, and not `none`. It is asked again at the next signing.
 ///
 /// # Errors
 ///
@@ -344,7 +344,8 @@ fn name_holes(
                 ),
             );
         }
-        if let (SafeFrom::NoHoleKnown, Some(mark)) = (&safe_from, ahead.first()) {
+        let is_answered = named.is_some() && safe_from != SafeFrom::NoHoleKnown;
+        if let Some(mark) = ahead.first().filter(|_| !is_answered) {
             return refuse(
                 Why::Older,
                 format!(
