@@ -112,6 +112,75 @@ fn a_device_gets_what_is_sealed_to_it_and_no_more() {
     assert_eq!(gone, Given::Not(NotGiven::NoRight));
 }
 
+/// A thief let a laptop in with Bob's paper, and it waits. On a server whose clock runs ahead the wait seems to be over, but the row still says that it
+/// waits: the laptop gets no key, and nobody is asked to seal one to it. The same holds for a phone that was thrown out before the log was set back
+/// to an older copy.
+#[test]
+fn a_device_gets_no_key_before_its_row_says_so() {
+    const NEW: u8 = 0x96;
+    let mut bed = Bed::before();
+    let his = TeamKeyOf::Member(member(BOB));
+    let (laptop, new, way) = (
+        key_of_the_laptop(BOB),
+        id_of(&keys(NEW)),
+        key_of_the_laptop(0x97),
+    );
+    let add = Op::DeviceAdd {
+        member: member(BOB),
+        device: device(NEW),
+        keys: keys(NEW),
+        note: None,
+    };
+    bed.team_adds(ALICE, &[], add);
+    let waits = bed
+        .team()
+        .device(&device(NEW))
+        .and_then(|device| device.hold);
+    bed.now = waits.expect("it has to wait").as_secs() + 1;
+    lies_there(&mut bed, his, WrapKind::MemberKey, 1, new);
+    lies_there(&mut bed, his, WrapKind::Recovery, 1, way);
+    let asks_with_it = Who {
+        device: Some(device(NEW)),
+        ..who(BOB)
+    };
+    let own = first(KeysOf::Owner);
+    let without = first(KeysOf::Missing {
+        of: KeyOf::Member {
+            member: member(BOB),
+        },
+    });
+    let named = |bed: &Bed| match asks(bed, &who(BOB), &without) {
+        Given::Missing { wraps, .. } => wraps.iter().map(|wrap| wrap.recipient).collect::<Vec<_>>(),
+        other => panic!("no list: {other:?}"),
+    };
+
+    let nothing = Given::Keys(Part {
+        keys: Vec::new(),
+        rest: Rest::End,
+    });
+    assert_eq!(asks(&bed, &asks_with_it, &own), nothing, "no row at all");
+    for state in [DeviceState::Pending, DeviceState::Revoked] {
+        bed.has_the_row(NEW, BOB, state);
+        assert_eq!(asks(&bed, &asks_with_it, &own), nothing, "{state:?}");
+    }
+    assert_eq!(
+        named(&bed),
+        [laptop],
+        "only the laptop that counts misses one"
+    );
+
+    bed.has_the_row(NEW, BOB, DeviceState::Active);
+    let Given::Keys(part) = asks(&bed, &asks_with_it, &own) else {
+        panic!("it counts now");
+    };
+    let recipients: Vec<KeyId> = part.keys.iter().map(|key| key.recipient).collect();
+    assert_eq!(recipients, [new, way]);
+    // It has a wrap already, so only the other laptop misses one. Without its row that one is not named either.
+    assert_eq!(named(&bed), [laptop]);
+    bed.has_the_row(BOB, BOB, DeviceState::Revoked);
+    assert!(named(&bed).is_empty());
+}
+
 /// The key of a group is sealed to each of its people. Each one gets his own wrap, and whoever is not in it does not even hear that there is one.
 #[test]
 fn each_one_in_a_group_gets_his_own_wrap() {
