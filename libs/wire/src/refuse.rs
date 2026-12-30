@@ -13,7 +13,7 @@ use crate::{
     ids::{LinkRevision, LogName, MapMark, NodeId, ObjectName, Place},
     limits::{LOGS_NAMED_MOST, NEEDS_MOST, OTHERS_MOST, PROOF_MOST, REFRESH_ANSWER_MOST},
     values::{Amount, List, Setting, Wait},
-    verbs::{data::Held, space::HeadNow},
+    verbs::{data::Held, space::HeadNow, KeyOf, WhyUnsound, WrapPlace},
 };
 
 choice! {
@@ -42,6 +42,13 @@ choice! {
         /// The table of a new key does not have the ends of these logs, or has a record of somebody who loses his right behind them. The names are in the
         /// body, a [`LogNames`].
         9 Ends,
+        /// The change makes a new key and leaves somebody out who has to have it. This is the wrap that did not come: the key of whom, its number, and
+        /// the public key to which it has to be sealed. The device makes this one wrap and sends the change again. When several are missing, this is
+        /// the first one.
+        ///
+        /// Example: Anna's laptop makes her a new key, and the app does not know that the company may open her files on the day on which she leaves.
+        /// Without this answer the company would hear on that day that it cannot.
+        10 NoWrap { of: KeyOf, place: WrapPlace },
     }
 }
 
@@ -205,7 +212,7 @@ choice! {
         2 Role,
         /// Only the operator of the cluster may ask this.
         3 Operator,
-        /// The answer to `session_refresh`. The body is an `azlin_creds::RefreshAnswerWire`, and its `reason` says why.
+        /// The answer to `session_refresh`. The body is an `azlin_creds::RefreshAnswerWire`, and the `reason` in its case `Refused` says why.
         4 Refresh,
         /// The credential or a signature in `hello` does not verify, or it is for another connection.
         5 NotProven,
@@ -244,8 +251,9 @@ header! {
     UnsupportedVerb {}
 }
 
-words! {
+choice! {
     /// Why a question is no question. It is a fault of the program that asked, so this is for its log.
+    #[derive(Copy)]
     WhyBad {
         1 TooLong,
         2 CutOff,
@@ -262,6 +270,9 @@ words! {
         12 Body,
         /// It came before `hello`, or `hello` came twice.
         13 Order,
+        /// A wrap of the key `epoch` in a change of the team or of a space does not hold, for example because another device signed it. The same bytes
+        /// would not hold a second time, so nobody sends them again. In `keys_add` each wrap has its own outcome, [`crate::verbs::WrapAdded::Unsound`].
+        14 Wrap { epoch: Epoch, why: WhyUnsound },
     }
 }
 
@@ -457,7 +468,8 @@ impl Refusal {
                 | Lost::Restore { .. }
                 | Lost::OtherBytes { .. }
                 | Lost::Right { .. }
-                | Lost::Link { .. } => BodyLength::None,
+                | Lost::Link { .. }
+                | Lost::NoWrap { .. } => BodyLength::None,
             },
             Refusal::NotFound(NotFound { what }) => match what {
                 Missing::Object => BodyLength::UpTo(ObjectNames::MOST),
