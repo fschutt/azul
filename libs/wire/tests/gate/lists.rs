@@ -179,13 +179,23 @@ fn the_list_of_spaces_goes_on_after_the_last_one() {
     let body = |numbers: &[u8]| OwnSpaces {
         spaces: list(numbers.iter().copied().map(own).collect()),
     };
-    let more = SpaceListAnswer { rest: Rest::More };
-    let end = SpaceListAnswer { rest: Rest::End };
+    let more = |number| SpaceListAnswer {
+        rest: SpacesRest::More {
+            after: space(number),
+        },
+    };
+    let end = SpaceListAnswer {
+        rest: SpacesRest::End,
+    };
     let first = SpaceList {
         which: WhichSpaces::Mine,
         after: Setting::Unset,
     };
-    assert_eq!(more.next(&first, &body(&[1, 2])), Ok(Some(space(2))));
+    assert_eq!(more(2).next(&first, &body(&[1, 2])), Ok(Some(space(2))));
+    let next = more(9).next(&first, &body(&[1, 2]));
+    assert_eq!(next, Ok(Some(space(9))), "the server has looked further");
+    let next = more(9).next(&first, &body(&[]));
+    assert_eq!(next, Ok(Some(space(9))), "none so far is not the end");
     assert_eq!(end.next(&first, &body(&[])), Ok(None), "he has no space");
 
     let second = SpaceList {
@@ -197,10 +207,11 @@ fn the_list_of_spaces_goes_on_after_the_last_one() {
     assert_eq!(end.next(&second, &body(&[2, 3])), wrong, "a space again");
     assert_eq!(end.next(&first, &body(&[2, 1])), wrong);
     assert_eq!(end.next(&first, &body(&[1, 1])), wrong);
-    assert_eq!(
-        more.next(&second, &body(&[])),
-        Err(Bad::NotAllowed { field: "rest" })
-    );
+    let stands_still = Err(Bad::NotAllowed { field: "rest" });
+    assert_eq!(more(2).next(&second, &body(&[])), stands_still);
+    assert_eq!(more(1).next(&second, &body(&[])), stands_still);
+    let next = more(3).next(&second, &body(&[3, 4]));
+    assert_eq!(next, stands_still, "space 4 would come a second time");
     let other = SpaceList {
         which: WhichSpaces::WithoutManager {
             without: Setting::Unset,
@@ -231,11 +242,19 @@ fn the_list_of_the_spaces_without_a_manager_goes_on_after_the_last_one() {
         },
         after,
     };
-    let more = SpaceListAnswer { rest: Rest::More };
-    let end = SpaceListAnswer { rest: Rest::End };
+    let more = |number| SpaceListAnswer {
+        rest: SpacesRest::More {
+            after: space(number),
+        },
+    };
+    let end = SpaceListAnswer {
+        rest: SpacesRest::End,
+    };
     let first = asked(Setting::Unset);
-    let next = more.next_unmanaged(&first, &body(&[1, 2]));
+    let next = more(2).next_unmanaged(&first, &body(&[1, 2]));
     assert_eq!(next, Ok(Some(space(2))));
+    let next = more(9).next_unmanaged(&first, &body(&[]));
+    assert_eq!(next, Ok(Some(space(9))), "none so far is not the end");
     assert_eq!(end.next_unmanaged(&first, &body(&[])), Ok(None));
 
     let second = asked(Setting::Is(space(2)));
@@ -245,7 +264,7 @@ fn the_list_of_the_spaces_without_a_manager_goes_on_after_the_last_one() {
     assert_eq!(end.next_unmanaged(&first, &body(&[2, 1])), wrong);
     assert_eq!(end.next_unmanaged(&first, &body(&[1, 1])), wrong);
     assert_eq!(
-        more.next_unmanaged(&second, &body(&[])),
+        more(2).next_unmanaged(&second, &body(&[])),
         Err(Bad::NotAllowed { field: "rest" })
     );
     let mine = SpaceList {

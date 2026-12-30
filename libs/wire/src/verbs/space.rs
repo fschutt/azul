@@ -536,18 +536,59 @@ header! {
     ///
     /// A server that cannot read its rows answers `retry_after` and never an empty list. So an empty list means that he has no space, and a program
     /// still makes a first one only in an account that it opened itself.
+    ///
+    /// A body without a space is not the end of the list. That is said only by [`SpacesRest::End`].
     SpaceListAnswer {
-        1 must rest: Rest,
+        1 must rest: SpacesRest,
+    }
+}
+
+choice! {
+    /// Whether the server has looked at all spaces.
+    ///
+    /// Example: Bob has a role in 3 of the 200,000 spaces of his company. The server has to look at each of them, so it stops after some thousand and
+    /// says how far it came, also when it has found none. Otherwise a single question could keep it busy for minutes.
+    #[derive(Copy)]
+    SpacesRest {
+        1 End,
+        /// The next question names this number in its own `after`. The server has looked at every space up to it, and with it.
+        ///
+        /// It is a place in the order and need not be a space. When the last space that the server looked at is none of the list, it says a number
+        /// between that one and the next. So nobody hears the number of a space in which he has no role.
+        2 More { after: SpaceId },
+    }
+}
+
+impl SpacesRest {
+    /// The place that the next question names, for the spaces of this part in their order and the place that this question has named.
+    fn next(
+        self,
+        mut spaces: impl DoubleEndedIterator<Item = SpaceId> + Clone,
+        asked: Option<SpaceId>,
+    ) -> Result<Option<SpaceId>, Bad> {
+        Rest::End.next(spaces.clone(), asked, "spaces")?;
+        match self {
+            SpacesRest::End => Ok(None),
+            SpacesRest::More { after } => {
+                let goes_on = asked.is_none_or(|asked| asked < after);
+                let has_all = spaces.next_back().is_none_or(|last| last <= after);
+                if goes_on && has_all {
+                    Ok(Some(after))
+                } else {
+                    Err(Bad::NotAllowed { field: "rest" })
+                }
+            }
+        }
     }
 }
 
 impl SpaceListAnswer {
-    /// What the next question names in `after`, out of the body of this answer. Nothing when this was the last part.
+    /// What the next question names in `after`. Nothing when this was the last part.
     ///
     /// # Errors
     ///
-    /// The question was for the other list, the spaces are not in order, one of them stood in a part before, or more is to come after a part without
-    /// any: the client would ask the same question for ever.
+    /// The question was for the other list, the spaces are not in order, one of them stood in a part before, or the server is no further than the
+    /// question or the last space of its body: the client would ask the same question for ever, or hear a space twice.
     pub fn next(&self, asked: &SpaceList, body: &OwnSpaces) -> Result<Option<SpaceId>, Bad> {
         match asked.which {
             WhichSpaces::Mine => {}
