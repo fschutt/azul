@@ -269,6 +269,11 @@ fn inject_head(
             alarm: raised,
             what: String::from("BadSignature"),
         },
+        Some(azlin_chain::PinVerdict::OtherList) => Observed::Refused {
+            class: RefusalClass::Refuse,
+            alarm: raised,
+            what: String::from("OtherList"),
+        },
         Some(azlin_chain::PinVerdict::Refused(refusal)) => Observed::Refused {
             class: refusal.class(),
             alarm: raised,

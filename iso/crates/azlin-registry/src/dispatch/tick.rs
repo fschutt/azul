@@ -1,0 +1,101 @@
+//! The regular work of the registry: what is due because time went by.
+//!
+//! The leader sends it, and the time is that of the entry, so every voter ends the same holds and
+//! takes the same families away. Each part sees what the ones before it did. A part that finds a
+//! contradiction in the registry says so and changes nothing; the others go on. Example: one
+//! damaged account must not keep an old key of the group alive.
+
+use crate::account::{sweep_accounts, AccountSweep};
+use crate::apply::{Applied, ApplyCtx};
+use crate::devices::{self, sweep_holds, sweep_revocations};
+use crate::error::{ApplyError, Invariant, StoreError};
+use crate::events::{DerivedEvent, Effect};
+use crate::keys::{sweep_keys, KeySweep};
+use crate::session::{self, sweep_families};
+use crate::store::{Overlay, PageLimit, RegistryRead};
+
+/// The order to do the regular work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickCmd {
+    /// How many rows each part looks at. What is left over is done in the next one.
+    pub limit: PageLimit,
+}
+
+/// What one part did, or the contradiction that it found.
+pub type Part<T> = Result<T, Invariant>;
+
+/// What was done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ticked {
+    /// New devices whose waiting time is over, and those that nobody confirmed.
+    pub holds: Part<devices::SweepReport>,
+    /// Token families that nobody used.
+    pub families: Part<session::SweepReport>,
+    /// Revocations that nobody can ask for any more.
+    pub revocations: Part<devices::SweepReport>,
+    /// Accounts whose next step was due, and those whose data goes now.
+    pub accounts: Part<AccountSweep>,
+    /// Keys of the group whose time is over.
+    pub keys: Part<KeySweep>,
+}
+
+/// The parts so far.
+struct Work<'a, V: RegistryRead> {
+    seen: Overlay<'a, V>,
+    events: Vec<DerivedEvent>,
+    effects: Vec<Effect>,
+}
+
+impl<V: RegistryRead> Work<'_, V> {
+    /// Takes the changes of one part over.
+    fn take<T>(&mut self, part: Result<Applied<T>, ApplyError>) -> Result<Part<T>, StoreError> {
+        match part {
+            Ok(applied) => {
+                self.seen.push(&applied.changes);
+                self.events.extend(applied.events);
+                self.effects.extend(applied.effects);
+                Ok(Ok(applied.reply))
+            }
+            Err(ApplyError::Invariant(broken)) => Ok(Err(broken)),
+            Err(ApplyError::Store(why)) => Err(why),
+        }
+    }
+}
+
+/// Does the regular work at the time of the entry.
+///
+/// # Errors
+/// The store did not answer: then no part counts.
+pub fn tick(
+    view: &impl RegistryRead,
+    ctx: &ApplyCtx,
+    cmd: &TickCmd,
+) -> Result<Applied<Ticked>, ApplyError> {
+    let mut work = Work {
+        seen: Overlay::new(view),
+        events: Vec::new(),
+        effects: Vec::new(),
+    };
+    let part = sweep_holds(&work.seen, ctx, cmd.limit);
+    let holds = work.take(part)?;
+    let part = sweep_families(&work.seen, ctx, cmd.limit);
+    let families = work.take(part)?;
+    let part = sweep_revocations(&work.seen, ctx, cmd.limit);
+    let revocations = work.take(part)?;
+    let part = sweep_accounts(&work.seen, ctx, cmd.limit);
+    let accounts = work.take(part)?;
+    let part = sweep_keys(&work.seen, ctx);
+    let keys = work.take(part)?;
+    Ok(Applied {
+        changes: work.seen.into_changes(),
+        events: work.events,
+        effects: work.effects,
+        reply: Ticked {
+            holds,
+            families,
+            revocations,
+            accounts,
+            keys,
+        },
+    })
+}

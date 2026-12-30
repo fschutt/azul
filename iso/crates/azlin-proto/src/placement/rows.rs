@@ -31,11 +31,14 @@ pub fn map_row(r: Row<'_>) -> MapRow {
     }
 }
 
-/// A row of `map_keys`; none when its generation is no number of a key. The column `vouched_by` is empty: only the root vouches.
+/// A row of `map_keys`; none when one of its generations is no number of a key. The column `vouched_by` is empty: only the root vouches.
 #[must_use]
 pub fn key_row(r: Row<'_>) -> Option<KeyRow> {
     Some(KeyRow {
         gen: u32::try_from(r.i64("gen")).ok()?,
+        cluster: r.str("cluster"),
+        uses: r.str("uses"),
+        lowest: u32::try_from(r.i64("lowest")).ok()?,
         pubkey: r.str("pubkey"),
         vouch: r.opt_str("vouch").unwrap_or_default(),
         activated_at: r.i64("activated_at"),

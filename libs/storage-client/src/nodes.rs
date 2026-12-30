@@ -138,6 +138,7 @@ impl Nodes {
         // Everybody begins somewhere else, so that a storage whose first node is slow is not slow
         // for all.
         let mut byte = [0u8];
+        // drop: without randomness it begins at the first one
         let _ = rng.fill(&mut byte);
         let turn = usize::from(byte[0])
             .checked_rem(order.len())

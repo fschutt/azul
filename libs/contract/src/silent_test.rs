@@ -38,7 +38,7 @@ impl Program {
     }
 }
 
-use Heard::{Answer, NotAsked, Nothing, OtherKey};
+use Heard::{Answer, NotAsked, Nothing, NoProof};
 
 /// A laptop leaves the Wi-Fi for an hour. Whether the system says so, whether the questions do not even leave, or whether
 /// the network only swallows them: no server is called silent, and none is after the first round with the network back.
@@ -51,7 +51,7 @@ fn a_computer_without_a_network_does_not_call_the_server_silent() {
         (Network::There, Nothing, Verdict::NobodyAnswers),
         (Network::NotKnown, Nothing, Verdict::NobodyAnswers),
         // The login page of a hotel answers at every address.
-        (Network::There, OtherKey, Verdict::NobodyAnswers),
+        (Network::There, NoProof, Verdict::NobodyAnswers),
     ];
     for (network, heard, verdict) in cases {
         let mut program = Program::new();
@@ -95,9 +95,9 @@ fn one_silent_server_of_three_is_named() {
 #[test]
 fn an_answer_without_the_key_of_the_node_is_not_alive() {
     let mut program = Program::new();
-    let news = program.rounds(4, Network::There, [Answer, Answer, OtherKey]);
-    assert_eq!(news, [News::Silent(3, Miss::OtherKey)]);
-    let silent = Verdict::Silent(vec![(3, Miss::OtherKey)]);
+    let news = program.rounds(4, Network::There, [Answer, Answer, NoProof]);
+    assert_eq!(news, [News::Silent(3, Miss::NoProof)]);
+    let silent = Verdict::Silent(vec![(3, Miss::NoProof)]);
     assert_eq!(program.watch.verdict(), silent);
 }
 

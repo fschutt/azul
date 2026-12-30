@@ -213,20 +213,14 @@ programs made.",
         examples: &["azdrive cloud leaving", "azdrive cloud leaving --clean"],
     },
     CommandSpec {
-        name: "cloud mail-drop",
-        summary: "give the drop key for the mail of the encrypted drive",
-        usage: "cloud mail-drop [--classic] [--cloudflare-account ID --cloudflare-token-file FILE] [--worker NAME]",
-        details: "Gives the hybrid drop key of the drive (suite 5, ML-KEM-1024) for incoming mail. \
-With your Cloudflare account and a file with an API token the key is set on your mail Worker; the \
-token goes to Cloudflare only.\n\n\
---classic gives the AZD1 key (X25519 only) to a Worker that reads AZD1 keys only.",
-        flags: &[
-            switch("classic", "give the AZD1 key, X25519 only"),
-            valued("cloudflare-account", "ID", "your Cloudflare account"),
-            valued("cloudflare-token-file", "FILE", "the file with your Cloudflare API token"),
-            valued("worker", "NAME", "the mail Worker; default azlin-mail-worker"),
-        ],
-        examples: &["azdrive cloud mail-drop --cloudflare-account 0123abcd --cloudflare-token-file ./cf.token"],
+        name: "cloud mail-key",
+        summary: "show the public key for the mail copies of your own mail server",
+        usage: "cloud mail-key",
+        details: "Makes the key pair for the incoming mail of the drive if it has none, and shows the public half (suite 5, \
+ML-KEM-1024). A mail server of your own seals each copy to it; only the devices of the drive open one. In AzWorkspace, \
+paste the line as the public key of the drive. A key change of the drive (azdrive cloud rotate) makes a new one.",
+        flags: &[],
+        examples: &["azdrive cloud mail-key"],
     },
     CommandSpec {
         name: "cloud git-remote",

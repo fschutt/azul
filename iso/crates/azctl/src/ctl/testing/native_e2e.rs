@@ -1,6 +1,6 @@
 //! `azctl test native`: real storage servers and the real client, each in a process of its own.
 //!
-//! Six tests, each `--rounds` times, the last two once:
+//! Eight tests, each `--rounds` times, the fifth and the sixth once. The last two need `--azdrive`:
 //!
 //! 1. `a_pack_goes_in_and_comes_back`: a client stores a pack, commits it, moves the head to a new signed entry
 //!    of the log and ends. A second client on another device reads the pack and the entry. Every byte is the
@@ -18,10 +18,16 @@
 //! 6. `a_cluster_grows_from_two_servers_to_four`: it begins with two and takes in the others while it runs
 //!    ([`grow`]). Two and four have a server without a vote on the metadata. It has to have the metadata all the
 //!    same, serve, and rebuild pieces.
+//! 7. `one_device_signs_in_and_syncs_a_folder_on_a_real_node`: the program `azdrive`, as a person has it, gets
+//!    the line of the storage, makes an account and syncs a folder. A second computer gets every byte, and one
+//!    that was taken out gets nothing ([`devices`]).
+//! 8. `a_synced_folder_survives_kills`: the same on three servers, and `--sync-kills` times a server or the
+//!    program is killed in the middle of a sync ([`device_kills`]).
 //!
 //! ```text
 //! azctl test native --folder /tmp/native-1
 //! azctl test native --folder /tmp/native-2 --only a_node_killed_in_the_middle_loses_nothing_that_was_acknowledged --kills 50 --seed 7
+//! azctl test native --folder /tmp/native-3 --only one_device_signs_in_and_syncs_a_folder_on_a_real_node --azdrive target/debug/azdrive
 //! ```
 //!
 //! This process calls no function of the store and none of the client library. It starts processes, passes
@@ -32,9 +38,13 @@
 //! test fails, the run ends there and the environment stays, stopped, with the logs of its nodes.
 
 pub mod client;
+pub mod computers;
 pub mod device;
+pub mod device_kills;
+pub mod devices;
 pub mod entries;
 pub mod grow;
+pub mod home;
 pub mod keys;
 pub mod kills;
 pub mod nodes;
@@ -46,12 +56,14 @@ pub mod relay;
 pub mod report;
 pub mod round;
 pub mod second;
+pub mod tree;
 pub mod verdict;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use azlin_proto::node_toml::AnchorsToml;
 use azlin_proto::outcome::Evidence;
 use azlin_proto::units::{ByteSize, Millis, Secs};
 use azlin_regbase::SpaceId;
@@ -80,16 +92,29 @@ pub enum Which {
     ASecondServerThatDiesTooEarlyCostsTimeAndNoData,
     ThreeDatacentersGoOnWithoutOne,
     AClusterGrowsFromTwoServersToFour,
+    OneDeviceSignsInAndSyncsAFolderOnARealNode,
+    ASyncedFolderSurvivesKills,
+}
+
+/// Whose credentials the nodes of a cluster take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trusts {
+    /// Those that the test signs, for clients that are not signed in.
+    TheTest,
+    /// Only their own, as `azctl dev up` makes them. Whoever wants in signs in.
+    Themselves,
 }
 
 /// The clusters of a run, one after the other, and the tests that each has.
-const PLAN: [(Cluster, &[Which]); 4] = [
+const PLAN: [(Cluster, Trusts, &[Which]); 6] = [
     (
         Cluster::OneServer,
+        Trusts::TheTest,
         &[Which::APackGoesInAndComesBack, Which::AWrongKeyGetsNothing],
     ),
     (
         Cluster::ThreeServers,
+        Trusts::TheTest,
         &[
             Which::ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged,
             Which::ASecondServerThatDiesTooEarlyCostsTimeAndNoData,
@@ -97,11 +122,23 @@ const PLAN: [(Cluster, &[Which]); 4] = [
     ),
     (
         Cluster::ThreeDatacenters,
+        Trusts::TheTest,
         &[Which::ThreeDatacentersGoOnWithoutOne],
     ),
     (
         Cluster::Growing,
+        Trusts::TheTest,
         &[Which::AClusterGrowsFromTwoServersToFour],
+    ),
+    (
+        Cluster::OneServer,
+        Trusts::Themselves,
+        &[Which::OneDeviceSignsInAndSyncsAFolderOnARealNode],
+    ),
+    (
+        Cluster::ThreeServers,
+        Trusts::Themselves,
+        &[Which::ASyncedFolderSurvivesKills],
     ),
 ];
 
@@ -116,7 +153,23 @@ impl Which {
             Which::APackGoesInAndComesBack
             | Which::ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged
             | Which::AWrongKeyGetsNothing
-            | Which::ASecondServerThatDiesTooEarlyCostsTimeAndNoData => asked,
+            | Which::ASecondServerThatDiesTooEarlyCostsTimeAndNoData
+            | Which::OneDeviceSignsInAndSyncsAFolderOnARealNode
+            | Which::ASyncedFolderSurvivesKills => asked,
+        }
+    }
+
+    /// Whether its devices are the program `azdrive`, which is built on its own.
+    fn needs_azdrive(self) -> bool {
+        match self {
+            Which::OneDeviceSignsInAndSyncsAFolderOnARealNode
+            | Which::ASyncedFolderSurvivesKills => true,
+            Which::APackGoesInAndComesBack
+            | Which::ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged
+            | Which::AWrongKeyGetsNothing
+            | Which::ASecondServerThatDiesTooEarlyCostsTimeAndNoData
+            | Which::ThreeDatacentersGoOnWithoutOne
+            | Which::AClusterGrowsFromTwoServersToFour => false,
         }
     }
 
@@ -132,6 +185,10 @@ impl Which {
             }
             Which::ThreeDatacentersGoOnWithoutOne => "three_datacenters_go_on_without_one",
             Which::AClusterGrowsFromTwoServersToFour => "a_cluster_grows_from_two_servers_to_four",
+            Which::OneDeviceSignsInAndSyncsAFolderOnARealNode => {
+                "one_device_signs_in_and_syncs_a_folder_on_a_real_node"
+            }
+            Which::ASyncedFolderSurvivesKills => "a_synced_folder_survives_kills",
         }
     }
 }
@@ -146,6 +203,10 @@ pub struct Args {
     pub kills: u32,
     /// How often in each round of the fourth test two servers are killed.
     pub second_kills: u32,
+    /// How often in each round of the eighth test something is killed in the middle of a sync.
+    pub sync_kills: u32,
+    /// The program `azdrive`, a build with `test-hooks`: the devices of the last two tests.
+    pub azdrive: Option<PathBuf>,
     /// The number that the plan of the kills is made from.
     pub seed: u64,
     /// The folder of the run. It must not be there yet.
@@ -163,6 +224,8 @@ const FIRST_AT_ONCE: Duration = Duration::from_secs(10);
 /// How long the process of a client may live longer than its patience: the last try of a step begins within it,
 /// a new device reads the log back for up to 30 seconds, and the process seals packs and says goodbye.
 const TO_END: Duration = Duration::from_secs(120);
+/// [`run`] has looked before it started anything.
+const NO_AZDRIVE: &str = "this test needs --azdrive";
 /// About how long the pack of the first and the third test is.
 const PACK: ByteSize = ByteSize::kb(2_500);
 
@@ -173,6 +236,13 @@ const PACK: ByteSize = ByteSize::kb(2_500);
 /// in the suite and no error.
 pub async fn run(args: &Args) -> anyhow::Result<Suite> {
     let fault = anyhow::Error::msg;
+    let without = args.azdrive.is_none();
+    if let Some(test) = args.only.iter().find(|t| without && t.needs_azdrive()) {
+        anyhow::bail!(
+            "{}: its devices are the program azdrive: `cargo build -p azlin-drive-cli --features test-hooks`, and --azdrive PATH",
+            test.name()
+        );
+    }
     let files = Files::new(&args.folder).map_err(fault)?;
     let keys = Keys::make().map_err(fault)?;
     let began = Event::Began {
@@ -186,7 +256,11 @@ pub async fn run(args: &Args) -> anyhow::Result<Suite> {
     let mut suite = Suite::new("native");
     let wanted = |which: Which| args.only.is_empty() || args.only.contains(&which);
     let mut red = false;
-    for (cluster, tests) in PLAN {
+    for (cluster, trusts, tests) in PLAN {
+        if let Some(test) = tests.iter().find(|t| without && t.needs_azdrive()) {
+            say!("not in this run: {}, which needs --azdrive", test.name());
+            continue;
+        }
         let tests = tests.iter().copied().filter(|which| wanted(*which));
         let tests: Vec<Which> = tests.collect();
         if tests.is_empty() {
@@ -198,8 +272,14 @@ pub async fn run(args: &Args) -> anyhow::Result<Suite> {
             }
             continue;
         }
-        let nodes = Nodes::start(cluster, &keys.for_the_nodes().map_err(fault)?).await?;
-        nodes.open_account(&keys.account()).await.map_err(fault)?;
+        let anchors = match trusts {
+            Trusts::TheTest => keys.for_the_nodes().map_err(fault)?,
+            Trusts::Themselves => AnchorsToml::default(),
+        };
+        let nodes = Nodes::start(cluster, &anchors).await?;
+        if trusts == Trusts::TheTest {
+            nodes.open_account(&keys.account()).await.map_err(fault)?;
+        }
         let mut bench = Bench {
             keys: &keys,
             files: &files,
@@ -290,6 +370,17 @@ impl Bench<'_> {
                     Which::AClusterGrowsFromTwoServersToFour => {
                         grow::round(self, test.name(), round).await
                     }
+                    Which::OneDeviceSignsInAndSyncsAFolderOnARealNode => match &args.azdrive {
+                        Some(program) => devices::round(self, program, round).await,
+                        None => Err(NO_AZDRIVE.to_string()),
+                    },
+                    Which::ASyncedFolderSurvivesKills => match &args.azdrive {
+                        Some(program) => {
+                            let kills = args.sync_kills;
+                            device_kills::round(self, program, round, args.seed, kills).await
+                        }
+                        None => Err(NO_AZDRIVE.to_string()),
+                    },
                 };
                 let written = self.files.ended(test.name(), round, started.elapsed());
                 let result = result.and_then(|seen| written.map(|()| seen));
@@ -301,6 +392,21 @@ impl Bench<'_> {
             }
         }
         true
+    }
+
+    /// Starts a killed node again and waits until it serves, behind its locks as before.
+    ///
+    /// # Errors
+    /// It does not come, or stands open.
+    pub async fn comes_back(&mut self, node: &str) -> Result<(), String> {
+        let started = Instant::now();
+        self.nodes.start_again(node)?;
+        self.nodes.wait_open(node).await?;
+        self.files.say(&Event::Back {
+            node,
+            after_ms: Millis::from_duration(started.elapsed()),
+        })?;
+        self.nodes.behind_their_locks().map(|_| ())
     }
 
     /// The nodes with their own addresses.

@@ -3,8 +3,8 @@
 //! - The **root key** signs nothing but its word for a map key: "generation 2 of the cluster eu1 is this key, from this second on, and
 //!   it may sign maps and prices". The operator keeps it away from every machine that is used daily. Its name, a hash, and the name of
 //!   the cluster are what a reader has to know beforehand ([`Issuer`]).
-//! - A **map key** signs maps, the operator's price lists and the record of a restore, as far as the root says so ([`Uses`]). There is
-//!   one generation after the other: when generation 2 begins, generation 1 signs for one more day and then no more.
+//! - A **map key** signs maps, the operator's price lists, the record of a restore and the word that an entry of the metadata group is
+//!   passed over, as far as the root says so ([`Uses`]). There is one generation after the other: when generation 2 begins, generation 1 signs for one more day and then no more.
 //!
 //! The root vouches for every generation itself. So a stolen map key cannot name its own successor: the operator takes the root key
 //! out once, vouches for the next generation, and the stolen one ends.
@@ -56,6 +56,8 @@ pub enum Purpose {
     Prices,
     /// The record of a restore: the storage was set back to a copy, and this says how far everything in it goes.
     Restore,
+    /// The word that every voter passes over one entry of the metadata group, which none of them can apply.
+    Skip,
     /// The root's word about two maps with one number ([`crate::dispute`]).
     Settle,
 }
@@ -68,6 +70,7 @@ impl Purpose {
             Purpose::Vouch => "azlin-root-vouch-v2",
             Purpose::Prices => "azlin-operator-document-v1",
             Purpose::Restore => "azlin-restore-record-v1",
+            Purpose::Skip => "azlin-meta-skip-v1",
             Purpose::Settle => "azlin-map-settle-v1",
         }
     }
@@ -80,6 +83,7 @@ impl Purpose {
             Purpose::Seeds => Some(Use::Seeds),
             Purpose::Prices => Some(Use::Prices),
             Purpose::Restore => Some(Use::Restores),
+            Purpose::Skip => Some(Use::Skips),
             Purpose::Vouch | Purpose::Settle => None,
         }
     }
@@ -92,11 +96,12 @@ pub enum Use {
     Seeds,
     Prices,
     Restores,
+    Skips,
 }
 
 impl Use {
     /// In the order in which they are written.
-    const ALL: [Use; 4] = [Use::Map, Use::Seeds, Use::Prices, Use::Restores];
+    const ALL: [Use; 5] = [Use::Map, Use::Seeds, Use::Prices, Use::Restores, Use::Skips];
 
     const fn word(self) -> &'static str {
         match self {
@@ -104,6 +109,7 @@ impl Use {
             Use::Seeds => "seeds",
             Use::Prices => "prices",
             Use::Restores => "restores",
+            Use::Skips => "skips",
         }
     }
 
@@ -113,21 +119,22 @@ impl Use {
             Use::Seeds => 2,
             Use::Prices => 4,
             Use::Restores => 8,
+            Use::Skips => 16,
         }
     }
 }
 
-/// What a map key may sign. Written `map,seeds,prices,restores`: at least one of the four, in this order, each once.
+/// What a map key may sign. Written `map,seeds,prices,restores,skips`: at least one of the five, in this order, each once.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Uses(u8);
 
 /// A text that does not say what a map key may sign.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("what a map key may sign is written as map,seeds,prices,restores or a part of it")]
+#[error("what a map key may sign is written as map,seeds,prices,restores,skips or a part of it")]
 pub struct NotUses;
 
 impl Uses {
-    /// All four: what the key of a cluster gets that has one key for everything.
+    /// All five: what the key of a cluster gets that has one key for everything.
     pub const ALL: Uses = Uses::of(&Use::ALL);
 
     /// A key with none of them signs nothing that counts.
@@ -183,7 +190,7 @@ impl fmt::Debug for Uses {
 
 /// Whose word counts for a reader: the root key, and the one of the operator's clusters that the reader is about. A server has both in
 /// `node.toml`, a program that shows prices has them from its build or from the operator's card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Issuer {
     pub root: RootId,
     pub cluster: ClusterName,
@@ -572,6 +579,14 @@ impl MapKey {
         self.secret.sign_bytes(Purpose::Restore, bytes)
     }
 
+    /// The signature of the word that an entry of the metadata group is passed over, for [`MapTrust::check_skip`].
+    ///
+    /// # Errors
+    /// The random source fails.
+    pub fn sign_skip(&self, bytes: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        self.secret.sign_bytes(Purpose::Skip, bytes)
+    }
+
     pub(crate) fn sign_map(&self, body: &str) -> Result<String, CryptoError> {
         self.secret.sign(Purpose::Map, body.as_bytes())
     }
@@ -801,13 +816,13 @@ pub struct KeyRefusal {
     pub why: KeyFault,
 }
 
-/// Why a signature under the record of a restore does not count.
+/// Why a signature under the record of a restore, or under the word that an entry is passed over, does not count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RestoreSigRefusal {
     /// The root vouched for no such key, or this reader has not got its row yet.
     #[error("no map key that this reader trusts has the name {key}")]
     UnknownKey { key: MapKeyId },
-    #[error("the root key does not let map key {key_gen} sign a restore")]
+    #[error("the root key does not let map key {key_gen} sign this")]
     NotItsUse { key_gen: u32 },
     #[error("the signature of map key {key_gen} does not hold")]
     BadSignature { key_gen: u32 },
@@ -940,13 +955,40 @@ impl MapTrust {
         signature: &[u8],
         now: i64,
     ) -> Result<(), RestoreSigRefusal> {
+        self.check_by_name(Purpose::Restore, key, bytes, signature, now)
+    }
+
+    /// Whether `signature` is that of the map key `key` under `bytes`, the word that an entry of the metadata group is passed over, and
+    /// this key still signs at `now`. The same rules as for a restore ([`MapTrust::check_restore`]): with it the group goes on without
+    /// a change that it has taken already, so a key that was replaced says nothing here either.
+    ///
+    /// # Errors
+    /// Why it does not count.
+    pub fn check_skip(
+        &self,
+        key: &MapKeyId,
+        bytes: &[u8],
+        signature: &[u8],
+        now: i64,
+    ) -> Result<(), RestoreSigRefusal> {
+        self.check_by_name(Purpose::Skip, key, bytes, signature, now)
+    }
+
+    fn check_by_name(
+        &self,
+        purpose: Purpose,
+        key: &MapKeyId,
+        bytes: &[u8],
+        signature: &[u8],
+        now: i64,
+    ) -> Result<(), RestoreSigRefusal> {
         let named = |pin: &&MapPin| pin.key.map_key_id() == *key;
         // from the newest on: a key that has two numbers signs as long as the later one
         let Some(pin) = self.trusted.iter().rev().find(named) else {
             return Err(RestoreSigRefusal::UnknownKey { key: *key });
         };
         let key_gen = pin.gen;
-        pin.verify_bytes(Purpose::Restore, bytes, signature)
+        pin.verify_bytes(purpose, bytes, signature)
             .map_err(|why| match why {
                 NotSigned::NotItsUse => RestoreSigRefusal::NotItsUse { key_gen },
                 NotSigned::BadSignature => RestoreSigRefusal::BadSignature { key_gen },

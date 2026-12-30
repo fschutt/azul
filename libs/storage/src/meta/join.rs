@@ -26,9 +26,8 @@ use super::{
     bucket::Bucket,
     keys,
     merge::{merge_base, merge_trees, Conflict, Resolution, Side},
-    objects::{Commit, Mode, ObjectId, Objects, Signature},
+    objects::{Commit, ObjectId, Objects, Signature},
     pack::PackWriter,
-    pointer,
     repo::{is_ancestor, remote_head, unpublished, MAIN},
     wal::{
         attempt_id, back_off, check_manifest, live_keys, open_json, seal_json, writable_max, Checkpoint, CheckpointRef,
@@ -36,6 +35,9 @@ use super::{
     },
     MetaError, Sealer,
 };
+#[cfg(feature = "encryption")]
+use super::{objects::Mode, pointer};
+#[cfg(feature = "encryption")]
 use crate::encrypted::IndexEntry;
 
 /// What [`join_states`] found.
@@ -321,7 +323,15 @@ fn decide(objects: &Objects, conflict: &Conflict) -> Resolution {
     }
 }
 
+/// Whether both sides have the same file at a path, or neither has one. (Without the feature `encryption` the drive has no
+/// file keys, and the same file has the same pointer.)
+#[cfg(not(feature = "encryption"))]
+fn is_same_file(_: &Objects, one: Side, other: Side) -> bool {
+    one == other
+}
+
 /// Whether both sides have the same file at a path, or neither has one.
+#[cfg(feature = "encryption")]
 fn is_same_file(objects: &Objects, one: Side, other: Side) -> bool {
     if one == other {
         return true;

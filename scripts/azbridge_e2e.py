@@ -36,9 +36,9 @@ data are never read or written: HOME points into the folder, AZLIN_CONFIG is off
            event PUT under the program's own name read into AzCalendar's calendar/events/<id>.json
            and served back as iCalendar, both deleted
   encrypted  a second bridge on a drive of its own (encrypted as `signup` made it; its drop key
-           from `azdrive cloud mail-drop` over the bridge's state folder): a message
-           sealed to the drop key (AZD1, scripts/azlin_drop.py) is put into the bucket's
-           .azlin/drop/ as the mail Worker would; the bridge files it and IMAP reads it back;
+           from `azdrive cloud mail-key` over the bridge's state folder): a message
+           sealed to that key (libs/drop/examples/seal_drop.rs) is put into the bucket's
+           .azlin/drop/ as the drive's mail server would; the bridge files it and IMAP reads it back;
            WebDAV writes and reads a file through the encryption; the bucket holds no mail/ key,
            no drop, no name and no text in the clear
   doors    the ports answer nothing but 127.0.0.1 (a connection to this computer's network
@@ -52,7 +52,8 @@ The binary: --bin, else $AZUL_BRIDGE_BIN, else target/release/azul-bridge of thi
 default features take `encryption`). The encrypted step needs the azdrive command line: --azdrive-cli,
 else $AZDRIVE_CLI_BIN, else target/release/azdrive of this checkout (`cargo build --release -p
 azlin-drive-cli --features test-hooks`: a shipped azdrive cloud takes the live token server and
-Azlin hosts only).
+Azlin hosts only), and the program that seals a message: --seal-drop, else $AZLIN_SEAL_DROP_BIN, else
+target/release/examples/seal_drop (`cargo build --release -p azlin-drop --example seal_drop`).
 Exit code 0 when every step passed.
 """
 
@@ -80,7 +81,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..'))
 sys.path.insert(0, HERE)
 
-import azlin_drop  # noqa: E402
 import azlin_mock_stack  # noqa: E402
 
 ADDRESS = 'ada@example.org'
@@ -118,6 +118,16 @@ def find_azdrive(explicit):
             return candidate
     raise Failure('no azdrive binary: cargo build --release -p azlin-drive-cli --features '
                   'test-hooks, or --azdrive-cli PATH')
+
+
+def find_sealer(explicit):
+    name = 'seal_drop.exe' if os.name == 'nt' else 'seal_drop'
+    for candidate in (explicit, os.environ.get('AZLIN_SEAL_DROP_BIN'),
+                      os.path.join(REPO, 'target', 'release', 'examples', name)):
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    raise Failure('no seal_drop program: cargo build --release -p azlin-drop --example seal_drop, '
+                  'or --seal-drop PATH')
 
 
 def object_name(data, stamp_secs):
@@ -579,7 +589,7 @@ def step_pim(port, password, drive):
                        host='attacker.example')[0] == 403, 'a foreign Host was answered')
 
 
-def step_encrypted(binary, azdrive, work, stack, s3_root):
+def step_encrypted(binary, azdrive, sealer, work, stack, s3_root):
     """An encrypted drive of a bridge of its own: its drops filed, its mail and files through the
     encryption, nothing in the clear in the bucket."""
     bridge = Bridge(binary, os.path.join(work, 'encrypted'), stack.token_url)
@@ -592,7 +602,6 @@ def step_encrypted(binary, azdrive, work, stack, s3_root):
         expect(any(l.startswith('AZUL_BRIDGE_RECOVERY_CODE ') for l in signed.splitlines()),
                'signup printed no recovery code (the drive is not encrypted)')
         record = json.load(open(os.path.join(bridge.state, 'azlin.json')))
-        drive_id = record['drives'][0]['id']
         drive = Drive(s3_root, record['drives'][0]['bucket'])
 
         def azdrive_json(*args):
@@ -607,12 +616,17 @@ def step_encrypted(binary, azdrive, work, stack, s3_root):
 
         expect(azdrive_json('encryption').get('encrypted') is True,
                'the drive signup made is not encrypted')
-        public = azdrive_json('mail-drop').get('drop_public_key')
-        expect(isinstance(public, str) and len(public) == 64, 'azdrive cloud mail-drop gave no drop key')
+        public = azdrive_json('mail-key').get('drop_file')
+        expect(isinstance(public, str) and public.startswith('{'), 'azdrive cloud mail-key gave no key')
         raw = mail('Sealed', 'Only the drive key opens this.')
-        key = azlin_drop.new_object_key()
-        drive.put(key, azlin_drop.seal(bytes.fromhex(public), drive_id, key,
-                                       int(time.time()) - 60, 'Inbox', raw))
+        sealed = os.path.join(work, 'sealed')
+        os.mkdir(sealed)
+        done = subprocess.run([sealer, public, str(int(time.time()) - 60), sealed], input=raw,
+                              capture_output=True, timeout=60)
+        expect(done.returncode == 0, 'seal_drop failed (%d): %s' % (done.returncode, done.stderr[-800:]))
+        key = done.stdout.decode('ascii').strip()
+        with open(os.path.join(sealed, key.rsplit('/', 1)[1]), 'rb') as f:
+            drive.put(key, f.read())
 
         imap_port, _smtp, dav_port, _pim = bridge.serve()
         imap = imaplib.IMAP4('127.0.0.1', imap_port)
@@ -675,6 +689,7 @@ def main():
     parser.add_argument('--bin', help='the azul-bridge binary')
     parser.add_argument('--keep', action='store_true', help='keep the temporary folder')
     parser.add_argument('--azdrive-cli', help='the azdrive binary (built with --features test-hooks)')
+    parser.add_argument('--seal-drop', help='the program that seals a message (libs/drop/examples/seal_drop.rs)')
     args = parser.parse_args()
     binary = find_binary(args.bin)
     work = tempfile.mkdtemp(prefix='azbridge-e2e-')
@@ -721,7 +736,7 @@ def main():
                                                       os.path.join(work, 'sink'))),
                            ('webdav', lambda: step_webdav(dav_port, password, drive)),
                            ('pim', lambda: step_pim(pim_port, password, drive)),
-                           ('encrypted', lambda: step_encrypted(binary, find_azdrive(args.azdrive_cli),
+                           ('encrypted', lambda: step_encrypted(binary, find_azdrive(args.azdrive_cli), find_sealer(args.seal_drop),
                                                                 work, stack, s3_root)),
                            ('doors', lambda: step_doors([imap_port, smtp_port, dav_port, pim_port])),
                            ('bucket', lambda: ciphertext_only(raw, (
