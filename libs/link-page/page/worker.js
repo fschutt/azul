@@ -19,7 +19,6 @@ const NO_LINK = -1;
 const NO_KEY = -2;
 const NO_MEMORY = -5;
 const NEWER = -8;
-const OTHER_STORAGE = -9;
 /** What the person did, and what the page does by itself. */
 const DO = { open: 1, agree: 2, password: 3, again: 4, work: 5, device: 6, goOn: 7, take: 8 };
 
@@ -402,7 +401,6 @@ async function visitor(visit) {
   const az = await module;
   const { said, numbers } = lend(az, new TextEncoder().encode(visit), (at, length) => ask(az, (out) => az.az_visit(at, length, out)));
   if (said === NO_LINK || said === NO_KEY) throw new Bad("incomplete");
-  if (said === OTHER_STORAGE) throw new Bad("app");
   if (said < 0) throw new Bad("incomplete");
   guest = numbers[0];
 }
