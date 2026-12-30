@@ -20,7 +20,8 @@
 //! ```
 //!
 //! One text for all apps: one signature, one request, and nobody can put the versions of two days together. An app may stand in it
-//! with several versions: while 0.3.1 is on its way to everyone, a computer that does not get it yet still gets 0.3.0.
+//! with several versions: while 0.3.1 is on its way to everyone, a computer that does not get it yet still gets 0.3.0. The version before the newest
+//! one always stays: when 0.3.1 turns out to be broken it is halted, and whoever installs the app then gets 0.3.0 ([`List::recalled`]).
 //!
 //! `safe-from 0.2.4`: every version of the app below 0.2.4 has a security hole that is known. `safe-from none`: none is known. `safe-from not-yet`:
 //! every version has one, and there is no fix. The line is in every release, from the first list on. So an app that was away for some versions still
@@ -86,7 +87,8 @@ pub struct ReleaseFile {
 pub enum Rollout {
     /// Everyone at once.
     Everyone,
-    /// From `1` on for `0` percent of the computers. A rollout that ends below 100 percent stays there: that is how one is halted.
+    /// From a time on for so many percent of the computers. A rollout that ends below 100 percent is halted: nobody is offered the version, also
+    /// not the ones who would have been in time.
     Steps(Vec<(u8, u64)>),
 }
 
@@ -103,11 +105,12 @@ impl Rollout {
         ])
     }
 
-    /// How many percent of the computers may have it at `now`.
+    /// How many percent of the computers may have it at `now`; none when it is halted.
     #[must_use]
     pub fn percent(&self, now: u64) -> u8 {
         match self {
             Rollout::Everyone => 100,
+            Rollout::Steps(_) if self.is_halted() => 0,
             Rollout::Steps(steps) => steps
                 .iter()
                 .take_while(|(_, at)| *at <= now)
@@ -148,7 +151,7 @@ impl Rollout {
         Some(Rollout::Steps(steps))
     }
 
-    /// Whether it ends before everyone has the release.
+    /// Whether it ends before everyone has the release: the version was taken back.
     #[must_use]
     pub fn is_halted(&self) -> bool {
         match self {
@@ -165,7 +168,7 @@ pub enum Audience {
     Cohort(u8),
     /// Somebody else installs the app here (a package manager): it hears of a release when everyone may have it.
     Told,
-    /// Everything at once: a tester, a first install.
+    /// Every version that is not halted, at once: a tester, a first install.
     All,
 }
 
@@ -174,9 +177,20 @@ impl Audience {
         match self {
             Audience::Cohort(cohort) => cohort < rollout.percent(now),
             Audience::Told => rollout.percent(now) >= 100,
-            Audience::All => true,
+            Audience::All => !rollout.is_halted(),
         }
     }
+}
+
+/// What a list says about the version that is installed ([`List::recalled`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recall<'a> {
+    /// It was not taken back.
+    No,
+    /// It was, and this older version has no known hole: the person is told and can go back to it.
+    GoBack(&'a AppRelease),
+    /// It was, and there is no older version that could be recommended: the person is told, and waits for a newer one.
+    Wait,
 }
 
 /// One version of one app.
@@ -491,7 +505,34 @@ impl List {
             .map_or(&SafeFrom::NoHoleKnown, |release| &release.safe_from)
     }
 
-    /// The newest version of `app` above `installed` that `audience` may have at `now` and that has a file for `platform`.
+    /// Whether the list has `version` of `app` and says that it is halted.
+    #[must_use]
+    pub fn is_halted(&self, app: &str, version: &str) -> bool {
+        self.of(app)
+            .any(|r| r.version == version && r.rollout.is_halted())
+    }
+
+    /// What to tell somebody who has `installed` of `app`, when [`List::offer`] has nothing newer: whether that version was taken back, and which older one
+    /// for `platform` to go back to. A version with a known hole is not recommended.
+    #[must_use]
+    pub fn recalled(&self, app: &str, installed: &str, platform: &str) -> Recall<'_> {
+        if !self.is_halted(app, installed) {
+            return Recall::No;
+        }
+        let holes = self.safe_from(app);
+        self.of(app)
+            .filter(|r| {
+                r.file_for(platform).is_some()
+                    && version::newer(installed, &r.version)
+                    && !r.rollout.is_halted()
+                    && !holes.has_hole(&r.version)
+            })
+            .max_by(|a, b| version::compare(&a.version, &b.version))
+            .map_or(Recall::Wait, Recall::GoBack)
+    }
+
+    /// The newest version of `app` above `installed` that `audience` may have at `now` and that has a file for `platform`. A halted version is offered to
+    /// nobody.
     ///
     /// # Errors
     ///

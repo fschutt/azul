@@ -214,8 +214,8 @@ fn the_rollout_opens_step_by_step_and_a_halted_one_stays() {
     let halted = Rollout::Steps(vec![(10, NOW)]);
     assert_eq!(
         halted.percent(NOW + 1000 * DAY),
-        10,
-        "a rollout that ends at 10 percent reaches nobody else"
+        0,
+        "a rollout that ends at 10 percent is halted, also for those 10"
     );
     assert_eq!(Rollout::Everyone.percent(0), 100);
     assert!(halted.is_halted());
@@ -298,6 +298,56 @@ fn the_list_says_which_installed_versions_have_a_hole() {
             .offer("azwriter", "0.3.0", "linux-x86_64", who, NOW)
             .unwrap();
         assert_eq!(offer.map(|r| r.version.as_str()), Some("0.3.1"), "{who:?}");
+    }
+}
+
+/// 0.3.1 is taken back. Nobody gets it any more, also not by a first install or as a tester, and whoever has it is told.
+#[test]
+fn a_halted_version_is_offered_to_nobody_and_its_owners_can_go_back() {
+    let halted = |version: &str, safe: &str| {
+        let mut r = release("azwriter", version);
+        r.rollout = Rollout::Steps(vec![(1, NOW + 9_999 * DAY)]);
+        r.safe_from = SafeFrom::parse(safe).unwrap();
+        r
+    };
+    let made = list(vec![
+        halted("0.3.1", "0.2.5"),
+        release("azwriter", "0.3.0"),
+        release("azwriter", "0.2.4"),
+        release("azsheets", "0.3.0"),
+    ]);
+    let linux = "linux-x86_64";
+    for who in [Audience::Cohort(0), Audience::Told, Audience::All] {
+        let offer = |installed: &str| {
+            let found = made.offer("azwriter", installed, linux, who, NOW);
+            found.unwrap().map(|r| r.version.as_str())
+        };
+        assert_eq!(offer("0"), Some("0.3.0"), "{who:?}");
+        assert_eq!(offer("0.3.0"), None, "{who:?}");
+        assert_eq!(offer("0.3.1"), None, "{who:?}");
+    }
+    let old = made.of("azwriter").find(|r| r.version == "0.3.0").unwrap();
+    assert_eq!(
+        made.recalled("azwriter", "0.3.1", linux),
+        Recall::GoBack(old)
+    );
+    assert_eq!(made.recalled("azwriter", "0.3.0", linux), Recall::No);
+    assert_eq!(made.recalled("azsheets", "0.3.0", linux), Recall::No);
+    assert_eq!(made.recalled("azpaint", "0.3.1", linux), Recall::No);
+    assert_eq!(
+        made.recalled("azwriter", "0.3.1", "windows-x86_64"),
+        Recall::Wait,
+        "no older file for this system"
+    );
+
+    // The older one has a known hole: the person is told, and nobody recommends the hole.
+    for safe in ["0.3.1", "not-yet"] {
+        let made = list(vec![halted("0.3.1", safe), release("azwriter", "0.3.0")]);
+        assert_eq!(
+            made.recalled("azwriter", "0.3.1", linux),
+            Recall::Wait,
+            "{safe}"
+        );
     }
 }
 

@@ -18,6 +18,7 @@ import tarfile
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -101,6 +102,16 @@ class Parts(Folder):
         with self.assertRaisesRegex(sign_apps.Refused, "still missing: azworkspace$"):
             safe("azwriter", forgets=True)
 
+    def test_an_app_without_a_fix_is_found_by_its_newest_version(self):
+        def entry(app, version, safe):
+            return f"app {app} {version}\nrollout everyone\nsafe-from {safe}\nnote en safe-from not-yet\n"
+        found = lambda *entries: sign_apps.without_fix("azlin-app-list 1\n" + "".join(entries), self.assets)
+        self.assertEqual(found(entry("azworkspace", "0.3.1", "none"), entry("azwriter", "0.3.1", "not-yet")), ["azwriter"])
+        # the fix is there, and the version before it stays in the list as it was
+        self.assertEqual(found(entry("azwriter", "0.3.2", "0.3.2"), entry("azwriter", "0.3.1", "not-yet")), [])
+        # an app of another release was asked about when it was signed
+        self.assertEqual(found(entry("azmail", "0.3.1", "not-yet")), [])
+
     def test_the_compiled_root_keys_are_read(self):
         path = self.root / "anchors.rs"
         path.write_text('pub const UPDATE_ROOT_KEYS: &[&str] = &[\n    "1:3:aa",\n    "2:3:bb",\n];\n')
@@ -182,6 +193,10 @@ class Signing(Folder):
         text = json.loads((self.root / name).read_text())["list"]["text"]
         return [line.removeprefix("safe-from ") for line in text.splitlines() if line.startswith("safe-from ")]
 
+    def rollouts(self, name):
+        text = json.loads((self.root / name).read_text())["list"]["text"]
+        return [line.removeprefix("rollout ") for line in text.splitlines() if line.startswith("rollout ")]
+
     def listed(self, name):
         text = json.loads((self.root / name).read_text())["list"]["text"]
         return [line.removeprefix("app ") for line in text.splitlines() if line.startswith("app ")]
@@ -204,13 +219,14 @@ class Signing(Folder):
         self.programs(b" 0.4.1", ["AzWriter"])
         code, said = self.sign("0.4.1", "third.json", "--rollout", "everyone")
         self.assertEqual(code, 0, said)
-        self.assertEqual(self.listed("third.json"), ["azworkspace 0.4.0", "azworkspace 0.3.0", "azwriter 0.4.1"])
+        self.assertEqual(self.listed("third.json"), ["azworkspace 0.4.0", "azworkspace 0.3.0", "azwriter 0.4.1", "azwriter 0.3.0"])
         self.assertIn("1 files unpacked", said)
         time.sleep(1.1)
-        # a bad one is halted
+        # a bad one is halted: the version before it is on offer again
         code, said = self.sign("0.4.1", "halted.json", "--rollout", "halted")
         self.assertEqual(code, 0, said)
-        self.assertIn("0 % now", said)
+        self.assertIn("nobody is offered it, new people get 0.3.0", said)
+        self.assertEqual(self.listed("halted.json"), ["azworkspace 0.4.0", "azworkspace 0.3.0", "azwriter 0.4.1", "azwriter 0.3.0"])
 
     def test_nothing_of_a_list_of_the_stolen_key_is_signed_again(self):
         import release_root
@@ -241,16 +257,34 @@ class Signing(Folder):
         code, said = self.sign("0.3.1", "fix.json", "--closes-hole", "azwriter")
         self.assertEqual(code, 0, said)
         self.assertIn("closes a hole", said)
-        self.assertEqual(self.listed("fix.json"), ["azworkspace 0.3.1", "azworkspace 0.3.0", "azwriter 0.3.1"], "AzWriter is for everyone at once")
-        self.assertEqual(self.safe("fix.json"), ["none", "none", "0.3.1"])
+        self.assertEqual(self.listed("fix.json"), ["azworkspace 0.3.1", "azworkspace 0.3.0", "azwriter 0.3.1", "azwriter 0.3.0"])
+        self.assertEqual(self.safe("fix.json"), ["none", "none", "0.3.1", "none"])
+        self.assertEqual(self.rollouts("fix.json")[2], "everyone", "AzWriter is for everyone at once")
+        self.assertNotEqual(self.rollouts("fix.json")[0], "everyone")
         time.sleep(1.1)
         code, said = self.sign("0.3.2", "next.json", "--rollout", "everyone")
         self.assertEqual(code, 0, said)
-        self.assertEqual(self.safe("next.json"), ["none", "0.3.1"])
+        self.assertEqual(self.safe("next.json"), ["none", "none", "0.3.1", "0.3.1"])
         time.sleep(1.1)
         code, said = self.sign("0.3.3", "back.json", "--safe-from", "azwriter=none")
         self.assertEqual((code, (self.root / "back.json").exists()), (1, False), said)
         self.assertIn("a known hole is never forgotten", said)
+
+    def test_a_halted_fix_opens_the_hole_again_and_asks_for_a_yes(self):
+        self.assertEqual(self.sign("0.3.0", "first.json", "--rollout", "everyone")[0], 0)
+        time.sleep(1.1)
+        self.assertEqual(self.sign("0.3.1", "fix.json", "--closes-hole", "azwriter", "--rollout", "everyone")[0], 0)
+        time.sleep(1.1)
+        asked = []
+        for answer, code_then in ((False, 1), (True, 0)):
+            with unittest.mock.patch("builtins.input", side_effect=lambda question, answer=answer: asked.append(question) or ("yes" if answer else "no")):
+                code, said = self.sign("0.3.1", "halted.json", "--rollout", "halted")
+            self.assertEqual((code, (self.root / "halted.json").exists()), (code_then, answer), said)
+            self.assertIn("safe-from goes from 0.3.1 to not-yet: the version on offer, 0.3.0, has the hole again", said)
+        self.assertEqual(len(asked), 2, "--yes does not answer it")
+        self.assertTrue(asked[0].startswith("azwriter: "), asked)
+        self.assertEqual(self.safe("halted.json"), ["none", "none", "not-yet", "none"])
+        self.assertEqual(self.listed("halted.json"), ["azworkspace 0.3.1", "azworkspace 0.3.0", "azwriter 0.3.1", "azwriter 0.3.0"])
 
     def test_an_app_without_the_root_key_is_not_signed(self):
         self.add("AzWriter", b"writer")

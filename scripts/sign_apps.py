@@ -11,7 +11,7 @@ key. The clients read it at https://azlin.io/dl/updates/<channel>.json (libs/app
 
 1. Every package is looked into: a test build, or an AzWorkspace without the public release key, is not signed.
 2. The list is written and shown: every app with its version, its systems and what was signed before. You type the version to go on. An app that is
-   not in this folder stays as it is in the list before, and so does the version that everyone has while the new one is not at 100 percent.
+   not in this folder stays as it is in the list before. The version before the new one stays too: it is what people get when the new one is halted.
 3. COMMAND FILE SIGNATURE_FILE signs it, one call for all apps. It has the key; this program never sees it.
 4. The result is checked as a client checks it, from the root key that is compiled into the apps (UPDATE_ROOT_KEYS), and every file of this release is
    unpacked.
@@ -24,6 +24,10 @@ old list does not count any more: --before none, with every app in the folder.
 the apps tell everybody with an older version. Every app has its own copy of the toolkit in it, so a hole there is one of `all`. The lists after this one
 remember it by themselves. --safe-from azmail=not-yet: it has a known hole and there is no fix; only a newer version can end that. After --before none a
 list cannot remember: then --safe-from names for every app the lowest version without a known hole, none or not-yet.
+
+--rollout halted, with the version that is out: it was broken. Nobody is offered it any more, new people get the version before it, and the apps tell
+whoever has it. When it closed a hole that is open again now, its safe-from becomes not-yet by itself. A list that says not-yet of an app in this release
+asks for a second yes, which --yes does not give.
 
 --statements is the folder with the public files of the ceremony (scripts/release_custody/ROOT_KEY.md): the statement about the release key with the
 highest number is taken, and every step from root to root. --notes is {"en": ["..."], "de": ["..."]}, or the same for single apps:
@@ -185,7 +189,27 @@ def ask(version):
         return False
 
 
-def sign(args, say=print, agree=ask):
+def without_fix(text, assets):
+    """The apps of this release whose newest version says `safe-from not-yet` in the list `text`. The newest one of an app stands first."""
+    app, newest = "", {}
+    for line in text.splitlines():
+        word, _, value = line.partition(" ")
+        if word == "app":
+            app = value.split(" ")[0]
+        elif word == "safe-from":
+            newest.setdefault(app, value)
+    return sorted(app for app in {a["app"].lower() for a in assets} if newest.get(app) == "not-yet")
+
+
+def ask_open_hole(apps):
+    """The second question: everybody who has one of `apps` is about to be told that it has a hole and that there is no fix."""
+    try:
+        return input(f"{', '.join(apps)}: every version has a known hole, also the one on offer, and the apps say so. Type yes to sign this: ").strip() == "yes"
+    except EOFError:
+        return False
+
+
+def sign(args, say=print, agree=ask, agree_hole=ask_open_hole):
     folder, out = pathlib.Path(args.dir), pathlib.Path(args.out)
     if out.exists():
         raise Refused(f"{out} is there already: a signed list is never written over")
@@ -209,6 +233,9 @@ def sign(args, say=print, agree=ask):
         say(run(tool, "list-text", folder, plan, text, *([] if str(before) == "none" else [before, pins, key[0]])))
         if not args.yes and not agree(args.version):
             raise Refused("nothing was signed")
+        open_holes = without_fix(text.read_text(encoding="utf-8"), desktop)
+        if open_holes and not agree_hole(open_holes):
+            raise Refused(f"nothing was signed: a hole without a fix in {', '.join(open_holes)} needs a yes of its own")
         run(shlex.split(args.signer), text, signature)
         run(tool, "bundle", made, *key, text, signature, *steps)
         say(run(tool, "check", made, pins, args.channel, folder, args.tag or args.version))
@@ -228,7 +255,7 @@ def main(argv):
     ap.add_argument("--channel", default="stable", choices=("stable", "beta"))
     ap.add_argument("--tag")
     ap.add_argument("--rollout", default="four-days", choices=("four-days", "everyone", "halted"),
-                    help="halted: nobody else gets this version, whoever has it keeps it")
+                    help="halted: this version is taken back, new people get the one before it, and whoever has it is told")
     ap.add_argument("--closes-hole", help="the apps whose security hole this release closes, with commas, or all")
     ap.add_argument("--safe-from", help="APP=VERSION: the lowest version without a known hole, APP=none, or APP=not-yet (a known hole without a fix), "
                     "with commas; all=... is for every app")
@@ -237,7 +264,7 @@ def main(argv):
     ap.add_argument("--statements", default=str(STATEMENTS))
     ap.add_argument("--pins", help="the root keys to check against, instead of the compiled ones")
     ap.add_argument("--tool", help="a built azlin-release, instead of cargo run")
-    ap.add_argument("--yes", action="store_true", help="do not ask")
+    ap.add_argument("--yes", action="store_true", help="do not ask for the version; a hole without a fix is still asked about")
     try:
         sign(ap.parse_args(argv))
     except (Refused, release_keys.NoKey, OSError, ValueError, KeyError, tarfile.TarError) as e:

@@ -109,8 +109,10 @@ fn file_of(folder: &Path, asset: &Asset, platform: &str) -> Result<ReleaseFile, 
     })
 }
 
-/// The list of the release folder `folder`: every app with a file for a computer. `before` is the list that is online now; the versions of it
-/// that not everyone has yet stay in, so nobody is held back by a newer one.
+/// The list of the release folder `folder`: every app with a file for a computer. `before` is the list that is online now; the version of it that
+/// everyone may have stays in, so nobody is held back by a newer one, and there is one to go back to when the newer one is halted.
+///
+/// A halted release takes its fix along: when nothing else on offer closes the hole, `safe-from` becomes `not-yet` by itself.
 ///
 /// # Errors
 ///
@@ -183,6 +185,7 @@ pub fn list_of(
     if let Some(before) = before {
         keep_from(before, plan, &mut releases)?;
     }
+    reopen_holes(&mut releases);
     releases.sort_by(|a, b| {
         a.app
             .cmp(&b.app)
@@ -266,8 +269,26 @@ fn closes_hole(release: &AppRelease) -> bool {
     }
 }
 
-/// What stays of the list before: the newest version of an app that is not in this release, and for the others the newest one that everyone may
-/// have while the new one is not at a hundred percent.
+/// Says `not-yet` beside each halted release whose hole is closed by nothing that is on offer. 0.3.1 closed the hole of 0.3.0 and is halted: whoever
+/// installs the app now gets 0.3.0 with the hole, and `safe-from 0.3.1` would send people to a version that nobody can get.
+fn reopen_holes(releases: &mut [AppRelease]) {
+    let on_offer: Vec<(String, String)> = releases
+        .iter()
+        .filter(|r| !r.rollout.is_halted())
+        .map(|r| (r.app.clone(), r.version.clone()))
+        .collect();
+    for release in releases.iter_mut().filter(|r| r.rollout.is_halted()) {
+        let is_closed = on_offer
+            .iter()
+            .any(|(app, version)| *app == release.app && !release.safe_from.has_hole(version));
+        if release.safe_from != SafeFrom::NoHoleKnown && !is_closed {
+            release.safe_from = SafeFrom::NotYet;
+        }
+    }
+}
+
+/// What stays of the list before: every version of an app that is not in this release. For the others the newest version that everyone may have, or, when
+/// there is none, the newest that is not halted; and each halted one above it, so whoever has that one still hears that it was taken back.
 fn keep_from(before: &List, plan: &Plan, releases: &mut Vec<AppRelease>) -> Result<(), Refusal> {
     let mut kept: Vec<AppRelease> = Vec::new();
     let mut names: Vec<&str> = before.releases.iter().map(|r| r.app.as_str()).collect();
@@ -286,16 +307,22 @@ fn keep_from(before: &List, plan: &Plan, releases: &mut Vec<AppRelease>) -> Resu
             {
                 return refuse(Why::Older, format!("{app} is {} in the list before and {} in this release: clients refuse to go back", newest.version, new.version));
             }
-            Some(new) if new.rollout.percent(plan.issued) < 100 => {
-                let open = before
-                    .of(app)
-                    .filter(|r| r.version != new.version && r.rollout.percent(plan.issued) >= 100);
-                kept.extend(
-                    open.max_by(|a, b| version::compare(&a.version, &b.version))
-                        .cloned(),
-                );
+            Some(new) => {
+                let others = || before.of(app).filter(|r| r.version != new.version);
+                let newest_of = |least: u8| {
+                    others()
+                        .filter(|r| {
+                            !r.rollout.is_halted() && r.rollout.percent(plan.issued) >= least
+                        })
+                        .max_by(|a, b| version::compare(&a.version, &b.version))
+                };
+                let stays = newest_of(100).or_else(|| newest_of(0));
+                let is_told = |r: &&AppRelease| {
+                    r.rollout.is_halted()
+                        && stays.is_none_or(|stays| version::newer(&r.version, &stays.version))
+                };
+                kept.extend(others().filter(is_told).chain(stays).cloned());
             }
-            Some(_) => {}
         }
     }
     releases.extend(kept);
@@ -324,6 +351,7 @@ pub fn preview(list: &List, before: Option<&List>) -> String {
             .collect();
         let rollout = match &r.rollout {
             Rollout::Everyone => String::from("everyone"),
+            steps if steps.is_halted() => String::from("halted"),
             steps => format!("{} % now", steps.percent(list.issued)),
         };
         out.push_str(&format!(
@@ -332,7 +360,10 @@ pub fn preview(list: &List, before: Option<&List>) -> String {
             r.version,
             files.join(", ")
         ));
+        // What the newest version says counts for the app; beside an older one it is history.
+        let is_newest = list.newest(&r.app).is_some_and(|n| n.version == r.version);
         let hole = match &r.safe_from {
+            _ if !is_newest => None,
             SafeFrom::NoHoleKnown => None,
             SafeFrom::Version(_) if closes_hole(r) => Some(format!(
                 "closes a hole: every version below {} is told that it has one",
@@ -345,6 +376,11 @@ pub fn preview(list: &List, before: Option<&List>) -> String {
         };
         if let Some(hole) = hole {
             out.push_str(&format!("  {:<20} {hole}\n", ""));
+        }
+        if r.rollout.is_halted() && !kept {
+            for line in halted_lines(list, r, before) {
+                out.push_str(&format!("  {:<20} {line}\n", ""));
+            }
         }
         if kept {
             let hashes: Vec<String> = r
@@ -372,6 +408,32 @@ pub fn preview(list: &List, before: Option<&List>) -> String {
         out.push_str(&format!("  {app:<20} is no longer in the list\n"));
     }
     out
+}
+
+/// What it means that `r` is halted: what people get instead, and that the hole it closed is open again.
+fn halted_lines(list: &List, r: &AppRelease, before: Option<&List>) -> Vec<String> {
+    let instead = list
+        .of(&r.app)
+        .filter(|other| !other.rollout.is_halted())
+        .max_by(|a, b| version::compare(&a.version, &b.version));
+    let mut lines = vec![match instead {
+        Some(other) => format!("nobody is offered it, new people get {}", other.version),
+        None => {
+            "nobody is offered it, and there is no version before it: nobody can install the app"
+                .to_string()
+        }
+    }];
+    let was = before.map(|b| b.safe_from(&r.app));
+    if let (SafeFrom::NotYet, Some(SafeFrom::Version(was))) = (&r.safe_from, was) {
+        lines.push(match instead {
+            Some(other) => format!(
+                "safe-from goes from {was} to not-yet: the version on offer, {}, has the hole again",
+                other.version
+            ),
+            None => format!("safe-from goes from {was} to not-yet: no version on offer closes the hole"),
+        });
+    }
+    lines
 }
 
 /// `2026-12-22` of a time in seconds since 1970 (Howard Hinnant's civil_from_days).

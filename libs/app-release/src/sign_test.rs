@@ -3,6 +3,7 @@
 use azul_storage::testing::TempDir;
 
 use super::*;
+use crate::list::Audience;
 use crate::testkit::{package, DAY, NOW};
 
 fn plan(version: &str) -> Plan {
@@ -221,9 +222,12 @@ fn the_list_before_goes_on_where_it_has_to() {
         shown.contains("(was 0.3.0)") && shown.contains("0 % now"),
         "{shown}"
     );
-    // for everyone at once: nobody needs the one before
+    // for everyone at once: 0.3.0 stays as well, for the day when 0.3.1 has to be taken back
     let after = list_of(dir.path(), &assets, &plan("0.3.1"), Some(&before)).unwrap();
-    assert_eq!(versions(&after), ["azsheets 0.3.0", "azwriter 0.3.1"]);
+    assert_eq!(
+        versions(&after),
+        ["azsheets 0.3.0", "azwriter 0.3.1", "azwriter 0.3.0"]
+    );
     // a version that clients would refuse, another channel, a clock that is behind
     assert_eq!(
         list_of(dir.path(), &assets, &plan("0.2.9"), Some(&before))
@@ -257,13 +261,76 @@ fn the_list_before_goes_on_where_it_has_to() {
         &assets,
         &Plan {
             issued: NOW + 1,
-            rollout: Rollout::Steps(vec![(10, NOW)]),
+            rollout: Rollout::four_days(NOW),
             ..plan("0.3.1")
         },
         Some(&after),
     )
     .unwrap();
-    assert_eq!(versions(&again), ["azsheets 0.3.0", "azwriter 0.3.1"]);
+    assert_eq!(versions(&again), versions(&after));
+    // Only the version right before stays.
+    let third = Plan {
+        issued: NOW + DAY,
+        ..plan("0.3.2")
+    };
+    let third = list_of(dir.path(), &assets, &third, Some(&after)).unwrap();
+    assert_eq!(
+        versions(&third),
+        ["azsheets 0.3.0", "azwriter 0.3.2", "azwriter 0.3.1"]
+    );
+}
+
+/// 0.3.0, then 0.3.1, which is broken and halted, then 0.3.2.
+#[test]
+fn a_halted_version_leaves_the_one_before_it_on_offer() {
+    let dir = TempDir::new("sign-halted");
+    let assets = writer(dir.path());
+    let made = |version: &str, day: u64, rollout: Rollout, before: Option<&List>| {
+        let plan = Plan {
+            issued: NOW + day * DAY,
+            rollout,
+            ..plan(version)
+        };
+        list_of(dir.path(), &assets, &plan, before).unwrap()
+    };
+    let halted = || Rollout::Steps(vec![(1, NOW + 9_999 * DAY)]);
+    let first_install = |list: &List, day: u64| {
+        let found = list.offer(
+            "azwriter",
+            "0",
+            "linux-x86_64",
+            Audience::All,
+            NOW + day * DAY,
+        );
+        found.unwrap().map(|r| r.version.clone())
+    };
+    let first = made("0.3.0", 0, Rollout::Everyone, None);
+    let second = made("0.3.1", 1, Rollout::Everyone, Some(&first));
+    assert_eq!(first_install(&second, 1).as_deref(), Some("0.3.1"));
+
+    let stopped = made("0.3.1", 2, halted(), Some(&second));
+    assert_eq!(first_install(&stopped, 2).as_deref(), Some("0.3.0"));
+    let shown = preview(&stopped, Some(&second));
+    assert!(
+        shown.contains("halted") && shown.contains("new people get 0.3.0"),
+        "{shown}"
+    );
+    assert!(!shown.contains("not-yet"), "0.3.1 closed no hole: {shown}");
+
+    // 0.3.2 goes out step by step. Until everyone may have it, somebody with 0.3.1 still hears that it was taken back.
+    let slow = Rollout::four_days(NOW + 3 * DAY);
+    let third = made("0.3.2", 3, slow, Some(&stopped));
+    let versions: Vec<&str> = third.releases.iter().map(|r| r.version.as_str()).collect();
+    assert_eq!(versions, ["0.3.2", "0.3.1", "0.3.0"]);
+    assert!(third.is_halted("azwriter", "0.3.1"));
+    let fourth = made("0.3.3", 9, Rollout::Everyone, Some(&third));
+    let versions: Vec<&str> = fourth.releases.iter().map(|r| r.version.as_str()).collect();
+    assert_eq!(versions, ["0.3.3", "0.3.2"]);
+
+    // The very first version is halted: there is nothing to fall back to, and the preview says so.
+    let alone = made("0.3.0", 1, halted(), Some(&first));
+    assert_eq!(first_install(&alone, 1), None);
+    assert!(preview(&alone, Some(&first)).contains("nobody can install the app"));
 }
 
 /// Two apps in one release: the hole of one of them is closed at once, the other one goes out step by step.
@@ -313,20 +380,46 @@ fn a_closed_hole_goes_to_everyone_at_once_and_stays_in_the_lists_after() {
     assert_eq!(next.newest("azwriter").unwrap().rollout, slow(2));
     assert!(next.of("azwriter").any(|r| r.version == "0.3.1"));
 
-    // The fix is broken: it is halted, and the hole stays known.
+    // The fix is broken and halted. 0.3.0 is on offer again, with the hole, so nobody has a fix. AzSheets had no hole and has none now.
     let halted = Rollout::Steps(vec![(1, NOW + 9_999 * DAY)]);
     let stopped = made("0.3.1", 2, halted.clone(), &[], Some(&fix)).unwrap();
     assert_eq!(stopped.newest("azwriter").unwrap().rollout, halted);
+    assert_eq!(
+        (stopped.safe_from("azwriter"), stopped.safe_from("azsheets")),
+        (&SafeFrom::NotYet, &SafeFrom::NoHoleKnown)
+    );
+    let shown = preview(&stopped, Some(&fix));
+    assert!(
+        shown.contains(
+            "safe-from goes from 0.3.1 to not-yet: the version on offer, 0.3.0, has the hole again"
+        ),
+        "{shown}"
+    );
+    // Only a newer version ends that.
+    let named = [("azwriter", "0.3.1")];
+    let back = made("0.3.1", 3, Rollout::Everyone, &named, Some(&stopped));
+    assert_eq!(back.unwrap_err().why, Why::Older);
+    let named = [("azwriter", "0.3.2")];
+    let fixed = made("0.3.2", 3, slow(3), &named, Some(&stopped)).unwrap();
+    assert_eq!(
+        fixed.safe_from("azwriter"),
+        &SafeFrom::Version("0.3.2".into())
+    );
+
+    // 0.3.2 closes no hole and is halted: 0.3.1 is on offer again and is the fix, so the hole stays closed.
+    let stopped = made("0.3.2", 7, halted.clone(), &[], Some(&next)).unwrap();
     assert_eq!(stopped.safe_from("azwriter"), &safe);
+    assert!(!preview(&stopped, Some(&next)).contains("not-yet"));
 
     // One value for all apps of the release.
     let all = made("0.3.3", 3, slow(3), &[("*", "0.3.3")], Some(&next)).unwrap();
-    assert!(
-        all.releases
-            .iter()
-            .all(|r| r.version == "0.3.3" && r.rollout == Rollout::Everyone),
-        "{all:?}"
-    );
+    for app in ["azwriter", "azsheets"] {
+        let newest = all.newest(app).unwrap();
+        assert_eq!(
+            (newest.version.as_str(), &newest.rollout),
+            ("0.3.3", &Rollout::Everyone)
+        );
+    }
 
     // 0.3.3 has a hole that nobody can close yet. The list after it remembers that, until a newer version is the fix.
     let open = made(
