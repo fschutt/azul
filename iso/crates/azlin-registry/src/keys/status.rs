@@ -7,7 +7,7 @@
 use azlin_regbase::{KeyEpoch, LeaderTime, MetaGroupId, VoterId};
 
 use super::custody::{held_by_a_stranger, KeyRows};
-use super::pins::{KeyPins, PinFault, Pinned};
+use super::pins::{AnchorsFault, PinFault, Pinned};
 use super::rotation::{broken_chains, operator_needs, stops_signing, OperatorNeed};
 use crate::error::StoreError;
 use crate::rows::{KeyFailure, KeyKind};
@@ -27,8 +27,8 @@ pub enum KeyTrouble {
     /// The registry knows fewer numbers of this kind of key than this server remembers. Its database was set
     /// back, or a leader whose own numbers were too low gave out one that was used before.
     RowsBehind(KeyKind),
-    /// The registry has the anchors of an older map than the newest one this server has.
-    AnchorsBehind,
+    /// The registry has not the anchors of the newest map this server has.
+    Anchors(AnchorsFault),
     /// The active key should have been replaced by now, and its certificate is about to end or has ended.
     Overdue,
     /// The certificate of the active key does not count any more.
@@ -83,24 +83,23 @@ pub fn key_status(
     let voters = view.voters()?;
     let anchors = view.anchors()?;
     let mut faults = Vec::new();
-    let known = match pins.of_group(group) {
-        Ok(pins) => pins,
-        Err(fault) => {
-            faults.push(KeyTrouble::Pins(fault));
-            // The numbers of the registry alone, so that the rest of the line can still be filled in.
-            KeyPins::of(
-                group,
-                anchors.map_epoch,
-                rows.pin_of(KeyKind::Identity),
-                rows.pin_of(KeyKind::Credential),
-            )
+    let known = pins.of_group(group);
+    match &known {
+        Ok(pins) => {
+            if let Err(fault) = pins.check_anchors(&anchors) {
+                faults.push(KeyTrouble::Anchors(fault));
+            }
         }
-    };
-    if known.anchors_behind(&anchors) {
-        faults.push(KeyTrouble::AnchorsBehind);
+        Err(fault) => faults.push(KeyTrouble::Pins(*fault)),
     }
+    // Without pins these are the numbers of the registry alone, so that the rest of the line can still be
+    // filled in.
+    let pin = |kind| match &known {
+        Ok(pins) => pins.pin(kind),
+        Err(_) => rows.pin_of(kind),
+    };
     for kind in KeyKind::VARIANTS.iter().copied() {
-        if known.pin(kind).given_out() > rows.latest(kind) {
+        if pin(kind).given_out() > rows.latest(kind) {
             faults.push(KeyTrouble::RowsBehind(kind));
         }
     }
@@ -108,7 +107,7 @@ pub fn key_status(
     match active {
         None => faults.push(KeyTrouble::NoActiveKey),
         Some(row) => {
-            if !known.pin(KeyKind::Credential).may_sign(row.epoch) {
+            if !pin(KeyKind::Credential).may_sign(row.epoch) {
                 faults.push(KeyTrouble::ActiveOlderThanSeen);
             }
             if now >= stops_signing(row) {
@@ -141,6 +140,6 @@ pub fn key_status(
         next_rotation: active.map(stops_signing),
         failing: waiting.and_then(|row| row.failure),
         faults,
-        needs: operator_needs(&rows, &voters, &anchors, &known, now),
+        needs: operator_needs(&rows, &voters, &anchors, pin(KeyKind::Identity), now),
     })
 }

@@ -956,15 +956,15 @@ fn k8_9_a_node_700_s_behind_that_reports_is_up_and_its_clock_is_off() {
     assert_eq!(keys(&g), strings(&["node-down:n2"]));
 }
 
-/// A server whose clock runs an hour ahead reports and then stops. Its stamp looks fresh for that hour, and nobody else has
-/// heard it: it counts as down. A stamp two minutes ahead is within the limit of ten minutes.
+/// The clock of a node runs an hour ahead, and nobody else has heard it. Either it runs with a wrong clock, or it stopped
+/// after its last report. The operator reads both. Two minutes ahead is in order.
 #[test]
-fn a_report_from_the_far_future_is_no_sign_of_life() {
+fn a_report_from_the_far_future_is_a_node_that_is_down_or_has_a_wrong_clock() {
     let mut f = healthy(2, 1);
     f.nodes[1].reported_at = Some(NOW + 120);
-    assert!(!keys(&f).contains(&"node-down:n2".to_string()), "{:?}", keys(&f));
+    assert!(keys(&f).is_empty(), "{:?}", keys(&f));
     f.nodes[1].reported_at = Some(NOW + 3_600);
-    assert!(keys(&f).contains(&"node-down:n2".to_string()), "{:?}", keys(&f));
+    assert_eq!(keys(&f), strings(&["node-down:n2", "time-sync:n2"]));
 }
 
 #[test]

@@ -56,7 +56,7 @@ fn numbers(r: &impl RegistryRead, account: AccountId, log: LogOf) -> Vec<u64> {
 /// Anna's phone is taken out: the entry and the row of the phone. When the entry cannot be written, the row is not written either.
 #[test]
 fn an_entry_and_its_rows_are_committed_together_or_not_at_all() {
-    let mut fixture = Fixture::personal();
+    let mut fixture = Fixture::new();
     let (account, owner) = (fixture.account, fixture.owner);
     fixture.reg.commit(&log(account, LogOf::Team, 3)).unwrap();
     let before = registry_digest(&fixture.reg).unwrap();
@@ -233,7 +233,7 @@ fn an_overlay_reads_like_the_store_after_the_commit() {
 /// Two servers have the same entry with another signature under it. Their digests differ, so the difference is found.
 #[test]
 fn every_byte_of_every_entry_is_part_of_the_digest() {
-    let fixture = Fixture::personal();
+    let fixture = Fixture::new();
     let a = fixture.account;
     let mut reg = fixture.reg.clone();
     assert_eq!(entries_digest(&reg, &a), Ok(None));

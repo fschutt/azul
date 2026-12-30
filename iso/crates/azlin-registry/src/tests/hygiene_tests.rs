@@ -210,8 +210,7 @@ fn s9a_26_the_crates_declare_every_file_and_forbid_what_they_forbid() {
         assert!(lib.contains(lint), "lib.rs does not deny {lint}");
     }
     // the sibling crate in the azul checkout (the CI has it beside this repository)
-    let regbase = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../libs/regbase/src");
+    let regbase = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../libs/regbase/src");
     match fs::read_dir(&regbase) {
         Ok(entries) => {
             let sources: Vec<PathBuf> = entries

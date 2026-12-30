@@ -32,12 +32,11 @@ use std::collections::BTreeSet;
 
 use azul_crypto::kem::KemPublic;
 use azul_crypto::policy::Policy;
-use azul_crypto::KeyId as AzxKeyId;
 
 use super::recovery::{named_key, seal_to_way, SetNumber, StandingWays, Way, WaysError};
 use super::{open, open_with, wrap, Signer, StrongDirectory, StrongEnvelope, StrongError, StrongKeys, StrongPublic, Target};
 use crate::envelope::Ctx;
-use crate::ids::{ChainSeq, DeviceId, Epoch, MemberId};
+use crate::ids::{ChainSeq, DeviceId, Epoch, KeyId, MemberId};
 use crate::member::{KeyBundle, KeyError};
 use crate::seam::Entropy;
 use crate::sign::VerifyAt;
@@ -92,8 +91,8 @@ pub enum WrapName {
     Key {
         /// The number of the key inside.
         epoch: Epoch,
-        /// The id of the public key that it is sealed to.
-        to: AzxKeyId,
+        /// The id of the public key that it is sealed to: `recipient` in azlin/1.
+        to: KeyId,
     },
     /// The link: the key with this number, sealed to the key after it.
     Older {
@@ -188,7 +187,7 @@ fn receivers(person: &Person) -> impl Iterator<Item = (LeftOut, &KemPublic)> {
 pub fn check_nobody_left_out(person: &Person, stored: &BTreeSet<WrapName>) -> Result<(), LeftOut> {
     let epoch = person.key.epoch;
     let mut all = receivers(person);
-    match all.find(|(_, to)| !stored.contains(&WrapName::Key { epoch, to: to.key_id() })) {
+    match all.find(|(_, to)| !stored.contains(&WrapName::Key { epoch, to: KeyId::of_kem(to) })) {
         Some((who, _)) => Err(who),
         None => Ok(()),
     }
@@ -229,7 +228,7 @@ pub fn make_missing(
     let mut made = Vec::new();
     let mut have = stored.clone();
     for device in &person.devices {
-        let name = WrapName::Key { epoch, to: device.kem.key_id() };
+        let name = WrapName::Key { epoch, to: KeyId::of_kem(&device.kem) };
         if have.insert(name) {
             let ctx = Ctx::member_key(&person.member);
             let envelope = wrap(policy, &Target { to: &device.kem, ctx: &ctx }, key.to_plaintext().expose(), signer, ent)?;
@@ -237,7 +236,7 @@ pub fn make_missing(
         }
     }
     for (_, way) in person.ways.all() {
-        let name = WrapName::Key { epoch, to: way.seal.key_id() };
+        let name = WrapName::Key { epoch, to: KeyId::of_kem(&way.seal) };
         if have.insert(name) {
             let envelope = seal_to_way(policy, key, &person.member, way, signer, ent)?;
             made.push(PersonWrap { name, envelope });
@@ -290,8 +289,8 @@ pub fn may_go(person: &Person, stored: &BTreeSet<WrapName>) -> MayGo {
         return MayGo::NotYet(who);
     }
     let newest = person.key.epoch;
-    let devices: BTreeSet<AzxKeyId> = person.devices.iter().map(|device| device.kem.key_id()).collect();
-    let ways: BTreeSet<AzxKeyId> = person.ways.all().map(|(_, way)| way.seal.key_id()).collect();
+    let devices: BTreeSet<KeyId> = person.devices.iter().map(|device| KeyId::of_kem(&device.kem)).collect();
+    let ways: BTreeSet<KeyId> = person.ways.all().map(|(_, way)| KeyId::of_kem(&way.seal)).collect();
     // The oldest key that the newest one opens through the links.
     let mut reached = newest;
     while let Some(before) = reached.prev() {

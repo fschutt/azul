@@ -46,14 +46,16 @@ enum Form {
 
 const fn form(part: Part) -> Form {
     match part {
-        Part::Root | Part::NextMapKey | Part::Approver | Part::CopySeal => Form::Code,
+        Part::Root | Part::NextMapKey | Part::Approver | Part::CopySeal | Part::Export => {
+            Form::Code
+        }
         Part::Cluster
         | Part::Made
         | Part::CopyUrl
         | Part::CopyUser
         | Part::CopyPassword
         | Part::CopyRoots
-        | Part::Export => Form::Letters,
+        | Part::ExportOlder => Form::Letters,
     }
 }
 
