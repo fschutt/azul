@@ -1601,7 +1601,7 @@ fn static_mkfs() -> Option<std::path::PathBuf> {
 /// it, but the image's kernel and xfsprogs expect v5 - the test reads the version byte).
 #[test]
 fn mkfs_pair() {
-    use crate::init::disk_program::{read::start_of, Extent, Holds, Start};
+    use crate::init::disk_program::{read::start_of, Holds, Start};
     use crate::init::format::{Host, System};
     use crate::init::parse;
     use azlin_proto::node_toml::labels::DataLabel;
@@ -1649,7 +1649,7 @@ fn mkfs_pair() {
 
     let holds = |path: &std::path::Path| -> Holds {
         let mut disk = std::fs::File::open(path).expect("the disk opens");
-        match start_of(&mut disk, Extent::WholeDisk) {
+        match start_of(&mut disk) {
             Start::Read { holds, .. } => holds,
             Start::Unreadable => panic!("{} does not read", path.display()),
         }

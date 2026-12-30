@@ -16,7 +16,7 @@ use azlin_syscalls::{
 };
 use serde::Serialize;
 
-use super::{Extent, Holds, Question, Start, Told};
+use super::{Holds, Question, Start, Told, Volume};
 use crate::{
     contract::{exit::Fault, roles},
     init::{locks, parse},
@@ -95,7 +95,7 @@ fn nothing() -> Reach {
 
 fn answer(question: Question, disk: &mut File) -> serde_json::Result<Vec<u8>> {
     match question {
-        Question::Start(extent) => message(&start_of(disk, extent)),
+        Question::Start => message(&start_of(disk)),
         Question::Health(speaks) => message(&smart::health_of(disk, speaks)),
         Question::SelfTest(speaks, kind) => {
             message(&match smart::self_test_of(disk, speaks, kind) {
@@ -110,23 +110,32 @@ fn message(answer: &impl Serialize) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec(answer)
 }
 
-/// Reads the start of a device: the first sector, and from it the labels, for the superblock of XFS and the boot sector of FAT both begin there. Of a whole
-/// disk whose first sector is zero it reads both ends, one megabyte each. A disk that has something at its start is not read further.
-pub fn start_of(disk: &mut (impl Read + Seek), extent: Extent) -> Start {
+/// Reads the start of a device: the first sector, and from it the labels, for the superblock of XFS and the boot sector of FAT both begin there. When this
+/// sector is zero it reads both ends, one megabyte each. A device that has something at its start is not read further.
+pub fn start_of(disk: &mut (impl Read + Seek)) -> Start {
     let mut sector = [0u8; SECTOR];
     if disk.read_exact(&mut sector).is_err() {
         return Start::Unreadable;
     }
-    let holds = match extent {
-        Extent::Partition => Holds::Unknown,
-        Extent::WholeDisk if sector.iter().any(|byte| *byte != 0) => Holds::Something,
-        Extent::WholeDisk => what_the_ends_say(disk).unwrap_or(Holds::Unknown),
+    let holds = if sector.iter().any(|byte| *byte != 0) {
+        Holds::Something
+    } else {
+        what_the_ends_say(disk).unwrap_or(Holds::Unknown)
     };
     Start::Read {
-        xfs: parse::xfs_label(&sector),
+        xfs: volume(&sector),
         fat: parse::fat_label(&sector),
         holds,
     }
+}
+
+/// The file system of XFS that this sector begins.
+fn volume(sector: &[u8; SECTOR]) -> Option<Volume> {
+    /// `sb_uuid` in the superblock of XFS.
+    const ID: std::ops::Range<usize> = 32..48;
+    let label = parse::xfs_label(sector)?;
+    let id = sector.get(ID)?.try_into().ok()?;
+    Some(Volume { label, id })
 }
 
 /// Whether both ends of a disk are zero ([`parse::disk_is_blank`]). The one at the end is read only when the first is.

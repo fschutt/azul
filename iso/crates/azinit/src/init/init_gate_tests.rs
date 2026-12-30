@@ -316,8 +316,8 @@ fn x_ar4_27_the_devices_are_read_in_one_place() {
     let needles = vec![
         Needle::text(
             "ask::start_of(",
-            &["match ask::start_of(name, extent) {"],
-            &["match asked.start_of(disk, extent) {"],
+            &["match ask::start_of(name) {"],
+            &["match asked.start_of(disk) {"],
         ),
         Needle::text(
             "open(format!(\"/dev/{dev}\"))",

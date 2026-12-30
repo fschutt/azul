@@ -9,7 +9,10 @@ use super::*;
 
 fn read(xfs: &str, fat: &str) -> Start {
     Start::Read {
-        xfs: Some(xfs.into()),
+        xfs: Some(super::super::Volume {
+            label: xfs.into(),
+            id: [7; 16],
+        }),
         fat: Some(fat.into()),
         holds: super::super::Holds::Something,
     }
@@ -127,8 +130,5 @@ fn a_disk_is_opened_by_its_name_and_never_by_a_path() {
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{name:?}");
     }
     // a name that no device has is an answer, and no fault of the node
-    assert_eq!(
-        start_of("no-such-disk", Extent::WholeDisk).unwrap(),
-        Start::Unreadable
-    );
+    assert_eq!(start_of("no-such-disk").unwrap(), Start::Unreadable);
 }
