@@ -245,6 +245,16 @@ impl MyLinks {
     }
 }
 
+/// What came of giving all links of a space new addresses.
+#[derive(Debug, Default)]
+pub struct Renewed {
+    pub done: Vec<MadeLink>,
+    /// They have a password. Somebody types it for each of them, or makes up a new one: [`SpaceLinks::renew`].
+    pub need_password: Vec<Mine>,
+    /// Their old addresses still work.
+    pub failed: Vec<(Mine, LinkFault)>,
+}
+
 /// What this module asks the storage. In the program it is [`ThisDevice`].
 pub(super) trait LinkStorage: Send + Sync {
     /// Stores the sealed list of a link.
@@ -417,6 +427,17 @@ impl SpaceLinks {
         }
     }
 
+    /// One link as it is now. `None`: the storage does not have it, or does not show it to this person.
+    ///
+    /// # Errors
+    ///
+    /// The storage did not answer.
+    pub fn one(&self, link: PublicLinkId) -> Result<Option<Mine>, Fault> {
+        let page = self.storage.page(LinksOf::One { link }, AfterLink::Start)?;
+        let row = page.links.into_iter().find(|row| row.link == link);
+        Ok(row.map(|row| self.read(row)))
+    }
+
     /// Changes options of a link that do not touch its key: its end, a limit, its title. All of the changes count, or none. The answer names
     /// the options that the rules of the account have made stricter.
     ///
@@ -496,6 +517,38 @@ impl SpaceLinks {
     ///
     /// See [`LinkFault`].
     pub fn renew(&self, link: &Mine, password: Option<&str>) -> Result<MadeLink, LinkFault> {
+        self.has_its_new_key()?;
+        self.with_new_address(link, password)
+    }
+
+    /// Gives a new address to every link of the space that has not ended. An app offers it when a manager was taken out of the space, because he
+    /// could copy each of the links.
+    ///
+    /// # Errors
+    ///
+    /// The storage did not give the list, or [`LinkFault::KeyDue`]: then no link was changed. What became of each link is in [`Renewed`].
+    pub fn renew_all(&self) -> Result<Renewed, LinkFault> {
+        self.has_its_new_key()?;
+        let mut renewed = Renewed::default();
+        for link in self.mine()?.alive() {
+            match self.with_new_address(&link, None) {
+                Ok(made) => renewed.done.push(made),
+                Err(LinkFault::NeedsPassword) => renewed.need_password.push(link),
+                Err(why) => renewed.failed.push((link, why)),
+            }
+        }
+        Ok(renewed)
+    }
+
+    /// The copy of the keys of a link is sealed with the key of the space. Whoever was taken out still has the one from before.
+    fn has_its_new_key(&self) -> Result<(), LinkFault> {
+        match self.storage.key_due(self.space)? {
+            Some(RekeyReason::Removal) => Err(LinkFault::KeyDue),
+            Some(RekeyReason::Manual | RekeyReason::Joiner) | None => Ok(()),
+        }
+    }
+
+    fn with_new_address(&self, link: &Mine, password: Option<&str>) -> Result<MadeLink, LinkFault> {
         let row = &link.row;
         let own = keys_of(link)?;
         match (&row.options.audience, row.password, password) {
@@ -508,11 +561,6 @@ impl SpaceLinks {
                 Switch::On | Switch::Off,
                 _,
             ) => {}
-        }
-        // The copy of the keys is sealed with the key of the space. Whoever was taken out still has the one from before.
-        match self.storage.key_due(self.space)? {
-            Some(RekeyReason::Removal) => return Err(LinkFault::KeyDue),
-            Some(RekeyReason::Manual | RekeyReason::Joiner) | None => {}
         }
         let request = match link.request() {
             Some(SendBack::To(request)) => Some(request),
