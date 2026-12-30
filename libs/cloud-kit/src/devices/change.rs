@@ -8,8 +8,8 @@ use std::{collections::BTreeSet, time::Duration};
 
 use azlin_client::{
     enroll::{
-        missing_wraps, shown, DeviceNote, Inside, NoEntry, NoPersonKey, Shown, SpaceNote, TakeOut,
-        Vouched, Whom,
+        missing_wraps, shown, DeviceNote, NoEntry, NoPersonKey, Shown, SpaceNote, TakeOut, Vouched,
+        Whom, WithKey,
     },
     first::AccountAddress,
     signed_in::TeamLog,
@@ -160,11 +160,11 @@ impl ThisDevice {
         person: &'a [KeyBundle],
         stored: &'a BTreeSet<azlin_keys::strong::person::WrapName>,
         now: Stamp,
-    ) -> Result<Inside<'a>, Fault> {
+    ) -> Result<WithKey<'a>, Fault> {
         let newest = person
             .first()
             .ok_or(Fault::NoPersonKey(NoPersonKey::NotGiven))?;
-        Ok(Inside::of(team, self.own(), newest, stored, now)?)
+        Ok(WithKey::of(team, self.own(), newest, stored, now)?)
     }
 
     /// What this computer has seen of the storage.
@@ -195,7 +195,7 @@ impl ThisDevice {
     pub(super) fn changes(
         &self,
         sends: Sends,
-        make: impl Fn(&Inside<'_>, &TeamLog) -> Result<TeamChange, Fault>,
+        make: impl Fn(&WithKey<'_>, &TeamLog) -> Result<TeamChange, Fault>,
     ) -> Result<(), Fault> {
         self.changes_with(sends, |team, now| self.person(team, now), make)
     }
@@ -205,7 +205,7 @@ impl ThisDevice {
         &self,
         sends: Sends,
         person: impl Fn(&TeamLog, Stamp) -> Result<Vec<KeyBundle>, Fault>,
-        make: impl Fn(&Inside<'_>, &TeamLog) -> Result<TeamChange, Fault>,
+        make: impl Fn(&WithKey<'_>, &TeamLog) -> Result<TeamChange, Fault>,
     ) -> Result<(), Fault> {
         for _ in 0..TRIES {
             let team = self.team()?;
