@@ -118,7 +118,7 @@ words! {
     WhyWait {
         /// The device has as many uploads open as it may.
         1 Uploads,
-        /// The client asked too many questions in a short time.
+        /// The client asked too many questions in a short time, or wrote too many new heads.
         2 Questions,
         /// The node cannot read or write what it needs now, for example because a disk failed or the answer to a write got lost inside the group.
         /// Nothing is known about the object, in particular not that it is missing. A write may still have happened: whoever asks again learns it.
@@ -133,6 +133,8 @@ words! {
         /// The servers cannot agree how late it is, so an order that waits cannot begin: its time would end too early or never. Example: a new device that
         /// counts in 48 hours. Nothing was done, and another server says the same. What stops an order or locks something goes on.
         6 Time,
+        /// The operator is setting the files of this space back. Nobody writes a new head in these seconds.
+        7 SetBack,
     }
 }
 
@@ -372,6 +374,8 @@ words! {
         1 Storage,
         /// The bytes of its logs that no checkpoint has replaced yet. The devices write one, then there is room again.
         2 Logs,
+        /// What one person has in the logs of the account. Others still have room there. Old records in a pack make room again.
+        3 LogsOfOne,
     }
 }
 
