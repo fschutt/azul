@@ -16,4 +16,7 @@ pub enum Job {
     Keys,
     /// The regular work.
     Tick,
+    /// The downloads and bytes of the links. Every server counts what it sent, and the leader
+    /// writes the sum of many links in one order.
+    LinkCounts,
 }
