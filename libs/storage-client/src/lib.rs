@@ -52,6 +52,7 @@
 //! | `client` | start, stop, and the way of one question |
 //! | `link`, `pool`, `tls` | one connection with its proof, all connections, the encryption |
 //! | `nodes`, `chart` | which servers there are, from the signed map |
+//! | [`first`] | the way from an `azlin://` text to a client, and the question to the person before it |
 //! | `repeat` | what is asked again, where and when |
 //! | `uploads`, `journal` | a pack on its way, and the note that survives a crash |
 //! | `objects`, `unneeded` | reading, listing, deleting, and what may be deleted |
@@ -71,6 +72,7 @@ mod client;
 mod disk;
 pub mod enroll;
 mod fault;
+pub mod first;
 mod head;
 mod heads;
 mod journal;
