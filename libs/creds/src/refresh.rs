@@ -4,16 +4,17 @@
 //! - [`RefreshRequest`]: the account, WHO refreshes and with what ([`RefreshFrom`]), and the client's version
 //!   (the `min_client` rule). A device, an app principal and a recovery way each sign over the connection
 //!   (`azlin_regbase::proof`), so what they send is worth nothing on another connection.
-//! - [`RefreshAnswerWire`]: either a grant (the credential's bytes, notices, the person's own devices) or a
-//!   refusal (the machine word of the reason, the end of a hold, the minimum client version).
+//! - [`RefreshAnswerWire`]: a grant (the credential's bytes, notices, the person's own devices), a refusal (the
+//!   machine word of the reason, the end of a hold, the minimum client version), or the word that this device
+//!   has asked again since.
 //!
 //! Neither has a secret in it. Whoever reads a request on the way cannot send it again on his own
 //! connection, and a credential is refused without a signature of the key that it names. So an answer that
 //! gets lost costs nothing: the client asks again, with the same key.
 //!
-//! A device also says which credential it got last. When somebody has copied its key file, two computers
-//! ask with one key, and sooner or later one of them names a credential that the servers do not expect.
-//! Nobody is locked out by that. The person hears of it: [`OwnDevice::twice_on`].
+//! A device also says which credential it got last, and how often it has asked since. When somebody has copied
+//! its key file, two computers ask with one key, and sooner or later one of them names a credential that the
+//! servers do not expect. Nobody is locked out by that. The person hears of it: [`OwnDevice::twice_on`].
 //!
 //! The frames are not signed and are not copied between versions (a refresh request is made fresh every
 //! time), so no golden vector is a compatibility promise of an old release yet: the vectors pin the bytes
@@ -25,8 +26,8 @@ use core::fmt;
 
 use azlin_cbor::{decode, IntMap, IntMapBuilder, Limits, Value};
 use azlin_regbase::{
-    AccountId, ClientVersion, CredentialNonce, DayStart, DeviceId, HardwareSignature, KeyProof,
-    LeaderTime, MemberId, RefusalWord, SignatureSet, SmallText, Way,
+    AccountId, AsksFrom, ClientVersion, CredentialNonce, DayStart, DeviceId, HardwareSignature,
+    KeyProof, LeaderTime, MemberId, RefusalWord, SignatureSet, SmallText, Way,
 };
 
 use crate::canon::{build, bytes_of, text_of, uint_of, write, Short, DOCUMENT_MAX};
@@ -69,6 +70,7 @@ const R_CLIENT: u64 = 5;
 const R_HARDWARE: u64 = 6;
 const R_WAY: u64 = 7;
 const R_LAST: u64 = 8;
+const R_ATTEMPT: u64 = 9;
 
 // The numbers of the cases of `RefreshFrom`.
 const FROM_DEVICE: u64 = 1;
@@ -86,6 +88,7 @@ const A_REASON: u64 = 3;
 const A_HOLD_UNTIL: u64 = 4;
 const A_MIN_CLIENT: u64 = 5;
 const A_OWN: u64 = 6;
+const A_ATTEMPT: u64 = 7;
 
 // The wire keys of one device in an answer.
 const D_DEVICE: u64 = 1;
@@ -107,6 +110,9 @@ pub enum RefreshFrom {
         /// The credential that it got last, by its nonce. `None` when it has none, for example because it
         /// is new.
         last: Option<CredentialNonce>,
+        /// How often it has asked with this `last`, this question included. When a server gets to an earlier
+        /// question after a later one, the number shows it.
+        attempt: u32,
     },
     /// An app principal (a member of kind `app`). Many copies of an app may run with one key, so it does not
     /// say what it got last.
@@ -123,9 +129,31 @@ pub enum RefreshFrom {
         member: MemberId,
         /// Which of his ways. The signed list has the public key of each.
         way: Way,
-        /// The signatures over the connection (`ProofPurpose::Recovery`).
+        /// The signatures over the connection (`AsksFrom::Recovery`).
         signatures: SignatureSet,
     },
+}
+
+impl RefreshFrom {
+    /// What the signature has to be about, beside the account and the connection.
+    ///
+    /// Caller: whoever checks the signature of a question that he has read.
+    pub fn says(&self) -> AsksFrom {
+        match self {
+            RefreshFrom::Device {
+                device,
+                last,
+                attempt,
+                ..
+            } => AsksFrom::Device {
+                device: *device,
+                last: *last,
+                attempt: *attempt,
+            },
+            RefreshFrom::App { member, .. } => AsksFrom::App(*member),
+            RefreshFrom::Recovering { member, .. } => AsksFrom::Recovery(*member),
+        }
+    }
 }
 
 /// The ids as four bytes and `..`.
@@ -136,9 +164,10 @@ impl fmt::Debug for RefreshFrom {
                 device,
                 proof,
                 last,
+                attempt,
             } => write!(
                 f,
-                "Device({:?}, {proof:?}, {last:?})",
+                "Device({:?}, {proof:?}, {last:?}, {attempt})",
                 Short(device.as_bytes())
             ),
             RefreshFrom::App { member, proof } => {
@@ -202,6 +231,11 @@ fn read_version(items: &[Value]) -> Result<ClientVersion, WireError> {
     }
 }
 
+/// The number of a question, from the field with this key.
+fn read_attempt(number: u64, key: u64) -> Result<u32, WireError> {
+    u32::try_from(number).map_err(|_| WireError::OutOfRange(key))
+}
+
 /// The way with this number on the wire.
 fn read_way(number: u64) -> Result<Way, WireError> {
     match number {
@@ -224,8 +258,10 @@ impl RefreshRequest {
                 device,
                 proof,
                 last,
+                attempt,
             } => {
-                let map = signed(map, FROM_DEVICE, device.as_bytes(), proof);
+                let map = signed(map, FROM_DEVICE, device.as_bytes(), proof)
+                    .put(R_ATTEMPT, uint_of(u64::from(*attempt)));
                 match last {
                     Some(nonce) => map.put(R_LAST, bytes_of(nonce.as_bytes())),
                     None => map,
@@ -273,24 +309,29 @@ impl RefreshRequest {
         let last = map
             .opt_bytes_n::<16>(R_LAST)?
             .map(CredentialNonce::from_bytes);
+        let attempt = match map.opt_u64(R_ATTEMPT)? {
+            Some(number) => Some(read_attempt(number, R_ATTEMPT)?),
+            None => None,
+        };
         map.finish()?;
-        let from = match (from, hardware, way, last) {
-            (FROM_DEVICE, hardware, None, last) => RefreshFrom::Device {
+        let from = match (from, hardware, way, last, attempt) {
+            (FROM_DEVICE, hardware, None, last, Some(attempt)) => RefreshFrom::Device {
                 device: DeviceId::from_bytes(subject),
                 proof: KeyProof {
                     signature,
                     hardware,
                 },
                 last,
+                attempt,
             },
-            (FROM_APP, hardware, None, None) => RefreshFrom::App {
+            (FROM_APP, hardware, None, None, None) => RefreshFrom::App {
                 member: MemberId::from_bytes(subject),
                 proof: KeyProof {
                     signature,
                     hardware,
                 },
             },
-            (FROM_RECOVERING, None, Some(way), None) => RefreshFrom::Recovering {
+            (FROM_RECOVERING, None, Some(way), None, None) => RefreshFrom::Recovering {
                 member: MemberId::from_bytes(subject),
                 way,
                 signatures: signature,
@@ -375,47 +416,69 @@ fn day_of(secs: u64, key: u64) -> Result<DayStart, WireError> {
     DayStart::from_start(LeaderTime::from_secs(secs)).ok_or(WireError::OutOfRange(key))
 }
 
-/// A refresh answer: a grant, or a refusal (exactly one of `credential` and `reason`).
-///
-/// - A GRANT has `credential` (the bytes of a `Credential`), `notices` and, for a device, `own`; it has no
-///   reason, no hold and no minimum version.
-/// - A REFUSAL has the `reason` word, and where the reason has them the end of a hold and the minimum client
-///   version.
-///
-/// `notices` are machine words (`SmallText`, at most [`MAX_NOTICES`]): a client ignores a word it does not
-/// know.
-///
-/// The constructors [`RefreshAnswerWire::granted`] and [`RefreshAnswerWire::refused`] make the two shapes;
-/// encode and decode refuse every other combination.
+/// The answer to a question for a new credential.
 ///
 /// Implements planning/architecture.md section 2.4 (a `reason` beside the status).
 ///
 /// Caller: the node (makes it and `encode`s it), `azlin-session` (takes the decoded answer).
-pub struct RefreshAnswerWire {
-    /// The bytes of the credential; present exactly when the refresh was granted.
-    pub credential: Option<Vec<u8>>,
-    /// Machine words for the client; present only with a credential.
-    pub notices: Vec<SmallText>,
-    /// The devices of the person who asks, at most [`MAX_OWN`]; present only with the credential of a device.
-    pub own: Vec<OwnDevice>,
-    /// Why the refresh was refused; present exactly when the refresh was refused.
-    pub reason: Option<RefusalWord>,
-    /// The end of the enrollment hold of a `device_pending` refusal.
-    pub hold_until: Option<LeaderTime>,
-    /// The minimum client version of a `client_too_old` refusal.
-    pub min_client: Option<ClientVersion>,
+#[derive(Clone, PartialEq, Eq)]
+pub enum RefreshAnswerWire {
+    /// There is a new one.
+    Granted {
+        /// The bytes of the credential, at least one and at most [`CREDENTIAL_MAX`].
+        credential: Vec<u8>,
+        /// Machine words for the client, at most [`MAX_NOTICES`]. A client leaves out a word that it does not
+        /// know.
+        notices: Vec<SmallText>,
+        /// The devices of the person who asks, at most [`MAX_OWN`]. Empty for an app and for a recovery way.
+        own: Vec<OwnDevice>,
+    },
+    /// There is none.
+    Refused {
+        /// Why.
+        reason: RefusalWord,
+        /// The end of the enrollment hold of a `device_pending` refusal.
+        hold_until: Option<LeaderTime>,
+        /// The minimum client version of a `client_too_old` refusal.
+        min_client: Option<ClientVersion>,
+    },
+    /// This device has asked again since, with the same last credential, and has got an answer to that one.
+    /// Nothing has changed by this question. Example: the laptop asks one server, gives up, and asks another
+    /// one. Then the first one gets to its question.
+    NotTheNewest {
+        /// The number of the question that was answered last. The next one of the device has to be higher.
+        attempt: u32,
+    },
 }
 
 impl fmt::Debug for RefreshAnswerWire {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RefreshAnswerWire")
-            .field("credential_len", &self.credential.as_ref().map(Vec::len))
-            .field("notices", &self.notices)
-            .field("own", &self.own)
-            .field("reason", &self.reason)
-            .field("hold_until", &self.hold_until)
-            .field("min_client", &self.min_client)
-            .finish()
+        match self {
+            RefreshAnswerWire::Granted {
+                credential,
+                notices,
+                own,
+            } => f
+                .debug_struct("Granted")
+                .field("credential_len", &credential.len())
+                .field("notices", notices)
+                .field("own", own)
+                .finish(),
+            RefreshAnswerWire::Refused {
+                reason,
+                hold_until,
+                min_client,
+            } => f
+                .debug_struct("Refused")
+                .field("reason", reason)
+                .field("hold_until", hold_until)
+                .field("min_client", min_client)
+                .finish(),
+            RefreshAnswerWire::NotTheNewest { attempt } => f
+                .debug_struct("NotTheNewest")
+                .field("attempt", attempt)
+                .finish(),
+        }
     }
 }
 
@@ -426,13 +489,10 @@ impl RefreshAnswerWire {
         notices: Vec<SmallText>,
         own: Vec<OwnDevice>,
     ) -> RefreshAnswerWire {
-        RefreshAnswerWire {
-            credential: Some(credential),
+        RefreshAnswerWire::Granted {
+            credential,
             notices,
             own,
-            reason: None,
-            hold_until: None,
-            min_client: None,
         }
     }
 
@@ -442,38 +502,33 @@ impl RefreshAnswerWire {
         hold_until: Option<LeaderTime>,
         min_client: Option<ClientVersion>,
     ) -> RefreshAnswerWire {
-        RefreshAnswerWire {
-            credential: None,
-            notices: Vec::new(),
-            own: Vec::new(),
-            reason: Some(reason),
+        RefreshAnswerWire::Refused {
+            reason,
             hold_until,
             min_client,
         }
     }
 
-    /// Whether the fields make one of the two shapes (see the type).
+    /// Whether each part keeps to its limit.
     fn is_well_formed(&self) -> bool {
-        if self.notices.len() > MAX_NOTICES
-            || self.notices.iter().any(|n| !n.is_word())
-            || self.own.len() > MAX_OWN
-        {
-            return false;
-        }
-        match (&self.credential, self.reason) {
-            (Some(credential), None) => {
+        match self {
+            RefreshAnswerWire::Granted {
+                credential,
+                notices,
+                own,
+            } => {
                 !credential.is_empty()
                     && credential.len() <= CREDENTIAL_MAX
-                    && self.hold_until.is_none()
-                    && self.min_client.is_none()
+                    && notices.len() <= MAX_NOTICES
+                    && notices.iter().all(SmallText::is_word)
+                    && own.len() <= MAX_OWN
             }
-            (None, Some(_)) => self.notices.is_empty() && self.own.is_empty(),
-            _ => false,
+            RefreshAnswerWire::Refused { .. } | RefreshAnswerWire::NotTheNewest { .. } => true,
         }
     }
 
-    /// The canonical bytes of the answer. Refused: any combination of fields that is neither a grant nor a
-    /// refusal (`NotCanonical`).
+    /// The canonical bytes of the answer. Refused: a part above its limit, an empty credential, and a notice
+    /// that is no machine word (`NotCanonical`).
     ///
     /// Caller: the node (the answer's body), the tests.
     pub fn encode(&self) -> Result<Vec<u8>, CanonicalError> {
@@ -481,32 +536,45 @@ impl RefreshAnswerWire {
             return Err(CanonicalError::NotCanonical);
         }
         let mut map = IntMapBuilder::new();
-        if let Some(credential) = &self.credential {
-            map = map.put(A_CREDENTIAL, bytes_of(credential));
-        }
-        if !self.notices.is_empty() {
-            let words = self.notices.iter().map(|n| text_of(n.as_str())).collect();
-            map = map.put(A_NOTICES, Value::Array(words));
-        }
-        if let Some(reason) = self.reason {
-            map = map.put(A_REASON, text_of(reason.as_str()));
-        }
-        if let Some(hold) = self.hold_until {
-            map = map.put(A_HOLD_UNTIL, uint_of(hold.as_secs()));
-        }
-        if let Some(min) = self.min_client {
-            map = map.put(A_MIN_CLIENT, version_value(min));
-        }
-        if !self.own.is_empty() {
-            let devices = self.own.iter().map(|one| one.to_value());
-            map = map.put(A_OWN, Value::Array(devices.collect::<Result<_, _>>()?));
+        match self {
+            RefreshAnswerWire::Granted {
+                credential,
+                notices,
+                own,
+            } => {
+                map = map.put(A_CREDENTIAL, bytes_of(credential));
+                if !notices.is_empty() {
+                    let words = notices.iter().map(|n| text_of(n.as_str())).collect();
+                    map = map.put(A_NOTICES, Value::Array(words));
+                }
+                if !own.is_empty() {
+                    let devices = own.iter().map(|one| one.to_value());
+                    map = map.put(A_OWN, Value::Array(devices.collect::<Result<_, _>>()?));
+                }
+            }
+            RefreshAnswerWire::Refused {
+                reason,
+                hold_until,
+                min_client,
+            } => {
+                map = map.put(A_REASON, text_of(reason.as_str()));
+                if let Some(hold) = hold_until {
+                    map = map.put(A_HOLD_UNTIL, uint_of(hold.as_secs()));
+                }
+                if let Some(min) = min_client {
+                    map = map.put(A_MIN_CLIENT, version_value(*min));
+                }
+            }
+            RefreshAnswerWire::NotTheNewest { attempt } => {
+                map = map.put(A_ATTEMPT, uint_of(u64::from(*attempt)));
+            }
         }
         write(&build(map)?, &ANSWER_LIMITS)
     }
 
-    /// The answer of canonical bytes, STRICTLY (the codec's checks, exactly one of a credential and a
-    /// reason, the words of their vocabularies, at most [`MAX_NOTICES`] notices and [`MAX_OWN`] devices). A
-    /// key nobody knows is ignored unless `crit` lists it.
+    /// The answer of canonical bytes, STRICTLY (the codec's checks, exactly one of a credential, a reason and an
+    /// attempt with no field of another case, the words of their vocabularies, at most [`MAX_NOTICES`] notices
+    /// and [`MAX_OWN`] devices). A key nobody knows is ignored unless `crit` lists it.
     ///
     /// Caller: the client, the tests.
     pub fn decode(bytes: &[u8]) -> Result<RefreshAnswerWire, WireError> {
@@ -550,14 +618,28 @@ impl RefreshAnswerWire {
                 .collect::<Result<_, _>>()?,
             None => Vec::new(),
         };
+        let attempt = match map.opt_u64(A_ATTEMPT)? {
+            Some(number) => Some(read_attempt(number, A_ATTEMPT)?),
+            None => None,
+        };
         map.finish()?;
-        let answer = RefreshAnswerWire {
-            credential,
-            notices,
-            own,
-            reason,
-            hold_until,
-            min_client,
+        let beside_a_grant = !notices.is_empty() || !own.is_empty();
+        let beside_a_refusal = hold_until.is_some() || min_client.is_some();
+        let answer = match (credential, reason, attempt) {
+            (Some(credential), None, None) if !beside_a_refusal => RefreshAnswerWire::Granted {
+                credential,
+                notices,
+                own,
+            },
+            (None, Some(reason), None) if !beside_a_grant => RefreshAnswerWire::Refused {
+                reason,
+                hold_until,
+                min_client,
+            },
+            (None, None, Some(attempt)) if !beside_a_grant && !beside_a_refusal => {
+                RefreshAnswerWire::NotTheNewest { attempt }
+            }
+            _ => return Err(WireError::Malformed),
         };
         if !answer.is_well_formed() {
             return Err(WireError::Malformed);
