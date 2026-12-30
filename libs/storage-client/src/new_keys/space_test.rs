@@ -156,14 +156,14 @@ impl Anna {
 
     pub(super) fn log_gets(&mut self, entries: &[TeamEntry], time: Stamp) {
         for entry in entries {
-            let seq = ChainSeq::new(self.team.len() as u64 + 1);
+            let seq = ChainSeq::new(self.team.len() as u64);
             let entry = entry.clone();
             self.team.push(TeamRow { seq, time, entry });
         }
     }
 
     pub(super) fn plans_takes(&mut self, entry: SpaceEntry, time: Stamp) {
-        let seq = ChainSeq::new(self.plans.len() as u64 + 1);
+        let seq = ChainSeq::new(self.plans.len() as u64);
         self.plans.push(SpaceRow { seq, time, entry });
     }
 
