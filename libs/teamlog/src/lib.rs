@@ -80,20 +80,27 @@ pub mod devices;
 pub mod directory;
 pub mod effective;
 pub mod effects;
+pub mod group_keys;
 pub mod groups;
 pub mod hash;
+pub mod member_keys;
 pub mod members;
 pub mod ops;
+pub mod order;
 pub mod passkeys;
 pub mod past;
 pub mod person_keys;
+pub mod receivers;
 pub mod roles;
+pub mod rows;
+pub mod settle;
 pub mod state;
 pub mod waiting;
 
 // The check (lane W1-S17c2): declared here with the rest, so that no file is an orphan.
 pub mod admit;
 pub mod authority;
+pub mod change;
 pub mod decode;
 pub mod delegate;
 pub mod invite;
@@ -108,6 +115,8 @@ pub use admit::{
     MUTANT_IDS,
 };
 pub use apply::{apply, Actor, Admitted};
+pub use authority::{Gives, Person, PersonFacts, PersonRule};
+pub use change::{check_change, BadChange, MOST_ENTRIES_OF_A_CHANGE};
 pub use codec::{entry_bytes, read_entry, EntryCodec, SentEntry, TooLong};
 pub use decode::{canonical_of, DecodedEntry, EntryDecoder, FakeDecoder, NotAnEntry};
 pub use delegate::{delegable_ops, is_delegable};
@@ -118,14 +127,21 @@ pub use effects::{
     subject_of, Audience, Effects, Notice, PersonChange, PersonNotice, RegistryDelta,
     RevocationReason, RevocationSubject, Subject,
 };
+pub use group_keys::{GroupKeyDue, GroupKeyNow, GroupKeyReason, NamedGroupKey};
 pub use groups::{Group, GroupFacts, Groups, MemberFacts};
 pub use hash::{entry_hash, policy_patch_bytes, ENTRY_HASH_DOMAIN, STATE_HASH_DOMAIN};
 pub use invite::{invite_hash, INVITE_HASH_DOMAIN};
-pub use members::{AppSpec, InRole, Invite, Member, MemberState, WaySet};
+pub use member_keys::{MemberKeyNow, MemberKeyReason, NamedMemberKey, WaysNow, WaysStand};
+pub use members::{AppSpec, InRole, Invite, KeyStands, Member, MemberState, WaySet};
 pub use ops::{
-    AppName, BadAppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole,
-    GroupState, InviteSecret, NextGroupKey, NextMemberKeys, Op, OpName, PolicyScope, UnknownOp,
-    WayKeys, Which, Wipe, APP_BODY_MAX, APP_NAME_MAX_LEN, MOST_PASSKEYS, MOST_WAYS, SEALED_MAX,
+    note_hash, AppName, BadAppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind,
+    GroupRole, GroupState, InviteSecret, NextGroupKey, NextMemberKeys, Op, OpName, PolicyScope,
+    UnknownOp, WayKeys, Which, Wipe, APP_BODY_MAX, APP_NAME_MAX_LEN, MOST_PASSKEYS, MOST_WAYS,
+    NOTE_DOMAIN, SEALED_MAX,
+};
+pub use order::{
+    wait_of, who_wins, Standing, Wins, AN_OWNER_CAN_SAY_NO, A_DAY, BEFORE_THE_ACCOUNT_IS_DELETED,
+    NEW_IN_THE_ROLE, ONE_DEVICE_ALONE, WITH_THE_PAPER, WITH_TWO_CONTACTS,
 };
 pub use passkeys::{BadPasskeyKey, PasskeyKey, PasskeyParty, PasskeyRefusal, PASSKEY_KEY_MOST};
 pub use person_keys::NoPersonKeys;
@@ -134,16 +150,18 @@ pub use proposal::{
     Proposal, RawEntry, Signer, TrustedKeys, ASSERTIONS_MAX, COSIGS_MAX, PREIMAGE_MAX,
     TEAM_LOG_DOMAIN,
 };
-pub use replay::replay;
+pub use receivers::{Claim, KeysNow, NewestKey, SealsTo};
+pub use replay::{apply_stored, replay, replay_stored};
 pub use roles::{MemberKind, Role};
 pub use sealed::{open_field, seal_field, SealError, SealKey};
+pub use settle::settle;
 pub use state::{
-    Delegation, EntitlementFacts, PendingOpen, RefusedKey, StateView, TeamState, MAX_DELEGATIONS,
-    MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS, MAX_GROUPS_PER_MEMBER, MAX_GROUP_DEPTH,
-    MAX_MEMBERS, MAX_PENDING_ESCROW_OPENS,
+    Delegation, EntitlementFacts, Life, MayBeErased, PendingOpen, RefusedKey, StateView, TeamState,
+    MAX_DELEGATIONS, MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS, MAX_GROUPS_PER_MEMBER,
+    MAX_GROUP_DEPTH, MAX_MEMBERS, MAX_PENDING_ESCROW_OPENS,
 };
 pub use verify::verify_signatures;
-pub use waiting::{WaitEnd, Waiting};
+pub use waiting::{WaitEnd, Waiting, When};
 
 #[cfg(test)]
 mod tests {
@@ -162,6 +180,7 @@ mod tests {
     mod directory_tests;
     mod effective_tests;
     mod escalation_tests;
+    mod group_key_tests;
     mod group_ops_tests;
     mod invite_tests;
     mod matrix_tests;
