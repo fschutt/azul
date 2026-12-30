@@ -158,6 +158,7 @@ impl Server {
             epoch: RestoreEpoch::ZERO,
             signer: Signer::Device(by.id()),
             op,
+            names: None,
         }
     }
 
