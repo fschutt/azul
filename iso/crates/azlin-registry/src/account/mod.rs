@@ -44,6 +44,7 @@ pub mod delete;
 pub mod entitlement;
 pub mod held;
 pub mod invitation;
+pub mod invited;
 pub mod keyrev;
 pub mod lifecycle;
 pub mod notices;
@@ -61,6 +62,7 @@ pub use entitlement::{
 };
 pub use held::{files, note, Files};
 pub use invitation::{sweep_invitations, InvitationSweep};
+pub use invited::{apply_invitation, InvitationOutcome, InvitationPut};
 pub use keyrev::{
     apply_key_revocation, carry_revocations, KeyRevocationCmd, KeyRevocationFacts,
     KeyRevocationOutcome, KeyRevocationReply, KeyRevocationVerifier,

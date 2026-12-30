@@ -17,7 +17,8 @@ use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use super::support::TODAY;
 use crate::account::{
     AccountOutcome, AccountRefusal, AccountReply, AccountSweep, AccountWrite, EntitlementPut,
-    InvitationSweep, KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
+    InvitationOutcome, InvitationPut, InvitationSweep, KeyRevocationCmd, KeyRevocationOutcome,
+    KeyRevocationReply, OperatorRowCmd,
 };
 use crate::canon::{from_slice, to_vec, Canon};
 use crate::check::AccountSays;
@@ -111,6 +112,10 @@ fn orders() -> Vec<Command> {
         Command::Entitlement(EntitlementPut {
             account: fx.account,
             signed: signed("paid until June"),
+        }),
+        Command::Invitation(InvitationPut {
+            secret_hash: Hash48::from_bytes([7; 48]),
+            signed: signed("for the first who shows it"),
         }),
         Command::Operator(OperatorRowCmd {
             signed: signed("lock this account"),
@@ -273,6 +278,14 @@ fn answers() -> Vec<Answer> {
             .map(Answer::Map),
     );
     answers.extend(accounts.into_iter().map(Answer::Account));
+    answers.extend(
+        [
+            InvitationOutcome::Open,
+            InvitationOutcome::Already,
+            InvitationOutcome::Refused(AccountRefusal::InvitationOver),
+        ]
+        .map(Answer::Invitation),
+    );
     answers.extend([
         Answer::KeyRevocation(KeyRevocationOutcome::Done(KeyRevocationReply {
             key: filler_signer(1).id(),
