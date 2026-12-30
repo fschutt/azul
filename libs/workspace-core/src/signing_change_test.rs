@@ -22,6 +22,10 @@ impl KeyStore for Forgets {
     fn get(&self, name: &str) -> Outcome<Option<Secret>> {
         self.0.get(name)
     }
+
+    fn remove(&self, name: &str) -> Outcome<()> {
+        self.0.remove(name)
+    }
 }
 
 #[test]
