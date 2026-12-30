@@ -22,7 +22,7 @@ use azlin_wire::{
 
 use super::{wait_first, Files, JustRead, NextSpaceKey, NoNewKey, Outcome, Why, WAIT_MOST};
 use crate::{
-    enroll::{DeviceNote, Inside, NewAccount, NewDevice, OwnDevice, SeenCode, TakeOut, Whom},
+    enroll::{DeviceNote, NewAccount, NewDevice, OwnDevice, SeenCode, TakeOut, Whom, WithKey},
     signed_in::{MemberList, NewSpace, NoSpaceKey, OpensWith, SpaceKeys, TeamLog},
     SpaceEnds,
 };
@@ -122,9 +122,9 @@ impl Anna {
         self.new.first_device()
     }
 
-    fn phone_says<T>(&self, now: Stamp, says: impl FnOnce(&Inside<'_>) -> T) -> T {
+    fn phone_says<T>(&self, now: Stamp, says: impl FnOnce(&WithKey<'_>) -> T) -> T {
         let (log, stored) = (self.log(now), std::collections::BTreeSet::new());
-        says(&Inside::of(&log, self.phone(), &self.person[0], &stored, now).unwrap())
+        says(&WithKey::of(&log, self.phone(), &self.person[0], &stored, now).unwrap())
     }
 
     pub(super) fn team_takes(&mut self, change: &TeamChange, time: Stamp) {

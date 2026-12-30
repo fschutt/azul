@@ -28,12 +28,12 @@ use std::time::Duration;
 use azlin_regbase::{LogIndex, MetaGroupId};
 use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::dispatch::tick::{tick, TickCmd, Ticked};
-use azlin_registry::dispatch::{Answer, Broken, Command, Entry};
+use azlin_registry::dispatch::{Answer, Broken, Command, Entry, Stopped};
 use azlin_registry::entries::LogOf;
 use azlin_registry::keys::{KeyCmd, KeyOutcome, KeyStatus, KeyTrouble, OperatorNeed, RotationPlan};
 use azlin_registry::rows::{KeyFailure, KeyKind};
 use azlin_registry::store::PageLimit;
-use azlin_registry::{ApplyCtx, ApplyError, RegistryRead, StoreError};
+use azlin_registry::{ApplyCtx, ApplyError, RegistryRead, StoreError, Sure};
 use tokio::time::MissedTickBehavior;
 
 use super::checks::Follows;
@@ -498,7 +498,13 @@ pub async fn do_what_is_due(leader: &impl Leads) -> Vec<String> {
     };
     let mut faults = Vec::new();
     for _ in 0..PAGES_MOST {
-        let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(0), leader.now());
+        // What would be due if the servers agree on the time. Without that the entry is not logged (`raft::clock::gate`).
+        let ctx = ApplyCtx::new(
+            MetaGroupId::FIRST,
+            LogIndex::new(0),
+            leader.now(),
+            Sure::Agreed,
+        );
         let due = leader
             .look_with(move |view, checks| would_do(view, &Entry { ctx, checks }, &order))
             .await;
@@ -516,6 +522,8 @@ pub async fn do_what_is_due(leader: &impl Leads) -> Vec<String> {
         }
         match leader.log(&Command::Tick(order)).await {
             Ok(Answer::Tick(ticked)) => add_new(&mut faults, contradictions_of(&ticked)),
+            // The servers do not agree on the time now. The next look tries again.
+            Ok(Answer::Stopped(Stopped::TimeNotAgreed)) => break,
             Ok(other) => {
                 faults.push(format!(
                     "the registry gave the answer to another order: {other:?}"

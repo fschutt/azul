@@ -307,8 +307,8 @@ async fn named<S: Store>(
         Crossing::Closed => return Err(Refused::TooFew),
     }
     open.asked = Some(once.clone());
-    let verdict = allowed.commit(&open.written, &once.name, &mark_of(upload));
-    match verdict.await? {
+    let mark = mark_of(upload);
+    match allowed.commit(&open.written, &once.name, &mark).await? {
         Verdict::Counts { again, time } => {
             *state = State::Done(Done::now(once.name, time));
             Ok((again, time))
