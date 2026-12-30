@@ -172,6 +172,15 @@ enum Fault {
     StaleRead,
 }
 
+/// What came of a fault when its time came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    Changed,
+    /// The operator had changed the map less than half an hour before and signs no other one, or the disk was not as the
+    /// fault needs it. Example: a disk returns with an old copy, and no copy of it was made.
+    Nothing,
+}
+
 /// What travels between nodes.
 #[derive(Debug, Clone)]
 enum Msg {
@@ -336,6 +345,9 @@ pub struct StoreSeedReport {
     /// said how many were scheduled, and the ones past the end of the fault period were dropped
     /// without a word, the stale disk's return most often of all).
     pub faults_fired: usize,
+    /// Of [`StoreSeedReport::faults_fired`], the ones that changed nothing ([`Effect::Nothing`]): the store withstood
+    /// so many less.
+    pub faults_idle: usize,
     /// Faults the schedule drew past the end of the fault period: they could change nothing, so
     /// they are not scheduled, and counted here instead of passing for faults the run survived.
     pub faults_late: usize,
@@ -1774,10 +1786,14 @@ impl Sim {
         }
     }
 
-    fn fault(&mut self, f: Fault) {
+    fn fault(&mut self, f: Fault) -> Effect {
+        let mut effect = Effect::Changed;
         match &f {
             Fault::DiskDies(d) => {
                 if let Some(disk) = self.disks.get_mut(d) {
+                    if disk.dead {
+                        effect = Effect::Nothing;
+                    }
                     disk.dead = true;
                     disk.shards.clear();
                 }
@@ -1786,17 +1802,21 @@ impl Sim {
             }
             Fault::DiskSnapshot(d) => {
                 if let Some(disk) = self.disks.get_mut(d) {
-                    if !disk.dead {
+                    if disk.dead {
+                        effect = Effect::Nothing;
+                    } else {
                         disk.snapshot = Some(disk.shards.clone());
                     }
                 }
             }
             Fault::DiskReturnsStale(d) => {
+                effect = Effect::Nothing;
                 if let Some(disk) = self.disks.get_mut(d) {
                     if disk.dead {
                         if let Some(old) = disk.snapshot.take() {
                             disk.dead = false;
                             disk.shards = old;
+                            effect = Effect::Changed;
                         }
                     }
                 }
@@ -1843,6 +1863,8 @@ impl Sim {
                     }
                 }) {
                     self.publish(next);
+                } else {
+                    effect = Effect::Nothing;
                 }
             }
             Fault::AddDisk(s) => {
@@ -1870,6 +1892,8 @@ impl Sim {
                         );
                     }
                     self.publish(next);
+                } else {
+                    effect = Effect::Nothing;
                 }
             }
             Fault::Drain(d) => {
@@ -1882,6 +1906,8 @@ impl Sim {
                     }
                 }) {
                     self.publish(next);
+                } else {
+                    effect = Effect::Nothing;
                 }
             }
             Fault::Fork => {
@@ -1907,6 +1933,8 @@ impl Sim {
                     self.publish(first);
                     let signed = self.operator_key.sign(&second);
                     self.post_beside("the second map of a fork", signed);
+                } else {
+                    effect = Effect::Nothing;
                 }
             }
             Fault::ReplayOld => {
@@ -1931,6 +1959,7 @@ impl Sim {
             Fault::StaleRead => self.stale_read(),
         }
         self.schedule_heal(&f);
+        effect
     }
 
     /// Timed faults end on their own; the end is an event too, so a heal and a new fault of the
@@ -2081,7 +2110,10 @@ impl Sim {
             }
             Event::Fault(f) => {
                 if self.now < self.faults_end {
-                    self.fault(f);
+                    match self.fault(f) {
+                        Effect::Changed => {}
+                        Effect::Nothing => self.report.faults_idle += 1,
+                    }
                     self.report.faults_fired += 1;
                 }
             }
@@ -2268,12 +2300,13 @@ pub fn run(o: &StoreSimOpts) -> Suite {
             first_trace = Some((seed, r.trace.clone()));
         }
         let detail = format!(
-            "{} writes, {} acked, {} failed, {} of {} faults fired ({} drawn past the fault period), {} repaired, {} maps refused, {} commits refused, {} alerts, {} events at most{}",
+            "{} writes, {} acked, {} failed, {} of {} faults fired ({} of them changed nothing, {} drawn past the fault period), {} repaired, {} maps refused, {} commits refused, {} alerts, {} events at most{}",
             r.writes,
             r.acked,
             r.failed,
             r.faults_fired,
             r.faults,
+            r.faults_idle,
             r.faults_late,
             r.repaired,
             r.refused_maps,
@@ -2412,8 +2445,8 @@ mod tests {
     fn a_fork_and_a_forged_map_reach_the_servers_in_every_stage() {
         for stage in 0..=3 {
             let mut sim = Sim::new(1, &quick(stage));
-            sim.fault(Fault::Fork);
-            sim.fault(Fault::Forged);
+            assert_eq!(sim.fault(Fault::Fork), Effect::Changed);
+            assert_eq!(sim.fault(Fault::Forged), Effect::Changed);
             assert!(
                 sim.report.problems.is_empty(),
                 "stage {stage}: {:?}",
@@ -2424,6 +2457,30 @@ mod tests {
         }
     }
 
+    /// The operator signs one change of the map in half an hour. RED when a change that he does not sign counts as one
+    /// that the store withstood, or when one that he signs does not count.
+    #[test]
+    fn a_fault_that_changed_nothing_is_counted_apart() {
+        let mut sim = Sim::new(1, &quick(0));
+        let mut fire = |now: Ms, fault: Fault| {
+            sim.now = now;
+            sim.step(Event::Fault(fault));
+            let r = &sim.report;
+            (r.faults_fired, r.faults_idle, sim.rows.len())
+        };
+        assert_eq!(fire(0, Fault::Reweight(1, 900)), (1, 0, 2));
+        assert_eq!(fire(MIN, Fault::Reweight(1, 800)), (2, 1, 2));
+        assert_eq!(fire(29 * MIN, Fault::AddDisk(1)), (3, 2, 2));
+        assert_eq!(fire(29 * MIN, Fault::Drain(2)), (4, 3, 2));
+        assert_eq!(fire(29 * MIN, Fault::Fork), (5, 4, 2));
+        assert_eq!(fire(30 * MIN, Fault::Fork), (6, 4, 4));
+        // a disk that did not die, and one of which no copy was made
+        assert_eq!(fire(30 * MIN, Fault::DiskReturnsStale(3)), (7, 5, 4));
+        assert_eq!(fire(30 * MIN, Fault::DiskDies(3)), (8, 5, 4));
+        assert_eq!(fire(30 * MIN, Fault::DiskReturnsStale(3)), (9, 6, 4));
+        assert!(sim.report.problems.is_empty(), "{:?}", sim.report.problems);
+    }
+
     /// RED when a fault whose map cannot be signed counts as fired and nobody hears that nothing happened.
     #[test]
     fn a_fault_whose_map_cannot_be_signed_is_a_problem_of_the_run() {
@@ -2431,8 +2488,7 @@ mod tests {
         for (_, map) in sim.chain.values_mut() {
             map.servers.iter_mut().for_each(|s| s.udp.clear());
         }
-        sim.fault(Fault::Fork);
-        sim.fault(Fault::Forged);
+        let _effects = [sim.fault(Fault::Fork), sim.fault(Fault::Forged)];
         for what in ["the second map of a fork", "a forged map"] {
             let said = format!("{what} could not be signed");
             assert!(
