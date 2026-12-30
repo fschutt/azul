@@ -22,15 +22,14 @@ each with the status a node answers):
 | Frame | Bytes |
 |---|---|
 | request `hello`, no flags, the empty header `a0`, no body | `0001000000000001a0` |
-| request `pack_put`, idempotent, the header `{2: "x"}`, the body `ab` | `0101000100000004a10261786162` |
-| request `shard_put`, idempotent and 0-RTT, the empty header, the body `x` | `0102000300000001a078` |
+| request `pack_put`, no flags, the header `{2: "x"}`, the body `ab` | `0101000000000004a10261786162` |
+| request `shard_put`, 0-RTT, the empty header, the body `x` | `0102000200000001a078` |
 | response `conflict`, the empty header, the body `z` | `000100000001a07a` |
 
 **Flags** (a request's `u16 flags`):
 
 | Bit | Mask | Meaning |
 |---|---|---|
-| 0 | `0x0001` | idempotent |
 | 1 | `0x0002` | 0-RTT allowed |
 
 Every other bit is reserved: a request that sets one is answered `bad_request`. The 0-RTT flag is allowed
@@ -62,6 +61,9 @@ The only verb table. A verb's number is its range (the high byte) and its positi
 plan's table, counted from 1: 0 is never a verb, so an all-zero frame is no verb (X-DELTA-W1S5-1). A number
 that is not in the table, the reserved range `0x06` included, is answered `unsupported_verb`.
 
+The numbers `0x0007` and `0x0404` had a verb once and get none again: an old program that still sends one is refused, and never
+understood as something else.
+
 | Number | Verb | Range |
 |---|---|---|
 | `0x0001` | `hello` | `0x00` session |
@@ -70,7 +72,6 @@ that is not in the table, the reserved range `0x06` included, is answered `unsup
 | `0x0004` | `price_list` | `0x00` session |
 | `0x0005` | `session_refresh` | `0x00` session |
 | `0x0006` | `watch` | `0x00` session |
-| `0x0007` | `account_lockdown` | `0x00` session |
 | `0x0008` | `device_enroll_begin` | `0x00` session |
 | `0x0009` | `device_enroll_finish` | `0x00` session |
 | `0x000a` | `device_remove` | `0x00` session |
@@ -85,6 +86,7 @@ that is not in the table, the reserved range `0x06` included, is answered `unsup
 | `0x0107` | `object_delete` | `0x01` data |
 | `0x0108` | `pack_cancel` | `0x01` data |
 | `0x0109` | `object_list` | `0x01` data |
+| `0x010a` | `object_restore` | `0x01` data |
 | `0x0201` | `head_get` | `0x02` space |
 | `0x0202` | `head_set` | `0x02` space |
 | `0x0203` | `head_list` | `0x02` space |
@@ -112,7 +114,6 @@ that is not in the table, the reserved range `0x06` included, is answered `unsup
 | `0x0401` | `team_log_append` | `0x04` team |
 | `0x0402` | `team_log_get` | `0x04` team |
 | `0x0403` | `entitlement_put` | `0x04` team |
-| `0x0404` | `audit_get` | `0x04` team |
 | `0x0405` | `member_get` | `0x04` team |
 | `0x0501` | `object_verify` | `0x05` durability |
 | `0x0502` | `lock_set` | `0x05` durability |
@@ -151,8 +152,8 @@ counted from 0 (X-DELTA-W1S5-2).
 | 15 | `client_too_old` | fatal |
 
 Retries are bounded: 5 attempts (**est.**), with jittered backoff; then the error surfaces. A lost
-connection or a timeout counts as **elsewhere** for verbs flagged idempotent; for the verbs
-`head_set`, `log_append`, `team_log_append`, `device_remove`, `space_create`, `space_key_rotate`, `space_history_set`, `grant_set`, `grant_revoke`, `link_create`, `link_update`, `space_promote` the client first reads whether the write landed.
+connection or a timeout counts as **elsewhere**: every write can be sent twice. The second time the answer says that
+it is there already, with the same values.
 
 ## Limits
 
@@ -184,33 +185,45 @@ taken once. In some rows, such as `azlin-receipt-v1`, a line end or nothing stan
 
 | Domain | Structure | Source |
 |---|---|---|
-| `azlin-entitlement-v2` | entitlement v2 (5.11), signed by the payments key | planning/architecture.md 2.5 |
+| `azlin-entitlement-v3` | entitlement v3 (5.11), signed by the payments key | planning/architecture.md 2.5 |
 | `azlin-team-log-v1` | a team log entry (5.9) | planning/architecture.md 2.5 |
-| `azlin-space-chain-v1` | a space chain entry (5.9) | planning/architecture.md 2.5 |
+| `azlin-space-chain-v2` | an entry of the list of the members of a space (5.9), with the place in the team log that its author had read | planning/architecture.md 2.5 |
 | `azlin-sso-attest-v1` | an SSO attestation (5.11), signed by the identity service | planning/architecture.md 2.5 |
-| `azlin-member-assert-v1` | a member assertion (5.11), signed by the metadata group | planning/architecture.md 2.5 |
+| `azlin-member-assert-v2` | a member assertion (5.11), signed by the metadata group | planning/architecture.md 2.5 |
 | `azlin-audit-seg-v1` | an audit segment (5.14) | planning/architecture.md 2.5 |
-| `azlin-credential-v2` | a credential (5.11), signed by the metadata group's credential key | planning/architecture.md 2.5 |
+| `azlin-credential-v3` | a credential (5.11), signed by the metadata group's credential key | planning/architecture.md 2.5 |
 | `azlin-credential-cert-v1` | the certificate of the key that signs credentials (2.4), signed by the identity key of the metadata group, which the map names | planning/architecture.md 2.5 |
 | `azlin-key-probe-v1` | a new identity key or credential key of a metadata group shows that it signs, before it is used (2.4) | planning/architecture.md 2.5 |
 | `azlin-envelope-v2` | an envelope's `sig` (5.5): `signer`, `sig` | proposed (X-DELTA-W1S5-9) |
 | `azlin-strong-envelope-v1` | an envelope that is sealed with P-384 and ML-KEM-1024 (5.5), signed over the signer, the context and the sealed body | proposed (X-DELTA-W1S5-9) |
 | `azlin-pointer-v2` | a pointer's `sig` (5.7): `author_device`, `sig` | proposed (X-DELTA-W1S5-9) |
 | `azlin-log-record-v1` | an append-log record's signature (5.13): `author_device` | proposed (X-DELTA-W1S5-9) |
-| `azlin-refresh-v1` | a device shows its key to renew its credential (2.4) | proposed (X-DELTA-W1S5-9) |
-| `azlin-enroll-finish-v1` | a new device shows its keys to get its first credential (5.3) | proposed (X-DELTA-W1S5-9) |
-| `azlin-app-refresh-v1` | an app shows its key to renew its credential (5.3) | proposed (X-DELTA-W1S5-9) |
+| `azlin-log-record-v2` | a record of a log (5.13): a message, the word that a pack has a part of the log, or an order such as `object_delete` | proposed (X-DELTA-W1S5-9) |
+| `azlin-refresh-v2` | a device shows its key to renew its credential (2.4) | proposed (X-DELTA-W1S5-9) |
+| `azlin-enroll-finish-v2` | a new device shows its keys to get its first credential (5.3) | proposed (X-DELTA-W1S5-9) |
+| `azlin-app-refresh-v2` | an app shows its key to renew its credential (5.3) | proposed (X-DELTA-W1S5-9) |
+| `azlin-recovery-v1` | somebody without a working device shows a way back into his account, the code on the paper or two contacts, over the exporter of the connection (5.5) | proposed (X-DELTA-W1S5-9) |
 | `azlin-hello-v1` | a device shows its key on a new connection, over the exporter of the connection (2.5) | proposed (X-DELTA-W1S5-9) |
 | `azlin-app-hello-v1` | an app shows its key on a new connection, over the exporter of the connection (2.5) | proposed (X-DELTA-W1S5-9) |
+| `azlin-shown-v1` | the holder of a member assertion shows it to one receiver: a connection, a room or a service (5.11) | proposed (X-DELTA-W1S5-9) |
+| `azlin-peer-v1` | the address at which a device answers other devices of the same people directly, for at most an hour | proposed (X-DELTA-W1S5-9) |
+| `azlin-drop-v1` | a file that somebody puts into a file request which takes files from him only, in `request_upload` | proposed (X-DELTA-W1S5-9) |
 | `azlin-map-v1` | the map of a cluster, signed by a map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-seeds-v1` | the list of the first servers that a program asks, made from a map and signed by the same map key | proposed (X-DELTA-W1S5-9) |
-| `azlin-root-vouch-v1` | the root key says which map key has a generation, and from when | proposed (X-DELTA-W1S5-9) |
+| `azlin-root-vouch-v2` | the root key says which map key has a generation in which cluster, what it may sign, from when, and which older ones end | proposed (X-DELTA-W1S5-9) |
 | `azlin-map-settle-v1` | the root key says which of two maps with one number counts, in a new map; signed by the root key | proposed (X-DELTA-W1S5-9) |
 | `azlin-key-v1` | the certificate of a key below the map keys, such as the payments key, signed by a map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-key-revoke-v1` | takes such a certificate back, signed by a map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-entry-v1` | an entry of the log of a space (5.13): the files, and who changed them | proposed (X-DELTA-W1S5-9) |
+| `azlin-space-chain-v1` | space-kit: an entry of the list of the members of a space | proposed (X-DELTA-W1S5-9) |
+| `azlin-team-head-v1` | the newest entry of a team log and the root over everybody who belongs to the account now (5.9), signed by the metadata group | proposed (X-DELTA-W1S5-9) |
+| `azlin-space-head-v1` | the newest entry of the list of the members of a space, and how far its files go (5.9), signed by the metadata group | proposed (X-DELTA-W1S5-9) |
+| `azlin-time-v1` | the time for whoever asked with a random number, in the answer to `ping`, signed by the metadata group | proposed (X-DELTA-W1S5-9) |
+| `azlin-log-ends-v1` | how far each log of a space goes, for a new key of the space (5.13), signed by the metadata group | proposed (X-DELTA-W1S5-9) |
+| `azlin-pack-receipt-v1` | a server says which parts of an object are on its disks, in the answer to `pack_commit` | proposed (X-DELTA-W1S5-9) |
 | `azlin-restore-record-v1` | the record of a restore: its number, the time and the root over its rows (2.17), signed by the operator with the map key | proposed (X-DELTA-W1S5-9) |
-| `azlin-promote-order-v1` | the order that makes another region the home of a space, `space_promote` (2.10) | proposed (X-DELTA-W1S5-9) |
+| `azlin-meta-skip-v1` | every voter passes over one entry of the metadata group that none of them can apply (2.4), signed by the operator with the map key | proposed (X-DELTA-W1S5-9) |
+| `azlin-promote-order-v2` | the order that makes another region the home of a space, `space_promote` (2.10) | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-kit-people-v1` | space-kit: a change of who may use a space | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-kit-log-v1` | space-kit: a line of a log | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-kit-upload-v1` | space-kit: an upload that waits for its approval | proposed (X-DELTA-W1S5-9) |
