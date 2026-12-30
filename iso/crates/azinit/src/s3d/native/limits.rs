@@ -13,9 +13,17 @@
 //!
 //! Every refusal is a [`Refused`], so a client always hears of a limit and what to do then.
 //!
+//! Two things the metadata group shares out among the people of one customer, in `azlin_registry::dispatch::sync::shares`.
+//! There it counts for all servers together, and the visitors of one link count as one person:
+//!
+//! | what | how much | who comes too late hears |
+//! |---|---|---|
+//! | bytes in the logs of an account | 2 GiB for all. A person adds a record while he holds no more than is free after it, so one alone gets 1 GiB and the next one still finds room | `quota_exceeded`: his own share is used up, or that of all |
+//! | new heads, in all spaces of an account | 10,000 at once for each person, then one every 30 seconds | how long he has to wait |
+//!
 //! What a single connection or a single computer may do is counted elsewhere: strangers and the bytes under way in the
-//! door ([`super::door`]), connections and open uploads of a computer in [`super::counts`]. The bytes of logs that
-//! nobody has made smaller yet are in `azlin_sync_node::quota`, and wrong passwords at a link in `azlin_links`.
+//! door ([`super::door`]), connections and open uploads of a computer in [`super::counts`]. Wrong passwords at a link
+//! are in `azlin_links`.
 
 pub mod pace;
 pub mod places;
