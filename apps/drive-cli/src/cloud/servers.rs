@@ -40,6 +40,7 @@ use super::{
     files,
     mail_server::mail_server,
     new_key::new_key,
+    notice,
     people::{self, Keys},
     Output,
 };
@@ -139,6 +140,10 @@ pub(super) fn starts(folder: PathBuf, way: Way) -> ClientSettings {
 fn with_device<T>(settings: &Settings, args: &Args, work: impl FnOnce(&ThisDevice) -> Result<T>) -> Result<T> {
     let device = ThisDevice::open(&folder_of(settings, args)?, &starts)?;
     let done = still_in(&device, work(&device));
+    // No e-mail says it, so every command does. The answer of the command stays as it is.
+    if let Some(notice) = device.notice() {
+        eprintln!("azdrive cloud: {}", notice::text_of(notice));
+    }
     device.stop();
     done
 }
@@ -693,7 +698,10 @@ pub(super) fn files_on_them(files: FilesThere, wipe: Wipe) -> (&'static str, Opt
 
 fn refresh(device: &ThisDevice) -> Result<Output> {
     device.renew()?;
-    Ok((json!({"ok": true}), String::from("signed in again\n")))
+    Ok((
+        json!({"ok": true, "notice": device.notice().map(notice::value_of)}),
+        String::from("signed in again\n"),
+    ))
 }
 
 /// What the state folder says. It asks no server.
@@ -755,7 +763,7 @@ fn devices(device: &ThisDevice) -> Result<Output> {
 }
 
 /// A day as `2026-12-30`.
-fn day_of(day: DayStart) -> String {
+pub(super) fn day_of(day: DayStart) -> String {
     let time = azul_storage::time::iso8601(day.start().as_secs());
     time.split_once('T').map_or(time.clone(), |(day, _)| day.to_string())
 }

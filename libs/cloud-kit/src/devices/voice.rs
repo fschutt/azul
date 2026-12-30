@@ -21,7 +21,7 @@ use azlin_creds::{OwnDevice as Seen, RefreshAnswerWire, RefreshRequest};
 use azlin_regbase::{DocumentKey, Exporter, HelloProof};
 use azlin_seams::{AccountId, OsEntropy};
 use azlin_session::{
-    Answered, Issuers, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, QuestionNumber,
+    AccountNotice, Answered, Issuers, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, QuestionNumber,
     Session, Show, Signs, Stored, Turn, Who,
 };
 use azlin_wire::values::CredentialBytes;
@@ -159,6 +159,11 @@ impl Voice {
     /// The devices of the person with the day on which each was seen last. Empty until this program has got a credential itself.
     pub(super) fn seen(&self) -> MutexGuard<'_, Vec<Seen>> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the servers said about the account with the credential that is here now, whichever program of this computer got it.
+    pub(super) fn notice(&self) -> Option<AccountNotice> {
+        self.session.notice()
     }
 
     /// The key with which this computer signs, also the entries of its spaces.
