@@ -1,13 +1,17 @@
 use azlin_creds::CredentialClaims;
-use azlin_regbase::{verify_key_proof, DeviceId, ProofKeys, RefusalWord, SmallText, Way};
+use azlin_regbase::{
+    verify_key_proof, DeviceId, KeyEpoch, LeaderTime, ProofKeys, RefusalWord, SmallText, Way,
+};
 use azlin_seams::RestoreEpoch;
 
 use super::*;
 use crate::{
+    issuers::NotGivenOut,
     keep::KeepFault,
     testkit_test::{
         at, claims, connection, credential, device_key, granted, laptop, nonce, own, place, random,
-        Broken, Shelf, ACCOUNT, CLIENT, DEVICE, HOUR, LIFE, MEMBER,
+        signed, Broken, List, Shelf, TakesAll, ACCOUNT, CLIENT, DEVICE, HOUR, KEY_ENDS, LIFE,
+        MEMBER, SERVER_NOW,
     },
 };
 
@@ -32,9 +36,19 @@ fn gets(
     answer: RefreshAnswerWire,
     now: LocalTime,
 ) -> Result<Answered, NotTaken> {
+    checks(session, answer, &TakesAll, now)
+}
+
+/// The same for a device that has this list of the servers.
+fn checks(
+    session: &Session<Shelf>,
+    answer: RefreshAnswerWire,
+    issuers: &dyn Issuers,
+    now: LocalTime,
+) -> Result<Answered, NotTaken> {
     let turn = session.begin().unwrap();
     let question = ask(&turn);
-    turn.answered(question.number, answer, now)
+    turn.answered(question.number, answer, issuers, now)
 }
 
 /// Which credential a question names as the last one, and which number it has.
@@ -85,17 +99,17 @@ fn the_answer_to_a_question_that_was_given_up_is_not_taken() {
     let written = shelf.written();
     let turn = session.begin().unwrap();
     let (first, second) = (ask(&turn).number, ask(&turn).number);
-    let said = turn.answered(first, granted(claims(HOUR)), at(2));
+    let said = turn.answered(first, granted(claims(HOUR)), &TakesAll, at(2));
     assert_eq!(said, Err(NotTaken::GivenUp));
     assert_eq!(session.show(at(2)), Show::This(shows(0)));
     assert_eq!(shelf.written(), written);
 
     // The second one still waits for its answer, and takes it.
-    let said = turn.answered(second, granted(claims(2 * HOUR)), at(3));
+    let said = turn.answered(second, granted(claims(2 * HOUR)), &TakesAll, at(3));
     assert_eq!(said, Ok(is_renewed(Saved::Yes)));
     assert_eq!(session.show(at(3)), Show::This(shows(2 * HOUR)));
     // It is over now. An answer that comes twice counts once.
-    let said = turn.answered(second, granted(claims(3 * HOUR)), at(4));
+    let said = turn.answered(second, granted(claims(3 * HOUR)), &TakesAll, at(4));
     assert_eq!(said, Err(NotTaken::GivenUp));
 }
 
@@ -105,12 +119,12 @@ fn a_question_of_an_earlier_turn_is_given_up_too() {
     let (session, _) = device();
     let first = ask(&session.begin().unwrap()).number;
     let turn = session.begin().unwrap();
-    let said = turn.answered(first, granted(claims(HOUR)), at(2));
+    let said = turn.answered(first, granted(claims(HOUR)), &TakesAll, at(2));
     assert_eq!(said, Err(NotTaken::GivenUp));
     let second = ask(&turn).number;
-    let said = turn.answered(first, granted(claims(HOUR)), at(2));
+    let said = turn.answered(first, granted(claims(HOUR)), &TakesAll, at(2));
     assert_eq!(said, Err(NotTaken::GivenUp));
-    let said = turn.answered(second, granted(claims(HOUR)), at(2));
+    let said = turn.answered(second, granted(claims(HOUR)), &TakesAll, at(2));
     assert_eq!(said, Ok(is_renewed(Saved::Yes)));
 }
 
@@ -123,13 +137,13 @@ fn a_device_goes_on_above_the_number_of_the_servers() {
     let question = ask(&turn);
     assert_eq!(says(&question), (Some(nonce(0)), 1));
     let answer = RefreshAnswerWire::NotTheNewest { attempt: 3 };
-    let said = turn.answered(question.number, answer, at(1));
+    let said = turn.answered(question.number, answer, &TakesAll, at(1));
     assert_eq!(said, Ok(Answered::AskAgain));
     let question = ask(&turn);
     assert_eq!(says(&question), (Some(nonce(0)), 4));
     // A lower number than the one of the device changes nothing.
     let answer = RefreshAnswerWire::NotTheNewest { attempt: 1 };
-    let said = turn.answered(question.number, answer, at(1));
+    let said = turn.answered(question.number, answer, &TakesAll, at(1));
     assert_eq!(said, Ok(Answered::AskAgain));
     assert_eq!(says(&ask(&turn)), (Some(nonce(0)), 5));
     assert_eq!(session.show(at(1)), Show::This(shows(0)));
@@ -142,7 +156,7 @@ fn each_credential_has_its_own_count() {
     let turn = session.begin().unwrap();
     let _given_up = ask(&turn);
     let question = ask(&turn);
-    let said = turn.answered(question.number, granted(claims(HOUR)), at(1));
+    let said = turn.answered(question.number, granted(claims(HOUR)), &TakesAll, at(1));
     assert_eq!(said, Ok(is_renewed(Saved::Yes)));
     assert_eq!(says(&ask(&turn)), (Some(nonce(HOUR)), 1));
 }
@@ -154,12 +168,12 @@ fn the_highest_number_ends_no_count() {
     let (session, _) = device();
     let turn = session.begin().unwrap();
     let answer = RefreshAnswerWire::NotTheNewest { attempt: u32::MAX };
-    let said = turn.answered(ask(&turn).number, answer, at(1));
+    let said = turn.answered(ask(&turn).number, answer, &TakesAll, at(1));
     assert_eq!(said, Ok(Answered::AskAgain));
     let _given_up = ask(&turn);
     let question = ask(&turn);
     assert_eq!(says(&question), (Some(nonce(0)), u32::MAX));
-    let said = turn.answered(question.number, granted(claims(HOUR)), at(1));
+    let said = turn.answered(question.number, granted(claims(HOUR)), &TakesAll, at(1));
     assert_eq!(said, Ok(is_renewed(Saved::Yes)));
 }
 
@@ -205,7 +219,7 @@ fn two_programs_of_one_device_share_one_answer() {
     let line = Session::open(laptop(), shelf);
     let turn = window.begin().unwrap();
     assert_eq!(line.begin().err(), Some(NotNow::OnItsWay));
-    let answered = turn.answered(ask(&turn).number, granted(claims(HOUR)), at(3));
+    let answered = turn.answered(ask(&turn).number, granted(claims(HOUR)), &TakesAll, at(3));
     assert_eq!(answered, Ok(is_renewed(Saved::Yes)));
     assert_eq!(line.begin().err(), Some(NotNow::OnItsWay));
     drop(turn);
@@ -436,6 +450,112 @@ fn after_a_restore_the_device_takes_the_list_that_came_back() {
     // From now on the list from before the restore is the older one, however long it is.
     let said = gets(&session, granted(from(place(9), 2 * HOUR)), at(HOUR));
     assert_eq!(said, Err(NotTaken::OlderList));
+}
+
+/// The list of the servers, by which this key and all later ones count.
+fn list_from(number: u32) -> List {
+    let signs_from = KeyEpoch::new(number);
+    List { signs_from }
+}
+
+fn sent(claims: CredentialClaims) -> RefreshAnswerWire {
+    RefreshAnswerWire::granted(signed(claims), Vec::new(), own())
+}
+
+/// Somebody has taken over one server. It makes up a credential for the laptop, from a time or a restore that
+/// is far away, or with another entry of the team log under the number that the laptop knows. If the laptop took
+/// it, each true one would be an older one from then on, or one of another history.
+#[test]
+fn a_forged_credential_from_the_future_shuts_nobody_out() {
+    let servers = list_from(1);
+    let shelf = Shelf::default();
+    let session = Session::open(laptop(), shelf.clone());
+    let said = checks(&session, sent(claims(0)), &servers, at(0));
+    assert_eq!(said, Ok(is_renewed(Saved::Yes)));
+
+    let in_2100 = LeaderTime::from_secs(4_102_444_800);
+    let forged = [
+        CredentialClaims {
+            issued_at: in_2100,
+            expires_at: in_2100.checked_add(Span::hours(12)).unwrap(),
+            ..claims(0)
+        },
+        CredentialClaims {
+            place: Place {
+                restores: RestoreEpoch::new(u64::MAX),
+                ..place(5)
+            },
+            ..claims(HOUR)
+        },
+        CredentialClaims {
+            place: place(u64::MAX),
+            ..claims(HOUR)
+        },
+    ];
+    let written = shelf.written();
+    for false_one in forged {
+        // the certificate in it is a true one, and nobody has signed these claims
+        let said = checks(&session, granted(false_one), &servers, at(1));
+        assert_eq!(said, Err(NotTaken::NotGivenOut(NotGivenOut)));
+        assert_eq!(names(&session), Some(nonce(0)));
+    }
+    assert_eq!(shelf.written(), written);
+    let said = checks(&session, sent(claims(HOUR)), &servers, at(HOUR));
+    assert_eq!(said, Ok(is_renewed(Saved::Yes)));
+}
+
+/// Somebody has stolen the key of the servers, and gives the laptop a credential that lies as far ahead as that
+/// key reaches. The laptop takes it, because it cannot know. Then the operator puts out a list in which that key
+/// counts no more, and the next true credential takes its place, also after the program was started again.
+#[test]
+fn after_the_key_of_the_group_was_stolen_the_next_credential_counts() {
+    let (before, after) = (list_from(1), list_from(2));
+    let shelf = Shelf::default();
+    let session = Session::open(laptop(), shelf.clone());
+    let of_the_thief = CredentialClaims {
+        place: Place {
+            restores: RestoreEpoch::new(9),
+            ..place(900)
+        },
+        ..claims(KEY_ENDS - LIFE)
+    };
+    let said = checks(&session, sent(of_the_thief.clone()), &before, at(0));
+    assert_eq!(said, Ok(is_renewed(Saved::Yes)));
+
+    let true_one = CredentialClaims {
+        key_epoch: KeyEpoch::new(2),
+        ..claims(HOUR)
+    };
+    // with the old list the false one still counts, and holds the true one back
+    let said = checks(&session, sent(true_one.clone()), &before, at(1));
+    assert_eq!(said, Err(NotTaken::OlderList));
+    let again = Session::open(laptop(), shelf);
+    assert_eq!(again.place(), Said::This(of_the_thief.place));
+    for session in [again, session] {
+        let said = checks(&session, sent(of_the_thief.clone()), &after, at(1));
+        assert_eq!(said, Err(NotTaken::NotGivenOut(NotGivenOut)));
+        let said = checks(&session, sent(true_one.clone()), &after, at(1));
+        assert_eq!(said, Ok(is_renewed(Saved::Yes)));
+        assert_eq!(session.place(), Said::This(place(5)));
+    }
+}
+
+/// The list of the servers on this device is so old that it does not know their present identity key. The device
+/// takes no credential then, and loses none.
+#[test]
+fn without_a_list_that_knows_the_key_nothing_is_taken() {
+    struct NoList;
+    impl Issuers for NoList {
+        fn gave_out(&self, _: &azlin_creds::Credential) -> Result<(), NotGivenOut> {
+            Err(NotGivenOut)
+        }
+    }
+    let (session, shelf) = device();
+    let written = shelf.written();
+    let said = checks(&session, sent(claims(HOUR)), &NoList, at(1));
+    assert_eq!(said, Err(NotTaken::NotGivenOut(NotGivenOut)));
+    assert_eq!(session.show(at(1)), Show::This(shows(0)));
+    assert_eq!(shelf.written(), written);
 }
 
 // ---- what the person hears ----

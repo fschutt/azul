@@ -7,15 +7,17 @@ use azlin_proto::raft::{ObjectMeta, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
 use azlin_registry::dispatch::sync::read;
+use azlin_registry::restore::ReadBy;
 use azlin_registry::sync_rows::{ObjectAt, ObjectFact, ObjectSeen};
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::ids::{Again, ObjectName};
-use azlin_wire::verbs::{Listed, ObjectClass, Rest, WhichObjects};
+use azlin_wire::values::WhyNotKnown;
+use azlin_wire::verbs::{Listed, ObjectClass, ObjectHealth, Rest, WhichObjects};
 use bytes::Bytes;
 use futures::Stream;
 use tokio::sync::mpsc;
 
-use super::{may, About, Allowed, By, Kind, NotDone, OfSpace, Part, Said};
+use super::{may, About, Allowed, Asker, By, Kind, NotDone, OfSpace, Part, Reach, Said};
 use crate::s3d::native::account::{Account, Writes};
 use crate::s3d::native::answer::Refused;
 use crate::s3d::native::commit::{time_of, Fate, Verdict};
@@ -71,9 +73,29 @@ pub trait Reads: Kind<Held = OfSpace> {
     fn lets_read(account: &Account) -> Result<(), Refused>;
 }
 
+/// Whether a right about this lets somebody at the files of a space. The owners of an account read the member list and the
+/// log of the orders also of a space in which they are not: so they can take somebody out of it. They get no file with it,
+/// and not the name of one.
+const fn gives_files(about: &About) -> bool {
+    match about {
+        About::Members(_) | About::Orders(_) => false,
+        About::Account
+        | About::Space(_)
+        | About::Object(_, _)
+        | About::Part(_, _, _)
+        | About::Log(_, _)
+        | About::NewSpace(_)
+        | About::Upload(_)
+        | About::Request(_)
+        | About::Link(_)
+        | About::Invitation { .. }
+        | About::NewAccount { .. } => true,
+    }
+}
+
 impl Reads for may::Read {
-    fn reaches(_: &About, _: &ObjectName) -> bool {
-        true
+    fn reaches(about: &About, _: &ObjectName) -> bool {
+        gives_files(about)
     }
 
     fn lets_read(account: &Account) -> Result<(), Refused> {
@@ -89,11 +111,14 @@ impl Reads for may::Open {
             About::Account
             | About::Space(_)
             | About::Log(_, _)
+            | About::Members(_)
+            | About::Orders(_)
+            | About::NewSpace(_)
             | About::Upload(_)
             | About::Request(_)
             | About::Link(_)
             | About::Invitation { .. }
-            | About::NewAccount(_) => false,
+            | About::NewAccount { .. } => false,
         }
     }
 
@@ -107,8 +132,8 @@ impl Reads for may::Open {
 macro_rules! reads_what_it_changes {
     ($($right:ident)+) => {
         $(impl Reads for may::$right {
-            fn reaches(_: &About, _: &ObjectName) -> bool {
-                true
+            fn reaches(about: &About, _: &ObjectName) -> bool {
+                gives_files(about)
             }
 
             fn lets_read(_: &Account) -> Result<(), Refused> {
@@ -127,8 +152,8 @@ pub trait WritesObjects: Kind<Held = OfSpace> {
 }
 
 impl WritesObjects for may::Change {
-    fn may_put(_: &About, _: &ObjectName) -> bool {
-        true
+    fn may_put(about: &About, _: &ObjectName) -> bool {
+        gives_files(about)
     }
 }
 
@@ -144,10 +169,13 @@ impl WritesObjects for may::Drop {
                 | About::Object(_, _)
                 | About::Part(_, _, _)
                 | About::Log(_, _)
+                | About::Members(_)
+                | About::Orders(_)
+                | About::NewSpace(_)
                 | About::Upload(_)
                 | About::Link(_)
                 | About::Invitation { .. }
-                | About::NewAccount(_),
+                | About::NewAccount { .. },
                 _,
             ) => false,
         }
@@ -238,11 +266,14 @@ impl<S: Store, R: Reads> Allowed<S, R> {
             | About::Account
             | About::Space(_)
             | About::Log(_, _)
+            | About::Members(_)
+            | About::Orders(_)
+            | About::NewSpace(_)
             | About::Upload(_)
             | About::Request(_)
             | About::Link(_)
             | About::Invitation { .. }
-            | About::NewAccount(_) => None,
+            | About::NewAccount { .. } => None,
         };
         Ok(row.map(|object| Readable {
             place,
@@ -274,6 +305,42 @@ impl<S: Store, R: Reads> Allowed<S, R> {
         }
         let store = &self.inner.free.store;
         Ok(store.bytes(&what.place, &what.object, from, to))
+    }
+}
+
+impl<S: Store> Allowed<S, may::Read> {
+    /// Whether an object is whole, as far as the servers can say now.
+    pub async fn health(&self, what: &Readable) -> ObjectHealth {
+        let Some(mark) = Mark::parse(&what.object.etag) else {
+            log::error!(target: "azlin::native", "azlin/1: an object is there that this door did not write");
+            let why = WhyNotKnown::Unreadable;
+            return ObjectHealth::NotKnown { why };
+        };
+        let object = Wanted {
+            place: what.place.clone(),
+            mark,
+        };
+        let health = self.inner.free.store.health(&object).await;
+        health.unwrap_or_else(|why| {
+            log::info!(target: "azlin::native", "azlin/1: the servers cannot say now whether an object is whole: {why}");
+            let why = WhyNotKnown::NoAnswer;
+            ObjectHealth::NotKnown { why }
+        })
+    }
+}
+
+impl<S: Store> Allowed<S, may::Open> {
+    /// How much of the record of a restore whoever asks may see. How far the team log of the account goes is the business of
+    /// its people alone: a guest, an app and somebody with a link get the record without that line.
+    #[must_use]
+    pub fn reads_restores_as(&self) -> ReadBy {
+        match &self.whether.asker {
+            Asker::Known(known) if known.who.account == self.held.owner => match &known.reach {
+                Reach::AllOfThePerson => ReadBy::Team,
+                Reach::Only(_) => ReadBy::Guest,
+            },
+            Asker::Known(_) | Asker::Stranger | Asker::OtherNode => ReadBy::Guest,
+        }
     }
 }
 
@@ -339,6 +406,9 @@ impl<S: Store> Allowed<S, may::Read> {
         most: usize,
     ) -> Result<(Vec<Listed>, Rest), Refused> {
         self.lets_read()?;
+        if !gives_files(self.about()) {
+            return Err(Refused::OutOfScope);
+        }
         self.catch_up().await?;
         let shelf = Shelf::in_bucket(&self.held.bucket, &self.held.space, sought.class);
         let mut after = after.map(|name| shelf.key(name));

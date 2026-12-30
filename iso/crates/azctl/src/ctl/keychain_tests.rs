@@ -176,6 +176,7 @@ fn only_the_keys_that_sign_are_signing_keys() {
         "live/token-master-next",
         "trial/jwt-seed",
         "live/map-key",
+        "live/payments-key",
     ] {
         assert!(is_signing_key(name), "{name}");
     }

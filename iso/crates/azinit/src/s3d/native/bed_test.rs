@@ -26,6 +26,7 @@ use azlin_proto::contract4::native::Status;
 use azlin_proto::control::{Bucket as Row, ControlSnapshot, ReadOnlyWhy};
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
+use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::{ByteSize, UnixSecs};
 use azlin_regbase::{
@@ -35,6 +36,7 @@ use azlin_regbase::{
 };
 use azlin_registry::canon::from_slice;
 use azlin_registry::check::Places;
+use azlin_registry::dispatch::sync::{SyncCmd, SyncReply};
 use azlin_registry::dispatch::{Answer as Reply, Checks, Command};
 use azlin_registry::sync_rows::ObjectAt;
 use azlin_registry::{MemRegistry, RegistryRead, StoreError};
@@ -49,8 +51,8 @@ use azlin_wire::values::{
 };
 use azlin_wire::verbs::{
     Caller, HasMap, Hello, HelloBody, HowMuch, Load, MayLose, NewHead, ObjectClass, ObjectGet,
-    PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, PackReceipt, Pieces, Platform, Proof,
-    ReceiptText, Record, WhichObjects,
+    ObjectHealth, PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, PackReceipt, Pieces,
+    Platform, Proof, ReceiptText, Record, WhichObjects,
 };
 use bytes::Bytes;
 use futures::Stream;
@@ -199,6 +201,8 @@ pub(crate) struct World {
     pub(crate) ended: Option<Ended>,
     /// What the servers say about the pieces of an object.
     pub(crate) pieces: Pieces,
+    /// What they say when somebody asks whether an object is whole.
+    pub(crate) health: ObjectHealth,
 }
 
 /// A node of its own.
@@ -274,6 +278,7 @@ impl Desk {
                 pieces: Pieces::Home {
                     may_lose: MayLose::OneServer,
                 },
+                health: ObjectHealth::Lost,
             }),
             silent: Notify::new(),
             speaks: Notify::new(),
@@ -363,6 +368,21 @@ impl Desk {
             };
             self.stage.faults.set(&format!("azlin-data{disk}"), fault);
         }
+    }
+
+    /// What the registry says to the next order about files and logs.
+    pub(crate) fn will_say(&self, reply: SyncReply) {
+        self.around().replies.push_back(Reply::Sync(reply));
+    }
+
+    /// The orders about files and logs that reached the leader.
+    pub(crate) fn sync_orders(&self) -> Vec<SyncCmd> {
+        let orders = self.around().orders.clone();
+        let orders = orders.into_iter().filter_map(|order| match order {
+            Command::Sync(order) => Some(order),
+            _ => None,
+        });
+        orders.collect()
     }
 
     /// The entries that the metadata group got, by their kinds.
@@ -503,7 +523,7 @@ impl Desk {
 fn may_by(rights: &HashMap<MemberId, May>, whether: &Whether) -> May {
     let known = match &whether.asker {
         Asker::Known(known) => rights.get(&known.who.member),
-        Asker::Stranger | Asker::Service(_) | Asker::OtherNode => None,
+        Asker::Stranger | Asker::OtherNode => None,
     };
     known.cloned().unwrap_or_else(|| by_the_credential(whether))
 }
@@ -521,7 +541,7 @@ fn by_the_credential(whether: &Whether) -> May {
     let known = match (&whether.asker, whether.right) {
         (_, Right::Anybody) => return yes(None),
         (Asker::Known(known), _) => known,
-        (Asker::Stranger | Asker::Service(_) | Asker::OtherNode, _) => return May::Smaller,
+        (Asker::Stranger | Asker::OtherNode, _) => return May::Smaller,
     };
     let owner = Some(known.who.account);
     let need = match whether.right {
@@ -628,6 +648,9 @@ impl Store for Arc<Desk> {
             May::Yes(_) => {}
             may_not => return Read::Known(Seen::MayNot(may_not)),
         }
+        if Desk::around(self).fault == Some(Fault::NoRows) {
+            return Read::NotKnown(Why::Unreadable);
+        }
         self.with_objects();
         let read = rows(&Desk::around(self).registry, &self.checker.checks());
         match read {
@@ -682,8 +705,12 @@ impl Store for Arc<Desk> {
         Read::Known(self.signs.sign(head))
     }
 
-    async fn sign_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
+    async fn log_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
         Read::Known(self.signs.sign(table))
+    }
+
+    fn map_keys(&self) -> MapTrust {
+        MapTrust::default()
     }
 
     fn prices(&self) -> Read<Arc<Prices>> {
@@ -830,6 +857,11 @@ impl Store for Arc<Desk> {
             pieces: around.pieces,
             receipts: vec![receipt],
         })
+    }
+
+    async fn health(&self, _object: &Wanted) -> Result<ObjectHealth, NodeError> {
+        self.unread()?;
+        Ok(Desk::around(self).health)
     }
 
     async fn forget(&self, written: &BodyWritten) {
@@ -1112,6 +1144,7 @@ impl Got {
         let start = self.start.as_ref().expect("an answer");
         let header = &start.bytes[azlin_proto::contract4::native::RESPONSE_PREFIX_BYTES..];
         let answered = Answered::decode(start.status, header).expect("the header of an answer");
+        let answered = answered.to_check();
         if self.whole {
             let length = self.body.len() as u64;
             assert_eq!(answered.body().fits(length), Ok(()), "{length} bytes");

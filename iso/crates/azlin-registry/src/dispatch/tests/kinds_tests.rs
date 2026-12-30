@@ -36,6 +36,7 @@ fn what_no_person_may_send_is_named_here() {
             (Kind::GroupKey, Sender::Cluster(Job::Keys)),
             (Kind::Tick, Sender::Cluster(Job::Tick)),
             (Kind::Map, Sender::Cluster(Job::Map)),
+            (Kind::AccountErase, Sender::Cluster(Job::Tick)),
         ]
     );
 }

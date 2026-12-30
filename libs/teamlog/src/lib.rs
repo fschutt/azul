@@ -189,4 +189,5 @@ mod tests {
     mod sealed_format_tests;
     mod sealed_tests;
     mod strong_tests;
+    mod waits_tests;
 }
