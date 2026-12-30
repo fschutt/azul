@@ -11,6 +11,8 @@ description = "Azlin registry vocabulary: ids, time, bytes, enums, anchors, sign
 publish = false
 
 [dependencies]
+# Which map the anchors name: its number and its hash.
+azlin-cluster-map = { path = "../cluster-map" }
 azlin-keys = { path = "../keys", default-features = false }
 azlin-seams = { path = "../seams" }
 azlin-crypto = { path = "../crypto", default-features = false }

@@ -16,4 +16,6 @@ name = "azlin_sync_node"
 [dependencies]
 azlin-seams = { path = "../seams" }
 azlin-chain = { path = "../chain" }
+# The place in the team log that a head names.
+azlin-regbase = { path = "../regbase" }
 thiserror = "2"

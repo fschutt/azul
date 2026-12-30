@@ -506,7 +506,7 @@ impl Start for Refusing {
 /// Calls a version of whose program no sandbox starts, twenty times at once and then once more. Gives the last answer, the starts and the log.
 fn call_without_a_program(why: NoStart) -> (Failure, usize, String) {
     let starter = Arc::new(Refusing { why, starts: AtomicUsize::new(0), over: Default::default() });
-    let pools = Pools::start(patient(), Arc::clone(&starter) as Arc<dyn Start>);
+    let pools = Pools::start(patient(), Arc::clone(&starter) as Arc<dyn Start>, &Arc::default());
     let rig = Rig { pools, logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
     rig.announce(set_of(Of::TheSite, "shop.test", 1, rig.dir.path()));
     thread::scope(|scope| {
@@ -579,7 +579,7 @@ fn after_a_restart_a_call_waits_for_its_program() {
     let starter = Arc::new(Waits { direct: Direct::new(), begins: Mutex::new(false), changed: Condvar::new() });
     // Two sandboxes for all sites, and five sites that wait for the compiler.
     let limits = PoolLimits { sandboxes: 2, queue_wait: Duration::from_millis(50), ..patient() };
-    let rig = Rig { pools: Pools::start(limits, Arc::clone(&starter) as Arc<dyn Start>), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    let rig = Rig { pools: Pools::start(limits, Arc::clone(&starter) as Arc<dyn Start>, &Arc::default()), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
     for site in ["a.test", "b.test", "c.test", "d.test", "shop.test"] {
         let mut set = set_of(Of::TheSite, site, 1, &rig.dir.path().join(site));
         set.functions.iter_mut().for_each(|function| function.time_ms = if site == "a.test" { 400 } else { 30_000 });
