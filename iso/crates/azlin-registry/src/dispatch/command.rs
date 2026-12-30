@@ -58,9 +58,9 @@ pub enum Command {
     Entitlement(EntitlementPut),
     /// An order of the operator about an account.
     Operator(OperatorRowCmd),
-    /// A key of the payments service no longer counts.
+    /// The operator's word that a key is over: a payments key, or a key of the metadata group.
     KeyRevocation(KeyRevocationCmd),
-    /// A step in the life of a key of the metadata group.
+    /// A step in the life of a key of the metadata group. None of them ends a key before its time.
     GroupKey(KeyCmd),
     /// The regular work.
     Tick(TickCmd),

@@ -4,12 +4,12 @@
 diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
 --- a/iso/crates/azlin-registry/src/account/entitlement.rs
 +++ b/iso/crates/azlin-registry/src/account/entitlement.rs
-@@ -287,7 +287,7 @@
-     if issued_too_late(facts.issued_at, ctx.now) {
-         return Ok(refused(AccountRefusal::IssuedInTheFuture));
-     }
+@@ -294,7 +294,7 @@
+         Ok(facts) => facts,
+         Err(why) => return Ok(refused(why)),
+     };
 -    match view.account(&cmd.account)? {
 +    match view.account(&cmd.account).ok().flatten() {
-         None => create(view, defaults, ctx, cmd, &facts),
+         None => create(view, defaults, ctx, &cmd.account, &cmd.signed, &facts),
          Some(row) => update(view, defaults, ctx, cmd, &facts, &row),
      }

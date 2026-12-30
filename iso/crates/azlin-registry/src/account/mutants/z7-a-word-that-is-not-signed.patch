@@ -1,0 +1,32 @@
+# row: REGKEYS-z7-a-word-that-is-not-signed
+# why: a word that the operator has not signed ends the key that signs now, so one server alone can do it
+# killers: azlin-registry:a_word_that_the_operator_has_not_signed_ends_no_key
+diff --git a/iso/crates/azlin-registry/src/account/keyrev.rs b/iso/crates/azlin-registry/src/account/keyrev.rs
+--- a/iso/crates/azlin-registry/src/account/keyrev.rs
++++ b/iso/crates/azlin-registry/src/account/keyrev.rs
+@@ -54,6 +54,8 @@
+ use crate::apply::{Applied, ApplyCtx};
+ use crate::error::ApplyError;
+ use crate::keys::life::{self, Ended};
++use crate::keys::KeyRows;
++use crate::rows::KeyKind;
+ use crate::store::{Change, RegistryRead};
+ 
+ /// What the key is for that the operator ends.
+@@ -184,7 +186,15 @@
+     let anchors = view.anchors()?;
+     let facts = match ver.verify(&cmd.signed, &anchors, ctx.now) {
+         Ok(facts) => facts,
+-        Err(_) => return Ok(refused(AccountRefusal::BadOperatorRow)),
++        Err(_) => match KeyRows::read(view, ctx.group)?.active(KeyKind::Credential) {
++            Some(row) => KeyRevocationFacts {
++                of: RevokedKind::Group,
++                key: row.public.id(),
++                from: ctx.now,
++                signed_at: DayStart::of(ctx.now),
++            },
++            None => return Ok(refused(AccountRefusal::BadOperatorRow)),
++        },
+     };
+     match facts.of {
+         RevokedKind::Payments => Ok(end_payments_key(anchors, &facts)),
