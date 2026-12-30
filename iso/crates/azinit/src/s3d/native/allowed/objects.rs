@@ -18,12 +18,14 @@ use futures::Stream;
 use tokio::sync::mpsc;
 
 use super::{may, About, Allowed, Asker, By, Kind, NotDone, OfSpace, Part, Reach, Said};
+use crate::s3d::meta::registry::row::RowSays;
 use crate::s3d::native::account::{Account, Writes};
 use crate::s3d::native::answer::Refused;
 use crate::s3d::native::commit::{time_of, Fate, Verdict};
+use crate::s3d::native::limits::Share;
 use crate::s3d::native::listed::PAGE;
 use crate::s3d::native::mark::{Holds, Mark};
-use crate::s3d::native::names::{Bucket, Place, Shelf};
+use crate::s3d::native::names::{Place, Shelf};
 use crate::s3d::native::room::{Room, Used};
 use crate::s3d::native::store::{Store, Way};
 use crate::s3d::native::uploads::Once;
@@ -226,20 +228,20 @@ impl<S: Store, R: Kind<Held = OfSpace>> Allowed<S, R> {
     /// # Errors
     /// There is none now, and another server may have one.
     pub async fn turn(&self, way: Way, size: ByteSize) -> Result<S::Turn, Refused> {
+        let share = self.share.as_ref().ok_or(Refused::NotReadable)?;
         let store = &self.inner.free.store;
-        store
-            .turn(&self.held.bucket, way, size)
-            .await
-            .ok_or(Refused::Busy)
+        store.turn(share, way, size).await.ok_or(Refused::Busy)
     }
 
-    /// Whose bytes an answer carries, and the place of the question. It counts until the last byte went out.
+    /// For whom the bytes of an answer count, and the place of the question. It counts until the last byte went out.
     ///
     /// # Errors
     /// The question has no place.
-    pub fn leaves(self) -> Result<(Bucket, S::Seat), Refused> {
-        let seat = self.seat.ok_or(Refused::NotReadable)?;
-        Ok((self.held.bucket, seat))
+    pub fn leaves(self) -> Result<(Share, S::Seat), Refused> {
+        match (self.share, self.seat) {
+            (Some(share), Some(seat)) => Ok((share, seat)),
+            (None, _) | (_, None) => Err(Refused::NotReadable),
+        }
     }
 }
 
@@ -258,8 +260,7 @@ impl<S: Store, R: Reads> Allowed<S, R> {
             return Err(Refused::OutOfScope);
         }
         let place = self.place(what);
-        let row = self.inner.free.store.row(&place).await;
-        let row = row.map_err(|why| Refused::by_store(&why, doing))?;
+        let row = self.newest(&place, doing).await?;
         let part = match self.about() {
             About::Part(_, _, part) => Some(*part),
             About::Object(_, _)
@@ -288,6 +289,25 @@ impl<S: Store, R: Reads> Allowed<S, R> {
     /// The account is closed or locked.
     pub fn lets_read(&self) -> Result<(), Refused> {
         R::lets_read(&self.held.account)
+    }
+
+    /// The row that the leader of the metadata group has. When he says that the right is gone, this server reads as far as he has, looks again,
+    /// and says what it finds.
+    async fn newest(
+        &self,
+        place: &Place,
+        doing: &'static str,
+    ) -> Result<Option<ObjectMeta>, Refused> {
+        let row = self.inner.free.store.row_for(&self.whether, place).await;
+        match row.map_err(|why| Refused::by_store(&why, doing))? {
+            RowSays::There(row) => return Ok(Some(*row)),
+            RowSays::NotThere => return Ok(None),
+            RowSays::RightGone => {}
+        }
+        self.catch_up().await?;
+        self.still().await?;
+        // he may again: somebody gave him the right back in this moment
+        Err(Refused::NotNow)
     }
 
     /// The bytes of an object from `from` up to and without `to`. Each piece was checked against its shards.
@@ -481,9 +501,11 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
         store.write(&self.held.bucket, quota, length, body).await
     }
 
-    /// Counts bytes that came in for the account.
+    /// Counts bytes that came in.
     pub fn charge(&self, bytes: ByteSize) {
-        self.inner.free.charge(&self.held.bucket, bytes);
+        if let Some(share) = &self.share {
+            self.inner.free.charge(share, bytes);
+        }
     }
 
     /// Gives up what was written and not committed.

@@ -118,9 +118,8 @@ impl Check<'_> {
     pub(crate) fn role_at(&self, person: &Person, id: &MemberId, (place, at): At) -> Option<Role> {
         match &self.roles {
             RolesBy::Rows(rows) => {
-                let known = || person.row.map(|seen| seen.row);
-                let row = rows.get(id).copied().or_else(known)?;
-                person.role_after(place, &row)
+                let known = || person.row.as_ref().map(|seen| &seen.row);
+                person.role_after(place, rows.get(id).or_else(known)?)
             }
             RolesBy::Orders(own) => {
                 let (given, ordered) = person.roles.range(..place).next_back()?;
@@ -348,6 +347,7 @@ impl Account {
             // which place on it counts.
             Op::DeviceRemove { .. }
             | Op::MemberSuspend { .. }
+            | Op::MemberResume { .. }
             | Op::MemberRemove { .. }
             | Op::MemberManaged { .. }
             | Op::MemberRekey { .. }

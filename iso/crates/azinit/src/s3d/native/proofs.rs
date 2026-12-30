@@ -430,4 +430,4 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 #[path = "proofs_test.rs"]
-mod tests;
+pub(crate) mod tests;

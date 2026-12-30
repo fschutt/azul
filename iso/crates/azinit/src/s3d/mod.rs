@@ -78,6 +78,7 @@ use self::control::Control;
 use self::ec::Layout;
 use self::meta::registry::issue::{self, AskedRefresh, Refreshed};
 use self::meta::registry::member::{self, AskedPaper, Paper};
+use self::meta::registry::row::{self, AskedRow, RowSays};
 use self::meta::registry::visitors::{self, AskedVisit, Visited, Visits};
 use self::meta::registry::{look, upkeep};
 use self::raft::{ProposeError, RaftNode};
@@ -1006,6 +1007,19 @@ impl Node {
         .await
     }
 
+    /// Has the leader of the metadata group look for an object for somebody. Whether he may see it is looked up beside it.
+    pub async fn row_for(&self, asked: &AskedRow) -> Result<RowSays, NodeError> {
+        self.at_leader("/rpc/registry/row", asked, || async {
+            row::row(&self.sm, asked, self.clock()).await
+        })
+        .await
+    }
+
+    /// What time it is on this server.
+    fn clock(&self) -> azlin_regbase::LeaderTime {
+        azlin_regbase::LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0))
+    }
+
     /// The time of the metadata group: what the server that leads it would write into an entry now. So a device that hears it finds no
     /// entry of the future in a list. While the servers do not agree on the time nobody gets one: a device that waits for the end of its
     /// 48 hours would take a false one for the end.
@@ -1656,6 +1670,17 @@ impl Node {
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
             }
+            ("POST", "/rpc/registry/row") => {
+                let asked = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => {
+                        let said = row::row(&self.sm, &asked, self.clock()).await;
+                        Some(said.map_err(internal)?)
+                    }
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
             ("POST", "/rpc/registry/identity") => {
                 let order: Vec<u8> = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
@@ -2092,20 +2117,14 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     // the kernel log joins the ring under init only
     crate::util::logging::tail_kmsg();
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
-    // before anything starts: a key in node.toml that is none is a fault of the configuration
-    let judge = match &cfg.native {
-        Some(native) => Some(
-            native::credential::Judge::new(&native.anchors)
-                .map_err(|e| Fault::config(format!("{}: {e}", a.node_toml.display())))?,
-        ),
-        None => None,
-    };
     let beside = node_rows::Beside::take(&mut handed.lines)
         .map_err(|e| anyhow::anyhow!("a line from init: {e}"))?;
+    let has_door = cfg.native.is_some();
     let node = start_beside(cfg, a, beside).await?;
-    let native = match judge {
-        Some(judge) => native_door(handed, judge, &node)?,
-        None => None,
+    let native = if has_door {
+        native_door(handed, &node)?
+    } else {
+        None
     };
     disks::resume(&node);
     #[cfg(feature = "dev")]
@@ -2205,11 +2224,7 @@ impl NativeDoor {
 }
 
 /// Takes the questions of the program `door` when init gave the lines to it, and opens the door here when init gave its sockets. None: it gave neither.
-fn native_door(
-    handed: Handed,
-    judge: native::credential::Judge,
-    node: &Arc<Node>,
-) -> anyhow::Result<Option<NativeDoor>> {
+fn native_door(handed: Handed, node: &Arc<Node>) -> anyhow::Result<Option<NativeDoor>> {
     let Handed {
         native: sockets,
         mut lines,
@@ -2236,6 +2251,7 @@ fn native_door(
     let sizes = native::limits::Sizes::of(memory, &limits);
     let fair = native::limits::Fair::new(sizes, native::limits::pace::Rates::STANDARD);
     let store = native::store::NodeStore::new(Arc::clone(node), shares, fair, Arc::clone(&feed));
+    let judge = native::credential::Judge::new();
     let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
     let front = match connections {
         #[cfg(target_os = "linux")]

@@ -586,13 +586,24 @@ const ACCOUNT_DELETE: Row = Row {
     person: PersonRule::Always(Person::PersonAndWait(BEFORE_THE_ACCOUNT_IS_DELETED)),
 };
 
+/// `member_resume`: whoever may suspend somebody, but no helpdesk and no key of a service. They stop a thief at
+/// once, and somebody above them looks at it before he is in again.
+const MEMBER_RESUME: Row = Row {
+    op: OpName::MemberResume,
+    signers: ADMINS_AND_GROUP_ADMINS,
+    own_member: false,
+    delegable: false,
+    quorum: QuorumRule::SubjectIsAdminClass(QuorumClass::AdminChange),
+    person: PersonRule::Always(Person::PersonOrDay),
+};
+
 /// The authority table: one row for each op, in the order of `OpName::ALL`.
 ///
 /// Implements planning/architecture.md section 5.9 (the table "Who may sign"), section 7.2, section 7.3
 /// and section 7.5.
 ///
 /// Caller: the tests (`the_table_has_one_row_for_each_op`), which hold it against `row` and `OpName::ALL`.
-pub const TABLE: [Row; 31] = [
+pub const TABLE: [Row; 32] = [
     GENESIS,
     DEVICE_ADD,
     DEVICE_REMOVE,
@@ -624,6 +635,7 @@ pub const TABLE: [Row; 31] = [
     RECOVERY_SET,
     STOP,
     ACCOUNT_DELETE,
+    MEMBER_RESUME,
 ];
 
 /// The row of an op. Total: every `OpName` has one (the `match` names them all).
@@ -664,6 +676,7 @@ pub fn row(op: OpName) -> &'static Row {
         OpName::RecoverySet => &RECOVERY_SET,
         OpName::Stop => &STOP,
         OpName::AccountDelete => &ACCOUNT_DELETE,
+        OpName::MemberResume => &MEMBER_RESUME,
     }
 }
 

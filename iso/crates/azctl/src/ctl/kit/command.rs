@@ -1,7 +1,7 @@
 //! `azctl kit make`, `azctl kit check` and `azctl kit restore`: the sheet for the safe, and what it is good for.
 //!
 //! ```text
-//! azctl kit make --root-file FILE --copy-user reader > /dev/usb/lp0     a new sheet, straight to the printer
+//! azctl kit make --root-file FILE --copy-user reader > /dev/usb/lp0     a new sheet, straight to the printer and not into the window
 //! azctl kit check                 would this sheet still bring the cluster back?
 //! azctl kit restore --dry-run     on a new computer: what the sheet finds, and what would be written
 //! azctl kit restore               the databases of the last day, and the next map key
@@ -10,9 +10,9 @@
 //! At a terminal the lines are typed one after the other and are not shown, and each is checked at once. A program gives the sheet on its
 //! standard input. The sheet is never an argument, where every other program of the computer could read it.
 
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 
-use azlin_clusterkeys::kit::{RecoveryKit, Typed, Typing, SHEET_MAX};
+use azlin_clusterkeys::kit::{KitError, RecoveryKit, Typed, Typing, SHEET_MAX};
 use azlin_clusterkeys::root::Gone;
 use azlin_proto::placement::names::ClusterName;
 use azlin_proto::time::rfc3339;
@@ -111,6 +111,13 @@ fn typed_in() -> anyhow::Result<RecoveryKit> {
         }
         return super::read(&text);
     }
+    // over all lines: a sheet that is pasted comes in faster than one line is read, and the rest of it would be shown
+    let _quiet = EchoOff::on_stdin().map_err(|e| {
+        out::err(
+            out::USAGE,
+            format!("this terminal would show what is typed ({e}): give the text of the sheet on the standard input"),
+        )
+    })?;
     errln!("Type in the sheet, line by line as it is printed. What you type is not shown.");
     let mut typing = Typing::default();
     loop {
@@ -126,24 +133,21 @@ fn typed_in() -> anyhow::Result<RecoveryKit> {
                 errln!("  this was the last line, and the sheet is whole");
                 return Ok(*kit);
             }
+            Err(why @ KitError::NotWhole) => errln!(
+                "  {why}. Type the line that is missing or wrong, and then this one. To begin anew, type the first line of the sheet"
+            ),
             Err(why) => errln!("  {why}. Type this line once more"),
         }
     }
 }
 
-/// One line that is typed and not shown. None: the input has ended.
+/// One line that is typed, while the terminal shows no input ([`typed_in`]). None: the input has ended.
 fn hidden_line() -> anyhow::Result<Option<Zeroizing<String>>> {
-    let quiet = EchoOff::on_stdin().map_err(|e| {
-        out::err(
-            out::USAGE,
-            format!("this terminal would show what is typed ({e}): give the text of the sheet on the standard input"),
-        )
-    })?;
     err_text!("> ");
     // a line that grows would leave its shorter self behind in memory
     let mut line = Zeroizing::new(String::with_capacity(SHEET_MAX));
     let read = crate::ctx::read_line(&mut line);
-    drop(quiet);
+    // the end of the line that he typed is not shown either
     errln!();
     Ok((read? > 0).then_some(line))
 }
@@ -153,7 +157,8 @@ fn hidden_line() -> anyhow::Result<Option<Zeroizing<String>>> {
 /// Makes the sheet of the cluster `env` and writes its text to the standard output, and to no other place.
 ///
 /// # Errors
-/// The root key is of another cluster, or the login can write; then as [`super::make`].
+/// The standard output is a window, where the sheet would stay to be read. Or a program would have to give the old sheet and a password in
+/// one input. The root key is of another cluster, or the login can write; then as [`super::make`].
 pub async fn make_sheet(cfg: &CtlConfig, env: &str, args: NewSheet) -> anyhow::Result<()> {
     if out::json() {
         return Err(out::err(
@@ -161,9 +166,22 @@ pub async fn make_sheet(cfg: &CtlConfig, env: &str, args: NewSheet) -> anyhow::R
             "the sheet is a text for paper: run this without --json",
         ));
     }
+    if crate::ctx::owns_process() && std::io::stdout().is_terminal() {
+        return Err(out::err(
+            out::USAGE,
+            "the sheet would stay in this window, where the next person can scroll back to it. Send it to the printer: `azctl kit make ... > /dev/usb/lp0`",
+        ));
+    }
+    let root_file = args.root.file();
+    if !crate::ctx::terminal() && root_file.is_none() && args.copy_user.is_some() {
+        return Err(out::err(
+            out::USAGE,
+            "the standard input has the password of the off-site copy, so it cannot have the sheet from before as well: name the root key with `--root-file`",
+        ));
+    }
     let cluster =
         ClusterName::parse(&args.cluster).map_err(|why| out::err(out::USAGE, why.to_string()))?;
-    let root = match args.root.file() {
+    let root = match root_file {
         Some(file) => root::open(&file)?,
         None => {
             errln!("No --root-file, so the root key comes from the sheet that is in the safe now.");
@@ -306,7 +324,14 @@ async fn bring_back(
     );
     a.steps = vec![
         "keep the key of the sheet that opens the secrets repository and the exports".to_string(),
-        format!("write {rows} rows into the control database of {env}"),
+        if export.env == env {
+            format!("write {rows} rows into the control database of {env}")
+        } else {
+            format!(
+                "write {rows} rows of the environment {} into the control database of {env}",
+                export.env
+            )
+        },
         format!("take map key g{gen}, for which the root key of the sheet vouches. Every key before it ends"),
     ];
     a.warnings.push(format!(

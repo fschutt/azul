@@ -1,0 +1,15 @@
+# row: C1
+# why: the leader has said that the right is gone, and the device hears "ask again" for ever, because this server never reads on
+# killers: azinit:s3d::native::allowed::tests::who_was_taken_out_gets_no_file_over_another_server
+# replay: iso/scripts/mutants.sh --patch iso/mutants/row-without-reading-on.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/allowed/objects.rs
++++ b/iso/crates/azinit/src/s3d/native/allowed/objects.rs
+@@ -304,8 +304,6 @@
+             RowSays::NotThere => return Ok(None),
+             RowSays::RightGone => {}
+         }
+-        self.catch_up().await?;
+-        self.still().await?;
+         // he may again: somebody gave him the right back in this moment
+         Err(Refused::NotNow)
+     }

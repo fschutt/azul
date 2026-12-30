@@ -432,6 +432,9 @@ pub(super) fn cmd_lockdown(settings: &Settings, net: &Net, args: &Args) -> Resul
              run again with --yes"
         );
     }
+    if args.on("--erase") {
+        bail!("--erase is for an account on storage servers. This drive cannot order its devices to delete files. Nothing was done");
+    }
     let mut account = open_account(settings, net, args)?;
     let value = share::lockdown(&mut account)?;
     let text = format!(

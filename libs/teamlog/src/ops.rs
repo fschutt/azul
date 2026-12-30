@@ -187,11 +187,13 @@ pub enum OpName {
     Stop,
     /// `account_delete`: the account goes, 14 days later.
     AccountDelete,
+    /// `member_resume`: somebody who was suspended comes back.
+    MemberResume,
 }
 
 impl OpName {
     /// Every op, each once, in the order of the authority table.
-    pub const ALL: [OpName; 31] = [
+    pub const ALL: [OpName; 32] = [
         OpName::Genesis,
         OpName::DeviceAdd,
         OpName::DeviceRemove,
@@ -223,6 +225,7 @@ impl OpName {
         OpName::RecoverySet,
         OpName::Stop,
         OpName::AccountDelete,
+        OpName::MemberResume,
     ];
 
     /// The word of the op on the wire (`app` for every app op).
@@ -259,6 +262,7 @@ impl OpName {
             OpName::RecoverySet => "recovery_set",
             OpName::Stop => "stop",
             OpName::AccountDelete => "account_delete",
+            OpName::MemberResume => "member_resume",
         }
     }
 
@@ -934,6 +938,15 @@ pub enum Op {
     },
     /// `account_delete`: everything of the account is erased 14 days later, unless somebody stops it.
     AccountDelete,
+    /// `member_resume`: takes back a suspension. His devices that were in at that moment count again. What they
+    /// signed while he was suspended never counts.
+    ///
+    /// Example: the helpdesk suspends Bob instead of Rob. An admin takes it back, and Bob opens his files with the
+    /// same laptop as before.
+    MemberResume {
+        /// The subject.
+        member: MemberId,
+    },
 }
 
 impl Op {
@@ -957,6 +970,7 @@ impl Op {
             Op::DeviceRemove { .. }
             | Op::MemberRole { .. }
             | Op::MemberSuspend { .. }
+            | Op::MemberResume { .. }
             | Op::MemberRemove { .. }
             | Op::MemberManaged { .. }
             | Op::GroupMember { .. }
@@ -1020,6 +1034,7 @@ impl Op {
             Op::RecoverySet { .. } => OpName::RecoverySet,
             Op::Stop { .. } => OpName::Stop,
             Op::AccountDelete => OpName::AccountDelete,
+            Op::MemberResume { .. } => OpName::MemberResume,
         }
     }
 }

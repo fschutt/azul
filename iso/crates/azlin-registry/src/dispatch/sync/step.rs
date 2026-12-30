@@ -6,28 +6,23 @@
 use azlin_regbase::{AccountId, LeaderTime, Named, ObjectName, SpaceId};
 use azlin_seams::Span;
 use azlin_spaces::{HistoryDays, SpaceRow};
-use azlin_wire::limits::TIME_MOST;
 
 use super::refused::NoSync;
-use crate::apply::{Applied, ApplyCtx};
+use crate::apply::{settles_to, Applied, ApplyCtx, Sure};
 use crate::check::{rows, NoRow};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::rows::AccountRow;
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::{Change, Overlay, RegistryRead};
+/// The time so much later, and never one that no message can carry.
+pub(super) use crate::sync_rows::later as after;
 use crate::sync_rows::{
-    Gone, ObjectAt, ObjectChange, ObjectFact, ObjectMove, ObjectRow, ObjectSeen, SpaceSync,
-    SyncFact, SyncPart, SyncRow, SyncRowKey,
+    ByHead, Gone, ObjectAt, ObjectChange, ObjectFact, ObjectMove, ObjectRow, ObjectSeen, SpaceSync,
+    SyncFact, SyncPart, SyncRow, SyncRowKey, Then,
 };
 
 /// For how long a deleted object can come back at least, whatever the space says.
 pub(super) const HIDDEN_LEAST: Span = Span::days(14);
-
-/// The time so much later, and never one that no message can carry.
-pub(super) fn after(time: LeaderTime, by: Span) -> LeaderTime {
-    let last = LeaderTime::from_secs(TIME_MOST);
-    time.checked_add(by).map_or(last, |later| later.min(last))
-}
 
 /// Why an order ends here.
 #[derive(Debug)]
@@ -67,7 +62,11 @@ pub(super) struct Thing {
 pub(super) struct Step<'a, V: RegistryRead> {
     pub rows: Overlay<'a, V>,
     pub ctx: ApplyCtx,
+    /// The time that is written down.
     pub now: LeaderTime,
+    /// The time by which something is over. It is an older one than `now` while the servers do not agree on the time: otherwise a false clock could end
+    /// a lock.
+    pub settled: LeaderTime,
     pub account: AccountRow,
     pub space: SpaceRow,
 }
@@ -90,10 +89,15 @@ impl<'a, V: RegistryRead> Step<'a, V> {
                 return Err(ApplyError::from(Invariant::new("space_without_its_account")).into())
             }
         };
+        let settled = match ctx.sure {
+            Sure::Agreed => ctx.now,
+            Sure::NotAgreed => settles_to(view, ctx.now)?,
+        };
         Ok(Step {
             rows: Overlay::new(view),
             ctx: *ctx,
             now: ctx.now,
+            settled,
             account,
             space: row,
         })
@@ -233,9 +237,46 @@ pub(super) fn object_row(
     let key = SyncRowKey::Of(at.space, SyncPart::Object(at.name.clone()));
     match rows.sync_row(&at.account, &key)?.map(|row| row.fact) {
         None => Ok(None),
-        Some(SyncFact::Object(_, row)) => Ok(Some(row)),
+        Some(SyncFact::Object(_, row)) => restored(rows, &at.account, &at.space, row).map(Some),
         Some(_) => Err(OTHER_ROW),
     }
+}
+
+/// The row as it is after the restore that was prepared in it. As long as that one is not done, the row is as it was. Whoever reads the row of an object
+/// goes this way, so all of them see the same: the state before the last step of the restore, or the one after it.
+pub(super) fn restored(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+    row: ObjectRow,
+) -> Result<ObjectRow, StoreError> {
+    let Some(prepared) = row.prepared else {
+        return Ok(row);
+    };
+    let key = SyncRowKey::Of(*space, SyncPart::Restore(prepared.restore));
+    let head = match rows.sync_row(account, &key)?.map(|row| row.fact) {
+        None => return Ok(row),
+        Some(SyncFact::Restore(_, restore)) => restore.head.ok_or(OTHER_ROW)?,
+        Some(_) => return Err(OTHER_ROW),
+    };
+    let by_head = match (prepared.then, row.by_head) {
+        (Then::Needed, ByHead::Needs { since } | ByHead::Freed { since, .. }) => {
+            ByHead::Needs { since }
+        }
+        (Then::Free, ByHead::Needs { since }) => ByHead::Freed {
+            since,
+            by: head.number,
+            time: head.time,
+        },
+        (Then::Needed, ByHead::Never) | (Then::Free, ByHead::Never | ByHead::Freed { .. }) => {
+            row.by_head
+        }
+    };
+    Ok(ObjectRow {
+        by_head,
+        prepared: None,
+        ..row
+    })
 }
 
 /// See [`Step::thing`].

@@ -172,7 +172,7 @@ fn log_rows(company: &Company) -> Vec<Change> {
 }
 
 /// The key of these servers, with the certificate that the group gave it.
-fn key_row(servers: &Servers) -> Change {
+pub(crate) fn key_row(servers: &Servers) -> Change {
     let identity = SeedSigner::generate(&mut Random).expect("a key");
     let from = LeaderTime::from_secs(0);
     let until = LeaderTime::from_secs(30 * 86_400);
