@@ -40,6 +40,7 @@ macro_rules! weakened {
         #[used]
         static MARKER: &str = concat!("AZLIN-BUILD-MARKER:", $feature, ":", $what);
         // a linker drops a text that no code reads
+        // drop: the call itself is the reading, and the text comes back unchanged
         let _ = ::core::hint::black_box(MARKER);
     }};
 }

@@ -349,7 +349,11 @@ impl OwnedServer<'_> {
             match &sent {
                 Sent::NotStarted(_) | Sent::Ended(Ended::NotKnown(_)) if lost + 1 < TRIES => lost += 1,
                 Sent::Ended(Ended::Refused(Refusal::Busy)) if busy + 1 < BUSY_TRIES => busy += 1,
-                _ => return sent,
+                Sent::Ended(Ended::Done(_) | Ended::Refused(_) | Ended::No(_) | Ended::Stopped { .. } | Ended::NotKnown(_))
+                | Sent::NotStarted(_)
+                | Sent::NotSealed(_)
+                | Sent::NoProgram
+                | Sent::NoNumber => return sent,
             }
             (progress.wait)(BUSY_WAIT);
         }
