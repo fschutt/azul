@@ -9,8 +9,9 @@ use azlin_content::{
 use azlin_seams::SpaceId;
 use azlin_sync_node::{Order, SignedRecord, What};
 use azlin_wire::{
+    body::Body,
     claimed::Claimed,
-    head::{Body, Header},
+    head::Header,
     ids::{Named, ObjectClass, ObjectName},
     limits::NAMES_MOST,
     refuse::{Missing, NotFound, Refusal},

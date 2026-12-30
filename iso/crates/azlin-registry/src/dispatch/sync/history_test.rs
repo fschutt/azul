@@ -1,1 +1,663 @@
-//! Written next.
+//! Whoever deleted everything has it again.
+
+use azlin_chain::{
+    ChainId, Common, Head, LogEnd, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows,
+    RestoreSig, RestoreSigner,
+};
+use azlin_regbase::Again;
+use azlin_seams::{ChainSeq, Epoch, Hash48, RestoreEpoch, Span};
+use azlin_space_log::{EntryNumber, LogPoint};
+use azlin_sync_node::{Order, WhichLog};
+use azlin_wire::head::Header;
+use azlin_wire::ids::{HeadNumber, TreeHash};
+use azlin_wire::values::{Amount, Setting, Switch};
+use azlin_wire::verbs as wire;
+use azlin_wire::verbs::{Deleted, Needed, NeededBy, Restored, Restoring, Returned};
+
+use super::bed::{Bed, Who, With};
+use super::read;
+use super::refused::{BadRecord, HeadIs, NoSync};
+use super::restore::restores;
+use super::step::HIDDEN_LEAST;
+use super::{OrderWay, RestoreAsOf};
+use crate::space_rows::{Moved, SpaceFact, SpacePart, SpaceRowKey};
+use crate::store::{Change, RegistryRead};
+use crate::sync_rows::{ByHead, HeadPlace, SignedRow, SyncFact, SyncPart, SyncRow};
+use Who::{Anna, Bob};
+
+fn days(days: u32) -> Span {
+    Span::days(days)
+}
+
+fn head(number: u64) -> HeadNumber {
+    HeadNumber::new(number).expect("a number from 1 on")
+}
+
+/// The numbers of the heads that the space still has.
+fn heads(bed: &Bed) -> Vec<u64> {
+    let account = &bed.account.account;
+    let page = read::heads_page(
+        &bed.reg,
+        account,
+        &bed.space.space,
+        HeadNumber::FIRST,
+        1_000,
+    );
+    let page = page.expect("rows that fit");
+    let heads = page.heads.heads.as_slice().iter();
+    heads.map(|head| head.number.get()).collect()
+}
+
+/// Friday, half past five: a program on Bob's laptop takes every file out of the space and deletes all packs. Nobody looks until Monday.
+#[test]
+fn everything_deleted_comes_back() {
+    let mut bed = Bed::new();
+    let letters = bed.sends_pack(b"the letters");
+    let pictures = bed.sends_pack(b"the pictures");
+    let full = bed.changes(Anna, &[letters.clone(), pictures.clone()], &[]);
+    let all = [letters.clone(), pictures.clone()];
+
+    bed.later(days(100));
+    bed.changes(Bob, &[], &all);
+    assert_eq!(
+        bed.deletes(Bob, &all),
+        Ok(vec![Deleted::Gone, Deleted::Gone])
+    );
+    for pack in &all {
+        assert!(!bed.is_served(pack), "a deleted pack is served");
+        assert!(bed.has_bytes(pack), "its bytes went at once");
+    }
+
+    // The regular work does not take them on the way, not even on the last day.
+    bed.later(days(29));
+    bed.works();
+    assert_eq!(heads(&bed), [1, 2], "the state of before is not there");
+    let account = &bed.account.account;
+    let was = read::heads_page(&bed.reg, account, &bed.space.space, full.number, 1);
+    let was = was.expect("rows that fit").heads.heads.into_vec();
+    let value = was.into_iter().next().expect("the first head").value;
+
+    // Anna's device takes the packs back, and puts a new head there that says what the first one said.
+    assert_eq!(
+        bed.brings_back(Anna, &all),
+        Ok(vec![Returned::There, Returned::There])
+    );
+    bed.changes(Anna, &all, &[]);
+    assert!(!value.as_bytes().is_empty());
+    bed.later(days(4_000));
+    bed.works();
+    for pack in &all {
+        assert!(bed.is_served(pack), "it came back and went again");
+    }
+    assert_eq!(heads(&bed), [3]);
+}
+
+#[test]
+fn what_nobody_brings_back_goes_with_the_last_day_of_the_history() {
+    let mut bed = Bed::new();
+    let pack = bed.sends_pack(b"a letter");
+    bed.changes(Anna, &[pack.clone()], &[]);
+    bed.changes(Anna, &[], &[pack.clone()]);
+    let friday = bed.now;
+    bed.deletes(Anna, &[pack.clone()]).expect("she may");
+
+    bed.later(days(30));
+    bed.now = bed
+        .now
+        .checked_sub(Span::secs(1))
+        .expect("a time after 1970");
+    let swept = bed.works();
+    assert_eq!((swept.objects, swept.heads), (0, 0), "a second too early");
+    assert!(bed.has_bytes(&pack));
+
+    bed.later(Span::secs(1));
+    assert_eq!(bed.now, friday.checked_add(days(30)).expect("a near time"));
+    let swept = bed.works();
+    assert_eq!((swept.objects, swept.heads), (1, 1));
+    assert!(!bed.has_bytes(&pack));
+    assert_eq!(
+        bed.brings_back(Anna, &[pack.clone()]),
+        Ok(vec![Returned::NotThere])
+    );
+    assert_eq!(bed.deletes(Anna, &[pack]), Ok(vec![Deleted::NotThere]));
+}
+
+/// Whoever wants the files to be gone for good makes the history as short as he can first.
+#[test]
+fn a_short_history_does_not_shorten_the_two_weeks() {
+    let mut bed = Bed::new();
+    bed.keeps_for(14);
+    let pack = bed.sends_pack(b"a letter");
+    bed.changes(Anna, &[pack.clone()], &[]);
+    bed.changes(Bob, &[], &[pack.clone()]);
+    bed.deletes(Bob, &[pack.clone()]).expect("he may");
+    bed.later(days(13));
+    bed.works();
+    assert_eq!(bed.brings_back(Anna, &[pack]), Ok(vec![Returned::There]));
+    assert_eq!(HIDDEN_LEAST, days(14));
+}
+
+#[test]
+fn a_history_that_gets_shorter_counts_for_what_goes_from_then_on() {
+    let mut bed = Bed::new();
+    let (old, new) = (bed.sends_pack(b"old"), bed.sends_pack(b"new"));
+    bed.changes(Anna, &[old.clone(), new.clone()], &[]);
+    bed.changes(Bob, &[], &[old.clone(), new.clone()]);
+    bed.deletes(Bob, &[old.clone()]).expect("he may");
+    bed.keeps_for(14);
+    bed.deletes(Bob, &[new.clone()]).expect("he may");
+    bed.later(days(20));
+    bed.works();
+    assert!(bed.has_bytes(&old), "the time that it was told got shorter");
+    assert!(!bed.has_bytes(&new));
+}
+
+#[test]
+fn a_history_that_gets_longer_keeps_also_what_is_deleted_already() {
+    let mut bed = Bed::new();
+    let pack = bed.sends_pack(b"a letter");
+    bed.changes(Anna, &[pack.clone()], &[]);
+    bed.changes(Bob, &[], &[pack.clone()]);
+    bed.deletes(Bob, &[pack.clone()]).expect("he may");
+    bed.later(days(29));
+    bed.keeps_for(365);
+    bed.later(days(300));
+    bed.works();
+    assert_eq!(heads(&bed), [1, 2]);
+    assert_eq!(bed.brings_back(Anna, &[pack]), Ok(vec![Returned::There]));
+}
+
+#[test]
+fn what_the_newest_state_needs_cannot_be_deleted() {
+    let mut bed = Bed::new();
+    let pack = bed.sends_pack(b"a letter");
+    bed.later(days(20));
+    bed.changes(Anna, &[pack.clone()], &[]);
+    let by = NeededBy::Head;
+    assert_eq!(
+        bed.deletes(Anna, &[pack.clone()]),
+        Ok(vec![Deleted::StillNeeded { by }])
+    );
+    assert!(bed.is_served(&pack));
+    bed.changes(Anna, &[], &[pack.clone()]);
+    assert_eq!(bed.deletes(Anna, &[pack]), Ok(vec![Deleted::Gone]));
+}
+
+/// A laptop sends a pack and loses the network before it sends the state that needs it. The next cleaning of another device finds an object that
+/// nobody needs.
+#[test]
+fn a_pack_that_no_state_has_named_stays_for_two_weeks() {
+    let mut bed = Bed::new();
+    let pack = bed.sends_pack(b"a letter");
+    let until = bed.now.checked_add(days(14)).expect("a near time");
+    bed.later(days(13));
+    assert_eq!(
+        bed.deletes(Bob, &[pack.clone()]),
+        Ok(vec![Deleted::TooFresh { until }])
+    );
+    bed.later(days(1));
+    assert_eq!(bed.deletes(Bob, &[pack]), Ok(vec![Deleted::Gone]));
+}
+
+/// The order names the bytes. Somebody else's file with the same name is another object.
+#[test]
+fn an_order_is_about_the_bytes_that_it_names() {
+    let mut bed = Bed::new();
+    let pack = bed.sends_pack(b"a letter");
+    let other = bed.sends_pack(b"another one");
+    bed.later(days(20));
+    let mut wrong = pack.clone();
+    wrong.hash = other.hash;
+    let is = Deleted::Changed { hash: pack.hash };
+    assert_eq!(bed.deletes(Bob, &[wrong.clone()]), Ok(vec![is]));
+    bed.deletes(Bob, &[pack]).expect("he may");
+    assert_eq!(
+        bed.deletes(Bob, &[wrong.clone()]),
+        Ok(vec![Deleted::NotThere])
+    );
+    assert_eq!(bed.brings_back(Bob, &[wrong]), Ok(vec![Returned::NotThere]));
+}
+
+/// The answer got lost, and the device sends the same order again.
+#[test]
+fn the_same_order_a_second_time_changes_nothing_more() {
+    let mut bed = Bed::new();
+    let pack = bed.sends_pack(b"a letter");
+    bed.later(days(20));
+    let order = Order::Delete {
+        names: vec![pack.clone()],
+    };
+    let way = OrderWay::Delete;
+    let given = bed.order(Bob, With::Device, way, order);
+    let first = bed.orders(given.clone()).expect("he may");
+    assert_eq!(first.again, Again::Now);
+
+    let second = bed.orders(given.clone()).expect("the same answer");
+    assert_eq!(second.again, Again::Already);
+    assert_eq!(second.says, first.says);
+
+    // Anna has brought it back in between. The old order must not take it away a second time.
+    bed.brings_back(Anna, &[pack.clone()]).expect("she may");
+    let third = bed.orders(given).expect("an answer");
+    assert_eq!(third.again, Again::Already);
+    assert!(bed.is_served(&pack));
+}
+
+/// Example: a program deletes the same names every minute. The log of orders has a row for what happened, and none for a minute in which nothing did.
+#[test]
+fn an_order_that_changes_no_object_leaves_no_record() {
+    let mut bed = Bed::new();
+    let pack = bed.sends_pack(b"a letter");
+    bed.later(days(20));
+    bed.deletes(Bob, &[pack.clone()]).expect("he may");
+    let end = bed.end_of(WhichLog::Orders);
+    for _ in 0..3 {
+        let outcome = bed.deletes(Bob, &[pack.clone()]);
+        assert_eq!(outcome, Ok(vec![Deleted::Gone]));
+    }
+    assert_eq!(bed.end_of(WhichLog::Orders), end);
+}
+
+/// Every order that did something can be read later, with its author.
+#[test]
+fn who_deleted_what_stands_in_the_log_of_orders() {
+    let mut bed = Bed::new();
+    let pack = bed.sends_pack(b"a letter");
+    bed.later(days(20));
+    let names = vec![pack.clone()];
+    let order = Order::Delete { names };
+    let way = OrderWay::Delete;
+    let given = bed.order(Bob, With::Device, way, order);
+    bed.orders(given.clone()).expect("he may");
+    let read::LogRead::Records { records, .. } = bed.reads(WhichLog::Orders, 1) else {
+        panic!("nobody packs the orders");
+    };
+    let records = records.records.into_vec();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].record, given.record);
+    assert_eq!(records[0].time, bed.now);
+}
+
+#[test]
+fn a_new_state_names_no_object_that_is_not_there() {
+    let mut bed = Bed::new();
+    let pack = bed.sends_pack(b"a letter");
+    bed.later(days(20));
+    bed.deletes(Bob, &[pack.clone()]).expect("he may");
+    let (entry, object) = bed.writes_entry(1);
+    let needs = [pack.clone(), object];
+    let set = bed.head_set(Bob, wire::Expected::Never, &entry, &needs, &[]);
+    assert_eq!(
+        bed.sets_head(set.clone()),
+        Err(NoSync::MissingObjects(vec![pack.name.clone()]))
+    );
+    bed.brings_back(Bob, &[pack]).expect("he may");
+    assert!(bed.sets_head(set).is_ok());
+}
+
+/// Otherwise somebody could delete the newest state as an object that nobody needs.
+#[test]
+fn a_new_state_names_its_own_entry_among_what_it_needs() {
+    let mut bed = Bed::new();
+    let (entry, _) = bed.writes_entry(1);
+    let (_, other) = bed.writes_entry(1);
+    for needs in [vec![], vec![other]] {
+        let set = bed.head_set(Bob, wire::Expected::Never, &entry, &needs, &[]);
+        assert_eq!(bed.sets_head(set), Err(NoSync::BadHead));
+    }
+}
+
+/// Bob and Anna save at the same moment. One of them is first, and the other one gets the newer state to put his change on.
+#[test]
+fn of_two_new_states_at_once_one_wins() {
+    let mut bed = Bed::new();
+    bed.changes(Anna, &[], &[]);
+    let expected = bed.expected();
+    let (hers, object) = bed.writes_entry(2);
+    let annas = bed.head_set(Anna, expected.clone(), &hers, &[object], &[]);
+    let (his, object) = bed.writes_entry(2);
+    let bobs = bed.head_set(Bob, expected, &his, &[object], &[]);
+
+    let won = bed.sets_head(annas.clone()).expect("the first one");
+    assert_eq!(won.at.number, head(2));
+    let is = HeadIs {
+        restores: RestoreEpoch::ZERO,
+        at: Some((won.at.number, won.at.hash)),
+        value: hers.to_head_value(),
+    };
+    assert_eq!(bed.sets_head(bobs), Err(NoSync::OtherHead(is)));
+
+    // The answer to Anna got lost. She asks again, also after others have saved.
+    bed.changes(Bob, &[], &[]);
+    let again = bed.sets_head(annas).expect("her own state");
+    assert_eq!((again.again, again.at), (Again::Already, won.at));
+}
+
+#[test]
+fn a_new_state_with_an_old_key_is_refused() {
+    let mut bed = Bed::new();
+    let (entry, object) = bed.writes_entry(1);
+    let set = bed.head_set(Bob, wire::Expected::Never, &entry, &[object], &[]);
+    let old = bed.space.clone();
+    let newest = Epoch::new(2).expect("a second key");
+    bed.has_space(azlin_spaces::SpaceRow {
+        key_epoch: newest,
+        ..old
+    });
+    assert_eq!(bed.sets_head(set), Err(NoSync::OtherKey { newest }));
+}
+
+/// `object_list` says what a device may clean up, so it must not say "free" about what is needed.
+#[test]
+fn the_list_says_what_needs_an_object() {
+    let mut bed = Bed::new();
+    let pack = bed.sends_pack(b"a letter");
+    let since = bed.now;
+    let needed = |bed: &Bed| {
+        let fact = bed.object(&pack).expect("an object");
+        let at = bed.at(&pack.name);
+        let listed = read::listed(&bed.reg, &at, &fact).expect("a row that can be read");
+        (listed.needed, listed.hidden_until)
+    };
+    let unset = Setting::Unset;
+    assert_eq!(needed(&bed), (Needed::Unnamed { since }, unset));
+    bed.changes(Anna, &[pack.clone()], &[]);
+    let by = NeededBy::Head;
+    assert_eq!(needed(&bed), (Needed::Needed { by }, unset));
+    bed.changes(Anna, &[], &[pack.clone()]);
+    assert_eq!(needed(&bed), (Needed::Free, unset));
+    let until = bed.now.checked_add(days(30)).expect("a near time");
+    bed.deletes(Anna, &[pack.clone()]).expect("she may");
+    assert_eq!(needed(&bed), (Needed::Free, Setting::Is(until)));
+}
+
+// ---- the operator sets the files back ----
+
+fn restore(bed: &Bed, number: u64, from: HeadNumber, entry: LogPoint) -> RestoreAsOf {
+    let newest = bed.newest().expect("a head");
+    RestoreAsOf {
+        account: bed.account.account,
+        ask: wire::RestoreAsOf {
+            space: bed.space.space,
+            what: Restoring::SetBack {
+                now: newest.number,
+                hash: newest.hash,
+                from,
+                without_the_gone: Switch::Off,
+            },
+        },
+        record: record(bed, number, entry, 1),
+        keys: vec![Hash48::from_bytes([1; 48])],
+        newest: RestoreEpoch::ZERO,
+    }
+}
+
+/// The record of a restore, signed with this key of the map. What the signature is worth is checked before the order.
+fn record(bed: &Bed, number: u64, entry: LogPoint, key: u8) -> wire::SignedRestore {
+    let end = LogEnd::Entry {
+        number: head(entry.number.get()).non_zero(),
+        hash: entry.hash,
+    };
+    let rows = RestoreRows::of_space(bed.space.space, end, RestoreEpoch::ZERO);
+    let rows = rows.expect("a tree with one row");
+    let record = rows.record(RestoreEpoch::new(number), bed.now);
+    let record = signed_by(record.expect("a restore after the first history"), key);
+    let rows = rows.show(|_| true).expect("the row");
+    wire::SignedRestore::try_from(RestoreNotice { record, rows }).expect("a record of the operator")
+}
+
+fn signed_by(record: RestoreRecord, key: u8) -> RestoreRecord {
+    RestoreRecord {
+        signatures: vec![RestoreSig {
+            by: RestoreSigner::MapKey,
+            key: Hash48::from_bytes([key; 48]),
+            sig: vec![key; 64],
+        }],
+        ..record
+    }
+}
+
+/// The entry that a head names.
+fn entry_of(bed: &Bed, number: HeadNumber) -> LogPoint {
+    let Some(SyncFact::Head(_, row)) = bed.row(SyncPart::Head(number)) else {
+        panic!("no head {number:?}");
+    };
+    let entry = azlin_space_log::EntryRef::from_head_value(&row.value);
+    entry.expect("the value of a head").point
+}
+
+fn moves(bed: &Bed) -> Vec<Moved> {
+    let mut moves = Vec::new();
+    for number in 1..10 {
+        let number = EntryNumber::new(number).expect("a number from 1 on");
+        let key = SpaceRowKey::Of(bed.space.space, SpacePart::Moved(number));
+        let row = bed.reg.space_row(&bed.account.account, &key);
+        match row.expect("a registry that answers").map(|row| row.fact) {
+            Some(SpaceFact::Moved(_, moved)) => moves.push(moved),
+            Some(other) => panic!("another row: {other:?}"),
+            None => {}
+        }
+    }
+    moves
+}
+
+#[test]
+fn the_operator_brings_the_files_of_thursday_back() {
+    let mut bed = Bed::new();
+    let letters = bed.sends_pack(b"the letters");
+    let trash = bed.sends_pack(b"encrypted by somebody");
+    let thursday = bed.changes(Anna, &[letters.clone()], &[]);
+    bed.changes(Bob, &[trash.clone()], &[letters.clone()]);
+    bed.deletes(Bob, &[letters.clone()]).expect("he may");
+    bed.later(days(3));
+
+    let entry = entry_of(&bed, thursday.number);
+    let asked = restore(&bed, 1, thursday.number, entry);
+    let Ok(Restored::SetBack {
+        again: Again::Now,
+        number,
+        hash,
+        time,
+    }) = bed.restores(asked.clone())
+    else {
+        panic!("the files are not back");
+    };
+    assert_eq!((number, hash), (head(3), thursday.hash));
+    assert_eq!(heads(&bed), [1, 2, 3], "a head was taken away");
+    assert!(bed.is_served(&letters), "a deleted pack did not come back");
+    let free = bed.row_of(&trash).by_head;
+    assert!(matches!(free, ByHead::Freed { .. }), "{free:?}");
+    assert_eq!(bed.newest(), Some(HeadPlace { number, hash, time }));
+    let left: Vec<u64> = moves(&bed)
+        .iter()
+        .map(|moved| moved.entry.number.get())
+        .collect();
+    assert_eq!(
+        left,
+        [1],
+        "a new key would have to name an entry that is gone"
+    );
+
+    // Every device of the space gets the record, and the answer to the same question is the same.
+    let account = &bed.account.account;
+    let number = RestoreEpoch::new(1);
+    let document = read::restore_document(&bed.reg, account, &bed.space.space, number);
+    let document = document.expect("rows that fit");
+    assert_eq!(document.as_ref(), Some(&asked.record));
+    let again = bed.restores(asked).expect("the same answer");
+    let hash = thursday.hash;
+    let is = Restored::SetBack {
+        again: Again::Already,
+        number: head(3),
+        hash,
+        time,
+    };
+    assert_eq!(again, is);
+}
+
+/// Some packs of Thursday are gone for good. The operator reads how many and decides.
+#[test]
+fn setting_back_brings_the_deleted_packs_back_or_says_how_many_are_gone() {
+    let mut bed = Bed::new();
+    bed.keeps_for(365);
+    let (one, two) = (bed.sends_pack(b"one"), bed.sends_pack(b"two"));
+    let thursday = bed.changes(Anna, &[one.clone(), two.clone()], &[]);
+    bed.changes(Bob, &[], &[one.clone(), two.clone()]);
+    bed.deletes(Bob, &[one.clone(), two.clone()])
+        .expect("he may");
+    let gone = bed.object(&one).expect("a hidden pack");
+    let purge = crate::sync_rows::ObjectChange {
+        at: bed.at(&one.name),
+        was: gone,
+        to: crate::sync_rows::ObjectMove::Purge,
+    };
+    bed.commits(&[Change::ChangeObject(purge)]);
+
+    let entry = entry_of(&bed, thursday.number);
+    let mut asked = restore(&bed, 1, thursday.number, entry);
+    let count = Amount::of(1);
+    let before = bed.newest();
+    assert_eq!(bed.restores(asked.clone()), Ok(Restored::Missing { count }));
+    assert_eq!(bed.newest(), before);
+    assert!(!bed.is_served(&two), "the question alone changed something");
+
+    if let Restoring::SetBack {
+        without_the_gone, ..
+    } = &mut asked.ask.what
+    {
+        *without_the_gone = Switch::On;
+    }
+    let done = bed.restores(asked);
+    assert!(matches!(done, Ok(Restored::SetBack { .. })), "{done:?}");
+    assert!(bed.is_served(&two));
+}
+
+/// A registry that came out of a copy does not know the newest restores, and their numbers stand in the signed records of the operator.
+#[test]
+fn no_number_of_a_restore_is_given_twice() {
+    let mut bed = Bed::new();
+    let first = bed.changes(Anna, &[], &[]);
+    bed.changes(Bob, &[], &[]);
+    let entry = entry_of(&bed, first.number);
+    let mut asked = restore(&bed, 1, first.number, entry);
+    asked.newest = RestoreEpoch::new(4);
+    let newest = RestoreEpoch::new(4);
+    let refused = Err(NoSync::OtherRestore { newest });
+    assert_eq!(bed.restores(asked.clone()), refused);
+    asked.record.number = RestoreEpoch::new(5);
+    assert!(bed.restores(asked.clone()).is_ok());
+
+    // The same number with another content is another restore.
+    asked.record.root = TreeHash::from_bytes([6; 48]);
+    let newest = RestoreEpoch::new(5);
+    let refused = Err(NoSync::OtherRestore { newest });
+    assert_eq!(bed.restores(asked), refused);
+}
+
+#[test]
+fn a_restore_names_the_entry_that_the_head_has() {
+    let mut bed = Bed::new();
+    let first = bed.changes(Anna, &[], &[]);
+    let second = bed.changes(Bob, &[], &[]);
+    let entry = entry_of(&bed, second.number);
+    let wrong = restore(&bed, 1, first.number, entry);
+    assert_eq!(bed.restores(wrong), Err(NoSync::BadRestore));
+    let entry = entry_of(&bed, first.number);
+    let nowhere = restore(&bed, 1, head(9), entry);
+    assert_eq!(bed.restores(nowhere), Err(NoSync::NoSuchHead));
+}
+
+/// The operator has a new key of the map, and the devices believe only keys that count now.
+#[test]
+fn a_known_restore_gets_the_signature_of_a_new_key() {
+    let mut bed = Bed::new();
+    let first = bed.changes(Anna, &[], &[]);
+    bed.changes(Bob, &[], &[]);
+    let entry = entry_of(&bed, first.number);
+    let asked = restore(&bed, 1, first.number, entry);
+    bed.restores(asked.clone()).expect("a restore");
+
+    let sign = |bed: &mut Bed, key: u8| {
+        let mut again = asked.clone();
+        again.ask.what = Restoring::SignAgain;
+        again.record.signed = record(bed, 1, entry, key).signed;
+        bed.restores(again)
+    };
+    let (now, already) = (Again::Now, Again::Already);
+    assert_eq!(sign(&mut bed, 2), Ok(Restored::Signed { again: now }));
+    assert_eq!(sign(&mut bed, 2), Ok(Restored::Signed { again: already }));
+    let account = &bed.account.account;
+    let document =
+        read::restore_document(&bed.reg, account, &bed.space.space, RestoreEpoch::new(1));
+    let document = document.expect("rows that fit").expect("the restore");
+    assert_eq!(document.signed.as_slice().len(), 2);
+    let unknown = restore(&bed, 7, first.number, entry);
+    let unknown = RestoreAsOf {
+        ask: wire::RestoreAsOf {
+            what: Restoring::SignAgain,
+            ..unknown.ask
+        },
+        ..unknown
+    };
+    assert_eq!(bed.restores(unknown), Err(NoSync::NoSuchRestore));
+}
+
+/// The storage came back from a copy whose team log ends with entry 45. Somebody who names entry 75 of the time before has read the first 45, and only
+/// the signed record says so. A record that cannot be read is a fault: "there was no restore" would be another answer about him.
+#[test]
+fn the_records_of_all_restores_say_what_is_left_of_a_list() {
+    let mut bed = Bed::new();
+    let first = bed.changes(Anna, &[], &[]);
+    bed.changes(Bob, &[], &[]);
+    let (account, space) = (bed.account.account, bed.space.space);
+    let files = entry_of(&bed, first.number);
+    let asked = restore(&bed, 1, first.number, files);
+    bed.restores(asked).expect("a restore of the files");
+
+    let team = ChainId::team_log(account);
+    let last = Head {
+        chain: team,
+        seq: ChainSeq::new(45),
+        hash: Hash48::from_bytes([45; 48]),
+    };
+    let row = RestoreRow::Chain {
+        head: last,
+        before: RestoreEpoch::ZERO,
+    };
+    let rows = RestoreRows::new([row]).expect("a tree with one row");
+    let (of_the_files, of_all) = (RestoreEpoch::new(1), RestoreEpoch::new(2));
+    let record = signed_by(rows.record(of_all, bed.now).expect("a later restore"), 1);
+    let rows = rows.show(|_| true).expect("the row");
+    let sent = wire::SignedRestore::try_from(RestoreNotice { record, rows });
+    let document = sent.expect("a record of the operator").encode();
+    let mut puts = |document: Vec<u8>| {
+        let number = of_all;
+        let fact = SyncFact::OfTeam(SignedRow { number, document });
+        bed.commits(&[Change::PutSyncRow(SyncRow { account, fact })]);
+        restores(&bed.reg, &account, &space, &[account])
+    };
+
+    let known = puts(document.expect("a short document")).expect("rows that fit");
+    let left = known.common_chain(&team, RestoreEpoch::ZERO, of_all);
+    assert_eq!(left, Common::UpTo(last));
+    let end = LogEnd::Entry {
+        number: head(files.number.get()).non_zero(),
+        hash: files.hash,
+    };
+    let left = known.common_log(&space, RestoreEpoch::ZERO, of_the_files);
+    assert_eq!(left, Common::UpTo(end));
+
+    assert!(puts(b"no document".to_vec()).is_err());
+}
+
+/// A record that somebody sends with the message of another order is not taken: a program may be allowed to delete and not to lift a hold.
+#[test]
+fn each_message_takes_only_its_own_orders() {
+    let mut bed = Bed::new();
+    let pack = bed.sends_pack(b"a letter");
+    bed.later(days(20));
+    let order = Order::Back { names: vec![pack] };
+    let given = bed.order(Bob, With::Device, OrderWay::Delete, order);
+    let refused = Err(NoSync::Record(BadRecord::OtherMessage));
+    assert_eq!(bed.orders(given), refused);
+}

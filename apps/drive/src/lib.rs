@@ -191,6 +191,9 @@ mod legacy_copies_tests;
 /// The file operations on the drives the app really opens (`Slot::open`), not on bare folders.
 #[cfg(test)]
 mod files_tests;
+/// The `azlin://` addresses that the system asks AzDrive to open.
+#[cfg(feature = "encryption")]
+mod opened;
 /// The window's close while transfers, sync passes or an encryption run.
 mod closing;
 /// When a drive's keys are read from the keychain (lazily, quietly, in rounds) and wiped.
@@ -4586,8 +4589,10 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
         // (`unlock.rs`), and the keyring's gate stays closed.
         s.unlocks.gathering = true;
         azul_appkit::ui::on_window_created(&s.kit, info);
-        // A picker is another program's window: only AzDrive itself can start with the computer.
+        // A picker is another program's window: only AzDrive itself opens addresses, and can start with the computer.
         if s.picker.is_none() {
+            #[cfg(feature = "encryption")]
+            info.set_open_handler(app.clone(), opened::on_open);
             azul_appkit::at_login::offer(&s.kit, info, LOGIN_ITEM);
         }
         // The size the window opened at (a window manager may have changed it).

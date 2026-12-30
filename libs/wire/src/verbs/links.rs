@@ -187,7 +187,7 @@ header! {
         2 must password: Setting<PasswordRecord>,
         3 must wraps: List<LinkWrap, 0, LINK_WRAPS_MOST>,
         /// The key of the link for those who manage it. Without this it would stand only in the address, and nobody could copy the link again on another
-        /// computer, or read its title in the list. Whoever has the key of the space can read what the link shows, so he learns nothing more by it.
+        /// computer, or read its title in the list. The server gives it back only to somebody who may change the link.
         4 must own: SealedLinkKey,
     }
 }
@@ -275,7 +275,10 @@ choice! {
         3 Repoint { manifest: ObjectName },
         /// Gives the link a new key, because fewer people may open it from now on. The body is [`LinkParts`]. The link gets the new id `to`, which the
         /// device draws, and its old address opens nothing from this moment on.
-        4 Rotate { to: PublicLinkId, kind: LinkKind, subfolders: Switch, audience: Audience, manifest: ObjectName, request: Setting<LinkRequest> },
+        ///
+        /// The title and the message are sealed with the key of the link, so they come anew with it: what is `Unset` here is gone. With a second question
+        /// for them the link would have texts that nobody can open, until that question arrives.
+        4 Rotate { to: PublicLinkId, kind: LinkKind, subfolders: Switch, audience: Audience, manifest: ObjectName, request: Setting<LinkRequest>, title: Setting<SealedTitle>, message: Setting<SealedMessage> },
         5 Pause,
         6 Resume,
     }
@@ -578,8 +581,10 @@ header! {
         12 must comments: Setting<LogName>,
         /// Whoever changes the link names this number.
         13 must changed: LinkRevision,
-        /// As [`LinkParts`] brought it. An open link ([`OpenLink`]) does not have this.
-        14 must own: SealedLinkKey,
+        /// What [`LinkParts`] brought, for somebody who may change this link: whoever made it, and a manager of the space. Every other reader of the
+        /// space gets `Unset`. Example: Bob only reads in the space and is taken out in the evening. With this he would still have the whole address of
+        /// each link, and a link goes on when the space gets a new key.
+        14 must own: Setting<SealedLinkKey>,
     }
 }
 

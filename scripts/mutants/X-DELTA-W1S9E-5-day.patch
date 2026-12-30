@@ -1,0 +1,16 @@
+# row: X-DELTA-W1S9E-5-day
+# why: what a thief signs in the afternoon of the day of the theft has the date of that day and no hour; the patch compares the first second of the day, so such a paper counts
+# killers: azlin-creds:nothing_counts_from_the_day_on_which_a_payments_key_was_stolen
+# replay: python3 iso/scripts/mutants.py --workdir . --patch scripts/mutants/X-DELTA-W1S9E-5-day.patch   (from the root of the repository)
+# mutant: revoked_from_is_a_second
+# guard: the whole day of `KeyWindow::revoked_from` is refused.
+--- a/libs/creds/src/entitlement.rs
++++ b/libs/creds/src/entitlement.rs
+@@ -803,7 +803,6 @@
+         if let Some(from) = window.revoked_from {
+             // The paper has its day and no hour. What a thief signs in the evening has the same date as
+             // what was signed that morning, so the whole day of the theft counts for nothing.
+-            let from = DayStart::of(from).start();
+             let dated = if azlin_seams::mutant!("creds_revocation_at_now") {
+                 now
+             } else {

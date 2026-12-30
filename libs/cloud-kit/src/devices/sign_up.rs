@@ -90,7 +90,7 @@ impl SignUp {
         &self,
         client: Arc<Client>,
         version: ClientVersion,
-        voucher: Setting<Voucher>,
+        voucher: Option<Voucher>,
     ) -> Result<ThisDevice, Fault> {
         let voucher = voucher.map_or(Setting::Unset, Setting::Is);
         let change = self.new.first_change(WayForm::One, &mut OsEntropy)?;

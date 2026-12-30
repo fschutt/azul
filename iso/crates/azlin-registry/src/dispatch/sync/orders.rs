@@ -18,7 +18,7 @@
 use azlin_contract::BucketOp;
 use azlin_regbase::{LeaderTime, Named, RecordNumber, RecordPlace};
 use azlin_seams::Span;
-use azlin_sync_node::{HoldOn, LockKind, Order, What, WhichLog};
+use azlin_sync_node::{HoldOn, LockKind, Order, SignedRecord, What, WhichLog};
 use azlin_wire::values::List;
 use azlin_wire::verbs::{Deleted, Deletions, Held, Ordered, Outcomes, Returned, Returns};
 
@@ -48,13 +48,10 @@ pub(super) fn take<V: RegistryRead>(
     writers: &dyn Writers,
     given: &GivenOrder,
 ) -> Result<OrderDone, Stop> {
-    let record = read(step.space.space, WhichLog::Orders, &given.record)?;
+    let record = opened(given)?;
     let What::Order(order) = &record.text().what else {
         return Err(NoSync::Record(BadRecord::OtherMessage).into());
     };
-    if !comes_with(given.way, order) {
-        return Err(NoSync::Record(BadRecord::OtherMessage).into());
-    }
     let author = writers.author(&step.space, &record)?;
     may_order(&author, order)?;
     if let Some(stands) = same(step, WhichLog::Orders, &record)? {
@@ -75,6 +72,17 @@ pub(super) fn take<V: RegistryRead>(
         again: Again::Now,
         says,
     })
+}
+
+/// The record, when it is an order for this space that comes with this message.
+pub(super) fn opened(given: &GivenOrder) -> Result<SignedRecord, NoSync> {
+    let record = read(given.space, WhichLog::Orders, &given.record)?;
+    match &record.text().what {
+        What::Order(order) if comes_with(given.way, order) => Ok(record),
+        What::Order(_) | What::Message { .. } | What::TidyUp(_) => {
+            Err(NoSync::Record(BadRecord::OtherMessage))
+        }
+    }
 }
 
 const fn comes_with(way: OrderWay, order: &Order) -> bool {
@@ -775,7 +783,10 @@ fn packed_from<V: RegistryRead>(
         | SyncFact::Hold(..)
         | SyncFact::Waits(..)
         | SyncFact::Restore(..)
-        | SyncFact::Ends(..) => None,
+        | SyncFact::Ends(..)
+        | SyncFact::Restores(_)
+        | SyncFact::Signed(_)
+        | SyncFact::OfTeam(_) => None,
     }))
 }
 

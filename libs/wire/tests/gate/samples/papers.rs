@@ -113,8 +113,8 @@ pub fn receipt() -> PackReceipt {
     }
 }
 
-pub fn end_proof() -> EndProof {
-    EndProof {
+pub fn right_proof() -> RightProof {
+    RightProof {
         team: list(vec![chain::team_entry()]),
         space: list(vec![chain::space_entry()]),
         team_head: team_head(),

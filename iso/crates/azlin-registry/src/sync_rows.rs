@@ -19,6 +19,7 @@
 //! | [`SyncFact::Waits`] | space, number of the order | an order that counts after 48 hours |
 //! | [`SyncFact::Restore`] | space, number of the restore | what the operator signed when he set the space back |
 //! | [`SyncFact::Ends`] | space, number of the key | how far each log went when the key was made |
+//! | [`SyncFact::OfTeam`] | number of the restore | what the operator signed when the team log of the account was set back |
 //!
 //! Two kinds are not about one account. They stand under [`CLUSTER`], which no account can have as its number:
 //!
@@ -92,6 +93,7 @@ pub enum SyncRowKey {
     Of(SpaceId, SyncPart),
     Restores,
     Signed(RestoreEpoch),
+    OfTeam(RestoreEpoch),
 }
 
 /// Where the rows stand that are not about one account. The number of an account is drawn with 128 random bits or is a hash, so it is never this.
@@ -218,7 +220,7 @@ pub struct Lock {
 }
 
 /// The locks on one object, one of each kind. A strict lock for a year does not make a softer one for ten years stricter.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Locks {
     pub governance: Option<LeaderTime>,
     pub compliance: Option<LeaderTime>,
@@ -228,6 +230,13 @@ pub struct Locks {
 }
 
 impl Locks {
+    /// An object without a lock.
+    pub const NONE: Locks = Locks {
+        governance: None,
+        compliance: None,
+        shorter: None,
+    };
+
     /// Until when nobody may delete the object. `None`: no lock counts at `now`.
     #[must_use]
     pub fn until(&self, now: LeaderTime) -> Option<LeaderTime> {
@@ -310,7 +319,7 @@ impl ObjectRow {
             by_head: ByHead::Never,
             links: 0,
             log: None,
-            locks: Locks::default(),
+            locks: Locks::NONE,
             holds: 0,
             gone: Gone::No,
         }
@@ -457,15 +466,16 @@ pub struct RestoreRow {
     pub number: RestoreEpoch,
     /// The document as it came (`azlin_wire::verbs::SignedRestore`). Signatures that came later stand in the [`SignedRow`].
     pub document: Vec<u8>,
-    /// The head that it made. `None`: the whole storage was brought back from a copy, and the heads came with it.
+    /// The head that `restore_as_of` made. `None`: the whole storage was brought back from a copy.
     pub head: Option<HeadPlace>,
 }
 
-/// The signatures of the record of a restore.
+/// The record of a restore for everybody ([`SyncFact::Signed`]), or for one account ([`SyncFact::OfTeam`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedRow {
     pub number: RestoreEpoch,
-    /// The record without the rows of any space (`azlin_wire::verbs::SignedRestore`, `shown` is empty).
+    /// An `azlin_wire::verbs::SignedRestore`. In the row for everybody `shown` is empty, and later signatures are added there. In the row of an
+    /// account it has one row: how far its team log goes. An account without a space has no other place for it.
     pub document: Vec<u8>,
 }
 
@@ -494,6 +504,7 @@ pub enum SyncFact {
     Ends(SpaceId, EndsRow),
     Restores(RestoreEpoch),
     Signed(SignedRow),
+    OfTeam(SignedRow),
 }
 
 impl SyncFact {
@@ -503,6 +514,7 @@ impl SyncFact {
             SyncFact::Account(_) => return SyncRowKey::Account,
             SyncFact::Restores(_) => return SyncRowKey::Restores,
             SyncFact::Signed(row) => return SyncRowKey::Signed(row.number),
+            SyncFact::OfTeam(row) => return SyncRowKey::OfTeam(row.number),
             SyncFact::Now(space, _) => (space, SyncPart::Now),
             SyncFact::Head(space, row) => (space, SyncPart::Head(row.at.number)),
             SyncFact::Object(space, row) => (space, SyncPart::Object(row.object.name.clone())),
@@ -544,7 +556,8 @@ impl SyncFact {
             | SyncFact::Restore(..)
             | SyncFact::Ends(..)
             | SyncFact::Restores(_)
-            | SyncFact::Signed(_) => None,
+            | SyncFact::Signed(_)
+            | SyncFact::OfTeam(_) => None,
         }
     }
 }
@@ -816,6 +829,10 @@ impl Canon for SyncRowKey {
                 w.u8(4);
                 w.u64(number.get());
             }
+            SyncRowKey::OfTeam(number) => {
+                w.u8(5);
+                w.u64(number.get());
+            }
         }
     }
 
@@ -828,6 +845,7 @@ impl Canon for SyncRowKey {
             )),
             3 => Ok(SyncRowKey::Restores),
             4 => Ok(SyncRowKey::Signed(RestoreEpoch::new(r.u64()?))),
+            5 => Ok(SyncRowKey::OfTeam(RestoreEpoch::new(r.u64()?))),
             _ => Err(CanonError::BadTag("SyncRowKey")),
         }
     }
@@ -1338,6 +1356,20 @@ impl Canon for WaitRow {
     }
 }
 
+impl Canon for SignedRow {
+    fn put(&self, w: &mut Writer) {
+        w.u64(self.number.get());
+        w.blob(&self.document);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<SignedRow, CanonError> {
+        Ok(SignedRow {
+            number: RestoreEpoch::new(r.u64()?),
+            document: r.blob(RESTORE_MOST as usize)?.to_vec(),
+        })
+    }
+}
+
 impl Canon for SyncFact {
     fn put(&self, w: &mut Writer) {
         let mut of = |tag: u8, space: &SpaceId, row: &dyn Fn(&mut Writer)| {
@@ -1356,8 +1388,11 @@ impl Canon for SyncFact {
             }
             SyncFact::Signed(row) => {
                 w.u8(14);
-                w.u64(row.number.get());
-                w.blob(&row.document);
+                row.put(w);
+            }
+            SyncFact::OfTeam(row) => {
+                w.u8(15);
+                row.put(w);
             }
             SyncFact::Now(space, row) => of(2, space, &|w| row.put(w)),
             SyncFact::Head(space, row) => of(3, space, &|w| row.put(w)),
@@ -1395,12 +1430,8 @@ impl Canon for SyncFact {
                 }))
             }
             13 => return Ok(SyncFact::Restores(RestoreEpoch::new(r.u64()?))),
-            14 => {
-                return Ok(SyncFact::Signed(SignedRow {
-                    number: RestoreEpoch::new(r.u64()?),
-                    document: r.blob(RESTORE_MOST as usize)?.to_vec(),
-                }))
-            }
+            14 => return Ok(SyncFact::Signed(SignedRow::get(r)?)),
+            15 => return Ok(SyncFact::OfTeam(SignedRow::get(r)?)),
             _ => {}
         }
         let space = SpaceId::from_bytes(r.array::<16>()?);

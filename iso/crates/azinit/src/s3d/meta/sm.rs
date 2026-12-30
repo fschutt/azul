@@ -36,6 +36,7 @@ use super::db::{MetaDb, MetaError};
 use super::registry::checks::Checker;
 use super::registry::SqlRegistry;
 use crate::s3d::keyholder::Pins;
+use crate::s3d::map::MapState;
 use crate::s3d::memory::cache::ObjectCache;
 use crate::s3d::raft::stops::{Halt, Stops};
 use crate::s3d::raft::{room, Room, TypeConfig, META_FREE_MIN};
@@ -548,6 +549,13 @@ impl StateMachine {
         self
     }
 
+    /// Believes the registry only while it follows the root key that `maps` starts from. A server is opened with it
+    /// ([`StateMachine::open_checked`]), so that no server can forget it.
+    pub(super) fn with_maps(self, maps: Arc<MapState>) -> StateMachine {
+        self.checker.compare_with(maps);
+        self
+    }
+
     /// Keeps every new snapshot also in `dir` (another device).
     pub fn with_snapshot_mirror(mut self, dir: &Path) -> StateMachine {
         self.snap_mirror = Some(dir.to_path_buf());
@@ -791,11 +799,14 @@ impl StateMachine {
     /// Opens meta.db and checks it first. One that does not open, fails the quick check, or was
     /// marked with [`RECOVER_FILE`] is put aside (`meta.db.broken-<time>`) and replaced by the
     /// newest verified snapshot.
+    ///
+    /// `maps` knows the root key of this server. A registry that follows another one answers no question here.
     pub fn open_checked(
         db_path: &Path,
         snap_dir: &Path,
         snap_mirror: Option<&Path>,
         log_purged: Option<u64>,
+        maps: &Arc<MapState>,
     ) -> std::io::Result<(StateMachine, MetaOpened)> {
         std::fs::create_dir_all(snap_dir)?;
         let dir = db_path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -830,9 +841,12 @@ impl StateMachine {
             None
         };
         let behind = log_purged.is_some_and(|p| applied.is_none_or(|a| a < p));
-        let finish = |sm: StateMachine| match snap_mirror {
-            Some(m) => sm.with_snapshot_mirror(m),
-            None => sm,
+        let finish = |sm: StateMachine| {
+            let sm = sm.with_maps(Arc::clone(maps));
+            match snap_mirror {
+                Some(m) => sm.with_snapshot_mirror(m),
+                None => sm,
+            }
         };
         if !marked && problems.is_empty() && !behind {
             return Ok((
@@ -1968,6 +1982,12 @@ mod tests {
         assert_eq!(v.index, Some(2), "the second copy is kept for this");
     }
 
+    /// Nobody has named a root key to this server, so its registry is compared with none.
+    fn no_maps() -> Arc<MapState> {
+        let build = crate::s3d::BuildKind::Release;
+        Arc::new(MapState::load("eu1", None, build, None))
+    }
+
     fn corrupt(db: &std::path::Path) {
         for suffix in ["-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
@@ -1993,7 +2013,8 @@ mod tests {
             sm.apply(vec![entry(3, "k3")]).await.unwrap();
         }
         corrupt(&db);
-        let (mut sm, opened) = StateMachine::open_checked(&db, &snaps, None, None).unwrap();
+        let (mut sm, opened) =
+            StateMachine::open_checked(&db, &snaps, None, None, &no_maps()).unwrap();
         assert!(
             matches!(opened, MetaOpened::Restored { index: Some(2), .. }),
             "{opened:?}"
@@ -2022,7 +2043,8 @@ mod tests {
             sm.apply(vec![entry(2, "k2")]).await.unwrap();
         }
         std::fs::write(dir.path().join("meta").join(RECOVER_FILE), b"").unwrap();
-        let (mut sm, opened) = StateMachine::open_checked(&db, &snaps, None, None).unwrap();
+        let (mut sm, opened) =
+            StateMachine::open_checked(&db, &snaps, None, None, &no_maps()).unwrap();
         assert!(
             matches!(opened, MetaOpened::Restored { index: Some(1), .. }),
             "{opened:?}"
@@ -2058,7 +2080,7 @@ mod tests {
             sm.apply(vec![entry(1, "k1")]).await.unwrap();
         }
         corrupt(&db);
-        let (sm, opened) = StateMachine::open_checked(&db, &snaps, None, None).unwrap();
+        let (sm, opened) = StateMachine::open_checked(&db, &snaps, None, None, &no_maps()).unwrap();
         match opened {
             MetaOpened::Fresh {
                 kept_aside: Some(p),
@@ -2097,7 +2119,7 @@ mod tests {
                 _ => wal.clone(),
             };
             let planted = fault::plant(&path);
-            let err = StateMachine::open_checked(&db, &snaps, None, None)
+            let err = StateMachine::open_checked(&db, &snaps, None, None, &no_maps())
                 .err()
                 .unwrap_or_else(|| {
                     panic!("{which}: the open went on past a file it could not look at")
@@ -2151,7 +2173,8 @@ mod tests {
         std::fs::remove_dir_all(dir.path().join("meta")).unwrap();
         let db = dir.path().join("meta/meta.db");
         let snaps = dir.path().join("meta/snapshots");
-        let (sm, opened) = StateMachine::open_checked(&db, &snaps, Some(&mirror), Some(1)).unwrap();
+        let (sm, opened) =
+            StateMachine::open_checked(&db, &snaps, Some(&mirror), Some(1), &no_maps()).unwrap();
         assert!(
             matches!(opened, MetaOpened::Restored { index: Some(2), .. }),
             "{opened:?}"
@@ -2174,13 +2197,15 @@ mod tests {
         // a fresh, empty meta.db: Raft could not replay entries the log no longer holds
         std::fs::remove_file(&db).unwrap();
         drop(StateMachine::open(&db, &snaps).unwrap());
-        let (_, opened) = StateMachine::open_checked(&db, &snaps, None, Some(2)).unwrap();
+        let (_, opened) =
+            StateMachine::open_checked(&db, &snaps, None, Some(2), &no_maps()).unwrap();
         assert!(
             matches!(opened, MetaOpened::Restored { index: Some(3), .. }),
             "{opened:?}"
         );
         // and one at or past the purge point stays
-        let (_, again) = StateMachine::open_checked(&db, &snaps, None, Some(2)).unwrap();
+        let (_, again) =
+            StateMachine::open_checked(&db, &snaps, None, Some(2), &no_maps()).unwrap();
         assert_eq!(again, MetaOpened::Kept);
     }
 
@@ -2259,7 +2284,7 @@ mod tests {
         }
         std::fs::write(dir.path().join("meta").join(RECOVER_FILE), b"").unwrap();
         let before = marks();
-        let (_, opened) = StateMachine::open_checked(&db, &snaps, None, None).unwrap();
+        let (_, opened) = StateMachine::open_checked(&db, &snaps, None, None, &no_maps()).unwrap();
         assert!(
             matches!(opened, MetaOpened::Restored { index: Some(1), .. }),
             "{opened:?}"
