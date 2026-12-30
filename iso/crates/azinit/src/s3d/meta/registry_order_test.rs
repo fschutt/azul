@@ -203,7 +203,7 @@ fn a_removed_device_is_refused_in_both_orders_of_the_two_commits() {
     assert!(is_written(&bed.write(None, 1, "before")));
     bed.remove();
     let late = bed.write(Some(1), 2, "after");
-    assert_eq!(refusal(late), RefreshRefusal::CredentialsRevoked);
+    assert_eq!(refusal(late), RefreshRefusal::Unauthorized);
     assert!(
         bed.has("before"),
         "what was written before the removal stays"
@@ -214,7 +214,7 @@ fn a_removed_device_is_refused_in_both_orders_of_the_two_commits() {
     let mut bed = Bed::new();
     bed.remove();
     let late = bed.write(None, 1, "before");
-    assert_eq!(refusal(late), RefreshRefusal::CredentialsRevoked);
+    assert_eq!(refusal(late), RefreshRefusal::Unauthorized);
     assert!(!bed.has("before"));
 
     // the row says it, whatever is asked next
