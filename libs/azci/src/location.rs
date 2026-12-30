@@ -23,7 +23,7 @@ const DRIVE_FULL: i32 = 11;
 /// The most bytes one request to a web store asks for.
 pub const LARGEST_PART: u64 = 1 << 20;
 /// A longer answer is refused.
-const LARGEST_ANSWER: u64 = 16 << 20;
+pub const LARGEST_ANSWER: u64 = 16 << 20;
 /// How often a web store that says "too many requests" is asked, and the longest wait.
 const TRIES: u32 = 5;
 const LONGEST_WAIT: u64 = 120;

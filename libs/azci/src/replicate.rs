@@ -685,7 +685,8 @@ impl Shelf {
         let Some(file) = self.folder.get("index.json", &self.scratch)? else {
             return Ok(None);
         };
-        let text = fs::read(&file).map_err(|e| format!("index.json: {e}"))?;
+        // as much as is read of a web store
+        let text = crate::fsio::read_capped(&file, location::LARGEST_ANSWER as usize)?;
         parse_index(&text).map(Some)
     }
 
@@ -731,6 +732,9 @@ impl ToolSource for Shelf {
         let mut file = fs::File::open(blob).map_err(failed)?;
         // as many pieces of the file as the tool has chunks
         let piece = file.metadata().map_err(failed)?.len().div_ceil(chunks).max(1);
+        if piece > LARGEST_CHUNK {
+            return Err(format!("a chunk of {digest} is too large"));
+        }
         file.seek(SeekFrom::Start(number.saturating_mul(piece)))
             .map_err(failed)?;
         let mut data = Vec::new();

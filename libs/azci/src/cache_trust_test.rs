@@ -410,6 +410,24 @@ fn the_pool_list_is_a_text_file_the_release_key_signed_and_never_goes_back_in_se
     assert!(pool_list_text(1, 1, &[keys[0].clone(), keys[0].clone()]).unwrap_err().contains("named twice"));
 }
 
+/// The release key signs every kind of text under one domain, so a text is good only where its own kind is asked for.
+#[test]
+fn a_signed_text_is_refused_where_another_kind_belongs() {
+    let release = Signing::generate().unwrap();
+    for made in SignedText::ALL {
+        for first in made.first_lines() {
+            let text = format!("{first}\nserial 1\n");
+            let signature = seal_pool_list(release.signing_keys(), text.as_bytes()).unwrap();
+            for asked in SignedText::ALL {
+                let got = verify_release_text(asked, text.as_bytes(), &signature, &release.verify_keys(), 1 << 10);
+                assert_eq!(got.is_ok(), asked.first_lines().contains(&first), "{first} as {asked:?}: {got:?}");
+            }
+        }
+    }
+    let kinds: Vec<Vec<String>> = SignedText::ALL.map(SignedText::first_lines).to_vec();
+    assert!(kinds.iter().flatten().all(|line| line.starts_with("az") && !line.contains('\n')), "{kinds:?}");
+}
+
 #[test]
 fn the_pool_list_of_two_files_keeps_the_highest_serial_seen() {
     let w = world("pool-files", 1);
