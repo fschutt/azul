@@ -10,36 +10,98 @@ use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::network::{Network, MAX_MEMBERS};
 use azworkspace_core::ssh::SshTransport;
 
-use super::{bring_sites, home_of, network_changed, say, secrets_left, still_in, CliSsh, Env};
+use super::{bring_sites, home_of, network_changed, note_leaving, say, secrets_left, still_in, CliSsh, Env};
 use crate::{
     args::Parsed,
+    fleet::Named,
     folders,
     home::{proxy_failure, Home},
     networks,
-    serverlist::{self, About, ServerList},
+    outcome,
+    serverlist::{self, About, Hears, Leavers, ServerList},
 };
 
 pub(super) fn command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let ssh = CliSsh::of(env);
-    let status = with(&ssh, parsed, env, out, err)?;
-    match parsed.positionals.as_slice() {
-        // The list first: a server that has a site and no list yet takes itself for the only one and starts an app beside its files.
-        [verb, server, network] if verb == "move" && status == exit::OK => bring_sites(&home_of(env)?, &ssh, env, network, server, out, err),
-        _ => Ok(status),
-    }
+    with(&ssh, &|home, network, server, out, err| bring_sites(home, &ssh, env, network, server, out, err), parsed, env, out, err)
 }
 
-/// [`command`] over any way to the servers, without the sites that a server gets from its new network.
-pub(super) fn with(ssh: &dyn SshTransport, parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+/// Brings the sites of a network (the second word) to its new server (the third), as [`bring_sites`].
+pub(super) type Bring<'a> = dyn Fn(&Home, &str, &str, &mut dyn Write, &mut dyn Write) -> Result<i32, Failure> + 'a;
+
+/// [`command`] over any way to the servers.
+pub(super) fn with(ssh: &dyn SshTransport, bring: &Bring<'_>, parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let to = Servers { ssh, home: &home, env };
+    if parsed.has("json") {
+        return Err(Failure::usage("network: --json goes with azproxy network alone, which shows every network with its servers"));
+    }
+    let to = Servers { ssh, bring, home: &home, env };
     let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["move", server, network] => to.move_to(server, network, out, err),
         ["move", ..] => Err(Failure::usage("network move: say which server and which network: azproxy network move SERVER NAME")),
         ["remove", server] => to.remove(server, out, err),
         ["remove", ..] => Err(Failure::usage("network remove: say which server: azproxy network remove SERVER")),
-        _ => networks::run(parsed, &home, out),
+        ["create", network] => create(&home, network, out),
+        ["create", ..] => Err(Failure::usage("network create: say one name: azproxy network create NAME. Servers come in with azproxy network move SERVER NAME")),
+        ["delete", network] => delete(&home, network, out),
+        ["delete", ..] => Err(Failure::usage("network delete: say which network: azproxy network delete NAME")),
+        [other, ..] => Err(Failure::usage(format!("network: {other:?} is not something it does: create, move, remove or delete. Try: azproxy help network"))),
+        [] => Err(Failure::usage("network: say what to do: create, move, remove or delete. Try: azproxy help network")),
+    }
+}
+
+/// An empty network.
+fn create(home: &Home, name: &str, out: &mut dyn Write) -> Result<i32, Failure> {
+    let network = Network::new(name).map_err(|error| proxy_failure(&error))?;
+    if !home.make_network(&network)? {
+        return Err(Failure::new(exit::REFUSED, "network-exists", format!("the network {name} is there already. To put a server into it: azproxy network move SERVER {name}")));
+    }
+    say(out, &format!("network {name}: made, it has no server yet\nNext: azproxy network move SERVER {name}\n"))?;
+    Ok(exit::OK)
+}
+
+/// Takes away a network that has no server, and what this computer keeps of its list.
+fn delete(home: &Home, name: &str, out: &mut dyn Write) -> Result<i32, Failure> {
+    let _turn = home.turn(name)?;
+    let mut servers = networks::all_servers(home, name)?;
+    servers.extend(serverlist::who_waits(home, name)?);
+    servers.sort();
+    servers.dedup();
+    if let Some(first) = servers.first() {
+        return Err(Failure::new(exit::REFUSED, "network-not-empty", format!("the network {name} is not empty: {}. Take them out first, or move them: azproxy network remove {first}", servers.join(", "))));
+    }
+    // The list first: when the file of the network could not be taken away after it, the same command does the rest.
+    serverlist::forget(home, name)?;
+    home.delete_network(name)?;
+    say(out, &format!("network {name}: deleted\n"))?;
+    let sites: Vec<String> = folders::of_network(home, name)?.into_iter().map(|binding| binding.host).collect();
+    if !sites.is_empty() {
+        say(out, &format!("These sites were deployed to it, and the next deploy of each one has to name another network with --network NAME: {}\n", sites.join(", ")))?;
+    }
+    Ok(exit::OK)
+}
+
+/// Which network a server goes into that was just installed: the one that `install --network` names; without that word the one where it is, and `default` for a
+/// server in none.
+///
+/// # Errors
+///
+/// (2, `in-network`) for a server that is in another network than the named one, (78) when the list on the server cannot be read and no network is named.
+pub(super) fn of_install(ssh: &dyn SshTransport, home: &Home, server: &str, request: crate::mesh::Request) -> Result<crate::mesh::Request, Failure> {
+    // One that cannot be read here stops the command only when `default` would be taken ([`crate::mesh::Request::or_default`]).
+    let here = crate::machines::networks_shown(home, server);
+    let is_in = match here.first() {
+        Some(network) => Named::In(network.clone()),
+        None => crate::fleet::network_on(ssh, home, server)?,
+    };
+    match (is_in, &request.network) {
+        (Named::In(held), Some(wanted)) if held != *wanted => Err(Failure::new(exit::REFUSED, "in-network", format!("{server} is in the network {held}, and a server is in one network at most. To move it: azproxy network move {server} {wanted}"))),
+        (Named::In(_) | Named::NoNetwork | Named::NotReadable, Some(_)) => Ok(request),
+        // One that this computer knows of is asked nothing more: the list is signed anew when something about the server is different.
+        (Named::In(held), None) => Ok(if here.is_empty() { crate::mesh::Request { network: Some(held), ..request } } else { request }),
+        (Named::NoNetwork, None) => request.or_default(home, server),
+        (Named::NotReadable, None) => Err(Failure::config("list-damaged", format!("the list on {server} that says in which network it is cannot be read. Name the network: azproxy install --server {server} --network NAME"))),
     }
 }
 
@@ -50,25 +112,61 @@ enum Way {
     Out,
 }
 
+/// What a server says about its network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Says {
+    NoNetwork,
+    In(String),
+    /// It does not answer, its list cannot be read, or this computer has no login for it.
+    NotHeard,
+}
+
+/// Where a server is. More than one network only when a change did not end, or when another computer moved it.
+struct Place {
+    /// By the files here, by the lists, and by its own word.
+    networks: Vec<String>,
+    says: Says,
+}
+
+/// What a command does with one server in one network.
+struct Step<'a> {
+    network: &'a str,
+    server: &'a str,
+    way: Way,
+    /// The command to type again when not everybody could be told.
+    again: &'a str,
+    says: &'a Says,
+}
+
 /// The servers of this computer, and the way to them.
 struct Servers<'a> {
     ssh: &'a dyn SshTransport,
+    bring: &'a Bring<'a>,
     home: &'a Home,
     env: &'a Env,
 }
 
 impl Servers<'_> {
-    /// The networks that `server` is in: by the files here, by the lists, and by its own word. More than one only when a change did not end, or when another
-    /// computer moved it.
-    fn networks_of(&self, server: &str) -> Result<Vec<String>, Failure> {
-        let mut all = still_in(self.home, server)?;
-        if self.home.record(server).is_ok() {
-            // A server that does not answer is said by the command itself, when it needs it.
-            all.extend(crate::fleet::network_on(self.ssh, self.home, server).unwrap_or_default());
+    fn place_of(&self, server: &str) -> Result<Place, Failure> {
+        let mut networks = still_in(self.home, server)?;
+        let says = if self.home.record(server).is_err() {
+            Says::NotHeard
+        } else {
+            match crate::fleet::network_on(self.ssh, self.home, server) {
+                Ok(Named::In(network)) => Says::In(network),
+                Ok(Named::NoNetwork) => Says::NoNetwork,
+                Ok(Named::NotReadable) => Says::NotHeard,
+                // The files here say enough to take it out, and it is told later.
+                Err(failure) if failure.code == outcome::SSH_UNREACHABLE => Says::NotHeard,
+                Err(failure) => return Err(failure),
+            }
+        };
+        if let Says::In(network) = &says {
+            networks.push(network.clone());
         }
-        all.sort();
-        all.dedup();
-        Ok(all)
+        networks.sort();
+        networks.dedup();
+        Ok(Place { networks, says })
     }
 
     fn move_to(&self, server: &str, network: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -80,33 +178,47 @@ impl Servers<'_> {
                 return Err(Failure::new(exit::REFUSED, "sdt-network-full", format!("the network {network} has {MAX_MEMBERS} servers, the most there can be. Nothing was changed")));
             }
         }
-        for old in self.networks_of(server)?.iter().filter(|old| *old != network) {
-            let status = self.change(old, server, Way::Out, out, err)?;
-            if status != exit::OK {
-                // drop: a reader that went away ends no command that is under way
-                let _ = writeln!(err, "azproxy: not every server of {old} knows yet that {server} is out of it");
-            }
-        }
-        let status = self.change(network, server, Way::In, out, err)?;
+        let place = self.place_of(server)?;
+        let again = format!("azproxy network move {server} {network}");
+        let olds: Vec<String> = place.networks.iter().filter(|old| *old != network).cloned().collect();
+        let left = self.leave(server, &olds, &place.says, &again, out, err)?;
+        let joined = self.change(&Step { network, server, way: Way::In, again: &again, says: &place.says }, out, err)?;
+        // The list first: a server that has a site and no list yet takes itself for the only one and starts an app beside its files.
+        let brought = if serverlist::undelivered(self.home, network).iter().any(|name| name == server) {
+            say(out, &format!("the sites of {network} are not brought to {server}: it has not taken the list\n"))?;
+            exit::TRY_LATER
+        } else {
+            (self.bring)(self.home, network, server, out, err)?
+        };
         self.say_what_stays(server, Some(network), out)?;
-        Ok(status)
+        Ok([joined, brought, left].into_iter().find(|status| *status != exit::OK).unwrap_or(exit::OK))
     }
 
     fn remove(&self, server: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-        let all = self.networks_of(server)?;
-        if all.is_empty() {
+        let place = self.place_of(server)?;
+        let Some(first) = place.networks.first() else {
             return Err(Failure::new(exit::REFUSED, "not-a-member", format!("{server} is in no network")));
-        }
-        let mut status = exit::OK;
-        for network in &all {
-            let done = self.change(network, server, Way::Out, out, err)?;
-            status = if status == exit::OK { done } else { status };
-        }
+        };
+        let status = self.leave(server, &place.networks, &place.says, &format!("azproxy network remove {server}"), out, err)?;
         self.say_what_stays(server, None, out)?;
         if crate::acme::acme_dir(self.home).is_dir() {
-            say(out, &super::acme_key_left(server, &format!("azproxy cert HOST --acme --network {} --new-account", all[0])))?;
+            say(out, &super::acme_key_left(server, &format!("azproxy cert HOST --acme --network {first} --new-account")))?;
         }
         Ok(status)
+    }
+
+    /// Takes `server` out of `networks`. They are written down until every server of them knows it, so that the same command again does the rest.
+    fn leave(&self, server: &str, networks: &[String], says: &Says, again: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+        note_leaving(self.home, server, networks)?;
+        let mut whole = exit::OK;
+        for network in networks {
+            let status = self.change(&Step { network, server, way: Way::Out, again, says }, out, err)?;
+            whole = if whole == exit::OK { status } else { whole };
+        }
+        if whole == exit::OK {
+            note_leaving(self.home, server, &[])?;
+        }
+        Ok(whole)
     }
 
     /// Which sites `server` keeps that no deploy reaches any more. `network`: the one that it is in now, whose sites come to it.
@@ -133,13 +245,20 @@ impl Servers<'_> {
         Ok(())
     }
 
-    /// Puts `server` into `network` or takes it out: here first, then in the signed list, then on the servers.
-    fn change(&self, network: &str, server: &str, way: Way, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    /// Puts a server into a network or takes it out: here first, then in the signed list, then on the servers.
+    fn change(&self, step: &Step<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
         let (ssh, home) = (self.ssh, self.home);
+        let Step { network, server, way, again, says } = *step;
         let one = [server];
         let (about, left): (About<'_>, &[&str]) = match way {
             Way::In => (About::Servers(&one), &[]),
             Way::Out => (About::Leaving(&one), &one),
+        };
+        // One that is out by its own word, or in another network, has nothing to hear from this one.
+        let hear = match says {
+            Says::NoNetwork => Hears::Nothing,
+            Says::In(held) if held != network => Hears::Nothing,
+            Says::In(_) | Says::NotHeard => Hears::TheList,
         };
         let caught = serverlist::catch_up(ssh, home, network, about, out, err)?;
         if !home.network_names().iter().any(|name| name == network) {
@@ -168,11 +287,13 @@ impl Servers<'_> {
         if !still_named && serverlist::is_settled(home, &members, &caught, self.env.resolve.unwrap_or(crate::mesh::system_resolve))? {
             // The list goes without the server already, or never named it. The server may not have heard it.
             serverlist::will_leave_no_more(home, network)?;
-            serverlist::tell_again(ssh, home, network, left, out, err)?;
+            if hear == Hears::TheList {
+                serverlist::tell_again(ssh, home, network, left, out, err)?;
+            }
             return Ok(exit::OK);
         }
         // Told as well, so that it lets the others go at once and does not go on as a network of its own.
-        let done = network_changed(home, ssh, self.env, network, caught, left, &crate::steer::DnsAsk::default(), None, out, err);
+        let done = network_changed(home, ssh, self.env, network, caught, Leavers { servers: left, hear }, &crate::steer::DnsAsk::default(), None, out, err);
         if way == Way::Out && done.is_ok() {
             say(out, &secrets_left(home, network, server))?;
         }
@@ -185,12 +306,8 @@ impl Servers<'_> {
         let missing = serverlist::undelivered(home, network);
         if !missing.is_empty() || is_named != (way == Way::In) {
             let late = if missing.is_empty() { "the servers".to_string() } else { missing.join(", ") };
-            let next = match way {
-                Way::In => format!("azproxy network move {server} {network}"),
-                Way::Out => format!("azproxy network remove {server}"),
-            };
             // drop: a reader that went away ends no command that is under way
-            let _ = writeln!(err, "azproxy: the new list of {network} is not on {late}: a server that was taken out keeps its access there\nNext: {next}   (until this command ends with 0)");
+            let _ = writeln!(err, "azproxy: the new list of {network} is not on {late}: a server that was taken out keeps its access there\nNext: {again}   (until this command ends with 0)");
         }
         done
     }

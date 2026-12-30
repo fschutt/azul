@@ -45,7 +45,7 @@ use crate::{
 };
 
 #[cfg(feature = "install")]
-use crate::serverlist::{About, CaughtUp, Renewed, Saved};
+use crate::serverlist::{About, CaughtUp, Hears, Leavers, Renewed, Saved};
 
 #[cfg(feature = "install")]
 mod network;
@@ -1930,7 +1930,7 @@ fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, e
             }
         };
         say(&mut lines, &format!("network {network}: {name} left, {count} server{} now\n", if count == 1 { "" } else { "s" }))?;
-        match network_changed(&home, ssh, env, network, caught, &[name], &crate::steer::DnsAsk::default(), token.as_ref(), &mut lines, err) {
+        match network_changed(&home, ssh, env, network, caught, Leavers { servers: &[name], hear: Hears::TheList }, &crate::steer::DnsAsk::default(), token.as_ref(), &mut lines, err) {
             Ok(done) => {
                 status = if status == exit::OK { done } else { status };
                 say(&mut lines, &secrets_left(&home, network, name))?;
@@ -2277,8 +2277,13 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let text = String::from_utf8_lossy(&report).into_owned();
     // Only now is it known what the server is called, and so whether it is in a network already.
     // The server says it itself when another computer of yours put it into a network that this one does not know.
-    let is_in = if mesh_request.network.is_none() && machines::networks_of(&home, &installed.name)?.is_empty() { crate::fleet::network_on(&ssh, &home, &installed.name)? } else { None };
-    let mesh_request = if is_in.is_some() { crate::mesh::Request { network: is_in, ..mesh_request } } else { mesh_request.or_default(&home, &installed.name)? };
+    let mesh_request = match network::of_install(&ssh, &home, &installed.name, mesh_request) {
+        Ok(request) => request,
+        Err(failure) => {
+            say(out, crate::mesh::without_next(&text))?;
+            return Err(failure);
+        }
+    };
     // The network says what comes next, so the line of the install itself is left out.
     say(out, if mesh_request.network.is_some() { crate::mesh::without_next(&text) } else { &text })?;
     // Before the server is put into the network here: another computer may have put more servers in, or this very one.
@@ -2309,7 +2314,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         return Ok(status);
     };
     // The list first: a server that has a site and no list yet takes itself for the only one and starts an app beside its files.
-    let changed = network_changed(&home, &ssh, env, network, caught, &[], &mesh_request.dns, token.as_ref(), out, err)?;
+    let changed = network_changed(&home, &ssh, env, network, caught, Leavers::NOBODY, &mesh_request.dns, token.as_ref(), out, err)?;
     if crate::serverlist::undelivered(&home, network).contains(&installed.name) {
         say(out, &format!("the sites of {network} are not brought to {}: it has not taken the list\nNext: run the same install command again\n", installed.name))?;
         return Ok(if changed == exit::OK { exit::TRY_LATER } else { changed });
@@ -2678,7 +2683,7 @@ fn secrets_left(home: &Home, network: &str, server: &str) -> String {
 /// name of the network has to have. `caught` is what the servers said before the change.
 #[cfg(feature = "install")]
 #[allow(clippy::too_many_arguments)]
-fn network_changed(home: &Home, ssh: &dyn azworkspace_core::ssh::SshTransport, env: &Env, network: &str, caught: CaughtUp, left: &[&str], dns: &crate::steer::DnsAsk, token: Option<&azworkspace_core::stalwart_plan::Secret>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn network_changed(home: &Home, ssh: &dyn azworkspace_core::ssh::SshTransport, env: &Env, network: &str, caught: CaughtUp, left: Leavers<'_>, dns: &crate::steer::DnsAsk, token: Option<&azworkspace_core::stalwart_plan::Secret>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let members = home.network(network)?;
     let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
     let published = crate::serverlist::publish_change(ssh, home, &members, caught, left, resolve, env.now, &mut azul_crypto::rng::OsRng, out, err)?;
@@ -2722,11 +2727,8 @@ fn network_overview(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Pars
 }
 
 #[cfg(not(feature = "install"))]
-fn network_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
-    if parsed.positionals.is_empty() {
-        return Err(no_ssh());
-    }
-    networks::run(parsed, &home_of(env)?, out)
+fn network_command(_parsed: &Parsed, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
 }
 
 #[cfg(not(feature = "install"))]

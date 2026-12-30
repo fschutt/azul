@@ -102,8 +102,7 @@ pub fn check_not_in_network(home: &Home, name: &str) -> Result<(), Failure> {
     if networks.is_empty() {
         return Ok(());
     }
-    let steps: Vec<String> = networks.iter().map(|network| format!("azproxy network remove {network} {name}")).collect();
-    Err(Failure::new(exit::REFUSED, "in-network", format!("{name} is a member of {}, and the next deploy to the network would still go to it. Take it out first: {}", networks.join(", "), steps.join(" ; "))))
+    Err(Failure::new(exit::REFUSED, "in-network", format!("{name} is a member of {}, and the next deploy to the network would still go to it. Take it out first: azproxy network remove {name}", networks.join(", "))))
 }
 
 /// The machines this computer installed on, by name. A record that cannot be read is a line of its own with the reason.

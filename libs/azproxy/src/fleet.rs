@@ -470,11 +470,7 @@ pub enum Holding {
 /// A server that this computer does not know (2) or that does not answer, and one where no azproxy is.
 pub fn read_list(ssh: &dyn SshTransport, home: &Home, name: &str, network: &str, owner: &VerifyKeys) -> Result<Holding, Failure> {
     let record = home.record(name)?;
-    let output = sign_in(ssh, home, &record)?.run_ok(&list_script(&record.server()?), SCRIPT_SECONDS, "reading the server list")?;
-    if pick(&output, "LIST_READ").is_none() {
-        return Err(Failure::new(exit::FAILED, "list-raw", "its answer was cut short"));
-    }
-    let known: Vec<Known> = known_in(&output, owner);
+    let known: Vec<Known> = known_in(&lists_of(ssh, home, &record)?, owner);
     let names_it = |known: &&Known| known.list().server(&record.link).is_some();
     let elsewhere = known.iter().find(|known| known.list().network != network && names_it(known)).map(|known| known.list().network.clone());
     Ok(match (known.into_iter().find(|known| known.list().network == network), elsewhere) {
@@ -484,31 +480,60 @@ pub fn read_list(ssh: &dyn SshTransport, home: &Home, name: &str, network: &str,
     })
 }
 
-/// The network that the server `name` says it is in, by the list of the owner that it holds. `None` for one in no network, and while this computer has no key of
-/// the owner, with which it could check the list.
-///
-/// # Errors
-///
-/// As [`read_list`].
-pub fn network_on(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<Option<String>, Failure> {
-    let Ok(keys) = home.control_keys(false) else { return Ok(None) };
-    let record = home.record(name)?;
-    let output = sign_in(ssh, home, &record)?.run_ok(&list_script(&record.server()?), SCRIPT_SECONDS, "reading the server list")?;
+/// The files with a server list on the server of `record`, each with the name of its network.
+fn lists_of(ssh: &dyn SshTransport, home: &Home, record: &ProxyRecord) -> Result<Vec<(String, String)>, Failure> {
+    let output = sign_in(ssh, home, record)?.run_ok(&list_script(&record.server()?), SCRIPT_SECONDS, "reading the server list")?;
     if pick(&output, "LIST_READ").is_none() {
         return Err(Failure::new(exit::FAILED, "list-raw", "its answer was cut short"));
     }
-    Ok(known_in(&output, &keys.keys.verify_keys()).iter().map(Known::list).find(|list| list.server(&record.link).is_some()).map(|list| list.network.clone()))
+    Ok(texts_in(&output))
+}
+
+/// The network of a server, by the signed list that it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Named {
+    NoNetwork,
+    In(String),
+    /// It holds a list that is damaged, or that the control key of this computer did not sign.
+    NotReadable,
+}
+
+/// Which network the server `name` is in, by its own files: another computer of the owner may have put it into one that this computer does not know.
+///
+/// # Errors
+///
+/// As [`read_list`], and the failure of the control key. A computer without one gets [`Named::NoNetwork`]: it has signed no list, and `install` refuses a server
+/// that takes its records from another key.
+pub fn network_on(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<Named, Failure> {
+    let keys = match home.control_keys(false) {
+        Ok(held) => held.keys,
+        Err(failure) if failure.code == crate::keychain::NO_CONTROL_KEY => return Ok(Named::NoNetwork),
+        Err(failure) => return Err(failure),
+    };
+    let record = home.record(name)?;
+    let texts = lists_of(ssh, home, &record)?;
+    if texts.is_empty() {
+        return Ok(Named::NoNetwork);
+    }
+    let known = known_in(&texts, &keys.verify_keys());
+    let names_it = |member: &serverlist::Member| member.name == name || member.link == record.link;
+    let found = known.iter().filter_map(|known| ServerList::of(known.list()).ok()).find(|list| list.members.iter().any(names_it));
+    Ok(match found {
+        Some(list) => Named::In(list.network),
+        None if known.len() == texts.len() => Named::NoNetwork,
+        None => Named::NotReadable,
+    })
 }
 
 /// The lists in the answer of a server that `owner` signed. A list says who is in a network and gets its pages, its records in
 /// DNS and its token: the word of a server about itself is worth nothing. One that is no list is left out, and the ones beside it stay.
-fn known_in(output: &Output, owner: &VerifyKeys) -> Vec<Known> {
+fn known_in(texts: &[(String, String)], owner: &VerifyKeys) -> Vec<Known> {
     let read = |(name, text): &(String, String)| match judge(None, text, NetworkKind::Proxy, name, owner) {
         Ok(taken) => ServerList::of(taken.held.list()).is_ok().then_some(taken.held),
         // drop: a list of another kind or network, or one that the owner did not sign, is none of this network
         Err(Refused::Malformed(_) | Refused::NotSigned | Refused::OtherOrigin | Refused::OtherKind(_) | Refused::OtherNetwork(_) | Refused::NoNetwork | Refused::Older { .. } | Refused::OtherSuite | Refused::NotMade(_)) => None,
     };
-    texts_in(output).iter().filter_map(read).collect()
+    texts.iter().filter_map(read).collect()
 }
 
 /// Makes a new key for the links of the server `name` on it, and keeps its id in the record. A server that was taken out of a network comes back with a new one:
@@ -632,7 +657,7 @@ pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Resul
     let record = home.record(name)?;
     let mut missed = Vec::new();
     for network in networks_of(home, name)? {
-        let caught = serverlist::catch_up(ssh, home, &network, About::Without(name), now, &mut std::io::sink(), &mut std::io::sink())?;
+        let caught = serverlist::catch_up(ssh, home, &network, About::Without(name), &mut std::io::sink(), &mut std::io::sink())?;
         // whatever stops the rest, the next list that is signed goes without it
         serverlist::will_leave(home, &network, &[name])?;
         let (members, _) = home.change_network(&network, |members| members.remove(name).map_err(|error| proxy_failure(&error)))?;

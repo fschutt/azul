@@ -379,6 +379,21 @@ impl Home {
         self.write_network(&lock, network).map(|()| true)
     }
 
+    /// Takes away the network `name`, which has no member.
+    ///
+    /// # Errors
+    ///
+    /// (2, `network-not-empty`) when it has one by now, as [`Home::network`], and (74) for the disk.
+    pub fn delete_network(&self, name: &str) -> Result<(), Failure> {
+        let _lock = self.lock()?;
+        let network = self.network(name)?;
+        if !network.members.is_empty() {
+            return Err(Failure::new(exit::REFUSED, "network-not-empty", format!("the network {name} has servers: {}", network.members.join(", "))));
+        }
+        let file = self.networks_dir().join(name);
+        fs::remove_file(&file).map_err(|error| Failure::io(&file.display().to_string(), &error))
+    }
+
     /// Whose turn it is to change the network `name` and its signed list. Whoever changes one asks its servers first, which takes a while; another program that
     /// did the same meanwhile would sign a list from what was there before, and take back what the first one did. Held by [`crate::serverlist::CaughtUp`].
     ///

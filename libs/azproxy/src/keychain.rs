@@ -52,6 +52,9 @@ use crate::home::Home;
 /// this service, so the command line and that program share the keys.
 pub use azlin_sdt::custody::{OWNER_ITEM, OWNER_SERVICE};
 
+/// The code of the refusal for a computer that has no control key yet.
+pub const NO_CONTROL_KEY: &str = "no-control-key";
+
 /// The commands that reach for the owner's keys: the key that signs pages (`package`, `deploy`, `connect`) and the
 /// control key that signs records (`control-key`, `site`, `set`, `deploy`, `rollback`) and the deploy keys of a site (`deploy-key`), and `install`, which hands the
 /// public half of the control key to the proxy; `network` and `remove` sign the list of the servers when its members change. `site preview` signs too; `preview` packs a folder with a key that
@@ -493,7 +496,7 @@ fn keep_control(store: &dyn KeyringStore, text: &str) -> Result<(), Failure> {
 }
 
 fn no_control_key() -> Failure {
-    Failure::new(exit::REFUSED, "no-control-key", "there is no control key on this computer yet: azproxy control-key makes it and prints its public half")
+    Failure::new(exit::REFUSED, NO_CONTROL_KEY, "there is no control key on this computer yet: azproxy control-key makes it and prints its public half")
 }
 
 /// The text of a new control key.

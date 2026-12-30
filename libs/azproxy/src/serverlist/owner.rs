@@ -969,6 +969,26 @@ fn new_keys_for_the_ones_that_come_back(ssh: &dyn SshTransport, home: &Home, net
     Ok(())
 }
 
+/// The servers that a change took out of a network.
+#[derive(Clone, Copy, Debug)]
+pub struct Leavers<'a> {
+    pub servers: &'a [&'a str],
+    pub hear: Hears,
+}
+
+impl Leavers<'_> {
+    /// A change that took nobody out.
+    pub const NOBODY: Leavers<'static> = Leavers { servers: &[], hear: Hears::Nothing };
+}
+
+/// Whether a server that left is given the list that names it no more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hears {
+    TheList,
+    /// It said itself that it is not in that network any more.
+    Nothing,
+}
+
 /// [`publish`] after servers joined or left. The ones in `left` are given the new list too, which names them no more: a server that is
 /// told lets its links to the others go at once, and when the last servers leave together, their list is the empty one, so that they do
 /// not go on as a network of their own. `None` for a network that has no server and lost none, or never had a list.
@@ -977,14 +997,17 @@ fn new_keys_for_the_ones_that_come_back(ssh: &dyn SshTransport, home: &Home, net
 ///
 /// As [`publish`]. A server in `left` that cannot be told is a line, no failure: the others refuse it.
 #[allow(clippy::too_many_arguments)]
-pub fn publish_change(ssh: &dyn SshTransport, home: &Home, network: &Network, caught: CaughtUp, left: &[&str], resolve: Resolve, now: u64, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Option<Published>, Failure> {
+pub fn publish_change(ssh: &dyn SshTransport, home: &Home, network: &Network, caught: CaughtUp, left: Leavers<'_>, resolve: Resolve, now: u64, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Option<Published>, Failure> {
     // Nobody holds a list that was never signed, so the last server that leaves needs no empty one.
-    if network.members.is_empty() && (left.is_empty() || (saved(home, &network.name)? == Saved::Nothing && !matches!(caught.found, Found::Nobody(_)))) {
+    if network.members.is_empty() && (left.servers.is_empty() || (saved(home, &network.name)? == Saved::Nothing && !matches!(caught.found, Found::Nobody(_)))) {
         return Ok(None);
     }
-    let published = publish(ssh, home, network, caught, left, resolve, now, rng, err)?;
+    let published = publish(ssh, home, network, caught, left.servers, resolve, now, rng, err)?;
     out.write_all(published.line().as_bytes()).map_err(|error| Failure::io("the output", &error))?;
-    tell(ssh, home, &network.name, left, Refuse::by(&published), rng, out, err)?;
+    match left.hear {
+        Hears::TheList => tell(ssh, home, &network.name, left.servers, Refuse::by(&published), rng, out, err)?,
+        Hears::Nothing => {}
+    }
     Ok(Some(published))
 }
 
