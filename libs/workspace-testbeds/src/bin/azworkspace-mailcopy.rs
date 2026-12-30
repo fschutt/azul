@@ -532,7 +532,7 @@ fn main() -> ExitCode {
         let messages = mail_restore::list(drive.as_ref(), &anna).expect("the copies");
         let mut copies = FromDrive { drive: drive.clone(), total: messages.len() as u64, left: messages.into() };
         let mut progress = Progress { told: &mut |_, _| GoOn::Yes, wait: &mut thread::sleep };
-        bed.order(|server, known| server.bring_back(known, &anna, &mut copies, &mut OsRng, &mut progress))
+        bed.order(|server, known| server.bring_back_copies(known, &anna, &mut copies, &mut OsRng, &mut progress))
     };
     let begin = Instant::now();
     let result = bring(&bed);
