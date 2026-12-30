@@ -359,6 +359,8 @@ pub(crate) enum Field {
     LocalPassword,
     /// What the person calls the account.
     AccountName,
+    /// The folder that several people write to, on the card of the groups file.
+    SharedFolder,
     /// The folder of a shared workspace.
     TeamFolder,
     /// The code of somebody else's workspace. In memory only.
@@ -440,6 +442,8 @@ pub(crate) struct Drafts {
     pub(crate) recovery_code: String,
     pub(crate) local_password: crate::ws_person_ui::PasswordDraft,
     pub(crate) account_name: String,
+    /// The folder that several people write to, on the card of the groups file.
+    pub(crate) shared_folder: String,
     /// The folder of a shared workspace, and the code somebody sent.
     pub(crate) team_folder: String,
     pub(crate) team_code: String,
@@ -489,6 +493,7 @@ impl Drafts {
             Field::RecoveryCode => &self.recovery_code,
             Field::LocalPassword => self.local_password.text(),
             Field::AccountName => &self.account_name,
+            Field::SharedFolder => &self.shared_folder,
             Field::TeamFolder => &self.team_folder,
             Field::TeamCode => &self.team_code,
             Field::InviteName => &self.invite_name,
@@ -546,6 +551,7 @@ impl Drafts {
                 return;
             }
             Field::AccountName => &mut self.account_name,
+            Field::SharedFolder => &mut self.shared_folder,
             Field::TeamFolder => &mut self.team_folder,
             Field::TeamCode => &mut self.team_code,
             Field::InviteName => &mut self.invite_name,

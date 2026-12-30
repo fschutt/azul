@@ -33,10 +33,6 @@ pub struct DriveSetup {
     /// The drive's public drop key.
     #[serde(default)]
     pub drop: Option<DropKey>,
-    /// The folder of the drive on this computer: where the signed settings of the runners are
-    /// written. Empty: none is chosen.
-    #[serde(default)]
-    pub folder: String,
     /// The upload key the mail server has: what tells it from another one, never the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload: Option<KeyNote>,
@@ -49,7 +45,7 @@ impl DriveSetup {
     /// Nothing is given yet.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.bucket.is_empty() && self.region.is_empty() && self.drop.is_none() && self.folder.is_empty() && self.upload.is_none()
+        self.bucket.is_empty() && self.region.is_empty() && self.drop.is_none() && self.upload.is_none()
     }
 
     /// The bucket, the region and the drop key are all given.

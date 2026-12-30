@@ -233,9 +233,9 @@ fn a_server_that_refuses_the_key_offers_the_sign_in_with_its_password() {
 /// Finding 16 of the usability review: a path is picked in the dialog of the system, and typed only by who wants to.
 #[test]
 fn browse_asks_for_the_dialog_of_the_field_it_stands_beside() {
-    use crate::{ws_actions::PathKind, ws_drive::DriveField};
+    use crate::ws_actions::PathKind;
     let (_dir, mut ws) = empty();
-    let field = Field::Drive(DriveField::Folder);
+    let field = Field::SharedFolder;
     let effects = reduce(&mut ws, Act::Browse(field.clone(), PathKind::File));
     assert_eq!((effects, ws.browsing.clone()), (vec![Effect::Browse(PathKind::File)], Some(field)));
 }

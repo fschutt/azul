@@ -60,7 +60,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Start(Step::Website | Step::Files | Step::People | Step::Ci | Step::Domain) => Need::Person,
         Act::Open(_) | Act::OpenView(..) | Act::Want(_) | Act::Wanted | Act::KeyMore | Act::Unfold(_) | Act::Flow(_) | Act::CheckNow | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
         Act::CopyRow(..) | Act::CopyAll(_) | Act::CopyZone(_) | Act::SaveZone(_) | Act::LookNow(_) | Act::CheckLines(_) | Act::OpenUrl(_) | Act::ConnectDone(_) => Need::Person,
-        Act::OpenServer(_) | Act::BackToServers | Act::ServerTab(_) | Act::ServersOf(_) | Act::CheckServer(_) | Act::LookVersions | Act::LookReleases | Act::LookInstall(_) | Act::Back | Act::Stop | Act::Browse(..) | Act::PickPersonDomain(_) | Act::PickWhose(_) | Act::AddMyself => Need::Person,
+        Act::OpenServer(_) | Act::BackToServers | Act::ServerTab(_) | Act::ServersOf(_) | Act::CheckServer(_) | Act::LookVersions | Act::LookReleases | Act::LookInstall(_) | Act::Back | Act::Stop | Act::Browse(..) | Act::TakeFolder(..) | Act::PickPersonDomain(_) | Act::PickWhose(_) | Act::AddMyself => Need::Person,
         Act::Half(HalfAct::Show(_) | HalfAct::Back) => Need::Person,
         Act::Half(HalfAct::Get { need, .. }) => match need {
             azworkspace_core::half::Need::WhichDomain => people(),
@@ -82,7 +82,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::People(_) => Need::Person,
         Act::Access(act) => access(act),
         Act::GroupsFile(GroupsFileAct::Cancel | GroupsFileAct::Folder) => Need::Person,
-        Act::GroupsFile(GroupsFileAct::Write | GroupsFileAct::Read | GroupsFileAct::Import) => people(),
+        Act::GroupsFile(GroupsFileAct::Keep | GroupsFileAct::Write | GroupsFileAct::Read | GroupsFileAct::Import) => people(),
         Act::Sync(SyncAct::Look) => Need::Person,
         Act::Sync(SyncAct::Delete(..) | SyncAct::Delay(..) | SyncAct::Backlog(..) | SyncAct::Hold(..) | SyncAct::Export | SyncAct::AddStorage) => servers(ANY),
         Act::Mail(act) => mail(act),

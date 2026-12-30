@@ -100,6 +100,7 @@ mod ws_fleet;
 mod ws_fleet_real;
 mod ws_fleet_ui;
 mod ws_flow;
+mod ws_folder;
 mod ws_foot;
 mod ws_frame;
 mod ws_group_sheets;

@@ -805,6 +805,10 @@ pub struct Workspace {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leftovers: Vec<crate::vm::leftover::Leftover>,
     pub onboarding: Onboarding,
+    /// The folder on this computer that several people write to, such as `//server/company`: the groups file goes there, and it is offered
+    /// wherever the app asks for a folder. Empty and left out of the file until one is given.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
     /// What the user gave for the steps that copy mail to the drive (bucket, region, drop key). Old files have none.
     #[serde(default, skip_serializing_if = "crate::drive_setup::DriveSetup::is_empty")]
     pub drive: crate::drive_setup::DriveSetup,
@@ -840,7 +844,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), sent: Vec::new(), leftovers: Vec::new(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), sent: Vec::new(), leftovers: Vec::new(), onboarding: Onboarding::default(), folder: String::new(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default(), list_read: 0 }
     }
 }
 

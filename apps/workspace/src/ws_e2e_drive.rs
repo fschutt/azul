@@ -75,7 +75,6 @@ fn fill(ws: &mut Ws) {
     ws.drafts.drive.bucket = "mail-drops".to_string();
     ws.drafts.drive.region = "auto".to_string();
     ws.drafts.drive.key = MADE_UP_KEY.to_string();
-    ws.drafts.drive.folder = "/home/anna/AzDrive/team".to_string();
     press(ws, act(DriveAct::Save));
 }
 

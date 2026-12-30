@@ -277,6 +277,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::Flow(_)
         | Act::CloseSheet
         | Act::Browse(..)
+        | Act::TakeFolder(..)
         | Act::Dismiss
         | Act::AddDomain
         | Act::OpenDomain(_)

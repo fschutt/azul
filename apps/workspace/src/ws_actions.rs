@@ -62,6 +62,8 @@ pub(crate) enum Act {
     Reveal(Field),
     /// "Browse" of a path field: the dialog of the system fills it.
     Browse(Field, PathKind),
+    /// Puts a folder that the workspace uses already into a field ([`crate::ws_folder`]).
+    TakeFolder(Field, String),
     /// Something that cannot be taken back: the question about it is opened first ([`crate::ws_question`]).
     Ask(Box<Act>),
     /// The person said yes to the question.
@@ -1006,6 +1008,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             ws.browsing = Some(field);
             out.push(Effect::Browse(pick));
         }
+        Act::TakeFolder(field, folder) => ws.keep_draft(&field, &folder),
         Act::CloseSheet => {
             ws.close_sheet();
         }
@@ -1531,6 +1534,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::AccountName => Some(Act::Login(crate::ws_login::LoginAct::SaveName)),
         Field::TeamCode => Some(Act::Team(crate::ws_team::TeamAct::JoinNext)),
         Field::InviteName => Some(Act::Team(crate::ws_team::TeamAct::InviteNext)),
+        Field::SharedFolder => Some(Act::GroupsFile(crate::ws_groups_file::FileAct::Keep)),
         Field::TeamFolder | Field::OwnName => match app.downcast_ref::<Manager>().map(|m| (m.ws.sheet.clone(), m.ws.flows.shown())) {
             Some((Sheet::Team(crate::ws_team::TeamSheet::Share), _)) => Some(Act::Team(crate::ws_team::TeamAct::Share)),
             Some((Sheet::None, Some(crate::ws_flow::Flow::Invite))) => Some(Act::Team(crate::ws_team::TeamAct::InviteNext)),

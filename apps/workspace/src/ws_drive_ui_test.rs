@@ -115,7 +115,7 @@ fn the_form_has_every_field_and_the_note_about_a_key_that_is_kept() {
     let _opened = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));
     let (title, dom) = sheet(&ws, &app(), DriveSheet::Form);
     assert_eq!(title, "azworkspace-drive-sheet-form");
-    for id in ["workspace-drive-bucket", "workspace-drive-region", "workspace-drive-key", "workspace-drive-folder", "workspace-drive-save", "workspace-sheet-cancel"] {
+    for id in ["workspace-drive-bucket", "workspace-drive-region", "workspace-drive-key", "workspace-drive-save", "workspace-sheet-cancel"] {
         assert!(has_id(&dom, id), "{id}");
     }
     assert!(!has_id(&dom, "workspace-drive-key-kept"), "no key is kept yet");
