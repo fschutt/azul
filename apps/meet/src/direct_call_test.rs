@@ -890,3 +890,26 @@ fn two_calls_on_one_connection_are_one_call_whoever_accepts() {
     assert!(!on_message(&mut s, 1, accept()));
     assert!(in_the_call_on_1(&s));
 }
+
+/// Ada called Carl, and entered a meeting with Ben before Carl took the call. Its people would have gone on hearing her in the call.
+#[test]
+fn a_call_that_still_rings_ends_when_its_caller_is_in_a_meeting() {
+    let _words = crate::l10n::in_english();
+    let ringing_in_a_meeting = || {
+        let mut s = ada();
+        s.room = Some(RoomSession::new(String::new(), Relay::Default));
+        s.direct.outgoing =
+            Some(Outgoing { who: at(CARL), handle: Some(5), words: String::new(), since_ms: 0, accepted_meanwhile: Vec::new() });
+        assert!(!tick(&mut s) && s.direct.outgoing.is_some(), "it rings");
+        s.room.as_mut().expect("a room").stage = Stage::InRoom;
+        s.remotes.push(Remote::new(2, BEN.to_string()));
+        s
+    };
+    let mut s = ringing_in_a_meeting();
+    assert!(on_message(&mut s, 5, DirectMsg::Accept { name: "Carl".into(), ticket: String::new() }));
+    assert!(!s.direct.in_call && s.direct.outgoing.is_none());
+    assert_eq!(s.remotes.iter().map(|r| r.handle).collect::<Vec<_>>(), [2], "the meeting goes on");
+    let mut s = ringing_in_a_meeting();
+    assert!(tick(&mut s));
+    assert!(s.direct.outgoing.is_none(), "it does not ring for the rest of its time");
+}
