@@ -24,7 +24,7 @@ use azlin_registry::canon::{from_slice, to_vec, Canon};
 use azlin_registry::entries::{
     EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST,
 };
-use azlin_registry::erase_rows::{check_taken, EraseRow, EraseRowKey};
+use azlin_registry::erase_rows::{check_taken, EraseRow, EraseRowKey, Owner};
 use azlin_registry::rows::{KEY_SEALED_MAX, VOTERS_MAX};
 use azlin_registry::share_rows::{RequestPart, ShareRowKey, ShareRowOf, SharedId};
 use azlin_registry::space_rows::{SpaceRowKey, SpaceRowOf};
@@ -49,6 +49,7 @@ mod erase;
 pub mod issue;
 pub mod look;
 pub mod map;
+pub mod member;
 pub mod order;
 mod parts;
 pub mod right;
@@ -881,7 +882,7 @@ impl RegistryRead for SqlRegistry<'_> {
         self.parts_from(account, Bound::Included(from), limit)
     }
 
-    fn space_owner(&self, space: &SpaceId) -> Result<Option<AccountId>, StoreError> {
+    fn space_owner(&self, space: &SpaceId) -> Result<Option<Owner>, StoreError> {
         self.owner_of_space(space)
     }
 
@@ -919,7 +920,7 @@ impl RegistryRead for SqlRegistry<'_> {
         self.parts_from(account, from, limit)
     }
 
-    fn share_owner(&self, id: &SharedId) -> Result<Option<AccountId>, StoreError> {
+    fn share_owner(&self, id: &SharedId) -> Result<Option<Owner>, StoreError> {
         self.owner_of_share(id)
     }
 

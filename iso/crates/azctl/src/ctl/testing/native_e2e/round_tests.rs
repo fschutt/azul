@@ -2,6 +2,13 @@
 
 use super::*;
 
+fn pack() -> Thing {
+    Thing::Pack {
+        number: 1,
+        id: "ab".to_string(),
+    }
+}
+
 fn committed(before: u64, pieces: usize, chunks: &[&str]) -> Seen {
     Seen::Committed {
         before: Secs::new(before),
@@ -26,19 +33,13 @@ fn an_object_is_as_good_as_its_worst_chunk() {
         committed_at: UnixSecs::new(1_000),
     };
     let left = |chunks: &[&str]| {
-        left_of(
-            Thing::Head,
-            Some(&named(chunks)),
-            &held,
-            UnixSecs::new(1_004),
-        )
-        .map(|left| left.seen)
+        left_of(pack(), Some(&named(chunks)), &held, UnixSecs::new(1_004)).map(|left| left.seen)
     };
     for (chunks, pieces) in [(&["a"][..], 4), (&["a", "b"], 3), (&["a", "nowhere"], 0)] {
         let expected = committed(4, pieces, chunks);
         assert_eq!(left(chunks), Ok(expected));
     }
-    let not_seen = left_of(Thing::Head, None, &held, UnixSecs::new(1_004)).unwrap();
+    let not_seen = left_of(pack(), None, &held, UnixSecs::new(1_004)).unwrap();
     assert_eq!(not_seen.seen, Seen::CommitNotSeen);
     // an object without chunks is no object with 0 pieces, which a reader may miss
     assert!(left(&[]).is_err());

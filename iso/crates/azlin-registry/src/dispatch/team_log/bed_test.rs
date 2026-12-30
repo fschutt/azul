@@ -1,34 +1,49 @@
-//! What the tests of the team log stand on: an account whose log is made of signed entries. The keys, the signatures and the ids of the
-//! keys are real. A wrapped key is only its outside here, because the registry never opens one.
+//! What the tests of the team log stand on: an account whose log is made of signed entries. The keys, the signatures and the sealed keys are
+//! real.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use azlin_keys::strong::StrongKeys;
-use azlin_keys::{Epoch, KeyId, Secret, UnixTime};
+use azlin_keys::strong::hierarchy::group_ctx;
+use azlin_keys::strong::person::{PersonKey, WrapName};
+use azlin_keys::strong::{sign_of, Ctx, KeyBundle, StrongKeys, Target, STRONG_SUITE};
+use azlin_keys::{strong, Epoch, KeyId, Span, UnixTime};
 use azlin_policy::Policy;
 use azlin_regbase::{
-    document_verifier, AccountId, CosignedBy, Cosigner, DeviceId, DocumentKey, LeaderTime,
-    MemberId, SealPublic, SignatureSet, StrongColumns, UserGroupId, Way,
+    document_verifier, AccountId, AnchorSet, ClientVersion, CosignedBy, Cosigner, DayStart,
+    DeviceId, DocumentKey, EntitlementState, Features, LeaderTime, MemberId, RegionSet, SealPublic,
+    SignatureSet, SignedBytes, StrongColumns, UserGroupId, Way,
 };
-use azlin_seams::{AccountKind, ChainSeq, Hash48, MemberKind, RestoreEpoch, SetVerifier};
+use azlin_seams::{
+    AccountKind, ByteCount, ChainSeq, Hash48, MemberKind, RestoreEpoch, SetVerifier,
+};
 use azlin_teamlog::{
     account_number, canonical_of, entry_bytes, entry_hash, invite_hash, AccountRandom,
-    DecodedEntry, InviteSecret, NextMemberKeys, Op, PublicKeys, Role, Signer, WayKeys, Which, Wipe,
-    TEAM_LOG_DOMAIN,
+    DecodedEntry, InviteSecret, NextMemberKeys, Op, PublicKeys, Role, Signer, TeamState, WayKeys,
+    Which, Wipe, TEAM_LOG_DOMAIN,
 };
+use azlin_wire::ids::Voucher;
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
-use azlin_wire::verbs::{KeyOf, TeamChange, TeamEntry, WrapKind, WrappedKey};
+use azlin_wire::verbs::{KeyOf, TeamChange, TeamEntry, WrapAdded, WrapKind, WrappedKey};
+use azul_crypto::policy::Policy as SealingRules;
 
+use super::door::{look_at, Stays};
 use super::due::{settle_due, TeamsSettled};
-use super::state::TeamStates;
+use super::later;
+use super::new_account::lies_under;
+use super::state::{team_now, TeamStates};
 use super::{AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
+use crate::account::{EntitlementError, EntitlementFacts, EntitlementVerifier};
 use crate::apply::Applied;
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::{apply, Answer, Checks, Command, Entry};
+use crate::entries::LogMark;
 use crate::error::ApplyError;
+use crate::rows::InvitationRow;
 use crate::store::{Change, PageLimit, RegistryRead};
-use crate::testkit::{signing_key, Fixture, SeededEntropy};
+use crate::team_rows::{TeamFact, TeamRowOf};
+use crate::testkit::{Fixture, SeededEntropy};
 
 /// The owner. A key, a device and a person of the tests are named by a number: Alice has the numbers from 1 to 9.
 pub const ALICE: u8 = 1;
@@ -49,6 +64,8 @@ pub const MALLORY: u8 = 21;
 
 /// The key with which the admins open the files of somebody who has left.
 pub const COMPANY: u8 = 31;
+/// The key of the group "sales".
+pub const SALES: u8 = 41;
 
 const RANDOM: AccountRandom = AccountRandom::from_bytes([0x5a; AccountRandom::LEN]);
 
@@ -73,28 +90,27 @@ pub const A_DAY: u64 = 86_400;
 
 /// Somebody who signs and to whom something is sealed: a device, a person or a paper.
 struct Keys {
+    seeds: KeyBundle,
+    strong: StrongKeys,
     sign: DocumentKey,
     public: PublicKeys,
 }
 
 impl Keys {
     fn of(number: u8) -> Keys {
-        let sign = signing_key(number);
-        let seed = Secret::from_bytes([number; 32]);
-        let strong = StrongKeys::from_seeds(&seed, &seed, Some(&Secret::from_bytes([number; 64])));
-        let seal = strong
-            .and_then(|keys| keys.public())
-            .expect("keys of fixed seeds");
-        let seal = StrongColumns::from_bytes(&seal.to_bytes()).expect("two bundles");
-        let columns = StrongColumns::new(
-            seal.suite(),
-            seal.kem_pub().to_vec(),
-            sign.public().keys().to_vec(),
-        );
-        let public = PublicKeys::from_columns(columns.expect("two bundles of one suite"));
+        let seeds = KeyBundle::from_plaintext(&[number; 128]).expect("128 bytes");
+        let strong = StrongKeys::from_bundle(&seeds).expect("keys of fixed seeds");
+        let columns = strong.public().expect("keys of fixed seeds").to_bytes();
+        let columns = StrongColumns::from_bytes(&columns).expect("two bundles");
+        // The same key signs entries and wrapped keys.
+        let signs = sign_of(&seeds.signer()).expect("keys of fixed seeds");
+        let mut secret = STRONG_SUITE.0.to_be_bytes().to_vec();
+        secret.extend_from_slice(&signs.to_bytes());
         Keys {
-            public: public.expect("a key that signs"),
-            sign,
+            public: PublicKeys::from_columns(columns).expect("a key that signs"),
+            sign: DocumentKey::from_secret(&secret).expect("a key that signs"),
+            strong,
+            seeds,
         }
     }
 }
@@ -127,17 +143,76 @@ pub type End = Option<(ChainSeq, Hash48)>;
 pub struct Forgets;
 
 impl TeamStates for Forgets {
-    fn at(&self, _: &crate::entries::LogMark) -> Option<std::sync::Arc<azlin_teamlog::TeamState>> {
+    fn at(&self, _: &LogMark) -> Option<Arc<TeamState>> {
         None
     }
 
-    fn keep(&self, _: &crate::entries::LogMark, _: std::sync::Arc<azlin_teamlog::TeamState>) {}
+    fn keep(&self, _: &LogMark, _: Arc<TeamState>) {}
+}
+
+/// The version of the program with which everybody works.
+pub const PROGRAM: ClientVersion = ClientVersion::new(2, 1, 0);
+
+/// The secret in the link that the operator has sent to somebody.
+pub const LINK: Voucher = Voucher::from_bytes([0x4c; 32]);
+
+/// The paper that the payments service has signed for whoever shows [`LINK`]: a team of five.
+struct PaperForTheLink;
+
+fn paper() -> SignedBytes {
+    SignedBytes::from_slice(b"a team of five").expect("a short paper")
+}
+
+impl EntitlementVerifier for PaperForTheLink {
+    fn verify(
+        &self,
+        _: &SignedBytes,
+        _: &AccountId,
+        _: &AnchorSet,
+        _: LeaderTime,
+    ) -> Result<EntitlementFacts, EntitlementError> {
+        Err(EntitlementError::ForSomebodyElse)
+    }
+
+    fn invitation(
+        &self,
+        signed: &SignedBytes,
+        secret_hash: &Hash48,
+        _: &AnchorSet,
+        _: LeaderTime,
+    ) -> Result<EntitlementFacts, EntitlementError> {
+        if *signed != paper() {
+            return Err(EntitlementError::BadSignature);
+        }
+        if Some(*secret_hash) != lies_under(&LINK) {
+            return Err(EntitlementError::ForSomebodyElse);
+        }
+        Ok(EntitlementFacts {
+            kind: AccountKind::Team,
+            seats: 5,
+            quota: ByteCount::gib(100),
+            retention: Span::days(30),
+            features: Features::empty(),
+            period_until: Some(last_day()),
+            state: EntitlementState::Active,
+            regions_allowed: RegionSet::empty(),
+            issued_at: DayStart::of(at(0)),
+            version: 1,
+        })
+    }
+}
+
+/// The day from which on nobody can use the invitation.
+pub fn last_day() -> DayStart {
+    DayStart::of(at(30 * A_DAY))
 }
 
 pub struct Bed {
     pub fx: Fixture,
     pub account: AccountId,
     pub end: End,
+    /// The newest restore of the storage that the devices know, and that their entries name.
+    pub restores: RestoreEpoch,
     teams: Box<dyn TeamStates>,
     keys: BTreeMap<u8, Keys>,
     signatures: SetVerifier,
@@ -164,6 +239,7 @@ impl Bed {
             BOBS_NEXT_KEY,
             MALLORY,
             COMPANY,
+            SALES,
         ];
         let keys: BTreeMap<u8, Keys> = all.map(|number| (number, Keys::of(number))).into();
         let mut fx = Fixture::new();
@@ -175,6 +251,7 @@ impl Bed {
             fx,
             account,
             end: None,
+            restores: RestoreEpoch::ZERO,
             teams,
             keys,
             signatures: document_verifier(),
@@ -220,6 +297,18 @@ impl Bed {
         id(&self.known(number).public)
     }
 
+    /// The operator has invited somebody to open an account, and the paper for it lies there.
+    pub fn invite_for_an_account(&mut self) -> InvitationRow {
+        let row = InvitationRow {
+            secret_hash: lies_under(&LINK).expect("the hash of a secret"),
+            signed: paper(),
+            used_by: None,
+            over_from: last_day(),
+        };
+        self.fx.reg.seed(&[Change::PutInvitation(row.clone())]);
+        row
+    }
+
     // ---- what somebody sends ----
 
     /// Whoever opens the account, which is paid for already.
@@ -234,14 +323,43 @@ impl Bed {
     }
 
     pub fn genesis(&self) -> Op {
+        self.genesis_of(ALICES_LAPTOP)
+    }
+
+    /// Alice opens the account with this device.
+    fn genesis_of(&self, first: u8) -> Op {
         Op::Genesis {
             owner: member(ALICE),
-            device: device(ALICES_LAPTOP),
+            device: device(first),
             member_keys: self.public(ALICE),
-            device_keys: self.public(ALICES_LAPTOP),
+            device_keys: self.public(first),
             random: RANDOM,
             policy: Policy::defaults(AccountKind::Team),
         }
+    }
+
+    /// The first change of this account, signed by this device.
+    pub fn first_change_of(&self, first: u8, now: u64) -> TeamChange {
+        self.change(
+            vec![
+                says(first, self.genesis_of(first)),
+                says(first, self.ways(ALICE, ALICES_PAPER)),
+            ],
+            vec![
+                self.wrap(first, ALICE, WrapKind::MemberKey, 1, first),
+                self.wrap(first, ALICE, WrapKind::Recovery, 1, ALICES_PAPER),
+            ],
+            now,
+        )
+    }
+
+    /// An account whose number comes out of the key of this device, and its first change. Everything about it is right.
+    pub fn account_of(&mut self, first: u8) -> (AccountId, TeamChange) {
+        let number = account_number(self.public(first).signer(), &RANDOM);
+        let before = std::mem::replace(&mut self.account, number);
+        let change = self.first_change_of(first, 0);
+        self.account = before;
+        (number, change)
     }
 
     /// The first set of ways back: a paper.
@@ -269,15 +387,97 @@ impl Bed {
         seal.expect("a key to seal to")
     }
 
-    /// A key of a person, wrapped to somebody.
-    pub fn wrap(&self, of: u8, kind: WrapKind, epoch: u32, to: u8) -> WrappedKey {
-        self.wrap_of(KeyOf::Member { member: member(of) }, kind, epoch, to)
+    /// Key `epoch` of a person, sealed by the device `by` to somebody.
+    pub fn wrap(&self, by: u8, of: u8, kind: WrapKind, epoch: u32, to: u8) -> WrappedKey {
+        self.wrap_signed(by, by, of, kind, epoch, to)
     }
 
-    pub fn wrap_of(&self, of: KeyOf, kind: WrapKind, epoch: u32, to: u8) -> WrappedKey {
+    /// The same, signed with the keys of somebody else.
+    pub fn wrap_signed(
+        &self,
+        by: u8,
+        signs: u8,
+        of: u8,
+        kind: WrapKind,
+        epoch: u32,
+        to: u8,
+    ) -> WrappedKey {
+        let key = self.known(match (of, epoch) {
+            (ALICE | BOB, 1) => of,
+            (ALICE, 2) => ALICES_NEXT_KEY,
+            (BOB, 2) => BOBS_NEXT_KEY,
+            other => panic!("nobody has this key: {other:?}"),
+        });
+        let epoch = Epoch::new(epoch).expect("a number from 1 on");
+        let named = PersonKey {
+            epoch,
+            keys: key.strong.public().expect("keys of fixed seeds"),
+        };
+        let recipient = self.id_of(to);
+        let name = match kind {
+            WrapKind::Older => WrapName::Older {
+                epoch,
+                to: recipient,
+            },
+            _ => WrapName::Key {
+                epoch,
+                to: recipient,
+            },
+        };
+        let inside = key.seeds.to_plaintext();
         WrappedKey {
             kind,
-            epoch: Epoch::new(epoch).expect("a number from 1 on"),
+            epoch,
+            recipient,
+            of: KeyOf::Member { member: member(of) },
+            envelope: self.sealed(
+                by,
+                signs,
+                &named.ctx(&member(of), &name),
+                inside.expose(),
+                to,
+            ),
+        }
+    }
+
+    /// Key 1 of a group, which is made from the seed `key`, sealed by the device `by` to somebody.
+    pub fn wrap_of_group(&self, by: u8, of: UserGroupId, key: u8, to: u8) -> WrappedKey {
+        let key = self.known(key);
+        let public = key.strong.public().expect("keys of fixed seeds").kem;
+        let context = group_ctx(&of, Epoch::FIRST, &public);
+        let inside = key.seeds.to_plaintext();
+        WrappedKey {
+            kind: WrapKind::GroupKey,
+            epoch: Epoch::FIRST,
+            recipient: self.id_of(to),
+            of: KeyOf::Group { group: of },
+            envelope: self.sealed(by, by, &context, inside.expose(), to),
+        }
+    }
+
+    fn sealed(&self, by: u8, signs: u8, context: &Ctx, inside: &[u8], to: u8) -> Envelope {
+        let to = self.known(to).strong.public().expect("keys of fixed seeds");
+        let sealed = strong::wrap(
+            &SealingRules::strongest(),
+            &Target {
+                to: &to.kem,
+                ctx: context,
+            },
+            inside,
+            &strong::Signer {
+                device: &device(by),
+                keys: &self.known(signs).strong,
+            },
+            &mut *self.entropy.borrow_mut(),
+        );
+        Envelope::new(sealed.expect("a sealed key").to_bytes()).expect("a short envelope")
+    }
+
+    /// Something that says it is a key and has no envelope of one inside.
+    pub fn no_envelope(&self, of: KeyOf, kind: WrapKind, to: u8) -> WrappedKey {
+        WrappedKey {
+            kind,
+            epoch: Epoch::FIRST,
             recipient: self.id_of(to),
             of,
             envelope: Envelope::new(vec![to; 40]).expect("a short envelope"),
@@ -286,17 +486,7 @@ impl Bed {
 
     /// Alice's first change: the account, a paper, and her key for both of them.
     pub fn first_change(&self, now: u64) -> TeamChange {
-        self.change(
-            vec![
-                says(ALICES_LAPTOP, self.genesis()),
-                says(ALICES_LAPTOP, self.ways(ALICE, ALICES_PAPER)),
-            ],
-            vec![
-                self.wrap(ALICE, WrapKind::MemberKey, 1, ALICES_LAPTOP),
-                self.wrap(ALICE, WrapKind::Recovery, 1, ALICES_PAPER),
-            ],
-            now,
-        )
+        self.first_change_of(ALICES_LAPTOP, now)
     }
 
     /// Bob's first change. Alice has compared his key and signs along.
@@ -304,8 +494,8 @@ impl Bed {
         self.change(
             self.join_orders(),
             vec![
-                self.wrap(BOB, WrapKind::MemberKey, 1, BOBS_LAPTOP),
-                self.wrap(BOB, WrapKind::Recovery, 1, BOBS_PAPER),
+                self.wrap(BOBS_LAPTOP, BOB, WrapKind::MemberKey, 1, BOBS_LAPTOP),
+                self.wrap(BOBS_LAPTOP, BOB, WrapKind::Recovery, 1, BOBS_PAPER),
             ],
             now,
         )
@@ -332,7 +522,7 @@ impl Bed {
     pub fn phone_comes(&self, now: u64) -> TeamChange {
         self.change(
             vec![self.phone_order()],
-            vec![self.wrap(ALICE, WrapKind::MemberKey, 1, ALICES_PHONE)],
+            vec![self.wrap(ALICES_LAPTOP, ALICE, WrapKind::MemberKey, 1, ALICES_PHONE)],
             now,
         )
     }
@@ -386,9 +576,9 @@ impl Bed {
         self.change(
             self.one_goes(goes, stays),
             vec![
-                self.wrap(ALICE, WrapKind::MemberKey, 2, stays),
-                self.wrap(ALICE, WrapKind::Recovery, 2, ALICES_PAPER),
-                self.wrap(ALICE, WrapKind::Older, 1, ALICES_NEXT_KEY),
+                self.wrap(stays, ALICE, WrapKind::MemberKey, 2, stays),
+                self.wrap(stays, ALICE, WrapKind::Recovery, 2, ALICES_PAPER),
+                self.wrap(stays, ALICE, WrapKind::Older, 1, ALICES_NEXT_KEY),
             ],
             now,
         )
@@ -438,7 +628,7 @@ impl Bed {
             seq,
             prev,
             at: at(signed),
-            epoch: RestoreEpoch::ZERO,
+            epoch: self.restores,
             signer: Signer::Device(device(says.by)),
             op: says.op.clone(),
         });
@@ -477,6 +667,46 @@ impl Bed {
         Command::TeamLog(TeamLogCmd::DeviceRemove(self.sent(by, change)))
     }
 
+    /// What the server says to which somebody sends this change, before the group hears of it.
+    pub fn at_the_door(&self, by: AddsAs, change: TeamChange, now: u64) -> Result<(), Stays> {
+        let sent = self.sent(by, change);
+        let looked = self.at(now, |entry| {
+            look_at(&self.fx.reg, entry.checks, &sent, PROGRAM, entry.ctx.now)
+        });
+        let signatures = looked.expect("the store answers")?;
+        signatures.hold(&sent).map_err(Stays::Unsound)
+    }
+
+    /// The team as this server knows it.
+    pub fn team(&self, now: u64) -> Arc<TeamState> {
+        let team = team_now(&self.fx.reg, &*self.teams, &self.account, at(now));
+        team.expect("a team with an entry")
+    }
+
+    /// What becomes of a wrapped key that a device brings without an entry. A new one is written.
+    pub fn brings_later(&mut self, by: u8, wrap: &WrappedKey, now: u64) -> WrapAdded {
+        let team = self.team(now);
+        let became = later::one(
+            &self.fx.reg,
+            &team,
+            &self.account,
+            &device(by),
+            wrap,
+            at(now),
+        );
+        let (says, row) = became.expect("the store answers");
+        assert_eq!(says == WrapAdded::Stored, row.is_some());
+        let account = self.account;
+        let row = row.map(|key| {
+            Change::PutTeamRow(TeamRowOf {
+                account,
+                fact: TeamFact::Key(key),
+            })
+        });
+        self.fx.reg.seed(row.as_slice());
+        says
+    }
+
     fn sent(&self, by: AddsAs, change: TeamChange) -> Append {
         Append {
             account: self.account,
@@ -503,6 +733,7 @@ impl Bed {
 
     fn at<T>(&self, now: u64, does: impl FnOnce(&Entry<'_>) -> T) -> T {
         let checks = Checks {
+            entitlement: &PaperForTheLink,
             signatures: &self.signatures,
             teams: &*self.teams,
             ..CHECKS
@@ -581,6 +812,14 @@ pub fn bob_is_admin() -> Op {
         member: member(BOB),
         role: Role::Admin,
         admin_scope: None,
+    }
+}
+
+pub fn into_group(number: u8, who: u8) -> Op {
+    Op::GroupMember {
+        group: group(number),
+        member: member(who),
+        present: true,
     }
 }
 

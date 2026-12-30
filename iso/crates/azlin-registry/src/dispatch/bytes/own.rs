@@ -64,6 +64,7 @@ variants_in_bytes! { AccountRefusal {
     14 => KindGoesDown,
     15 => InvitationUsed,
     16 => InvitationOver,
+    17 => Erased,
 } }
 
 variants_in_bytes! { KeyRevocationOutcome {
@@ -83,7 +84,6 @@ variants_in_bytes! { KeyCmd {
     5 => Activate { epoch },
     6 => Reseal { kind, epoch, voter, blob },
     7 => Retire { epoch },
-    8 => Revoke { kind, epoch, reason },
 } }
 
 variants_in_bytes! { KeyOutcome {

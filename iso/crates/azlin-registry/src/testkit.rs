@@ -32,9 +32,13 @@ use azlin_regbase::{
 };
 use azlin_seams::{hash48, ByteCount, Hash48, RestoreEpoch};
 
+use crate::account::{
+    apply_key_revocation, KeyRevocationCmd, KeyRevocationFacts, KeyRevocationOutcome,
+    KeyRevocationVerifier, OperatorError, RevokedKind,
+};
 use crate::apply::{Applied, ApplyCtx};
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf};
-use crate::error::StoreError;
+use crate::error::{ApplyError, StoreError};
 use crate::events::DerivedEvent;
 use crate::policy::{
     AccountPolicy, AuditLevel, DeviceApproval, ExternalSharing, PolicyCore, PolicyRest,
@@ -1643,6 +1647,43 @@ pub fn for_each_field_mutation(
 /// The log lines of an account as the log shows them, for a test that compares logs.
 pub fn log_of(r: &impl RegistryRead, account: &AccountId) -> Result<Vec<LoggedLine>, StoreError> {
     r.log_page(account, None::<LogSeq>, PageLimit::MAX)
+}
+
+/// The operator's word about a key, as if every signed row said this one.
+///
+/// Caller: [`end_group_key`].
+struct OperatorSays(KeyRevocationFacts);
+
+impl KeyRevocationVerifier for OperatorSays {
+    fn verify(
+        &self,
+        _signed: &SignedBytes,
+        _anchors: &AnchorSet,
+        _now: LeaderTime,
+    ) -> Result<KeyRevocationFacts, OperatorError> {
+        Ok(self.0)
+    }
+}
+
+/// Ends a key of the metadata group of `ctx` in the one way there is: with the operator's word. It is the word
+/// that the operator signs when a sealed copy was stolen.
+///
+/// Caller: the tests of the keys, here and in azinit.
+pub fn end_group_key(
+    view: &impl RegistryRead,
+    ctx: &ApplyCtx,
+    key: SignerId,
+) -> Result<Applied<KeyRevocationOutcome>, ApplyError> {
+    let says = OperatorSays(KeyRevocationFacts {
+        of: RevokedKind::Group,
+        key,
+        from: ctx.now,
+        signed_at: DayStart::of(ctx.now),
+    });
+    let cmd = KeyRevocationCmd {
+        signed: signed(0xe7, 90),
+    };
+    apply_key_revocation(view, &says, ctx, &cmd)
 }
 
 /// The key of a key epoch row, for a test that pages them.

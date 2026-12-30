@@ -7,19 +7,24 @@
 //! | whoever names a file request that exists | sends a file to it |
 //! | whoever holds the credential of a link | reads what its grants name, and comments where that is on |
 //!
-//! Whether a link is paused, had too many downloads, or whether a request has ended, stands in the
-//! order or in the handler with a word of its own.
+//! Whoever wants to read over a link that is paused or had too many downloads hears it from the
+//! handler with a word of its own, and so does whoever sends a file to a request that has ended. For
+//! a comment there is no such place, so it is asked here.
 
 use azlin_creds::{LinkRef, LogRef, Scope, ScopedOp};
 use azlin_links::credential::{may_read, CredentialClaims, LinkScope};
-use azlin_links::{ByteRange, Counters, LinkRecord, LogId, PublicLinkId};
+use azlin_links::resolve::over;
+use azlin_links::{ByteRange, LogId, PublicLinkId};
 use azlin_regbase::{AccountId, LogName, ObjectName, RequestId, SpaceId};
+use azlin_spaces::SpaceRow;
 
 use super::super::asked::{About, May, Part, Places, Yes};
 use super::{Caller, Look, Needs, No, With};
+use crate::dispatch::links::look::{maker, record_of, MakerIs};
+use crate::erase_rows::Owner;
 use crate::error::StoreError;
 use crate::share_rows::{
-    forms, record, LinkNow, LinkPart, RequestNow, RequestPart, ShareFact, ShareRowKey, SharedId,
+    forms, LinkNow, LinkPart, RequestNow, RequestPart, ShareFact, ShareRowKey, SharedId,
 };
 
 /// The name of a link in a credential: the eight bytes of its id, and zeros behind them.
@@ -68,7 +73,7 @@ impl Look<'_> {
     /// more.
     fn link(&self, id: &PublicLinkId) -> Result<Owned, No> {
         let owner = self.view.share_owner(&SharedId::Link(*id))?;
-        let account = owner.ok_or(No::Is(May::Never))?;
+        let account = owner.and_then(Owner::account).ok_or(No::Is(May::Never))?;
         let key = ShareRowKey::Link(*id, LinkPart::Now);
         match self.view.share_row(&account, &key)?.map(|row| row.fact) {
             Some(ShareFact::Link(now)) if now.link() == *id => Ok(Owned { account, now }),
@@ -80,7 +85,7 @@ impl Look<'_> {
 
     fn request(&self, id: &RequestId) -> Result<(AccountId, RequestNow), No> {
         let owner = self.view.share_owner(&SharedId::Request(*id))?;
-        let account = owner.ok_or(No::Is(May::Never))?;
+        let account = owner.and_then(Owner::account).ok_or(No::Is(May::Never))?;
         let key = ShareRowKey::Request(*id, RequestPart::Now);
         match self.view.share_row(&account, &key)?.map(|row| row.fact) {
             Some(ShareFact::Request(now)) if now.request() == *id => Ok((account, now)),
@@ -115,7 +120,7 @@ impl Look<'_> {
         let needs = if his_own {
             Needs::Reading
         } else {
-            Needs::Managing
+            Needs::ManagingItsLinks
         };
         self.in_space(caller, link.now.space(), needs)
     }
@@ -146,21 +151,6 @@ impl Look<'_> {
         Ok(link)
     }
 
-    /// The link as libs/links reads it, which has the rules for it.
-    fn record_of(&self, link: &Owned) -> Result<LinkRecord, No> {
-        let key = ShareRowKey::Link(link.now.link(), LinkPart::Used);
-        let used = match self
-            .view
-            .share_row(&link.account, &key)?
-            .map(|row| row.fact)
-        {
-            Some(ShareFact::Used(_, used)) => used,
-            None => Counters::zero(),
-            Some(_) => return Err(StoreError::Corrupt("the counts of a link").into()),
-        };
-        Ok(record(&link.now, used)?)
-    }
-
     /// Reading with the credential of a link: what its grants name, in its own space.
     pub(super) fn link_opens(&self, caller: &Caller<'_>, about: &About) -> Result<Yes, No> {
         let (space, object, part) = match about {
@@ -169,18 +159,21 @@ impl Look<'_> {
             About::Account
             | About::Space(_)
             | About::Log(_, _)
+            | About::Members(_)
+            | About::Orders(_)
+            | About::NewSpace(_)
             | About::Upload(_)
             | About::Request(_)
             | About::Link(_)
             | About::Invitation { .. }
-            | About::NewAccount(_) => return Err(No::Is(May::Smaller)),
+            | About::NewAccount { .. } => return Err(No::Is(May::Smaller)),
         };
         let link = self.own_link(caller)?;
         if link.now.space() != *space {
             return Err(No::Is(May::Never));
         }
         if self.grants_name(caller, &link, object, part)? {
-            self.in_its_space(caller, &link)
+            Ok(caller.about(&self.its_space(&link)?))
         } else {
             Err(No::Is(May::Smaller))
         }
@@ -211,12 +204,15 @@ impl Look<'_> {
         };
         let scopes = vec![LinkScope::Read(link.now.link())];
         let claims = CredentialClaims::new(caller.known.since, caller.known.until, scopes);
-        let record = self.record_of(link)?;
+        let record = record_of(self.view, &link.account, &link.now)?;
         Ok(may_read(&record, &claims, self.now, &object, range))
     }
 
     /// A comment with the credential of a link. Two spaces can have a log of one name, so the space
     /// has to be the one of the link too.
+    ///
+    /// The credential counts for a quarter of an hour. When somebody pauses the link or its last day
+    /// ends in that time, no more comment comes in. An archived space takes none either.
     pub(super) fn link_comments(&self, caller: &Caller<'_>, about: &About) -> Result<Yes, No> {
         let About::Log(space, log) = about else {
             return Err(No::Is(May::Smaller));
@@ -225,21 +221,31 @@ impl Look<'_> {
         if link.now.space() != *space {
             return Err(No::Is(May::Never));
         }
-        let record = self.record_of(&link)?;
+        let record = record_of(self.view, &link.account, &link.now)?;
         let on = record.options().comment
             && record.comment_log() == Some(&LogId::from_bytes(*log.as_bytes()));
         if !(on && writes_into(caller, log)) {
             return Err(No::Is(May::Smaller));
         }
-        self.in_its_space(caller, &link)
+        if over(&record, self.now).is_some() {
+            return Err(No::Is(May::Ended));
+        }
+        // his links wait with somebody who is suspended, and go with somebody who is out
+        match maker(self.view, &link.account, &link.now.by)? {
+            MakerIs::There => {}
+            MakerIs::Suspended => return Err(No::Is(May::Smaller)),
+            MakerIs::Gone => return Err(No::Is(May::Ended)),
+        }
+        let space = self.its_space(&link)?;
+        if record.is_paused() || self.is_archived(&space) {
+            return Err(No::Is(May::Smaller));
+        }
+        Ok(caller.about(&space))
     }
 
-    /// Yes, in the space of the link. An archived space is read and never changed, but nobody asks
-    /// for a change of files with a link.
-    fn in_its_space(&self, caller: &Caller<'_>, link: &Owned) -> Result<Yes, No> {
+    fn its_space(&self, link: &Owned) -> Result<SpaceRow, No> {
         let space = self.space(link.now.space())?;
-        let space = space.ok_or(StoreError::Corrupt("a link into no space"))?;
-        Ok(caller.about(&space))
+        Ok(space.ok_or(StoreError::Corrupt("a link into no space"))?)
     }
 }
 

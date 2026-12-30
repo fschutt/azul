@@ -8,12 +8,12 @@ use azlin_proto::raft::{
     ObjectMeta, OrderFrom, QuotaCheck, RaftRequest, RaftResponse, StoredBytes,
 };
 use azlin_regbase::{
-    ClientVersion, CredentialNonce, PeerAddress, PeerId, ProofPurpose, SignerId, Written,
+    AsksFrom, ClientVersion, CredentialNonce, DocumentKey, PeerAddress, PeerId, SignerId, Written,
 };
 use azlin_registry::dispatch::watch::{WatchCmd, WatchReply, Way};
 use azlin_registry::dispatch::{Answer, Answered, Command, Entry, Refresh, Stopped};
 use azlin_registry::registry_digest;
-use azlin_registry::rows::{KeyState, ProofOnConnection};
+use azlin_registry::rows::KeyState;
 use azlin_registry::session::{RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject};
 use azlin_registry::testkit::{filler_signer, key_proof, keys_with, signing_key, Fixture};
 use azlin_seams::RestoreEpoch;
@@ -33,8 +33,8 @@ struct Bed {
     checker: Checker,
     base: Fixture,
     second: DeviceId,
-    /// What the first device signs on its connection.
-    proof: ProofOnConnection,
+    /// The key of the first device.
+    own: DocumentKey,
     /// The key that this leader has open.
     signs_with: SignerId,
     /// The number of the last entry.
@@ -51,13 +51,6 @@ impl Bed {
             keys: keys_with(&own),
             ..row
         })]);
-        let proof = key_proof(
-            ProofPurpose::Refresh,
-            &base.account,
-            base.device.as_bytes(),
-            1,
-            &own,
-        );
         let db = filled(&base);
         let key = credential_key(filler_signer(1), 1, KeyState::Active);
         let signs_with = key.public.id();
@@ -69,7 +62,7 @@ impl Bed {
             checker: Checker::new(),
             base,
             second,
-            proof,
+            own,
             signs_with,
             index: 0,
         }
@@ -103,13 +96,21 @@ impl Bed {
     }
 
     fn refresh(&self, last: Option<u8>, gives: u8) -> Command {
+        let (account, device) = (self.base.account, self.base.device);
+        let (last, attempt) = (last.map(credential), 1);
+        let from = AsksFrom::Device {
+            device,
+            last,
+            attempt,
+        };
         Command::Refresh(Refresh {
             cmd: RefreshCmd {
-                account: self.base.account,
+                account,
                 subject: RefreshSubject::Device {
-                    device: self.base.device,
-                    proof: self.proof.clone(),
-                    last: last.map(credential),
+                    device,
+                    proof: key_proof(&from, &account, 1, &self.own),
+                    last,
+                    attempt,
                 },
                 nonce: credential(gives),
                 client: ClientVersion::new(1, 0, 0),

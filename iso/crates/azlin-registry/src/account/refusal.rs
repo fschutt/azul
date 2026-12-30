@@ -55,8 +55,8 @@ pub enum AccountRefusal {
     BanInThePast,
     /// There is no such account: `not_found`, `no_such_account`.
     NoSuchAccount,
-    /// A key revocation row names a key that is in no payments window of the stored anchors:
-    /// `not_found`, `no_such_key`.
+    /// A key revocation row names a key that is in no payments window of the stored anchors, or that this
+    /// metadata group does not have: `not_found`, `no_such_key`.
     NoSuchKey,
     /// A deletion is cancelled on an account that is not being deleted: `conflict`, `not_deleting`.
     NotDeleting,
@@ -75,11 +75,14 @@ pub enum AccountRefusal {
     InvitationUsed,
     /// The last day of the invitation is over: `conflict`, `invitation_over`.
     InvitationOver,
+    /// The account was erased: `conflict`, `erased`. No paper brings it back, so the payments service sends no
+    /// other one and tells its operator.
+    Erased,
 }
 
 impl AccountRefusal {
     /// Every refusal, in declaration order.
-    pub const ALL: [AccountRefusal; 16] = [
+    pub const ALL: [AccountRefusal; 17] = [
         AccountRefusal::BadEntitlement,
         AccountRefusal::KeyRevoked,
         AccountRefusal::WrongAccount,
@@ -96,6 +99,7 @@ impl AccountRefusal {
         AccountRefusal::KindGoesDown,
         AccountRefusal::InvitationUsed,
         AccountRefusal::InvitationOver,
+        AccountRefusal::Erased,
     ];
 }
 
@@ -115,7 +119,8 @@ impl Refusal for AccountRefusal {
             | AccountRefusal::AccountBanned
             | AccountRefusal::KindGoesDown
             | AccountRefusal::InvitationUsed
-            | AccountRefusal::InvitationOver => Code::Conflict,
+            | AccountRefusal::InvitationOver
+            | AccountRefusal::Erased => Code::Conflict,
             AccountRefusal::NoSuchAccount | AccountRefusal::NoSuchKey => Code::NotFound,
         }
     }
@@ -138,6 +143,7 @@ impl Refusal for AccountRefusal {
             AccountRefusal::KindGoesDown => "kind_goes_down",
             AccountRefusal::InvitationUsed => "invitation_used",
             AccountRefusal::InvitationOver => "invitation_over",
+            AccountRefusal::Erased => "erased",
         }
     }
 

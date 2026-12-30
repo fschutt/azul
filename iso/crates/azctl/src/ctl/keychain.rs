@@ -328,7 +328,7 @@ fn leaf(name: &str) -> &str {
 pub fn is_signing_key(name: &str) -> bool {
     matches!(
         leaf(name),
-        "token-master" | "token-master-next" | "jwt-seed" | "map-key"
+        "token-master" | "token-master-next" | "jwt-seed" | "map-key" | "payments-key"
     )
 }
 

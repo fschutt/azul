@@ -128,6 +128,36 @@ impl Restores {
         })
     }
 
+    /// Whether the record of this restore was read, and says that it did not set back this list: the operator brought back
+    /// the files of another space.
+    pub fn is_about_another(&self, list: &RowName, number: RestoreEpoch) -> bool {
+        self.known.contains_key(&number) && !self.is_about(list, number)
+    }
+
+    /// Whether what was written into this list after the restore `earlier` can still be there after the restore `later`:
+    /// the copy of `later` was made in the history that `earlier` began, or in one that came out of it. How far the copy
+    /// goes is another question.
+    ///
+    /// Example: restore 1 is of Friday. Restore 2 brings back a copy of Thursday. So nothing that was written on Saturday,
+    /// after restore 1, is there any more, and what was written on Wednesday, after the restore 0, can be.
+    ///
+    /// # Errors
+    ///
+    /// The restore whose signed record has to be read first, or whose record was shown without the row of this list.
+    pub fn goes_on_from(
+        &self,
+        list: &RowName,
+        later: RestoreEpoch,
+        earlier: RestoreEpoch,
+    ) -> Result<bool, RestoreEpoch> {
+        let mut here = later;
+        // A row names only an earlier restore, so this ends.
+        while here > earlier {
+            here = self.row(list, here).ok_or(here)?.before();
+        }
+        Ok(here == earlier || mutant!("chain_restores_every_history_goes_on"))
+    }
+
     /// The restores of the whole storage that were read, the newest one last. The logs of the spaces are set back by these
     /// alone: whoever brings back the files of one space leaves its messages and orders as they are.
     pub fn of_the_storage(&self) -> impl DoubleEndedIterator<Item = &VerifiedRestore> {

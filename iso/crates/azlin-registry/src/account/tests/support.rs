@@ -9,12 +9,14 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use azlin_creds::{sign_entitlement, EntitlementClaims, EntitlementFor, SeedSigner};
+use azlin_erasure::Erased;
 use azlin_keys::{Span, UnixTime};
 use azlin_regbase::{
     AccountId, AccountKind, AnchorSet, DayStart, EntitlementState, Features, LeaderTime, LogIndex,
     MetaGroupId, PolicyEpoch, RegionSet, SignedBytes,
 };
 use azlin_seams::ByteCount;
+use azlin_teamlog::EntitlementVersion;
 
 use crate::account::{
     apply_delete, apply_entitlement, apply_key_revocation, apply_operator, derive_state, settle,
@@ -24,6 +26,7 @@ use crate::account::{
     OperatorFacts, OperatorRowCmd, OperatorVerifier, PolicyDefaults,
 };
 use crate::apply::{Applied, ApplyCtx};
+use crate::erase_rows::EraseRow;
 use crate::policy::{
     AccountPolicy, AuditLevel, DeviceApproval, ExternalSharing, PolicyCore, PolicyRest,
 };
@@ -388,6 +391,15 @@ pub struct World {
     pub index: u64,
 }
 
+/// The line in the journal of deletions about this account.
+pub fn erased_line(account: AccountId) -> Change {
+    Change::PutEraseRow(EraseRow::Line(Erased {
+        account,
+        paper: EntitlementVersion(1),
+        day: day(0),
+    }))
+}
+
 impl World {
     /// An empty registry.
     pub fn new() -> World {
@@ -399,6 +411,11 @@ impl World {
         let mut world = World::new();
         world.reg.seed(&[Change::PutAccount(row.clone())]);
         world
+    }
+
+    /// The journal of deletions gets a line about this account.
+    pub fn erase(&mut self, account: AccountId) {
+        self.reg.seed(&[erased_line(account)]);
     }
 
     /// The context of the next entry at this stamp.

@@ -28,6 +28,22 @@ const FAILS_TO_DROP: u32 = 3;
 /// When /health started answering 200 without a failure since. None while s3d is not healthy.
 static HEALTHY_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// The door for `azlin/1`, a program beside the store ([`super::children`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Door {
+    /// node.toml has no `[native]`.
+    NotAskedFor,
+    Down,
+    ServesSince(Instant),
+}
+
+/// How the door was when the main loop looked last.
+static DOOR: Mutex<Door> = Mutex::new(Door::NotAskedFor);
+
+pub fn set_door(now: Door) {
+    *DOOR.lock().unwrap_or_else(|p| p.into_inner()) = now;
+}
+
 /// What one probe saw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Observation {
@@ -106,12 +122,22 @@ pub fn health_ok(p: Probe) -> bool {
     http_status(p) == Some(200)
 }
 
-/// How long s3d has answered 200 without a break. None when it is not healthy now.
+/// How long s3d has answered 200 without a break, and its door has run without one. None when one of them does not now.
+///
+/// Example: a new release whose door ends at each start is not kept, although its store answers.
 pub fn healthy_for() -> Option<Duration> {
-    HEALTHY_SINCE
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .map(|t| t.elapsed())
+    let store = *HEALTHY_SINCE.lock().unwrap_or_else(|p| p.into_inner());
+    let door = *DOOR.lock().unwrap_or_else(|p| p.into_inner());
+    healthy_since(store?, door).map(|t| t.elapsed())
+}
+
+/// The later of the two moments.
+fn healthy_since(store: Instant, door: Door) -> Option<Instant> {
+    match door {
+        Door::NotAskedFor => Some(store),
+        Door::Down => None,
+        Door::ServesSince(door) => Some(store.max(door)),
+    }
 }
 
 /// One probe of the port, as the one probe loop makes it: the observation to keep, none when the
@@ -183,6 +209,17 @@ mod tests {
             "node_id = 9\nseed = \"base64:{SEED}\"\ncontrol_token = \"t\"\n{extra}"
         ))
         .unwrap()
+    }
+
+    /// RED when a release is kept whose door does not run: the clients of `azlin/1` reach no server with it.
+    #[test]
+    fn a_server_without_its_door_is_not_healthy() {
+        let store = Instant::now();
+        let door = store + Duration::from_secs(5);
+        assert_eq!(healthy_since(store, Door::NotAskedFor), Some(store));
+        assert_eq!(healthy_since(store, Door::Down), None);
+        assert_eq!(healthy_since(store, Door::ServesSince(door)), Some(door));
+        assert_eq!(healthy_since(door, Door::ServesSince(store)), Some(door));
     }
 
     /// The probe dials the node's admin port on loopback unless node.toml binds a specific

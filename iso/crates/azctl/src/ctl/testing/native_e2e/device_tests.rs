@@ -1,7 +1,9 @@
 //! The settings with which the client process starts.
 
 use super::*;
-use azlin_client::{NoStart, NoTls};
+use crate::ctl::testing::native_e2e::computer::{provider, VERSION};
+use azlin_client::{Anchors, ClientSettings, NoStart, NoTls, Platform};
+use azlin_proto::placement::names::RootId;
 
 /// A start connects to nobody, so it needs no node: the client takes the settings or refuses them.
 #[tokio::test]
@@ -14,7 +16,7 @@ async fn the_client_takes_the_cryptography_of_the_process() {
             cluster: None,
         },
         nodes: Vec::new(),
-        version: ClientVersion::new(0, 1, 0),
+        version: VERSION,
         platform: Platform::Server,
         limits: Limits::STANDARD,
         provider: Arc::new(provider),
