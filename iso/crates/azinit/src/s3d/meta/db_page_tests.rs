@@ -571,3 +571,106 @@ fn a_list_names_the_version_that_a_read_names() {
     same(&db, &["s/a", "s/b", "s/c"]);
     assert_eq!(db.object(B, "s/a", false).unwrap().unwrap().version, 20);
 }
+
+/// The purges in the order of their numbers, as the off-site copy reads them.
+fn purged(db: &MetaDb) -> Vec<(String, u64)> {
+    let rows = db.purges_after(0, 100).unwrap();
+    rows.into_iter().map(|row| (row.key, row.version)).collect()
+}
+
+fn named(rows: &[(&str, u64)]) -> Vec<(String, u64)> {
+    let row = |(key, version): &(&str, u64)| (key.to_string(), *version);
+    rows.iter().map(row).collect()
+}
+
+/// Three files are deleted in the order c, b, a. All ways to end them number the purges in this order. A server with other numbers would
+/// make the off-site copy leave out a purge when it becomes the leader.
+#[test]
+fn the_purges_of_a_tick_have_the_same_numbers_on_every_server() {
+    let build = || {
+        let mut db = MetaDb::open_memory().unwrap();
+        for (index, key) in [(1, "a"), (2, "b"), (3, "c")] {
+            apply(&mut db, index, &put(key, 10));
+        }
+        for (index, key) in [(4, "c"), (5, "b"), (6, "a")] {
+            apply(&mut db, index, &delete(key, 10 + index as i64));
+        }
+        db
+    };
+    let in_the_order_of_their_end = named(&[("c", 3), ("b", 2), ("a", 1)]);
+    let purge = vec![(B.to_string(), 100)];
+
+    let mut whole = build();
+    let tick = RaftRequest::Retention {
+        at: 1000,
+        uploads_before: 0,
+        cold_before: 0,
+        purge: purge.clone(),
+    };
+    apply(&mut whole, 7, &tick);
+    assert_eq!(purged(&whole), in_the_order_of_their_end);
+
+    let mut paged = build();
+    let page = RaftRequest::RetentionPage {
+        at: 1000,
+        uploads_before: 0,
+        cold_before: 0,
+        purge,
+        limit: 2,
+    };
+    apply(&mut paged, 7, &page);
+    apply(&mut paged, 8, &page);
+    assert_eq!(purged(&paged), in_the_order_of_their_end);
+}
+
+/// A bucket goes at once or in pages, and the purges have the same numbers. The second version of `a` was written by a server whose clock
+/// was behind, so it is older by the clock and newer by its number.
+#[test]
+fn the_purges_of_a_bucket_have_the_same_numbers_on_every_server() {
+    let build = || {
+        let mut db = MetaDb::open_memory().unwrap();
+        for (index, key, at) in [(1, "b", 20), (2, "a", 20), (3, "a", 10)] {
+            apply(&mut db, index, &put(key, at));
+        }
+        db
+    };
+    let by_key_and_number = named(&[("a", 2), ("a", 3), ("b", 1)]);
+
+    let mut whole = build();
+    let bucket = B.to_string();
+    apply(&mut whole, 4, &RaftRequest::BucketPurge { bucket, at: 50 });
+    assert_eq!(purged(&whole), by_key_and_number);
+
+    let mut paged = build();
+    let page = RaftRequest::PurgeBucketPage {
+        bucket: B.into(),
+        at: 50,
+        limit: 2,
+    };
+    apply(&mut paged, 4, &page);
+    apply(&mut paged, 5, &page);
+    assert_eq!(purged(&paged), by_key_and_number);
+}
+
+/// A space can have ten million files and three deleted ones. The list of the deleted ones reads three rows and not ten million: it goes
+/// over the index `objects_hidden`, which has no other rows, and that index has them in the order of the list already.
+#[test]
+fn the_deleted_files_of_a_space_are_found_without_the_others() {
+    let db = MetaDb::open_memory().unwrap();
+    let ask = "explain query plan select key, etag from objects where bucket = ?1 and key > ?2 and key < ?3 \
+               and deleted_at > 0 order by key limit ?4";
+    let mut ask = db.conn.prepare(ask).unwrap();
+    let steps: Vec<String> = ask
+        .query_map(params![B, "s/", "s0", 1000], |row| row.get(3))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let [step] = steps.as_slice() else {
+        panic!("more than one step, so the rows are sorted afterwards: {steps:?}");
+    };
+    assert!(
+        step.starts_with("SEARCH")
+            && step.contains("USING INDEX objects_hidden (bucket=? AND key>? AND key<?)"),
+        "{step}"
+    );
+}

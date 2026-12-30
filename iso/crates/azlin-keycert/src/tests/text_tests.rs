@@ -189,6 +189,25 @@ fn k1_a_statement_with_no_valid_text_has_none() {
     assert_eq!(negative, Err(TextError::BadNumber("from").into()));
 }
 
+/// The key of a metadata group was stolen. The operator's word that ends it names the kind of the key, so it ends no payments key that
+/// somebody gave the same bytes.
+#[test]
+fn a_word_that_ends_the_key_of_a_group_reads_back_with_its_kind() {
+    let (map, stolen) = (signer(MAP), signer(PAYMENTS));
+    let ends = |role| {
+        SignerRevocation::issue(role, stolen.key_id(), at(1_800_000_000), map_id("g2"), &map)
+            .unwrap()
+    };
+    let group = ends(Role::Group);
+    let text = group.to_text().unwrap();
+    assert!(text.starts_with("azlin-key-revoke-v1\nrole=group\nkey="));
+    assert_eq!(SignerRevocation::parse(&text).unwrap(), group);
+    assert_ne!(
+        group.signed_text().unwrap(),
+        ends(Role::Payments).signed_text().unwrap()
+    );
+}
+
 fn revocation_with_from(
     key: &crate::MemorySigner,
     from: i64,

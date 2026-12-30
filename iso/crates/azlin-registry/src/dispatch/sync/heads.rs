@@ -27,7 +27,6 @@ use super::step::{after, Step, Stop, Thing, OTHER_ROW};
 use super::{HeadDone, HeadSet};
 use crate::dispatch::spaces::heads as moves;
 use crate::error::{ApplyError, Invariant, StoreError};
-use crate::events::{Audience, DerivedEvent, EventKind, EventSubject};
 use crate::space_rows::Moved;
 use crate::store::RegistryRead;
 use crate::sync_rows::{
@@ -262,13 +261,6 @@ pub(super) fn put_head<V: RegistryRead>(
         }),
         restores: next.restores,
         ..sync
-    });
-    step.tells(DerivedEvent {
-        kind: EventKind::HeadChanged,
-        account: step.account.account,
-        subject: EventSubject::Space(space),
-        audience: Audience::AllDevicesOfAccount,
-        index: step.ctx.index,
     });
     Ok(place)
 }

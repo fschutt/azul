@@ -23,7 +23,7 @@ use super::reply::{tell, Reply};
 use super::session::Guest;
 use super::store::Store;
 use super::uploads::{Keep, Uploads};
-use super::{objects, packs, pay, refresh, watch};
+use super::{heads, objects, packs, pay, refresh, watch};
 use crate::s3d::placed::BodyWritten;
 
 /// The numbers that the verbs go by.
@@ -177,6 +177,17 @@ impl<S: Store> Inner<S> {
             Question::ObjectGet(ask) => {
                 objects::object_get(self.enter(guest, &ask).await?, ask).await
             }
+            Question::ObjectList(ask) => {
+                objects::object_list(self.enter(guest, &ask).await?, ask).await
+            }
+            Question::ObjectDelete(ask) => {
+                objects::object_delete(self.enter(guest, &ask).await?, body).await
+            }
+            Question::HeadGet(ask) => heads::head_get(self.enter(guest, &ask).await?, ask).await,
+            Question::HeadSet(ask) => {
+                heads::head_set(self.enter(guest, &ask).await?, ask, body).await
+            }
+            Question::HeadList(ask) => heads::head_list(self.enter(guest, &ask).await?, ask).await,
             Question::PackCancel(ask) => packs::pack_cancel(self.enter(guest, &ask).await?).await,
             Question::SessionRefresh(ask) => {
                 let allowed = self.enter(guest, &ask).await?;
@@ -190,11 +201,7 @@ impl<S: Store> Inner<S> {
                 watch::push_register(self.enter(guest, &ask).await?, ask, body).await
             }
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
-            Question::ObjectDelete(_)
-            | Question::ObjectList(_)
-            | Question::ObjectRestore(_)
-            | Question::HeadGet(_)
-            | Question::HeadSet(_)
+            Question::ObjectRestore(_)
             | Question::KeysAdd(_)
             | Question::DeviceEnrollBegin(_)
             | Question::DeviceRemove(_)
@@ -202,7 +209,6 @@ impl<S: Store> Inner<S> {
             | Question::ShardPut(_)
             | Question::ShardForward(_)
             | Question::ObjectLocate(_)
-            | Question::HeadList(_)
             | Question::RestoreAsOf(_)
             | Question::SpaceKeyGet(_)
             | Question::SpaceCreate(_)

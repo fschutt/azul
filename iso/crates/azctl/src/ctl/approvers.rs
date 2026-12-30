@@ -446,24 +446,6 @@ pub fn current(rows: &[ListRow], keys: &[String]) -> Result<Option<ApproverSet>,
     approval::walk_chain(None, &super::release::approver_anchors(), rows, keys, 0).map(Some)
 }
 
-/// The images that count when a list changes: what servers run and are told to run, whatever became of
-/// the image since, what waits to go live, and the newest live one of each line. An older live image
-/// that no server runs does not.
-const IMAGES_IN_USE: &str = "select manifest from images where state in ('uploaded', 'verified') \
-     or version in (select s.release from node_status s join nodes n on n.id = s.node_id) \
-     or version in (select desired_release from nodes) \
-     or (state = 'active' and activated_at = (select max(j.activated_at) from images j \
-         where j.image_slug = images.image_slug and j.state = 'active'))";
-
-/// The manifests of the images that count ([`IMAGES_IN_USE`]).
-async fn manifests_in_use(ctl: &Ctl) -> anyhow::Result<Vec<ImageManifest>> {
-    let rows = ctl.rows(IMAGES_IN_USE, args![]).await?;
-    rows.iter()
-        .filter_map(|r| r.get("manifest"))
-        .map(|m| ImageManifest::parse(m.as_bytes()).map_err(anyhow::Error::msg))
-        .collect()
-}
-
 /// Whether a server on each of these images accepts the newest of `rows`: what must hold before a list
 /// is stored, since a list and its signatures never change afterwards. An image without a word about
 /// what it trusts (a dev image) asks for no list.
@@ -850,7 +832,7 @@ pub async fn change(
         doc: plan.doc.clone(),
         sigs: sigs.clone(),
     });
-    if let Err(why) = every_server_follows(&manifests_in_use(ctl).await?, &after) {
+    if let Err(why) = every_server_follows(&super::running::manifests_in_use(ctl).await?, &after) {
         let (doc_file, sigs_file) = kept_files(env, plan.seq);
         super::config::write_private(&doc_file, plan.doc.as_bytes())?;
         super::config::write_private(&sigs_file, sigs.as_bytes())?;

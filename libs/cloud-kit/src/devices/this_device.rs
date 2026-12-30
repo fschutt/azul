@@ -257,6 +257,23 @@ impl ThisDevice {
         })
     }
 
+    /// The signed lists of a space, as its drive asks for them: who may write there, who this computer is there, and how far it has read them. It
+    /// is for a program that moves the head of a space without a drive.
+    #[must_use]
+    pub fn lists_of(&self, space: SpaceId) -> Arc<dyn space::Lists> {
+        Arc::new(SpaceReads::new(self.clone(), space))
+    }
+
+    /// What this computer shows a server on a new connection. [`ThisDevice::client`] uses it already.
+    #[must_use]
+    pub fn introduces(&self) -> Arc<dyn azlin_client::Account> {
+        Arc::clone(&self.0.voice) as Arc<dyn azlin_client::Account>
+    }
+
+    pub(super) fn voice(&self) -> &Voice {
+        &self.0.voice
+    }
+
     /// Says goodbye to the servers. The folder is free for another program afterwards.
     pub fn stop(&self) {
         // drop: without a runtime there is no client that could be running

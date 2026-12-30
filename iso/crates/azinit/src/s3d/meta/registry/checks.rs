@@ -36,7 +36,7 @@ pub struct Checker {
     passkeys: PasskeyParty,
     teams: RecentTeams,
     spaces: RecentSpaces,
-    /// The signed maps of this server. A tool that only reads a copy has none.
+    /// It knows the root key that this server was set up with. A tool that only reads a copy has none.
     maps: OnceLock<Arc<MapState>>,
 }
 
@@ -45,7 +45,7 @@ pub struct Checker {
 pub enum Follows {
     /// The root key that this server was set up with.
     Ours,
-    /// One of the two is not known yet: the registry has taken no map, or this server has none.
+    /// One of the two is not there yet: the registry has taken no map, or nobody has named a root key to this server.
     NobodyYet,
     /// Another one. Then no row is believed.
     Another { theirs: Issuer, ours: Issuer },
@@ -71,7 +71,7 @@ impl Checker {
         }
     }
 
-    /// From now on the rows are compared with the root key that this server knows ([`Checker::follows`]).
+    /// From now on the rows are compared with the root key that this server starts from ([`Checker::follows`]).
     pub fn compare_with(&self, maps: Arc<MapState>) {
         // there is one `MapState` for each server, so a second call has the same one
         let _ = self.maps.set(maps);
@@ -82,14 +82,14 @@ impl Checker {
     /// The first leader of a new group writes the root key down, and no order changes it later. The other servers cannot
     /// check it while they apply that entry: a server that said no would have other rows than the rest. Example: the first
     /// leader belongs to a thief, who gives the group a root key of his own. From then on his signatures are the right
-    /// ones. So each server compares the row with the key that it was set up with, whenever it reads the registry.
+    /// ones. So each server compares the row with the key that it was set up with, whenever it reads the registry. It needs
+    /// no map for that: a new server that the thief keeps away from the database of the maps is just the one that would
+    /// believe him.
     ///
     /// # Errors
     /// The database did not answer, or is damaged.
     pub fn follows(&self, rows: &dyn RegistryRead) -> Result<Follows, StoreError> {
-        // the root key has given its word for the key of the current map, and this server has checked that
-        let current = self.maps.get().and_then(|maps| maps.current());
-        let ours = current.and_then(|map| map.key.claimed_issuer());
+        let ours = self.maps.get().and_then(|maps| maps.starts_from());
         Ok(match (rows.issuer()?, ours) {
             (Some(theirs), Some(ours)) if theirs != ours => Follows::Another { theirs, ours },
             (Some(_), Some(_)) => Follows::Ours,
