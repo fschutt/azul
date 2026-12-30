@@ -23,7 +23,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use azinit::contract::orders::{
-    desk_number, ItsAccount, ItsPaper, NetChange, PublicLinkId, StoreDone, StoreNo, StoreOrder,
+    desk_number, ItsAccount, ItsPaper, MachineDone, MachineOrder, NetChange, PublicLinkId,
+    StoreDone, StoreNo, StoreOrder,
 };
 use azlin_client::first::Way as WayIn;
 use azlin_client::{
@@ -35,6 +36,7 @@ use azlin_orders::{
     send::{Behind, Command, Door, Input, Known, Login, Reached, Sender, Sent, Way},
     Ended, Left, Number, OrderSet, OsRng, Part, Refusal, StatePart, Zeroizing,
 };
+use azlin_proto::admin_doc::NetStatus;
 use azlin_proto::placement::map::{ClusterMap, Server};
 use azlin_proto::placement::sign::MapKey;
 use azlin_regbase::AccountId;
@@ -204,9 +206,35 @@ impl Orders {
         server: i64,
         change: &NetChange,
     ) -> anyhow::Result<net::Changed> {
-        let server = self.server(&server.to_string())?;
+        let server = self.numbered(server)?;
         let mut desk = self.desk(server, OrderDesk::Machine).await?;
         net::set(&mut desk, change, net::Patience::STANDARD).await
+    }
+
+    /// How the network of the server with this number is, by its own word. `None`: it has not said it yet since its start.
+    ///
+    /// # Errors
+    /// The map has no such server, or it does not answer.
+    pub(crate) async fn net(&self, server: i64) -> anyhow::Result<Option<Box<NetStatus>>> {
+        let server = self.numbered(server)?;
+        let mut desk = self.desk(server, OrderDesk::Machine).await?;
+        let ended = desk.order(MachineOrder::LookAtNet, Vec::new()).await?;
+        match done(&server.name, ended)? {
+            MachineDone::Net(net) => Ok(net),
+            _ => Err(odd(&server.name)),
+        }
+    }
+
+    /// The server with this number. A server can have the name `7`, and it is not the one with the number 7.
+    fn numbered(&self, number: i64) -> anyhow::Result<&Server> {
+        let mut servers = self.map.servers.iter();
+        let it = servers.find(|server| i64::from(server.id) == number);
+        it.ok_or_else(|| {
+            out::err(
+                out::NOT_FOUND,
+                format!("the signed map has no server with the number {number}"),
+            )
+        })
     }
 
     /// Asks the servers, one after the other, until one knows it. Each has the whole registry.

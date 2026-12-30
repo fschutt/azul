@@ -1495,6 +1495,10 @@ pub struct FirewallStatus {
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
 pub struct VswitchStatus {
     pub state: VlanState,
+    /// The section of node.toml that init made it from. A change of the network has arrived when its own section stands here.
+    /// *Example:* the operator only moves the network to another card. Number and address were right before too.
+    #[serde(default)]
+    pub made_from: Option<crate::node_toml::Vswitch>,
     #[serde(default)]
     pub iface: Option<String>,
     #[serde(default)]
