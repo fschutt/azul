@@ -51,6 +51,7 @@ use ed25519_dalek::SigningKey;
 
 use super::map::MayDelete;
 use super::offsite::{self, DavClient};
+use super::store::shard::AskDelete;
 use super::Node;
 use crate::util::now;
 
@@ -90,9 +91,6 @@ pub struct Plan {
     pub keep: Days,
     /// Where the recipients came from.
     pub source: Source,
-    /// Whether older exports may go now ([`crate::s3d::map::MapState::may_delete`]). One of them can
-    /// be what shows which of two maps came first.
-    pub old: MayDelete,
 }
 
 /// Where an export's recipients came from.
@@ -179,7 +177,6 @@ pub fn plan_with(cfg: &OffsiteToml, keep: Days, row: Option<&str>) -> Result<Pla
         recipients,
         keep: keep.max(Days::new(1)),
         source,
-        old: MayDelete::Yes,
     })
 }
 
@@ -244,8 +241,8 @@ pub struct Done {
     pub pruned: Vec<String>,
 }
 
-/// Reads the control database `db`, seals it and puts it into the copy `dav` at `now`, then
-/// deletes the exports `plan` no longer keeps. The upload goes to a name of its own first and
+/// Reads the control database `db`, seals it and puts it into the copy `dav` at `now`. The older ones
+/// stay: [`prune_old`] deletes them. The upload goes to a name of its own first and
 /// takes the export's place once whole, so a broken one never stands as an export.
 pub async fn export_to<H: HttpPost>(
     db: &Client<H>,
@@ -279,17 +276,34 @@ pub async fn export_to<H: HttpPost>(
         .await
         .map_err(target)?;
     dav.rename(&part, &at).await.map_err(target)?;
-    // an export that is there counts even when the old ones could not go: the next one tries again
+    Ok(Done {
+        name,
+        tables,
+        rows,
+        size,
+        to: plan.describe(),
+        pruned: Vec::new(),
+    })
+}
+
+/// Deletes the exports that `plan` no longer keeps at `now` from the copy, and gives their names. An export that is
+/// there counts even when the old ones could not go: the next one tries again. `ask` is asked before each of them. While two
+/// maps are in dispute they stay, since one of them can be what shows which map came first.
+pub async fn prune_old(dav: &DavClient, plan: &Plan, now: i64, ask: &AskDelete) -> Vec<String> {
     let mut pruned = Vec::new();
     match dav.list(OFFSITE_DIR).await {
         Ok(names) => {
             // and what an earlier day's export left unfinished (DURABLE27 round 2)
             let stale = backup::stale_parts(&plan.env, &names, now);
-            let expired = match &plan.old {
-                MayDelete::Yes => backup::expired(&plan.env, &names, now, plan.keep),
-                MayDelete::No(_) => Vec::new(),
-            };
+            let expired = backup::expired(&plan.env, &names, now, plan.keep);
             for n in expired.into_iter().chain(stale) {
+                match ask.now() {
+                    MayDelete::Yes => {}
+                    MayDelete::No(dispute) => {
+                        log::warn!(target: "azlin::backup_export", "the old exports stay: {dispute}");
+                        break;
+                    }
+                }
                 match dav.delete(&format!("{OFFSITE_DIR}{n}")).await {
                     Ok(()) => pruned.push(n),
                     Err(e) => {
@@ -302,14 +316,7 @@ pub async fn export_to<H: HttpPost>(
             log::warn!(target: "azlin::backup_export", "the old exports stay until the next export: {e}")
         }
     }
-    Ok(Done {
-        name,
-        tables,
-        rows,
-        size,
-        to: plan.describe(),
-        pruned,
-    })
+    pruned
 }
 
 /// When the last export went off site, as of `now`: the newest info event [`EVENT_KIND`] of any
@@ -391,10 +398,7 @@ async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
     // the recipients come from the signed snapshot, as the days kept do (B4-8)
     let plan = {
         let state = node.control.get();
-        Plan {
-            old: node.maps.may_delete(),
-            ..plan_with(&node.cfg.offsite, keep(node), state.config(RECIPIENTS_KEY))?
-        }
+        plan_with(&node.cfg.offsite, keep(node), state.config(RECIPIENTS_KEY))?
     };
     if let Source::TomlRowUnusable(why) = &plan.source {
         crate::event!(
@@ -408,7 +412,11 @@ async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
     let db = export_client(node).await?;
     let http = offsite::http_client(&node.cfg.offsite, Some(&node.dns))?;
     let dav = DavClient::new(&node.cfg.offsite, http)?;
-    export_to(&db, &dav, &plan, &node.cfg.seed.identity(), at).await
+    let mut done = export_to(&db, &dav, &plan, &node.cfg.seed.identity(), at).await?;
+    let maps = node.maps.clone();
+    let ask = AskDelete::of(move || maps.may_delete());
+    done.pruned = prune_old(&dav, &plan, at, &ask).await;
+    Ok(done)
 }
 
 /// The daily export of a node node_config names: it looks every ten minutes whether one is due,

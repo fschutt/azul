@@ -79,6 +79,13 @@ impl Switch {
     }
 }
 
+/// What an operator hears whose order would delete something during a dispute. `order` names it, e.g. "the burn-in".
+pub fn order_refused(order: &str, dispute: &Dispute) -> String {
+    format!(
+        "{order} is refused: {dispute}. Nothing is deleted until the root key says which one counts: settle it with `azctl map settle`. This order is not kept, so give it again afterwards"
+    )
+}
+
 /// Why a shard stays: the answer to a removal that is refused. The caller asks again later, as after any failed one.
 pub(super) fn stays(dispute: &Dispute) -> io::Error {
     io::Error::other(format!("nothing is deleted now: {dispute}"))

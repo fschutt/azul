@@ -67,6 +67,7 @@ use super::map::MayDelete;
 use super::meta::db::{ChunkUse, PurgeRow, VersionCursor, VersionRow};
 use super::meta::sm::VerifiedSnapshot;
 use super::placed::BodyWritten;
+use super::placed::Trash;
 use super::{Node, NodeError};
 use crate::util::durable::Volatile;
 use crate::util::now;
@@ -1661,10 +1662,9 @@ pub trait Source: Send + Sync {
     fn purge_policy(&self) -> impl std::future::Future<Output = (Secs, bool)> + Send {
         async { (PURGE_GRACE, false) }
     }
-    /// Whether old copies may go now ([`crate::s3d::map::MapState::may_delete`]).
-    fn may_delete(&self) -> MayDelete {
-        MayDelete::Yes
-    }
+    /// Whether something may leave the copy now, and the time that does not count for a purge's grace
+    /// ([`super::placed::MapCache::trash`]). Every source says it: one that forgot would delete during a dispute.
+    fn trash(&self) -> Trash;
     /// How many purges follow `seq` in the log: the versions that wait to leave the copy. An error
     /// when the log cannot be read: "nothing waits" is not what a failed read says (K5).
     fn purges_waiting(
@@ -1763,13 +1763,12 @@ impl Source for Node {
             .map_or(PURGE_GRACE, |s| Secs::new(s.min(PURGE_GRACE_MAX.get())));
         // a clock that may run ahead ages every purge past its grace: the retention loop's own rule
         let held = st.config(PURGE_HOLD_KEY).is_some_and(|v| v == "true")
-            || Source::clock_untrusted(self).await
-            || matches!(Source::may_delete(self), MayDelete::No(_));
+            || Source::clock_untrusted(self).await;
         (grace, held)
     }
 
-    fn may_delete(&self) -> MayDelete {
-        self.maps.may_delete()
+    fn trash(&self) -> Trash {
+        self.maps.trash()
     }
 
     async fn clock_untrusted(&self) -> bool {
@@ -2063,10 +2062,17 @@ pub async fn round_within<S: Source + ?Sized>(
     };
     // a purge leaves the copy once its grace has passed, never before (REVIEW28 B4-5): the rows
     // are in the order of the log, so the first one not due yet ends this round's purges, and a
-    // hold ends them all
+    // hold ends them all. A dispute between two maps is a hold too, asked again before each purge, and its
+    // time does not count for the grace
     let (grace, hold) = src.purge_policy().await;
-    let due = now.saturating_sub(grace.to_i64());
+    let trash = src.trash();
+    let hold = hold || matches!(trash.may_delete, MayDelete::No(_));
+    let due = super::repair::active_time_ago(now, grace.to_i64(), &trash.pauses);
     for p in purges.into_iter().take_while(|p| !hold && p.at <= due) {
+        match src.trash().may_delete {
+            MayDelete::Yes => {}
+            MayDelete::No(_) => break,
+        }
         let path = object_path(&p.bucket, &p.key, p.version);
         dav.delete(&path).await.map_err(dav_err)?;
         dav.delete(&sidecar_path(&path)).await.map_err(dav_err)?;
@@ -2132,7 +2138,7 @@ pub async fn round_within<S: Source + ?Sized>(
             // days ago (a new leader, a copier that was away), and stamped with the round it counted as
             // fresh for 48 hours (X-DELTA-OFFSITE4-3)
             let at = snapshot_time(&s, UnixSecs::new(now));
-            upload_snapshot(dav, &s, now, &src.may_delete()).await?;
+            upload_snapshot(dav, &s, now, || src.trash().may_delete).await?;
             st.snapshot_index = s.index;
             st.snapshot_at = Some(at);
             st.snapshot_ask_failing = None;
@@ -2357,12 +2363,12 @@ pub fn snapshot_status(
 }
 
 /// Uploads a verified snapshot with its hash and keeps the newest [`KEEP_SNAPSHOTS`]; all of them
-/// stay while `may` says that nothing is deleted.
+/// stay while `may` says that nothing is deleted. It is asked before each one goes, for the upload before can take minutes.
 async fn upload_snapshot(
     dav: &DavClient,
     s: &VerifiedSnapshot,
     now: i64,
-    may: &MayDelete,
+    may: impl Fn() -> MayDelete + Send + Sync,
 ) -> Result<(), String> {
     let Some(index) = s.index else {
         return Ok(());
@@ -2425,10 +2431,6 @@ async fn upload_snapshot(
             .await
             .map_err(dav_err)?;
     }
-    match may {
-        MayDelete::Yes => {}
-        MayDelete::No(_) => return Ok(()),
-    }
     let mut snaps: Vec<String> = listed
         .into_iter()
         .filter(|n| n.starts_with("snap-") && n.ends_with(".db"))
@@ -2436,6 +2438,10 @@ async fn upload_snapshot(
     snaps.sort();
     let drop = snaps.len().saturating_sub(KEEP_SNAPSHOTS);
     for old in snaps.into_iter().take(drop) {
+        match may() {
+            MayDelete::Yes => {}
+            MayDelete::No(_) => break,
+        }
         let p = format!("meta/{old}");
         dav.delete(&p).await.map_err(dav_err)?;
         dav.delete(&sidecar_path(&p)).await.map_err(dav_err)?;
@@ -3195,7 +3201,10 @@ pub async fn status(node: &Node) -> OffsiteStatus {
         // a count that does not read is "cannot say" (None), never 0
         Some(c) => (
             waiting_purges(node, c.purge_seq).await,
-            Some(Source::purge_policy(node).await.1),
+            Some(
+                Source::purge_policy(node).await.1
+                    || matches!(node.maps.may_delete(), MayDelete::No(_)),
+            ),
         ),
         None => (None, None),
     };

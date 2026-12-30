@@ -1178,6 +1178,12 @@ fn no_disk_is_emptied_during_a_dispute() {
     let dispute = crate::s3d::store::shard::a_dispute();
     let (status, why) = may_empty(&MayDelete::No(dispute)).unwrap_err();
     assert_eq!(status, 409);
-    assert!(why.contains("2 signed maps have the number 2"), "{why}");
+    for part in [
+        "2 signed maps have the number 2",
+        "azctl map settle",
+        "give it again afterwards",
+    ] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
     assert_eq!(may_empty(&MayDelete::Yes), Ok(()));
 }
