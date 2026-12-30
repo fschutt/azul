@@ -124,6 +124,25 @@ pub enum DumpError {
     /// A row names an account other than the dump's.
     #[error("a row of the dump belongs to another account")]
     ForeignRow,
+    /// A signed log of the account has a gap, or it does not end where its mark says. Whoever reads the log from its start would get another
+    /// state than the rows say, for example with somebody in a space who was taken out of it.
+    #[error("a signed log of the account has a gap or another end than its mark")]
+    BrokenLog,
+    /// The account has more entries in its signed logs than one dump holds. Nothing is left out: it does not move in one piece.
+    #[error("the account has more than {most} entries in its signed logs")]
+    TooManyEntries {
+        /// The most that one dump holds.
+        most: usize,
+    },
+    /// The rows of the account together are longer than a dump may be.
+    #[error("the rows of the account have more than {most} bytes")]
+    TooLong {
+        /// The most bytes of one dump.
+        most: usize,
+    },
+    /// The account was erased, or its deletion is under way. A copy in another group would bring it back.
+    #[error("the account was erased, or its deletion is under way")]
+    Erased,
     /// The store failed.
     #[error("store: {0}")]
     Store(#[from] StoreError),
