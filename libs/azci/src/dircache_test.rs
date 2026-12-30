@@ -355,6 +355,46 @@ fn a_look_at_the_steps_works_out_no_digest() {
     assert_eq!(Listing::none().expand(key), "deps-");
 }
 
+/// Example: a container of the job left `data` closed, and `hashFiles('**/Cargo.lock')` cannot say whether a file is in it. A digest without it would find
+/// the cache of another state of the files.
+#[cfg(unix)]
+#[test]
+fn a_folder_or_a_file_that_cannot_be_read_gives_no_digest() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch("hash-closed");
+    put(&root, "Cargo.lock", "one");
+    put(&root, "web/a.lock", "two");
+    put(&root, "data/Cargo.lock", "three");
+    let close = |name: &str, mode: u32| fs::set_permissions(root.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    let hash = |pattern: &str| listing(&root).hash_files(&words(&[pattern]));
+    let (open, web) = (hash("**/Cargo.lock").unwrap(), hash("web/*.lock").unwrap());
+    // SAFETY: geteuid reads the user id of this process and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root reads them all
+    }
+    close("data", 0o000);
+    let closed = hash("**/Cargo.lock");
+    let beside = hash("web/*.lock");
+    close("data", 0o755);
+    assert!(closed.unwrap_err().contains("data"));
+    assert_eq!(beside, Ok(web), "the pattern names nothing in the closed folder");
+    close("data/Cargo.lock", 0o000);
+    let closed = hash("**/Cargo.lock");
+    close("data/Cargo.lock", 0o644);
+    assert!(closed.unwrap_err().contains("data/Cargo.lock"));
+    assert_eq!(hash("**/Cargo.lock"), Ok(open));
+}
+
+#[test]
+fn a_pattern_reaches_the_folders_that_it_can_name() {
+    for (pattern, folder) in [("**/a", "x/y"), ("*", "x"), ("web/*.lock", "web"), ("web/*.lock", "web/deep"), ("web/deep/a", "web"), ("we*/a", "web")] {
+        assert!(reaches(pattern, folder), "{pattern} {folder}");
+    }
+    for (pattern, folder) in [("web/*.lock", "data"), ("web/*.lock", "website"), ("web/deep/a", "web/other"), ("Cargo.lock", "web")] {
+        assert!(!reaches(pattern, folder), "{pattern} {folder}");
+    }
+}
+
 /// The files of the person in his home, behind a link that the author of a project committed.
 #[cfg(unix)]
 #[test]

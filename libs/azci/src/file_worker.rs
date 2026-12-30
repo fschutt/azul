@@ -218,7 +218,7 @@ fn act(order: Order, folders: &[PathBuf], names: &[String], stream: Option<File>
             step_look::holds(root, files, values, tell).map(Made::Holds).map_err(NotPacked::File)
         }
         (Order::Names, [root], _, _, _) => copied(cache_step::names_below(root, tell)),
-        (Order::HashFiles, [root], _, _, _) => Ok(Made::Digest(dircache::digest_below(root, names, tell))),
+        (Order::HashFiles, [root], _, _, _) => dircache::digest_below(root, names, tell).map(Made::Digest).map_err(NotPacked::File),
         (Order::Texts { most }, [root], _, _, Some(out)) => copied(tree_stream::send_texts(root, names, most, out)),
         (
             Order::CopyIn | Order::CopyBack(_) | Order::Unpack { .. } | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give | Order::Keep { .. } | Order::Bring { .. } | Order::Archive | Order::Unarchive | Order::Tree

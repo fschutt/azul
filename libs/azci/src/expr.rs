@@ -967,7 +967,13 @@ fn call(name: &str, args: &[Ast], context: &Context) -> Value {
             }
         }
         ("hashfiles", patterns) if !patterns.is_empty() => match (&context.folder, patterns.iter().map(Value::text).collect::<Option<Vec<String>>>()) {
-            (Some((folder, Ok(worker))), Some(patterns)) => worker.hash_files(folder, &patterns).map_or_else(|_| Value::unknown(), Value::Text),
+            (Some((folder, Ok(worker))), Some(patterns)) => worker.hash_files(folder, &patterns).map_or_else(
+                |why| {
+                    crate::dircache::say_no_digest(&patterns, &why);
+                    Value::unknown()
+                },
+                Value::Text,
+            ),
             _ => Value::unknown(),
         },
         // any other function is not one of GitHub's

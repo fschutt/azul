@@ -46,31 +46,62 @@ pub fn hex_of(bytes: &[u8]) -> String {
     azul_crypto::vectors::encode_hex(&hasher.finalize().bytes)
 }
 
-/// The files below `root` in the order of their names, without the folders that no checkout has.
-fn files_below(root: &Path) -> Vec<String> {
-    let mut out = Vec::new();
+/// The files below `root` that match one of the patterns, in the order of their names, without the folders that no checkout has. A link is no file.
+///
+/// A folder that cannot be listed is an error when a pattern can name something in it: the digest would leave a file out and nobody would know. What went
+/// away since its folder was listed is not there.
+fn files_below(root: &Path, patterns: &[String], tell: &mut dyn FnMut(Tell)) -> Result<Vec<String>, String> {
+    let is_gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let (mut out, mut seen) = (Vec::new(), 0);
     let mut stack = vec![PathBuf::new()];
     while let Some(folder) = stack.pop() {
-        let Ok(read) = fs::read_dir(root.join(&folder)) else { continue };
-        for entry in read.flatten() {
+        tell(Tell::Entry);
+        let at = root.join(&folder);
+        let failed = |e: std::io::Error| crate::fsio::io_error(&at, &e);
+        let read = match fs::read_dir(&at) {
+            Ok(read) => read,
+            Err(e) if is_gone(&e) && !folder.as_os_str().is_empty() => continue,
+            Err(e) => return Err(failed(e)),
+        };
+        for entry in read {
+            let entry = entry.map_err(failed)?;
             let name = entry.file_name();
             if SKIPPED_FOLDERS.iter().any(|s| name == **s) {
                 continue;
             }
-            if out.len() >= MOST_FILES {
-                out.sort();
-                return out;
+            seen += 1;
+            if seen > MOST_FILES {
+                return Err(format!("more than {MOST_FILES} files and folders below the checkout"));
             }
             let relative = folder.join(&name);
+            let shown = relative.to_string_lossy().replace('\\', "/");
             match entry.file_type() {
-                Ok(t) if t.is_dir() => stack.push(relative),
-                Ok(t) if t.is_file() => out.push(relative.to_string_lossy().replace('\\', "/")),
-                _ => {}
+                Ok(kind) if kind.is_dir() => {
+                    if patterns.iter().any(|pattern| reaches(pattern, &shown)) {
+                        stack.push(relative);
+                    }
+                }
+                Ok(kind) if kind.is_file() && patterns.iter().any(|pattern| matches_pattern(pattern, &shown)) => {
+                    if relative.to_str().is_none() {
+                        return Err(format!("{shown}: the name has bytes outside UTF-8"));
+                    }
+                    out.push(shown);
+                }
+                Ok(_) => {}
+                Err(e) if is_gone(&e) => {}
+                Err(e) => return Err(failed(e)),
             }
         }
     }
     out.sort();
-    out
+    Ok(out)
+}
+
+/// Whether the pattern can name something in the folder. Example: `web/*.lock` names files in `web` and none in `data`, so `data` stays closed.
+fn reaches(pattern: &str, folder: &str) -> bool {
+    let fixed = &pattern[..pattern.find('*').unwrap_or(pattern.len())];
+    let folder = format!("{folder}/");
+    folder.starts_with(fixed) || fixed.starts_with(&folder)
 }
 
 /// The quoted words of `hashFiles('a', "b")`.
@@ -116,23 +147,31 @@ fn hex_of_file(mut file: impl std::io::Read) -> std::io::Result<String> {
 }
 
 /// The digest of the files below `root` that match one of the patterns: the names and the contents, in the order of the names. It is empty when there is no
-/// such file. It runs in the process of [`crate::file_worker`].
-pub(crate) fn digest_below(root: &Path, patterns: &[String], tell: &mut dyn FnMut(Tell)) -> String {
+/// such file, and one that cannot be read is an error. It runs in the process of [`crate::file_worker`].
+pub(crate) fn digest_below(root: &Path, patterns: &[String], tell: &mut dyn FnMut(Tell)) -> Result<String, String> {
     let mut hasher = Hasher::new(HashAlg::Sha256);
     let mut any = false;
-    for name in files_below(root).iter().filter(|name| patterns.iter().any(|p| matches_pattern(p, name))) {
+    for name in files_below(root, patterns, tell)? {
         tell(Tell::Entry);
-        let Some(digest) = step_read::file_inside(root, name).and_then(|open| hex_of_file(open.bytes()).ok()) else { continue };
+        let Some(open) = step_read::file_if_there(root, &name)? else { continue };
+        let digest = hex_of_file(open.bytes()).map_err(|e| format!("{name}: {e}"))?;
         any = true;
         hasher.update(name.as_bytes());
         hasher.update(&[0]);
         hasher.update(digest.as_bytes());
     }
-    if any { azul_crypto::vectors::encode_hex(&hasher.finalize().bytes) } else { String::new() }
+    Ok(if any { azul_crypto::vectors::encode_hex(&hasher.finalize().bytes) } else { String::new() })
+}
+
+/// Says why a `hashFiles` has no answer. The key that it is a part of is not known then, and the step goes on without its cache.
+pub(crate) fn say_no_digest(patterns: &[String], why: &str) {
+    eprintln!("AzCI: hashFiles({}) has no answer: {}", crate::terminal::plain(&patterns.join(", ")), crate::terminal::plain(why));
 }
 
 /// Who reads the files for `hashFiles`.
 enum Reader {
+    /// The plan is only looked at, so its keys do not matter.
+    NotAsked,
     /// There are no files.
     NoFiles,
     By(Worker),
@@ -144,7 +183,7 @@ enum Reader {
 pub struct Listing {
     root: PathBuf,
     reader: Reader,
-    digests: RefCell<BTreeMap<Vec<String>, String>>,
+    digests: RefCell<BTreeMap<Vec<String>, Result<String, String>>>,
     scripts: Scripts,
     answers: bool,
     gh: bool,
@@ -154,7 +193,7 @@ pub struct Listing {
 impl Listing {
     /// Without [`Listing::read_by`] it opens no file for `hashFiles`. That is enough for a look at what the steps are, which does not need the key of a cache.
     pub fn new(root: &Path) -> Listing {
-        Listing { root: root.to_path_buf(), reader: Reader::Nobody("this plan reads no files for hashFiles".to_string()), digests: RefCell::new(BTreeMap::new()), scripts: Scripts::of(root), answers: false, gh: false, pages: false }
+        Listing { root: root.to_path_buf(), reader: Reader::NotAsked, digests: RefCell::new(BTreeMap::new()), scripts: Scripts::of(root), answers: false, gh: false, pages: false }
     }
 
     /// The files of a workflow that is in no repository: there are none.
@@ -199,18 +238,22 @@ impl Listing {
         &self.scripts
     }
 
-    /// The digest of the files that match the patterns ([`digest_below`]). No file, no digest.
+    /// The digest of the files that match the patterns ([`digest_below`]). No file, no digest. Why there is no answer is said once.
     pub fn hash_files(&self, patterns: &[String]) -> Result<String, String> {
         if let Some(known) = self.digests.borrow().get(patterns) {
-            return Ok(known.clone());
+            return known.clone();
         }
         let digest = match &self.reader {
-            Reader::NoFiles => String::new(),
-            Reader::By(worker) => worker.hash_files(&self.root, patterns)?,
-            Reader::Nobody(why) => return Err(why.clone()),
+            Reader::NotAsked => return Err("this plan reads no files for hashFiles".to_string()),
+            Reader::NoFiles => Ok(String::new()),
+            Reader::By(worker) => worker.hash_files(&self.root, patterns),
+            Reader::Nobody(why) => Err(why.clone()),
         };
+        if let Err(why) = &digest {
+            say_no_digest(patterns, why);
+        }
         self.digests.borrow_mut().insert(patterns.to_vec(), digest.clone());
-        Ok(digest)
+        digest
     }
 
     /// The text with each `${{ hashFiles('x') }}` put in as the digest of the files. What else is in `${{ }}` stays as it is, and so does a digest that
@@ -229,6 +272,7 @@ impl Listing {
             match inner.strip_prefix("hashFiles(").and_then(|r| r.strip_suffix(')')) {
                 Some(args) => match self.hash_files(&quoted_words(args)) {
                     Ok(digest) => out.push_str(&digest),
+                    // `hash_files` said why
                     Err(_) => out.push_str(&rest[start..start + 3 + end + 2]),
                 },
                 None => out.push_str(&rest[start..start + 3 + end + 2]),
