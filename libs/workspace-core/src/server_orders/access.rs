@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_orders::Ended;
 use azlin_root::{
     mail::{
-        ways::{Found, Kind, Lock, Mailbox, Next, Sender, Sends, Way, WholeServer},
+        ways::{Found, Kind, Lock, Mailbox, Next, Registered, Sender, Sends, Way, WholeServer},
         Address, Done, Locked, No, Order,
     },
     Seen as Read, Shown,
@@ -235,26 +235,30 @@ impl OwnedServer<'_> {
     }
 
     /// Ends these ways in, and answers with the ones that are still there.
-    fn end_ways(&self, known: &mut Known, ways: &[Way], rng: &mut dyn Rng) -> Result<BTreeSet<Way>, Off> {
-        let mut still = BTreeSet::new();
-        for some in ways.chunks(AT_ONCE) {
-            let sent = self.mail(known, Order::EndWays { ways: some.iter().cloned().collect() }, rng);
-            let Done::EndedWays(ended) = self.mail_done("", sent).map_err(Off::unreachable)? else { return Err(Off::unreachable(self.no_answer())) };
-            match ended.still {
-                Read::Known(ways) => still.extend(ways),
-                Read::NotKnown => return Err(Off::unreachable(self.no_answer())),
-            }
+    fn end_ways(&self, known: &mut Known, ways: BTreeSet<Way>, rng: &mut dyn Rng) -> Result<BTreeSet<Way>, Off> {
+        let sent = self.mail(known, Order::EndWays { ways }, rng);
+        let Done::EndedWays(ended) = self.mail_done("", sent).map_err(Off::unreachable)? else { return Err(Off::unreachable(self.no_answer())) };
+        match ended.still {
+            Read::Known(still) => Ok(still),
+            Read::NotKnown => Err(Off::unreachable(self.no_answer())),
         }
-        Ok(still)
+    }
+
+    /// The programs that name `person` as their contact.
+    fn registered_by(&self, known: &mut Known, person: &str, rng: &mut dyn Rng) -> Result<Vec<Registered>, Off> {
+        let server = self.whole_server(known, rng).map_err(Off::unreachable)?;
+        match server.registered {
+            Read::Known(registered) => Ok(registered.into_iter().filter(|program| program.contacts.iter().any(|contact| contact.as_str().eq_ignore_ascii_case(person))).collect()),
+            Read::NotKnown => Err(Off::unreachable(self.no_answer())),
+        }
     }
 
     /// Locks the mailboxes among `items` and ends the other ones. With `whole` also the mailbox of `address`, and the registered programs that name this
     /// address as their contact.
     ///
-    /// # Errors
-    ///
-    /// The server cannot be reached or refused. A part of it may have happened, and it can be done again.
-    pub fn take_from_mail(&self, known: &mut Known, address: Option<&str>, items: &[Ref], whole: bool, rng: &mut dyn Rng) -> Result<Taken, Off> {
+    /// Each is taken away by itself. A mailbox that cannot be locked, for example, is in [`Taken::stuck`] with the reason, and the app passwords end all the
+    /// same. What happened can be done again.
+    pub fn take_from_mail(&self, known: &mut Known, address: Option<&str>, items: &[Ref], whole: bool, rng: &mut dyn Rng) -> Taken {
         let person = address.filter(|_| whole);
         let mut taken = Taken::default();
         let mut mailboxes: Vec<&str> = items.iter().filter(|item| item.kind == RefKind::Mailbox).map(|item| item.id.as_str()).collect();
@@ -264,14 +268,15 @@ impl OwnedServer<'_> {
         mailboxes.extend(own);
         for (at, mailbox) in mailboxes.into_iter().enumerate() {
             let item = Ref::new(RefKind::Mailbox, mailbox, "");
-            match self.lock_one(known, mailbox, rng)? {
-                LockedOne::Done(locked) => {
+            match self.lock_one(known, mailbox, rng) {
+                Ok(LockedOne::Done(locked)) => {
                     (if is_shut(&locked) { &mut taken.gone } else { &mut taken.left }).push(item);
                     taken.marks.push((mailbox.to_ascii_lowercase(), locked.mark.as_str().to_string()));
                 }
-                LockedOne::NoMailbox if at < named => taken.gone.push(item),
+                Ok(LockedOne::NoMailbox) if at < named => taken.gone.push(item),
                 // the mail of this person is elsewhere
-                LockedOne::NoMailbox => {}
+                Ok(LockedOne::NoMailbox) => {}
+                Err(off) => taken.stuck_with([item], off),
             }
         }
 
@@ -280,26 +285,33 @@ impl OwnedServer<'_> {
         taken.left.extend(unnamed.into_iter().cloned());
         let mut ways: Vec<(Way, Ref)> = others.into_iter().filter_map(|item| Some((way_of(item)?, item.clone()))).collect();
         if let Some(person) = person {
-            let server = self.whole_server(known, rng).map_err(Off::unreachable)?;
-            let Read::Known(registered) = server.registered else { return Err(Off::unreachable(self.no_answer())) };
-            for program in registered.iter().filter(|program| program.contacts.iter().any(|contact| contact.as_str().eq_ignore_ascii_case(person))) {
-                let way = Way::Registered { id: program.id.clone() };
-                if !ways.iter().any(|(named, _)| *named == way) {
-                    ways.push((way.clone(), item_of(&way, program.name.as_str().to_string())));
+            match self.registered_by(known, person, rng) {
+                Ok(programs) => {
+                    for program in programs {
+                        let way = Way::Registered { id: program.id };
+                        if !ways.iter().any(|(named, _)| *named == way) {
+                            ways.push((way.clone(), item_of(&way, program.name.as_str().to_string())));
+                        }
+                    }
                 }
+                // nobody knows whether one of them is this person's
+                Err(off) => taken.stuck_with([], off),
             }
         }
-        if ways.is_empty() {
-            return Ok(taken);
+        for some in ways.chunks(AT_ONCE) {
+            match self.end_ways(known, some.iter().map(|(way, _)| way.clone()).collect(), rng) {
+                Ok(still) => {
+                    for (way, item) in some {
+                        (if still.contains(way) { &mut taken.left } else { &mut taken.gone }).push(item.clone());
+                    }
+                    // sign-ins that are left of a registered program
+                    let others = still.iter().filter(|way| !ways.iter().any(|(named, _)| named == *way));
+                    taken.left.extend(others.map(|way| item_of(way, String::new())));
+                }
+                Err(off) => taken.stuck_with(some.iter().map(|(_, item)| item.clone()), off),
+            }
         }
-        let named: Vec<Way> = ways.iter().map(|(way, _)| way.clone()).collect();
-        let mut still = self.end_ways(known, &named, rng)?;
-        for (way, item) in ways {
-            (if still.remove(&way) { &mut taken.left } else { &mut taken.gone }).push(item);
-        }
-        // sign-ins that are left of a registered program
-        taken.left.extend(still.iter().map(|way| item_of(way, String::new())));
-        Ok(taken)
+        taken
     }
 }
 

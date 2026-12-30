@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use azlin_orders::{
     frame::{BuiltFor, Done, Facts, LastOrder, Looked, No, Undo},
     send::{Door, Processor, Reached},
-    Ended, Keys, OrderSet, OsRng, PublicKey,
+    Ended, Keys, OrderSet, OsRng, PublicKey, Unsure,
 };
 use azlin_root::{
     accounts::{self, Accounts, Key, KeyPrint, Login, TookKeys, Whose},
@@ -48,7 +48,7 @@ impl Server {
         framed(Ended::Done(Done::Looked(Looked { program, keys: Keys::try_from(stay).unwrap(), last: LastOrder::None, undo: Undo::Quiet })))
     }
 
-    fn take(&self, items: &[Ref], answers: Vec<(Door, Reached<Words>)>) -> Result<Taken, Off> {
+    fn take(&self, items: &[Ref], answers: Vec<(Door, Reached<Words>)>) -> Taken {
         with_key(&self.keys, answers, |owned, known| owned.take_ways_in(known, APP, items, &mut OsRng))
     }
 }
@@ -72,6 +72,20 @@ fn clara_print() -> String {
 
 fn took() -> (Door, Reached<Words>) {
     answered(Ended::Done(azlin_root::Done::Accounts(accounts::Done::TookKeys(TookKeys { still: Vec::new(), open: Read::Known(Vec::new()) }))))
+}
+
+/// Nothing of this account runs any more.
+fn ended() -> (Door, Reached<Words>) {
+    answered(Ended::Done(azlin_root::Done::Accounts(accounts::Done::Ended { stays: Read::Known(BTreeSet::new()), stopped: Read::Known(BTreeSet::new()) })))
+}
+
+fn no_answer() -> (Door, Reached<Words>) {
+    framed(Ended::NotKnown(Unsure::NoAnswer))
+}
+
+/// What stays, why, and whether it is tried again.
+fn stuck(taken: &Taken) -> Vec<(Vec<&Ref>, &str, bool)> {
+    taken.stuck.iter().map(|stuck| (stuck.items.iter().collect(), stuck.off.why.key.as_str(), stuck.off.again)).collect()
 }
 
 fn ssh_key() -> Ref {
@@ -98,11 +112,11 @@ fn the_look_names_every_key_for_orders_but_the_one_of_this_computer() {
 fn whoever_leaves_goes_out_of_the_list_of_those_who_give_orders() {
     let server = Server::new(Role::Owner);
     let items = [ssh_key(), server.item(1), server.item(2)];
-    let taken = server.take(&items, vec![server.list(&[]), set(), server.list(&[1, 2]), accounts_with(true), took(), accounts_with(false)]).unwrap();
+    let taken = server.take(&items, vec![server.list(&[]), set(), server.list(&[1, 2]), accounts_with(true), took(), accounts_with(false)]);
     assert!(same(&taken.gone, &items), "{taken:?}");
-    assert_eq!((taken.left, taken.stays, taken.open), (Vec::new(), None, None));
+    assert_eq!((taken.left, taken.stuck, taken.open), (Vec::new(), Vec::new(), None));
     // done a second time, when nothing is there any more: no change is sent
-    let taken = server.take(&items[1..], vec![server.list(&[1, 2]), accounts_with(false)]).unwrap();
+    let taken = server.take(&items[1..], vec![server.list(&[1, 2]), accounts_with(false)]);
     assert!(same(&taken.gone, &items[1..]) && taken.left.is_empty(), "{taken:?}");
 }
 
@@ -111,44 +125,76 @@ fn whoever_leaves_goes_out_of_the_list_of_those_who_give_orders() {
 fn a_key_that_is_still_in_the_list_is_not_gone() {
     let server = Server::new(Role::Owner);
     let items = [server.item(1), server.item(2)];
-    let taken = server.take(&items, vec![server.list(&[]), set(), server.list(&[1]), accounts_with(false)]).unwrap();
-    assert!(same(&taken.gone, &items[..1]) && same(&taken.left, &items[1..]), "{taken:?}");
+    let taken = server.take(&items, vec![server.list(&[]), set(), server.list(&[1]), accounts_with(false)]);
+    assert!(same(&taken.gone, &items[..1]) && same(&taken.left, &items[1..]) && taken.stuck.is_empty(), "{taken:?}");
+}
+
+/// Each answer of the server fails to come once. What it was for stays with the reason, and everything else of Clara goes in the same round.
+#[test]
+fn a_way_in_that_cannot_be_closed_does_not_keep_the_others_open() {
+    let server = Server::new(Role::Owner);
+    let items = [server.item(1), Ref::new(RefKind::ServerAccount, "clara", ""), ssh_key()];
+    let [order_key, account, key] = [0, 1, 2];
+    let all = || vec![server.list(&[]), set(), server.list(&[1]), accounts_with(true), ended(), took(), ended(), accounts_with(false)];
+    // the answer that does not come, what is not asked after it, and what stays
+    for (silent, not_asked, stays) in [
+        (0, &[1, 2][..], Some(order_key)),
+        (1, &[2][..], Some(order_key)),
+        (2, &[][..], Some(order_key)),
+        // the look at the end sees that everything is gone, and the account ended the second time
+        (3, &[][..], None),
+        (4, &[][..], None),
+        (5, &[6][..], Some(key)),
+        (6, &[][..], Some(account)),
+        (7, &[][..], Some(key)),
+    ] {
+        let answers = all().into_iter().enumerate().filter(|(at, _)| !not_asked.contains(at)).map(|(at, answer)| if at == silent { no_answer() } else { answer }).collect();
+        let taken = server.take(&items, answers);
+        let gone: Vec<Ref> = items.iter().enumerate().filter(|(at, _)| Some(*at) != stays).map(|(_, item)| item.clone()).collect();
+        assert!(same(&taken.gone, &gone) && taken.left.is_empty(), "{silent}: {taken:?}");
+        let wanted: Vec<(Vec<&Ref>, &str, bool)> = stays.map(|at| (vec![&items[at]], "azworkspace-orders-no-answer", true)).into_iter().collect();
+        assert_eq!(stuck(&taken), wanted, "{silent}");
+    }
+    // a server that is off is asked for each of them, and nothing counts as gone
+    let taken = server.take(&items, vec![no_answer(), no_answer(), no_answer(), no_answer(), no_answer()]);
+    assert!(taken.gone.is_empty() && same(&taken.not_gone().cloned().collect::<Vec<Ref>>(), &items), "{taken:?}");
 }
 
 #[test]
 fn an_admin_takes_the_ssh_key_and_the_key_for_orders_waits_for_an_owner() {
     let server = Server::new(Role::Admin);
     let items = [server.item(1), ssh_key()];
-    let taken = server.take(&items, vec![server.list(&[]), accounts_with(true), took(), accounts_with(false)]).unwrap();
-    assert!(same(&taken.gone, &items[1..]) && same(&taken.left, &items[..1]), "{taken:?}");
-    assert_eq!(taken.stays.unwrap().key, "azworkspace-orders-only-owner");
-    // an SSH key that stays is said first
-    let taken = server.take(&items, vec![server.list(&[]), accounts_with(true), took(), accounts_with(true)]).unwrap();
-    assert!(same(&taken.left, &items) && taken.stays.is_none(), "{taken:?}");
-    // the owner did it in the meantime
-    let taken = server.take(&items, vec![server.list(&[1]), accounts_with(false), took(), accounts_with(false)]).unwrap();
-    assert!(same(&taken.gone, &items) && taken.stays.is_none(), "{taken:?}");
+    let taken = server.take(&items, vec![server.list(&[]), accounts_with(true), took(), accounts_with(false)]);
+    assert!(same(&taken.gone, &items[1..]) && taken.left.is_empty(), "{taken:?}");
+    // it is asked again: an owner may do it in the meantime
+    assert_eq!(stuck(&taken), [(vec![&items[0]], "azworkspace-orders-only-owner", true)]);
+    let taken = server.take(&items, vec![server.list(&[]), accounts_with(true), took(), accounts_with(true)]);
+    assert!(same(&taken.left, &items[1..]) && taken.stuck.len() == 1, "{taken:?}");
+    // the owner did it
+    let taken = server.take(&items, vec![server.list(&[1]), accounts_with(false), took(), accounts_with(false)]);
+    assert!(same(&taken.gone, &items) && taken.stuck.is_empty(), "{taken:?}");
 }
 
 #[test]
 fn the_key_of_this_computer_stays_in_the_list() {
     let server = Server::new(Role::Owner);
-    let off = server.take(&[server.item(1), server.item(0)], vec![server.list(&[])]).unwrap_err();
-    assert_eq!((off.why.key.as_str(), off.again), ("azworkspace-access-shell-own", false));
+    let taken = server.take(&[server.item(1), server.item(0)], vec![server.list(&[]), set(), server.list(&[1]), accounts_with(false)]);
+    assert!(same(&taken.gone, &[server.item(1)]), "{taken:?}");
+    assert_eq!(stuck(&taken), [(vec![&server.item(0)], "azworkspace-access-shell-own", false)]);
 }
 
 /// Somebody else changed the list between the look and the order. The next try begins with the new list.
 #[test]
 fn a_list_that_changed_in_between_is_tried_again() {
     let server = Server::new(Role::Owner);
-    let off = server.take(&[server.item(1)], vec![server.list(&[]), framed(Ended::No(No::ListChanged))]).unwrap_err();
-    assert_eq!((off.why.key.as_str(), off.again), ("azworkspace-orders-list-changed", true));
+    let taken = server.take(&[server.item(1)], vec![server.list(&[]), framed(Ended::No(No::ListChanged)), accounts_with(false)]);
+    assert_eq!(stuck(&taken), [(vec![&server.item(1)], "azworkspace-orders-list-changed", true)]);
 }
 
 #[test]
 fn an_ssh_key_alone_asks_nothing_about_the_list() {
     let server = Server::new(Role::Admin);
-    let taken = server.take(&[ssh_key()], vec![accounts_with(true), took(), accounts_with(false)]).unwrap();
+    let taken = server.take(&[ssh_key()], vec![accounts_with(true), took(), accounts_with(false)]);
     assert!(same(&taken.gone, &[ssh_key()]), "{taken:?}");
 }
 

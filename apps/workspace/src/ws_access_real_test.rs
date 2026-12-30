@@ -99,6 +99,8 @@ struct Tokens {
     /// Member and token.
     members: Mutex<Vec<(&'static str, &'static str)>>,
     on: Mutex<bool>,
+    /// The server does not take this one out.
+    stays: &'static str,
 }
 
 impl Transport for Tokens {
@@ -112,6 +114,9 @@ impl Transport for Tokens {
         let Some((you, _)) = members.iter().find(|(_, t)| *t == token).copied() else { return reply(401, json!({"error": "unknown_token"})) };
         if call.method == Method::Delete {
             let gone = call.url.rsplit('/').next().unwrap_or("").to_string();
+            if gone == self.stays {
+                return reply(500, json!({"error": "try_later"}));
+            }
             members.retain(|(m, _)| *m != gone);
             return reply(200, json!({}));
         }
@@ -136,7 +141,7 @@ fn with_drive(tokens: &Arc<Tokens>, token: &str) -> RealSystems {
 
 #[test]
 fn a_device_leaves_the_drive_and_its_token_is_refused_from_then_on() {
-    let tokens = Arc::new(Tokens { members: Mutex::new(vec![("m_admin", "admin-token"), ("m_ben", "ben-token"), ("m_clara", "clara-token")]), on: Mutex::new(true) });
+    let tokens = Arc::new(Tokens { members: Mutex::new(vec![("m_admin", "admin-token"), ("m_ben", "ben-token"), ("m_clara", "clara-token")]), on: Mutex::new(true), stays: "" });
     let place = Place::Drive { id: DRIVE.into() };
     let (admin, ben, clara) = (with_drive(&tokens, "admin-token"), with_drive(&tokens, "ben-token"), with_drive(&tokens, "clara-token"));
     let seen: Vec<String> = admin.look(&place).unwrap().entries.iter().map(|e| e.item.id.clone()).collect();
@@ -152,8 +157,20 @@ fn a_device_leaves_the_drive_and_its_token_is_refused_from_then_on() {
     assert!(ben.look(&place).is_err(), "Ben's own computer, with its old token");
     assert!(clara.look(&place).is_ok(), "Clara works on");
     assert_eq!(admin.take(&out).unwrap().gone.len(), 1, "twice is the same as once");
-    let own = Take { items: vec![Ref::new(RefKind::DriveMember, "m_admin", "")], ..out };
-    assert_eq!(admin.take(&own).unwrap_err().why.key, "azworkspace-access-drive-own");
+}
+
+/// This computer and a device that the server keeps for now stay with the reason, and the third one goes.
+#[test]
+fn a_device_that_stays_in_the_drive_does_not_keep_the_next_one() {
+    let members = vec![("m_admin", "admin-token"), ("m_ben", "ben-token"), ("m_clara", "clara-token")];
+    let tokens = Arc::new(Tokens { members: Mutex::new(members), on: Mutex::new(true), stays: "m_ben" });
+    let items: Vec<Ref> = ["m_admin", "m_ben", "m_clara"].iter().map(|id| Ref::new(RefKind::DriveMember, *id, "")).collect();
+    let out = Take { place: Place::Drive { id: DRIVE.into() }, person: who("ben@a.example"), items: items.clone(), whole: true };
+    let taken = with_drive(&tokens, "admin-token").take(&out).unwrap();
+    assert_eq!((&taken.gone[..], taken.left.len(), taken.stuck.len()), (&items[2..], 0, 2), "{taken:?}");
+    assert_eq!((&taken.stuck[0].items[..], taken.stuck[0].off.why.key.as_str()), (&items[..1], "azworkspace-access-drive-own"));
+    assert_eq!(taken.stuck[1].items[..], items[1..2]);
+    assert!(with_drive(&tokens, "clara-token").look(&out.place).is_err(), "Clara's token opens nothing");
 }
 
 fn site() -> Place {
@@ -251,55 +268,76 @@ fn a_machine_leaves_the_runners_and_a_silent_one_keeps_the_step_open() {
     assert_eq!((taken.gone, taken.missed), (vec![item], silent));
 }
 
-/// Runners whose list names some machines and says that others are missing.
-struct Partly(FakeMesh);
+/// Runners that do a part of what they are asked.
+struct Partly {
+    mesh: FakeMesh,
+    /// The list says that machines are missing.
+    missing: Option<Words>,
+    /// This one is not taken out.
+    stays: &'static str,
+}
 
 impl MeshBackend for Partly {
     fn is_sample(&self) -> bool {
         true
     }
     fn machines(&self) -> Result<Machines, MeshError> {
-        Ok(Machines { missing: Some(Words::new("azworkspace-mesh-unreachable")), ..self.0.machines()? })
+        Ok(Machines { missing: self.missing.clone(), ..self.mesh.machines()? })
     }
     fn requests(&self, now: u64) -> Result<Vec<JoinRequest>, MeshError> {
-        self.0.requests(now)
+        self.mesh.requests(now)
     }
     fn accept(&self, id: &str, code: &str) -> Result<(), MeshError> {
-        self.0.accept(id, code)
+        self.mesh.accept(id, code)
     }
     fn refuse(&self, id: &str, code: &str) -> Result<(), MeshError> {
-        self.0.refuse(id, code)
+        self.mesh.refuse(id, code)
     }
     fn ask(&self, id: &str, code: &str) -> Result<(), MeshError> {
-        self.0.ask(id, code)
+        self.mesh.ask(id, code)
     }
     fn discover(&self, wait_seconds: u32) -> Result<Vec<Found>, MeshError> {
-        self.0.discover(wait_seconds)
+        self.mesh.discover(wait_seconds)
     }
     fn update(&self, name: &str, host_key: Option<&str>) -> Result<(), MeshError> {
-        self.0.update(name, host_key)
+        self.mesh.update(name, host_key)
     }
     fn remove(&self, name: &str, kind: MachineKind) -> Result<Removed, MeshError> {
-        self.0.remove(name, kind)
+        if name == self.stays {
+            return Err(MeshError::Refused(Words::new("azworkspace-mesh-remove-founder").arg("name", name)));
+        }
+        self.mesh.remove(name, kind)
     }
     fn rules(&self) -> Result<Option<RunnerList>, MeshError> {
-        self.0.rules()
+        self.mesh.rules()
     }
     fn save_rules(&self, id: &str, was: &Rules, rules: &Rules) -> Result<RunnerList, MeshError> {
-        self.0.save_rules(id, was, rules)
+        self.mesh.save_rules(id, was, rules)
     }
     fn set_agent(&self, id: &str, on: bool) -> Result<RunnerList, MeshError> {
-        self.0.set_agent(id, on)
+        self.mesh.set_agent(id, on)
     }
 }
 
 #[test]
 fn a_list_with_machines_missing_proves_nothing_about_them() {
-    let real = RealSystems { mesh: Arc::new(Partly(FakeMesh::sample(0))), ..systems(Proxy::team(&[])) };
+    let runners = Partly { mesh: FakeMesh::sample(0), missing: Some(Words::new("azworkspace-mesh-unreachable")), stays: "" };
+    let real = RealSystems { mesh: Arc::new(runners), ..systems(Proxy::team(&[])) };
     assert!(real.look(&Place::Mesh).unwrap().cut);
     let item = Ref::new(RefKind::Machine, "in-the-other-list", "");
     let taken = real.take(&Take { place: Place::Mesh, person: who("x"), items: vec![item], whole: true }).unwrap();
     assert_eq!(taken.open.map(|w| w.key), Some("azworkspace-mesh-unreachable".to_string()), "the step stays open with the reason");
+}
+
+/// The machine that keeps the list is never taken out. The person's other machine goes all the same.
+#[test]
+fn a_machine_that_stays_does_not_keep_the_next_one() {
+    let runners = Partly { mesh: FakeMesh::sample(0), missing: None, stays: "studio-mac" };
+    let real = RealSystems { mesh: Arc::new(runners), ..systems(Proxy::team(&[])) };
+    let items: Vec<Ref> = ["studio-mac", "box1"].iter().map(|name| Ref::new(RefKind::Machine, *name, "")).collect();
+    let taken = real.take(&Take { place: Place::Mesh, person: who("x"), items: items.clone(), whole: true }).unwrap();
+    assert_eq!((&taken.gone[..], taken.left.len()), (&items[1..], 0), "{taken:?}");
+    assert_eq!((&taken.stuck[0].items[..], taken.stuck[0].off.why.key.as_str()), (&items[..1], "azworkspace-mesh-remove-founder"));
 }
 
 #[test]

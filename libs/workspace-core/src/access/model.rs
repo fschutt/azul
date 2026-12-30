@@ -498,6 +498,9 @@ pub enum StepState {
     /// further try can prove it, so a person may close it.
     Open {
         why: Words,
+        /// The other reasons, and what is still there by name.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<Words>,
         next_at: u64,
         #[serde(default)]
         hand: bool,

@@ -22,7 +22,7 @@ use azworkspace_core::{
         seam::{AccessSystems, Off, Take, Taken},
     },
     admin_model::Id,
-    mesh::{Machine, MachineKind, MachineState, MeshBackend, MeshError},
+    mesh::{Machine, MachineKind, MachineState, MeshBackend, MeshError, Removed},
     pages_backend::{PagesBackend, PagesError},
     pages_net::SitePlan,
     server_orders::{Known, OwnedServer},
@@ -212,9 +212,16 @@ impl RealSystems {
 
     fn take_mesh(&self, take: &Take) -> Result<Taken, Off> {
         let before = self.mesh.machines().map_err(|e| mesh_off(&e))?;
-        for machine in before.list.iter().filter(|m| take.items.iter().any(|i| m.whole_name().eq_ignore_ascii_case(&i.id))) {
-            // drop: the look below asks every machine again, and the ones that are silent then are the ones to name
-            let _ = self.mesh.remove(&machine.id, machine.kind).map_err(|e| mesh_off(&e))?;
+        let mut refused: Vec<(&Ref, Off)> = Vec::new();
+        for item in &take.items {
+            // one machine can be there both ways, under one name
+            for machine in before.list.iter().filter(|m| m.whole_name().eq_ignore_ascii_case(&item.id)) {
+                match self.mesh.remove(&machine.id, machine.kind) {
+                    // the look below asks every machine again, and the ones that are silent then are the ones to name
+                    Ok(Removed::Everywhere | Removed::NotYetAt(_)) => {}
+                    Err(error) => refused.push((item, mesh_off(&error))),
+                }
+            }
         }
         // the look hands the new list to every member that answers; one that is silent has the old list and still takes the
         // removed machine
@@ -223,8 +230,12 @@ impl RealSystems {
         // a list that names some machines and not others proves nothing about those
         let mut taken = Taken { missed: after.list.iter().filter(silent).map(|m| m.name.clone()).collect(), open: after.missing.clone(), ..Taken::default() };
         for item in &take.items {
-            let there = after.list.iter().any(|m| m.whole_name().eq_ignore_ascii_case(&item.id));
-            (if there { &mut taken.left } else { &mut taken.gone }).push(item.clone());
+            let is_there = after.list.iter().any(|m| m.whole_name().eq_ignore_ascii_case(&item.id));
+            match refused.iter().find(|(of, _)| *of == item) {
+                _ if !is_there => taken.gone.push(item.clone()),
+                Some((_, off)) => taken.stuck_with([item.clone()], off.clone()),
+                None => taken.left.push(item.clone()),
+            }
         }
         Ok(taken)
     }
@@ -253,18 +264,22 @@ impl RealSystems {
         let keyring = SharedKeyring::new(self.drives.keyring.clone(), KeyringNamespace::azlin_shared());
         let (before, you) = self.drive_members(id)?;
         let server = self.drive_server(id)?;
-        for item in &take.items {
+        let mut refused: Vec<(&Ref, Off)> = Vec::new();
+        for item in take.items.iter().filter(|item| before.contains(&item.id)) {
             if you.as_deref() == Some(item.id.as_str()) {
-                return Err(Off::refused(Words::new("azworkspace-access-drive-own")));
-            }
-            if before.contains(&item.id) {
-                keyring.remove_member(&server, id, &item.id).map_err(|e| drive_off(&e.to_string()))?;
+                refused.push((item, Off::refused(Words::new("azworkspace-access-drive-own"))));
+            } else if let Err(error) = keyring.remove_member(&server, id, &item.id) {
+                refused.push((item, drive_off(&error.to_string())));
             }
         }
         let (after, _) = self.drive_members(id)?;
         let mut taken = Taken::default();
         for item in &take.items {
-            (if after.contains(&item.id) { &mut taken.left } else { &mut taken.gone }).push(item.clone());
+            match refused.iter().find(|(of, _)| *of == item) {
+                _ if !after.contains(&item.id) => taken.gone.push(item.clone()),
+                Some((_, off)) => taken.stuck_with([item.clone()], off.clone()),
+                None => taken.left.push(item.clone()),
+            }
         }
         Ok(taken)
     }
@@ -335,17 +350,17 @@ impl AccessSystems for RealSystems {
     fn take(&self, take: &Take) -> Result<Taken, Off> {
         match &take.place {
             Place::Mail { server } => {
-                self.give(server, |server, known, _| server.take_from_mail(known, take.person.address.as_deref(), &take.items, take.whole, &mut OsRng))
+                self.give(server, |server, known, _| Ok(server.take_from_mail(known, take.person.address.as_deref(), &take.items, take.whole, &mut OsRng)))
             }
             Place::MailAdmin { server } => {
                 self.give(server, |server, known, _| server.new_administrator(known, &mut OsRng).map_err(Off::unreachable))?;
                 Ok(Taken { gone: vec![Ref::new(RefKind::AdminPassword, "", "")], ..Taken::default() })
             }
-            Place::Shell { server } => self.give(server, |server, known, keep| server.take_ways_in(known, keep, &take.items, &mut OsRng)),
+            Place::Shell { server } => self.give(server, |server, known, keep| Ok(server.take_ways_in(known, keep, &take.items, &mut OsRng))),
             Place::Site { host, network } => self.take_site(host, network, take),
             Place::Previews { host, network } => self.take_previews(host, network),
             Place::Mesh => self.take_mesh(take),
-            Place::Pages => ws_access_pages::take(&self.dir, &self.page_networks, self.pages.as_ref(), take, azul_appkit::update::unix_now()),
+            Place::Pages => Ok(ws_access_pages::take(&self.dir, &self.page_networks, self.pages.as_ref(), take, azul_appkit::update::unix_now())),
             Place::Drive { id } => self.take_drive(id, take),
             Place::DeployKeys { host, network } => crate::ws_access_keys::take(&self.keys, host, network, take),
         }

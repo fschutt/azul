@@ -10,7 +10,7 @@ use crate::{
             MAX_FINISHED, MAX_GONE, MAX_HOLDINGS, MAX_OPEN, MAX_STEPS, MAX_STOPPED,
         },
         plan::{self, Choice, Looks},
-        seam::{Off, Take, Taken},
+        seam::{Off, Stuck, Take, Taken},
     },
     admin_model::{Id, Mailbox, PersonMail, Role, Who, Workspace},
     groups::{GroupCtx, Membership},
@@ -25,6 +25,9 @@ const WAITS: [u64; 4] = [60, 300, 900, 3_600];
 const LONGEST_WAIT: u64 = 2 * 3_600;
 /// The most things that are remembered with a kept mailbox.
 const MAX_WITH: usize = 500;
+/// The most reasons, and the most names of things, that a step says when access is still open.
+const MAX_WHYS: usize = 3;
+const MAX_LEFT_NAMES: usize = 5;
 /// How many days may lie between two comparisons of the memberships. After more than that the clock may be wrong, and a
 /// person says whether it is right before access is taken away.
 pub const DAYS_UNASKED: u32 = 31;
@@ -271,25 +274,36 @@ impl Book {
             }
             _ => None,
         };
-        let open: Option<(Words, u64, bool)> = match came {
+        // the reason, what else is to be said, when it is tried again, and whether a person may say that it is done
+        let open: Option<(Words, Vec<Words>, u64, bool)> = match came {
             Came::Take(Ok(taken)) => {
+                let again = !taken.missed.is_empty() || !taken.left.is_empty() || taken.stuck.iter().any(|stuck| stuck.off.again);
+                let names: Vec<&str> = taken.not_gone().map(|r| if r.label.is_empty() { r.id.as_str() } else { r.label.as_str() }).collect();
+                // what a next try can change is said before what waits for a person
+                let (passes, waits): (Vec<&Stuck>, Vec<&Stuck>) = taken.stuck.iter().partition(|stuck| stuck.off.again);
+                let mut whys: Vec<Words> = (!taken.missed.is_empty()).then(|| missed_words(&taken.missed)).into_iter().collect();
+                whys.extend(passes.into_iter().chain(waits).map(|stuck| stuck.off.why.clone()).take(MAX_WHYS));
+                if !names.is_empty() {
+                    let some = names.iter().take(MAX_LEFT_NAMES).copied().collect::<Vec<&str>>().join(", ");
+                    whys.push(Words::new("azworkspace-access-open-left").arg("count", names.len()).arg("names", some));
+                }
                 gone = taken.gone;
                 marks = taken.marks;
-                if !taken.missed.is_empty() {
-                    Some((missed_words(&taken.missed), retry, false))
-                } else if !taken.left.is_empty() {
-                    let names: Vec<&str> = taken.left.iter().map(|r| if r.label.is_empty() { r.id.as_str() } else { r.label.as_str() }).take(5).collect();
-                    let left = || Words::new("azworkspace-access-open-left").arg("count", taken.left.len()).arg("names", names.join(", "));
-                    Some((taken.stays.unwrap_or_else(left), retry, false))
-                } else {
+                let mut whys = whys.into_iter();
+                match whys.next() {
                     // the things themselves are gone; what is left no try can tell apart
-                    taken.open.map(|why| (why, retry, true))
+                    None => taken.open.map(|why| (why, Vec::new(), retry, true)),
+                    // a refusal waits for a person, who may also say that it is done
+                    Some(why) => {
+                        let next_at = if again || taken.open.is_some() { retry } else { 0 };
+                        Some((why, whys.chain(taken.open).collect(), next_at, !again))
+                    }
                 }
             }
-            Came::Hours(Ok(missed)) => (!missed.is_empty()).then(|| (missed_words(&missed), retry, false)),
+            Came::Hours(Ok(missed)) => (!missed.is_empty()).then(|| (missed_words(&missed), Vec::new(), retry, false)),
             // planned by `Workspace::finish_access`: an answer without a plan is asked for again
-            Came::Look(Ok(_)) => Some((Words::new("azworkspace-access-state-waiting"), retry, false)),
-            Came::Take(Err(off)) | Came::Look(Err(off)) | Came::Hours(Err(off)) => Some((off.why, if off.again { retry } else { 0 }, !off.again)),
+            Came::Look(Ok(_)) => Some((Words::new("azworkspace-access-state-waiting"), Vec::new(), retry, false)),
+            Came::Take(Err(off)) | Came::Look(Err(off)) | Came::Hours(Err(off)) => Some((off.why, Vec::new(), if off.again { retry } else { 0 }, !off.again)),
         };
         let first_time = entry.tries == 1;
         // a program restores the key: the step becomes a question to a person, who can end all programs of the account
@@ -307,9 +321,9 @@ impl Book {
                 let stopped = self.stopped_words(place.as_ref(), &person.id);
                 self.note(now, &by, &person.id, Act::TakenAway, place.clone(), gone.clone(), stopped);
             }
-            Some((why, next_at, hand)) => {
+            Some((why, also, next_at, hand)) => {
                 let new = !matches!(&entry.state, StepState::Open { why: old, .. } if *old == why);
-                entry.state = StepState::Open { why: why.clone(), next_at, hand };
+                entry.state = StepState::Open { why: why.clone(), also, next_at, hand };
                 // a server that is off for a week is one entry, not two hundred
                 if first_time || (new && next_at == 0) || !gone.is_empty() {
                     self.note(now, &by, &person.id, Act::StillOpen, place.clone(), gone.clone(), Some(why));

@@ -380,7 +380,10 @@ fn step_row(ws: &Ws, app: &RefAny, job: &Job, step: &Step) -> Dom {
         StepState::Waiting if ends => (grey_dot(), tag(&t("azworkspace-access-state-ends"), GREY), vec![items]),
         StepState::Waiting => (grey_dot(), tag(&t(if by_hand { "azworkspace-access-state-hand" } else { "azworkspace-access-state-waiting" }), YELLOW), vec![items]),
         _ if gone => (dot(Level::Warn), tag(&t("azworkspace-access-state-open"), YELLOW), vec![items, t("azworkspace-access-server-gone")]),
-        StepState::Open { why, .. } => (dot(Level::Warn), tag(&t("azworkspace-access-state-open"), YELLOW), vec![items, ws_look::say(why)]),
+        StepState::Open { why, also, .. } => {
+            let below = std::iter::once(items).chain(std::iter::once(why).chain(also).map(ws_look::say)).collect();
+            (dot(Level::Warn), tag(&t("azworkspace-access-state-open"), YELLOW), below)
+        }
     };
     below.extend(ws.workspace.access.stopped_words(step.work.place(), &job.person).as_ref().map(ws_look::say));
     if let (Work::Hand(Hand::WroteBack { accounts, .. }), false) = (&step.work, step.is_done()) {

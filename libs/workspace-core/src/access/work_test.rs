@@ -196,10 +196,31 @@ fn a_step_says_why_something_stays_and_goes_on_trying() {
     assert!(matches!(&start.what, StartWhat::Take(take) if take.place == shell(1)), "{start:?}");
     let left = vec![Ref::new(RefKind::OrderKey, "0c1a", "Clara, laptop")];
     let owner = Words::new("azworkspace-orders-only-owner").arg("host", "x");
-    world.ws.finish_access(&start.job, start.step, Came::Take(Ok(Taken { left, stays: Some(owner.clone()), ..Taken::default() })), world.now);
+    let mut taken = Taken::default();
+    // what waits for a person, what a next try can change, and what the server simply still has
+    taken.stuck_with([], Off::refused(Words::new("azworkspace-access-shell-own")));
+    taken.stuck_with(left, Off::unreachable(owner.clone()));
+    taken.left.push(Ref::new(RefKind::SshKey, "SHA256:x", "root: Clara"));
+    world.ws.finish_access(&start.job, start.step, Came::Take(Ok(taken)), world.now);
     let step = world.ws.access.job(&start.job).unwrap().steps.iter().find(|step| step.id == start.step).unwrap();
-    assert!(matches!(&step.state, StepState::Open { why, next_at, hand: false } if *why == owner && *next_at > world.now), "{:?}", step.state);
+    let names = Words::new("azworkspace-access-open-left").arg("count", 2).arg("names", "root: Clara, Clara, laptop");
+    let others = [Words::new("azworkspace-access-shell-own"), names];
+    assert!(matches!(&step.state, StepState::Open { why, also, next_at, hand: false } if *why == owner && *also == others && *next_at > world.now), "{:?}", step.state);
     assert!(world.ws.access.confirm(&start.job, start.step, false, "person-1", world.now).is_err());
+}
+
+/// What no next try can change waits for a person, and only that.
+#[test]
+fn a_refusal_is_not_tried_again_and_a_person_may_close_it() {
+    let mut world = World::new();
+    world.remove("clara").unwrap();
+    let start = world.ws.next_access(TODAY, world.now).remove(0);
+    let mut taken = Taken::default();
+    taken.stuck_with([Ref::new(RefKind::SshKey, "SHA256:x", "root: Anna")], Off::refused(Words::new("azworkspace-access-shell-own")));
+    world.ws.finish_access(&start.job, start.step, Came::Take(Ok(taken)), world.now);
+    let step = world.ws.access.job(&start.job).unwrap().steps.iter().find(|step| step.id == start.step).unwrap();
+    assert!(matches!(&step.state, StepState::Open { next_at: 0, hand: true, .. }), "{:?}", step.state);
+    world.ws.access.confirm(&start.job, start.step, false, "person-1", world.now).unwrap();
 }
 
 #[test]
