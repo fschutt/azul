@@ -1,0 +1,15 @@
+# row: stops-apply
+# why: a new group cannot apply the entry that it begins with, and no write ever goes through
+# killers: azinit:s3d::raft::stops::tests::the_entry_that_a_group_begins_with_has_the_number_0, azinit:s3d::raft::stops_door::tests::an_order_that_does_not_count_says_why
+# replay: iso/scripts/mutants.sh --patch iso/mutants/ENTRY-ZERO-IS-WATCHED.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/stops.rs
++++ b/iso/crates/azinit/src/s3d/raft/stops.rs
+@@ -141,7 +141,7 @@
+     ) -> Result<RaftResponse, Halt> {
+         // openraft gives the number 0 to the entry that a group begins with, the list of its servers. The guard counts from 1 on,
+         // and 0 is its word for "no entry yet"
+-        if entry.log_id.index == 0 {
++        if entry.log_id.index == u64::MAX {
+             return Ok(apply(db, entry)?);
+         }
+         let index = LogIndex::new(entry.log_id.index);

@@ -18,6 +18,7 @@ use super::super::faulty_db_tests::{fail_from, fail_once, with_faulty_db_keys, F
 use super::super::keychain::tests::{Counting, LOCKED};
 use super::super::keychain::{KeyStore, Keyring};
 use super::super::operation::{OpKind, Operation};
+use super::super::words::tests::{pubkey_of, says};
 use super::*;
 
 fn master() -> MasterKey {
@@ -1440,17 +1441,11 @@ fn x_ar1_6_a_rollout_does_not_start_beside_a_rotation_and_signs_nothing() {
         // n1's heartbeat: ready, nothing to repair. The rollout's gate waits for it (two minutes,
         // then "stopping here" with nothing set), and a node nobody heard keeps it closed
         let n1 = ctl.node_by_name("n1").await.unwrap();
-        let now = azlin_proto::control::DB_NOW_SQL;
-        ctl.client
-                .execute(
-                    &format!(
-                        "insert into node_status (node_id, ready, missing_pieces, received_at, reported_at) values ({}, 1, 0, {now}, {now})",
-                        n1.id
-                    ),
-                    vec![],
-                )
-                .await
-                .unwrap();
+        let id = u64::try_from(n1.id).unwrap();
+        ctl.node_change(n1.id, |n| n.sign_pubkey = pubkey_of(id))
+            .await
+            .unwrap();
+        says(&ctl, id, |_| {}).await;
         ctl.node_config_set("a-row-of-ours", "x").await.unwrap();
         ctl.client
                 .execute(
