@@ -357,6 +357,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     local("map rule").on(MAP),
     local("map operator").on(MAP),
     local("map sign-up").on(MAP),
+    local("map pay-at").on(MAP),
     local("map time-servers").on(MAP),
     local("map group-key set").on(MAP),
     change("map group-key revoke").on(MAP).plan(),

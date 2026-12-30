@@ -4,7 +4,7 @@
 //! the registry looks whether the log has it. So a record that was written in one log, or before a copy of the storage was brought back, stands in
 //! no other.
 //!
-//! A log grows with every message, and all logs of an account together have room for [`LOG_CAP`]. A device makes room:
+//! A log grows with every message, and there is only so much room for the logs of an account ([`super::shares`]). A device makes room:
 //!
 //! ```text
 //!  records 1 to 5,000 are in the registry
@@ -16,10 +16,10 @@
 
 use azlin_content::PackName;
 use azlin_regbase::{AccountId, Again, Named, RecordNumber, RecordPlace, SpaceId};
-use azlin_seams::{ByteCount, Hash48, RestoreEpoch};
+use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_sync_node::{
     number_after, BeforeRecord, DeviceAuthor, LogId, RecordAuthor, SignedRecord, TidyUp, What,
-    WhichLog, LOG_CAP,
+    WhichLog,
 };
 use azlin_wire::head::Header;
 use azlin_wire::limits::LOG_ENDS_MOST;
@@ -31,14 +31,15 @@ use super::author::{Author, Writers};
 use super::heads::is_there;
 use super::objects::first_needed;
 use super::refused::{BadRecord, NoSync, NotHis};
+use super::shares::{author_of, logs_grow, logs_shrink, Freed};
 use super::step::{Step, Stop, OTHER_ROW};
 use super::{Appended, LogAppend};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::restore::newest_of_storage;
 use crate::store::{Change, PageLimit, RegistryRead};
 use crate::sync_rows::{
-    pack_object, AccountLogs, LogEndRow, PackedEnd, PackedRow, PackedRows, RecordRow, SameHash,
-    SameRow, SpaceSync, Sum, SyncFact, SyncPart, SyncRow, SyncRowKey,
+    pack_object, LogEndRow, PackedEnd, PackedRow, PackedRows, Person, RecordRow, SameHash, SameRow,
+    SpaceSync, Sum, SyncFact, SyncPart, SyncRow, SyncRowKey,
 };
 
 /// What the server found in a pack that is said to have the records of a log. The registry compares it with its own records.
@@ -165,7 +166,7 @@ pub(super) fn append<V: RegistryRead>(
 /// Whether there has to be room for a record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Room {
-    /// A message. All of them together have [`LOG_CAP`].
+    /// A message. Its author has a share of the room for all of them.
     OfTheAccount,
     /// An order, or the word that old records lie in a pack. Nobody may stop these by filling the logs with messages: an account that is full has to
     /// delete, and a manager has to stop what waits.
@@ -176,6 +177,7 @@ pub(super) enum Room {
 pub(super) struct Next {
     log: WhichLog,
     pub place: RecordPlace,
+    author: Person,
     text: SameHash,
     bytes: Vec<u8>,
 }
@@ -201,7 +203,7 @@ pub(super) fn same<V: RegistryRead>(
     }))
 }
 
-fn record_row<V: RegistryRead>(
+pub(super) fn record_row<V: RegistryRead>(
     step: &Step<'_, V>,
     log: WhichLog,
     number: RecordNumber,
@@ -242,6 +244,7 @@ pub(super) fn next<V: RegistryRead>(
             number: number_behind(end.as_ref(), newest_of_storage(&step.rows)?)?,
             running: record.running(&running),
         },
+        author: author_of(step.account.account, &record.text().author)?,
         text: SameHash::of(record.text_bytes()),
         bytes,
     })
@@ -308,6 +311,7 @@ pub(super) fn write<V: RegistryRead>(
     let Next {
         log,
         place,
+        author,
         text,
         bytes,
     } = next;
@@ -318,14 +322,9 @@ pub(super) fn write<V: RegistryRead>(
         time: step.now,
         record: bytes,
     };
-    let used = bytes_of_logs(&step.rows, &step.account.account)?;
-    let bytes = used.saturating_add(row.size());
-    match room {
-        Room::OfTheAccount if bytes > LOG_CAP => {
-            let most = LOG_CAP;
-            return Err(NoSync::LogsFull { used, most }.into());
-        }
-        Room::OfTheAccount | Room::Unbounded => {}
+    match log {
+        WhichLog::Named { .. } => logs_grow(step, author, row.size(), room)?,
+        WhichLog::Orders => {}
     }
     let end = end_of(step, log)?;
     if end.is_none() && log != WhichLog::Orders {
@@ -337,9 +336,6 @@ pub(super) fn write<V: RegistryRead>(
             logs: sync.logs.saturating_add(1),
             ..sync
         });
-    }
-    if log != WhichLog::Orders {
-        step.put(SyncFact::Account(AccountLogs { bytes }));
     }
     step.put(SyncFact::Record(space, row));
     step.put(SyncFact::Same(
@@ -365,21 +361,6 @@ pub(super) fn write<V: RegistryRead>(
         place,
         time: step.now,
     })
-}
-
-/// The bytes of all logs of an account.
-pub(super) fn bytes_of_logs(
-    rows: &(impl RegistryRead + ?Sized),
-    account: &AccountId,
-) -> Result<ByteCount, StoreError> {
-    match rows
-        .sync_row(account, &SyncRowKey::Account)?
-        .map(|row| row.fact)
-    {
-        None => Ok(ByteCount::ZERO),
-        Some(SyncFact::Account(logs)) => Ok(logs.bytes),
-        Some(_) => Err(OTHER_ROW),
-    }
 }
 
 // ---- records that lie in a pack ----
@@ -428,7 +409,7 @@ fn tidy_up<V: RegistryRead>(
         Some(last) => last.next().ok_or(BAD)?,
     };
     let summed = sum_of(step, log, first, tidy.through, begins)?;
-    let ours = summed.ok_or(BAD)?;
+    let (ours, freed) = summed.ok_or(BAD)?;
     if ours != read.sum || read.hash != tidy.pack {
         return Err(BAD.into());
     }
@@ -450,6 +431,8 @@ fn tidy_up<V: RegistryRead>(
             step.put_object(row);
         }
     }
+    // From here on they count as a part of the pack, so whoever wrote them has room again at once.
+    logs_shrink(step, freed)?;
     let space = step.space.space;
     step.put(SyncFact::Packed(
         space,
@@ -490,15 +473,16 @@ fn packed_row<V: RegistryRead>(
     }
 }
 
-/// Goes on with a sum over the registry's own records from `first` to `through`. `None`: the last one is not `through`.
+/// Goes on with a sum over the registry's own records from `first` to `through`, and says whose they are. `None`: the last one is not `through`.
 fn sum_of<V: RegistryRead>(
     step: &Step<'_, V>,
     log: WhichLog,
     first: RecordNumber,
     through: RecordPlace,
     before: Sum,
-) -> Result<Option<Sum>, StoreError> {
+) -> Result<Option<(Sum, Freed)>, StoreError> {
     let mut sum = before;
+    let mut freed = Freed::default();
     let mut from = first;
     let (account, space) = (step.account.account, step.space.space);
     loop {
@@ -508,8 +492,9 @@ fn sum_of<V: RegistryRead>(
         };
         for row in rows {
             sum = sum.and(row.place.number, row.time, &row.record);
+            freed.add(account, &row)?;
             if row.place.number >= through.number {
-                return Ok((row.place == through).then_some(sum));
+                return Ok((row.place == through).then_some((sum, freed)));
             }
         }
         match last.next() {

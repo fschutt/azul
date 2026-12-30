@@ -1232,7 +1232,7 @@ azdrive cloud way-back --recovery-out ./paper.txt --cards-out ./card.txt
 Sign out on this computer and delete its keys.
 
 ```text
-azdrive cloud sign-out --yes [--leave-uploads]
+azdrive cloud sign-out --yes [--leave-uploads] [--closed]
 ```
 
 For a computer that you sell or give away, in an account on storage servers. It takes itself out of the account and deletes its keys and what it has seen of the storage. The files in your folders stay. When some files have not reached the storage yet, nothing is done and it says how many. Another device of yours, your paper or your cards let you in again. For a computer that is gone, use azdrive cloud lockdown on another one.
@@ -1241,6 +1241,7 @@ Flags:
 
 - `--yes`: do it
 - `--leave-uploads`: also when some files have not reached the storage; your other devices never get them
+- `--closed`: also when the storage says that the account is closed, and shows no proof
 
 Examples:
 
@@ -1513,14 +1514,15 @@ Refused, and it exits 1. An Azlin drive is always encrypted, and Share in AzDriv
 Revoke every other device, key and link of the drive.
 
 ```text
-azdrive cloud lockdown --yes
+azdrive cloud lockdown --yes [--erase]
 ```
 
-Revokes every other device, key and public link of the drive at once. This device goes on with new credentials; every other one must join again. Only --yes revokes.
+Revokes every other device, key and public link of the drive at once. This device goes on with new credentials; every other one must join again. Only --yes revokes. In an account on storage servers --erase also tells the others to delete the files of the account that lie on them. That counts a day later, and until then a device of yours that is in the account can stop it.
 
 Flags:
 
 - `--yes`: do it
+- `--erase`: the other devices also delete the files of the account, a day later
 
 Examples:
 

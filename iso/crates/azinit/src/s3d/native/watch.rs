@@ -358,9 +358,7 @@ impl<S: Store> Talk<S> {
                 Ended::Device { device }
             }
             // it renews its credential and comes again
-            (Refused::Expired | Refused::Revoked(WhatRevoked::Credential, _), _) => {
-                return Ends::Whole;
-            }
+            (Refused::Expired, _) => return Ends::Whole,
             (why, _) => {
                 log::info!(target: "azlin::native", "azlin/1: a watch ends here, and the device goes to another server: {why:?}");
                 return Ends::Cut;

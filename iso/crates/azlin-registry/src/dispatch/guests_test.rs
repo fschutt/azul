@@ -208,6 +208,7 @@ impl Bed {
             reach: Reach::AllOfThePerson,
             since: self.now,
             until: Stamp::from_secs(self.now.as_secs() + 3_600),
+            signed_in: None,
         }
     }
 

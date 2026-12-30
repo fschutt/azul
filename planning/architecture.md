@@ -911,6 +911,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     the log of this space. The list of the members has no row, so nobody who was removed is a member again. The node
     checks the record against the former head that the question names, before it changes anything. The same record a second
     time moves nothing and gets the first answer; this is also how a new map key signs an old restore again.
+  - A large space is set back in steps of 500 objects. Everybody sees the old state until the last step, which writes the
+    new head. While the steps go on, a new head gets `retry_after`. A restore that stops in the middle changes no file: a
+    minute later there are new heads again, and what was prepared is taken back.
   - `space_chain_get` returns the entries of the space's own chain and its signed head (5.9). It is a verb apart from
     `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
   - `space_history_set` says whether somebody who joins gets the older keys (5.4). It is no part of `space_key_rotate`:
@@ -926,7 +929,10 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     only laptop and comes back with the printed code. She has her account and her key again, and learns here which
     spaces are hers. It is the word of a server: the device reads the list of the members of each space and goes by that.
     A server that cannot read its rows says `retry_after` and never gives an empty list, because a program would take
-    that for "she has no files".
+    that for "she has no files". For owners and admins of an account it also lists the account's spaces that have no
+    manager, and those that would have none without one person. Example: Bob leaves the company. Before the admin takes
+    him out, she sees that only he manages the space with the contracts, and makes Carla its manager. Each space says
+    whether anybody else is in it: one that only Bob could open stays closed after he has gone, so he shares it first.
 - **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`,
   `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
 - **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `member_get`.
@@ -1052,8 +1058,9 @@ Every default is an estimate (est.). There are eleven limits, each with its own 
 - **open upload sessions per device**: 64. At the limit, the answer is `retry_after`.
 - **request header**: 16 KiB. At the limit, the answer is `bad_request`.
 - **`log_append` record**: 64 KiB. At the limit, the answer is `bad_request`.
-- **uncompacted append-log bytes per account** (they count against its quota): 1 GiB. At the limit, the answer is
-  `quota_exceeded`; the account's devices get a notice to compact (5.13).
+- **uncompacted append-log bytes per account** (they count against its quota): 2 GiB for all its logs, and up to 1 GiB
+  for a person who is alone (below). At the limit, the answer is `quota_exceeded`; the account's devices get a notice to
+  compact (5.13).
 - **`watch` streams per node**: 50,000. At the limit, the answer is `overloaded`; the device goes to its backup home
   node (5.13).
 - **spaces in one `watch` subscription**: 20,000. At the limit, the answer is `bad_request`.
@@ -1061,6 +1068,20 @@ Every default is an estimate (est.). There are eleven limits, each with its own 
   dropped (5.13).
 
 (full table: tables.md, 2.5 limits)
+
+**What the people of one account share**: the metadata group counts two things for each person, over all servers and all
+spaces of the account. A second device brings no second share, and all visitors of one link count as one person. Both
+numbers are estimates (est.).
+- **The room in the logs**, 2 GiB. Somebody adds a message only while he holds no more than is free afterwards. So a
+  person who is alone gets up to 1 GiB, and whoever comes later still finds room.
+  - **The shares are equal only for people who write at the same time.** When they come one after the other, the first
+    gets up to 1 GiB, the second 512 MiB, the third 256 MiB. Nobody loses what he holds already. The others get more
+    room when he tidies up.
+  - Whoever is above his share gets `quota_exceeded`, and the answer says that it is his share and not the room of all.
+    Tidying up always goes through, also for him: a pack takes the place of the old records and makes the room (5.13).
+- **New heads**: 10,000 at once, and after that one every 30 seconds. Whoever is faster gets `retry_after` with the time
+  to wait. No head is left out of the history to save room. Otherwise somebody who has overwritten every file could
+  write heads until the good state is gone.
 
 **What limits the number of connections** is noq's[^noq] memory, not the kernel's:
 - A node has one UDP socket per core (2.8) and no conntrack[^conntrack] on the QUIC port (3.4). A connection
@@ -3791,6 +3812,12 @@ sequenceDiagram
   - What protects longer counts at once. What cannot be taken back needs a person (5.9), waits 48 hours, and any other
     manager can stop it: a shorter time, a lower lock, the end of a hold, every compliance lock, and erasing. No app
     signs any of these.
+  - **An order to erase needs its author until the end.** It counts after the 48 hours only when whoever gave it could
+    still give it at that moment. Example: a manager orders that every file goes, and the next day an owner takes him out
+    or makes him a reader. Then the order ends without effect, the files are back where they were, and the log of orders
+    says so. Nobody has to find the order in time. The other orders in this list count as they were given.
+  - When the storage comes back from a copy, the 48 hours of every order that waits begin again. The word that stopped
+    it can be younger than the copy.
   - A compliance lock lasts at most 3,650 days.
 - **Erase** takes named objects out at once, also from the history, and after the 48 hours they are gone. It is the one
   exception to "only what is free may go" (5.7). Other files of the same pack are packed anew before the order is

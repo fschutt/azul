@@ -170,7 +170,7 @@ it is there already, with the same values.
 | open upload sessions per device | `open_upload_sessions_per_device` | 64 | `retry_after` |
 | request header | `request_header` | 16.0 KiB | `bad_request` |
 | log_append record | `log_append_record` | 64.0 KiB | `bad_request` |
-| uncompacted append-log bytes per account (they count against its quota) | `uncompacted_log_bytes_per_account` | 1.0 GiB | `quota_exceeded` |
+| uncompacted append-log bytes per account (they count against its quota) | `uncompacted_log_bytes_per_account` | 2.0 GiB | `quota_exceeded` |
 | watch streams per node | `watch_streams_per_node` | 50000 | `overloaded` |
 | spaces in one watch subscription | `spaces_per_watch` | 20000 | `bad_request` |
 | queued events per watcher | `queued_events_per_space_kind` | one per (space, kind) | - |

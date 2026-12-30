@@ -926,6 +926,7 @@ pub fn heads(
             Some(SyncFact::Now(_, now)) => now.heads.map(|heads| heads.newest.number),
             Some(
                 SyncFact::Account(_)
+                | SyncFact::Person(_)
                 | SyncFact::Head(_, _)
                 | SyncFact::Object(_, _)
                 | SyncFact::LogEnd(_, _)
@@ -936,6 +937,7 @@ pub fn heads(
                 | SyncFact::Waits(_, _)
                 | SyncFact::Restore(_, _)
                 | SyncFact::Ends(_, _)
+                | SyncFact::SetsBack(_, _)
                 | SyncFact::Restores(_)
                 | SyncFact::Signed(_)
                 | SyncFact::OfTeam(_),

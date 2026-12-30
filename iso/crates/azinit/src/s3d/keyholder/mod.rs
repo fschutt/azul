@@ -9,6 +9,7 @@
 //! - [`ask`]: how the leader gets them.
 //! - [`pins`]: the numbers of the keys in a file beside the database, so that a database of last week brings no old key back.
 //! - [`identity`]: a new identity key until the signed map names it.
+//! - [`standing`]: what a server asks when somebody shows it a credential.
 //!
 //! What the leader does with them, and when, stands in `meta::registry::upkeep`.
 //!
@@ -37,6 +38,7 @@ pub mod identity;
 pub mod others;
 pub mod papers;
 pub mod pins;
+pub mod standing;
 
 pub use here::{Keys, NoStep, Step};
 pub use pins::{Before, NotKept, Pins};

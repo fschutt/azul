@@ -212,6 +212,68 @@ impl From<ClusterName> for String {
     }
 }
 
+/// The most characters of the name of a host, and of one part of it (RFC 1035).
+const HOST_MAX: usize = 253;
+const LABEL_MAX: usize = 63;
+
+/// A text that is no name of a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the name of a host is like time.example.com, in small letters and without https://, port or path")]
+pub struct NotAHostName;
+
+/// The full name of a host, such as `time.example.com`: two parts or more of `a-z`, `0-9` and `-`. It is written in one way, so there are
+/// no capital letters and no dot at the end. A name with other letters stands there in its form for the DNS, `xn--…`, and two names that
+/// look alike are two texts.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct HostName(String);
+
+impl HostName {
+    /// # Errors
+    /// Any other text, an address like `192.0.2.7` as well.
+    pub fn parse(name: &str) -> Result<HostName, NotAHostName> {
+        let of_a_label = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        let label_ok = |label: &str| {
+            (1..=LABEL_MAX).contains(&label.len())
+                && label.bytes().all(of_a_label)
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        };
+        let (_, last) = name.rsplit_once('.').ok_or(NotAHostName)?;
+        // the last part has a letter, so `192.0.2` is a slip and no name
+        let named = last.bytes().any(|b| b.is_ascii_lowercase());
+        if name.len() > HOST_MAX || !named || !name.split('.').all(label_ok) {
+            return Err(NotAHostName);
+        }
+        Ok(HostName(name.to_string()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for HostName {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for HostName {
+    type Error = NotAHostName;
+
+    fn try_from(text: String) -> Result<HostName, NotAHostName> {
+        HostName::parse(&text)
+    }
+}
+
+impl From<HostName> for String {
+    fn from(name: HostName) -> String {
+        name.0
+    }
+}
+
 impl BoxId {
     /// The name of `key`: the hash of the number of its suite, two bytes with the high one first, and of the key's own bytes.
     #[must_use]

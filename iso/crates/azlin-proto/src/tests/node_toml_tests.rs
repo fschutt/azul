@@ -28,16 +28,16 @@ fn an_unknown_key_is_refused_by_its_name_in_every_section() {
         "[offsite]\n",
         "[memory]\n",
         "[native]\naddress = \"every\"\nport = 1\n",
-        "[native]\naddress = \"every\"\nport = 1\n[native.anchors]\n",
-        "[native]\naddress = \"every\"\nport = 1\n[[native.anchors.identity]]\ngroup = 0\nkey = \"AAAA\"\nfrom = 1\n",
-        "[native]\naddress = \"every\"\nport = 1\n[[native.anchors.operator]]\nkey = \"AAAA\"\nfrom = 1\n",
         "[logs]\naddress = \"libsql://a\"\ntoken = \"t\"\n",
     ] {
         with(section).unwrap_or_else(|e| panic!("{section}: {e}"));
         let why = with(&format!("{section}admin_form = 1\n"))
             .expect_err(section)
             .to_string();
-        assert!(why.contains("unknown field `admin_form`"), "{section}: {why}");
+        assert!(
+            why.contains("unknown field `admin_form`"),
+            "{section}: {why}"
+        );
         assert!(why.contains("line "), "{section}: {why}");
     }
 }
@@ -61,7 +61,7 @@ fn a_token_in_the_place_of_a_key_is_not_repeated() {
 }
 
 #[test]
-fn the_door_has_an_address_a_port_and_keys_and_nothing_by_itself() {
+fn the_door_has_an_address_and_a_port_and_nothing_by_itself() {
     assert_eq!(with("").unwrap().native, None, "no section, no door");
     let native = with("[native]\naddress = \"every\"\nport = 12611\n")
         .unwrap()
@@ -69,7 +69,6 @@ fn the_door_has_an_address_a_port_and_keys_and_nothing_by_itself() {
         .unwrap();
     assert_eq!(native.address, ListenAddress::Every);
     assert_eq!(native.port, NATIVE_PORT);
-    assert_eq!(native.anchors, AnchorsToml::default(), "it trusts nobody");
     assert!(with("[native]\naddress = \"every\"\n").is_err(), "no port");
     assert!(with("[native]\nport = 12611\n").is_err(), "no address");
 
@@ -89,41 +88,22 @@ fn the_door_has_an_address_a_port_and_keys_and_nothing_by_itself() {
     }
 }
 
+/// Which keys vouch for a credential stands in the signed map. RED when node.toml takes keys again: one that the operator has dropped
+/// from the map then opens the door of this server as long as its file names it.
 #[test]
-fn a_key_of_the_door_says_what_it_signs_and_when() {
-    let text = "[native]\naddress = \"every\"\nport = 1\n\
-        [[native.anchors.identity]]\ngroup = 2\nkey = \"AQID\"\nfrom = 1790000000\nuntil = 1800000000\n\
-        [[native.anchors.payments]]\nkey = \"BAUG\"\nfrom = 1790000000\n";
-    let node = with(text).unwrap();
-    let anchors = &node.native.as_ref().unwrap().anchors;
-    let [identity] = anchors.identity.as_slice() else {
-        panic!("{anchors:?}")
-    };
-    assert_eq!((identity.group, identity.key.raw()), (2, &[1, 2, 3][..]));
-    assert_eq!(identity.from.get(), 1_790_000_000);
-    assert_eq!(
-        identity.until.map(crate::units::UnixSecs::get),
-        Some(1_800_000_000)
-    );
-    assert_eq!(anchors.payments[0].until, None);
-    assert!(anchors.operator.is_empty());
-    assert_eq!(
-        NodeToml::parse(&node.to_toml()).unwrap().native,
-        node.native
-    );
-
-    let key = |key: &str| {
-        with(&format!(
-            "[native]\naddress = \"every\"\nport = 1\n[[native.anchors.operator]]\nkey = \"{key}\"\nfrom = 1\n"
-        ))
-    };
-    assert!(key("").is_err() && key("not base64!").is_err());
-    let largest = crate::b64(&[7; ANCHOR_KEY_MAX]);
-    assert!(key(&largest).is_ok());
-    let larger = crate::b64(&vec![7; ANCHOR_KEY_MAX + 1]);
-    assert!(key(&larger).is_err());
-    let why = key(&crate::b64(&vec![7; 1 << 20])).unwrap_err().to_string();
-    assert!(why.len() < 300, "{why}");
+fn the_door_takes_no_keys_from_this_file() {
+    let door = "[native]\naddress = \"every\"\nport = 1\n";
+    assert!(with(door).is_ok());
+    let key = "key = \"AQID\"\nfrom = 1790000000\n";
+    for keys in [
+        "[native.anchors]\n".to_string(),
+        format!("[[native.anchors.identity]]\ngroup = 0\n{key}"),
+        format!("[[native.anchors.payments]]\n{key}"),
+        format!("[[native.anchors.operator]]\n{key}"),
+    ] {
+        let why = with(&format!("{door}{keys}")).unwrap_err().to_string();
+        assert!(why.contains("unknown field `anchors`"), "{keys}: {why}");
+    }
 }
 
 #[test]
