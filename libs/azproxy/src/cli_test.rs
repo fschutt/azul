@@ -1706,7 +1706,7 @@ fn a_removal_that_the_others_do_not_hear_of_stops_before_the_server_and_can_be_s
     in_main(&home, &["eu", "web"]);
     // The servers go by this list, which names both. Another computer has the key that signed it.
     let member = |name: &str, id: &str| crate::serverlist::Member { name: name.to_string(), id: id.repeat(16), link: crate::fixtures::link_beside(&id.repeat(16)), addresses: vec!["192.0.2.1".parse().unwrap()], place: None, port: None };
-    let list = crate::serverlist::ServerList { network: "main".to_string(), serial: 1, issued: 1, members: vec![member("eu", "ab"), member("web", "cd")] };
+    let list = crate::serverlist::ServerList { network: "main".to_string(), origin: crate::fixtures::ORIGIN, serial: 1, issued: 1, members: vec![member("eu", "ab"), member("web", "cd")] };
     let owner = Home::new(dir.path().join("another")).control_keys(true).unwrap().keys;
     crate::fixtures::keep_list(&home, &list, &owner);
     assert_eq!(crate::serverlist::saved(&home, "main").unwrap(), crate::serverlist::Saved::List(list), "the file of the list is where this test puts it");

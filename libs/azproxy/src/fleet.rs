@@ -200,13 +200,20 @@ pub(crate) fn query_of(instance: &Instance) -> &'static str {
     }
 }
 
+/// The part of a script that sets `LISTS` to the names in the folder with the server lists of the proxy at `$ROOT`. Without the folder there are none yet. One that is
+/// there and cannot be read is an error, not a server without a network: `AZ-ERROR=lists-unread`.
+static LIST_NAMES: &str = r#"if LISTS=$($AS ls -1 "$ROOT/network" 2>/dev/null); then :
+elif $SUDO test -e "$ROOT/network"; then echo 'AZ-ERROR=lists-unread' >&2; exit 50
+else LISTS=; fi
+"#;
+
 /// The script that reads what the server runs. It only reads. Files in the folder of the proxy or of the runner are
 /// read with the rights of the user of that service.
 ///
 /// # Errors
 ///
 /// A usage failure (64) for an instance that has no runner names. The script itself ends with `AZ-ERROR=sites-unread` when the folder of the
-/// websites is there and cannot be read.
+/// websites is there and cannot be read, and with `AZ-ERROR=lists-unread` for the one of the server lists.
 pub fn look_script(instance: &Instance) -> Result<String, Failure> {
     let names = Names::new(instance.name()).map_err(Failure::usage)?;
     Ok(format!(
@@ -225,8 +232,9 @@ echo "SERIAL=$($SUDO cat {binary}.serial 2>/dev/null | head -n 1)"
 # without the folder there are no websites yet. A folder that is there and cannot be read is an error, not a server without websites
 if SITES=$($AS ls -1 "$ROOT/sites" 2>/dev/null); then printf '%s\n' "$SITES" | head -n {SITES_MOST} | sed -n 's/^./SITE=&/p'
 elif $SUDO test -e "$ROOT/sites"; then echo 'AZ-ERROR=sites-unread' >&2; exit 50; fi
-for F in $($AS ls -1 "$ROOT/network" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
-  echo "LIST=${{F%.txt}} $($AS sed -n 's/^issued //p' "$ROOT/network/$F" | head -n 1)"
+{LIST_NAMES}for F in $(printf '%s\n' "$LISTS" | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
+  if ! ISSUED="$($AS sed -n 's/^issued //p' "$ROOT/network/$F" 2>/dev/null)"; then echo 'AZ-ERROR=lists-unread' >&2; exit 50; fi
+  echo "LIST=${{F%.txt}} $(printf '%s\n' "$ISSUED" | head -n 1)"
 done
 "#,
         privilege = instance.privilege(),
@@ -387,12 +395,14 @@ pub struct Adopted {
 }
 
 /// The part of a script that prints the files with a server list of the proxy at `$ROOT`, each after a line with [`LIST_MARK`] and its name. The file may hold
-/// older lists behind the newest one.
+/// older lists behind the newest one. A folder or a file that is there and cannot be read ends the script with `AZ-ERROR=lists-unread`: it is no server without a
+/// network.
 fn read_lists() -> String {
     format!(
-        r#"for F in $($AS ls -1 "$ROOT/network" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
+        r#"{LIST_NAMES}for F in $(printf '%s\n' "$LISTS" | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
   printf '\nLISTED=%s\n' "{LIST_MARK}$F"
-  $AS head -c {MOST_KNOWN_BYTES} "$ROOT/network/$F" | sed 's/^/LISTED=/'
+  if ! TEXT="$($AS head -c {MOST_KNOWN_BYTES} "$ROOT/network/$F" 2>/dev/null)"; then echo 'AZ-ERROR=lists-unread' >&2; exit 50; fi
+  printf '%s\n' "$TEXT" | sed 's/^/LISTED=/'
 done
 "#
     )
@@ -456,8 +466,11 @@ if ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
 /// What a server says about the network that a command asks it for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Holding {
-    /// No list, or one that says nothing here: it is damaged, or another owner signed it. The server says so when it is given the next one.
     NoList,
+    /// A whole list that the control key of this computer did not sign. Example: the owner lost his key and gave the servers a new one.
+    OfAnotherKey,
+    /// A file that is no list. The server was in this network, and does not say who else is.
+    Damaged,
     List(Box<Known>),
     /// It is in this other network of the owner.
     Elsewhere(String),
@@ -470,14 +483,30 @@ pub enum Holding {
 /// A server that this computer does not know (2) or that does not answer, and one where no azproxy is.
 pub fn read_list(ssh: &dyn SshTransport, home: &Home, name: &str, network: &str, owner: &VerifyKeys) -> Result<Holding, Failure> {
     let record = home.record(name)?;
-    let known: Vec<Known> = known_in(&lists_of(ssh, home, &record)?, owner);
+    let texts = lists_of(ssh, home, &record)?;
+    let text = texts.iter().find(|(of, _)| of == network).map(|(_, text)| text.as_str());
+    let known: Vec<Known> = known_in(&texts, owner);
     let names_it = |known: &&Known| known.list().server(&record.link).is_some();
     let elsewhere = known.iter().find(|known| known.list().network != network && names_it(known)).map(|known| known.list().network.clone());
     Ok(match (known.into_iter().find(|known| known.list().network == network), elsewhere) {
         (Some(known), _) => Holding::List(Box::new(known)),
         (None, Some(other)) => Holding::Elsewhere(other),
-        (None, None) => Holding::NoList,
+        (None, None) => match text {
+            None => Holding::NoList,
+            Some(text) => match judge(None, text, NetworkKind::Proxy, network, owner) {
+                Err(Refused::NotSigned | Refused::OtherSuite) if is_whole(text) => Holding::OfAnotherKey,
+                Err(Refused::NotSigned | Refused::OtherSuite) => Holding::Damaged,
+                Ok(_) | Err(Refused::Malformed(_) | Refused::OtherOrigin | Refused::OtherKind(_) | Refused::OtherNetwork(_) | Refused::NoNetwork | Refused::Older { .. } | Refused::NotMade(_)) => Holding::Damaged,
+            },
+        },
     })
+}
+
+/// Whether the last line of `text` is a signature of the full length. One that was cut off in its signature, the longest line of a list, is damaged and not signed by
+/// another key.
+fn is_whole(text: &str) -> bool {
+    let length = azul_crypto::sig::sigset_len(azlin_mesh::SUITE).unwrap_or(0);
+    text.lines().last().and_then(|line| line.strip_prefix("sig ")).is_some_and(|digits| digits.len() == 2 * length && digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// The files with a server list on the server of `record`, each with the name of its network.
@@ -635,7 +664,8 @@ pub fn adopt(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &
 pub fn join(home: &Home, list: &ServerList) -> Result<Network, Failure> {
     let _turn = home.turn(&list.network)?;
     let _is_new = home.make_network(&Network::new(&list.network).map_err(|error| proxy_failure(&error))?)?;
-    let mine = serverlist::saved(home, &list.network)?.list().filter(|mine| mine.serial >= list.serial);
+    // One that was founded again elsewhere has a list of its own, and the next command that changes it says so ([`serverlist::catch_up`]).
+    let mine = serverlist::saved(home, &list.network)?.list().filter(|mine| mine.origin != list.origin || mine.serial >= list.serial);
     let (network, ()) = home.change_network(&list.network, |network| {
         for member in &mine.as_ref().unwrap_or(list).members {
             if home.record(&member.name).is_ok_and(|record| crate::records::fingerprint(&record.bridge_public) == member.id) {

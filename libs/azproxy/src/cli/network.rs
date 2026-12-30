@@ -34,6 +34,9 @@ pub(super) fn with(ssh: &dyn SshTransport, bring: &Bring<'_>, parsed: &Parsed, e
     if parsed.has("json") {
         return Err(Failure::usage("network: --json goes with azproxy network alone, which shows every network with its servers"));
     }
+    if parsed.has("forget") && parsed.positionals.first().is_none_or(|word| word != "delete") {
+        return Err(Failure::usage("network: --forget goes with delete alone: azproxy network delete NAME --forget"));
+    }
     let to = Servers { ssh, bring, home: &home, env };
     let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
     match words.as_slice() {
@@ -43,7 +46,7 @@ pub(super) fn with(ssh: &dyn SshTransport, bring: &Bring<'_>, parsed: &Parsed, e
         ["remove", ..] => Err(Failure::usage("network remove: say which server: azproxy network remove SERVER")),
         ["create", network] => create(&home, network, out),
         ["create", ..] => Err(Failure::usage("network create: say one name: azproxy network create NAME. Servers come in with azproxy network move SERVER NAME")),
-        ["delete", network] => delete(&home, network, out),
+        ["delete", network] => delete(&home, network, if parsed.has("forget") { Delete::AlsoWithServers } else { Delete::WhenEmpty }, out),
         ["delete", ..] => Err(Failure::usage("network delete: say which network: azproxy network delete NAME")),
         [other, ..] => Err(Failure::usage(format!("network: {other:?} is not something it does: create, move, remove or delete. Try: azproxy help network"))),
         [] => Err(Failure::usage("network: say what to do: create, move, remove or delete. Try: azproxy help network")),
@@ -60,20 +63,48 @@ fn create(home: &Home, name: &str, out: &mut dyn Write) -> Result<i32, Failure> 
     Ok(exit::OK)
 }
 
-/// Takes away a network that has no server, and what this computer keeps of its list.
-fn delete(home: &Home, name: &str, out: &mut dyn Write) -> Result<i32, Failure> {
+/// Which networks `network delete` takes away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Delete {
+    WhenEmpty,
+    /// Only this computer forgets the network, and its servers go on. Example: a second computer deleted `main` and founded it again. The first one still has the old
+    /// `main`, cannot take a server out of it any more, and has to let go of it before it can have the new one.
+    AlsoWithServers,
+}
+
+/// Takes away a network, and what this computer keeps of its list.
+fn delete(home: &Home, name: &str, which: Delete, out: &mut dyn Write) -> Result<i32, Failure> {
     let _turn = home.turn(name)?;
     let mut servers = networks::all_servers(home, name)?;
-    servers.extend(serverlist::who_waits(home, name)?);
+    match (which, serverlist::who_waits(home, name)) {
+        (_, Ok(waits)) => servers.extend(waits),
+        // drop: a damaged list may name a server that nobody can say here, and the network is let go of whoever is in it
+        (Delete::AlsoWithServers, Err(_)) => {}
+        (Delete::WhenEmpty, Err(failure)) => return Err(failure),
+    }
     servers.sort();
     servers.dedup();
-    if let Some(first) = servers.first() {
+    if let (Delete::WhenEmpty, Some(first)) = (which, servers.first()) {
         return Err(Failure::new(exit::REFUSED, "network-not-empty", format!("the network {name} is not empty: {}. Take them out first, or move them: azproxy network remove {first}", servers.join(", "))));
+    }
+    // A note that a server is on its way out means the network that goes now, and never the next one of this name.
+    for server in home.names() {
+        let noted = noted_leaving(home, &server);
+        if noted.iter().any(|network| network == name) {
+            note_leaving(home, &server, &noted.into_iter().filter(|network| network != name).collect::<Vec<_>>())?;
+        }
     }
     // The list first: when the file of the network could not be taken away after it, the same command does the rest.
     serverlist::forget(home, name)?;
+    if !servers.is_empty() {
+        home.save_network(&Network::new(name).map_err(|error| proxy_failure(&error))?)?;
+    }
     home.delete_network(name)?;
-    say(out, &format!("network {name}: deleted\n"))?;
+    say(out, &if servers.is_empty() {
+        format!("network {name}: deleted\n")
+    } else {
+        format!("network {name}: this computer does not know it any more. Its servers were not asked and go on as before: {}\nTo have it here again: azproxy network create {name}, then azproxy network move SERVER {name}\n", servers.join(", "))
+    })?;
     let sites: Vec<String> = folders::of_network(home, name)?.into_iter().map(|binding| binding.host).collect();
     if !sites.is_empty() {
         say(out, &format!("These sites were deployed to it, and the next deploy of each one has to name another network with --network NAME: {}\n", sites.join(", ")))?;
@@ -135,6 +166,14 @@ enum Meant {
     Networks(Vec<String>),
     /// By its own word the server is in another one: another computer of the owner has moved it there.
     MovedTo(String),
+}
+
+/// What the servers of the network that this computer knew a server in say about it, when the server itself says that it was moved.
+enum Moved {
+    /// None of them has it any more, or it was not known to be in one.
+    Yes(Failure),
+    /// The newest lists of these networks still name it. So nobody has taken it out, whatever it says itself.
+    StillNamedIn(Vec<String>),
 }
 
 /// What a command does with one server in one network.
@@ -202,12 +241,22 @@ impl Servers<'_> {
 
     /// The refusal to take out a server that another computer has moved into the network `now`. What this computer knows of both networks is read from their servers
     /// first, so that the same command, typed again, means the new one.
-    fn moved_meanwhile(&self, server: &str, now: &str, here: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<Failure, Failure> {
+    ///
+    /// The word of the server is not enough: one that a stranger took over can show an old list of a network where it was before, and would never be taken out of
+    /// the one where it is. A move takes a server out of its old network first, so a network that still names it was not left.
+    fn moved_meanwhile(&self, server: &str, now: &str, here: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<Moved, Failure> {
+        let mut still = Vec::new();
         for network in here {
             let _turn = serverlist::catch_up(self.ssh, self.home, network, About::Network, out, err)?.turn;
+            if serverlist::members(self.home, network).iter().any(|member| member == server) {
+                still.push(network.clone());
+            }
+        }
+        if !still.is_empty() {
+            return Ok(Moved::StillNamedIn(still));
         }
         let _turn = serverlist::catch_up(self.ssh, self.home, now, About::Servers(&[server]), out, err)?.turn;
-        Ok(Failure::new(exit::REFUSED, "other-network", format!("{server} is in the network {now} now: another computer put it there. It stays there, and this computer has read the lists again. To take it out of {now}: azproxy network remove {server}")))
+        Ok(Moved::Yes(Failure::new(exit::REFUSED, "other-network", format!("{server} is in the network {now} now: another computer put it there. It stays there, and this computer has read the lists again. To take it out of {now}: azproxy network remove {server}"))))
     }
 
     fn move_to(&self, server: &str, network: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -254,7 +303,14 @@ impl Servers<'_> {
         let place = self.place_of(server)?;
         let networks = match self.meant(server, &place)? {
             Meant::Networks(networks) => networks,
-            Meant::MovedTo(now) => return Err(self.moved_meanwhile(server, &now, &place.here, out, err)?),
+            Meant::MovedTo(now) => match self.moved_meanwhile(server, &now, &place.here, out, err)? {
+                Moved::Yes(refusal) => return Err(refusal),
+                Moved::StillNamedIn(networks) => {
+                    // drop: a reader that went away ends no command that is under way
+                    let _ = writeln!(err, "azproxy: {server} says that it is in the network {now}, and the newest list of {} still names it. It is taken out of {}. To take it out of {now} as well: the same command again", networks.join(", "), networks.join(", "));
+                    networks
+                }
+            },
         };
         let Some(first) = networks.first() else {
             // One that does not answer may be in a network that another computer put it in.

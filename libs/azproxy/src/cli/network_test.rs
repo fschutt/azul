@@ -96,6 +96,11 @@ fn with_port(home: &Home, servers: &Servers, name: &str, port: u16) {
     home.save_record(&ProxyRecord { peer_port: Some(port), ..servers.record(name) }).unwrap();
 }
 
+/// This computer has no login for `name` any more.
+fn forgets(home: &Home, name: &str) {
+    std::fs::rename(home.dir().join("proxies").join(name), home.dir().join(name)).unwrap();
+}
+
 /// A second computer of the owner that knows the servers `known` and has taken over the list of `main` by a command about `asked`.
 fn second(servers: &Servers, first: &Home, known: &[&str], asked: &str) -> Home {
     let second = servers.computer("second", first, known);
@@ -124,7 +129,7 @@ fn a_network_is_made_once_and_says_what_comes_next() {
 fn a_word_too_many_or_too_few_changes_nothing() {
     let (servers, home) = Servers::new(&["one", "two"]);
     servers.found(&home, "main", &["one", "two"]);
-    for line in ["create", "create a b", "move", "move one", "move one main x", "remove", "remove one two", "delete", "delete main x", "add main one", "list", "show main", "create other --json", "remove one --json"] {
+    for line in ["create x --forget", "remove one --forget", "create", "create a b", "move", "move one", "move one main x", "remove", "remove one two", "delete", "delete main x", "add main one", "list", "show main", "create other --json", "remove one --json"] {
         assert_eq!(fails(&servers, &home, line).exit, 64, "{line}");
     }
     assert_eq!((home.network_names(), kept(&home), servers.given()), (names(&["main"]), listed(1, &["one", "two"]), Vec::new()));
@@ -728,6 +733,24 @@ fn a_server_that_another_computer_has_moved_stays_where_it_is() {
     assert_eq!(held_of(&servers, "shop1", "shop"), listed(2, &["shop1"]));
 }
 
+/// A stranger took over `fra1`, which was in `blog` before it came into `shop`, and it shows its old list of `blog`. RED when its own word keeps it in `shop`.
+#[test]
+fn a_server_that_only_says_that_it_was_moved_is_taken_out_of_the_network_that_still_names_it() {
+    let (servers, home) = Servers::new(&["blog1", "fra1", "shop1"]);
+    servers.found(&home, "blog", &["blog1", "fra1"]);
+    let [old, list] = ["blog", "shop"].map(|network| serverlist::file(servers.store("fra1").root(), network));
+    let signed = std::fs::read(&old).unwrap();
+    // The computer that types the command knows `shop` alone.
+    done(&servers, &home, "remove fra1");
+    let second = servers.computer("second", &home, &["fra1", "shop1"]);
+    servers.found(&second, "shop", &["fra1", "shop1"]);
+    std::fs::rename(&list, list.with_extension("away")).unwrap();
+    std::fs::write(&old, signed).unwrap();
+    let (out, err) = done(&servers, &second, "remove fra1");
+    assert!(err.contains("fra1 says that it is in the network blog") && out.contains("network shop: fra1 is out of it"), "{out}{err}");
+    assert_eq!((held_of(&servers, "shop1", "shop"), kept_of(&second, "shop")), (listed(2, &["shop1"]), listed(2, &["shop1"])));
+}
+
 /// The same while `fra1` is off, so that nobody can tell the first computer where it is.
 #[test]
 fn a_server_that_another_computer_has_moved_and_that_is_off_loses_only_the_network_that_is_known_here() {
@@ -830,6 +853,69 @@ fn a_network_is_deleted_only_when_nobody_goes_by_its_list_any_more() {
     done(&servers, &home, "create main");
     done(&servers, &home, "move one main");
     assert_eq!((kept(&home), servers.joined("one")), (listed(1, &["one"]), is_in("main")));
+}
+
+/// The first computer founded `main` with `one` and `thief`. The person hears that somebody took over `thief`, sits at the second computer, takes both out, deletes
+/// `main` and founds it again with `one`. RED when a command on the first computer signs its old list on, which names `thief`, or gives anybody a list.
+#[test]
+fn a_computer_that_has_the_network_from_before_signs_nothing_and_the_servers_that_were_thrown_out_stay_out() {
+    let (servers, first) = Servers::new(&["one", "thief", "two"]);
+    servers.found(&first, "main", &["one", "thief"]);
+    let text = |home: &Home| std::fs::read_to_string(home.dir().join("lists/main.txt")).unwrap();
+    let old = text(&first);
+    let second = second(&servers, &first, &["one", "thief"], "one");
+    // The thief shows the old list again, whatever it is told.
+    let theirs = serverlist::file(servers.store("thief").root(), "main");
+    let shown = std::fs::read(&theirs).unwrap();
+    for line in ["remove thief", "remove one", "delete main", "create main", "move one main"] {
+        std::fs::write(&theirs, &shown).unwrap();
+        // It stands among the logins of the second computer until the network is empty, and says that there is another `main`.
+        if line == "create main" {
+            forgets(&second, "thief");
+        }
+        done(&servers, &second, line);
+    }
+    std::fs::write(&theirs, &shown).unwrap();
+    let new = text(&second);
+    assert_eq!((servers.held("one"), servers.held("thief")), (listed(1, &["one"]), listed(1, &["one", "thief"])));
+    servers.given();
+    for line in ["move two main", "move one main"] {
+        let failure = fails(&servers, &first, line);
+        assert_eq!((failure.code.as_str(), failure.exit), ("list-founded-again", exit::REFUSED), "{line}: {}", failure.message);
+        assert!(failure.message.contains("main was founded again on another computer, and one is in the new one") && failure.message.contains("azproxy network delete main --forget"), "{line}: {}", failure.message);
+        assert_eq!((text(&first), first.network("main").unwrap().members, servers.given()), (old.clone(), names(&["one", "thief"]), Vec::new()), "{line}");
+    }
+    assert_eq!(std::fs::read_to_string(serverlist::file(servers.store("one").root(), "main")).unwrap(), new);
+    // The way out that the refusal names. The thief shows the other network, and nobody guesses which one is meant.
+    let (out, _) = done(&servers, &first, "delete main --forget");
+    assert!(out.contains("this computer does not know it any more") && out.contains("one, thief"), "{out}");
+    assert!(first.network_names().is_empty() && kept(&first).is_none() && servers.given().is_empty());
+    done(&servers, &first, "create main");
+    let failure = fails(&servers, &first, "move one main");
+    assert_eq!(failure.code, "list-founded-again");
+    assert!(failure.message.contains("one / thief") && failure.message.contains("azproxy remove NAME --forget"), "{}", failure.message);
+    forgets(&first, "thief");
+    done(&servers, &first, "move one main");
+    done(&servers, &first, "move two main");
+    assert_eq!((servers.held("one"), servers.held("two"), servers.held("thief")), (listed(2, &["one", "two"]), listed(2, &["one", "two"]), listed(1, &["one", "thief"])));
+}
+
+/// A stranger took over `two`, which still has the list of a `main` from before. RED when that list keeps it in the network of today.
+#[test]
+fn a_server_that_shows_the_network_from_before_does_not_hold_up_its_own_removal() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    let theirs = serverlist::file(servers.store("two").root(), "main");
+    let shown = std::fs::read(&theirs).unwrap();
+    for line in ["remove two", "remove one", "delete main", "create main", "move one main", "move two main"] {
+        done(&servers, &home, line);
+    }
+    std::fs::write(&theirs, &shown).unwrap();
+    assert_eq!(fails(&servers, &home, "move one main").code, "list-founded-again");
+    let (_, err) = done(&servers, &home, "remove two");
+    assert!(err.contains("two is in another network with the name main"), "{err}");
+    assert_eq!((servers.held("one"), kept(&home)), (listed(3, &["one"]), listed(3, &["one"])));
+    done(&servers, &home, "move one main");
 }
 
 /// `azproxy install` without `--network`. RED when a server that another computer put into `main` is taken for one in no network and goes into `default`.

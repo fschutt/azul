@@ -22,7 +22,7 @@ use azlin_sdt::network::Network;
 use azul_crypto::{sig::VerifyKeys, Rng};
 use azworkspace_core::ssh::SshTransport;
 
-use super::{refusal, unread, Member, ServerList, MOST_ADDRESSES};
+use super::{refusal, unread, Member, Origin, ServerList, MOST_ADDRESSES};
 use crate::{
     fleet::Holding,
     home::{proxy_failure, Home},
@@ -385,6 +385,21 @@ fn founded_apart(server: &str, network: &str) -> String {
     format!("{server} is in another network with the name {network}, one from before or one that was founded on another computer. Take the file network/{network}.txt out of its folder, then the same command again")
 }
 
+/// The refusal to go on with the network `network` of this computer while the servers `servers` of it are in one that was founded again. Example: the owner took a
+/// server out on a second computer, deleted `main` there and founded it again without that server. The first computer still has the old list. The next one that it
+/// signs would name that server.
+fn founded_elsewhere(servers: &[&str], network: &str) -> Failure {
+    let (which, first) = (servers.join(", "), servers.first().copied().unwrap_or("SERVER"));
+    let which = if servers.len() == 1 { format!("{which} is in the new one") } else { format!("{which} are in the new one") };
+    Failure::new(exit::REFUSED, "list-founded-again", format!("the network {network} was founded again on another computer, and {which}. This computer has the network from before: it signed no list and changed nothing. Next: azproxy network delete {network} --forget, then azproxy network create {network} and azproxy network move {first} {network}   (when it is {first} that has a wrong list: azproxy network remove {first})"))
+}
+
+/// The refusal to choose between two networks of one name for a computer that has no list of its own. `foundings`: the servers that hold a list of each.
+fn founded_twice(foundings: &[(Origin, Vec<&str>)], network: &str) -> Failure {
+    let groups = foundings.iter().map(|(_, servers)| servers.join(", ")).collect::<Vec<_>>().join(" / ");
+    Failure::new(exit::REFUSED, "list-founded-again", format!("there are two networks with the name {network}, founded at different times, and this computer has no list that says which one is meant. Their servers: {groups}. Nothing was signed. Next, for each server of the wrong one: azproxy remove NAME --forget"))
+}
+
 fn names(list: &ServerList) -> impl Iterator<Item = &String> {
     list.members.iter().map(|member| &member.name)
 }
@@ -433,8 +448,6 @@ struct Newer {
     newest: Newest,
     /// Every list that somebody holds.
     seen: Vec<ServerList>,
-    /// The lists of a network with this name that was founded at another time, with the server that holds each.
-    apart: Vec<(String, Known)>,
 }
 
 impl Newer {
@@ -443,17 +456,13 @@ impl Newer {
             Mine::List(known) => Some(Known::clone(known)),
             Mine::Nothing | Mine::Damaged(_) => None,
         };
-        Newer { known, from: None, heard: false, newest: Newest::One, seen: Vec::new(), apart: Vec::new() }
+        Newer { known, from: None, heard: false, newest: Newest::One, seen: Vec::new() }
     }
 
     /// Takes the list that `server` holds.
     fn hear(&mut self, server: &str, theirs: &Known, network: &str, owner: &VerifyKeys) -> Result<(), Failure> {
         let taken = match judge(self.known.as_ref(), &theirs.text(), NetworkKind::Proxy, network, owner) {
             Ok(taken) => taken,
-            Err(Refused::OtherOrigin) => {
-                self.apart.push((server.to_string(), theirs.clone()));
-                return Ok(());
-            }
             // The server is behind: it gets the newest list.
             Err(Refused::Older { .. }) => {
                 self.heard = true;
@@ -474,25 +483,6 @@ impl Newer {
         Ok(())
     }
 
-    /// Decides about the lists of a network with this name that was founded at another time. When a server holds the list of this computer, or a newer one of it,
-    /// that network goes on, and so it does when the other one is the older one. Else the owner founded it anew on another computer, and this one goes on from
-    /// there. `true` for the second case.
-    fn settle_apart(&mut self, network: &str, owner: &VerifyKeys) -> Result<bool, Failure> {
-        let issued = |known: &Known| known.newest().list().issued;
-        let latest = self.apart.iter().map(|(_, known)| issued(known)).max();
-        if self.heard || latest.is_none_or(|latest| self.known.as_ref().is_some_and(|mine| issued(mine) >= latest)) {
-            return Ok(false);
-        }
-        let mut apart = std::mem::take(&mut self.apart);
-        apart.sort_by_key(|(_, known)| std::cmp::Reverse(issued(known)));
-        self.known = None;
-        for (server, theirs) in &apart {
-            self.hear(server, theirs, network, owner)?;
-        }
-        self.from = apart.first().map(|(server, _)| server.clone());
-        Ok(true)
-    }
-
     /// The servers that a list names whose change was lost, and that nobody took out. `list` is the one that holds.
     fn regained(&self, list: &ServerList) -> Vec<Member> {
         let mut found: Vec<Member> = Vec::new();
@@ -507,6 +497,52 @@ impl Newer {
     }
 }
 
+/// The lists of one founding among the lists that the servers hold.
+struct OneFounding {
+    lists: Vec<(String, Box<Known>)>,
+    /// The servers that hold a list of another founding, and that the command takes out.
+    apart: Vec<String>,
+}
+
+/// Sorts out the lists of a network with this name that was founded at another time. `own`: the list of this computer. No number and no date says which of two
+/// foundings counts: when both are there, the person has to say it, and nothing is signed. The word of a server that goes out does not count against the others,
+/// so one that a stranger took over cannot hold up its own removal by showing an old list.
+///
+/// # Errors
+///
+/// (2, `list-founded-again`) when a server that stays holds a list of another founding than this computer, or than another server.
+fn one_founding(own: Option<&ServerList>, held: Vec<(String, Box<Known>)>, network: &str, goes: &dyn Fn(&str) -> bool, is_put_in: &dyn Fn(&str) -> bool) -> Result<OneFounding, Failure> {
+    let mut foundings: Vec<(Origin, Vec<&str>)> = Vec::new();
+    // Without a list here, and with none on a server that stays, the ones that go are all there is.
+    let only_leavers = own.is_none() && held.iter().all(|(server, _)| goes(server));
+    for (server, known) in held.iter().filter(|(server, _)| only_leavers || !goes(server)) {
+        let origin = known.list().origin;
+        match foundings.iter_mut().find(|(have, _)| *have == origin) {
+            Some((_, servers)) => servers.push(server),
+            None => foundings.push((origin, vec![server.as_str()])),
+        }
+    }
+    let origin = match (own, foundings.as_slice()) {
+        (Some(own), _) => {
+            let others: Vec<&str> = foundings.iter().filter(|(origin, _)| *origin != own.origin).flat_map(|(_, servers)| servers).copied().collect();
+            // One that comes from another network of this name says nothing about this one.
+            let (new, ours): (Vec<&str>, Vec<&str>) = others.into_iter().partition(|server| is_put_in(server) && !names(own).any(|name| name == *server));
+            if !ours.is_empty() {
+                return Err(founded_elsewhere(&ours, network));
+            }
+            if let Some(server) = new.first() {
+                return Err(Failure::new(exit::REFUSED, "list-founded-again", founded_apart(server, network)));
+            }
+            Some(own.origin)
+        }
+        (None, []) => None,
+        (None, [(origin, _)]) => Some(*origin),
+        (None, [..]) => return Err(founded_twice(&foundings, network)),
+    };
+    let (lists, apart): (Vec<_>, Vec<_>) = held.into_iter().partition(|(_, known)| Some(known.list().origin) == origin);
+    Ok(OneFounding { lists, apart: apart.into_iter().map(|(server, _)| server).collect() })
+}
+
 /// Asks the servers of the network `name` for their lists, before this computer changes who is in it or signs a list. The newest list that the owner signed
 /// takes the place of the one here, and the network here gets the servers of it: a computer that knows a part of the servers, or an old backup of one,
 /// signs nobody out and brings nobody back. A server that joined here, and that no list was signed with yet, stays.
@@ -518,8 +554,8 @@ impl Newer {
 /// # Errors
 ///
 /// A name that cannot be a network, a damaged file of the network, the disk. A server that the command puts in under the name of another machine of the
-/// network (2, `name-taken`), or that is in another network (2, `other-network`, `list-founded-again`): it was not put in. After `name-taken` this computer has the
-/// newest list, so that `network remove` can take the other machine out.
+/// network (2, `name-taken`), or that is in another network (2, `other-network`): it was not put in. After `name-taken` this computer has the newest list, so that
+/// `network remove` can take the other machine out. A network that was founded again elsewhere (2, `list-founded-again`): nothing here is changed.
 pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<CaughtUp, Failure> {
     let turn = Turn(Some(std::sync::Arc::new(home.turn(name)?)));
     let there = home.network_names().iter().any(|known| known == name);
@@ -560,21 +596,36 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
     let mut newer = Newer::of(&mine);
     newer.seen.extend(own.clone());
     let is_put_in = |server: &str| matches!(about, About::Servers(names) if names.contains(&server));
+    // Taken out now, or earlier by a command that not every server has heard of.
+    let goes = |server: &str| matches!(about, About::Leaving(names) if names.contains(&server)) || caught.leaves.iter().any(|name| name == server);
     let mut elsewhere: Vec<String> = Vec::new();
+    // The servers whose list is damaged. They are given the new one, and their answer is none about who is in the network.
+    let mut damaged: Vec<String> = Vec::new();
+    let mut held: Vec<(String, Box<Known>)> = Vec::new();
+    let mut silent: Vec<(String, String)> = Vec::new();
+    let mut bare: Vec<String> = Vec::new();
     let mut at = 0;
     while let Some(server) = servers.get(at).cloned() {
         at += 1;
         let why = match crate::fleet::read_list(ssh, home, &server, name, &key) {
             Ok(Holding::List(theirs)) => {
-                newer.hear(&server, &theirs, name, &key)?;
                 // Another computer may have put a server in that this one knows, and that one may hold a list that is newer still.
                 let list = ServerList::of(theirs.list()).map_err(|why| Failure::config("list-damaged", why))?;
-                let more: Vec<String> = list.members.iter().filter(|member| !servers.contains(&member.name) && Some(member.name.as_str()) != skipped && is_known(home, member)).map(|member| member.name.clone()).collect();
+                let is_this_network = own.as_ref().is_none_or(|own| own.origin == list.origin);
+                let more: Vec<String> = list.members.iter().filter(|member| is_this_network && !servers.contains(&member.name) && Some(member.name.as_str()) != skipped && is_known(home, member)).map(|member| member.name.clone()).collect();
                 servers.extend(more);
+                held.push((server, theirs));
                 continue;
             }
-            Ok(Holding::NoList) => {
-                caught.bare.push(server);
+            Ok(Holding::NoList | Holding::OfAnotherKey) => {
+                bare.push(server);
+                continue;
+            }
+            Ok(Holding::Damaged) => {
+                // drop: a reader that went away ends no command that is under way
+                let _ = writeln!(err, "azproxy: the server list of {name} on {server} is damaged, so {server} does not say who is in the network. When no other server can say it: take the file network/{name}.txt out of its folder");
+                bare.push(server.clone());
+                damaged.push(server);
                 continue;
             }
             Ok(Holding::Elsewhere(other)) if is_put_in(&server) => return Err(is_elsewhere(&server, name, &other)),
@@ -589,18 +640,19 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
         let later = if network.members.contains(&server) || named.contains(&server.as_str()) { ", and it gets the new list from the others when it is back" } else { "" };
         // drop: a reader that went away ends no command that is under way
         let _ = writeln!(err, "azproxy: {server} did not say which server list of {name} it holds ({why}). This goes on without it{later}");
-        caught.silent.push((server, why));
+        silent.push((server, why));
     }
-    let is_founded_anew = newer.settle_apart(name, &key)?;
-    for (server, _) in &newer.apart {
-        let why = founded_apart(server, name);
-        if is_put_in(server) {
-            return Err(Failure::new(exit::REFUSED, "list-founded-again", why));
-        }
+    let founding = one_founding(own.as_ref(), held, name, &goes, &is_put_in)?;
+    for (server, theirs) in &founding.lists {
+        newer.hear(server, theirs, name, &key)?;
+    }
+    for server in founding.apart {
+        let why = format!("{server} is in another network with the name {name}, one from before or one that was founded on another computer, and stays in that one. When you founded {name} again on another computer, let go of the old one here: azproxy network delete {name} --forget");
         // drop: as above
         let _ = writeln!(err, "azproxy: {why}");
-        caught.silent.push((server.clone(), why));
+        silent.push((server, why));
     }
+    (caught.silent, caught.bare) = (silent, bare);
     let before = network.clone();
     // Joined here, and no list was signed with it yet.
     let waits = |server: &String| own.as_ref().is_some_and(|own| !names(own).any(|name| name == server));
@@ -617,7 +669,8 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
     let named: &[&str] = if refused.is_some() { &[] } else { named };
     // A list that the owner signed counts, whoever holds it.
     if !newer.heard {
-        if let Some(silent) = who_was_silent(home, &before, &mine, named, skipped, &caught.bare, &elsewhere) {
+        let answered: Vec<String> = caught.bare.iter().filter(|server| !damaged.contains(server)).cloned().collect();
+        if let Some(silent) = who_was_silent(home, &before, &mine, named, skipped, &answered, &elsewhere) {
             caught.found = Found::Nobody(silent);
         }
     }
@@ -666,9 +719,6 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
         home.save_network(&network)?;
     }
     if is_new {
-        if is_founded_anew && own.is_some() {
-            move_aside(home, name, "before")?;
-        }
         // Who missed the list of before does not matter any more.
         save_undelivered(home, name, &[])?;
         let offered = kept(home, name, key).offer(&known.text()).map_err(|refused| refusal(&refused))?;
@@ -1096,8 +1146,12 @@ pub fn is_behind(ssh: &dyn SshTransport, home: &Home, network: &str, server: &st
     let owner = home.control_keys(false)?.keys.verify_keys();
     let theirs = match crate::fleet::read_list(ssh, home, server, network, &owner)? {
         Holding::List(theirs) => ServerList::of(theirs.list()).map_err(|why| Failure::config("list-damaged", why))?,
-        Holding::NoList | Holding::Elsewhere(_) => return Ok(false),
+        Holding::NoList | Holding::OfAnotherKey | Holding::Damaged | Holding::Elsewhere(_) => return Ok(false),
     };
+    // It is in a network that was founded again since: what was taken out of the one before says nothing about it.
+    if theirs.origin != known.list().origin {
+        return Ok(false);
+    }
     Ok(theirs.members.iter().find(|member| member.name == server).is_some_and(|member| known.list().is_removed(&member.link)))
 }
 
@@ -1123,7 +1177,7 @@ pub fn who_waits(home: &Home, network: &str) -> Result<Vec<String>, Failure> {
 ///
 /// The disk.
 pub fn forget(home: &Home, network: &str) -> Result<(), Failure> {
-    for end in ["txt", "txt.left", "txt.damaged", "txt.before", "undelivered", "leaving"] {
+    for end in ["txt", "txt.left", "txt.damaged", "undelivered", "leaving"] {
         save_names(&lists(home).join(format!("{network}.{end}")), &[])?;
     }
     Ok(())

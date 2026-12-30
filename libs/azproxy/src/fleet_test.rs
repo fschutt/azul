@@ -99,6 +99,48 @@ fn a_folder_of_websites_that_cannot_be_read_is_not_a_server_without_websites() {
     assert_eq!(crate::remote::script_failure(&look(), "looking").code, "sites-unread");
 }
 
+/// The folder with the server list, or the list in it, is closed to the user of the proxy. RED when that looks like a server without a network: a command would then
+/// put it into a second one. `ls`, `head` and `sed` are stand-ins that fail as they do without the right to read.
+#[test]
+#[cfg(unix)]
+fn a_server_list_that_cannot_be_read_is_not_a_server_without_a_network() {
+    let dir = TempDir::new("azproxy-fleet-lists");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (tool, real) in [("ls", "/bin/ls"), ("head", "/usr/bin/head"), ("sed", "$REAL_SED")] {
+        let text = format!("#!/bin/sh\nfor WORD in \"$@\"; do case \"$WORD\" in */network|*/network/*) if [ -e \"$HOME/closed-{tool}\" ]; then exit 2; fi;; esac; done\nexec {real} \"$@\"\n");
+        std::fs::write(bin.join(tool), text).unwrap();
+        std::fs::set_permissions(bin.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let sed = ["/usr/bin/sed", "/bin/sed"].into_iter().find(|path| Path::new(path).exists()).unwrap();
+    let instance = Instance::default().in_mode(Mode::User);
+    let run = |script: String| {
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let out = std::process::Command::new("sh").arg("-c").arg(script).env("HOME", dir.path()).env("REAL_SED", sed).env("PATH", path).output().unwrap();
+        Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into(), stderr: String::from_utf8_lossy(&out.stderr).into(), ..Output::default() }
+    };
+    let (look, list) = (|| run(look_script(&instance).unwrap()), || run(list_script(&instance)));
+    let folder = PathBuf::from(instance.root().replace("$HOME", &dir.path().display().to_string())).join("network");
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    assert_eq!((look().code, parse_look(&look()).lists, list().code, texts_in(&list())), (0, Vec::new(), 0, Vec::new()), "no folder yet");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("main.txt"), "issued 7\nend\n").unwrap();
+    assert_eq!((parse_look(&look()).lists, texts_in(&list())), (vec![("main".to_string(), 7)], vec![("main".to_string(), "issued 7\nend\n".to_string())]));
+    let closed = |tool: &str, is_closed: bool| {
+        let mark = dir.path().join(format!("closed-{tool}"));
+        if is_closed { std::fs::write(mark, "").unwrap() } else { std::fs::remove_file(mark).unwrap() }
+    };
+    let code = |output: &Output| crate::remote::script_failure(output, "looking").code;
+    closed("ls", true);
+    assert_eq!((look().code, code(&look()), list().code, code(&list())), (50, "lists-unread".to_string(), 50, "lists-unread".to_string()), "the folder");
+    closed("ls", false);
+    closed("head", true);
+    assert_eq!((list().code, code(&list())), (50, "lists-unread".to_string()), "the file");
+    closed("head", false);
+    closed("sed", true);
+    assert_eq!((look().code, code(&look())), (50, "lists-unread".to_string()), "the file");
+}
+
 #[test]
 #[cfg(unix)]
 fn the_search_finds_the_proxies_and_not_their_watches() {
@@ -147,7 +189,7 @@ fn link(bridge: &[u8]) -> azlin_mesh::Id {
 /// The list of the network `mesh` with these servers, by name: the name, the key and the address of each.
 fn list_of(members: &[(&str, &[u8], &str)]) -> ServerList {
     let members = members.iter().map(|(name, bridge, address)| serverlist::Member { name: (*name).to_string(), id: crate::records::fingerprint(bridge), link: link(bridge), addresses: vec![address.parse().unwrap()], place: None, port: None }).collect();
-    ServerList { network: "mesh".to_string(), serial: 4, issued: NOW, members }
+    ServerList { network: "mesh".to_string(), origin: crate::fixtures::ORIGIN, serial: 4, issued: NOW, members }
 }
 
 fn address(ssh: &Scripted) -> Address {
@@ -381,7 +423,16 @@ fn a_server_says_which_network_it_is_in() {
     assert_eq!(network_on(&servers, &home, "two").unwrap(), Named::NoNetwork);
     // A list that nobody can read is no server without a network.
     servers.loses_its_list("one");
-    assert_eq!((network_on(&servers, &home, "one").unwrap(), holds("main")), (Named::NotReadable, Holding::NoList));
+    assert_eq!((network_on(&servers, &home, "one").unwrap(), holds("main")), (Named::NotReadable, Holding::Damaged));
+    // One that was cut off in its last line, the signature, was not signed by another key.
+    servers.found(&home, "shop", &["two"]);
+    let file = serverlist::file(servers.store("two").root(), "shop");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let two_holds = |owner: &VerifyKeys| read_list(&servers, &home, "two", "shop", owner).unwrap();
+    let other = crate::records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap().1.verify_keys();
+    assert_eq!(two_holds(&other), Holding::OfAnotherKey);
+    std::fs::write(&file, &text[..text.len() - 9]).unwrap();
+    assert_eq!((two_holds(&owner), two_holds(&other)), (Holding::Damaged, Holding::Damaged));
     // A computer that has no key of the owner has signed no list.
     let guest = Home::new(home.dir().join("guest"));
     std::fs::create_dir_all(guest.dir()).unwrap();

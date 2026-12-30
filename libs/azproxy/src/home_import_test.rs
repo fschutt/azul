@@ -169,17 +169,22 @@ fn the_list_of_a_network_comes_over_with_the_key_of_its_owner_and_never_beside_a
     let dir = TempDir::new("azproxy-import");
     let old = old_home(&dir);
     let member = |name: &str, byte: u8| crate::serverlist::Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec!["203.0.113.7".parse().unwrap()], place: None, port: None };
-    let list = crate::serverlist::ServerList { network: "mesh".to_string(), serial: 3, issued: 1_800_000_000, members: vec![member("vps1", 4), member("vps2", 5)] };
+    let list = crate::serverlist::ServerList { network: "mesh".to_string(), origin: crate::fixtures::ORIGIN, serial: 3, issued: 1_800_000_000, members: vec![member("vps1", 4), member("vps2", 5)] };
     crate::fixtures::keep_list(&old, &list, &old.control_keys(false).unwrap().keys);
     let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::default()));
     let new = Home::new(dir.path().join("new"));
+    import(old.dir(), &new, &keychain).unwrap();
+    assert_eq!(saved(&new, "mesh").unwrap(), Saved::List(list.clone()));
+    // The network was founded again on the old computer: a higher number of another network makes no newer list.
+    let again = crate::serverlist::ServerList { origin: [9; 16], serial: 9, ..list.clone() };
+    crate::fixtures::keep_list(&old, &again, &old.control_keys(false).unwrap().keys);
     import(old.dir(), &new, &keychain).unwrap();
     assert_eq!(saved(&new, "mesh").unwrap(), Saved::List(list));
 
     // This computer reads its lists with the key of another owner.
     let mine = Home::new(dir.path().join("mine"));
     let stranger = Home::new(dir.path().join("stranger")).control_keys(true).unwrap().keys;
-    let blog = crate::serverlist::ServerList { network: "blog".to_string(), serial: 1, issued: 1_800_000_000, members: vec![member("far", 6)] };
+    let blog = crate::serverlist::ServerList { network: "blog".to_string(), origin: crate::fixtures::ORIGIN, serial: 1, issued: 1_800_000_000, members: vec![member("far", 6)] };
     crate::fixtures::keep_list(&mine, &blog, &stranger);
     import(old.dir(), &mine, &Keychain::in_keyring(Arc::new(MemoryKeyring::default()))).unwrap();
     assert_eq!((saved(&mine, "mesh").unwrap(), saved(&mine, "blog").unwrap()), (Saved::Nothing, Saved::List(blog)));

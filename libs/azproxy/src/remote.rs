@@ -96,6 +96,7 @@ pub fn script_failure(output: &Output, step: &str) -> Failure {
             ("link", format!("{path} on the server is a link, and a folder of the proxy is never a link: the service user made it, or something else did. Look at it on the server (ls -ld {path}), and take the link away if it is not yours"))
         }
         "sites-unread" => ("sites-unread", "the folder of the websites is on the server, and the user of the proxy cannot read it".to_string()),
+        "lists-unread" => ("lists-unread", "the server list of the network is on the server, and the user of the proxy cannot read it, so nobody knows in which network the server is".to_string()),
         "sites-full" => ("sites-full", format!("the proxy serves {} sites already, the most it takes (setting sites): take one away first", crate::limits::Limits::default().sites)),
         other if !other.is_empty() => ("script", format!("the script said {other}")),
         // The azproxy of the server says that it can be tried again: nobody knows more than that.

@@ -91,7 +91,7 @@ fn an_entry_is_written_and_read_the_one_way() {
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
     let text = sign(list(4, &[&fra, &on_port, &nowhere]), &secret);
     let read = ServerList::of(judge(None, &text, NetworkKind::Proxy, "main", &public).unwrap().held.list()).unwrap();
-    assert_eq!(read, ServerList { network: "main".to_string(), serial: 4, issued: NOW, members: vec![fra, on_port.clone(), nowhere] });
+    assert_eq!(read, ServerList { network: "main".to_string(), origin: ORIGIN, serial: 4, issued: NOW, members: vec![fra, on_port.clone(), nowhere] });
     assert_eq!((read.member(&on_port.id), read.member("none")), (Some(&on_port), None));
 }
 
@@ -352,7 +352,7 @@ fn the_lists_of_two_networks_on_one_server_are_a_failure_and_not_a_choice() {
     let store = server(&dir, "a", &public);
     let a = member_of("a", &store, "203.0.113.1");
     let _taken = accept(&store, &sign(list(1, &[&a]), &secret)).unwrap();
-    for name in ["main.txt.damaged", "main.txt.before", "side.txt~", "side", "a b.txt"] {
+    for name in ["main.txt.damaged", "side.txt~", "side", "a b.txt"] {
         fs::write(super::dir(store.root()).join(name), "x").unwrap();
     }
     assert_eq!(joined(store.root()).unwrap(), Joined::In("main".to_string()));
@@ -555,6 +555,29 @@ mod on_the_computer_of_the_owner {
         // A name with many addresses: each look-up may say others, and the servers have the list all the same.
         servers.moves("two", "two.example.org", &home);
         assert_eq!(at(turns), (2, 2, 0));
+    }
+
+    /// This computer has lost its list, `one` holds a damaged one, and `two` is off. Fails when the damaged file counts as the word that nobody is in the network:
+    /// it would be founded anew, and `two` would never take a list again.
+    #[test]
+    fn a_damaged_list_on_a_server_is_no_answer_about_who_is_in_the_network() {
+        let (servers, home) = Servers::new(&["one", "two"]);
+        servers.found(&home, "main", &["one", "two"]);
+        let path = home.dir().join("lists/main.txt");
+        fs::remove_file(&path).unwrap();
+        servers.loses_its_list("one");
+        servers.silence("two", true);
+        let mut err = Vec::new();
+        let done = renew(&servers, &home, "main", "two", numbers, NOW, &mut OsRng, &mut Vec::new(), &mut err);
+        assert!(matches!(&done, Renewed::NotSigned(failure) if failure.code == "nobody-says"), "{done:?}");
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("the server list of main on one is damaged"), "{err}");
+        assert!(!path.exists() && servers.given().is_empty());
+        // When two is back, the network goes on from its list, and one gets that.
+        servers.silence("two", false);
+        let done = renew(&servers, &home, "main", "one", numbers, NOW, &mut OsRng, &mut Vec::new(), &mut Vec::new());
+        assert!(matches!(&done, Renewed::Signed(published) if published.list.serial == 1 && published.failed.is_empty()), "{done:?}");
+        assert_eq!(servers.held("one"), listed(1, &["one", "two"]));
     }
 
     /// Two computers founded a network with one name, each with a server of its own. Fails when the list of the one replaces the list of the other: the servers of

@@ -78,7 +78,7 @@ fn at_once_the_servers_run_together_and_their_lines_come_in_the_order_of_the_net
 fn blog_of_two_computers(home: &Home) {
     use crate::serverlist::{Member, ServerList};
     let member = |name: &str, byte: u8| Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None, port: None };
-    let list = ServerList { network: "blog".to_string(), serial: 2, issued: 1_800_000_000, members: vec![member("three", 5), member("two", 7)] };
+    let list = ServerList { network: "blog".to_string(), origin: crate::fixtures::ORIGIN, serial: 2, issued: 1_800_000_000, members: vec![member("three", 5), member("two", 7)] };
     let owner = crate::records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap().1;
     crate::fixtures::keep_list(home, &list, &owner);
 }

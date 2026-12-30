@@ -44,12 +44,12 @@ pub fn link_of(store: &Store) -> azlin_mesh::Id {
 }
 
 /// The day when the networks of the tests were founded. All the lists of one network have it, else they are the lists of two networks with one name.
-const ORIGIN: [u8; 16] = [0x5b; 16];
+pub const ORIGIN: [u8; 16] = [0x5b; 16];
 
 /// The text of `list` with the signature of `owner`, as his computer gives it to a server. The names stand in their order.
 pub fn signed_list(list: &ServerList, owner: &SigningKeys) -> String {
     let servers = list.members.iter().map(Member::server).collect();
-    let list = List { serial: list.serial, issued: list.issued, origin: ORIGIN, servers, ..List::new(azlin_mesh::NetworkKind::Proxy, &list.network) };
+    let list = List { serial: list.serial, issued: list.issued, origin: list.origin, servers, ..List::new(azlin_mesh::NetworkKind::Proxy, &list.network) };
     Signed::sign(list, owner, &mut OsRng).unwrap().text().to_string()
 }
 
@@ -77,7 +77,7 @@ pub fn in_network(network: &str, serial: u64, owner: &SigningKeys, servers: &[(&
         members.push(member_of(name, store, &format!("203.0.113.{}", at + 1)));
     }
     members.sort_by(|left, right| left.name.cmp(&right.name));
-    let list = ServerList { network: network.to_string(), serial, issued: 1_800_000_000, members };
+    let list = ServerList { network: network.to_string(), origin: ORIGIN, serial, issued: 1_800_000_000, members };
     let stores: Vec<&Store> = servers.iter().map(|(_, store)| *store).collect();
     give_list(&list, owner, &stores);
     list

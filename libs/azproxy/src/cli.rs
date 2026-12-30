@@ -1913,9 +1913,10 @@ fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, e
     let mut not_told: Vec<(&str, Failure)> = Vec::new();
     let mut no_dns: Vec<(&str, Failure)> = Vec::new();
     note_leaving(&home, name, &networks)?;
+    let one = [name];
     let about = match how {
         How::Forget => About::Without(name),
-        How::TakeAway => About::Network,
+        How::TakeAway => About::Leaving(&one),
     };
     for network in &networks {
         let caught = crate::serverlist::catch_up(ssh, &home, network, about, &mut lines, err);

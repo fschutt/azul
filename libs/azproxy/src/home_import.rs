@@ -213,7 +213,8 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
     }
     for network in done.networks.iter().filter(|_| is_one_owner) {
         let newer = match (saved(&from, &network.name)?, saved(to, &network.name)?) {
-            (Saved::List(theirs), Saved::List(mine)) => theirs.serial > mine.serial,
+            // Of two networks with one name that were founded at different times neither is the newer one: the one of this computer stays.
+            (Saved::List(theirs), Saved::List(mine)) => theirs.origin == mine.origin && theirs.serial > mine.serial,
             (Saved::List(_), Saved::Nothing | Saved::Damaged(_)) => true,
             (Saved::Nothing | Saved::Damaged(_), _) => false,
         };

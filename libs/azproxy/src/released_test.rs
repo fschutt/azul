@@ -115,7 +115,7 @@ fn only_the_key_of_the_owner_makes_a_release_and_every_byte_counts() {
     assert_eq!(open(&public, &text.replace("percent 5", "percent 6"), NOW).unwrap_err().code, "release-signature");
     assert_eq!(open(&public, &text, NOW - 2 * 86_400).unwrap_err().code, "release-future");
     // The signature of a list is no signature of a release, whatever the text says.
-    let list = ServerList { network: "main".to_string(), serial: 1, issued: NOW, members: Vec::new() };
+    let list = ServerList { network: "main".to_string(), origin: crate::fixtures::ORIGIN, serial: 1, issued: NOW, members: Vec::new() };
     let signature = signed_list(&list, &secret).lines().last().unwrap().to_string();
     assert_eq!(open(&public, &format!("{}{signature}\n", sample().body()), NOW).unwrap_err().code, "release-signature");
 }

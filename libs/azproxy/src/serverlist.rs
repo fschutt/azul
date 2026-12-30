@@ -43,6 +43,9 @@ pub(crate) static NOT_NAMED: &str = "does not name this server";
 /// The port on which the others reach a server, when the list says nothing else to a person: the one of the redirect listener.
 const PORT: u16 = 80;
 
+/// The id of a founding ([`azlin_mesh::list::List::origin`]).
+pub type Origin = [u8; 16];
+
 /// One server of a list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Member {
@@ -110,6 +113,9 @@ impl Member {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerList {
     pub network: String,
+    /// The random id that the network got when it was founded. Example: the owner deletes `main` and makes a new `main`. That is another network with another id,
+    /// and what was signed for the first one counts for nothing in the second.
+    pub origin: Origin,
     /// Rises with every list the owner signs for the network.
     pub serial: u64,
     /// Seconds since 1970 when it was signed.
@@ -131,7 +137,7 @@ impl ServerList {
                 return Err(format!("{} and {} have the same key", twin.name, member.name));
             }
         }
-        Ok(ServerList { network: list.network.clone(), serial: list.serial, issued: list.issued, members })
+        Ok(ServerList { network: list.network.clone(), origin: list.origin, serial: list.serial, issued: list.issued, members })
     }
 
     /// The member whose key has the fingerprint `id`.

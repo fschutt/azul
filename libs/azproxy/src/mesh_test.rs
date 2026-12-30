@@ -420,7 +420,7 @@ fn a_server_that_only_the_signed_list_of_a_network_names_does_not_join_default()
     shop.add("web2").unwrap();
     home.save_network(&shop).unwrap();
     let member = |name: &str, byte: u8| Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None, port: None };
-    let list = ServerList { network: "shop".to_string(), serial: 2, issued: 1_800_000_000, members: vec![member("web2", 5), member("web3", 7)] };
+    let list = ServerList { network: "shop".to_string(), origin: crate::fixtures::ORIGIN, serial: 2, issued: 1_800_000_000, members: vec![member("web2", 5), member("web3", 7)] };
     crate::fixtures::keep_list(&home, &list, &crate::records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap().1);
     let path = home.dir().join("lists/shop.txt");
     let request = Request::read(&parsed(&["root@web3"]), &home).unwrap();
