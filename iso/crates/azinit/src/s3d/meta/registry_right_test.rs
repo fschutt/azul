@@ -46,7 +46,7 @@ fn a_change_of_a_removed_device_is_refused_in_both_orders_of_the_two_entries() {
     let removes = |db: &MetaDb, index| {
         let at = LeaderTime::from_secs(NOW + 1);
         let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(index), at);
-        take_out(&db.conn, &ctx, anna.owner.who.account, DEVICE, PHONE);
+        take_out(&db.conn, &ctx, DEVICE);
     };
 
     let first = server(&anna);
