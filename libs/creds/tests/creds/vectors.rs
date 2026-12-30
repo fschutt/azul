@@ -1,5 +1,5 @@
 //! The golden vectors of the credential family (the brief's S9E-14, the credential and certificate
-//! half): `tests/vectors/credential_cert_v1.json`, `tests/vectors/credential_v2.json` and
+//! half): `tests/vectors/credential_cert_v1.json`, `tests/vectors/credential_v3.json` and
 //! `tests/vectors/key_probe_v1.json`. They pin the
 //! CANONICAL BYTES (the integer keys, the order, the shortest forms), the signing keys' secrets and the
 //! signature sets, so that a change of the wire form is a red test and not a silent fork. INT-WIRE copies
@@ -26,18 +26,17 @@
 //! The first command may report the two tests that only read the files as failed: the tests run side by
 //! side, and these two can come before the others have written. The third command has to be green.
 //!
-//! Done for the files of 2026-12-29: written on an Arm server at commit f9fb3e19ba, then checked on another
-//! machine with OpenSSL 3.5.10. All eight documents of `by_hand.py` held: the certificate, the credential
-//! of a device and of an app, the assertion, the entitlement, the probe of a key, and the refresh request
-//! of a device and of an app. With one bit of the message changed, each of the sixteen signatures was
-//! refused.
+//! `by_hand.py` has thirteen documents: the certificate, the credential of a device and of an app, the
+//! assertion and what its holder signs for a connection, a room and a service, the entitlement for an
+//! account and for whoever shows a secret, the probe of a key, and the refresh request of a device, of an
+//! app and of somebody who comes back with his code.
 
 use std::path::PathBuf;
 
 use azlin_creds::{
     verify_credential_bytes, AppPerms, AppScope, Canonical, Certificate, Credential,
     CredentialClaims, KeyProbe, LinkRef, ProbedKey, Scope, Scopes, Signer, SsoClaim,
-    CREDENTIAL_CERT_V1, CREDENTIAL_V2, KEY_PROBE_V1,
+    CREDENTIAL_CERT_V1, CREDENTIAL_V3, KEY_PROBE_V1,
 };
 use azlin_regbase::{DocumentKey, SignatureSet, SmallText, SpaceId};
 
@@ -312,7 +311,7 @@ fn credential_rows() -> Vec<Row> {
         rows.push(Row::new(
             &format!("{name}_payload"),
             "credential_payload",
-            "azlin-credential-v2",
+            "azlin-credential-v3",
             &to_hex(credential.payload()),
             &secret_text(2),
             &to_hex(credential.signature().as_bytes()),
@@ -361,7 +360,7 @@ fn s9e_14_the_certificate_vectors_are_what_the_crate_computes() {
 
 #[test]
 fn s9e_14_the_credential_vectors_are_what_the_crate_computes() {
-    check_or_update("credential_v2.json", &credential_rows());
+    check_or_update("credential_v3.json", &credential_rows());
 }
 
 /// Whether `expect` holds the signature set of the row's key over the row's bytes under `domain`.
@@ -380,7 +379,7 @@ pub fn row_holds(row: &Row, domain: &azlin_regbase::Domain) -> bool {
 fn s9e_14_the_vector_files_verify_without_the_code_that_wrote_them() {
     for file in [
         "credential_cert_v1.json",
-        "credential_v2.json",
+        "credential_v3.json",
         "key_probe_v1.json",
     ] {
         let text = std::fs::read_to_string(vector_path(file)).unwrap_or_else(|e| {
@@ -394,7 +393,7 @@ fn s9e_14_the_vector_files_verify_without_the_code_that_wrote_them() {
                 "cert_body" | "credential_payload" | "probe_payload" => {
                     let domain = match row.context.as_str() {
                         "azlin-credential-cert-v1" => CREDENTIAL_CERT_V1,
-                        "azlin-credential-v2" => CREDENTIAL_V2,
+                        "azlin-credential-v3" => CREDENTIAL_V3,
                         "azlin-key-probe-v1" => KEY_PROBE_V1,
                         other => panic!("{}: an unknown domain {other}", row.name),
                     };

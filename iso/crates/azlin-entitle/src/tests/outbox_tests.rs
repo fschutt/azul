@@ -5,24 +5,28 @@
 use azlin_proto::units::Secs;
 
 use super::*;
-use crate::sim::{fast_signature, FastSigner, Held, Registry, FAST_KEY};
+use crate::sim::{payload_of, Fast, Held, Registry};
 use crate::{
-    backoff, hand_over, settle_fast_forwards, AccountStore, Canon, Enqueued, Jitter, MemOutbox,
-    Next, Outbox, OutboxConfig, OutboxError, OutboxStore, ProvisionalCanon, Queued, RefusalCode,
-    SignedEntitlement, Sink, SinkAnswer, SinkError, StoreError, MAX_DUE_BATCH, MAX_JITTER_PERCENT,
+    backoff, hand_over, settle_fast_forwards, AccountStore, Enqueued, EntitlementDraft, Issued,
+    Issuer, Jitter, MemOutbox, Next, Outbox, OutboxConfig, OutboxError, OutboxStore, Queued,
+    RefusalCode, Sink, SinkAnswer, SinkError, StoreError, MAX_DUE_BATCH, MAX_JITTER_PERCENT,
 };
 
-/// An entitlement with bytes that depend on the account and the version, so two versions differ.
-fn signed(a: u8, version: u64, issued: u32) -> SignedEntitlement {
-    let bytes = vec![a, version as u8, (version >> 8) as u8];
-    SignedEntitlement {
-        account: acct(a),
+/// Version `version` of the entitlement of account `a`, issued on day `issued`: two versions have different bytes.
+fn signed(a: u8, version: u64, issued: u32) -> Issued {
+    signed_for(acct(a), version, issued)
+}
+
+fn signed_for(account: AccountId, version: u64, issued: u32) -> Issued {
+    Fast.issue(&EntitlementDraft::of_plan(
+        account,
+        plan(AccountKind::Personal, 1, 1_000, 30, &[], &[1]),
+        None,
+        EntitlementState::Active,
+        day(issued),
         version,
-        issued_at: day(issued),
-        key: FAST_KEY,
-        sig: fast_signature(&bytes),
-        bytes,
-    }
+    ))
+    .unwrap()
 }
 
 fn outbox(config: OutboxConfig) -> Outbox<MemOutbox> {
@@ -72,17 +76,15 @@ fn n12_the_outbox_keeps_only_the_latest_version_per_account() {
         ob.enqueue(secs(99), signed(1, 5, 6)).unwrap(),
         Enqueued::AlreadyQueued
     );
-    let mut other = signed(1, 5, 6);
-    other.bytes.push(0xEE);
     assert_eq!(
-        ob.enqueue(secs(99), other),
+        ob.enqueue(secs(99), signed(1, 5, 7)),
         Err(OutboxError::SameVersionOtherBytes)
     );
     assert_eq!(
         ob.due(secs(10), 10)
             .unwrap()
             .into_iter()
-            .find(|e| e.account == acct(1)),
+            .find(|e| e.account() == acct(1)),
         Some(signed(1, 5, 6))
     );
 }
@@ -221,18 +223,18 @@ fn n14_a_lost_ack_resubmits_the_same_bytes() {
         let mut ob = outbox(OutboxConfig::default());
         let draft = crate::EntitlementDraft {
             account: acct(1),
-            kind: Kind::Personal,
+            kind: AccountKind::Personal,
             seats: 1,
             quota: ByteSize::gb(1_000),
             retention: Days::new(30),
-            features: Features::default(),
+            features: features(&[]),
             period_until: Some(day(2000)),
-            state: crate::EntState::Active,
-            regions_allowed: Regions::default(),
+            state: EntitlementState::Active,
+            regions_allowed: regions(&[]),
             issued_at: day(1000),
             version: 6,
         };
-        let sent = crate::sign(&draft, &ProvisionalCanon, &FastSigner).unwrap();
+        let sent = Fast.issue(&draft).unwrap();
         ob.enqueue(secs(100), sent.clone()).unwrap();
 
         // first attempt: the registry applies it and the answer is lost
@@ -246,10 +248,7 @@ fn n14_a_lost_ack_resubmits_the_same_bytes() {
         // the next attempt sends byte-identical bytes (no re-signing, no version bump)
         let again = ob.due(secs(100 + 3600), 10).unwrap().pop().unwrap();
         assert_eq!(again, first);
-        assert_eq!(
-            (again.version, &again.bytes, &again.sig),
-            (6, &sent.bytes, &sent.sig)
-        );
+        assert_eq!((again.version(), &again), (6, &sent));
         // the registry's second answer completes the item: Applied (idempotent) or Stale { current == version }
         let answer = reg.put(&again);
         assert_eq!(answer == SinkAnswer::Applied, !equal_is_stale);
@@ -317,20 +316,17 @@ fn n15_stale_fast_forwards_the_version() {
         },
     );
     let mut ob = outbox(OutboxConfig::default());
-    let v6 = crate::sign(
-        &crate::EntitlementDraft {
+    let v6 = Fast
+        .issue(&crate::EntitlementDraft {
             version: 6,
             ..draft_for(&latest)
-        },
-        &ProvisionalCanon,
-        &FastSigner,
-    )
-    .unwrap();
+        })
+        .unwrap();
     ob.enqueue(secs(0), v6).unwrap();
 
     struct Direct<'r>(&'r mut Registry);
     impl Sink for Direct<'_> {
-        fn put(&mut self, e: &SignedEntitlement) -> Result<SinkAnswer, SinkError> {
+        fn put(&mut self, e: &Issued) -> Result<SinkAnswer, SinkError> {
             Ok(self.0.put(e))
         }
     }
@@ -350,8 +346,7 @@ fn n15_stale_fast_forwards_the_version() {
     let settled = settle_fast_forwards(
         &mut l,
         &mut ob,
-        &ProvisionalCanon,
-        &FastSigner,
+        &mut Fast,
         secs(1),
         day(1001),
         &report.fast_forward,
@@ -360,7 +355,10 @@ fn n15_stale_fast_forwards_the_version() {
     assert!(settled.failed.is_empty());
     let queued = ob.due(secs(1_000_000), 10).unwrap();
     assert_eq!(queued.len(), 1);
-    assert_eq!((queued[0].version, queued[0].issued_at), (10, day(1001)));
+    assert_eq!(
+        (queued[0].version(), queued[0].issued_at()),
+        (10, day(1001))
+    );
     let st = l.state(&acct(1)).unwrap().unwrap();
     assert_eq!(
         (st.version, st.period_until, st.handed_over),
@@ -428,7 +426,7 @@ fn n15_a_fast_forward_that_was_cut_short_is_issued_again_and_not_twice() {
 fn n18_resubmit_since_a_restore() {
     // 100 accounts whose latest entitlements were issued on days 1..=100
     let mut ob = outbox(OutboxConfig::default());
-    let all: Vec<SignedEntitlement> = (1..=100u32)
+    let all: Vec<Issued> = (1..=100u32)
         .map(|d| signed(d as u8, u64::from(d) + 2, d))
         .collect();
 
@@ -439,7 +437,7 @@ fn n18_resubmit_since_a_restore() {
         .unwrap();
     assert_eq!(queued, 41);
     let due = ob.due(secs(1), 1_000).unwrap();
-    let mut accounts: Vec<u8> = due.iter().map(|e| e.account.as_bytes()[0]).collect();
+    let mut accounts: Vec<u8> = due.iter().map(|e| e.account().as_bytes()[0]).collect();
     accounts.sort_unstable();
     assert_eq!(
         accounts,
@@ -448,7 +446,7 @@ fn n18_resubmit_since_a_restore() {
     );
     assert!(
         due.iter()
-            .all(|e| u64::from(e.issued_at.get()) + 2 == e.version),
+            .all(|e| u64::from(e.issued_at().get()) + 2 == e.version()),
         "their latest entitlement"
     );
 
@@ -461,7 +459,7 @@ fn n18_resubmit_since_a_restore() {
 
     // the LATEST version, not every version: an older one in the stream does not replace a newer one
     let mut stream = vec![signed(70, 99, 70)];
-    stream.extend(all.iter().filter(|e| e.account == acct(70)).cloned());
+    stream.extend(all.iter().filter(|e| e.account() == acct(70)).cloned());
     assert_eq!(
         ob.resubmit_since(snapshot, &mut stream.into_iter())
             .unwrap(),
@@ -472,13 +470,13 @@ fn n18_resubmit_since_a_restore() {
         .due(secs(1), 1_000)
         .unwrap()
         .into_iter()
-        .filter(|e| e.account == acct(70))
+        .filter(|e| e.account() == acct(70))
         .collect();
     assert_eq!(seventy, vec![signed(70, 99, 70)]);
 
     // a snapshot before 1970 is no day
     assert_eq!(
-        ob.resubmit_since(secs(-1), &mut std::iter::empty::<SignedEntitlement>()),
+        ob.resubmit_since(secs(-1), &mut std::iter::empty::<Issued>()),
         Err(OutboxError::BadSnapshot)
     );
 }
@@ -522,10 +520,7 @@ fn n19_the_default_bound_is_a_hundred_thousand_accounts() {
         bytes[..4].copy_from_slice(&n.to_be_bytes());
         AccountId::from_bytes(bytes)
     };
-    let one = |n: u32| SignedEntitlement {
-        account: id(n),
-        ..signed(1, 1, 5)
-    };
+    let one = |n: u32| signed_for(id(n), 1, 5);
     for n in 0..100_000u32 {
         ob.enqueue(secs(0), one(n)).unwrap();
     }
@@ -648,7 +643,7 @@ fn n19_a_store_failure_is_an_error_and_never_a_silent_drop() {
     assert_eq!(ob.resubmit_since(secs(10 * 86_400), &mut stream), Err(down));
     struct Never;
     impl Sink for Never {
-        fn put(&mut self, _: &SignedEntitlement) -> Result<SinkAnswer, SinkError> {
+        fn put(&mut self, _: &Issued) -> Result<SinkAnswer, SinkError> {
             Err(SinkError::Unavailable)
         }
     }
@@ -698,22 +693,11 @@ fn hand_over_signs_queues_and_marks_in_that_order() {
         .unwrap()
         .draft
         .unwrap();
-    let handed = hand_over(
-        &mut l,
-        &mut ob,
-        &ProvisionalCanon,
-        &FastSigner,
-        secs(5),
-        &draft,
-    )
-    .unwrap();
+    let handed = hand_over(&mut l, &mut ob, &mut Fast, secs(5), &draft).unwrap();
     assert_eq!((handed.enqueued, handed.marked), (Enqueued::Queued, Ok(())));
     let queued = ob.due(secs(5), 10).unwrap();
     assert_eq!(queued.len(), 1);
-    assert_eq!(
-        queued[0].bytes,
-        ProvisionalCanon.signing_bytes(&draft).unwrap()
-    );
+    assert_eq!(queued[0].paper().payload(), payload_of(&draft));
     assert_eq!(l.state(&acct(1)).unwrap().unwrap().handed_over, 1);
 
     // a draft that cannot be signed is queued nowhere and marked nowhere
@@ -721,15 +705,7 @@ fn hand_over_signs_queues_and_marks_in_that_order() {
         version: 0,
         ..draft.clone()
     };
-    assert!(hand_over(
-        &mut l,
-        &mut ob,
-        &ProvisionalCanon,
-        &FastSigner,
-        secs(5),
-        &zero
-    )
-    .is_err());
+    assert!(hand_over(&mut l, &mut ob, &mut Fast, secs(5), &zero).is_err());
     assert_eq!(ob.len().unwrap(), 1);
 
     // a failed queue leaves the draft owed: the ledger does not mark what was not queued
@@ -740,15 +716,7 @@ fn hand_over_signs_queues_and_marks_in_that_order() {
         .unwrap();
     let mut broken = Outbox::new(FailingOutbox::new(), OutboxConfig::default()).unwrap();
     broken.store_mut().fail_put = true;
-    assert!(hand_over(
-        &mut l,
-        &mut broken,
-        &ProvisionalCanon,
-        &FastSigner,
-        secs(5),
-        &d2
-    )
-    .is_err());
+    assert!(hand_over(&mut l, &mut broken, &mut Fast, secs(5), &d2).is_err());
     let st = l.state(&acct(1)).unwrap().unwrap();
     assert_eq!(
         (st.version, st.handed_over),
@@ -778,10 +746,7 @@ fn n19_a_stream_that_never_ends_is_an_error_and_a_batch_is_clamped() {
     for n in 0..(MAX_DUE_BATCH as u32 + 200) {
         let mut bytes = [0u8; 16];
         bytes[..4].copy_from_slice(&n.to_be_bytes());
-        let one = SignedEntitlement {
-            account: AccountId::from_bytes(bytes),
-            ..signed(1, 1, 5)
-        };
+        let one = signed_for(AccountId::from_bytes(bytes), 1, 5);
         ob.enqueue(secs(0), one).unwrap();
     }
     assert_eq!(ob.due(secs(0), usize::MAX).unwrap().len(), MAX_DUE_BATCH);
@@ -817,15 +782,7 @@ fn settling_a_fast_forward_the_ledger_is_already_past_hands_nothing_over() {
         account: acct(1),
         current: 0,
     }];
-    let settled = settle_fast_forwards(
-        &mut l,
-        &mut ob,
-        &ProvisionalCanon,
-        &FastSigner,
-        secs(1),
-        day(1001),
-        &past,
-    );
+    let settled = settle_fast_forwards(&mut l, &mut ob, &mut Fast, secs(1), day(1001), &past);
     assert_eq!(
         settled,
         crate::Settled::default(),
@@ -837,15 +794,7 @@ fn settling_a_fast_forward_the_ledger_is_already_past_hands_nothing_over() {
         account: acct(8),
         current: 3,
     }];
-    let refused = settle_fast_forwards(
-        &mut l,
-        &mut ob,
-        &ProvisionalCanon,
-        &FastSigner,
-        secs(1),
-        day(1001),
-        &unknown,
-    );
+    let refused = settle_fast_forwards(&mut l, &mut ob, &mut Fast, secs(1), day(1001), &unknown);
     assert_eq!(
         refused,
         crate::Settled {
@@ -870,8 +819,7 @@ fn settling_a_fast_forward_the_ledger_is_already_past_hands_nothing_over() {
     let both = settle_fast_forwards(
         &mut l,
         &mut ob,
-        &ProvisionalCanon,
-        &FastSigner,
+        &mut Fast,
         secs(1),
         day(1001),
         &a_registry_ahead,
@@ -924,12 +872,12 @@ fn n15_a_registry_that_holds_this_version_with_other_bytes_fast_forwards() {
         },
     );
     let mut ob = outbox(OutboxConfig::default());
-    let v6 = crate::sign(&draft_for(&latest), &ProvisionalCanon, &FastSigner).unwrap();
+    let v6 = Fast.issue(&draft_for(&latest)).unwrap();
     ob.enqueue(secs(0), v6).unwrap();
 
     struct Direct<'r>(&'r mut Registry);
     impl Sink for Direct<'_> {
-        fn put(&mut self, e: &SignedEntitlement) -> Result<SinkAnswer, SinkError> {
+        fn put(&mut self, e: &Issued) -> Result<SinkAnswer, SinkError> {
             Ok(self.0.put(e))
         }
     }
@@ -947,8 +895,7 @@ fn n15_a_registry_that_holds_this_version_with_other_bytes_fast_forwards() {
     let settled = settle_fast_forwards(
         &mut l,
         &mut ob,
-        &ProvisionalCanon,
-        &FastSigner,
+        &mut Fast,
         secs(1),
         day(1001),
         &report.fast_forward,

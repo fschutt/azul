@@ -4,7 +4,7 @@
 
 use azlin_creds::{
     certify, CertError, CredError, CredentialIssuer, IssueError, IssuerError, ProbeFailure,
-    SeedSigner, SignError, SignFor, SignOrder, Signer, CREDENTIAL_CERT_V1, CREDENTIAL_V2,
+    SeedSigner, SignError, SignFor, SignOrder, Signer, CREDENTIAL_CERT_V1, CREDENTIAL_V3,
     MAX_CERT_SPAN,
 };
 use azlin_keys::Entropy;
@@ -322,7 +322,7 @@ fn s9e_10_a_holder_reads_what_it_is_asked_to_sign() {
                 policy_epoch: grant().policy_epoch,
                 nonce: grant().nonce,
             },
-            CREDENTIAL_V2.as_str(),
+            CREDENTIAL_V3.as_str(),
             credential.payload().to_vec(),
         )
     );

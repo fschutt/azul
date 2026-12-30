@@ -500,8 +500,12 @@ pub struct PgHealth {
     pub histogram: Histogram,
     /// The oldest time one of its groups fell to 4 of 6 (or below) and stayed there.
     pub at_risk_since: Option<i64>,
-    /// Chunks found with fewer than 4 shards (lost here: only the off-site copy has them).
+    /// Chunks with fewer than 4 shards that can be read now. An update waits while there is one.
     pub lost_chunks: u64,
+    /// Of `lost_chunks`, those that come back with a server that is away, or of which nobody can say yet whether a
+    /// server has the rest. The operator looks after the servers then, and gives nothing up. The others are lost here.
+    #[serde(default)]
+    pub may_come_back: u64,
     /// Groups waiting for work, by priority.
     pub backlog: BTreeMap<Priority, u64>,
     /// Bytes still to copy or rebuild, and the rate of the last minute.
@@ -829,7 +833,9 @@ pub fn assess(input: &CheckInput) -> Assessment {
     }
 
     // redundancy per placement group
-    let lost: u64 = input.nodes.iter().map(|n| n.health.lost_chunks).sum();
+    let short: u64 = input.nodes.iter().map(|n| n.health.lost_chunks).sum();
+    let back: u64 = input.nodes.iter().map(|n| n.health.may_come_back).sum();
+    let lost = short.saturating_sub(back);
     // how long a group has been at risk: each node's stamp read on its own clock, against the
     // time that node took its report (ARCH27 K8 PATTERN: against this computer's now, a node
     // whose clock ran two hours behind paged at once, one ahead never did)
@@ -851,7 +857,15 @@ pub fn assess(input: &CheckInput) -> Assessment {
         hist.pgs[4],
         hist.below(4)
     );
-    if lost > 0 || hist.below(4) > 0 {
+    if lost == 0 && back > 0 {
+        rows.push(row(
+            "redundancy",
+            Level::Red,
+            format!("{back} chunks cannot be read now ({counts})"),
+            "Fewer than 4 of their shards answer. The others are on a server that is away, or a server has not said whether it has them.",
+            "Bring the servers and disks back that do not answer (`azctl servers`). Do not restore anything yet.",
+        ));
+    } else if lost > 0 || hist.below(4) > 0 {
         rows.push(row(
             "redundancy",
             Level::Red,

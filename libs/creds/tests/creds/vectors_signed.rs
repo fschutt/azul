@@ -1,20 +1,22 @@
 //! The golden vectors of the member assertion and of the entitlement (the brief's S9E-14, the assertion
-//! and entitlement half): `tests/vectors/member_assert_v1.json` and `tests/vectors/entitlement_v2.json`.
-//! They pin the canonical bytes, the secrets and the signature sets; a second test reads the FILES alone
+//! and entitlement half): `tests/vectors/member_assert_v2.json` and `tests/vectors/entitlement_v3.json`.
+//! They pin the canonical bytes, the secrets and the signature sets; `member_assert_v2.json` has also what
+//! the holder signs when he shows the paper, once for each kind of receiver. A second test reads the FILES alone
 //! and verifies every row through the crate's decoders and azlin-regbase. INT-WIRE copies them to
 //! azlin-contract's `fixtures/c4_*.json`. See `vectors.rs` for the format and `UPDATE_VECTORS`.
 
+use azlin_cbor::{encode, IntMapBuilder, Value};
 use azlin_creds::{
     sign_entitlement, verify_assertion_bytes, verify_entitlement, Assertion, AssertionClaims,
-    Canonical, EntitlementClaims, SignedEntitlement, Signer, VerifyRules, ENTITLEMENT_V2,
-    MEMBER_ASSERT_V1,
+    Canonical, EntitlementClaims, EntitlementFor, ShownTo, SignedEntitlement, Signer, VerifyRules,
+    ENTITLEMENT_V3, MEMBER_ASSERT_V2, SHOWN_V1,
 };
-use azlin_keys::Span;
+use azlin_keys::{Secret, Span};
 use azlin_regbase::{
-    AccountId, AccountKind, AccountRole, AnchorSet, DayStart, DeviceId, EntitlementState, Features,
-    KeyWindow, MemberId, RegionId, RegionSet, SmallText, UserGroupId,
+    AccountId, AccountKind, AccountRole, AnchorSet, Challenge, DayStart, DeviceId,
+    EntitlementState, Features, KeyWindow, MemberId, RegionId, RegionSet, SmallText, UserGroupId,
 };
-use azlin_seams::ByteCount;
+use azlin_seams::{hash48, ByteCount, Hash48};
 
 use crate::support::*;
 use crate::vectors::{check_or_update, parse_json, row_holds, secret_text, vector_path, Row};
@@ -37,13 +39,15 @@ fn assertion_claims() -> AssertionClaims {
         ],
         issued: at(ISSUED),
         expires: at(ISSUED + 300),
+        holder: device_key().public().id(),
+        place: place(),
     }
 }
 
-fn entitlement_claims() -> EntitlementClaims {
+fn entitlement_claims(whom: EntitlementFor) -> EntitlementClaims {
     let day = |n: u64| DayStart::from_start(at(n * 86_400)).expect("a day start");
     EntitlementClaims {
-        account: AccountId::from_bytes([0x11; 16]),
+        whom,
         kind: AccountKind::Team,
         seats: 25,
         quota: ByteCount::gib(500),
@@ -73,22 +77,75 @@ fn payments_anchors() -> AnchorSet {
         }],
         operator: Vec::new(),
         identity: Vec::new(),
-        map_epoch: 1,
+        from: from_map(1),
     }
+}
+
+/// The three kinds of receivers, with the rest of the name of their rows.
+fn receivers() -> [(&'static str, ShownTo); 3] {
+    [
+        ("connection", to_us()),
+        (
+            "room",
+            ShownTo::Room {
+                room: SmallText::new("monday").expect("a room"),
+                key: Hash48::from_bytes([0xC3; 48]),
+            },
+        ),
+        (
+            "service",
+            ShownTo::Service {
+                name: SmallText::new("mail.azlin.io").expect("a service"),
+                challenge: Challenge::from_bytes([0x0C; 16]),
+            },
+        ),
+    ]
+}
+
+/// What the holder signs, written from the documentation of `azlin_creds::shown`: the crate does not give
+/// these bytes out.
+fn text_of_the_holder(paper: &Assertion, to: &ShownTo) -> Vec<u8> {
+    let bytes = |bytes: &[u8]| Value::Bytes(bytes.to_vec());
+    let text = |text: &SmallText| Value::Text(text.as_str().to_string());
+    let to = Value::Array(match to {
+        ShownTo::Connection { exporter } => vec![Value::Uint(1), bytes(exporter.as_bytes())],
+        ShownTo::Room { room, key } => vec![Value::Uint(2), text(room), bytes(key.as_bytes())],
+        ShownTo::Service { name, challenge } => {
+            vec![Value::Uint(3), text(name), bytes(challenge.as_bytes())]
+        }
+    });
+    let hash = hash48("azlin-paper-v1", &[paper.payload()]);
+    let map = IntMapBuilder::new()
+        .put(1, bytes(hash.as_bytes()))
+        .put(2, to)
+        .build()
+        .expect("a map");
+    encode(&map, &BIG).expect("the text")
 }
 
 fn assertion_rows() -> Vec<Row> {
     let f = fixture();
     let claims = assertion_claims();
     let payload = claims.canonical_bytes().expect("payload");
-    let sig = f.cred.over(&MEMBER_ASSERT_V1, &payload);
+    let sig = f.cred.over(&MEMBER_ASSERT_V2, &payload);
     let assertion =
         Assertion::from_parts(claims.clone(), f.cert.clone(), sig.clone()).expect("an assertion");
-    vec![
+    let shown = receivers().map(|(name, to)| {
+        let proof = held_by(&assertion, to.clone(), device_key()).proof;
+        Row::new(
+            &format!("assertion_shown_to_a_{name}"),
+            "assertion_shown",
+            "azlin-shown-v1",
+            &to_hex(&text_of_the_holder(&assertion, &to)),
+            &secret_text(31),
+            &to_hex(proof.signatures.as_bytes()),
+        )
+    });
+    let mut rows = vec![
         Row::new(
             "assertion_admin_payload",
             "assertion_payload",
-            "azlin-member-assert-v1",
+            "azlin-member-assert-v2",
             &to_hex(&payload),
             &secret_text(2),
             &to_hex(sig.as_bytes()),
@@ -105,17 +162,22 @@ fn assertion_rows() -> Vec<Row> {
             ),
             "ok",
         ),
-    ]
+    ];
+    rows.extend(shown);
+    rows
 }
 
 fn entitlement_rows() -> Vec<Row> {
     let payments = signer(PAYMENTS_KEY);
-    let signed = sign_entitlement(&payments, entitlement_claims(), &mut ent()).expect("signs");
+    let sign =
+        |whom| sign_entitlement(&payments, entitlement_claims(whom), &mut ent()).expect("signs");
+    let signed = sign(EntitlementFor::Account(ACCOUNT));
+    let for_a_secret = sign(EntitlementFor::who_shows(&Secret::from_bytes([0x5E; 32])));
     vec![
         Row::new(
             "entitlement_team_payload",
             "entitlement_payload",
-            "azlin-entitlement-v2",
+            "azlin-entitlement-v3",
             &to_hex(signed.payload()),
             &secret_text(PAYMENTS_KEY),
             &to_hex(signed.signature().as_bytes()),
@@ -128,17 +190,25 @@ fn entitlement_rows() -> Vec<Row> {
             &format!("{} now={VERIFIED_AT}", secret_text(PAYMENTS_KEY)),
             "ok",
         ),
+        Row::new(
+            "entitlement_for_a_secret_payload",
+            "entitlement_payload",
+            "azlin-entitlement-v3",
+            &to_hex(for_a_secret.payload()),
+            &secret_text(PAYMENTS_KEY),
+            &to_hex(for_a_secret.signature().as_bytes()),
+        ),
     ]
 }
 
 #[test]
 fn s9e_14_the_assertion_vectors_are_what_the_crate_computes() {
-    check_or_update("member_assert_v1.json", &assertion_rows());
+    check_or_update("member_assert_v2.json", &assertion_rows());
 }
 
 #[test]
 fn s9e_14_the_entitlement_vectors_are_what_the_crate_computes() {
-    check_or_update("entitlement_v2.json", &entitlement_rows());
+    check_or_update("entitlement_v3.json", &entitlement_rows());
 }
 
 fn field_of<'a>(extra: &'a str, name: &str) -> &'a str {
@@ -150,7 +220,7 @@ fn field_of<'a>(extra: &'a str, name: &str) -> &'a str {
 
 #[test]
 fn s9e_14_the_assertion_and_entitlement_vector_files_verify_without_the_code_that_wrote_them() {
-    for file in ["member_assert_v1.json", "entitlement_v2.json"] {
+    for file in ["member_assert_v2.json", "entitlement_v3.json"] {
         let text = std::fs::read_to_string(vector_path(file)).unwrap_or_else(|e| {
             panic!("{file} is missing ({e}): UPDATE_VECTORS=1 writes it, never in CI")
         });
@@ -159,10 +229,15 @@ fn s9e_14_the_assertion_and_entitlement_vector_files_verify_without_the_code_tha
         for row in rows {
             let bytes = from_hex(&row.hex);
             match row.kind.as_str() {
+                "assertion_shown" => assert!(
+                    row_holds(&row, &SHOWN_V1),
+                    "{}: the signature set over domain || 0x00 || bytes",
+                    row.name
+                ),
                 "assertion_payload" | "entitlement_payload" => {
                     let domain = match row.context.as_str() {
-                        "azlin-member-assert-v1" => MEMBER_ASSERT_V1,
-                        "azlin-entitlement-v2" => ENTITLEMENT_V2,
+                        "azlin-member-assert-v2" => MEMBER_ASSERT_V2,
+                        "azlin-entitlement-v3" => ENTITLEMENT_V3,
                         other => panic!("{}: an unknown domain {other}", row.name),
                     };
                     assert!(
@@ -187,6 +262,7 @@ fn s9e_14_the_assertion_and_entitlement_vector_files_verify_without_the_code_tha
                     let anchors = fixture_anchors(GROUP, 1, &[(0, None)]);
                     verify_assertion_bytes(
                         &bytes,
+                        &held_bytes(&bytes).paper(),
                         &anchors,
                         &placement(),
                         now(ISSUED),
