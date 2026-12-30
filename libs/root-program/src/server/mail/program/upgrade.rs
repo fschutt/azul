@@ -40,7 +40,7 @@ use super::{
         administrator::{until_it_answers, SERVICE, TO_START},
         Here, MAIL_USER,
     },
-    disk, files, its_ports, settings, told,
+    data, disk, files, its_ports, settings, told,
 };
 use crate::{
     mail::{
@@ -151,12 +151,28 @@ fn store(place: &Place, path: &str, what: &impl Serialize) -> Result<(), Trouble
     place.put(Path::new(path), &content(text, 0o600)).map_err(|_| Trouble::NotWritten)
 }
 
+/// Whether an upgrade works. When the new version is worse, everything that was made in the mail server meanwhile goes again with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Works {
+    No,
+    Yes,
+    NotKnown,
+}
+
+pub fn works(place: &Place) -> Works {
+    match stored::<Plan>(place, PLAN) {
+        Read::NotThere => Works::No,
+        Read::Known(_) => Works::Yes,
+        Read::NotKnown(_) => Works::NotKnown,
+    }
+}
+
 /// Refuses while an upgrade works.
 pub fn may_change(place: &Place) -> Result<(), ProgramNo> {
-    match stored::<Plan>(place, PLAN) {
-        Read::NotThere => Ok(()),
-        Read::Known(_) => Err(ProgramNo::Upgrading),
-        Read::NotKnown(_) => Err(ProgramNo::UpgradeNotKnown),
+    match works(place) {
+        Works::No => Ok(()),
+        Works::Yes => Err(ProgramNo::Upgrading),
+        Works::NotKnown => Err(ProgramNo::UpgradeNotKnown),
     }
 }
 
@@ -303,10 +319,15 @@ pub(super) fn begin(here: Here<'_>, to: Version) -> Result<(), No> {
     let started = || -> Result<(), ProgramNo> {
         place.put(Path::new(WORKER_UNIT), &content(worker(), 0o644)).map_err(|_| ProgramNo::NotWritten)?;
         store(place, PLAN, &plan).map_err(|_| ProgramNo::NotWritten)?;
-        for words in [&["daemon-reload"][..], &["enable", "--quiet", WORKER], &["start", "--no-block", WORKER]] {
+        for words in [&["daemon-reload"][..], &["enable", "--quiet", WORKER]] {
             told(system, words)?;
         }
-        Ok(())
+        match system.ask("systemctl", &["start", "--no-block", WORKER]) {
+            // Without an answer it may work already, so the plan has to stay: it keeps every other change away from the mail server. When it does not work
+            // yet, it begins with the next start of the machine, and the app shows that nothing is done so far.
+            Answered::Well(_) | Answered::NoAnswer => Ok(()),
+            Answered::Badly | Answered::NotThere => Err(ProgramNo::NotAtStart),
+        }
     };
     started().map_err(|no| {
         // Nothing has touched the mail server yet, and without the plan the service has nothing to do. When the plan stays, the app sees that it is there,
@@ -504,6 +525,8 @@ fn new_version(here: Here<'_>, plan: &Plan) -> Result<(), Trouble> {
     // A role that is there keeps the rights that it had in the old version. With this, it gets the ones that are new, except those that somebody took away
     // from it. The mail server looks at this at its start.
     place.put(test, &content("[Service]\nEnvironment=STALWART_UPDATE_ROLE_PERMISSIONS=true\n".to_string(), 0o644)).map_err(|_| Trouble::NotWritten)?;
+    // from the first start on, the data are the ones of the new version
+    data::are_of(place, plan.to).map_err(|_| Trouble::NotWritten)?;
     service(here, plan.to)
 }
 
@@ -610,6 +633,7 @@ fn go_back(here: Here<'_>, plan: &Plan, data: Changed) -> Result<BTreeSet<Troubl
         Changed::No => {}
         Changed::Maybe => put_back(place, plan).map_err(|()| Trouble::NotPutBack)?,
     }
+    data::are_of(place, plan.from).map_err(|_| Trouble::NotWritten)?;
     open(here, plan.from)?;
     Ok(worse(here, &plan.was, 1))
 }

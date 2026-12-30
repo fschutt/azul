@@ -268,6 +268,48 @@ fn the_mail_stays_when_the_mail_server_goes() {
     assert_eq!(bed.owned.bed.text(CLI), password);
 }
 
+/// The program for orders was killed while the mail server had its first settings to get. That one has the mail, and it goes too.
+#[test]
+fn the_mail_server_of_a_set_up_that_was_cut_off_goes_too() {
+    let (bed, world) = whole("mail-take-away-recovery");
+    world.mode.set(Mode::Recovery);
+    let before = world.called("systemctl stop stalwart-recovery.service");
+    world.fails.borrow_mut().insert("systemctl stop stalwart-recovery");
+    assert!(matches!(own(&bed, Order::TakeAway), Ended::Stopped { .. }));
+    assert!(bed.has(UNIT));
+    world.fails.borrow_mut().clear();
+    assert_eq!(own(&bed, Order::TakeAway), did(ProgramDone::TakenAway));
+    assert_eq!((world.called("systemctl stop stalwart-recovery.service") - before, world.mode.get(), bed.has(UNIT)), (2, Mode::Off, false));
+}
+
+/// 1.5.0 changed the mail when it started and was taken away. An older AzWorkspace knows only 1.4.0, which cannot read that mail.
+#[test]
+fn an_older_version_does_not_start_on_the_mail_of_a_newer_one() {
+    const NOTE: &str = "/var/lib/azlin-root/mail/data-version";
+    let (bed, world) = whole("mail-set-up-older");
+    // a mail server that was set up before the version was noted
+    bed.owned.bed.home.place().remove(Path::new(NOTE)).unwrap();
+    assert_eq!(own(&bed, Order::TakeAway), did(ProgramDone::TakenAway));
+    assert_eq!(bed.owned.bed.text(NOTE), "1.4.0\n");
+    bed.owned.bed.put(NOTE, "1.5.0\n");
+    assert_eq!(set_up(&bed), no(ProgramNo::OlderThanData(Version { major: 1, minor: 5, patch: 0 })));
+    // nobody knows the version: a file that is not whole, and mail from before the file
+    bed.owned.bed.put(NOTE, "1.5\n");
+    assert_eq!(set_up(&bed), no(ProgramNo::DataNotKnown));
+    bed.owned.bed.home.place().remove(Path::new(NOTE)).unwrap();
+    assert_eq!(set_up(&bed), no(ProgramNo::DataNotKnown));
+    assert!(!bed.has(UNIT) && world.mode.get() == Mode::Off);
+    // a newer one on older mail is what an upgrade does too, and without mail there is nothing to break
+    bed.owned.bed.put(NOTE, "1.3.0\n");
+    assert_eq!(stand(set_up(&bed)).differs, vec![]);
+    assert_eq!(bed.owned.bed.text(NOTE), "1.4.0\n");
+    assert_eq!(own(&bed, Order::TakeAway), did(ProgramDone::TakenAway));
+    fs::remove_dir_all(bed.owned.bed.at("/var/lib/stalwart")).unwrap();
+    bed.owned.bed.put(NOTE, "1.5.0\n");
+    assert_eq!(stand(set_up(&bed)).differs, vec![]);
+    assert_eq!(bed.owned.bed.text(NOTE), "1.4.0\n", "a note about mail that is gone does not count");
+}
+
 #[test]
 fn only_an_owner_sees_the_password_or_brings_a_program() {
     let (bed, _) = whole("mail-show");

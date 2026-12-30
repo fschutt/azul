@@ -224,6 +224,14 @@ pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> 
     }
 }
 
+/// Work was dropped before it began.
+pub(crate) fn never_began(ws: &mut Ws, job: &Job) {
+    match job {
+        Job::Relay(job) => ws_mail_relay::never_began(ws, job),
+        Job::Port25(_) | Job::Reputation(_) => {}
+    }
+}
+
 /// Puts an answer into the state.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     match answer {

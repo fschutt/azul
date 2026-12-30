@@ -54,7 +54,7 @@ use crate::{
     ws_claims::{self, Claim, Word},
     ws_keystore::KeyringKeys,
     ws_onboard::Quick,
-    ws_orders::{self, Door, Place, Told, Way, Whose},
+    ws_orders::{self, Door, Looks, Place, Told, Way, Whose},
     ws_password::Asked,
     ws_sign_out,
 };
@@ -1288,6 +1288,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                     let mut next = Next::save();
                     next.jobs.extend(crate::ws_sshkeys::after_look(ws, &server, &found.report.openssh));
                     next.jobs.extend(crate::ws_host_fleet::find_job(ws, &server));
+                    next.jobs.extend(ws_orders::close_left_shell(ws, &server, Looks::Person));
                     next
                 }
                 Err(words) => {

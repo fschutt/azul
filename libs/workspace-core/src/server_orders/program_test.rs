@@ -43,6 +43,8 @@ fn every_no_about_the_program_has_a_sentence() {
         (No::Upgrading, "azworkspace-mail-program-upgrading"),
         (No::NotNewer, "azworkspace-mail-program-not-newer"),
         (No::DataElsewhere, "azworkspace-mail-program-data-elsewhere"),
+        (No::OlderThanData(NEW), "azworkspace-mail-program-older-than-mail"),
+        (No::DataNotKnown, "azworkspace-mail-program-mail-not-known"),
         (No::NotAtStart, "azworkspace-orders-refused"),
         (No::Setting(Part::Doors), "azworkspace-orders-refused"),
     ] {

@@ -148,6 +148,18 @@ pub struct Output {
     pub let_in: LetIn,
 }
 
+impl Output {
+    /// What a script came to. A key that opens only the program for orders starts that one instead of the shell: it reads the script as an order, prints
+    /// that it is none, and ends with 0. Read as the answer of the script, that would say that everything it looks for is missing.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-ssh-only-orders`: the script did not run.
+    pub(crate) fn of_script(self, target: &Target) -> Outcome<Output> {
+        if azlin_orders::is_answer(self.stdout.as_bytes()) { Err(Words::new("azworkspace-ssh-only-orders").arg("host", &target.host)) } else { Ok(self) }
+    }
+}
+
 /// A value of an option of `ssh` (`-o NAME=VALUE`) that names a file, such as `UserKnownHostsFile`. `ssh` reads such a value as words that are split at white space, so
 /// a value that holds white space or a quote is written in double quotes, with a backslash and a double quote in it written after a backslash.
 /// `ssh` also reads `%` and a letter in such a value as a token (`%h` is the host, `%d` the home folder), so a `%` of the path is written `%%`.
@@ -233,8 +245,8 @@ pub trait SshTransport: Send + Sync {
 
     /// Runs `script` (the text goes to the standard input of `sh -s`) on the server, for at most
     /// `timeout`. A command that ends with an error is an `Ok` with its exit code; `Err` is
-    /// "could not run it": no connection, no permission, a host key that does not match, a
-    /// timeout.
+    /// "could not run it": no connection, no permission, a host key that does not match, a key
+    /// that opens no shell there, a timeout.
     ///
     /// # Errors
     ///
@@ -559,7 +571,7 @@ impl OpenSsh {
         if raw.code == 255 {
             return Err(classify_ssh_failure(&with_log_errors(&stderr, log_text.as_deref()), target));
         }
-        Ok(Output { code: raw.code, stdout: plain_lines(&String::from_utf8_lossy(&raw.stdout)), stderr: plain_lines(&stderr), truncated: raw.truncated, kex: negotiated, let_in })
+        Output { code: raw.code, stdout: plain_lines(&String::from_utf8_lossy(&raw.stdout)), stderr: plain_lines(&stderr), truncated: raw.truncated, kex: negotiated, let_in }.of_script(target)
     }
 }
 

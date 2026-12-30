@@ -375,6 +375,10 @@ pub enum No {
     DataElsewhere,
     /// Nobody can say how large the data are, or how much is free.
     RoomNotKnown,
+    /// The mail on the server is from this version, which is newer. An older one cannot read it.
+    OlderThanData(Version),
+    /// There is mail on the server, and nobody knows from which version.
+    DataNotKnown,
 }
 
 impl Order {

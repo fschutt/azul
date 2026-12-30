@@ -60,6 +60,7 @@ fn item_words(item: &Ref) -> String {
         RefKind::AdminPassword => t("azworkspace-access-item-admin"),
         RefKind::PreviewLinks => t("azworkspace-access-item-previews"),
         RefKind::ServerAccount => t_args("azworkspace-access-ends-all", &[("name", Arg::from(item.id.clone()))]),
+        RefKind::OrderKey => t_args("azworkspace-access-item-order-key", &[("name", Arg::from(if item.label.trim().is_empty() { item.id.clone() } else { item.label.clone() }))]),
         _ if item.label.trim().is_empty() => item.id.clone(),
         _ => item.label.clone(),
     }

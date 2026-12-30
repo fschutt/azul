@@ -1,8 +1,6 @@
-use std::collections::BTreeMap;
-
 use azlin_orders::{OsRng, Unsure};
 use azlin_root::mail::{
-    ways::{EndedWays, Id, Mailboxes, Registered, Sender},
+    ways::{EndedWays, Id, Mailboxes, Registered},
     DriveCopy, Mark, WaysIn,
 };
 
@@ -32,7 +30,11 @@ fn page(list: Vec<Mailbox>, next: Next) -> Answer {
 fn server(contact: &str) -> WholeServer {
     let program = Registered { id: id("c1"), name: "Web mail".into(), contacts: vec![contact.into()], made: Read::NotKnown };
     let hook = Sender { name: "h1".into(), to: vec!["hook.example".into()] };
-    WholeServer { registered: Read::Known(vec![program]), sends: BTreeMap::from([(Kind::Hook, Read::Known(vec![hook])), (Kind::Milter, Read::NotKnown)]) }
+    let relay = Sender { name: "by-hand".into(), to: vec!["mail.elsewhere.example".into()] };
+    let copies = ["https://storage.example.org/copies", "key 0123"].map(|to| Sender { name: "d-1".into(), to: vec![to.into()] });
+    let mut sends: BTreeMap<Kind, Read<Vec<Sender>>> = Kind::ALL.into_iter().map(|kind| (kind, Read::Known(Vec::new()))).collect();
+    sends.extend([(Kind::Hook, Read::Known(vec![hook])), (Kind::Milter, Read::NotKnown), (Kind::Relay, Read::Known(vec![relay])), (Kind::Copy, Read::Known(copies.into()))]);
+    WholeServer { registered: Read::Known(vec![program]), sends }
 }
 
 fn locked(programs: Read<usize>) -> Locked {
@@ -75,8 +77,28 @@ fn a_look_goes_through_all_pages() {
             (RefKind::MailApp, "c1", "Web mail", None),
         ]
     );
-    let outside = ["anna@example.org \u{2192} eve@elsewhere.example", "anna@example.org: Sieve mine", "MtaHook h1 \u{2192} hook.example", "MtaMilter?"];
+    let outside = [
+        "MtaRoute by-hand \u{2192} mail.elsewhere.example",
+        "azdrive d-1 \u{2192} https://storage.example.org/copies",
+        "azdrive d-1 \u{2192} key 0123",
+        "MtaHook h1 \u{2192} hook.example",
+        "MtaMilter?",
+        "anna@example.org \u{2192} eve@elsewhere.example",
+        "anna@example.org: Sieve mine",
+    ];
     assert_eq!(seen.outside, outside);
+    // an older server says nothing about the copies in the drive, and that does not look like a server without them
+    let mut old = server("anna@example.org");
+    old.sends.remove(&Kind::Copy);
+    let seen = look(vec![page(vec![ben.clone()], Next::End), mail(Done::WholeServer(old))]).unwrap();
+    assert_eq!(seen.outside[1], "azdrive?");
+    // a long name does not hide where the mail goes, and neither do many rules
+    let mut long = server("anna@example.org");
+    long.sends.insert(Kind::Relay, Read::Known(vec![Sender { name: "mail ".repeat(50).as_str().into(), to: vec!["mail.elsewhere.example".into()] }]));
+    let mut many = ben.clone();
+    many.sends = Read::Known(vec![Sends::Script { name: "mine".into() }; 200]);
+    let seen = look(vec![page(vec![many], Next::End), mail(Done::WholeServer(long))]).unwrap();
+    assert!(seen.outside[0].ends_with("\u{2192} mail.elsewhere.example"), "{:?}", seen.outside[0]);
     // a mailbox that could not be read proves nothing about anybody
     let unread = mailbox("anna@example.org", Read::NotKnown);
     assert!(look(vec![page(vec![unread], Next::End), mail(Done::WholeServer(server("")))]).unwrap().cut);

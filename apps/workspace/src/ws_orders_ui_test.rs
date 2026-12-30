@@ -77,11 +77,13 @@ fn the_page_says_whether_scripts_run_and_only_an_owner_changes_it() {
         texts(&dom, &mut out);
         (out.join("\n"), has_id(&dom, "workspace-server-scripts-allow"), has_id(&dom, "workspace-server-scripts-refuse"))
     };
-    let (words, allow, refuse) = shown(Opens::Shell, Role::Owner);
-    assert!(words.contains("still accepts scripts") && !allow && refuse, "{words}");
-    let (words, allow, refuse) = shown(Opens::OnlyOrders, Role::Owner);
+    for opens in [KeyOpens::Shell, KeyOpens::ShellForAScript] {
+        let (words, allow, refuse) = shown(opens, Role::Owner);
+        assert!(words.contains("still accepts scripts") && !allow && refuse, "{words}");
+    }
+    let (words, allow, refuse) = shown(KeyOpens::OnlyOrders, Role::Owner);
     assert!(words.contains("runs no scripts") && allow && !refuse, "{words}");
-    for opens in [Opens::Shell, Opens::OnlyOrders] {
+    for opens in [KeyOpens::Shell, KeyOpens::OnlyOrders, KeyOpens::ShellForAScript] {
         let (words, allow, refuse) = shown(opens, Role::Admin);
         assert!(!allow && !refuse, "{words}");
     }

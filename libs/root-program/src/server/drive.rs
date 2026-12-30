@@ -27,16 +27,17 @@ use azlin_orders::{
     Digest, Left,
 };
 use azlin_run_program::Input;
-use serde::Serialize;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{
+    mail::program::upgrade::{works, Works},
     programs::{self, Coming, NotIn, Says},
     system::{as_nobody, as_service, Answered, Said, System},
 };
 use crate::{
     drive::{Again, Back, Brought, Copying, Done, Drive, Key, Looked, MailboxSays, No, OldMail, Order, Rules, Runs, Service, Services, StorageSays, Then, Version, FILE_MOST},
-    mail::Address,
+    mail::{ways::Sender, Address},
     Seen,
 };
 
@@ -64,6 +65,8 @@ pub const KEY: &str = "/etc/azlin/drive.credentials.json";
 /// One that is tried and not in use.
 const KEY_NEW: &str = "/etc/azlin/drive.credentials.json.new";
 const KEY_MOST: u64 = 64 << 10;
+/// How long the files of the services can be. `azdrive` reads no more either.
+const SAID_MOST: u64 = 1 << 20;
 /// What systemd calls it. It locks the name in with the key, so that no other file can take its place.
 const KEY_NAME: &str = "drive-key";
 /// Where the second service reads the open key while it runs.
@@ -209,6 +212,26 @@ struct DropKey<'a> {
     public: &'a str,
 }
 
+/// `drive.json`, read again.
+#[derive(Deserialize)]
+struct StorageSaid {
+    drive: String,
+    endpoint: String,
+    bucket: String,
+}
+
+/// `drop.json`, read again.
+#[derive(Deserialize)]
+struct SealToSaid {
+    drive: String,
+    drop: KeySaid,
+}
+
+#[derive(Deserialize)]
+struct KeySaid {
+    key_id: String,
+}
+
 /// `rules.json`. What is not in it has the value that `azdrive` gives it.
 #[derive(Serialize)]
 struct RulesFile {
@@ -252,6 +275,36 @@ pub fn drive_files(drive: &Drive) -> Result<[Content; 2], No> {
     let seal_to = &drive.seal_to;
     let drop = DropKey { suite: seal_to.suite, key_id: seal_to.key_id.as_str(), public: seal_to.public.as_str() };
     Ok([json(&link)?, json(&SealToFile { version: 1, drive: name, store: format!("{endpoint}/{bucket}"), drop })?])
+}
+
+/// What a file of the services says, when it is there.
+fn of_service<T: DeserializeOwned>(place: &Place, path: &str, side: &Side) -> Result<Option<T>, No> {
+    let owner = match account(place, side.account) {
+        Read::Known(owner) => owner,
+        // the service was never on this server, and a file without it does nothing
+        Read::NotThere => return Ok(None),
+        Read::NotKnown(_) => return Err(No::NotRead),
+    };
+    match place.read_for(Path::new(path), SAID_MOST, owner) {
+        Read::Known(content) => serde_json::from_slice(&content.bytes).map(Some).map_err(|_| No::NotRead),
+        Read::NotThere => Ok(None),
+        Read::NotKnown(_) => Err(No::NotRead),
+    }
+}
+
+/// Where the copies of the mail go, and who can open them:
+///
+/// ```text
+/// d-1 -> https://storage.example.org/copies
+/// d-1 -> key 0123456789abcdef0123456789abcdef
+/// ```
+///
+/// It goes on after the one who set it has left, so it is listed with everything else that sends mail elsewhere. `azdrive` seals nothing to a key whose id
+/// is not the one of the key, so the id says which key it is.
+pub(super) fn copies(place: &Place) -> Result<Vec<Sender>, No> {
+    let storage = of_service(place, DRIVE, &SENDS)?.map(|StorageSaid { drive, endpoint, bucket }| (drive, format!("{endpoint}/{bucket}")));
+    let seal_to = of_service(place, SEAL_TO, &READS)?.map(|SealToSaid { drive, drop: KeySaid { key_id } }| (drive, format!("key {key_id}")));
+    Ok([storage, seal_to].into_iter().flatten().map(|(drive, to)| Sender { name: drive.into(), to: vec![to.into()] }).collect())
 }
 
 /// `rules.json`
@@ -654,6 +707,12 @@ fn about_mail(printed: &str, copying: Again) -> Carried<Done, No> {
 
 fn bring_back(address: &Address, file: &FileOf, system: &dyn System, place: &Place) -> Carried<Done, No> {
     let ready = || -> Result<_, No> {
+        match works(place) {
+            Works::No => {}
+            // the old version may come back with the mailboxes as they were before, and the app would count these messages as back
+            Works::Yes => return Err(No::Mailbox(MailboxSays::Upgrading)),
+            Works::NotKnown => return Err(No::NotRead),
+        }
         program_is_there(place)?;
         let FileOf::Here(file) = file else { return Err(No::NotRead) };
         let copies = file.from_the_start().and_then(fs::File::try_clone).map_err(|_| No::NotRead)?;
