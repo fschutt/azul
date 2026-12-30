@@ -1,0 +1,15 @@
+# row: W1S9I-h-any-right-will-do
+# why: the right to read a space lets somebody change who is in it
+# killers: azlin-registry:an_order_comes_with_its_own_right_and_with_no_other
+diff --git a/iso/crates/azlin-registry/src/dispatch/by.rs b/iso/crates/azlin-registry/src/dispatch/by.rs
+--- a/iso/crates/azlin-registry/src/dispatch/by.rs
++++ b/iso/crates/azlin-registry/src/dispatch/by.rs
+@@ -52,7 +52,7 @@
+     /// It needs another right, or nobody may send it but the cluster.
+     pub fn may_send(&self, kind: Kind) -> Result<(), Invariant> {
+         let fits = match (self, kind.sender()) {
+-            (By::Asked { whether, .. }, Sender::People(right, _)) => whether.right == right,
++            (By::Asked { .. }, Sender::People(..)) => true,
+             // The paper says who signed it, and the order checks that. So anybody may bring it, and
+             // the leader too, who finds the papers of the operator in his own tables.
+             (By::Asked { whether, .. }, Sender::Service(_)) => whether.right == Right::Service,

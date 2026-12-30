@@ -10,9 +10,7 @@ use azlin_proto::units::Millis;
 use azlin_regbase::VoterId;
 
 use crate::clock::{Offset, SteadyTime, WallTime};
-use crate::sources::{
-    ClockHealth, OperatorId, SourceCheck, SourceId, SourceKind, SourceReading, SourceRules,
-};
+use crate::sources::{OperatorId, SourceCheck, SourceId, SourceKind, SourceReading, SourceRules};
 use crate::voters::{Noted, VoterClocks, VoterSays};
 
 /// The clock of one server jumps.
@@ -94,10 +92,7 @@ impl TimeBook {
     /// The heartbeats of all servers arrive. Each says what its clock shows, or that it does not trust it.
     pub fn heartbeats(&self, into: &mut VoterClocks, check: &SourceCheck, rules: &SourceRules) {
         for (voter, clock) in &self.clocks {
-            let says = match check.health(*clock, self.steady, rules) {
-                ClockHealth::Trusted(_) => VoterSays::Clock(*clock),
-                ClockHealth::Untrusted(_) => VoterSays::NoTrustedClock,
-            };
+            let says = VoterSays::of(*clock, check.health(*clock, self.steady, rules));
             let _: Noted = into.note(*voter, says, self.steady);
         }
     }

@@ -296,7 +296,7 @@ quotas and states, access keys, revocations, release images, the disk ledger, no
 payment and account tables. Nodes poll it every 30 s (2 s in dev), cache it on the first data disk, and refuse
 writes once the cache is a day old. **Every row a node trusts for authorization or routing is signed** by a
 token-master generation; token families and recovery keys carry a MAC. A row that would grant something is
-refused unless it verifies; a row that only takes access away is honoured either way and remembered. Whoever can
+refused unless it verifies; a row that only takes access away counts only when signed too, and the operator is told of one that is not. Whoever can
 write the control database can stop things and choose among signed releases, but cannot grant access, undo a
 revocation or install software.
 

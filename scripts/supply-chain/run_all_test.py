@@ -24,7 +24,7 @@ def run(script, tools):
         for rel in ("scripts/supply-chain/run_all.sh", "iso/scripts/supply-chain/run_all.sh"):
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, root / rel)
-        for folder in ("vendor", "iso/target/sc-vendor", "iso/supply-chain", "iso/fuzz", "iso/azworker/token", "iso/azworker/watcher", "apps/azctl"):
+        for folder in ("vendor", "iso/target/sc-vendor", "iso/supply-chain", "iso/fuzz", "iso/azworker/token", "iso/azworker/watcher", "iso/crates/azlin-pay-service", "apps/azctl"):
             (root / folder).mkdir(parents=True)
         (root / "iso/deny.toml").write_text('id = "RUSTSEC-2000-0001"\n', encoding="utf-8")
         (root / "iso/scripts/supply-chain/build-script-policy.toml").write_text("# read by no program here\n", encoding="utf-8")

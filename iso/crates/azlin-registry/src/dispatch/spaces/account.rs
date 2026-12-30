@@ -295,6 +295,10 @@ impl<R: RegistryRead + ?Sized> AccountView for Account<'_, R> {
         Read::Known(losses.map(|loss| TakenOut::new(loss, of, of)).collect())
     }
 
+    fn admins(&self) -> Read<usize> {
+        Read::Known(self.then.admins(self.now))
+    }
+
     fn member_kind(&self, member: MemberId) -> Read<MemberKind> {
         match self.team.member(&member) {
             Some(member) => Read::Known(member.kind),
