@@ -1,0 +1,15 @@
+# row: SAFETY-ze-a-closed-account-is-as-open-as-before
+# why: the order to close an account stands in its row and stops nobody
+# killers: azlin-registry:a_closed_account_is_open_to_a_way_back_only azlin-registry:the_paper_opens_a_closed_account_for_its_owner_only
+diff --git a/iso/crates/azlin-registry/src/erase_rows.rs b/iso/crates/azlin-registry/src/erase_rows.rs
+--- a/iso/crates/azlin-registry/src/erase_rows.rs
++++ b/iso/crates/azlin-registry/src/erase_rows.rs
+@@ -597,7 +597,7 @@ pub fn open_to(
+     match standing_of(read, account)? {
+         Standing::NotErased => Ok(match door {
+             AccountDoor::Open => OpenTo::All,
+-            AccountDoor::Closed => OpenTo::WaysBack,
++            AccountDoor::Closed => OpenTo::All,
+         }),
+         Standing::SetAside | Standing::Gone => Ok(OpenTo::Nobody),
+         Standing::Erasing => {

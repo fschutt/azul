@@ -19,7 +19,8 @@
 //!    principal (not active, expired) and, for an app with an attestation policy, the facts;
 //! 3. the standing of the account: whether it is being erased, a ban whose grace is over, a lock, the
 //!    version of the program. In the 14 days before an account is erased its people still read. After them it is
-//!    closed, except for the spaces of it that have to stay for a while;
+//!    closed, except for the spaces of it that have to stay for a while. When the operator has closed an account,
+//!    only a recovery way still gets a credential for it;
 //! 4. for a device, the sign-in at the company.
 //!
 //! The version of the program, the sign-in at the company and the life of a credential come from the strictest
@@ -509,6 +510,12 @@ fn account_of(
     let left = match open_to(view, cmd.account)? {
         OpenTo::All => Left::All,
         OpenTo::KeptSpaces => Left::KeptSpaces,
+        OpenTo::WaysBack => match cmd.subject {
+            RefreshSubject::Recovering { .. } => Left::All,
+            RefreshSubject::Device { .. } | RefreshSubject::App { .. } => {
+                return Err(RefreshRefusal::AccountLocked.into())
+            }
+        },
         OpenTo::Nobody => return Err(RefreshRefusal::AccountLocked.into()),
     };
     let row = view.account(&cmd.account)?.ok_or(missing)?;

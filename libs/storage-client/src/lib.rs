@@ -62,7 +62,7 @@
 //! | `watch` | follows the changes for a program: the place on the disk, the next try, and the end when somebody was taken out |
 //! | `visit` | the connection of somebody who opens a link |
 //! | `signs` | asks all day whether the servers are there; what a program shows about it |
-//! | `ends`, `proof` | the signed entries behind "you have no right any more": what a server has sent, and the check of it |
+//! | `ends`, [`proof`] | the signed entries behind "you have no right any more": what a server has sent, and the check of it |
 //! | `clock`, `group`, `never` | the time and other words that the metadata group has signed, and whether a space is really empty |
 //! | `question`, `rows` | when a person is asked before files go, and what a changed file does on this disk |
 //! | `heads`, `head`, `memory` | the newest state of a space, and what this device knows of it |
@@ -98,7 +98,7 @@ mod node;
 mod nodes;
 mod objects;
 mod pool;
-mod proof;
+pub mod proof;
 mod question;
 mod repeat;
 mod restored;

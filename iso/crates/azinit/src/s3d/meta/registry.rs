@@ -43,7 +43,7 @@ use azlin_registry::{
 use azlin_seams::{ByteCount, Hash48};
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
 
-use super::db::MetaError;
+use super::db::{agreed_time_of, MetaDb, MetaError};
 
 pub mod checks;
 pub mod deletions;
@@ -607,6 +607,12 @@ impl RegistryStore for SqlRegistry<'_> {
 }
 
 impl RegistryRead for SqlRegistry<'_> {
+    /// It is written with each entry on whose time the servers agree, before the order in it is done ([`MetaDb::apply_logged`]).
+    fn agreed_time(&self) -> Result<LeaderTime, StoreError> {
+        let row = self.ran(MetaDb::agreed_time_row(self.conn))?;
+        agreed_time_of(row).map_err(|_| StoreError::Corrupt("sm_meta"))
+    }
+
     fn account(&self, id: &AccountId) -> Result<Option<AccountRow>, StoreError> {
         self.one(&to_vec(id))
     }
