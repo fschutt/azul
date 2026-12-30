@@ -64,3 +64,23 @@ fn a_whole_mail_server_differs_in_nothing() {
     settings.pages.push(Pages { id: "v".to_string(), enable: true });
     assert_eq!(settings.differs(&domain, &host)[0], Difference { part: Part::Pages, is: Is::Different });
 }
+
+/// The objects of `kind` in a file that the mail server's own tool applies, one change in a line.
+fn objects(file: &str, kind: &str) -> Vec<Value> {
+    let lines = file.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let values = lines.filter(|line| line["object"] == kind).map(|mut line| line["value"].take());
+    match kind {
+        // there is one of each, and it has no name
+        "Http" | "SystemSettings" => values.collect(),
+        _ => values.flat_map(|named| named.as_object().unwrap().values().cloned().collect::<Vec<_>>()).collect(),
+    }
+}
+
+#[test]
+fn the_server_that_is_asked_as_a_stranger_has_the_settings_of_ours() {
+    let plan = include_str!("../../../../testdata/mail-server-plan.ndjson");
+    assert_eq!(objects(plan, "NetworkListener"), LISTENERS.iter().map(Door::as_json).collect::<Vec<_>>());
+    assert_eq!(objects(plan, "Domain"), [new_domain("example.org")]);
+    assert_eq!(objects(plan, "Account"), [json!({ "@type": "Group", "name": POSTMASTER, "domainId": "#dom" })]);
+    assert_eq!(objects(include_str!("../../../../testdata/mail-server-doors.ndjson"), "Http"), [json!({ "allowedEndpoints": doors() })]);
+}

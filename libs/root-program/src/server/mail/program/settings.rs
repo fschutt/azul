@@ -4,6 +4,9 @@
 //! at the same address as calendars and contacts. Nothing of ours needs these from outside: this program asks on the server itself, and mail programs use
 //! IMAP and SMTP. So it answers 404 to everything that is not in [`FOR_PROGRAMS`]. Port 80 answers the check of a certificate and nothing else, because a
 //! password sent there could be read on the way. The rule never counts for a caller on the server itself.
+//!
+//! `scripts/ci/mail_stranger.py` asks a real mail server with these settings as a stranger: at which paths it answers, and whether it sends his mail on.
+//! It makes the settings from the two files `testdata/mail-server-*.ndjson`, and a test compares these with what stands here.
 
 use std::collections::BTreeMap;
 
@@ -67,6 +70,17 @@ static DOORS: [(&str, &str); 4] = [
     ("starts_with(path, '/.well-known/oauth') || starts_with(path, '/.well-known/openid') || starts_with(path, '/.well-known/jmap')", CLOSED),
     (FOR_PROGRAMS, "200"),
 ];
+
+impl Door {
+    fn as_json(&self) -> Value {
+        json!({ "name": self.name, "protocol": self.protocol, "bind": { self.bind: true }, "implicitTls": self.tls == Tls::FromTheStart })
+    }
+}
+
+/// The mail server makes the keys of the domain itself, and the app writes the DNS.
+fn new_domain(name: &str) -> Value {
+    json!({ "name": name, "certificateManagement": { "@type": "Manual" }, "dkimManagement": { "@type": "Automatic" }, "dnsManagement": { "@type": "Manual" } })
+}
 
 fn doors() -> Value {
     let rules: Map<String, Value> = DOORS.iter().enumerate().map(|(at, (is, then))| (at.to_string(), json!({ "if": is, "then": then }))).collect();
@@ -302,19 +316,14 @@ pub fn settle(server: &dyn MailServer, place: &Place, domain: &DnsName, host: &D
     let mut told = Told { mail: &mail, did };
     let id = match found.id_of(domain) {
         Some(id) => id.to_string(),
-        None => {
-            // the mail server makes the keys of the domain itself, and the app writes the DNS
-            let new = json!({ "name": domain.as_str(), "certificateManagement": { "@type": "Manual" }, "dkimManagement": { "@type": "Automatic" }, "dnsManagement": { "@type": "Manual" } });
-            told.make(Part::Domain, "x:Domain", new)?
-        }
+        None => told.make(Part::Domain, "x:Domain", new_domain(domain.as_str()))?,
     };
     for Difference { part, is: _ } in found.differs(domain, host) {
         match part {
             Part::Names => told.change(part, "x:SystemSettings/set", "singleton", &json!({ "defaultDomainId": id, "defaultHostname": host.as_str() }))?,
             Part::Listener(missing) => {
                 for door in LISTENERS.iter().filter(|door| door.listener == missing) {
-                    let new = json!({ "name": door.name, "protocol": door.protocol, "bind": { door.bind: true }, "implicitTls": door.tls == Tls::FromTheStart });
-                    told.make(part, "x:NetworkListener", new)?;
+                    told.make(part, "x:NetworkListener", door.as_json())?;
                 }
             }
             Part::Postmaster => match told.make(part, "x:Account", json!({ "@type": "Group", "name": POSTMASTER, "domainId": id })) {
