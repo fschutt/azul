@@ -74,8 +74,8 @@ impl TeamState {
                     .filter(|device| self.device_is_active_at(&device.id, now))
                     .map(|device| dir::DeviceKeys {
                         id: device.id.to_string(),
-                        sign: device.keys.sign,
-                        dh: device.keys.kx,
+                        sign: device.keys.signer().to_bytes(),
+                        seal: device.keys.columns().kem_pub().to_vec(),
                     })
                     .collect();
                 let name = match names.members.get(&member.id) {
