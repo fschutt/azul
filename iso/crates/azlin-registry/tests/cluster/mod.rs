@@ -10,7 +10,9 @@
 //! |---|---|
 //! | `session::apply_refresh` | the device wants a credential |
 //! | `check::may` | the device comes with a credential and wants anything at all |
-//! | `devices::wraps_releasable` | the server is about to hand out a wrapped key |
+//! | `spaces::give::given` | the device wants the keys of its person |
+//!
+//! A server asks at the second one before it goes to the third. Here each of them has to say no by itself, so that one mistake opens none.
 //!
 //! *Example.* Anna's laptop burnt, and with the code on her paper she lets a new one in. For 48 hours all three doors say no on every server.
 
@@ -40,7 +42,7 @@ use azlin_registry::account::{
     KeyRevocationVerifier, OperatorError, OperatorFacts, OperatorVerifier, PolicyDefaults,
 };
 use azlin_registry::check::{may, About, Asker, Known, May, Places, Reach, Whether, Who, Yes};
-use azlin_registry::devices::{wraps_releasable, Releasable};
+use azlin_registry::dispatch::spaces::give::{given, Given};
 use azlin_registry::dispatch::spaces::NoMemory;
 use azlin_registry::dispatch::team_log::outside::{context as outside_of, who_seals};
 use azlin_registry::dispatch::team_log::{
@@ -50,7 +52,9 @@ use azlin_registry::dispatch::tick::TickCmd;
 use azlin_registry::dispatch::{apply_batch, Answer, By, Checks, Command, Entry};
 use azlin_registry::restore::{numbers, Plan};
 use azlin_registry::rows::ProofOnConnection;
-use azlin_registry::session::{apply_refresh, RefreshCmd, RefreshOutcome, RefreshSubject};
+use azlin_registry::session::{
+    apply_refresh, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
+};
 use azlin_registry::testkit::{connection, first_entry, Fixture};
 use azlin_registry::{
     each_team_row, registry_digest, AccountPolicy, ApplyCtx, Change, Further, LogOf, MemRegistry,
@@ -67,7 +71,7 @@ use azlin_timeguard::{
     WallTime,
 };
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
-use azlin_wire::verbs::{KeyOf, TeamChange, TeamEntry, WrapKind, WrappedKey};
+use azlin_wire::verbs::{KeyOf, KeysOf, SpaceKeyGet, TeamChange, TeamEntry, WrapKind, WrappedKey};
 use azul_crypto::kem::KemPublic;
 use azul_crypto::Policy;
 
@@ -170,16 +174,7 @@ impl Server {
     ) -> Result<Option<Answer>, Fault> {
         let mut last = None;
         for (number, (time, order)) in log.iter().enumerate().skip(self.read) {
-            let checks = Checks {
-                entitlement: &SaysNo,
-                defaults: &SaysNo,
-                operator: &SaysNo,
-                key_revocation: &SaysNo,
-                signatures,
-                passkeys,
-                teams: &self.teams,
-                spaces: &NoMemory,
-            };
+            let checks = checks_with(&self.teams, signatures, passkeys);
             let entry = Entry {
                 ctx: context(number + 1, *time)?,
                 checks: &checks,
@@ -223,6 +218,24 @@ impl Server {
         })
         .map_err(Fault::at("reading the wrapped keys"))?;
         Ok(found)
+    }
+}
+
+/// What every server is started with, and its own memory.
+fn checks_with<'a>(
+    teams: &'a RecentTeams,
+    signatures: &'a SetVerifier,
+    passkeys: &'a PasskeyParty,
+) -> Checks<'a> {
+    Checks {
+        entitlement: &SaysNo,
+        defaults: &SaysNo,
+        operator: &SaysNo,
+        key_revocation: &SaysNo,
+        signatures,
+        passkeys,
+        teams,
+        spaces: &NoMemory,
     }
 }
 
@@ -342,14 +355,18 @@ impl Asks {
         })
     }
 
+    const fn who(&self) -> Who {
+        Who {
+            account: self.account,
+            member: self.member,
+            device: Some(self.device),
+        }
+    }
+
     /// What it knows about itself in a credential that was given out at `place` of the team log.
     fn known(&self, server: &Server, place: Place) -> Result<Known, Fault> {
         Ok(Known {
-            who: Who {
-                account: self.account,
-                member: self.member,
-                device: Some(self.device),
-            },
+            who: self.who(),
             nonce: NONCE,
             rules: rules_of(server, &self.account)?,
             place,
@@ -380,13 +397,22 @@ fn id_of(keys: &PublicKeys) -> KeyId {
     KeyId::of_sealing(keys.columns().suite(), keys.columns().kem_pub())
 }
 
+/// What a server hands out when a device asks for the keys of its person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HandsOut {
+    /// A key that is sealed to the device, or to a way back of the person: whoever has the paper opens that one.
+    AKey,
+    /// None that anybody can open who does not have the newest key of the person.
+    NoKey,
+}
+
 /// What a device hears at the three doors of one server.
 #[derive(Debug)]
 struct Doors {
     server: VoterId,
     credential: RefreshOutcome,
     may: May,
-    wraps: Releasable,
+    keys: HandsOut,
 }
 
 impl Doors {
@@ -395,11 +421,7 @@ impl Doors {
             RefreshOutcome::Refused(_) | RefreshOutcome::NotTheNewest { .. } => true,
             RefreshOutcome::Granted(_) => false,
         };
-        let wraps = match self.wraps {
-            Releasable::Not { .. } | Releasable::Never => true,
-            Releasable::Yes => false,
-        };
-        credential && is_no(&self.may) && wraps
+        credential && is_no(&self.may) && self.keys == HandsOut::NoKey
     }
 
     fn all_open(&self) -> bool {
@@ -407,11 +429,7 @@ impl Doors {
             RefreshOutcome::Granted(_) => true,
             RefreshOutcome::Refused(_) | RefreshOutcome::NotTheNewest { .. } => false,
         };
-        let wraps = match self.wraps {
-            Releasable::Yes => true,
-            Releasable::Not { .. } | Releasable::Never => false,
-        };
-        credential && !is_no(&self.may) && wraps
+        credential && !is_no(&self.may) && self.keys == HandsOut::AKey
     }
 }
 
@@ -670,7 +688,8 @@ impl Group {
             "the rows say the same as the lists",
             teams.contradictions.is_empty(),
         )?;
-        done.holds.map_err(Fault::at("the devices that wait"))?;
+        done.begins
+            .map_err(Fault::at("the devices that nobody let in"))?;
         Ok(how)
     }
 
@@ -807,8 +826,10 @@ impl Group {
     pub fn waits_until(&self, asks: &Asks) -> Result<LeaderTime, Fault> {
         let mut ends = BTreeSet::new();
         for server in self.running() {
-            match self.wraps(server, asks)? {
-                Releasable::Not { until: Some(until) } => ends.insert(until),
+            match self.credential(server, asks)? {
+                RefreshOutcome::Refused(RefreshRefusal::DevicePending {
+                    hold_until: Some(until),
+                }) => ends.insert(until),
                 other => return Err(Fault(format!("the device does not wait: {other:?}"))),
             };
         }
@@ -817,16 +838,18 @@ impl Group {
         end.ok_or_else(|| Fault::new("a group without a server"))
     }
 
-    /// The device is out on every server, and for ever: a server says that it never gets a key.
+    /// The device is out on every server, and not only until some day: it hears the same as one that never was there.
     pub fn is_out(&self, when: &str, asks: &Asks) -> Result<(), Fault> {
         self.nobody_opens(when, asks)?;
+        self.is_unknown(when, asks)
+    }
+
+    /// No server knows the device any more when it asks for a credential. One that waits hears when its wait ends.
+    fn is_unknown(&self, when: &str, asks: &Asks) -> Result<(), Fault> {
         for server in self.running() {
-            let wraps = self.wraps(server, asks)?;
-            if wraps != Releasable::Never {
-                return Err(Fault(format!(
-                    "{when}: server {} says {wraps:?}",
-                    server.id
-                )));
+            let says = self.credential(server, asks)?;
+            if says != RefreshOutcome::Refused(RefreshRefusal::Unauthorized) {
+                return Err(Fault(format!("{when}: server {} says {says:?}", server.id)));
             }
         }
         Ok(())
@@ -847,22 +870,55 @@ impl Group {
         let end = self.end_of_the_log(server)?;
         Ok(Doors {
             server: server.id,
-            credential: self.refresh(
-                server,
-                RefreshSubject::Device {
-                    device: asks.device,
-                    proof: asks.proof.clone(),
-                    last: None,
-                    attempt: FIRST_QUESTION,
-                },
-            )?,
+            credential: self.credential(server, asks)?,
             may: self.may(server, asks.known(server, end)?, Right::Own)?,
-            wraps: self.wraps(server, asks)?,
+            keys: self.hands_out(server, asks)?,
         })
     }
 
-    fn wraps(&self, server: &Server, asks: &Asks) -> Result<Releasable, Fault> {
-        wraps_releasable(&server.rows, &asks.device).map_err(Fault::at("reading a device"))
+    fn credential(&self, server: &Server, asks: &Asks) -> Result<RefreshOutcome, Fault> {
+        let subject = RefreshSubject::Device {
+            device: asks.device,
+            proof: asks.proof.clone(),
+            last: None,
+            attempt: FIRST_QUESTION,
+        };
+        self.refresh(server, subject)
+    }
+
+    /// The device asks for every key of its person.
+    fn hands_out(&self, server: &Server, asks: &Asks) -> Result<HandsOut, Fault> {
+        let checks = checks_with(&server.teams, &self.signatures, &self.passkeys);
+        let ask = SpaceKeyGet {
+            of: KeysOf::Owner,
+            from: Epoch::FIRST,
+            after: Setting::Unset,
+        };
+        let now = server.wall(self.truth).whole_secs();
+        let gets = given(&server.rows, &checks, &asks.who(), &self.account, &ask, now)
+            .map_err(Fault::at("asking for the keys of a person"))?;
+        let part = match gets {
+            Given::Keys(part) => part,
+            Given::Not(_) => return Ok(HandsOut::NoKey),
+            Given::Note(_) | Given::Missing { .. } | Given::RequestProof { .. } => {
+                return Err(Fault::new("an answer to another question"))
+            }
+        };
+        let can_be_opened = |key: &WrappedKey| match key.kind {
+            // These are sealed to a key of the person, and that is the one that the device does not have.
+            WrapKind::Older | WrapKind::Names => false,
+            WrapKind::MemberKey
+            | WrapKind::Recovery
+            | WrapKind::Escrow
+            | WrapKind::GroupKey
+            | WrapKind::SpaceKey
+            | WrapKind::RequestAddress => true,
+        };
+        Ok(if part.keys.iter().any(can_be_opened) {
+            HandsOut::AKey
+        } else {
+            HandsOut::NoKey
+        })
     }
 
     /// The newest entry of the team log on this server, as a credential names it.
