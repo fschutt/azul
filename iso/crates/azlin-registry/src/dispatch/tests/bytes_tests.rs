@@ -17,7 +17,7 @@ use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use super::support::TODAY;
 use crate::account::{
     AccountOutcome, AccountRefusal, AccountReply, AccountSweep, AccountWrite, EntitlementPut,
-    KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
+    InvitationSweep, KeyRevocationCmd, KeyRevocationOutcome, KeyRevocationReply, OperatorRowCmd,
 };
 use crate::canon::{from_slice, to_vec, Canon};
 use crate::check::AccountSays;
@@ -300,6 +300,10 @@ fn answers() -> Vec<Answer> {
                 more: false,
             }),
             revocations: Err(broken),
+            invitations: Ok(InvitationSweep {
+                gone: 11,
+                more: true,
+            }),
             accounts: Ok(AccountSweep {
                 stepped: 7,
                 purge_due: vec![fx.account],
