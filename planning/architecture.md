@@ -968,8 +968,9 @@ signature backs it:
   the packs that it has packed anew.
 - **"Confirmed" says where the pieces are.** The answers of `pack_commit`, `head_set` and `request_upload` have the field
   `pieces`: `Home` (all of them lie where the map puts them; with three servers or more, one may be lost), `OnTheWay`
-  (enough are written, the last ones are still being sent) or `Doubled` (a server is away, and the others hold more than their share until the
-  repair, 2.12). A program that wants to keep its own copy until `Home` asks again: the same write once more, or
+  (enough are written, the last ones are still being sent) or `Doubled` (a server is away, and the others hold more than
+  their share until the repair, 2.12). A program that wants to keep its own copy until `Home` asks again: the same write
+  once more, or
   `object_verify`, whose answer `Whole` has the same field. The field is what a server says and no proof; for a pack the
   signed receipts name the parts that each server holds, and the program believes the worse of the two.
 - **"There is nothing yet"** counts only together with a freshly signed head that says "never" (5.9).
