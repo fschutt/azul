@@ -125,6 +125,9 @@ pub struct MemberRow {
     pub kind: MemberKind,
     /// His role in the account.
     pub role: Role,
+    /// The first place of the log at which he has this role. The order that gave it can stand before it, because
+    /// some orders wait.
+    pub role_from: ChainSeq,
     /// Whether he has joined, is locked or was taken out.
     pub state: MemberState,
     /// From this time on an app may do no more.
@@ -235,6 +238,7 @@ impl Row {
                     id,
                     kind,
                     role,
+                    role_from,
                     state,
                     ends,
                     out_from,
@@ -243,6 +247,7 @@ impl Row {
                     id.put(),
                     kind.put(),
                     role.put(),
+                    role_from.put(),
                     state.put(),
                     ends.put(),
                     out_from.put(),
@@ -406,11 +411,12 @@ fn take(value: &Value) -> Result<Travels, NotRead> {
         }
         2 => {
             let [row] = parts(rest)?;
-            let [id, kind, role, state, ends, out_from] = fields(row)?;
+            let [id, kind, role, role_from, state, ends, out_from] = fields(row)?;
             Row::Member(MemberRow {
                 id: Part::take(id)?,
                 kind: Part::take(kind)?,
                 role: Part::take(role)?,
+                role_from: Part::take(role_from)?,
                 state: Part::take(state)?,
                 ends: Part::take(ends)?,
                 out_from: Part::take(out_from)?,
@@ -766,6 +772,7 @@ fn member_row(member: &Member) -> MemberRow {
         id: member.id,
         kind: member.kind,
         role: member.role,
+        role_from: member.role_from,
         state: member.state,
         ends: member.app.as_ref().and_then(|app| app.expires_at),
         out_from: member.out_from,
