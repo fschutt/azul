@@ -1,6 +1,6 @@
 //! The next entries of a team log, and what the log says about them afterwards.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Deref};
 
 use azlin_keys::strong::{person::WrapName, KeyBundle};
 use azlin_regbase::{
@@ -52,7 +52,8 @@ pub enum NoEntry {
 
 /// A device of the account, with a log that it has read a moment ago.
 ///
-/// Everything that signs an entry or seals the key of the person takes this, and [`Inside::of`] is the only way to it.
+/// Everything that signs an entry takes this, and [`Inside::of`] is the only way to it. What also seals the key of the
+/// person takes a [`WithKey`].
 ///
 /// Example: somebody has found Anna's paper and brings his tablet in with it. The tablet waits for two days. On the second
 /// day Anna stops it on her laptop. Her phone was asleep since the day before. When it wakes up, the two days are over, and
@@ -61,10 +62,6 @@ pub struct Inside<'a> {
     /// The team at [`Inside::now`]: what waited until this morning counts.
     pub(super) log: TeamState,
     pub(super) me: &'a OwnDevice,
-    /// The newest keys of the person.
-    pub(super) person: &'a KeyBundle,
-    /// The envelopes that the servers have for her. Empty when this device does not know: then all are made again.
-    pub(super) stored: &'a BTreeSet<WrapName>,
     /// The time up to which the log is known. No wait ends later than that. It can be some minutes before `signs_at`.
     pub(super) now: Stamp,
     /// The time of this moment. It stands in the entries, and [`arrived`] compares it with the time of the servers.
@@ -78,13 +75,7 @@ impl<'a> Inside<'a> {
     /// # Errors
     ///
     /// The servers signed the end of the log more than ten minutes ago ([`NoEntry::LogOld`]).
-    pub fn of(
-        read: &TeamLog,
-        me: &'a OwnDevice,
-        person: &'a KeyBundle,
-        stored: &'a BTreeSet<WrapName>,
-        now: Stamp,
-    ) -> Result<Inside<'a>, NoEntry> {
+    pub fn of(read: &TeamLog, me: &'a OwnDevice, now: Stamp) -> Result<Inside<'a>, NoEntry> {
         let signed = read
             .signed()
             .filter(|signed| was_just_now(*signed, now))
@@ -92,8 +83,6 @@ impl<'a> Inside<'a> {
         Ok(Inside {
             log: read.at(now),
             me,
-            person,
-            stored,
             now: signed.min(now),
             signs_at: now,
         })
@@ -145,6 +134,48 @@ fn signs(key: &DocumentKey, entry: &[u8], ent: &mut dyn Entropy) -> Result<Signa
     Ok(key
         .sign(&TEAM_LOG_DOMAIN, text, ent)
         .map_err(NoKeys::from)?)
+}
+
+/// A device that is [`Inside`] and has the key of its person. It can do everything that an [`Inside`] can.
+///
+/// Not every device has that key. Example: Anna's only laptop burned and she lost her paper. Bob, the second owner, lets her
+/// new laptop in. Nobody has her key any more, so the new laptop makes the next one, and for that it has to be [`Inside`]
+/// without a key.
+pub struct WithKey<'a> {
+    inside: Inside<'a>,
+    /// The newest keys of the person.
+    pub(super) person: &'a KeyBundle,
+    /// The envelopes that the servers have for her. Empty when this device does not know: then all are made again.
+    pub(super) stored: &'a BTreeSet<WrapName>,
+}
+
+impl<'a> WithKey<'a> {
+    /// See [`Inside::of`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`Inside::of`].
+    pub fn of(
+        read: &TeamLog,
+        me: &'a OwnDevice,
+        person: &'a KeyBundle,
+        stored: &'a BTreeSet<WrapName>,
+        now: Stamp,
+    ) -> Result<WithKey<'a>, NoEntry> {
+        Ok(WithKey {
+            inside: Inside::of(read, me, now)?,
+            person,
+            stored,
+        })
+    }
+}
+
+impl<'a> Deref for WithKey<'a> {
+    type Target = Inside<'a>;
+
+    fn deref(&self) -> &Inside<'a> {
+        &self.inside
+    }
 }
 
 /// Entries that are ready to be sent, and the log as it stands after them.
@@ -286,6 +317,7 @@ impl Spot {
             epoch: self.epoch,
             signer,
             op,
+            names: None,
         })
     }
 }

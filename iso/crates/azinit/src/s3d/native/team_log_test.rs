@@ -233,6 +233,40 @@ async fn a_change_that_is_sent_again_needs_no_second_order() {
     assert!(office.orders().is_empty());
 }
 
+/// The provider of the off-site copy has a bad evening while Alice throws her stolen phone out. The phone is out at once, but her laptop does not hear
+/// "it is out": a restore from the copy of last night would bring the phone back. The laptop asks again, and hears it when the line is there.
+#[tokio::test]
+async fn nobody_hears_that_a_device_is_out_before_it_stands_beside_the_copies() {
+    let mut office = Office::new().await;
+    let account = office.company.account();
+    office.bed.desk.around().copy_answers = false;
+    let change = next(&mut office, |company| {
+        company.takes_out_device(ALICE, PHONE)
+    });
+    assert_eq!(office.takes_out(&change).await.waits(), WhyWait::NotNow);
+    assert_eq!(office.orders().len(), 1, "the entry counts");
+    office.reads_on();
+    assert_eq!(office.takes_out(&change).await.waits(), WhyWait::NotNow);
+
+    office.bed.desk.around().copy_answers = true;
+    let added = office.takes_out(&change).await.done::<EntryAdded>();
+    assert_eq!(added.again, Again::Already);
+    assert_eq!((added.seq, added.hash), end(&office.company));
+    assert_eq!(office.orders().len(), 1, "and it is written once");
+    assert_eq!(office.bed.desk.around().told_who_is_out, [account]);
+}
+
+/// A new device takes nobody out, so it waits for no copy.
+#[tokio::test]
+async fn a_change_that_takes_nobody_out_waits_for_no_copy() {
+    let mut office = Office::new().await;
+    office.bed.desk.around().copy_answers = false;
+    let change = next(&mut office, |company| company.makes_group(1, None));
+    let added = office.sends(&change).await.done::<EntryAdded>();
+    assert_eq!((added.seq, added.hash), end(&office.company));
+    assert!(office.bed.desk.around().told_who_is_out.is_empty());
+}
+
 /// Alice's laptop writes an entry without the one that her phone has written a second before. It hears which one is the newest, reads the log and
 /// signs again.
 #[tokio::test]
@@ -493,6 +527,7 @@ fn signed_by_a_paper(company: &Company) -> TeamEntry {
             way: Way::Code,
         },
         op: company.device_add(ALICE, PHONE),
+        names: None,
     };
     company.signed(&entry, &device(ALICE), &[])
 }

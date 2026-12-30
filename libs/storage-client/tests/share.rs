@@ -15,8 +15,8 @@ use azlin_client::{
     first::{AzlinText, StorageAddress},
     new_keys::{Files, JustRead, NextSpaceKey, NoNewKey, Outcome, Why},
     signed_in::{
-        BadList, MemberList, NewSpace, NoSpaceKey, NotShared, OpensWith, RightChange, RightStands,
-        SharedAs, SharedWith, SpaceKeys, TeamLog, Who,
+        orders::NoOrder, BadList, MemberList, NewSpace, NoSpaceKey, OpensWith, RightChange,
+        RightStands, SharedAs, SharedWith, SpaceKeys, TeamLog, Who,
     },
     SpaceEnds,
 };
@@ -34,7 +34,9 @@ use azlin_seams::{
     sim::Rng, AccountKind, ChainSeq, Entropy, Epoch, GroupId, KeyId, MemberId, Secret, Stamp,
 };
 use azlin_space_log::UpTo;
-use azlin_spaces::{write_entry, EntryText, Grantee, SpaceKind, SpaceOp, SPACE_CHAIN_DOMAIN};
+use azlin_spaces::{
+    write_entry, EntryText, Grantee, SpaceKind, SpaceOp, Takes, SPACE_CHAIN_DOMAIN,
+};
 use azlin_teamlog::{
     canonical_of, entry_bytes, DecodedEntry, Op, Role, Signer, TrustedKeys, TEAM_LOG_DOMAIN,
 };
@@ -146,8 +148,7 @@ impl Account {
 
     /// What Anna's phone does with everything that it has read.
     fn inside<T>(&self, now: Stamp, does: impl FnOnce(&Inside<'_>) -> T) -> T {
-        let (log, stored) = (self.log(now), BTreeSet::new());
-        does(&Inside::of(&log, self.phone(), self.anna.person(), &stored, now).unwrap())
+        does(&Inside::of(&self.log(now), self.phone(), now).unwrap())
     }
 
     /// Anna's phone writes this order into the log.
@@ -215,7 +216,7 @@ impl Account {
     }
 
     /// What Anna's phone sends when she gives this right.
-    fn gives(&self, to: SharedWith, role: SharedAs, now: Stamp) -> Result<RightChange, NotShared> {
+    fn gives(&self, to: SharedWith, role: SharedAs, now: Stamp) -> Result<RightChange, NoOrder> {
         let keys = self.opens(self.anna.member(), self.anna.person(), now);
         self.reads(now, |lists| {
             RightChange::gives(lists, &keys, to, role, &mut drawn(13))
@@ -257,6 +258,17 @@ impl Account {
         self.space.push(row);
         self.wraps.extend_from_slice(&change.keys);
         Ok(())
+    }
+
+    /// Anna takes "Plans" away from somebody.
+    fn ends(&mut self, whom: SharedWith, now: Stamp) {
+        let end = self.reads(now, |lists| {
+            RightChange::ends(lists, whom, &mut drawn(16)).unwrap()
+        });
+        assert!(end.keys.is_empty());
+        assert_eq!(end.needs, Takes::AtOnce);
+        let phone = same(self.phone());
+        self.space_takes(&end, &phone, now).unwrap();
     }
 
     /// Anna shares "Plans" with somebody.
@@ -487,9 +499,7 @@ fn who_was_taken_out_reads_no_new_file() {
     let anna = account.anna.member();
     let before = file(&his, b"the old plan");
 
-    let phone = same(account.phone());
-    let end = RightChange::ends(with(&bob));
-    account.space_takes(&end, &phone, at(200)).unwrap();
+    account.ends(with(&bob), at(200));
     assert_eq!(account.role_of(with(&bob), at(201)), RightStands::NotThere);
     account.makes_the_next_key(at(210));
 
@@ -620,8 +630,7 @@ fn only_who_has_invited_somebody_lets_him_in() {
     let carol = account.with_bob(at(50));
     let (_, line) = account.invites(60, at(100));
     let dora = opens_the_line(&line, 61);
-    let (log, stored, now) = (account.log(at(110)), BTreeSet::new(), at(110));
-    let inside = Inside::of(&log, carol.first_device(), carol.person(), &stored, now).unwrap();
+    let inside = Inside::of(&account.log(at(110)), carol.first_device(), at(110)).unwrap();
     let refused = compared(&dora).welcome(&inside, &mut drawn(12));
     assert_eq!(
         refused.err(),
@@ -769,10 +778,12 @@ fn a_right_that_waits_is_shown_as_waiting() {
         .gives(with(&bob), SharedAs::Manager, at(110))
         .unwrap();
     assert!(change.keys.is_empty());
+    let until = at(110 + A_DAY);
+    assert_eq!(change.needs, Takes::PasskeyOrWait { until });
     account.shares(with(&bob), SharedAs::Manager, at(110));
     let waits = RightStands::Waits {
         role: SharedAs::Manager,
-        until: at(110 + A_DAY),
+        until,
         now: None,
     };
     assert_eq!(account.role_of(with(&bob), at(120)), waits);
@@ -788,6 +799,48 @@ fn a_right_that_waits_is_shown_as_waiting() {
     for later in [at(131), at(131 + A_DAY)] {
         assert_eq!(account.role_of(with(&bob), later), counts);
     }
+}
+
+/// Bob would be a manager tomorrow, and Anna changes her mind today. He has nothing yet that could be taken away.
+#[test]
+fn a_right_that_waits_is_stopped() {
+    let mut account = Account::with_plans();
+    let bob = account.with_bob(at(100));
+    account.shares(with(&bob), SharedAs::Manager, at(110));
+    account.ends(with(&bob), at(120));
+    for later in [at(121), at(121 + A_DAY)] {
+        assert_eq!(account.role_of(with(&bob), later), RightStands::NotThere);
+    }
+}
+
+/// Bob reads today and would be a manager tomorrow. One order takes both away.
+#[test]
+fn the_end_of_a_right_ends_the_one_that_waits_as_well() {
+    let mut account = Account::with_plans();
+    let bob = account.with_bob(at(100));
+    account.shares(with(&bob), SharedAs::Viewer, at(110));
+    account.shares(with(&bob), SharedAs::Manager, at(120));
+    let waits = RightStands::Waits {
+        role: SharedAs::Manager,
+        until: at(120 + A_DAY),
+        now: Some(SharedAs::Viewer),
+    };
+    assert_eq!(account.role_of(with(&bob), at(121)), waits);
+    account.ends(with(&bob), at(130));
+    for later in [at(131), at(131 + A_DAY)] {
+        assert_eq!(account.role_of(with(&bob), later), RightStands::NotThere);
+    }
+}
+
+/// Without a manager nobody could let anybody in any more. Anna hears it before anything is sent.
+#[test]
+fn the_last_manager_does_not_go() {
+    let account = Account::with_plans();
+    let anna = SharedWith::Member(account.anna.member());
+    let refused = account.reads(at(110), |lists| {
+        RightChange::ends(lists, anna, &mut drawn(16)).err()
+    });
+    assert!(matches!(refused, Some(NoOrder::Refused(_))), "{refused:?}");
 }
 
 /// He has the key already, and the servers refuse an envelope that nobody needs.
@@ -820,9 +873,18 @@ fn who_does_not_manage_a_space_shares_it_with_nobody() {
     let restores = Arc::new(Restores::new());
     let lists = JustRead::of(&log, &list, restores, bob.first_device(), now).unwrap();
     let himself = RightChange::gives(&lists, &keys, with(&bob), SharedAs::Manager, &mut drawn(13));
-    assert!(matches!(himself, Err(NotShared::Refused(_))), "{himself:?}");
+    assert!(matches!(himself, Err(NoOrder::Refused(_))), "{himself:?}");
     let anna = SharedWith::Member(account.anna.member());
-    let end = RightChange::ends(anna);
+    let refused = RightChange::ends(&lists, anna, &mut drawn(16));
+    assert!(matches!(refused, Err(NoOrder::Refused(_))), "{refused:?}");
+    // A program that asks no rules gets no further.
+    let end = RightChange {
+        op: SpaceOp::Revoke {
+            grantee: anna.grantee(),
+        },
+        keys: Vec::new(),
+        needs: Takes::AtOnce,
+    };
     let his = same(bob.first_device());
     assert!(account.space_takes(&end, &his, at(121)).is_err());
     assert!(matches!(
@@ -838,9 +900,7 @@ fn nobody_shares_with_a_key_from_before() {
     let bob = account.with_bob(at(100));
     account.shares(with(&bob), SharedAs::Editor, at(110));
     let old = account.opens(account.anna.member(), account.anna.person(), at(111));
-    let phone = same(account.phone());
-    let end = RightChange::ends(with(&bob));
-    account.space_takes(&end, &phone, at(200)).unwrap();
+    account.ends(with(&bob), at(200));
     account.makes_the_next_key(at(210));
     let refused = account.reads(at(220), |lists| {
         let ent = &mut drawn(13);
@@ -849,7 +909,7 @@ fn nobody_shares_with_a_key_from_before() {
     let missed = NoSpaceKey::NotGiven { epoch: second() };
     assert_eq!(
         refused.err(),
-        Some(NotShared::Key(NoNewKey::NotMine(missed)))
+        Some(NoOrder::Lists(NoNewKey::NotMine(missed)))
     );
 }
 

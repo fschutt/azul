@@ -623,10 +623,11 @@ fn every_event_kind_the_facts_read_is_in_events_sql() {
 /// The fact of a node each paged event kind sets: the whole mapping, one row per kind (REVIEW28 P2-TS2).
 type EventFact = fn(&alerts::NodeFacts) -> Option<i64>;
 
-const EVENT_FACTS: [(&str, EventFact); 19] = [
+const EVENT_FACTS: [(&str, EventFact); 20] = [
     ("tls_expired", |n| n.tls_expired_at),
     ("piece_lost", |n| n.piece_lost_at),
     ("map_refused", |n| n.map_refused_at),
+    ("operator_orders", |n| n.operator_orders_at),
     ("pg_at_risk", |n| n.pg_at_risk_at),
     ("disk_attention", |n| n.disk_attention_at),
     ("disks_server_wide", |n| n.disks_server_wide_at),

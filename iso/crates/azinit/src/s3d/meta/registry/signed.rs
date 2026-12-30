@@ -67,7 +67,7 @@ fn text(signed: &SignedBytes) -> Result<&str, OperatorError> {
 }
 
 /// A time behind the last one that the other form can hold is that last one. No key is good then.
-fn seconds(now: LeaderTime) -> i64 {
+pub(super) fn seconds(now: LeaderTime) -> i64 {
     i64::try_from(now.as_secs()).unwrap_or(i64::MAX)
 }
 
