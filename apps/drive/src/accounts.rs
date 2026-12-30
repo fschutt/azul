@@ -88,6 +88,7 @@ impl From<Fault> for NotOpen {
             ) => NotOpen::Refused,
             Fault::Keychain(KeyringError::Deferred | KeyringError::NotAsked) => NotOpen::NeedsUser,
             Fault::Keychain(KeyringError::Unavailable) => NotOpen::Stays(Text::key("azdrive-keyring-unavailable")),
+            Fault::Drive(why) => no_drive(&why),
             Fault::NoAnswer(ref answer) => match why_no_account(answer) {
                 Some(why) => NotOpen::Stays(Text::key(match why {
                     WhyNoAccount::NobodyPaid => "azdrive-account-not-paid",
@@ -120,6 +121,7 @@ impl From<Fault> for NotOpen {
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)
             | Fault::Paper(_)
+            | Fault::Invitation(_)
             | Fault::NoNewKey(_)
             | Fault::NoKeys(_)
             | Fault::CodeTooOld

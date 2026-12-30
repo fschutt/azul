@@ -2,13 +2,17 @@
 //!
 //! The desk of the storage and the desk of the machine are two programs with two folders, and both work as it stands here.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use azlin_known::Read;
 use azlin_mesh::Id;
-use azlin_orders::frame::Undo;
-use azlin_orders::server::{self, Answer, Content, Home, Machine, Place, Work};
+use azlin_orders::frame::{Facts, Undo};
+use azlin_orders::server::kernel::{self, Limit};
+use azlin_orders::server::{
+    self, Answer, Boot, CameBy, Content, Fails, Home, Machine, Moment, NoTimer, Place, Right, Work,
+};
 use azlin_orders::{Keys, OrderSet, OsRng, Refusal, ServerId, StatePart, Zeroizing};
 use azlin_proto::placement::sign::MapTrust;
 use azlin_wire::ids::DeskSalt;
@@ -138,10 +142,88 @@ impl Desk {
     }
 }
 
-/// What stands for the file of the program when the operator asks which one is here. The program is a part of the system, so its version says it.
-#[must_use]
-pub fn stands_for(version: &str) -> Zeroizing<Vec<u8>> {
-    Zeroizing::new(format!("azlin-node {version}").into_bytes())
+/// Who puts a change back when its time is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Timer {
+    /// init looks after each order, once a minute, and at its start.
+    Init,
+    /// Nobody. No order of this desk makes a change that has to go back.
+    Nobody,
+}
+
+/// The machine as a desk sees it. There is no SSH here: the order came over a connection of azlin/1.
+pub struct ThisNode {
+    /// When that connection began.
+    pub connected: Read<Moment>,
+    /// Which start of the machine it is.
+    pub boot: Read<Boot>,
+    pub timer: Timer,
+}
+
+impl ThisNode {
+    fn looks_after(&self) -> Result<(), NoTimer> {
+        match self.timer {
+            Timer::Init => Ok(()),
+            Timer::Nobody => Err(NoTimer::NoSystemd),
+        }
+    }
+}
+
+impl Machine for ThisNode {
+    fn user(&self) -> u32 {
+        kernel::user()
+    }
+
+    fn boot(&self) -> Read<Boot> {
+        self.boot.clone()
+    }
+
+    fn now(&self) -> Read<Moment> {
+        kernel::now()
+    }
+
+    fn connected(&self) -> Read<Moment> {
+        self.connected
+    }
+
+    fn way_in(&self) -> Read<BTreeSet<u16>> {
+        Read::NotThere
+    }
+
+    fn came_by(&self) -> Read<CameBy> {
+        Read::NotThere
+    }
+
+    /// The program is a part of the system, so its version stands for its file.
+    fn own_file(&self) -> Read<Zeroizing<Vec<u8>>> {
+        let version = azlin_proto::version();
+        Read::Known(Zeroizing::new(format!("azlin-node {version}").into_bytes()))
+    }
+
+    /// The order is here whole when the desk gets it, and whoever brought it waits only so long.
+    fn limit(&self, _: Limit) {}
+
+    /// Both programs gave their rights up when they started. An order that needs one is not carried out.
+    fn keep_only(&self, rights: &[Right]) -> io::Result<()> {
+        if rights.is_empty() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    fn wake(&self, _: &'static str) -> Result<(), NoTimer> {
+        self.looks_after()
+    }
+
+    fn rest(&self, _: &'static str) -> Result<(), NoTimer> {
+        self.looks_after()
+    }
+
+    /// Another version of the program comes with a release and never with an order.
+    fn ask(&self, _: &Path) -> Result<Facts, Fails> {
+        Err(Fails::NotStarted)
+    }
 }
 
 #[cfg(test)]
