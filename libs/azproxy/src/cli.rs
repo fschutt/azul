@@ -1355,7 +1355,7 @@ fn site_text(job: &Job<'_>, target: &Target, network: &str, list: &crate::server
         host: target.host.clone(),
         publisher,
         mode: if standing == folders::Staging::Staged { crate::plan::Mode::Staged } else { crate::plan::Mode::Auto },
-        closed: crate::netsite::is_closed(job.home, network, &target.host),
+        closed: crate::netsite::stays_closed(job.home, network, &target.host),
         approval: crate::approval::remembered(job.home, &target.host),
         start,
         gone: false,
@@ -2503,7 +2503,9 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         }
         return Ok(status);
     };
-    crate::acme_change::stays(&home, &installed.name)?;
+    // drop: a network without a list has no account yet
+    let id = crate::serverlist::origin_of(&home, network).ok().map(|origin| azlin_sdt::text::hex(&origin));
+    crate::acme_change::stays(&home, &installed.name, id.as_deref())?;
     // The list first: a server that has a site and no list yet takes itself for the only one and starts an app beside its files.
     let changed = network_changed(&home, &ssh, env, network, caught, Leavers::NOBODY, &mesh_request.dns, token.as_ref(), out, err)?;
     if crate::serverlist::undelivered(&home, network).contains(&installed.name) {
@@ -3115,7 +3117,7 @@ fn site_of_link(env: &Env, home: &Home, network: &str, host: &str, bundle: &conn
         host: host.to_string(),
         publisher,
         mode: last.map_or(crate::plan::Mode::Auto, |site| site.mode),
-        closed: crate::netsite::is_closed(home, network, host),
+        closed: crate::netsite::stays_closed(home, network, host),
         approval: crate::approval::remembered(home, host),
         start,
         gone: false,

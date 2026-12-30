@@ -846,38 +846,117 @@ fn a_removal_holds_when_the_authority_is_away_and_the_old_account_is_named_until
     assert!(matches!(rests.as_slice(), [rest] if rest.waits.is_empty() && rest.line("the network main").contains("the old account is not ended")));
 }
 
-/// `three` was moved to `blog` and still shows sites of `main`. RED when a removal from `main` ends the account that it renews their certificates with, or when a
-/// server that is taken out of `blog` keeps the good account of `main`, where it was before.
+/// The account of a network at an authority where nobody listens, so that an old account is never ended here.
+struct Account {
+    name: crate::acme::AccountName,
+    scope: String,
+    file: std::path::PathBuf,
+}
+
+impl Account {
+    /// This computer made it for `network`, and the servers `there` have its key.
+    fn of(servers: &Servers, home: &Home, network: &str, there: &[&str]) -> Account {
+        use crate::acme;
+        let (scope, directory) = (azlin_sdt::text::hex(&serverlist::origin_of(home, network).unwrap()), "https://127.0.0.1:1/dir");
+        let (key, _) = acme::account_key(home, &scope, directory, &mut OsRng, false).unwrap();
+        let name = acme::AccountName::of(&scope, directory).unwrap();
+        for server in there {
+            crate::acme_site::keep_account(&servers.store(server), &name, &acme::key_pem(&key), &acme::thumbprint(&key)).unwrap();
+        }
+        Account { file: acme::account_file(home, &scope, directory).unwrap(), name, scope }
+    }
+
+    /// The thumbprint of the key that this computer has.
+    fn here(&self) -> Option<String> {
+        self.file.exists().then(|| crate::acme::thumbprint(&crate::acme::read_key(&self.file, "the key").unwrap()))
+    }
+
+    /// The thumbprint of the key that a server has in the network of now.
+    fn on(&self, servers: &Servers, server: &str) -> Option<String> {
+        std::fs::read_to_string(servers.store(server).acme_thumbprint_file(&self.name)).ok().map(|text| text.trim().to_string())
+    }
+
+    /// The servers that wait for the new key. `None` when nothing is open: every old account is ended.
+    fn open(&self, home: &Home) -> Option<Vec<String>> {
+        crate::acme_change::open(home).unwrap().into_iter().find(|rest| rest.account == self.name).map(|rest| rest.waits)
+    }
+}
+
+/// `two` goes from `main` to `shop`, back to `main`, and is taken out. RED when it knows a good key of a network that it is not in, at any of these moments.
 #[test]
-fn a_server_that_was_moved_keeps_up_with_the_account_until_it_is_taken_out_itself() {
-    use crate::{acme, acme_change};
+fn a_network_gets_a_new_account_each_time_a_server_leaves_it() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    let main = Account::of(&servers, &home, "main", &["one", "two"]);
+    let first = main.here();
+    done(&servers, &home, "create shop");
+    let (status, out, err) = typed(&servers, &home, "move two shop");
+    assert_eq!((status.unwrap(), servers.joined("two")), (exit::TRY_LATER, is_in("shop")), "the authority is away: {out}{err}");
+    let second = main.here();
+    assert!(second.is_some() && second != first && main.on(&servers, "one") == second && main.on(&servers, "two").is_none(), "{out}{err}");
+    assert_eq!(main.open(&home), Some(Vec::new()), "the old account has to be ended");
+    let shop = Account::of(&servers, &home, "shop", &["two"]);
+    let _open = typed(&servers, &home, "move two main");
+    assert_eq!((shop.here(), shop.open(&home), main.here()), (None, Some(Vec::new()), second.clone()), "nobody is in shop any more, and nobody left main");
+    let (_, out, _) = typed(&servers, &home, "remove two");
+    assert!(out.contains("What two still shows of the websites from before gets no new certificate there"), "{out}");
+    assert!(main.here().is_some() && main.here() != second && main.on(&servers, "one") == main.here());
+    assert!(crate::acme_change::leaving(&home).unwrap().is_empty());
+}
+
+/// The note about `blog` was cut off. RED when `two` stays in `main` because of it, or `main` keeps its account.
+#[test]
+fn a_torn_note_of_one_network_keeps_no_server_in_another_one() {
+    let (servers, home) = Servers::new(&["far", "one", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    done(&servers, &home, "create blog");
+    done(&servers, &home, "move far blog");
+    let (main, blog) = (Account::of(&servers, &home, "main", &["one", "two"]), Account::of(&servers, &home, "blog", &["far"]));
+    let (old, other) = (main.here(), blog.here());
+    crate::acme_change::will_leave(&home, &blog.scope, Some("blog"), "gone").unwrap();
+    std::fs::write(home.dir().join("acme/leaves").join(&blog.scope), "network bl").unwrap();
+    let (status, out, err) = typed(&servers, &home, "remove two");
+    assert_eq!((status.unwrap(), kept(&home).unwrap().1), (exit::TRY_LATER, names(&["one"])), "{out}{err}");
+    assert!(main.here() != old && main.on(&servers, "one") == main.here(), "{out}{err}");
+    assert_eq!((blog.here(), blog.open(&home)), (other, None), "its own change does not go on");
+    assert!(err.contains("Next: azproxy acme new-account --network blog"), "{err}");
+    assert!(account::open_lines(&home).iter().any(|line| line.contains("the network blog") && line.contains("which one is not known")));
+}
+
+/// `three` was taken out while the authority was away. RED when this computer lets go of the network without a word that nobody ends the account that `three` knows,
+/// when `--yes` alone answers that, or when a later command ends the account that `one` and `two` go on with.
+#[test]
+fn a_network_is_forgotten_with_an_open_leaving_only_after_the_person_heard_of_it() {
     let (servers, home) = Servers::new(&["one", "three", "two"]);
     servers.found(&home, "main", &["one", "three", "two"]);
-    let scope = azlin_sdt::text::hex(&serverlist::origin_of(&home, "main").unwrap());
-    let directory = "https://127.0.0.1:1/dir";
-    let (old, _) = acme::account_key(&home, &scope, directory, &mut OsRng, false).unwrap();
-    let account = acme::AccountName::of(&scope, directory).unwrap();
-    for server in ["one", "three"] {
-        crate::acme_site::keep_account(&servers.store(server), &account, &acme::key_pem(&old), &acme::thumbprint(&old)).unwrap();
-    }
-    let here = || acme::thumbprint(&acme::read_key(&acme::account_file(&home, &scope, directory).unwrap(), "the key").unwrap());
-    let there = |server: &str| std::fs::read_to_string(servers.store(server).acme_thumbprint_file(&account)).unwrap().trim().to_string();
-    done(&servers, &home, "create blog");
-    done(&servers, &home, "move three blog");
-    assert_eq!(here(), acme::thumbprint(&old), "it is a server of the owner still");
-    // The removal was typed and cut off before its first step.
-    acme_change::will_leave(&home, &scope, Some("main"), "two").unwrap();
-    let lines = account::open_lines(&home);
-    assert!(matches!(lines.as_slice(), [line] if line.contains("network main") && line.contains("changed when two is out")), "{lines:?}");
-    let (_, out, err) = typed(&servers, &home, "remove two");
-    let second = here();
-    assert!(second != acme::thumbprint(&old) && out.contains("is on one, three\n"), "{out}{err}");
-    assert!(out.contains("What two still shows of the websites from before gets no new certificate there"), "{out}");
-    assert_eq!((there("one"), there("three")), (second.clone(), second.clone()));
-    let (_, out, err) = typed(&servers, &home, "remove three");
-    assert!(here() != second && out.contains("is on one\n"), "{out}{err}");
-    assert_eq!((there("one"), there("three")), (here(), second));
-    assert!(acme_change::leaving(&home).unwrap().is_empty());
+    let account = Account::of(&servers, &home, "main", &["one", "three", "two"]);
+    servers.silence("two", true);
+    let _open = typed(&servers, &home, "remove three");
+    let now = account.here();
+    assert_eq!(account.open(&home), Some(names(&["two"])));
+    servers.silence("two", false);
+    let ((status, out, _), _) = typed_by(&servers, &home, &["delete", "main", "--forget", "--yes"], false);
+    let failure = status.unwrap_err();
+    assert!(failure.code == "not-agreed" && failure.message.ends_with("azproxy network delete main --forget --yes --leave-open"), "{}", failure.message);
+    assert_eq!((account.on(&servers, "two"), account.open(&home)), (now.clone(), Some(Vec::new())), "what was open was tried before the question");
+    assert!(out.contains("so three can still use its key") && out.contains("nobody does the rest"), "{out}");
+    assert_eq!(home.network_names(), ["main"]);
+    let ((status, ..), _) = typed_by(&servers, &home, &["delete", "main", "--forget", "--yes", "--leave-open"], false);
+    assert_eq!((status.unwrap(), home.network_names()), (exit::OK, Vec::new()));
+    assert_eq!((account.here(), account.open(&home)), (now, None));
+    assert_eq!(fails(&servers, &home, "delete main --leave-open").exit, exit::USAGE);
+}
+
+/// RED when the account of a network goes on although no server is in it and nobody has the network any more.
+#[test]
+fn a_network_that_is_deleted_ends_its_account() {
+    let (servers, home) = Servers::new(&["one"]);
+    servers.found(&home, "main", &["one"]);
+    done(&servers, &home, "remove one");
+    let account = Account::of(&servers, &home, "main", &[]);
+    let (status, out, err) = typed(&servers, &home, "delete main");
+    assert_eq!((status.unwrap(), home.network_names()), (exit::TRY_LATER, Vec::new()), "the authority is away: {out}{err}");
+    assert_eq!((account.here(), account.open(&home)), (None, Some(Vec::new())));
 }
 
 /// RED when a network goes while a server of it, or one that was taken out and has not heard of it, still goes by its list.

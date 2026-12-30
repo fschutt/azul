@@ -146,18 +146,6 @@ pub fn list_of(home: &Home, network: &str) -> Result<ServerList, Failure> {
     }
 }
 
-/// The link keys of the servers that were taken out of `network`, whether they are in another one now or in none. None without a list that can be read.
-///
-/// # Errors
-///
-/// The failure of a file that cannot be read.
-pub fn taken_out(home: &Home, network: &str) -> Result<Vec<azlin_mesh::Id>, Failure> {
-    Ok(match mine(home, network)? {
-        Mine::List(known) => known.list().removed.iter().map(|removed| removed.id).collect(),
-        Mine::Nothing | Mine::Damaged(_) => Vec::new(),
-    })
-}
-
 /// The id of the network `network`.
 ///
 /// # Errors

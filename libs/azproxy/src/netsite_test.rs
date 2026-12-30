@@ -400,7 +400,7 @@ fn a_site_that_is_closed_in_its_network_stays_closed_in_the_next_text() {
     let owner = home.control_keys(true).unwrap().keys;
     crate::fixtures::keep_list(&home, &crate::fixtures::no_servers("main"), &owner);
     crate::fixtures::keep_list(&home, &ServerList { origin: [0x0b; 16], ..crate::fixtures::no_servers("other") }, &owner);
-    let closed = |network: &str| is_closed(&home, network, HOST);
+    let closed = |network: &str| stays_closed(&home, network, HOST);
     assert!(!closed("main"));
     known::note(&home, HOST, &Known::Out).unwrap();
     let before = NetworkSite { closed: true, ..text(&keyset(), NOW) };

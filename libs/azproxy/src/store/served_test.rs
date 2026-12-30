@@ -542,9 +542,6 @@ fn the_certificate_of_before_is_shown_until_there_is_a_new_one() {
     let b = bed.goes_to(B);
     let places = Served::look(&b).unwrap().certificates(HOST);
     assert_eq!(places.iter().map(Store::root).collect::<Vec<_>>()[..2], [b.site(HOST).unwrap().root(), a.site(HOST).unwrap().root()]);
-    assert!(!bed.old().orders_no_certificate());
-    fs::write(b.ensure_site(HOST).unwrap().acme_file(), "settings").unwrap();
-    assert!(bed.old().orders_no_certificate(), "the network of now has its own account for the host");
 }
 
 #[test]

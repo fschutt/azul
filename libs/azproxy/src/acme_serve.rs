@@ -39,7 +39,7 @@ use crate::{
     certs,
     clock::Clock,
     limits::Limits,
-    store::{served::Served, Store},
+    store::Store,
     tls::{self, Policy},
 };
 
@@ -142,7 +142,8 @@ impl Renewer<'_> {
         self.pass_with(&|| now, rng, &mut Memory::default(), log);
     }
 
-    /// One pass over the sites that have an `acme.txt`; `memory` is what the passes before it left. The clock is read for each site: an
+    /// One pass over the sites that have an `acme.txt`; `memory` is what the passes before it left. The copies from a network before show the certificate that they
+    /// have and get no new one: the account that they ordered with ended when the server left that network. The clock is read for each site: an
     /// order over DNS waits for minutes, and a hold or a request that came in that time is not one of the future.
     pub fn pass_with(&self, clock: &dyn Fn() -> u64, rng: &mut dyn Rng, memory: &mut Memory, log: &mut dyn FnMut(&str)) {
         acme_dns::forget_removed(self.proxy, false).iter().for_each(|line| log(line));
@@ -152,12 +153,6 @@ impl Renewer<'_> {
                 self.site(&host, &site, clock(), rng, memory, log);
                 self.share(&host, &site, clock(), memory, log);
             }
-        }
-        // The certificates of the copies of before, with the account of the network that they came from, until the site of now has settings of its own.
-        let of_before = Served::look(self.proxy).map(|served| served.that_answer()).unwrap_or_default();
-        for old in of_before.iter().filter(|old| old.site().acme_file().is_file() && !old.orders_no_certificate()) {
-            self.site(old.host(), old.site(), clock(), rng, memory, log);
-            self.share(old.host(), old.site(), clock(), memory, log);
         }
     }
 

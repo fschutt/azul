@@ -12,7 +12,7 @@ use azworkspace_core::ssh::SshTransport;
 
 use super::{account, bring_sites, home_of, network_changed, note_leaving, noted_leaving, say, secrets_left, still_in, CliSsh, Env};
 use crate::{
-    acme_change::Left,
+    acme_change::{self, Left},
     args::Parsed,
     fleet::Named,
     folders,
@@ -42,26 +42,52 @@ pub(super) fn with(ssh: &dyn SshTransport, bring: &Bring<'_>, parsed: &Parsed, e
     if parsed.has("yes") && !parsed.has("forget") && parsed.positionals.first().is_none_or(|word| word != "move") {
         return Err(Failure::usage("network: --yes goes with move and with delete --forget: azproxy network move SERVER NAME --yes"));
     }
-    let mut ask = |question: &str| parsed.has("yes") || ask(question);
+    if parsed.has("leave-open") && !(parsed.has("forget") && parsed.has("yes")) {
+        return Err(Failure::usage("network: --leave-open goes with delete --forget --yes: azproxy network delete NAME --forget --yes --leave-open"));
+    }
     let to = Servers { ssh, bring, home: &home, env };
     let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["move", server, network] => {
-            let done = to.move_to(server, network, &mut ask, out, err)?;
-            // drop: what is open was said, and `azproxy status` names it
-            let _ = account::go_on(env, ssh, &home, out, err);
-            Ok(done)
+            let mut ask = |question: &str| parsed.has("yes") || ask(question);
+            let done = to.move_to(server, network, &mut ask, out, err);
+            // Also when the move stopped half way: it is out of its old network then, and knows the ACME account of it.
+            let left = account::go_on(env, ssh, &home, out, err);
+            with_open(done?, left)
         }
         ["move", ..] => Err(Failure::usage("network move: say which server and which network: azproxy network move SERVER NAME")),
         ["remove", server] => to.remove(server, out, err),
         ["remove", ..] => Err(Failure::usage("network remove: say which server: azproxy network remove SERVER")),
         ["create", network] => create(&home, network, out),
         ["create", ..] => Err(Failure::usage("network create: say one name: azproxy network create NAME. Servers come in with azproxy network move SERVER NAME")),
-        ["delete", network] => delete(&home, network, if parsed.has("forget") { Delete::AlsoWithServers } else { Delete::WhenEmpty }, &mut ask, out),
+        ["delete", network] if parsed.has("forget") => {
+            if !account::open_of(&home, network)?.is_empty() {
+                // drop: what is still open after this stands in the question
+                let _ = account::go_on(env, ssh, &home, out, err);
+            }
+            let yes = match (parsed.has("yes"), parsed.has("leave-open")) {
+                (true, true) => Yes::AlsoWithOpen,
+                (true, false) => Yes::WhenNothingIsOpen,
+                (false, _) => Yes::Asks,
+            };
+            delete(&home, network, Delete::AlsoWithServers(yes), ask, out)
+        }
+        ["delete", network] => {
+            let done = delete(&home, network, Delete::WhenEmpty, ask, out)?;
+            with_open(done, account::go_on(env, ssh, &home, out, err))
+        }
         ["delete", ..] => Err(Failure::usage("network delete: say which network: azproxy network delete NAME")),
         [other, ..] => Err(Failure::usage(format!("network: {other:?} is not something it does: create, move, remove or delete. Try: azproxy help network"))),
         [] => Err(Failure::usage("network: say what to do: create, move, remove or delete. Try: azproxy help network")),
     }
+}
+
+/// The status of a command that did its work, and of what is open about an ACME account after it.
+fn with_open(done: i32, left: Left) -> Result<i32, Failure> {
+    Ok(match left {
+        Left::Something if done == exit::OK => exit::TRY_LATER,
+        Left::Something | Left::Nothing => done,
+    })
 }
 
 /// An empty network.
@@ -80,11 +106,22 @@ enum Delete {
     WhenEmpty,
     /// Only this computer forgets the network, and its servers go on. Example: a second computer deleted `main` and founded it again. The first one still has the old
     /// `main`, cannot take a server out of it any more, and has to let go of it before it can have the new one.
-    AlsoWithServers,
+    AlsoWithServers(Yes),
 }
 
-/// What goes on without this computer when it forgets the network `name` with the servers `servers`, for the person who is asked next.
-fn what_goes_on(home: &Home, name: &str, servers: &[String]) -> String {
+/// What the person who types `network delete NAME --forget` said yes to already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Yes {
+    Asks,
+    /// `--yes`. When a change of the ACME account is open, it is asked all the same.
+    WhenNothingIsOpen,
+    /// `--yes --leave-open`.
+    AlsoWithOpen,
+}
+
+/// What goes on without this computer when it forgets the network `name` with the servers `servers`, for the person who is asked next. `open`: what is open about its
+/// ACME account.
+fn what_goes_on(home: &Home, name: &str, servers: &[String], open: &[String]) -> String {
     let mut text = format!("This computer forgets the network {name}, and no server is asked.\n");
     let unheard = serverlist::unheard(home, name);
     let is_out = |server: &String| unheard.as_ref().is_ok_and(|(out, _)| out.contains(server));
@@ -103,6 +140,9 @@ fn what_goes_on(home: &Home, name: &str, servers: &[String]) -> String {
         }
         Err(failure) => text.push_str(&format!("  whether a server that was taken out is still let in is not known: {}\n", failure.message)),
     }
+    for line in open {
+        text.push_str(&format!("  {line}. When this computer forgets the network, nobody does the rest\n"));
+    }
     let notes = match serverlist::notes(home, name) {
         Ok(Some(notes)) => format!(" in {}", notes.dir().display()),
         // drop: a damaged list is a reason to forget the network, and the folder has the id that nobody can read
@@ -119,7 +159,7 @@ fn delete(home: &Home, name: &str, which: Delete, ask: &mut dyn FnMut(&str) -> b
     match (which, serverlist::who_waits(home, name)) {
         (_, Ok(waits)) => servers.extend(waits),
         // drop: a damaged list may name a server that nobody can say here, and the network is let go of whoever is in it
-        (Delete::AlsoWithServers, Err(_)) => {}
+        (Delete::AlsoWithServers(_), Err(_)) => {}
         (Delete::WhenEmpty, Err(failure)) => return Err(failure),
     }
     servers.sort();
@@ -127,10 +167,34 @@ fn delete(home: &Home, name: &str, which: Delete, ask: &mut dyn FnMut(&str) -> b
     if let (Delete::WhenEmpty, Some(first)) = (which, servers.first()) {
         return Err(Failure::new(exit::REFUSED, "network-not-empty", format!("the network {name} is not empty: {}. Take them out first, or move them: azproxy network remove {first}", servers.join(", "))));
     }
-    if !servers.is_empty() {
-        say(out, &what_goes_on(home, name, &servers))?;
-        if !ask(&format!("Forget {name}?")) {
-            return Err(Failure::new(exit::REFUSED, "not-agreed", format!("network delete: nothing was changed. Without a terminal to ask on: azproxy network delete {name} --forget --yes")));
+    let list = match serverlist::saved(home, name)? {
+        Saved::List(list) => Some(azlin_sdt::text::hex(&list.origin)),
+        Saved::Nothing | Saved::Damaged(_) => None,
+    };
+    match which {
+        Delete::AlsoWithServers(yes) => {
+            let open = account::open_of(home, name)?;
+            if !servers.is_empty() || !open.is_empty() {
+                say(out, &what_goes_on(home, name, &servers, &open))?;
+                let agrees = match (yes, open.is_empty()) {
+                    (Yes::AlsoWithOpen, _) | (Yes::WhenNothingIsOpen, true) => true,
+                    (Yes::WhenNothingIsOpen, false) | (Yes::Asks, _) => ask(&format!("Forget {name}?")),
+                };
+                if !agrees {
+                    let words = if open.is_empty() { "" } else { " --leave-open" };
+                    return Err(Failure::new(exit::REFUSED, "not-agreed", format!("network delete: {name} is still here. Without a terminal to ask on: azproxy network delete {name} --forget --yes{words}")));
+                }
+            }
+            if let Some(scope) = &list {
+                acme_change::drop_notes(home, scope)?;
+            }
+        }
+        // No server is in it any more, so nobody needs its account. It is ended before the name goes: a stop in between leaves the network here.
+        Delete::WhenEmpty => {
+            if let Some(scope) = &list {
+                // drop: an account whose key file is damaged cannot be ended by anybody
+                let _changed = acme_change::begin(home, scope, &[], &mut azul_crypto::rng::OsRng)?;
+            }
         }
     }
     // A note that a server is on its way out means the network that goes now, and never the next one of this name.
@@ -337,7 +401,9 @@ impl Servers<'_> {
         if !stays {
             self.agree(server, network, ask, out)?;
         }
-        crate::acme_change::stays(self.home, server)?;
+        let scope = |network: &str| serverlist::origin_of(self.home, network).ok().map(|origin| azlin_sdt::text::hex(&origin));
+        acme_change::stays(self.home, server, scope(network).as_deref())?;
+        account::before_removal(self.home, server, &olds, err)?;
         let left = self.leave(server, &olds, &place.says, &again, out, err)?;
         let joined = self.change(&Step { network, server, way: Way::In, again: &again, says: &place.says }, out, err)?;
         // The list first: a server that has a site and no list yet takes itself for the only one and starts an app beside its files.
@@ -366,7 +432,7 @@ impl Servers<'_> {
         if hosts.is_empty() {
             return Ok(());
         }
-        let mut text = format!("{server} shows these sites: {}\nIn {network} each of them goes on with the version that it has, and gets nothing new until it is published there: azproxy deploy FOLDER --site HOST --network {network}\n", hosts.join(", "));
+        let mut text = format!("{server} shows these sites: {}\nIn {network} each of them goes on with the version and the certificate that it has, and gets no new one of either until it is published there: azproxy deploy FOLDER --site HOST --network {network}\n", hosts.join(", "));
         for site in crate::farewell::look(self.ssh, self.home, server).map_err(unchanged)?.kept_sites().iter().filter(|site| hosts.contains(&site.host.as_str())) {
             let mut parts = Vec::new();
             if !site.data.is_empty() {

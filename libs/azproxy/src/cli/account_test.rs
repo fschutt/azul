@@ -7,7 +7,7 @@ use crate::{
     acme,
     acme_change::Had,
     args, help,
-    store::served::tests::{bed, A, B},
+    store::served::tests::{bed, B},
 };
 
 fn typed(env: &Env, line: &str) -> (Result<i32, Failure>, String) {
@@ -45,22 +45,19 @@ fn a_server_puts_the_new_key_in_the_place_of_the_old_one() {
     assert!(out.contains("acme-account"), "the name becomes the name of a file: {out}");
 }
 
-/// The server was in A, then in B, and is in A again. RED when the copies in the first folder of A go on ordering with an account that is ended.
+/// The server was in A and is in B. RED when it says that it has the account of A, or takes a new key of it: it is outside of that network.
 #[test]
-fn the_folders_of_before_get_the_new_key_too() {
+fn a_server_has_the_accounts_of_the_network_of_now_only() {
     let bed = bed();
     let account = acme::AccountName::of(&"a0".repeat(16), acme::LETS_ENCRYPT).unwrap();
     let (old, new) = (acme::new_key(&mut OsRng).unwrap(), acme::new_key(&mut OsRng).unwrap());
     let first = bed.now();
     acme_site::keep_account(&first, &account, &acme::key_pem(&old), &acme::thumbprint(&old)).unwrap();
-    let there = |store: &Store| std::fs::read_to_string(store.acme_thumbprint_file(&account)).ok().map(|text| text.trim().to_string());
+    assert_eq!(acme_site::accounts(&first).unwrap(), [account.clone()]);
     let b = bed.goes_to(B);
-    assert_eq!(acme_site::accounts(&b).unwrap(), [account.clone()]);
-    let second = bed.goes_to(A);
-    acme_site::keep_account(&second, &account, &acme::key_pem(&old), &acme::thumbprint(&old)).unwrap();
-    assert_eq!(acme_site::change_account(&second, &account, &acme::key_pem(&new)).unwrap(), Had::Key(acme::thumbprint(&old)));
-    let new = Some(acme::thumbprint(&new));
-    assert_eq!((there(&first), there(&b), there(&second)), (new.clone(), None, new));
+    assert_eq!(acme_site::accounts(&b).unwrap(), []);
+    assert_eq!(acme_site::change_account(&b, &account, &acme::key_pem(&new)).unwrap(), Had::None);
+    assert_eq!(std::fs::read_to_string(first.acme_thumbprint_file(&account)).unwrap().trim(), acme::thumbprint(&old));
 }
 
 #[test]

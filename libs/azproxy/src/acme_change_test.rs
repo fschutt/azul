@@ -249,9 +249,61 @@ fn a_removal_is_noted_until_the_accounts_are_changed_or_the_server_stays() {
     will_leave(&bed.home, SCOPE, Some("main"), "web3").unwrap();
     will_leave(&bed.home, "web3", None, "web3").unwrap();
     let note = |scope: &str, network: Option<&str>, servers: &[&str]| Leaving { scope: scope.to_string(), network: network.map(str::to_string), servers: servers.iter().map(ToString::to_string).collect() };
-    assert_eq!(leaving(&bed.home).unwrap(), [note(SCOPE, Some("main"), &["web2", "web3"]), note("web3", None, &["web3"])]);
-    stays(&bed.home, "web3").unwrap();
-    assert_eq!(leaving(&bed.home).unwrap(), [note(SCOPE, Some("main"), &["web2"])]);
+    let noted = || leaving(&bed.home).unwrap().into_iter().map(|(_, leaving)| leaving.unwrap()).collect::<Vec<_>>();
+    assert_eq!(noted(), [note(SCOPE, Some("main"), &["web2", "web3"]), note("web3", None, &["web3"])]);
+    // It came into another network: it knows the account of this one all the same.
+    stays(&bed.home, "web3", Some(&"c".repeat(32))).unwrap();
+    assert_eq!(noted(), [note(SCOPE, Some("main"), &["web2", "web3"])]);
+    stays(&bed.home, "web3", Some(SCOPE)).unwrap();
+    assert_eq!(noted(), [note(SCOPE, Some("main"), &["web2"])]);
     bed.begin(&["web1", "web3"]);
-    assert_eq!(leaving(&bed.home).unwrap(), []);
+    assert_eq!(noted(), []);
+    *bed.is_away.borrow_mut() = true;
+    let _open = bed.finish();
+    assert!(open(&bed.home).unwrap()[0].line("the network main").contains("so web2 can still use its key"));
+}
+
+/// RED when a note that was cut off is read as one without servers, stops the change of another network, or is in the way of the command that writes it anew.
+#[test]
+fn a_torn_note_stops_the_change_of_its_own_network_alone() {
+    let bed = bed();
+    let other = "c".repeat(32);
+    will_leave(&bed.home, &other, Some("shop"), "web9").unwrap();
+    let folder = acme::acme_dir(&bed.home).join("leaves");
+    // What a power cut leaves behind while a note is written.
+    std::fs::write(folder.join(format!(".{SCOPE}.azdrive-tmp-1-1")), "network main\nweb2\n").unwrap();
+    for bad in ["", "network main\n", "network main\nweb2", "network ../x\nweb2\n", "somebody\nweb2\n", "network main\n../web2\n"] {
+        std::fs::write(folder.join(SCOPE), bad).unwrap();
+        let notes = leaving(&bed.home).unwrap();
+        assert!(matches!(notes.as_slice(), [(torn, Err(failure)), (good, Ok(_))] if torn == SCOPE && failure.code == "acme-note" && *good == other), "{bad:?}: {notes:?}");
+    }
+    bed.begin(&["web1", "web2"]);
+    assert_eq!(leaving(&bed.home).unwrap().len(), 1);
+    // The same with the note of the servers that wait for the key.
+    let account = AccountName::of(SCOPE, DIRECTORY).unwrap();
+    let key = bed.key();
+    std::fs::write(waits_file(&bed.home, &account), "web1\nwe").unwrap();
+    let (left, _, err) = bed.finish();
+    assert_eq!((left, bed.ended(), bed.key()), (Left::Something, 0, key));
+    assert!(err.contains("cannot be read") && err.contains("azproxy acme new-account"), "{err}");
+    bed.begin(&["web1", "web2"]);
+    assert_eq!((bed.finish().0, bed.has("web1"), bed.has("web2")), (Left::Nothing, bed.key().unwrap(), bed.key().unwrap()));
+}
+
+/// RED when a note of the network that goes stays and changes something later, or when the note of another network goes with it.
+#[test]
+fn a_network_that_goes_from_this_computer_takes_its_open_notes_with_it() {
+    let bed = bed();
+    let other = "c".repeat(32);
+    let _key = acme::account_key(&bed.home, &other, DIRECTORY, &mut *bed.rng.borrow_mut(), false).unwrap();
+    for scope in [SCOPE, other.as_str()] {
+        will_leave(&bed.home, scope, Some("main"), "web3").unwrap();
+        let _changed = begin(&bed.home, scope, &["web1".to_string()], &mut *bed.rng.borrow_mut()).unwrap();
+        will_leave(&bed.home, scope, Some("main"), "web2").unwrap();
+    }
+    let key = bed.key();
+    drop_notes(&bed.home, SCOPE).unwrap();
+    let rests = open(&bed.home).unwrap();
+    assert!(matches!(rests.as_slice(), [rest] if rest.account == AccountName::of(&other, DIRECTORY).unwrap()));
+    assert_eq!((leaving(&bed.home).unwrap().len(), bed.key()), (1, key), "the key of now stays");
 }

@@ -698,7 +698,7 @@ pub fn followed(store: &Store, host: &str) -> Result<(), Failure> {
 }
 
 #[cfg(feature = "install")]
-pub use owner::{forget_last, is_closed, last, note, tell, tell_again};
+pub use owner::{forget_last, last, note, stays_closed, tell, tell_again};
 
 #[cfg(feature = "install")]
 mod owner {
@@ -730,7 +730,7 @@ mod owner {
     /// the name of the site alone. When the same site is open in another network the note says so, and the text of this network that was signed last still says that
     /// the site is closed here. `azproxy access` changes both.
     #[must_use]
-    pub fn is_closed(home: &Home, network: &str, host: &str) -> bool {
+    pub fn stays_closed(home: &Home, network: &str, host: &str) -> bool {
         crate::visitor::known::asks_for_sign_in(home, host)
             || match last(home, network, host) {
                 Ok(before) => before.is_some_and(|site| !site.gone && site.closed),

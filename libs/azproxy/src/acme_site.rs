@@ -47,7 +47,7 @@ use crate::{
     acme_change::Had,
     certs, der,
     limits::Limits,
-    store::{served::Served, Store},
+    store::Store,
     strict::Lines,
     tls::{self, Policy},
 };
@@ -684,47 +684,35 @@ pub fn keep_account(proxy: &Store, account: &AccountName, key_pem: &str, thumbpr
 }
 
 /// Puts another key in the place of the one of `account`, for every site that is kept with it, and says which one was there. A server that has no such account
-/// gets no key. The copies of a network from before order certificates with the key in their own folder, so each folder that has the account gets the new one.
-/// Example: a server was in `main`, then in `shop`, and is in `main` again.
+/// gets no key. The folders of the networks that it was in before keep the old one: it is good for nothing, and their copies order no certificate.
 ///
 /// # Errors
 ///
-/// A failure (65) for text that is no key, an IO failure (74), and the failures of [`Served::look`].
+/// A failure (65) for text that is no key, an IO failure (74).
 pub fn change_account(proxy: &Store, account: &AccountName, key_pem: &str) -> Result<Had, Failure> {
     let thumbprint = acme::thumbprint(&acme::key_from_pem(key_pem, "the new key")?);
-    let mut had = Had::None;
-    for (_, folder) in Served::look(proxy)?.folders() {
-        let file = folder.acme_account_file(account);
-        if !file.exists() {
-            continue;
-        }
-        let here = acme::read_key(&file, "the account key").map_or(Had::Unread, |old| Had::Key(acme::thumbprint(&old)));
-        keep_account(&folder, account, key_pem, &thumbprint)?;
-        // The owner hears of the first key that is not the new one already.
-        if matches!(&had, Had::None) || had == Had::Key(thumbprint.clone()) {
-            had = here;
-        }
+    let file = proxy.acme_account_file(account);
+    if !file.exists() {
+        return Ok(Had::None);
     }
+    let had = acme::read_key(&file, "the account key").map_or(Had::Unread, |old| Had::Key(acme::thumbprint(&old)));
+    keep_account(proxy, account, key_pem, &thumbprint)?;
     Ok(had)
 }
 
-/// The accounts that this server has a key of, in the network that it is in now and in the ones before.
+/// The accounts that this server has a key of, in the network that it is in now.
 ///
 /// # Errors
 ///
-/// An IO failure (74) for a folder that cannot be read, and the failures of [`Served::look`].
+/// An IO failure (74) for a folder that cannot be read.
 pub fn accounts(proxy: &Store) -> Result<Vec<AccountName>, Failure> {
-    let mut found: Vec<AccountName> = Vec::new();
-    for (_, store) in Served::look(proxy)?.folders() {
-        let folder = store.acme_dir();
-        let read = match std::fs::read_dir(&folder) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            read => read.and_then(Iterator::collect::<std::io::Result<Vec<_>>>).map_err(|error| Failure::io(&folder.display().to_string(), &error))?,
-        };
-        found.extend(read.iter().filter_map(|entry| AccountName::parse(entry.file_name().to_str()?.strip_suffix(".key")?).ok()));
-    }
+    let folder = proxy.acme_dir();
+    let read = match std::fs::read_dir(&folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        read => read.and_then(Iterator::collect::<std::io::Result<Vec<_>>>).map_err(|error| Failure::io(&folder.display().to_string(), &error))?,
+    };
+    let mut found: Vec<AccountName> = read.iter().filter_map(|entry| AccountName::parse(entry.file_name().to_str()?.strip_suffix(".key")?).ok()).collect();
     found.sort_by(|one, other| one.as_str().cmp(other.as_str()));
-    found.dedup();
     Ok(found)
 }
 
@@ -948,17 +936,10 @@ impl Responder {
     }
 
     /// The site whose settings stand for `host`: the one of that name, or another one that has it as a further name of its certificate (the
-    /// caller asks for hosts that are sites only, so a stranger cannot make a server read these files with names that he makes up). A copy of before orders with
-    /// the account of its own network until the site of now has settings of its own ([`crate::store::served`]).
+    /// caller asks for hosts that are sites only, so a stranger cannot make a server read these files with names that he makes up). A copy from a
+    /// network before orders no certificate ([`crate::store::served`]), so nobody asks for it.
     fn kept_by(&self, host: &str) -> Option<Store> {
-        let of_before = || {
-            let old = Served::look(&self.proxy).ok()?.before(host).ok()??;
-            (!old.orders_no_certificate()).then(|| Self::kept_in(&old.site().proxy(), host)).flatten()
-        };
-        Self::kept_in(&self.proxy, host).or_else(of_before)
-    }
-
-    fn kept_in(proxy: &Store, host: &str) -> Option<Store> {
+        let proxy = &self.proxy;
         let own = proxy.site(host).ok()?;
         if own.acme_file().is_file() {
             return Some(own);

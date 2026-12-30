@@ -491,12 +491,6 @@ impl OldSite {
         self.all().iter().any(pause::any)
     }
 
-    /// Whether the settings of ACME for the host in the folder of now take the place of the ones here.
-    #[must_use]
-    pub fn orders_no_certificate(&self) -> bool {
-        self.after.iter().filter_map(|store| store.site(&self.host).ok()).any(|site| site.acme_file().is_file())
-    }
-
     /// Why visitors get nothing of this copy now, `None` when they get it. A visitor sees it when its own rules let him and every word of the owner in the folders
     /// after it does. Its own rules are asked at each request; the words are looked at here. One that cannot be read is no yes.
     #[must_use]
