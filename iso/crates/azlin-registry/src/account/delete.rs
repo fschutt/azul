@@ -30,6 +30,7 @@ use azlin_contract::ReadOnlyWhy;
 use azlin_keys::Span;
 use azlin_regbase::{AccountId, DayStart, LeaderTime};
 
+use super::held::noted;
 use super::lifecycle::{kept, log_line, plus, settle, Detail};
 use super::refusal::{
     refused, unchanged, AccountOutcome, AccountRefusal, AccountReply, AccountWrite,
@@ -169,7 +170,7 @@ fn request(
     edited.holds = carried(&row);
     edited.state = AccountState::Deleting;
     edited.step_due = Some(purge);
-    let after = settle(&edited, ctx.now);
+    let after = noted(view, settle(&edited, ctx.now))?;
     let line = log_line(
         *account,
         ctx.now,
@@ -198,7 +199,7 @@ fn cancel(
     if row.state != AccountState::Deleting {
         return Ok(refused(AccountRefusal::NotDeleting));
     }
-    let after = settle(&leave_deleting(&row), ctx.now);
+    let after = noted(view, settle(&leave_deleting(&row), ctx.now))?;
     // the lapse is not logged here: it did not step, the deletion had set it aside (the notices read
     // the period, not the log)
     let line = log_line(
