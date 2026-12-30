@@ -254,10 +254,7 @@ async fn keep<S: Store>(
             return Err(Refused::TooFew);
         }
     }
-    match allowed
-        .take_in(&written, file.clone(), &mark(hash))
-        .await?
-    {
+    match allowed.take_in(&written, file.clone(), &mark(hash)).await? {
         TakenIn::Now => is_there(&allowed, &file, hears, Again::Now).await,
         // the same sender had two connections, and the other one was faster
         TakenIn::Refused(NotTaken::ThereAlready) => {
@@ -397,4 +394,4 @@ async fn listed<S: Store, R: Kind>(
 
 #[cfg(test)]
 #[path = "requests_test.rs"]
-mod tests;
+pub(crate) mod tests;
