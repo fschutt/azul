@@ -1560,6 +1560,7 @@ name = "azlin-creds"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
+ "azlin-chain",
  "azlin-keys",
  "azlin-regbase",
  "azlin-seams",
@@ -2060,19 +2061,27 @@ name = "azlin-link-page"
 version = "0.1.0"
 dependencies = [
  "azlin-cloud-kit",
+ "azlin-content",
+ "azlin-contract",
  "azlin-crypto",
+ "azlin-keys",
  "azlin-linkkit",
+ "azlin-regbase",
  "azlin-storage",
+ "azlin-wire",
  "getrandom 0.2.17",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
 name = "azlin-linkkit"
 version = "0.1.0"
 dependencies = [
+ "azlin-beneath",
  "azlin-cbor",
  "azlin-cluster-map",
+ "azlin-compress",
  "azlin-content",
  "azlin-contract",
  "azlin-crypto",

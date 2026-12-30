@@ -2936,6 +2936,13 @@ pub enum MapCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Take the rows above the newest map away that are no maps. A copy of each stays on this computer.
+    DropRows {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// How far the newest epoch has spread over the nodes.
     Progress {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
@@ -8526,6 +8533,15 @@ async fn run(
                     };
                     let a = map::settle(&ctl, &e, &cluster, root, answers).await?;
                     out::emit(&a, |a| action_text(a, map::settle::settle_text))?;
+                }
+                MapCmd::DropRows { cluster, dry_run } => {
+                    let a = map::drop_rows(&ctl, &e, &cluster, yes, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            let gone = a.result["rows"].as_array().map_or(0, Vec::len);
+                            format!("{gone} rows taken away\n")
+                        })
+                    })?;
                 }
                 MapCmd::Progress { cluster } => {
                     let p = map::progress(&ctl, &e, &cluster).await?;

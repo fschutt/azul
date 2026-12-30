@@ -1,291 +1,32 @@
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
-use azlin_content::{pack::pack_name, PackId};
-use azlin_contract::native::{RequestFrame, Verb};
+use azlin_contract::native::Verb;
 use azlin_keys::SeededEntropy;
-use azlin_linkpass::{register, Record};
-use azlin_links::PublicLinkId;
 use azlin_wire::{
-    ids::ObjectName,
-    question::Question as Any,
     refuse::{NotFound, Overloaded},
-    values::{Envelope, List, Wait},
-    verbs::AskedLink,
+    values::{List, Wait},
 };
-use azul_crypto::{pwhash::KdfCost, rng::testing::SeqRng};
 
 use super::*;
 use crate::{
-    fixture::{shared, Packs, TurnedAround, SPACE},
     list::{Reading, SharedFile, Source},
-    text::{seal_message, seal_title},
+    testing::{
+        credential, done, manifest, refused, shared, Storage, TurnedAround, DEVICE, KEY, NOON,
+        PIECE,
+    },
 };
-
-const KEY: [u8; 32] = [7; 32];
-/// These tests are about the way, not about the strength of the hash.
-const CHEAP: KdfCost = KdfCost {
-    memory_kib: 64,
-    passes: 1,
-    lanes: 1,
-};
-const NOON: LeaderTime = LeaderTime::from_secs(1_800_000_000);
-
-fn id() -> PublicLinkId {
-    "abcdefghijkl".parse().unwrap()
-}
 
 fn link() -> LinkUrl {
-    LinkUrl::new("https://drive.azlin.io", id(), KEY).unwrap()
-}
-
-fn credential(number: u8) -> CredentialBytes {
-    CredentialBytes::new(vec![number; 40]).unwrap()
-}
-
-fn manifest(number: u8) -> ObjectName {
-    ObjectName::Pack {
-        id: PackId::from_bytes([number; 16]),
-    }
-}
-
-/// A storage with one link, as far as a visitor sees it.
-struct Storage {
-    face: LinkFace,
-    open: OpenLink,
-    password: Option<Record>,
-    /// Whether the password was right on the connection of the stranger.
-    proven: bool,
-    /// The newest credential. Older ones are over.
-    credentials: u8,
-    list: Vec<u8>,
-    packs: Packs,
-    /// What it says to the next `link_resolve` in place of what it should.
-    says: VecDeque<LinkOpened>,
-    /// The same for `link_login`.
-    login_says: VecDeque<LoginOutcome>,
-    verbs: Vec<Verb>,
-    steps: Vec<LinkStep>,
-    over: Vec<Over>,
+    Storage::link("https://drive.azlin.io")
 }
 
 fn storage(password: Option<&str>, person: Option<&[u8; 32]>) -> Storage {
+    let files: [(&str, &[u8]); 2] = [
+        ("Offer/plan.txt", b"the plan"),
+        ("Offer/price.txt", b"12 EUR"),
+    ];
     let mut entropy = SeededEntropy::from_u64(1);
-    let made = password.map(|password| {
-        register(
-            &Policy::strongest(),
-            password,
-            &KEY,
-            CHEAP,
-            &mut SeqRng::counting(3, 64),
-        )
-        .unwrap()
-    });
-    let key = open_key(
-        &KEY,
-        made.as_ref().map(|(_, answer)| &*answer.open_key),
-        person,
-    )
-    .unwrap();
-    let (list, packs) = shared(
-        &[
-            ("Offer/plan.txt", b"the plan"),
-            ("Offer/price.txt", b"12 EUR"),
-        ],
-        &mut entropy,
-    );
-    let title = Setting::Is(seal_title(&key, "Offer", &mut entropy).unwrap());
-    let message = Setting::Is(seal_message(&key, "Hello Ben", &mut entropy).unwrap());
-    let switch = if password.is_some() {
-        Switch::On
-    } else {
-        Switch::Off
-    };
-    Storage {
-        face: LinkFace {
-            kind: LinkKind::FolderSnapshot,
-            title: title.clone(),
-            message: message.clone(),
-            password: switch,
-            app_only: Switch::Off,
-            open_log: Switch::Off,
-        },
-        open: OpenLink {
-            link: id(),
-            space: SPACE,
-            kind: LinkKind::FolderSnapshot,
-            manifest: manifest(1),
-            credential: credential(1),
-            until: NOON,
-            rights: Rights::Download,
-            watermark: Switch::Off,
-            title,
-            message,
-            key: person.map_or(Setting::Unset, |_| {
-                Setting::Is(Envelope::new(vec![1, 2, 3]).unwrap())
-            }),
-            request: Setting::Unset,
-            comments: Setting::Unset,
-        },
-        password: made.map(|(record, _)| record),
-        proven: false,
-        credentials: 0,
-        list: list.seal(&key, &mut entropy).unwrap().into_bytes(),
-        packs,
-        says: VecDeque::new(),
-        login_says: VecDeque::new(),
-        verbs: Vec::new(),
-        steps: Vec::new(),
-        over: Vec::new(),
-    }
-}
-
-/// An answer as it goes over the network.
-fn done<A: Answer>(answer: A, body: &[u8]) -> Vec<u8> {
-    let mut bytes = Answered::Done(answer).start().unwrap();
-    bytes.extend_from_slice(body);
-    bytes
-}
-
-/// A refusal looks the same for every question.
-fn refused(refusal: Refusal) -> Vec<u8> {
-    Answered::<LinkResolveAnswer>::Refused(refusal)
-        .start()
-        .unwrap()
-}
-
-impl Storage {
-    /// Answers a question of which it has only the bytes, as a server does.
-    fn answer(&mut self, question: &Question) -> Vec<u8> {
-        let bytes = question.to_bytes().unwrap();
-        let asked = RequestFrame::split(&bytes).unwrap();
-        self.verbs.push(asked.prefix.verb);
-        self.over.push(question.over.clone());
-        match Any::decode(asked.prefix.verb, asked.header).unwrap() {
-            Any::LinkResolve(asked) => self.resolve(&asked, &question.over),
-            Any::LinkLogin(step) => self.login(&step, asked.body),
-            Any::ObjectGet(wanted) => {
-                if question.over != Over::Link(credential(self.credentials)) {
-                    return refused(
-                        Forbidden {
-                            why: WhyForbidden::Expired,
-                        }
-                        .into(),
-                    );
-                }
-                self.object(&wanted)
-            }
-            other => panic!("a visitor asks {:?}", other.verb()),
-        }
-    }
-
-    fn resolve(&mut self, asked: &LinkResolve, over: &Over) -> Vec<u8> {
-        assert_eq!(asked.asked, AskedLink::Id { link: id() });
-        self.steps.push(asked.step);
-        let plain = |outcome| done(LinkResolveAnswer { outcome }, &[]);
-        if let Some(outcome) = self.says.pop_front() {
-            return plain(outcome);
-        }
-        match asked.step {
-            LinkStep::Look => done(
-                LinkResolveAnswer {
-                    outcome: LinkOpened::Face,
-                },
-                &self.face.encode().unwrap(),
-            ),
-            LinkStep::Open | LinkStep::OpenAndBeNamed
-                if self.password.is_some() && !self.proven =>
-            {
-                plain(LinkOpened::Password)
-            }
-            LinkStep::GoOn if *over != Over::Link(credential(self.credentials)) => {
-                plain(LinkOpened::OldCredential)
-            }
-            LinkStep::Open | LinkStep::OpenAndBeNamed | LinkStep::GoOn => {
-                self.credentials += 1;
-                self.open.credential = credential(self.credentials);
-                done(
-                    LinkResolveAnswer {
-                        outcome: LinkOpened::Open,
-                    },
-                    &self.open.encode().unwrap(),
-                )
-            }
-        }
-    }
-
-    fn login(&mut self, asked: &LinkLogin, body: &[u8]) -> Vec<u8> {
-        let plain = |outcome| done(LinkLoginAnswer { outcome }, &[]);
-        if let Some(outcome) = self.login_says.pop_front() {
-            return plain(outcome);
-        }
-        let Some(record) = &self.password else {
-            return plain(LoginOutcome::NoPassword);
-        };
-        match asked.step {
-            LoginStep::First => {
-                let login = LoginId::from_bytes([1; 16]);
-                done(
-                    LinkLoginAnswer {
-                        outcome: LoginOutcome::GoOn { login },
-                    },
-                    &record.challenge().to_bytes(),
-                )
-            }
-            LoginStep::Second { .. } => {
-                self.proven = record.verify(body.try_into().unwrap());
-                plain(if self.proven {
-                    LoginOutcome::Right
-                } else {
-                    LoginOutcome::Wrong {
-                        left: GuessesLeft::new(4).unwrap(),
-                    }
-                })
-            }
-        }
-    }
-
-    fn object(&self, asked: &ObjectGet) -> Vec<u8> {
-        assert_eq!(asked.space, SPACE);
-        let Wanted::Pack { id } = &asked.object else {
-            panic!("{:?}", asked.object)
-        };
-        let whole = match self.packs.get(id) {
-            Some(pack) => pack,
-            None => &self.list,
-        };
-        let from = asked.from.get() as usize;
-        let end = match asked.much {
-            HowMuch::ToTheEnd => whole.len(),
-            HowMuch::Bytes { count } => from + count.get() as usize,
-        };
-        let answer = ObjectGetAnswer {
-            whole: ReadLength::new(whole.len() as u64).unwrap(),
-            hash: pack_name(whole),
-            length: ReadBytes::new((end - from) as u64).unwrap(),
-        };
-        done(answer, &whole[from..end])
-    }
-
-    /// Goes on until the person has to do something.
-    fn drive(&mut self, visit: &mut Visit) {
-        for _ in 0..50 {
-            match visit.next() {
-                Next::Ask(question) => {
-                    let answer = self.answer(&question);
-                    visit.heard(Heard::read(&question.asks, &answer));
-                }
-                Next::Work => visit.work(&Policy::strongest()),
-                Next::Device => visit.device(DeviceToken::from_bytes([5; 16])),
-                Next::Unwrap(_) | Next::Show(_) => return,
-            }
-        }
-        panic!("the visit does not come to an end: {:?}", self.verbs);
-    }
-
-    /// A connection has the length of one visit here.
-    fn new_connection(&mut self) {
-        self.proven = false;
-    }
+    Storage::new(&files, password, person, PIECE, &mut entropy)
 }
 
 fn stop(visit: &Visit) -> Stop {
@@ -355,6 +96,7 @@ fn a_link_shows_no_list_of_our_servers() {
 
     // All that a visitor has at the end. A new field does not compile here before somebody has thought about it.
     let Files {
+        link: _,
         title: _,
         message: _,
         kind: _,
@@ -828,8 +570,7 @@ fn a_device_has_a_number_only_when_the_link_counts_devices() {
     let answer = storage.answer(&question);
     visit.heard(Heard::read(&question.asks, &answer));
     assert!(matches!(visit.next(), Next::Device));
-    let token = DeviceToken::from_bytes([5; 16]);
-    visit.device(token);
+    visit.device(DEVICE);
     let Next::Ask(Question {
         asks: Asks::Resolve(asked),
         ..
@@ -837,7 +578,7 @@ fn a_device_has_a_number_only_when_the_link_counts_devices() {
     else {
         panic!()
     };
-    assert_eq!(asked.device, Setting::Is(token));
+    assert_eq!(asked.device, Setting::Is(DEVICE));
     // It has the number now and asks for one: no second round.
     storage.says.push_back(LinkOpened::WhichDevice);
     storage.drive(&mut visit);
