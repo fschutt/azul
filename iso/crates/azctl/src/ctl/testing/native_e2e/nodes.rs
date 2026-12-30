@@ -16,10 +16,9 @@ use std::time::{Duration, Instant};
 
 use azinit::s3d::store::shard::{volume, DISK_ID_FILE};
 use azlin_proto::admin_doc::{Peer, PeerLink, RaftRole, Route};
-use azlin_proto::node_toml::AnchorsToml;
 use azlin_proto::placement::map::ClusterMap;
 use azlin_proto::placement::DiskId;
-use azlin_proto::units::{ByteSize, Days, Secs};
+use azlin_proto::units::Secs;
 use serde::Serialize;
 use serde_json::json;
 use tokio::task::JoinHandle;
@@ -150,13 +149,12 @@ pub struct Nodes {
 }
 
 impl Nodes {
-    /// Starts the servers of `cluster` on the cluster map whose nodes take the credentials of `anchors`, and
-    /// waits until each serves and its door for `azlin/1` is open.
+    /// Starts the servers of `cluster` on the cluster map, as `azctl dev up` does it, and waits until each serves and its door for `azlin/1` is open.
     ///
     /// # Errors
     /// An environment runs already (the test never touches one that it did not start), or a node does not
     /// come up.
-    pub async fn start(cluster: Cluster, anchors: &AnchorsToml) -> anyhow::Result<Nodes> {
+    pub async fn start(cluster: Cluster) -> anyhow::Result<Nodes> {
         let servers = cluster.servers();
         anyhow::ensure!(
             dev::started_here(false)?,
@@ -181,11 +179,10 @@ impl Nodes {
         let fronts = (0..servers).map(|_| Front::open());
         let fronts = fronts.collect::<std::io::Result<Vec<Front>>>()?;
         let native = NativeOpts {
-            anchors: anchors.clone(),
             in_the_map: Some(fronts.iter().map(Front::address).collect()),
             datacenters: cluster.datacenters(),
         };
-        dev::up_trusting(opts, &Sizing::default(), &local, &native).await?;
+        dev::up_native(opts, &Sizing::default(), &local, &native).await?;
         let view = DevView::load()?;
         let started_at = view.nodes.iter().map(|n| (n.name.clone(), 0)).collect();
         let names = view.nodes.iter().map(|n| n.name.clone());
@@ -312,51 +309,6 @@ impl Nodes {
     /// [`dev::down`].
     pub async fn end(self) -> anyhow::Result<()> {
         dev::down(true).await
-    }
-
-    /// Gives an account its place on the cluster, as `azctl` does for a customer: its row in the control
-    /// database, whose name is the id of the account. A node lets nobody in for an account that has none.
-    /// Returns once every node has read the database after that.
-    ///
-    /// # Errors
-    /// The row cannot be written, or a node does not read it within [`READY_WITHIN`].
-    pub async fn open_account(&self, account: &str) -> Result<(), String> {
-        let fault = |e: anyhow::Error| format!("the row of the account: {e:#}");
-        let ctl = self.view.ctl();
-        let block = ctl.block_by_name(&self.view.block).await.map_err(fault)?;
-        let quota = ByteSize::gib(8);
-        ctl.bucket_create(account, &block, quota, false, Days::new(14))
-            .await
-            .map_err(fault)?;
-        let written = azinit::util::now();
-        let started = Instant::now();
-        for node in &self.view.nodes {
-            loop {
-                let status = dev_helpers::node_status(node).await?;
-                if status.control_fetched_at.get() > written {
-                    break;
-                }
-                if started.elapsed() > READY_WITHIN {
-                    return Err(format!(
-                        "{} has not read the control database for {} s",
-                        node.name,
-                        READY_WITHIN.as_secs()
-                    ));
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        }
-        Ok(())
-    }
-
-    /// The name of the root key of the cluster, from dev.json.
-    ///
-    /// # Errors
-    /// The cluster has no signed map.
-    pub fn root(&self) -> Result<String, String> {
-        let root = self.view.dev.map_root;
-        let root = root.ok_or("dev.json names no root key of the map")?;
-        Ok(root.to_string())
     }
 
     /// The line of the storage for a person: the first one that `azctl map address` prints. A device that has it

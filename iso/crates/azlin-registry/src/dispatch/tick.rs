@@ -1,13 +1,13 @@
 //! The regular work of the registry: what is due because time went by.
 //!
-//! The leader sends it, and the time is that of the entry, so every voter ends the same holds and
-//! forgets the same revocations. Each part sees what the ones before it did. A part that finds a
+//! The leader sends it, and the time is that of the entry, so every voter lets the same devices in
+//! and forgets the same revocations. Each part sees what the ones before it did. A part that finds a
 //! contradiction in the registry says so and changes nothing; the others go on. Example: one
 //! damaged account must not keep an old key of the group alive.
 
 use crate::account::{sweep_accounts, sweep_invitations, AccountSweep, InvitationSweep};
 use crate::apply::Applied;
-use crate::devices::{self, sweep_holds, sweep_revocations};
+use crate::devices::{sweep_begins, sweep_revocations, BeginSweep, RevocationSweep};
 use crate::error::{ApplyError, StoreError};
 use crate::events::{DerivedEvent, Effect};
 use crate::keys::{sweep_keys, KeySweep};
@@ -15,7 +15,7 @@ use crate::store::{Overlay, PageLimit, RegistryRead};
 
 use super::sync::{sweep_sync, SyncSwept};
 use super::team_log::due::{settle_due, TeamsSettled};
-use super::{Broken, Entry};
+use super::{fault_of_the_order, Broken, Entry};
 
 /// The order to do the regular work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,10 +32,10 @@ pub type Part<T> = Result<T, Broken>;
 pub struct Ticked {
     /// Orders in the team logs that waited and count now.
     pub teams: Part<TeamsSettled>,
-    /// New devices whose waiting time is over, and those that nobody confirmed.
-    pub holds: Part<devices::SweepReport>,
+    /// New devices that nobody has let in.
+    pub begins: Part<BeginSweep>,
     /// Revocations that nobody can ask for any more.
-    pub revocations: Part<devices::SweepReport>,
+    pub revocations: Part<RevocationSweep>,
     /// Paid plans that nobody can fetch any more.
     pub invitations: Part<InvitationSweep>,
     /// Accounts whose next step was due, and those whose data goes now.
@@ -64,7 +64,8 @@ impl<V: RegistryRead> Work<'_, V> {
                 Ok(Ok(applied.reply))
             }
             Err(ApplyError::Invariant(broken)) => Ok(Err(broken.into())),
-            Err(ApplyError::Store(why)) => Err(why),
+            // A list that is too long is found again in the next run. The other parts go on.
+            Err(ApplyError::Store(why)) => Ok(Err(fault_of_the_order(why)?.into())),
         }
     }
 }
@@ -84,11 +85,11 @@ pub fn tick(
         events: Vec::new(),
         effects: Vec::new(),
     };
-    // First the logs: they say which new devices count now, and the holds after them see it.
+    // First the logs: they say which new devices count now.
     let part = settle_due(&work.seen, entry, cmd.limit);
     let teams = work.take(part)?;
-    let part = sweep_holds(&work.seen, ctx, cmd.limit);
-    let holds = work.take(part)?;
+    let part = sweep_begins(&work.seen, ctx, cmd.limit);
+    let begins = work.take(part)?;
     let part = sweep_revocations(&work.seen, ctx, cmd.limit);
     let revocations = work.take(part)?;
     let part = sweep_invitations(&work.seen, ctx, cmd.limit);
@@ -105,7 +106,7 @@ pub fn tick(
         effects: work.effects,
         reply: Ticked {
             teams,
-            holds,
+            begins,
             revocations,
             invitations,
             accounts,

@@ -7,10 +7,11 @@ use std::{
 
 use azlin_creds::{RefreshAnswerWire, RefreshFrom, RefreshRequest};
 use azlin_keys::{Entropy, Span, UnixTime};
-use azlin_regbase::{Beside, ClientVersion, CredentialNonce, Exporter, KeyProof, Place};
+use azlin_regbase::{AsksFrom, ClientVersion, CredentialNonce, Exporter, KeyProof, Place};
 
 use crate::{
     answer::{Answered, NotTaken, Refused, Said, Saved},
+    issuers::Issuers,
     keep::{Keep, KeepFault, NotAlone, Stored},
     record::Grant,
     who::{Me, NotSigned, Signs, Who},
@@ -68,8 +69,59 @@ struct Inner<K: Keep> {
 struct Held {
     has: Has,
     asks: Asks,
+    /// The number of the last question that named this credential, or that said that there is none. The
+    /// servers do the same count.
+    attempt: u32,
+    /// The last question of this session.
+    newest: Newest,
 }
 
+impl Held {
+    /// From now on the device has this credential, and no question has named it yet.
+    fn has_now(&mut self, grant: Grant) {
+        self.has = Has::Grant(grant);
+        self.attempt = 0;
+    }
+
+    /// The credential that this device got last.
+    fn last(&self) -> Option<CredentialNonce> {
+        match &self.has {
+            Has::Grant(grant) => Some(grant.nonce),
+            Has::Nothing => None,
+        }
+    }
+}
+
+/// Which question of this session is the last one. An answer to an earlier one comes too late.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuestionNumber(u64);
+
+/// A question for a new credential, ready to be sent.
+#[derive(Debug)]
+#[must_use]
+pub struct Question {
+    /// What goes to the server.
+    pub request: RefreshRequest,
+    /// Give it back with the answer: [`Turn::answered`].
+    pub number: QuestionNumber,
+}
+
+/// Whether the last question waits for its answer.
+enum Newest {
+    Waits(QuestionNumber),
+    /// Its answer is here, or there was none yet. The next question comes after this number.
+    Over(QuestionNumber),
+}
+
+impl Newest {
+    fn number(&self) -> QuestionNumber {
+        match self {
+            Newest::Waits(number) | Newest::Over(number) => *number,
+        }
+    }
+}
+
+#[derive(Clone)]
 enum Has {
     Nothing,
     Grant(Grant),
@@ -126,6 +178,8 @@ impl<K: Keep> Session<K> {
         let held = Mutex::new(Held {
             has,
             asks: Asks::Nobody,
+            attempt: 0,
+            newest: Newest::Over(QuestionNumber(0)),
         });
         Session(Arc::new(Inner { me, keep, held }))
     }
@@ -164,9 +218,10 @@ impl<K: Keep> Session<K> {
         }
     }
 
-    /// Begins to ask for a new credential. Call it when [`Session::show`] says so, or when a server does
-    /// not take the credential any more. As long as the [`Turn`] is there, no other program of this device
-    /// asks, and no other part of this one.
+    /// Begins to ask for a new credential. Call it when [`Session::show`] says so, and also when a server
+    /// answers that the credential has expired. The servers may say so before its time, when they think that
+    /// it was lost on its way. As long as the [`Turn`] is there, no other program of this device asks, and no
+    /// other part of this one.
     ///
     /// When the place for the record does not work, the device asks all the same. It is not alone then for
     /// certain, and the worst that follows is a line about a copied key that nobody has copied.
@@ -201,45 +256,68 @@ impl<K: Keep> Inner<K> {
         };
         let mut held = self.held();
         if let Has::Grant(mine) = &held.has {
-            if theirs.issued < mine.issued || theirs.credential == mine.credential {
+            if theirs.credential == mine.credential || theirs.follows(mine).is_err() {
                 return Ok(());
             }
         }
-        held.has = Has::Grant(theirs);
+        held.has_now(theirs);
         Err(NotNow::Renewed)
     }
 
-    /// Takes the answer of a server.
+    /// Counts one more question.
+    fn next(&self) -> Next {
+        let mut held = self.held();
+        // At the highest number the servers count each question.
+        held.attempt = held.attempt.saturating_add(1);
+        let number = QuestionNumber(held.newest.number().0.wrapping_add(1));
+        held.newest = Newest::Waits(number);
+        Next {
+            last: held.last(),
+            attempt: held.attempt,
+            number,
+        }
+    }
+
+    /// Takes the answer of a server to the question with this number.
     fn take(
         &self,
         alone: &Alone<K::Alone>,
+        number: QuestionNumber,
         answer: RefreshAnswerWire,
+        issuers: &dyn Issuers,
         now: LocalTime,
     ) -> Result<Answered, NotTaken> {
-        let credential = match (answer.reason, answer.credential) {
-            (Some(word), _) => {
-                let refused = Refused::of(word, answer.hold_until, answer.min_client);
+        self.answers_the_newest(number)?;
+        let (credential, notices, own) = match answer {
+            RefreshAnswerWire::Granted {
+                credential,
+                notices,
+                own,
+            } => (credential, notices, own),
+            RefreshAnswerWire::Refused {
+                reason,
+                hold_until,
+                min_client,
+            } => {
+                let refused = Refused::of(reason, hold_until, min_client);
                 return Ok(Answered::Refused(refused));
             }
-            (None, Some(credential)) => credential,
-            (None, None) => return Err(NotTaken::Unreadable),
-        };
-        let grant = Grant::of(credential, now, &self.me)?;
-        let record = grant.to_record();
-        {
-            let mut held = self.held();
-            if let Has::Grant(mine) = &held.has {
-                match grant.place.beside(&mine.place) {
-                    Beside::OtherHash => return Err(NotTaken::OtherHistory),
-                    Beside::Same
-                    | Beside::After
-                    | Beside::LaterRestore
-                    | Beside::Before
-                    | Beside::EarlierRestore => {}
-                }
+            RefreshAnswerWire::NotTheNewest { attempt } => {
+                let mut held = self.held();
+                held.attempt = held.attempt.max(attempt);
+                return Ok(Answered::AskAgain);
             }
-            held.has = Has::Grant(grant);
+        };
+        let grant = Grant::sent(credential, now, &self.me, issuers)?;
+        let record = grant.to_record();
+        // Nobody else changes it as long as this turn is there.
+        let before = self.held().has.clone();
+        if let Has::Grant(mine) = before {
+            if mine.still_counts(issuers) {
+                grant.follows(&mine)?;
+            }
         }
+        self.held().has_now(grant);
         let saved = match alone {
             Alone::Yes(alone) => self
                 .keep
@@ -248,10 +326,22 @@ impl<K: Keep> Inner<K> {
             Alone::NotSure(fault) => Saved::No(*fault),
         };
         Ok(Answered::Renewed {
-            notices: answer.notices,
-            own: answer.own,
+            notices,
+            own,
             saved,
         })
+    }
+
+    /// The question with this number has its answer now, when it is the last one and has none yet.
+    fn answers_the_newest(&self, number: QuestionNumber) -> Result<(), NotTaken> {
+        let mut held = self.held();
+        match held.newest {
+            Newest::Waits(newest) if newest == number => {
+                held.newest = Newest::Over(number);
+                Ok(())
+            }
+            Newest::Waits(_) | Newest::Over(_) => Err(NotTaken::GivenUp),
+        }
     }
 }
 
@@ -276,6 +366,8 @@ impl<K: Keep> Asking<K> {
             Asks::One => Err(NotNow::OnItsWay),
             Asks::Nobody => {
                 held.asks = Asks::One;
+                // The questions of the turn before are given up.
+                held.newest = Newest::Over(held.newest.number());
                 Ok(Asking(Arc::clone(inner)))
             }
         }
@@ -297,7 +389,8 @@ enum Alone<G> {
 }
 
 /// This part of the program asks for a new credential. It may ask as many servers as it likes, and the same
-/// one again, until one of them has answered. Dropping it is no loss.
+/// one again, until one of them has given a new credential. Drop it then, so that the others can ask again.
+/// Dropping it earlier is no loss.
 #[must_use = "as long as this is there, nobody else on this device can ask"]
 pub struct Turn<K: Keep> {
     alone: Alone<K::Alone>,
@@ -309,8 +402,8 @@ impl<K: Keep> Turn<K> {
     /// itself, never from something that the server said.
     ///
     /// Make a new one for each connection. When no answer comes, or the server says that it is behind or
-    /// too busy, close that connection and ask the next one at once. The answer to a question that was given
-    /// up is never used, also when it comes after all.
+    /// too busy, close that connection and ask the next one at once. The question before this one is given up
+    /// then: its answer is never used, also when it comes after all.
     ///
     /// # Errors
     ///
@@ -321,61 +414,84 @@ impl<K: Keep> Turn<K> {
         client: ClientVersion,
         signs: Signs<'_>,
         random: &mut dyn Entropy,
-    ) -> Result<RefreshRequest, NotSigned> {
-        let proof = self.me().asks(exporter, signs, random)?;
-        Ok(request(self.me(), self.last(), client, proof))
+    ) -> Result<Question, NotSigned> {
+        let (me, next) = (self.me(), self.next());
+        let proof = me.asks(&next.asks(me), exporter, signs, random)?;
+        Ok(next.question(me, client, proof))
     }
 
     pub(crate) fn me(&self) -> &Me {
         &self.asking.0.me
     }
 
-    /// The credential that this device got last.
-    pub(crate) fn last(&self) -> Option<CredentialNonce> {
-        match &self.asking.0.held().has {
-            Has::Grant(grant) => Some(grant.nonce),
-            Has::Nothing => None,
-        }
+    /// Counts one more question, and gives up the one before it.
+    pub(crate) fn next(&self) -> Next {
+        self.asking.0.next()
     }
 
     /// The server has answered. A new credential counts from now on for every part of this program, and
     /// for the other programs of this device as soon as it is written down.
     ///
-    /// Give it the answer to the last question and to no earlier one. The servers count the credential of an
-    /// earlier one as lost, and when it comes back to them, they say that somebody has copied the key.
+    /// `number` is the one of the question that this answer belongs to. Only the answer to the last question
+    /// counts. The servers count the credential of an earlier one as lost: no server takes it, and when the
+    /// device named it in its next question, the person would hear that somebody has copied the key.
+    ///
+    /// `issuers` is the newest signed list of the servers that this device has.
     ///
     /// # Errors
     ///
-    /// [`NotTaken`]: the device goes on with what it had. Begin again, with another server.
-    pub fn answered(self, answer: RefreshAnswerWire, now: LocalTime) -> Result<Answered, NotTaken> {
-        self.asking.0.take(&self.alone, answer, now)
+    /// [`NotTaken`]: the device goes on with what it had.
+    pub fn answered(
+        &self,
+        number: QuestionNumber,
+        answer: RefreshAnswerWire,
+        issuers: &dyn Issuers,
+        now: LocalTime,
+    ) -> Result<Answered, NotTaken> {
+        self.asking
+            .0
+            .take(&self.alone, number, answer, issuers, now)
     }
 }
 
-/// The question of `me` with this proof.
-pub(crate) fn request(
-    me: &Me,
+/// What the next question says beside who asks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Next {
     last: Option<CredentialNonce>,
-    client: ClientVersion,
-    proof: KeyProof,
-) -> RefreshRequest {
-    let from = match me.who {
-        Who::Device { device, .. } => RefreshFrom::Device {
-            device,
-            proof,
-            last,
-        },
-        Who::App { member, .. } => RefreshFrom::App { member, proof },
-        Who::Recovering { member, way, .. } => RefreshFrom::Recovering {
-            member,
-            way,
-            signatures: proof.signature,
-        },
-    };
-    RefreshRequest {
-        account: me.account,
-        from,
-        client,
+    attempt: u32,
+    number: QuestionNumber,
+}
+
+impl Next {
+    /// What the signature has to be about.
+    pub(crate) fn asks(&self, me: &Me) -> AsksFrom {
+        me.who.asks(self.last, self.attempt)
+    }
+
+    /// The question of `me` with this proof.
+    pub(crate) fn question(self, me: &Me, client: ClientVersion, proof: KeyProof) -> Question {
+        let from = match me.who {
+            Who::Device { device, .. } => RefreshFrom::Device {
+                device,
+                proof,
+                last: self.last,
+                attempt: self.attempt,
+            },
+            Who::App { member, .. } => RefreshFrom::App { member, proof },
+            Who::Recovering { member, way, .. } => RefreshFrom::Recovering {
+                member,
+                way,
+                signatures: proof.signature,
+            },
+        };
+        Question {
+            request: RefreshRequest {
+                account: me.account,
+                from,
+                client,
+            },
+            number: self.number,
+        }
     }
 }
 

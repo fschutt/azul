@@ -9,7 +9,7 @@ use crate::account::{
     KeyRevocationReply, OperatorRowCmd,
 };
 use crate::canon::{Canon, Reader, Writer};
-use crate::devices;
+use crate::devices::{BeginSweep, RevocationSweep};
 use crate::error::CanonError;
 use crate::keys::{KeyCmd, KeyOutcome, KeyRefusal, KeySweep};
 
@@ -64,6 +64,7 @@ variants_in_bytes! { AccountRefusal {
     14 => KindGoesDown,
     15 => InvitationUsed,
     16 => InvitationOver,
+    17 => Erased,
 } }
 
 variants_in_bytes! { KeyRevocationOutcome {
@@ -152,24 +153,30 @@ impl Canon for InvitationSweep {
 
 fields_in_bytes! { KeySweep { retired } }
 
-impl Canon for devices::SweepReport {
+impl Canon for BeginSweep {
     fn put(&self, w: &mut Writer) {
-        let devices::SweepReport {
-            activated,
-            expired,
-            pruned,
-            more,
-        } = self;
-        w.count(*activated);
+        let BeginSweep { expired, more } = self;
         w.count(*expired);
+        more.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<BeginSweep, CanonError> {
+        Ok(BeginSweep {
+            expired: r.count()?,
+            more: bool::get(r)?,
+        })
+    }
+}
+
+impl Canon for RevocationSweep {
+    fn put(&self, w: &mut Writer) {
+        let RevocationSweep { pruned, more } = self;
         w.count(*pruned);
         more.put(w);
     }
 
-    fn get(r: &mut Reader<'_>) -> Result<devices::SweepReport, CanonError> {
-        Ok(devices::SweepReport {
-            activated: r.count()?,
-            expired: r.count()?,
+    fn get(r: &mut Reader<'_>) -> Result<RevocationSweep, CanonError> {
+        Ok(RevocationSweep {
             pruned: r.count()?,
             more: bool::get(r)?,
         })

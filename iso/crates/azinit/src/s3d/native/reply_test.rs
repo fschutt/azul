@@ -1,5 +1,6 @@
 //! How an answer goes to the client, and how it stops.
 
+use azlin_wire::values::Told as Known;
 use azlin_wire::verbs::{NodeSays, PingAnswer};
 
 use super::super::store::Way;
@@ -10,7 +11,8 @@ use super::*;
 async fn send(length: u64, pieces: Vec<Result<Bytes, NodeError>>) -> (Got, Result<Status, Gone>) {
     let bed = Bed::new();
     let bucket = Bucket::of(&ALICE);
-    let turn = bed.desk.turn(&bucket, Way::Out).await.unwrap();
+    let size = ByteSize::new(length);
+    let turn = bed.desk.turn(&bucket, Way::Out, size).await.unwrap();
     let mut pieces = pieces.into_iter();
     let first = pieces.next().unwrap().unwrap();
     let (more, rest) = mpsc::channel(8);
@@ -29,6 +31,7 @@ async fn send(length: u64, pieces: Vec<Result<Bytes, NodeError>>) -> (Got, Resul
     let answer = PingAnswer {
         load: bed.desk.load(),
         says: NodeSays::Alive,
+        time: Known::NotThere,
     };
     let mut got = Got::default();
     let said = tell(

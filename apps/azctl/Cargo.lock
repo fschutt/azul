@@ -540,6 +540,7 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-drr",
+ "azlin-keycert",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
@@ -771,12 +772,14 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-enroll",
+ "azlin-groupkeys",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
  "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
+ "azlin-session",
  "azlin-space-log",
  "azlin-spaces",
  "azlin-sync-node",
@@ -959,6 +962,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-groupkeys"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-keys",
+]
+
+[[package]]
 name = "azlin-guest-proof"
 version = "0.1.0"
 dependencies = [
@@ -977,6 +988,15 @@ name = "azlin-icons-haiku"
 version = "0.1.0"
 dependencies = [
  "azul-dll",
+]
+
+[[package]]
+name = "azlin-keycert"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "azlin-regbase",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1279,6 +1299,19 @@ version = "0.1.0"
 dependencies = [
  "azlin-crypto",
  "azlin-keys",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-session"
+version = "0.1.0"
+dependencies = [
+ "azlin-contract",
+ "azlin-creds",
+ "azlin-keys",
+ "azlin-regbase",
+ "azlin-seams",
  "thiserror 2.0.21",
  "zeroize",
 ]

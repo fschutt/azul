@@ -1,0 +1,15 @@
+# row: f-a-damaged-log-stays-the-first-one
+# why: lists that contradict their tables are due again at once, so with a page full of them no other new device ever counts
+# killers: azlin-registry:a_damaged_log_holds_up_only_its_own_devices
+#   azlin-registry:a_damaged_log_does_not_stop_the_run
+diff --git a/iso/crates/azlin-registry/src/dispatch/team_log/due.rs b/iso/crates/azlin-registry/src/dispatch/team_log/due.rs
+--- a/iso/crates/azlin-registry/src/dispatch/team_log/due.rs
++++ b/iso/crates/azlin-registry/src/dispatch/team_log/due.rs
+@@ -118,7 +118,6 @@
+                 let broken = rule_of(why)?;
+                 // `settled` stays, so the next one begins with the same orders.
+                 seen.push(&[Change::PutLogMark(LogMark {
+-                    due: ctx.now.checked_add(AFTER_A_CONTRADICTION),
+                     ..mark
+                 })]);
+                 done.contradictions.push(Contradicts {

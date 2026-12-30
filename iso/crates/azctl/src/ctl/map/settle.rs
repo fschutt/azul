@@ -39,8 +39,8 @@ use super::changes::changes;
 use super::keys::{self, key_rotate_with, own_card_checked, own_trust, signing_key, OldKey, Root};
 use super::rotate::{rotate, NotSignedHere};
 use super::{
-    kept_record, newest_kept, publish_keeping, rows, seal_keys_first, servers_epochs,
-    settle_receipts, LOST_AT_MOST,
+    held, kept_record, newest_kept, publish_keeping, rows, seal_keys_first, settle_receipts,
+    LOST_AT_MOST,
 };
 
 /// So many of the newest maps are looked at. A dispute is noticed within minutes, and an operator signs a few maps in a week.
@@ -739,12 +739,19 @@ pub async fn settle(
     }
     let clock = clocks_apart(now(), database_clock(ctl).await?);
 
+    // on the two sides one number can be two machines with two keys, so each side is asked with its own
     let mut members: BTreeSet<i64> = BTreeSet::new();
+    let mut held: Vec<super::HeldEpoch> = Vec::new();
     for map in std::iter::once(counting).chain(lost.iter().copied()) {
         members.extend(map.map.members().map(|s| i64::from(s.id)));
+        let servers = held::members(&map.map);
+        for said in held::recently(&held::words(ctl, &servers).await?) {
+            if !held.contains(&said) {
+                held.push(said);
+            }
+        }
     }
     let members: Vec<i64> = members.into_iter().collect();
-    let held = servers_epochs(ctl, &members).await?;
     let (number, about_servers) = next_number(&found, &held, &members);
     let (next, brought) = next_map(counting, &lost, number, UnixSecs::new(now()));
     next.validate()

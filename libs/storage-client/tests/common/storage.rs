@@ -79,6 +79,8 @@ pub enum Fate {
     /// Only for `head_set`: it is stuck on the way, and arrives right before the next one does.
     Late,
     Refused(Refusal),
+    /// The same, with something behind it.
+    RefusedWith(Refusal, Vec<u8>),
     /// The node says these bytes and does nothing.
     Says(Vec<u8>),
 }
@@ -86,7 +88,12 @@ pub enum Fate {
 impl Fate {
     /// The node gives this answer and does nothing.
     pub fn says(answer: impl Answer) -> Fate {
-        Fate::Says(done(answer, &[]))
+        Fate::says_with(answer, &[])
+    }
+
+    /// The same, with these bytes behind the answer.
+    pub fn says_with(answer: impl Answer, body: &[u8]) -> Fate {
+        Fate::Says(done(answer, body))
     }
 }
 
@@ -613,6 +620,7 @@ async fn answer(
             }
             Some(Fate::Says(bytes)) => Said::This(bytes),
             Some(Fate::Refused(why)) => Said::This(refused(why, &[])),
+            Some(Fate::RefusedWith(why, body)) => Said::This(refused(why, &body)),
             Some(Fate::AnswerLost) => {
                 node.reply(&mut state, question, body, &exporter);
                 Said::Cut

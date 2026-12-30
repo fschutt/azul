@@ -109,3 +109,23 @@ fn the_account_in_a_text_is_there_for_the_next_step() {
     let _ = page.on(Event::Connect);
     assert_eq!(page.account(), None);
 }
+
+/// Her brother has invited her. The page asks the storage of the line, and the secret is there when the app opens her account. A text
+/// without a secret, typed after it, does not get the secret of the one before.
+#[test]
+fn the_secret_of_an_invitation_is_there_for_the_next_step() {
+    let mut page = Picker::new();
+    let text = format!("{}&invite={}", address(1), "c4".repeat(32));
+    let _ = page.on(Event::Opened(text));
+    assert_eq!(page.invitation(), None, "nobody has pressed the button");
+    assert_eq!(page.on(Event::Connect), Some(Work::Meet(question(1, 1))));
+    assert_eq!(
+        page.invitation(),
+        Some(InvitationSecret::from_bytes([0xc4; 32]))
+    );
+    assert_eq!(page.account(), None);
+    let _ = page.on(Event::Back);
+    let _ = page.on(Event::Typed(address(1).to_string()));
+    let _ = page.on(Event::Connect);
+    assert_eq!(page.invitation(), None);
+}

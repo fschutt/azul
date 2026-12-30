@@ -1,0 +1,65 @@
+//! New keys when one is due, and the newest key for everybody who does not have it yet.
+//!
+//! A space needs a new key when somebody who had the old one lost a right: he was taken out, a device of his was stolen,
+//! or his time in the team is over. The servers refuse him from that moment on. The new key is there for the case that a
+//! server helps him.
+//!
+//! *Example.* Bob is taken out of "Plans". Anna's laptop reads the lists, and [`JustRead::space_key_due`] names Bob.
+//! The laptop makes key 8 ([`NextSpaceKey::make`]) and seals it to everybody who is in the space now. "Sales" is in it
+//! too, and the group itself needs a new key this morning, so nobody seals to it. When "Sales" has its key, the servers
+//! name the group as one that misses key 8, and the next device of the space that is awake seals it
+//! ([`JustRead::space_keys_for_others`]).
+//!
+//! A group has a key as well, and the key of a space that is shared with "Sales" is sealed to the key of "Sales".
+//! [`read_groups`] opens the keys of a person's groups, and [`NextGroupKeys`] makes the next ones.
+//!
+//! [`keep_space`] and [`keep_groups`] do all of it in the right order, one round at a time.
+//!
+//! | who | what he does here |
+//! |---|---|
+//! | a device that misses the newest key | gets [`NoNewKey::NotMine`], makes no key and seals none |
+//! | a device whose lists are older than ten minutes | gets [`NoNewKey::ListsOld`], and reads them first |
+//! | several devices that see the same at once | each waits for a time of its own ([`wait_first`]), then looks again |
+//!
+//! The keys of a person are made in [`enroll`](crate::enroll): there it is the device of the person herself that makes
+//! them.
+
+mod error;
+mod groups;
+mod lists;
+mod round;
+mod space;
+
+#[cfg(test)]
+mod space_test;
+
+pub use error::NoNewKey;
+pub use groups::{read_groups, NextGroupKeys};
+pub(crate) use lists::was_just_now;
+pub use lists::{JustRead, TeamJustRead};
+pub use round::{keep_groups, keep_space, NotKept, Round};
+pub(crate) use space::{sealed, signed, with};
+pub use space::{Files, NextSpaceKey, Outcome, Why};
+
+use std::time::Duration;
+
+use azlin_seams::{Entropy, EntropyError};
+
+/// The longest wait of [`wait_first`].
+pub const WAIT_MOST: Duration = Duration::from_secs(10 * 60);
+
+/// How long this device waits before it makes a key that others could make as well, or seals one for somebody else.
+///
+/// Example: 40 laptops of "Plans" are open when Bob is taken out. Without the wait each of them would make key 8 in the
+/// same second, and the servers would take one of 40. The device of whoever took Bob out does not wait.
+///
+/// # Errors
+///
+/// This computer gives no random numbers.
+pub fn wait_first(ent: &mut dyn Entropy) -> Result<Duration, EntropyError> {
+    let mut drawn = [0; 4];
+    ent.fill(&mut drawn)?;
+    // A 32 bit number as a part of the longest wait. No wait is much likelier than another one.
+    let part = f64::from(u32::from_le_bytes(drawn)) / f64::from(u32::MAX);
+    Ok(WAIT_MOST.mul_f64(part))
+}

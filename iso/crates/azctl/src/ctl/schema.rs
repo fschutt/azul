@@ -63,7 +63,7 @@ pub const FIRST: i64 = 1;
 /// written by the test `rf12_pin_schema_hashes` under `UPDATE_PINS=1`, never by hand. It carries on the pin that was
 /// control.sql's alone up to version 4.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256: &str = "51f652e9f0515df12e0564b6f5d5980a88948f5b09ef028dd780cc367f48ff24";
+pub const SCHEMA_SHA256: &str = "992f75019aae53ec544605776050990538dee0cc18d88d4a3f1889596f0a1518";
 
 /// The same for `rel`: `common.sql` and `rel.sql`.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -557,7 +557,7 @@ pub async fn migrate(ctl: &Ctl, from: i64) -> anyhow::Result<Gated> {
     let steps = steps_after(from, STEPS, VERSION).map_err(|e| anyhow::Error::new(Mismatch(e)))?;
     // the schema files' tables, the tax tables among them (a step may read the books: 007 keeps the copy of a
     // payment event the tax journal booked)
-    let tables: Vec<Stmt> = split_sql(ctl.schema_sql())
+    let tables: Vec<Stmt> = split_sql(&ctl.schema_sql())
         .into_iter()
         .filter(|s| table_of(s).is_some())
         .map(|s| Stmt::new(s, vec![]))
@@ -565,7 +565,7 @@ pub async fn migrate(ctl: &Ctl, from: i64) -> anyhow::Result<Gated> {
     for chunk in tables.chunks(40) {
         ctl.client.execute_many(chunk).await?;
     }
-    ctl.client.add_missing_columns(ctl.schema_sql()).await?;
+    ctl.client.add_missing_columns(&ctl.schema_sql()).await?;
     for sql in steps {
         let stmts: Vec<Stmt> = split_sql(sql)
             .into_iter()

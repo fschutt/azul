@@ -17,11 +17,19 @@
 //! | [`recent`] | that memory |
 //! | `rows` | what an entry changes in the tables, and who hears of it |
 //! | [`keys`] | the wrapped keys that come with a change |
+//! | [`outside`] | what has to stand on the outside of a wrapped key |
+//! | [`door`] | what a server looks at before the group hears of a change: new accounts, and the signatures of the wrapped keys |
+//! | `later` | wrapped keys that come without an entry (`keys_add`) |
+//! | `new_account` | where the row of an account comes from that begins with this change |
 //! | [`due`] | orders that waited and count now: the regular work |
 //! | [`refused`] | why a change does not stand in the log |
 
+pub mod door;
 pub mod due;
 pub mod keys;
+pub(crate) mod later;
+mod new_account;
+pub mod outside;
 pub mod recent;
 pub mod refused;
 mod rows;
@@ -29,7 +37,7 @@ pub mod state;
 
 use std::sync::Arc;
 
-use azlin_regbase::{AccountId, Again, MemberId};
+use azlin_regbase::{AccountId, Again, LeaderTime, MemberId};
 use azlin_seams::{ChainSeq, Hash48};
 use azlin_teamlog as log;
 use azlin_teamlog::{
@@ -37,17 +45,20 @@ use azlin_teamlog::{
     TrustedKeys,
 };
 use azlin_wire::head::Header;
+use azlin_wire::ids::Voucher;
 use azlin_wire::verbs::{EntryAdded, TeamChange, TeamEntry};
 
+pub use new_account::lies_under;
 pub use recent::RecentTeams;
 pub use refused::NotAdded;
 pub use state::{member_policy, policy_of, team_now, NoTeam, TeamStates};
 
-use super::{account_takes, AccountNeeds, Entry, Halt, Kind, Order, Reply, Stopped};
+use super::{account_takes, AccountNeeds, Checks, Entry, Halt, Kind, Order, Reply, Stopped};
 use crate::apply::{Applied, Refusal};
+use crate::canon::{Canon, Reader, Writer};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
-use crate::error::{ApplyError, StoreError};
-use crate::store::RegistryRead;
+use crate::error::{ApplyError, CanonError, StoreError};
+use crate::store::{Overlay, RegistryRead};
 
 use keys::NotKept;
 use refused::RuleSays;
@@ -58,8 +69,7 @@ const _: () = assert!(
     "the longest entry of a message does not fit into a row"
 );
 
-/// As whom somebody writes into the log: `Adding` of the message, without the secret of an invitation. An order lies in the log of every
-/// server, and whoever reads the secret there could open an account with it.
+/// As whom somebody writes into the log: `Adding` of the message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddsAs {
     /// He has a credential of the account.
@@ -71,8 +81,11 @@ pub enum AddsAs {
     },
     /// The account has no entry yet.
     First {
-        /// The hash of the secret, when the operator has invited somebody to open an account.
-        invitation: Option<Hash48>,
+        /// The secret, when the operator has invited somebody to open an account. `None`: somebody has paid for this one.
+        ///
+        /// Every server of the group hashes it and looks for the invitation. The hash alone would not do: it stands in the row of each open
+        /// invitation, so a leader that somebody has broken into could take all of them for accounts of his own.
+        invitation: Option<Voucher>,
     },
     /// He came back with his paper or with two of his contacts, and this change brings his new device.
     Recovering,
@@ -121,6 +134,16 @@ variants_in_bytes! { AddsAs {
 
 fields_in_bytes! { Append { account, by, change } }
 
+impl Canon for Voucher {
+    fn put(&self, w: &mut Writer) {
+        self.as_bytes().put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<Voucher, CanonError> {
+        <[u8; 32]>::get(r).map(Voucher::from_bytes)
+    }
+}
+
 variants_in_bytes! { TeamLogReply {
     1 => Added(added),
     2 => Refused(why),
@@ -133,7 +156,11 @@ impl Order for TeamLogCmd {
 
     fn kind(&self) -> Kind {
         match self {
-            TeamLogCmd::Append(_) => Kind::TeamLogAppend,
+            TeamLogCmd::Append(change) => match change.by {
+                AddsAs::Member => Kind::TeamLogAppend,
+                AddsAs::Invited { .. } | AddsAs::First { .. } => Kind::TeamLogJoin,
+                AddsAs::Recovering => Kind::TeamLogRecover,
+            },
             TeamLogCmd::DeviceRemove(_) => Kind::DeviceRemove,
         }
     }
@@ -152,7 +179,7 @@ impl Order for TeamLogCmd {
         view: &impl RegistryRead,
         entry: &Entry<'_>,
     ) -> Result<Applied<TeamLogReply>, ApplyError> {
-        match append(view, entry, self) {
+        match open_and_append(view, entry, self) {
             Ok(applied) => Ok(applied),
             Err(Stop::Refused(why)) => Ok(Applied::nothing(TeamLogReply::Refused(why))),
             Err(Stop::Failed(why)) => Err(why),
@@ -290,6 +317,9 @@ impl From<NotKept> for Stop {
     fn from(why: NotKept) -> Stop {
         match why {
             NotKept::Refused(why) => Stop::Refused(NotAdded::Key(why)),
+            NotKept::LeftOut { member, place } => {
+                Stop::Refused(NotAdded::LeftOut { member, place })
+            }
             NotKept::Failed(why) => why.into(),
         }
     }
@@ -383,23 +413,29 @@ fn signed_by_whom_it_says(by: &AddsAs, sent: &[Sent]) -> Result<bool, NotAdded> 
 enum Stands {
     /// It is the next one.
     Next,
-    /// It was taken before, and this is its last entry.
-    Already(EntryRow),
+    /// It was taken before, and these are the values of its last entry.
+    Already(EntryAdded),
 }
 
+/// Whether the change is the next one. When it is not, somebody without a credential hears where the log ends only when the change shows that he
+/// belongs to the account ([`door::belongs_to_it`]): he may name any account that he likes.
 fn place(
-    view: &impl RegistryRead,
+    view: &(impl RegistryRead + ?Sized),
+    checks: &Checks<'_>,
     change: &Append,
     sent: &[Sent],
     end: Option<&EntryRow>,
-) -> Result<Stands, Stop> {
-    let first = &sent.first().ok_or(NotAdded::NoEntry)?.raw;
+    now: LeaderTime,
+) -> Result<Result<Stands, NotAdded>, StoreError> {
+    let Some(first) = sent.first().map(|one| &one.raw) else {
+        return Ok(Err(NotAdded::NoEntry));
+    };
     let (next, before) = match end {
         Some(end) => (end.key.seq.next(), end.hash),
         None => (Some(ChainSeq::MIN), Hash48::from_bytes([0; 48])),
     };
     if next == Some(first.seq) && first.prev == before {
-        return Ok(Stands::Next);
+        return Ok(Ok(Stands::Next));
     }
     let mut last = None;
     for one in sent {
@@ -414,15 +450,21 @@ fn place(
             break;
         }
     }
-    match (last, end) {
-        (Some(last), _) => Ok(Stands::Already(last)),
-        (None, None) => Err(NotAdded::NotBegun.into()),
-        (None, Some(end)) => Err(NotAdded::NotNewest {
-            seq: end.key.seq,
-            hash: end.hash,
+    Ok(match (last, end) {
+        (Some(last), _) => Ok(Stands::Already(EntryAdded {
+            seq: last.key.seq,
+            hash: last.hash,
+            time: last.time,
+            again: Again::Already,
+        })),
+        (None, None) => Err(NotAdded::NotBegun),
+        (None, Some(end)) => {
+            door::belongs_to_it(view, checks, change, sent, now)?.and(Err(NotAdded::NotNewest {
+                seq: end.key.seq,
+                hash: end.hash,
+            }))
         }
-        .into()),
-    }
+    })
 }
 
 /// The state of the team before the change. An account without an entry has nobody in it.
@@ -438,7 +480,7 @@ fn begin(
             let state = state::team_at(view, entry.checks.teams, mark)?;
             Ok(TeamState::clone(&state))
         }
-        (None, None) => Ok(TeamState::empty(*account)),
+        (None, None) => state::before_the_first(view, account),
         (Some(_), None) | (None, Some(_)) => {
             Err(StoreError::Corrupt("a team log without its mark"))
         }
@@ -457,6 +499,26 @@ fn trusted_keys(view: &impl RegistryRead, entry: &Entry<'_>) -> Result<TrustedKe
     Ok(TrustedKeys::new(payments).with_passkeys_of(entry.checks.passkeys.clone()))
 }
 
+/// Makes the row of a new account first when an invitation says so, and then takes the change. Both count or neither.
+fn open_and_append(
+    view: &impl RegistryRead,
+    entry: &Entry<'_>,
+    cmd: &TeamLogCmd,
+) -> Result<Applied<TeamLogReply>, Stop> {
+    let change = cmd.change();
+    let Some(opened) = new_account::opened(view, entry, &change.account, &change.by)? else {
+        return append(view, entry, cmd);
+    };
+    let mut seen = Overlay::new(view);
+    seen.push(&opened.changes);
+    let added = append(&seen, entry, cmd)?;
+    let mut all = opened;
+    all.changes.extend(added.changes);
+    all.events.extend(added.events);
+    all.effects.extend(added.effects);
+    Ok(all.map(|()| added.reply))
+}
+
 fn append(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
@@ -465,21 +527,14 @@ fn append(
     let now = entry.ctx.now;
     let change = cmd.change();
     let account = change.account;
-    if view.account(&account)?.is_none() {
-        return Err(NotAdded::NoAccount.into());
-    }
     let sent = read(change)?;
     says_what_it_is(cmd, &sent)?;
 
     // A device that sends again because the answer got lost hears that it stands there, also when the account takes no change any more.
     let end = view.log_end(&account, &LogOf::Team)?;
-    if let Stands::Already(last) = place(view, change, &sent, end.as_ref())? {
-        return Ok(Applied::nothing(TeamLogReply::Added(EntryAdded {
-            seq: last.key.seq,
-            hash: last.hash,
-            time: last.time,
-            again: Again::Already,
-        })));
+    match place(view, entry.checks, change, &sent, end.as_ref(), now)?? {
+        Stands::Next => {}
+        Stands::Already(added) => return Ok(Applied::nothing(TeamLogReply::Added(added))),
     }
     for one in &sent {
         account_takes(view, &account, needs_of(&one.raw.op), now)?;
@@ -528,8 +583,9 @@ fn append(
         return Err(NotAdded::NoEntry.into());
     };
 
+    let sealer = outside::who_seals(&raw);
     let ops: Vec<Op> = raw.into_iter().map(|raw| raw.op).collect();
-    keys::take(&mut rows, &change.change, &ops, &state, now)?;
+    keys::take(&mut rows, &change.change, &ops, sealer, &state, now)?;
     if let Some((device, note)) = keys::note(&change.change, &ops).map_err(NotAdded::Key)? {
         rows.note(device, note);
     }
@@ -544,6 +600,9 @@ fn append(
     })))
 }
 
+#[cfg(test)]
+#[path = "team_log/bed_test.rs"]
+pub(crate) mod bed;
 #[cfg(test)]
 #[path = "team_log/tests.rs"]
 mod tests;

@@ -3,18 +3,25 @@
 use std::cell::Cell;
 
 use azlin_contract::ReadOnlyWhy;
-use azlin_regbase::AccountId;
+use azlin_erasure::{Erased, Went};
+use azlin_regbase::{AccountId, DayStart, SignedBytes};
+use azlin_teamlog::EntitlementVersion;
 
-use super::support::{credential_key, entry, refresh};
+use super::support::{credential_key, entry, gets_a_key, refresh};
+use crate::account::EntitlementPut;
 use crate::apply::{refusal_defects, Applied, Refusal};
 use crate::check::AccountSays;
-use crate::dispatch::{apply, order, AccountNeeds, Answer, Entry, Kind, Order, Reply, Stopped};
+use crate::dispatch::{
+    apply, order, AccountNeeds, Answer, Command, Entry, Kind, Order, Reply, Stopped,
+};
+use crate::erase::{EraseCmd, EraseReply};
+use crate::erase_rows::EraseRow;
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::keys::KeyOutcome;
 use crate::rows::{AccountState, Holds, KeyState};
 use crate::session::RefreshOutcome;
 use crate::store::{Change, RegistryRead};
-use crate::testkit::{FaultyRead, Fixture, TestToken};
+use crate::testkit::{FaultyRead, Fixture};
 
 const STATES: [AccountState; 5] = [
     AccountState::Writable,
@@ -143,6 +150,36 @@ fn an_account_that_is_not_there_takes_no_order() {
     }
 }
 
+/// Somebody brings a paper of the payments service once more, for an account that was erased last year. It must
+/// not make the account again.
+#[test]
+fn an_erased_account_takes_no_order() {
+    let mut fx = Fixture::personal();
+    let paper = Command::Entitlement(EntitlementPut {
+        account: fx.account,
+        signed: SignedBytes::new(vec![1; 90]).expect("a paper"),
+    });
+    let gone = Applied::nothing(Answer::Stopped(Stopped::NoSuchAccount));
+    let before = apply(&fx.reg, &entry(&fx, 10), &paper).expect("the store answers");
+    assert_ne!(before, gone);
+    fx.reg.seed(&[Change::PutEraseRow(EraseRow::Line(Erased {
+        account: fx.account,
+        paper: EntitlementVersion(7),
+        day: DayStart::of(entry(&fx, 10).ctx.now),
+    }))]);
+    let after = apply(&fx.reg, &entry(&fx, 10), &paper);
+    assert_eq!(after, Ok(gone));
+    // the work itself goes on, also when it comes once more
+    let step = Command::Erase(EraseCmd::GoOn {
+        account: fx.account,
+    });
+    let step = apply(&fx.reg, &entry(&fx, 10), &step).expect("the store answers");
+    assert_eq!(
+        step.reply,
+        Answer::Erase(EraseReply::Went(Went::NotUnderWay))
+    );
+}
+
 #[test]
 fn a_store_that_fails_is_no_refusal() {
     // One voter's disk fails. A refusal would be an answer that the other voters do not give, and
@@ -161,17 +198,17 @@ fn a_credential_is_signed_only_by_the_key_of_now() {
     let old = credential_key(&mut fx, 1, KeyState::Previous);
     let now = credential_key(&mut fx, 2, KeyState::Active);
     let next = credential_key(&mut fx, 3, KeyState::Staged);
-    let new = TestToken::from_bytes([7; 32]);
-    for key in [old, next] {
-        let cmd = refresh(&fx, fx.token.hash, &new, key);
+    let key = gets_a_key(&mut fx);
+    for signs_with in [old, next] {
+        let cmd = refresh(&fx, &key, None, 7, signs_with);
         let applied = apply(&fx.reg, &entry(&fx, 10), &cmd).expect("the store answers");
-        // no change: the device's token is still good for the next try
+        // no change: the row of the device does not know a credential that nobody got
         assert_eq!(
             applied,
             Applied::nothing(Answer::Stopped(Stopped::AnotherKeyIsActive))
         );
     }
-    let cmd = refresh(&fx, fx.token.hash, &new, now);
+    let cmd = refresh(&fx, &key, None, 7, now);
     let applied = apply(&fx.reg, &entry(&fx, 10), &cmd).expect("the store answers");
     assert!(matches!(
         applied.reply,
@@ -180,7 +217,7 @@ fn a_credential_is_signed_only_by_the_key_of_now() {
     assert!(applied
         .changes
         .iter()
-        .any(|change| matches!(change, Change::PutFamily(_))));
+        .any(|change| matches!(change, Change::PutDevice(_))));
 }
 
 #[test]

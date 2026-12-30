@@ -409,6 +409,7 @@ impl TeamState {
                 added_at: stamp,
                 removed_at: None,
                 out_from: None,
+                out_at: None,
                 log_seq: ChainSeq::MIN,
             },
         );

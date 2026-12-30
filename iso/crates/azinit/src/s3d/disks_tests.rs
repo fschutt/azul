@@ -204,6 +204,7 @@ fn labels_of(disks: &[(&str, crate::s3d::health::LabelState)]) -> crate::s3d::he
             .map(|(label, state)| crate::s3d::health::LabeledDisk {
                 dev: format!("sd{label}"),
                 label: label.to_string(),
+                id: crate::s3d::inventory::FsId::new([0; 16]),
                 state: *state,
             })
             .collect(),

@@ -31,12 +31,9 @@ fn a_new_key_comes_for_everybody_who_stays() {
         let key = keys.remove(left_out);
         let refused = bed.is_refused(ALICE, op(), keys);
         let expected = if key.kind == WrapKind::Older {
-            KeyRefused::NoLink { of: epoch(1) }
+            no_link(1, 2)
         } else {
-            KeyRefused::NoneFor {
-                to: whose(&bed, key.recipient),
-                epoch: epoch(2),
-            }
+            no_key_for(&whose(&bed, key.recipient), key.recipient, 2)
         };
         assert_eq!(refused, Refused::Key(expected));
         // The same key a second time is one too many.

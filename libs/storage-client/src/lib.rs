@@ -62,13 +62,14 @@
 //! | `watch` | follows the changes for a program: the place on the disk, the next try, and the end when somebody was taken out |
 //! | `visit` | the connection of somebody who opens a link |
 //! | `signs` | asks all day whether the servers are there; what a program shows about it |
-//! | `proof` | the signed entries behind "you have no right any more" |
+//! | `ends`, `proof` | the signed entries behind "you have no right any more": what a server has sent, and the check of it |
 //! | `clock`, `group`, `never` | the time and other words that the metadata group has signed, and whether a space is really empty |
 //! | `question`, `rows` | when a person is asked before files go, and what a changed file does on this disk |
 //! | `heads`, `head`, `memory` | the newest state of a space, and what this device knows of it |
 //! | `restored` | the signed notice that the storage was set back to a copy |
 //! | [`enroll`] | opening an account, letting a device in and taking one out |
 //! | [`signed_in`] | who is in the team, who may do what in a space, and the keys that open it |
+//! | [`new_keys`] | the next key of a space when one is due, and the newest one for people who do not have it yet |
 //! | `testkit` | with the feature `testkit`: a storage made up for the tests of a program |
 //! | `disk`, `tasks`, `turns` | small files, the tasks of this client, one after the other |
 
@@ -81,6 +82,7 @@ mod chart;
 mod client;
 mod clock;
 mod disk;
+mod ends;
 pub mod enroll;
 mod fault;
 pub mod first;
@@ -91,6 +93,7 @@ mod journal;
 mod link;
 mod memory;
 mod never;
+pub mod new_keys;
 mod node;
 mod nodes;
 mod objects;
@@ -105,7 +108,7 @@ pub mod signed_in;
 mod signs;
 mod stored;
 mod tasks;
-#[cfg(feature = "testkit")]
+#[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 mod tls;
 mod turns;
@@ -125,12 +128,13 @@ pub use azlin_wire::{
 };
 pub use calls::{
     AddsToSpace, Assertion, Beside, Handed, LeftNote, LinkPage, LogPart, OlderHeads, Prices,
-    Renewal, SpaceEnds, SpacePart, TeamPart, WhoIsThere,
+    Renewal, Renewed, SpaceEnds, SpacePart, TeamPart, WhoIsThere,
 };
 pub use changes::{Changes, Differing, Places, Reads, Told};
 pub use client::{Client, NoStart};
 pub use clock::{ComputerClock, NoTime, Now};
 pub use disk::Trouble;
+pub use ends::EndOf;
 pub use fault::{Lost, NoLink, NotDone};
 pub use group::NoGroupKey;
 pub use head::{
@@ -153,5 +157,5 @@ pub use stored::{NotProved, Stored, TooFewReceipts, PAPER_MOST};
 pub use tls::NoTls;
 pub use unneeded::{DeleteOrder, Instead, OtherOrder, StillNeeded, Unneeded};
 pub use uploads::{Committed, Resumed, Step, Uploads};
-pub use visit::{AsksOnAVisit, VisitsAs, Visitor};
+pub use visit::{AsksOnAVisit, Visitor, VisitsAs};
 pub use watch::{Following, Heard, Out};

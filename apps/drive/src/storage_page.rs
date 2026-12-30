@@ -28,7 +28,7 @@ use std::{
 };
 
 use azcloud_kit::{
-    devices::{client_folder, here, AccountAddress, AzlinText, Fault, Here, Joining, Shown, SignUp, StorageAddress, ThisDevice},
+    devices::{client_folder, here, AccountAddress, AzlinText, Fault, Here, Joining, Shown, SignUp, StorageAddress, ThisDevice, Voucher},
     space::drive_id,
 };
 use azlin_client::{
@@ -36,7 +36,6 @@ use azlin_client::{
     Client,
 };
 use azlin_seams::AccountKind;
-use azlin_wire::values::Setting;
 use azul_appkit::l10n::{Phrase, Text};
 use azul_storage::{
     config::{DriveEntry, DriveLocation},
@@ -97,7 +96,8 @@ pub(crate) enum StorageWork {
     /// A step of the picker. The flag ends a question that nobody waits for any more.
     Pick(Work, Arc<AtomicBool>, KnownStorages),
     SignUp,
-    Open,
+    /// With the secret of the invitation, when the person came with one: "azlin://…&invite=…". Its storage has a plan for her then.
+    Open(Option<Voucher>),
     Join,
     Hear(AccountAddress),
     /// The drives of an account that this computer is in.
@@ -212,7 +212,10 @@ impl StoragePage {
                 }
                 None
             }
-            StorageEvent::Open => matches!(self.then, Then::Paper { kept: true, .. }).then_some(StorageWork::Open),
+            StorageEvent::Open => matches!(self.then, Then::Paper { kept: true, .. }).then(|| {
+                let invitation = self.picker.invitation();
+                StorageWork::Open(invitation.map(|secret| Voucher::from_bytes(*secret.bytes())))
+            }),
             StorageEvent::Continue => self.hears(),
             StorageEvent::Back => {
                 // A paper that was drawn stays good: the next "New account" at this storage shows the same one.
@@ -251,7 +254,10 @@ impl StoragePage {
             (_, Ok(AzlinText::Account(address))) => address,
             // The text with which she came here named the account already.
             (Some(account), _) if line.trim().is_empty() => AccountAddress { storage, account },
-            (_, Ok(AzlinText::Storage(_) | AzlinText::App(_)) | Err(_)) => {
+            (
+                _,
+                Ok(AzlinText::Storage(_) | AzlinText::Invited(_) | AzlinText::App(_)) | Err(_),
+            ) => {
                 self.error = Text::key("azdrive-storage-no-line");
                 return None;
             }
@@ -412,7 +418,7 @@ impl StorageWork {
     /// Whether a close that cut it off would leave a change half done.
     pub(crate) const fn cuts_data(&self) -> bool {
         match self {
-            StorageWork::Open | StorageWork::Hear(_) => true,
+            StorageWork::Open(_) | StorageWork::Hear(_) => true,
             StorageWork::Pick(..) | StorageWork::SignUp | StorageWork::Join | StorageWork::Again(_) => false,
         }
     }
@@ -420,7 +426,7 @@ impl StorageWork {
     /// Whether it writes or reads the keys of this computer.
     pub(crate) const fn asks_keyring(&self) -> bool {
         match self {
-            StorageWork::SignUp | StorageWork::Open | StorageWork::Hear(_) | StorageWork::Again(_) => true,
+            StorageWork::SignUp | StorageWork::Open(_) | StorageWork::Hear(_) | StorageWork::Again(_) => true,
             // The question who runs a storage and the code of this computer need no key that is kept.
             StorageWork::Pick(..) | StorageWork::Join => false,
         }
@@ -462,11 +468,11 @@ impl StorageWork {
                 held.sign_up = Some(sign_up);
                 Ok(StorageDone::Paper(paper))
             }
-            StorageWork::Open => {
+            StorageWork::Open(voucher) => {
                 let (_, client) = held.connected()?;
                 let gone = || NotOpen::Stays(Text::key("azdrive-account-gone"));
                 let sign_up = held.sign_up.as_ref().ok_or_else(gone)?;
-                let device = sign_up.send(client, version(), Setting::Unset)?;
+                let device = sign_up.send(client, version(), voucher)?;
                 came_in(held, &device, accounts)
             }
             StorageWork::Join => {

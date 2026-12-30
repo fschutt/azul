@@ -15,6 +15,8 @@ description = """
 publish = false
 
 [dependencies]
+# The files of a drive as the packs of azlin/1.
+azlin-content = { path = "../content", optional = true }
 # The mark of a build whose features weaken a check. Only such a feature brings it.
 azlin-build-marker = { path = "../build-marker", optional = true }
 # No new crates in the tree: sha2 0.10 and hmac 0.12 already come in through
@@ -111,13 +113,13 @@ tokio = { version = "1.52", default-features = false, optional = true, features 
 # The compression before encryption: file kinds, the whole-file transforms (Lepton for JPEG,
 # rebuilt deflate streams for PDF, Office, ZIP, PNG, gzip), zstd / brotli / dictionaries per
 # segment, pack member records. zstd and brotli come through it.
-azlin-compress = { path = "../compress", optional = true }
+azlin-compress = { path = "../compress", default-features = false, optional = true }
 # The key of a recovery code is the password-hash role of `azlin-crypto` (Argon2id).
 # Wiping keys and plaintext buffers (`secret`, `key_file`, and the feature `encryption`).
 zeroize = { version = "1.8", features = ["alloc"] }
 # The drive's policy file, `.azlin/policy.toml` in the drive index (src/meta/policy.rs);
 # toml 0.9 is in Cargo.lock already (azul-doc).
-toml = { version = "1.2", optional = true }
+toml = { version = "1.1.6", optional = true }
 # ---- feature `index-cache`: the drive index's local query cache (src/meta/cache.rs) ----
 # The SQLite azul's own `Db` runs on (the dll's `db-sqlite`): turso, pure Rust, as the
 # published fork `turso-azul` 0.7.4 with default features off (no mimalloc, no FTS, no
@@ -150,7 +152,13 @@ crc32fast = "1"
 azlin-srcgate = { path = "../srcgate" }
 
 [features]
-default = []
+default = ["pictures"]
+# Files whose pictures and deflate streams were rewritten to take less room (azlin-compress, feature `pictures`): written and
+# opened with `encryption`, for which every app has it. A program on a server takes this crate with `default-features = false`
+# and leaves ten crates out of its lock file. It then says of such a file that it cannot open it.
+# Note for lock files: Cargo lists what a feature of the form "a?/b" names even where `a` itself is off. So a server crate
+# writes `default-features = false` also when it has no `encryption`.
+pictures = ["azlin-compress?/pictures"]
 # The release gate of the Azlin TLS pins (`trust::release_the_azlin_authorities_are_pinned`, ENT27-M16): a test that is red
 # until the operator has named the issuing authorities, so it is ignored unless this is on. The release procedure runs
 # `cargo test -p azlin-storage --lib --features release-gate -- release_`. In no workflow's test line.
@@ -175,6 +183,7 @@ encryption = [
     "dep:azlin-compress",
     "dep:toml",
     "dep:azlin-drop",
+    "dep:azlin-content",
 ]
 # The drive index's query cache (search, largest, recent, totals) in a local SQLite.
 index-cache = ["encryption", "dep:turso", "dep:aegis"]

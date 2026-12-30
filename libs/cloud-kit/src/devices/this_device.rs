@@ -406,7 +406,7 @@ impl ThisDevice {
 /// Whether a server refused because of who asks. A refusal for another reason, for example a full account, says nothing about this computer.
 fn refuses_this_device(why: &NotDone) -> bool {
     let status = match why {
-        NotDone::Refused(why) | NotDone::NoNode(NoLink::Refused(why)) => why.status(),
+        NotDone::Refused(why) | NotDone::NoNode(NoLink::Refused(why)) => why.to_ask_next().status(),
         NotDone::NoNode(NoLink::TurnedAway(status)) => *status,
         // The credential ran out between two questions.
         NotDone::NoNode(NoLink::NoCredential) | NotDone::NoRightAnyMore => return true,

@@ -27,6 +27,7 @@ use crate::apply::refusal_defects;
 use crate::columns::REGISTRY_COLUMNS;
 use crate::digest::registry_digest;
 use crate::entries::{EntryRow, LogMark};
+use crate::erase_rows::Owner;
 use crate::rows::{
     AccountState, DeviceState, GroupKind, GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow,
     GroupState, LogAction, LogLine, MemberState, RevocationRow, RevokeReason,
@@ -34,7 +35,9 @@ use crate::rows::{
 use crate::share_rows::{example, LinkPart, ShareFact, ShareRowKey, ShareRowOf, SharedId};
 use crate::space_rows::{KeyRow, SpaceFact};
 use crate::store::{MemRegistry, RegistryStore};
-use crate::sync_rows::{HoldEnds, HoldRow, Lock, Locks, ObjectFact, ObjectRow, SpaceSync};
+use crate::sync_rows::{
+    HoldEnds, HoldRow, Lock, Locks, ObjectFact, ObjectRow, SignedRow, SpaceSync,
+};
 use crate::team_rows::{TeamFact, TeamKey, TeamRowOf};
 use crate::testkit::{keys_with, public_point, signing_key, FaultyRead, Fixture};
 use crate::PolicyRest;
@@ -266,6 +269,15 @@ fn put_objects(registry: &mut MemRegistry, account: AccountId, space: SpaceId, f
     }
 }
 
+/// What the operator signed when the team log of the account was set back.
+fn set_back(account: AccountId) -> Change {
+    let row = SignedRow {
+        number: RestoreEpoch::new(1),
+        document: b"signed".to_vec(),
+    };
+    sync(account, SyncFact::OfTeam(row))
+}
+
 /// An account with rows in every table: photos and taxes, a phone that was taken out, a group, a link.
 fn tables(account: AccountId, state: AccountState, spaces: [SpaceId; 2]) -> Vec<Change> {
     let fixture = Fixture::new();
@@ -382,6 +394,7 @@ fn tables(account: AccountId, state: AccountState, spaces: [SpaceId; 2]) -> Vec<
                 bytes: ByteCount::new(77),
             }),
         ),
+        set_back(account),
     ];
     changes.extend(space(account, photos, 9));
     changes.extend(space(account, taxes, 4));
@@ -496,14 +509,15 @@ fn an_account_goes_and_the_one_beside_it_stays() {
         .commit(&[
             Change::AddEntry(first.unwrap().unwrap()),
             Change::PutLogMark(mark.unwrap().unwrap()),
+            set_back(anna),
             Change::PutEraseRow(EraseRow::Line(line)),
         ])
         .unwrap();
     assert_eq!(registry_digest(&registry), registry_digest(&expected));
     let link = SharedId::Link(example::link_id(8));
-    assert_eq!(registry.share_owner(&link), Ok(Some(anna)));
+    assert_eq!(registry.share_owner(&link), Ok(Some(Owner::Nobody)));
     for space in [PHOTOS, TAXES] {
-        assert_eq!(registry.space_owner(&space), Ok(Some(anna)));
+        assert_eq!(registry.space_owner(&space), Ok(Some(Owner::Nobody)));
     }
     let revoked = registry.revocations_page(None, PageLimit::MAX).unwrap();
     assert_eq!(revoked.len(), 2, "only Bob's");
