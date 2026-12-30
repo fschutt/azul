@@ -1,7 +1,7 @@
 //! Devices, enrollment and its hold, lockdown, revocation (planning/architecture.md section 7.5
 //! "Enrollment and recovery that an attacker cannot use", section 7.4, section 5.3 `reg_device` and
 //! `reg_revocation`, section 5.9 `device_add` and `device_remove`, section 5.10 `device_approval`,
-//! `max_devices_per_member` and `enroll_hold_s`, section 5.13 events `log_appended`, `revoked` and
+//! `max_devices_per_member`, section 5.13 events `log_appended`, `revoked` and
 //! `wipe_requested`, section 2.5 verbs `account_lockdown`, `device_enroll_begin`, `device_enroll_finish`,
 //! `device_remove` and `push_register`; build unit S9, lane W1-S9c).
 //!

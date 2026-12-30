@@ -1318,8 +1318,6 @@ fn fixture_policy(kind: AccountKind) -> PolicyCore {
         managed_default: business,
         sso_required: false,
         sso_max_age: None,
-        enroll_hold: Span::hours(48),
-        passkey_recovery: !business,
         escrow_open_wait: Span::hours(72),
         audit_level: AuditLevel::None,
         admin_quorum: if business { 2 } else { 1 },

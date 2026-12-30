@@ -26,6 +26,7 @@ use crate::entries::{EntryRow, LogMark};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::events::{Audience, DerivedEvent, Effect, EventKind, EventSubject, LogSubject};
 use crate::groups::{day_not_before, group_changes, GroupWrite};
+use crate::policy::of_team::min_client;
 use crate::policy::{AccountPolicy, PolicyRest};
 use crate::rows::{
     AccountRow, AppFacts, AppScopes, DeviceRow, DeviceState, EnrolledBy, GroupKind, GroupRole,
@@ -210,6 +211,7 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
             }),
             RegistryDelta::AccountPolicy { policy, epoch } => self.edit_account(|row| {
                 row.policy = AccountPolicy::from(policy);
+                row.min_client = min_client(policy);
                 row.policy_epoch = *epoch;
             }),
             RegistryDelta::PolicyEpoch(epoch) => self.edit_account(|row| {
