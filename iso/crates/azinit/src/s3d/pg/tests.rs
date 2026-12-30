@@ -1635,16 +1635,18 @@ fn the_disks_of_a_datacenter_that_is_dark_for_a_moment_come_back() {
         d.server = (d.id - 1) / 4 + 1;
     }
     let map = Arc::new(map);
-    let view = |since: i64| {
+    let dark = |since: i64| {
         let down = Liveness::Down {
             since,
             io_errors: false,
         };
-        let dark = [(Subject::Server(3), down), (Subject::Dc(3), down)];
+        [(Subject::Server(3), down), (Subject::Dc(3), down)]
+    };
+    let view = |since: i64| {
         View::build(
             map.clone(),
             1,
-            &dark,
+            &dark(since),
             UnixSecs::new(NOW),
             &[],
             &BTreeSet::new(),
@@ -1655,6 +1657,11 @@ fn the_disks_of_a_datacenter_that_is_dark_for_a_moment_come_back() {
     assert!(at_first.may_come_back(7));
     let later = view(NOW - 600);
     assert_eq!(later.away, BTreeSet::from([9, 10, 11, 12]));
+    // the loop that wakes the engine and the view of a pass agree on who is away
+    for since in [NOW - 60, NOW - 600] {
+        let dark = dark(since);
+        assert_eq!(plan::away_disks(&map, &dark, NOW), view(since).away);
+    }
     assert!(later.may_come_back(7));
     let nobody = View::build(
         map.clone(),
@@ -1665,6 +1672,146 @@ fn the_disks_of_a_datacenter_that_is_dark_for_a_moment_come_back() {
         &BTreeSet::new(),
     );
     assert!(!nobody.may_come_back(7));
+}
+
+/// A chunk that was written while the home of its shard 5 was away, so that shard lies on a substitute. Its home and
+/// the substitute.
+async fn written_around(s: &Stage0, c: &Chunk) -> (DiskId, DiskId) {
+    write(s, c, &[5]).await;
+    let p = s.placement(c.pg);
+    let sub = Placer::new(&s.map).candidates(c.pg, &p, 5, 2)[1];
+    put_on(s, c, 5, sub, &c.shards[5]).await;
+    (p.disks[5], sub)
+}
+
+/// Whether somebody woke the loop. The wake-up is taken by this look.
+async fn woken(s: &Stage0) -> bool {
+    let kick = s.engine.kick.notified();
+    tokio::time::timeout(Duration::from_millis(50), kick)
+        .await
+        .is_ok()
+}
+
+fn moved(r: &PassReport) -> (u64, u64) {
+    let first = r.came_home.iter().map(|(_, home)| home.pushed.copied);
+    let later = r.pushed.iter().map(|(_, p)| p.copied);
+    (first.sum(), later.sum())
+}
+
+/// A server is back. The pass begins at once, and what was written meanwhile goes home before anything else is
+/// repaired. In the red gate it waited 32 seconds, a second server was stopped, and the head could not be read. RED
+/// when nothing wakes the loop, or when these shards wait behind the rebuilds.
+#[tokio::test]
+async fn when_a_disk_serves_again_what_was_written_around_it_goes_home_first() {
+    let s = Stage0::new();
+    let c = chunk(6);
+    let (home, sub) = written_around(&s, &c).await;
+    s.engine.saw_away(BTreeSet::from([home]));
+    assert!(!woken(&s).await, "the first look is no change");
+    s.engine.saw_away(BTreeSet::from([home]));
+    assert!(!woken(&s).await, "nothing changed");
+    s.engine.saw_away(BTreeSet::new());
+    assert!(woken(&s).await, "the loop sleeps up to 30 seconds");
+
+    let r = s.pass(NOW).await;
+    assert_eq!(moved(&r), (1, 0));
+    assert_eq!(
+        read(&s, home, &c, 5).await.as_deref(),
+        Some(&c.shards[5][..])
+    );
+    let held = s.store.peek(sub, vec![skey(&c, 5)]).await.unwrap();
+    assert_eq!(held[0], Held::Absent);
+
+    // a disk that goes wakes nobody, and without a return a pass has its usual order
+    written_around(&s, &chunk(7)).await;
+    s.engine.saw_away(BTreeSet::from([home]));
+    assert!(!woken(&s).await);
+    let r = s.pass(NOW).await;
+    assert!(r.came_home.is_empty());
+    assert_eq!(moved(&r), (0, 1));
+}
+
+/// What a change of the map left on its old disk can be a whole disk full. It does not go before the rebuilds. RED
+/// when every shard in the wrong place counts as written around a disk.
+#[tokio::test]
+async fn what_an_older_map_left_behind_does_not_go_home_first() {
+    let mut s = Stage0::new();
+    let c = chunk(6);
+    written_around(&s, &c).await;
+    let mut newer = (*s.map).clone();
+    newer.epoch += 1;
+    s.map = Arc::new(newer);
+    s.engine.saw_away(BTreeSet::from([1]));
+    s.engine.saw_away(BTreeSet::new());
+    let r = s.pass(NOW).await;
+    assert_eq!(moved(&r), (0, 1));
+}
+
+/// The operator holds the repair back. A server that comes back must not start it, and `resume` begins with what was
+/// written meanwhile. RED when the shards that go home first do not ask for the pause.
+#[tokio::test]
+async fn a_return_moves_nothing_while_the_repair_is_paused() {
+    let s = Stage0::new();
+    let c = chunk(6);
+    let (home, sub) = written_around(&s, &c).await;
+    s.engine.pause(NOW + 3600);
+    s.engine.saw_away(BTreeSet::from([home]));
+    s.engine.saw_away(BTreeSet::new());
+    for at in [NOW, NOW + 30] {
+        let r = s.pass(at).await;
+        assert!(r.came_home.is_empty() && r.pushed.is_empty() && r.healed.is_empty());
+    }
+    assert_eq!(read(&s, home, &c, 5).await, None);
+    assert!(read(&s, sub, &c, 5).await.is_some());
+
+    s.engine.resume();
+    let r = s.pass(NOW + 60).await;
+    assert_eq!(moved(&r), (1, 0));
+}
+
+/// A home that is back and takes nothing yet, as a server that starts: the next passes come soon and try again, and
+/// not for ever. RED when one look has to be enough, or when a home that stays full keeps the engine busy.
+#[tokio::test]
+async fn a_home_that_takes_nothing_yet_is_asked_again_for_a_while() {
+    let s = Stage0::new();
+    let c = chunk(6);
+    let (home, _) = written_around(&s, &c).await;
+    s.engine.saw_away(BTreeSet::from([home]));
+    s.engine.saw_away(BTreeSet::new());
+    // it answers, and other bytes lie in the place of the shard: the copy stays where it is
+    put_on(&s, &c, 5, home, &c.shards[4]).await;
+    for look in 1..=HOMECOMING_LOOKS {
+        let r = s.pass(NOW).await;
+        assert!(!r.came_home.is_empty(), "look {look}");
+        assert_eq!(r.busy, look < HOMECOMING_LOOKS, "look {look}");
+    }
+    assert!(s.pass(NOW).await.came_home.is_empty());
+}
+
+/// A server went and came back between two passes. What the last pass said of the groups is from before that, and an
+/// operator who believes it stops the next server too early. RED when `settled` outlives a change of who is away.
+#[tokio::test]
+async fn nothing_is_settled_until_a_pass_has_looked_after_a_return() {
+    let s = Stage0::new();
+    write(&s, &chunk(6), &[]).await;
+    s.engine.saw_away(BTreeSet::new());
+    s.pass(NOW).await;
+    assert!(s.engine.health().settled);
+    for away in [BTreeSet::from([3]), BTreeSet::new()] {
+        s.engine.saw_away(away);
+        assert!(!s.engine.health().settled);
+    }
+    // a pass that took its view before the last change does not count
+    let before = s.engine.away_changes();
+    s.engine.saw_away(BTreeSet::from([4]));
+    s.pass(NOW).await;
+    s.engine.looked(before);
+    assert!(!s.engine.health().settled);
+
+    let change = s.engine.away_changes();
+    s.pass(NOW).await;
+    s.engine.looked(change);
+    assert!(s.engine.health().settled);
 }
 
 /// A failed disk is out: the passes do not look for strays on it and the scrub does not step

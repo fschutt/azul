@@ -41,7 +41,7 @@ pub mod stray;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -64,7 +64,7 @@ use self::members::Members;
 pub use self::overlay::ClusterView;
 use self::overlay::LocalOverlay;
 use self::plan::{survey, GroupState, View};
-use self::stray::{push_strays, Pushed, Refusing};
+use self::stray::{push_newest, push_strays, Homecoming, Pushed, Refusing};
 use super::store::shard::ShardStore;
 use super::Node;
 use crate::util::durable::{Durable, DurableFile, Volatile};
@@ -194,6 +194,9 @@ pub struct PassReport {
     pub groups: Vec<GroupState>,
     /// The tasks in the order they ran.
     pub tasks: Vec<Task>,
+    /// What went home before anything was counted or rebuilt, by disk: the shards written while a disk was away that
+    /// serves again. Empty in a pass that had no reason to look for them.
+    pub came_home: Vec<(DiskId, Homecoming)>,
     /// What healing each task's group did.
     pub healed: Vec<(u32, Healed)>,
     /// What each of this server's disks pushed home.
@@ -305,6 +308,14 @@ pub struct PgEngine {
     repairing: AtomicBool,
     /// The rate: (window start, bytes in this window, bytes per second of the last window).
     rate: Volatile<Mutex<(i64, u64, u64)>>,
+    /// The disks that were away when the committed liveness was read last ([`PgEngine::saw_away`]); none before.
+    seen_away: Volatile<Mutex<Option<BTreeSet<DiskId>>>>,
+    /// How often `seen_away` changed, and up to which change a pass has looked at the groups.
+    away_changes: Volatile<AtomicU64>,
+    away_looked: Volatile<AtomicU64>,
+    /// In how many passes more the shards written around a disk that was away go home first. A server that has just
+    /// started may answer and not take a shard yet, so one look is not enough.
+    homecoming: Volatile<AtomicU32>,
     /// Set while a pass runs when the view changed under it; the pass stops early.
     stop: Volatile<AtomicBool>,
     /// Where [`MAPS_FILE`] is; none in tests that keep nothing.
@@ -381,6 +392,10 @@ impl PgEngine {
             lost: AtomicU64::new(0),
             repairing: AtomicBool::new(false),
             rate: Volatile(Mutex::new((0, 0, 0))),
+            seen_away: Volatile(Mutex::new(None)),
+            away_changes: Volatile(AtomicU64::new(0)),
+            away_looked: Volatile(AtomicU64::new(0)),
+            homecoming: Volatile(AtomicU32::new(0)),
             stop: Volatile(AtomicBool::new(false)),
             maps_file,
             drain_advised: Mutex::new(BTreeSet::new()),
@@ -414,6 +429,40 @@ impl PgEngine {
     /// server's own disks are always taken as it sees them at that moment ([`ClusterView::with_own`]).
     pub fn set_cluster_view(&self, view: ClusterView) {
         *self.cluster.lock().unwrap_or_else(|p| p.into_inner()) = view;
+    }
+
+    /// Hands in which disks are away by the liveness that was read now. When one of them serves again the next pass
+    /// begins at once, instead of up to 30 seconds later, and first brings home what was written around it. A pass
+    /// that runs stops: it works with a view in which the disk is away.
+    pub fn saw_away(&self, away: BTreeSet<DiskId>) {
+        let before = {
+            let mut seen = self.seen_away.lock().unwrap_or_else(|p| p.into_inner());
+            if seen.as_ref() == Some(&away) {
+                return;
+            }
+            seen.replace(away.clone())
+        };
+        let Some(before) = before else {
+            return;
+        };
+        self.away_changes.fetch_add(1, Ordering::SeqCst);
+        let back: Vec<DiskId> = before.difference(&away).copied().collect();
+        if !back.is_empty() {
+            log::info!(target: "azlin::pg_repair", "disks {back:?} serve again: what was written around them goes home first");
+            self.homecoming.store(HOMECOMING_LOOKS, Ordering::SeqCst);
+            self.interrupt();
+        }
+    }
+
+    /// How often it changed which disks are away. The loop reads it before it takes the view of a pass and hands it
+    /// to [`PgEngine::looked`] after the pass.
+    fn away_changes(&self) -> u64 {
+        self.away_changes.load(Ordering::SeqCst)
+    }
+
+    /// A pass has looked at the groups since change `change` ([`PgEngine::away_changes`]).
+    fn looked(&self, change: u64) {
+        self.away_looked.store(change, Ordering::SeqCst);
     }
 
     /// This server's own facts under `map` at `now`: its disks as it sees them, and its own
@@ -618,6 +667,11 @@ impl PgEngine {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         h.settled_epoch = self.kept.with(|k| k.settled_epoch);
+        // a pass from before the last change of who is away says nothing about now: the chunks written meanwhile may
+        // lie on two servers only
+        if self.away_looked.load(Ordering::SeqCst) != self.away_changes() {
+            h.settled = false;
+        }
         h
     }
 
@@ -816,6 +870,56 @@ impl PgEngine {
         out
     }
 
+    /// After a disk serves again: the shards that the writers put on this server's disks in its place go home, the
+    /// newest first, before anything is counted or rebuilt. A paused repair moves nothing here either, and does it
+    /// when it goes on. The second value says whether the next pass should come soon for the rest.
+    async fn bring_home(
+        &self,
+        members: &Members,
+        view: &View,
+        groups: &[GroupState],
+        now: i64,
+    ) -> (Vec<(DiskId, Homecoming)>, bool) {
+        if self.paused(now) {
+            return (Vec::new(), false);
+        }
+        let looks = self.homecoming.swap(0, Ordering::SeqCst);
+        if looks == 0 {
+            return (Vec::new(), false);
+        }
+        let unsettled: BTreeSet<u32> = groups.iter().filter(|g| !g.clean).map(|g| g.pg).collect();
+        let catalog = self.catalog();
+        let mut out = Vec::new();
+        for disk in self.serving_disks(&members.store).disks {
+            let home = push_newest(
+                members,
+                view,
+                &self.budgets,
+                catalog.as_deref(),
+                disk,
+                &unsettled,
+                &self.stop,
+            )
+            .await;
+            self.repaired
+                .fetch_add(home.pushed.copied, Ordering::Relaxed);
+            self.count_bytes(now, home.pushed.bytes.get());
+            out.push((disk, home));
+        }
+        let moved = out.iter().any(|(_, home)| home.pushed.copied > 0);
+        let waits = out
+            .iter()
+            .any(|(_, home)| home.more || home.pushed.left > 0 || !home.pushed.errors.is_empty());
+        let next = match (waits, moved) {
+            (false, _) => 0,
+            (true, true) => looks,
+            (true, false) => looks.saturating_sub(1),
+        };
+        // a disk that came back meanwhile has set the number anew, and that one stays
+        self.homecoming.fetch_max(next, Ordering::SeqCst);
+        (out, next > 0)
+    }
+
     /// One pass over the groups this server acts for, under `map` at `now`.
     pub async fn pass(&self, members: &Members, map: Arc<ClusterMap>, now: i64) -> PassReport {
         self.stop.store(false, Ordering::Relaxed);
@@ -831,6 +935,7 @@ impl PgEngine {
         let view = view_of(map, me, overlay, now, earlier, self.drain_advised()).await;
         let acting = view.acting_pgs();
         let (mut groups, survey_errors) = survey(members, &view, &acting).await;
+        let (came_home, look_again) = self.bring_home(members, &view, &groups, now).await;
         let counted = self.count_short(members, &view, now, &mut groups).await;
         let mut lost_named = counted.lost_chunks.clone();
         let mut histogram = Histogram::default();
@@ -871,6 +976,7 @@ impl PgEngine {
         let mut report = PassReport {
             groups: Vec::new(),
             tasks: tasks.clone(),
+            came_home,
             histogram,
             ..PassReport::default()
         };
@@ -888,6 +994,9 @@ impl PgEngine {
             let room = ERRORS_SHOWN.saturating_sub(errors.len());
             errors.extend(kept.iter().take(room).cloned());
         };
+        for (_, home) in &report.came_home {
+            note(&mut errors, &home.pushed.errors, home.pushed.errors_more);
+        }
         // a disk failing or leaving mid-pass changes the view: the pass stops and plans again,
         // so the groups that fall to 4 of 6 by it come first
         let disks_now = || -> (Vec<DiskId>, Vec<DiskId>) {
@@ -1030,7 +1139,13 @@ impl PgEngine {
             );
         }
         let rebuilt_now: u64 = report.healed.iter().map(|(_, h)| h.rebuilt).sum();
-        let pushed_now: u64 = report.pushed.iter().map(|(_, p)| p.copied).sum();
+        let came_home = report.came_home.iter().map(|(_, home)| home.pushed.copied);
+        let pushed_now: u64 = report
+            .pushed
+            .iter()
+            .map(|(_, p)| p.copied)
+            .chain(came_home)
+            .sum();
         if (rebuilt_now > 0 || pushed_now > 0) && !self.repairing.swap(true, Ordering::Relaxed) {
             super::status::status_event(
                 azlin_proto::events::EventKind::RepairStarted,
@@ -1059,7 +1174,7 @@ impl PgEngine {
                 .find(|(p, _)| *p == pg)
                 .is_some_and(|(_, h)| h.in_place())
         };
-        let settled = tasks.is_empty()
+        let settled = (tasks.is_empty() && surveyed_all)
             || (!paused
                 && surveyed_all
                 && !self.stop.load(Ordering::Relaxed)
@@ -1080,8 +1195,9 @@ impl PgEngine {
                 );
             }
         }
-        report.busy =
-            !settled && (rebuilt_now > 0 || pushed_now > 0) || self.stop.load(Ordering::Relaxed);
+        report.busy = !settled && (rebuilt_now > 0 || pushed_now > 0)
+            || look_again
+            || self.stop.load(Ordering::Relaxed);
         let disks = self.disk_lines(members, &view, &entries, &groups);
         let bytes_left = missing_shards.saturating_mul(SHARD_BYTES);
         let rate = self.rate();
@@ -1337,8 +1453,13 @@ pub(crate) async fn view_of(
 /// the entry with a snapshot it did not take, or a group that did not read it then, gets it again.
 const DRAIN_ADVICE_AGAIN_SECS: i64 = 600;
 
+/// In how many passes after a disk came back the shards written around it go home first, while something of them
+/// waits and nothing moved: 5 seconds apart, so half a minute for a server that starts.
+const HOMECOMING_LOOKS: u32 = 6;
+
 /// The engine's loop on a node: a pass every 30 seconds, every 5 while work is left, at once
-/// when kicked. It waits until the shard disks are open and a map names them.
+/// when kicked, also by a disk or a server that serves again ([`PgEngine::saw_away`]). It waits
+/// until the shard disks are open and a map names them.
 pub async fn run(node: Arc<Node>) {
     node.pg
         .set_catalog(Arc::new(crate::s3d::placed::MetaCatalog::new(&node)));
@@ -1420,10 +1541,12 @@ pub async fn run(node: Arc<Node>) {
         node.maps.set_draining(draining);
         // what the other servers' disks, the servers and the datacenters are, as committed
         // (the liveness loop's last read of the group's table)
+        let change = node.pg.away_changes();
         node.pg.set_cluster_view(node.maps.cluster_view());
         let map = node.pg.map_arc(&current.map);
         let members = Members::new(svc.store.clone(), Some(node.cluster.clone()), &map, me);
         let report = node.pg.pass(&members, map, t).await;
+        node.pg.looked(change);
         if report.busy {
             wait = Duration::from_secs(5);
         }

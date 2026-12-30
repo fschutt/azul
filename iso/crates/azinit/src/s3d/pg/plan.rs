@@ -17,7 +17,7 @@ use std::sync::Arc;
 use azlin_proto::pghealth::Priority;
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::{
-    ClusterMap, DiskId, DiskState, Placement, Placer, ServerId, PG_COUNT, SHARDS,
+    map::Disk, ClusterMap, DiskId, DiskState, Placement, Placer, ServerId, PG_COUNT, SHARDS,
 };
 use azlin_proto::shard::{PgDigest, MAX_DIGESTS};
 
@@ -51,6 +51,27 @@ pub struct View {
     /// A fingerprint of the epoch, the placements and the away set: when it changes, the work
     /// planned under the old view is stale.
     pub key: [u8; 32],
+}
+
+/// Whether `set` has disk `d` of `map`: the disk, its server or its datacenter.
+fn within(set: &OutSet, map: &ClusterMap, d: &Disk) -> bool {
+    set.disks.contains(&d.id)
+        || set.servers.contains(&d.server)
+        || map
+            .server(d.server)
+            .is_some_and(|server| set.dcs.contains(&server.dc))
+}
+
+/// The disks that the writers and the repair go around under the overlay `entries` at `now`: what a view has in
+/// [`View::away`], without the work of placing every group.
+pub fn away_disks(map: &ClusterMap, entries: &[(Subject, Liveness)], now: i64) -> BTreeSet<DiskId> {
+    let out = liveness::out_set(map, entries.iter(), now);
+    let skip = liveness::skip_set(map, entries.iter(), now);
+    let away = map
+        .disks
+        .iter()
+        .filter(|d| d.state == DiskState::Out || within(&out, map, d) || within(&skip, map, d));
+    away.map(|d| d.id).collect()
 }
 
 /// The groups of a map, placed, by group number.
@@ -103,11 +124,7 @@ impl View {
             .collect();
         for d in &map.disks {
             let server_dc = map.server(d.server).map(|s| s.dc);
-            let gone = |set: &OutSet| {
-                set.disks.contains(&d.id)
-                    || set.servers.contains(&d.server)
-                    || server_dc.is_some_and(|dc| set.dcs.contains(&dc))
-            };
+            let gone = |set: &OutSet| within(set, &map, d);
             if gone(&out) || d.state == DiskState::Out {
                 away.insert(d.id);
                 continue;

@@ -5,12 +5,13 @@
 //! shard always has a copy somewhere. While the home cannot be written, the copy stays and keeps
 //! serving reads. Dropping a copy leaves no tombstone: a tombstone means the chunk was deleted.
 
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use azlin_proto::outcome::Read;
-use azlin_proto::placement::{DiskId, PG_COUNT};
+use azlin_proto::placement::{DiskId, DiskState, PG_COUNT};
 use azlin_proto::shard::{Held, ListEntry, PutShard, ShardKey, MAX_DIGESTS, MAX_LIST, MAX_PEEK};
 
 use futures::StreamExt;
@@ -186,6 +187,131 @@ pub async fn push_strays(
     if !window.is_empty() && !stop.load(Ordering::Relaxed) {
         push_window(
             members, view, budgets, catalog, disk, window, &refusing, &mut out,
+        )
+        .await;
+    }
+    out
+}
+
+/// The most shards of one disk that go home before a pass repairs anything else. An hour of writes around a missing
+/// server can leave far more; the next pass takes the next ones, so a group at 4 of 6 waits for so many at most.
+pub const NEWEST_MOST: usize = 4096;
+
+/// What [`push_newest`] did, and whether more of the same waits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Homecoming {
+    pub pushed: Pushed,
+    /// It was stopped, or there were more than [`NEWEST_MOST`].
+    pub more: bool,
+}
+
+/// A substitute's shard, with when it was written.
+type Dated = (i64, u32, ListEntry);
+
+/// Keeps the `most` newest of `found`, the newest first. Whether some were left out.
+fn keep_newest(found: &mut Vec<Dated>, most: usize) -> bool {
+    found.sort_by_key(|(written_at, ..)| Reverse(*written_at));
+    let more = found.len() > most;
+    found.truncate(most);
+    more
+}
+
+/// Pushes home what the writers put on this server's `disk` in place of a disk that was away and serves again, the
+/// newest first. These chunks may lie on two servers only, so they go before every older repair.
+///
+/// Such a shard was written under the map of today and does not lie where that map wants it. What a change of the
+/// map left behind has an older epoch and waits for [`push_strays`]: there can be a whole disk of it. For the same
+/// reason a disk that drains has nothing to do here.
+pub(super) async fn push_newest(
+    members: &Members,
+    view: &View,
+    budgets: &Budgets,
+    catalog: Option<&dyn Catalog>,
+    disk: DiskId,
+    unsettled: &BTreeSet<u32>,
+    stop: &AtomicBool,
+) -> Homecoming {
+    let mut out = Homecoming::default();
+    let drains = view.map.disk(disk).is_none_or(|d| d.state != DiskState::In);
+    if drains {
+        return out;
+    }
+    let groups = match stray_groups(members, view, disk, false, unsettled).await {
+        Ok(groups) => groups,
+        Err(why) => {
+            out.pushed.error(why);
+            return out;
+        }
+    };
+    let mut found: Vec<Dated> = Vec::new();
+    for pg in groups {
+        let mut after = None;
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                out.more = true;
+                return out;
+            }
+            let page = match members.list(disk, pg, after, MAX_LIST).await {
+                Ok(page) => page,
+                Err(why) => {
+                    out.pushed.error(why);
+                    break;
+                }
+            };
+            after = page.entries.last().map(|last| (last.chunk, last.pos));
+            let go: Vec<ListEntry> = page
+                .entries
+                .iter()
+                .filter(|e| {
+                    let home = view.home(pg, usize::from(e.pos));
+                    e.epoch == view.epoch()
+                        && home.is_some_and(|home| home != disk && !view.away.contains(&home))
+                })
+                .cloned()
+                .collect();
+            for part in go.chunks(MAX_PEEK) {
+                let keys = part.iter().map(|e| ShardKey {
+                    pg,
+                    chunk: e.chunk,
+                    pos: e.pos,
+                });
+                match members.peek(disk, keys.collect()).await {
+                    Ok(held) => {
+                        for (entry, held) in part.iter().zip(held) {
+                            // deleted meanwhile: nothing to push
+                            if let Held::Live { written_at, .. } = held {
+                                found.push((written_at, pg, entry.clone()));
+                            }
+                        }
+                    }
+                    Err(why) => out.pushed.error(why),
+                }
+            }
+            if found.len() >= NEWEST_MOST.saturating_mul(2) {
+                out.more |= keep_newest(&mut found, NEWEST_MOST);
+            }
+            if !page.more || page.entries.is_empty() {
+                break;
+            }
+        }
+    }
+    out.more |= keep_newest(&mut found, NEWEST_MOST);
+    let refusing = Refusing::default();
+    let newest: Vec<(u32, ListEntry)> = found.into_iter().map(|(_, pg, e)| (pg, e)).collect();
+    for window in newest.chunks(PUSH_WINDOW) {
+        if stop.load(Ordering::Relaxed) {
+            out.more = true;
+            break;
+        }
+        push_window(
+            members,
+            view,
+            budgets,
+            catalog,
+            disk,
+            window.to_vec(),
+            &refusing,
+            &mut out.pushed,
         )
         .await;
     }
@@ -433,3 +559,7 @@ async fn copy_home(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "stray_test.rs"]
+mod tests;
