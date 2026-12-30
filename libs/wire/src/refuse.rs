@@ -379,6 +379,10 @@ words! {
         2 Logs,
         /// What one person has in the logs of the account. Others still have room there. Old records in a pack make room again.
         3 LogsOfOne,
+        /// The spaces that were made in the account. An archived one counts too, because the list of its members stays.
+        4 Spaces,
+        /// The spaces that one person has made in the account. The others can still make some.
+        5 SpacesOfOne,
     }
 }
 

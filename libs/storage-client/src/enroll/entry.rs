@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeSet, ops::Deref};
 
+use azlin_chain::ChainRefusal;
 use azlin_keys::strong::{names::NamesKey, person::WrapName, KeyBundle};
 use azlin_regbase::{
     document_verifier, CosignedBy, Cosigner, DocumentKey, Fits, Place, ReadList, SignatureSet,
@@ -389,6 +390,7 @@ impl Signed {
             .iter()
             .map(as_read)
             .collect::<Result<Vec<RawEntry>, Refusal>>()?;
+        stands_next(log, &raw)?;
         check_change(log, &raw, now)?;
         let checks = document_verifier();
         let trusted = TrustedKeys::none().with_passkeys_of(PasskeyParty::of_our_apps());
@@ -408,6 +410,35 @@ impl Signed {
         }
         Ok(Signed { entries, after })
     }
+}
+
+/// Whether the first of these entries stands directly behind the end of the log.
+///
+/// The rules ask that too, but they look at the signatures and the passkeys first. Example: Anna has signed an order on her laptop, and before she confirms
+/// it, she takes that passkey out of the list on her phone. The rules would say "this passkey is not in the list". It helps her more to hear that the
+/// account has changed: the order is made again, and another passkey of hers confirms it.
+fn stands_next(log: &TeamState, entries: &[RawEntry]) -> Result<(), Refusal> {
+    // The first entry of an account and an entry of another account are for the rules, and so is a log with no place left.
+    let (Some(first), Some(last)) = (entries.first(), log.head()) else {
+        return Ok(());
+    };
+    let Some(expected) = log.tip().next_seq() else {
+        return Ok(());
+    };
+    if first.account != log.account() {
+        return Ok(());
+    }
+    if first.seq != expected {
+        let got = first.seq;
+        return Err(Refusal::Chain(ChainRefusal::Gap { expected, got }));
+    }
+    if first.prev != last.hash {
+        return Err(Refusal::Chain(ChainRefusal::WrongPrev {
+            expected: last.hash,
+            got: first.prev,
+        }));
+    }
+    Ok(())
 }
 
 /// The entry with one more signature: this device signs the same bytes as everybody who has signed before.
@@ -455,13 +486,14 @@ pub(super) struct Spot {
 }
 
 impl Spot {
-    /// The first place of a new log.
-    pub(super) const fn first(account: AccountId) -> Spot {
+    /// The first place of a new log. `after` is the newest restore of the storage: every entry names the one after which it was
+    /// written, and the first entry of a new account does too.
+    pub(super) const fn first(account: AccountId, after: RestoreEpoch) -> Spot {
         Spot {
             account,
             seq: ChainSeq::MIN,
             prev: Hash48::ZERO,
-            epoch: RestoreEpoch::ZERO,
+            epoch: after,
         }
     }
 
