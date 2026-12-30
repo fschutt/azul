@@ -1,7 +1,12 @@
 use std::{fs, os::unix::fs::PermissionsExt as _, rc::Rc};
 
 use azlin_known::Why;
-use azlin_orders::testing::HOSTILE;
+use azlin_orders::{
+    frame::{self, Undo},
+    server::NoTimer,
+    testing::HOSTILE,
+    Ended,
+};
 
 use super::{
     bed::{claras_list, claras_number, login, print, Bed, Unit, APP, BEN, BENS_NUMBER, CLARA, OURS},
@@ -9,7 +14,7 @@ use super::{
 };
 use crate::{
     accounts::{By, Connection, Key},
-    SignIn,
+    SignIn, UndoNo,
 };
 
 const FILE: &str = "/home/clara/.ssh/authorized_keys";
@@ -165,6 +170,67 @@ fn the_server_says_which_key_opened_the_connection_of_an_order() {
     assert_eq!(bed.done(Order::OwnConnection), Done::OwnConnection(By::NoKey));
     bed.server.fails.borrow_mut().insert("journalctl");
     assert_eq!(bed.done(Order::OwnConnection), Done::OwnConnection(By::NotKnown));
+}
+
+fn opens(key: &str, opens: Opens) -> Order {
+    Order::KeyOpens { key: print(key), opens }
+}
+
+const ONLY: &str = "restrict,command=\"/usr/local/bin/azlin-root order\"";
+const ROOTS: &str = "/root/.ssh/authorized_keys";
+
+#[test]
+fn a_key_that_opens_only_orders_needs_the_yes_of_a_new_connection() {
+    let bed = Bed::new("accounts-only-orders");
+    let before = format!("# ours\nssh-ed25519 {APP} azlin-workspace\nssh-ed25519 {BEN} ben\n");
+    let after = format!("# ours\n{ONLY} ssh-ed25519 {APP} azlin-workspace\nssh-ed25519 {BEN} ben\n");
+    bed.owned.bed.put(ROOTS, &before);
+    assert_eq!(bed.done(opens(APP, Opens::OnlyOrders)), Done::KeyOpens(Opens::OnlyOrders));
+    assert_eq!(bed.text(ROOTS), after);
+    // nobody says yes
+    bed.owned.bed.later(Duration::from_secs(301));
+    assert!(matches!(bed.owned.timer(), Ok(Undo::CameBack { .. })));
+    assert_eq!(bed.text(ROOTS), before);
+
+    assert_eq!(bed.done(opens(APP, Opens::OnlyOrders)), Done::KeyOpens(Opens::OnlyOrders));
+    let of = bed.owned.now();
+    bed.owned.bed.later(Duration::from_secs(1));
+    assert_eq!(bed.owned.frame(frame::Order::Keep { of }), Ended::Done(frame::Done::Kept));
+    bed.owned.bed.later(Duration::from_secs(301));
+    assert_eq!(bed.owned.timer(), Ok(Undo::Quiet));
+    assert_eq!(bed.text(ROOTS), after);
+    // once more changes nothing, and nothing waits for a yes
+    assert_eq!(bed.done(opens(APP, Opens::OnlyOrders)), Done::KeyOpens(Opens::OnlyOrders));
+    assert_eq!(bed.owned.look().undo, Undo::Quiet);
+    // a new key opens no more than the old one
+    bed.done(let_in(CLARA));
+    assert!(bed.text(ROOTS).contains(&format!("\n{ONLY} ssh-ed25519 {CLARA} azlin-workspace\n")));
+
+    for key in [APP, CLARA] {
+        assert_eq!(bed.done(opens(key, Opens::Shell)), Done::KeyOpens(Opens::Shell));
+    }
+    assert_eq!(bed.text(ROOTS), before.replace(&format!("{APP} azlin-workspace\n"), &format!("{APP} azlin-workspace\nssh-ed25519 {CLARA} azlin-workspace\n")));
+}
+
+#[test]
+fn what_a_key_opens_stays_when_the_server_could_not_take_it_back() {
+    let bed = Bed::new("accounts-only-orders-not");
+    let refused = |key: &str, no: No| {
+        let before = bed.text(ROOTS);
+        assert_eq!(bed.no(opens(key, Opens::OnlyOrders)), no);
+        assert_eq!(bed.text(ROOTS), before);
+    };
+    refused(BEN, No::NotKept);
+    bed.owned.bed.machine.timer.set(Err(NoTimer::NoSystemd));
+    refused(APP, No::Undo(UndoNo::NoTimer));
+    bed.owned.bed.machine.timer.set(Ok(()));
+    // somebody wrote options for this key, and they would be lost
+    bed.owned.bed.put(ROOTS, &format!("from=\"192.0.2.7\" ssh-ed25519 {APP} azlin-workspace\n"));
+    refused(APP, No::OtherOptions);
+    // the app signs in at an account that can change its own key file
+    bed.claras(FILE, &format!("ssh-ed25519 {APP} azlin-workspace\n"));
+    bed.owned.bed.machine.came_by.set(Read::Known(CameBy { process: 4800, user: claras_number() }));
+    refused(APP, No::NotAsRoot);
 }
 
 #[test]

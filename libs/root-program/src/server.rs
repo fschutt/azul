@@ -85,14 +85,18 @@ impl From<UpdatesNo> for No {
     }
 }
 
+fn undo_no(no: NoUndo) -> UndoNo {
+    match no {
+        NoUndo::File(_) => UndoNo::OldSettings,
+        NoUndo::NotRecorded => UndoNo::NotRecorded,
+        NoUndo::Timer(_) => UndoNo::NoTimer,
+        NoUndo::NoClock => UndoNo::NoClock,
+    }
+}
+
 impl From<NoUndo> for No {
     fn from(no: NoUndo) -> No {
-        No::Undo(match no {
-            NoUndo::File(_) => UndoNo::OldSettings,
-            NoUndo::NotRecorded => UndoNo::NotRecorded,
-            NoUndo::Timer(_) => UndoNo::NoTimer,
-            NoUndo::NoClock => UndoNo::NoClock,
-        })
+        No::Undo(undo_no(no))
     }
 }
 

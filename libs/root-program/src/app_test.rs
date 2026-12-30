@@ -81,6 +81,20 @@ fn who_is_shut_out_hears_it_and_the_server_is_as_before() {
     assert!(bed.server.kernel.borrow().is_none());
 }
 
+/// A lock down went back, and the key opened only orders before. Nothing waits for a yes then, and what came back is not this order.
+#[test]
+fn a_change_of_before_that_went_back_is_not_this_one() {
+    let bed = Bed::new("app-before");
+    assert_eq!(run(&bed, &|number| if number == 1 { Line::Good } else { Line::Closed }), LockedDown::ShutOut);
+    bed.owned.bed.later(Duration::from_secs(300));
+    let Ok(Undo::CameBack { of }) = bed.owned.timer() else { panic!("no undo") };
+    let wire = Wire { bed: &bed, made: Cell::new(0), works: &|_| Line::Good };
+    let mut known = Known { server: bed.owned.server, last: Number::NONE };
+    let sender = Sender { way: &wire, login: Login::Root, keys: &bed.owned.keys, name: "Anna" };
+    assert!(matches!(standing(&sender, &mut known, of, &mut OsRng), Standing::WentBack));
+    assert!(matches!(standing(&sender, &mut known, Number::new(999), &mut OsRng), Standing::Stay));
+}
+
 #[test]
 fn an_order_that_is_not_carried_out_says_why() {
     let bed = Bed::new("app-not");

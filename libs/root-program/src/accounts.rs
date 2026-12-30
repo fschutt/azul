@@ -5,6 +5,7 @@
 //! OwnConnection                              the key that opened the connection of this order
 //! LetIn { key: ssh-..., like: SHA256:... }   the key signs in wherever `like` does
 //! End { account: clara }                     whatever runs for `clara` ends, and does not start again with the server
+//! KeyOpens { key: SHA256:..., opens: only-orders }   the key starts this program and nothing else, not even a shell
 //! TakeKeys { keys: [...], keep: SHA256:... } the keys go out of all key files, and the connections that they opened end
 //! BringBack { account: clara }               what `End` stopped starts again
 //! ```
@@ -20,7 +21,7 @@ use std::collections::BTreeSet;
 use azlin_orders::{Does, Role};
 use serde::{Deserialize, Serialize};
 
-use crate::{Seen, Shown, SignIn, SshdNo};
+use crate::{Seen, Shown, SignIn, SshdNo, UndoNo};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -33,6 +34,11 @@ pub enum Order {
     /// Lets a new key in wherever `like` does. It gets a line in each key file that has `like`, with the same options in front. `like` is the key that the
     /// app signs in with, and the order is refused when it is not in the key file of that account.
     LetIn { key: KeyLine, like: KeyPrint },
+    /// What the key `key` of the account that the app signs in with opens from now on. That account has to be root.
+    ///
+    /// With [`Opens::OnlyOrders`] whoever steals the key gets no shell, and an order needs the signature of an owner or an admin besides. The change goes
+    /// back by itself without a yes over a new connection, as a lock down does.
+    KeyOpens { key: KeyPrint, opens: Opens },
     /// Takes these keys out of the key files of all accounts, and ends the connections that they opened. `keep` is the key of the app itself. The order is
     /// refused when that one would no longer let the app in.
     TakeKeys { keys: BTreeSet<KeyPrint>, keep: KeyPrint },
@@ -51,6 +57,7 @@ impl Order {
             Order::Look => "accounts-look",
             Order::OwnConnection => "accounts-own-connection",
             Order::LetIn { .. } => "accounts-let-in",
+            Order::KeyOpens { .. } => "accounts-key-opens",
             Order::TakeKeys { .. } => "accounts-take-keys",
             Order::End { .. } => "accounts-end",
             Order::BringBack { .. } => "accounts-bring-back",
@@ -62,7 +69,7 @@ impl Order {
     pub fn does(&self) -> Does {
         match self {
             Order::Look | Order::OwnConnection => Does::Looks,
-            Order::LetIn { .. } | Order::TakeKeys { .. } | Order::End { .. } | Order::BringBack { .. } => Does::Changes,
+            Order::LetIn { .. } | Order::KeyOpens { .. } | Order::TakeKeys { .. } | Order::End { .. } | Order::BringBack { .. } => Does::Changes,
         }
     }
 
@@ -74,6 +81,8 @@ impl Order {
             Order::Look | Order::OwnConnection => Role::Admin,
             // whoever has the key gets what the app has
             Order::LetIn { .. } => Role::Owner,
+            Order::KeyOpens { opens: Opens::Shell, .. } => Role::Owner,
+            Order::KeyOpens { opens: Opens::OnlyOrders, .. } => Role::Admin,
             // take SSH keys and programs away, and let nobody in. An admin can take out the SSH key of an owner. The place of the owner in the list of
             // this program stays, and so does the console of the provider
             Order::TakeKeys { .. } | Order::End { .. } => Role::Admin,
@@ -162,6 +171,16 @@ impl KeyPrint {
     }
 }
 
+/// What a key opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Opens {
+    /// Everything that the account may do.
+    Shell,
+    /// This program, for one order for each connection.
+    OnlyOrders,
+}
+
 /// A public key as a key file has it: its type and the key, for example `ssh-ed25519 AAAA...`, without options and without a comment.
 ///
 /// The two words have only letters that mean nothing else in such a file. Whether it is a whole key is looked at on the server.
@@ -214,6 +233,8 @@ pub enum Done {
     OwnConnection(By),
     /// The key signs in at the account that the app signs in with. `not`: the other key files that have `like` and could not be written.
     LetIn { not: Vec<Still> },
+    /// The key opens this now. [`Opens::OnlyOrders`] waits for the yes, except when it was so before.
+    KeyOpens(Opens),
     TookKeys(TookKeys),
     /// `stays` is what of the account still runs or can start again. Empty: nothing. Not known: it could not be looked at again.
     ///
@@ -368,6 +389,11 @@ pub enum No {
     NotKept,
     /// The order would take the key of the app itself.
     WouldTakeOwn,
+    /// The app does not sign in as root. The key file is in a folder of the account, and nothing would bring it back by itself.
+    NotAsRoot,
+    /// The line of the key has options that this program did not write, for example `from="10.0.0.1"`.
+    OtherOptions,
+    Undo(UndoNo),
     /// What is to be let in is no whole public key.
     NoKey,
     /// The key file of the account that the app signs in with could not be written. The key is let in nowhere.

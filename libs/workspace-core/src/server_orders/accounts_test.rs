@@ -1,8 +1,12 @@
-use azlin_orders::OsRng;
+use azlin_orders::{
+    frame,
+    send::{Door, Reached},
+    OsRng,
+};
 use azlin_root::{accounts::Still, SshdNo};
 
 use super::*;
-use crate::server_orders::server_orders_test::{own, with, Answer};
+use crate::server_orders::server_orders_test::{framed, own, with, Answer};
 
 const APP: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA azlin-workspace";
 const CLARA: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB clara@laptop";
@@ -108,6 +112,26 @@ fn only_the_word_of_the_server_says_that_a_key_signs_in() {
     for by in [By::Key(print(APP)), By::NoKey, By::NotKnown] {
         assert_eq!(words_of(opened(by)).0, "azworkspace-ssh-key-test-failed");
     }
+}
+
+#[test]
+fn a_key_opens_only_orders_after_the_yes_of_a_new_connection() {
+    let only = |answers| with(answers, |owned, known| owned.key_opens_only_orders(known, APP, &mut OsRng, &mut |_| {}));
+    let made = || own(done(Done::KeyOpens(Opens::OnlyOrders)));
+    assert_eq!(only(vec![made(), framed(Ended::Done(frame::Done::Kept))]), Ok(()));
+    let no_way_in = || (Door::Order, Reached::NotStarted(Words::new("azworkspace-ssh-refused")));
+    assert_eq!(words_of(only(std::iter::once(made()).chain((0..10).map(|_| no_way_in())).collect())).0, "azworkspace-lock-shut-out");
+    for (answer, words) in [
+        (no(No::NotAsRoot), "azworkspace-orders-key-not-root"),
+        (no(No::OtherOptions), "azworkspace-orders-key-options"),
+        // the answer to another question
+        (done(Done::KeyOpens(Opens::Shell)), "azworkspace-orders-no-answer"),
+    ] {
+        assert_eq!(words_of(only(vec![own(answer)])).0, words);
+    }
+    let shell = |opens| with(vec![own(done(Done::KeyOpens(opens)))], |owned, known| owned.key_opens_a_shell(known, APP, &mut OsRng));
+    assert_eq!(shell(Opens::Shell), Ok(()));
+    assert_eq!(words_of(shell(Opens::OnlyOrders)).0, "azworkspace-orders-no-answer");
 }
 
 #[test]

@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 
 use super::{Person, Server};
 use crate::{
-    accounts::{Key, KeyLine, KeyPrint, OtherWay},
+    accounts::{Key, KeyLine, KeyPrint, Opens, OtherWay},
     server::sshd,
     Shown, SshdNo,
 };
@@ -111,6 +111,16 @@ enum Hand {
     Root,
     /// The account itself.
     Account,
+}
+
+impl Text {
+    /// The same file with this text, for root to write. `None`: the account can change where the path leads to.
+    pub(super) fn for_root(&self, bytes: Vec<u8>) -> Option<Content> {
+        match self.hand {
+            Hand::Root => Some(Content { bytes: Zeroizing::new(bytes), mode: self.mode }),
+            Hand::Account => None,
+        }
+    }
 }
 
 fn text(file: &File, hand: Hand) -> io::Result<Text> {
@@ -371,6 +381,55 @@ pub(super) fn with(text: &Text, line: &KeyLine, new: &KeyPrint, like: &KeyPrint)
         now.extend_from_slice(b" azlin-workspace\n");
     }
     With::Now(now)
+}
+
+/// A key file in which a key opens something else.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Opening {
+    /// The key is not in it.
+    NotThere,
+    /// It opens this already.
+    Same,
+    Now(Vec<u8>),
+    OtherOptions,
+}
+
+/// Puts `only` in front of the lines with this key, or takes it away there. `only` are the options for [`Opens::OnlyOrders`]. Every other line stays byte
+/// for byte.
+pub(super) fn opening(text: &Text, wanted: &KeyPrint, opens: Opens, only: &str) -> Opening {
+    let mut now = Vec::with_capacity(text.bytes.len() + 128);
+    let (mut is_there, mut is_changed) = (false, false);
+    for line in text.bytes.split_inclusive(|byte| *byte == b'\n') {
+        let read = trimmed(line);
+        if is_empty(read) || !matches!(key(read), Some(Key::Is { print, .. }) if print == *wanted) {
+            now.extend_from_slice(line);
+            continue;
+        }
+        is_there = true;
+        let options = options(read);
+        let is_only = match options.trim_ascii_end() {
+            b"" => false,
+            other if other == only.as_bytes() => true,
+            _ => return Opening::OtherOptions,
+        };
+        let before = match (opens, is_only) {
+            (Opens::OnlyOrders, true) | (Opens::Shell, false) => {
+                now.extend_from_slice(line);
+                continue;
+            }
+            (Opens::OnlyOrders, false) => format!("{only} "),
+            (Opens::Shell, true) => String::new(),
+        };
+        is_changed = true;
+        now.extend_from_slice(before.as_bytes());
+        now.extend_from_slice(if is_only { behind_options(read).trim_ascii_start() } else { read });
+        now.push(b'\n');
+    }
+    match (is_there, is_changed) {
+        (false, _) => Opening::NotThere,
+        (true, false) => Opening::Same,
+        (true, true) => Opening::Now(now),
+    }
 }
 
 /// A key file without some keys.
