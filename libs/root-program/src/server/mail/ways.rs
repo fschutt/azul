@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     mail::{
-        ways::{EndedWays, Found, Id, Kind, Lock, Mailbox, Mailboxes, Named, Next, Registered, Sender, Sends, Way, WholeServer},
+        ways::{EndedWays, Found, Id, Kind, Last, Lock, Mailbox, Mailboxes, Named, Next, Page, Registered, Right, Sender, Sends, Way, WholeServer},
         Done, Mark, No,
     },
     server::drive,
@@ -39,6 +39,7 @@ const ANSWER_MOST: usize = 700 << 10;
 /// How long one part of it can get. A mailbox with more ways in than this is not listed as one that has only some of them.
 const PART_MOST: usize = 100 << 10;
 const ROUTES: &str = "x:MtaRoute/get";
+const ROLES: &str = "x:Role/get";
 
 #[derive(Deserialize)]
 struct Ids {
@@ -60,6 +61,36 @@ struct Listed {
     /// A group has none.
     #[serde(default)]
     credentials: Option<BTreeMap<String, Held>>,
+    #[serde(default)]
+    roles: Option<Roles>,
+    #[serde(default)]
+    permissions: Option<Permissions>,
+}
+
+/// `{"@type": "User"}`, or `{"@type": "Custom", "roleIds": {"r7": true}}`
+#[derive(Deserialize)]
+struct Roles {
+    #[serde(rename = "@type")]
+    kind: String,
+    #[serde(default, rename = "roleIds")]
+    ids: BTreeMap<String, Value>,
+}
+
+/// `{"@type": "Inherit"}`, or `{"@type": "Merge", "enabledPermissions": {"impersonate": true}}`
+#[derive(Deserialize)]
+struct Permissions {
+    #[serde(rename = "@type")]
+    kind: String,
+    #[serde(default, rename = "enabledPermissions")]
+    more: BTreeMap<String, Value>,
+}
+
+/// A role that an account can have.
+#[derive(Deserialize)]
+struct RoleOf {
+    id: String,
+    #[serde(default)]
+    description: Option<String>,
 }
 
 /// A password, an app password, an API key or a passkey.
@@ -195,19 +226,40 @@ impl Domains {
 }
 
 impl Listed {
-    /// Its app passwords and API keys.
+    /// Its app passwords, API keys and passkeys.
     fn held(&self) -> Result<Vec<Found>, No> {
         let mut all = Vec::new();
         for held in self.credentials.iter().flat_map(BTreeMap::values) {
             let of = |held: &Held| Ok::<_, No>((id(&self.id)?, id(held.id.as_deref().unwrap_or(""))?));
             let way = match held.kind.as_str() {
-                "Password" | "Passkey" => continue,
+                "Password" => continue,
                 "AppPassword" => of(held).map(|(mailbox, id)| Way::AppPassword { mailbox, id })?,
                 "ApiKey" => of(held).map(|(mailbox, id)| Way::ApiKey { mailbox, id })?,
+                "Passkey" => of(held).map(|(mailbox, id)| Way::Passkey { mailbox, id })?,
                 // a way in that this version does not know
                 _ => return Err(No::Answer),
             };
             all.push(Found { way, name: name([held.description.as_deref()]), made: made(&held.made) });
+        }
+        Ok(all)
+    }
+
+    /// What it may do more than a new one. `names` has the names of the roles.
+    fn rights(&self, names: &BTreeMap<String, Shown>) -> Result<BTreeSet<Right>, No> {
+        let (Some(roles), Some(permissions)) = (&self.roles, &self.permissions) else { return Err(No::Answer) };
+        let mut all = BTreeSet::new();
+        match roles.kind.as_str() {
+            // the second one is what a group has
+            "User" | "Default" => {}
+            "Admin" => _ = all.insert(Right::Admin),
+            "Custom" => all.extend(roles.ids.keys().map(|id| Right::Role(names.get(id).cloned().unwrap_or_else(|| id.as_str().into())))),
+            // a kind that this version does not know
+            _ => return Err(No::Answer),
+        }
+        match permissions.kind.as_str() {
+            "Inherit" => {}
+            "Merge" | "Replace" => all.extend(permissions.more.keys().map(|name| Right::Permission(name.as_str().into()))),
+            _ => return Err(No::Answer),
         }
         Ok(all)
     }
@@ -246,20 +298,34 @@ impl Administered<'_> {
         Ok(all)
     }
 
-    pub(super) fn mailboxes(&self, from: u32) -> Result<Mailboxes, No> {
+    pub(super) fn mailboxes(&self, page: &Page) -> Result<Mailboxes, No> {
+        // the last one of the page before is asked for again, because it says whether the numbers are still the same
+        let (position, before) = match page {
+            Page::First => (0, None),
+            Page::Behind(last) => (last.number, Some(last.id.as_str())),
+        };
+        let limit = PAGE + u32::from(before.is_some());
         let mut answers = self.ask(&json!([
             ["x:Domain/get", { "ids": null, "properties": ["name"] }, "d"],
-            ["x:Account/query", { "position": from, "limit": PAGE }, "q"],
+            ["x:Account/query", { "position": position, "limit": limit }, "q"],
             ["x:Account/get", {
                 "#ids": { "resultOf": "q", "name": "x:Account/query", "path": "/ids" },
-                "properties": ["name", "domainId", "description", "credentials", "@type"],
+                "properties": ["name", "domainId", "description", "credentials", "roles", "permissions", "@type"],
             }, "a"],
+            [ROLES, { "ids": null, "properties": ["description"] }, "o"],
         ]))?;
         let names: Vec<Domain> = answers.list("x:Domain/get", "d")?;
         let asked = answers.take::<Ids>("x:Account/query", "q")?.ids;
         let mut accounts: BTreeMap<String, Listed> = answers.list::<Listed>("x:Account/get", "a")?.into_iter().map(|account| (account.id.clone(), account)).collect();
+        // without a name the id of a role is shown
+        let roles: Vec<RoleOf> = answers.list(ROLES, "o").unwrap_or_default();
+        let roles: BTreeMap<String, Shown> = roles.iter().map(|role| (role.id.clone(), name([role.description.as_deref(), Some(role.id.as_str())]))).collect();
+        if before.is_some_and(|before| asked.first().map(String::as_str) != Some(before)) {
+            return Ok(Mailboxes { list: Vec::new(), next: Next::Moved });
+        }
         // the next page begins behind the last one of this page, so the order is that of the question
         let accounts: Vec<Listed> = asked.iter().map(|id| accounts.remove(id).ok_or(No::Answer)).collect::<Result<_, _>>()?;
+        let skipped = usize::from(before.is_some());
         let domains = Domains::of(names.iter().map(|domain| domain.name.clone()));
 
         // a mailbox without a password can still have a rule that sends its mail on
@@ -275,7 +341,7 @@ impl Administered<'_> {
 
         let mut list = Vec::new();
         let mut room = ANSWER_MOST;
-        for account in &accounts {
+        for account in accounts.iter().skip(skipped) {
             // a group has neither programs nor rules
             let (grants, sends) = more.remove(account.id.as_str()).unwrap_or((Ok(Vec::new()), Ok(Vec::new())));
             let ways = || -> Result<Vec<Found>, No> {
@@ -291,6 +357,7 @@ impl Administered<'_> {
                 address: format!("{}@{domain}", account.name).to_lowercase().into(),
                 lock: account.description.as_deref().and_then(Mark::of).map_or(Lock::None, Lock::With),
                 ways: part(ways()),
+                rights: part(account.rights(&roles)),
                 sends: part(sends),
             };
             // the first one always has room: its parts are shorter than the whole
@@ -298,8 +365,14 @@ impl Administered<'_> {
             room = left;
             list.push(mailbox);
         }
-        let is_last = list.len() == asked.len() && asked.len() < PAGE as usize;
-        let next = if is_last { Next::End } else { Next::At(u32::try_from(list.len()).ok().and_then(|here| from.checked_add(here)).ok_or(No::Answer)?) };
+        let come = skipped + list.len();
+        let next = match come.checked_sub(1) {
+            Some(at) if come < asked.len() || asked.len() >= limit as usize => {
+                let number = u32::try_from(at).ok().and_then(|at| position.checked_add(at)).ok_or(No::Answer)?;
+                Next::Behind(Last { number, id: id(&asked[at])? })
+            }
+            Some(_) | None => Next::End,
+        };
         Ok(Mailboxes { list, next })
     }
 
@@ -343,20 +416,24 @@ impl Administered<'_> {
             #[serde(rename = "@type")]
             kind: String,
         }
-        let mut all = Vec::new();
-        for page in 0..LISTS {
+        let mut all = BTreeSet::new();
+        // the last one of the page before, with its number. As in `mailboxes`, the next page has to begin with it
+        let mut last: Option<(usize, String)> = None;
+        for _ in 0..LISTS {
+            let position = last.as_ref().map_or(0, |(number, _)| *number);
             let mut answers = self.ask(&json!([
-                ["x:Account/query", { "position": page * ACCOUNTS, "limit": ACCOUNTS }, "q"],
+                ["x:Account/query", { "position": position, "limit": ACCOUNTS }, "q"],
                 ["x:Account/get", { "#ids": { "resultOf": "q", "name": "x:Account/query", "path": "/ids" }, "properties": ["@type"] }, "a"],
             ]))?;
-            let asked = answers.take::<Ids>("x:Account/query", "q")?.ids.len();
+            let asked = answers.take::<Ids>("x:Account/query", "q")?.ids;
             let accounts: Vec<Account> = answers.list("x:Account/get", "a")?;
-            if accounts.len() != asked {
+            if accounts.len() != asked.len() || last.as_ref().is_some_and(|(_, before)| asked.first() != Some(before)) {
                 return Err(No::Answer);
             }
             all.extend(accounts.into_iter().filter(|account| account.kind == "User").map(|account| account.id));
-            if asked < ACCOUNTS {
-                return Ok(all);
+            match asked.last() {
+                Some(id) if asked.len() >= ACCOUNTS => last = Some((position + ACCOUNTS - 1, id.clone())),
+                Some(_) | None => return Ok(all.into_iter().collect()),
             }
         }
         Err(No::Answer)
@@ -382,6 +459,7 @@ impl Administered<'_> {
             let (method, mailbox, id) = match way {
                 Way::AppPassword { mailbox, id } => ("x:AppPassword/set", mailbox.as_str(), id),
                 Way::ApiKey { mailbox, id } => ("x:ApiKey/set", mailbox.as_str(), id),
+                Way::Passkey { mailbox, id } => ("x:Passkey/set", mailbox.as_str(), id),
                 Way::Program { mailbox, id } => ("x:OAuthGrant/set", mailbox.as_str(), id),
                 Way::Registered { id } => ("x:OAuthClient/set", "", id),
             };
@@ -402,7 +480,7 @@ impl Administered<'_> {
         let (mut held, mut signed_in, mut registered) = (BTreeSet::new(), BTreeSet::new(), false);
         for way in ways {
             match way {
-                Way::AppPassword { mailbox, .. } | Way::ApiKey { mailbox, .. } => _ = held.insert(mailbox.as_str()),
+                Way::AppPassword { mailbox, .. } | Way::ApiKey { mailbox, .. } | Way::Passkey { mailbox, .. } => _ = held.insert(mailbox.as_str()),
                 Way::Program { mailbox, .. } => _ = signed_in.insert(mailbox.as_str()),
                 Way::Registered { .. } => registered = true,
             }

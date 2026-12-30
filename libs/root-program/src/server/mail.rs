@@ -499,7 +499,7 @@ pub fn carry_out(order: Order, here: Here<'_>, file: &FileOf, rng: &mut dyn Rng)
         Order::AddMailbox { address, password } => add_mailbox(server, place, &address, password, rng),
         Order::NewPassword { address, others } => password::renew(server, place, &address, others, rng),
         Order::LockMailbox { address } => lock::lock(server, place, &address, rng),
-        Order::ListMailboxes { from } => listed(Administered::new(server, place).and_then(|mail| mail.mailboxes(from)).map(Done::Mailboxes)),
+        Order::ListMailboxes { page } => listed(Administered::new(server, place).and_then(|mail| mail.mailboxes(&page)).map(Done::Mailboxes)),
         Order::ListServer => listed(Administered::new(server, place).and_then(|mail| mail.whole_server(place)).map(Done::WholeServer)),
         Order::EndWays { ways } => ways::end(server, place, &ways),
         Order::NewAdministrator => administrator::renew(server, system, place, rng),

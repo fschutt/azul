@@ -44,6 +44,8 @@ struct Account {
     grants: Pairs,
     rules: Value,
     scripts: Value,
+    roles: Value,
+    permissions: Value,
 }
 
 /// A mail server with mailboxes that differ.
@@ -85,7 +87,10 @@ impl Large {
                     .enumerate()
                     .map(|(at, (kind, id))| (at.to_string(), json!({ "@type": kind, "credentialId": id, "description": format!("the {kind}"), "createdAt": MADE, "secret": "***" })))
                     .collect();
-                json!({ "id": id, "@type": account.kind, "name": account.name, "domainId": "d1", "description": account.description, "credentials": credentials })
+                json!({
+                    "id": id, "@type": account.kind, "name": account.name, "domainId": "d1", "description": account.description, "credentials": credentials,
+                    "roles": account.roles, "permissions": account.permissions,
+                })
             })
             .collect();
         // the mail server does not promise an order
@@ -102,6 +107,7 @@ impl Large {
             }
             "x:Account/get" => self.get(asked, before),
             "x:OAuthGrant/get" => of_account(|account| account.grants.iter().map(|(id, client)| json!({ "id": id, "clientId": client, "clientName": "Mail on a phone" })).collect()),
+            "x:Role/get" => json!({ "list": [{ "id": "r7", "description": "Reads all mail" }, { "id": "r8" }] }),
             "x:MailRule/get" => of_account(|account| account.rules.clone()),
             "SieveScript/get" => of_account(|account| account.scripts.clone()),
             "x:OAuthClient/get" => {
@@ -139,6 +145,7 @@ impl Large {
                 let account = accounts.get_mut(asked["accountId"].as_str().unwrap()).unwrap();
                 match set {
                     "x:AppPassword/set" => account.credentials.retain(|(kind, id)| kind != "AppPassword" || !gone.contains(&id.as_str())),
+                    "x:Passkey/set" => account.credentials.retain(|(kind, id)| kind != "Passkey" || !gone.contains(&id.as_str())),
                     "x:ApiKey/set" => account.credentials.retain(|(kind, id)| kind != "ApiKey" || !gone.contains(&id.as_str())),
                     "x:OAuthGrant/set" => account.grants.retain(|(id, _)| !gone.contains(&id.as_str())),
                     other => panic!("{other} was not expected"),
@@ -178,6 +185,8 @@ fn bed(name: &str, count: usize, fails: Fails) -> (Bed, Rc<Large>) {
         grants: pairs(&[("g", "web")]),
         rules: json!([]),
         scripts: json!([]),
+        roles: json!({ "@type": "User" }),
+        permissions: json!({ "@type": "Inherit" }),
     };
     let large = Rc::new(Large {
         fails: Cell::new(fails),
@@ -202,17 +211,21 @@ fn own(bed: &Bed, order: Order) -> Ended<Done, RootNo> {
     }
 }
 
-fn list(bed: &Bed, from: u32) -> Mailboxes {
-    match own(bed, Order::ListMailboxes { from }) {
+fn page(bed: &Bed, page: Page) -> Mailboxes {
+    match own(bed, Order::ListMailboxes { page }) {
         Ended::Done(Done::Mailboxes(list)) => list,
         other => panic!("{other:?}"),
     }
 }
 
+fn first(bed: &Bed) -> Mailboxes {
+    page(bed, Page::First)
+}
+
 /// The way in as the lists name it.
 fn named(way: &Way) -> Named {
     let made = match way {
-        Way::AppPassword { .. } | Way::ApiKey { .. } => Seen::Known(MADE.into()),
+        Way::AppPassword { .. } | Way::ApiKey { .. } | Way::Passkey { .. } => Seen::Known(MADE.into()),
         Way::Program { .. } | Way::Registered { .. } => Seen::NotKnown,
     };
     Named { way: way.clone(), made }
@@ -259,7 +272,7 @@ fn each_mailbox_is_listed_with_what_opens_it() {
         (account.credentials, account.grants) = (Vec::new(), Vec::new());
         account.rules = json!([{ "id": "r1", "actions": { "redirect": { "addresses": { "eve@elsewhere.example": true } } } }]);
     });
-    let Mailboxes { list, next } = list(&bed, 0);
+    let Mailboxes { list, next } = first(&bed);
     assert_eq!((list.len(), next), (4, Next::End));
     assert_eq!((&list[3].ways, &list[3].sends), (&Seen::Known(Vec::new()), &Seen::Known(vec![Sends::Rule { to: vec!["eve@elsewhere.example".into()] }])));
     let made = || Seen::Known(MADE.into());
@@ -269,7 +282,7 @@ fn each_mailbox_is_listed_with_what_opens_it() {
         Found { way: program_of(0, "g"), name: "Mail on a phone".into(), made: Seen::NotKnown },
     ];
     let lock = Lock::With(Mark::of("azlin-locked-00010203040506ff").unwrap());
-    assert_eq!(list[0], Mailbox { address: "p0@one.example".into(), lock, ways: Seen::Known(ways), sends: Seen::Known(Vec::new()) });
+    assert_eq!(list[0], Mailbox { address: "p0@one.example".into(), lock, ways: Seen::Known(ways), rights: Seen::Known(BTreeSet::new()), sends: Seen::Known(Vec::new()) });
     let sends = vec![Sends::Rule { to: vec!["eve@elsewhere.example".into()] }, Sends::Script { name: "mine".into() }];
     assert_eq!((&list[1].lock, &list[1].sends), (&Lock::None, &Seen::Known(sends)));
     assert_eq!(list[2].ways, Seen::Known(Vec::new()), "a group has nothing to sign in with");
@@ -278,9 +291,11 @@ fn each_mailbox_is_listed_with_what_opens_it() {
 #[test]
 fn a_long_list_comes_in_pages_and_misses_nobody() {
     let (bed, large) = bed("mail-pages", 203, Fails::Nothing);
-    let (first, second) = (list(&bed, 0), list(&bed, 200));
-    assert_eq!((first.list.len(), first.next, second.list.len(), second.next), (200, Next::At(200), 3, Next::End));
-    assert_eq!(list(&bed, 203), Mailboxes { list: Vec::new(), next: Next::End });
+    let behind = |number: u32| Last { number, id: id_of(&account_id(number as usize)) };
+    let (one, two) = (first(&bed), page(&bed, Page::Behind(behind(199))));
+    assert_eq!((one.list.len(), one.next, two.list.len(), two.next), (200, Next::Behind(behind(199)), 3, Next::End));
+    assert_eq!(two.list[0].address.as_str(), "p200@one.example");
+    assert_eq!(page(&bed, Page::Behind(behind(202))), Mailboxes { list: Vec::new(), next: Next::End });
 
     // mailboxes with much in them: an answer that would be too long is cut between two of them
     for number in 0..203 {
@@ -288,17 +303,18 @@ fn a_long_list_comes_in_pages_and_misses_nobody() {
     }
     // and one has more than an answer can say
     large.change(7, |account| account.grants = (0..3000).map(|at| (format!("g{at}"), "web".to_string())).collect());
-    let (mut from, mut all) = (0, Vec::new());
+    let (mut from, mut all) = (Page::First, Vec::new());
     loop {
-        let page = list(&bed, from);
-        assert!(!page.list.is_empty() && length(&page) < ANSWER_MOST + 100);
+        let page = page(&bed, from);
+        assert!(!page.list.is_empty() && length(&page) < ANSWER_MOST + 200);
         all.extend(page.list);
         match page.next {
-            Next::At(next) => {
-                assert_eq!(next as usize, all.len());
-                from = next;
+            Next::Behind(last) => {
+                assert_eq!(last.number as usize + 1, all.len());
+                from = Page::Behind(last);
             }
             Next::End => break,
+            Next::Moved => panic!("nothing moved"),
         }
     }
     let names: Vec<String> = all.iter().map(|mailbox| mailbox.address.as_str().to_string()).collect();
@@ -308,12 +324,71 @@ fn a_long_list_comes_in_pages_and_misses_nobody() {
     }
 }
 
+/// Somebody deletes a mailbox of the first page while the second one is asked for. Without the name of the last one, `a0200` would be in neither of them.
+#[test]
+fn a_page_behind_accounts_that_moved_is_not_taken() {
+    let (bed, large) = bed("mail-pages-moved", 203, Fails::Nothing);
+    let Next::Behind(last) = first(&bed).next else { panic!("only one page") };
+    let gone = large.accounts.borrow_mut().remove(&account_id(3)).unwrap();
+    let moved = Mailboxes { list: Vec::new(), next: Next::Moved };
+    assert_eq!(page(&bed, Page::Behind(last.clone())), moved);
+    large.accounts.borrow_mut().insert(account_id(3), gone);
+    assert_eq!(page(&bed, Page::Behind(last.clone())).list.len(), 3);
+    // the last one itself went, and with it everything behind it
+    large.accounts.borrow_mut().retain(|id, _| *id < account_id(199));
+    assert_eq!(page(&bed, Page::Behind(last)), moved);
+}
+
+/// Whoever is signed in at such an account can do more than read its mail.
+#[test]
+fn an_account_with_more_rights_than_a_new_one_is_named() {
+    let (bed, large) = bed("mail-rights", 6, Fails::Nothing);
+    let set = |number: usize, roles: Value, permissions: Value| large.change(number, |account| (account.roles, account.permissions) = (roles, permissions));
+    let (user, inherit) = (json!({ "@type": "User" }), json!({ "@type": "Inherit" }));
+    set(0, json!({ "@type": "Admin" }), inherit.clone());
+    set(1, json!({ "@type": "Custom", "roleIds": { "r7": true, "r8": true, "gone": true } }), inherit.clone());
+    set(2, user.clone(), json!({ "@type": "Merge", "enabledPermissions": { "impersonate": true }, "disabledPermissions": {} }));
+    // a group, which gives its members what it may do
+    large.change(3, |account| (account.kind, account.credentials, account.grants, account.roles) = ("Group", Vec::new(), Vec::new(), json!({ "@type": "Default" })));
+    // kinds that nobody here knows
+    set(4, json!({ "@type": "Owner" }), inherit);
+    set(5, user, Value::Null);
+    let rights: Vec<Seen<BTreeSet<Right>>> = first(&bed).list.into_iter().map(|mailbox| mailbox.rights).collect();
+    let known = |rights: &[Right]| Seen::Known(rights.iter().cloned().collect());
+    let role = |name: &str| Right::Role(name.into());
+    let expected = [
+        known(&[Right::Admin]),
+        known(&[role("Reads all mail"), role("r8"), role("gone")]),
+        known(&[Right::Permission("impersonate".into())]),
+        known(&[]),
+        Seen::NotKnown,
+        Seen::NotKnown,
+    ];
+    assert_eq!(rights, expected);
+}
+
+/// A finger that opens the mailbox of somebody else, whom the person who left helped with a new laptop.
+#[test]
+fn a_passkey_is_listed_and_ends_alone() {
+    let (bed, large) = bed("mail-passkey", 2, Fails::Nothing);
+    large.change(1, |account| account.credentials.extend(pairs(&[("Passkey", "3"), ("Passkey", "4")])));
+    let passkey = |id: &str| Way::Passkey { mailbox: id_of(&account_id(1)), id: id_of(id) };
+    let Seen::Known(ways) = first(&bed).list.remove(1).ways else { panic!("not known") };
+    assert!(ways.contains(&Found { way: passkey("3"), name: "the Passkey".into(), made: Seen::Known(MADE.into()) }), "{ways:?}");
+    assert_eq!(end(&bed, &[passkey("3")]), Seen::Known(BTreeSet::new()));
+    let left = pairs(&[("Password", "0"), ("AppPassword", "1"), ("ApiKey", "2"), ("Passkey", "4")]);
+    assert_eq!(large.accounts.borrow()[&account_id(1)].credentials, left);
+    // a server that does not let its administrator do this says so by the look afterwards
+    large.fails.set(Fails::Changes);
+    assert_eq!(end(&bed, &[passkey("4")]), Seen::Known(BTreeSet::from([passkey("4")])));
+}
+
 #[test]
 fn a_mailbox_that_was_not_read_whole_is_not_called_empty() {
     let ways = |what: &str, fails: Fails, change: fn(&mut Account)| {
         let (bed, large) = bed("mail-unread", 2, fails);
         large.change(0, change);
-        let list = list(&bed, 0).list;
+        let list = first(&bed).list;
         assert_eq!(list[0].ways, Seen::NotKnown, "{what}");
         list[1].ways.clone()
     };
@@ -322,7 +397,7 @@ fn a_mailbox_that_was_not_read_whole_is_not_called_empty() {
     assert_eq!(ways("no list of programs", Fails::Programs, |_| {}), Seen::NotKnown);
     let (bed, large) = bed("mail-unread-rule", 1, Fails::Nothing);
     large.change(0, |account| account.rules = json!([{ "id": "r1", "actions": { "redirect": "eve@elsewhere.example" } }]));
-    assert_eq!(list(&bed, 0).list[0].sends, Seen::NotKnown);
+    assert_eq!(first(&bed).list[0].sends, Seen::NotKnown);
 }
 
 #[test]
@@ -368,7 +443,7 @@ fn only_what_the_order_names_ends() {
         Seen::Known(ways) => ways.iter().map(|found| found.way.clone()).collect::<Vec<_>>(),
         Seen::NotKnown => panic!(),
     };
-    let left = list(&bed, 0);
+    let left = first(&bed);
     assert_eq!(ways(&left, 0), [api_key(0), program_of(0, "g")]);
     assert_eq!(ways(&left, 1), [app_password(1), program_of(1, "g")]);
     assert_eq!(ways(&left, 2).len(), 3);

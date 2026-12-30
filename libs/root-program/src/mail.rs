@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use self::{
     relays::{OldRelays, Relays},
-    ways::{EndedWays, Mailboxes, Named, WholeServer},
+    ways::{EndedWays, Mailboxes, Named, Page, WholeServer},
 };
 use crate::Seen;
 
@@ -25,8 +25,8 @@ pub enum Order {
     /// Locks the mailbox of somebody who is gone. Every way into it ends, nobody is told its new password, and nothing sends its mail elsewhere any more.
     /// The mail stays, and the copy of it into the drive goes on.
     LockMailbox { address: Address },
-    /// The mailboxes from this number on, with what lets a program into each and what sends its mail elsewhere. Nothing is changed.
-    ListMailboxes { from: u32 },
+    /// A page of the mailboxes, with what lets a program into each and what sends its mail elsewhere. Nothing is changed.
+    ListMailboxes { page: Page },
     /// The registered programs, and what sends mail elsewhere for the whole server. Nothing is changed.
     ListServer,
     /// Ends these ways in. The passwords of the mailboxes stay.

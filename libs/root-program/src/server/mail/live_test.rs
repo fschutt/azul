@@ -24,7 +24,7 @@ use super::*;
 use crate::{
     mail::{
         relays::{OldRelays, Relay, Relays, Tls},
-        ways::{Kind, Lock, Mailbox, Named, Next, Sends, Way, WholeServer},
+        ways::{Kind, Lock, Mailbox, Named, Next, Page, Right, Sends, Way, WholeServer},
         Locked, Others, Renewed, WaysIn,
     },
     names::{DnsName, Host},
@@ -274,13 +274,16 @@ impl Live {
 
     /// All pages of the list.
     fn listed(&self) -> Vec<Mailbox> {
-        let (mut all, mut next) = (Vec::new(), Next::At(0));
-        while let Next::At(from) = next {
-            let Done::Mailboxes(page) = self.done(Order::ListMailboxes { from }) else { panic!("no list") };
-            all.extend(page.list);
-            next = page.next;
+        let (mut all, mut page) = (Vec::new(), Page::First);
+        loop {
+            let Done::Mailboxes(found) = self.done(Order::ListMailboxes { page }) else { panic!("no list") };
+            all.extend(found.list);
+            page = match found.next {
+                Next::Behind(last) => Page::Behind(last),
+                Next::End => return all,
+                Next::Moved => panic!("another test made a mailbox"),
+            };
         }
-        all
     }
 
     /// Signs a program in at a mailbox, as a phone does it: the person allows a code that the phone shows.
@@ -529,6 +532,23 @@ fn a_removed_person_who_comes_back_with_an_old_copy_is_seen_and_goes_again() {
     assert_eq!(open.ask("NOOP"), Door::Shut);
     is_out("after the old copy");
     fs::remove_dir_all(copy).unwrap();
+}
+
+#[test]
+#[cfg_attr(not(feature = "real-stalwart-tests"), ignore = "needs a real mail server: AZ_ACCESS_STALWART")]
+fn an_account_that_may_do_more_is_named() {
+    let live = Live::new("live-rights");
+    let own = live.mailbox("rights");
+    assert_eq!(own.listed().rights, Seen::Known(BTreeSet::new()));
+    let set = |to: serde_json::Value| {
+        let mut update = json!({ "update": {} });
+        update["update"][own.id.as_str()] = to;
+        assert!(live.admin("x:Account/set", update)["updated"].is_object());
+    };
+    set(json!({ "roles": { "@type": "Admin" } }));
+    assert_eq!(own.listed().rights, Seen::Known(BTreeSet::from([Right::Admin])));
+    set(json!({ "roles": { "@type": "User" }, "permissions": { "@type": "Merge", "enabledPermissions": { "impersonate": true }, "disabledPermissions": {} } }));
+    assert_eq!(own.listed().rights, Seen::Known(BTreeSet::from([Right::Permission("impersonate".into())])));
 }
 
 #[test]

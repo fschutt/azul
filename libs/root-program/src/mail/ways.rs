@@ -1,10 +1,10 @@
 //! What lets a program into a mailbox without the password of its owner, and what sends mail elsewhere.
 //!
 //! ```text
-//! ListMailboxes { from: 0 }      the first mailboxes with their app passwords, API keys and signed-in programs. next: At(200)
-//! ListMailboxes { from: 200 }    the ones behind them. next: End
-//! ListServer                     the registered programs, and what the server itself sends elsewhere: relays and the copies in the drive too
-//! EndWays { ways: [...] }        ends these, looks again, and answers with the ones that are still there
+//! ListMailboxes { page: first }          the first mailboxes with their app passwords, API keys, passkeys and signed-in programs. next: number 199, `c7`
+//! ListMailboxes { page: behind 199, c7 } the ones behind it. next: end
+//! ListServer                             the registered programs, and what the server itself sends elsewhere: relays and the copies in the drive too
+//! EndWays { ways: [...] }                ends these, looks again, and answers with the ones that are still there
 //! ```
 //!
 //! Which of them belong to a person who leaves is decided in the app.
@@ -61,6 +61,8 @@ impl Id {
 pub enum Way {
     AppPassword { mailbox: Id, id: Id },
     ApiKey { mailbox: Id, id: Id },
+    /// The fingerprint reader of a laptop or a security key, in the place of the password.
+    Passkey { mailbox: Id, id: Id },
     /// A program or a device that is signed in without a password of its own (OAuth).
     Program { mailbox: Id, id: Id },
     /// A program that an administrator registered. When it goes, every sign-in ends that any mailbox gave it.
@@ -91,9 +93,23 @@ pub struct Found {
 pub struct Mailbox {
     pub address: Shown,
     pub lock: Lock,
-    /// Its app passwords, API keys and signed-in programs. Its password is not among them, and neither are its passkeys.
+    /// Its app passwords, API keys, passkeys and signed-in programs. Its password is not among them: nobody can say who knows it.
     pub ways: Seen<Vec<Found>>,
+    /// What it may do on the mail server that not every mailbox may. Empty: nothing.
+    pub rights: Seen<BTreeSet<Right>>,
     pub sends: Seen<Vec<Sends>>,
+}
+
+/// A right of an account that a new mailbox does not have. Whoever is signed in at it can use it, for example to read the mail of everybody.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Right {
+    /// It is an administrator of the mail server.
+    Admin,
+    /// It has a role that somebody chose for it, with this name.
+    Role(Shown),
+    /// Somebody gave it one more permission, for example `impersonate`.
+    Permission(Shown),
 }
 
 /// Whether [`super::Order::LockMailbox`] was done with a mailbox.
@@ -120,11 +136,30 @@ pub struct Mailboxes {
     pub next: Next,
 }
 
+/// Which page of the list. Each one has the number of mailboxes that fits into an answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Page {
+    First,
+    Behind(Last),
+}
+
+/// The last one of a page. The mail server counts its accounts from the beginning at each question. When somebody deletes one in the meantime, the others move
+/// up, and the page behind number 199 would miss one. So the next question names the account that has to be there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Last {
+    pub number: u32,
+    pub id: Id,
+}
+
 /// Where the list goes on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Next {
-    At(u32),
+    Behind(Last),
+    /// Accounts came or went since the page before. This page is empty, and the list has to be read from its beginning.
+    Moved,
     End,
 }
 
