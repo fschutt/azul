@@ -176,6 +176,9 @@ struct PlanFile {
     #[serde(default)]
     notes: BTreeMap<String, Vec<(String, String)>>,
     folders: BTreeMap<String, String>,
+    /// The highest level of shared documents that the apps of this release know, once everyone may have them. Without it the one of the list before stays.
+    #[serde(default)]
+    document_level: u16,
 }
 
 /// 400 days, as for the install manifests.
@@ -230,7 +233,8 @@ fn list_text(
         notes: file.notes,
         folders: file.folders,
     };
-    let list = list_of(Path::new(folder), &assets, &plan, before.as_ref())?;
+    let mut list = list_of(Path::new(folder), &assets, &plan, before.as_ref())?;
+    list.document_level = list.document_level.max(file.document_level);
     write_new(out, list.text().as_bytes())?;
     Ok(format!(
         "{}{out}: {} releases, not signed yet",

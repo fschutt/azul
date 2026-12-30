@@ -168,6 +168,7 @@ pub(crate) fn list(releases: Vec<AppRelease>) -> List {
         channel: "stable".to_string(),
         issued: NOW - DAY,
         until: NOW + 399 * DAY,
+        document_level: 0,
         releases,
     }
 }

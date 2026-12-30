@@ -183,6 +183,8 @@ pub fn list_of(
         channel: plan.channel.clone(),
         issued: plan.issued,
         until: plan.issued.saturating_add(plan.days.saturating_mul(86_400)),
+        // It never goes down: there are documents of that level.
+        document_level: before.map_or(0, |before| before.document_level),
         releases,
     };
     // The reader of the clients decides whether this is a list.
@@ -234,6 +236,12 @@ pub fn preview(list: &List, before: Option<&List>) -> String {
         date(list.issued),
         date(list.until)
     );
+    if list.document_level > 0 {
+        out.push_str(&format!(
+            "shared documents up to the level {}: apps that do not know it ask for an update\n",
+            list.document_level
+        ));
+    }
     for r in &list.releases {
         // A release that is taken over as it was: whoever signs sees that it is an old one, and which files it has.
         let kept = before.is_some_and(|b| b.releases.contains(r));

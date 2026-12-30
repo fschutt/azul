@@ -250,6 +250,13 @@ fn the_list_before_goes_on_where_it_has_to() {
         Some(&before)
     )
     .is_err());
+    // the level of the documents stays when the next list says nothing of it
+    let raised = List {
+        document_level: 2,
+        ..before.clone()
+    };
+    let next = list_of(dir.path(), &assets, &plan("0.3.1"), Some(&raised)).unwrap();
+    assert_eq!(next.document_level, 2);
     // the same version again, to change its rollout
     let again = list_of(
         dir.path(),
