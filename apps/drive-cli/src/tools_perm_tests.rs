@@ -119,6 +119,34 @@ fn a_folder_that_every_user_can_write_to_is_refused_for_a_secret_unless_it_has_t
     set_mode_of(&target, 0o700);
 }
 
+/// Another user had made the folder, or the config file, before we came. They can put another key or another address into it at any time.
+#[cfg(unix)]
+#[test]
+fn what_belongs_to_another_user_is_no_place_for_a_secret() {
+    use crate::tools::perm::check_owner;
+    let place = std::path::Path::new("/srv/keys");
+    for (owner, me) in [(1000, 1000), (0, 1000), (1000, 0), (0, 0)] {
+        check_owner(place, owner, me).unwrap_or_else(|failure| panic!("{owner} {me}: {}", failure.message));
+    }
+    let refused = check_owner(place, 1001, 1000).unwrap_err();
+    assert_eq!((refused.exit, refused.code.as_str()), (78, "other-owner"), "{}", refused.message);
+}
+
+/// A folder above the file lets nobody look: the mode of the file is not known, and that was taken for a good one.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_mode_cannot_be_read_is_not_taken_for_a_private_one() {
+    use crate::tools::perm::{check_not_writable, check_private};
+    let dir = TempDir::new("perm-closed");
+    let file = dir.path().join("closed");
+    fs::write(&file, b"x").unwrap();
+    // a file in the place of a folder gives every user this error, and a closed folder none to root
+    let below = file.join("secret.key");
+    assert_eq!(check_private(&below, "x").unwrap_err().exit, 74);
+    assert_eq!(check_not_writable(&below, "x").unwrap_err().exit, 74);
+    assert!(check_private(&dir.path().join("none"), "x").is_ok(), "who reads it next says that it is not there");
+}
+
 #[test]
 fn a_folder_is_written_out_after_a_file_was_renamed_into_it() {
     use crate::tools::perm::sync_dir;

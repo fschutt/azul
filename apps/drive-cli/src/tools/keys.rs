@@ -139,6 +139,8 @@ pub fn keygen(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         .map_err(|e| exit::from_drop(&e, "keygen"))?;
     let secret_text = secretfile::to_json(&secret).map_err(|e| exit::from_drop(&e, "keygen"))?;
     let public_text = public_file_text(&public)?;
+    // Before either of them is written: a new public key without its secret one would seal backups that nobody can open.
+    perm::make_private_dir(&dir)?;
     perm::write_file(&public_path, public_text.as_bytes(), 0o644, force)?;
     perm::write_file(&secret_path, secret_text.as_bytes(), 0o600, force)?;
     let key_id = public.key_id_hex();
