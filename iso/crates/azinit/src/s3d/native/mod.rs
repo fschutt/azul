@@ -16,7 +16,7 @@
 //! What the verbs share: [`credential`] checks who somebody is, [`account`] what his account may do, and [`room`]
 //! how much it may hold.
 //! [`names`] and [`mark`] say how an object is called in the store, [`uploads`] and [`commit`] bring one there.
-//! [`limit`] is how long a client waits, and what it hears then.
+//! [`limit`] is how long a client waits, and what it hears then. [`limits`] shares the node out among its customers.
 //! [`answer`] and [`reply`] are the way back to the client, and [`store`] is all that they know of the node.
 
 pub mod account;
