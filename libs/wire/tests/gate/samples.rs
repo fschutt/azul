@@ -8,15 +8,15 @@ pub mod heads;
 mod links;
 pub mod logs;
 pub mod papers;
-mod region;
+pub mod region;
 mod requests;
 mod shards;
 pub mod team;
 mod watch;
 
+use azlin_chain::TimeQuestion;
 use azlin_content::{PackId, PackName};
 use azlin_contract::native::Status;
-use azlin_chain::TimeQuestion;
 use azlin_regbase::{
     AccountId, ClientVersion, DeviceId, Features, LeaderTime, LogIndex, MemberId, SignatureSet,
     SmallText, SpaceId, UserGroupId,

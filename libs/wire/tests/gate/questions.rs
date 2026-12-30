@@ -2,27 +2,28 @@
 
 use azlin_content::{PackId, PackName};
 use azlin_contract::native::{
-    RequestPrefix, ResponsePrefix, Status, Verb, FLAG_IDEMPOTENT, FLAG_ZERO_RTT,
-    REQUEST_PREFIX_BYTES, RESPONSE_PREFIX_BYTES,
+    RequestPrefix, ResponsePrefix, Status, Verb, FREED_VERBS, REQUEST_PREFIX_BYTES,
+    RESPONSE_PREFIX_BYTES, SPACES_PER_WATCH,
 };
 use azlin_known::{Read, Why};
 use azlin_seams::RestoreEpoch;
 use azlin_wire::{
     bad::{Bad, NotWritten},
     body::BodyLength,
+    claimed::Claimed,
     head::{Header, Worth},
-    ids::{DropId, NoName, ObjectName, ObjectVersion, RepositoryName, RequestId},
+    ids::{Again, DropId, Named, NoName, ObjectName, RepositoryName, RequestId},
     limits::{OBJECT_MOST, RESTORE_MOST, TIME_MOST},
     open::End,
     question::{room, Answered, Question},
-    refuse::{Refusal, WhyBad},
-    values::{Count, List, ReadBytes, ReadLength, Rows, Told},
+    refuse::{Refusal, WhyBad, WhyWait},
+    values::{Amount, Count, List, ReadBytes, ReadLength, Rows, Setting, Told},
     verbs::*,
 };
 
 use crate::{
     memory::taken_by,
-    samples::{chain::part, pack, questions, refusals, repository, space},
+    samples::{chain, pack, papers, questions, refusals, repository, space, time},
 };
 
 /// What a node does with a stream.
@@ -43,41 +44,33 @@ fn a_node_reads_the_question_that_a_client_wrote() {
     }
 }
 
+/// The first bit said once that a question may be repeated, and the second one allows data before the end of the handshake. Nobody needs the first: every
+/// verb may be sent again. Whoever sends data so early sends it to a server that has not proven yet who it is.
 #[test]
-fn a_client_cannot_say_of_a_change_that_it_may_be_repeated() {
+fn a_question_with_any_flag_is_refused() {
+    for verb in Verb::ALL {
+        for bit in 0..16 {
+            let prefix = RequestPrefix {
+                verb: *verb,
+                flags: 1 << bit,
+                header_len: 1,
+            };
+            assert_eq!(room(&prefix), Err(Bad::Flags), "{verb:?}, bit {bit}");
+        }
+    }
     for question in questions() {
-        let mut stream = question.start().unwrap();
-        let flags = u16::from_be_bytes([stream[2], stream[3]]);
-        assert_eq!(
-            flags & FLAG_IDEMPOTENT != 0,
-            question.verb().repeats_without_reading(),
-            "{:?}",
-            question.verb()
-        );
-        stream[3] ^= u8::try_from(FLAG_IDEMPOTENT).unwrap();
-        assert_eq!(read(&stream), Err(Bad::Flags), "{:?}", question.verb());
+        let stream = question.start().unwrap();
+        assert_eq!(stream[2..4], [0, 0], "{:?}", question.verb());
     }
 }
 
-/// The table of the protocol keeps the bit for data before the end of the handshake. Whoever sends such data sends it to a server that has not
-/// proven yet who it is.
+/// A program of last year that still sends such a number is refused. It is never understood as something else.
 #[test]
-fn nothing_is_taken_before_the_handshake_is_over() {
-    for verb in Verb::ALL {
-        let prefix = RequestPrefix {
-            verb: *verb,
-            flags: FLAG_ZERO_RTT
-                | if verb.repeats_without_reading() {
-                    FLAG_IDEMPOTENT
-                } else {
-                    0
-                },
-            header_len: 1,
-        };
-        match room(&prefix) {
-            Err(Bad::Flags) => {}
-            answer => panic!("{verb:?}: {answer:?}"),
-        }
+fn a_number_that_a_verb_had_once_is_no_question() {
+    for number in FREED_VERBS {
+        let mut stream = questions()[0].start().unwrap();
+        stream[..2].copy_from_slice(&number.to_be_bytes());
+        assert!(RequestPrefix::parse(&stream).is_err(), "{number:#06x}");
     }
 }
 
@@ -96,7 +89,9 @@ fn a_header_that_is_too_long_for_its_verb_is_refused_at_the_prefix() {
     }
 }
 
-fn read_answer<A: azlin_wire::question::Answer>(stream: &[u8]) -> Result<Answered<A>, Bad> {
+fn read_answer<A: azlin_wire::question::Answer>(
+    stream: &[u8],
+) -> Result<Claimed<Answered<A>>, Bad> {
     let prefix = ResponsePrefix::parse(stream).unwrap();
     let end = RESPONSE_PREFIX_BYTES + Answered::<A>::room(&prefix)?;
     Answered::decode(prefix.status, &stream[RESPONSE_PREFIX_BYTES..end])
@@ -107,22 +102,45 @@ fn a_client_reads_the_answer_and_the_refusal_that_a_node_wrote() {
     let done = Answered::Done(PackCancelAnswer {
         outcome: Cancelled::Now,
     });
-    assert_eq!(read_answer(&done.start().unwrap()), Ok(done));
+    assert_eq!(read_answer(&done.start().unwrap()), Ok(Claimed::of(done)));
     for refusal in refusals() {
         let refused: Answered<PackCancelAnswer> = refusal.into();
-        assert_eq!(read_answer(&refused.start().unwrap()), Ok(refused));
+        assert_eq!(
+            read_answer(&refused.start().unwrap()),
+            Ok(Claimed::of(refused))
+        );
     }
     assert_eq!(Refusal::decode(Status::Ok, &[0xa0]), Err(Bad::NoRefusal));
+}
+
+/// Whoever reads "done" and whoever reads a refusal still has only the word of a server.
+#[test]
+fn what_a_server_told_stays_told() {
+    let answer = |answered: Answered<PackCancelAnswer>| -> Claimed<Answered<PackCancelAnswer>> {
+        read_answer(&answered.start().unwrap()).unwrap()
+    };
+    let outcome = Cancelled::Now;
+    let done = answer(Answered::Done(PackCancelAnswer { outcome }));
+    assert_eq!((done.status(), done.body()), (Status::Ok, BodyLength::None));
+    assert_eq!(done.done(), Ok(Claimed::of(PackCancelAnswer { outcome })));
+    for refusal in refusals() {
+        let refused = answer(refusal.clone().into());
+        assert_eq!(
+            (refused.status(), refused.body()),
+            (refusal.status(), refusal.body())
+        );
+        assert_eq!(refused.done(), Err(Claimed::of(refusal)));
+    }
 }
 
 /// Two answers that a client must not take for each other: after `Node` a write may have happened, after `TooFew` it did not.
 #[test]
 fn too_few_servers_is_another_answer_than_a_write_that_may_have_happened() {
-    use azlin_wire::refuse::{RetryAfter, WhyWait};
+    use azlin_wire::refuse::RetryAfter;
     // the header of a `retry_after` with a wait of 1,500 milliseconds
     let read = |why: u8| -> Result<WhyWait, Bad> {
         let header = [0xa2, 0x01, 0x19, 0x05, 0xdc, 0x02, why];
-        let refusal = Refusal::decode(Status::RetryAfter, &header)?;
+        let refusal = Refusal::decode(Status::RetryAfter, &header)?.to_check();
         assert_eq!(refusal.encode().unwrap(), header);
         match refusal {
             Refusal::RetryAfter(RetryAfter { why, .. }) => Ok(why),
@@ -131,7 +149,8 @@ fn too_few_servers_is_another_answer_than_a_write_that_may_have_happened() {
     };
     assert_eq!(read(3), Ok(WhyWait::Node));
     assert_eq!(read(4), Ok(WhyWait::TooFew));
-    assert!(matches!(read(5), Err(Bad::UnknownWord { .. })));
+    assert_eq!(read(5), Ok(WhyWait::NoRoomWhileAway));
+    assert!(matches!(read(6), Err(Bad::UnknownWord { .. })));
 }
 
 #[test]
@@ -200,20 +219,27 @@ fn an_answer_that_goes_on_has_a_row() {
     let answers = |rows: u64, rest: Rest| {
         let rows = Rows::new(rows).unwrap();
         let links = LinkListAnswer { rows, rest };
-        let entries = EntriesAnswer {
+        let entries = SpaceChainGetAnswer {
             rows,
             rest,
-            ..part()
+            ..chain::part()
+        };
+        let team = TeamLogGetAnswer {
+            head: papers::team_head(),
+            rows,
+            rest,
         };
         [
             Answered::<LinkListAnswer>::decode(Status::Ok, &links.encode().unwrap()).map(|_| ()),
-            Answered::<EntriesAnswer>::decode(Status::Ok, &entries.encode().unwrap()).map(|_| ()),
+            Answered::<SpaceChainGetAnswer>::decode(Status::Ok, &entries.encode().unwrap())
+                .map(|_| ()),
+            Answered::<TeamLogGetAnswer>::decode(Status::Ok, &team.encode().unwrap()).map(|_| ()),
         ]
     };
-    assert_eq!(answers(0, Rest::End), [Ok(()), Ok(())]);
-    assert_eq!(answers(1, Rest::More), [Ok(()), Ok(())]);
+    assert_eq!(answers(0, Rest::End), [Ok(()); 3]);
+    assert_eq!(answers(1, Rest::More), [Ok(()); 3]);
     let wrong: Result<(), Bad> = Err(Bad::NotAllowed { field: "rest" });
-    assert_eq!(answers(0, Rest::More), [wrong, wrong]);
+    assert_eq!(answers(0, Rest::More), [wrong; 3]);
 }
 
 /// The type of a time comes out of another crate and does not know the limit of the field. A node whose clock is wrong learns it by itself, and not
@@ -221,8 +247,11 @@ fn an_answer_that_goes_on_has_a_row() {
 #[test]
 fn a_time_after_the_year_9999_is_not_written() {
     let answer = |seconds| PackCommitAnswer {
-        version: ObjectVersion::FIRST,
-        time: azlin_regbase::LeaderTime::from_secs(seconds),
+        again: Again::Now,
+        time: time(seconds),
+        pieces: Pieces::Home {
+            may_lose: MayLose::OneServer,
+        },
     };
     assert!(answer(TIME_MOST).encode().is_ok());
     assert_eq!(
@@ -236,7 +265,6 @@ fn a_part_of_an_object_is_not_longer_than_the_object() {
     let answer = |length| ObjectGetAnswer {
         whole: ReadLength::new(100).unwrap(),
         hash: pack().0,
-        version: ObjectVersion::FIRST,
         length: ReadBytes::new(length).unwrap(),
     };
     let read =
@@ -261,7 +289,6 @@ fn a_node_cannot_send_more_than_was_asked_for() {
     let answer = |whole, length| ObjectGetAnswer {
         whole: ReadLength::new(whole).unwrap(),
         hash: self::pack().0,
-        version: ObjectVersion::FIRST,
         length: ReadBytes::new(length).unwrap(),
     };
     let ten = HowMuch::Bytes {
@@ -325,6 +352,7 @@ fn a_list_goes_on_after_an_object_of_its_own_class() {
     let list = |name| ObjectList {
         space: space(),
         class: ObjectClass::Pack,
+        which: WhichObjects::There,
         after: After::Name { name },
         most: Count::new(1).unwrap(),
     };
@@ -365,6 +393,7 @@ fn a_set_is_written_in_order_and_each_member_once() {
     let read = |cursor: Vec<Position>| {
         let watch = Watch {
             cursor: List::new(cursor).unwrap(),
+            first: Amount::of(3000),
         };
         Question::decode(Verb::Watch, &watch.encode().unwrap()).map(|_| ())
     };
@@ -391,6 +420,45 @@ fn a_set_is_written_in_order_and_each_member_once() {
     assert_eq!(read(&[1, 2]), Ok(()));
     assert_eq!(read(&[2, 1]), wrong);
     assert_eq!(read(&[1, 1]), wrong);
+}
+
+/// The device says at the beginning how many spaces it will name. The node counts them, so it takes no number that it would never reach.
+#[test]
+fn a_watch_names_no_more_spaces_than_a_node_takes() {
+    let Question::Watch(mut watch) = sample(Verb::Watch) else {
+        panic!("another question")
+    };
+    let mut read = |first| {
+        watch.first = Amount::of(first);
+        Question::decode(Verb::Watch, &watch.encode().unwrap()).map(|_| ())
+    };
+    assert_eq!(read(SPACES_PER_WATCH), Ok(()));
+    assert_eq!(
+        read(SPACES_PER_WATCH + 1),
+        Err(Bad::OverLimit { field: "first" })
+    );
+}
+
+/// A later piece of a file names its first piece. One that names itself would wait for ever for something that is not there.
+#[test]
+fn a_piece_of_a_file_is_not_its_own_first_one() {
+    let Question::RequestUpload(mut piece) = sample(Verb::RequestUpload) else {
+        panic!("another question")
+    };
+    let mut read = |first| {
+        piece.first = first;
+        Question::decode(Verb::RequestUpload, &piece.encode().unwrap()).map(|_| ())
+    };
+    let other = DropId::from_bytes([0xee; 16]);
+    assert_eq!(read(Setting::Unset), Ok(()));
+    assert_eq!(read(Setting::Is(other)), Ok(()));
+    let Question::RequestUpload(asked) = sample(Verb::RequestUpload) else {
+        panic!("another question")
+    };
+    assert_eq!(
+        read(Setting::Is(asked.drop)),
+        Err(Bad::NotAllowed { field: "first" })
+    );
 }
 
 #[test]
@@ -425,16 +493,18 @@ fn an_answer_with_another_count_of_links_gives_no_pairs() {
 
 #[test]
 fn an_answer_to_delete_with_another_count_gives_no_pairs() {
-    let asked = ObjectDeleteBody {
-        names: List::new(vec![repository("log/1"), repository("log/2")]).unwrap(),
+    let named = |name| Named {
+        name: repository(name),
+        hash: pack().0,
     };
+    let asked = [named("log/1"), named("log/2")];
     let answer = |outcomes: Vec<Deleted>| Deletions {
         outcomes: List::new(outcomes).unwrap(),
     };
     let both = answer(vec![Deleted::Gone, Deleted::NotThere]);
     assert_eq!(
         both.pairs(&asked).unwrap()[1],
-        (&repository("log/2"), &Deleted::NotThere)
+        (&asked[1], &Deleted::NotThere)
     );
     assert_eq!(
         answer(vec![Deleted::Gone]).pairs(&asked),

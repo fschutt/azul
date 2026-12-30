@@ -102,7 +102,8 @@ fn expected() -> BTreeMap<&'static str, String> {
     }
     documents
         .into_iter()
-        .map(|(name, (places, fields, most))| {
+        .map(|(name, (mut places, fields, most))| {
+            places.sort();
             let line = format!("| {name} | {} | {fields} | {most} |", places.join(", "));
             (name, line)
         })

@@ -1,13 +1,22 @@
 //! The devices of a person.
 
-use azlin_regbase::Challenge;
 use azlin_wire::{
-    ids::{ChipPublic, HardwareSignature, PeerId},
+    ids::{ChipPublic, HardwareSignature, PeerAddress, PeerId},
     values::*,
     verbs::*,
 };
 
-use super::{account, device, list, member, signatures, time, Rows, NOW};
+use super::{account, chain, device, list, member, signature_set, signatures, time, Rows, NOW};
+
+/// Where a device can be reached for the next ten minutes.
+pub fn address() -> PeerAddress {
+    PeerAddress {
+        device: device(),
+        peer: PeerId::from_bytes([0x1c; 32]),
+        until: time(NOW + 600),
+        signatures: signature_set(),
+    }
+}
 
 pub(super) fn rows(rows: &mut Rows) {
     rows.ask(DeviceEnrollBegin {
@@ -25,7 +34,7 @@ pub(super) fn rows(rows: &mut Rows) {
                 public: ChipPublic::from_bytes([4; 65]),
             }),
             label: Setting::Is(SealedLabel::new(vec![0x3a]).unwrap()),
-            way: EnrollWay::Contacts,
+            way: EnrollWay::Admins,
             evidence: list(vec![Evidence {
                 kind: EvidenceKind::SignOn,
                 bytes: EvidenceBytes::new(vec![0x3b]).unwrap(),
@@ -39,55 +48,23 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
 
-    rows.ask(DeviceEnrollFinish {
-        account: account(),
-        device: device(),
-    });
+    rows.ask(DeviceRemove {});
     rows.add(
-        "device_enroll_finish",
+        "device_remove",
         "body",
-        &EnrollmentProof {
-            challenge: Challenge::from_bytes([6; 16]),
-            signatures: signatures(),
-            hardware: Setting::Is(Hardware::P256 {
-                signature: HardwareSignature::from_bytes([7; 64]),
-            }),
+        &TeamChange {
+            entries: list(vec![chain::team_entry()]),
+            keys: list(vec![]),
+            note: Setting::Unset,
         },
     );
-    rows.answer::<DeviceEnrollFinish>(
-        "",
-        &DeviceEnrollFinishAnswer {
-            state: Finished::Now,
-        },
-    );
-
-    rows.ask(DeviceRemove {
-        device: device(),
-        which: Removing::InUse,
-        wipe: Wipe::Erase,
-    });
-    rows.answer::<DeviceRemove>(
-        "",
-        &DeviceRemoveAnswer {
-            outcome: DeviceRemoved::Already,
-        },
-    );
-
-    rows.ask(AccountLockdown {});
-    rows.answer::<AccountLockdown>(
-        "",
-        &AccountLockdownAnswer {
-            revoked: Amount::of(4),
-        },
-    );
+    rows.answer::<DeviceRemove>("", &chain::added());
 
     rows.ask(MemberAssert {});
     rows.answer::<MemberAssert>("", &MemberAssertAnswer { until: time(NOW) });
 
     rows.ask(PushRegister {
-        reach: Reach::Peer {
-            peer: PeerId::from_bytes([0x1c; 32]),
-        },
+        reach: Reach::Peer { address: address() },
     });
     rows.answer::<PushRegister>("", &PushRegisterAnswer {});
 }
