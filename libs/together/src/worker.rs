@@ -125,6 +125,8 @@ struct Told {
     guests: usize,
     over: bool,
     history: u64,
+    /// [`Document::loads`]: a guest knows more devices.
+    loads: u64,
 }
 
 /// The way to the thread of the folder.
@@ -260,7 +262,7 @@ impl Worker {
 
     fn said(&self, doc: &Document) -> Told {
         let history = doc.histories() + u64::from(self.known.is_some());
-        Told { state: doc.state(), key: doc.newest_key(), guests: self.guests.len(), over: self.over, history }
+        Told { state: doc.state(), key: doc.newest_key(), guests: self.guests.len(), over: self.over, history, loads: doc.loads() }
     }
 
     /// Tells who may do what, when that is not what was told.

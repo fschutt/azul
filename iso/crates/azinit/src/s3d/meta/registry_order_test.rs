@@ -3,30 +3,26 @@
 //! The entries of these tests carry a refresh: it is the order of a device that says no as soon as the device was
 //! removed. The object beside it stands for the file that the device writes.
 
-use azlin_keys::ChainSeq;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
 use azlin_regbase::{
-    AccountKind, AnchorSet, ClientVersion, CredentialNonce, KeyEpoch, SignedBytes, SignerId,
-    TokenHash,
+    AccountKind, AnchorSet, ClientVersion, CredentialNonce, SignedBytes, SignerId, TokenHash,
 };
 use azlin_registry::account::{
     EntitlementError, EntitlementFacts, EntitlementVerifier, KeyRevocationFacts,
     KeyRevocationVerifier, OperatorError, OperatorFacts, OperatorVerifier, PolicyDefaults,
 };
-use azlin_registry::devices::{
-    apply_device, DeviceCmd, DeviceOutcome, DeviceRemoveFacts, DeviceReply,
-};
 use azlin_registry::dispatch::{Answer, Answered, Checks, Command, Entry, Refresh, Stopped};
-use azlin_registry::rows::{KeyKind, KeyState};
+use azlin_registry::rows::KeyState;
 use azlin_registry::session::{
     DeviceProof, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
 };
-use azlin_registry::testkit::{filler_signer, first_entry, Fixture, TestToken};
+use azlin_registry::testkit::{filler_signer, Fixture, TestToken};
 use azlin_registry::{registry_digest, AccountPolicy};
 use azlin_seams::RestoreEpoch;
 use rusqlite::Transaction;
 
 use super::super::db::MetaDb;
+use super::bed_tests::{credential_key, filled, take_out};
 use super::order::{both, Outcome};
 use super::*;
 
@@ -82,22 +78,6 @@ const CHECKS: Checks<'static> = Checks {
 
 const BUCKET: &str = "drive";
 
-/// A key with which the group signs credentials.
-fn credential_key(number: u8, state: KeyState) -> KeyEpochRow {
-    KeyEpochRow {
-        group: MetaGroupId::FIRST,
-        kind: KeyKind::Credential,
-        epoch: KeyEpoch::new(u32::from(number)),
-        public: filler_signer(number),
-        cert: None,
-        not_before: LeaderTime::from_secs(1_799_000_000),
-        not_after: LeaderTime::from_secs(1_808_000_000),
-        state,
-        failure: None,
-        sealed: Vec::new(),
-    }
-}
-
 /// An account with two devices of the same person. The first one has a session.
 struct Bed {
     db: MetaDb,
@@ -113,23 +93,12 @@ impl Bed {
     fn new() -> Bed {
         let mut base = Fixture::personal();
         let second = base.add_device(base.account, base.owner, DeviceState::Active);
-        let db = MetaDb::open_memory().unwrap();
-        db.conn.execute_batch(SCHEMA).unwrap();
-        let limit = PageLimit::MAX;
-        let account = base.reg.account(&base.account).unwrap().unwrap();
-        let mut changes = vec![Change::PutAccount(account)];
-        let members = base.reg.members_page(&base.account, None, limit).unwrap();
-        changes.extend(members.into_iter().map(Change::PutMember));
-        let devices = base.reg.devices_page(&base.account, None, limit).unwrap();
-        changes.extend(devices.into_iter().map(Change::PutDevice));
-        let families = base.reg.families_page(&base.account, None, limit).unwrap();
-        changes.extend(families.into_iter().map(Change::PutFamily));
-        let key = credential_key(1, KeyState::Active);
+        let db = filled(&base);
+        let key = credential_key(filler_signer(1), 1, KeyState::Active);
         let signs_with = key.public.id();
-        changes.push(Change::PutKeyEpoch(key));
-        // a credential names the newest entry of the team's log
-        changes.push(Change::AddEntry(first_entry(base.account)));
-        SqlRegistry::new(&db.conn).commit(&changes).unwrap();
+        SqlRegistry::new(&db.conn)
+            .commit(&[Change::PutKeyEpoch(key)])
+            .unwrap();
         Bed {
             db,
             base,
@@ -190,30 +159,12 @@ impl Bed {
 
     /// The second device removes the first one, in an entry of its own.
     fn remove(&mut self) {
-        let order = DeviceCmd::Remove(DeviceRemoveFacts {
-            account: self.base.account,
-            device: self.base.device,
-            signer: self.second,
-            quorum_met: false,
-            entry_seq: ChainSeq::new(9),
-            entry_hash: [0; 32],
-        });
-        let applied = self
-            .entry(|tx, entry| {
-                let mut registry = SqlRegistry::new(tx);
-                let applied = apply_device(&registry, &entry.ctx, &order).unwrap();
-                registry.commit(&applied.changes).unwrap();
-                Ok(applied)
-            })
-            .unwrap();
-        assert_eq!(
-            applied.reply,
-            DeviceOutcome::Done(DeviceReply::Revoked { devices: 1 })
-        );
-        assert!(
-            !applied.events.is_empty(),
-            "the devices of the person hear of it"
-        );
+        let (account, device, by) = (self.base.account, self.base.device, self.second);
+        self.entry(|tx, entry| {
+            take_out(tx, &entry.ctx, account, device, by);
+            Ok(())
+        })
+        .unwrap();
     }
 
     fn token(&mut self) -> TokenHash {
@@ -357,11 +308,11 @@ fn what_a_refusal_writes_down_stays() {
 fn a_leader_with_an_old_key_changes_nothing() {
     let mut bed = Bed::new();
     let (first, second) = (bed.first_token(), bed.token());
-    let new = credential_key(2, KeyState::Active);
+    let new = credential_key(filler_signer(2), 2, KeyState::Active);
     let new_id = new.public.id();
     SqlRegistry::new(&bed.db.conn)
         .commit(&[
-            Change::PutKeyEpoch(credential_key(1, KeyState::Retired)),
+            Change::PutKeyEpoch(credential_key(filler_signer(1), 1, KeyState::Retired)),
             Change::PutKeyEpoch(new),
         ])
         .unwrap();

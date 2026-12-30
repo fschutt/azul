@@ -27,7 +27,9 @@ pub struct Waiting {
     pub order: Op,
     /// Who signed the entry.
     pub by: Actor,
-    /// Who signed along.
+    /// Whose signature beside the signer's counted: a way back in of the member, or the devices of enough people
+    /// who stand above him. The signature of another device of the same person changes nothing and is not here,
+    /// and the one of a single admin is not here when two are asked for.
     pub helpers: Vec<CosignedBy>,
     /// The leader's time of the entry.
     pub asked_at: Stamp,
@@ -35,6 +37,19 @@ pub struct Waiting {
     pub counts_from: Stamp,
     /// The sealed names of the entry, for example the name of the new laptop.
     pub sealed: Option<Vec<u8>>,
+}
+
+/// When an order counts that was let into the log.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `Admitted::when`, `apply`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// With its entry.
+    AtOnce,
+    /// From this time on, if nobody stops it.
+    From(Stamp),
 }
 
 /// How a wait ended.
@@ -53,4 +68,6 @@ pub enum WaitEnd {
     /// The time was over, and the rules of today do not allow the order any more. Example: the member
     /// for whom the new laptop was meant is no member now.
     NotAllowedAnyMore,
+    /// A later entry took its place. Example: Anna sends her list of passkeys a second time.
+    Replaced,
 }

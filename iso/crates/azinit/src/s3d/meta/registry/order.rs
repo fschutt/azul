@@ -8,12 +8,154 @@
 //! What an order does stands in the dispatcher of the registry. This file only sees to it that both halves are
 //! written or none.
 
-use azlin_proto::raft::RaftResponse;
-use azlin_registry::dispatch::{apply_batch, Answered, Command, Entry};
+use azlin_proto::raft::{OrderFrom, RaftRequest, RaftResponse};
+use azlin_regbase::{AccountId, LeaderTime, LogIndex, MetaGroupId};
+use azlin_registry::canon::{from_slice, to_vec};
+use azlin_registry::dispatch::{apply_batch, Answer, Answered, Command, Entry, Kind, Sender};
+use azlin_registry::ApplyCtx;
 use rusqlite::Transaction;
 
-use super::super::db::MetaError;
+use super::super::db::{MetaDb, MetaError};
+use super::checks::Checker;
 use super::SqlRegistry;
+use crate::s3d::native::answer::Refused;
+use crate::s3d::NodeError;
+
+/// Who may have an order of this kind logged.
+fn from(kind: Kind) -> OrderFrom {
+    match kind.sender() {
+        Sender::People | Sender::Service => OrderFrom::Somebody,
+        Sender::Cluster(_) => OrderFrom::Leader,
+    }
+}
+
+/// The order as an entry of the log. The leader writes the time into it.
+#[must_use]
+pub fn request(order: &Command) -> RaftRequest {
+    RaftRequest::Registry {
+        from: from(order.kind()),
+        at: 0,
+        order: to_vec(order),
+        objects: None,
+    }
+}
+
+/// The order and the change of objects that belongs to it, as one entry: both are done or neither.
+#[must_use]
+pub fn request_with(order: &Command, objects: RaftRequest) -> RaftRequest {
+    RaftRequest::Registry {
+        from: from(order.kind()),
+        at: 0,
+        order: to_vec(order),
+        objects: Some(Box::new(objects)),
+    }
+}
+
+/// The account that the order in these bytes is about. `None`: it is about none, or the bytes do not read.
+#[must_use]
+pub fn account_of(order: &[u8]) -> Option<AccountId> {
+    let order: Command = from_slice(order).ok()?;
+    order.account()
+}
+
+/// The registry has not answered an order. Whether it was carried out is known all the same: it was not.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotAnswered {
+    /// The metadata group refused the entry as a whole.
+    #[error("the metadata group refused the order: {0}")]
+    Refused(String),
+    /// That is the answer to another question.
+    #[error("the metadata group gave another answer than one of the registry: {0}")]
+    Other(String),
+}
+
+/// What the registry said to an order.
+///
+/// # Errors
+/// The group gave no answer of the registry.
+pub fn answer(said: RaftResponse) -> Result<Answer, NotAnswered> {
+    match said {
+        RaftResponse::Registry { answer, objects: _ } => {
+            from_slice(&answer).map_err(|why| NotAnswered::Other(why.to_string()))
+        }
+        RaftResponse::Error(why) => Err(NotAnswered::Refused(why)),
+        other => Err(NotAnswered::Other(format!("{other:?}"))),
+    }
+}
+
+/// The registry answered something else than this order has as an answer. That is a fault of the program.
+#[must_use]
+pub fn another(answer: &Answer) -> Refused {
+    log::error!(target: "azlin::registry", "the registry gave the answer to another order: {answer:?}");
+    Refused::NotReadable
+}
+
+impl From<NotAnswered> for NodeError {
+    fn from(why: NotAnswered) -> NodeError {
+        NodeError::Internal(why.to_string())
+    }
+}
+
+impl From<NotAnswered> for Refused {
+    fn from(why: NotAnswered) -> Refused {
+        log::error!(target: "azlin::registry", "{why}");
+        Refused::NotReadable
+    }
+}
+
+/// An order as it stands in the log.
+#[derive(Debug, Clone, Copy)]
+pub struct Logged<'a> {
+    pub from: OrderFrom,
+    /// The time that the leader wrote into the entry.
+    pub at: i64,
+    pub order: &'a [u8],
+    pub objects: Option<&'a RaftRequest>,
+}
+
+/// Applies an order of the log, and gives the answer for whoever sent it.
+///
+/// An order that does not read, or that somebody else sent than its kind allows, is an error and not a refusal: the
+/// leader tries each entry before he logs it and keeps such a one out. When a server meets one in the log, its program
+/// is older than the leader's, and it stops there. If it went on, it would have other rows than the rest of the group.
+///
+/// # Errors
+/// See above, or the database did not answer. The caller gives the whole transaction up.
+pub fn apply(
+    tx: &Transaction<'_>,
+    index: u64,
+    logged: &Logged<'_>,
+    checker: &Checker,
+) -> Result<RaftResponse, MetaError> {
+    let unread = |why: String| MetaError::Encoding(format!("an order of the registry: {why}"));
+    let order: Command = from_slice(logged.order).map_err(|why| unread(why.to_string()))?;
+    if from(order.kind()) != logged.from {
+        return Err(unread("somebody else sent it than its kind allows".into()));
+    }
+    let now = u64::try_from(logged.at).map_err(|_| unread("it has no time".into()))?;
+    let entry = Entry {
+        ctx: ApplyCtx::new(
+            MetaGroupId::FIRST,
+            LogIndex::new(index),
+            LeaderTime::from_secs(now),
+        ),
+        checks: &checker.checks(),
+    };
+    let (answered, objects) = match logged.objects {
+        None => (alone(tx, &entry, &order)?, None),
+        Some(change) => {
+            let change = |tx: &Transaction<'_>| MetaDb::apply_objects(tx, index, change);
+            match both(tx, &entry, &order, change)? {
+                Outcome::Answered { answered, objects } => (answered, objects),
+                Outcome::ObjectsRefused(refused) => return Ok(refused),
+            }
+        }
+    };
+    Ok(RaftResponse::Registry {
+        answer: to_vec(&answered.answer),
+        objects: objects.map(Box::new),
+    })
+}
 
 /// What came of an order that has a change of objects with it.
 #[derive(Debug, Clone, PartialEq, Eq)]

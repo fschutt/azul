@@ -5,6 +5,10 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use azlin_chain::{
+    verify_record, ChainRefusal, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow,
+    RestoreRows, RestoreTrust, Restores,
+};
 use azlin_known::{Read, Why};
 use azlin_regbase::{CosignedBy, DocumentKey, StrongColumns};
 use azlin_seams::{
@@ -17,8 +21,9 @@ use azlin_space_log::{
     Versions, WithTheKey, Writer,
 };
 use azlin_spaces::{
-    access, Due, DueReason, Grantee, HistoryMode, Obligation, Principal, RekeyReason, SpaceKind,
-    SpaceRole, SpaceState, TakenOut, Writers,
+    access, admit, Due, DueReason, GrantRole, GrantTo, Grantee, HistoryMode, Obligation, Payer,
+    Principal, RekeyReason, SpaceKind, SpaceOp, SpaceRefusal, SpaceRole, SpaceState, TakenOut,
+    Writers,
 };
 use azlin_teamlog::{
     entry_bytes, read_entry, DecodedEntry, DeviceState, EntryCodec, GroupKind, GroupRole,
@@ -68,6 +73,16 @@ impl SignatureVerifier for FirstBytes {
     }
 }
 
+/// The records of the restores in these tests are right. Their signature is checked in the tests of the crate
+/// that has them.
+struct EveryRecord;
+
+impl RestoreTrust for EveryRecord {
+    fn check(&self, _record: &RestoreRecord) -> Result<(), RestoreRefusal> {
+        Ok(())
+    }
+}
+
 /// The log of a team, made of signed and checked entries.
 struct Team {
     account: AccountId,
@@ -76,6 +91,8 @@ struct Team {
     entries: Vec<(RawEntry, UnixTime)>,
     /// The state after each entry.
     after: Vec<TeamState>,
+    /// The restores of this log.
+    restores: Restores,
 }
 
 impl Team {
@@ -86,6 +103,7 @@ impl Team {
             state: TeamState::empty(account(n), AccountKind::Team),
             entries: Vec::new(),
             after: Vec::new(),
+            restores: Restores::new(),
         };
         let genesis = Op::Genesis {
             owner: member(1),
@@ -209,6 +227,28 @@ impl Team {
         self.adds(1, &[], op, now);
     }
 
+    /// The servers are set back to a copy that ends with this entry of the log.
+    fn is_set_back_to(&mut self, last: u64) {
+        let kept = last as usize + 1;
+        let mut state = self.after[last as usize].clone();
+        let row = RestoreRow::Chain {
+            head: state.head().expect("a genesis"),
+            before: state.tip().epoch(),
+        };
+        let rows = RestoreRows::new([row]).expect("one row");
+        let number = RestoreEpoch::new(self.state.tip().epoch().get() + 1);
+        let notice = RestoreNotice {
+            record: rows.record(number, at(1_000)).expect("a later restore"),
+            rows: rows.show(|_| true).expect("one row"),
+        };
+        let restore = verify_record(&notice, &EveryRecord).expect("the row stands in the tree");
+        state.raise_floor(&restore).expect("a later restore");
+        self.restores.add(restore).expect("the only one");
+        self.entries.truncate(kept);
+        self.after.truncate(kept);
+        self.state = state;
+    }
+
     /// The place of the newest entry.
     fn place(&self) -> u64 {
         self.state.head().expect("a genesis").seq.get()
@@ -226,6 +266,15 @@ fn taken_out(device: DeviceId) -> Op {
 /// Whoever signs the next entries of the member list has read the log of the team to its end.
 fn has_read(w: &mut World, team: &Team) {
     w.account.log.newest = seq(team.place());
+}
+
+/// Member 9 joins. Then the servers are set back to a copy from before that.
+fn loses_two_entries(w: &mut World, team: &mut Team) {
+    let kept = team.place();
+    team.joins(9, 1_000);
+    team.is_set_back_to(kept);
+    w.account.log.is_restored_to(kept);
+    w.restore = RestoreEpoch::new(1);
 }
 
 /// Member `n` of the team with its second device, as it stands in an entry that it signs.
@@ -248,7 +297,7 @@ fn places(space_chain: u64, team_log: u64) -> Position {
 
 /// What a device that has read both lists says about an author.
 fn answer(space: &SpaceState, team: &Team, author: &Author, at: Position) -> Read<Writer> {
-    Writers::new(space, &[&team.state], LATER).writer(author, &at)
+    Writers::new(space, &[&team.state], &team.restores, LATER).writer(author, &at)
 }
 
 fn may(space: &SpaceState, team: &Team, author: &Author, at: Position) -> bool {
@@ -364,7 +413,7 @@ fn a_right_of_somebody_else_does_not_help() {
         };
         let teams = [&team.state, &other.state];
         assert_eq!(
-            Writers::new(&w.state, &teams, LATER).writer(&guest, &now),
+            Writers::new(&w.state, &teams, &team.restores, LATER).writer(&guest, &now),
             Read::Known(Writer::MayNot)
         );
     }
@@ -401,7 +450,7 @@ fn a_guest_is_looked_up_in_the_log_of_his_own_account() {
         ..author(GUEST)
     };
     let teams = [&team.state, &home.state];
-    let writers = Writers::new(&w.state, &teams, LATER);
+    let writers = Writers::new(&w.state, &teams, &team.restores, LATER);
     let place = places(1, 0);
     assert!(matches!(
         writers.writer(&guest(with_device), &place),
@@ -436,7 +485,7 @@ fn a_place_that_was_not_read_is_not_a_no() {
     assert_eq!(answer(&empty, &team, &author(5), places(0, place)), unread);
     // Without the member list nobody can say that the space never had a new key.
     let keys = |space: &SpaceState| {
-        let writers = Writers::new(space, &[], LATER);
+        let writers = Writers::new(space, &[], &team.restores, LATER);
         writers.key_changes().map(<[_]>::len)
     };
     assert_eq!(keys(&empty), Read::NotKnown(Why::NoAnswer));
@@ -446,6 +495,156 @@ fn a_place_that_was_not_read_is_not_a_no() {
         answer(&w.state, &team, &author(9), places(1, place)),
         Read::NotThere
     );
+}
+
+/// Bob (5) and Carol (7) are in "sales" (2). Bob leaves it. Later "sales" becomes editor of a space that he can
+/// read. He names this entry of the member list, and from the log of the team the place at which he was in
+/// "sales". Every single thing that he says is true.
+#[test]
+fn who_left_the_group_before_it_got_the_role_does_not_write_with_it() {
+    for is_set_back in [false, true] {
+        let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+        let mut team = Team::new(1);
+        team.has_group(2, None, 1_000);
+        for n in [5, 7] {
+            team.lets_in(n, 1_000);
+            team.puts(n, 2, true, 1_000);
+        }
+        let in_sales = team.place();
+        if is_set_back {
+            loses_two_entries(&mut w, &mut team);
+        }
+        team.puts(5, 2, false, 2_000);
+        has_read(&mut w, &team);
+        w.do_by(1, grant_op(g(2), SpaceRole::Editor));
+        assert!(!may(&w.state, &team, &author(5), places(1, in_sales)));
+        // The laptop of Carol had not read on either, and she was never out.
+        assert!(may(&w.state, &team, &author(7), places(1, in_sales)));
+        assert!(may(&w.state, &team, &author(7), places(1, team.place())));
+    }
+}
+
+/// After that a manager whose phone was off for a week takes Eve (8) out. His entry names the place that the
+/// phone had read, and it is a lower one. The place that counts for Bob does not go back with it.
+#[test]
+fn a_late_removal_with_an_old_place_lifts_nobody_below_an_earlier_grant() {
+    for is_set_back in [false, true] {
+        let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+        let mut team = Team::new(1);
+        team.has_group(2, None, 1_000);
+        for n in [5, 7, 8] {
+            team.lets_in(n, 1_000);
+            team.puts(n, 2, true, 1_000);
+        }
+        let in_sales = team.place();
+        w.do_by(1, grant_op(m(8), SpaceRole::Editor));
+        if is_set_back {
+            loses_two_entries(&mut w, &mut team);
+        }
+        team.puts(5, 2, false, 2_000);
+        has_read(&mut w, &team);
+        w.do_by(1, grant_op(g(2), SpaceRole::Editor));
+        w.names(in_sales);
+        w.do_by(1, revoke_op(m(8)));
+        for entry in [2, 3] {
+            let at = places(entry, in_sales);
+            assert!(!may(&w.state, &team, &author(5), at), "entry {entry}");
+            assert!(may(&w.state, &team, &author(7), at), "entry {entry}");
+        }
+    }
+}
+
+/// Eve (5) leaves the team. What she made before that counts, also when it comes late. From the next entry of
+/// the member list on whose author knew that she is out, an old place helps her no more.
+#[test]
+fn an_old_place_in_the_team_log_gives_no_right_of_today() {
+    for is_set_back in [false, true] {
+        let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+        let mut team = Team::new(1);
+        for n in [5, 7] {
+            team.lets_in(n, 1_000);
+        }
+        let was_there = team.place();
+        w.do_by(1, grant_op(m(5), SpaceRole::Editor));
+        if is_set_back {
+            loses_two_entries(&mut w, &mut team);
+        }
+        team.adds(1, &[], Op::MemberRemove { member: member(5) }, 2_000);
+        w.account.leaves(5, team.place());
+        w.do_by(1, grant_op(m(7), SpaceRole::Editor));
+        assert!(may(&w.state, &team, &author(5), places(1, was_there)));
+        assert!(!may(&w.state, &team, &author(5), places(2, was_there)));
+        assert!(may(&w.state, &team, &author(7), places(2, was_there)));
+    }
+}
+
+/// The author of a grant had read two entries of the team log that the servers lost afterwards. The log is
+/// shorter now than the place that he names, and everybody goes on writing all the same.
+#[test]
+fn a_place_that_went_with_a_restore_is_forgotten() {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let mut team = Team::new(1);
+    team.lets_in(5, 1_000);
+    let kept = team.place();
+    w.account.log.newest = seq(kept + 2);
+    w.do_by(1, grant_op(m(5), SpaceRole::Editor));
+    loses_two_entries(&mut w, &mut team);
+    assert!(may(&w.state, &team, &author(5), places(1, kept)));
+    // Whoever has not read the record of the restore cannot know what was lost.
+    let teams = [&team.state];
+    let writers = Writers::new(&w.state, &teams, &Restores::new(), LATER);
+    assert_eq!(
+        writers.writer(&author(5), &places(1, kept)),
+        Read::NotKnown(Why::NoAnswer)
+    );
+}
+
+/// The laptop of a guest is stolen, and he takes it out in the log of his own account. After that he gets a
+/// role here. Whoever has the laptop names the place at which it still belonged to him.
+#[test]
+fn a_guest_is_looked_up_no_earlier_than_at_the_place_of_his_grant() {
+    for is_set_back in [false, true] {
+        let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+        let team = Team::new(1);
+        let mut home = Team::new(2);
+        home.lets_in(GUEST, 1_000);
+        let with_laptop = home.place();
+        let mut log = FakeLog::first();
+        if is_set_back {
+            home.joins(9, 1_000);
+            home.is_set_back_to(with_laptop);
+            log.is_restored_to(with_laptop);
+        }
+        let stolen = taken_out(strong(GUEST));
+        home.adds(GUEST, &[], stolen, 1_000);
+        log.newest = seq(home.place());
+        w.account.guests = Read::Known(log.clone());
+        let grant = SpaceOp::Grant {
+            to: GrantTo::Guest {
+                account: account(2),
+                member: member(GUEST),
+                first_entry: log.hash_at(seq(0)),
+                log: log.newest_place(),
+            },
+            role: GrantRole::Editor,
+            cap_bytes: None,
+            payer: Payer::Owner,
+        };
+        w.do_by(1, grant);
+        let guest = Author {
+            home: Home::Elsewhere {
+                account: account(2),
+                log: seq(with_laptop),
+            },
+            ..author(GUEST)
+        };
+        let teams = [&team.state, &home.state];
+        let writers = Writers::new(&w.state, &teams, &home.restores, LATER);
+        assert_eq!(
+            writers.writer(&guest, &places(1, 0)),
+            Read::Known(Writer::MayNot)
+        );
+    }
 }
 
 /// The answer for an earlier moment is the one that the node gave then (`access`).
@@ -568,7 +767,7 @@ impl Laptop {
 /// What a device says at `now` when the head points to this entry.
 fn look(w: &World, team: &Team, now: UnixTime, shown: &Shown) -> Result<Taken, NotTaken> {
     let teams = [&team.state];
-    let writers = Writers::new(&w.state, &teams, now);
+    let writers = Writers::new(&w.state, &teams, &team.restores, now);
     let space = Space {
         id: space(1),
         place: Place::OneAfterTheOther,
@@ -671,7 +870,7 @@ fn an_editor_who_becomes_a_viewer_makes_a_new_key_due() {
 /// What a manager's computer that has read these lists says at `now` about the next key.
 fn due(w: &World, teams: &[&Team], now: UnixTime) -> Read<Vec<Due>> {
     let teams: Vec<&TeamState> = teams.iter().map(|team| &team.state).collect();
-    Writers::new(&w.state, &teams, now).key_is_due()
+    Writers::new(&w.state, &teams, &Restores::new(), now).key_is_due()
 }
 
 /// Member `n` of the account `home` has lost a right.
@@ -953,6 +1152,47 @@ fn a_key_whose_author_missed_the_loss_is_followed_by_another_one() {
     }
 }
 
+/// Eve (5) managed the space through the group "leads" (2) and is an editor in her own name. She leaves the
+/// group, and the member list says nothing about it. A hacked server takes a grant from her and gives it a time
+/// at which she was in the group. The new key ends that: no entry after it can have such a time.
+#[test]
+fn who_was_a_manager_through_a_group_puts_nothing_into_the_list_afterwards() {
+    for is_set_back in [false, true] {
+        let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+        let mut team = Team::new(1);
+        team.has_group(2, None, 1_000);
+        team.lets_in(5, 1_000);
+        team.puts(5, 2, true, 1_000);
+        w.do_by(1, grant_op(g(2), SpaceRole::Manager));
+        w.do_by(1, grant_op(m(5), SpaceRole::Editor));
+        if is_set_back {
+            loses_two_entries(&mut w, &mut team);
+        }
+        assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+        team.puts(5, 2, false, 2_000);
+        let eve = lost_since(at(2_000), 1, 5);
+        assert_eq!(due(&w, &[&team], LATER), Read::Known(vec![eve]));
+        w.clock = 3_000;
+        gets_a_key(&mut w, &team, 2);
+        assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
+
+        let hers = w.build(device(5), grant_op(m(7), SpaceRole::Manager), &[]);
+        let proposal = w.verify(&hers).expect("she signed it");
+        let mut admitted_at = |now, groups: &[u8]| {
+            w.account.put_in_groups(5, groups);
+            admit(&w.state, &proposal, &w.facts(device(5)), &w.account, now)
+        };
+        assert!(matches!(
+            refusal_of(admitted_at(at(1_900), &[2])),
+            SpaceRefusal::Chain(ChainRefusal::StampBackwards)
+        ));
+        assert!(matches!(
+            refusal_of(admitted_at(LATER, &[])),
+            SpaceRefusal::NotAManager { .. }
+        ));
+    }
+}
+
 /// The member list of the space says by itself that a key is due. That is one of the reasons, and an
 /// archived space has none.
 #[test]
@@ -985,8 +1225,8 @@ fn the_reasons_of_the_member_list_are_among_them() {
     assert_eq!(due(&w, &[&team], LATER), Read::NotKnown(Why::NoAnswer));
 }
 
-/// Anything can happen in the two lists, and days come on which something ends. Whoever could read or make
-/// entries a moment before and no longer can is there, with the right second, and nobody else is.
+/// Anything can happen in the two lists, and days come on which something ends. Whoever could read, make entries
+/// or manage a moment before and no longer can is there, with the right second, and nobody else is.
 #[test]
 fn a_new_key_is_due_exactly_since_somebody_lost_a_right() {
     const PEOPLE: [u8; 3] = [5, 7, 8];
@@ -997,11 +1237,12 @@ fn a_new_key_is_due_exactly_since_somebody_lost_a_right() {
             groups: team.state.effective_groups(&member(n), now),
         };
         let caps = access(&w.state, &who, now);
-        [caps.can_read(), caps.can_read() && caps.can_write()]
+        let makes_entries = caps.can_read() && caps.can_write();
+        [caps.can_read(), makes_entries, caps.can_manage()]
     };
-    let lost = |before: [bool; 2], after: [bool; 2]| {
-        let mut rights = before.into_iter().zip(after);
-        rights.any(|(before, after)| before && !after)
+    let lost = |before: &[bool], after: &[bool]| {
+        let mut rights = before.iter().zip(after);
+        rights.any(|(before, after)| *before && !*after)
     };
     let mut rng = azlin_seams::sim::Rng::new(11);
     let mut by_the_list = 0;
@@ -1017,7 +1258,7 @@ fn a_new_key_is_due_exactly_since_somebody_lost_a_right() {
             let day = at(now.as_secs() - 5);
             for n in PEOPLE {
                 let before = had(&w, &team, n, a_second_before(day));
-                if lost(before, had(&w, &team, n, day)) {
+                if lost(&before, &had(&w, &team, n, day)) {
                     expected.insert(lost_since(day, 1, n));
                 }
             }
@@ -1054,7 +1295,11 @@ fn a_new_key_is_due_exactly_since_somebody_lost_a_right() {
                 panic!("both lists are at hand");
             };
             for (n, before) in PEOPLE.into_iter().zip(before) {
-                if !lost(before, had(&w, &team, n, now)) {
+                let after = had(&w, &team, n, now);
+                // An entry of the member list that ends the right to manage and no other one is the last word
+                // about it by itself: a grant of hers that comes later stands after it.
+                let rights = if is_of_the_list { 2 } else { 3 };
+                if !lost(&before[..rights], &after[..rights]) {
                     continue;
                 }
                 if is_of_the_list {
@@ -1082,7 +1327,7 @@ fn a_new_key_is_due_exactly_since_somebody_lost_a_right() {
 fn since_when_somebody_may_not_write_is_known() {
     let laptop = Laptop::new();
     let still = |w: &World, team: &Team, now, author: &Author| {
-        Writers::new(&w.state, &[&team.state], now).still(author)
+        Writers::new(&w.state, &[&team.state], &team.restores, now).still(author)
     };
     let since = |time: u64| Read::Known(MayWrite::NoMore { since: at(time) });
     let may = Read::Known(MayWrite::Still);
@@ -1112,7 +1357,7 @@ fn since_when_somebody_may_not_write_is_known() {
     // Nobody knows this device, and the log of the team is not at hand.
     assert_eq!(still(&w, &team, LATER, &author(9)), Read::NotThere);
     assert_eq!(
-        Writers::new(&w.state, &[], LATER).still(&bob),
+        Writers::new(&w.state, &[], &team.restores, LATER).still(&bob),
         Read::NotKnown(Why::NoAnswer)
     );
 }
@@ -1132,7 +1377,8 @@ fn a_new_key_is_judged_at_the_place_that_it_names() {
     let again = team.place();
     let with_a_key = |w: &World, place, now| {
         let place = w.account.log.place(place);
-        Writers::new(&w.state, &[&team.state], now).with_a_new_key(&author(5), &place)
+        let writers = Writers::new(&w.state, &[&team.state], &team.restores, now);
+        writers.with_a_new_key(&author(5), &place)
     };
     let (counts, falls) = (
         Read::Known(WithTheKey::Counts),
@@ -1256,8 +1502,10 @@ fn a_removal_that_arrives_after_the_hold_takes_nothing_out_of_the_log() {
         Ok(Taken::Newest(_))
     ));
     // Whoever makes the new key finds that this device may not write any more, for the list of the managers.
+    let teams = [&it.team.state];
+    let writers = Writers::new(&it.w.state, &teams, &it.team.restores, at(arrives));
     assert_eq!(
-        Writers::new(&it.w.state, &[&it.team.state], at(arrives)).still(&author(5)),
+        writers.still(&author(5)),
         Read::Known(MayWrite::NoMore { since: at(arrives) })
     );
     has_read(&mut it.w, &it.team);

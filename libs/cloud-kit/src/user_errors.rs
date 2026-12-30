@@ -131,6 +131,8 @@ pub enum Code {
     BadMethod,
     /// The tier is sold out for now, or no longer sold (`tier_unavailable`, `tier_ended`).
     TierUnavailable,
+    /// The order did not name what it costs now (`price_changed`): another price list is on sale, and no order was made.
+    PriceChanged,
     /// The payment method needs details of the payer first (`payer_required`,
     /// `payer_invalid`).
     PayerRequired,
@@ -167,7 +169,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, in the table's order.
-    pub const ALL: [Code; 42] = [
+    pub const ALL: [Code; 43] = [
         Code::Unavailable,
         Code::Maintenance,
         Code::Network,
@@ -199,6 +201,7 @@ impl Code {
         Code::BadMonths,
         Code::BadMethod,
         Code::TierUnavailable,
+        Code::PriceChanged,
         Code::PayerRequired,
         Code::CheckoutPaid,
         Code::AlreadyAnswered,
@@ -245,6 +248,7 @@ impl Code {
             Code::BadMonths => "bad_months",
             Code::BadMethod => "bad_method",
             Code::TierUnavailable => "tier_unavailable",
+            Code::PriceChanged => "price_changed",
             Code::PayerRequired => "payer_required",
             Code::CheckoutPaid => "checkout_paid",
             Code::AlreadyAnswered => azlin_contract::ALREADY_ANSWERED,
@@ -337,6 +341,7 @@ impl From<&CheckoutRefusal> for Code {
             CheckoutRefusal::TierUnavailable { .. } | CheckoutRefusal::TierEnded => {
                 Code::TierUnavailable
             }
+            CheckoutRefusal::PriceChanged { .. } => Code::PriceChanged,
             CheckoutRefusal::PayerRequired | CheckoutRefusal::PayerInvalid => Code::PayerRequired,
             CheckoutRefusal::CheckoutPaid => Code::CheckoutPaid,
             CheckoutRefusal::SurfaceUnavailable => Code::SurfaceUnavailable,
@@ -627,6 +632,14 @@ pub const ROWS: &[Row] = &[
         en: "This size is not available right now. Choose another size, or try again later.",
         de: "Diese Größe ist gerade nicht erhältlich. Eine andere Größe wählen oder später noch \
              einmal versuchen.",
+    },
+    Row {
+        code: Code::PriceChanged,
+        class: Class::Fatal,
+        behaviour: Behaviour::Nothing,
+        en: "The price has changed, and nothing was ordered. Check the new price and order again.",
+        de: "Der Preis hat sich geändert, und es wurde nichts bestellt. Den neuen Preis prüfen und \
+             noch einmal bestellen.",
     },
     Row {
         code: Code::PayerRequired,

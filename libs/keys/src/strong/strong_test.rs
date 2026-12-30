@@ -2,6 +2,7 @@
 //! refusals, the sizes, and the upgrade of an old envelope. The keys are made from fixed seeds and
 //! are throw-away test keys.
 
+use super::space::{open_older_space_key, NamedSpaceKey};
 use super::*;
 use crate::derive::CONTEXTS;
 use crate::envelope::Recipient;
@@ -533,74 +534,21 @@ fn link(policy: &Policy, older: &SpaceKey, newer: &SpaceKey, writer: &Party) -> 
 fn a_chain_link_is_a_strong_envelope_and_opens_with_the_newer_key_only() {
     let policy = Policy::strongest();
     let writer = party(1, 1);
-    let dir = directory(&[&writer]);
     let keys = epochs(3);
     let (first, second, third) = (&keys[0], &keys[1], &keys[2]);
 
     let l1 = link(&policy, first, second, &writer);
     assert_eq!(l1.header().expect("a header").suite, STRONG_SUITE);
     assert_eq!(l1.ctx(), &Ctx::chain(&space(), first.epoch));
-    let opened = chain_open_link(&policy, second, &l1, &space(), &dir, VerifyAt::Now).expect("opens");
+    let named = NamedSpaceKey::of(first);
+    let opened = open_older_space_key(&policy, &l1, &named, second).expect("opens");
     assert_eq!(opened.to_plaintext().expose(), first.to_plaintext().expose());
 
-    // The key of epoch 3 does not open the link of epoch 1: it is for the context of epoch 2.
-    let outcome = chain_open_link(&policy, third, &l1, &space(), &dir, VerifyAt::Now);
-    assert!(matches!(outcome, Err(StrongError::ChainOpen { because, .. }) if *because == StrongError::CtxMismatch));
-    // The key of the older epoch does not open the link either: there is no way up.
-    let outcome = chain_open_link(&policy, first, &l1, &space(), &dir, VerifyAt::Now);
-    assert!(outcome.is_err());
-}
-
-#[test]
-fn the_walk_reads_every_older_epoch_in_order_and_names_the_link_that_fails() {
-    let policy = Policy::strongest();
-    let writer = party(1, 1);
-    let dir = directory(&[&writer]);
-    let keys = epochs(4);
-    let links: Vec<StrongEnvelope> = (0..3).map(|n| link(&policy, &keys[n], &keys[n + 1], &writer)).collect();
-
-    // The order of the links does not matter.
-    let shuffled = vec![links[1].clone(), links[2].clone(), links[0].clone()];
-    let opened = chain_open(&policy, &keys[3], &shuffled, &space(), Epoch::FIRST, &dir, VerifyAt::Now).expect("the walk");
-    assert_eq!(opened.len(), 3);
-    for (found, want) in opened.iter().zip([&keys[2], &keys[1], &keys[0]]) {
-        assert_eq!(found.epoch, want.epoch);
-        assert_eq!(found.to_plaintext().expose(), want.to_plaintext().expose());
+    // Key 3 does not open it, and neither does key 1 itself: there is no way up.
+    for other in [third, first] {
+        let outcome = open_older_space_key(&policy, &l1, &named, other);
+        assert_eq!(outcome.err(), Some(StrongError::Key(KeyError::NotNextEpoch)));
     }
-    // `upto` stops the walk early.
-    let two = Epoch::FIRST.next().expect("epoch 2");
-    assert_eq!(chain_open(&policy, &keys[3], &links, &space(), two, &dir, VerifyAt::Now).expect("a short walk").len(), 2);
-    assert!(chain_open(&policy, &keys[3], &links, &space(), keys[3].epoch, &dir, VerifyAt::Now).expect("no walk").is_empty());
-
-    // A link that is missing is named by its epoch.
-    let missing = vec![links[0].clone(), links[2].clone()];
-    let outcome = chain_open(&policy, &keys[3], &missing, &space(), Epoch::FIRST, &dir, VerifyAt::Now);
-    assert_eq!(outcome.err(), Some(StrongError::ChainLink { epoch: two, fault: LinkFault::Missing }));
-    // Two different links for one epoch are refused, an identical copy counts once.
-    let other = link(&policy, &keys[1], &keys[2], &party(5, 5));
-    let doubled = vec![links[0].clone(), links[1].clone(), other, links[2].clone()];
-    let outcome = chain_open(&policy, &keys[3], &doubled, &space(), Epoch::FIRST, &dir, VerifyAt::Now);
-    assert_eq!(outcome.err(), Some(StrongError::ChainLink { epoch: two, fault: LinkFault::Duplicate }));
-    let copy = vec![links[0].clone(), links[0].clone(), links[1].clone(), links[2].clone()];
-    assert!(chain_open(&policy, &keys[3], &copy, &space(), Epoch::FIRST, &dir, VerifyAt::Now).is_ok());
-    // `upto` above the newest epoch is refused before a link is opened.
-    let above = chain_open(&policy, &keys[0], &links, &space(), keys[3].epoch, &dir, VerifyAt::Now);
-    assert_eq!(above.err(), Some(StrongError::Key(KeyError::UptoAboveNewest)));
-}
-
-#[test]
-fn a_link_of_a_writer_the_directory_has_revoked_is_refused_at_that_point() {
-    let policy = Policy::strongest();
-    let writer = party(1, 1);
-    let keys = epochs(2);
-    let l1 = link(&policy, &keys[0], &keys[1], &writer);
-    let mut dir = directory(&[&writer]);
-    dir.revoke(&writer.device);
-    let outcome = chain_open_link(&policy, &keys[1], &l1, &space(), &dir, VerifyAt::Now);
-    assert!(matches!(
-        outcome,
-        Err(StrongError::ChainOpen { because, .. }) if *because == StrongError::Directory(DirectoryError::Revoked)
-    ));
 }
 
 #[test]

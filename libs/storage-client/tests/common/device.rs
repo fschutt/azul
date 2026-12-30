@@ -14,7 +14,7 @@ use azlin_client::{
 };
 use azlin_content::pack::pack_name;
 use azlin_known::{Read, Why};
-use azlin_seams::{Epoch, SpaceId, UnixTime};
+use azlin_seams::{AccountId, Epoch, SpaceId, UnixTime};
 use azlin_space_log::{
     testkit::{at, People, Person},
     Body, EntryName, EntryRef, FilesRoot, KeyChange, Kind, Members, Position, Versions, Written,
@@ -26,7 +26,12 @@ use azlin_wire::{
 use azul_crypto::hash::sha384_parts;
 use azul_testroom::Room;
 
-use super::{person::Random, seal::Seals, storage::Storage, LIMITS, SPACE};
+use super::{
+    person::{Random, ACCOUNT},
+    seal::Seals,
+    storage::Storage,
+    LIMITS, SPACE,
+};
 
 /// The account from which the guests come.
 const GUESTS: u8 = 60;
@@ -497,6 +502,10 @@ impl Log<'_> {
 }
 
 impl History for Log<'_> {
+    fn account(&self) -> AccountId {
+        ACCOUNT
+    }
+
     async fn ours(&self) -> Read<Ours> {
         match &self.kept.lock().unwrap().ours {
             Some(ours) => Read::Known(ours.clone()),

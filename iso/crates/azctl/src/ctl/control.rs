@@ -108,6 +108,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("map_keys", "uses", "text not null default ''"),
     ("map_keys", "lowest", "integer not null default 0"),
     ("node_status", "map_hash", "text"),
+    ("node_status", "facts", "text"),
+    ("node_status", "sig", "text"),
 ];
 
 /// A sentence when this computer's clock differs from the control database's by more than the lead of
@@ -267,7 +269,8 @@ impl Ctl {
         }
     }
 
-    /// The schema this connection applies: the whole set in one database, or `ctl`'s own file once the other databases are split off.
+    /// The schema this connection applies: the whole set in one database, or what lies at `ctl`'s address once `ops`, `accounts` and `biz` have databases
+    /// of their own.
     #[must_use]
     pub fn schema_sql(&self) -> &'static str {
         if self.split {
@@ -351,11 +354,14 @@ impl Ctl {
     pub async fn apply_migrations(&self) -> anyhow::Result<usize> {
         let mut added = 0;
         for (table, col, ty) in MIGRATIONS {
-            // a split `ctl` does not hold the tables that moved: their columns are the other databases' schema files' (fresh)
-            if self.split
-                && azlin_proto::authority::home_of(table)
-                    != azlin_proto::authority::Home::One(azlin_proto::q::Db::Ctl)
-            {
+            // a split `ctl` does not hold the tables of ops, accounts and biz: their own schema files make those columns
+            let at_ctl = match azlin_proto::authority::home_of(table) {
+                azlin_proto::authority::Home::Every => true,
+                azlin_proto::authority::Home::One(db) => {
+                    azlin_proto::dbs::physical(db) == azlin_proto::q::Db::Ctl
+                }
+            };
+            if self.split && !at_ctl {
                 continue;
             }
             let has: bool = self

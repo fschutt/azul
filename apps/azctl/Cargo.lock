@@ -541,11 +541,13 @@ dependencies = [
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
+ "azlin-orders",
  "azlin-pair",
  "azlin-pay-methods",
  "azlin-pay-sandbox",
  "azlin-proto",
  "azlin-regbase",
+ "azlin-registry",
  "azlin-run-program",
  "azlin-seams",
  "azlin-space-log",
@@ -605,6 +607,7 @@ dependencies = [
  "aws-lc-rs",
  "azlin-content",
  "azlin-creds",
+ "azlin-keys",
  "azlin-known",
  "azlin-linkpass",
  "azlin-links",
@@ -618,6 +621,7 @@ dependencies = [
  "azlin-seams",
  "azlin-sync-node",
  "azlin-syscalls",
+ "azlin-teamlog",
  "azlin-wire",
  "base64 0.22.1",
  "blake3",
@@ -758,18 +762,25 @@ dependencies = [
  "azlin-contract",
  "azlin-creds",
  "azlin-crypto",
+ "azlin-enroll",
+ "azlin-keys",
  "azlin-known",
  "azlin-mesh",
+ "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
  "azlin-space-log",
+ "azlin-spaces",
  "azlin-sync-node",
+ "azlin-teamlog",
+ "azlin-webauthn",
  "azlin-wire",
  "bytes",
  "noq",
  "rustls",
  "thiserror 2.0.21",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -872,6 +883,17 @@ dependencies = [
 [[package]]
 name = "azlin-directory"
 version = "0.1.0"
+
+[[package]]
+name = "azlin-enroll"
+version = "0.1.0"
+dependencies = [
+ "azlin-policy",
+ "azlin-regbase",
+ "azlin-seams",
+ "base64 0.22.1",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "azlin-fonts-calmet"
@@ -986,6 +1008,19 @@ name = "azlin-office-core"
 version = "0.1.0"
 dependencies = [
  "zip",
+]
+
+[[package]]
+name = "azlin-orders"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-run-program",
+ "libc",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -1113,7 +1148,9 @@ dependencies = [
 name = "azlin-registry"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-chain",
+ "azlin-content",
  "azlin-contract",
  "azlin-creds",
  "azlin-keys",
@@ -1126,6 +1163,7 @@ dependencies = [
  "azlin-seams",
  "azlin-space-log",
  "azlin-spaces",
+ "azlin-sync-node",
  "azlin-teamlog",
  "azlin-wire",
  "blake3",
@@ -1278,6 +1316,7 @@ dependencies = [
  "azlin-chain",
  "azlin-crypto",
  "azlin-directory",
+ "azlin-keys",
  "azlin-merkle",
  "azlin-policy",
  "azlin-regbase",

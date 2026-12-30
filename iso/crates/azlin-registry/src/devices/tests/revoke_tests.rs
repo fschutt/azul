@@ -81,6 +81,7 @@ fn s9c_13_device_removal() {
             (
                 EventKind::LogAppended,
                 EventSubject::TeamLog {
+                    seq: ChainSeq::new(60),
                     op: SmallText::new("device_remove").unwrap(),
                     subject: LogSubject::Device(b2),
                 },

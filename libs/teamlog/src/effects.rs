@@ -9,9 +9,11 @@
 //! [`RegistryDelta`]s, in order. A delta carries the FULL row after the change (an upsert), so the
 //! glue needs no knowledge of the state it came from.
 
+use std::collections::BTreeMap;
+
 use azlin_policy::{Policy, PolicyPatch};
-use azlin_regbase::{Place, SealPublic, SignerId};
-use azlin_seams::{AccountKind, ChainSeq, DeviceId, GroupId, Hash48, MemberId, PolicyEpoch, Stamp};
+use azlin_regbase::{Place, SealPublic, SignerId, SignerPublic, Way};
+use azlin_seams::{ChainSeq, DeviceId, GroupId, Hash48, MemberId, PolicyEpoch, Stamp};
 
 use crate::devices::Device;
 use crate::groups::Group;
@@ -176,12 +178,19 @@ pub enum RevocationSubject {
 /// Caller: `Effects::registry`; the registry glue (TEAMLOG-APPLY) turns each into a write.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RegistryDelta {
-    /// `reg_account`: the account's kind and its genesis hash (the account's pin), at the genesis.
+    /// `reg_account`: the genesis hash (the account's pin), at the genesis. The kind of the account is not
+    /// in the log: a payment changes it.
     AccountGenesis {
-        /// The kind of the account.
-        kind: AccountKind,
         /// The hash of the genesis entry.
         genesis_hash: Hash48,
+    },
+    /// The wait of an `account_delete` is over. The registry erases everything of the account, with the
+    /// proof from `TeamState::may_be_erased`.
+    AccountDeleted {
+        /// The `account_delete` entry.
+        by: Place,
+        /// From when on.
+        at: Stamp,
     },
     /// `reg_account.policy` and `policy_epoch`: the account's policy after the change.
     AccountPolicy {
@@ -215,6 +224,15 @@ pub enum RegistryDelta {
     AccountEntitlement(EntitlementFacts),
     /// A `reg_member` row, whole.
     Member(Member),
+    /// The ways back in of a member that count now, each with the key that checks its signatures. It comes when
+    /// a set begins to count, never while it waits, and empty when the member is removed. Whoever signs in with
+    /// the code on the paper is checked with this key.
+    RecoveryWays {
+        /// The member.
+        member: MemberId,
+        /// His ways.
+        ways: BTreeMap<Way, SignerPublic>,
+    },
     /// A `reg_device` row, whole.
     Device(Device),
     /// A `reg_group` row, whole.
@@ -337,8 +355,9 @@ pub struct PersonNotice {
 /// What `apply` produced for one entry.
 ///
 /// `applied` is `false` only when the `Admitted` witness was made against another state of the chain
-/// than the one it was applied to: nothing changed then and every list is empty. A caller that runs
-/// `admit` and `apply` against the same state in one step never sees it.
+/// than the one it was applied to. Then the lists hold only what orders did whose wait was over at the
+/// stamp of the entry (`settle`), and that did happen. A caller that runs `admit` and `apply` against the
+/// same state in one step never sees it.
 ///
 /// Implements planning/architecture.md section 5.9 (the metadata group applies each entry once into
 /// the registry's tables; notices come from the metadata group) and section 5.11 (a policy change
@@ -350,7 +369,7 @@ pub struct PersonNotice {
 pub struct Effects {
     /// The registry changes, in the order to apply them.
     pub registry: Vec<RegistryDelta>,
-    /// The `log_appended` notices: one for each applied entry.
+    /// The `log_appended` notices: one for each applied entry, and one for each order that began to count.
     pub notices: Vec<Notice>,
     /// Whether the policy epoch moved, so every credential of an older epoch is invalid.
     pub credentials_invalidated: bool,
@@ -363,7 +382,7 @@ pub struct Effects {
 }
 
 impl Effects {
-    /// The effects of an entry that was not applied: nothing.
+    /// The effects of an entry that was not applied: every list is empty.
     ///
     /// Implements planning/architecture.md section 5.9 (an entry is applied once, in order).
     ///
@@ -375,6 +394,18 @@ impl Effects {
             credentials_invalidated: false,
             applied: false,
             persons: Vec::new(),
+        }
+    }
+
+    /// These effects, and after them the ones of `later`. Whether the entry was applied is what `later` says.
+    pub(crate) fn and_then(mut self, later: Effects) -> Effects {
+        self.registry.extend(later.registry);
+        self.notices.extend(later.notices);
+        self.persons.extend(later.persons);
+        Effects {
+            credentials_invalidated: self.credentials_invalidated || later.credentials_invalidated,
+            applied: later.applied,
+            ..self
         }
     }
 }

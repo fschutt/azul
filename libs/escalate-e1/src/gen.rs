@@ -22,6 +22,20 @@ use crate::model::{
 };
 use crate::universe::{between, pct, pick, Universe, UNKNOWN_DEV, UNKNOWN_GRP, UNKNOWN_MEM};
 
+// The ends of four rules, from the table of planning/architecture.md section 5.10. An entry with a value outside
+// them is no entry of the format, so the generator makes none.
+
+/// The shortest life of a credential: 15 minutes, in seconds.
+const SHORTEST_CREDENTIAL: u64 = 15 * 60;
+/// The longest life of a credential: 12 hours, in seconds.
+const LONGEST_CREDENTIAL: u64 = 12 * 3600;
+/// The shortest wait before an escrow opens: 24 hours, in seconds.
+const SHORTEST_ESCROW_WAIT: u64 = 24 * 3600;
+/// The longest wait before an escrow opens: 14 days, in seconds.
+const LONGEST_ESCROW_WAIT: u64 = 14 * 86_400;
+/// The most devices of a member.
+const MOST_DEVICES: u8 = 50;
+
 /// One entry and the leader's stamp it is offered at.
 ///
 /// Implements planning/architecture.md section 2.4 (time is the leader's stamp); Caller: `compare.rs`,
@@ -468,7 +482,7 @@ impl G<'_> {
             };
             match field {
                 PField::CredentialTtl => {
-                    let v = self.pick(&[1u32, 6, 12, 24]).unwrap_or(12);
+                    let v = self.pick(&[1u32, 2, 6, 12]).unwrap_or(12);
                     patch.credential_ttl = Some(Span::hours(v));
                 }
                 PField::DeviceApproval => {
@@ -484,13 +498,8 @@ impl G<'_> {
                 }
                 PField::ManagedDefault => patch.managed_default = Some(self.pct(50)),
                 PField::SsoRequired => patch.sso_required = Some(self.pct(50)),
-                PField::EnrollHold => {
-                    let v = self.pick(&[1u32, 24, 48, 96]).unwrap_or(48);
-                    patch.enroll_hold = Some(Span::hours(v));
-                }
-                PField::PasskeyRecovery => patch.passkey_recovery = Some(self.pct(50)),
                 PField::EscrowOpenWait => {
-                    let v = self.pick(&[1u32, 24, 72, 120]).unwrap_or(72);
+                    let v = self.pick(&[24u32, 48, 72, 120]).unwrap_or(72);
                     patch.escrow_open_wait = Some(Span::hours(v));
                 }
                 PField::AuditLevel => patch.audit_level = self.pick(&[0u8, 1, 2, 3]),
@@ -1171,38 +1180,35 @@ impl G<'_> {
         Some(self.entry(signer, MOp::GroupMove { group, new_parent }))
     }
 
-    /// A patch that is at least as tight as `inherited` in every field it sets.
+    /// A patch that is at least as tight as `inherited` in every field it sets, with values inside the ends of
+    /// planning/architecture.md section 5.10.
     fn tight_patch(&mut self, inherited: &crate::model::MPolicy) -> MPatch {
         let mut patch = MPatch::default();
         for _ in 0..between(self.rng, 1, 2) {
             let step = self.pick(&[0u64, 1800, 3600, 86_400]).unwrap_or(0);
-            match self
-                .pick(&[0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
-                .unwrap_or(0)
-            {
+            match self.pick(&[0u8, 1, 2, 3, 4, 5, 6, 7, 8]).unwrap_or(0) {
                 0 => {
                     let secs = inherited
                         .credential_ttl
                         .as_secs()
                         .saturating_sub(step)
-                        .max(60);
+                        .max(SHORTEST_CREDENTIAL);
                     patch.credential_ttl = Some(Span::secs(secs));
                 }
                 1 => {
-                    let secs = inherited.enroll_hold.as_secs().saturating_add(step);
-                    patch.enroll_hold = Some(Span::secs(secs));
-                }
-                2 => {
-                    let secs = inherited.escrow_open_wait.as_secs().saturating_add(step);
+                    let secs = inherited
+                        .escrow_open_wait
+                        .as_secs()
+                        .saturating_add(step)
+                        .min(LONGEST_ESCROW_WAIT);
                     patch.escrow_open_wait = Some(Span::secs(secs));
                 }
-                3 => patch.max_devices = Some(inherited.max_devices.saturating_sub(1).max(1)),
-                4 => patch.audit_level = Some(inherited.audit_level.saturating_add(1).min(3)),
-                5 => patch.admin_quorum = Some(inherited.admin_quorum.saturating_add(1).min(8)),
-                6 => patch.sso_required = Some(true),
-                7 => patch.passkey_recovery = Some(false),
-                8 => patch.browser_devices = Some(false),
-                9 => patch.external_sharing = Some(ExtSharing::SameWorkspaceOnly),
+                2 => patch.max_devices = Some(inherited.max_devices.saturating_sub(1).max(2)),
+                3 => patch.audit_level = Some(inherited.audit_level.saturating_add(1).min(3)),
+                4 => patch.admin_quorum = Some(inherited.admin_quorum.saturating_add(1).min(8)),
+                5 => patch.sso_required = Some(true),
+                6 => patch.browser_devices = Some(false),
+                7 => patch.external_sharing = Some(ExtSharing::SameWorkspaceOnly),
                 _ => patch.device_approval = Some(DevApproval::SelfOnly),
             }
         }
@@ -2373,25 +2379,21 @@ impl G<'_> {
     fn loosen(&mut self, patch: &mut MPatch, inh: &crate::model::MPolicy, f: PField) -> bool {
         match f {
             PField::CredentialTtl => {
+                if inh.credential_ttl.as_secs() + 3600 > LONGEST_CREDENTIAL {
+                    return false;
+                }
                 patch.credential_ttl = Some(Span::secs(inh.credential_ttl.as_secs() + 3600));
                 true
             }
-            PField::EnrollHold => {
-                if inh.enroll_hold.as_secs() < 3600 {
-                    return false;
-                }
-                patch.enroll_hold = Some(Span::secs(inh.enroll_hold.as_secs() - 3600));
-                true
-            }
             PField::EscrowOpenWait => {
-                if inh.escrow_open_wait.as_secs() < 3600 {
+                if inh.escrow_open_wait.as_secs() < SHORTEST_ESCROW_WAIT + 3600 {
                     return false;
                 }
                 patch.escrow_open_wait = Some(Span::secs(inh.escrow_open_wait.as_secs() - 3600));
                 true
             }
             PField::MaxDevices => {
-                if inh.max_devices == u8::MAX {
+                if inh.max_devices >= MOST_DEVICES {
                     return false;
                 }
                 patch.max_devices = Some(inh.max_devices + 1);
@@ -2416,13 +2418,6 @@ impl G<'_> {
                     return false;
                 }
                 patch.sso_required = Some(false);
-                true
-            }
-            PField::PasskeyRecovery => {
-                if inh.passkey_recovery {
-                    return false;
-                }
-                patch.passkey_recovery = Some(true);
                 true
             }
             PField::BrowserDevices => {
@@ -2591,12 +2586,6 @@ fn src_patch(p: &MPatch) -> String {
     }
     if let Some(v) = p.sso_required {
         parts.push(format!("sso_required: Some({v})"));
-    }
-    if let Some(v) = p.enroll_hold {
-        parts.push(format!("enroll_hold: Some({})", src_span(v)));
-    }
-    if let Some(v) = p.passkey_recovery {
-        parts.push(format!("passkey_recovery: Some({v})"));
     }
     if let Some(v) = p.escrow_open_wait {
         parts.push(format!("escrow_open_wait: Some({})", src_span(v)));

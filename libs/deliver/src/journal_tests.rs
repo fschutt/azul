@@ -1,7 +1,13 @@
 //! The journal: what its lines say, what a restart rebuilds from them, and the rotation.
 
+use azlin_client::Stored;
+use azlin_cluster_map::open::Seen;
+use azlin_content::pack::pack_name;
+use azlin_regbase::DropId;
+
 use crate::{
-    journal::{Counts, Event, Journal, Step},
+    journal::{At, Counts, Event, Journal, NotNoted, Now, PieceLine, Step},
+    test_storage::{Storage, ALL},
     testdir::TestDir,
 };
 
@@ -9,6 +15,32 @@ const M: &str = "ab12cd34";
 
 fn ev(step: Step, email: &str) -> Event {
     Event::new(1000, M, step).email(email)
+}
+
+/// Piece number `n` of these tests.
+fn piece(n: u8) -> PieceLine {
+    PieceLine { drop: DropId::from_bytes([n; 16]), hash: pack_name(&[n]) }
+}
+
+fn name(n: u8) -> String {
+    piece(n).drop.to_string()
+}
+
+/// The receipts for this piece were checked.
+fn stored(PieceLine { drop, hash }: PieceLine) -> Stored {
+    let storage = Storage::new(1);
+    let place = &storage.dropped.place;
+    let object = azlin_client::Named { name: place.object(drop), hash };
+    Stored::from_paper(&storage.paper(drop, hash, &ALL), &place.anchors, &Seen::Never, place.space, &object).unwrap().0
+}
+
+fn held(n: u8) -> Stored {
+    stored(piece(n))
+}
+
+/// The line that a message is sealed into these pieces.
+fn sealing(email: &str, hash8: &str, pieces: &[u8]) -> Event {
+    ev(Step::Sealing, email).hash(hash8).pieces(pieces.iter().map(|n| piece(*n)).collect())
 }
 
 #[test]
@@ -23,13 +55,11 @@ fn a_message_goes_forward_and_the_counts_follow() {
             ..Counts::default()
         }
     );
-    j.append(&ev(Step::Sealing, "e1").hash("deadbeef").object("n1"))
-        .unwrap();
-    assert_eq!(j.by_object("n1"), Some((M, "e1")));
+    j.append(&sealing("e1", "deadbeef", &[1])).unwrap();
+    assert_eq!(j.by_object(&name(1)), Some((M, "e1")));
     j.append(&ev(Step::Sealed, "e1")).unwrap();
     assert_eq!(j.counts(M).sealed, 1);
-    j.append(&Event::new(2000, M, Step::Verified).email("e1"))
-        .unwrap();
+    assert_eq!(j.stored(2000, M, "e1", &held(1)), Ok(Now::TheMessage));
     let item = j.item(M, "e1").unwrap();
     assert_eq!(
         (item.step, item.verified_at, item.hash.as_str()),
@@ -39,9 +69,9 @@ fn a_message_goes_forward_and_the_counts_follow() {
         .unwrap();
     let item = j.item(M, "e1").unwrap();
     assert_eq!(item.step, Step::Deleted);
-    assert!(item.object.is_none() && item.hash.is_empty());
+    assert!(item.pieces.is_empty() && item.hash.is_empty());
     assert_eq!(
-        j.by_object("n1"),
+        j.by_object(&name(1)),
         None,
         "the name is free of the message when it is at its end"
     );
@@ -59,10 +89,8 @@ fn an_end_is_never_undone_and_a_step_never_goes_back() {
     let dir = TestDir::new("j-end");
     let mut j = Journal::open(dir.path()).unwrap();
     j.append(&ev(Step::Seen, "e1")).unwrap();
-    j.append(&ev(Step::Sealing, "e1").hash("11111111").object("n1"))
-        .unwrap();
-    j.append(&Event::new(5, M, Step::Verified).email("e1"))
-        .unwrap();
+    j.append(&sealing("e1", "11111111", &[1])).unwrap();
+    j.stored(5, M, "e1", &held(1)).unwrap();
     j.append(&ev(Step::Sealed, "e1")).unwrap();
     assert_eq!(
         j.item(M, "e1").unwrap().step,
@@ -70,9 +98,10 @@ fn an_end_is_never_undone_and_a_step_never_goes_back() {
         "a late sealed line does not take back the read-back"
     );
     j.append(&ev(Step::Kept, "e1")).unwrap();
-    for later in [Step::Seen, Step::Sealing, Step::Verified, Step::Deleted] {
+    for later in [Step::Seen, Step::Sealing, Step::Sealed, Step::Deleted] {
         j.append(&ev(later, "e1")).unwrap();
     }
+    assert_eq!(j.stored(6, M, "e1", &held(1)), Err(NotNoted::OtherPiece));
     assert_eq!(j.item(M, "e1").unwrap().step, Step::Kept);
 }
 
@@ -88,8 +117,7 @@ fn a_restart_rebuilds_the_same_index() {
         j.append(&Event::new(12, M, Step::Bpos).value("mb-inbox").number(500))
             .unwrap();
         j.append(&ev(Step::Seen, "e1").old()).unwrap();
-        j.append(&ev(Step::Sealing, "e1").hash("aaaaaaaa").object("n1"))
-            .unwrap();
+        j.append(&sealing("e1", "aaaaaaaa", &[1])).unwrap();
         j.append(&ev(Step::Seen, "e2")).unwrap();
         j.append(&ev(Step::Skipped, "e3").code("message-too-large"))
             .unwrap();
@@ -112,7 +140,7 @@ fn a_restart_rebuilds_the_same_index() {
         j.item(M, "e3").unwrap().code.as_deref(),
         Some("message-too-large")
     );
-    assert_eq!(j.by_object("n1"), Some((M, "e1")));
+    assert_eq!(j.by_object(&name(1)), Some((M, "e1")));
     assert_eq!(
         j.counts(M),
         Counts {
@@ -155,12 +183,9 @@ fn the_tail_is_the_last_lines_oldest_first() {
 
 #[test]
 fn a_line_holds_no_subject_and_no_address() {
-    let line =
-        serde_json::to_string(&ev(Step::Sealing, "e1").hash("deadbeef").object("n1")).unwrap();
-    assert_eq!(
-        line,
-        r#"{"t":1000,"m":"ab12cd34","e":"e1","h":"deadbeef","s":"sealing","o":"n1"}"#
-    );
+    let line = serde_json::to_string(&sealing("e1", "deadbeef", &[1])).unwrap();
+    let pieces = format!(r#"[{{"o":"{}","v":"{}"}}]"#, name(1), piece(1).hash);
+    assert_eq!(line, format!(r#"{{"t":1000,"m":"ab12cd34","e":"e1","h":"deadbeef","s":"sealing","p":{pieces}}}"#));
     let mailbox = serde_json::to_string(&Event::new(1, M, Step::Cursor).value("s9")).unwrap();
     assert_eq!(mailbox, r#"{"t":1,"m":"ab12cd34","s":"cursor","v":"s9"}"#);
 }
@@ -173,10 +198,10 @@ fn oldest_finds_the_first_verified_and_the_first_not_yet_verified() {
         .unwrap();
     j.append(&Event::new(300, M, Step::Seen).email("b"))
         .unwrap();
-    j.append(&Event::new(900, M, Step::Verified).email("a"))
-        .unwrap();
-    j.append(&Event::new(800, M, Step::Verified).email("c"))
-        .unwrap();
+    for (email, at, n) in [("a", 900, 1), ("c", 800, 2)] {
+        j.append(&sealing(email, "11111111", &[n])).unwrap();
+        j.stored(at, M, email, &held(n)).unwrap();
+    }
     assert_eq!(j.oldest(M), (Some(800), Some(300)));
     assert_eq!(j.oldest("00000000"), (None, None));
 }
@@ -214,22 +239,15 @@ fn rotation_keeps_what_is_still_needed_and_drops_the_deleted() {
     for e in ["gone", "kept", "wait", "flight", "new"] {
         j.append(&ev(Step::Seen, e)).unwrap();
     }
-    j.append(&ev(Step::Sealing, "gone").hash("00000000").object("n0"))
-        .unwrap();
-    j.append(&Event::new(50, M, Step::Verified).email("gone"))
-        .unwrap();
+    j.append(&sealing("gone", "00000000", &[10])).unwrap();
+    j.stored(50, M, "gone", &held(10)).unwrap();
     j.append(&ev(Step::Deleted, "gone")).unwrap();
-    j.append(&ev(Step::Sealing, "kept").hash("11111111").object("n1"))
-        .unwrap();
-    j.append(&Event::new(60, M, Step::Verified).email("kept"))
-        .unwrap();
+    j.append(&sealing("kept", "11111111", &[1])).unwrap();
+    j.stored(60, M, "kept", &held(1)).unwrap();
     j.append(&ev(Step::Kept, "kept")).unwrap();
-    j.append(&ev(Step::Sealing, "wait").hash("22222222").object("n2"))
-        .unwrap();
-    j.append(&Event::new(70, M, Step::Verified).email("wait"))
-        .unwrap();
-    j.append(&ev(Step::Sealing, "flight").hash("33333333").object("n3"))
-        .unwrap();
+    j.append(&sealing("wait", "22222222", &[2])).unwrap();
+    j.stored(70, M, "wait", &held(2)).unwrap();
+    j.append(&sealing("flight", "33333333", &[3])).unwrap();
     j.append(&ev(Step::Sealed, "flight")).unwrap();
     let before = j.size();
     assert!(!j.rotate_if_over(before, 5000).unwrap(), "not over its cap");
@@ -247,7 +265,7 @@ fn rotation_keeps_what_is_still_needed_and_drops_the_deleted() {
         (Step::Verified, Some(70), "22222222")
     );
     assert_eq!(j.item(M, "flight").unwrap().step, Step::Sealed);
-    assert_eq!(j.by_object("n3"), Some((M, "flight")));
+    assert_eq!(j.by_object(&name(3)), Some((M, "flight")));
     assert_eq!(j.item(M, "new").unwrap().step, Step::Seen);
     let state = j.mailbox(M);
     assert_eq!(
@@ -288,8 +306,8 @@ fn another_account_forgets_the_messages_and_the_same_one_does_not() {
     let account = |id: &str| Event::new(5, M, Step::Account).value(id);
     // a journal from before the line existed
     j.append(&Event::new(1, M, Step::Baseline).value("s0")).unwrap();
-    j.append(&ev(Step::Sealing, "e1").hash("11111111").object("n1")).unwrap();
-    j.append(&Event::new(50, M, Step::Verified).email("e1")).unwrap();
+    j.append(&sealing("e1", "11111111", &[1])).unwrap();
+    j.stored(50, M, "e1", &held(1)).unwrap();
     j.append(&Event::new(1, "other", Step::Seen).email("e1")).unwrap();
     j.append(&account("a1")).unwrap();
     j.append(&account("a1")).unwrap();
@@ -301,7 +319,7 @@ fn another_account_forgets_the_messages_and_the_same_one_does_not() {
     j.append(&account("a2")).unwrap();
     let mut again = Journal::open(dir.path()).unwrap();
     for j in [&j, &again] {
-        assert!(j.item(M, "e1").is_none() && j.by_object("n1").is_none());
+        assert!(j.item(M, "e1").is_none() && j.by_object(&name(1)).is_none());
         assert_eq!(j.counts(M), Counts::default());
         let state = j.mailbox(M);
         assert_eq!((state.account.as_deref(), state.baseline_state, state.cursor), (Some("a2"), None, None));
@@ -310,4 +328,61 @@ fn another_account_forgets_the_messages_and_the_same_one_does_not() {
     // the id is free for a message of the new account
     again.append(&ev(Step::Seen, "e1")).unwrap();
     assert_eq!(again.item(M, "e1").unwrap().step, Step::Seen);
+}
+
+/// Where the three pieces of `e1` are.
+fn places(j: &Journal) -> Vec<At> {
+    j.item(M, "e1").unwrap().pieces.iter().map(|piece| piece.at).collect()
+}
+
+/// The storage has a message when it has every piece of it, whatever the order, also after a rotation and a restart.
+#[test]
+fn a_message_in_pieces_is_verified_with_the_last_one() {
+    let dir = TestDir::new("j-pieces");
+    let mut j = Journal::open(dir.path()).unwrap();
+    j.append(&ev(Step::Seen, "e1")).unwrap();
+    j.append(&sealing("e1", "11111111", &[1, 2, 3])).unwrap();
+    j.append(&ev(Step::Sealed, "e1")).unwrap();
+    assert_eq!(j.stored(5, M, "e1", &held(3)), Ok(Now::OnePiece));
+    assert_eq!(j.stored(6, M, "e1", &held(3)), Ok(Now::OnePiece), "the same one twice is one piece");
+    assert_eq!(places(&j), [At::Spool, At::Spool, At::Storage]);
+    assert!(j.rotate_if_over(0, 5000).unwrap());
+    let mut j = Journal::open(dir.path()).unwrap();
+    assert_eq!(places(&j), [At::Spool, At::Spool, At::Storage]);
+    assert_eq!((j.item(M, "e1").unwrap().step, j.counts(M).sealed), (Step::Sealed, 1));
+    assert_eq!(j.stored(7, M, "e1", &held(1)), Ok(Now::OnePiece));
+    assert_eq!(j.item(M, "e1").unwrap().verified_at, None);
+    assert_eq!(j.stored(8, M, "e1", &held(2)), Ok(Now::TheMessage));
+    let item = j.item(M, "e1").unwrap();
+    assert_eq!((item.step, item.verified_at), (Step::Verified, Some(8)));
+}
+
+/// The receipts must be for the bytes that this program made, under the name that it gave them.
+#[test]
+fn receipts_for_other_bytes_or_an_older_name_are_not_written_down() {
+    let dir = TestDir::new("j-other");
+    let mut j = Journal::open(dir.path()).unwrap();
+    j.append(&sealing("e1", "11111111", &[1])).unwrap();
+    let other_bytes = stored(PieceLine { hash: piece(2).hash, ..piece(1) });
+    for wrong in [&other_bytes, &held(2)] {
+        assert_eq!(j.stored(5, M, "e1", wrong), Err(NotNoted::OtherPiece));
+    }
+    assert_eq!(j.stored(5, M, "e2", &held(1)), Err(NotNoted::OtherPiece), "a message that the journal does not know");
+    // sealed again: what the storage has of the first try is not this message
+    j.append(&sealing("e1", "11111111", &[4])).unwrap();
+    assert_eq!(j.stored(6, M, "e1", &held(1)), Err(NotNoted::OtherPiece));
+    assert!(j.by_object(&name(1)).is_none());
+    assert_eq!(places(&j), [At::Spool]);
+}
+
+#[test]
+fn the_lines_that_need_receipts_cannot_be_written_without_them() {
+    let dir = TestDir::new("j-refused");
+    let mut j = Journal::open(dir.path()).unwrap();
+    j.append(&sealing("e1", "11111111", &[1])).unwrap();
+    for step in [Step::Stored, Step::Verified] {
+        assert!(j.append(&ev(step, "e1")).is_err(), "{step:?}");
+    }
+    assert_eq!(j.item(M, "e1").unwrap().step, Step::Sealing);
+    assert_eq!(Journal::open(dir.path()).unwrap().item(M, "e1").unwrap().step, Step::Sealing);
 }
