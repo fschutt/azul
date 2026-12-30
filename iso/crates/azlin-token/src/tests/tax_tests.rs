@@ -319,7 +319,7 @@ impl Journal {
     /// [`post`] on `day`: the number of entries it booked.
     fn post_on(&self, day: &str) -> usize {
         let now = Day::parse(day).expect("a day").unix();
-        ready(post(&self.svc.db, now)).expect("posted")
+        ready(post(&self.svc.db, &Trust::Anything, now)).expect("posted")
     }
 
     /// The journal as entries, in order.
@@ -1035,7 +1035,9 @@ fn the_totals_bind_last_year_and_this_year() {
     assert_eq!(j.post_on("2027-02-03"), 4);
     let totals = |day: &str| {
         let day = Day::parse(day).expect("a day");
-        ready(context(&j.svc.db, day)).expect("the totals").totals
+        ready(context(&j.svc.db, &Settings::default(), day))
+            .expect("the totals")
+            .totals
     };
     let in_2027 = totals("2027-03-01");
     assert_eq!(
@@ -1111,7 +1113,7 @@ fn refund_stranded_below_the_cursor() -> Journal {
     j.db.exec("create trigger boom before insert on tax_journal when new.kind = 'reversal' begin select raise(abort, 'boom'); end");
     let now = Day::parse("2026-10-21").expect("a day").unix();
     assert!(
-        ready(post(&j.svc.db, now)).is_err(),
+        ready(post(&j.svc.db, &Trust::Anything, now)).is_err(),
         "the refund's booking failed"
     );
     assert_eq!(j.booked_events(), vec![2], "the sale went in");

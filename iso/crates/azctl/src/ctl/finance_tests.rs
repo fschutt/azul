@@ -1441,10 +1441,20 @@ async fn zloty_sale_posted(ctl: &Ctl, day: Day) {
         args![at],
     )
     .await;
-    let posted = azlin_token::tax::post(&ctl.client, at + 3600)
+    let trust = no_settings(ctl).await;
+    let posted = azlin_token::tax::post(&ctl.client, &trust, at + 3600)
         .await
         .unwrap();
     assert_eq!(posted, 1);
+}
+
+/// The operator has set nothing special about taxes, and sealed that.
+pub(crate) async fn no_settings(ctl: &Ctl) -> azlin_token::tax_settings::Trust {
+    use azlin_token::tax_settings::{Settings, Trust};
+    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+    let all = Settings::default().replace(&master, azlin_tax::Day(0));
+    ctl.client.commit(&all).await.expect("the settings");
+    Trust::Masters(vec![master])
 }
 
 /// The ECB's rates file with 4.30 zloty to the euro on `day`.

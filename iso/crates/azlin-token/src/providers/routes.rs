@@ -191,7 +191,7 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
     let country = upper("country", "DE");
     // a country Azlin does not sell to is said before anything is ordered
     if let Some(c) = azlin_tax::Country::parse(&country) {
-        crate::tax::refuse_country(&svc.dbs.biz, c).await?;
+        crate::tax::refuse_country(&svc.dbs.biz, &svc.tax_trust(now).await?, c).await?;
     }
     let asked = Some(upper("currency", "")).filter(|c| c.len() == 3);
     let recurring = req
@@ -276,6 +276,7 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         let declared = json!({"country": country, "vat_country": country});
         let vat = crate::tax::provisional(
             &svc.dbs.biz,
+            &svc.tax_trust(now).await?,
             req,
             &declared,
             None,
@@ -2129,8 +2130,8 @@ async fn credit_period<H: HttpPost>(
         return Ok("period counted before");
     }
     let day = azlin_proto::time::day_start(now);
-    // one month more, under a new seal; a row that was not ours is not made ours here
-    let ours = money_seal::check(
+    // one month more, under a new seal
+    money_seal::check(
         svc,
         "a monthly plan",
         &c.sale.msg(),
@@ -2142,11 +2143,7 @@ async fn credit_period<H: HttpPost>(
         months: c.months.saturating_add(1),
         ..c.sale.clone()
     };
-    let mac = if ours {
-        Some(money_seal::seal(&svc.current_master().await?, &more.msg()))
-    } else {
-        c.mac.clone()
-    };
+    let mac = money_seal::seal(&svc.current_master().await?, &more.msg());
     let mut tx = Tx::new();
     tx.push(Stmt::new(crate::schema_table("payment_fx"), vec![]))
         .push(note.clone())
@@ -2431,9 +2428,18 @@ async fn restore_booked<H: HttpPost>(
                     money_seal::note_stopped(svc, &checkout, false).await;
                 }
             }
+            payments::lift_stop(&svc.dbs.biz, &svc.dbs.accounts, event)
+                .await
+                .map_err(db_err)?;
             Ok("restored")
         }
-        payments::Restored::Nothing => Ok("restored before"),
+        payments::Restored::Nothing => {
+            // a first try that was cut may have left the mandate stopped
+            payments::lift_stop(&svc.dbs.biz, &svc.dbs.accounts, event)
+                .await
+                .map_err(db_err)?;
+            Ok("restored before")
+        }
     }
 }
 
@@ -2803,13 +2809,28 @@ fn static_page(body: &str, content_type: &str) -> Response {
     r
 }
 
-/// `GET /fields/stripe/v1`.
-pub fn stripe_fields_page() -> Response {
-    let mut r = static_page(STRIPE_FIELDS_HTML, "text/html; charset=utf-8");
+/// Whether `key` is a publishable key of Stripe as it may stand in the page: letters, digits and `_` only.
+fn publishable(key: &str) -> bool {
+    (key.starts_with("pk_live_") || key.starts_with("pk_test_"))
+        && key.len() <= 256
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// `GET /fields/stripe/v1`. `account` is this server's publishable key, and the page pays nobody else: a link to it
+/// cannot name another one. A server without a key has no card page.
+pub fn stripe_fields_page(account: Option<&str>) -> Response {
+    let Some(account) = account.filter(|key| publishable(key)) else {
+        return Response::error(404, "not_found", "this server takes no cards");
+    };
+    let html = STRIPE_FIELDS_HTML.replace("{account}", account);
+    let mut r = static_page(&html, "text/html; charset=utf-8");
     r.headers
         .push(("content-security-policy".into(), STRIPE_FIELDS_CSP.into()));
     r.headers
         .push(("referrer-policy".into(), "no-referrer".into()));
+    // the page of somebody who opened this one in a window gets no hold of that window: it could send "pay now" to it
+    r.headers
+        .push(("cross-origin-opener-policy".into(), "same-origin".into()));
     r
 }
 
@@ -2829,10 +2850,11 @@ pub fn bridge_answer() -> Response {
 }
 
 /// The pay site's page at `path` (a GET): the fields page and its script, the bridge's answer
-/// and the return pages. Static, so the Worker answers them before anything else is set up.
-pub fn pay_page(path: &str) -> Option<Response> {
+/// and the return pages. `account` is this server's publishable key ([`stripe_fields_page`]). They need no database, so
+/// the Worker answers them before anything else is set up.
+pub fn pay_page(path: &str, account: Option<&str>) -> Option<Response> {
     match path {
-        "/fields/stripe/v1" => return Some(stripe_fields_page()),
+        "/fields/stripe/v1" => return Some(stripe_fields_page(account)),
         "/fields/stripe/v1.js" => return Some(stripe_fields_script()),
         _ => {}
     }
@@ -2849,5 +2871,5 @@ pub fn pay_page(path: &str) -> Option<Response> {
 /// Whether the pay site's origin answers `path`: its pages only, never the token API (a page
 /// there could otherwise reach the API from the origin the popover trusts).
 pub fn pay_site_serves(path: &str) -> bool {
-    pay_page(path).is_some()
+    pay_page(path, None).is_some()
 }
