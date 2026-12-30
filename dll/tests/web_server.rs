@@ -1038,6 +1038,36 @@ fn a_press_is_answered_with_the_page_that_it_came_from() {
     }
 }
 
+/// Which page came was a matter of chance, another one after each start of the server.
+#[test]
+fn an_app_without_a_start_page_shows_its_first_one() {
+    let mut state = state(parse_web_config("web://127.0.0.1:0?auth_token=s3cr3t").unwrap(), None, Limits::default());
+    state.rendered_routes.clear();
+    let others = (0..20).map(|number| format!("/other/{number}"));
+    for pattern in ["/more".to_string(), "/:kind/:id".to_string(), "/note/:id".to_string()].into_iter().chain(others) {
+        let layout = if pattern == "/more" { layout_of_twelve_pictures as Layout } else { layout_of_two_pictures as Layout };
+        state.config.add_route(pattern.clone(), callback(layout));
+        let route = RenderedRoute {
+            pattern: pattern.clone(),
+            html: format!("the page of {pattern}"),
+            layout_callback: callback(layout),
+            callback_index: HashMap::new(),
+        };
+        state.rendered_routes.insert(pattern, route);
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || serve(&listener, state).unwrap());
+    let read = |request: &str| String::from_utf8(ask(&mut connect(address), request).1).unwrap();
+    let get = |path: &str| read(&format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer s3cr3t\r\n\r\n"));
+    assert_eq!(get("/"), "the page of /more");
+    assert_eq!(get("/other/7"), "the page of /other/7");
+    // the more exact pattern
+    assert_eq!(get("/note/7"), "the page of /note/:id");
+    let page = read("POST /az/exec/1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer s3cr3t\r\nContent-Length: 0\r\n\r\n");
+    assert_eq!(pictures(&page).len(), 12, "no Referer");
+}
+
 /// A browser keeps a file for a year, so a picture that changed needs another address.
 #[test]
 fn a_picture_has_the_address_of_its_content() {

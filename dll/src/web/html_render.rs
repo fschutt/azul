@@ -328,6 +328,8 @@ fn css_string(name: &str) -> String {
 ///
 /// The number comes from the content, because a browser keeps the file of an address for a year: a file that changed gets
 /// another address.
+///
+/// 18 digits need a system of 64 bits. No build of ours for 32 bits has this server.
 fn file_number<'f>(data: &[u8], there: impl Iterator<Item = (usize, &'f [u8])> + Clone) -> usize {
     const APART: u64 = 1_000_000;
     const FIRST: u64 = 100_000_000_000;
