@@ -36,7 +36,7 @@ use super::{
     guard::Guard,
     names::{self, System, Volume},
     problems::{Code, Problem, Severity, Tally},
-    rules::Rules,
+    rules::{Rule, Rules},
 };
 use crate::{
     error::{fail, CloudResult, Context},
@@ -424,15 +424,31 @@ pub struct Temp {
     pub saves: bool,
 }
 
-/// How many files and folders the ignore file leaves out, and the names of the first ones. What is in such a folder is not counted.
+/// How many files and folders a pass leaves out for one reason, and the names of the first ones. What is in such a folder is not counted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Ignored {
+pub struct LeftOut {
     pub count: usize,
     pub first: Vec<String>,
 }
 
-/// How many of them are named.
-const IGNORED_NAMED: usize = 5;
+impl LeftOut {
+    /// How many of them are named.
+    const NAMED: usize = 5;
+
+    pub(crate) fn add(&mut self, key: &str) {
+        self.count += 1;
+        if self.first.len() < Self::NAMED {
+            self.first.push(key.to_string());
+        }
+    }
+
+    /// The names of the first ones, for a sentence.
+    #[must_use]
+    pub fn names(&self) -> String {
+        let more = if self.count > self.first.len() { ", ..." } else { "" };
+        format!("{}{more}", self.first.join(", "))
+    }
+}
 
 /// What a scan found.
 #[derive(Clone, Debug, Default)]
@@ -441,7 +457,9 @@ pub struct Scan {
     /// Files and folders a rule took.
     pub excluded: usize,
     /// Those of them that a line of the folder's ignore file took.
-    pub ignored: Ignored,
+    pub ignored: LeftOut,
+    /// The repositories and secrets among them that a line with `!` names in vain ([`Rules::line_in_vain`]).
+    pub in_vain: LeftOut,
     /// Files not synced, and why (symbolic links, unreadable, too big, ...).
     pub skipped: Vec<(String, String)>,
     /// Files read and hashed (the rest kept their base's hash).
@@ -494,14 +512,13 @@ impl Scan {
             || self.mounts.iter().any(|p| covers(p))
     }
 
-    /// Counts `key`, which a rule with this `reason` leaves out.
-    fn leave_out(&mut self, key: &str, reason: &str) {
+    /// Counts `key` (`is_dir`: a folder), which one of the `rules` leaves out for this `reason`.
+    fn leave_out(&mut self, rules: &Rules, key: &str, is_dir: bool, reason: &str) {
         self.excluded += 1;
         if reason == super::rules::IGNORED {
-            self.ignored.count += 1;
-            if self.ignored.first.len() < IGNORED_NAMED {
-                self.ignored.first.push(key.to_string());
-            }
+            self.ignored.add(key);
+        } else if rules.line_in_vain(key, is_dir).is_some_and(Rule::has_a_name) {
+            self.in_vain.add(key);
         }
     }
 
@@ -1157,7 +1174,7 @@ pub fn scan_settled(
                         .map(str::to_string);
                     if let Some(target) = inside {
                         if let Some(reason) = rules.excluded(&key) {
-                            out.leave_out(&key, reason);
+                            out.leave_out(rules, &key, false, reason);
                             continue;
                         }
                         if super::remote::check_key(&key).is_ok() && names::key_problem(&key).is_none()
@@ -1192,7 +1209,7 @@ pub fn scan_settled(
                 }
                 Kind::Dir => {
                     if let Some(reason) = rules.excluded_dir(&key) {
-                        out.leave_out(&key, reason);
+                        out.leave_out(rules, &key, true, reason);
                         continue;
                     }
                     // A folder whose own key is longer than a key may be holds no file that can
@@ -1239,7 +1256,7 @@ pub fn scan_settled(
                 }
             }
             if let Some(reason) = rules.excluded(&key) {
-                out.leave_out(&key, reason);
+                out.leave_out(rules, &key, false, reason);
                 let saves = matches!(reason, super::rules::TEMP | super::rules::LOCK);
                 out.temps.insert(
                     key,

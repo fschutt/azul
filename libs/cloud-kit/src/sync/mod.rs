@@ -5303,15 +5303,25 @@ fn run_pass<R: SyncRemote + ?Sized>(
         // It is behind only when it was edited here since and somebody else wrote the ignore file: a file
         // that is as it was is on the drive, and one the user left out himself is where he wants it.
         let own = remote.files.get(rules::IGNORE_FILE).is_some_and(|file| made_here.origin(&file.hash) == Origin::ThisDevice);
+        // Files that came to the drive through a line with `!` that counts no longer. They are told in one row: a `.git` has thousands.
+        let mut in_vain = local::LeftOut::default();
+        let mut in_vain_edited = false;
         for (key, entry) in base {
-            if root.rules.excluded(key) != Some(rules::IGNORED) {
-                continue;
-            }
+            let ignored = match root.rules.excluded(key) {
+                Some(rules::IGNORED) => true,
+                Some(_) if root.rules.line_in_vain(key, false).is_some() => false,
+                Some(_) | None => continue,
+            };
             let here = local::stat_now(&root.path, key);
             if matches!(here, Ok(None)) && !entry.cloud_only {
                 continue;
             }
             let edited = matches!(&here, Ok(Some(st)) if !entry.untouched(st));
+            if !ignored {
+                in_vain.add(key);
+                in_vain_edited |= edited;
+                continue;
+            }
             let mut problem = problems::Problem::new(
                 Code::IgnoreChange,
                 key,
@@ -5329,12 +5339,32 @@ fn run_pass<R: SyncRemote + ?Sized>(
         // Somebody else wrote the ignore file, and it leaves out files that were made here. The person takes them for sent, so one row says it.
         let theirs = remote.files.get(rules::IGNORE_FILE).filter(|_| !own);
         let is_theirs = theirs.is_some_and(|file| scan.files.get(rules::IGNORE_FILE).is_some_and(|here| here.hash == file.hash));
+        // One row for the file, whatever there is to say: a second one with this code and key would be dropped.
+        let mut why = Vec::new();
+        if scan.in_vain.count > 0 {
+            why.push(format!(
+                "a line with ! in this file names a repository's .git or what looks like a key or password. Such a line has no effect, because another member can \
+                 have written it, so these are not on the drive in their newest version: {}",
+                scan.in_vain.names()
+            ));
+        }
+        if in_vain.count > 0 {
+            why.push(format!("{} files that came to the drive through such a line stay there as they are and are not synced any more: {}", in_vain.count, in_vain.names()));
+        }
+        // Who wrote the line expects these files on the drive, and a backup without them is not whole. A line of somebody else is no fault of this folder.
+        let missing = !why.is_empty() && (hooks.backup || !is_theirs || in_vain_edited);
         if is_theirs && scan.ignored.count > 0 {
-            let names = scan.ignored.first.join(", ");
-            let more = if scan.ignored.count > scan.ignored.first.len() { ", ..." } else { "" };
-            let why = format!("another device wrote this file. It leaves out {} files and folders that are here, and the drive does not get them: {names}{more}", scan.ignored.count);
-            let mut problem = problems::Problem::new(Code::IgnoreChange, rules::IGNORE_FILE, why);
-            problem.severity = problems::Severity::Warning;
+            why.push(format!(
+                "another device wrote this file. It leaves out {} files and folders that are here, and the drive does not get them: {}",
+                scan.ignored.count,
+                scan.ignored.names()
+            ));
+        }
+        if !why.is_empty() {
+            let mut problem = problems::Problem::new(Code::IgnoreChange, rules::IGNORE_FILE, why.join(". "));
+            if !missing {
+                problem.severity = problems::Severity::Warning;
+            }
             report.tell_problem(problem);
         }
         // An ignore file that takes every name: nothing of this folder syncs, new files neither, and

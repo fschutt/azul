@@ -13,7 +13,8 @@
 //! one. The ignore file comes with the drive, so another member can have written
 //! it: no `!` takes back the folder's own bookkeeping (`/.azlin/`, a state
 //! folder), a repository's `.git` or what is shaped like a secret, which would go
-//! up for everybody then. `\!` starts a pattern with a literal `!`.
+//! up for everybody then. A pass tells which files such a line names in vain
+//! ([`Rules::line_in_vain`]). `\!` starts a pattern with a literal `!`.
 //!
 //! Every sync has [`BASE_RULES`]: temporary and lock files, the operating
 //! system's bookkeeping, database journals (a database syncs closed, as its
@@ -218,6 +219,12 @@ impl Rule {
     /// A rule no `!` takes back: the folder's own bookkeeping, a repository's internals and secrets.
     fn protected(&self) -> bool {
         !self.negated && [BOOKKEEPING, STATE, INSTALL, VCS, SECRET].contains(&self.reason.as_str())
+    }
+
+    /// Whether its pattern has a letter or a digit. `!*/` or `!**` in a list of what to take means every folder, and nobody thinks of `.git` there.
+    #[must_use]
+    pub fn has_a_name(&self) -> bool {
+        self.segments.iter().any(|name| name.chars().any(char::is_alphanumeric))
     }
 
     /// Whether the rule takes the entry whose path from the root is `parts`
@@ -453,6 +460,19 @@ impl Rules {
             }
         }
         None
+    }
+
+    /// The line with `!` that would take in `key` (`is_dir`: a folder), or a folder that it is in, if that were no repository's or shaped like a secret.
+    /// As everywhere, the last line that matches counts.
+    #[must_use]
+    pub fn line_in_vain(&self, key: &str, is_dir: bool) -> Option<&Rule> {
+        let key = in_nfc(key);
+        let parts: Vec<&str> = key.split('/').filter(|s| !s.is_empty()).collect();
+        (1..=parts.len()).find_map(|end| {
+            let (entry, is_dir) = (&parts[..end], is_dir || end < parts.len());
+            self.verdict(entry, is_dir).filter(|rule| [VCS, SECRET].contains(&rule.reason.as_str()))?;
+            self.rules.iter().rev().find(|rule| rule.matches(entry, is_dir)).filter(|rule| rule.negated)
+        })
     }
 
     /// Why the folder `dir` (a path from the root, no trailing slash) is

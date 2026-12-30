@@ -273,6 +273,28 @@ fn a_computer_that_is_added_sends_nothing_that_the_drives_ignore_file_leaves_out
     }
 }
 
+/// A person wrote `!.git` for the backup of their own folder. The line has no effect any more, and the backup said that it was whole.
+#[test]
+fn a_backup_says_that_a_line_for_a_repository_has_no_effect() {
+    let store = Arc::new(S3Bucket::new());
+    let a = paired("standing-vain", &store, |setup| setup.backup = true);
+    a.write("shop/a.txt", b"a");
+    a.write("shop/.git/config", b"[core]");
+    a.pass();
+    assert_eq!(a.pass().0.behind(), None, "without the line nobody expects it there");
+    a.write(".azcloudignore", b"!.git\n");
+    for pass in 0..2 {
+        let found = behind(&a.pass().0);
+        assert_eq!((found.why, found.names), (Why::Ignored, vec![String::from(".azcloudignore")]), "pass {pass}");
+    }
+    let of_the_file = |p: &Problem| p.code == Code::IgnoreChange && p.key == ".azcloudignore";
+    let row = a.session.problems().problems.into_iter().find(of_the_file).expect("a row for the ignore file");
+    assert!(row.detail.contains("shop/.git") && row.detail.contains("no effect"), "{}", row.detail);
+    a.write(".azcloudignore", b"*.bak\n");
+    a.pass();
+    assert_eq!(a.pass().0.behind(), None, "the person took the line out");
+}
+
 /// A member wrote a line into the ignore file of a shared drive. The new files of everybody else stayed on their computers, and they took them for sent.
 #[test]
 fn a_person_hears_which_files_the_ignore_file_of_another_one_keeps_here() {
