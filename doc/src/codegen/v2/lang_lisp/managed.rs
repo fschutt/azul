@@ -297,10 +297,3 @@ pub fn emit_user_facing_helpers(builder: &mut CodeBuilder, ir: &CodegenIR) {
     builder.blank();
 }
 
-/// Returns Lisp `cffi:defcstruct` declarations for the host-invoker types
-/// not present in azul.h. Today this is empty (the host-invoker types are
-/// all already in the IR via `AzCallback`, `AzLayoutCallback`,
-/// `AzVirtualViewCallback`); kept as a hook for future per-kind types.
-pub fn extra_type_decls(_ir: &CodegenIR) -> String {
-    String::new()
-}

@@ -20,6 +20,8 @@ description = """
 publish = false
 
 [dependencies]
+# The mark of a build whose features weaken a check. Only such a feature brings it.
+azlin-build-marker = { path = "../build-marker", optional = true }
 # The token server's offer and checkout answers are JSON (already in the tree).
 serde_json = "1"
 # The money of the pay path is the contract's `Cents` (an amount with its currency), not a bare
@@ -30,7 +32,7 @@ azlin-contract = { path = "../contract" }
 # The fake providers of the local stacks (scripts/azlin_mock_stack.py, azul-apps local/): their
 # pages live on this computer (http to loopback). Off by default, so a build without it cannot be
 # pointed at a fake; even with it, a fake is only taken from a token server on this computer.
-fake-providers = []
+fake-providers = ["dep:azlin-build-marker"]
 
 [lib]
 name = "azul_pay"

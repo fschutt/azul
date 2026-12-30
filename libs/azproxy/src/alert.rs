@@ -302,14 +302,14 @@ mod here {
     }
 
     /// The units that an update puts in place (upgrade.rs, which starts the programs with the same words): the one of the proxy with the state folder
-    /// `root`, the one of this watch, and the one of the runner of its apps, when there is one. A service of the user has no runner.
-    pub(super) fn units_of(root: &Path, home: Option<&Path>, program: &Path, runner: Option<&Path>) -> Vec<Unit> {
+    /// `root`, the one of this watch, and the one of the runner of its apps. A service of the user has no runner.
+    pub(super) fn units_of(root: &Path, home: Option<&Path>, program: &Path, runner: &Path) -> Vec<Unit> {
         let Some(instance) = Instance::of_root(root, home) else { return Vec::new() };
         let flags = instance.instance_flag();
         let words = |words: &[&str]| words.iter().copied().chain(flags.split_whitespace()).map(str::to_string).collect::<Vec<_>>();
         let of_proxy = in_home(&instance.unit_path(), home).map(|file| Unit { file, program: program.to_path_buf(), words: words(&["print-unit", "--root", &root.display().to_string()]) });
         let of_watch = in_home(&instance.watch_unit_path(), home).map(|file| Unit { file, program: program.to_path_buf(), words: ["alert", UNIT, "--root", &root.display().to_string()].map(str::to_string).to_vec() });
-        let of_runner = runner.zip(crate::runner_says::names_of(root)).map(|(runner, names)| {
+        let of_runner = crate::runner_says::names_of(root).map(|names| {
             let engine = ["--engine", azrun::unit::ENGINE_PATH].map(str::to_string);
             Unit { file: Path::new("/etc/systemd/system").join(names.service()), program: runner.to_path_buf(), words: words(&["print-unit"]).into_iter().chain(engine).collect() }
         });
@@ -447,7 +447,8 @@ mod here {
             }
         };
         let home = super::home_folder().filter(|home| home.is_absolute());
-        let units = units_of(store.base_root(), home.as_deref(), &program, runner.is_file().then_some(runner.as_path()));
+        // The runner may come later: its install brings the program first and then the unit, and this watch still runs then.
+        let units = units_of(store.base_root(), home.as_deref(), &program, &runner);
         let setup = Setup {
             left: azlin_watch::left::places(home.as_deref(), account),
             root: PathBuf::from("/"),
@@ -522,11 +523,15 @@ WantedBy={writes}
 }
 
 #[cfg(feature = "install")]
-pub(crate) use from_afar::{before_update, before_way_back, restart_words, Announced};
+pub(crate) use from_afar::{before_runner, before_update, before_way_back, restart_words, Announced};
 
 #[cfg(feature = "install")]
 mod from_afar {
-    use azlin_watch::board::{Board, Life};
+    use azlin_watch::{
+        board::{Board, Life},
+        item::Item,
+        signed::Comes,
+    };
     use azworkspace_core::ssh::{HostKey, SshTransport, Target};
 
     use super::{failed, json, say, unit_of, Arc, Desk, Env, Failure, Id, Parsed, Program, SigningKeys, Switch, Write, ASK, STOP};
@@ -562,14 +567,15 @@ mod from_afar {
 
     /// The script that makes the service of the watch on a server, or takes it away. systemd starts a watch again a second after it ended by itself. So
     /// `off` disables the service first, which may take that long, and stops it right behind the goodbye of the watch: that one takes away the decoy
-    /// files in the folders of keys, and a watch that began again would put them back.
+    /// files in the folders of keys, and a watch that began again would put them back. The unit that an update kept goes with it: it belongs to a watch
+    /// that is off.
     pub(super) fn script_of(instance: &crate::unit::Instance, to: Switch) -> String {
         let service = instance.watch_service();
         let (unit, systemctl) = (instance.watch_unit_path(), instance.systemctl());
         let begin = format!("set -eu\n{}", instance.privilege());
         match to {
             Switch::On => format!("{begin}$SUDO mkdir -p \"$(dirname \"{unit}\")\"\n$SUDO tee \"{unit}\" >/dev/null <<'AZ_UNIT'\n{}AZ_UNIT\n{systemctl} daemon-reload\n{systemctl} enable {service}\n{systemctl} restart {service}\n", unit_of(instance)),
-            Switch::Off => format!("{begin}if [ -f \"{unit}\" ]; then\n{systemctl} disable {service}\n$AS \"{}\" alert {STOP} --root {} || true # drop: a watch that does not run says no goodbye\n{systemctl} stop {service}\n$SUDO rm -f -- \"{unit}\"\n{systemctl} daemon-reload\nfi\n", instance.binary(), instance.root_word()),
+            Switch::Off => format!("{begin}if [ -f \"{unit}\" ]; then\n{systemctl} disable {service}\n$AS \"{}\" alert {STOP} --root {} || true # drop: a watch that does not run says no goodbye\n{systemctl} stop {service}\n$SUDO rm -f -- \"{unit}\" \"{unit}.prev\"\n{systemctl} daemon-reload\nfi\n", instance.binary(), instance.root_word()),
         }
     }
 
@@ -628,6 +634,11 @@ mod from_afar {
     pub(crate) fn before_way_back(ssh: &dyn SshTransport, home: &Home, name: &str) -> Announced {
         let bins = [Part::Proxy, Part::Runner, Part::Engine, Part::Php].map(Part::bin);
         announce(ssh, home, name, &|owner| azlin_watch::command::expect_way_back(owner, name, &bins))
+    }
+
+    /// Before the app runner is installed on the server `name`: its watch, when one runs, is told what the install makes there.
+    pub(crate) fn before_runner(ssh: &dyn SshTransport, home: &Home, name: &str, comes: &[(Item, Comes)]) -> Announced {
+        announce(ssh, home, name, &|owner| azlin_watch::command::expect_new(owner, name, comes.to_vec()))
     }
 
     /// Asks the server for its watch, and gives it the words when it has one. The key of the owner is opened only then.

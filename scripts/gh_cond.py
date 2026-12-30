@@ -2,7 +2,7 @@
 """gh_cond.py: GitHub REST reads as CONDITIONAL requests (If-None-Match), for agents and coordinators.
 
 Every agent and coordinator shares ONE token with a 5000/h REST quota, and an answer 304 (not modified) does NOT count against it:
-polling an unchanged run or list costs nothing. The ETag and the body are kept in ${TMPDIR:-/tmp}/remote-sh-cache. Plain python
+polling an unchanged run or list costs nothing. The ETag and the body are kept in ~/.cache/azul-gh-cond. Plain python
 (no bash string operations: macOS has bash 3.2, where splitting a 400 KB answer is quadratic and burned a CPU for minutes).
 
   gh_cond.py state <endpoint> <cache-name>              queued | in_progress | <the conclusion of a finished run>   (endpoint: repos/<repo>/actions/runs/<id>)
@@ -22,8 +22,9 @@ import sys
 
 
 def cache_dir():
-    d = os.path.join(os.environ.get("TMPDIR", "/tmp"), "remote-sh-cache")
-    os.makedirs(d, exist_ok=True)
+    # in the home folder and not in /tmp: whoever makes a folder with a known name there first decides what the runs of GitHub said
+    d = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "azul-gh-cond")
+    os.makedirs(d, mode=0o700, exist_ok=True)
     return d
 
 

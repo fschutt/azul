@@ -13,7 +13,7 @@ const PASSWORD: &str = "correct-horse-\"battery\"/staple";
 static STEP: &str = r#"
 db="$1"; read -r told; echo "$told" >> "$db/told"; ps -o args= -p $$ >> "$db/args"; env >> "$db/env"
 case "$told" in
-  *'"do":"check"'*) [ -e "$db/broken" ] && exit 9; [ -e "$db/foreign" ] && exit 5; [ -e "$db/site" ] && exit 0; [ -e "$db/claim" ] && exit 4; exit 3 ;;
+  *'"do":"check"'*) [ -e "$db/stuck" ] && exec sleep 600; [ -e "$db/broken" ] && exit 9; [ -e "$db/foreign" ] && exit 5; [ -e "$db/site" ] && exit 0; [ -e "$db/claim" ] && exit 4; exit 3 ;;
   *'"do":"password"'*) [ -e "$db/elsewhere" ] && exit 4; echo x >> "$db/passwords"; echo "setup: the password is changed"; exit 0 ;;
 esac
 me=$(echo "$told" | sed 's/.*"holder":"\([0-9a-f]*\)".*/\1/'); id=$(echo "$told" | sed 's/.*"id":"\([0-9a-f]*\)".*/\1/')
@@ -81,6 +81,22 @@ fn a_site_that_is_not_set_up_takes_no_request_and_starts_no_app() {
     assert!(instance.port().is_none());
     until("a second look", || lines(&db, "told") >= 2);
     assert!(instance.state() == State::Unset && lines(&db, "runs") == 0, "nobody ordered it");
+    instance.stop();
+    assert!(instance.wait_ended(Duration::from_secs(10)));
+}
+
+/// A look changes nothing, so the copy of the folders to another network does not wait for it. This one would take the 20 seconds that a step has.
+#[test]
+fn a_look_whether_the_site_is_set_up_ends_when_the_folders_are_copied() {
+    let rig = rig(test_limits());
+    let (db, setup) = step(&rig);
+    std::fs::write(db.join("stuck"), "").unwrap();
+    let instance = begin(&rig, 1, &setup);
+    until("a look", || lines(&db, "env") > 0);
+    let began = Instant::now();
+    assert_eq!(instance.site.works.close(), Ok(()));
+    until("the look is over", || instance.site.works.wait_ended(Duration::ZERO));
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
     instance.stop();
     assert!(instance.wait_ended(Duration::from_secs(10)));
 }

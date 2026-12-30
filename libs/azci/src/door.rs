@@ -49,6 +49,12 @@ const GREETING: Duration = Duration::from_secs(20);
 const KNOCK: Duration = Duration::from_millis(1500);
 /// How long the end of a step waits for what its last requests came to.
 const LAST_WORDS: Duration = Duration::from_secs(3);
+/// How long a guest that is turned away may hold up the door.
+const HOLDS_UP: Duration = Duration::from_millis(200);
+/// How long the door tries to start a thread when the computer has none left for the moment.
+const PATIENCE: Duration = Duration::from_secs(2);
+/// What a guest is told that the door does not take. Its program shows it: `Received HTTP code 503 from proxy after CONNECT`.
+static TURNED_AWAY: &str = "azci: too many connections are open, or this computer can start no more threads just now";
 const MOST_SAID: usize = 40;
 /// How much of a request that is refused is read to see whether a secret is in it.
 const MOST_REFUSED: u64 = 64 << 20;
@@ -211,6 +217,8 @@ struct Shared {
     steps: Mutex<HashMap<String, Arc<Step>>>,
     open: AtomicUsize,
     ended: AtomicBool,
+    /// How many guests were told [`TURNED_AWAY`] since the report of a step last said so.
+    turned_away: AtomicUsize,
     /// The services of a job in a container by their names, each with the folder of its ports.
     services: Mutex<BTreeMap<String, std::path::PathBuf>>,
     has_services: AtomicBool,
@@ -222,6 +230,15 @@ impl Shared {
     /// Whether so many connections of the job are open that one more is not taken.
     fn is_full(&self) -> bool {
         self.open.load(Ordering::Acquire) >= if self.setup.straight || self.has_services.load(Ordering::Acquire) { MOST_STRAIGHT } else { MOST_CONNECTIONS }
+    }
+
+    /// Tells a guest that the door does not take it, and counts it for the report of the step. A connection that is closed without a word looks to a
+    /// program like a broken network.
+    fn turn_away(&self, stream: &mut (impl Read + Write)) {
+        self.turned_away.fetch_add(1, Ordering::AcqRel);
+        refuse_greeting(stream, 503, TURNED_AWAY);
+        // its question is read and dropped: a connection that is closed over words nobody has read can lose the answer
+        let _ = stream.read(&mut [0u8; 8 << 10]); // drop: whether it had asked already changes nothing
     }
 
     /// The step of a word, with one more connection that is going; `None`: no step has this word now.
@@ -258,7 +275,7 @@ impl Door {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| format!("the door of the job: {e}"))?;
         let address = listener.local_addr().map_err(|e| format!("the door of the job: {e}"))?;
         let ca = RunCa::new(name, azlin_tls::unix_now(), seconds)?;
-        let shared = Arc::new(Shared { setup, ca, steps: Mutex::default(), open: AtomicUsize::new(0), ended: AtomicBool::new(false), services: Mutex::default(), has_services: AtomicBool::new(false), answered: Mutex::default() });
+        let shared = Arc::new(Shared { setup, ca, steps: Mutex::default(), open: AtomicUsize::new(0), ended: AtomicBool::new(false), turned_away: AtomicUsize::new(0), services: Mutex::default(), has_services: AtomicBool::new(false), answered: Mutex::default() });
         let inside = shared.clone();
         thread::Builder::new().name("door".to_string()).spawn(move || listen(&listener, &inside)).map_err(|e| format!("the door of the job: {e}"))?;
         Ok(Door { shared, address })
@@ -325,7 +342,12 @@ impl Door {
             thread::sleep(Duration::from_millis(20));
         }
         // what is still going was looked at before it left: it waits for its host, and nobody is there for the answer
-        std::mem::take(&mut *pass.step.said.lock().unwrap_or_else(PoisonError::into_inner))
+        let mut said = std::mem::take(&mut *pass.step.said.lock().unwrap_or_else(PoisonError::into_inner));
+        let away = self.shared.turned_away.swap(0, Ordering::AcqRel);
+        if away > 0 {
+            Said::add(&mut said.notes, format!("{away} connections were not taken: {}", TURNED_AWAY.trim_start_matches("azci: ")));
+        }
+        said
     }
 }
 
@@ -341,10 +363,52 @@ impl Drop for Door {
 /// Takes one off a count when it goes, whatever ends the work. It was put on before.
 struct Count<'a>(&'a AtomicUsize);
 
-
 impl Drop for Count<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Starts something again and again for `patience`, with short breaks: a computer that is out of threads or files mostly has some a moment later.
+fn patiently<T>(patience: Duration, mut start: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let began = Instant::now();
+    loop {
+        match start() {
+            Err(_) if began.elapsed() < patience => thread::sleep(Duration::from_millis(50)),
+            done => return done,
+        }
+    }
+}
+
+type Work = Box<dyn FnOnce() + Send>;
+
+fn guest_thread(work: Work) -> io::Result<()> {
+    thread::Builder::new().name("door-guest".to_string()).stack_size(1 << 20).spawn(work).map(drop)
+}
+
+/// Gives a connection a thread of its own, where `serve` looks after it. `start` starts a thread. When none starts within `patience`, the connection
+/// comes back, so that its guest can be told.
+fn on_its_own<S: Send + 'static>(stream: S, serve: impl FnOnce(S) + Send + 'static, patience: Duration, start: impl Fn(Work) -> io::Result<()>) -> Result<(), S> {
+    // a start that fails drops what it was given: the connection waits here for the next one
+    let waits = Arc::new(Mutex::new(Some((stream, serve))));
+    let made = patiently(patience, || {
+        let waits = waits.clone();
+        start(Box::new(move || {
+            let taken = waits.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some((stream, serve)) = taken {
+                serve(stream);
+            }
+        }))
+    });
+    if made.is_ok() {
+        // the thread is there, and takes the connection when it runs, perhaps only after this function has ended
+        return Ok(());
+    }
+    // the lock is let go before the end of the function
+    let left = waits.lock().unwrap_or_else(PoisonError::into_inner).take();
+    match left {
+        Some((stream, _)) => Err(stream),
+        None => Ok(()),
     }
 }
 
@@ -358,26 +422,33 @@ fn listen(listener: &TcpListener, shared: &Arc<Shared>) {
             thread::sleep(Duration::from_millis(50));
             continue;
         };
+        let away = |mut stream: TcpStream| {
+            // a guest that says nothing holds up the others that wait for the door only for this moment
+            // without the limit it gets no answer: the connection is closed
+            if stream.set_read_timeout(Some(HOLDS_UP)).and(stream.set_write_timeout(Some(HOLDS_UP))).is_ok() {
+                shared.turn_away(&mut stream);
+            }
+        };
         if shared.is_full() {
+            away(stream);
             continue;
         }
+        shared.open.fetch_add(1, Ordering::AcqRel);
         let inside = shared.clone();
-        inside.open.fetch_add(1, Ordering::AcqRel);
-        let made = thread::Builder::new().name("door-guest".to_string()).stack_size(1 << 20).spawn({
-            let inside = inside.clone();
-            move || {
-                let _one = Count(&inside.open);
-                greet(&inside, stream);
-            }
-        });
-        if made.is_err() {
+        let serve = move |stream: TcpStream| {
+            let _one = Count(&inside.open);
+            greet(&inside, stream);
+        };
+        if let Err(stream) = on_its_own(stream, serve, PATIENCE, guest_thread) {
             shared.open.fetch_sub(1, Ordering::AcqRel);
+            away(stream);
         }
     }
 }
 
 #[cfg(unix)]
 fn listen_on_loopback(listener: &std::os::unix::net::UnixListener, shared: &Arc<Shared>, word: &str, ended: &AtomicBool) {
+    use std::os::unix::net::UnixStream;
     for stream in listener.incoming() {
         if ended.load(Ordering::Acquire) || shared.ended.load(Ordering::Acquire) {
             return;
@@ -387,24 +458,32 @@ fn listen_on_loopback(listener: &std::os::unix::net::UnixListener, shared: &Arc<
             thread::sleep(Duration::from_millis(50));
             continue;
         };
-        if shared.is_full() || stream.set_read_timeout(Some(SILENCE)).and(stream.set_write_timeout(Some(SILENCE))).is_err() {
+        let away = |mut stream: UnixStream| {
+            if stream.set_read_timeout(Some(HOLDS_UP)).and(stream.set_write_timeout(Some(HOLDS_UP))).is_ok() {
+                shared.turn_away(&mut stream);
+            }
+        };
+        if shared.is_full() {
+            away(stream);
+            continue;
+        }
+        if stream.set_read_timeout(Some(SILENCE)).and(stream.set_write_timeout(Some(SILENCE))).is_err() {
+            // the guest is gone already
             continue;
         }
         let Some(step) = shared.enter(word) else { return };
         shared.open.fetch_add(1, Ordering::AcqRel);
-        let inside = shared.clone();
-        let made = thread::Builder::new().name("door-guest".to_string()).stack_size(1 << 20).spawn({
-            let step = step.clone();
-            move || {
-                let (_one, _of_the_step) = (Count(&inside.open), Count(&step.going));
-                let mut stream = BufReader::new(stream);
-                let visit = Visit { shared: &inside, step: &step };
-                while visit.with_its_address(&mut stream) {}
-            }
-        });
-        if made.is_err() {
+        let (inside, of) = (shared.clone(), step.clone());
+        let serve = move |stream: UnixStream| {
+            let (_one, _of_the_step) = (Count(&inside.open), Count(&of.going));
+            let mut stream = BufReader::new(stream);
+            let visit = Visit { shared: &inside, step: &of };
+            while visit.with_its_address(&mut stream) {}
+        };
+        if let Err(stream) = on_its_own(stream, serve, PATIENCE, guest_thread) {
             shared.open.fetch_sub(1, Ordering::AcqRel);
             step.going.fetch_sub(1, Ordering::AcqRel);
+            away(stream);
         }
     }
 }
@@ -431,7 +510,10 @@ fn word_of(said: &str) -> String {
 /// The words that the engine says for the guest: `CONNECT host:port` with the word of the step.
 fn greet(shared: &Shared, stream: TcpStream) {
     let _ = (stream.set_read_timeout(Some(GREETING)), stream.set_write_timeout(Some(SILENCE)), stream.set_nodelay(true));
-    let Ok(mut writer) = stream.try_clone() else { return };
+    let mut writer = match patiently(PATIENCE, || stream.try_clone()) {
+        Ok(writer) => writer,
+        Err(_) => return shared.turn_away(&mut &stream),
+    };
     // one byte at a time from the socket: what follows the greeting belongs to the TLS of the guest
     let mut reader = BufReader::with_capacity(1, &stream);
     let head = match http::read_head(&mut reader) {
@@ -445,7 +527,7 @@ fn greet(shared: &Shared, stream: TcpStream) {
     serve(shared, &step, &head, stream, &mut writer);
 }
 
-fn refuse_greeting(writer: &mut TcpStream, status: u16, why: &str) {
+fn refuse_greeting(writer: &mut impl Write, status: u16, why: &str) {
     let answer = Answer::error(status, why);
     // curl and git say the word of a proxy only when they are asked for it
     let answer = if status == 407 { answer.with("Proxy-Authenticate", "Basic realm=\"azci\"") } else { answer };
@@ -481,7 +563,7 @@ fn serve(shared: &Shared, step: &Arc<Step>, head: &Head, stream: TcpStream, writ
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     let service = shared.services.lock().unwrap_or_else(PoisonError::into_inner).get(bare).cloned();
     if let Some(folder) = service {
-        return to_a_service(&folder, port, &stream, writer);
+        return to_a_service(shared, &folder, port, &stream, writer);
     }
     if shared.setup.straight && !(port == 443 && ANSWERED.contains(&bare)) {
         if !shared.setup.rules.opens(bare) {
@@ -615,17 +697,21 @@ fn straight_on(shared: &Shared, host: &str, port: u16, near: &TcpStream, writer:
         let _ = near.shutdown(std::net::Shutdown::Both);
         return;
     }
+    let to_far = || carry(near, &far);
     thread::scope(|scope| {
-        let there = thread::Builder::new().name("door-there".to_string()).stack_size(1 << 18).spawn_scoped(scope, || carry(near, &far));
+        let there = patiently(PATIENCE, || thread::Builder::new().name("door-there".to_string()).stack_size(1 << 18).spawn_scoped(scope, to_far));
         if there.is_ok() {
             carry(&far, near);
+        } else {
+            // it was told 200 already: only the report can say why its connection ends
+            shared.turned_away.fetch_add(1, Ordering::AcqRel);
         }
     });
 }
 
 /// Takes a connection to a service of the job, whose ports are Unix sockets in its folder.
 #[cfg(unix)]
-fn to_a_service(folder: &std::path::Path, port: u16, near: &TcpStream, writer: &mut TcpStream) {
+fn to_a_service(shared: &Shared, folder: &std::path::Path, port: u16, near: &TcpStream, writer: &mut TcpStream) {
     use std::os::unix::net::UnixStream;
     let Some(far) = [port.to_string(), format!("{port}.6")].iter().find_map(|name| UnixStream::connect(folder.join(name)).ok()) else {
         return refuse_greeting(writer, 502, "azci: the service does not listen on this port");
@@ -634,20 +720,23 @@ fn to_a_service(folder: &std::path::Path, port: u16, near: &TcpStream, writer: &
     if writer.write_all(b"HTTP/1.1 200 OK\r\n\r\n").is_err() {
         return;
     }
+    let to_far = || {
+        let _ = io::copy(&mut &*near, &mut &far);
+        let _ = far.shutdown(std::net::Shutdown::Write);
+    };
     thread::scope(|scope| {
-        let there = thread::Builder::new().name("door-service".to_string()).stack_size(1 << 18).spawn_scoped(scope, || {
-            let _ = io::copy(&mut &*near, &mut &far);
-            let _ = far.shutdown(std::net::Shutdown::Write);
-        });
+        let there = patiently(PATIENCE, || thread::Builder::new().name("door-service".to_string()).stack_size(1 << 18).spawn_scoped(scope, to_far));
         if there.is_ok() {
             let _ = io::copy(&mut &far, &mut &*near);
             let _ = near.shutdown(std::net::Shutdown::Write);
+        } else {
+            shared.turned_away.fetch_add(1, Ordering::AcqRel);
         }
     });
 }
 
 #[cfg(not(unix))]
-fn to_a_service(_: &std::path::Path, _: u16, _: &TcpStream, writer: &mut TcpStream) {
+fn to_a_service(_: &Shared, _: &std::path::Path, _: u16, _: &TcpStream, writer: &mut TcpStream) {
     refuse_greeting(writer, 502, "azci: this system has no services");
 }
 

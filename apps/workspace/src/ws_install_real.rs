@@ -21,11 +21,11 @@ use azci::mesh::net::{network, over_ssh, util::Home as MeshHome};
 use azul_crypto::rng::OsRng;
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, INSTALL_STAGES},
+    installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, ReachedBy, INSTALL_STAGES},
     key_store::load,
-    ssh::{SshTransport, Target},
+    ssh::{Account, SshTransport, Target},
     ssh_russh::RusshSsh,
-    ssh_upgrade::add_line_script,
+    ssh_upgrade::{Came, KeyChange, Like},
     stalwart_plan::Secret,
     words::Words,
 };
@@ -50,6 +50,16 @@ const MAX_TEXT_CHARS: usize = 300;
 
 fn variable(name: &str) -> Option<String> {
     std::env::var_os(name).and_then(|value| value.into_string().ok())
+}
+
+/// Where the programs for the servers come from: the releases that this build trusts. They are kept in the folder of azproxy.
+pub(crate) fn server_source(home: &Home) -> ServerSource {
+    ServerSource {
+        base: variable(SOURCE_VARIABLE).filter(|base| !base.is_empty()).unwrap_or_else(|| DEFAULT_SOURCE.to_string()),
+        cache: home.programs_dir(),
+        release: RELEASE_KEY.map(str::to_string),
+        now: azproxy::clock::now(),
+    }
 }
 
 /// azproxy's and azci's install in this process.
@@ -168,30 +178,30 @@ impl AzproxyInstall {
     }
 }
 
-/// Makes the account of azci on a server whose root account the person has: it opens with the key of this connection, and its services go on without a login.
-/// Root writes nothing into the folder of the account, where a link could lead anywhere: the account takes the key itself. An account of that name that is no work
-/// of AzWorkspace belongs to somebody else and stays as it is.
-fn account_script(public_line: &str) -> Result<String, Words> {
-    let add = add_line_script(public_line)?;
-    Ok(format!(
-        "set -eu
+/// Makes the account of azci on a server whose root account the person has. Its services go on without a login. An account of that name that is no work of
+/// AzWorkspace belongs to somebody else and stays as it is.
+static ACCOUNT_SCRIPT: &str = "set -eu
 note=/var/lib/azworkspace/azci-account
-if id {AZCI_USER} >/dev/null 2>&1; then
-  if [ ! -e \"$note\" ]; then echo 'the server has an account {AZCI_USER} that AzWorkspace did not make' >&2; exit 1; fi
+if id azci >/dev/null 2>&1; then
+  if [ ! -e \"$note\" ]; then echo 'the server has an account azci that AzWorkspace did not make' >&2; exit 1; fi
 else
   mkdir -p -m 755 /var/lib/azworkspace
-  useradd --create-home --user-group --shell /bin/bash {AZCI_USER}
+  useradd --create-home --user-group --shell /bin/bash azci
   : > \"$note\"
 fi
 if ! command -v git >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
   (apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q git) </dev/null >/dev/null 2>&1 || :
 fi
-if command -v loginctl >/dev/null 2>&1; then loginctl enable-linger {AZCI_USER}; fi
-folder=$(getent passwd {AZCI_USER} | cut -d: -f6)
-runuser -u {AZCI_USER} -- env HOME=\"$folder\" sh -s <<'AZCI-KEY'
-{add}AZCI-KEY
-"
-    ))
+if command -v loginctl >/dev/null 2>&1; then loginctl enable-linger azci; fi
+";
+
+/// Makes the account, and lets the key of this connection in.
+fn make_account(ssh: &dyn SshTransport, root: &Target, key: &KeyChange) -> Result<(), String> {
+    as_root(ssh, root, ACCOUNT_SCRIPT)?;
+    match key.send(ssh, root, azci::install::SCRIPT_TIMEOUT).map_err(|words| words.to_string())? {
+        Came::Made => Ok(()),
+        Came::Not { code } => Err(format!("the key of the account {AZCI_USER} was not written (code {code})")),
+    }
 }
 
 /// The root account of the server of `plan`, with the host keys that azci keeps.
@@ -252,8 +262,8 @@ impl InstallBackend for AzproxyInstall {
                 Some(root) => {
                     azci::install::trust_host(ssh.as_ref(), &store_root, &root.host, root.port, Some(&plan.host_key), &mut |seen| seen.fingerprint == plan.host_key)
                         .map_err(|failure| error_of(&failure.code, failure.exit, &failure.message, None))?;
-                    let script = self.public_line(plan).and_then(|line| account_script(&line)).map_err(InstallError::Refused)?;
-                    as_root(ssh.as_ref(), root, &script).map_err(|text| InstallError::Failed { step: Some(1), text })?;
+                    let key = self.public_line(plan).and_then(|line| KeyChange::let_in(Account::Other(AZCI_USER), &line, Like::NoKey)).map_err(InstallError::Refused)?;
+                    make_account(ssh.as_ref(), root, &key).map_err(|text| InstallError::Failed { step: Some(1), text })?;
                     InstallPlan { login: format!("{AZCI_USER}@{}", root.host), ..plan.clone() }
                 }
                 None => plan.clone(),
@@ -281,8 +291,8 @@ impl InstallBackend for AzproxyInstall {
                     let in_the_way = root.as_ref().and_then(|root| as_root(ssh.as_ref(), root, &azci::install::box_script(AZCI_USER, &installed.sha384)).err());
                     let with_box = |why: String| in_the_way.iter().fold(why, |all, more| format!("{all}; {more}"));
                     match installed.joined {
-                        Ok(over_ssh::Brought { listens: over_ssh::Listens::On(_), .. }) => {
-                            Ok(Installed { version: installed.version, changed: installed.changed, answers_on: None, next: Some(installed.next), in_the_way })
+                        Ok(over_ssh::Brought { listens: over_ssh::Listens::On(port), .. }) => {
+                            Ok(Installed { version: installed.version, changed: installed.changed, reached_by: ReachedBy::Machines { port }, next: Some(installed.next), in_the_way })
                         }
                         Ok(over_ssh::Brought { listens: over_ssh::Listens::Not(why), .. }) | Err(over_ssh::NotJoined::Listed(why)) => Err(InstallError::NoJobs(with_box(why))),
                         Err(why) => Err(InstallError::NotJoined(with_box(why.to_string()))),
@@ -297,12 +307,7 @@ impl InstallBackend for AzproxyInstall {
             None => home,
         };
         let (ssh, key) = self.transport(plan)?;
-        let source = ServerSource {
-            base: variable(SOURCE_VARIABLE).filter(|base| !base.is_empty()).unwrap_or_else(|| DEFAULT_SOURCE.to_string()),
-            cache: home.programs_dir(),
-            release: RELEASE_KEY.map(str::to_string),
-            now: azproxy::clock::now(),
-        };
+        let source = server_source(&home);
         let args = install_args(plan, key, Some(source.clone()));
         let confirmed = plan.host_key.clone();
         let mut step: Option<u8> = None;
@@ -325,7 +330,7 @@ impl InstallBackend for AzproxyInstall {
                 Ok(Installed {
                     version: installed.version,
                     changed: installed.changed,
-                    answers_on: Some(HTTPS_PORT),
+                    reached_by: ReachedBy::Browsers { https: HTTPS_PORT },
                     next: Some(format!("azproxy status --proxy {}", installed.name)),
                     in_the_way: installed.firewall.into_iter().chain(runner).reduce(|all, more| format!("{all}; {more}")),
                 })

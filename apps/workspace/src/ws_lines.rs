@@ -40,6 +40,8 @@ pub(crate) enum Place {
     Backup,
     /// The recovery code of the account that is signed in.
     Recovery(CodeNeed),
+    /// The signing key of this computer, after the recovery code: the sheet that asks for a new one.
+    NewKey,
     /// The keys that an earlier version kept without an account: the sheet that asks whose they are.
     OldKeys,
 }
@@ -75,7 +77,7 @@ impl Place {
     /// The section the line is shown in besides the Overview.
     pub(crate) fn section(&self) -> Section {
         match self {
-            Place::Server(_) | Place::Programs(_) | Place::Network(_) => Section::Servers,
+            Place::Server(_) | Place::Programs(_) | Place::Network(_) | Place::NewKey => Section::Servers,
             Place::Domain(_) => Section::Domains,
             Place::Mail => Section::Mail,
             Place::Updates => Section::Updates,
@@ -92,7 +94,7 @@ impl Place {
     pub(crate) fn is_of_mail(&self) -> bool {
         match self {
             Place::Server(_) | Place::Programs(_) | Place::Domain(_) | Place::Mail => true,
-            Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Backup | Place::Recovery(_) | Place::OldKeys => false,
+            Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Backup | Place::Recovery(_) | Place::NewKey | Place::OldKeys => false,
         }
     }
 }
@@ -127,6 +129,7 @@ impl Line {
             Place::Network(_) => "azworkspace-open-network",
             Place::Backup => "azworkspace-copy-save",
             Place::Recovery(need) => need.button(),
+            Place::NewKey => "azworkspace-new-key-look",
             Place::OldKeys => "azworkspace-access-assign",
         })
     }

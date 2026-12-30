@@ -20,12 +20,12 @@ The Servers section on a desktop window (1280 x 800, flora): the list with each 
 
 ## workspace_desktop_ssh_keys
 
-SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), one server at Hetzner from the first key to keys only: the key of mail1 goes on with the root password once, the post-quantum key replaces it, the old key is removed and passwords are turned off.
+SSH keys in AzWorkspace on a desktop window (1280 x 800, flora), one server at Hetzner from the first key to keys only: the key of mail1 goes on with the root password once, the post-quantum key replaces it, the old key is removed and the server is locked down.
 
 1. Add key with password: the server is already running at Hetzner, so the key goes on with its root password once
 2. Keys: mail1 signs in with a post-quantum key; the old key is still active, with Remove old key
 3. Remove old key: the question before mail1 opens only with the post-quantum key
-4. Turn off passwords on mail1, after the sign-in with the key worked
+4. Lock down mail1: which ports stay open, and the rest closes
 
 ## workspace_desktop_keys
 
@@ -35,7 +35,7 @@ The SSH keys in AzWorkspace on a desktop window (1280 x 800, flora): the list, o
 2. SSH keys: the notes about the ssh config, unfolded
 3. One key: what is wrong with it, where it is used, its public half to copy, and Replace key
 4. Replace key: a new key on every host that uses the old one, and what is lost, before anything happens
-5. One server: its key, Add key with password and Turn off passwords
+5. One server: its key, Add key with password and Lock down
 6. SSH keys: the list is there while this computer is still looked at
 7. SSH keys: no key yet
 
@@ -396,7 +396,7 @@ The SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): t
 
 1. SSH keys: every key once with where it is used, where it lies and when it was made; what is wrong stands at its key
 2. One key: what is wrong with it, where it is used, its public half to copy, and Replace key
-3. One server: its key, Add key with password and Turn off passwords
+3. One server: its key, Add key with password and Lock down
 
 ## workspace_phone_ssh_keys
 
@@ -407,10 +407,10 @@ SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): mail1
 
 ## workspace_phone_ssh_password
 
-SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the key goes onto mail1 with its root password once, and passwords are turned off.
+SSH keys in AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora): the key goes onto mail1 with its root password once, and the server is locked down.
 
 1. Add key with password: the server is already running at Hetzner, so the key goes on with its root password once
-2. Turn off passwords on mail1, after the sign-in with the key worked
+2. Lock down mail1: which ports stay open, and the rest closes
 
 ## workspace_phone_versions
 
@@ -736,27 +736,22 @@ The Upgrade card on the Versions tab of a server on a desktop window (1280 x 800
 
 ## workspace_desktop_upgrade_steps
 
-The sheet of the upgrade of the mail server on a desktop window (1280 x 800, flora), before anything is changed: the look at the server with the check of the room, the page that says what changes with the tick for notes that ask to be read first and the one button that starts the work, the room that is not enough, and a server that cannot be reached.
+The sheet of the upgrade of the mail server on a desktop window (1280 x 800, flora), before anything is changed: the look at the server, the page that says what changes with the tick for notes that ask to be read first and the one button that starts the work, a mail server that does not run, and a server that cannot be reached.
 
-1. The look at the server: what runs, the new version, the check of the room, where the copy is made, the firewall and that no earlier upgrade waits; nothing is changed, and Continue is the way on
-2. The room is not enough: the line of the room is red with the megabytes needed and free, and there is no Continue
+1. The look at the server: what runs, the new version and where the copy is made; nothing was changed
+2. The mail server does not run: its line is red, and there is no Continue
 3. The server cannot be reached: the sheet says so, says that nothing was changed, and offers Look again
 4. What changes: the two versions, that incoming mail waits, where the copy is and that it is never deleted, that Azlin goes back by itself when a step fails and does not try again; the notes ask to be read, so the button waits for the tick
 5. The same page after I read the notes is ticked: Upgrade now is the one button that starts the work
 
 ## workspace_desktop_upgrade_run
 
-The sheet of the upgrade of the mail server on a desktop window (1280 x 800, flora), while the work runs and after: the steps, the way it ended (the new version runs, the old one is back, the old one could not be put back, the connection broke), an upgrade that was begun and not ended with Continue and Go back, and what each of them does.
+The sheet of the upgrade of the mail server on a desktop window (1280 x 800, flora), while the server is at it and after: the steps, the way it ended (the new version runs, the old one is back), and a server that gives no answer any more.
 
-1. The steps while the work runs: four are done or running, the ones to come are grey, and Hide shuts the sheet without stopping the work
+1. The steps while the server is at it: the new version is there, the copy runs, the ones to come are grey, and Hide shuts the sheet without stopping the work
 2. The upgrade ended: the new version runs, where the copy from before is, and every step with its tick
-3. The new version did not start: the check step is red, the old version runs again with the mail as it was, and the data of the failed try is kept
-4. The old version could not be put back: red lines, incoming mail stays paused, and the words say not to delete anything
-5. The connection broke after the copy: the steps so far, the sentence that Azlin does nothing more by itself, and Look at the server
-6. An upgrade that was begun and not ended: how far it got, where the copy is, and the two ways on: Continue the upgrade and Go back
-7. What Continue does: the steps that are left, not the ones that are done, and that Azlin goes back by itself if one fails
-8. What Go back does: the old version again, the copy put back when the new one had started, the data of the failed try moved aside and not deleted, port 25 opened
-9. After Go back: the old version runs again with the mail as it was, and nothing says that something failed
+3. The new version did not answer: its test is red, the old version runs again with the mail as it was, and the data of the failed try is kept
+4. The server gives no answer after the upgrade began: the steps so far, the sentence that the server goes on by itself, and Check server
 
 ## workspace_desktop_move_card
 
@@ -820,27 +815,22 @@ The Upgrade card on the Versions tab of a server on the phone's layout (Pixel 8,
 
 ## workspace_phone_upgrade_steps
 
-The sheet of the upgrade of the mail server on the phone's layout (Pixel 8, 412 x 915, flora), before anything is changed: the look at the server with the check of the room, the page that says what changes with the tick for notes that ask to be read first and the one button that starts the work, the room that is not enough, and a server that cannot be reached.
+The sheet of the upgrade of the mail server on the phone's layout (Pixel 8, 412 x 915, flora), before anything is changed: the look at the server, the page that says what changes with the tick for notes that ask to be read first and the one button that starts the work, a mail server that does not run, and a server that cannot be reached.
 
-1. The look at the server: what runs, the new version, the check of the room, where the copy is made, the firewall and that no earlier upgrade waits; nothing is changed, and Continue is the way on
-2. The room is not enough: the line of the room is red with the megabytes needed and free, and there is no Continue
+1. The look at the server: what runs, the new version and where the copy is made; nothing was changed
+2. The mail server does not run: its line is red, and there is no Continue
 3. The server cannot be reached: the sheet says so, says that nothing was changed, and offers Look again
 4. What changes: the two versions, that incoming mail waits, where the copy is and that it is never deleted, that Azlin goes back by itself when a step fails and does not try again; the notes ask to be read, so the button waits for the tick
 5. The same page after I read the notes is ticked: Upgrade now is the one button that starts the work
 
 ## workspace_phone_upgrade_run
 
-The sheet of the upgrade of the mail server on the phone's layout (Pixel 8, 412 x 915, flora), while the work runs and after: the steps, the way it ended (the new version runs, the old one is back, the old one could not be put back, the connection broke), an upgrade that was begun and not ended with Continue and Go back, and what each of them does.
+The sheet of the upgrade of the mail server on the phone's layout (Pixel 8, 412 x 915, flora), while the server is at it and after: the steps, the way it ended (the new version runs, the old one is back), and a server that gives no answer any more.
 
-1. The steps while the work runs: four are done or running, the ones to come are grey, and Hide shuts the sheet without stopping the work
+1. The steps while the server is at it: the new version is there, the copy runs, the ones to come are grey, and Hide shuts the sheet without stopping the work
 2. The upgrade ended: the new version runs, where the copy from before is, and every step with its tick
-3. The new version did not start: the check step is red, the old version runs again with the mail as it was, and the data of the failed try is kept
-4. The old version could not be put back: red lines, incoming mail stays paused, and the words say not to delete anything
-5. The connection broke after the copy: the steps so far, the sentence that Azlin does nothing more by itself, and Look at the server
-6. An upgrade that was begun and not ended: how far it got, where the copy is, and the two ways on: Continue the upgrade and Go back
-7. What Continue does: the steps that are left, not the ones that are done, and that Azlin goes back by itself if one fails
-8. What Go back does: the old version again, the copy put back when the new one had started, the data of the failed try moved aside and not deleted, port 25 opened
-9. After Go back: the old version runs again with the mail as it was, and nothing says that something failed
+3. The new version did not answer: its test is red, the old version runs again with the mail as it was, and the data of the failed try is kept
+4. The server gives no answer after the upgrade began: the steps so far, the sentence that the server goes on by itself, and Check server
 
 ## workspace_phone_move_card
 

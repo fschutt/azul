@@ -348,6 +348,8 @@ fn grant(sid: &str, mask: u32) -> Grant {
 const FULL: u32 = 0x001F_01FF;
 const READS: u32 = 0x0012_00A9;
 const MODIFIES: u32 = 0x0013_01BF;
+/// Make files and folders in a folder, and no more: what every user has on `C:\Windows\Temp`.
+const MAKES_FILES: u32 = 0x0010_0026;
 /// The users of the computer, and whoever has signed in.
 const USERS: &str = "S-1-5-32-545";
 const SIGNED_IN: &str = "S-1-5-11";
@@ -379,8 +381,11 @@ fn s0332_a_file_that_others_can_read_or_change_is_not_private() {
 
 #[test]
 fn s0332_a_folder_is_too_open_when_every_user_can_take_a_file_out_of_it() {
-    // "Modify" does not take away what another user keeps in the folder, full access does
-    assert_eq!(others(Some(&[grant(SIGNED_IN, MODIFIES)]), USER, Right::TakeAway), Others::Nobody);
+    // A folder that a person makes at `C:\keys`: whoever has signed in gets "Modify" on it from the disk. That does not take a file of
+    // somebody else out of the folder, but it takes the folder away, and a folder of their own can stand at its name then.
+    assert!(others(Some(&[grant(SIGNED_IN, MODIFIES)]), USER, Right::TakeAway).is_everybody());
+    // `C:\Windows\Temp`: every user may make files in it and take away only his own
+    assert_eq!(others(Some(&[grant(USERS, MAKES_FILES)]), USER, Right::TakeAway), Others::Nobody);
     assert!(others(Some(&[grant("S-1-1-0", FULL)]), USER, Right::TakeAway).is_everybody());
     let named = others(Some(&[grant("S-1-5-21-1-2-3-1002", FULL)]), USER, Right::TakeAway);
     assert!(named != Others::Nobody && !named.is_everybody(), "somebody whom a person named");

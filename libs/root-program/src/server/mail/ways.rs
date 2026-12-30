@@ -51,6 +51,9 @@ struct Listed {
     domain: String,
     #[serde(default)]
     description: Option<String>,
+    /// `User` for a mailbox.
+    #[serde(default, rename = "@type")]
+    kind: String,
     /// A group has none.
     #[serde(default)]
     credentials: Option<BTreeMap<String, Held>>,
@@ -231,7 +234,7 @@ impl Administered<'_> {
             ["x:Account/query", { "position": from, "limit": PAGE }, "q"],
             ["x:Account/get", {
                 "#ids": { "resultOf": "q", "name": "x:Account/query", "path": "/ids" },
-                "properties": ["name", "domainId", "description", "credentials"],
+                "properties": ["name", "domainId", "description", "credentials", "@type"],
             }, "a"],
         ]))?;
         let names: Vec<Domain> = answers.list("x:Domain/get", "d")?;
@@ -241,8 +244,9 @@ impl Administered<'_> {
         let accounts: Vec<Listed> = asked.iter().map(|id| accounts.remove(id).ok_or(No::Answer)).collect::<Result<_, _>>()?;
         let domains = Domains::of(names.iter().map(|domain| domain.name.clone()));
 
-        let signs_in = |account: &&Listed| account.credentials.as_ref().is_some_and(|held| !held.is_empty());
-        let with_ways: Vec<&str> = accounts.iter().filter(signs_in).map(|account| account.id.as_str()).collect();
+        // a mailbox without a password can still have a rule that sends its mail on
+        let has_ways = |account: &&Listed| account.kind == "User" || account.credentials.as_ref().is_some_and(|held| !held.is_empty());
+        let with_ways: Vec<&str> = accounts.iter().filter(has_ways).map(|account| account.id.as_str()).collect();
         let grants = self.each::<Grant>("x:OAuthGrant/get", &with_ways)?;
         let rules = self.each::<Rule>("x:MailRule/get", &with_ways)?;
         let scripts = self.each::<Script>("SieveScript/get", &with_ways)?;
@@ -254,7 +258,7 @@ impl Administered<'_> {
         let mut list = Vec::new();
         let mut room = ANSWER_MOST;
         for account in &accounts {
-            // an account that cannot sign in has neither programs nor rules
+            // a group has neither programs nor rules
             let (grants, sends) = more.remove(account.id.as_str()).unwrap_or((Ok(Vec::new()), Ok(Vec::new())));
             let ways = || -> Result<Vec<Found>, No> {
                 let mut ways = account.held()?;

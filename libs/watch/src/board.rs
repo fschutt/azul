@@ -1,13 +1,14 @@
 //! What a person sees: the one model behind `alert` on the command line and behind the windows of azci, azproxy and AzWorkspace. It is made from the
 //! folder of the watch, and read from the JSON that `alert --json` of another computer prints.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     alert::Weight,
     desk::{rings, Desk},
+    lookout,
     numbers::{clock, Line},
     prompt::plain,
     room::{By, Room},
@@ -120,6 +121,10 @@ pub struct Board {
     pub servers: Vec<ServerRow>,
     pub alerts: Vec<AlertRow>,
     pub more: Vec<MoreRow>,
+    /// The names of the servers whose places for alerts about holes are taken. A hole that is found there now is told when a person has seen the others. The
+    /// program of an older server does not say it.
+    #[serde(default)]
+    pub holes_wait: Vec<String>,
 }
 
 impl Board {
@@ -151,8 +156,10 @@ impl Board {
                 id: kept.id,
             }
         });
+        let has_no_room = |id: &str| desk.free_of(id, Room::Hole, now_ms) < lookout::ONE_BY_ONE;
+        let holes_wait = members.iter().filter(|(id, _)| has_no_room(id)).map(|(_, name)| plain(name, 64)).collect();
         let more = desk.more().into_iter().map(|(id, more)| MoreRow { server: named(&id), id, count: more.count, since_ms: more.since_ms, weight: more.weight }).collect();
-        Ok(Board { v: FORM, network: plain(desk.network(), 64), alerts: alerts.collect(), servers, more })
+        Ok(Board { v: FORM, network: plain(desk.network(), 64), alerts: alerts.collect(), servers, more, holes_wait })
     }
 
     /// One board of the ones that several servers of a network printed. What a server says about itself counts before what another one heard.
@@ -161,6 +168,7 @@ impl Board {
         let (mut servers, mut alerts): (BTreeMap<String, ServerRow>, BTreeMap<String, AlertRow>) = (BTreeMap::new(), BTreeMap::new());
         let mut more: BTreeMap<(String, std::cmp::Reverse<Weight>), MoreRow> = BTreeMap::new();
         let network = boards.first().map(|board| board.network.clone()).unwrap_or_default();
+        let holes_wait: BTreeSet<String> = boards.iter().flat_map(|board| board.holes_wait.iter().cloned()).collect();
         let rank = |life: &Life| match life {
             Life::ThisServer => 0,
             Life::Off => 1,
@@ -204,7 +212,7 @@ impl Board {
         }
         let mut alerts = one_of_each_line(alerts.into_values());
         alerts.sort_by_key(|alert| std::cmp::Reverse(alert.came_ms));
-        Board { v: FORM, network, servers: servers.into_values().collect(), alerts, more: more.into_values().collect() }
+        Board { v: FORM, network, servers: servers.into_values().collect(), alerts, more: more.into_values().collect(), holes_wait: holes_wait.into_iter().collect() }
     }
 
     /// The board that another computer printed.
@@ -309,6 +317,7 @@ impl Board {
         }
         let mark = |rings: bool| if rings { "*" } else { " " };
         out.extend(self.more.iter().map(|more| format!("{} {:<8} {}: and {}", mark(more.weight > Weight::Note), more.weight.word(), more.server, more.sentence("more since"))));
+        out.extend(self.holes_wait.iter().map(|server| format!("* {:<8} {server}: more holes are told when the ones here are seen", Weight::Warning.word())));
         for alert in &self.alerts {
             out.push(format!("{} {:<8} {:<28} {} ago  {}: {}{}", mark(alert.rings), alert.weight.word(), alert.id, time(now_ms.saturating_sub(alert.came_ms)), alert.server, alert.sentence, alert.often()));
         }

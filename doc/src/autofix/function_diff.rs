@@ -97,16 +97,6 @@ pub fn ref_kind_to_string(ref_kind: &RefKind) -> String {
     }
 }
 
-/// Convert SelfKind to string for fn_body
-pub fn self_kind_to_fn_ptr(self_kind: &Option<SelfKind>) -> String {
-    match self_kind {
-        None => "".to_string(), // Constructor or static
-        Some(SelfKind::Value) => "*mut crate::AzType".to_string(),
-        Some(SelfKind::Ref) => "*const crate::AzType".to_string(),
-        Some(SelfKind::RefMut) => "*mut crate::AzType".to_string(),
-    }
-}
-
 // comparison functions
 /// Compare methods from source code with functions in api.json for a type
 pub fn compare_type_functions(
@@ -1190,46 +1180,6 @@ pub struct FunctionListResult {
     pub differences: Vec<FunctionDiff>,
 }
 
-/// Find dependent types for a method
-/// Returns types that would need to be added to api.json
-/// Uses converted type names (e.g., ResultXY instead of Result<X, Y>)
-pub fn find_method_dependent_types(
-    method: &MethodDef,
-    api_data: &ApiData,
-    version: &str,
-    class_name: &str,
-) -> Vec<String> {
-    let mut missing_types = Vec::new();
-
-    let version_data = match api_data.get_version(version) {
-        Some(v) => v,
-        None => return missing_types,
-    };
-
-    // Check argument types
-    for arg in &method.args {
-        let ty = &arg.ty;
-        // Don't convert argument types - they're used as-is
-        if find_type_module(ty, version_data).is_none() && !is_primitive_type(ty) {
-            missing_types.push(ty.clone());
-        }
-    }
-
-    // Check return type - use converted form for Result/Option
-    if let Some(ret_ty) = &method.return_type {
-        let (converted_ty, _needs_into) = convert_return_type_for_ffi(ret_ty, class_name);
-        if find_type_module(&converted_ty, version_data).is_none()
-            && !is_primitive_type(&converted_ty)
-        {
-            missing_types.push(converted_ty);
-        }
-    }
-
-    missing_types.sort();
-    missing_types.dedup();
-    missing_types
-}
-
 fn is_primitive_type(type_name: &str) -> bool {
     const PRIMITIVES: &[&str] = &[
         "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
@@ -1969,29 +1919,6 @@ fn is_callback_kind(type_def: &TypeDefinition) -> bool {
 /// Helper to check if TypeDefKind is a type alias
 fn is_type_alias_kind(type_def: &TypeDefinition) -> bool {
     matches!(&type_def.kind, TypeDefKind::TypeAlias { .. })
-}
-
-/// Get type alias info (target type, ref_kind) if this is a type alias
-/// Parses pointer types like "*mut c_void" into (base_type, ref_kind)
-fn get_type_alias_info(type_def: &TypeDefinition) -> Option<(String, RefKind)> {
-    match &type_def.kind {
-        TypeDefKind::TypeAlias { target, .. } => {
-            // Parse pointer prefixes from the target type
-            let trimmed = target.trim();
-            if let Some(rest) = trimmed.strip_prefix("*mut ") {
-                Some((rest.trim().to_string(), RefKind::MutPtr))
-            } else if let Some(rest) = trimmed.strip_prefix("*const ") {
-                Some((rest.trim().to_string(), RefKind::ConstPtr))
-            } else if let Some(rest) = trimmed.strip_prefix("&mut ") {
-                Some((rest.trim().to_string(), RefKind::RefMut))
-            } else if let Some(rest) = trimmed.strip_prefix('&') {
-                Some((rest.trim().to_string(), RefKind::Ref))
-            } else {
-                Some((trimmed.to_string(), RefKind::Value))
-            }
-        }
-        _ => None,
-    }
 }
 
 /// Get type alias target if this is a type alias

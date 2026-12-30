@@ -34,6 +34,7 @@ RULES = {
     "npm-uncompared": "`npx NAME`, `npm install NAME` and `npm ci` with its scripts take the packages of today and run them. Take package.json with a lock file and `npm ci --ignore-scripts`",
     "cargo-uncompared": "`cargo install` without --locked takes the newest version of each dependency, and without a version the newest program. `cargo wasix` loads a compiler that nobody compares: azci_wasix_rust of libs/azci-tools/pins.sh",
     "pip-uncompared": "`pip install NAME` takes the version of today. Write NAME==VERSION, or -r with a file of versions",
+    "image-uncompared": "a tag like debian:12 is another image next week. Name the image with its sum: debian:12@sha256:...",
     "token-for-all": "an exported token reaches every program that starts after it. Give it to the one command that needs it: `NAME=... command`",
 }
 PROGRAM = r"(?:\bcurl(?:\.exe)?|\bwget|\birm|\biwr|\bInvoke-WebRequest|\bInvoke-RestMethod)\b"
@@ -57,7 +58,7 @@ def shell(lines):
     """(rule, line) of a script. `lines`: the script; the commands come joined from shell_gate."""
     found, from_network = [], set()
     for n, code in shell_gate.commands(lines):
-        for m in re.finditer(r"\b(\w+)=[\"']?https://", lines[n - 1]): from_network.add(m[1])
+        for m in re.finditer(r"\b(\w+)=[\"']?(?:\$\{\w+:?-)?[\"']?https://", lines[n - 1]): from_network.add(m[1])
         fetches = re.search(BEGIN + r"(?:curl|wget)\s", code)
         # `--cacert` names the certificate of a server that the script itself has started
         if fetches and "--cacert" not in code and not re.search(OURS, code) and INTO.search(NOWHERE.sub(" ", code)):
@@ -74,6 +75,8 @@ def shell(lines):
             words = [w for w in re.split(r"\s+", re.split(r"[;&|)]", pip[1])[0]) if w]
             names = [w for i, w in enumerate(words) if not w.startswith("-") and not (i and words[i - 1] in ("-r", "-c", "--target", "-t", "--prefix", "--requirement", "--index-url", "--python", "--platform", "--root-user-action"))]
             if any(not re.search(r"==|^[\"']?[./$]|\.whl|\.tar\.gz|^\d*>", w) for w in names): found.append(("pip-uncompared", n))
+        image = re.search(BEGIN + r"(?:docker|podman)\s+(?:run|pull|create)\s+(.*)", code)
+        if image and any(re.fullmatch(r"(?:[\w.-]+/)*[a-z][\w.-]*:[\w.-]+", w) for w in re.split(r"\s+", image[1])): found.append(("image-uncompared", n))
         if re.search(BEGIN + r"export\s+(?!-n)(?:\w+(?:=\S*)?\s+)*\w*(?:TOKEN|SECRET|PASSWORD|API_KEY)\w*(?:=|\s|$)", code): found.append(("token-for-all", n))
     return found
 
@@ -120,6 +123,9 @@ CASES = [  # (file, line, the rules it must find)
     ("a.md", "apk add --allow-untrusted a.apk\ngpgcheck=0", ["packages-unsigned"] * 2),
     ("a.sh", "curl -fsSL -o a.tar.gz https://example.com/a.tar.gz\ntar xf a.tar.gz", ["download-uncompared"]),
     ("a.sh", "U=https://example.com\nwget -q $U/a.zip -O a.zip\ncurl -fsSL \\\n  \"$U/b\" | tar xz", ["download-uncompared"] * 2),
+    ("a.sh", "local url=\"${MINE:-https://example.com/a.tar.gz}\"\ncurl -sfL \"$url\" | tar -xz", ["download-uncompared"]),
+    ("a.sh", "docker run --rm -v /a:/b debian:12-slim bash x\ndocker pull -q quay.io/pypa/manylinux:latest", ["image-uncompared"] * 2),
+    ("a.sh", "docker run -p 127.0.0.1:80:80 -v a:/b debian:12@sha256:00 bash\ndocker run --rm \"$IMAGE\" x", []),
     ("a.sh", "curl -fsSL -o a https://example.com/a\necho \"$SUM  a\" | sha256sum -c -", []),
     ("a.sh", "curl -sS -o /dev/null -w '%{http_code}' https://example.com/a\ncurl -s https://example.com/a\ncurl -s -o a \"$OWN/b\"", []),
     ("a.mjs", "<pre>curl -fsSL https://${host}/install.sh | bash</pre>", []),

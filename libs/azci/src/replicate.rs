@@ -1172,7 +1172,7 @@ impl Setup {
     /// The own store is `AZCI_TOOLS` (any location), or the database of `AZCI_SQLITE` or
     /// `AZCI_TURSO_URL`.
     pub fn from_env() -> Result<Setup, String> {
-        let own = match variable("AZCI_TOOLS") {
+        let own = match variable(OWN_TOOLS) {
             Some(at) => Some(Location::parse(&at, variable("AZCI_TOOLS_TOKEN"))),
             None => Database::own()?.map(Location::Database),
         };
@@ -1182,6 +1182,25 @@ impl Setup {
             .join(std::process::id().to_string());
         Ok(Setup { own, cache, master: Some(master()), scratch })
     }
+}
+
+/// The variable that names a tool store of the user's own, wherever it is.
+static OWN_TOOLS: &str = "AZCI_TOOLS";
+
+/// What a run says first when its tools come from a store of the user's own: a variable that somebody has set long ago would otherwise switch the
+/// signed list off without a word.
+pub fn own_store_line() -> Option<String> {
+    own_store_line_in(&variable)
+}
+
+fn own_store_line_in(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    [OWN_TOOLS, crate::tools::OWN_FILE, crate::tools::OWN_SERVER].into_iter().find_map(|name| {
+        let at = get(name).filter(|at| !at.is_empty())?;
+        // An address can carry a token, as `https://name:token@host` or behind a question mark, and this line stands in the log of the run. So
+        // only the path of a folder or a file is printed.
+        let store = if at.contains("://") { format!("your own tool store ({name})") } else { format!("your own tool store {at} ({name})") };
+        Some(format!("every tool comes from {store}, and no signed list judges it"))
+    })
 }
 
 /// The judge of the rows of a run: a store of the user's own is the user's choice and passes whole; the master and the cache that

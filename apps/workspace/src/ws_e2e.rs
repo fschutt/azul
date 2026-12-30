@@ -19,6 +19,7 @@ use azworkspace_core::{
     checks::{Check, Fix, Level},
     dns_records::{self, State},
     domain_connect::Route,
+    server_orders::program::Certificate,
     ssh::HostKey,
     ssh_keys::KeyRef,
     ssh_vault::Name,
@@ -68,7 +69,8 @@ pub(crate) static SCENES: &[&str] = &[
     "ssh-delete-key",
     "ssh-rotate",
     "ssh-first-login",
-    "ssh-password-off",
+    "server-lock-down",
+    "signing-new-key",
     "servers-websites",
     "server-history",
     "domains",
@@ -304,19 +306,14 @@ pub(crate) static SCENES: &[&str] = &[
     "upgrade",
     "upgrade-pending",
     "sheet-upgrade-list",
-    "sheet-upgrade-space",
+    "sheet-upgrade-unhealthy",
     "sheet-upgrade-failed",
     "sheet-upgrade-confirm",
     "sheet-upgrade-ticked",
     "sheet-upgrade-running",
     "sheet-upgrade-done",
     "sheet-upgrade-rolled-back",
-    "sheet-upgrade-rollback-failed",
     "sheet-upgrade-lost",
-    "sheet-upgrade-unfinished",
-    "sheet-upgrade-resume-confirm",
-    "sheet-upgrade-back-confirm",
-    "sheet-upgrade-back-done",
     "names-move",
     "names-move-waiting",
     "sheet-move-intro",
@@ -765,7 +762,7 @@ fn sync_page(ws: &mut Ws, name: &str) {
         ws.workspace.onboarding.storage = admin_model::StorageAnswer { server: "storage.azlin.io".to_string(), drive: "team-drive".to_string() };
     }
     if name == "mail-sync-missing" {
-        ws.services.ssh = std::sync::Arc::new(ws_fakes::SampleSsh::with_sync(ws_fakes::SyncSample::Missing));
+        ws.services.door = std::sync::Arc::new(ws_fakes::SampleDoor::with_sync(ws_fakes::SyncSample::Missing));
     }
     ws.open_section(Section::Mail);
     ws.tab = 3;
@@ -775,7 +772,7 @@ fn sync_page(ws: &mut Ws, name: &str) {
     press(ws, Act::Sync(crate::ws_sync::SyncAct::Look));
     if name == "mail-sync" {
         let anna = ws.workspace.people.first().and_then(azworkspace_core::admin_model::Person::address).unwrap_or_default();
-        press(ws, Act::Sync(crate::ws_sync::SyncAct::Backlog(anna, azworkspace_core::server_files::Backlog::Copy)));
+        press(ws, Act::Sync(crate::ws_sync::SyncAct::Backlog(anna, azworkspace_core::server_orders::drive::OldMail::Stays)));
         ws.notice = None;
     }
 }
@@ -803,6 +800,7 @@ fn website_domain(ws: &mut Ws) {
 /// (`asked`: the look has not found the real one yet) or the look found it (`done`).
 fn certificate_page(ws: &mut Ws, name: &str) {
     reset(ws, admin_model::sample());
+    ws.services.door = std::sync::Arc::new(ws_fakes::SampleDoor::with_mail(ws_fakes::mail_with(Certificate::Own)));
     let id = ws.workspace.servers.first_mut().map(|server| {
         server.key = Some(made_key());
         server.id.clone()
@@ -986,7 +984,13 @@ fn keys_scene(ws: &mut Ws, name: &str) {
         "ssh-put-key" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::Put { key: of(ws, "work_rsa") })),
         "ssh-delete-key" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::Delete { key: of(ws, "work_rsa") })),
         "ssh-first-login" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::FirstLogin { server })),
-        "ssh-password-off" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::PasswordOff { server })),
+        "server-lock-down" => crate::ws_orders::scene(ws, server),
+        "signing-new-key" => {
+            let servers = ws.workspace.servers.iter().map(|server| server.id.clone()).collect();
+            let logins = crate::ws_new_key::kept_logins(ws);
+            ws.workspace.signing.came_back(servers, logins);
+            ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::NewKey));
+        }
         _ => {}
     }
 }
@@ -1136,7 +1140,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let id = ws.workspace.servers[0].id.clone();
             ws.show_server(&id, ServerTab::State);
         }
-        "keys" | "keys-none" | "keys-looking" | "keys-config" | "key-detail" | "key-detail-file" | "server-keys" | "ssh-upgraded" | "ssh-remove-classical" | "ssh-new-key" | "ssh-put-key" | "ssh-delete-key" | "ssh-rotate" | "ssh-first-login" | "ssh-password-off" => keys_scene(ws, name),
+        "keys" | "keys-none" | "keys-looking" | "keys-config" | "key-detail" | "key-detail-file" | "server-keys" | "ssh-upgraded" | "ssh-remove-classical" | "ssh-new-key" | "ssh-put-key" | "ssh-delete-key" | "ssh-rotate" | "ssh-first-login" | "server-lock-down" | "signing-new-key" => keys_scene(ws, name),
         "versions" => versions_page(ws, false),
         "versions-offline" => versions_page(ws, true),
         "servers-websites" => {
@@ -1360,7 +1364,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.open_section(Section::Mail);
             ws.tab = 1;
             ws.sheet = Sheet::Password { address: "ben@example.org".to_string(), password: "valve-ocean-31-quiet".to_string(), ended: None };
-            let found = azworkspace_core::test_mail::TestMail { address: "ben@example.org".to_string(), sent: true, arrived: true, waited_seconds: 2 };
+            let found = azworkspace_core::test_mail::TestMail { address: "ben@example.org".to_string(), tried: azworkspace_core::test_mail::Tried::Arrived { seconds: 2 } };
             ws.mail_test = Some(crate::ws::MailTest { address: "ben@example.org".to_string(), check: Some(azworkspace_core::test_mail::check_of(&found)) });
         }
         "onboarding-1-list" => address_page_empty(ws),

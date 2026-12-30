@@ -1,6 +1,6 @@
 //! The relay of a domain: the sheet, the test from the server, switching on and off, the keys and the
-//! file. The server is a stand-in that writes down every script it gets. Nothing here reaches a real
-//! relay, and a test that switches a relay on counts the scripts.
+//! file. The server is a stand-in that writes down every script and every list of relays it gets.
+//! Nothing here reaches a real relay.
 
 use std::{
     sync::{Arc, Mutex},
@@ -11,14 +11,14 @@ use azul_appkit::azlin_config::AzlinConfig;
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
     admin_model::sample,
-    ssh::{HostKey, Output, SshTransport},
+    ssh::{HostKey, Output, SshTransport, Target},
     words::Outcome,
 };
 
 use super::*;
 use crate::{
     ws_e2e::made_key,
-    ws_fakes::SampleSsh,
+    ws_fakes::{SampleDoor, SampleSsh},
     ws_mail_fakes::{Port25Sample, RelaySample},
     ws_mail_work::{MailAct, MailDrafts},
 };
@@ -31,11 +31,17 @@ const USER: &str = "postmaster@mg.example.org";
 struct Wire {
     inner: SampleSsh,
     scripts: Mutex<Vec<String>>,
+    door: Arc<SampleDoor>,
 }
 
 impl Wire {
     fn new(relay: RelaySample) -> Arc<Wire> {
-        Arc::new(Wire { inner: SampleSsh::with_relay(Port25Sample::Open, relay), scripts: Mutex::new(Vec::new()) })
+        Arc::new(Wire { inner: SampleSsh::with_relay(relay), scripts: Mutex::new(Vec::new()), door: Arc::default() })
+    }
+
+    /// The host and the key of each relay, one list for each order.
+    fn lists(&self) -> Vec<Vec<(String, String)>> {
+        self.door.relays_given().iter().map(|list| list.iter().map(|(entry, secret)| (entry.host.clone(), secret.expose().to_string())).collect()).collect()
     }
 
     fn scripts(&self) -> Vec<String> {
@@ -62,6 +68,7 @@ fn window_on(wire: &Arc<Wire>) -> Ws {
     }
     let mut ws = Ws::with(PathBuf::from(NOWHERE), workspace, Limits::default(), Services::sample(), None);
     ws.services.ssh = wire.clone();
+    ws.services.door = wire.door.clone();
     ws
 }
 
@@ -134,7 +141,13 @@ fn add_second_domain(ws: &mut Ws) {
 fn only_one_look(wire: &Wire) {
     let scripts = wire.scripts();
     assert_eq!(scripts.len(), 1, "one look and nothing else");
-    assert!(scripts[0].contains("AZPROBE") && !scripts[0].contains("MtaRoute"));
+    assert!(scripts[0].contains("AZPROBE"));
+    assert!(wire.lists().is_empty(), "the mail server got no list");
+}
+
+/// A list as [`Wire::lists`] shows it.
+fn list(relays: &[(&str, &str)]) -> Vec<(String, String)> {
+    relays.iter().map(|(host, key)| (host.to_string(), key.to_string())).collect()
 }
 
 // ---- the sheet ----
@@ -304,14 +317,15 @@ fn a_mail_server_without_its_key_cannot_be_asked() {
 // ---- switching on and off ----
 
 #[test]
-fn switching_on_a_ready_relay_puts_the_plan_on_the_server_and_keeps_the_key_in_the_key_store() {
+fn switching_on_a_ready_relay_gives_it_to_the_server_and_keeps_the_key_in_the_key_store() {
     let (mut ws, wire) = window();
     fill(&mut ws, "example.org", Some("mailgun"));
     press(&mut ws, RelayAct::SwitchOn);
     let scripts = wire.scripts();
-    assert_eq!(scripts.len(), 2, "the look and then the plan");
-    assert!(scripts[0].contains("AZPROBE") && !scripts[0].contains("MtaRoute"));
-    assert!(scripts[1].contains("MtaRoute") && scripts[1].contains("smtp.mailgun.org") && scripts[1].contains(KEY));
+    assert!(scripts.len() == 1 && scripts[0].contains("AZPROBE"), "the look, and no script for the change");
+    assert_eq!(wire.lists(), [list(&[("smtp.mailgun.org", KEY)])]);
+    let orders = ws.workspace.servers[0].orders;
+    assert!(matches!(orders, azworkspace_core::admin_model::TakesOrders::Yes { .. }), "the number of the order is kept: {orders:?}");
     let entry = ws.mail_ui.relay.settings.for_domain("example.org").expect("the relay is set").clone();
     assert_eq!((entry.host.as_str(), entry.port, entry.username.as_str()), ("smtp.mailgun.org", 587, USER));
     assert_eq!(keyed(&ws, "example.org").as_deref(), Some(KEY));
@@ -378,14 +392,25 @@ fn a_relay_that_is_not_ready_is_not_switched_on() {
 }
 
 #[test]
+fn a_mail_server_that_refuses_the_order_leaves_the_relay_off() {
+    let wire = Wire::new(RelaySample::Ready);
+    let mut ws = window_on(&wire);
+    ws.services.door = Arc::new(SampleDoor::refusing(Words::new("azworkspace-orders-not-yet")));
+    fill(&mut ws, "example.org", Some("mailgun"));
+    press(&mut ws, RelayAct::SwitchOn);
+    assert!(matches!(said(&ws), Said::Failed(words) if words.key == "azworkspace-orders-not-yet"), "{:?}", said(&ws));
+    assert!(ws.mail_ui.relay.settings.entries.is_empty());
+    assert_eq!(keyed(&ws, "example.org"), None);
+}
+
+#[test]
 fn switching_off_puts_the_direct_way_back_and_takes_the_key_out_of_the_key_store() {
     let (mut ws, wire) = window();
     fill(&mut ws, "example.org", Some("mailgun"));
     press(&mut ws, RelayAct::SwitchOn);
     press(&mut ws, RelayAct::SwitchOff("example.org".to_string()));
-    let scripts = wire.scripts();
-    assert_eq!(scripts.len(), 3, "no look is made when a relay is taken off");
-    assert!(scripts[2].contains("MtaOutboundStrategy") && !scripts[2].contains("MtaRoute") && !scripts[2].contains(KEY));
+    assert_eq!(wire.scripts().len(), 1, "no look is made when a relay is taken off");
+    assert_eq!(wire.lists(), [list(&[("smtp.mailgun.org", KEY)]), Vec::new()]);
     assert!(ws.mail_ui.relay.settings.entries.is_empty());
     assert_eq!(keyed(&ws, "example.org"), None);
     assert!(ws.mail_ui.relay.look_of("example.org").is_none());
@@ -401,21 +426,18 @@ fn the_relay_of_another_domain_stays_when_one_is_switched_on_changed_or_off() {
     press(&mut ws, RelayAct::SwitchOn);
     fill(&mut ws, "example.org", Some("mailgun"));
     press(&mut ws, RelayAct::SwitchOn);
-    let plan = wire.scripts().pop().expect("a plan");
-    assert!(plan.contains("smtp.mailgun.org") && plan.contains(KEY) && plan.contains("smtp.example.net"), "both relays are in the plan");
+    assert_eq!(wire.lists().pop().expect("a list"), list(&[("smtp.example.net", KEY), ("smtp.mailgun.org", KEY)]));
     assert_eq!(ws.mail_ui.relay.settings.entries.len(), 2);
     // example.org changes to another service: its old relay is replaced, the other stays
     fill(&mut ws, "example.org", Some("brevo"));
     ws.drafts.mail.set(MailField::RelayUser, "login@example.org");
     ws.drafts.mail.set(MailField::RelaySecret, "brevo-key-CCCC3333");
     press(&mut ws, RelayAct::SwitchOn);
-    let plan = wire.scripts().pop().expect("a plan");
-    assert!(plan.contains("smtp.example.net") && !plan.contains("smtp.mailgun.org") && plan.contains("brevo-key-CCCC3333"), "{plan}");
+    assert_eq!(wire.lists().pop().expect("a list"), list(&[("smtp.example.net", KEY), ("smtp-relay.brevo.com", "brevo-key-CCCC3333")]));
     assert_eq!(ws.mail_ui.relay.settings.entries.len(), 2);
-    // example.org goes back to direct: only the other relay remains in the plan and in the key store
+    // example.org goes back to direct: only the other relay remains on the server and in the key store
     press(&mut ws, RelayAct::SwitchOff("example.org".to_string()));
-    let plan = wire.scripts().pop().expect("a plan");
-    assert!(plan.contains("smtp.example.net") && !plan.contains("brevo-key-CCCC3333"));
+    assert_eq!(wire.lists().pop().expect("a list"), list(&[("smtp.example.net", KEY)]));
     assert_eq!(ws.mail_ui.relay.settings.entries.len(), 1);
     assert_eq!(keyed(&ws, "example.org"), None);
     assert_eq!(keyed(&ws, "example.net").as_deref(), Some(KEY));
@@ -446,8 +468,8 @@ fn a_saved_relay_is_tested_with_the_key_of_the_key_store() {
     press(&mut ws, RelayAct::SwitchOn);
     press(&mut ws, RelayAct::TestSaved("example.org".to_string()));
     let scripts = wire.scripts();
-    assert_eq!(scripts.len(), 3);
-    assert!(scripts[2].contains("AZPROBE") && scripts[2].contains(KEY) && !scripts[2].contains("MtaRoute"));
+    assert_eq!(scripts.len(), 2);
+    assert!(scripts[1].contains("AZPROBE") && scripts[1].contains(KEY));
     assert!(matches!(ws.mail_ui.relay.look_of("example.org").map(|l| &l.result), Some(Ok(RelayVerdict::Ready))));
     assert_eq!(ws.mail_ui.relay.pending, None);
 }
@@ -722,7 +744,7 @@ fn the_card_of_port_25_offers_a_relay_only_while_the_port_is_shut_and_the_domain
     let shut = |m: &Manager| pieces::column("", crate::ws_port25::card_of(m, &RefAny::new(())));
     // the port is not looked at yet
     has_not(&shut(&m), &["workspace-port25-use-relay"]);
-    m.ws.services.ssh = Arc::new(SampleSsh::with_relay(Port25Sample::Shut, RelaySample::Ready));
+    m.ws.services.door = Arc::new(SampleDoor::with_port25(Port25Sample::Shut));
     press_act(&mut m.ws, crate::ws_port25::act(crate::ws_port25::Port25Act::Probe));
     has(&shut(&m), &["workspace-port25-use-relay"]);
     // also after a provider was picked

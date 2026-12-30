@@ -311,7 +311,7 @@ pub enum Right {
     ReadOrChange,
     /// Change a file: the question for a file that says what a program does.
     Change,
-    /// Take away what others keep in a folder, and so put a file of their own at its name.
+    /// Take away a folder or what others keep in it, and so put a file of their own at its name.
     TakeAway,
 }
 
@@ -333,7 +333,8 @@ impl Right {
         match self {
             Right::ReadOrChange => CHANGE | READ_DATA | GENERIC_READ,
             Right::Change => CHANGE,
-            Right::TakeAway => OWN | DELETE_CHILD,
+            // DELETE is the folder itself: whoever may take it away puts one of his own at its name.
+            Right::TakeAway => OWN | DELETE_CHILD | DELETE,
         }
     }
 }
@@ -820,12 +821,14 @@ mod sys {
             }
             // SAFETY: the access list and the owner of the descriptor the call above made, which is freed after this.
             let mut grants = unsafe { grants_of(dacl) }?;
-            if !owner.is_null() {
-                // SAFETY: as above.
-                let sid = unsafe { sid_text(owner) }?;
-                // the owner may write the access list, whatever stands in it
-                grants.push(Grant { sid, mask: WRITE_DAC });
+            if owner.is_null() {
+                // It was asked for, and it may write the access list: without its name there is no answer.
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "the access list names no owner"));
             }
+            // SAFETY: as above.
+            let sid = unsafe { sid_text(owner) }?;
+            // the owner may write the access list, whatever stands in it
+            grants.push(Grant { sid, mask: WRITE_DAC });
             Ok(others(Some(&grants), &user, right))
         })();
         // SAFETY: the descriptor `GetNamedSecurityInfoW` allocated, freed once.

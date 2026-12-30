@@ -2,15 +2,17 @@
 //!
 //! The steps, and what stops an order at each of them:
 //!
-//! 1. The program runs as root, and the machine has an owner.
-//! 2. The envelope is read, with fixed limits, and the signature of the owner over its bytes is checked. Nothing in it is parsed before.
+//! 1. The program runs as root, and the machine was claimed.
+//! 2. The envelope is read, with fixed limits, and a key in the list of the machine signed its bytes. Nothing in it is parsed before.
 //! 3. It is for this machine and for this list of orders.
-//! 4. No other order is being carried out. The owner is read once more: the order before this one could have named another.
+//! 4. No other order is being carried out. The list of keys is read once more: the order before this one could have changed it.
 //! 5. Changes whose time is over go back.
-//! 6. Its number is above the highest one. From here on the number is used, whatever comes of the order: one that is refused now does not work later.
-//! 7. While a change waits for a yes, only a look and the yes are taken.
-//! 8. The attached file is received, and it is the one that the order names.
-//! 9. The process gives up all rights that the order does not need.
+//! 6. Its number is above the highest one, and not far above. From here on the number is used, whatever comes of the order: one that is refused now does
+//!    not work later.
+//! 7. The role of the key may give this order.
+//! 8. While a change waits for a yes, only a look, the yes and another list of keys are taken.
+//! 9. The attached file is received, and it is the one that the order names.
+//! 10. The process gives up all rights that the order does not need.
 //!
 //! Then the order is carried out, and its end is written down before the answer goes out.
 
@@ -20,7 +22,7 @@ use azlin_known::Read;
 use azul_crypto::rng::Rng;
 
 use super::{
-    home::{Attachment, Home, Owner, Record},
+    home::{Access, Attachment, Home, Record},
     kernel::{Limit, Right},
     machine::{Fails, Machine},
     place::{Content, Place},
@@ -30,8 +32,8 @@ use super::{
 use crate::{
     answer_line,
     claim::{Claim, ClaimEnded, ClaimNo, Claimed},
-    frame::{self, CameTo, Facts, Last, LastOrder, Looked, Undo, PROGRAM_MOST},
-    Act, Attached, Digest, Ended, Left, NotRead, Number, OrderSet, Refusal, Sealed, StatePart,
+    frame::{self, BuiltFor, CameTo, Facts, Last, LastOrder, Looked, Undo, PROGRAM_MOST},
+    Act, Attached, Digest, Does, Ended, Keys, Left, Line, NotRead, Number, OrderSet, Refusal, Role, Sealed, Signer, StatePart,
 };
 
 /// How long the other side may take to send an order, and an attached file.
@@ -70,6 +72,8 @@ pub struct Desk<'a, W> {
     home: &'a Home,
     machine: &'a dyn Machine,
     number: Number,
+    /// The key that gave the order.
+    by: Digest,
     file: FileOf,
     work: PhantomData<W>,
 }
@@ -115,7 +119,7 @@ impl<'a, W: Work> Desk<'a, W> {
     ///
     /// [`NoUndo`]. Nothing was changed.
     pub fn with_undo(&self, files: &[&Path], again: Vec<W::Again>, limit: Duration) -> Result<Undoable<'a, W::Again>, NoUndo> {
-        Undoable::begin(self.home, self.machine, self.number, files, again, limit)
+        Undoable::begin(self.home, self.machine, (self.number, self.by), files, again, limit)
     }
 }
 
@@ -145,7 +149,8 @@ fn root(home: &Home, machine: &dyn Machine) -> Result<(), Refusal> {
 fn facts<W: Work>(machine: &dyn Machine) -> Result<Facts, frame::No> {
     match machine.own_file() {
         Read::Known(file) => {
-            Ok(Facts { name: W::Orders::NAME.to_string(), orders: W::Orders::VERSION, version: W::Orders::RELEASE, sha384: Digest::of(&file) })
+            let (name, sha384) = (W::Orders::NAME.to_string(), Digest::of(&file));
+            Ok(Facts { name, orders: W::Orders::VERSION, version: W::Orders::RELEASE, sha384, built_for: BuiltFor::THIS })
         }
         Read::NotThere | Read::NotKnown(_) => Err(frame::No::OwnFile),
     }
@@ -158,45 +163,52 @@ pub fn order<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine, input: &
 
 fn take<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine, input: &mut dyn Input) -> Result<Answer<W>, Refusal> {
     root(home, machine)?;
-    let (owner, keys) = home.owner()?;
+    let before = home.access()?;
     machine.limit(Limit::After(FOR_THE_ORDER));
     let sealed = Sealed::read(input)?;
-    let checked = sealed.check(&keys).map_err(|_| Refusal::NotSigned)?;
+    let (checked, signed) = sealed.check_with(&before.keys).map_err(|_| Refusal::NotSigned)?;
     let head = checked.head()?;
-    if head.server != owner.server {
+    if head.server != before.server {
         return Err(Refusal::OtherServer);
     }
     let act = checked.act::<W::Orders>(&head)?;
 
     machine.limit(Limit::Off);
     let _held = home.lock()?;
-    if home.owner()?.0 != owner {
-        return Err(Refusal::NotSigned);
+    let access = home.access()?;
+    if access.server != before.server {
+        return Err(Refusal::OtherServer);
     }
+    // the role that the key has now, and not the one from before the order in front of this one
+    let entry = access.keys.entry(&signed.key).ok_or(Refusal::NotSigned)?;
+    let (by, role) = (entry.signer(), entry.role);
     let waits = settle(work, home, machine)?;
     let mut record = home.record()?;
     if head.number <= record.number {
         return Err(Refusal::Used { last: record.number });
     }
-    let before = record.last.clone();
-    let is_look = matches!(act, Act::Frame(frame::Order::Look));
-    let mut last = Last { number: head.number, order: act.word().to_string(), came_to: CameTo::Begun };
+    if !head.number.is_near(record.number) {
+        return Err(Refusal::TooFar { last: record.number });
+    }
+    let last_before = record.last.clone();
+    let does = act.does();
+    let mut last = Last { number: head.number, order: act.word().to_string(), by: by.clone(), came_to: CameTo::Begun };
     record.number = head.number;
-    if !is_look {
+    if does == Does::Changes {
         record.last = LastOrder::Was(last.clone());
     }
     home.set_record(&record)?;
 
-    let (answer, came_to) = match ready::<W>(&act, waits, home, machine, input) {
+    let (answer, came_to) = match ready::<W>(&act, role, waits, home, machine, input) {
         Err(refusal) => (Answer::Refused(refusal), CameTo::Nothing),
         Ok(file) => match act {
             Act::Frame(order) => {
-                let ended = frame_order::<W>(order, home, machine, &owner, file, before, waits);
+                let ended = frame_order::<W>(order, home, machine, Asked { access: &access, by: &by, last: last_before, undo: waits }, file);
                 let came_to = came_to(&ended);
                 (Answer::Frame(ended), came_to)
             }
             Act::Own(order) => {
-                let mut desk = Desk { home, machine, number: head.number, file, work: PhantomData };
+                let mut desk = Desk { home, machine, number: head.number, by: by.key, file, work: PhantomData };
                 let carried = work.carry_out(order, &mut desk);
                 let ended = ended(carried, not_made(work, home, head.number));
                 let came_to = came_to(&ended);
@@ -204,7 +216,7 @@ fn take<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine, input: &mut d
             }
         },
     };
-    if !is_look {
+    if does == Does::Changes {
         last.came_to = came_to;
         record.last = LastOrder::Was(last);
         // drop: the order has ended and its answer goes out. The record then says "begun", which the app shows as not known
@@ -214,12 +226,17 @@ fn take<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine, input: &mut d
 }
 
 /// The last steps before an order begins.
-fn ready<W: Work>(act: &Act<W::Orders>, waits: Undo, home: &Home, machine: &dyn Machine, input: &mut dyn Input) -> Result<FileOf, Refusal> {
+fn ready<W: Work>(act: &Act<W::Orders>, role: Role, waits: Undo, home: &Home, machine: &dyn Machine, input: &mut dyn Input) -> Result<FileOf, Refusal> {
+    let needs = act.least();
+    if role < needs {
+        return Err(Refusal::NotAllowed { needs });
+    }
     match (waits, act) {
-        (Undo::Waits { of }, Act::Own(_) | Act::Frame(frame::Order::NewProgram { .. } | frame::Order::NewOwner { .. }))
-        | (Undo::Fails { of }, Act::Own(_) | Act::Frame(frame::Order::NewOwner { .. })) => return Err(Refusal::Waiting { of }),
-        (Undo::Waits { .. }, Act::Frame(frame::Order::Look | frame::Order::Keep { .. }))
-        | (Undo::Fails { .. }, Act::Frame(frame::Order::Look | frame::Order::Keep { .. } | frame::Order::NewProgram { .. }))
+        (Undo::Waits { of }, Act::Own(_) | Act::Frame(frame::Order::NewProgram { .. })) | (Undo::Fails { of }, Act::Own(_)) => return Err(Refusal::Waiting { of }),
+        // the list of keys has nothing to do with the settings that wait. An admin who makes one change after the other cannot hold up the order that
+        // takes their key out
+        (Undo::Waits { .. }, Act::Frame(frame::Order::Look | frame::Order::Keep { .. } | frame::Order::SetKeys { .. }))
+        | (Undo::Fails { .. }, Act::Frame(frame::Order::Look | frame::Order::Keep { .. } | frame::Order::NewProgram { .. } | frame::Order::SetKeys { .. }))
         | (Undo::Quiet | Undo::CameBack { .. }, Act::Own(_) | Act::Frame(_)) => {}
     }
     let (most, rights) = match act {
@@ -289,29 +306,39 @@ fn came_to<D, N>(ended: &Ended<D, N>) -> CameTo {
     }
 }
 
-/// The orders that every program understands.
-fn frame_order<W: Work>(
-    order: frame::Order,
-    home: &Home,
-    machine: &dyn Machine,
-    owner: &Owner,
-    file: FileOf,
+/// Who asks, and how the machine was before the order.
+struct Asked<'a> {
+    access: &'a Access,
+    by: &'a Signer,
     last: LastOrder,
     undo: Undo,
-) -> Ended<frame::Done, frame::No> {
+}
+
+/// The orders that every program understands.
+fn frame_order<W: Work>(order: frame::Order, home: &Home, machine: &dyn Machine, asked: Asked<'_>, file: FileOf) -> Ended<frame::Done, frame::No> {
+    let Asked { access, by, last, undo } = asked;
     let done = match order {
-        frame::Order::Look => facts::<W>(machine).map(|program| frame::Done::Looked(Looked { program, last, undo })),
-        frame::Order::Keep { of } => keep::<W>(home, machine, undo, of),
+        frame::Order::Look => {
+            facts::<W>(machine).map(|program| frame::Done::Looked(Looked { program, keys: access.keys.clone(), last, undo }))
+        }
+        frame::Order::Keep { of } => keep::<W>(home, machine, undo, of, by.key),
         frame::Order::NewProgram { sha384, .. } => new_program::<W>(home, machine, sha384, file),
-        frame::Order::NewOwner { owner: key, proof } => frame::check_new_owner(owner.server, &key, &proof).and_then(|()| {
-            home.set_owner(&Owner { server: owner.server, key }).map(|()| frame::Done::OwnerChanged).map_err(|_| frame::No::NotRecorded)
-        }),
+        frame::Order::SetKeys { was, keys } => set_keys(home, access, was, &keys),
     };
     done.map_or_else(Ended::No, Ended::Done)
 }
 
+/// Another list of keys.
+fn set_keys(home: &Home, access: &Access, was: Digest, lines: &[Line]) -> Result<frame::Done, frame::No> {
+    if was != access.keys.digest() {
+        return Err(frame::No::ListChanged);
+    }
+    let keys = access.keys.changed(access.server, lines)?;
+    home.set_access(&Access { server: access.server, keys }).map(|()| frame::Done::KeysSet).map_err(|_| frame::No::NotRecorded)
+}
+
 /// The yes to a change.
-fn keep<W: Work>(home: &Home, machine: &dyn Machine, undo: Undo, of: Number) -> Result<frame::Done, frame::No> {
+fn keep<W: Work>(home: &Home, machine: &dyn Machine, undo: Undo, of: Number, by: Digest) -> Result<frame::Done, frame::No> {
     match undo {
         Undo::Waits { of: waits } if waits == of => {}
         Undo::Waits { of } => return Err(frame::No::OtherWaits { of }),
@@ -319,7 +346,8 @@ fn keep<W: Work>(home: &Home, machine: &dyn Machine, undo: Undo, of: Number) -> 
         Undo::Quiet | Undo::CameBack { .. } => return Err(frame::No::NothingWaits),
     }
     let phase = match home.load_undo::<Undone<W::Again>>() {
-        Ok(Read::Known(Undone::Waits(plan))) => plan.phase,
+        Ok(Read::Known(Undone::Waits(plan))) if plan.by == by => plan.phase,
+        Ok(Read::Known(Undone::Waits(_))) => return Err(frame::No::OtherKey),
         Ok(Read::Known(Undone::CameBack { .. }) | Read::NotThere) => return Err(frame::No::NothingWaits),
         Ok(Read::NotKnown(_)) | Err(_) => return Err(frame::No::NotRecorded),
     };
@@ -357,7 +385,7 @@ fn new_program<W: Work>(home: &Home, machine: &dyn Machine, sha384: Digest, file
     placed
 }
 
-/// Takes the owner of a new machine. The program was just copied, and nobody can give it orders yet.
+/// Takes the first owner of a new machine. The program was just copied, and nobody can give it orders yet.
 pub fn claim(home: &Home, machine: &dyn Machine, rng: &mut dyn Rng, input: &mut dyn Input) -> ClaimEnded {
     match take_claim(home, machine, rng, input) {
         Ok(claimed) => Ended::Done(claimed),
@@ -402,17 +430,17 @@ fn take_claim(home: &Home, machine: &dyn Machine, rng: &mut dyn Rng, input: &mut
     if found != claim.program {
         return Err(ClaimNo::OtherProgram { found }.into());
     }
-    claim.owner.read().map_err(ClaimNo::Key)?;
+    let keys = Keys::first(claim.name, claim.key.clone()).map_err(ClaimNo::Key)?;
     home.make()?;
     let _held = home.lock()?;
-    match home.owner() {
-        Ok((owner, _)) if owner.key == claim.owner => {
+    match home.access() {
+        Ok(access) if access.keys.entry(&claim.key).is_some() => {
             let program = match home.place().read(&home.program(), PROGRAM_MOST) {
                 Read::Known(content) => Digest::of(&content.bytes),
                 Read::NotThere | Read::NotKnown(_) => return Err(ClaimNo::NotPlaced.into()),
             };
             forget_copy(home);
-            return Ok(Claimed::Already { server: owner.server, program });
+            return Ok(Claimed::Already { server: access.server, program });
         }
         Ok(_) => return Err(ClaimNo::OtherOwner.into()),
         Err(Refusal::NotClaimed) => {}
@@ -422,8 +450,8 @@ fn take_claim(home: &Home, machine: &dyn Machine, rng: &mut dyn Rng, input: &mut
     // the bytes whose digest was checked, and not the file that has the name now
     home.place().put(&home.program(), &Content { bytes: file, mode: 0o755 }).map_err(|_| ClaimNo::NotPlaced)?;
     home.set_record(&Record { number: Number::NONE, last: LastOrder::None })?;
-    // the owner comes last: without it the machine counts as new, and the claim can be sent again
-    home.set_owner(&Owner { server, key: claim.owner })?;
+    // the list comes last: without it the machine counts as new, and the claim can be sent again
+    home.set_access(&Access { server, keys })?;
     forget_copy(home);
     Ok(Claimed::New { server })
 }
@@ -452,7 +480,7 @@ pub fn undo<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine) -> Result
 /// What another version of this program asks before it lets this one take its place: whether it starts here, and whether it can read the record.
 pub fn check<W: Work>(home: &Home, machine: &dyn Machine) -> Result<Facts, Refusal> {
     root(home, machine)?;
-    home.owner()?;
+    home.access()?;
     home.record()?;
     match home.load_undo::<Undone<W::Again>>()? {
         Read::Known(_) | Read::NotThere => {}

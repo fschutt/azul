@@ -16,6 +16,8 @@ description = """
 publish = false
 
 [dependencies]
+# The mark of a build whose features weaken a check. Only such a feature brings it.
+azlin-build-marker = { path = "../../libs/build-marker", optional = true }
 azlin-deliver = { path = "../../libs/deliver" }
 azlin-drop = { path = "../../libs/drop" }
 # Which files of a restored folder git would obey (`restore dir`).
@@ -83,7 +85,7 @@ encryption = ["cloud", "azlin-cloud-kit/encryption", "azlin-storage/encryption"]
 # to the live token server and ignores all of them (azul_appkit_config::anchors).
 test-hooks = ["cloud", "azlin-cloud-kit/test-hooks"]
 # `UreqTransport::for_acme_test_root`: a certificate authority of a test bed (Pebble) with a root of its own. Off in every build that is released.
-acme-test-roots = []
+acme-test-roots = ["dep:azlin-build-marker"]
 
 [lib]
 name = "azdrive_cli"

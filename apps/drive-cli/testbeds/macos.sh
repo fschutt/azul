@@ -6,6 +6,7 @@
 #
 # It prints `PASS name` or `FAIL name` per check and ends with `TESTBED-RESULT PASS` or `TESTBED-RESULT FAIL`.
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/s3.sh"
 
 AZDRIVE="${AZDRIVE:?set AZDRIVE to the path of the azdrive program}"
 case "$AZDRIVE" in /*) ;; *) AZDRIVE="$PWD/$AZDRIVE" ;; esac
@@ -17,32 +18,11 @@ note() { echo "NOTE $*"; }
 check() { local name="$1"; shift; if "$@" >"$WORK/last.out" 2>&1; then pass "$name"; else fail "$name"; sed 's/^/  | /' "$WORK/last.out" | tail -20; fi; }
 az() { "$AZDRIVE" "$@"; }
 
-S3_USER=azdriveadmin
-S3_PASS=azdrivesecret123
-S3_URL=http://127.0.0.1:9000
 SECRET="$WORK/keys/backups.key"
 PUBLIC="$WORK/keys/backups.pub"
 export AZDRIVE_CONFIG_DIR="$WORK/config" AZDRIVE_STATE_DIR="$WORK/state"
 mkdir -p "$AZDRIVE_CONFIG_DIR" "$AZDRIVE_STATE_DIR" "$WORK/keys"
 chmod 700 "$WORK" "$AZDRIVE_CONFIG_DIR" "$AZDRIVE_STATE_DIR"
-
-# The S3 server: versitygw, one Go binary over a folder (github.com/versity/versitygw/releases). The job that launchd starts
-# needs a drive to put the backup on, and this is the same stand-in as in linux.sh.
-setup_s3() {
-  local arch="Darwin_arm64"; [ "$(uname -m)" = x86_64 ] && arch="Darwin_x86_64"
-  local url="${VERSITYGW_URL:-https://github.com/versity/versitygw/releases/download/v1.12.0/versitygw_v1.12.0_$arch.tar.gz}"
-  note "s3: $url"
-  curl -sfL --connect-timeout 30 --speed-limit 1000 --speed-time 60 "$url" | tar -xz --strip-components=1 -C "$WORK" || { fail "download of versitygw"; return 1; }
-  mkdir -p "$WORK/s3data"
-  ROOT_ACCESS_KEY=$S3_USER ROOT_SECRET_KEY=$S3_PASS nohup "$WORK/versitygw" --port 127.0.0.1:9000 posix "$WORK/s3data" >"$WORK/s3.log" 2>&1 &
-  for _ in $(seq 1 60); do curl -s -m 5 -o /dev/null "$S3_URL/" 2>/dev/null && break; sleep 0.5; done
-  check "the S3 server answers" curl -s -m 5 -o /dev/null "$S3_URL/"
-  command -v aws >/dev/null || python3 -m pip install --quiet --user awscli==1.46.3 >/dev/null 2>&1
-  # fetch: the password of the S3 server that this script has started on this machine
-  export AWS_ACCESS_KEY_ID=$S3_USER AWS_SECRET_ACCESS_KEY=$S3_PASS AWS_DEFAULT_REGION=us-east-1
-  aws --endpoint-url "$S3_URL" s3 mb s3://azdrive >/dev/null 2>&1 || true
-  check "the bucket is there" aws --endpoint-url "$S3_URL" s3 ls s3://azdrive
-}
 
 setup_login() {
   check "keygen writes a secret key and a public key" az keygen backups --dir "$WORK/keys"

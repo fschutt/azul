@@ -10,7 +10,7 @@ tools = ["wasix-bison"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_WASIX_BISON\" --entrypoint bison -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_WASIX_BISON\" --entrypoint bison -- --version"
 timeout = 180
 
 [pass]

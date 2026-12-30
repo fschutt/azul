@@ -10,7 +10,6 @@ scripts/azmail_send_test.py | needs azmail-send, which has to be compiled | by h
 apps/mail-worker/test/*.test.js | the mail Worker goes out of the repository, and with it these tests | nobody, until it is gone
 doc/workers/notify/test/worker.test.js | needs Node 22 (node:sqlite), and not every machine of ours has it | push.yml, for each push to GitHub
 iso/scripts/test_mutants.py | one patch of iso/mutants does not fit the source of the storage server any more, and that source is being written anew | mutants.yml, when somebody starts it
-libs/azci-tools/experiments/store-*-test.py | the scripts move to libs/azci-tools/store, and there the gate tool-store-scripts runs their tests | nobody, until they have moved
 libs/azci-tools/install/network-test.sh | it waits for downloads that stop in the middle, for some minutes | libs/azci-tools/install/install-proof.sh, before an installer goes out
 scripts/mesh_bed/test_shared.sh | compiles azproxy on the shared host, under the lock of its folder | by hand, with a commit id
 scripts/release_custody/test_release_key_custody.py | needs three programs that have to be compiled, and ends programs with signals | by hand on a server, after a change of release_key_custody.py

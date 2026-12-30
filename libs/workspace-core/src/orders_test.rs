@@ -2,7 +2,7 @@
 
 use std::{fs, os::unix::fs::PermissionsExt as _};
 
-use azlin_orders::{answer_line, Act, Ended, Number, OrderSet, Release, Sealed, ServerId, Unsure, Zeroizing};
+use azlin_orders::{answer_line, Act, Does, Ended, Number, OrderSet, Release, Role, Sealed, ServerId, Unsure, Zeroizing};
 use azul_crypto::{
     rng::OsRng,
     sig::{default_suite, sig_keygen, SigningKeys},
@@ -27,6 +27,14 @@ impl OrderSet for Orders {
 
     fn word(&self) -> &'static str {
         "name"
+    }
+
+    fn least(&self) -> Role {
+        Role::Admin
+    }
+
+    fn does(&self) -> Does {
+        Does::Changes
     }
 }
 
@@ -63,9 +71,9 @@ impl Bed {
     }
 
     fn send(&self, order: Orders) -> (Sent<(), (), String>, Known) {
-        let mut known = Known { server: ServerId([5; 32]), last: Number::new(41) };
+        let mut known = Known { server: ServerId([5; 32]), last: Number::new(41), changed: Number::NONE };
         let way = ToServer { ssh: &self.ssh, target: &self.target, limit: Duration::from_secs(20) };
-        let sent = Sender { way: &way, login: Login::of(&self.target.user), keys: &self.keys }.own(&mut known, order, &[], &mut OsRng);
+        let sent = Sender { way: &way, login: Login::of(&self.target.user), keys: &self.keys, name: "Anna" }.own(&mut known, order, &[], &mut OsRng);
         let sent = match sent {
             Sent::Ended(ended) => Sent::Ended(ended),
             Sent::NotStarted(words) => Sent::NotStarted(words.key),

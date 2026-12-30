@@ -94,7 +94,7 @@ const fn view_of(place: &Place) -> Option<View> {
         Place::Fleet => Some(View::Fleet),
         Place::Runners => Some(View::Runners),
         Place::Mail => Some(View::Health),
-        Place::Domain(_) | Place::Server(_) | Place::Programs(_) | Place::Updates | Place::Page(_) | Place::People | Place::Network(_) | Place::Backup | Place::Recovery(_) | Place::OldKeys => None,
+        Place::Domain(_) | Place::Server(_) | Place::Programs(_) | Place::Updates | Place::Page(_) | Place::People | Place::Network(_) | Place::Backup | Place::Recovery(_) | Place::NewKey | Place::OldKeys => None,
     }
 }
 

@@ -10,7 +10,7 @@ tools = ["make"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_MAKE\" --entrypoint make -- -n -f /src/libs/azci-tools/make-wasix/smoke.mk"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_MAKE\" --entrypoint make -- -n -f /src/libs/azci-tools/make-wasix/smoke.mk"
 timeout = 180
 
 [pass]

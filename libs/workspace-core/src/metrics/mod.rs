@@ -6,7 +6,7 @@
 //! |---|---|
 //! | [`num`] | a finite number that can be compared (thresholds in saved data) |
 //! | [`source`] | the [`source::Source`] trait, what a look gives, and the gaps (what could not be measured and why) |
-//! | [`source_server`] | a server over SSH, the history timer's install, check and backfill |
+//! | [`source_server`] | a server that takes orders, and the check and the backfill of its history timer |
 //! | [`source_mail`] | Stalwart: the queue, the certificate, the mail ports from outside |
 //! | [`source_drive`] | the mail to the drive: the storage link, the sync lag, the files that are stuck |
 //! | [`source_domains`] | the records of the domains, and the days until a name expires |
@@ -69,6 +69,6 @@ mod saved_test;
 #[cfg(test)]
 mod source_test;
 #[cfg(test)]
-mod testkit;
+pub(crate) mod testkit;
 #[cfg(test)]
 mod words_test;

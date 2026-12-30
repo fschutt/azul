@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `node add` and `--node` against the sshd of a CI runner (it edits ~/.ssh: runners only).
+# `node add` and `--node` against an sshd on 127.0.0.1 (it installs azci in the home of the user: CI runners only).
 # bash libs/azci/node-smoke.sh <AzCI> <static binary to install on the node>
 # The node takes the program with the record that the release key signed. AZCI_TEST_RELEASE_KEY names the folder of the test
 # key of this run (`bash libs/azci/release-record.sh key DIR`), and <AzCI> was built with AZCI_RELEASE_PUBLIC_KEY="$(cat DIR/release.pub)".
@@ -19,20 +19,18 @@ bash "$here/release-record.sh" sign --key "$AZCI_TEST_RELEASE_KEY" "$base/azci-n
 binary="$base/azci-node"
 echo '{"format":1,"tools":[],"tables":{}}' > "$base/nomaster/index.json"
 export AZCI_MASTER_URL="$base/nomaster"
-mkdir -p "$base/checkout/sub dir" ~/.ssh
-ssh-keygen -q -t ed25519 -N '' -f "$base/key"
-cat "$base/key.pub" >> ~/.ssh/authorized_keys
-chmod go-w ~; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys
-sudo systemctl start ssh
+mkdir -p "$base/checkout/sub dir"
+. "$here/analysis/own_sshd.sh"
+own_sshd "$base/ssh" 2221
 # what a person reads on the machine before the first contact
-hostkey=$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')
+hostkey=$(ssh-keygen -lf "$base/ssh/hostkey.pub" | awk '{print $2}')
 
 # a tool store of our own, with the Wasmer this machine got
 "$azci" setup
 bash "$here/make-test-tools.sh" "$base/toolstore" "$(find "$AZCI_HOME" -type f -name wasmer | head -n 1)"
 
 echo "== node add, node ls: the node gets its Wasmer from this machine"
-AZCI_TOOLS="$base/toolstore" "$azci" node add "$(id -un)@127.0.0.1" --key "$base/key" --host-key "$hostkey" --name here \
+AZCI_TOOLS="$base/toolstore" "$azci" node add "$(id -un)@127.0.0.1:2221" --key "$base/ssh/key" --host-key "$hostkey" --name here \
   --binary "$binary" 2>&1 | tee "$base/add.log"
 grep -F 'warning: wasmer 7.6.0 is patched (test.patch): only a test' "$base/add.log"
 grep -F 'sending Wasmer 7.6.0 to here' "$base/add.log"

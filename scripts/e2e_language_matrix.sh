@@ -418,6 +418,9 @@ fi
 # parent can collect their <lang>.log and <lang>.status sidecars.
 WORKDIR="${E2E_WORKDIR:-$(mktemp -d "${TMPDIR:-/tmp}/azul-e2e-matrix.XXXXXX")}"
 export E2E_WORKDIR="$WORKDIR"
+# The locks that several runs of one user share. In /tmp another user could take their names, or point them at a folder that is then removed.
+E2E_LOCKS="${XDG_CACHE_HOME:-$HOME/.cache}/azul-e2e"
+mkdir -p "$E2E_LOCKS"
 
 # Results accumulators (indexed parallel arrays keyed by position in RESULT_LANGS).
 RESULT_LANGS=()
@@ -521,7 +524,7 @@ skip() {
 # that was SIGKILLed by the watchdog doesn't wedge the other language: if the
 # holder PID is dead, the waiter steals the lock. Bounded wait (15 min ≥ the
 # per-lang timeout) so a bug here can never hang the matrix forever.
-JVM_CLASSES_LOCK="${TMPDIR:-/tmp}/azul-e2e-jvm-classes.lock"
+JVM_CLASSES_LOCK="$E2E_LOCKS/jvm-classes.lock"
 jvm_classes_lock() {
   local waited=0
   while ! mkdir "$JVM_CLASSES_LOCK" 2>/dev/null; do
@@ -644,7 +647,7 @@ have() {
 # Serialize apt/brew/choco installs. Parallel --single children may try to
 # install at the same time; apt in particular fails if two dpkg instances run
 # concurrently. mkdir-based spinlock (macOS bash 3.2 has no flock).
-_PKG_LOCK="${TMPDIR:-/tmp}/azul-e2e-pkg-install.lock"
+_PKG_LOCK="$E2E_LOCKS/pkg-install.lock"
 _pkg_lock() {
   local waited=0
   while ! mkdir "$_PKG_LOCK" 2>/dev/null; do
@@ -665,7 +668,7 @@ _pkg_unlock() { rm -rf "$_PKG_LOCK" 2>/dev/null; }
 # language, taking the user's own toolchains with it — a run then "fixed" the
 # machine by deleting /opt/homebrew/bin/fpc. Packages that were already present
 # before the install step are recorded here and skipped by the remove step.
-_PKG_PREINSTALLED="${TMPDIR:-/tmp}/azul-e2e-pkg-preinstalled.$$"
+_PKG_PREINSTALLED="$WORKDIR/pkg-preinstalled.$$"
 _pkg_mark_preinstalled() { echo "$1" >> "$_PKG_PREINSTALLED"; }
 _pkg_was_preinstalled() { [ -f "$_PKG_PREINSTALLED" ] && grep -qx "$1" "$_PKG_PREINSTALLED"; }
 

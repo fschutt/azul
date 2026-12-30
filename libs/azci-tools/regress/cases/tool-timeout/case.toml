@@ -10,7 +10,7 @@ tools = ["timeout"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_TIMEOUT\" --entrypoint timeout -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_TIMEOUT\" --entrypoint timeout -- --version"
 timeout = 180
 
 [pass]

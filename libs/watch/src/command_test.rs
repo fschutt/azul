@@ -118,6 +118,18 @@ fn an_update_announces_the_programs_where_the_server_has_them_and_no_others() {
     assert_eq!(held[0].items, [(Item::new(Kind::Program, "/opt/x/azproxy"), Comes::As { digest: program_digest(&file).unwrap() })]);
 }
 
+/// Fails when an install announces only what the server has in its list: a new program is not in it yet.
+#[test]
+fn an_install_announces_what_the_server_does_not_have_yet() {
+    let test = Test::new();
+    let items = vec![
+        (Item::new(Kind::Program, "/usr/local/bin/azrun"), Comes::As { digest: crate::digest(b"runner") }),
+        (Item::new(Kind::User, "azrun"), Comes::Account { home: "/var/lib/azrun".into(), shell: "/usr/sbin/nologin".into() }),
+    ];
+    assert_eq!(expect_new(&test, "one", items.clone()), Ok(2));
+    assert_eq!(test.other.expected(now_ms())[0].items, items);
+}
+
 #[test]
 fn a_way_back_announces_the_program_of_before_without_a_digest_from_the_server() {
     let test = Test::new();

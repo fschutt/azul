@@ -1,0 +1,160 @@
+# Every cargo feature of this repository, and whether a program that is built with it checks as much as one without it.
+# `folder | features | kind | reason`, read by scripts/ci/features_gate.py, which also says what the kinds mean.
+
+# ---- features that weaken a check ----
+apps/bridge | test-hooks | weakens | the endpoints and the token server come from files, variables and switches
+apps/builder | test-hooks | weakens | variables of a test run choose what it shows
+apps/chat | test-hooks | weakens | the anchors and endpoints come from files, variables and switches
+apps/drive | test-hooks | weakens | the keyring is a file, and a variable names the token server
+apps/drive | fake-providers | weakens | it shows the pages of sandboxes that move no money
+apps/drive-cli | test-hooks | weakens | the keyring is a file, and a variable names the token server
+apps/drive-cli | acme-test-roots | weakens | it trusts the roots of a test bed
+apps/mail | test-hooks | weakens | the keyring is a file, and a variable names the token server
+apps/workspace | test-hooks | weakens | the anchors and endpoints come from files, variables and switches
+core | test-hooks | weakens | libazul reads its stand-ins from the environment
+layout | test-hooks | weakens | libazul reads its stand-ins from the environment
+dll | test-hooks | weakens | libazul reads its stand-ins from the environment
+iso/crates/azlin-node-setup | trial | weakens | as root it writes system images that a test key signed
+libs/appkit | test-hooks | weakens | the anchors and endpoints come from files, variables and switches
+libs/appkit-config | test-hooks | weakens | the anchors and endpoints come from files, variables and switches
+libs/azci | test-hooks | weakens | the keyring is a file, and a variable answers for the person
+libs/azproxy | acme-test-roots | weakens | it trusts the roots of a test bed
+libs/cloud-kit | test-hooks | weakens | the keyring is a file, and a variable names the token server
+libs/dav-core | testing real-server | weakens | it takes plain http from this computer
+libs/forge | testing | weakens | a stack on this computer stands in for the service of a drive
+libs/forge-ui | preview | weakens | the window shows a stand-in in place of GitHub
+libs/mail-core | testing | weakens | a stack on this computer stands in for the service of a drive
+libs/pay | fake-providers | weakens | it shows the pages of sandboxes that move no money
+libs/pim | test-util | weakens | a stack on this computer stands in for the service of a drive
+libs/storage | testing test-hooks | weakens | a stack on this computer stands in for the service of a drive
+libs/storage-azul | memory-keyring | weakens | every drive key is gone when the process ends
+libs/tasks-core | test-space | weakens | a stack on this computer stands in for the service of a drive
+
+# ---- the same, without a mark yet ----
+apps/azctl | dev | unmarked | S1035: it knows the test keys, and a developer uses it on purpose
+apps/azctl | dynamic-dev | unmarked | S1035: it takes libazul from the folder of the build
+iso/crates/azctl | dev | unmarked | S1035: it knows the test keys, and a developer uses it on purpose
+iso/crates/azinit | dev | unmarked | S1035: a node with test hooks and short intervals
+iso/crates/azlin-proto | mutants | unmarked | S1035: a variable turns one guard off
+libs/seams | mutants | unmarked | S1035: a variable turns one guard off
+
+# ---- more tests, nothing else: the features are named in `#[ignore]` and `#[cfg(test)]` only ----
+apps/mail | bench-inputs real-server | harmless | more tests run with it
+apps/meet | bench-inputs | harmless | more tests run with it
+apps/review | real-claude-tests real-keychain-tests | harmless | more tests run with it
+apps/workspace | real-runner-bed | harmless | more tests run with it
+dll | real-network-tests real-machine-tests | harmless | more tests run with it
+layout | text3-suite-wip coretext_tests wpt_tests DISABLED_hint_vs_freetype | harmless | more tests run with it
+libs/azci | real-network-tests real-node-tests real-keychain real-gh-tests | harmless | more tests run with it
+libs/azproxy | real-bench real-relay-database real-network loopback-bench | harmless | more tests run with it
+libs/azrun | real-engine-tests | harmless | more tests run with it
+libs/compress | real-corpus-tests | harmless | more tests run with it
+libs/doc-sync | tests-by-hand | harmless | more tests run with it
+libs/erp-glue | lane-l2 lane-l3a lane-l3b lane-l3c | harmless | more tests run with it
+libs/erp-sync | lane-l4 | harmless | more tests run with it
+libs/forge | real-github-tests real-forgejo-tests | harmless | more tests run with it
+libs/local-account | real-pam-tests | harmless | more tests run with it
+libs/localai | bench-inputs | harmless | more tests run with it
+libs/mail-core | real-server real-network-tests | harmless | more tests run with it
+libs/mail-crypt | gnupg tests-by-hand | harmless | more tests run with it
+libs/office-core | real-documents slow-tests | harmless | more tests run with it
+libs/root-program | real-stalwart-tests | harmless | more tests run with it
+libs/sdt | slow-tests | harmless | more tests run with it
+libs/srcgate | tests-by-hand | harmless | more tests run with it
+libs/storage | release-gate | harmless | one more test runs before a release
+libs/syscalls | tests-by-hand | harmless | more tests run with it
+libs/workspace-core | tests-by-hand | harmless | more tests run with it
+libs/workspace-testbeds | real-sshd-tests | harmless | more tests run with it
+
+# ---- helpers for the tests of other crates: code that a program without tests never names ----
+core | tls-testing | harmless | throwaway certificates and a server on this computer that only a test starts
+layout | tls-testing | harmless | throwaway certificates and a server on this computer that only a test starts
+iso/crates/azinit | fuzzing | harmless | the front without a node, which only the fuzzer calls
+iso/crates/azlin-pair | software-key | harmless | adds a type that signs from memory, and only tests make one
+iso/crates/azlin-proto | pins | harmless | reads files of the checkout, for tests only
+iso/crates/azlin-proto | strict-docs | harmless | it refuses more than a build without it
+iso/crates/azlin-registry | testkit | harmless | changes one field of a record at a time, for tests only
+libs/azproxy | link-sim | harmless | adds a module that only an example starts
+libs/cloud-kit | testing | harmless | adds a function that puts the locks of a keyring elsewhere
+libs/credits | testlist | harmless | a list of cases for two test programs
+libs/foreign-folder | testing | harmless | makes hostile folders for tests
+libs/keys | test-support | harmless | adds clocks and random sources that a test has to name
+libs/orders | testing | harmless | a machine that is a folder, for tests only
+libs/page-approval | testing | harmless | makes keys for tests
+libs/tls-server | testing | harmless | makes throwaway certificates for tests
+libs/trust | testing | harmless | asks whether a client follows the settings, for tests only
+
+# ---- what a program can do ----
+apps/azctl | default | harmless | turns nothing on
+apps/bridge | default encryption os-keyring tray | harmless | parts of the program
+apps/drive | default opendal sql encryption share | harmless | parts of the program
+apps/drive-cli | default cloud encryption | harmless | parts of the program
+apps/mail | default encryption | harmless | parts of the program
+apps/workspace | default | harmless | turns nothing on
+apps/writer | telemetry | harmless | crash reports that the person agrees to
+core | default std css_parser system_fonts font_parsing serde-json url codegen tls-roots | harmless | parts of the library
+core | web_lift | harmless | for the build that runs in a browser, on one thread
+css | default std parser codegen io | harmless | parts of the library
+dll | default std link-static link-dynamic cabi_internal cabi_export cabi_external rust_api dist build-dll engine desktop _internal_deps | harmless | which half of the library is built, and how a program is linked to it
+dll | a11y materials logging telemetry crash-mail fern_logger pyo3_logger debug-server e2e-scripting | harmless | parts of the published library; the debug server starts when a person sets AZ_DEBUG
+dll | db-sqlite db-fts pdf iroh iroh-portmapper storage http http-cookies json serde-json zip zip-deflate64 xml svg cpurender map-tiles | harmless | parts of the library
+dll | all_img_formats gif jpeg png tiff bmp ico tga hdr webp pnm qoi ff dds exr png-zlib-rs video-native audio-decode | harmless | formats that it reads
+dll | font_loading font_loading_multithreaded font_async_registry text_layout icu icu_chrono icu_macos icu_windows hyphenation-all fluent icons | harmless | text and fonts
+dll | web web-package web-transpiler web-transpiler-static web-e2e-runner python-extension php-extension | harmless | the web side of the library and its form for other languages
+dll | allocator_mimalloc allocator_jemalloc alloc-stats __memtest_no_export e2e-test try-trait x11-macos speech-engine-static | harmless | how memory is taken and measured, and what a developer of the library builds
+examples/rust | default serde link-static link-dynamic web debug-server icu fluent http zip | harmless | parts of the library that an example shows
+iso/crates/azctl | default host local eric | harmless | parts of the program; the local cluster listens on this computer only and trusts no test key
+iso/crates/azinit | iroh default host local | harmless | parts of the node; the local cluster listens on this computer only and trusts no test key
+iso/crates/azlin-client | default iroh | harmless | a second way to the servers
+iso/crates/azlin-pair | default protocol iroh tls-aws-lc-rs | harmless | the way between two devices
+iso/crates/azlin-proto | approvals shares | harmless | more records that it can read and check
+layout | default std probe strfmt widgets rich_text_markdown extra pdf codegen a11y json telemetry crash-mail updater auth_session icons materials | harmless | parts of the library
+layout | store_app | harmless | a program for a store has no code that downloads an update
+layout | web_lift | harmless | for the build that runs in a browser, on one thread
+layout | allocator_mimalloc allocator_jemalloc | harmless | how memory is taken
+layout | text_layout text_layout_hyphenation text_layout_hyphenation_all font_loading font_loading_multithreaded font_async_registry font_parsing icu icu_macos icu_windows icu_chrono fluent | harmless | text and fonts
+layout | image_decoding gif jpeg png tiff bmp ico tga hdr webp pnm qoi ff dds exr png-zlib-rs xml svg cpurender | harmless | formats that it reads and draws
+layout | http http-cookies zip zip-deflate64 e2e-server e2e-json e2e-server-http | harmless | parts of the library; the server for scripted runs starts when a person asks for it
+libs/app-identity | link | harmless | how it is linked
+libs/app-release | default sign | harmless | the half that signs a release
+libs/appkit | default app look azul haiku-icons trust | harmless | parts of the library
+libs/appkit-config | default trust | harmless | the settings of the certificates
+libs/azci | default gui metrics-db mesh embedded install | harmless | parts of the program
+libs/azproxy | default server install smaller keyring keyring-static desktop | harmless | parts of the program
+libs/azrun | default runner sandbox | harmless | parts of the program
+libs/cloud-kit | default encryption state-db | harmless | parts of the library
+libs/contain | waits-for-engine | harmless | the order in which two handlers of a crash are set
+libs/credits | server | harmless | the half for the token server
+libs/crypto | default os-rng wasm-js rsa-blinding serde | harmless | where the random numbers of the system come from
+libs/dav-core | default net contacts calendar | harmless | parts of the library
+libs/drop | default os-rng | harmless | where the random numbers of the system come from
+libs/fonts-calmet | default azul azul-static | harmless | how it is linked
+libs/foreign-folder | changes | harmless | what changed in a folder
+libs/forge | default os-keyring | harmless | parts of the library
+libs/forge-ui | default | harmless | turns nothing on
+libs/icons-haiku | default azul | harmless | how it is linked
+libs/importer | default ui | harmless | parts of the library
+libs/keys | default os-rng pq binding | harmless | where the random numbers come from, and an older form that is read
+libs/localai | loader | harmless | opens the library with the model
+libs/mail-core | default encryption | harmless | parts of the library
+libs/mesh | default tokio | harmless | parts of the library
+libs/office-core | odf docx legacy crypto calamine pptx | harmless | formats that it reads
+libs/optimize | site | harmless | packs a whole site
+libs/pim | default | harmless | turns nothing on
+libs/review-link | default azul link-dynamic | harmless | how it is linked
+libs/routing | default http | harmless | parts of the library
+libs/seams | os-rng | harmless | where the random numbers of the system come from
+libs/storage | default opendal sql sealed-stream encryption index-cache | harmless | parts of the library
+libs/storage-azul | default azul link-dynamic | harmless | how it is linked
+libs/storage-sdk | default std engine | harmless | parts of the library
+libs/tasks-core | default space | harmless | parts of the library
+libs/tls | default ureq run-ca shared-config quic | harmless | parts of the library; the authority of a run counts for the programs of that run only
+libs/tls-server | default | harmless | turns nothing on
+libs/trust | default roots | harmless | parts of the library
+libs/workspace-core | russh | harmless | the way over ssh
+libs/workspace-testbeds | mailcopy | harmless | programs for a test server
+scripts/ci/ssh_phone_proof | ring awslc | harmless | which library the measurement uses
+webrender/api | nightly serialize deserialize display_list_stats | harmless | parts of the renderer
+webrender/build | serialize_program | harmless | parts of the renderer
+webrender/core | default | harmless | turns nothing on
+webrender/glyph | default dynamic_freetype static_freetype | harmless | how it is linked

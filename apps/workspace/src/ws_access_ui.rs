@@ -11,7 +11,7 @@ use azul_appkit::{
 use azworkspace_core::{
     access::{
         audit::Act as LogAct,
-        model::{Entry, Kept, StepState},
+        model::{Entry, Kept, StepState, Stopped, StoppedState},
         plan::{needs_successor, plan_change, plan_hours, plan_removal, successors, Plan},
         Account, AccountUse, Ends, Hand, Job, Names, Phase, Place, Ref, RefKind, Sessions, Step, Stops, Work,
     },
@@ -381,7 +381,7 @@ fn step_row(ws: &Ws, app: &RefAny, job: &Job, step: &Step) -> Dom {
         _ if gone => (dot(Level::Warn), tag(&t("azworkspace-access-state-open"), YELLOW), vec![items, t("azworkspace-access-server-gone")]),
         StepState::Open { why, .. } => (dot(Level::Warn), tag(&t("azworkspace-access-state-open"), YELLOW), vec![items, ws_look::say(why)]),
     };
-    below.extend(step.kept_words().as_ref().map(ws_look::say));
+    below.extend(ws.workspace.access.stopped_words(step.work.place(), &job.person).as_ref().map(ws_look::say));
     if let (Work::Hand(Hand::WroteBack { accounts, .. }), false) = (&step.work, step.is_done()) {
         below.extend(accounts.iter().filter(|a| a.everything().is_some()).flat_map(|a| stops_words(&a.name, &a.stops)));
     }
@@ -473,6 +473,12 @@ pub(crate) fn cards(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         rows.extend(book.kept.iter().enumerate().map(|(i, kept)| kept_row(ws, app, i, kept)));
         out.push(card("workspace-access-kept-card", rows));
     }
+    let stopped: Vec<&Stopped> = book.may_start().into_iter().filter(|one| ws.workspace.server(&one.server).is_some()).collect();
+    if !stopped.is_empty() {
+        let mut rows = vec![heading(&t("azworkspace-access-stopped-title"))];
+        rows.extend(stopped.into_iter().enumerate().map(|(i, one)| stopped_row(ws, app, i, one)));
+        out.push(card("workspace-access-stopped-card", rows));
+    }
     let strangers = strangers_here(ws);
     if !strangers.is_empty() {
         let mut rows = vec![heading(&t("azworkspace-access-strangers-title"))];
@@ -494,6 +500,19 @@ pub(crate) fn cards(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         out.push(card("workspace-access-nobody-card", rows));
     }
     out
+}
+
+fn stopped_row(ws: &Ws, app: &RefAny, i: usize, one: &Stopped) -> Dom {
+    let end = match one.state {
+        StoppedState::Rests => button(app, "azworkspace-access-start-again", &format!("workspace-access-stopped-{i}-start"), go(AccessAct::StartAgain { server: one.server.clone(), account: one.account.clone() })),
+        StoppedState::Starts => tag(&t("azworkspace-access-state-running"), GREY),
+    };
+    let programs = match &one.programs {
+        Names::Of(names) => names.join(", "),
+        Names::NotKnown => String::new(),
+    };
+    let place = place_words(ws, &Place::Shell { server: one.server.clone() });
+    row(&format!("workspace-access-stopped-{i}"), grey_dot(), &one.account, &[place, programs], vec![end])
 }
 
 fn kept_row(ws: &Ws, app: &RefAny, i: usize, kept: &Kept) -> Dom {
@@ -601,6 +620,7 @@ fn act_words(act: LogAct) -> String {
         LogAct::LostAccount => "azworkspace-access-log-not-owner",
         LogAct::HandedOver => "azworkspace-access-log-handed-over",
         LogAct::Released => "azworkspace-access-log-released",
+        LogAct::StartedAgain => "azworkspace-access-log-started-again",
         LogAct::Spared => "azworkspace-access-log-spared",
     })
 }

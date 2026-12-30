@@ -10,7 +10,7 @@ tools = ["gzip"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_GZIP\" --entrypoint gzip -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_GZIP\" --entrypoint gzip -- --version"
 timeout = 180
 
 [pass]

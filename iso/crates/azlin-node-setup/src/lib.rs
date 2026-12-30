@@ -9,8 +9,8 @@
 //! ClearDisk { disk, .. }           only when an old disk is to be used again
 //! (the person picks a disk)
 //! WriteImage { disk, image, .. }   checks everything, writes the signed image, reads it back, makes the partition table
-//! FirstSettings { image, node }    gives the server its settings
-//! Restart { image }                only after the image was found on the disk as it should be, with its settings
+//! FirstSettings { image, disk, .. } gives the server its settings
+//! Restart { image, disk }          only after the image was found on the disk as it should be, with its settings
 //! ```
 //!
 //! Names, labels and numbers that the server read somewhere are [`Shown`]. An earlier tenant can have written them, so the app shows them behind the size
@@ -33,7 +33,7 @@ pub mod server;
 
 use std::{collections::BTreeSet, net::IpAddr};
 
-use azlin_orders::{Attached, Digest, OrderSet, Release};
+use azlin_orders::{Attached, Digest, Does, OrderSet, Release, Role};
 pub use azlin_orders::{Seen, Shown};
 pub use azlin_proto::node_json::{Address, Mac, NodeJson};
 use serde::{Deserialize, Serialize};
@@ -50,7 +50,8 @@ pub enum Order {
     /// What the server is, and everything that stands against this image on it, all at once. It comes first, before the large file of the image is sent.
     /// Nothing is changed.
     LookAtServer { image: SignedImage },
-    /// Which disks there are. Nothing is changed.
+    /// Which disks there are. Nothing is changed. To find out whether somebody has a disk that no list names, the program opens each free disk and
+    /// partition for itself for a moment. On a server at work another program that wants the same one at that moment can be refused once.
     ListDisks,
     /// Makes a disk blank that was used before. These places become zeros: the first GiB, where a node keeps its settings and its keys, the last MiB, and
     /// the first and the last MiB of each partition. The rest stays readable for somebody who looks for it, so the app never says that a disk was erased.
@@ -72,11 +73,15 @@ pub enum Order {
         bytes: u64,
         rest: Rest,
     },
-    /// Writes the settings of this server into the image on the disk. `image` is the `sha384` of the order that wrote it. The settings hold a secret, so
-    /// no answer repeats them.
-    FirstSettings { image: Digest, node: NodeJson },
-    /// Starts the server again, and with it the image. `image` is the `sha384` of the order that wrote it.
-    Restart { image: Digest },
+    /// Writes the settings of this server into the image on the disk. `image` and `disk` are those of the order that wrote it. When another computer of the
+    /// owner wrote the same image to a second disk after that, the settings would go there otherwise. They hold a secret, so no answer repeats them.
+    FirstSettings {
+        image: Digest,
+        disk: Identity,
+        node: NodeJson,
+    },
+    /// Starts the server again, and with it the image. `image` and `disk` are those of the order that wrote it.
+    Restart { image: Digest, disk: Identity },
 }
 
 /// The list of files of a release (`manifest.json`) and its signature (`manifest.sig`), byte for byte as the release has them.
@@ -624,7 +629,7 @@ pub enum No {
     Unusable(Unusable),
     /// No image was written since this rescue system started, or the last try did not end well.
     NothingWritten,
-    /// Another image is on the disk.
+    /// The last order that wrote an image was about another image or another disk.
     OtherImage,
     Settings(SettingsNo),
     Restart(RestartNo),
@@ -728,6 +733,31 @@ impl OrderSet for Order {
             Order::WriteImage { .. } => "write-image",
             Order::FirstSettings { .. } => "first-settings",
             Order::Restart { .. } => "restart",
+        }
+    }
+
+    fn least(&self) -> Role {
+        match self {
+            // read
+            Order::LookAtServer { .. } | Order::ListDisks => Role::Admin,
+            // what the disk held is gone for everybody
+            Order::ClearDisk { .. } => Role::Owner,
+            // the image is the whole system of the server from now on
+            Order::WriteImage { .. } => Role::Owner,
+            // they say whose node it becomes, and hold its secret
+            Order::FirstSettings { .. } => Role::Owner,
+            // the server becomes that node, and the program here is gone with the rescue system
+            Order::Restart { .. } => Role::Owner,
+        }
+    }
+
+    fn does(&self) -> Does {
+        match self {
+            Order::LookAtServer { .. } | Order::ListDisks => Does::Looks,
+            Order::ClearDisk { .. }
+            | Order::WriteImage { .. }
+            | Order::FirstSettings { .. }
+            | Order::Restart { .. } => Does::Changes,
         }
     }
 

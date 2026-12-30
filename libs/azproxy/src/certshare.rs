@@ -5,7 +5,7 @@
 //!   servers all serve the site, so each of them needs the key of the certificate.
 //! * A server says in its list of live versions which certificate it shows and when that one ends. The others ask for it when they have none,
 //!   or one that ends within [`SOON`] and earlier. A certificate that was exchanged before its time, because its key got out, is not put back by a
-//!   server that was off meanwhile.
+//!   server that was off meanwhile. One whose key a server has that was taken out of the network gives way at once ([`crate::cert_out`]).
 //! * A server that a stranger took over could hand out a certificate that no browser trusts and that ends in ten years. So where browsers trust
 //!   the one that is here, they must trust the other one too; one of a company's own authority gives way only to one of the same authority; and
 //!   one that is its own issuer never takes the place of any.
@@ -20,7 +20,7 @@ use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
-use azlin_sdt::text::hex;
+use azlin_sdt::text::{hex, unhex};
 use rustls::RootCertStore;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -28,6 +28,7 @@ use zeroize::Zeroizing;
 use crate::{
     acme::AccountName,
     acme_site::{self, Origin, Settings, Way},
+    cert_out,
     certs::{self, CertStatus, State},
     limits::Limits,
     netsite,
@@ -72,7 +73,24 @@ pub fn line(proxy: &Store, host: &str, list: &ServerList, limits: &Limits) -> Op
     Some(format!("cert {host} {digest} {end}\n"))
 }
 
+/// The line `out HOST DIGEST` when a server that was taken out of the network has the key of the certificate that this server shows. The others show the same one, and
+/// some of them may not have heard of it: the new certificate that one with an old list handed to the server that went.
+#[must_use]
+pub fn out_line(proxy: &Store, host: &str, list: &ServerList) -> Option<String> {
+    if !of_network(proxy, host, list) {
+        return None;
+    }
+    Some(format!("out {host} {}\n", hex(&cert_out::shown_out(&proxy.site(host).ok()?)?)))
+}
+
 /// Reads such a line.
+#[must_use]
+pub fn read_out_line(line: &str) -> Option<(&str, [u8; 32])> {
+    let (host, digest) = line.strip_prefix("out ")?.split_once(' ')?;
+    Some((host, unhex::<32>(digest)?))
+}
+
+/// Reads the line of [`line`].
 #[must_use]
 pub fn read_line(line: &str) -> Option<(&str, &str, u64)> {
     let mut words = line.strip_prefix("cert ")?.split(' ');
@@ -92,8 +110,13 @@ pub fn wants(proxy: &Store, host: &str, list: &ServerList, digest: &str, end: u6
     let Ok(Some(status)) = CertStatus::load(&site) else { return false };
     match (status.state, status.sha256) {
         (State::None | State::SelfSigned, _) | (_, None) => true,
-        (State::Serving | State::Kept, Some(ours)) => hex(&ours) != digest && end > status.not_after && status.not_after <= now.saturating_add(SOON),
+        (State::Serving | State::Kept, Some(ours)) => hex(&ours) != digest && (end > status.not_after && status.not_after <= now.saturating_add(SOON) || is_better(&site, &ours, unhex::<32>(digest))),
     }
+}
+
+/// Whether a server that went has the key of `ours`, and not of `theirs` as far as this server knows ([`crate::cert_out`]).
+fn is_better(site: &Store, ours: &[u8; 32], theirs: Option<[u8; 32]>) -> bool {
+    theirs.is_some_and(|theirs| theirs != *ours && cert_out::is_out(site, ours) && !cert_out::is_out(site, &theirs))
 }
 
 /// The certificate of `host` with its key, and what a server needs to answer the authority. `None` when this server hands none out. `own` is
@@ -168,7 +191,8 @@ pub fn take(proxy: &Store, host: &str, list: &ServerList, bytes: &[u8], limits: 
     let site = proxy.site(host)?;
     let ours = held(&site, host, limits, now)?;
     if let Some(ours) = &ours {
-        if ours.leaf_sha256 == theirs.leaf_sha256 || ours.facts.not_after >= theirs.facts.not_after || ours.facts.not_after > now.saturating_add(SOON) {
+        let is_later = ours.facts.not_after < theirs.facts.not_after && ours.facts.not_after <= now.saturating_add(SOON);
+        if ours.leaf_sha256 == theirs.leaf_sha256 || !(is_later || is_better(&site, &ours.leaf_sha256, Some(theirs.leaf_sha256))) {
             return Ok(Shared::OursIsAsGood);
         }
         if theirs.facts.self_issued || !as_good(ours, &theirs, host, now) {

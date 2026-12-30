@@ -1,120 +1,77 @@
 //! One look at the reputation of a mail server: what it asks, what it asks from where, and what it
-//! says when the server cannot be asked. The server is a stand-in that writes the scripts down.
+//! says when the server cannot be asked. The server is a stand-in that keeps the orders.
 
-use std::{path::PathBuf, sync::Mutex};
+use std::net::Ipv4Addr;
 
 use super::*;
 use crate::{
     dns::{Kind, StaticDns},
-    rep_dmarc_server::{BEGIN, END},
+    metrics::testkit::Server,
     rep_dnsbl::BlStatus,
-    ssh::{HostKey, Output},
-    words::Outcome,
+    server_orders::watch::{Done, Order},
 };
 
 const IP: &str = "203.0.113.7";
 const DOMAIN: &str = "example.org";
 
-/// What the stand-in does with the script.
-enum Mood {
-    /// Answers every list with nothing, counts some mail, and has no DMARC report.
-    Quiet,
-    /// The server cannot be reached.
-    Down,
-    /// The script ends with an error.
-    Exit(i32),
-    /// Like Quiet, but the tool of the reports failed.
-    NoReports,
-    /// Like Quiet, with one DMARC report of the domain.
-    OneReport,
+/// What the first list says about the address.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum First {
+    Listed,
+    Clear,
 }
 
-struct Server {
-    mood: Mood,
-    scripts: Mutex<Vec<String>>,
+/// A server that says this about the mail and the reports. Every list answers its test entry.
+fn server(first: First, deliveries: Seen<Deliveries>, reports: Seen<Reports>) -> Server {
+    Server::new(move |order| {
+        let Order::LookReputation { names, .. } = order else { panic!("{order:?}") };
+        let answer = |at: usize| match at {
+            1 if first == First::Listed => Seen::Known(vec![Ipv4Addr::new(127, 0, 0, 4)]),
+            at if at % 2 == 0 => Seen::Known(vec![Ipv4Addr::new(127, 0, 0, 2)]),
+            _ => Seen::Known(Vec::new()),
+        };
+        Ok(Done::Reputation(Reputation { names: (0..names.len()).map(answer).collect(), deliveries: deliveries.clone(), reports: reports.clone() }))
+    })
 }
 
-impl Server {
-    fn new(mood: Mood) -> Server {
-        Server { mood, scripts: Mutex::new(Vec::new()) }
-    }
+static MAIL: Deliveries = Deliveries { delivered: 120, plain: 6, deferred: 5, bounced: 2 };
 
-    fn scripts(&self) -> Vec<String> {
-        self.scripts.lock().expect("the list").clone()
-    }
-}
-
-fn report() -> String {
-    format!(
-        r#"{{"version":1.0,"orgName":"google.com","email":"noreply@google.com","reportId":"r1","dateRangeStart":"2026-12-08T00:00:00Z","dateRangeEnd":"2026-12-08T23:59:59Z","policyDomain":"{DOMAIN}","policyAdkim":"relaxed","policyAspf":"relaxed","policyDisposition":"none","records":[{{"sourceIp":"{IP}","count":10,"evaluatedDisposition":"none","evaluatedDkim":"pass","evaluatedSpf":"pass"}}]}}"#
-    )
-}
-
-impl SshTransport for Server {
-    fn scan_host_key(&self, host: &str, _port: u16) -> Outcome<HostKey> {
-        Err(Words::new("azworkspace-ssh-unreachable").arg("host", host))
-    }
-
-    fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
-        self.scripts.lock().expect("the list").push(script.to_string());
-        match self.mood {
-            Mood::Down => return Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)),
-            Mood::Exit(code) => return Ok(Output { code, ..Output::default() }),
-            Mood::Quiet | Mood::NoReports | Mood::OneReport => {}
-        }
-        let mut text = String::new();
-        for line in script.lines().filter_map(|l| l.strip_prefix("look ")) {
-            let id = line.split(' ').next().unwrap_or_default().trim_matches('\'');
-            text.push_str(&format!("AZ-DNSBL={id}={}\n", if id.ends_with("-test") { "127.0.0.2" } else { "" }));
-        }
-        text.push_str("AZ-DELIVERY=120 6 5 2\n");
-        match self.mood {
-            Mood::NoReports => text.push_str("AZ-DMARC-QUERY=failed\n"),
-            Mood::OneReport => text.push_str(&format!("AZ-DMARC-QUERY=ok\n{BEGIN}\n{}\n\n{END}\n", report())),
-            _ => text.push_str("AZ-DMARC-QUERY=ok\n"),
-        }
-        Ok(Output { stdout: text, ..Output::default() })
-    }
-}
-
-fn target() -> Target {
-    Target { host: IP.to_string(), port: 22, user: "root".to_string(), key_path: PathBuf::from("/keys/mail.key"), known_hosts: PathBuf::from("/keys/known_hosts") }
+fn quiet() -> Server {
+    server(First::Clear, Seen::Known(MAIL), Seen::Known(Reports::default()))
 }
 
 fn dns() -> StaticDns {
     StaticDns::new().with("7.113.0.203.in-addr.arpa", Kind::Ptr, &["mail.example.org."]).with("mail.example.org", Kind::A, &[IP])
 }
 
-fn limits() -> Limits {
-    Limits::default()
-}
-
-fn found(server: &Server, dns: &StaticDns, ip: Option<&str>, relay: bool) -> Found {
-    look(server, dns, &target(), DOMAIN, ip.map(str::to_string), relay, &limits())
+fn found(server: &Server, ip: Option<&str>, relay: bool) -> Found {
+    look(server, &dns(), DOMAIN, ip.map(str::to_string), relay, &Limits::default())
 }
 
 #[test]
 fn a_look_asks_the_server_once_for_the_lists_the_mail_and_the_reports() {
-    let server = Server::new(Mood::Quiet);
-    let seen = found(&server, &dns(), Some(IP), false);
-    let scripts = server.scripts();
-    assert_eq!(scripts.len(), 1, "one call");
-    for needle in ["AZ-DNSBL=", "AZ-DELIVERY=", "AZ-DMARC-QUERY"] {
-        assert!(scripts[0].contains(needle), "{needle}");
-    }
+    let server = quiet();
+    let seen = found(&server, Some(IP), false);
+    let [Order::LookReputation { names, domain }] = &server.orders()[..] else { panic!("one question") };
+    assert_eq!((names.len(), domain.as_str()), (2 * DNSBLS.len(), DOMAIN));
+    assert_eq!((names[0].as_str(), names[1].as_str()), ("2.0.0.127.zen.spamhaus.org", "7.113.0.203.zen.spamhaus.org"));
     assert_eq!(seen.ip.as_deref(), Some(IP));
     assert_eq!(seen.rdns, Some(Rdns::Confirmed("mail.example.org".to_string())));
     assert_eq!(seen.lists.len(), DNSBLS.len());
     assert!(seen.lists.iter().all(|l| l.status == BlStatus::Clear), "{:?}", seen.lists);
-    assert_eq!(seen.delivery, Some(Delivery { delivered: 120, plain: 6, deferred: 5, bounced: 2 }));
-    assert_eq!(seen.dmarc.as_ref().map(|r| (r.asked, r.reports.len())), Some((true, 0)));
-    assert_eq!(seen.server, None);
+    assert_eq!((seen.delivery, seen.dmarc, seen.server), (Some(MAIL), Some(Reports::default()), None));
+}
+
+#[test]
+fn a_listing_belongs_to_the_list_that_said_it() {
+    let seen = found(&server(First::Listed, Seen::Known(MAIL), Seen::NotKnown), Some(IP), false);
+    assert_eq!((seen.lists[0].id, &seen.lists[0].status), (DNSBLS[0].id, &BlStatus::Listed("127.0.0.4".to_string())));
+    assert!(seen.lists[1..].iter().all(|l| l.status == BlStatus::Clear), "{:?}", seen.lists);
 }
 
 #[test]
 fn with_a_relay_the_reverse_name_is_not_asked_and_only_the_lists_about_the_domain_are() {
-    let server = Server::new(Mood::Quiet);
-    let seen = found(&server, &dns(), Some(IP), true);
+    let seen = found(&quiet(), Some(IP), true);
     assert_eq!(seen.rdns, None);
     assert!(!seen.lists.is_empty());
     assert!(seen.lists.iter().all(|l| l.target == rep_dnsbl::Target::Domain), "{:?}", seen.lists);
@@ -125,61 +82,42 @@ fn with_a_relay_the_reverse_name_is_not_asked_and_only_the_lists_about_the_domai
 
 #[test]
 fn a_server_that_cannot_be_reached_leaves_the_lists_empty_and_says_why() {
-    let server = Server::new(Mood::Down);
-    let seen = found(&server, &dns(), Some(IP), false);
-    assert_eq!(seen.server.as_ref().map(|w| w.key.as_str()), Some("azworkspace-ssh-unreachable"));
-    assert!(seen.lists.is_empty());
-    assert_eq!(seen.delivery, None);
-    assert_eq!(seen.dmarc, None);
+    let seen = found(&Server::down(), Some(IP), false);
+    assert_eq!(seen.server.as_ref().map(|w| w.key.as_str()), Some("azworkspace-ssh-timeout"));
+    assert!(seen.lists.is_empty() && seen.delivery.is_none() && seen.dmarc.is_none());
     assert_eq!(seen.rdns, Some(Rdns::Confirmed("mail.example.org".to_string())), "the reverse name does not need the server");
 }
 
+/// Fewer answers than names: nobody can say which list an answer is from.
 #[test]
-fn a_script_that_ends_with_an_error_is_told_in_words_and_nothing_is_made_up() {
-    let server = Server::new(Mood::Exit(2));
-    let seen = found(&server, &dns(), Some(IP), false);
-    assert_eq!(seen.server.as_ref().map(|w| w.key.as_str()), Some("azworkspace-rep-look-failed"));
-    assert!(seen.lists.is_empty() && seen.delivery.is_none() && seen.dmarc.is_none());
+fn an_answer_that_does_not_fit_the_question_is_told_in_words_and_nothing_is_made_up() {
+    let short = Server::says(Done::Reputation(Reputation { names: vec![Seen::Known(Vec::new())], deliveries: Seen::Known(MAIL), reports: Seen::NotKnown }));
+    for server in [short, Server::says(Done::TimerSet)] {
+        let seen = found(&server, Some(IP), false);
+        assert_eq!(seen.server.as_ref().map(|w| w.key.as_str()), Some("azworkspace-gap-answer-unreadable"));
+        assert!(seen.lists.is_empty() && seen.delivery.is_none() && seen.dmarc.is_none());
+    }
 }
 
 #[test]
-fn a_tool_for_the_reports_that_fails_leaves_the_rest_of_the_look_alone() {
-    let server = Server::new(Mood::NoReports);
-    let seen = found(&server, &dns(), Some(IP), false);
+fn a_part_that_is_not_known_leaves_the_rest_of_the_look_alone() {
+    let seen = found(&server(First::Clear, Seen::Known(MAIL), Seen::NotKnown), Some(IP), false);
     assert_eq!(seen.dmarc, None, "nothing is said about the reports, not even none yet");
-    assert_eq!(seen.lists.len(), DNSBLS.len());
-    assert!(seen.delivery.is_some());
-    assert_eq!(seen.server, None);
-}
-
-#[test]
-fn a_report_of_the_domain_that_the_server_has_read_is_in_the_look() {
-    let server = Server::new(Mood::OneReport);
-    let seen = found(&server, &dns(), Some(IP), false);
-    let read = seen.dmarc.expect("the reports were asked for");
-    assert!(read.asked);
-    assert_eq!(read.reports.len(), 1);
-    assert_eq!(read.unreadable, 0);
+    assert_eq!((seen.lists.len(), seen.delivery, seen.server), (DNSBLS.len(), Some(MAIL), None));
+    assert_eq!(found(&server(First::Clear, Seen::NotKnown, Seen::NotKnown), Some(IP), false).delivery, None);
 }
 
 #[test]
 fn a_server_with_no_address_has_no_reverse_name_and_the_domain_is_still_looked_at() {
-    let server = Server::new(Mood::Quiet);
-    let seen = found(&server, &dns(), None, false);
-    assert_eq!(seen.ip, None);
-    assert_eq!(seen.rdns, None);
-    assert_eq!(server.scripts().len(), 1);
-    assert!(seen.delivery.is_some());
-    assert_eq!(seen.dmarc.as_ref().map(|r| r.asked), Some(true));
+    let seen = found(&quiet(), None, false);
+    assert_eq!((seen.ip, seen.rdns, seen.lists.len()), (None, None, 1));
+    assert!(seen.delivery.is_some() && seen.dmarc.is_some());
 }
 
 #[test]
-fn the_look_holds_no_secret_in_its_script() {
-    let server = Server::new(Mood::Quiet);
-    let _ = found(&server, &dns(), Some(IP), false);
-    for script in server.scripts() {
-        for text in ["STALWART_PASSWORD=", "secret", "token", "--password", "--secret"] {
-            assert!(!script.to_ascii_lowercase().contains(&text.to_ascii_lowercase()), "{text}");
-        }
-    }
+fn a_domain_that_is_none_asks_nobody() {
+    let server = quiet();
+    let seen = look(&server, &dns(), "$(reboot)", Some(IP.to_string()), false, &Limits::default());
+    assert_eq!(seen.server.map(|w| w.key), Some("azworkspace-rep-look-failed".to_string()));
+    assert!(server.orders().is_empty());
 }

@@ -99,25 +99,34 @@ fn the_check_asks_no_more_than_the_cap() {
 }
 
 #[test]
-fn the_script_has_no_secret_and_quotes_every_name() {
-    let script = dnsbl_script(&DNSBLS, "203.0.113.7", "example.org", &limits()).unwrap();
-    assert!(script.contains("look 'spamhaus-zen-test' '2.0.0.127.zen.spamhaus.org'"));
-    assert!(script.contains("look 'spamhaus-zen' '7.113.0.203.zen.spamhaus.org'"));
-    assert!(script.contains("look 'spamhaus-dbl' 'example.org.dbl.spamhaus.org'"));
-    assert!(script.contains("sleep 1"));
-    // IPv6 is not asked of the IPv4-only lists
-    let v6 = dnsbl_script(&DNSBLS, "2001:db8::1", "example.org", &limits()).unwrap();
-    assert!(!v6.contains("bl.spamcop.net") && !v6.contains("barracudacentral"));
-    assert!(dnsbl_script(&DNSBLS[..1], "not an address", "example.org", &limits()).is_none());
+fn the_server_is_asked_the_test_entry_and_the_subject_of_each_list() {
+    let names = |address: &str| -> Vec<(String, String)> { questions(&DNSBLS, address, "example.org", &limits()).into_iter().map(|asked| (asked.test.into(), asked.subject.into())).collect() };
+    let pair = |test: &str, subject: &str| (test.to_string(), subject.to_string());
+    assert_eq!(
+        names("203.0.113.7"),
+        [
+            pair("2.0.0.127.zen.spamhaus.org", "7.113.0.203.zen.spamhaus.org"),
+            pair("test.dbl.spamhaus.org", "example.org.dbl.spamhaus.org"),
+            pair("2.0.0.127.bl.spamcop.net", "7.113.0.203.bl.spamcop.net"),
+            pair("2.0.0.127.b.barracudacentral.org", "7.113.0.203.b.barracudacentral.org"),
+        ]
+    );
+    // two of the lists know no IPv6 address
+    assert_eq!(names("2001:db8::1").len(), 2);
+    assert_eq!(names("not an address").len(), 1);
+    assert_eq!(questions(&[DNSBLS[1]; 20], "", "example.org", &limits()).len(), MAX_QUERIES / 2);
 }
 
 #[test]
-fn the_answer_of_the_script_is_read_like_the_answer_of_the_check() {
-    let out = "AZ-DNSBL=spamhaus-zen-test=127.0.0.2 \nAZ-DNSBL=spamhaus-zen=127.0.0.3 \nAZ-DNSBL=spamhaus-dbl-test=\nAZ-DNSBL=spamhaus-dbl=\nnoise\n";
-    let results = parse_dnsbl(out, &DNSBLS, &limits());
-    assert_eq!(results.len(), 2, "lists the script did not ask are not reported");
-    assert_eq!(results[0].status, BlStatus::Listed("127.0.0.3".to_string()));
-    assert_eq!(results[1].status, BlStatus::Unclear, "the DBL did not answer its test");
+fn the_answers_of_the_server_are_read_like_the_answers_of_the_check() {
+    let asked = questions(&DNSBLS[..1], "203.0.113.7", "example.org", &limits()).remove(0);
+    let found = |last: u8| Seen::Known(vec![Ipv4Addr::new(127, 0, 0, last)]);
+    let none = || Seen::Known(Vec::new());
+    assert_eq!(asked.judge(&found(2), &none()).status, BlStatus::Clear);
+    assert_eq!(asked.judge(&found(2), &found(4)).status, BlStatus::Listed("127.0.0.4".to_string()));
+    // a question without an answer is no clean address
+    assert_eq!(asked.judge(&found(2), &Seen::NotKnown).status, BlStatus::Unclear);
+    assert_eq!(asked.judge(&none(), &none()).status, BlStatus::Unclear);
 }
 
 #[test]
