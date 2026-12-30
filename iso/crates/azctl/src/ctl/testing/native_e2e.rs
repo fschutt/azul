@@ -438,7 +438,7 @@ impl Bench<'_> {
         }
         let mut times = Times::default();
         let all_ways = orders.nodes == self.known()?;
-        for read in reads(&told) {
+        for read in reads(&told).map_err(|why| wrong(format!("{name}: {why}")))? {
             let enough = match read.what {
                 None => ledger.has_the_head(up),
                 Some(id) => {
@@ -700,22 +700,31 @@ struct ReadOf<'a> {
 }
 
 /// The reads of a client in the lines that it has said, each with its time in the line after it.
-fn reads(told: &[Told]) -> Vec<ReadOf<'_>> {
+///
+/// # Errors
+/// An answer has no time, or a time no answer: then the limits would judge nothing, a fault of the test.
+fn reads(told: &[Told]) -> Result<Vec<ReadOf<'_>>, String> {
     let mut reads = Vec::new();
     let mut number = 0;
-    let mut what = None;
+    let mut answered = None;
     for told in told {
+        if let Some(what) = answered.take() {
+            let Told::Took { after_ms } = told else {
+                return Err(format!("the read {number} has no time, but {told:?}"));
+            };
+            let took = after_ms.to_duration();
+            reads.push(ReadOf { number, what, took });
+            number += 1;
+            continue;
+        }
         match told {
-            Told::HeadIs { .. } => what = Some(None),
+            Told::HeadIs { .. } => answered = Some(None),
             // that there is no such pack is an answer like the bytes
-            Told::Read { id } | Told::NotThere { id } => what = Some(Some(id.as_str())),
+            Told::Read { id } | Told::NotThere { id } => answered = Some(Some(id.as_str())),
             Told::HeadUnread { .. } | Told::HeadNotNow { .. } | Told::NotNow { .. } => number += 1,
             Told::Took { after_ms } => {
-                if let Some(what) = what.take() {
-                    let took = after_ms.to_duration();
-                    reads.push(ReadOf { number, what, took });
-                    number += 1;
-                }
+                let ms = after_ms.get();
+                return Err(format!("a time of {ms} ms has no answer before it"));
             }
             Told::Sealed { .. }
             | Told::Stored { .. }
@@ -728,7 +737,10 @@ fn reads(told: &[Told]) -> Vec<ReadOf<'_>> {
             | Told::GaveUp { .. } => {}
         }
     }
-    reads
+    match answered {
+        None => Ok(reads),
+        Some(_) => Err(format!("the read {number}, the last one, has no time")),
+    }
 }
 
 /// By which limit of time a read is judged.

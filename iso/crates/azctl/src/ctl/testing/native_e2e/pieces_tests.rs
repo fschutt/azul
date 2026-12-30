@@ -137,3 +137,20 @@ fn a_chunk_is_whole_only_when_all_six_pieces_were_read_and_agree() {
     other.catalog_ok = Some(false);
     assert!(Checked::of(&other).fault.is_some());
 }
+
+/// A write is confirmed with five pieces, so the sixth may be missing. The fifth may not, and a second copy of
+/// a piece does not count for it.
+#[test]
+fn what_was_confirmed_has_five_different_pieces() {
+    let judge = |pieces: &[(u8, DiskId)]| {
+        let chunks = BTreeSet::from([CHUNK.to_string()]);
+        as_confirmed(&held(pieces), &chunks)
+    };
+    let five = [(0, 1), (1, 4), (2, 7), (3, 2), (4, 5)];
+    assert_eq!(judge(&five), Ok(()));
+    let four_and_a_copy = [(0, 1), (1, 4), (2, 7), (3, 2), (3, 5)];
+    for too_few in [&four_and_a_copy[..], &five[..4], &[]] {
+        let lost = judge(too_few).unwrap_err();
+        assert!(lost.starts_with("LOST"), "{lost}");
+    }
+}

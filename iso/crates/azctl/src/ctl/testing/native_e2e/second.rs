@@ -27,7 +27,7 @@ use super::client::Client;
 use super::kills::WRITER_CONNECT;
 use super::nodes::Repair;
 use super::orders::{Orders, Pause, Step};
-use super::pieces::{too_few, Stand};
+use super::pieces::{as_confirmed, too_few, Stand};
 use super::report::{Event, Left, Seen};
 use super::round::{busy, Placed, Reach, Reader, Round};
 use super::verdict::{kept_at, HeadIs, Outcome, Thing, Up};
@@ -142,12 +142,15 @@ impl Round<'_, '_> {
 
         self.comes_back(&first).await?;
         let Placed {
-            held: then, stand, ..
+            chunks,
+            held: then,
+            stand,
         } = self.pieces().await?;
         self.bench.files.say(&Event::Pieces {
             on: &all,
             stand: &stand,
         })?;
+        as_confirmed(&then, &chunks)?;
         if let Stand::InPlace { chunks } = stand {
             return Err(format!(
                 "{first} is just back, the repair is paused, and the disks say that all of {chunks} chunks are at home"

@@ -92,3 +92,20 @@ fn a_confirmed_chunk_needs_its_name_and_six_right_pieces() {
     assert!(judged(Some(&checked(Name::None, None))).is_err());
     assert!(judged(None).is_err());
 }
+
+/// Such a chunk is in no list of a disk. It has to be missed all the same.
+#[test]
+fn a_confirmed_chunk_without_any_piece_is_lost() {
+    let whole = Checked {
+        name: Name::Leads,
+        fault: None,
+    };
+    let found = BTreeMap::from([("ab".to_string(), whole)]);
+    let judge = |chunks: &[&str]| {
+        let chunks = chunks.iter().map(|chunk| chunk.to_string()).collect();
+        confirmed_are_whole(&chunks, &found)
+    };
+    assert_eq!(judge(&["ab"]), Ok(()));
+    let missed = judge(&["ab", "cd"]).unwrap_err();
+    assert!(missed.starts_with("LOST: chunk cd"), "{missed}");
+}

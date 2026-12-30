@@ -3910,10 +3910,10 @@ pub enum TestCmd {
         #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
         rounds: u32,
         /// How often a server is killed in each round.
-        #[arg(long, default_value_t = 50)]
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
         kills: u32,
         /// How often in each round a second server is killed before the pieces are at home.
-        #[arg(long, default_value_t = 10)]
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..))]
         second_kills: u32,
         /// The number from which the plan of the kills is made. Each round takes the next one.
         #[arg(long, default_value_t = 1)]

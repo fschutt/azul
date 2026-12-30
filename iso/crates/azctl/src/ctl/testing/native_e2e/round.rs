@@ -484,22 +484,22 @@ impl<'a, 'b> Round<'a, 'b> {
             self.ask(&all, &thing).await?;
         }
         let Placed { chunks, held, .. } = self.pieces().await?;
-        let mut groups: BTreeMap<u32, BTreeMap<ChunkId, Checked>> = BTreeMap::new();
+        // the answer about one chunk has all the others of its group
+        let mut asked: BTreeSet<u32> = BTreeSet::new();
+        let mut found: BTreeMap<ChunkId, Checked> = BTreeMap::new();
+        for chunk in chunks.iter().chain(held.chunks().map(|(chunk, _)| chunk)) {
+            let known = self.bench.led_to.contains(chunk) && !chunks.contains(chunk);
+            if !known && asked.insert(self.bench.nodes.homes().group(chunk)?) {
+                found.extend(self.bench.nodes.check_beside(chunk).await?);
+            }
+        }
+        confirmed_are_whole(&chunks, &found)?;
         let mut none: Vec<(ChunkId, Lies)> = Vec::new();
         for (chunk, lies) in held.chunks() {
-            if self.bench.led_to.contains(chunk) {
+            if chunks.contains(chunk) || self.bench.led_to.contains(chunk) {
                 continue;
             }
-            if !groups.contains_key(&lies.group) {
-                let checked = self.bench.nodes.check_beside(chunk).await?;
-                groups.insert(lies.group, checked);
-            }
-            let checked = groups.get(&lies.group).and_then(|found| found.get(chunk));
-            if chunks.contains(chunk) {
-                confirmed_is_whole(chunk, checked)?;
-                continue;
-            }
-            match checked.map(|checked| checked.name) {
+            match found.get(chunk).map(|checked| checked.name) {
                 Some(Name::Leads) => {
                     self.bench.led_to.insert(chunk.clone());
                 }
@@ -607,6 +607,20 @@ fn in_time(took: Duration) -> Result<(), String> {
         took.as_secs(),
         busy()
     ))
+}
+
+/// Goes over what was confirmed and not over what lies on the disks: a chunk without any piece lies on none.
+///
+/// # Errors
+/// As [`confirmed_is_whole`].
+fn confirmed_are_whole(
+    chunks: &BTreeSet<ChunkId>,
+    found: &BTreeMap<ChunkId, Checked>,
+) -> Result<(), String> {
+    for chunk in chunks {
+        confirmed_is_whole(chunk, found.get(chunk))?;
+    }
+    Ok(())
 }
 
 /// # Errors

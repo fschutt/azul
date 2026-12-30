@@ -398,6 +398,26 @@ async fn answered<T: serde::de::DeserializeOwned>(
     read(node, path, status, &text)
 }
 
+/// A write is confirmed when so many different pieces are on the disks. The sixth may still be missing.
+const CONFIRMED_WITH: usize = SHARDS - 1;
+
+/// Looks whether every one of these confirmed chunks has the pieces with which it was confirmed. All disks were
+/// asked, and no server has lost one.
+///
+/// # Errors
+/// A chunk has fewer.
+pub fn as_confirmed(held: &Held, chunks: &BTreeSet<ChunkId>) -> Result<(), String> {
+    for chunk in chunks {
+        let different = held.different(chunk);
+        if different < CONFIRMED_WITH {
+            return Err(format!(
+                "LOST: chunk {chunk} belongs to something that was confirmed, which needs {CONFIRMED_WITH} different pieces, and all disks together have {different}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Whether so many different pieces are too few to read a chunk.
 pub const fn too_few(different: usize) -> bool {
     different < DATA_SHARDS
