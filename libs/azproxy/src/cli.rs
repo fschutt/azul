@@ -101,7 +101,7 @@ pub struct Env {
 impl Env {
     /// `text` in red, where there is colour: a warning that nobody may miss.
     pub(crate) fn red(&self, text: &str) -> String {
-        if self.colour { format!("{}{text}{}", crate::streams::RED, crate::streams::PLAIN) } else { text.to_string() }
+        if self.colour { format!("\u{1b}[31m{text}\u{1b}[0m") } else { text.to_string() }
     }
 }
 
