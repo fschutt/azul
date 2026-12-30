@@ -1,0 +1,238 @@
+//! The lists are real ones, signed with real keys. Only the servers are missing: what they would take is put into the lists here.
+
+use azlin_client::{
+    enroll::{Inside, NewAccount, OwnDevice},
+    signed_in::{MemberList, NewSpace, TeamLog},
+};
+use azlin_keys::strong::recovery::WayForm;
+use azlin_requests::key::secret_for;
+use azlin_seams::{AccountKind, ChainSeq, Stamp};
+use azlin_spaces::{SpaceKind, SpaceRefusal};
+use azlin_teamlog::TrustedKeys;
+use azlin_wire::verbs::{SpaceChange, SpaceRow, TeamChange, TeamRow};
+
+use super::*;
+
+const SPACE: SpaceId = SpaceId::from_bytes([0x51; 16]);
+/// What the space seals with. The test needs no more of its key.
+const OF_SPACE: [u8; 32] = [9; 32];
+
+fn at(minute: u64) -> Stamp {
+    Stamp::from_secs(1_800_000_000 + 60 * minute)
+}
+
+/// Anna's laptop, her account, and her space.
+struct Anna {
+    new: NewAccount,
+    team: TeamLog,
+    list: MemberList,
+    now: Stamp,
+}
+
+impl Anna {
+    fn new() -> Anna {
+        let new = NewAccount::draw(AccountKind::Personal, at(0), &mut OsEntropy).unwrap();
+        let mut team = TeamLog::new(new.account(), TrustedKeys::none());
+        let opens = new.first_change(WayForm::ForTests, &mut OsEntropy).unwrap();
+        team_takes(&mut team, &opens, at(0));
+        let mut list = MemberList::new(SPACE, &team);
+        let made = NewSpace::make(
+            SPACE,
+            SpaceKind::Root,
+            &team,
+            new.first_device(),
+            at(1),
+            &mut OsEntropy,
+        );
+        list_takes(&mut list, made.unwrap().change(), &team, at(1));
+        Anna {
+            new,
+            team,
+            list,
+            now: at(2),
+        }
+    }
+
+    fn laptop(&self) -> &OwnDevice {
+        self.new.first_device()
+    }
+
+    fn behind(&self) -> Behind<'_> {
+        Behind {
+            team: &self.team,
+            list: &self.list,
+            me: self.laptop(),
+            now: self.now,
+        }
+    }
+
+    fn orders(&mut self, order: SpaceOrder) -> Result<(), NotChanged> {
+        let (change, after) = self.behind().sign(order, &mut OsEntropy)?;
+        let mut list = self.list.clone();
+        list_takes(&mut list, &change, &self.team, self.now);
+        assert_eq!(list.place(), after.place());
+        self.list = list;
+        Ok(())
+    }
+
+    /// A change of the team, signed by the laptop.
+    fn team_changes(&mut self, make: impl Fn(&Inside<'_>) -> TeamChange) {
+        let log = self.team.at(self.now);
+        let change = make(&Inside {
+            log: &log,
+            me: self.new.first_device(),
+            person: self.new.person(),
+            stored: &Default::default(),
+            now: self.now,
+        });
+        team_takes(&mut self.team, &change, self.now);
+    }
+
+    /// A mail server with this key for signing gets a key for signing in, and the right to send to `request`.
+    fn lets_in(&mut self, request: &FileRequest) -> NewApp {
+        let app = NewApp::draw(&mut OsEntropy).unwrap();
+        self.team_changes(|inside| app.let_in(inside, &mut OsEntropy).unwrap());
+        let to = app.public().unwrap().kem;
+        let right = may_send(&self.behind(), request, (app.member(), &to), &mut OsEntropy);
+        self.orders(right.unwrap()).unwrap();
+        app
+    }
+
+    fn mailbox(&mut self, number: u8, sender: &SignerPublic) -> FileRequest {
+        let request = RequestId::from_bytes([number; 16]);
+        let (key, _) = request_key(new_key_suite(), &OF_SPACE, &SPACE, &request).unwrap();
+        let made = mailbox(request, key, sender.clone(), &self.team.at(self.now));
+        let op = SpaceOp::RequestSet(made.clone());
+        self.orders(SpaceOrder {
+            op,
+            keys: Vec::new(),
+        })
+        .unwrap();
+        made
+    }
+
+    fn older(&self, request: &FileRequest, newest: &NewApp) -> Vec<(MemberId, MemberState)> {
+        let team = self.team.at(self.now);
+        older_apps(self.list.state(), &team, request.request, newest.member())
+    }
+}
+
+fn team_takes(team: &mut TeamLog, change: &TeamChange, time: Stamp) {
+    let mut seq = team.next();
+    let rows = change.entries.as_slice().iter().map(|entry| {
+        let row = TeamRow {
+            seq: seq.unwrap(),
+            time,
+            entry: entry.clone(),
+        };
+        seq = row.seq.next();
+        row
+    });
+    let rows: Vec<TeamRow> = rows.collect();
+    team.take(&rows, time).unwrap();
+}
+
+fn list_takes(list: &mut MemberList, change: &SpaceChange, team: &TeamLog, time: Stamp) {
+    let seq = list.next().unwrap_or(ChainSeq::MIN);
+    let row = SpaceRow {
+        seq,
+        time,
+        entry: change.entry.clone(),
+    };
+    list.take(&[row], team, time).unwrap();
+}
+
+fn sender() -> SignerPublic {
+    DocumentKey::generate(&mut OsEntropy)
+        .unwrap()
+        .public()
+        .clone()
+}
+
+#[test]
+fn a_mail_server_may_send_files_to_one_request_and_nothing_else() {
+    let mut anna = Anna::new();
+    let request = anna.mailbox(1, &sender());
+    let app = anna.lets_in(&request);
+
+    let right = grant_of(anna.list.state(), &app.member()).unwrap();
+    assert_eq!(
+        right.role,
+        GrantRole::Uploader {
+            request: request.request
+        }
+    );
+    assert!(!right.reads());
+    // Whoever has the key of the space opens the mails.
+    assert!(secret_for(&request.key, &OF_SPACE, &SPACE, &request.request).is_some());
+}
+
+#[test]
+fn the_same_server_finds_its_request_and_another_one_does_not() {
+    let mut anna = Anna::new();
+    let (one, other) = (sender(), sender());
+    let first = anna.mailbox(1, &one);
+    let ended = anna.mailbox(2, &one);
+    let op = SpaceOp::RequestEnd {
+        request: ended.request,
+    };
+    anna.orders(SpaceOrder {
+        op,
+        keys: Vec::new(),
+    })
+    .unwrap();
+
+    let found = |sender: &SignerPublic| -> Vec<RequestId> {
+        requests_from(anna.list.state(), sender)
+            .map(|row| row.request.request)
+            .collect()
+    };
+    assert_eq!(found(&one), [first.request]);
+    assert!(found(&other).is_empty());
+}
+
+/// With a new key the old one has to go, and only the one of this server.
+#[test]
+fn a_new_key_takes_the_older_ones_of_the_same_server_out() {
+    let mut anna = Anna::new();
+    let (mine, other) = (anna.mailbox(1, &sender()), anna.mailbox(2, &sender()));
+    let old = anna.lets_in(&mine);
+    anna.lets_in(&other);
+    let new = anna.lets_in(&mine);
+    assert_eq!(
+        anna.older(&mine, &new),
+        [(old.member(), MemberState::Active)]
+    );
+
+    // The computer goes off after the first of the two steps. The next time it does the second one.
+    anna.team_changes(|inside| take_app_out(inside, &old.member(), &mut OsEntropy).unwrap());
+    assert_eq!(
+        anna.older(&mine, &new),
+        [(old.member(), MemberState::Removed)]
+    );
+    let grantee = Grantee::Member(old.member());
+    let op = SpaceOp::Revoke { grantee };
+    anna.orders(SpaceOrder {
+        op,
+        keys: Vec::new(),
+    })
+    .unwrap();
+    assert!(anna.older(&mine, &new).is_empty());
+}
+
+/// A request keeps its key for life: the mails that are on their way are sealed to it.
+#[test]
+fn an_entry_that_the_rules_refuse_is_not_sent() {
+    let mut anna = Anna::new();
+    let request = anna.mailbox(1, &sender());
+    let (key, _) = request_key(new_key_suite(), &[1; 32], &SPACE, &request.request).unwrap();
+    let op = SpaceOp::RequestSet(FileRequest { key, ..request });
+    let refused = anna.orders(SpaceOrder {
+        op,
+        keys: Vec::new(),
+    });
+    assert_eq!(
+        refused,
+        Err(NotChanged::Refused(SpaceRefusal::AnotherRequestKey))
+    );
+}
