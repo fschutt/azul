@@ -17,7 +17,7 @@ use azul_appkit::{l10n::t, pieces};
 use azul_crypto::{key_loss::Loss, rng::OsRng};
 use azul_storage::{
     keyring::{Asking, KeyringError, KeyringStore, Protection, Remake},
-    keyring_places::account_of,
+    keyring_places::{account_of, AccountKey},
     lock::HeldLock,
 };
 use azworkspace_core::{
@@ -28,7 +28,8 @@ use azworkspace_core::{
     key_store::KeyStore,
     recovery::{self, CopyKey, RecoveryFile},
     recovery_copy::{Back, CopyFile, Shared, Unpacked, ENDING},
-    signed_doc::{keys_of_text},
+    signed_doc::{keys_of_text, SIGNING_KEY_NAME},
+    signing_change,
     secret_stores::{SecretStores, StoreError, Zeroizing},
     stalwart_plan::Secret,
     words::{Outcome, Words},
@@ -39,7 +40,7 @@ use crate::{
     ws_actions::{work, Act, Effect, PathKind},
     ws_jobs::{Next, WsJob},
     ws_key_records::Records,
-    ws_keystore::OfAccount,
+    ws_keystore::{KeyringKeys, OfAccount},
     ws_lines::{CodeNeed, Line, Place},
     ws_look::{button, controls, dot, field, path_field, plain, primary, say},
     ws_recovery_keys::{HeldKey, Sources},
@@ -517,6 +518,31 @@ pub(crate) fn is_of_the_key_here(dir: &std::path::Path, code: &str, quiet: &Keyr
     there.is_some_and(|there| there.as_str() == opened.account.expose())
 }
 
+/// What became of the signing key out of the recovery file.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SigningBack {
+    IsHere,
+    /// The keyring does not say what lies there, so nothing was written over it.
+    Not,
+}
+
+/// The signing key `came` out of the recovery file. It is the one that the servers know, so it is the key of today, and another one that this computer has
+/// goes among the ones of before. The window asks for a new one after that ([`crate::ws_new_key`]). Answers whether it is in the keyring.
+fn restore_signing(dir: &std::path::Path, came: &Secret, keyring: &Arc<dyn KeyringStore>, quiet: &Arc<dyn KeyringStore>) -> Result<SigningBack, Words> {
+    let store = KeyringKeys::new(keyring.clone());
+    match quiet.get(SIGNING_KEY_NAME).map(|there| there.map(Zeroizing::new)) {
+        Ok(Some(there)) if there.as_str() == came.expose() => return Ok(SigningBack::IsHere),
+        Ok(Some(other)) => signing_change::put_aside(&store, &Secret::new(&other))?,
+        Ok(None) => {}
+        // the system shows it only after a question
+        Err(_) => return Ok(SigningBack::Not),
+    }
+    signing_change::note(dir)?;
+    store.put(SIGNING_KEY_NAME, came)?;
+    Ok(SigningBack::IsHere)
+}
+
 /// Brings the keys back with the code: each goes into its keyring, unless there is one already. The key of the account goes in last: until then nobody is
 /// signed in, and the code is asked for again. Another account's key that is there is put aside under its own name. Answers what the person has to know.
 /// The system is asked about the entry of the account only, and only when `asking` says that the page announced it; `quiet` are the same keyrings and
@@ -543,7 +569,22 @@ pub(crate) fn restore(home: &std::path::Path, dir: &std::path::Path, code: &str,
             left.push(key.name.clone());
             continue;
         };
-        match quiet.of(&key.service).unwrap_or(keyring).get(&key.name).map(|there| there.map(Zeroizing::new)) {
+        let quietly = quiet.of(&key.service).unwrap_or(keyring);
+        match (HeldKey::of(&key.service, &key.name), key.name.as_str()) {
+            (HeldKey::OfAccount(AccountKey::Signing), SIGNING_KEY_NAME) => {
+                match restore_signing(dir, &key.secret, keyring, quietly).map_err(NotBack::Said)? {
+                    SigningBack::IsHere => {}
+                    SigningBack::Not => left.push(key.name.clone()),
+                }
+                continue;
+            }
+            (HeldKey::OfAccount(AccountKey::Signing), _) => {
+                signing_change::put_aside(&KeyringKeys::new(keyring.clone()), &key.secret).map_err(NotBack::Said)?;
+                continue;
+            }
+            (_, _) => {}
+        }
+        match quietly.get(&key.name).map(|there| there.map(Zeroizing::new)) {
             Ok(None) => keyring.set(&key.name, key.secret.expose()).map_err(|_| not_kept(&key.name))?,
             Ok(Some(there)) if there.as_str() == key.secret.expose() => {}
             // another one is there, or one that the system shows only after a question: it is not replaced

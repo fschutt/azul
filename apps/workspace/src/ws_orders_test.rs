@@ -329,7 +329,7 @@ fn a_server_that_knows_a_key_gets_no_order_with_a_new_one() {
     let target = Target { host: "203.0.113.8".to_string(), port: 22, user: "root".to_string(), key_path: PathBuf::new(), known_hosts: PathBuf::new() };
     let known = Known { server: ServerId([5; 32]), last: Number::new(7) };
     let orders = TakesOrders::Yes { known, lock: Lock::Open };
-    let mut at = Place { ssh: server.clone(), target, orders, person: "Anna".to_string() };
+    let mut at = Place { ssh: server.clone(), target, orders, person: "Anna".to_string(), new_key: NewKey::TakesOver };
     let came = door.look(&at);
     assert_eq!((came.orders, came.result.unwrap_err().key.as_str()), (orders, "azworkspace-orders-no-key"));
     assert!(server.0.lock().unwrap().is_empty() && keyring.get(SIGNING_KEY_NAME).unwrap().is_none(), "nothing was sent, and no key was made");

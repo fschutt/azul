@@ -574,6 +574,15 @@ impl Default for SampleDoor {
     }
 }
 
+/// What a server says that takes orders only of this computer.
+fn sample_met() -> Met {
+    use azworkspace_core::server_orders::signers::{Entry, Keys, LastOrder, PublicKey, Role, Signers};
+    let Ok((public, _)) = azul_crypto::sig::sig_keygen(azul_crypto::sig::default_suite(false), &mut azul_crypto::rng::OsRng) else { return Met::Not };
+    let entry = Entry { name: "Anna, laptop".into(), role: Role::Owner, key: PublicKey::of(&public) };
+    let own = entry.key.print();
+    Keys::try_from(vec![entry]).map_or(Met::Not, |keys| Met::Said(Signers::new(keys, own, LastOrder::None)))
+}
+
 /// A certificate that is valid for 61 days, also half a day from now.
 fn sample_certificate() -> Certificate {
     let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX);
@@ -771,6 +780,19 @@ impl Door for SampleDoor {
         };
         let after = seen.without(key).map_err(|_| Words::new("azworkspace-orders-refused").arg("host", at.target.host.as_str()).arg("reason", "no owner"));
         self.came(at, lock, after).flat()
+    }
+
+    fn new_key(&self) -> Outcome<()> {
+        self.refuses.clone().map_or(Ok(()), Err)
+    }
+
+    fn meet(&self, at: &Place) -> Came<()> {
+        let came = self.said(at, ());
+        let met = match &came.result {
+            Ok(()) => sample_met(),
+            Err(_) => Met::Not,
+        };
+        Came { met, ..came }
     }
 
     fn look_drive(&self, at: &Place) -> Came<Looked> {

@@ -908,6 +908,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         crate::ws_lines::Place::People => ws.open_section(Section::People),
         crate::ws_lines::Place::Backup => crate::ws_recovery::to_backup(ws, out),
         crate::ws_lines::Place::Recovery(_) => out.extend(reduce(ws, Act::Recovery(crate::ws_recovery::RecoveryAct::Open))),
+        crate::ws_lines::Place::NewKey => crate::ws_new_key::reduce(ws, crate::ws_new_key::NewKeyAct::Open, out),
         crate::ws_lines::Place::OldKeys => out.extend(reduce(ws, Act::OldKeys(crate::ws_old_keys::OldKeysAct::Open))),
     }
 }

@@ -56,6 +56,8 @@ pub(crate) struct SshUi {
     pub(crate) drafts: crate::ws_key_work::SshDrafts,
     /// The sheet of the lock down of a server. It goes on without the sheet when somebody closes that.
     pub(crate) lock: Option<crate::ws_orders::LockUi>,
+    /// Another signing key for this computer, after the recovery code.
+    pub(crate) new_key: crate::ws_new_key::NewKeyUi,
     /// Whose orders each server takes, by the id of the server, as it said when this window last asked it.
     pub(crate) signers: std::collections::BTreeMap<String, azworkspace_core::server_orders::signers::Signers>,
     /// The public lines shown whole (by the line itself); every other long line is shortened.
@@ -70,6 +72,7 @@ impl SshUi {
             // the servers name the old key, with the button that takes it off
             crate::ws_key_work::KeyJob::TakeOldOff { lines, .. } => self.replacing.retain(|id| *id != lines.id),
             crate::ws_key_work::KeyJob::Lock(_) => self.lock = None,
+            crate::ws_key_work::KeyJob::NewKey(_) => self.new_key = crate::ws_new_key::NewKeyUi::default(),
             crate::ws_key_work::KeyJob::Make { .. }
             | crate::ws_key_work::KeyJob::Put { .. }
             | crate::ws_key_work::KeyJob::Delete { .. }
@@ -85,6 +88,7 @@ impl SshUi {
         self.open = None;
         self.looking = false;
         self.lock = None;
+        self.new_key = crate::ws_new_key::NewKeyUi::default();
     }
 }
 

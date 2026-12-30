@@ -39,9 +39,10 @@ use azworkspace_core::{
         relays::{Active, OldRelays},
         signers::{Digest, Signers},
         watch::{self, Asks},
-        Around, Firewall, Known, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, ServerId, SignIn, Taken,
+        Around, Firewall, Known, NewKey, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, ServerId, SignIn, Signs, Stay, Taken,
     },
     signed_doc::{signing_keys, stored_signing_keys},
+    signing_change::{self, SigningChange},
     ssh::{SshTransport, Target},
     stalwart_plan::Secret,
     test_mail::TestMail,
@@ -75,6 +76,8 @@ pub(crate) struct Place {
     pub(crate) orders: TakesOrders,
     /// Who works in this window. It stands with the name of the computer in the list of a server that is set up from here.
     pub(crate) person: String,
+    /// What the server does when it knows only a key that this computer had before.
+    pub(crate) new_key: NewKey,
 }
 
 /// Whether the server said whose orders it takes.
@@ -83,6 +86,8 @@ pub(crate) enum Met {
     /// It was not asked, or did not answer.
     Not,
     Said(Signers),
+    /// It takes only a key that this computer had before.
+    Old { signers: Signers, stay: Stay },
 }
 
 /// What came of the orders of one piece of work, and what the window keeps of the server from now on. The caller keeps `orders` also when the result is an
@@ -162,6 +167,12 @@ pub(crate) trait Door: Send + Sync {
     /// Takes a key out of the list of the server. `seen` is the list that the person looked at.
     fn take_out(&self, at: &Place, seen: &Signers, key: Digest) -> Came<Signers>;
 
+    /// Makes another signing key for this computer. The ones of before stay in the keyring.
+    fn new_key(&self) -> Outcome<()>;
+
+    /// Asks the server only which key it takes. One that takes an old key of this computer puts the one of today in its place.
+    fn meet(&self, at: &Place) -> Came<()>;
+
     /// What the two services do that copy the mail to the drive.
     fn look_drive(&self, at: &Place) -> Came<Looked>;
 
@@ -239,14 +250,18 @@ impl RealDoor {
             TakesOrders::NotYet => (None, Lock::Open),
             TakesOrders::Yes { known, lock } => (Some(known), lock),
         };
-        let Taken { mut known, program, signers } = match server.take_orders(kept, &mut OsRng) {
+        let before = || signing_change::keys_before(&KeyringKeys::new(self.keyring.clone()));
+        let (Taken { mut known, program, signers }, signs) = match server.take_orders_since(&before, at.new_key, kept, &mut OsRng) {
             Ok(taken) => taken,
             Err(words) => return not(words),
         };
         // a server that was set up anew has another id, and nobody locked it down
         let lock = if kept.is_some_and(|kept| kept.server == known.server) { was } else { Lock::Open };
-        let result = orders(&server, &mut known, program);
-        Came { orders: TakesOrders::Yes { known, lock }, met: Met::Said(signers), result: Ok(result) }
+        let (result, met) = match signs {
+            Signs::Now => (orders(&server, &mut known, program), Met::Said(signers)),
+            Signs::Before { keys, stays } => (orders(&OwnedServer { keys: &keys, ..server }, &mut known, program), Met::Old { signers, stay: stays }),
+        };
+        Came { orders: TakesOrders::Yes { known, lock }, met, result: Ok(result) }
     }
 }
 
@@ -325,6 +340,14 @@ impl Door for RealDoor {
 
     fn take_out(&self, at: &Place, seen: &Signers, key: Digest) -> Came<Signers> {
         self.give(at, |server, known| server.take_out(known, seen, key, &mut OsRng)).flat()
+    }
+
+    fn new_key(&self) -> Outcome<()> {
+        signing_change::change(&KeyringKeys::new(self.keyring.clone()), &mut OsRng)
+    }
+
+    fn meet(&self, at: &Place) -> Came<()> {
+        self.give(at, |_, _| ())
     }
 
     fn look_drive(&self, at: &Place) -> Came<Looked> {
@@ -585,7 +608,11 @@ pub(crate) fn place_of(ws: &Ws, server: &str) -> Option<(Whose, Place)> {
     let of = Whose { server: server.to_string(), host: target.host.clone(), port: target.port };
     let me = ws.actor();
     let person = ws.workspace.people.iter().find(|person| person.id == me).map(|person| person.name.clone()).unwrap_or_default();
-    Some((of, Place { ssh: ws.services_for(server).ssh, target, orders, person }))
+    let new_key = match ws.workspace.signing.step {
+        signing_change::Step::Waits => NewKey::NotAlone,
+        signing_change::Step::Settled | signing_change::Step::Changed => NewKey::TakesOver,
+    };
+    Some((of, Place { ssh: ws.services_for(server).ssh, target, orders, person, new_key }))
 }
 
 /// The work that opens `ports` on `server`, for a program that listens there now. Another administrator could have locked the server down, so a server
@@ -733,13 +760,23 @@ fn newer(kept: TakesOrders, came: TakesOrders) -> TakesOrders {
 
 /// Keeps what the work learned, and answers the name of the server. `None`: the server is gone, or it got another address in the meantime and is another
 /// machine now.
-fn keep(ws: &mut Ws, of: &Whose, orders: TakesOrders, met: Met) -> Option<String> {
+pub(crate) fn keep(ws: &mut Ws, of: &Whose, orders: TakesOrders, met: Met) -> Option<String> {
     let server = ws.workspace.server_mut(&of.server).filter(|server| server.host == of.host && server.port == of.port)?;
     server.orders = newer(server.orders, orders);
     let name = server.name.clone();
     match met {
         Met::Said(signers) => {
             ws.ssh_ui.signers.insert(of.server.clone(), signers);
+            let was_settled = ws.workspace.signing.is_settled();
+            ws.workspace.signing.takes(&of.server);
+            if !was_settled && ws.workspace.signing.is_settled() {
+                crate::ws_new_key::settled(ws);
+            }
+        }
+        Met::Old { signers, stay } => {
+            ws.ssh_ui.signers.insert(of.server.clone(), signers);
+            ws.workspace.signing.keeps(&of.server);
+            crate::ws_new_key::stays(ws, &of.server, stay);
         }
         Met::Not => {}
     }
@@ -762,13 +799,13 @@ pub(crate) enum Learned {
     More,
 }
 
-/// The servers that take orders, and how each is locked.
-fn who_takes_orders(ws: &Ws) -> Vec<Option<(ServerId, Lock)>> {
+/// The servers that take orders and how each is locked, and which of them know the key of this computer.
+fn who_takes_orders(ws: &Ws) -> (Vec<Option<(ServerId, Lock)>>, SigningChange) {
     let of = |server: &Server| match server.orders {
         TakesOrders::Yes { known, lock } => Some((known.server, lock)),
         TakesOrders::NotYet => None,
     };
-    ws.workspace.servers.iter().map(of).collect()
+    (ws.workspace.servers.iter().map(of).collect(), ws.workspace.signing.clone())
 }
 
 /// Keeps what a look heard of servers.

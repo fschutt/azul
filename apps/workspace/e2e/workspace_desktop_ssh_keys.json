@@ -185,6 +185,42 @@
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "signing-new-key"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-new-key-make"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "signing-new-key"
+      },
+      {
+        "op": "print",
+        "text": "SHOT New signing key after the recovery code: the servers that still take the old one"
+      },
+      {
+        "op": "take_screenshot"
       }
     ]
   }

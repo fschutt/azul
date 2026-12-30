@@ -419,6 +419,34 @@ fn half_a_way_back_does_not_look_like_a_whole_one() {
     assert!(shared.get(ACCOUNT_KEY_NAME).unwrap().is_some());
 }
 
+/// The servers know the key of the code. The one that this computer had is put aside and not lost, and the window asks for a new one.
+#[test]
+fn the_signing_key_of_the_code_counts_and_the_one_that_is_here_is_put_aside() {
+    use azworkspace_core::signing_change::{self, Noted};
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-signing"));
+    let mut ws = anna(&mac, &dir);
+    ws.services.keyring.set(SIGNING_KEY_NAME, "of the lost computer").unwrap();
+    let code = write_down(&mut ws);
+    let id = ws.login.account().unwrap().key_id.clone();
+    let before = |shared: &dyn KeyringStore| signing_change::names_before().filter_map(|name| shared.get(&name).unwrap()).collect::<Vec<_>>();
+    for (own, aside) in [(None, vec![]), (Some("of this one"), vec!["of this one".to_string()])] {
+        signing_change::forget(dir.path());
+        let (shared, owner) = (Arc::new(MemoryKeyring::new()), Arc::new(MemoryKeyring::new()));
+        let mine = OfAccount::coming_back(shared.clone(), &id);
+        if let Some(own) = own {
+            mine.set(SIGNING_KEY_NAME, own).unwrap();
+        }
+        let keyrings = Keyrings { shared: shared.clone(), owner, ci: None };
+        let _said = restore(dir.path(), dir.path(), &code, &keyrings, &keyrings, Asking::User).unwrap();
+        assert_eq!(mine.get(SIGNING_KEY_NAME).unwrap().as_deref(), Some("of the lost computer"));
+        assert_eq!((before(&*mine), signing_change::noted(dir.path())), (aside.clone(), Noted::CameBack));
+        // once more: it is here already, and it takes no second place
+        signing_change::forget(dir.path());
+        let _said = restore(dir.path(), dir.path(), &code, &keyrings, &keyrings, Asking::User).unwrap();
+        assert_eq!((before(&*mine), signing_change::noted(dir.path())), (aside, Noted::No));
+    }
+}
+
 /// Somebody brings the file of an older code back, to read what comes from now on.
 #[test]
 fn an_older_file_is_not_taken_for_the_newest() {

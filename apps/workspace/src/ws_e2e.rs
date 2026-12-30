@@ -970,6 +970,10 @@ fn keys_scene(ws: &mut Ws, name: &str) {
         "ssh-delete-key" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::Delete { key: of(ws, "work_rsa") })),
         "ssh-first-login" => ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::FirstLogin { server })),
         "server-lock-down" => crate::ws_orders::scene(ws, server),
+        "signing-new-key" => {
+            ws.workspace.signing.came_back(ws.workspace.servers.iter().map(|server| server.id.clone()).collect());
+            ws.sheet = Sheet::Ssh(SshSheet::Key(KeySheet::NewKey));
+        }
         _ => {}
     }
 }

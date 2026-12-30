@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use azproxy::keychain::{CONTROL_ITEM, OWNER_ITEM, OWNER_SERVICE};
 use azul_crypto::key_loss::Loss;
 use azul_storage::keyring_places::{account_key, AccountKey};
-use azworkspace_core::{account::ACCOUNT_KEY_NAME, admin_model::Workspace, secret_stores::StoreEntry, secret_stores_library::KEYRING_SERVICE, signed_doc::SIGNING_KEY_NAME, ssh_keys::KeyRef};
+use azworkspace_core::{account::ACCOUNT_KEY_NAME, admin_model::Workspace, secret_stores::StoreEntry, secret_stores_library::KEYRING_SERVICE, signed_doc::SIGNING_KEY_NAME, signing_change::names_before, ssh_keys::KeyRef};
 
 use crate::ws_recovery::SHARED;
 
@@ -97,7 +97,7 @@ impl HeldKey {
         let builds = |names| entries_of(KEYRING_SERVICE, names);
         match self {
             HeldKey::Account => shared(vec![ACCOUNT_KEY_NAME.to_string()]),
-            HeldKey::OfAccount(AccountKey::Signing) => shared(vec![SIGNING_KEY_NAME.to_string()]),
+            HeldKey::OfAccount(AccountKey::Signing) => shared(std::iter::once(SIGNING_KEY_NAME.to_string()).chain(names_before()).collect()),
             HeldKey::OfAccount(AccountKey::Ssh) => {
                 let logins = workspace.servers.iter().flat_map(|server| server.key.iter().chain(&server.classical_key)).filter_map(KeyRef::store_name);
                 let moved = workspace.ssh.moved.iter().filter_map(|moved| moved.key.store_name());

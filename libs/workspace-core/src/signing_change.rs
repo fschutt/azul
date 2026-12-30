@@ -7,6 +7,8 @@
 //!
 //! No key is deleted: the ones of before lie in the key store under [`SIGNING_KEYS_BEFORE`] and a number.
 
+use std::{fs, io::ErrorKind, path::Path};
+
 use azul_crypto::{
     rng::Rng,
     sig::{self, SigningKeys},
@@ -23,6 +25,9 @@ use crate::{
 
 /// What the names of the keys of before begin with; a number follows, the oldest key has 0.
 pub const SIGNING_KEYS_BEFORE: &str = "azlin-workspace-runner-settings-signing-before-";
+/// This file in the folder of the workspace says that the recovery code brought the signing key here, and that the person was not asked about it yet. It is
+/// there before the key is, so a window that ends in between asks the next time.
+pub const CAME_BACK: &str = "signing-key-came-back";
 /// The most of them that are kept.
 pub const MOST_BEFORE: usize = 16;
 
@@ -72,14 +77,62 @@ impl SigningChange {
         }
     }
 
+    fn note(&mut self, server: &str) {
+        if !self.still.iter().any(|id| id == server) {
+            self.still.push(server.to_string());
+        }
+    }
+
+    /// The server takes only a key of before.
+    pub fn keeps(&mut self, server: &str) {
+        self.note(server);
+        match self.step {
+            Step::Waits | Step::Changed => {}
+            Step::Settled => self.step = Step::Changed,
+        }
+    }
+
     /// The server took an order of the key of today.
     pub fn takes(&mut self, server: &str) {
         match self.step {
-            // the key of today is the one of the computer before
-            Step::Waits | Step::Settled => {}
+            Step::Settled => {}
+            // the key of today is the one that the computer before has too
+            Step::Waits => self.note(server),
             Step::Changed => self.gone(server),
         }
     }
+}
+
+/// Whether the folder of a workspace has the file [`CAME_BACK`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Noted {
+    No,
+    CameBack,
+}
+
+/// Writes [`CAME_BACK`] into the folder `dir`.
+///
+/// # Errors
+///
+/// `azworkspace-new-key-not-noted`.
+pub fn note(dir: &Path) -> Outcome<()> {
+    fs::create_dir_all(dir).and_then(|()| fs::write(dir.join(CAME_BACK), [])).map_err(|error| Words::new("azworkspace-new-key-not-noted").arg("reason", error))
+}
+
+#[must_use]
+pub fn noted(dir: &Path) -> Noted {
+    match fs::symlink_metadata(dir.join(CAME_BACK)) {
+        Ok(_) => Noted::CameBack,
+        Err(error) if error.kind() == ErrorKind::NotFound => Noted::No,
+        // one question too many does no harm
+        Err(_) => Noted::CameBack,
+    }
+}
+
+/// The computer has its own key now.
+pub fn forget(dir: &Path) {
+    // drop: a file that stays makes the window ask once more
+    let _ = fs::remove_file(dir.join(CAME_BACK));
 }
 
 /// The names under which the keys of before can lie.

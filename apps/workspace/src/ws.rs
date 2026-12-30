@@ -1519,6 +1519,7 @@ impl Ws {
         lines.extend(crate::ws_access::lines(self));
         lines.extend(crate::ws_recovery::lines(self));
         lines.extend(crate::ws_old_keys::lines(self));
+        lines.extend(crate::ws_new_key::lines(self));
         lines
     }
 

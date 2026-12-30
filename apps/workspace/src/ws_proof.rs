@@ -401,7 +401,8 @@ fn of_ssh(act: &SshAct) -> Wants {
             | KeyAct::ReplaceAsk(_)
             | KeyAct::FirstLoginAsk(_)
             | KeyAct::FirstLogin(_)
-            | KeyAct::Lock(_),
+            | KeyAct::Lock(_)
+            | KeyAct::NewKey(_),
         )
         | SshAct::PickProvider(_)
         | SshAct::OpenKey(_)

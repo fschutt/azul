@@ -61,7 +61,9 @@ fn a_server_is_done_when_it_took_an_order_of_the_new_key() {
     signing.came_back(vec!["one".into(), "two".into()]);
     // the key of today is still the one that the lost computer has too
     signing.takes("one");
-    assert_eq!((signing.step, signing.still.len()), (Step::Waits, 2));
+    signing.takes("three");
+    assert_eq!((signing.step, signing.still.len()), (Step::Waits, 3));
+    signing.gone("three");
     signing.changed();
     signing.takes("one");
     assert_eq!((signing.step, signing.still.clone()), (Step::Changed, vec!["two".to_string()]));
@@ -69,4 +71,25 @@ fn a_server_is_done_when_it_took_an_order_of_the_new_key() {
     assert!(!signing.is_settled());
     signing.gone("two");
     assert_eq!(signing, SigningChange::default());
+    // one that this computer did not know of says later that it still has the old key
+    signing.takes("three");
+    assert!(signing.is_settled());
+    signing.keeps("three");
+    signing.keeps("three");
+    assert_eq!((signing.step, signing.still.clone()), (Step::Changed, vec!["three".to_string()]));
+    signing.takes("three");
+    assert!(signing.is_settled());
+}
+
+#[test]
+fn the_question_is_noted_until_the_new_key_is_there() {
+    let dir = azul_storage::testing::TempDir::new("signing-key-back");
+    let folder = dir.path().join("workspace");
+    assert_eq!(noted(&folder), Noted::No);
+    note(&folder).unwrap();
+    note(&folder).unwrap();
+    assert_eq!(noted(&folder), Noted::CameBack);
+    forget(&folder);
+    forget(&folder);
+    assert_eq!(noted(&folder), Noted::No);
 }

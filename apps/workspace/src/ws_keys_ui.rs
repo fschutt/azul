@@ -570,6 +570,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &KeySheet) -> (&'static str, D
             ("azworkspace-first-login-title", body)
         }
         KeySheet::LockDown { server } => crate::ws_orders_ui::sheet(ws, app, server),
+        KeySheet::NewKey => crate::ws_new_key::sheet(ws, app),
     }
 }
 

@@ -40,6 +40,7 @@ use crate::{
     ws_actions::{work, Effect},
     ws_jobs::{target_of, Next, WsJob},
     ws_keystore::KeyringKeys,
+    ws_new_key::{NewKeyAct, NewKeyAnswer, NewKeyJob},
     ws_orders::{LockAct, LockAnswer, LockJob},
     ws_sign_out::Left,
     ws_sshkeys::{listed_key, look_job, note_key, OpenKey, OpenedFrom, SshJob, SshSheet},
@@ -118,6 +119,8 @@ pub(crate) enum KeyAct {
     FirstLoginAsk(String),
     FirstLogin(String),
     Lock(LockAct),
+    /// Another signing key for this computer.
+    NewKey(NewKeyAct),
 }
 
 /// The sheets.
@@ -129,6 +132,7 @@ pub(crate) enum KeySheet {
     Replace { key: String },
     FirstLogin { server: String },
     LockDown { server: String },
+    NewKey,
 }
 
 pub(crate) const fn name(sheet: &KeySheet) -> &'static str {
@@ -139,6 +143,7 @@ pub(crate) const fn name(sheet: &KeySheet) -> &'static str {
         KeySheet::Replace { .. } => "ssh-rotate",
         KeySheet::FirstLogin { .. } => "ssh-first-login",
         KeySheet::LockDown { .. } => "server-lock-down",
+        KeySheet::NewKey => "signing-new-key",
     }
 }
 
@@ -292,13 +297,14 @@ pub(crate) enum KeyJob {
     TakeOldOff { lines: Box<OldLines>, stays: Vec<Login>, ways: Box<Ways> },
     FirstLogin { server: String, target: Target, key: KeyRef, password: Secret, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
     Lock(Box<LockJob>),
+    NewKey(Box<NewKeyJob>),
 }
 
 impl KeyJob {
     /// What is told when a sign-out drops it.
     pub(crate) fn left(&self) -> Left {
         match self {
-            KeyJob::Lock(_) => Left::Servers,
+            KeyJob::Lock(_) | KeyJob::NewKey(_) => Left::Servers,
             KeyJob::Make { .. }
             | KeyJob::Put { .. }
             | KeyJob::Delete { .. }
@@ -323,6 +329,7 @@ pub(crate) enum KeyAnswer {
     OldOff { lines: OldLines, result: Result<Vec<SpotResult>, Words> },
     FirstLogin { server: String, result: Result<(), Words> },
     Lock(Box<LockAnswer>),
+    NewKey(Box<NewKeyAnswer>),
 }
 
 fn store(keyring: Option<Arc<dyn KeyringStore>>) -> Box<dyn KeyStore> {
@@ -440,6 +447,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: KeyAct, out: &mut Vec<Effect>) {
             }
         }
         KeyAct::Lock(act) => crate::ws_orders::reduce(ws, act, out),
+        KeyAct::NewKey(act) => crate::ws_new_key::reduce(ws, act, out),
     }
 }
 
@@ -525,6 +533,7 @@ pub(crate) fn run(job: KeyJob, limits: &Limits) -> KeyAnswer {
         }
         KeyJob::FirstLogin { server, target, key, password, services, keyring } => KeyAnswer::FirstLogin { server, result: first_login(&target, &key, password, &services, keyring, limits) },
         KeyJob::Lock(job) => KeyAnswer::Lock(Box::new(crate::ws_orders::run(*job))),
+        KeyJob::NewKey(job) => KeyAnswer::NewKey(Box::new(crate::ws_new_key::run(*job))),
     }
 }
 
@@ -826,6 +835,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: KeyAnswer) -> Next {
             }
         },
         KeyAnswer::Lock(answer) => crate::ws_orders::apply(ws, *answer),
+        KeyAnswer::NewKey(answer) => crate::ws_new_key::apply(ws, *answer),
     }
 }
 
