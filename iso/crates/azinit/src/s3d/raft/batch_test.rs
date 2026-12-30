@@ -23,6 +23,7 @@ use tokio::sync::Notify;
 use super::super::tests::group_of;
 use super::{deal, way_of, Answer, Log, Queue, Way, ENTRY_MAX, SERVERS};
 use crate::s3d::meta::registry::order;
+use crate::s3d::raft::clock::testing::certain;
 use crate::s3d::raft::{entry_fits, ProposeError, RaftNode, MAX_CHUNKS_PER_ENTRY};
 
 /// Longer than the log of a test takes, on a clock that moves by itself.
@@ -800,6 +801,7 @@ async fn what_goes_alone_is_tried_too() {
              begin select raise(abort, 'no purge (test)'); end;",
         )
         .unwrap();
+    certain(&node).await;
     let purge = RaftRequest::BucketPurge {
         bucket: "d".into(),
         at: 1,

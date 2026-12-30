@@ -4,7 +4,7 @@ use azlin_keys::SeededEntropy;
 use azlin_linkkit::{
     list::Source,
     page::NewKeys,
-    testing::{shared, Packs, PIECE},
+    testing::{form_of_a_later_version, shared, Packs, PIECE},
 };
 use azul_crypto::rng::testing::SeqRng;
 
@@ -22,11 +22,17 @@ fn address(pack: &str) -> String {
 }
 
 fn bucket(files: &[(&str, &[u8])], password: Option<&str>) -> Bucket {
+    changed_bucket(files, password, |_| {})
+}
+
+/// `change` is what another program would have written into the list.
+fn changed_bucket(files: &[(&str, &[u8])], password: Option<&str>, change: impl FnOnce(&mut SharedList)) -> Bucket {
     let mut entropy = SeededEntropy::from_u64(1);
     let keys = NewKeys::new(password, &mut SeqRng::counting(1, 4096)).unwrap();
     let (mut list, packs) = shared(files, &mut entropy);
     let addresses: BTreeMap<_, _> = packs.keys().map(|pack| (*pack, address(&pack.to_string()))).collect();
     list.source = Source::Bucket(addresses);
+    change(&mut list);
     let sealed = list.seal(&keys.list_key, &mut entropy).unwrap().into_bytes();
     Bucket { link: keys.link("https://bucket.example.org/list", false), sealed, packs }
 }
@@ -98,6 +104,19 @@ fn a_changed_piece_is_never_shown() {
     assert_eq!(read(&mut list.read(0).unwrap(), short), Err(Why::Changed));
     let elsewhere = |at: &str, from: u64, len: u64| (from + len, bucket.pack(at)[from as usize..].to_vec());
     assert_eq!(read(&mut list.read(0).unwrap(), elsewhere), Err(Why::Changed));
+}
+
+/// The file is not damaged: the person may open it with another program, or with this page once it is loaded anew.
+#[test]
+fn a_file_of_a_later_version_is_not_called_damaged() {
+    let bucket = changed_bucket(&[("photo.jpg", b"a photo in another form")], None, |list| {
+        list.files[0].transform = Some(form_of_a_later_version(23));
+    });
+    let list = bucket.open(None).unwrap();
+    let mut file = list.read(0).unwrap();
+    let part = |at: &str, from: u64, len: u64| (from, bucket.pack(at)[from as usize..(from + len) as usize].to_vec());
+    assert_eq!(read(&mut file, part), Err(Why::Newer));
+    assert_eq!(file.step(), Err(Why::Newer), "and it stays so");
 }
 
 #[test]

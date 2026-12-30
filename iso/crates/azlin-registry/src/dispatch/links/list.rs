@@ -236,7 +236,7 @@ pub fn by_owner<R: RegistryRead + ?Sized>(
     let mut owners: BTreeMap<AccountId, Vec<PublicLinkId>> = BTreeMap::new();
     for link in links {
         let owner = view.share_owner(&crate::share_rows::SharedId::Link(*link))?;
-        if let Some(owner) = owner {
+        if let Some(owner) = owner.and_then(crate::erase_rows::Owner::account) {
             owners.entry(owner).or_default().push(*link);
         }
     }

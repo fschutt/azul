@@ -1,11 +1,12 @@
 //! S9D-10 to S9D-14: the operator's rows: the ban, the unban, the signature and the order, lock and
 //! unlock, the links and the archive mark.
 
+use azlin_cluster_map::keys::MapTrust;
 use azlin_contract::ReadOnlyWhy;
-use azlin_regbase::{AccountId, AccountKind, AnchorSet};
+use azlin_regbase::{AccountId, AccountKind};
 
 use super::support::{
-    account_id, at, ctx_at, day, done, holds_of, op_facts, paid_row, signed, World,
+    account_id, at, ctx_at, day, done, holds_of, op_facts, paid_row, signed, with_map_keys, World,
 };
 use crate::account::{
     apply_operator, AccountOutcome, AccountRefusal, AccountWrite, OperatorAction, OperatorError,
@@ -14,7 +15,6 @@ use crate::account::{
 use crate::digest::registry_digest;
 use crate::rows::{AccountState, Holds, LogAction, LogActor};
 use crate::store::{Change, Overlay};
-use crate::testkit::from_map;
 
 /// A world with one account paid until day 100 (writable).
 fn world_with(account: AccountId) -> World {
@@ -370,18 +370,23 @@ fn s9d_12_two_rows_with_one_number_in_a_batch() {
     assert!(!world.account(&account).links_disabled);
 }
 
-/// The verifier of the operator rows gets the group's anchors and the leader's stamp, once per row.
+/// The check of an order gets the map keys that the registry holds and the leader's stamp, once for each order.
 #[test]
-fn s9d_12_the_verifier_gets_the_anchors_and_the_stamp() {
+fn s9d_12_the_verifier_gets_the_map_keys_and_the_stamp() {
     let account = account_id(1);
     let mut world = world_with(account);
-    let anchors = AnchorSet {
-        from: from_map(7),
-        ..AnchorSet::default()
-    };
-    world.reg.seed(&[Change::PutAnchors(anchors.clone())]);
+    let trust = with_map_keys(&mut world.reg);
     world.op("lock", op_facts(account, OperatorAction::Lock, 1), at(4, 9));
-    assert_eq!(world.ops.calls(), vec![(anchors, at(4, 9))]);
+    assert_eq!(world.ops.calls(), vec![(trust, at(4, 9))]);
+}
+
+/// A group that has taken no map yet knows no root key. The check gets no key then, so no real order passes it.
+#[test]
+fn a_group_without_a_map_trusts_no_key() {
+    let account = account_id(1);
+    let mut world = world_with(account);
+    world.op("lock", op_facts(account, OperatorAction::Lock, 1), at(4, 9));
+    assert_eq!(world.ops.calls(), vec![(MapTrust::default(), at(4, 9))]);
 }
 
 /// S9D-13 `lock_and_unlock`: `Lock` is the operator's hold (read-only); `Unlock` takes only that hold

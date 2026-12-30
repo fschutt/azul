@@ -53,7 +53,7 @@ pub enum Why {
     Changed,
     /// The browser gives no memory for the password.
     Memory,
-    /// A newer program made the list.
+    /// A newer program made the list, or a file of it.
     Newer,
 }
 
