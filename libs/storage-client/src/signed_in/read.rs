@@ -270,6 +270,7 @@ async fn team_once(
             Rest::End => {
                 log.check_end(&part.head.place, known.as_ref())
                     .map_err(bad)?;
+                log.check_team(&part.signed).map_err(bad)?;
                 // Only now: every entry up to this head was held against the one from before.
                 log.sees(SeenHead::from(&part.head));
                 return Ok(log);

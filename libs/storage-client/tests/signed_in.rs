@@ -805,11 +805,29 @@ fn rest(shown: &Range<usize>, all: usize) -> Rest {
 
 /// The next question for the log of the team hears these entries, and a head over the whole log that was signed then.
 fn shows_the_log(storage: &Storage, anna: &Anna, shown: Range<usize>, signed: Stamp) {
+    shows_the_log_under(storage, anna, shown, signed, team_of(anna, signed));
+}
+
+/// The team that the metadata group signs at this moment.
+fn team_of(anna: &Anna, signed: Stamp) -> Hash48 {
+    let mut log = anna.log();
+    log.take(&[], signed).unwrap();
+    log.at(signed).rows().unwrap().root()
+}
+
+/// The same entries under a head that names this team.
+fn shows_the_log_under(
+    storage: &Storage,
+    anna: &Anna,
+    shown: Range<usize>,
+    signed: Stamp,
+    team: Hash48,
+) {
     let mut state = storage.state();
     let head = state.group.sign(TeamHead {
         account: anna.new.account(),
         place: anna.log().place().unwrap(),
-        state: Hash48::from_bytes([1; 48]),
+        state: team,
         signed,
     });
     let rest = rest(&shown, anna.team.len());
@@ -907,6 +925,36 @@ async fn an_entry_from_before_the_head_on_the_disk_is_an_alarm() {
     let log = reads_the_log(&again, &honest).await.unwrap();
     assert_eq!(log.place(), honest.log().place());
     again.stop().await;
+}
+
+/// Somebody has broken into one server and cannot sign for the group. He shows Anna's phone, which has just been started for the first time, the entry
+/// that takes the laptop out, with a time from before. The team that the group has signed says when it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_time_that_the_signed_team_does_not_know_is_an_alarm() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let mut honest = Anna::new();
+    honest.takes_out_the_laptop(at(290));
+    let signed_team = team_of(&honest, at(400));
+    let mut told = honest.clone();
+    let last = told.team.last_mut().unwrap();
+    last.time = at(200);
+    let at_entry = last.seq;
+    let phone = client(&storage, &folder).await;
+    let all = 0..honest.team.len();
+    shows_the_log_under(&storage, &told, all.clone(), at(400), signed_team);
+    let refused = reads_the_log(&phone, &honest).await.unwrap_err();
+    let why = BadList::AnotherTeam { at: at_entry };
+    assert!(why.is_alarm());
+    let list = List::Team;
+    assert_eq!(refused, NotRead::List { list, why });
+    let account = honest.new.account();
+    assert_eq!(Remembered::team(&phone, account).await, Ok(None));
+
+    shows_the_log(&storage, &honest, all, at(400));
+    let log = reads_the_log(&phone, &honest).await.unwrap();
+    assert_eq!(log.place(), honest.log().place());
+    phone.stop().await;
 }
 
 /// A program on the laptop makes a group the manager of the space, and that waits for a day. With an older time beside the
