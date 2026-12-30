@@ -165,7 +165,7 @@ if [ "$need_cc" != 0 ]; then
 fi
 
 INGEST_ENGINE="$ENGINE" OUT="$OUT" HERE="$HERE" REPO="$REPO" python3 - "$@" <<'PY'
-import contextlib, gzip, hashlib, http.client, importlib.util, io, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time
+import contextlib, functools, gzip, hashlib, http.client, importlib.util, io, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time
 import urllib.request
 
 HERE, REPO, OUT = (pathlib.Path(os.environ[k]) for k in ("HERE", "REPO", "OUT"))
@@ -282,6 +282,30 @@ def netless():
         _NETLESS.append(prefix)
     return _NETLESS[0]
 
+
+@functools.lru_cache(maxsize=None)
+def without_network():
+    """The prefix for a step that builds foreign code: its sources were compared with their digests before, and what it would load now nobody compared.
+    So the step gets a network of its own with nothing in it, and stays the user that it is. (netless() is for a smoke test, which may run as root; a
+    build may not, because some configure scripts and the owner of a file in an archive depend on the user.)
+    A machine that has no network already needs no prefix. One that cannot take it away stops the build."""
+    if NETWORKS.is_dir() and {n.name for n in NETWORKS.iterdir()} <= {"lo"}:
+        return []
+    user, group = str(os.getuid()), str(os.getgid())
+    for way in (["unshare", "--map-current-user", "--net", "--"],  # Ubuntu 24.04 allows a user namespace only to root
+                ["sudo", "-n", "-E", "unshare", "--net", "--", "setpriv", "--reuid", user, "--regid", group, "--init-groups", "--"]):
+        if shutil.which(way[0]) and command([*way, "true"]).returncode == 0:
+            return way
+    raise RuntimeError("this machine cannot take the network from a build: neither a user namespace (unshare) nor sudo without a password is allowed here")
+
+
+def build_step(args, env, **more):
+    """command() for a step that builds foreign code, without the network. sudo sets a PATH of its own, so `env` gives it back."""
+    prefix = without_network()
+    return command([*prefix, *(["env", f"PATH={env['PATH']}"] if prefix[:1] == ["sudo"] else []), *args], env=env, **more)
+
+
+NETWORKS = pathlib.Path("/sys/class/net")  # Linux names the networks of this machine here
 
 DOWNLOAD_TRIES = 5  # a source is fetched once per run; one answer of a mirror that fails must not lose the whole row
 
@@ -494,7 +518,7 @@ def patch_crates(t, src, env):
 def build_cargo(t):
     """A Rust program for WASIX: the pinned commit, our patches, then plain cargo with the rustc of the pinned archive. (cargo wasix would swap crates.io
     for a registry of older crates.) `cargo fetch --locked` loads the crates of the program's own Cargo.lock and compares each with its checksum there;
-    the build after it reads nothing from the network.
+    the build after it has no network (build_step).
     "cargo": {"args": [cargo arguments], "bin": the program, "rustflags": [more flags for rustc] (optional, see wasix_env)}; "crate_patches" (optional):
     see patch_crates."""
     # outside our repository, or cargo takes the folder for a member of our workspace
@@ -520,7 +544,7 @@ def build_cargo(t):
     patched = patch_crates(t, src, env)
     if not patched:  # a patched crate changes its line in the lock file, so --locked would refuse the build of such a program
         patched = ["--locked"]
-    p = command(["cargo", "build", "--release", "--target", "wasm32-wasmer-wasi", *patched, *t["cargo"]["args"]], cwd=src, env=env, timeout=3600)
+    p = build_step(["cargo", "build", "--release", "--target", "wasm32-wasmer-wasi", *patched, *t["cargo"]["args"]], cwd=src, env=env, timeout=3600)
     if p.returncode:
         print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
         raise RuntimeError("cargo build failed")
@@ -592,7 +616,7 @@ def build_go(t):
     """A Go program for WASIX: the pinned commit, our patches, then `go build` for wasip1 with the Go of "go_build". "go": {"package": the folder of the
     program, "flags": [more flags of go build] (optional; check.py knows the ones allowed), "dir": the folder of its go.mod (optional)};
     "module_patches" (optional): see patch_modules.
-    go.sum of the commit pins every module; one that it lacks stops the build (-mod=readonly), and the build itself reads nothing from the network.
+    go.sum of the commit pins every module; one that it lacks stops the build (-mod=readonly), and the build itself has no network (build_step).
     The environment is a fixed one (go_env)."""
     base, work = t["base"], pathlib.Path(os.environ["AZCI_WORK"]) / "go"
     src = work / "src" / t["name"]
@@ -610,8 +634,8 @@ def build_go(t):
     go, folder = str(root / "bin" / "go"), src / t["go"].get("dir", ".")
     path = OUT / "files" / f"{t['name']}-{t['version']}.wasm"
 
-    def step(what, *args, **more):
-        p = command([go, *args], cwd=folder, env=dict(env, **more), timeout=3600)
+    def step(what, *args, start=command, **more):
+        p = start([go, *args], cwd=folder, env=dict(env, **more), timeout=3600)
         if p.returncode:
             print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
             raise RuntimeError(f"{what} failed")
@@ -619,7 +643,7 @@ def build_go(t):
     step("go mod download", "mod", "download")
     step("go mod verify", "mod", "verify")
     step("go build", "build", "-trimpath", "-buildvcs=false", *patch_modules(t, folder, work, go, env), *t["go"].get("flags", []), "-o", str(path), t["go"]["package"],
-         GOOS="wasip1", GOARCH="wasm", GOPROXY="off")
+         start=build_step, GOOS="wasip1", GOARCH="wasm", GOPROXY="off")
     return path
 
 
@@ -658,7 +682,7 @@ def build_go_toolchain(t):
     (tree / "bin").mkdir()
     env = dict(go_env(root, work), GOOS="wasip1", GOARCH="wasm", GOPROXY="off", GOFLAGS="")
     for out, link, names in ((tree / "bin", "-s -w -X runtime.defaultGOROOT=/goroot", ["go", "gofmt"]), (tools, "-s -w", t["go_toolchain"]["tools"])):
-        p = command([str(root / "bin" / "go"), "build", "-trimpath", "-buildvcs=false", f"-ldflags={link}", "-o", str(out) + "/", *("cmd/" + n for n in names)],
+        p = build_step([str(root / "bin" / "go"), "build", "-trimpath", "-buildvcs=false", f"-ldflags={link}", "-o", str(out) + "/", *("cmd/" + n for n in names)],
                            cwd=root / "src", env=env, timeout=3600)
         if p.returncode:
             print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
@@ -758,7 +782,7 @@ def build_sysroot(t):
         patches.append(str(path))
     env = dict(os.environ, AZCI_SYSROOT_SOURCE=str(source), AZCI_SYSROOT_PATCHES="\n".join(patches), AZCI_SYSROOT_WORK=str(work),
                AZCI_SYSROOT_OUT=str(work / "out"), AZCI_JOBS=os.environ.get("AZCI_JOBS") or str(min(os.cpu_count() or 2, 8)))
-    p = command(["bash", str(HERE / s["build"])], env=env, timeout=5400)
+    p = build_step(["bash", str(HERE / s["build"])], env=env, timeout=5400)
     text = (p.stdout + p.stderr).decode("utf-8", "replace")
     print(text[-3000:], flush=True)
     if p.returncode:
@@ -845,7 +869,7 @@ def build_perl_tree(t):
         adds = ["--add", f"{work / 'cpanm' / ('App-cpanminus-' + pins['cpanm_version']) / 'bin' / 'cpanm'}=bin/cpanm"]
     stage = work / "stage"
     env = dict(os.environ, AZCI_STAGE=str(stage), AZCI_JOBS=os.environ.get("AZCI_JOBS") or str(os.cpu_count() or 2))
-    p = command(["bash", str(HERE / "perl-wasix" / "build.sh")], cwd=src, env=env, timeout=5400)
+    p = build_step(["bash", str(HERE / "perl-wasix" / "build.sh")], cwd=src, env=env, timeout=5400)
     text = (p.stdout + p.stderr).decode("utf-8", "replace")
     if p.returncode:
         print("\n".join([l for l in text.splitlines() if re.search(r"error|undefined", l)][:90]) + "\n----\n" + text[-2500:], flush=True)
@@ -916,7 +940,7 @@ def run_build_lines(t, folder, env):
     """The shell lines of "build", in the source folder; the first that fails stops the build with its error lines. One line has 1500 seconds, or
     "build_timeout" seconds."""
     for line in t["build"]:
-        p = command(["bash", "-ec", line], cwd=folder, env=env, timeout=t.get("build_timeout", 1500))
+        p = build_step(["bash", "-ec", line], cwd=folder, env=env, timeout=t.get("build_timeout", 1500))
         if p.returncode:
             text = (p.stdout + p.stderr).decode("utf-8", "replace")
             errors = [l for l in text.splitlines() if re.search(r"error|undefined", l) and "warning" not in l]

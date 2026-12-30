@@ -3,7 +3,7 @@
 release-contracts | python3 scripts/preflight_contracts.py
 registry-mirrors | python3 scripts/test_registry_mirrors.py
 recipes | bash libs/azci-tools/recipe-common-test.sh && for t in env go publisher download toolchain; do python3 -I "libs/azci-tools/ingest-$t-test.py" "$(mktemp -d)" || exit 1; done
-engine-recipe | python3 -I libs/azci-tools/engine/sysroot_test.py && python3 -I libs/azci-tools/engine-compilers-test.py && python3 -I libs/azci-tools/install/licences/make_test.py
+engine-recipe | python3 -I libs/azci-tools/ingest-offline-test.py && python3 -I libs/azci-tools/engine/sysroot_test.py && python3 -I libs/azci-tools/engine-compilers-test.py && python3 -I libs/azci-tools/install/licences/make_test.py
 demo-apps | python3 scripts/app_meta_check.py && python3 scripts/demo_apps.py check && python3 scripts/test_app_meta.py && python3 scripts/test_demo_apps.py
 site-screens | python3 scripts/site_screens.py check-data && python3 scripts/test_site_screens.py
 dead-links | python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_check_documented_downloads.py && python3 scripts/test_check_site_links.py
