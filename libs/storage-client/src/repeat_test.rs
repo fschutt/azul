@@ -289,10 +289,17 @@ fn too_few_servers_is_no_lost_answer() {
 #[test]
 fn a_hello_at_a_server_that_is_cut_off_goes_to_another_one() {
     let too_few = NoLink::Refused(asks_to_wait(WhyWait::TooFew));
-    let next = attempts().no_link(too_few, &mut Always(0));
+    let next = attempts().no_link(too_few.clone(), &mut Always(0));
     assert!(
         matches!(next, Next::Again { at: At::Other, .. }),
         "{next:?}"
+    );
+
+    // When all of them say so, a person reads the same as after a question.
+    let end = end_of(|attempts| attempts.no_link(too_few.clone(), &mut Always(0)));
+    assert_eq!(
+        end.to_string(),
+        "too few storage servers are there now; it goes on when one is back"
     );
 
     let busy = NoLink::Refused(asks_to_wait(WhyWait::Questions));
