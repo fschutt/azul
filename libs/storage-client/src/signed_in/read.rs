@@ -55,12 +55,18 @@ pub enum NotRead {
 }
 
 impl NotRead {
-    /// Whether another server may give a longer list or a newer head. One can be a moment behind the others.
+    /// Whether another server may give a longer list or a newer head. One can be a moment behind the others, or its disk came back from a
+    /// copy of Friday.
+    ///
+    /// The other alarms are none of these: somebody has signed two entries for one place, or an entry that never was in the list. That
+    /// a second server shows the right list does not make it good, so the person hears of it at once.
     const fn ends_early(&self) -> bool {
         matches!(
             self,
             NotRead::List {
-                why: BadList::EndsBefore { .. } | BadList::HeadOld { .. },
+                why: BadList::EndsBefore { .. }
+                    | BadList::HeadOld { .. }
+                    | BadList::LeavesOut { .. },
                 ..
             }
         )
