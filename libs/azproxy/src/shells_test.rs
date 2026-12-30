@@ -387,7 +387,7 @@ fn the_list_that_a_server_holds_is_read_whole_and_none_is_said_too() {
     for text in ["azlin-servers 2\nnetwork main\nsig 00\n", "azlin-servers 2\nnetwork main\nsig 00"] {
         fs::write(tree.root.join("network/main.txt"), text).unwrap();
         fs::write(tree.root.join("network/other.txt"), "another network\n").unwrap();
-        assert_eq!(lines(ask(&tree.root)), (0, ["LISTED=-- main.txt", "LISTED=azlin-servers 2", "LISTED=network main", "LISTED=sig 00", "LISTED=-- other.txt", "LISTED=another network", "LIST_READ=yes"].map(str::to_string).to_vec()));
+        assert_eq!(lines(ask(&tree.root)), (0, ["LISTED=--main.txt", "LISTED=azlin-servers 2", "LISTED=network main", "LISTED=sig 00", "LISTED=--other.txt", "LISTED=another network", "LIST_READ=yes"].map(str::to_string).to_vec()));
     }
     assert_eq!(ask(&tree.outside.join("nothing")).status, 40);
 }
