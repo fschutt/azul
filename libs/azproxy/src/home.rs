@@ -51,7 +51,15 @@ use crate::{
 };
 
 // The names and the folder of the records are the ones AzDrive reads too (`azlin_sdt::proxy`).
-pub use azlin_sdt::proxy::{home_dir, valid_name, NAME_MAX, RECORD_HEADER, SITE_HEADER};
+pub use azlin_sdt::proxy::{home_dir, RECORD_HEADER, SITE_HEADER};
+
+// The one rule for the name of a network and of a server: the signed list of a network holds these names, and refuses any other.
+pub use azlin_mesh::valid_name;
+
+/// The most characters that [`valid_name`] takes.
+pub const NAME_MAX: usize = 64;
+/// The rule of [`valid_name`] for a sentence: `"_x" cannot name a network: use ...`.
+pub const NAME_RULE: &str = "use 1 to 64 letters, digits, . _ - and begin with a letter or a digit";
 
 /// The failure for an error of the shared reader of these files: a name that is none is a usage failure, a file that is
 /// damaged a config failure, the disk 74.
@@ -379,7 +387,7 @@ impl Home {
     /// (75) when another program still has it after some minutes, with its name.
     pub fn turn(&self, name: &str) -> Result<HomeLock, Failure> {
         if !valid_name(name) {
-            return Err(Failure::usage(format!("{name:?} cannot name a network: use letters, digits, . _ - (at most {NAME_MAX})")));
+            return Err(Failure::usage(format!("{name:?} cannot name a network: {NAME_RULE}")));
         }
         lock::turn(&self.dir, lock::Thing::Network(name), &self.program, self.lock_wait * TURN_WAITS)
     }
@@ -397,7 +405,7 @@ impl Home {
     /// `_lock` is the proof that no other program writes now.
     fn write_network(&self, _lock: &HomeLock, network: &Network) -> Result<(), Failure> {
         if !valid_name(&network.name) {
-            return Err(Failure::usage(format!("{:?} cannot name a network: use letters, digits, . _ - (at most {NAME_MAX})", network.name)));
+            return Err(Failure::usage(format!("{:?} cannot name a network: {NAME_RULE}", network.name)));
         }
         // what cannot be read back would take the network away from every command
         azlin_sdt::network::read_network(&network.name, &network.to_text()).map_err(|error| proxy_failure(&error))?;
@@ -434,7 +442,7 @@ impl Home {
     /// A usage failure (64) for a name that cannot be one, an IO failure (74).
     pub fn save_record(&self, record: &ProxyRecord) -> Result<(), Failure> {
         if !valid_name(&record.name) {
-            return Err(Failure::usage(format!("{:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX})", record.name)));
+            return Err(Failure::usage(format!("{:?} cannot name a proxy: {NAME_RULE}", record.name)));
         }
         let _lock = self.lock()?;
         perm::make_private_dir(&self.proxies_dir())?;
@@ -515,7 +523,7 @@ impl Home {
     /// A usage failure (64) for a name that cannot be a proxy, an IO failure (74).
     pub fn save_place(&self, name: &str, place: &Position) -> Result<(), Failure> {
         if !valid_name(name) {
-            return Err(Failure::usage(format!("{name:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX})")));
+            return Err(Failure::usage(format!("{name:?} cannot name a proxy: {NAME_RULE}")));
         }
         let _lock = self.lock()?;
         perm::make_private_dir(&self.places_dir())?;

@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// The longest name of a network, in bytes (the name `azproxy` takes).
-pub const NETWORK_NAME_MAX: usize = 32;
+pub const NETWORK_NAME_MAX: usize = 64;
 
 /// The Pages network of a server that nobody named a network for: the same name as in `azproxy install` and `azproxy deploy`.
 pub const DEFAULT_NETWORK: &str = "default";
@@ -48,12 +48,8 @@ pub const MAX_SURGE_HEADROOM_MB: u64 = 65_536;
 pub const DEFAULT_MEMORY_MB: u64 = 2048;
 pub const DEFAULT_SURGE_HEADROOM_MB: u64 = 256;
 
-/// Whether `name` can name a network or a machine in it: letters, digits, `.`, `_` and `-`, not first a dot or a
-/// dash. The rule `azproxy` applies, so that the name goes to it as it is.
-#[must_use]
-pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= NETWORK_NAME_MAX && !name.starts_with(['.', '-']) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
+// The one rule for the name of a network and of a machine in it, which `azproxy` applies too: the name goes to it as it is.
+pub use azlin_mesh::valid_name;
 
 /// What a network is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

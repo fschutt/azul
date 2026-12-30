@@ -447,7 +447,7 @@ fn a_record_name_is_never_taken_over_by_another_instance_of_the_same_server() {
 fn the_default_name_of_an_instance_keeps_the_instance_when_the_host_is_long() {
     assert_eq!(default_name("example.org", &Instance::default()), "example.org");
     assert_eq!(default_name("example.org", &two()), "example.org-two");
-    let long = "h".repeat(60);
+    let long = "h".repeat(NAME_MAX + 8);
     assert_eq!(default_name(&long, &Instance::default()).len(), NAME_MAX);
     let longest = Instance::new(Some("abcdefghijklmnopqrstuvwx")).unwrap();
     let name = default_name(&long, &longest);

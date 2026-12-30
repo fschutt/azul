@@ -50,7 +50,7 @@ impl Request {
         let network = parsed.value("network").map(str::to_string);
         if let Some(name) = &network {
             if !valid_name(name) {
-                return Err(Failure::usage(format!("install: {name:?} cannot name a network: use letters, digits, . _ - (at most {})", crate::home::NAME_MAX)));
+                return Err(Failure::usage(format!("install: {name:?} cannot name a network: {}", crate::home::NAME_RULE)));
             }
         }
         let place = match (parsed.value("location"), parsed.value("label")) {

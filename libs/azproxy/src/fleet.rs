@@ -19,7 +19,7 @@ use azworkspace_core::{
 
 use crate::{
     app_install::ENGINE_PATH,
-    home::{proxy_failure, split_login, valid_name, Home, ProxyRecord, NAME_MAX},
+    home::{proxy_failure, split_login, valid_name, Home, ProxyRecord, NAME_RULE},
     install::default_name,
     machines::{networks_of, remove, How},
     proxylist::{self, About, Kept, ProxyList, MAX_LISTS, MAX_PROXIES},
@@ -516,7 +516,7 @@ fn adopt_at(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &I
     let host = split_login(&address.login)?.1;
     let name = listed.or_else(|| name.map(str::to_string)).unwrap_or_else(|| default_name(host, instance));
     if !valid_name(&name) {
-        return Err(Failure::usage(format!("{name:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX})")));
+        return Err(Failure::usage(format!("{name:?} cannot name a proxy: {NAME_RULE}")));
     }
     let same_proxy = home.names().iter().filter_map(|name| home.record(name).ok()).find(|record| record.bridge_public == bridge_public);
     if let Some(there) = same_proxy.filter(|there| (there.login.as_str(), there.ssh_port) != (address.login.as_str(), address.ssh_port)) {
