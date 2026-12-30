@@ -24,7 +24,7 @@ use azul_crypto::rng::Rng;
 use super::{
     home::{Access, Attachment, Home, Record},
     kernel::{Limit, Right},
-    machine::{Fails, Machine},
+    machine::{Boot, Fails, Machine},
     place::{Content, Place},
     session::CameBy,
     undo::{settle, Again, NoUndo, Phase, Undoable, Undone},

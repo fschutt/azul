@@ -8,17 +8,17 @@
 //! Only lines that the journal has from a process of root with the name of sshd count. Every account can write a line that looks the same (`logger -t
 //! sshd`), and the journal keeps the user of the process that really sent it.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, path::Path, time::Duration};
 
 use azlin_known::{bytes_of, Read, Why};
 use azlin_orders::server::{
     kernel::of_ticks,
     processes::{all, Process, Signal, State},
-    CameBy, Moment,
+    Boot, CameBy, Moment,
 };
 use serde::Deserialize;
 
-use super::{Person, Server};
+use super::{sessions::Id, Person, Server};
 use crate::{
     accounts::{By, Connection, KeyPrint},
     server::system::{Answered, System},
@@ -44,9 +44,22 @@ pub(super) struct Open {
 }
 
 impl Open {
-    pub(super) fn shown(&self) -> Connection {
-        Connection { process: self.process.number, login: self.login.clone(), by: self.by.clone() }
+    fn shown(&self, session: Shown) -> Connection {
+        Connection { process: self.process.number, session, login: self.login.clone(), by: self.by.clone() }
     }
+}
+
+/// These connections, as an answer has them. One that ended in the meantime is not among them.
+pub(super) fn shown(proc: &Path, boot: &Boot, open: &[Open]) -> Read<Vec<Connection>> {
+    let mut all = Vec::with_capacity(open.len());
+    for one in open {
+        match Id::of_connection(proc, &one.process) {
+            Read::Known(id) => all.push(one.shown(id.shown(boot))),
+            Read::NotThere => {}
+            Read::NotKnown(why) => return Read::NotKnown(why),
+        }
+    }
+    Read::Known(all)
 }
 
 pub(super) fn is_sshd(process: &Process) -> bool {

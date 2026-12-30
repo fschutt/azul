@@ -30,6 +30,9 @@ enum Fails {
     Hooks,
 }
 
+/// When each app password and API key was made.
+const MADE: &str = "2026-12-01T10:00:00Z";
+
 /// `(kind, id)` of a credential, `(id, client id)` of a sign-in.
 type Pairs = Vec<(String, String)>;
 
@@ -80,7 +83,7 @@ impl Large {
                     .credentials
                     .iter()
                     .enumerate()
-                    .map(|(at, (kind, id))| (at.to_string(), json!({ "@type": kind, "credentialId": id, "description": format!("the {kind}"), "createdAt": "2026-12-01T10:00:00Z", "secret": "***" })))
+                    .map(|(at, (kind, id))| (at.to_string(), json!({ "@type": kind, "credentialId": id, "description": format!("the {kind}"), "createdAt": MADE, "secret": "***" })))
                     .collect();
                 json!({ "id": id, "@type": account.kind, "name": account.name, "domainId": "d1", "description": account.description, "credentials": credentials })
             })
@@ -206,8 +209,17 @@ fn list(bed: &Bed, from: u32) -> Mailboxes {
     }
 }
 
+/// The way in as the lists name it.
+fn named(way: &Way) -> Named {
+    let made = match way {
+        Way::AppPassword { .. } | Way::ApiKey { .. } => Seen::Known(MADE.into()),
+        Way::Program { .. } | Way::Registered { .. } => Seen::NotKnown,
+    };
+    Named { way: way.clone(), made }
+}
+
 fn end(bed: &Bed, ways: &[Way]) -> Seen<BTreeSet<Way>> {
-    match own(bed, Order::EndWays { ways: ways.iter().cloned().collect() }) {
+    match own(bed, Order::EndWays { ways: ways.iter().map(named).collect() }) {
         Ended::Done(Done::EndedWays(ended)) => ended.still,
         other => panic!("{other:?}"),
     }
@@ -250,7 +262,7 @@ fn each_mailbox_is_listed_with_what_opens_it() {
     let Mailboxes { list, next } = list(&bed, 0);
     assert_eq!((list.len(), next), (4, Next::End));
     assert_eq!((&list[3].ways, &list[3].sends), (&Seen::Known(Vec::new()), &Seen::Known(vec![Sends::Rule { to: vec!["eve@elsewhere.example".into()] }])));
-    let made = || Seen::Known("2026-12-01T10:00:00Z".into());
+    let made = || Seen::Known(MADE.into());
     let ways = vec![
         Found { way: app_password(0), name: "the AppPassword".into(), made: made() },
         Found { way: api_key(0), name: "the ApiKey".into(), made: made() },
@@ -322,7 +334,9 @@ fn the_whole_server_is_listed_by_kind() {
             other => panic!("{other:?}"),
         }
     };
-    let WholeServer { registered, sends } = whole(Fails::Nothing);
+    let WholeServer { administrator, registered, sends } = whole(Fails::Nothing);
+    // the file of the mail server is not there, so nobody can say which password it has
+    assert_eq!(administrator, Seen::NotKnown);
     let program = |id: &str, name: &str| Registered { id: id_of(id), name: name.into(), contacts: vec!["anna@one.example".into()], made: Seen::NotKnown };
     assert_eq!(registered, Seen::Known(vec![program("c1", "web"), program("c2", "other")]));
     let sender = |name: &str, to: &[&str]| Seen::Known(vec![Sender { name: name.into(), to: to.iter().map(|to| Shown::from(*to)).collect() }]);
@@ -364,6 +378,19 @@ fn only_what_the_order_names_ends() {
     assert_eq!(end(&bed, &[app_password(0)]), Seen::Known(BTreeSet::new()));
     assert_eq!(large.accounts.borrow().len(), changed);
     assert_eq!(own(&bed, Order::EndWays { ways: BTreeSet::new() }), Ended::Done(Done::EndedWays(EndedWays { still: Seen::Known(BTreeSet::new()) })));
+}
+
+/// Anna's app password `1` ended, and Ben made one that has its number now.
+#[test]
+fn a_new_one_with_the_number_of_an_old_one_stays() {
+    let (bed, large) = bed("mail-end-other", 1, Fails::Nothing);
+    for made in [Seen::Known("2026-11-30T10:00:00Z".into()), Seen::NotKnown] {
+        let old = Named { way: app_password(0), made };
+        assert_eq!(own(&bed, Order::EndWays { ways: BTreeSet::from([old]) }), Ended::Done(Done::EndedWays(EndedWays { still: Seen::Known(BTreeSet::new()) })));
+        let old = Named { way: web(), made: Seen::Known(MADE.into()) };
+        assert_eq!(own(&bed, Order::EndWays { ways: BTreeSet::from([old]) }), Ended::Done(Done::EndedWays(EndedWays { still: Seen::Known(BTreeSet::new()) })));
+    }
+    assert_eq!((large.changed.get(), large.clients.borrow().len()), (0, 2));
 }
 
 #[test]

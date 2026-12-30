@@ -556,7 +556,17 @@ fn the_lists_name_every_way_in_and_each_one_ends_alone() {
     let program = way(|way| matches!(way, Way::Program { .. }), "Phone");
     assert_eq!(ways.len(), 3);
 
-    let end = |ways: &[&Way]| match live.done(Order::EndWays { ways: ways.iter().map(|way| (*way).clone()).collect() }) {
+    // the time stands in the list, and one with another time would be another one
+    let programs = || match live.done(Order::ListServer) {
+        Done::WholeServer(WholeServer { registered: Seen::Known(programs), .. }) => programs,
+        other => panic!("{other:?}"),
+    };
+    let made = |way: &Way| {
+        let of_a_mailbox = ways.iter().find(|found| found.way == *way).map(|found| found.made.clone());
+        let registered = || programs().into_iter().find(|program| matches!(way, Way::Registered { id } if *id == program.id)).map(|program| program.made);
+        of_a_mailbox.or_else(registered).unwrap()
+    };
+    let end = |ways: &[&Way]| match live.done(Order::EndWays { ways: ways.iter().map(|way| Named { way: (*way).clone(), made: made(way) }).collect() }) {
         Done::EndedWays(ended) => ended.still,
         other => panic!("{other:?}"),
     };

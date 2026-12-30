@@ -67,6 +67,17 @@ pub enum Way {
     Registered { id: Id },
 }
 
+/// A way in, as [`super::Order::EndWays`] names it.
+///
+/// The mail server gives the number of one that ended to a new one. So an order says also when it was made, for example `2026-12-01T10:00:00Z`: when the
+/// person who took over made a new app password in the meantime, it can have the number of the old one, and it stays.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Named {
+    pub way: Way,
+    pub made: Seen<Shown>,
+}
+
 /// A way in, with what the mail server says about it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
@@ -120,6 +131,9 @@ pub enum Next {
 /// What belongs to no single mailbox.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WholeServer {
+    /// Which password the administrator has now: 16 digits that are others for each password. The server makes these passwords itself, with 192 random bits,
+    /// so nobody finds one by its digits.
+    pub administrator: Seen<Shown>,
     pub registered: Seen<Vec<Registered>>,
     pub sends: BTreeMap<Kind, Seen<Vec<Sender>>>,
 }
@@ -171,7 +185,8 @@ pub struct Sender {
 /// What came of [`super::Order::EndWays`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndedWays {
-    /// What still lets a program in. A sign-in that is left of a registered program is here as [`Way::Program`], also when the order did not name it.
+    /// What still lets a program in. A sign-in that is left of a registered program is here as [`Way::Program`], also when the order did not name it. One that
+    /// was made at another time than the order says is another one, and is not here.
     /// Not known: the mail server could not be asked again afterwards.
     pub still: Seen<BTreeSet<Way>>,
 }

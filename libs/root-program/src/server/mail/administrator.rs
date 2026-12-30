@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 use azlin_known::Read;
 use azlin_orders::{
     server::{Carried, Content, Place},
-    Left, Rng, SecretText,
+    Digest, Left, Rng, SecretText, Shown,
 };
 use azul_crypto::compat::sha256;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -29,6 +29,8 @@ use crate::{
 /// What the mail server gets as its environment. Its line for the administrator has the hash of the password and never the password.
 pub(super) const ENVIRONMENT: &str = "/etc/stalwart/stalwart.env";
 pub(super) const SERVICE: &str = "stalwart.service";
+/// The line with the hash.
+const RECOVERY: &str = "STALWART_RECOVERY_ADMIN";
 /// How long the mail server may take to stop and start. It ends its connections first.
 pub(super) const TO_START: Duration = Duration::from_secs(120);
 /// How often it is asked whether it answers, once a second.
@@ -43,6 +45,18 @@ pub(super) fn hash_of(password: &str) -> String {
 struct Files {
     environment: Content,
     administrator: Content,
+}
+
+/// Which password the administrator has, for [`WholeServer::administrator`](crate::mail::ways::WholeServer::administrator). It is read from the file of the
+/// mail server, and so it is another one also when somebody brought an old copy of the server back.
+pub(super) fn current(place: &Place) -> Result<Shown, No> {
+    let Read::Known(content) = place.read(Path::new(ENVIRONMENT), ADMINISTRATOR_MOST) else { return Err(No::Administrator) };
+    let text = std::str::from_utf8(&content.bytes).map_err(|_| No::Administrator)?;
+    let mut values = text.lines().filter_map(|line| line.strip_prefix(RECOVERY)?.strip_prefix('='));
+    match (values.next(), values.next()) {
+        (Some(value), None) => Ok(Digest::of(format!("azlin administrator {value}").as_bytes()).to_string()[..16].into()),
+        (Some(_), Some(_)) | (None, _) => Err(No::Administrator),
+    }
 }
 
 /// The text with another value in the line `name=...`. The line has to be there once.
@@ -79,7 +93,7 @@ impl Files {
     fn with(&self, password: &SecretText) -> Result<Files, No> {
         let named = with_value(&self.administrator.bytes, "STALWART_USER", "admin")?;
         Ok(Files {
-            environment: Content { bytes: with_value(&self.environment.bytes, "STALWART_RECOVERY_ADMIN", &hash_of(password.expose()))?, mode: 0o600 },
+            environment: Content { bytes: with_value(&self.environment.bytes, RECOVERY, &hash_of(password.expose()))?, mode: 0o600 },
             administrator: Content { bytes: with_value(&named, "STALWART_PASSWORD", password.expose())?, mode: 0o600 },
         })
     }

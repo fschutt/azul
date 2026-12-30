@@ -115,7 +115,13 @@ fn files(bed: &Bed) -> [(String, u32); 2] {
 #[test]
 fn the_administrator_gets_a_new_password_and_every_token_ends() {
     let (bed, stalwart) = bed("mail-administrator-new", Fails::Nothing);
+    let place = || bed.owned.bed.home.place().clone();
+    let before = current(&place()).unwrap();
+    assert_eq!((before.as_str().len(), current(&place())), (16, Ok(before.clone())));
     assert_eq!(renew(&bed), Ended::Done(crate::Done::Mail(Done::NewAdministrator)));
+    // the app sees by the digits that it is another one, and they are not a part of the hash
+    let after = current(&place()).unwrap();
+    assert!(after != before && !environment(&bed.server).contains(after.as_str()));
     let [(environment, for_the_server), (administrator, for_root)] = files(&bed);
     let password = administrator.lines().find_map(|line| line.strip_prefix("STALWART_PASSWORD=")).unwrap().to_string();
     assert!(password.len() == 48 && password != mail_test::PASSWORD);

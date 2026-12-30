@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use self::{
     relays::{OldRelays, Relays},
-    ways::{EndedWays, Mailboxes, Way, WholeServer},
+    ways::{EndedWays, Mailboxes, Named, WholeServer},
 };
 use crate::Seen;
 
@@ -30,7 +30,7 @@ pub enum Order {
     /// The registered programs, and what sends mail elsewhere for the whole server. Nothing is changed.
     ListServer,
     /// Ends these ways in. The passwords of the mailboxes stay.
-    EndWays { ways: BTreeSet<Way> },
+    EndWays { ways: BTreeSet<Named> },
     /// Gives the administrator of the mail server a new password that no person sees, and ends every sign-in from before. All programs that read or send
     /// mail here sign in again.
     NewAdministrator,

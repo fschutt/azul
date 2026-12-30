@@ -21,7 +21,7 @@ use std::{
 use azlin_known::{bytes_of, Read, Why};
 use azlin_orders::server::{
     processes::{all, Process, Signal, State},
-    CameBy,
+    Boot, CameBy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +30,10 @@ use super::{
     runs::{lingers, Lingers, TO_STOP},
     Person, Server,
 };
-use crate::accounts::{KeyPrint, Login, No, OldSession};
+use crate::{
+    accounts::{KeyPrint, Login, No, OldSession},
+    Shown,
+};
 
 const FILE_MOST: u64 = 1 << 20;
 /// The time between two signals, and so the time that a program has to close its files.
@@ -118,6 +121,23 @@ impl Id {
     fn of(process: &Process) -> Id {
         Id::Process { number: process.number, began: process.began }
     }
+
+    /// The session that the process of a connection belongs to.
+    pub(super) fn of_connection(proc: &Path, process: &Process) -> Read<Id> {
+        within(proc, process.number).map(|within| match within {
+            Within::Session { user: _, name } => Id::Scope(name),
+            Within::Services { .. } | Within::Sshd | Within::Elsewhere => Id::of(process),
+        })
+    }
+
+    /// As an answer has it. After a start of the server systemd counts from the beginning, so the start stands in front.
+    pub(super) fn shown(&self, boot: &Boot) -> Shown {
+        let Boot(boot) = boot;
+        match self {
+            Id::Scope(name) => format!("{boot}/{name}").into(),
+            Id::Process { number, began } => format!("{boot}/{number}@{began}").into(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,12 +159,12 @@ pub(super) struct Session {
 
 impl Session {
     /// As an answer has it. `keys` went out of the account.
-    pub(super) fn shown(&self, keys: BTreeSet<KeyPrint>) -> OldSession {
+    pub(super) fn shown(&self, boot: &Boot, keys: BTreeSet<KeyPrint>) -> OldSession {
         let name = match &self.id {
             Id::Scope(name) => name.clone(),
             Id::Process { number, began: _ } => number.to_string(),
         };
-        OldSession { login: self.login.clone(), name: name.into(), programs: self.processes.iter().map(|process| process.name.as_str().into()).collect(), keys }
+        OldSession { login: self.login.clone(), id: self.id.shown(boot), name: name.into(), programs: self.processes.iter().map(|process| process.name.as_str().into()).collect(), keys }
     }
 }
 
@@ -240,14 +260,18 @@ pub(super) fn of(server: Server<'_>, people: &[Person], accounts: &[&Person], ow
     })
 }
 
-/// Ends every session that these accounts have at this moment, but the one of the order. The answer has the ones that are still there.
+/// Ends every session for which `ends` says yes and that these accounts have at this moment, but never the one of the order. The answer has the ones that
+/// are still there.
 ///
 /// Somebody who signs in again in the meantime has a new session, and that one stays.
-pub(super) fn end(server: Server<'_>, people: &[Person], accounts: &[&Person], own: &Own) -> Read<Vec<Session>> {
-    let first = match of(server, people, accounts, own) {
-        Read::Known(first) => first,
+pub(super) fn end(server: Server<'_>, people: &[Person], accounts: &[&Person], own: &Own, ends: &dyn Fn(&Session) -> bool) -> Read<Vec<Session>> {
+    let first: Vec<Session> = match of(server, people, accounts, own) {
+        Read::Known(first) => first.into_iter().filter(|session| ends(session)).collect(),
         other => return other,
     };
+    if first.is_empty() {
+        return Read::Known(first);
+    }
     let ids: BTreeSet<&Id> = first.iter().map(|session| &session.id).collect();
     let left = || of(server, people, accounts, own).map(|now| now.into_iter().filter(|session| session.kind == Kind::Alone || ids.contains(&session.id)).collect::<Vec<Session>>());
     for person in accounts.iter().filter(|person| first.iter().any(|session| session.kind == Kind::Service && session.login == person.login)) {

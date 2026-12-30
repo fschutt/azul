@@ -116,13 +116,18 @@ impl<'a> Taken<'a> {
         sessions::of(server, people, &accounts, &own).map(|found| {
             let shown = |session: &Session| {
                 let one = self.list.accounts.iter().find(|one| one.login == session.login && one.is_old(session))?;
-                Some(session.shown(one.keys.iter().cloned().collect()))
+                Some(session.shown(&self.list.boot, one.keys.iter().cloned().collect()))
             };
             found.iter().filter_map(shown).collect()
         })
     }
 
-    /// These keys go out of these accounts now. From here on all their sessions count as old.
+    /// Whether an earlier order should have ended this session.
+    pub(super) fn is_old(&self, session: &Session) -> bool {
+        self.list.accounts.iter().any(|one| one.login == session.login && one.is_old(session))
+    }
+
+    /// These keys go out of these accounts now, or with no key only their sessions end. From here on all their sessions count as old.
     ///
     /// # Errors
     ///

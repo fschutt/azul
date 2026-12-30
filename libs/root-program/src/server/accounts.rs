@@ -34,7 +34,9 @@ use super::{
     undo_no, Root, LIMIT,
 };
 use crate::{
-    accounts::{Account, Accounts, By, Done, KeyLine, KeyPrint, Login, No, Opens, Order, OtherWay, Runs, SessionsOf, Still, StillWhy, TookKeys, Whose},
+    accounts::{
+        Account, Accounts, By, Connection, Done, KeyLine, KeyPrint, Login, No, OldSession, Opens, Order, OtherWay, Runs, SessionsOf, Still, StillWhy, TookKeys, Which, Whose,
+    },
     Seen, SshdNo,
 };
 
@@ -119,14 +121,24 @@ fn fitting<T: Serialize>(list: T) -> Seen<T> {
     if length(&list) <= LIST_MOST { Seen::Known(list) } else { Seen::NotKnown }
 }
 
-fn connections(open: Read<Vec<connections::Open>>) -> Seen<Vec<crate::accounts::Connection>> {
-    match open {
-        Read::Known(open) => fitting(open.iter().map(connections::Open::shown).collect()),
+fn connections(server: Server<'_>, boot: &Read<Boot>, open: Read<Vec<connections::Open>>) -> Seen<Vec<Connection>> {
+    match (open, boot) {
+        (Read::Known(open), Read::Known(boot)) => match connections::shown(server.proc, boot, &open) {
+            Read::Known(open) => fitting(open),
+            Read::NotThere | Read::NotKnown(_) => Seen::NotKnown,
+        },
+        (Read::NotThere | Read::NotKnown(_), _) | (_, Read::NotThere | Read::NotKnown(_)) => Seen::NotKnown,
+    }
+}
+
+fn old(server: Server<'_>, people: &[Person], own: CameBy, taken: &Taken<'_>) -> Seen<Vec<OldSession>> {
+    match taken.old(server, people, own) {
+        Read::Known(old) => fitting(old),
         Read::NotThere | Read::NotKnown(_) => Seen::NotKnown,
     }
 }
 
-fn look(server: Server<'_>, came_by: Read<CameBy>, taken: Result<Taken<'_>, No>) -> Result<Accounts, No> {
+fn look(server: Server<'_>, came_by: Read<CameBy>, boot: &Read<Boot>, taken: Result<Taken<'_>, No>) -> Result<Accounts, No> {
     let people = people(server.system)?;
     let own = own(came_by)?;
     let settings = keys::settings(server, &people)?;
@@ -179,11 +191,8 @@ fn look(server: Server<'_>, came_by: Read<CameBy>, taken: Result<Taken<'_>, No>)
         accounts,
         sign_in: sshd::sign_in(server.system, server.place).map_or(Seen::NotKnown, Seen::Known),
         other_ways,
-        connections: connections(connections::open(server, &people, own)),
-        old: match taken.map(|taken| taken.old(server, &people, own)) {
-            Ok(Read::Known(old)) => fitting(old),
-            Ok(Read::NotThere | Read::NotKnown(_)) | Err(_) => Seen::NotKnown,
-        },
+        connections: connections(server, boot, connections::open(server, &people, own)),
+        old: taken.map_or(Seen::NotKnown, |taken| old(server, &people, own, &taken)),
     })
 }
 
@@ -344,18 +353,15 @@ struct Closing<'a> {
 }
 
 impl<'a> Closing<'a> {
-    /// Everybody who can sign in with one of these keys goes: the accounts with one in a key file, the ones where an earlier order took it out, and the
-    /// ones where a session is open that it opened. `also` are the ones that the app names.
-    fn begin(server: Server<'a>, people: &'a [Person], came_by: CameBy, mut taken: Taken<'a>, changes: &[Change<'_>], keys: &BTreeSet<KeyPrint>, also: &BTreeSet<Login>) -> Result<Closing<'a>, No> {
+    /// Everybody who can sign in with one of these keys goes: the accounts with one in a key file, and the ones where a session is open that it opened. One
+    /// where an earlier order took it out is not among them: what is left there of its sessions is in the list, and everybody else signed in again.
+    fn begin(server: Server<'a>, people: &'a [Person], came_by: CameBy, mut taken: Taken<'a>, changes: &[Change<'_>], keys: &BTreeSet<KeyPrint>) -> Result<Closing<'a>, No> {
         let own = Own::find(server, came_by)?;
         // not known: the answer to the order says it
         let open = connections::open(server, people, came_by).or_empty(Vec::new()).unwrap_or_default();
         let is_theirs = |open: &connections::Open| matches!(&open.by, By::Key(print) if keys.contains(print));
         let closes = |person: &&Person| {
-            also.contains(&person.login)
-                || changes.iter().any(|change| change.person == *person)
-                || !taken.keys_of(person).is_disjoint(keys)
-                || open.iter().any(|open| open.user == person.account.user && is_theirs(open))
+            changes.iter().any(|change| change.person == *person) || open.iter().any(|open| open.user == person.account.user && is_theirs(open))
         };
         let accounts: Vec<&Person> = people.iter().filter(closes).collect();
         taken.begin(&accounts, keys)?;
@@ -363,7 +369,7 @@ impl<'a> Closing<'a> {
     }
 
     fn end(&mut self, server: Server<'_>, people: &[Person]) {
-        let left = sessions::end(server, people, &self.accounts, &self.own);
+        let left = sessions::end(server, people, &self.accounts, &self.own, &|_| true);
         // drop: then all sessions of these accounts count as old in the next look, and the next order ends them once more
         let _ = self.taken.finish(&self.accounts, &left);
     }
@@ -373,14 +379,15 @@ impl<'a> Closing<'a> {
     }
 }
 
-fn take_keys(
-    server: Server<'_>,
-    came_by: Read<CameBy>,
-    taken: Result<Taken<'_>, No>,
-    keys: &BTreeSet<KeyPrint>,
-    keep: &KeyPrint,
-    ends: &SessionsOf,
-) -> Result<TookKeys, No> {
+/// Which keys go, and what ends with them.
+struct Take<'a> {
+    keys: &'a BTreeSet<KeyPrint>,
+    keep: &'a KeyPrint,
+    ends: SessionsOf,
+}
+
+fn take_keys(server: Server<'_>, came_by: Read<CameBy>, boot: &Read<Boot>, taken: Result<Taken<'_>, No>, take: Take<'_>) -> Result<TookKeys, No> {
+    let Take { keys, keep, ends } = take;
     if keys.contains(keep) {
         return Err(No::WouldTakeOwn);
     }
@@ -390,7 +397,7 @@ fn take_keys(
     let (changes, mut all_still) = changes(server, &people, &settings.files, own, keys, keep)?;
     let mut closing = match ends {
         SessionsOf::TheseKeys => None,
-        SessionsOf::TheirAccounts { also } => Some(Closing::begin(server, &people, own, taken?, &changes, keys, also)?),
+        SessionsOf::TheirAccounts => Some(Closing::begin(server, &people, own, taken?, &changes, keys)?),
     };
 
     let mut written = Vec::new();
@@ -406,7 +413,7 @@ fn take_keys(
     }
     // of an account whose sessions all ended nobody has to know who opened the new ones
     let is_new = |open: &connections::Open| open.by == By::NotKnown && closing.as_ref().is_some_and(|closing| closing.has(open.user));
-    let open = connections(connections::end(server, &people, own, keys).map(|open| open.into_iter().filter(|open| !is_new(open)).collect()));
+    let open = connections(server, boot, connections::end(server, &people, own, keys).map(|open| open.into_iter().filter(|open| !is_new(open)).collect()));
     if !written.is_empty() {
         server.system.wait(TO_COME_BACK);
     }
@@ -419,6 +426,27 @@ fn take_keys(
         }
     }
     Ok(TookKeys { still: all_still, open })
+}
+
+fn end_sessions(server: Server<'_>, came_by: Read<CameBy>, mut taken: Taken<'_>, login: &Login, which: Which) -> Result<Done, No> {
+    let people = people(server.system)?;
+    let accounts = [person(&people, login)?];
+    let came_by = own(came_by)?;
+    let own = Own::find(server, came_by)?;
+    let left = match which {
+        Which::Every => {
+            taken.begin(&accounts, &BTreeSet::new())?;
+            sessions::end(server, &people, &accounts, &own, &|_| true)
+        }
+        Which::Old => sessions::end(server, &people, &accounts, &own, &|session| taken.is_old(session)),
+    };
+    taken.finish(&accounts, &left)?;
+    Ok(Done::EndedSessions {
+        left: match old(server, &people, came_by, &taken) {
+            Seen::Known(all) => Seen::Known(all.into_iter().filter(|session| session.login == *login).collect()),
+            Seen::NotKnown => Seen::NotKnown,
+        },
+    })
 }
 
 fn end(server: Server<'_>, came_by: Read<CameBy>, home: &Path, login: &Login) -> Result<Done, No> {
@@ -449,7 +477,7 @@ pub(super) fn rights(order: &Order) -> &'static [Right] {
         Order::OwnConnection => &[Right::Files, Right::LookIntoOthers],
         Order::LetIn { .. } | Order::KeyOpens { .. } => &[Right::Files, Right::ChangeUser],
         Order::TakeKeys { .. } => &[Right::Files, Right::ChangeUser, Right::LookIntoOthers, Right::Signals],
-        Order::End { .. } => &[Right::Files, Right::LookIntoOthers, Right::Signals],
+        Order::EndSessions { .. } | Order::End { .. } => &[Right::Files, Right::LookIntoOthers, Right::Signals],
         Order::BringBack { .. } => &[Right::Files],
     }
 }
@@ -458,11 +486,12 @@ pub(super) fn carry_out(order: Order, root: &Root, desk: &Desk<'_, Root>) -> Car
     let server = Server { system: &*root.system, place: desk.place(), proc: &root.proc };
     let taken = || Taken::load(desk.place(), &desk.folder(), desk.boot());
     let done = match order {
-        Order::Look => look(server, desk.came_by(), taken()).map(Done::Accounts),
+        Order::Look => look(server, desk.came_by(), &desk.boot(), taken()).map(Done::Accounts),
         Order::OwnConnection => own(desk.came_by()).map(|own| Done::OwnConnection(connections::own(server, own))),
         Order::LetIn { key, like } => let_in(server, desk.came_by(), &key, &like).map(|not| Done::LetIn { not }),
         Order::KeyOpens { key, opens } => key_opens(server, desk, &key, opens),
-        Order::TakeKeys { keys, keep, ends } => take_keys(server, desk.came_by(), taken(), &keys, &keep, &ends).map(Done::TookKeys),
+        Order::TakeKeys { keys, keep, ends } => take_keys(server, desk.came_by(), &desk.boot(), taken(), Take { keys: &keys, keep: &keep, ends }).map(Done::TookKeys),
+        Order::EndSessions { account, which } => taken().and_then(|taken| end_sessions(server, desk.came_by(), taken, &account, which)),
         Order::End { account } => end(server, desk.came_by(), &desk.folder(), &account),
         Order::BringBack { account } => bring_back(server, &desk.folder(), &account).map(|stays_away| Done::Back { stays_away }),
     };

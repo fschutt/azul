@@ -7,6 +7,7 @@
 //! End { account: clara }                     whatever runs for `clara` ends, and does not start again with the server
 //! KeyOpens { key: SHA256:..., opens: only-orders }   the key starts this program and nothing else, not even a shell
 //! TakeKeys { keys: [...], keep: SHA256:..., ends: their-accounts }  the keys go out of all key files, and every session of their accounts ends
+//! EndSessions { account: deploy, which: old }  the sessions end that the order before should have ended, and nobody else is signed out
 //! BringBack { account: clara }               what `End` stopped starts again
 //! ```
 //!
@@ -50,6 +51,8 @@ pub enum Order {
     /// Which keys went out of which account is written down before the first file changes. A session that does not end is in [`Accounts::old`] of the next
     /// looks, also when the answer to this order was lost.
     TakeKeys { keys: BTreeSet<KeyPrint>, keep: KeyPrint, ends: SessionsOf },
+    /// Ends sessions of an account, with all programs in them. The one of the order never ends. The keys, the files and the services of the account stay.
+    EndSessions { account: Login, which: Which },
     /// Ends all programs and services of an account. The account, its files and its keys stay. Refused for root and for the account that the app signs in
     /// with.
     End { account: Login },
@@ -67,6 +70,7 @@ impl Order {
             Order::LetIn { .. } => "accounts-let-in",
             Order::KeyOpens { .. } => "accounts-key-opens",
             Order::TakeKeys { .. } => "accounts-take-keys",
+            Order::EndSessions { .. } => "accounts-end-sessions",
             Order::End { .. } => "accounts-end",
             Order::BringBack { .. } => "accounts-bring-back",
         }
@@ -77,7 +81,7 @@ impl Order {
     pub fn does(&self) -> Does {
         match self {
             Order::Look | Order::OwnConnection => Does::Looks,
-            Order::LetIn { .. } | Order::KeyOpens { .. } | Order::TakeKeys { .. } | Order::End { .. } | Order::BringBack { .. } => Does::Changes,
+            Order::LetIn { .. } | Order::KeyOpens { .. } | Order::TakeKeys { .. } | Order::EndSessions { .. } | Order::End { .. } | Order::BringBack { .. } => Does::Changes,
         }
     }
 
@@ -93,7 +97,7 @@ impl Order {
             Order::KeyOpens { opens: Opens::OnlyOrders, .. } => Role::Admin,
             // take SSH keys and programs away, and let nobody in. An admin can take out the SSH key of an owner. The place of the owner in the list of
             // this program stays, and so does the console of the provider
-            Order::TakeKeys { .. } | Order::End { .. } => Role::Admin,
+            Order::TakeKeys { .. } | Order::EndSessions { .. } | Order::End { .. } => Role::Admin,
             // starts only what `End` stopped and wrote down, with the settings that it had
             Order::BringBack { .. } => Role::Admin,
         }
@@ -101,14 +105,23 @@ impl Order {
 }
 
 /// Which sessions end when keys go out of the key files. The one of the order never ends.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SessionsOf {
     /// The ones that these keys opened. For a computer that has a new key and gives up its old one: nobody leaves.
     TheseKeys,
-    /// Every session of every account that one of the keys could sign in to, and of the accounts in `also`. For somebody who leaves. `also` is for one who
-    /// could come in without a key, for example with the password of `deploy`. The server passes over a name that it does not have.
-    TheirAccounts { also: BTreeSet<Login> },
+    /// Every session of every account that one of the keys could sign in to. For somebody who leaves.
+    TheirAccounts,
+}
+
+/// Which sessions [`Order::EndSessions`] ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Which {
+    /// Every one. For somebody who could come in without a key of the key files, for example with a password.
+    Every,
+    /// The ones in [`Accounts::old`]: an earlier order should have ended them. Whoever signed in since then goes on working.
+    Old,
 }
 
 /// The name of an account, for example `deploy` or `CORP\clara`. It becomes a part of the path of a crontab, so it has no `/` and no control character.
@@ -255,6 +268,8 @@ pub enum Done {
     /// The key opens this now. [`Opens::OnlyOrders`] waits for the yes, except when it was so before.
     KeyOpens(Opens),
     TookKeys(TookKeys),
+    /// What is still there of the sessions that should have ended. Not known: nobody could look.
+    EndedSessions { left: Seen<Vec<OldSession>> },
     /// `stays` is what of the account still runs or can start again. Empty: nothing. Not known: it could not be looked at again.
     ///
     /// `stopped` is what [`Order::BringBack`] starts again, also after an earlier [`Order::End`].
@@ -351,6 +366,8 @@ pub enum OtherWay {
 pub struct Connection {
     /// The number of its process.
     pub process: u32,
+    /// The session that it belongs to: [`OldSession::id`].
+    pub session: Shown,
     pub login: Shown,
     pub by: By,
 }
@@ -370,6 +387,8 @@ pub enum By {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OldSession {
     pub login: Login,
+    /// The start of the server and the name, or the number of the process and when it began. No other session ever has the same one.
+    pub id: Shown,
     /// The name that systemd gave it, for example `session-12.scope`, or else the number of its process.
     pub name: Shown,
     /// What runs in it, for example `sshd-session` and `bash`, or only `node` when the connection is gone and a program went on.

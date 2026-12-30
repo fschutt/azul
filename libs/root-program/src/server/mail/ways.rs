@@ -13,13 +13,14 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{
+    administrator,
     password::seen,
     sending::{on, Switch},
     Administered, Domain, MailServer, AT_ONCE,
 };
 use crate::{
     mail::{
-        ways::{EndedWays, Found, Id, Kind, Lock, Mailbox, Mailboxes, Next, Registered, Sender, Sends, Way, WholeServer},
+        ways::{EndedWays, Found, Id, Kind, Lock, Mailbox, Mailboxes, Named, Next, Registered, Sender, Sends, Way, WholeServer},
         Done, Mark, No,
     },
     server::drive,
@@ -331,7 +332,7 @@ impl Administered<'_> {
         sends.insert(Kind::Relay, part(answers.list::<Route>(ROUTES, "o").map(|list| list.iter().filter_map(Route::sender).collect())));
         sends.insert(Kind::Copy, part(drive::copies(place)));
         let registered: Result<Vec<Registered>, No> = answers.list::<Client>("x:OAuthClient/get", "r").and_then(|list| list.iter().map(Client::shown).collect());
-        Ok(WholeServer { registered: part(registered), sends })
+        Ok(WholeServer { administrator: part(administrator::current(place)), registered: part(registered), sends })
     }
 
     /// All accounts that are a mailbox.
@@ -395,9 +396,9 @@ impl Administered<'_> {
         Ok(())
     }
 
-    /// Which of these are there.
-    fn there(&self, ways: &BTreeSet<Way>) -> Result<BTreeSet<Way>, No> {
-        let mut found = BTreeSet::new();
+    /// Which of these are there, and when each was made.
+    fn there(&self, ways: &BTreeSet<Way>) -> Result<BTreeMap<Way, Seen<Shown>>, No> {
+        let mut found = BTreeMap::new();
         let (mut held, mut signed_in, mut registered) = (BTreeSet::new(), BTreeSet::new(), false);
         for way in ways {
             match way {
@@ -410,7 +411,7 @@ impl Administered<'_> {
         for some in held.chunks(AT_ONCE) {
             let mut answers = self.ask(&json!([["x:Account/get", { "ids": some, "properties": ["credentials"] }, "a"]]))?;
             for account in answers.list::<Listed>("x:Account/get", "a")? {
-                found.extend(account.held()?.into_iter().map(|found| found.way));
+                found.extend(account.held()?.into_iter().map(|found| (found.way, found.made)));
             }
         }
         // a mailbox that is gone has no programs any more, and nobody can ask about it
@@ -422,15 +423,16 @@ impl Administered<'_> {
         let signed_in: Vec<&str> = signed_in.into_iter().filter(|mailbox| are_there.contains(*mailbox)).collect();
         for (mailbox, grants) in signed_in.iter().zip(self.each::<Grant>("x:OAuthGrant/get", &signed_in)?) {
             for grant in grants? {
-                found.insert(program(mailbox, &grant)?);
+                found.insert(program(mailbox, &grant)?, made(&grant.made));
             }
         }
         if registered {
             for client in self.clients()? {
-                found.insert(Way::Registered { id: id(&client.id)? });
+                found.insert(Way::Registered { id: id(&client.id)? }, made(&client.made));
             }
         }
-        Ok(ways.intersection(&found).cloned().collect())
+        found.retain(|way, _| ways.contains(way));
+        Ok(found)
     }
 
     fn clients(&self) -> Result<Vec<Client>, No> {
@@ -447,7 +449,7 @@ impl Administered<'_> {
     fn end(&self, ways: &BTreeSet<Way>, clients: &BTreeSet<String>) -> Result<BTreeSet<Way>, No> {
         let (registered, others): (BTreeSet<Way>, BTreeSet<Way>) = ways.iter().cloned().partition(|way| matches!(way, Way::Registered { .. }));
         self.delete(&others)?;
-        let mut still = self.there(&others)?;
+        let mut still: BTreeSet<Way> = self.there(&others)?.into_keys().collect();
         // a registered program that the mail server does not have is gone already
         if clients.is_empty() {
             return Ok(still);
@@ -460,7 +462,7 @@ impl Administered<'_> {
             still.extend(self.end_signed_in(clients)?);
         }
         still.extend(left);
-        still.extend(self.there(&registered)?);
+        still.extend(self.there(&registered)?.into_keys());
         Ok(still)
     }
 }
@@ -504,15 +506,18 @@ impl Client {
 }
 
 /// Ends the ways in that the order names. What the answer says comes from a look afterwards, and not from what the mail server said to each change.
-pub(super) fn end(server: &dyn MailServer, place: &Place, ways: &BTreeSet<Way>) -> Carried<Done, No> {
+pub(super) fn end(server: &dyn MailServer, place: &Place, named: &BTreeSet<Named>) -> Carried<Done, No> {
     let ready = || -> Result<_, No> {
         let mail = Administered::new(server, place)?;
+        let there = mail.there(&named.iter().map(|named| named.way.clone()).collect())?;
+        // the number of one that is gone can be the one of somebody else's by now
+        let ways: BTreeSet<Way> = named.iter().filter(|named| there.get(&named.way) == Some(&named.made)).map(|named| named.way.clone()).collect();
         let is_named = |client: &Client| ways.iter().any(|way| matches!(way, Way::Registered { id } if id.as_str() == client.id));
         let clients: BTreeSet<String> = mail.clients()?.into_iter().filter(is_named).map(|client| client.client).collect();
-        Ok((mail, clients))
+        Ok((mail, ways, clients))
     };
     match ready() {
-        Ok((mail, clients)) => Carried::Done(Done::EndedWays(EndedWays { still: seen(mail.end(ways, &clients)) })),
+        Ok((mail, ways, clients)) => Carried::Done(Done::EndedWays(EndedWays { still: seen(mail.end(&ways, &clients)) })),
         Err(no) => Carried::No(no),
     }
 }
