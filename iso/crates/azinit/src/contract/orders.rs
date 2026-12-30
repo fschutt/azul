@@ -581,10 +581,7 @@ impl NetChange {
             NetChange::Vswitch(PrivateNet::None) => net.vswitch.state == VlanState::Off,
             NetChange::Vswitch(PrivateNet::Is(wanted)) => {
                 let is = &net.vswitch;
-                is.state == VlanState::Up
-                    && is.vlan_id == Some(wanted.vlan_id)
-                    && is.address.as_ref() == Some(&wanted.address)
-                    && is.mtu == Some(wanted.mtu)
+                is.state == VlanState::Up && is.made_from.as_ref() == Some(wanted)
             }
         }
     }

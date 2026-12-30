@@ -30,6 +30,7 @@ use azlin_seams::{
 };
 
 use crate::authority::Gives;
+use crate::carry::{about, about_the_ended};
 use crate::devices::{Device, DeviceState, EnrolledBy};
 use crate::effects::{
     subject_of, Audience, Effects, Notice, PersonChange, PersonNotice, RegistryDelta,
@@ -73,6 +74,8 @@ pub(crate) struct EntryMeta {
     pub(crate) epoch: RestoreEpoch,
     /// The time that the signer gave. The past of the log keeps it beside the leader's stamp.
     pub(crate) at: Stamp,
+    /// The hash of the order in it. It is `hash`, unless the entry carries an order that was signed before.
+    pub(crate) order: Hash48,
 }
 
 /// Who acted, as `admit` resolved it.
@@ -262,6 +265,8 @@ impl Admitted {
             hash: waiting.place.hash,
             epoch: waiting.place.restores,
             at: waiting.asked_at,
+            // Its row stands there since the entry.
+            order: waiting.place.hash,
         };
         let order = waiting.order.clone();
         let names = waiting.names.clone();
@@ -299,7 +304,17 @@ impl Admitted {
         }
     }
 
-    /// The op of the entry.
+    /// The members whose signatures beside the first signer's counted.
+    pub(crate) fn counted(&self) -> &[MemberId] {
+        &self.cosigners
+    }
+
+    /// Who gave the order.
+    pub(crate) fn actor(&self) -> Actor {
+        self.actor
+    }
+
+    /// The op of the entry; when the entry carries an order, the one of that order.
     pub fn op(&self) -> &Op {
         &self.op
     }
@@ -409,6 +424,8 @@ pub fn apply(state: &mut TeamState, a: Admitted) -> Effects {
     };
     let before = state.reaches_of(&a.op, &a.actor, a.stamp);
     let audience = audience_of(state, &a.op);
+    let mut whom = about(state, &a.op);
+    let waited = state.waiting.clone();
     let out = match a.when {
         When::AtOnce => apply_op(state, &a, mark),
         When::From(from) => begin_to_wait(state, &a, from, mark),
@@ -420,6 +437,11 @@ pub fn apply(state: &mut TeamState, a: Admitted) -> Effects {
             state
                 .past
                 .note(a.meta.seq, a.stamp, a.meta.at, &out.registry, &state.groups);
+            // An order that this entry has ended was about somebody too.
+            whom.extend(about_the_ended(state, &waited));
+            state
+                .last_day
+                .note_entry(a.place(), a.stamp, a.meta.order, whom);
             settled.and_then(effects_of(&a.op, audience, out))
         }
         None => settled.and_then(Effects::not_applied()),
@@ -1287,6 +1309,8 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
             }])
         }
         Op::MemberResume { member } => member_resume(state, member, mark),
+        // `admit` has taken the order out of it.
+        Op::OrderCarry { .. } => None,
     }
 }
 

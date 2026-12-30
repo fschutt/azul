@@ -52,6 +52,7 @@ use super::{Added, ListSays, Message, NewKeys, Refused, Sent, SpacesCmd, SpacesR
 use crate::apply::{Applied, ApplyCtx, Sure, TimeNotAgreed};
 use crate::check::{AccountSays, Places};
 use crate::dispatch::sync::refused::HeadIs;
+use crate::dispatch::sync::shares::SpacesFull;
 use crate::dispatch::team_log::{team_now, RecentTeams};
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::{Answer, Checks, Command, Entry};
@@ -466,6 +467,8 @@ pub fn every_refusal() -> Vec<Refused> {
         Refused::ReadOn(places),
         Refused::OtherAccount,
         Refused::NotAFamily,
+        Refused::SpacesFull(SpacesFull::OfOne),
+        Refused::SpacesFull(SpacesFull::OfAll),
         Refused::NoTeam,
         Refused::TablesNotTaken,
         Refused::Ends(LogNames {
@@ -851,6 +854,34 @@ impl Bed {
     pub fn brings(&mut self, by: u8, keys: Vec<WrappedKey>) -> Vec<WrapAdded> {
         let said = self.says_of_keys(by, by, keys, Vec::new());
         said.outcomes.into_vec()
+    }
+
+    /// Somebody makes a space with this number, for himself alone.
+    pub fn begins_a_space(&mut self, by: u8, space: SpaceId) -> Result<Added, Refused> {
+        let op = SpaceOp::Create {
+            kind: SpaceKind::Shared,
+            history: HistoryMode::Full,
+            first_manager: member(by),
+            key_id: id_of_key(1),
+        };
+        let recipient = self.key_of(&person(by)).expect("a key of his own");
+        let (epoch, to) = (epoch(1), recipient);
+        let named = NamedSpaceKey {
+            space,
+            epoch,
+            id: id_of_key(1),
+        };
+        let about = named.ctx(&WrapName::Key { epoch, to });
+        let key = WrappedKey {
+            kind: WrapKind::SpaceKey,
+            epoch,
+            recipient,
+            of: KeyOf::Space { space },
+            envelope: envelope(&about, by, &recipient),
+        };
+        let entry = self.entry_in(space, by, op.clone(), self.team_place());
+        let first = sent(&op, entry, vec![key]);
+        self.gives(&Sent { space, ..first })
     }
 
     /// The laptop of `by` says that the wrap at this place does not open.

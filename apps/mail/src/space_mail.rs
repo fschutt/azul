@@ -13,7 +13,7 @@ use std::{
 };
 
 use azcloud_kit::{
-    devices::{self, Fault},
+    devices::{self, Fault, Refused},
     StateDir,
 };
 use azmail_core::{
@@ -175,6 +175,39 @@ fn counts_from(until: Option<LeaderTime>) -> Counts {
     Counts::From(until.map(|until| until.as_secs()))
 }
 
+/// What happens to the account of this device when its mailbox does not open and the person has pressed "Connect again".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// The device was let in and waits.
+    Waits(Option<LeaderTime>),
+    /// It goes out of the account, and gets a new code.
+    Leaves(devices::IfClosed),
+    /// The person is asked first.
+    AsksHer,
+    /// The account stays, and the person hears why its mailbox does not open.
+    Stays,
+}
+
+/// `leave` signs the end of this device as soon as one server still takes it, so it is only for a device that is out or whose owner wants it.
+///
+/// Example: one server says that AzMail is too old for the account. The next one still takes AzMail, so `leave` would sign it out of an account in
+/// which it only needs an update.
+const fn next(why: &Fault, if_closed: IfClosed) -> Next {
+    match (why, if_closed) {
+        (Fault::Waits { until }, _) => Next::Waits(*until),
+        (Fault::SignedOut(_), _) => Next::Leaves(devices::IfClosed::Ask),
+        (Fault::NoCredential(Refused::Closed(_)), IfClosed::Ask) => Next::AsksHer,
+        (Fault::NoCredential(Refused::Closed(_)), IfClosed::Remove) => Next::Leaves(devices::IfClosed::RemoveAnyway),
+        (
+            Fault::NoCredential(
+                Refused::SignInAgain(_) | Refused::NotYet { .. } | Refused::Update { .. } | Refused::SignInAtTheCompany | Refused::AppEnded,
+            ),
+            _,
+        ) => Next::Stays,
+        (_another_fault, _) => Next::Stays,
+    }
+}
+
 /// Draws a code for this device. When it is in an account already and the servers still take it, there is nothing to do.
 ///
 /// A device that the servers do not take any more comes in anew. Its old keys go when the account shows the signed entry about that; until then
@@ -191,23 +224,23 @@ pub(crate) fn begin(mailboxes: &Mailboxes, place: &Place, if_closed: IfClosed) -
     if held.as_ref().is_some_and(|open| open.files().is_err()) {
         *held = None;
     }
-    match opened(&mut held, place) {
-        Ok(None) => {}
+    let why = match opened(&mut held, place) {
+        Ok(None) => None,
         Ok(Some(_)) => return Ok(Begun::In(Counts::Now)),
-        Err(NotOpened::Fault(Fault::Waits { until })) => return Ok(Begun::In(counts_from(until))),
-        // The second one can be an account that is closed. Whatever else it is, `leave` gives the same answer, and nothing has changed.
-        Err(NotOpened::Fault(Fault::SignedOut(_) | Fault::NoCredential(_))) => {
-            let if_closed = match if_closed {
-                IfClosed::Ask => devices::IfClosed::Ask,
-                IfClosed::Remove => devices::IfClosed::RemoveAnyway,
-            };
-            match leave(&place.state()?, &place.keyring, PROGRAM, if_closed)? {
+        Err(NotOpened::Fault(why)) => Some(why),
+        Err(why @ NotOpened::Drive(_)) => return Err(why.into()),
+    };
+    if let Some(why) = why {
+        match next(&why, if_closed) {
+            Next::Waits(until) => return Ok(Begun::In(counts_from(until))),
+            Next::AsksHer => return Err(NotBegun::Closed),
+            Next::Stays => return Err(why.into()),
+            Next::Leaves(if_closed) => match leave(&place.state()?, &place.keyring, PROGRAM, if_closed)? {
                 Left::Nothing => {}
                 Left::StillSends { uploads } => return Err(NotBegun::StillSends(uploads)),
                 Left::AccountClosed => return Err(NotBegun::Closed),
-            }
+            },
         }
-        Err(why) => return Err(why.into()),
     }
     let coming = Coming::begin(&place.state()?, &place.keyring, PROGRAM)?;
     Ok(Begun::Shown(Arc::new(coming)))

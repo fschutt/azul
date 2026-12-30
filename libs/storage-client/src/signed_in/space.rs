@@ -1,8 +1,8 @@
 //! The member list of a space, as this device has read and checked it.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
-use azlin_chain::{ChainRefusal, Restores, SeenHead};
+use azlin_chain::{ChainId, ChainRefusal, Restores, SeenHead};
 use azlin_guest_proof::KeyNow;
 use azlin_known::{Read, Why};
 use azlin_regbase::{
@@ -21,9 +21,10 @@ use azlin_teamlog::{Heads, TeamState};
 use azlin_wire::verbs::{SpaceEntry as SentEntry, SpaceRow};
 
 use super::{
+    after_restore::History,
     bad::{BadList, WhyNot},
     others::Others,
-    team::{check_end, TeamLog, Walk},
+    team::{check_end, check_times, TeamLog, Walk},
     view::View,
 };
 
@@ -35,12 +36,16 @@ use super::{
 #[derive(Clone, Debug)]
 pub struct MemberList {
     state: SpaceState,
+    /// For each entry the times of all entries up to it, as a signed head names them (`azlin_chain::list_times`).
+    times: Vec<(ChainSeq, Hash48)>,
     /// The time of the newest signed head with which it was read.
     signed: Option<Stamp>,
     /// The newest signed head that this device knows, also from before it was started.
     seen: Option<SeenHead>,
     /// What this device was shown of the accounts of the guests, and for a guest also of the one of the space.
     others: Others,
+    /// Where the restores of the storage have cut it.
+    history: History,
 }
 
 impl MemberList {
@@ -49,9 +54,11 @@ impl MemberList {
     pub fn new(space: SpaceId, team: &TeamLog) -> MemberList {
         MemberList {
             state: SpaceState::new(space, team.account()),
+            times: Vec::new(),
             signed: None,
             seen: None,
             others: Others::default(),
+            history: History::new(ChainId::space(space)),
         }
     }
 
@@ -65,10 +72,44 @@ impl MemberList {
         others.begin(host, first_entry);
         MemberList {
             state: SpaceState::new(space, host),
+            times: Vec::new(),
             signed: None,
             seen: None,
             others,
+            history: History::new(ChainId::space(space)),
         }
+    }
+
+    /// The same list from its beginning, by the signed records of the restores that this device has read now. See
+    /// [`TeamLog::by`].
+    ///
+    /// # Errors
+    ///
+    /// The number of a restore whose record is missing.
+    pub(super) fn by(&self, restores: Arc<Restores>) -> Result<MemberList, RestoreEpoch> {
+        let space = self.space();
+        let mut others = self.others.clone();
+        others.go_by(Arc::clone(&restores));
+        Ok(MemberList {
+            state: SpaceState::new(space, self.account()),
+            times: Vec::new(),
+            signed: None,
+            seen: self.seen,
+            others,
+            history: History::by(ChainId::space(space), restores)?,
+        })
+    }
+
+    /// See [`TeamLog::restores`]. These have the rows of the space with them, and for a member of its account also the row of
+    /// the team log.
+    #[must_use]
+    pub const fn restores(&self) -> &Arc<Restores> {
+        self.history.restores()
+    }
+
+    /// See [`History::knows_restore_of`].
+    pub(super) fn knows_restore_of(&self, head: &Place) -> Result<(), BadList> {
+        self.history.knows_restore_of(head)
     }
 
     #[must_use]
@@ -105,7 +146,7 @@ impl MemberList {
         Some(Place {
             seq: head.seq,
             hash: head.hash,
-            restores: self.state.chain().epoch(),
+            restores: self.history.newest(),
         })
     }
 
@@ -201,6 +242,13 @@ impl MemberList {
             now: head,
         };
         fits_the_heads(&entry.text, row.time, heads).map_err(|why| refused(at, why))?;
+        // Who names a restore that never was would lift the list above every honest entry. One that names none is from the
+        // time before a restore, which has taken it away.
+        let (got, floor) = (entry.text.epoch, self.history.number_at(at));
+        if got != floor {
+            let other = ChainRefusal::BelowRestoreEpoch { got, floor };
+            return Err(refused(at, SpaceRefusal::Chain(other)));
+        }
         match by {
             JudgedBy::TheLog(past) => {
                 let then = past.go_to(row.time, entry.text.team.seq)?;
@@ -208,12 +256,17 @@ impl MemberList {
             }
             JudgedBy::Proofs(own) => self.add_by_proofs(&entry, row.time, team, own, head)?,
         }
+        let times = self.state.chain().tip().times();
+        self.times.extend(times.map(|times| (at, times)));
         // The log of the own team is here, so nobody has to show anything of it.
         let guest = guest_let_in(&entry.text.op).filter(|of| of.who.account != team.account());
         if let Some(guest) = guest {
             self.others.has_come(&guest);
         }
-        Ok(())
+        match self.state.chain_head() {
+            Some(end) => self.history.is_cut_at(&end),
+            None => Ok(()),
+        }
     }
 
     /// `then` is the team as it was at `time`, when the servers took the entry.
@@ -410,11 +463,25 @@ impl MemberList {
     pub fn check_end(&self, head: &Place, known: Option<&Place>) -> Result<(), BadList> {
         check_end(self, self.place(), head, known)
     }
+
+    /// Whether the entries up to the newest one of this head have the times that it names. See [`TeamLog::check_times`].
+    /// Ask it for the head that this device has seen last, and for the one that came with the list.
+    ///
+    /// # Errors
+    ///
+    /// [`BadList::OtherTimes`], an alarm.
+    pub(super) fn check_times(&self, head: &SeenHead) -> Result<(), BadList> {
+        let up_to = |at: ChainSeq| {
+            let found = self.times.binary_search_by_key(&at, |(seq, _)| *seq).ok()?;
+            self.times.get(found).map(|(_, times)| *times)
+        };
+        check_times(self, up_to, head)
+    }
 }
 
 impl ReadList for MemberList {
     fn restores(&self) -> RestoreEpoch {
-        self.state.chain().epoch()
+        self.history.newest()
     }
 
     fn entry(&self, seq: ChainSeq) -> EntryRead {
@@ -424,9 +491,8 @@ impl ReadList for MemberList {
         }
     }
 
-    /// Only the signed notices of the restores say it, and they are not read here yet.
-    fn kept_since(&self, _restores: RestoreEpoch) -> Kept {
-        Kept::NotKnown
+    fn kept_since(&self, restores: RestoreEpoch) -> Kept {
+        self.history.kept_since(restores)
     }
 }
 
@@ -567,6 +633,13 @@ impl Who {
         now: Stamp,
     ) -> Read<KeyNow<'_>> {
         self.list.others.key_now(account, member, now)
+    }
+
+    /// For each account with a guest in this space: the highest place of its log that this device knows. The next key of the
+    /// space names them, so that no device takes an older answer about those accounts from then on.
+    #[must_use]
+    pub fn places_of_guests(&self) -> BTreeMap<AccountId, Place> {
+        self.list.others.places_of_guests(&self.list.state)
     }
 
     /// Asks both lists about one thing.

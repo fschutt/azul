@@ -20,7 +20,7 @@ use azlin_chain::{DocumentVerifier, GroupTime, HeadPin, Restores, Running, Signe
 use azlin_contract::native::Status;
 use azlin_guest_proof::{Account, Head, KeyNow, Keys, NoProof, WhoIsWrong};
 use azlin_known::{Read, Why};
-use azlin_regbase::document_verifier;
+use azlin_regbase::{document_verifier, Place};
 use azlin_seams::{AccountId, Hash48, MemberId, SpaceId, Stamp};
 use azlin_spaces::{GrantRole, Grantee, LetIn, OtherTeam, SpaceState, ToAsk};
 use azlin_wire::{
@@ -57,8 +57,8 @@ pub(super) struct Others {
     accounts: BTreeMap<AccountId, Known>,
     /// The newest heads that were shown. One such memory follows one metadata group, and a device knows the key of one.
     pin: HeadPin,
-    /// The announced restores that this device has read. None are read yet, so after a restore the proofs of an account are
-    /// refused, and its people are not known.
+    /// The announced restores that this device has read. They do not say how much is left of the team log of another account,
+    /// so after a restore the proofs of such an account are refused, and its people are not known.
     restores: Arc<Restores>,
 }
 
@@ -102,10 +102,34 @@ impl Others {
         &self.restores
     }
 
+    /// The signed records of restores that this device has read now.
+    pub(super) fn go_by(&mut self, restores: Arc<Restores>) {
+        self.restores = restores;
+    }
+
     /// When the servers signed the newest head of this account that came with a proof. `None`: none came.
     pub(super) fn signed(&self, account: AccountId) -> Option<Stamp> {
         let head = self.accounts.get(&account)?.team.head()?;
         Some(head.told().signed)
+    }
+
+    /// For each account with a guest in this space: the highest place of its log that this device knows
+    /// ([`Account::known_place`]).
+    ///
+    /// The order that has let in a guest names a place, so every one of them has one. An account that is missing here all the same
+    /// is one of which this device has read no order, and whoever asks has to stop.
+    pub(super) fn places_of_guests(&self, list: &SpaceState) -> BTreeMap<AccountId, Place> {
+        let guests = list
+            .active_grants()
+            .filter_map(|grant| match grant.grantee {
+                Grantee::External { account, member: _ } => Some(account),
+                Grantee::Member(_) | Grantee::Group(_) | Grantee::Capability(_) => None,
+            });
+        let places = guests.filter_map(|account| {
+            let known = self.accounts.get(&account)?;
+            Some((account, known.team.known_place()?))
+        });
+        places.collect()
     }
 
     /// To which key something may be sealed for somebody of another account ([`Account::key_now`]).

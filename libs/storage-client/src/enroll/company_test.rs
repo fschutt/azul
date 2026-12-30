@@ -208,7 +208,7 @@ impl Passkey {
         Es256Key::from_secret(&[self.0; 32]).unwrap()
     }
 
-    fn id(self) -> PasskeyId {
+    pub(crate) fn id(self) -> PasskeyId {
         PasskeyId::new(vec![0x50, self.0]).unwrap()
     }
 

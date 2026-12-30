@@ -24,6 +24,6 @@ fn a_time_counts_for_ten_minutes_before_and_after_the_own_one() {
 #[test]
 fn without_a_clock_no_time_counts() {
     let clock = at(Err(ClockError::Unreadable));
-    let why = AnotherTime::NoClock(ClockError::Unreadable);
-    assert_eq!(clock.agrees(LeaderTime::from_secs(NOW)), Err(why));
+    let said = clock.agrees(LeaderTime::from_secs(NOW));
+    assert_eq!(said, Err(AnotherTime::NoClock));
 }

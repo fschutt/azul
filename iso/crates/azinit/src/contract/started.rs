@@ -4,8 +4,8 @@
 //! empty environment, and the handles 0 to 3. The rest comes in this order:
 //!
 //! 1. The program reads its settings from standard input, once ([`read_settings`]). init wrote them
-//!    before the start, and they hold what this program needs: the log shipper never gets the seed
-//!    of the node, and the store never gets the token of the log shipper. No file with them lies
+//!    before the start, and they hold what this program needs: only `keys` gets the seed of the
+//!    node, and the store never gets the token of the log shipper. No file with them lies
 //!    anywhere where a program could read it later.
 //! 2. It closes its locks (`init::locks`) while it has one thread and has read nothing from outside,
 //!    and says [`LOCKED`] on handle 3.
@@ -20,6 +20,7 @@ use std::io::Read;
 use std::net::UdpSocket;
 use std::path::PathBuf;
 
+use azlin_proto::keys::{HasStoreKeys as _, Seed, StoreKeys};
 use azlin_proto::node_toml::labels::{DataLabel, MAX_DATA_LABELS};
 use azlin_proto::node_toml::NodeToml;
 use azlin_proto::Secret;
@@ -28,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use super::exit::Fault;
 use super::roles;
+use crate::s3d::keyholder::program::{KeysSettings, Proves};
 use crate::s3d::node_rows::RowsSettings;
 use crate::s3d::offsite::program::CopySettings;
 
@@ -48,20 +50,23 @@ pub const SOCKETS_MAX: usize = 64;
 pub enum LineName {
     /// The door asks, the store answers: the connections of clients, and each question on them.
     Connections,
-    /// The door asks for the proof that a connection ends on this server. Who has the keys of the server signs it.
+    /// The door asks for the proof that a connection ends on this server. The program with the keys of the server signs it.
     Proofs,
     /// The store asks, and the program that has the token of the control database answers.
     Rows,
     /// The store asks, and the program that has the password of the other provider copies.
     Copies,
+    /// The store asks, and the program with the keys of the server answers.
+    Keys,
 }
 
 impl LineName {
-    pub const ALL: [LineName; 4] = [
+    pub const ALL: [LineName; 5] = [
         LineName::Connections,
         LineName::Proofs,
         LineName::Rows,
         LineName::Copies,
+        LineName::Keys,
     ];
 
     /// Its word in what init says with the ends.
@@ -72,6 +77,7 @@ impl LineName {
             LineName::Proofs => "proofs",
             LineName::Rows => "rows",
             LineName::Copies => "copies",
+            LineName::Keys => "keys",
         }
     }
 }
@@ -169,8 +175,11 @@ pub trait Settings: Serialize + DeserializeOwned {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreSettings {
-    /// node.toml without the sections of other programs ([`StoreSettings::of`]).
+    /// node.toml without the sections of other programs ([`StoreSettings::of`]). Beside a program with the keys the seed in it is that of
+    /// nobody ([`StoreSettings::with`]).
     pub node: NodeToml,
+    /// The two keys that the store has itself on every server.
+    pub keys: StoreKeys,
     /// The data disks that were mounted when init started the program. Those that come later it finds
     /// itself.
     pub data_dirs: Vec<PathBuf>,
@@ -187,23 +196,29 @@ impl StoreSettings {
         let mut node = node.clone();
         node.logs = None;
         StoreSettings {
+            keys: node.seed.store_keys(),
             node,
             data_dirs: data_dirs.iter().map(PathBuf::from).collect(),
             beside: vec![],
         }
     }
 
-    /// These settings for a store beside the programs at the other ends of `lines`. When others ask the control database and copy to the
-    /// other provider, the store gets neither the token nor the password: a store that is taken over cannot give them away. The key that
-    /// seals the copies stays, because the store seals them.
+    /// These settings for a store beside the programs at the other ends of `lines`. What one of them has, the store does not get: the token of the
+    /// control database, the login of the other provider, the seed of the server. So a store that is taken over cannot give it away. The key
+    /// that seals the copies stays, because the store seals them.
     #[must_use]
     pub fn with(mut self, lines: &[LineName]) -> StoreSettings {
         let has = |name| lines.contains(&name);
-        let others_copy = has(LineName::Copies) || self.node.offsite.url.is_none();
-        if has(LineName::Rows) && others_copy {
+        if has(LineName::Rows) {
             self.node.control_token = Secret::new(String::new());
+        }
+        if has(LineName::Copies) {
             self.node.offsite.user = None;
             self.node.offsite.password = None;
+        }
+        if has(LineName::Keys) {
+            // node.toml always has one, and this one opens and proves nothing
+            self.node.seed = Seed::generate();
         }
         self.beside = lines.to_vec();
         self
@@ -223,10 +238,12 @@ impl Settings for StoreSettings {
 
     fn lines(&self) -> Vec<(LineName, Side)> {
         let side = |name: &LineName| match name {
-            LineName::Connections | LineName::Proofs => (*name, Side::Answers),
-            LineName::Rows | LineName::Copies => (*name, Side::Asks),
+            LineName::Connections => Some((*name, Side::Answers)),
+            LineName::Rows | LineName::Copies | LineName::Keys => Some((*name, Side::Asks)),
+            // the door and the program with the keys have that line
+            LineName::Proofs => None,
         };
-        self.beside.iter().map(side).collect()
+        self.beside.iter().filter_map(side).collect()
     }
 }
 
@@ -320,6 +337,23 @@ impl Settings for CopySettings {
 
     fn lines(&self) -> Vec<(LineName, Side)> {
         vec![(LineName::Copies, Side::Answers)]
+    }
+}
+
+impl Settings for KeysSettings {
+    const ROLE: &'static str = roles::KEYS;
+
+    fn sockets(&self) -> TakesSockets {
+        TakesSockets::None
+    }
+
+    fn lines(&self) -> Vec<(LineName, Side)> {
+        let mut lines = vec![(LineName::Keys, Side::Answers)];
+        match self.proves {
+            Proves::ToClients => lines.push((LineName::Proofs, Side::Answers)),
+            Proves::ToNoClient => {}
+        }
+        lines
     }
 }
 

@@ -21,8 +21,7 @@
 //! # What does not work yet
 //!
 //! Nobody writes the packs with older records: a device reads them, and the record that names one has to come from another program. A guest from another
-//! account has no lists here. A program that has no network when it starts shows no lines until the lists of the space were read. No device reads the signed
-//! records of the restores: after a restore a log keeps its lines, says so ([`Trouble::RestoreNotRead`]), and sends nothing.
+//! account has no lists here. A program that has no network when it starts shows no lines until the lists of the space were read.
 
 mod became;
 mod fetch;

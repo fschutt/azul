@@ -5,7 +5,8 @@ use azlin_seams::{Epoch, RestoreEpoch, UnixTime};
 use azlin_space_log::testkit::at;
 use azlin_space_log::{
     may_name, to_name, Author, Dated, Entries, EntryRef, HeadMove, KeyChange, LookedBack, MayWrite,
-    Moves, NameAnother, Next, NotTaken, Place, Refusal, Taken, ToName, Unknown, UpTo, WithTheKey,
+    Moves, NameAnother, Next, NotTaken, Place, Position, Refusal, Taken, ToName, Unknown, UpTo,
+    WithTheKey,
 };
 
 use crate::world::{number, refused, restored_to, second_key, World, SPACE};
@@ -179,7 +180,7 @@ impl World {
         about_bob: Read<MayWrite>,
     ) -> Result<ToName, NotTaken> {
         let bob = self.bob.author();
-        let still = |author: &Author| {
+        let still = |author: &Author, _: &Position| {
             if *author == bob {
                 about_bob
             } else {
@@ -231,6 +232,42 @@ fn changes_seen_only_after_the_removal_are_shown_to_the_managers() {
     let more = [(early, Dated::BeforeTheRemoval), late[0], late[1]];
     assert_eq!(world.seen_late(Some(&first), &newest), more);
     assert_eq!(world.seen_late(None, &newest), more);
+}
+
+/// Bob was suspended for a few days and is back. One entry of his names a place from before he came back, and the other one a place from today.
+/// Only the first one can have been made while he was out.
+#[test]
+fn a_change_from_before_somebody_came_back_is_shown_to_the_managers() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let back = at(1, 9);
+    let in_between = world.bob_writes_with(|body| body.position = at(1, 0));
+    let today = world.bob_writes_with(|body| body.position = back);
+    let newest = world.anna_writes_with(|body| body.position = back);
+    let asks = |author: &Author, named: &Position| {
+        Read::Known(if *author == world.bob.author() && !named.reaches(&back) {
+            MayWrite::WasOut { since: REMOVED }
+        } else {
+            MayWrite::Still
+        })
+    };
+    let found = world.in_space(|space| {
+        let (first, newest) = (world.taken(&first).remember(), world.taken(&newest));
+        to_name(space, Some(&first), &newest, asks, &world.log)
+    });
+    let found = found.unwrap();
+    assert_eq!(
+        found.after,
+        UpTo::Entry(newest.point),
+        "the key names all of them"
+    );
+    let late: Vec<_> = found
+        .seen_late
+        .iter()
+        .map(|late| *late.entry.entry())
+        .collect();
+    assert_eq!(late, [in_between]);
+    assert_ne!(late, [today]);
 }
 
 /// Anna has not heard that Bob is out, and her checkpoint lists his entry. With the checkpoint nothing is wrong.
@@ -298,7 +335,7 @@ fn a_new_key_is_made_when_old_entries_are_gone() {
     let newest = world.anna_writes_with(|body| body.position = at(1, 0));
     let taken = world.taken(&taken).remember();
     world.log.lose(taken.entry());
-    let still = |_: &Author| Read::Known(NO_MORE);
+    let still = |_: &Author, _: &Position| Read::Known(NO_MORE);
     let found = world
         .in_space(|space| {
             let newest = world.taken(&newest);
@@ -327,7 +364,7 @@ fn without_an_answer_the_list_is_not_made() {
     world.bob_writes_with(|_| {});
     let newest = world.anna_writes(1);
     let newest = world.taken(&newest);
-    let still = |_: &Author| Read::Known(MayWrite::Still);
+    let still = |_: &Author, _: &Position| Read::Known(MayWrite::Still);
     let answer = world.in_space(|space| to_name(space, Some(&first), &newest, still, &NoAnswer));
     let unread = NotTaken::NotKnown(Unknown::NotRead(Why::NoAnswer));
     assert_eq!(answer, Err(unread));

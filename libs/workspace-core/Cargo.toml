@@ -33,6 +33,10 @@ azlin-local-account = { path = "../local-account" }
 azlin-sdt = { path = "../sdt" }
 # What a network and a server may be called.
 azlin-mesh = { path = "../mesh" }
+# The one list of the rules of an account: which value is the stricter one, and where each rule ends (`group_policy`).
+azlin-policy = { path = "../policy" }
+# The length of time in it.
+azlin-seams = { path = "../seams" }
 # What the watch of the servers found: the one model that azci, azproxy and the window show.
 azlin-watch = { path = "../watch" }
 serde = { version = "1", features = ["derive"] }

@@ -167,6 +167,7 @@ pub(crate) fn team_head(signed: Stamp) -> TeamHead {
         account: ACCOUNT,
         place: place(7),
         state: hash("state"),
+        times: hash("times"),
         signed,
     }
 }
@@ -176,6 +177,7 @@ pub(crate) fn space_head(signed: Stamp) -> SpaceHead {
         account: ACCOUNT,
         space: SpaceId::from_bytes([2; 16]),
         place: place(3),
+        times: hash("times"),
         log: SpaceLog::At {
             entry: LastEntry {
                 number: std::num::NonZeroU64::MIN,
