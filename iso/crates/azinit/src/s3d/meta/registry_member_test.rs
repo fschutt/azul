@@ -1,9 +1,15 @@
 //! The paper that says who somebody is in his account. The leader is a real one, with the keys of the group.
 
+use azlin_chain::{RestoreSig, RestoreSigner};
 use azlin_creds::Assertion;
-use azlin_regbase::{AccountRole, MemberId, UserGroupId};
+use azlin_regbase::{AccountRole, MemberId, Place, UserGroupId};
+use azlin_registry::restore::Plan;
+use azlin_registry::sync_rows::{SyncRowKey, CLUSTER};
 use azlin_registry::testkit::Fixture;
-use azlin_registry::{AccountRow, AccountState, Change, DeviceState, MemberState};
+use azlin_registry::{
+    AccountRow, AccountState, Change, DeviceState, MemRegistry, MemberState, RegistryStore,
+};
+use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_teamlog::Op;
 
 use super::super::bed_tests::{opened_by, Opened, DEVICE, NOW, TEN_MINUTES};
@@ -67,6 +73,36 @@ async fn the_paper_says_who_somebody_is_by_the_rows_of_today() {
     let open = leader.keys.open().await.unwrap();
     assert_eq!(paper.certificate().cred_pub.id(), open);
     assert_eq!(leader.entries(), entries, "a paper changes nothing");
+}
+
+/// The storage came back from a copy. The meeting that Anna shows the paper to asks which history her place belongs to. RED
+/// when the leader says "it was never set back".
+#[tokio::test]
+async fn after_a_restore_of_the_storage_the_paper_names_it() {
+    let (leader, anna) = (Leader::founded().await, anna());
+    let number = RestoreEpoch::new(NOW - 1);
+    let mut store = MemRegistry::new();
+    store.commit(&anna.rows).unwrap();
+    let plan = Plan::read(&store, number, LeaderTime::from_secs(NOW - 1)).unwrap();
+    let signed = RestoreSig {
+        by: RestoreSigner::MapKey,
+        key: Hash48::ZERO,
+        sig: vec![1; 48],
+    };
+    plan.write(&mut store, vec![signed]).unwrap();
+    let record = store.sync_row(&CLUSTER, &SyncRowKey::Signed(number));
+    let mut rows = anna.rows.clone();
+    rows.push(Change::PutSyncRow(record.unwrap().unwrap()));
+    leader.commit(&rows);
+    let Paper::Signed { paper, .. } = asks(&leader, &anna.owner).await else {
+        panic!("she is an owner with a laptop");
+    };
+    let paper = Assertion::decode(&paper).unwrap();
+    let place = Place {
+        restores: number,
+        ..anna.end
+    };
+    assert_eq!(paper.claims().place, place);
 }
 
 /// The connection of the laptop is open and its credential is good for minutes more. RED when one of these gets a paper

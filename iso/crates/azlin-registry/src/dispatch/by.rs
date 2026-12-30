@@ -189,7 +189,7 @@ fn belongs(change: &Change) -> Belongs {
         Change::PutSyncRow(row) => inside(row.account, of_sync(&row.key())),
         Change::DropSyncRow { account, key } => inside(*account, of_sync(key)),
         Change::ChangeObject(change) => inside(change.at.account, Some(change.at.space)),
-        // The first who shows the secret of an invitation gets it for his own account.
+        // Until somebody has shown its secret, an invitation belongs to no account.
         Change::PutInvitation(row) => Belongs {
             account: row.used_by,
             space: None,
@@ -229,7 +229,10 @@ fn belongs(change: &Change) -> Belongs {
 
 const fn of_sync(key: &SyncRowKey) -> Option<SpaceId> {
     match key {
-        SyncRowKey::Account | SyncRowKey::Restores | SyncRowKey::Signed(_) => None,
+        SyncRowKey::Account
+        | SyncRowKey::Restores
+        | SyncRowKey::Signed(_)
+        | SyncRowKey::OfTeam(_) => None,
         SyncRowKey::Of(space, _) => Some(*space),
     }
 }

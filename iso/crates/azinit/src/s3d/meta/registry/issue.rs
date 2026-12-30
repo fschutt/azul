@@ -28,6 +28,7 @@ use azlin_regbase::{Exporter, LeaderTime, LogIndex, MetaGroupId, SignerId, Small
 use azlin_registry::account::notices;
 use azlin_registry::dispatch::{Answer, Checks, Command, Refresh, Stopped};
 use azlin_registry::error::{ApplyError, Invariant};
+use azlin_registry::restore::newest_of_storage;
 use azlin_registry::session::{
     apply_refresh, prepare_refresh, Grant, GrantFacts, Reaches, RefreshCmd, RefreshOutcome,
     RefreshRefusal, RefreshRequest,
@@ -152,10 +153,6 @@ pub trait Leads: Sync {
 
     fn now(&self) -> LeaderTime;
 
-    /// The number of the newest restore of the cluster, from the operator's signed records. A registry that was set back
-    /// to last week does not know that it was.
-    fn restores(&self) -> RestoreEpoch;
-
     /// Reads rows from one state of the leader's copy.
     fn look<T: Send + 'static>(
         &self,
@@ -181,11 +178,6 @@ impl Leads for Node {
 
     fn now(&self) -> LeaderTime {
         LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0))
-    }
-
-    fn restores(&self) -> RestoreEpoch {
-        // no restore writes a record of itself yet
-        RestoreEpoch::ZERO
     }
 
     async fn look_with<T: Send + 'static>(
@@ -254,7 +246,9 @@ pub async fn refresh(leader: &impl Leads, asked: &AskedRefresh) -> Result<Refres
             Ok(key) => key,
             Err(why) => return Ok(not_now("no credential key", &why)),
         };
-        let cmd = prepare(asked, leader.restores())?;
+        // The credential names the place of the newest entry of the team log, and the newest restore belongs to it.
+        let restores = leader.look(|rows| newest_of_storage(rows)).await?;
+        let cmd = prepare(asked, restores)?;
         let (now, question) = (leader.now(), cmd.clone());
         let words = match leader
             .look(move |rows| before(rows, now, &question))

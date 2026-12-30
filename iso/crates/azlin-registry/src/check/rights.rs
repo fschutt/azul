@@ -441,11 +441,6 @@ impl Look<'_> {
         if let Some(id) = &who.device {
             let in_the_log = team.device(id).ok_or(No::Is(May::Never))?;
             let row = rows::device(&self.view, &who.account, &who.member, id)?;
-            // The answer with this credential never came to the device, and it has asked again since. So
-            // whoever has it took it from somewhere else.
-            if row.is_lost(&known.nonce) {
-                return Err(No::Is(May::Expired));
-            }
             for state in [device_in_the_row(&in_the_log.state), row.state] {
                 match state {
                     DeviceState::Active => {}
@@ -454,6 +449,11 @@ impl Look<'_> {
                     // far, or its clock is behind.
                     DeviceState::Pending => return Err(No::Is(May::Behind)),
                 }
+            }
+            // The answer with this credential never came to the device, and it has asked again since. So
+            // whoever has it took it from somewhere else.
+            if row.is_lost(&known.nonce) {
+                return Err(No::Is(May::Expired));
             }
         }
         match (row.kind, &with, &row.app) {

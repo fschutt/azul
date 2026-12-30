@@ -5,6 +5,10 @@ use azlin_seams::{RestoreEpoch, Span};
 use azlin_space_log::{EntryNumber, MOST_LEFT_OUT};
 use azlin_wire::ids::HeadNumber;
 
+/// The highest number of a restore. The number of a record in a log is the number of the restore times 2^32 and then its place, so there is room
+/// for this much. As a time it is the year 2106.
+pub const NUMBER_MOST: RestoreEpoch = RestoreEpoch::new(0xffff_ffff);
+
 /// How far two clocks may be apart when a restore gets its number.
 pub const CLOCKS_APART_MOST: Span = Span::minutes(10);
 
@@ -15,15 +19,16 @@ pub const CLOCKS_APART_MOST: Span = Span::minutes(10);
 /// for the same one. The time tells them apart. `highest` is for a clock that was set back: it is the highest number that the copy, the storage
 /// or the computer of the operator remembers.
 ///
-/// `None`: there is no higher number.
+/// `None`: there is no higher number up to [`NUMBER_MOST`].
 #[must_use]
 pub fn next(now: LeaderTime, highest: RestoreEpoch) -> Option<RestoreEpoch> {
     let by_the_clock = RestoreEpoch::new(now.as_secs());
-    if by_the_clock > highest {
+    let next = if by_the_clock > highest {
         Some(by_the_clock)
     } else {
         highest.next()
-    }
+    };
+    next.filter(|next| *next <= NUMBER_MOST)
 }
 
 /// Whether two clocks are close enough. A clock that runs a year ahead would take all numbers of a year away, and the group could not write a
