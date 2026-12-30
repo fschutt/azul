@@ -543,6 +543,10 @@ fn a_refusal_says_what_the_device_can_do() {
         kind: WrapKind::Escrow,
         recipient: a_key(),
     };
+    let of_names = WrapPlace {
+        kind: WrapKind::Names,
+        ..place
+    };
     let alice = member(ALICE);
     let (seq, hash) = (ChainSeq::new(4), Hash48::from_bytes([2; 48]));
     let nobody = |why| Refused::Forbidden(WhyForbidden::NewAccount { why });
@@ -559,6 +563,16 @@ fn a_refusal_says_what_the_device_can_do() {
             Refused::Lost(Lost::NoWrap {
                 of: KeyOf::Member { member: alice },
                 place,
+            }),
+        ),
+        (
+            NotAdded::LeftOut {
+                member: alice,
+                place: of_names,
+            },
+            Refused::Lost(Lost::NoWrap {
+                of: KeyOf::Names,
+                place: of_names,
             }),
         ),
         (NotAdded::NoAccount, nobody(WhyNoAccount::NobodyPaid)),
@@ -589,6 +603,7 @@ fn a_refusal_says_what_the_device_can_do() {
             NotAdded::Together(Apart::LockWithoutNewKey),
             Refused::Bad(Bad::NotAllowed { field: "entries" }),
         ),
+        (NotAdded::TimeNotAgreed, Refused::TimeNotKnown),
     ];
     for (says, hears) in cases {
         assert_eq!(refused(says), hears, "{says:?}");
