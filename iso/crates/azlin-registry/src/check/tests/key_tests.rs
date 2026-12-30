@@ -99,13 +99,12 @@ fn of_two_maps_with_one_number_only_the_keys_in_both_count() {
     }
 }
 
-/// The keys of the payments service and of the operator are for other papers.
+/// The keys of the payments service are for other papers.
 #[test]
 fn only_the_identity_keys_are_in_the_answer() {
     let (_, payments) = key(5, 0, None);
     let stored = AnchorSet {
-        payments: vec![payments.clone()],
-        operator: vec![payments],
+        payments: vec![payments],
         ..out_of(map_mark(3), vec![key(2, 0, None)])
     };
     let now = identity_keys_now(&registry(stored.clone()), None).unwrap();

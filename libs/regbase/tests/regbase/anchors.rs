@@ -1,4 +1,4 @@
-//! S9A-30 `anchors_windows`: `identity_at`, `payments_at` and `operator_at` over open-ended and
+//! S9A-30 `anchors_windows`: `identity_at` and `payments_at` over open-ended and
 //! overlapping windows at the boundary seconds; an empty set returns no key (the callers refuse:
 //! an empty anchor set is never "no check").
 
@@ -70,10 +70,9 @@ fn s9a_30_a_window_is_not_before_inclusive_and_not_after_exclusive() {
 }
 
 #[test]
-fn s9a_30_payments_and_operator_windows_overlap_during_a_rotation() {
+fn s9a_30_payments_windows_overlap_during_a_rotation() {
     let set = AnchorSet {
         payments: vec![window(1, 0, Some(1_000)), window(2, 900, None)],
-        operator: vec![window(5, 0, None), window(6, 500, Some(700))],
         identity: Vec::new(),
         from: map(4),
     };
@@ -92,10 +91,6 @@ fn s9a_30_payments_and_operator_windows_overlap_during_a_rotation() {
     );
     assert_eq!(keys(set.payments_at(at(u64::MAX))), [2]);
 
-    assert_eq!(keys(set.operator_at(at(499))), [5]);
-    assert_eq!(keys(set.operator_at(at(500))), [5, 6]);
-    assert_eq!(keys(set.operator_at(at(699))), [5, 6]);
-    assert_eq!(keys(set.operator_at(at(700))), [5]);
     // the lists do not mix
     assert!(set.identity_at(MetaGroupId::FIRST, at(950)).is_empty());
 }
@@ -107,7 +102,6 @@ fn s9a_30_identity_windows_are_per_metadata_group() {
     let g9 = MetaGroupId::new(9);
     let set = AnchorSet {
         payments: Vec::new(),
-        operator: Vec::new(),
         identity: vec![
             (g0, window(10, 0, Some(100))),
             (g1, window(11, 0, None)),
@@ -139,7 +133,6 @@ fn s9a_30_an_empty_anchor_set_returns_no_key() {
     assert_eq!(set, AnchorSet::default());
     for t in [0, 1, 1_800_000_000, u64::MAX] {
         assert!(set.payments_at(at(t)).is_empty());
-        assert!(set.operator_at(at(t)).is_empty());
         assert!(set.identity_at(MetaGroupId::FIRST, at(t)).is_empty());
     }
     // a set with only one list is not empty
@@ -164,14 +157,14 @@ fn s9a_30_the_windows_of_a_list_are_bounded() {
     };
     assert_eq!(ok.check(), Ok(()));
     let over = AnchorSet {
-        operator: many(ANCHOR_WINDOWS_MAX + 1),
+        payments: many(ANCHOR_WINDOWS_MAX + 1),
         from: map(3),
         ..AnchorSet::empty()
     };
     assert_eq!(
         over.check(),
         Err(BoundError::TooMany {
-            what: "AnchorSet.operator",
+            what: "AnchorSet.payments",
             count: ANCHOR_WINDOWS_MAX + 1,
             max: ANCHOR_WINDOWS_MAX
         })
@@ -195,10 +188,6 @@ fn keys_without_a_map_are_refused() {
     let lists = [
         AnchorSet {
             payments: vec![window(1, 0, None)],
-            ..AnchorSet::empty()
-        },
-        AnchorSet {
-            operator: vec![window(1, 0, None)],
             ..AnchorSet::empty()
         },
         AnchorSet {
@@ -228,7 +217,7 @@ fn the_id_of_a_window_is_the_id_of_its_key() {
 }
 
 /// D-W1S9E3 (drift row X-DELTA-W1S9E-5): the revocation instant is data of the window. `contains` and
-/// the three lookups do not read it (the VERIFIER does: azlin-creds' `verify_entitlement`), and two
+/// the two lookups do not read it (the VERIFIER does: azlin-creds' `verify_entitlement`), and two
 /// windows that differ only in it are two windows.
 #[test]
 fn s9a_30_the_revocation_instant_is_data_the_lookups_do_not_read() {
@@ -255,13 +244,11 @@ fn s9a_30_the_revocation_instant_is_data_the_lookups_do_not_read() {
     // the lookups return the window with its revocation visible; they do not filter it out
     let set = AnchorSet {
         payments: vec![stolen.clone()],
-        operator: vec![revoked(5, 0, None, 10)],
         identity: vec![(MetaGroupId::FIRST, revoked(9, 0, None, 10))],
         from: map(3),
     };
     assert_eq!(set.payments_at(at(160)), vec![&stolen]);
     assert_eq!(set.payments_at(at(160))[0].revoked_from, Some(at(150)));
-    assert_eq!(keys(set.operator_at(at(500))), [5]);
     assert_eq!(keys(set.identity_at(MetaGroupId::FIRST, at(500))), [9]);
     assert_eq!(set.check(), Ok(()));
 }

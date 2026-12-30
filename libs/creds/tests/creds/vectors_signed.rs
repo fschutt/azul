@@ -75,7 +75,6 @@ fn payments_anchors() -> AnchorSet {
             not_after: None,
             revoked_from: None,
         }],
-        operator: Vec::new(),
         identity: Vec::new(),
         from: from_map(1),
     }
