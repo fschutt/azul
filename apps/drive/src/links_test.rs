@@ -279,7 +279,7 @@ fn a_link_comes_to_the_dialog_that_asked_for_it_and_to_no_other() {
     assert!(now.made.is_none() && now.password.as_str() == "apfel baum" && d.busy, "the second is untouched");
     assert!(made(&mut s, 7, "home", Ok(link("menu.pdf"))).is_some());
     let View::New(now) = &dialog(&mut s).unwrap().view else { panic!("the form") };
-    assert_eq!(now.made.as_ref().unwrap().paths, ["menu.pdf"]);
+    assert_eq!(now.made.as_ref().unwrap().name(), "menu.pdf");
     // "My links" is open by now: the link is in it.
     open(&mut s, 8, View::Mine(Some(Vec::new())));
     assert!(made(&mut s, 7, "home", Ok(link("menu.pdf"))).is_none());
@@ -341,7 +341,8 @@ fn a_link_that_another_member_wrote_for_another_page_cannot_be_copied() {
     for false_page in ["https://open-azlin.example/#m=x", "https://open.azlin.io@evil.example/#m=x", "http://evil.example/#m=x", "open", ""] {
         let mut mine = of_scene(None, None, Some(&[offer.clone(), offer.clone()]));
         let View::Mine(Some(links)) = &mut mine.view else { panic!("the list") };
-        links[0].url = Zeroizing::new(false_page.to_string());
+        let Row::Bucket(first) = &mut links[0] else { panic!("a link into a bucket") };
+        first.url = Zeroizing::new(false_page.to_string());
         let (_, texts) = shown(&mine);
         assert_eq!(texts.iter().filter(|text| *text == "Copy link").count(), 1, "{false_page}: only the second is the person's");
         assert!(texts.iter().any(|text| text.contains("Leads to another page")), "{false_page}: {texts:?}");

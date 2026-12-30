@@ -1,0 +1,15 @@
+# row: session-an-app-works-a-day-too-long
+# why: an app still gets credentials on the day after its last one
+# killers: azlin-registry:s9b_15_expiry_and_state
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -373,7 +373,7 @@
+         return Err(RefreshRefusal::AppNotActive.into());
+     }
+     // the principal works through the day it expires on; one without an end works until it is taken out
+-    if app.expires_at.is_some_and(|end| today > end) {
++    if app.expires_at.is_some_and(|end| today.days_since(end) > Some(azlin_keys::Span::days(1))) {
+         return Err(RefreshRefusal::AppExpired.into());
+     }
+     if let Some(policy) = &app.attestation_policy {

@@ -33,8 +33,9 @@ use azcloud_kit::{
     space::SpaceDrive,
     state::StateDir,
 };
-use azlin_client::{first::Way, Boards, ClientSettings, ClientVersion, Limits, Platform};
+use azlin_client::{first::Way, Boards, ClientSettings, ClientVersion, Limits, NoLink, NotDone, Platform};
 use azlin_contract::silent::{Network, Pace};
+use azlin_wire::refuse::{Forbidden, Refusal, WhyForbidden, WhyNoAccount};
 use azul_appkit::l10n::{Phrase, Text};
 use azul_storage::{
     keyring::{KeyringError, KeyringStore},
@@ -87,8 +88,20 @@ impl From<Fault> for NotOpen {
             ) => NotOpen::Refused,
             Fault::Keychain(KeyringError::Deferred | KeyringError::NotAsked) => NotOpen::NeedsUser,
             Fault::Keychain(KeyringError::Unavailable) => NotOpen::Stays(Text::key("azdrive-keyring-unavailable")),
-            Fault::NoAnswer(_) | Fault::NoTime(_) => NotOpen::Later(Text::key("azdrive-account-offline")),
             Fault::Drive(why) => no_drive(&why),
+            Fault::NoAnswer(ref answer) => match why_no_account(answer) {
+                Some(why) => NotOpen::Stays(Text::key(match why {
+                    WhyNoAccount::NobodyPaid => "azdrive-account-not-paid",
+                    WhyNoAccount::InvitationUnknown => "azdrive-account-invite-unknown",
+                    WhyNoAccount::InvitationUsed => "azdrive-account-invite-used",
+                    WhyNoAccount::InvitationOver => "azdrive-account-invite-over",
+                })),
+                // A person or a program has to do something first, for example install an update.
+                None if answer.is_final() => NotOpen::Stays(because("azdrive-account-not-open", &why.to_string())),
+                None => NotOpen::Later(Text::key("azdrive-account-offline")),
+            },
+            Fault::NoTime(_) => NotOpen::Later(Text::key("azdrive-account-offline")),
+            Fault::NoSpaceKnown => NotOpen::Later(Text::key("azdrive-account-no-space")),
             Fault::InUse => NotOpen::Later(Text::key("azdrive-account-in-use")),
             Fault::Waits { until } => NotOpen::Later(match until {
                 Some(until) => because("azdrive-account-waits-until", &crate::browse::format_modified(Some(until.as_secs()), &chrono::Local)),
@@ -97,7 +110,7 @@ impl From<Fault> for NotOpen {
             Fault::SignedOut(_) => NotOpen::Stays(Text::key("azdrive-account-signed-out")),
             Fault::NoAccount | Fault::HalfOpened => NotOpen::Stays(Text::key("azdrive-account-gone")),
             // Each of them is over by itself: another program changes the account at this moment, or a list came in the middle of a change.
-            Fault::Busy | Fault::TooManyTries | Fault::NoSpaceKnown | Fault::BadList { .. } | Fault::NoPersonKey(_) => {
+            Fault::Busy | Fault::TooManyTries | Fault::BadList { .. } | Fault::NoPersonKey(_) => {
                 NotOpen::Later(because("azdrive-account-later", &why.to_string()))
             }
             Fault::HasAccount
@@ -120,6 +133,27 @@ impl From<Fault> for NotOpen {
             | Fault::Computer(_) => NotOpen::Stays(because("azdrive-account-not-open", &why.to_string())),
         }
     }
+}
+
+/// Why the storage takes no new account from this person, when that is what it said. It is shown to her, and nothing on this computer goes by it.
+fn why_no_account(answer: &NotDone) -> Option<WhyNoAccount> {
+    let refused = match answer {
+        NotDone::Refused(refused) | NotDone::NoNode(NoLink::Refused(refused)) => refused,
+        NotDone::NoNode(_)
+        | NotDone::NoRightAnyMore
+        | NotDone::Later { .. }
+        | NotDone::NoAnswer(_)
+        | NotDone::Unknown(_)
+        | NotDone::Map(_)
+        | NotDone::NoMapYet
+        | NotDone::NoWord(_)
+        | NotDone::Stopped
+        | NotDone::Disk(_) => return None,
+    };
+    let Refusal::Forbidden(Forbidden { why: WhyForbidden::NewAccount { why } }) = refused.to_show() else {
+        return None;
+    };
+    Some(*why)
 }
 
 /// The drive could not be made although the account is open: the lists or the keys of the space did not come.
@@ -289,6 +323,11 @@ impl Accounts {
         }
     }
 
+    /// The folder with the accounts. What belongs to a storage, and to none of the accounts, lies beside them under a name that is no number.
+    pub(crate) fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
     /// What there is to say about the servers. The rounds that write it wait for the network somewhere else, so this answers at once.
     pub(crate) fn boards(&self) -> MutexGuard<'_, Boards> {
         locked(&self.boards)
@@ -377,7 +416,7 @@ impl Accounts {
         let folders = self.folders().ok()?;
         folders.iter().find_map(|(_, state)| match here(&AccountFolder::of(state).with_keys(Arc::clone(keys))) {
             Ok(Here::In(found)) if found.address.storage.root() == storage.root() => Some(found.address.account.to_string()),
-            Ok(Here::In(_) | Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::Nobody) | Err(_) => None,
+            Ok(Here::In(_) | Here::Opening(_) | Here::Coming(_) | Here::LetIn(_) | Here::Back(_) | Here::Nobody) | Err(_) => None,
         })
     }
 

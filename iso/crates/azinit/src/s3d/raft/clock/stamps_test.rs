@@ -9,7 +9,7 @@ use azlin_proto::units::Millis;
 use azlin_regbase::{LeaderTime, VoterId};
 use azlin_timeguard::{Held, How, Leadership, Sure};
 
-use super::super::testing::{keeper, wait_until_certain, Clock, World, DAY, NOON};
+use super::super::testing::{keeper, wait_until_certain, Clock, Speaks, World, DAY, NOON};
 use super::super::ClockWord;
 use super::*;
 
@@ -149,6 +149,33 @@ async fn a_leader_a_year_ahead_signs_with_no_time_at_all() {
     assert_eq!(time.to_sign(mine), Ok(at(0)));
     // signing makes no entry, and the leader has still to read its log
     assert!(!time.holds_office(4));
+}
+
+/// A new cluster has one server, and a firewall that lets no question out to the time servers. RED when it gets no time to sign with: it would
+/// never make its first keys, and nobody could ever sign in.
+#[tokio::test]
+async fn a_new_server_alone_can_sign_before_anybody_has_told_it_the_time() {
+    let world = World::at_noon();
+    let clock = world.clock(0);
+    let alone = sets(&[&[1]]);
+    let time = keeper(1, &clock);
+    let mine = Leads::Me {
+        term: 1,
+        voters: &alone,
+    };
+    assert_eq!(time.to_sign(mine), Ok(at(0)));
+    time.take_office(1, LeaderTime::from_secs(0));
+    let stamp = time.stamp(1, &alone).unwrap();
+    assert_eq!((stamp.time, stamp.sure), (at(0), Sure::NotAgreed));
+    // the time servers do not answer
+    world.servers(&[Speaks::Silent; 3]);
+    time.begin(world.clone());
+    let rounds = world.rounds();
+    while world.rounds() == rounds {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    world.pass(Duration::from_secs(3600));
+    assert_eq!(time.to_sign(mine), Ok(at(3600)));
 }
 
 /// Two entries are the first ones of a term at the same moment, and both let the leader read the log. RED when the second reading takes back

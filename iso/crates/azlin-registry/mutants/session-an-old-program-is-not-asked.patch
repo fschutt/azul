@@ -1,0 +1,18 @@
+# row: session-an-old-program-is-not-asked
+# why: a program with a known hole still gets credentials after somebody has asked for a newer one
+# killers: azlin-registry:s9b_12_client_too_old,
+#   azlin-registry:the_life_and_the_oldest_program_come_from_the_group_too,
+#   azlin-registry:s9b_15_the_accounts_standing_applies_to_apps,
+#   azlin-registry:s9b_02_a_refusal_changes_nothing_and_uses_nothing_up
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -547,7 +547,7 @@
+         (DriveAccess::Writable, Left::KeptSpaces) => DriveAccess::ReadOnly(ReadOnlyWhy::Closing),
+         (access, Left::All | Left::KeptSpaces) => access,
+     };
+-    rules.takes(cmd.client, role)?;
++    rules.takes(cmd.client, role).unwrap_or(());
+     let mut expires_at = ctx
+         .now
+         .checked_add(rules.lives())

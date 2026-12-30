@@ -41,6 +41,8 @@ dev = ["local"]
 fuzzing = []
 
 [dependencies]
+# what somebody asks to do in the storage: read, write or manage
+azlin-contract = { workspace = true }
 # whether somebody of another account still belongs to his team
 azlin-guest-proof = { workspace = true }
 # the signed prices that a server shows (`price_list`)
