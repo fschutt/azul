@@ -85,15 +85,12 @@ impl Client {
                     let body = request.map_err(|_| NoCredential)?;
                     Sending::new(SessionRefresh {}, Bytes::from(body)).ok_or(NoCredential)
                 };
-                let has_others = self.nodes.servers().keys().any(|node| !had.contains(node));
-                let whom = if has_others {
-                    Whom::Others(had.clone())
-                } else {
-                    Whom::Leader
-                };
+                let whom = Whom::LastThese(had.clone());
                 let (from, body) = match self.ask_as_stranger(write, 0, whom).await {
                     Ok(answer) => (answer.from, answer.body),
-                    Err(Unanswered::Refused { why, body, from }) if is_answer(why.to_ask_next()) => {
+                    Err(Unanswered::Refused { why, body, from })
+                        if is_answer(why.to_ask_next()) =>
+                    {
                         (from, body)
                     }
                     Err(why) => return Err(why.into_not_done()),
