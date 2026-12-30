@@ -831,15 +831,18 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
     It then signs the entitlement and submits it over the protocol. Polling the providers' APIs remains a fallback when
     webhooks are late.
-- **Signup policy**: every cluster says how accounts are made; it is part of the signed `node_config` and is returned by
-  `price_list`:
+- **Signup policy**: every cluster says how accounts are made. It is a field of the signed map (2.11), so each server of
+  the metadata group checks it by itself, and `price_list` returns it. The first entry of a new account finds its row in
+  one of three ways, or it is refused:
   - **`paid`**: anyone holding the connection string can create an account, by paying. The payments service signs the
-    entitlement.
-  - **`free`**: anyone holding the connection string can create an account; every plan costs zero. The metadata group
-    signs the entitlement, only for the free plans the operator signed into the price list.
+    entitlement for the number of the account, and `entitlement_put` makes the row. The number is a hash over the key of
+    the first device, so nobody else can open it.
+  - **`free`**: anyone holding the connection string can create an account. The map says of which kind and size. There
+    is no entitlement: the metadata group makes the row in the step in which it takes the first entry.
   - **`invite`**: only holders of an invite can create an account; an invite is made in AzCtl, or by a workspace admin
-    within the quota the operator gave that workspace. AzCtl signs the entitlement, with the payments key from the
-    Keychain[^keychain].
+    within the quota the operator gave that workspace. AzCtl signs the entitlement in advance, with the payments key from
+    the Keychain[^keychain], for whoever shows a secret first, and brings it with `entitlement_put`. The invitation has
+    only the secret, 32 bytes. It opens one account and no second one.
 
   Zero prices alone would be `free`: open to anyone who has the string. So the policy is explicit, and `invite` is the
   default for a new self-hosted cluster.
