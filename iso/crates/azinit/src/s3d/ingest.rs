@@ -47,6 +47,7 @@ use azlin_proto::shard::{data_ranges, GetReply, GetShard, PutShard, ShardKey};
 use bytes::Bytes;
 use futures::stream::{FuturesUnordered, StreamExt};
 
+use self::plan::{Heard, Patience, Question, ReadPlan, Seat, Step};
 use super::cluster::shards::{get_reply, put_reply};
 use super::cluster::wrote::Again;
 use super::cluster::{Client as ClusterClient, NotStored, Wrote};
@@ -68,9 +69,6 @@ const SIXTH_GRACE: Duration = Duration::from_millis(250);
 pub const STRAGGLER: Duration = Duration::from_secs(60);
 /// Servers asked for one shard on a read: those of the position's first candidates.
 const READ_CANDIDATES: usize = 4;
-/// Questions to the other servers that run at once when the first ones do not have enough shards ([`gather`]). When
-/// nothing comes for [`HEDGE_AFTER`], as many again: a few servers that hang must not hold up the ones that answer.
-const ELSEWHERE_AT_ONCE: usize = 12;
 /// A whole-chunk read still short of 4 shards this long after its last answer asks one more
 /// position: a server that is powered off or black-holed (no reset) answers only at the cluster
 /// client's timeouts (5 s to connect, 30 s for a shard), long before the overlay says it is down.
@@ -792,7 +790,7 @@ async fn ask<T: Shards>(
     }
 }
 
-/// One shard (or a range of it) from the first server of its position's candidates that has
+/// A range of one shard from the first server of its position's candidates that has
 /// it intact. A server that is silent for [`HEDGE_AFTER`] does not hold up the next one.
 async fn get_position<T: Shards>(
     t: &T,
@@ -801,14 +799,14 @@ async fn get_position<T: Shards>(
     placement: &Placement,
     chunk: &[u8; 16],
     pos: u8,
-    range: Option<(u32, u32)>,
+    range: (u32, u32),
 ) -> (u8, Result<Bytes, String>) {
     let key = ShardKey {
         pg,
         chunk: *chunk,
         pos,
     };
-    let start = |server| ask(t, server, key, range);
+    let start = |server| ask(t, server, key, Some(range));
     let mut servers = view.first_servers(pg, placement, pos).into_iter();
     let mut inflight = FuturesUnordered::new();
     inflight.extend(servers.next().map(start));
@@ -836,48 +834,12 @@ async fn get_position<T: Shards>(
     }
 }
 
-/// Whom [`gather`] asks for a position.
-#[derive(Debug, Clone, Copy)]
-enum Whom {
-    /// The servers of its first candidates ([`get_position`]).
-    First,
-    /// One of the others.
-    Other(ServerId),
-}
-
-async fn ask_whom<T: Shards>(
-    t: &T,
-    view: &Placed,
-    pg: u32,
-    placement: &Placement,
-    chunk: &[u8; 16],
-    pos: u8,
-    whom: Whom,
-) -> (Whom, u8, Result<Bytes, String>) {
-    let answer = match whom {
-        Whom::First => {
-            get_position(t, view, pg, placement, chunk, pos, None)
-                .await
-                .1
-        }
-        Whom::Other(server) => {
-            let key = ShardKey {
-                pg,
-                chunk: *chunk,
-                pos,
-            };
-            ask(t, server, key, None).await
-        }
-    };
-    (whom, pos, answer)
-}
-
 /// What [`gather`] found.
 #[derive(Debug, Default)]
 struct Gathered {
     /// The shards with their positions, each position once.
     have: Vec<(usize, Vec<u8>)>,
-    /// Why a position's first servers did not give it.
+    /// Why the first servers of a position did not give it.
     failed: Vec<String>,
     /// How many questions went to other servers.
     elsewhere: usize,
@@ -889,14 +851,7 @@ impl Gathered {
     }
 }
 
-/// Shards of a chunk, until there are `enough`. One position more than that is asked at once at its first servers, and
-/// another one for each that fails. When this cannot give enough any more, all other members of the map are asked for the
-/// positions that failed, and when nothing comes for a while, also for those that are still open. Each server is asked
-/// once for a position.
-///
-/// One example with three datacenters: one was dark, and a chunk was written with its two shards in the other two. It
-/// serves again, and before the repair has brought them home a disk elsewhere fails. Then three shards are at home. The
-/// other two can be read, but the first candidates of their positions are all in the datacenter that was dark.
+/// Shards of a chunk, until there are `enough`: sends the questions of a [`ReadPlan`] and tells it what came.
 async fn gather<T: Shards>(
     t: &T,
     view: &Placed,
@@ -905,92 +860,56 @@ async fn gather<T: Shards>(
     chunk: &[u8; 16],
     enough: usize,
 ) -> Gathered {
-    let start = |pos, whom| ask_whom(t, view, pg, placement, chunk, pos, whom);
-    let mut next = view.read_order(pg).into_iter();
-    let mut inflight = FuturesUnordered::new();
-    for pos in next.by_ref().take(enough.saturating_add(1)) {
-        inflight.push(start(pos, Whom::First));
-    }
-    // positions whose first servers have not answered yet
-    let mut open = inflight.len();
-    // the questions to other servers that wait, and those to servers that are down after all the rest
-    let mut others: BTreeSet<(bool, u8, ServerId)> = BTreeSet::new();
-    let to_others = |pos: u8| {
-        let servers = view.other_servers(pg, placement, pos).into_iter();
-        servers.map(move |(down, server)| (down, pos, server))
+    let send = |question: Question| async move {
+        let key = ShardKey {
+            pg,
+            chunk: *chunk,
+            pos: question.pos,
+        };
+        (question, ask(t, question.server, key, None).await)
     };
-    // the positions whose questions were put there
-    let mut widened: BTreeSet<u8> = BTreeSet::new();
-    let mut running = 0usize;
-    // how many of them may run at once; none as long as the first servers can give enough
-    let mut most = 0usize;
+    let mut plan = ReadPlan::new(view, pg, placement, enough);
+    let mut inflight = FuturesUnordered::new();
     let mut out = Gathered::default();
-    while out.have.len() < enough {
-        if next.len() == 0 && out.have.len().saturating_add(open) < enough {
-            most = most.max(ELSEWHERE_AT_ONCE);
-        }
-        while running < most {
-            let Some((_, pos, server)) = others.pop_first() else {
-                break;
-            };
-            if !out.has(pos) {
-                inflight.push(start(pos, Whom::Other(server)));
-                running = running.saturating_add(1);
-                out.elsewhere = out.elsewhere.saturating_add(1);
+    loop {
+        let came = match plan.step() {
+            Step::Ask(questions) => {
+                inflight.extend(questions.into_iter().map(send));
+                continue;
             }
-        }
-        let more = next.len() > 0 || most == 0 || !others.is_empty();
-        let answered = if more {
-            match tokio::time::timeout(HEDGE_AFTER, inflight.next()).await {
-                Ok(answered) => answered,
-                // the ones asked are slow
-                Err(_) => {
-                    match next.next() {
-                        Some(pos) => {
-                            inflight.push(start(pos, Whom::First));
-                            open = open.saturating_add(1);
-                        }
-                        None => {
-                            most = most.saturating_add(ELSEWHERE_AT_ONCE);
-                            for pos in (0..SHARDS as u8).filter(|pos| !out.has(*pos)) {
-                                if widened.insert(pos) {
-                                    others.extend(to_others(pos));
-                                }
-                            }
-                        }
+            Step::Wait(Patience::Answer) => inflight.next().await,
+            Step::Wait(Patience::Silence) => {
+                match tokio::time::timeout(HEDGE_AFTER, inflight.next()).await {
+                    Ok(came) => came,
+                    Err(_) => {
+                        plan.silent();
+                        continue;
                     }
-                    continue;
                 }
             }
-        } else {
-            inflight.next().await
+            Step::Enough | Step::GivenUp => break,
         };
-        let Some((whom, pos, answer)) = answered else {
+        let Some((question, answer)) = came else {
             break;
         };
-        match whom {
-            Whom::First => open = open.saturating_sub(1),
-            Whom::Other(_) => running = running.saturating_sub(1),
-        }
-        match (answer, whom) {
-            (Ok(bytes), _) => {
-                if !out.has(pos) {
-                    out.have.push((usize::from(pos), bytes.to_vec()));
+        let heard = match answer {
+            Ok(bytes) => {
+                if !out.has(question.pos) {
+                    out.have.push((usize::from(question.pos), bytes.to_vec()));
                 }
+                Heard::Found
             }
-            (Err(why), Whom::First) => {
-                out.failed.push(format!("shard {pos}: {why}"));
-                if widened.insert(pos) {
-                    others.extend(to_others(pos));
+            Err(why) => {
+                match question.seat {
+                    Seat::First => out.failed.push(format!("shard {}: {why}", question.pos)),
+                    Seat::Elsewhere => {}
                 }
-                if let Some(pos) = next.next() {
-                    inflight.push(start(pos, Whom::First));
-                    open = open.saturating_add(1);
-                }
+                Heard::NotThere
             }
-            (Err(_), Whom::Other(_)) => {}
-        }
+        };
+        plan.answered(question, heard);
     }
+    out.elsewhere = plan.asked_elsewhere();
     out
 }
 
@@ -1014,7 +933,7 @@ pub async fn read_chunk<T: Shards>(
         )));
     }
     if found.elsewhere > 0 {
-        log::info!(target: "azlin::ingest", "chunk {}: read with the help of other servers, since its shards are not all at home", azlin_proto::hex(&chunk.id));
+        log::debug!(target: "azlin::ingest", "chunk {}: {} questions went to other servers too, since the first ones were slow or did not have enough shards", azlin_proto::hex(&chunk.id), found.elsewhere);
     }
     let have = found.have;
     if let Some(data) = decode_checked(layout, len, chunk, &have)? {
@@ -1134,7 +1053,7 @@ pub async fn read_part<T: Shards>(
             &placement,
             &chunk.id,
             r.pos,
-            Some((r.offset, r.len)),
+            (r.offset, r.len),
         );
         parts.push(async move { (i, get.await) });
     }
@@ -1188,6 +1107,9 @@ async fn whole_then_slice<T: Shards>(
     }
     Ok(all.slice(from..end))
 }
+
+#[path = "read_plan.rs"]
+pub mod plan;
 
 #[cfg(test)]
 #[path = "ingest_tests.rs"]

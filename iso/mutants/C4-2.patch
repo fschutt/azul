@@ -4,11 +4,11 @@
 #   azinit:s3d::ingest::tests::c4_2_a_whole_chunk_read_does_not_wait_for_the_fifth_shard
 # note: replayed 2026-11-14 on 9950646 (the Mac, one cg hold): KILLED - both killers red with the patch (first failures: ingest_tests.rs:310 'the write waited 2.046737917s for the sixth shard's disk, which waits 2 s an I/O'; ingest_tests.rs:342 'the read waited 2.016211042s for the fifth shard's disk'), green without it. A first replay with the read hunk 'DATA_SHARDS + 1' SURVIVED: the product's hedge (HEDGE_AFTER) asks a sixth position and rescues it - that is the store that hedges, which passes - so the hunk removes the early exit instead
 # note: the lines around both places changed later, so on 2026-12-29 the patch was made anew with the same two changes; it applies, and it has not been replayed since
-# note: 2026-12-30: the read of shards is now `gather`, and its stop is `while out.have.len() < enough`; the patch takes that one out. Not replayed since
+# note: 2026-12-30: the choice whom a read asks is now `ReadPlan` (read_plan.rs), and its stop is `self.found.len() >= self.enough`; the patch takes that one out. Not replayed since
 # replay: iso/scripts/mutants.sh --patch iso/mutants/C4-2.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/ingest.rs
 +++ b/iso/crates/azinit/src/s3d/ingest.rs
-@@ -556,7 +556,7 @@
+@@ -554,7 +554,7 @@
              Position::NotSaved(why) => refused.push(why),
              Position::NotKnown(why) => not_known.push(why),
          }
@@ -17,12 +17,14 @@
              match view.check.chunk(bucket, &chunk, &receipts) {
                  Ok(_) => saved = true,
                  Err(e) if receipts.len() >= SHARDS => {
-@@ -925,7 +925,7 @@
-     // how many of them may run at once; none as long as the first servers can give enough
-     let mut most = 0usize;
-     let mut out = Gathered::default();
--    while out.have.len() < enough {
-+    while out.have.len() < SHARDS + 1 {
-         if next.len() == 0 && out.have.len().saturating_add(open) < enough {
-             most = most.max(ELSEWHERE_AT_ONCE);
+--- a/iso/crates/azinit/src/s3d/read_plan.rs
++++ b/iso/crates/azinit/src/s3d/read_plan.rs
+@@ -123,7 +123,7 @@
+ 
+     /// What to do now.
+     pub fn step(&mut self) -> Step {
+-        if self.found.len() >= self.enough {
++        if self.found.len() > SHARDS {
+             return Step::Enough;
          }
+         let can_come = self.found.len().saturating_add(self.open().len());

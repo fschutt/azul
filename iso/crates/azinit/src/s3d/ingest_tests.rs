@@ -327,7 +327,7 @@ async fn c4_2_a_write_is_acknowledged_without_its_slow_sixth_disk() {
 
 /// REVIEW28 C4-2 (work order T3): a whole-chunk read asks five of the six shards and takes the
 /// FIRST FOUR that arrive: it does not wait for the fifth, whose disk is slow. Red when the read
-/// waits for every shard it asked (the stop of `gather` at `enough` shards deleted).
+/// waits for every shard it asked (the stop of `ReadPlan` at `enough` shards deleted).
 #[tokio::test]
 async fn c4_2_a_whole_chunk_read_does_not_wait_for_the_fifth_shard() {
     let s = stage0();
