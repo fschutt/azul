@@ -357,6 +357,21 @@ impl Account {
         Ok(self.would_take(&Draft::new(way, out))?.is_ok())
     }
 
+    /// Whether this way back signs no order but a stop now, and the refusal says that it ends this long after now.
+    pub fn is_barred(
+        &mut self,
+        way: &dyn Signs,
+        device: &Device,
+        left: Span,
+    ) -> Result<bool, Fault> {
+        let ends = self
+            .now
+            .checked_add(left)
+            .ok_or_else(|| Fault::new("the end of time"))?;
+        let says = self.would_take(&Draft::new(way, remove_one(device.id)))?;
+        Ok(says == Err(Refusal::WayIsBarred { until: ends }))
+    }
+
     /// Whether an entry waits and does not count yet.
     #[must_use]
     pub fn waits(&self, sent: &Sent) -> bool {
