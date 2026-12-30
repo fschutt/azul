@@ -10,8 +10,9 @@
 //! Who that is says the library of the log ([`KeysNow`], [`TeamState::person_now`]), the same that the device asks before it wraps. That
 //! the envelope is signed by the device that sends it is checked at the door, where its bytes are read.
 //!
-//! A wrap that lies there is never replaced. It goes when everybody who needs it has the next one: which ones those are says
-//! `azlin_keys::strong::person::may_go`.
+//! A wrap that lies there is never replaced. The ones for a device that is out and for a way back that was replaced go, as soon as everybody
+//! else has the next key: which ones those are says `azlin_keys::strong::person::may_go`. The wraps for a device or a way that still stands
+//! stay, of every key, and so does each older key that is sealed to a later one.
 
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::collections::BTreeSet;
@@ -45,7 +46,7 @@ closed_enum! {
         Due = 4 => "key_due",
         /// It is meant for somebody who has no claim to it, or for an old key of his.
         NoClaim = 5 => "key_for_nobody",
-        /// Somebody has a new key, or new ways back, and one of his devices or ways gets no wrap.
+        /// Somebody has a new key, or new ways back, and one of his devices or ways gets no wrap, or his company does not.
         LeftOut = 6 => "key_leaves_somebody_out",
         /// The public keys of the person in the log cannot be used. Example: his paper and his contacts have the same key.
         Unusable = 7 => "keys_of_the_person_unusable",
@@ -113,6 +114,15 @@ impl About<'_> {
     fn new_key_of_person(&self, id: &MemberId) -> bool {
         let new = |op: &Op| matches!(op, Op::MemberRekey { member, .. } if member == id);
         self.ops.iter().any(new)
+    }
+
+    /// Whether the person has a key in this change that nobody had before.
+    fn first_seen_key_of_person(&self, id: &MemberId) -> bool {
+        self.ops.iter().any(|op| match op {
+            Op::Genesis { owner, .. } => owner == id,
+            Op::MemberJoin { member, .. } | Op::MemberRekey { member, .. } => member == id,
+            _ => false,
+        })
     }
 
     /// Whose newest key, or whose ways back, are new. All of his devices and ways need a wrap.
@@ -317,6 +327,16 @@ impl<'s> Claims<'s> {
             })
     }
 
+    /// Where the wrap for the company has to lie, when the admins may open this person's files on the day on which he leaves.
+    fn for_the_company(&self, id: &MemberId) -> Option<WrapPlace> {
+        let member = self.state.member(id).filter(|member| member.managed)?;
+        Some(WrapPlace {
+            epoch: member.key_epoch,
+            kind: WrapKind::Escrow,
+            recipient: id_of_group_key(self.state.escrow_pub()?),
+        })
+    }
+
     /// Whether everybody who opens this person's newest key has a wrap of it.
     fn check_complete(&self, id: &MemberId, stored: &Stored) -> Result<(), KeyRefused> {
         let member = self.state.member(id).ok_or(KeyRefused::Unusable)?;
@@ -429,6 +449,17 @@ pub(super) fn take<V: RegistryRead>(
     for member in &complete {
         let stored = stored_of(rows.seen(), &rows.account(), member)?;
         claims.check_complete(member, &stored)?;
+        // Without this an app that forgets the wrap would leave the company with nothing, and nobody would hear of it before he has left.
+        if let Some(place) = claims
+            .for_the_company(member)
+            .filter(|_| about.first_seen_key_of_person(member))
+        {
+            let of = TeamKeyOf::Member(*member);
+            let key = TeamRowKey::Key { of, place };
+            if rows.seen().team_row(&rows.account(), &key)?.is_none() {
+                return Err(KeyRefused::LeftOut.into());
+            }
+        }
     }
     Ok(())
 }
@@ -462,8 +493,8 @@ pub(super) fn note(
 /// Takes the wraps away that nobody needs any more, for everybody whose keys, devices or ways back have changed.
 ///
 /// Example: Anna's stolen laptop is out, and her phone has made a new key. As soon as the phone and her paper have the new one, the wraps
-/// of the old key go, and with them what the laptop could still open. The link from the new key to the old one stays, so her old files
-/// can be read. When a wrap of the new key is missing, everything stays: otherwise nobody could open her files any more.
+/// for the laptop go, and with them what it could still open. Those for the phone and the paper stay, the ones of the old key too: when the
+/// new link to it opens nothing, they are the only way to her old files. When a wrap of the new key is missing, everything stays.
 pub(super) fn tidy<V: RegistryRead>(
     rows: &mut Rows<'_, V>,
     state: &TeamState,

@@ -9,7 +9,7 @@
 //! | type | what | size |
 //! |---|---|---|
 //! | [`CredentialNonce`] | the nonce of one credential (`reg_revocation` subject; the row of a device keeps the last two) | 16 bytes |
-//! | [`RequestId`], [`DropId`] | a file request, and one file in it | 16 bytes |
+//! | [`DropId`] | one file in a file request ([`RequestId`], of azlin-keys) | 16 bytes |
 //! | [`LogName`] | a log inside a space | 16 bytes |
 //! | [`PeerId`] | where a device can be reached directly | 32 bytes |
 //! | [`RecordNumber`] | the place of a record in its log, from 1 | `u64` |
@@ -42,7 +42,7 @@ use core::str::FromStr;
 
 use azlin_keys::{Entropy, EntropyError};
 
-pub use azlin_keys::{AccountId, DeviceId, GroupId, MemberId, SpaceId};
+pub use azlin_keys::{AccountId, DeviceId, GroupId, MemberId, RequestId, SpaceId};
 
 use crate::error::IdParseError;
 
@@ -212,14 +212,6 @@ byte_id! {
     /// Caller: S9b (the refresh command), S9c (`RevokeCredential`), S9g (a revoked nonce refuses a
     /// credential).
     CredentialNonce, 16
-}
-
-byte_id! {
-    /// A file request: a place in a space where somebody can put files without reading any. The device
-    /// that makes it draws the id.
-    ///
-    /// Caller: [`crate::object::ObjectName`], azlin-wire.
-    RequestId, 16
 }
 
 byte_id! {

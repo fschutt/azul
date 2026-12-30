@@ -5,7 +5,7 @@
 //! tests put in its place is everything around them: the rows of the control database, the clock, and the moment
 //! at which something fails.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -45,7 +45,7 @@ use futures::Stream;
 use tokio::sync::{mpsc, Notify};
 
 use super::account::{Account, Around, Home, Move};
-use super::allowed::{by_the_credential, Asker, By, May, Said, Seen, Whether};
+use super::allowed::{by_the_credential, About, Asker, By, May, Said, Seen, Whether};
 use super::between::{After, Behind, Body, Broke, ExporterValue, Gone, Link, Out, Start};
 use super::credential::Judge;
 use super::names::{Bucket, Place, Shelf};
@@ -54,6 +54,8 @@ use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast, Way};
 use super::verbs::{Rules, Verbs};
 use crate::s3d::control::Looked;
+use crate::s3d::feed::test_source::Memory;
+use crate::s3d::feed::{Feed, Room};
 use crate::s3d::ingest::tests::{stage0, Stage0};
 use crate::s3d::map::Signed;
 use crate::s3d::meta::db::MetaDb;
@@ -122,6 +124,10 @@ pub(crate) struct World {
     pub(crate) turns: usize,
     /// What this node knows about the rights of a person, instead of what his credential says.
     pub(crate) rights: HashMap<MemberId, May>,
+    /// Spaces that somebody may do no more in, whatever `rights` says about him.
+    pub(crate) out_of: HashSet<(MemberId, SpaceId)>,
+    /// What the registry has besides the rights.
+    pub(crate) registry: MemRegistry,
     /// What the leader of the metadata group knows. It can be more than this node does. When it catches up, it has that too.
     pub(crate) rights_of_the_leader: HashMap<MemberId, May>,
     /// What the leader says to a question for a new credential, and the questions that reached him.
@@ -134,6 +140,7 @@ pub(crate) struct Desk {
     stage: Stage0,
     pub(crate) group: Arc<MemMeta>,
     around: Mutex<World>,
+    pub(crate) feed: Arc<Feed>,
     /// Something has met [`Fault::Silent`].
     silent: Notify,
     speaks: Notify,
@@ -156,11 +163,12 @@ pub(crate) fn row(account: &AccountId) -> Row {
 }
 
 impl Desk {
-    fn new() -> Desk {
+    fn over(group: Arc<MemMeta>) -> Desk {
         let accounts = [ALICE, BOB].map(|account| (account.to_string(), row(&account)));
         Desk {
             stage: stage0(),
-            group: MemMeta::new(),
+            feed: Feed::new(Arc::new(Memory(Arc::clone(&group))), Room::STANDARD),
+            group,
             around: Mutex::new(World {
                 now: NOW,
                 standing: Standing::Works,
@@ -173,6 +181,8 @@ impl Desk {
                 fault: None,
                 turns: 8,
                 rights: HashMap::new(),
+                out_of: HashSet::new(),
+                registry: MemRegistry::new(),
                 rights_of_the_leader: HashMap::new(),
                 refreshed: Refreshed::NotNow,
                 asked: Vec::new(),
@@ -413,7 +423,13 @@ impl Store for Arc<Desk> {
     }
 
     async fn may(&self, whether: &Whether) -> Read<May> {
-        Read::Known(may_by(&Desk::around(self).rights, whether))
+        let around = Desk::around(self);
+        if let (Asker::Known(known), About::Space(space)) = (&whether.asker, &whether.about) {
+            if around.out_of.contains(&(known.who.member, *space)) {
+                return Read::Known(May::Ended);
+            }
+        }
+        Read::Known(may_by(&around.rights, whether))
     }
 
     async fn look<T: Send + 'static>(
@@ -421,11 +437,12 @@ impl Store for Arc<Desk> {
         whether: &Whether,
         rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
     ) -> Read<Seen<T>> {
-        match may_by(&Desk::around(self).rights, whether) {
+        let around = Desk::around(self);
+        match may_by(&around.rights, whether) {
             May::Yes(_) => {}
             may_not => return Read::Known(Seen::MayNot(may_not)),
         }
-        match rows(&MemRegistry::new()) {
+        match rows(&around.registry) {
             Ok(answer) => Read::Known(Seen::Answer(answer)),
             Err(_) => Read::NotKnown(Why::Unreadable),
         }
@@ -455,6 +472,10 @@ impl Store for Arc<Desk> {
 
     fn now(&self) -> LeaderTime {
         LeaderTime::from_secs(Desk::around(self).now)
+    }
+
+    fn feed(&self) -> &Arc<Feed> {
+        &self.feed
     }
 
     fn map(&self) -> Read<Arc<Signed>> {
@@ -857,7 +878,16 @@ impl Bed {
     }
 
     pub(crate) fn with(rules: Rules) -> Bed {
-        let (desk, authority) = (Arc::new(Desk::new()), Authority::new());
+        Bed::over(rules, MemMeta::new())
+    }
+
+    /// The node starts again. It has its `meta.db`, and forgets whatever it had in memory.
+    pub(crate) fn again(&self) -> Bed {
+        Bed::over(Rules::STANDARD, Arc::clone(&self.desk.group))
+    }
+
+    fn over(rules: Rules, group: Arc<MemMeta>) -> Bed {
+        let (desk, authority) = (Arc::new(Desk::over(group)), Authority::new());
         let judge = Judge::new(&authority.anchors()).unwrap();
         Bed {
             verbs: Verbs::new(Arc::clone(&desk), judge, rules),

@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
+use azlin_clusterkeys::identity::{check_keys, Reason};
 use azlin_proto::args;
 use azlin_proto::control::{Heard, Node};
 use azlin_proto::inventory::{BurnInRecord, DiskRole, Inventory, Verdict};
@@ -56,6 +57,7 @@ pub mod rotate;
 pub mod rows;
 pub mod settle;
 pub mod sign_up;
+pub mod trusted;
 pub mod unread;
 
 pub use keys::{
@@ -67,6 +69,7 @@ pub use rotate::{rotate, NotSignedHere};
 pub use rows::drop_rows;
 pub use settle::{settle, Answers};
 pub use sign_up::{set_sign_up, SignUpArgs};
+pub use trusted::{first_group_key, group_key, name_group_key, name_payments_key, payments_key};
 pub use unread::{unread, UnreadMap};
 
 pub const DEFAULT_CLUSTER: &str = "eu1";
@@ -863,7 +866,14 @@ pub fn plan_doc(
     // what every node refuses is never signed: a disk moved against the table or dropped
     // (TESTREVIEW27 sign_tests.rs:262)
     let moved = published.and_then(|m| sign::bad_transition(m, new));
-    let (plan, error) = match (new.validate(), moved) {
+    // a key that ends too early locks out everybody whose papers it signed
+    let keys = published.map(|m| check_keys(m, new, Reason::Renewal));
+    let refused = match (moved, keys) {
+        (Some(moved), _) => Some(moved.to_string()),
+        (None, Some(Err(why))) => Some(why.to_string()),
+        (None, Some(Ok(())) | None) => None,
+    };
+    let (plan, error) = match (new.validate(), refused) {
         (Err(e), _) => (None, Some(refused_map(new, &e))),
         (Ok(()), Some(r)) => (
             None,

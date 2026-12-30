@@ -11,6 +11,7 @@
 //!
 //! A server of the local test cluster has no init. There the store answers itself, through the same list.
 
+pub mod line;
 pub mod places;
 pub mod program;
 pub mod statement;
@@ -26,10 +27,13 @@ use azlin_proto::placement::sign::Issuer;
 use azlin_proto::Secret;
 use serde::{Deserialize, Serialize};
 
+pub use line::Beside;
 pub use program::{Taken, Then, TokenFrom};
 pub use way::Way;
 
-use super::BuildKind;
+use super::{BuildKind, BUILD};
+use crate::contract::exit::Fault;
+use crate::contract::started::{LineName, Started};
 use crate::util::dns::NodeResolver;
 use crate::util::http::{
     control_client_trusting, control_client_under, rows_client, ControlClient, Reqwest,
@@ -146,6 +150,15 @@ pub enum Rows {
 }
 
 impl Rows {
+    /// Through the program at the other end of the line, when init gave one. The store asks itself otherwise.
+    #[must_use]
+    pub fn of(beside: Option<Arc<dyn talk::Opens>>, node: &NodeToml) -> Rows {
+        match beside {
+            Some(opens) => Rows::Beside(opens),
+            None => Rows::Itself(RowsSettings::of(node)),
+        }
+    }
+
     /// The client of the store. None: this server has no control database.
     #[must_use]
     pub fn client(self, dns: &NodeResolver, kind: BuildKind) -> Option<ControlClient> {
@@ -155,4 +168,32 @@ impl Rows {
         };
         Some(rows_client(way))
     }
+}
+
+/// `azinit rows`, from `init::locks::begin` on: answers the store until init ends it.
+///
+/// # Errors
+/// There is no address of a database, or the line to the store is broken.
+pub async fn main(started: Started<RowsSettings>) -> anyhow::Result<i32> {
+    // `init` is the line to it, open for as long as this runs
+    let Started {
+        settings,
+        locks,
+        mut handed,
+        init: _init,
+    } = started;
+    crate::util::logging::init(
+        &format!("[n{} rows] ", settings.node_id),
+        log::LevelFilter::Info,
+        true,
+    );
+    log::info!(target: "azlin::locks", "{locks}");
+    // It keeps no last good answers in a file: it has no folder to write in. The store has them.
+    let dns = NodeResolver::for_node(&settings.dns, &settings.dns_fallback, None, None);
+    let program = settings
+        .program(&dns, BUILD)
+        .ok_or_else(|| Fault::config("no address of a control database, so nobody to ask"))?;
+    let wires = line::Wires::of(&mut handed.lines, LineName::Rows)?;
+    program::run(Arc::new(program), || wires.next()).await?;
+    Ok(0)
 }

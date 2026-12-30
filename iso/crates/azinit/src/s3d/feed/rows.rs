@@ -813,7 +813,9 @@ pub fn heads(
                 | SyncFact::Hold(_, _)
                 | SyncFact::Waits(_, _)
                 | SyncFact::Restore(_, _)
-                | SyncFact::Ends(_, _),
+                | SyncFact::Ends(_, _)
+                | SyncFact::Restores(_)
+                | SyncFact::Signed(_),
             ) => return Err(damaged("the row of a space says something else")),
         };
         heads.push((*space, head));

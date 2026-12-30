@@ -11,7 +11,7 @@
 
 use std::{
     fs,
-    io::{ErrorKind, Read, Write},
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
@@ -22,6 +22,8 @@ use azlin_drop::handover::sha256_hex;
 use azlin_regbase::{DropId, ObjectName, RequestId};
 use azlin_seams::SpaceId;
 use serde::{Deserialize, Serialize};
+
+use crate::disk;
 
 /// The file with the newest map of the storage that this program has seen, in its state folder.
 pub static MAP_FILE: &str = "map.json";
@@ -150,13 +152,8 @@ impl NewestMap {
             hash,
             key_gen,
         };
-        let temp = self.path.with_extension("new");
-        let written = serde_json::to_vec(&kept).map_err(std::io::Error::other).and_then(|bytes| {
-            let mut file = fs::File::create(&temp)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            fs::rename(&temp, &self.path)
-        });
+        let written = serde_json::to_vec(&kept).map_err(std::io::Error::other);
+        let written = written.and_then(|bytes| disk::replace(&self.path, &bytes));
         written.map_err(|_| MapLost::NotWritten)
     }
 }

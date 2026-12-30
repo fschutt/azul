@@ -11,7 +11,7 @@ use core::ops::Deref;
 use azlin_seams::{mutant, Span};
 
 use crate::signed::Document;
-use crate::signed_time::GroupTime;
+use crate::signed_time::{AskAgain, GroupTime, Running};
 
 /// How old a signed head may be when somebody decides something by it, for example gives a key to a member. And
 /// how far it may lie ahead: more than that is a clock that is wrong.
@@ -46,6 +46,10 @@ pub struct Fresh<'a, T>(&'a T);
 /// Caller: `Proven::fresh`; the client asks again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum NotFresh {
+    /// Nobody knows how late it is. The device asks for the time first. "Cannot tell yet whether this is the newest",
+    /// and never "nothing new".
+    #[error("{0}: ask for the time first")]
+    AskAgain(#[from] AskAgain),
     /// It is older than [`HEAD_AGE_MOST`]. That proves no lie: an answer can be held up on its way. The device
     /// asks for the document again.
     #[error("it was signed {by:?} ago")]
@@ -70,16 +74,17 @@ impl<'a, T: Document> Proven<'a, T> {
         Proven(says)
     }
 
-    /// The document, when it was signed a moment ago. `now` is the time of the metadata group that signs for this
-    /// account.
+    /// The document, when it was signed a moment ago. `time` is the one of the metadata group that signs for this
+    /// account, and `now` a new reading of the clock.
     ///
     /// # Errors
     ///
     /// [`NotFresh`].
-    pub fn fresh(self, now: &GroupTime) -> Result<Fresh<'a, T>, NotFresh> {
+    pub fn fresh(self, time: &GroupTime, now: Running) -> Result<Fresh<'a, T>, NotFresh> {
         let signed = self.0.signed_at();
-        let age = now.time().elapsed_since(signed);
-        let ahead = signed.elapsed_since(now.time());
+        let now = time.at(now)?;
+        let age = now.elapsed_since(signed);
+        let ahead = signed.elapsed_since(now);
         match (age, ahead) {
             (Some(by), _) if by > HEAD_AGE_MOST && !mutant!("chain_fresh_old_head_accepted") => {
                 Err(NotFresh::TooOld { by })

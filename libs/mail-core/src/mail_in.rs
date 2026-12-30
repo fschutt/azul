@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_content::pack::pack_name;
-use azlin_regbase::{DropId, SealPublic, Sent, SignatureSet};
+use azlin_regbase::{DropId, Sent, SignatureSet};
 use azlin_requests::{
     adopt, open, Adopted, Counted, FileState, Folder, Head, Joining, Listed, Mail, Noted, Opened, SealError, What, WhyByHand, PIECES_MOST,
 };
@@ -96,7 +96,7 @@ pub enum Stays {
     NoFirst,
     /// It is no piece of the mail that it is said to belong to.
     DoesNotFit,
-    /// It is sealed to another key than the ones that this device has.
+    /// This device does not have the key of the request, or the mail is sealed to another one.
     NotOpened,
     /// A newer program sealed it.
     Newer,
@@ -152,8 +152,8 @@ pub struct MailIn {
     stayed: BTreeMap<DropId, Stay>,
     /// Pieces that the storage listed in the last pass and did not give.
     not_given: BTreeSet<DropId>,
-    /// How many keys the last pass had. With another one more may open.
-    keys: usize,
+    /// Whether the last pass had the key of the request. A new phone gets the key of the space a moment after it comes in.
+    had_key: bool,
 }
 
 /// What came of the pieces of a mail.
@@ -168,16 +168,16 @@ enum Read {
 impl MailIn {
     /// Writes all whole mails of the request into the folders of `drive`, and deletes their pieces.
     ///
-    /// `request` is the entry in the signed list of the space, as this device has checked it. `keys` are the secret keys of the
-    /// request, the newest first: a mail that was on its way when the request got a new key is sealed to the one before.
+    /// `request` is the entry in the signed list of the space, as this device has checked it. `key` is the secret half of the key in it. A
+    /// request keeps its key for life, so there is one. Without it everything stays where it is.
     ///
     /// # Errors
     ///
     /// The storage or the drive did not answer. The mails before are in the folders. The next pass goes on with the others.
-    pub fn pass(&mut self, inbox: &dyn Inbox, request: &RequestRow, keys: &[KemSecret], drive: &dyn Drive) -> Result<TakenIn, DriveError> {
-        if keys.len() != self.keys {
+    pub fn pass(&mut self, inbox: &dyn Inbox, request: &RequestRow, key: Option<&KemSecret>, drive: &dyn Drive) -> Result<TakenIn, DriveError> {
+        if key.is_some() != self.had_key {
             self.stayed.clear();
-            self.keys = keys.len();
+            self.had_key = key.is_some();
         }
         let sorted = sort(&inbox.list()?, request);
         let mut done = TakenIn {
@@ -198,7 +198,7 @@ impl MailIn {
                 stayed.insert(first, same.clone());
                 continue;
             }
-            let why = match read(inbox, keys, first, &pieces)? {
+            let why = match read(inbox, key, first, &pieces)? {
                 Read::Whole { mail, of, others } => {
                     file_drop(drive, &mail)?;
                     done.delivered += 1;
@@ -288,14 +288,17 @@ fn sort(list: &[Lying], request: &RequestRow) -> Sorted {
 }
 
 /// Reads the pieces of one mail, opens them, and puts them together.
-fn read(inbox: &dyn Inbox, keys: &[KemSecret], first: DropId, pieces: &[Sent]) -> Result<Read, DriveError> {
+fn read(inbox: &dyn Inbox, key: Option<&KemSecret>, first: DropId, pieces: &[Sent]) -> Result<Read, DriveError> {
+    let Some(key) = key else {
+        return Ok(Read::Stays(Stays::NotOpened));
+    };
     if pieces.len() > MAIL_PIECES_MOST {
         return Ok(Read::Stays(Stays::TooLong));
     }
     let Some(begin) = pieces.iter().find(|piece| piece.drop == first) else {
         return Ok(Read::Stays(Stays::NoFirst));
     };
-    let opened = match opened(inbox, keys, begin)? {
+    let opened = match opened(inbox, key, begin)? {
         Piece::Opened(opened) => opened,
         Piece::Stays(why) => return Ok(Read::Stays(why)),
         Piece::Gone => return Ok(Read::Gone(first)),
@@ -313,7 +316,7 @@ fn read(inbox: &dyn Inbox, keys: &[KemSecret], first: DropId, pieces: &[Sent]) -
     // The first one that did not open or was not given. A mail that is whole without it does not need it.
     let mut lacks = None;
     for piece in pieces.iter().filter(|piece| piece.drop != first) {
-        let why = match self::opened(inbox, keys, piece)? {
+        let why = match self::opened(inbox, key, piece)? {
             Piece::Opened(opened) => match joining.piece(&opened.head, opened.contents()) {
                 Ok(at) => {
                     parts.insert(at, opened);
@@ -345,7 +348,7 @@ enum Piece {
     Gone,
 }
 
-fn opened(inbox: &dyn Inbox, keys: &[KemSecret], piece: &Sent) -> Result<Piece, DriveError> {
+fn opened(inbox: &dyn Inbox, key: &KemSecret, piece: &Sent) -> Result<Piece, DriveError> {
     let Some(sealed) = inbox.read(piece)? else {
         return Ok(Piece::Gone);
     };
@@ -353,16 +356,13 @@ fn opened(inbox: &dyn Inbox, keys: &[KemSecret], piece: &Sent) -> Result<Piece, 
     if pack_name(&sealed) != piece.hash {
         return Ok(Piece::Stays(Stays::Changed));
     }
-    for key in keys {
-        let why = match open(&Policy::strongest(), key, (&piece.request, &piece.drop), &sealed) {
-            Ok(opened) => return Ok(Piece::Opened(opened)),
-            Err(SealError::NotOpened | SealError::NotSealed) => continue,
-            Err(SealError::Newer) => Stays::Newer,
-            Err(SealError::NoFile | SealError::TooLong) => Stays::NoMail,
-        };
-        return Ok(Piece::Stays(why));
-    }
-    Ok(Piece::Stays(Stays::NotOpened))
+    let why = match open(&Policy::strongest(), key, (&piece.request, &piece.drop), &sealed) {
+        Ok(opened) => return Ok(Piece::Opened(opened)),
+        Err(SealError::NotOpened | SealError::NotSealed) => Stays::NotOpened,
+        Err(SealError::Newer) => Stays::Newer,
+        Err(SealError::NoFile | SealError::TooLong) => Stays::NoMail,
+    };
+    Ok(Piece::Stays(why))
 }
 
 /// The mail for its folder. The parts stand in the order of their places in it.
@@ -385,13 +385,6 @@ fn dropped(mail: &Mail, parts: &BTreeMap<u64, Opened>) -> Dropped {
         mailbox: mail.mailbox().map(str::to_string),
         place,
     }
-}
-
-/// Whether `key` is the secret half of the key that the signed list names for this request. A device checks it once when it gets the
-/// key, so a wrong one is noticed before a mail lies there that nobody can open.
-#[must_use]
-pub fn is_the_key_of(request: &SealPublic, key: &KemSecret) -> bool {
-    key.public().is_ok_and(|public| public.suite == request.suite() && public.bytes == request.keys())
 }
 
 #[cfg(test)]

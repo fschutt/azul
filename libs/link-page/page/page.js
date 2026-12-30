@@ -35,6 +35,7 @@ const TEXTS = {
     busy: "The server is busy. Try again in a moment.",
     odd: "Something went wrong. Try again.",
     app: "Open this link in AzDrive.", drive: "Open in AzDrive",
+    broken: "This link cannot take files. Ask for a new one.",
     unseen: "This file cannot be shown here.",
     mark: "Link {id} · {day}",
   },
@@ -67,6 +68,7 @@ const TEXTS = {
     busy: "Der Server ist ausgelastet. Versuchen Sie es gleich noch einmal.",
     odd: "Etwas ist schiefgegangen. Versuchen Sie es noch einmal.",
     app: "Öffnen Sie diesen Link in AzDrive.", drive: "In AzDrive öffnen",
+    broken: "Dieser Link kann keine Dateien annehmen. Bitten Sie um einen neuen.",
     unseen: "Diese Datei lässt sich hier nicht anzeigen.",
     mark: "Link {id} · {day}",
   },
@@ -194,6 +196,8 @@ const day = (secs) => new Intl.DateTimeFormat(LANGUAGE, { dateStyle: "medium", t
 const facts = (...texts) => el("p", { class: "facts" }, texts.filter(Boolean).join(" · "));
 /** What the sender wrote. It comes with the files, or stands in front of them. */
 const message = (text) => (text ? el("p", { class: "message" }, text) : null);
+/** Somebody has changed the way back to the sender. */
+const broken = () => (list.broken ? el("p", { class: "bad" }, say("broken")) : null);
 /** The way into the app, which opens the same link. */
 const toDrive = (more = {}) => el("a", { class: "button", href: `azlin://drive${location.pathname}${location.hash}`, ...more }, say("drive"));
 const last = (path) => path.slice(path.lastIndexOf("/") + 1);
@@ -397,7 +401,7 @@ async function showFile(file, back) {
     ...(list.app && !back ? [toDrive()] : []),
   );
   const place = el("div", { class: "look" });
-  show(heading(last(name)), facts(amount(size), list.ends && !back && say("until", { day: day(list.ends) })), back ? null : message(list.message), actions, place);
+  show(heading(last(name)), facts(amount(size), list.ends && !back && say("until", { day: day(list.ends) })), back ? null : message(list.message), back ? null : broken(), actions, place);
   // Who may save the file is not told that he cannot look at it here.
   const unseen = () => (list.download ? [] : [el("p", { class: "facts" }, say("unseen"))]);
   if (size > SHOW_MAX || size === 0) {
@@ -460,6 +464,7 @@ function showFolder(path) {
     heading((top && list.title) || folder),
     facts(count(under.length), amount(size), top && list.ends && say("until", { day: day(list.ends) })),
     top ? message(list.message) : null,
+    top ? broken() : null,
     actions,
     el(
       "ul",
