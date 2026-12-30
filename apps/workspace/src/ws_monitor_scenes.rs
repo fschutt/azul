@@ -149,7 +149,7 @@ fn collected_at(shape: &Shape, t: Time, start: Time, end: Time, index: u64) -> C
         out.put(&limits, "server.uptime.seconds", one, Kind::Gauge, (9 * DAY + (t - start)) as f64);
         out.put(&limits, "server.reboot.needed", one, Kind::State, 0.0);
         out.put(&limits, "server.units.failed", one, Kind::Gauge, 0.0);
-        out.put(&limits, "server.unit.failed", &[("server", server), ("unit", "stalwart-mail.service")], Kind::State, 0.0);
+        out.put(&limits, "server.unit.failed", &[("server", server), ("unit", "stalwart.service")], Kind::State, 0.0);
         out.put(&limits, "server.journal.errors", one, Kind::Gauge, (at(7) * 3.0).floor());
         out.put(&limits, "server.reach.ms", one, Kind::Gauge, 24.0 + 8.0 * at(8));
         out.put(&limits, "server.reach.down", one, Kind::State, 0.0);

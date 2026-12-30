@@ -502,7 +502,7 @@ fn only_the_service_that_the_app_can_start_again_offers_it() {
     let mut ws = window();
     ws_monitor_scenes::apply(&mut ws, "monitor-alerts");
     let server = ws.workspace.servers[0].id.clone();
-    for (unit, offered) in [("stalwart-mail.service", true), ("nginx.service", false)] {
+    for (unit, offered) in [("stalwart.service", true), ("nginx.service", false)] {
         let mut broken = Collected::default();
         broken.put(&MetricLimits::default(), "server.unit.failed", &[("server", server.as_str()), ("unit", unit)], Kind::State, 2.0);
         let at = now();

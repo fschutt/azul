@@ -212,16 +212,8 @@ There is no signature: the app pins the SHA-256 of each file and refuses a file 
 
 The workflow `.github/workflows/server-tools.yml` tries the program on a machine with systemd: the two unit files as `systemd-analyze verify` and `systemd-analyze security` read them, and the timer of `azdrive monitor` with the steps of `azlin-root` for the order `SetTimer`. The unit runs once under the user `azlin-monitor`, the history it wrote is read back as that user, and the timer must make a second look by itself.
 
-A server that has a newer `azdrive` than the list of an AzWorkspace keeps it: the step ends with `AZ-ERROR=program-newer:<version>`, and AzWorkspace says that it has to be updated first. An older one is replaced, and the side that runs is started again with the new program. An `azdrive` before 0.5.0 does not say how far an upload key reaches (`KEY_REACH`); AzWorkspace does not leave a key on such a server and asks for the steps to be run again.
+A server that has a newer `azdrive` than the list of an AzWorkspace keeps it: the answer to the order is `newer` with its version, and AzWorkspace says that it has to be updated first. An older one is replaced, and the side that runs is started again with the new program. An `azdrive` before 0.5.0 does not say how far an upload key reaches (`KEY_REACH`); AzWorkspace does not leave a key on such a server and asks for the steps to be run again.
 
 ### 9.2 The local path mode (no publication)
 
-For a test on a local VM, the file need not be published. An entry with `local_path` and no `url` is installed like this:
-
-1. `local_path` is a file on the machine of the app. A relative path is read from the folder of the list. `server_binaries.py local <out-dir>` writes such a list, with the file name as `local_path`.
-2. The app reads the file and compares its size and its sha256 with the entry. A file that differs is refused (`azworkspace-deliver-binary-bad`, field `local_path`), and nothing is sent.
-3. The app copies the file with `scp` to a new folder on the server (`/tmp/azlin-stage.<random>`, mode 0700, owned by the login user).
-4. The `Deliver` script gets `file:<that path on the server>` where it gets the https address otherwise. Its `fetch_program` copies that file instead of calling curl, and then compares the sha256 again with the pinned one before it installs. A file that differs ends the script with `AZ-ERROR=checksum:<name>` (exit 21), as for a download.
-5. The folder is removed at the end of the step, also when the step fails.
-
-When an entry has both `local_path` and `url`, the local path wins. The check mode of the step needs no file: it compares the installed binary with the pinned sha256, as before.
+For a test on a local VM, the file need not be published. An entry with `local_path` and no `url` is a file on the machine of the app; a relative path is read from the folder of the list. `server_binaries.py local <out-dir>` writes such a list. The app compares the size and the SHA-256 with the entry, as it does with a download, and sends the file with the same order. A file that differs is refused (`azworkspace-deliver-binary-bad`, field `local_path`), and nothing is sent. When an entry has both, the local path wins.
