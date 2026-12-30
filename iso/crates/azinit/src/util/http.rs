@@ -8,15 +8,25 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use azlin_proto::hrana::{Client, HttpPost};
+use azlin_proto::hrana::{body_of, Call, Client, HttpPost, Stmt};
 
 use super::dns::NodeResolver;
+use crate::s3d::node_rows::Way;
+
+/// How the statements get to the database.
+#[derive(Clone)]
+enum Through {
+    /// This process connects to it. Built with the timeout and resolver given to
+    /// [`Reqwest::with_resolver`].
+    Straight(reqwest::Client),
+    /// The store of a server asks the program that has the token.
+    Rows(Way),
+}
 
 /// The [`HttpPost`] transport the Hrana client sends through.
 #[derive(Clone)]
 pub struct Reqwest {
-    /// Built with the timeout and resolver given to [`Reqwest::with_resolver`].
-    client: reqwest::Client,
+    through: Through,
     /// The far end whose roots are pinned (the control plane): a certificate under none of them
     /// is a `tls_pin` event, and the error says so (ENTERPRISE27 n08).
     pinned: Option<super::trust::Pinned>,
@@ -30,7 +40,7 @@ impl Reqwest {
     /// Names resolved through `dns` (s3d: the node's resolver); none: the system's.
     pub fn with_resolver(timeout: Duration, dns: Option<&NodeResolver>) -> Self {
         Reqwest {
-            client: build_client_with(timeout, dns),
+            through: Through::Straight(build_client_with(timeout, dns)),
             pinned: None,
         }
     }
@@ -48,8 +58,27 @@ impl Reqwest {
             finish(builder(timeout, dns).tls_built_in_root_certs(false))
         });
         Reqwest {
-            client,
+            through: Through::Straight(client),
             pinned: None,
+        }
+    }
+
+    /// The transport of the store: `way` leads to the program that has the token of the database.
+    #[must_use]
+    pub fn rows(way: Way) -> Self {
+        Reqwest {
+            through: Through::Rows(way),
+            // the program looks at the certificate, and its error says what is wrong with it
+            pinned: Some(super::trust::Pinned::ControlPlane),
+        }
+    }
+
+    /// The way of a transport that [`Reqwest::rows`] made.
+    #[must_use]
+    pub fn way(&self) -> Option<&Way> {
+        match &self.through {
+            Through::Straight(_) => None,
+            Through::Rows(way) => Some(way),
         }
     }
 
@@ -190,8 +219,11 @@ impl HttpPost for Reqwest {
         body: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
         Box::pin(async move {
-            let mut req = self
-                .client
+            let client = match &self.through {
+                Through::Straight(client) => client,
+                Through::Rows(_) => return Err("the store asks the control database by the names of its statements only".to_string()),
+            };
+            let mut req = client
                 .post(url)
                 .header("content-type", "application/json")
                 .body(body);
@@ -202,6 +234,32 @@ impl HttpPost for Reqwest {
             let status = resp.status().as_u16();
             let bytes = read_capped(resp, HRANA_BODY_MAX).await?;
             Ok((status, bytes.to_vec()))
+        })
+    }
+
+    fn statements<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        call: Call,
+        stmts: &'a [Stmt],
+    ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+        Box::pin(async move {
+            match &self.through {
+                Through::Straight(_) => {
+                    self.post_json(url, bearer, body_of(call, stmts)?).await
+                }
+                Through::Rows(way) => {
+                    let said = way.statements(call, stmts).await;
+                    // the program that saw the certificate has nobody it could tell: the store reports it
+                    if let (Err(why), Some(end)) = (&said, self.pinned) {
+                        if why.ends_with(end.why()) {
+                            super::trust::pin_refused(end);
+                        }
+                    }
+                    said
+                }
+            }
         })
     }
 }
@@ -303,6 +361,12 @@ pub fn control_client_trusting(
     let transport = Reqwest::trusting(Duration::from_secs(20), dns, &policy)
         .pinned_as(super::trust::Pinned::ControlPlane);
     Client::new(transport, url, token)
+}
+
+/// The store's client of the control database: it has no token and no address, `way` leads to the program that has both.
+#[must_use]
+pub fn rows_client(way: Way) -> ControlClient {
+    Client::new(Reqwest::rows(way), "", None)
 }
 
 /// Sends a SigV4-signed request (`azlin_proto::s3req`) and returns `(status, headers, body)`; the
@@ -543,6 +607,13 @@ pub(crate) mod control_double {
         /// A client of it with the bearer `token`.
         pub fn client(&self, token: Option<String>) -> Client<Control> {
             Client::new(self.clone(), "http://127.0.0.1:8080", token)
+        }
+
+        /// The client that the store of the server `node_id` has: it asks a program that has the token.
+        pub fn store_client(&self, node_id: u64, token: Option<String>) -> super::ControlClient {
+            use crate::s3d::node_rows::{program::Program, statement::Tests, Way};
+            let program = Program::new(self.client(token), node_id, Tests::No);
+            super::rows_client(Way::here(Arc::new(program)))
         }
     }
 
