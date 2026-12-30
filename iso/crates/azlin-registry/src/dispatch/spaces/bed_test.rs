@@ -4,8 +4,10 @@
 //! account first. Only the signatures are not real ones. In their place there are hashes ([`Sets`]), and a sealed key is a few bytes that say
 //! nothing. What a sealed key says on its outside is looked at before the group hears of it (`keys::sound`), and has tests of its own.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use azlin_policy::Policy;
 use azlin_regbase::{
     bundle_lens, new_key_suite, AccountId, AccountKind, Again, CosignedBy, MemberKind, Place,
     SealPublic, SignerPublic, StrongColumns,
@@ -31,10 +33,13 @@ use azlin_wire::values::{
 use azlin_wire::verbs::{
     KeyOf, SpaceChange, SpaceEntry, TeamEntry, WrapKind, WrapPlace, WrappedKey,
 };
+use azul_crypto::kem::kem_keygen_from_seed;
 
-use super::lists::{list_now, NoMemory, SpaceStates};
+use super::fetch::{may_fetch, MayFetch, NoRight, Reader};
+use super::lists::{list_now, NoMemory, RecentSpaces, SpaceStates};
 use super::{Added, Refused, Sent, SpacesCmd, SpacesReply};
 use crate::apply::{Applied, ApplyCtx};
+use crate::check::Places;
 use crate::dispatch::team_log::{team_now, RecentTeams};
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::{Answer, Checks, Command, Entry};
@@ -95,23 +100,34 @@ pub fn account() -> AccountId {
 
 const RANDOM: AccountRandom = AccountRandom::from_bytes([7; 16]);
 
-/// The public keys of the laptop of `n`. Those of the person are `keys(200 + n)`, those of group `n` begin with `100 + n`.
+/// Public keys to which something can be sealed: the log of the team takes no others. Making them takes some milliseconds, and nearly every
+/// test needs the same ones.
+fn seals_with(seed: [u8; 32]) -> Vec<u8> {
+    static MADE: Mutex<BTreeMap<[u8; 32], Vec<u8>>> = Mutex::new(BTreeMap::new());
+    let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    let public = made.entry(seed).or_insert_with(|| {
+        let (public, _) = kem_keygen_from_seed(new_key_suite(), &seed).expect("a pair of keys");
+        public.bytes
+    });
+    public.clone()
+}
+
+/// The public keys of the laptop of `n`. Those of the person are `keys(200 + n)`.
 pub fn keys(n: u8) -> PublicKeys {
     let suite = new_key_suite();
-    let (seals, signs) = bundle_lens(suite).expect("the suite for new keys");
-    let columns = StrongColumns::new(suite, vec![n; seals], vec![n; signs]);
+    let (_, signs) = bundle_lens(suite).expect("the suite for new keys");
+    let columns = StrongColumns::new(suite, seals_with([n; 32]), vec![n; signs]);
     PublicKeys::from_columns(columns.expect("the right lengths")).expect("keys of a device")
 }
 
 /// The next key of a group.
 fn group_key(n: u8, number: u32) -> NextGroupKey {
-    let suite = new_key_suite();
-    let (length, _) = bundle_lens(suite).expect("the suite for new keys");
-    let mut bytes = vec![100 + n; length];
-    bytes[1..5].copy_from_slice(&number.to_be_bytes());
+    let mut seed = [100 + n; 32];
+    seed[1..5].copy_from_slice(&number.to_be_bytes());
+    let public = SealPublic::new(new_key_suite(), seals_with(seed));
     NextGroupKey {
         epoch: epoch(number),
-        public: SealPublic::new(suite, bytes).expect("the right length"),
+        public: public.expect("the right length"),
     }
 }
 
@@ -254,19 +270,18 @@ pub fn change(entry: SpaceEntry, keys: Vec<WrappedKey>) -> SpaceChange {
 /// A registry with the account of Alice.
 pub struct Bed {
     pub reg: MemRegistry,
+    /// The lists that this server has in its memory.
+    pub memory: RecentSpaces,
     pub now: u64,
     index: u64,
 }
 
 impl Bed {
-    /// Alice, Bob, Carol and Dave, the group of Bob and Carol, and no space yet.
-    pub fn before() -> Bed {
-        Bed::of(AccountKind::Team)
-    }
-
-    pub fn of(kind: AccountKind) -> Bed {
+    /// Alice has opened an account of this kind and is alone in it.
+    pub fn alone(kind: AccountKind) -> Bed {
         let mut bed = Bed {
             reg: MemRegistry::new(),
+            memory: RecentSpaces::new(10_000),
             now: TODAY,
             index: 1,
         };
@@ -278,8 +293,15 @@ impl Bed {
             member_keys: keys(200 + ALICE),
             device_keys: keys(ALICE),
             random: RANDOM,
+            policy: Policy::defaults(kind),
         };
         bed.team_adds(ALICE, &[], genesis);
+        bed
+    }
+
+    /// Alice, Bob, Carol and Dave, the group of Bob and Carol, and no space yet.
+    pub fn before() -> Bed {
+        let mut bed = Bed::alone(AccountKind::Team);
         for n in [BOB, CAROL, DAVE] {
             bed.joins(n);
         }
@@ -424,6 +446,29 @@ impl Bed {
         self.list_of(SPACE).expect("a space")
     }
 
+    /// How far the two lists go.
+    pub fn places(&self) -> Places {
+        let list = self.list_of(SPACE);
+        let head = list.as_ref().and_then(|list| list.chain_head());
+        Places {
+            team: Some(self.team_place()),
+            space: head.map(|head| Place {
+                seq: head.seq,
+                hash: head.hash,
+                restores: RestoreEpoch::ZERO,
+            }),
+        }
+    }
+
+    /// What this member gets of the keys.
+    pub fn may_fetch(&self, n: u8) -> Result<MayFetch, NoRight> {
+        let reader = Reader {
+            account: account(),
+            member: member(n),
+        };
+        may_fetch(&reader, &self.list(), &self.team(), at(self.now))
+    }
+
     /// The next entry of the list, signed by the laptop of `by`, which has read the whole team log.
     pub fn entry(&self, by: u8, op: SpaceOp) -> SpaceEntry {
         self.entry_in(SPACE, by, op, self.team_place())
@@ -476,12 +521,20 @@ impl Bed {
     /// The order comes, and its rows are written.
     pub fn gives(&mut self, cmd: &SpacesCmd) -> Result<Added, Refused> {
         let applied = self
-            .applies(&self.reg, &NoMemory, cmd)
+            .applies(&self.reg, &self.memory, cmd)
             .expect("a registry that answers");
         self.commits(&applied.changes);
         self.now += 10;
         match applied.reply {
-            Answer::Spaces(SpacesReply::Added(added)) => Ok(added),
+            Answer::Spaces(SpacesReply::Added(added)) => {
+                // This server goes on with the list that it has worked out. Another one reads it from the rows, and it is the same.
+                let space = cmd.sent().space;
+                let kept = list_now(&self.reg, &self.memory, &account(), &space);
+                let kept = kept.expect("a list that can be read").expect("a space");
+                let read = self.list_of(space).expect("a space");
+                assert_eq!(kept.state_hash(), read.state_hash(), "{cmd:?}");
+                Ok(added)
+            }
             Answer::Spaces(SpacesReply::Refused(why)) => {
                 assert!(applied.changes.is_empty(), "{why}, and it wrote something");
                 assert!(applied.events.is_empty(), "{why}, and somebody hears of it");
@@ -602,8 +655,8 @@ impl Bed {
                 signer: signer.id(),
             },
         };
-        let changes = super::heads::moved(account(), SPACE, moved);
-        self.commits(&changes);
+        let changes = super::heads::moved(&self.reg, account(), SPACE, moved);
+        self.commits(&changes.expect("a registry that answers"));
     }
 
     // ---- the rows ----

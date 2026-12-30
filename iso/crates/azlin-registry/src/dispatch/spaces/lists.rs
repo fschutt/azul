@@ -24,7 +24,9 @@ use crate::store::RegistryRead;
 ///
 /// A state is found by the whole mark of its list, the hash over all entries with their times. So a state that was worked out for a change
 /// which nobody committed is never found by mistake.
-pub trait SpaceStates {
+///
+/// The part that applies the log of the group and the parts that answer questions share one memory.
+pub trait SpaceStates: Send + Sync {
     /// The state of the list with this mark, if it is here.
     fn at(&self, mark: &LogMark) -> Option<Arc<SpaceState>>;
 

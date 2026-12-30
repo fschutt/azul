@@ -22,8 +22,15 @@ use crate::space_rows::{
 };
 use crate::store::{Change, RegistryRead};
 
-/// How many moves of a head are remembered. A new key names an entry that its author has just read, so it is one of the newest.
+/// The moves of a head are remembered that lead to one of its 1,000 newest entries. A new key names an entry that its author has just read, so it
+/// is one of them.
 pub const MOVES_KEPT: u64 = 1_000;
+
+/// The oldest entry whose move is remembered while the head stands at `newest`.
+fn oldest_kept(newest: EntryNumber) -> EntryNumber {
+    let before = newest.get().saturating_sub(MOVES_KEPT);
+    EntryNumber::new(before.saturating_add(1)).unwrap_or(EntryNumber::FIRST)
+}
 
 /// Why the entry of a new key does not come into the list.
 pub(super) enum NotEnough {
@@ -93,43 +100,106 @@ fn remembered(
     space: &SpaceId,
 ) -> Result<Remembered, StoreError> {
     let mut list: Vec<Moved> = Vec::new();
-    let from = SpaceRowKey::Of(*space, SpacePart::Moved(EntryNumber::FIRST));
+    each_move(rows, account, space, EntryNumber::FIRST, |moved| {
+        list.push(moved);
+        Further::Yes
+    })?;
+    // The rows alone do not say it. A head can go from entry 3 to entry 7 in one move, and then nothing is missing between the two.
+    let all_from = list
+        .last()
+        .map_or(EntryNumber::FIRST, |newest| oldest_kept(newest.entry.number));
+    list.retain(|moved| moved.entry.number >= all_from);
+    Ok(Remembered { all_from, list })
+}
+
+/// Gives the remembered moves from this entry on to `each`, the oldest first, until it has enough.
+fn each_move(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+    from: EntryNumber,
+    mut each: impl FnMut(Moved) -> Further,
+) -> Result<(), StoreError> {
+    let from = SpaceRowKey::Of(*space, SpacePart::Moved(from));
     each_space_row(rows, account, from, |row| match row.fact {
-        SpaceFact::Moved(of, moved) if of == *space => {
-            list.push(moved);
-            Ok(Further::Yes)
-        }
+        SpaceFact::Moved(of, moved) if of == *space => Ok(each(moved)),
         SpaceFact::Root(_)
         | SpaceFact::Now(_)
         | SpaceFact::Grant(..)
         | SpaceFact::Key(..)
         | SpaceFact::Took(..)
         | SpaceFact::Moved(..) => Ok::<Further, StoreError>(Further::Enough),
-    })?;
-    Ok(Remembered {
-        // The oldest rows go first, so whatever is there from the oldest one on is all of it.
-        all_from: list.first().map_or(EntryNumber::FIRST, |moved| moved.entry.number),
-        list,
     })
 }
 
-/// The changes that remember a move of the head, and forget the one that is [`MOVES_KEPT`] before it.
+/// The changes that remember a move of the head. The moves to entries that are older than [`MOVES_KEPT`] go, and so do those to newer entries:
+/// a head never goes back, so they are from a time that a restore has undone.
+///
+/// # Errors
+///
+/// A row cannot be read.
 ///
 /// Caller: `head_set`, in the step that moves the head.
-#[must_use]
-pub fn moved(account: AccountId, space: SpaceId, moved: Moved) -> Vec<Change> {
-    let old = moved.entry.number.get().checked_sub(MOVES_KEPT);
-    let old = old.and_then(EntryNumber::new);
-    let forget = old.map(|number| Change::DropSpaceRow {
+pub fn moved(
+    rows: &(impl RegistryRead + ?Sized),
+    account: AccountId,
+    space: SpaceId,
+    moved: Moved,
+) -> Result<Vec<Change>, StoreError> {
+    let number = moved.entry.number;
+    let mut changes = set_back(rows, account, space, &UpTo::Entry(moved.entry))?;
+    let oldest = oldest_kept(number);
+    each_move(rows, &account, &space, EntryNumber::FIRST, |old| {
+        if old.entry.number < oldest {
+            changes.push(forget(account, space, old.entry.number));
+            Further::Yes
+        } else {
+            Further::Enough
+        }
+    })?;
+    changes.push(Change::PutSpaceRow(SpaceRowOf {
+        account,
+        fact: SpaceFact::Moved(space, moved),
+    }));
+    Ok(changes)
+}
+
+/// The changes that forget every move to an entry after `end`.
+///
+/// Example: the servers are set back to a copy from the morning, and the files of a space end with entry 5 again. Carol wrote entry 9 at noon and
+/// is out. As long as her move is remembered, every new key would have to name entry 9, and nobody has that one any more.
+///
+/// # Errors
+///
+/// A row cannot be read.
+///
+/// Caller: the step that takes a restore, for each space whose files it sets back.
+pub fn set_back(
+    rows: &(impl RegistryRead + ?Sized),
+    account: AccountId,
+    space: SpaceId,
+    end: &UpTo,
+) -> Result<Vec<Change>, StoreError> {
+    let first = match end {
+        UpTo::Nothing => Some(EntryNumber::FIRST),
+        UpTo::Entry(end) => end.number.next(),
+    };
+    let mut changes = Vec::new();
+    if let Some(first) = first {
+        each_move(rows, &account, &space, first, |undone| {
+            changes.push(forget(account, space, undone.entry.number));
+            Further::Yes
+        })?;
+    }
+    Ok(changes)
+}
+
+const fn forget(account: AccountId, space: SpaceId, number: EntryNumber) -> Change {
+    Change::DropSpaceRow {
         account,
         space,
         which: Droppable::Moved(number),
-    });
-    let put = Change::PutSpaceRow(SpaceRowOf {
-        account,
-        fact: SpaceFact::Moved(space, moved),
-    });
-    [put].into_iter().chain(forget).collect()
+    }
 }
 
 /// Whether a new head of a space may be written with this key.

@@ -1,441 +1,531 @@
 //! Which changes of a member list are taken, and what each one writes.
 
-use azlin_contract::native::Verb;
-use azlin_seams::{AccountId, ChainSeq, MemberId};
-use azlin_space_log::{EntryNumber, NameAnother, UpTo};
-use azlin_spaces::{Grantee, HistoryMode, SpaceOpName, SpaceRefusal, SpaceRole};
+use azlin_contract::ReadOnlyWhy;
+use azlin_regbase::AccountKind;
+use azlin_seams::KeyId;
+use azlin_space_log::{EntryNumber, UpTo};
+use azlin_spaces::{GrantRole, Grantee, HistoryMode, SpaceKind, SpaceOp};
+use azlin_wire::verbs::{WrapKind, WrappedKey};
 
-use super::account::RootSpace;
 use super::bed::*;
-use super::keys::{may_fetch, KeyFor, KeyRefused, NoRight};
+use super::fetch::NoRight;
+use super::heads::{key_of_head, KeyOfHead};
+use super::keys::KeyRefused;
 use super::*;
-use crate::apply::refusal_defects;
+use crate::apply::{refusal_defects, Code};
+use crate::check::AccountSays;
+use crate::digest::registry_digest;
+use crate::dispatch::{Answer, Stopped};
+use crate::entries::{EntryKey, LogOf};
+use crate::error::StoreError;
+use crate::events::{Audience, EventKind, EventSubject};
+use crate::rows::{AccountState, Holds};
+use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey, SpaceRowOf};
+use crate::store::Change;
+use crate::testkit::{FaultyRead, Fixture};
 
-/// Every change that a list knows, in an order in which each one is allowed.
-fn one_of_each(bed: &Bed) -> [SpaceOp; 5] {
-    [
-        create(HistoryMode::Full),
-        grant(person(BOB), SpaceRole::Editor),
-        SpaceOp::History {
-            mode: HistoryMode::Forward,
-        },
-        rekey(2, UpTo::Nothing, bed.team.place()),
-        revoke(person(BOB)),
+/// Changes that Alice makes one after the other, each with the keys that it needs.
+fn one_of_each(bed: &Bed) -> Vec<(SpaceOp, Vec<WrappedKey>)> {
+    let to_all = [ALICE, BOB].map(|n| bed.key_for(&person(n), 2));
+    vec![
+        (
+            create(HistoryMode::Full),
+            vec![bed.key_for(&person(ALICE), 1)],
+        ),
+        (
+            grant(person(BOB), GrantRole::Editor),
+            vec![bed.key_for(&person(BOB), 1)],
+        ),
+        (
+            rekey(2, UpTo::Nothing),
+            to_all.into_iter().chain([link(1)]).collect(),
+        ),
+        (
+            SpaceOp::History {
+                mode: HistoryMode::Forward,
+            },
+            Vec::new(),
+        ),
+        (revoke(person(BOB)), Vec::new()),
     ]
 }
 
-fn right_keys(bed: &Bed, op: &SpaceOp) -> Vec<WrappedKey> {
-    match op {
-        SpaceOp::Create { .. } => vec![key_for(ALICE, &person(ALICE), 1)],
-        SpaceOp::Grant { grantee, .. } => vec![key_for(ALICE, grantee, 1)],
-        SpaceOp::Rekey { .. } => bed.keys_of(ALICE, 2),
-        SpaceOp::Revoke { .. } | SpaceOp::History { .. } => Vec::new(),
+fn sent(entry: SentEntry, keys: Vec<WrappedKey>) -> Sent {
+    Sent {
+        account: account(),
+        space: SPACE,
+        change: change(entry, keys),
     }
 }
 
-/// Bob and Carol are taken out while nothing else about the keys is as it should be: the space has had several keys or
-/// one, nobody can make a new one now, and no public key can be read. Each removal counts at once.
+/// Bob and Carol are taken out while nothing else about the keys is as it should be: the space has had one key or several, and nobody can make a
+/// new one now. Each removal counts at once.
 #[test]
 fn a_removal_works_whatever_the_key_epoch() {
     for newest in 1..=4 {
         let mut bed = Bed::new(HistoryMode::Full);
-        bed.lets_in(person(BOB), SpaceRole::Editor);
-        bed.lets_in(person(CAROL), SpaceRole::Editor);
+        for n in [BOB, CAROL] {
+            bed.lets_in(person(n), GrantRole::Editor);
+        }
         for _ in 1..newest {
             bed.gets_a_key(UpTo::Nothing);
         }
         // Carol wrote entry 7 and left the team. The key that Alice's laptop has just made names an older entry.
         bed.moves_the_head(CAROL, 7);
-        bed.team.leaves(CAROL, bed.now);
-        let key = rekey(newest + 1, UpTo::Nothing, bed.team.place());
-        let refused = bed.is_refused(ALICE, key, &bed.keys_of(ALICE, newest + 1));
-        assert_eq!(refused, Refused::Names(NameAnother::AtLeast(point(7))));
-        bed.book.unreadable = [ALICE, BOB, CAROL].map(person).into();
+        bed.leaves(CAROL);
+        let keys = bed.keys_of(newest + 1);
+        let refused = bed.is_refused(ALICE, rekey(newest + 1, UpTo::Nothing), keys);
+        assert_eq!(refused, Refused::NamesOldFiles);
 
         for gone in [BOB, CAROL] {
-            let writes = bed.does(ALICE, revoke(person(gone)), &[]);
-            let drops = Write::DropKeys {
-                to: person(gone),
-                through: epoch(newest),
-            };
-            assert!(writes.contains(&drops), "{writes:?}");
-            let now = at(bed.now);
-            let fetches = may_fetch(&asks(gone), &bed.list, &bed.team.state, now);
-            assert!(matches!(fetches, Err(NoRight)), "{gone} after key {newest}");
-            let his = |to: &KeyFor| *to == KeyFor::Somebody(person(gone));
-            assert!(!bed.rows.keys().any(|(_, to)| his(to)));
+            let whose = person(gone);
+            assert!(bed.numbers_for(&whose).contains(&newest));
+            bed.does(ALICE, revoke(whose), Vec::new());
+            assert_eq!(
+                bed.numbers_for(&whose),
+                Vec::<u32>::new(),
+                "{gone}, {newest}"
+            );
+            assert!(matches!(bed.may_fetch(gone), Err(NoRight)));
         }
         // The key is still the old one, so whoever stays goes on with it until the new one is there.
-        assert_eq!(key_of_head(&bed.list, epoch(newest)), KeyOfHead::Newest);
+        let counts = key_of_head(&bed.reg, &account(), &SPACE, epoch(newest));
+        assert_eq!(counts, Ok(KeyOfHead::Newest));
     }
 }
 
-/// The answer to a change gets lost, and the laptop sends it again a day later, after others have changed the list too.
+/// The rows of a change say all that the list says, after each kind of change.
+#[test]
+fn a_change_writes_everything_that_follows_from_it() {
+    let mut bed = Bed::before();
+    for (op, keys) in one_of_each(&bed) {
+        let what = format!("{op:?}");
+        bed.does(ALICE, op, keys);
+        let list = bed.list();
+        let head = list.chain_head().expect("a first entry");
+        let entry = EntryKey {
+            log: LogOf::Space(SPACE),
+            seq: head.seq,
+        };
+        let entry = bed.reg.log_entry(&account(), &entry);
+        assert_eq!(entry.map(|row| row.map(|row| row.hash)), Ok(Some(head.hash)));
+
+        let now = bed.row(SpaceRowKey::Of(SPACE, SpacePart::Now));
+        let row = list.row().expect("a space");
+        assert_eq!(now, Some(SpaceFact::Now(row)), "{what}");
+        for right in list.grants() {
+            let key = SpaceRowKey::Of(SPACE, SpacePart::Grant(right.grantee));
+            let row = Some(SpaceFact::Grant(SPACE, right.clone()));
+            assert_eq!(bed.row(key), row, "{what}");
+        }
+    }
+    assert_eq!(bed.numbers_for(&person(ALICE)), [1, 2]);
+    assert_eq!(bed.numbers_for(&person(BOB)), Vec::<u32>::new());
+}
+
+/// The answer to a change gets lost, and the laptop sends it again later, after others have changed the list too.
 #[test]
 fn a_change_that_is_sent_again_is_there_once() {
     let mut bed = Bed::before();
-    let mut sent = Vec::new();
-    for op in one_of_each(&bed) {
-        let keys = right_keys(&bed, &op);
-        let entry = bed.entry(ALICE, op);
-        let added = Added {
-            seq: entry.seq,
-            hash: entry.hash,
-            time: at(bed.now),
-        };
-        bed.stores(ALICE, &entry, &keys);
-        sent.push((entry, keys, added));
-        for (entry, keys, added) in &sent {
-            bed.now += 1;
-            match bed.sends(ALICE, entry, keys) {
-                Ok(Outcome::Already(there)) => assert_eq!(there, *added),
-                other => panic!("{entry:?}: {other:?}"),
-            }
+    let mut orders = Vec::new();
+    for (op, keys) in one_of_each(&bed) {
+        let cmd = order(sent(bed.entry(ALICE, op.clone()), keys), &op);
+        let added = bed.gives(&cmd).expect("the change is right");
+        assert_eq!(added.again, Again::Now);
+        orders.push((cmd, added));
+        let rows = registry_digest(&bed.reg).expect("a registry that answers");
+        for (cmd, added) in &orders {
+            let again = Added {
+                again: Again::Already,
+                ..*added
+            };
+            assert_eq!(bed.gives(cmd), Ok(again));
         }
+        assert_eq!(registry_digest(&bed.reg), Ok(rows));
     }
-}
-
-/// An answer that says "it is there" must not go to somebody who only knows the entry.
-#[test]
-fn only_the_signer_hears_that_his_entry_is_there() {
-    let mut bed = Bed::new(HistoryMode::Full);
-    let entry = bed.entry(ALICE, grant(person(BOB), SpaceRole::Viewer));
-    bed.stores(ALICE, &entry, &[key_for(ALICE, &person(BOB), 1)]);
-    let again = bed.sends(DAVE, &entry, &[]);
-    assert!(matches!(again, Err(Refused::OtherSigner)), "{again:?}");
 }
 
 /// Two managers change the list at the same time. The second one hears what the newest entry is.
 #[test]
 fn a_change_after_an_older_entry_hears_of_the_newest() {
     let mut bed = Bed::new(HistoryMode::Full);
-    bed.lets_in(person(BOB), SpaceRole::Manager);
-    let late = bed.entry(BOB, revoke(person(ALICE)));
-    bed.lets_in(person(CAROL), SpaceRole::Viewer);
-    let head = bed.list.chain_head().expect("a space");
-    let refused = bed
-        .sends(BOB, &late, &[])
-        .expect_err("the list has gone on");
-    assert_eq!(
-        refused,
-        Refused::OtherEntry {
-            seq: head.seq,
-            hash: head.hash,
-        }
-    );
-    assert_eq!(refused.code(), Code::Conflict);
+    bed.lets_in(person(BOB), GrantRole::Manager);
+    let op = revoke(person(DAVE));
+    let late = bed.entry(BOB, op.clone());
+    bed.lets_in(person(CAROL), GrantRole::Viewer);
+    let head = bed.list().chain_head().expect("a space");
+    let newest = Refused::NotNewest {
+        seq: head.seq,
+        hash: head.hash,
+    };
+    assert_eq!(newest.code(), Code::Conflict);
+    assert_eq!(bed.sends(&op, late, Vec::new()), Err(newest));
 }
 
-/// The hash beside the bytes of an entry is a claim. Whoever writes the hash of an old entry there does not hear that
-/// his change was taken.
-#[test]
-fn a_borrowed_hash_is_no_repeat() {
-    let mut bed = Bed::new(HistoryMode::Full);
-    let old = bed.entry(ALICE, grant(person(BOB), SpaceRole::Viewer));
-    let mut forged = bed.entry(ALICE, grant(person(BOB), SpaceRole::Manager));
-    bed.stores(ALICE, &old, &[key_for(ALICE, &person(BOB), 1)]);
-    forged.hash = old.hash;
-    let refused = bed.sends(ALICE, &forged, &[]);
-    assert!(
-        matches!(refused, Err(Refused::OtherEntry { .. })),
-        "{refused:?}"
-    );
-}
-
-/// The credential of an app may be good for a new key and nothing else. That is asked by the name of the message.
+/// An app may be allowed to give a space a new key and nothing else. That is asked by the name of the message.
 #[test]
 fn an_entry_comes_only_with_its_own_message() {
-    let messages = [
-        Verb::SpaceCreate,
-        Verb::GrantSet,
-        Verb::GrantRevoke,
-        Verb::SpaceKeyRotate,
-        Verb::SpaceHistorySet,
-        Verb::SpaceChainGet,
+    const MESSAGES: [fn(Sent) -> SpacesCmd; 8] = [
+        SpacesCmd::Create,
+        SpacesCmd::KeyRotate,
+        SpacesCmd::HistorySet,
+        SpacesCmd::GrantSet,
+        SpacesCmd::GrantRevoke,
+        SpacesCmd::RetentionSet,
+        SpacesCmd::RequestCreate,
+        SpacesCmd::RequestRevoke,
     ];
     let mut bed = Bed::before();
-    for op in one_of_each(&bed) {
-        let keys = right_keys(&bed, &op);
-        let name = op.name();
-        let entry = bed.entry(ALICE, op);
-        for verb in messages {
-            let said = bed.sends_as(asks(ALICE), verb, &entry, &keys);
-            if verb == message_of(name) {
-                assert!(matches!(said, Ok(Outcome::Taken(_))), "{name}: {said:?}");
-            } else {
-                let refused = Refused::OtherMessage(name);
-                assert_eq!(said.expect_err("another message"), refused);
+    for (op, keys) in one_of_each(&bed) {
+        let sent = sent(bed.entry(ALICE, op.clone()), keys.clone());
+        let own = order(sent.clone(), &op);
+        for message in MESSAGES {
+            let cmd = message(sent.clone());
+            if cmd != own {
+                assert_eq!(bed.gives(&cmd), Err(Refused::OtherMessage), "{cmd:?}");
             }
         }
-        bed.stores(ALICE, &entry, &keys);
+        bed.does(ALICE, op, keys);
     }
 }
 
 /// Alice manages two spaces. Her entry for the one is not taken for the other.
 #[test]
 fn an_entry_does_not_count_for_another_space() {
-    let bed = Bed::new(HistoryMode::Full);
-    let entry = bed.entry_in(OTHER_SPACE, ALICE, grant(person(BOB), SpaceRole::Manager));
-    let said = bed.sends(ALICE, &entry, &[key_for(ALICE, &person(BOB), 1)]);
-    assert_eq!(said.expect_err("another space"), Refused::OtherSpace);
+    let mut bed = Bed::new(HistoryMode::Full);
+    let op = grant(person(BOB), GrantRole::Manager);
+    let entry = bed.entry_in(OTHER_SPACE, ALICE, op.clone(), bed.team_place());
+    let keys = vec![bed.key_for(&person(BOB), 1)];
+    assert_eq!(bed.sends(&op, entry, keys), Err(Refused::OtherSpace));
 }
 
-/// Bob found an entry that Alice signed and never sent.
+/// Somebody has the number of a space from a link, and makes a space with the same number in his own account.
 #[test]
-fn an_entry_is_sent_by_its_signer() {
-    let bed = Bed::new(HistoryMode::Full);
-    let entry = bed.entry(ALICE, grant(person(BOB), SpaceRole::Manager));
-    let keys = [key_for(ALICE, &person(BOB), 1)];
-    let her_other_device = Asker {
-        with: With::Device(device(77)),
-        ..asks(ALICE)
+fn the_number_of_a_space_belongs_to_one_account() {
+    let there = Bed::new(HistoryMode::Full);
+    let Some(SpaceFact::Now(mut row)) = there.row(SpaceRowKey::Of(SPACE, SpacePart::Now)) else {
+        panic!("a space without its row");
     };
-    let of_another_account = Asker {
-        account: AccountId::from_bytes([0xbb; 16]),
-        ..asks(ALICE)
-    };
-    let verb = Verb::GrantSet;
-    for (by, refused) in [
-        (asks(BOB), Refused::OtherSigner),
-        (her_other_device, Refused::OtherSigner),
-        // He does not even hear that the space is there.
-        (of_another_account, Refused::NoSpace),
-    ] {
-        let said = bed.sends_as(by, verb, &entry, &keys);
-        assert_eq!(said.expect_err("not his"), refused, "{by:?}");
-    }
-    let said = bed.sends_as(asks(ALICE), verb, &entry, &keys);
-    assert!(matches!(said, Ok(Outcome::Taken(_))), "{said:?}");
+    let mut bed = Bed::before();
+    row.account = AccountId::from_bytes([0xbb; 16]);
+    bed.commits(&[Change::PutSpaceRow(SpaceRowOf {
+        account: row.account,
+        fact: SpaceFact::Now(row),
+    })]);
+    let keys = vec![bed.key_for(&person(ALICE), 1)];
+    let refused = bed.is_refused(ALICE, create(HistoryMode::Full), keys);
+    assert_eq!(refused, Refused::NumberTaken);
 }
 
 /// Everything but the first entry needs a space.
 #[test]
 fn a_change_of_no_space_is_refused() {
-    let bed = Bed::before();
-    for op in one_of_each(&bed).into_iter().skip(1) {
-        let refused = bed.is_refused(ALICE, op, &[]);
-        assert_eq!(refused, Refused::NoSpace);
-        assert_eq!(refused.code(), Code::NotFound);
+    let mut bed = Bed::before();
+    for (op, keys) in one_of_each(&bed).into_iter().skip(1) {
+        assert_eq!(bed.is_refused(ALICE, op, keys), Refused::NoSpace);
     }
 }
 
 /// Nobody can see here when he leaves his own company, so he is not let in. The rules of the list would allow it.
 #[test]
 fn nobody_of_another_account_is_let_in() {
-    let bed = Bed::new(HistoryMode::Full);
+    let mut bed = Bed::new(HistoryMode::Full);
     let guest = Grantee::External {
         account: AccountId::from_bytes([0xbb; 16]),
-        member: MemberId::from_bytes([7; 16]),
+        member: member(7),
     };
-    for role in [SpaceRole::Viewer, SpaceRole::Editor, SpaceRole::Manager] {
-        let refused = bed.is_refused(ALICE, grant(guest, role), &[key_for(ALICE, &guest, 1)]);
+    for role in [GrantRole::Viewer, GrantRole::Editor, GrantRole::Manager] {
+        let key = wrapped(WrapKind::SpaceKey, KeyId::from_bytes([7; 32]), 1);
+        let refused = bed.is_refused(ALICE, grant(guest, role), vec![key]);
         assert_eq!(refused, Refused::OtherAccount);
     }
+}
+
+/// In a private space of a family the owner of the account sees that it is there and no more. A company has nothing like it.
+#[test]
+fn a_private_space_needs_a_family() {
+    for kind in [
+        AccountKind::Personal,
+        AccountKind::Family,
+        AccountKind::Team,
+        AccountKind::Business,
+    ] {
+        let mut bed = Bed::alone(kind);
+        let op = create_a(SpaceKind::PrivateMember, HistoryMode::Full);
+        let keys = vec![bed.key_for(&person(ALICE), 1)];
+        let said = bed.tries(ALICE, op, keys);
+        match kind {
+            AccountKind::Family => assert!(said.is_ok(), "{said:?}"),
+            AccountKind::Personal | AccountKind::Team | AccountKind::Business => {
+                assert_eq!(said, Err(Refused::NotAFamily), "{kind:?}");
+            }
+        }
+    }
+}
+
+/// An account has one root space, and the row that says which one it is comes with it.
+#[test]
+fn a_second_root_space_is_refused() {
+    let mut bed = Bed::before();
+    let op = create_a(SpaceKind::Root, HistoryMode::Full);
+    let key = bed.key_for(&person(ALICE), 1);
+    bed.does(ALICE, op.clone(), vec![key.clone()]);
+    let root = bed.row(SpaceRowKey::Root);
+    assert_eq!(root, Some(SpaceFact::Root(SPACE)));
+
+    let entry = bed.entry_in(OTHER_SPACE, ALICE, op.clone(), bed.team_place());
+    let mut second = sent(entry, vec![key]);
+    second.space = OTHER_SPACE;
+    let said = bed.gives(&SpacesCmd::Create(second));
+    let none = Places {
+        space: None,
+        ..bed.places()
+    };
+    assert_eq!(said, Err(Refused::ReadOn(none)));
 }
 
 /// The rules of `azlin_spaces` are asked, with the team as it is now.
 #[test]
 fn a_member_without_the_right_changes_nothing() {
     let mut bed = Bed::new(HistoryMode::Full);
-    bed.lets_in(person(BOB), SpaceRole::Editor);
-    let bobs = grant(person(DAVE), SpaceRole::Viewer);
-    let refused = bed.is_refused(BOB, bobs, &[key_for(BOB, &person(DAVE), 1)]);
-    let not_a_manager = SpaceRefusal::NotAManager {
-        op: SpaceOpName::Grant,
-    };
-    assert_eq!(refused, Refused::List(not_a_manager));
-    // Carol manages the space and is taken out of the team. Her laptop still has a credential for some hours.
-    bed.lets_in(person(CAROL), SpaceRole::Manager);
-    let hers = bed.entry(CAROL, revoke(person(BOB)));
-    assert!(bed.sends(CAROL, &hers, &[]).is_ok());
-    bed.team.leaves(CAROL, bed.now);
-    let refused = bed.sends(CAROL, &hers, &[]).expect_err("she is out");
-    assert_eq!(refused, Refused::List(SpaceRefusal::SignerNotActive));
-}
-
-/// The rows of a change: nothing of it is missing, and the row of the space comes with each.
-#[test]
-fn a_change_writes_all_its_rows() {
-    let mut bed = Bed::before();
-    for op in one_of_each(&bed) {
-        let (keys, name) = (right_keys(&bed, &op), op.name());
-        let team = bed.team.place();
-        let writes = bed.does(ALICE, op, &keys);
-        let head = bed.list.chain_head().expect("a space");
-        let Some(Write::Entry {
-            added,
-            actor,
-            team: place,
-            ..
-        }) = writes.first()
-        else {
-            panic!("{name}: no entry in {writes:?}");
-        };
-        assert_eq!((added.seq, added.hash, *place), (head.seq, head.hash, team));
-        assert_eq!((actor.account, actor.member), (ACCOUNT, member(ALICE)));
-        let row = bed.list.row().expect("a space");
-        assert!(writes.contains(&Write::Space(row)), "{name}: {writes:?}");
-        let written = writes.iter().filter(|write| matches!(write, Write::Key(_)));
-        assert_eq!(written.count(), keys.len(), "{name}");
-        let grants = writes
-            .iter()
-            .filter(|write| matches!(write, Write::Grant(_)));
-        let changes_a_right = match name {
-            SpaceOpName::Create | SpaceOpName::Grant | SpaceOpName::Revoke => 1,
-            SpaceOpName::Rekey | SpaceOpName::History => 0,
-        };
-        assert_eq!(grants.count(), changes_a_right, "{name}");
+    bed.lets_in(person(BOB), GrantRole::Editor);
+    let no_right = Refused::List(ListSays::Role);
+    for n in [BOB, DAVE] {
+        let keys = vec![bed.key_for(&person(CAROL), 1)];
+        let op = grant(person(CAROL), GrantRole::Viewer);
+        assert_eq!(bed.is_refused(n, op, keys), no_right);
+        assert_eq!(bed.is_refused(n, revoke(person(ALICE)), Vec::new()), no_right);
+        let keys = bed.keys_of(2);
+        assert_eq!(bed.is_refused(n, rekey(2, UpTo::Nothing), keys), no_right);
     }
+    // Whoever wants to go can.
+    bed.does(BOB, revoke(person(BOB)), Vec::new());
 }
 
-/// A refused change leaves the list as it was, because the changed list is a new one.
+/// Carol manages the space and leaves the team. Her laptop still has a credential for some hours.
+#[test]
+fn whoever_left_the_team_changes_nothing() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(person(CAROL), GrantRole::Manager);
+    bed.leaves(CAROL);
+    let refused = bed.is_refused(CAROL, revoke(person(ALICE)), Vec::new());
+    assert_eq!(refused, Refused::List(ListSays::Signature));
+}
+
+/// Bob writes an entry in Alice's name and signs it himself.
+#[test]
+fn nobody_signs_for_somebody_else() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    let op = grant(person(BOB), GrantRole::Manager);
+    let mut entry = bed.entry(ALICE, op.clone());
+    entry.signatures = bed.entry(BOB, op.clone()).signatures;
+    let keys = vec![bed.key_for(&person(BOB), 1)];
+    let said = bed.sends(&op, entry, keys);
+    assert_eq!(said, Err(Refused::List(ListSays::Signature)));
+}
+
+/// Bob is let in without the key. He would see a space in which he can open nothing.
 #[test]
 fn a_change_without_its_key_changes_nothing() {
-    let bed = Bed::new(HistoryMode::Full);
-    let before = bed.list.state_hash();
-    let refused = bed.is_refused(ALICE, grant(person(BOB), SpaceRole::Viewer), &[]);
+    let mut bed = Bed::new(HistoryMode::Full);
+    let before = registry_digest(&bed.reg);
+    let refused = bed.is_refused(ALICE, grant(person(BOB), GrantRole::Viewer), Vec::new());
     let missing = KeyRefused::NoneFor {
         to: person(BOB),
         epoch: epoch(1),
     };
     assert_eq!(refused, Refused::Key(missing));
-    assert_eq!(bed.list.state_hash(), before);
+    assert_eq!(registry_digest(&bed.reg), before);
 }
 
-/// Carol wrote entries 3 and 5, Bob entry 6, and Carol leaves. A new key that names an entry before 5 would throw away
-/// what she wrote honestly, and everything after it with it.
+/// Alice's laptop makes a new key and has not heard that the group has got one meanwhile. It is told to read on, and not that its message is
+/// wrong.
+#[test]
+fn a_change_that_was_made_before_somebody_got_a_new_key_is_made_again() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(team_of(SALES), GrantRole::Editor);
+    let (old_keys, read) = (bed.keys_of(2), bed.team_place());
+    bed.gives_a_group_its_key(SALES, 2);
+    let op = rekey(2, UpTo::Nothing);
+    let entry = bed.entry_in(SPACE, ALICE, op.clone(), read);
+    let said = bed.sends(&op, entry, old_keys.clone());
+    assert_eq!(said, Err(Refused::ReadOn(bed.places())));
+    // Whoever has read everything and brings the old key all the same made a mistake.
+    let refused = bed.is_refused(ALICE, op.clone(), old_keys);
+    let old = KeyRefused::NotNeeded { epoch: epoch(2) };
+    assert_eq!(refused, Refused::Key(old));
+    let keys = bed.keys_of(2);
+    bed.does(ALICE, op, keys);
+}
+
+/// Carol left the group and nobody has made its new key yet. The space gets a new one all the same, and none is sealed to the old key of the
+/// group, which Carol still has.
+#[test]
+fn a_group_whose_key_is_due_does_not_stop_a_new_key() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(team_of(SALES), GrantRole::Editor);
+    let old = bed.key_for(&team_of(SALES), 2);
+    bed.puts(CAROL, SALES, false);
+    let mut keys = bed.keys_of(2);
+    let right = keys.clone();
+    keys.push(old);
+    let refused = bed.is_refused(ALICE, rekey(2, UpTo::Nothing), keys);
+    let not_needed = KeyRefused::NotNeeded { epoch: epoch(2) };
+    assert_eq!(refused, Refused::Key(not_needed));
+    bed.does(ALICE, rekey(2, UpTo::Nothing), right);
+    assert_eq!(bed.numbers_for(&team_of(SALES)), [1]);
+}
+
+/// Carol wrote entries 3 and 5, Bob entry 6, and Carol leaves. A new key that names an entry before 5 would throw away what she wrote honestly,
+/// and everything after it with it.
 #[test]
 fn a_new_key_names_the_last_work_of_whoever_left() {
     let mut bed = Bed::new(HistoryMode::Full);
-    bed.lets_in(person(BOB), SpaceRole::Editor);
-    bed.lets_in(person(CAROL), SpaceRole::Editor);
+    for n in [BOB, CAROL] {
+        bed.lets_in(person(n), GrantRole::Editor);
+    }
     for (by, number) in [(ALICE, 1), (CAROL, 3), (CAROL, 5), (BOB, 6)] {
         bed.moves_the_head(by, number);
     }
-    let key = |bed: &Bed, after| rekey(2, after, bed.team.place());
     // While she is there, the key may name an older entry: what comes after it still counts.
-    let early = bed.tries(
-        ALICE,
-        key(&bed, UpTo::Entry(point(1))),
-        &bed.keys_of(ALICE, 2),
-    );
-    assert!(matches!(early, Ok(Outcome::Taken(_))), "{early:?}");
-    bed.team.leaves(CAROL, bed.now);
-    for before in [UpTo::Nothing, UpTo::Entry(point(1)), UpTo::Entry(point(3))] {
-        let refused = bed.is_refused(ALICE, key(&bed, before), &bed.keys_of(ALICE, 2));
-        assert_eq!(refused, Refused::Names(NameAnother::AtLeast(point(5))));
-        assert_eq!(refused.code(), Code::Conflict);
+    bed.gets_a_key(UpTo::Entry(point(1)));
+    bed.leaves(CAROL);
+    let keys = bed.keys_of(3);
+    for before in [1, 3] {
+        let op = rekey(3, UpTo::Entry(point(before)));
+        let refused = bed.is_refused(ALICE, op, keys.clone());
+        assert_eq!(refused, Refused::NamesOldFiles, "{before}");
     }
-    for enough in [5, 6] {
-        let after = UpTo::Entry(point(enough));
-        let said = bed.tries(ALICE, key(&bed, after), &bed.keys_of(ALICE, 2));
-        assert!(matches!(said, Ok(Outcome::Taken(_))), "{enough}: {said:?}");
-    }
+    bed.does(ALICE, rekey(3, UpTo::Entry(point(5))), keys);
 }
 
-/// The laptop had not read that Carol left when it made the key. With the place that it names her later entries would
-/// count for ever.
+/// The laptop had not read that Carol left when it made the key. With the place that it names her later entries would count for ever.
 #[test]
 fn a_new_key_does_not_name_a_place_before_a_removal() {
     let mut bed = Bed::new(HistoryMode::Full);
-    bed.lets_in(person(CAROL), SpaceRole::Editor);
-    let before = bed.team.place();
-    bed.team.leaves(CAROL, bed.now);
-    let keys = bed.keys_of(ALICE, 2);
-    let refused = bed.is_refused(ALICE, rekey(2, UpTo::Nothing, before), &keys);
-    let taken_out = SpaceRefusal::TakenOutAfterThePlace {
-        named: before,
-        taken_out: bed.team.place(),
-    };
-    assert_eq!(refused, Refused::List(taken_out));
-    assert_eq!(refused.code(), Code::Conflict);
+    bed.lets_in(person(CAROL), GrantRole::Editor);
+    let before = bed.team_place();
+    bed.leaves(CAROL);
+    let op = rekey(2, UpTo::Nothing);
+    let entry = bed.entry_in(SPACE, ALICE, op.clone(), before);
+    let keys = bed.keys_of(2);
+    let said = bed.sends(&op, entry, keys);
+    assert_eq!(said, Err(Refused::ReadOn(bed.places())));
 }
 
-/// The group forgets old moves. It then says so, and does not guess that nobody lost anything.
+/// Bob let Dave in and is gone since. Whoever reads the list again does not ask today's team about Bob's entry.
 #[test]
-fn a_new_key_names_no_entry_from_before_the_memory() {
+fn an_entry_counts_when_its_signer_is_gone() {
     let mut bed = Bed::new(HistoryMode::Full);
-    bed.all_from = EntryNumber::new(50).expect("a number from 1 on");
-    bed.moves_the_head(ALICE, 50);
-    let place = bed.team.place();
-    let old = rekey(2, UpTo::Entry(point(7)), place);
-    let refused = bed.is_refused(ALICE, old, &bed.keys_of(ALICE, 2));
-    assert!(
-        matches!(refused, Refused::Names(NameAnother::Forgotten { .. })),
-        "{refused:?}"
-    );
-    // An entry that nobody ever wrote is not taken either.
-    let unknown = rekey(2, UpTo::Entry(point(60)), place);
-    let refused = bed.is_refused(ALICE, unknown, &bed.keys_of(ALICE, 2));
-    assert_eq!(refused, Refused::Names(NameAnother::NotInTheLog(point(60))));
+    bed.lets_in(person(BOB), GrantRole::Manager);
+    let key = bed.key_for(&person(DAVE), 1);
+    bed.does(BOB, grant(person(DAVE), GrantRole::Viewer), vec![key]);
+    let before = bed.list().state_hash();
+    bed.leaves(BOB);
+    assert_eq!(bed.list().state_hash(), before);
+    assert!(bed.may_fetch(DAVE).is_ok());
 }
 
-/// An account has one root space.
+/// Whoever may not read the space any more is not among its readers. So his own devices are told.
 #[test]
-fn a_second_root_space_is_refused() {
-    let mut bed = Bed::before();
-    let root = SpaceOp::Create {
-        kind: azlin_spaces::SpaceKind::Root,
-        history: HistoryMode::Full,
-        first_manager: member(ALICE),
-        key_id: azlin_seams::KeyId::from_bytes([1; 32]),
-    };
-    let keys = [key_for(ALICE, &person(ALICE), 1)];
-    let first = bed.tries(ALICE, root.clone(), &keys);
-    assert!(matches!(first, Ok(Outcome::Taken(_))), "{first:?}");
-    bed.root = RootSpace::There;
-    let second = bed.is_refused(ALICE, root, &keys);
-    assert_eq!(second, Refused::List(SpaceRefusal::RootExists));
+fn whoever_is_taken_out_hears_it() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(person(BOB), GrantRole::Editor);
+    let op = revoke(person(BOB));
+    let cmd = order(sent(bed.entry(ALICE, op.clone()), Vec::new()), &op);
+    let applied = bed.applies(&bed.reg, &NoMemory, &cmd);
+    let events = applied.expect("a registry that answers").events;
+    let hears = events.iter().any(|event| {
+        event.kind == EventKind::Revoked
+            && event.subject == EventSubject::Space(SPACE)
+            && event.audience == Audience::MemberDevices(member(BOB))
+    });
+    assert!(hears, "{events:?}");
 }
 
-/// A log of the team that has no entry here was not read. It does not mean that nobody is in the team.
+/// A company that has not paid can still take somebody out and close the door behind him. It lets nobody in.
 #[test]
-fn a_team_that_was_not_read_is_no_refusal_for_good() {
-    let empty = TeamState::empty(ACCOUNT, azlin_seams::AccountKind::Team);
-    let account = Account::new(&empty, &device(ALICE), RootSpace::There, at(3_000));
-    let refused = Refused::from(account.err().expect("no entry"));
-    assert_eq!(refused, Refused::NotKnown(Missing::Team));
-    assert_eq!(refused.code(), Code::RetryAfter);
-}
+fn an_unpaid_account_takes_somebody_out() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(person(BOB), GrantRole::Editor);
+    let mut row = Fixture::new().account_row(account(), AccountKind::Team);
+    row.state = AccountState::ReadOnly;
+    let unpaid = Holds::empty().with(ReadOnlyWhy::Unpaid);
+    row.holds = unpaid.expect("a reason that can be held");
+    bed.commits(&[Change::PutAccount(row)]);
 
-/// A head that was sealed with an old key hears which one counts.
-#[test]
-fn a_head_with_an_old_key_hears_of_the_new_one() {
-    let mut bed = Bed::before();
-    assert_eq!(key_of_head(&bed.list, epoch(1)), KeyOfHead::NoSpace);
-    bed.does(
-        ALICE,
-        create(HistoryMode::Full),
-        &[key_for(ALICE, &person(ALICE), 1)],
-    );
+    let op = grant(person(CAROL), GrantRole::Viewer);
+    let keys = vec![bed.key_for(&person(CAROL), 1)];
+    let cmd = order(sent(bed.entry(ALICE, op.clone()), keys), &op);
+    let applied = bed.applies(&bed.reg, &NoMemory, &cmd);
+    let says = Stopped::Account(AccountSays::ReadOnly(ReadOnlyWhy::Unpaid));
+    let reply = applied.map(|applied| applied.reply);
+    assert_eq!(reply, Ok(Answer::Stopped(says)));
+
+    bed.does(ALICE, revoke(person(BOB)), Vec::new());
     bed.gets_a_key(UpTo::Nothing);
-    let newest = epoch(2);
-    assert_eq!(key_of_head(&bed.list, newest), KeyOfHead::Newest);
-    for other in [1, 3] {
-        let answer = key_of_head(&bed.list, epoch(other));
-        assert_eq!(answer, KeyOfHead::Other { newest });
+}
+
+/// One server's disk fails for a moment, at whichever row. It gives the entry up and applies it again. A refusal would be an answer that the other
+/// servers do not give, and from then on its member lists would be others than theirs.
+#[test]
+fn a_read_that_fails_is_no_refusal() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(team_of(SALES), GrantRole::Editor);
+    bed.moves_the_head(BOB, 2);
+    let op = rekey(2, UpTo::Entry(point(2)));
+    let cmd = order(sent(bed.entry(ALICE, op.clone()), bed.keys_of(2)), &op);
+    let mut nth = 1;
+    loop {
+        let rows = FaultyRead::new(&bed.reg, nth);
+        let said = bed.applies(&rows, &NoMemory, &cmd);
+        if rows.calls() < nth {
+            assert!(matches!(
+                said.map(|applied| applied.reply),
+                Ok(Answer::Spaces(SpacesReply::Added(_)))
+            ));
+            break;
+        }
+        let failed = ApplyError::Store(StoreError::Unavailable);
+        assert_eq!(said.err(), Some(failed), "read {nth}");
+        nth += 1;
     }
+    assert!(nth > 5, "an entry is taken after {nth} reads");
+}
+
+/// The files of a space end with entry 5 again after a restore. Whoever wrote entry 9 and is gone since stops nobody.
+#[test]
+fn a_restore_forgets_who_wrote_the_entries_that_are_gone() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(person(CAROL), GrantRole::Editor);
+    for (by, number) in [(ALICE, 5), (CAROL, 9)] {
+        bed.moves_the_head(by, number);
+    }
+    bed.leaves(CAROL);
+    let end = UpTo::Entry(point(5));
+    let keys = bed.keys_of(2);
+    let refused = bed.is_refused(ALICE, rekey(2, end), keys.clone());
+    assert_eq!(refused, Refused::NamesOldFiles);
+    let undone = heads::set_back(&bed.reg, account(), SPACE, &end);
+    bed.commits(&undone.expect("a registry that answers"));
+    bed.does(ALICE, rekey(2, end), keys);
 }
 
 /// Every refusal has a status and a name that a program can read.
 #[test]
 fn every_refusal_can_be_told() {
-    let all = [
-        Refused::OtherSpace,
-        Refused::OtherMessage(SpaceOpName::Create),
-        Refused::OtherSigner,
-        Refused::NoSpace,
-        Refused::OtherEntry {
-            seq: ChainSeq::MIN,
-            hash: Hash48::ZERO,
-        },
-        Refused::OtherAccount,
-        Refused::List(SpaceRefusal::LastManager),
-        Refused::Names(NameAnother::AtLeast(point(1))),
-        Refused::Key(KeyRefused::NotNeeded { epoch: epoch(1) }),
-        Refused::NotKnown(Missing::Writer),
-    ];
-    for refused in &all {
-        assert_eq!(refusal_defects(refused), Vec::<&str>::new(), "{refused}");
+    for refused in every_refusal() {
+        assert_eq!(refusal_defects(&refused), Vec::<&str>::new(), "{refused}");
+        assert!(refused.spent_nothing(), "{refused}");
     }
+}
+
+/// The largest number of an entry does not come back as the first one.
+#[test]
+fn the_last_number_of_an_entry_is_no_problem() {
+    let bed = Bed::new(HistoryMode::Full);
+    let mut last = point(1);
+    last.number = EntryNumber::new(u64::MAX).expect("a number from 1 on");
+    let undone = heads::set_back(&bed.reg, account(), SPACE, &UpTo::Entry(last));
+    assert_eq!(undone, Ok(Vec::new()));
 }
