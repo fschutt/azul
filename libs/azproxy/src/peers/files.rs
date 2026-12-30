@@ -21,7 +21,7 @@ use std::{
     collections::BTreeMap,
     io::{self, BufReader, Read, Write},
     os::unix::net::UnixStream,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -43,6 +43,7 @@ use super::{
     hub::Hub,
     peer::{lock, patient, Peer},
 };
+use crate::store::Store;
 
 /// The first line of an index.
 static HEADER: &str = "azproxy-files 2";
@@ -279,14 +280,14 @@ struct State {
     later: BTreeMap<String, (Instant, u32)>,
 }
 
-fn index_file(root: &Path, app: &str, folder: &str) -> PathBuf {
-    root.join("files").join(format!("{app}.{folder}.txt"))
+fn index_file(store: &Store, app: &str, folder: &str) -> PathBuf {
+    store.room_root().join("files").join(format!("{app}.{folder}.txt"))
 }
 
 /// What is on its way: written down before a file is replaced, so that a program that ends between the two does not take it for a change
 /// of the app.
-fn coming_file(root: &Path, app: &str, folder: &str) -> PathBuf {
-    root.join("files").join(format!("{app}.{folder}.coming"))
+fn coming_file(store: &Store, app: &str, folder: &str) -> PathBuf {
+    store.room_root().join("files").join(format!("{app}.{folder}.coming"))
 }
 
 impl Files {
@@ -330,8 +331,8 @@ impl Files {
     fn load(hub: &Hub, app: &str, folder: &str, there: &BTreeMap<&str, (u64, u64)>) -> Index {
         let read = |file: PathBuf| perm::read_capped(&file, MOST_INDEX as u64).ok().and_then(|bytes| String::from_utf8(bytes).ok());
         let now = now_ms();
-        let mut index = read(index_file(hub.store_root(), app, folder)).and_then(|text| Index::parse(&text, now)).unwrap_or_default();
-        for line in read(coming_file(hub.store_root(), app, folder)).unwrap_or_default().lines() {
+        let mut index = read(index_file(hub.store(), app, folder)).and_then(|text| Index::parse(&text, now)).unwrap_or_default();
+        for line in read(coming_file(hub.store(), app, folder)).unwrap_or_default().lines() {
             let Some((path, entry)) = read_line(line, now) else { continue };
             if there.get(path.as_str()).copied() == entry.file && index.is_later(&path, &entry) {
                 index.entries.insert(path, entry);
@@ -341,10 +342,10 @@ impl Files {
     }
 
     fn save(hub: &Hub, app: &str, folder: &str, index: &Index) -> Result<(), String> {
-        let file = index_file(hub.store_root(), app, folder);
+        let file = index_file(hub.store(), app, folder);
         let made = file.parent().map_or(Ok(()), perm::make_private_dir).and_then(|()| perm::write_file(&file, index.to_text().as_bytes(), 0o600, true));
         made.map_err(|failure| failure.message)?;
-        let _ = std::fs::remove_file(coming_file(hub.store_root(), app, folder));
+        let _ = std::fs::remove_file(coming_file(hub.store(), app, folder));
         Ok(())
     }
 
@@ -359,7 +360,7 @@ impl Files {
         let mut held = lock(&self.folders);
         for folder in folders {
             // Asked under the lock: two looks at the same moment would take each other's changes for their own.
-            let reply = client::call(hub.runner(), "GET", &format!("/v1/files?site={app}&folder={}", folder.name), &[], &[], CALL_TIME)?;
+            let reply = client::call(hub.runner().socket(), "GET", &format!("/v1/files?site={app}&folder={}", folder.name), &[hub.runner().header()], &[], CALL_TIME)?;
             if reply.status != 200 {
                 return Err(format!("the files of {} cannot be read: {}", folder.name, reply.text().trim()));
             }
@@ -401,10 +402,10 @@ impl Files {
             let lines: Vec<String> = changed.iter().flat_map(|(folder, paths)| paths.iter().filter_map(|path| Some(format!("{folder} {}", line_of(path, held.get(folder)?.entries.get(path)?)))).collect::<Vec<_>>()).collect();
             if lines.len() > MOST_TOLD { format!("files {app}\nall\n") } else { format!("files {app}\n{}", lines.concat()) }
         };
-        let told: Vec<Arc<Peer>> = hub.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(app).is_some())).collect();
+        let told: Vec<Arc<Peer>> = hub.partners(app).into_iter().filter(|_| hub.is_shared(app)).filter(|peer| peer.is_up() && !peer.is_doubtful() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(app).is_some())).collect();
         let tell = |peer: &Arc<Peer>| {
             // drop: one that does not take them now finds them at its next comparison
-            crate::fault::hold(&azlin_contain::Wall::new(), "the word of one change", || drop(peer.ask(hub.me(), &word, 1024, WRITE_TIME)));
+            crate::fault::hold(&azlin_contain::Wall::new(), "the word of one change", || drop(peer.ask(&word, 1024, WRITE_TIME)));
         };
         thread::scope(|scope| {
             for (at, peer) in told.iter().enumerate().skip(1) {
@@ -450,7 +451,7 @@ impl Files {
         self.look(hub, app, folders)?;
         let mut count = 0;
         for folder in folders {
-            let (word, body) = peer.ask(hub.me(), &format!("files-index {app} {}", folder.name), MOST_INDEX, CALL_TIME).map_err(|error| format!("{}: {error}", peer.name))?;
+            let (word, body) = peer.ask(&format!("files-index {app} {}", folder.name), MOST_INDEX, CALL_TIME).map_err(|error| format!("{}: {error}", peer.name))?;
             if word != "ok" {
                 return Err(format!("{} does not name its files", peer.name));
             }
@@ -478,7 +479,7 @@ impl Files {
             return 0;
         }
         let coming: String = work.iter().map(|(path, entry, _)| line_of(path, entry)).collect();
-        let file = coming_file(hub.store_root(), app, &folder.name);
+        let file = coming_file(hub.store(), app, &folder.name);
         if let Err(failure) = file.parent().map_or(Ok(()), perm::make_private_dir).and_then(|()| perm::write_file(&file, coming.as_bytes(), 0o600, true)) {
             self.trouble(&format!("nothing is taken from {}: {}", peer.name, failure.message));
             return 0;
@@ -557,7 +558,7 @@ impl Files {
         if !due {
             return;
         }
-        let partners = hub.partners();
+        let partners = hub.partners(app);
         // A server without a runner, or without the site, has no files of it.
         let with_files: Vec<&Arc<Peer>> = partners.iter().filter(|peer| peer.is_up() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(app).is_some())).collect();
         if with_files.is_empty() && !self.is_ready() && partners.iter().all(|peer| peer.is_known()) {
@@ -568,7 +569,7 @@ impl Files {
                 continue;
             }
             let ours = self.digests(folders);
-            let theirs = peer.ask(hub.me(), &format!("files-digest {app}"), 64 * 1024, CALL_TIME);
+            let theirs = peer.ask(&format!("files-digest {app}"), 64 * 1024, CALL_TIME);
             let result = match theirs {
                 Ok((word, body)) if word == "ok" => {
                     if ours.as_deref() == Some(String::from_utf8_lossy(&body).as_ref()) {
@@ -622,7 +623,7 @@ fn refusal(reply: &str) -> String {
 }
 
 fn remove(hub: &Hub, app: &str, folder: &Folder, path: &str, was: Option<(u64, u64)>) -> Result<(), String> {
-    let reply = client::call(hub.runner(), "DELETE", &format!("/v1/file?site={app}&folder={}&path={path}&quota={}&was={}", folder.name, folder.quota_mb, was_word(was)), &[], &[], CALL_TIME)?;
+    let reply = client::call(hub.runner().socket(), "DELETE", &format!("/v1/file?site={app}&folder={}&path={path}&quota={}&was={}", folder.name, folder.quota_mb, was_word(was)), &[hub.runner().header()], &[], CALL_TIME)?;
     if reply.status == 200 { Ok(()) } else { Err(refusal(&reply.text())) }
 }
 
@@ -630,18 +631,19 @@ fn remove(hub: &Hub, app: &str, folder: &Folder, path: &str, was: Option<(u64, u
 fn fetch(hub: &Hub, peer: &Arc<Peer>, app: &str, folder: &Folder, path: &str, (size, modified): (u64, u64), was: Option<(u64, u64)>) -> Result<(), String> {
     let text = |error: io::Error| error.to_string();
     let lost = |fault: Fault| fault.to_string();
-    let mut lease = peer.lease(hub.me(), false).map_err(|why| why.to_string())?;
+    let mut lease = peer.lease(false).map_err(|why| why.to_string())?;
     let link = lease.link().map_err(lost)?;
     link.send(Kind::Ask, format!("file {app} {} {path}", folder.name).as_bytes(), Instant::now() + CALL_TIME).map_err(lost)?;
     let (_, first) = link.receive(Instant::now() + CALL_TIME).map_err(lost)?;
     if first != format!("file {size} {modified}").as_bytes() {
         return Err("it changed again on the other server".to_string());
     }
-    let mut runner = UnixStream::connect(hub.runner()).map_err(text)?;
+    let mut runner = UnixStream::connect(hub.runner().socket()).map_err(text)?;
     runner.set_read_timeout(Some(CALL_TIME)).map_err(text)?;
     runner.set_write_timeout(Some(CALL_TIME)).map_err(text)?;
+    let (name, network) = hub.runner().header();
     let call = format!("/v1/file?site={app}&folder={}&path={path}&modified={modified}&quota={}&was={}", folder.name, folder.quota_mb, was_word(was));
-    runner.write_all(format!("PUT {call} HTTP/1.1\r\nHost: azrun\r\nConnection: close\r\nContent-Length: {size}\r\n\r\n").as_bytes()).map_err(text)?;
+    runner.write_all(format!("PUT {call} HTTP/1.1\r\nHost: azrun\r\n{name}: {network}\r\nConnection: close\r\nContent-Length: {size}\r\n\r\n").as_bytes()).map_err(text)?;
     let mut left = size;
     // A runner that refuses the file says why and closes: its words are worth more than the broken pipe.
     let mut sent = Ok(());
@@ -696,9 +698,10 @@ pub(super) fn send(hub: &Hub, asker: &mut Asker, app: &str, folder: &str, path: 
 }
 
 fn open(hub: &Hub, app: &str, folder: &str, path: &str) -> Option<(u64, u64, BufReader<UnixStream>)> {
-    let mut stream = UnixStream::connect(hub.runner()).ok()?;
+    let mut stream = UnixStream::connect(hub.runner().socket()).ok()?;
     stream.set_read_timeout(Some(CALL_TIME)).ok()?;
-    stream.write_all(format!("GET /v1/file?site={app}&folder={folder}&path={path} HTTP/1.1\r\nHost: azrun\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
+    let (name, network) = hub.runner().header();
+    stream.write_all(format!("GET /v1/file?site={app}&folder={folder}&path={path} HTTP/1.1\r\nHost: azrun\r\n{name}: {network}\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
     let mut reader = BufReader::new(stream);
     let answer = raw::read_answer(&mut reader, 16 * 1024).ok().filter(|answer| answer.status == 200)?;
     Some((answer.header("Content-Length")?.parse().ok()?, answer.header("X-Modified")?.parse().ok()?, reader))

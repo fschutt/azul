@@ -21,7 +21,7 @@ use azlin_mesh::{
     record::{Kind, PIECE},
 };
 use azrun::{
-    bridge::{self, Link, Relayed, Visit},
+    bridge::{self, Relayed, Visit},
     forward::REFUSAL_HEADER,
     http::{self as raw, Framing, ReadError, Request},
     stands::Stands,
@@ -221,13 +221,13 @@ impl Write for Outlet<'_> {
 ///
 /// The refusal.
 pub fn run_here<R: BufRead>(hub: &Arc<Hub>, app: &str, request: &Request, reader: &mut R, writer: &mut dyn Write, visit: &Visit<'_>) -> Result<Relayed, (Refused, bool)> {
-    let _running = hub.begin(app);
+    let _running = hub.running(app);
     let mut reader = Once { inner: reader, used: false };
     let whose = hub.whose(app, request, visit.peer);
     let mut heard = Heard::new(writer, Some(&whose));
     let mut outlet = Outlet::new(&mut heard, hub, app, &request.method);
     let visit = Visit { ahead: whose.name(), ..*visit };
-    let relayed = bridge::relay_marked(&Link::new(hub.runner().to_path_buf()), request, &mut reader, &mut outlet, &visit);
+    let relayed = bridge::relay_marked(hub.runner(), request, &mut reader, &mut outlet, &visit);
     match outlet.refused(&relayed, request, reader.used) {
         Some(refused) => Err((refused, relayed.body_read)),
         None => Ok(relayed),
@@ -350,7 +350,7 @@ fn refusal_of(reply: &str) -> Option<Refused> {
 /// One try to have `peer` run the request, which [`Peer::sent`] has counted: it is counted off here ([`Peer::ended`]), and by the caller for
 /// [`Stopped::NoLink`] and [`Stopped::Broken`]. The answer goes to `writer` as it comes.
 #[allow(clippy::too_many_arguments)]
-fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, which: Which, request: &Request, signed_in: bool, reader: &mut Once<'_, R>, writer: &mut dyn Write, visit: &Visit<'_>, fresh: bool) -> Result<Relayed, (Stopped, Next)> {
+fn try_there<R: BufRead>(peer: &Arc<Peer>, app: &str, which: Which, request: &Request, signed_in: bool, reader: &mut Once<'_, R>, writer: &mut dyn Write, visit: &Visit<'_>, fresh: bool) -> Result<Relayed, (Stopped, Next)> {
     let framing = raw::framing(&request.headers).unwrap_or(Framing::None);
     let offer = framing != Framing::None || !is_safe(&request.method);
     let text = question(app, which, request, signed_in, visit, offer);
@@ -358,7 +358,7 @@ fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, which: Whi
         peer.ended(app, None);
         return Err((Stopped::Refused(Refused { status: 431, text: "the headers of the request are too long to pass them to another server".to_string(), retry_after: None, again: true, app: Stands::NotKnown }), Next::Stop));
     }
-    let mut lease = peer.lease(hub.me(), fresh).map_err(|why| (Stopped::NoLink(why), Next::Stop))?;
+    let mut lease = peer.lease(fresh).map_err(|why| (Stopped::NoLink(why), Next::Stop))?;
     let waited = if lease.reused { Next::NewLink } else { Next::Stop };
     let broken = |saw: Saw| move |why: Fault| Stopped::Broken { saw, why };
     let wait = visit.wait + WAY_TIME;
@@ -484,7 +484,7 @@ fn run_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, which: Whi
     let mut fresh = false;
     loop {
         peer.sent(app);
-        let (stopped, next) = match try_there(hub, peer, app, which, request, signed_in, reader, writer, visit, fresh) {
+        let (stopped, next) = match try_there(peer, app, which, request, signed_in, reader, writer, visit, fresh) {
             Ok(relayed) => return Ok(relayed),
             Err(stopped) => stopped,
         };

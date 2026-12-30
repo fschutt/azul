@@ -1,7 +1,7 @@
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::{args, help, home::ProxyRecord, outcome};
+use crate::{home::ProxyRecord, outcome};
 
 fn home_with(names: &[&str]) -> (TempDir, Home) {
     let dir = TempDir::new("azproxy-networks");
@@ -12,148 +12,9 @@ fn home_with(names: &[&str]) -> (TempDir, Home) {
     (dir, home)
 }
 
-fn parsed(words: &[&str]) -> Parsed {
-    let words: Vec<String> = words.iter().map(|word| (*word).to_string()).collect();
-    args::parse(help::find("network").unwrap(), &words).unwrap()
-}
-
-fn go(home: &Home, words: &[&str]) -> (Result<i32, Failure>, String) {
-    let mut out = Vec::new();
-    let result = run(&parsed(words), home, &mut out);
-    (result, String::from_utf8(out).unwrap())
-}
-
-#[test]
-fn a_network_is_made_with_its_proxies_and_listed_and_shown() {
-    let (_dir, home) = home_with(&["two", "one"]);
-    let (result, out) = go(&home, &["create", "main", "two", "one"]);
-    assert_eq!(result.unwrap(), 0);
-    assert!(out.starts_with("network main: made, epoch 0, 2 proxies: one, two\n"), "{out}");
-    assert!(out.contains("Next: azproxy deploy FOLDER --site HOST --network main"), "{out}");
-    assert_eq!(std::fs::read_to_string(home.networks_dir().join("main")).unwrap(), "azproxy-network 1\nepoch 0\nmember one\nmember two\n");
-    let (_, listed) = go(&home, &["list"]);
-    assert_eq!(listed, "main             epoch 0  2 proxies: one, two\n");
-    let (_, shown) = go(&home, &["show", "main"]);
-    assert!(shown.starts_with("network main\nepoch 0\nproxies 2 of at most 15\n"), "{shown}");
-    assert!(shown.contains("  one              deploy@one.example.org:22  http://one.example.org:8080/  not connected\n"), "{shown}");
-}
-
-#[test]
-fn a_network_may_start_empty_and_says_what_comes_next() {
-    let (_dir, home) = home_with(&[]);
-    let (result, out) = go(&home, &["create", "later"]);
-    assert_eq!(result.unwrap(), 0);
-    assert!(out.starts_with("network later: made, epoch 0, 0 proxies\n") && out.contains("Next: azproxy network add later PROXY..."), "{out}");
-    assert_eq!(go(&home, &["list"]).1, "later            epoch 0  0 proxies\n");
-    assert_eq!(go(&home, &["create", "later"]).0.unwrap_err().code, "network-exists");
-}
-
-#[test]
-fn no_network_yet_says_how_to_make_one() {
-    let (_dir, home) = home_with(&[]);
-    assert_eq!(go(&home, &["list"]).1, "no networks yet. Make one: azproxy network create NAME PROXY...\n");
-    let error = go(&home, &["show", "main"]).0.unwrap_err();
-    assert_eq!((error.exit, error.code.as_str()), (2, "unknown-network"));
-    assert!(error.message.contains("azproxy network create main"), "{}", error.message);
-}
-
-#[test]
-fn a_proxy_without_a_record_makes_no_network_and_changes_none() {
-    let (_dir, home) = home_with(&["one"]);
-    let error = go(&home, &["create", "main", "one", "ghost"]).0.unwrap_err();
-    assert_eq!((error.exit, error.code.as_str()), (2, "unknown-proxy"));
-    assert!(!home.networks_dir().join("main").exists(), "nothing is made for a name that means nothing");
-    go(&home, &["create", "main", "one"]).0.unwrap();
-    let before = std::fs::read_to_string(home.networks_dir().join("main")).unwrap();
-    assert_eq!(go(&home, &["add", "main", "ghost"]).0.unwrap_err().code, "unknown-proxy");
-    assert_eq!(std::fs::read_to_string(home.networks_dir().join("main")).unwrap(), before);
-}
-
-#[test]
-fn a_name_that_cannot_name_a_network_is_a_usage_failure() {
-    let (_dir, home) = home_with(&["one"]);
-    for bad in ["", ".x", "x*", "a b", "a/b", "../x", "a@b", "a:b"] {
-        let error = go(&home, &["create", bad, "one"]).0.unwrap_err();
-        assert_eq!(error.exit, 64, "{bad:?}");
-    }
-    assert!(!home.networks_dir().exists() || std::fs::read_dir(home.networks_dir()).unwrap().next().is_none());
-}
-
-#[test]
-fn proxies_are_added_once_and_the_epoch_stays() {
-    let (_dir, home) = home_with(&["one", "two", "three"]);
-    go(&home, &["create", "main", "one"]).0.unwrap();
-    let (result, out) = go(&home, &["add", "main", "three", "one", "two"]);
-    assert_eq!(result.unwrap(), 0);
-    assert!(out.starts_with("network main: added three, two. Members already: one. 3 proxies now, epoch 0.\n"), "{out}");
-    assert!(out.contains("The next deploy to the network puts the file on the proxies that were added too"), "{out}");
-    assert_eq!(home.network("main").unwrap().members, ["one", "three", "two"]);
-    let (_, again) = go(&home, &["add", "main", "two"]);
-    assert!(again.starts_with("network main: Members already: two. 3 proxies now, epoch 0.\n") && !again.contains("The next deploy to the network"), "{again}");
-}
-
-#[test]
-fn a_network_has_at_most_fifteen_proxies_and_says_why() {
-    let names: Vec<String> = (1..=16).map(|n| format!("p{n:02}")).collect();
-    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let (_dir, home) = home_with(&refs);
-    let mut create = vec!["create", "big"];
-    create.extend(&refs[..15]);
-    go(&home, &create).0.unwrap();
-    assert_eq!(home.network("big").unwrap().members.len(), 15);
-    let before = std::fs::read_to_string(home.networks_dir().join("big")).unwrap();
-    let error = go(&home, &["add", "big", "p16"]).0.unwrap_err();
-    assert_eq!((error.exit, error.code.as_str()), (2, "sdt-network-full"));
-    assert!(error.message.contains("15") && error.message.contains("16 key slots"), "{}", error.message);
-    assert_eq!(std::fs::read_to_string(home.networks_dir().join("big")).unwrap(), before, "a network that is full is not changed");
-    let mut sixteen = vec!["create", "bigger"];
-    sixteen.extend(&refs[..16]);
-    let error = go(&home, &sixteen).0.unwrap_err();
-    assert_eq!(error.code, "sdt-network-full");
-    assert!(!home.networks_dir().join("bigger").exists());
-}
-
-#[test]
-fn taking_a_proxy_out_raises_the_epoch_and_says_what_the_proxy_keeps() {
-    let (_dir, home) = home_with(&["one", "two", "three"]);
-    go(&home, &["create", "main", "one", "two", "three"]).0.unwrap();
-    let (result, out) = go(&home, &["remove", "main", "two"]);
-    assert_eq!(result.unwrap(), 0);
-    assert!(out.starts_with("network main: took out two. 2 proxies now, epoch 1.\n"), "{out}");
-    assert!(out.contains("It keeps the files it has and still answers with them") && out.contains("azproxy site remove HOST --proxy NAME"), "{out}");
-    assert!(!out.contains("--new-account"), "a computer that has asked no authority for anything has no account key to give up: {out}");
-    let network = home.network("main").unwrap();
-    assert_eq!((network.epoch, network.members), (1, vec!["one".to_string(), "three".to_string()]));
-    let error = go(&home, &["remove", "main", "two"]).0.unwrap_err();
-    assert_eq!((error.exit, error.code.as_str()), (2, "not-a-member"));
-    assert!(error.message.contains("its members: one, three"), "{}", error.message);
-    let error = go(&home, &["remove", "main", "one", "ghost"]).0.unwrap_err();
-    assert_eq!(error.code, "not-a-member");
-    assert_eq!(home.network("main").unwrap().members, ["one", "three"], "a name that is no member changes nothing, not even for the one before it");
-    go(&home, &["remove", "main", "one", "three"]).0.unwrap();
-    let network = home.network("main").unwrap();
-    assert_eq!((network.epoch, network.members.len()), (3, 0));
-}
-
-#[test]
-fn a_proxy_that_is_taken_out_still_holds_the_account_key_and_the_next_line_says_how_to_make_it_good_for_nothing() {
-    let (_dir, home) = home_with(&["one", "two", "three"]);
-    go(&home, &["create", "main", "one", "two", "three"]).0.unwrap();
-    std::fs::create_dir_all(crate::acme::acme_dir(&home)).unwrap();
-    let (result, out) = go(&home, &["remove", "main", "two", "three"]);
-    assert_eq!(result.unwrap(), 0);
-    let last = out.lines().last().unwrap();
-    assert!(last.starts_with("Next: azproxy cert HOST --acme --network main --new-account"), "{out}");
-    assert!(last.contains("the account key of the certificate authority is still on two, three"), "{out}");
-}
-
-#[test]
-fn what_is_missing_or_not_a_verb_is_a_usage_failure() {
-    let (_dir, home) = home_with(&["one"]);
-    for words in [&[][..], &["make"][..], &["create"][..], &["add", "main"][..], &["remove", "main"][..], &["show"][..], &["list", "main"][..], &["show", "a", "b"][..]] {
-        let error = go(&home, words).0.unwrap_err();
-        assert_eq!(error.exit, 64, "{words:?}: {}", error.message);
-    }
+/// Makes the network `name` on this computer, with these servers, as a command leaves it.
+fn made(home: &Home, name: &str, members: &[&str]) {
+    home.save_network(&Network { name: name.to_string(), epoch: 0, members: names(members) }).unwrap();
 }
 
 fn names(names: &[&str]) -> Vec<String> {
@@ -184,13 +45,16 @@ fn the_loop_goes_on_after_a_proxy_that_fails_and_has_a_row_for_each() {
     assert_eq!(String::from_utf8(err).unwrap(), "azproxy: b: no answer, it may be done: nothing answers\nazproxy: c: refused: no room\n");
 }
 
+/// RED when a deploy to a network without servers ends as if it had put the page somewhere.
 #[test]
-fn a_network_with_no_proxy_is_refused_where_a_proxy_is_needed() {
+fn a_network_without_servers_is_refused_where_a_server_is_needed() {
     let (_dir, home) = home_with(&["one"]);
-    go(&home, &["create", "later"]).0.unwrap();
-    assert_eq!(members_of(&home, "later").unwrap_err().code, "network-empty");
+    made(&home, "later", &[]);
+    let refused = members_of(&home, "later").unwrap_err();
+    assert_eq!((refused.exit, refused.code.as_str()), (exit::REFUSED, "network-empty"));
+    assert!(refused.message.ends_with("azproxy network move SERVER later"), "{}", refused.message);
     assert_eq!(members_of(&home, "none").unwrap_err().code, "unknown-network");
-    go(&home, &["add", "later", "one"]).0.unwrap();
+    made(&home, "later", &["one"]);
     assert_eq!(members_of(&home, "later").unwrap().members, ["one"]);
 }
 
@@ -209,23 +73,52 @@ fn at_once_the_servers_run_together_and_their_lines_come_in_the_order_of_the_net
     assert_eq!(String::from_utf8(out).unwrap(), "a: done\nb: done\nc: done\n");
 }
 
-/// Another computer may have made websites on them, with a key that is not here.
+/// The signed list of the network `blog`: `three`, which this computer knows, and `two`, which another computer of the owner put in.
+#[cfg(feature = "install")]
+fn blog_of_two_computers(home: &Home) {
+    use crate::serverlist::{Member, ServerList};
+    let member = |name: &str, byte: u8| Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None, port: None };
+    let list = ServerList { network: "blog".to_string(), origin: crate::fixtures::ORIGIN, serial: 2, issued: 1_800_000_000, members: vec![member("three", 5), member("two", 7)] };
+    let owner = crate::records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap().1;
+    crate::fixtures::keep_list(home, &list, &owner);
+}
+
+/// Another computer may have made websites on them, with a key that is not here. RED when such a server is left out, and when one that was taken out is still counted.
 #[cfg(feature = "install")]
 #[test]
 fn a_server_that_only_the_list_of_a_network_names_cannot_be_asked() {
-    use crate::proxylist::{sign, Member, ProxyList};
     let (_dir, home) = home_with(&["one", "three"]);
-    go(&home, &["create", "main", "one"]).0.unwrap();
-    go(&home, &["create", "blog", "three"]).0.unwrap();
+    made(&home, "main", &["one"]);
+    made(&home, "blog", &["three"]);
     assert!(cannot_be_asked(&home).unwrap().is_empty());
-    let member = |name: &str, byte: u8| Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None, port: None };
-    let list = ProxyList { network: "blog".to_string(), serial: 2, issued: 1_800_000_000, members: vec![member("three", 5), member("two", 7)] };
-    let mut rng = azul_crypto::rng::OsRng;
-    let signed = sign(&list, &crate::records::generate_control_key(&mut rng).unwrap().1, 1_800_000_000, &mut rng).unwrap();
-    std::fs::create_dir_all(home.dir().join("lists")).unwrap();
-    let path = home.dir().join("lists/blog.txt");
-    std::fs::write(&path, signed).unwrap();
+    blog_of_two_computers(&home);
     assert_eq!(cannot_be_asked(&home).unwrap(), ["two"]);
-    std::fs::write(&path, "no list").unwrap();
-    assert_eq!(cannot_be_asked(&home).unwrap_err().code, "list-damaged");
+    crate::serverlist::will_leave(&crate::scripted::Scripted::new(1), &home, "blog", &["two"]).unwrap();
+    assert!(cannot_be_asked(&home).unwrap().is_empty());
+}
+
+/// RED when a certificate, or a list of the sites, is made for the servers of this computer only, while the network has more.
+#[cfg(feature = "install")]
+#[test]
+fn the_servers_of_a_network_are_the_ones_here_and_the_ones_of_its_list() {
+    let (_dir, home) = home_with(&["one", "three"]);
+    made(&home, "main", &["one"]);
+    made(&home, "blog", &["three"]);
+    blog_of_two_computers(&home);
+    assert_eq!(all_servers(&home, "main").unwrap(), ["one"]);
+    assert_eq!(all_servers(&home, "blog").unwrap(), ["three", "two"]);
+    assert_eq!(all_servers(&home, "shop").unwrap_err().code, "unknown-network");
+}
+
+/// A damaged list may have named somebody. RED when it counts as one that names nobody.
+#[cfg(feature = "install")]
+#[test]
+fn a_damaged_list_is_no_answer_to_who_is_in_the_network() {
+    let (_dir, home) = home_with(&["three"]);
+    made(&home, "blog", &["three"]);
+    blog_of_two_computers(&home);
+    std::fs::write(home.dir().join("lists/blog.txt"), "no list").unwrap();
+    for failure in [cannot_be_asked(&home).unwrap_err(), all_servers(&home, "blog").unwrap_err()] {
+        assert_eq!((failure.exit, failure.code.as_str()), (exit::CONFIG, "list-damaged"));
+    }
 }

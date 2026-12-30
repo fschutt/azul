@@ -117,7 +117,7 @@ fn the_app_that_asks_the_runner() {
 #[test]
 fn a_process_of_an_app_gets_no_answer_from_the_runner() {
     let running = crate::testkit::running(Limits::default());
-    assert_eq!(crate::client::get(&running.socket, "/v1/state").unwrap().status, 200, "who starts both by hand is answered");
+    assert_eq!(crate::client::get_of_all(&running.socket, "/v1/state").unwrap().status, 200, "who starts both by hand is answered");
     let ask = |walls: bool| {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command.args(["the_app_that_asks_the_runner", "--nocapture"]).env(ASKS, &running.socket).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());

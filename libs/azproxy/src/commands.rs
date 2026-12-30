@@ -23,12 +23,21 @@ use crate::{
     place::Source,
     runner_says::RunnerMemory,
     status::{Status, State},
-    store::Store,
+    store::{rooms::Base, Store},
     unit,
 };
 
 fn say(out: &mut dyn Write, line: &str) -> Result<(), Failure> {
     writeln!(out, "{line}").map_err(|error| Failure::io("the output", &error))
+}
+
+/// Which keys [`keygen`] makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keys {
+    /// The ones that are not there yet.
+    Missing,
+    /// A new one for the links as well, in place of the one that is there ([`Store::new_link_key`]).
+    NewLink,
 }
 
 /// Makes the two keys of the proxy that are not there yet, and prints their public halves: the one that names it, and the id of the one for its links to the
@@ -38,10 +47,14 @@ fn say(out: &mut dyn Write, line: &str) -> Result<(), Failure> {
 ///
 /// A failure when the folder cannot be made (74), the random source fails (1), or the key file that is
 /// there is not one (78).
-pub fn keygen(root: &Path, out: &mut dyn Write) -> Result<(), Failure> {
-    let store = Store::new(root);
-    perm::make_private_dir(root)?;
-    let is_new = !store.bridge_key_file().is_file() || !store.link_key_file().is_file();
+pub fn keygen(root: &Path, which: Keys, out: &mut dyn Write) -> Result<(), Failure> {
+    let room = Base::new(root).begin(&mut OsRng)?;
+    make_keys(room.store(), which, out)
+}
+
+/// The keys of the server of `store`.
+pub(crate) fn make_keys(store: &Store, which: Keys, out: &mut dyn Write) -> Result<(), Failure> {
+    let is_new = which == Keys::NewLink || !store.bridge_key_file().is_file() || !store.link_key_file().is_file();
     let key = if store.bridge_key_file().is_file() {
         store.bridge_key()?
     } else {
@@ -51,7 +64,11 @@ pub fn keygen(root: &Path, out: &mut dyn Write) -> Result<(), Failure> {
     };
     let public = key.announced_public().map_err(|error| Failure::config("bridge-key", error.detail))?;
     say(out, &format!("BRIDGE_PUBLIC={}", hex(&public)))?;
-    say(out, &format!("LINK_ID={}", azlin_mesh::Id::of(&store.link_key()?.verify_keys())))?;
+    let link = match which {
+        Keys::Missing => store.link_key()?,
+        Keys::NewLink => store.new_link_key()?,
+    };
+    say(out, &format!("LINK_ID={}", azlin_mesh::Id::of(&link.verify_keys())))?;
     say(out, &format!("AZ-STATE={}", if is_new { "changed" } else { "unchanged" }))
 }
 
@@ -178,7 +195,11 @@ fn certificate_lines(store: &Store, config: &Config, limits: &Limits, now: u64, 
 /// The sentence about the controls of a packed app whose code is not in the browser. `None` for any other site, and for an app without one.
 pub(crate) fn idle_sentence(site: &Store) -> Option<String> {
     let live = site.current().ok()??;
-    let idle = crate::site::Site::load(&live).ok()?.meta?.web.idle_controls;
+    idle_words(crate::site::Site::load(&live).ok()?.meta?.web.idle_controls)
+}
+
+/// What is said of `idle` controls of a packed desktop app that nothing happens at in the browser.
+pub(crate) fn idle_words(idle: u64) -> Option<String> {
     match idle {
         0 => None,
         1 => Some("1 control does nothing in the browser yet".to_string()),
@@ -302,7 +323,7 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
 /// A config failure (78) for a state file that is damaged, a usage failure (64) for a site that does not exist.
 pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: Option<&str>, out: &mut dyn Write) -> Result<(), Failure> {
     say(out, &format!("azproxy {}", env!("CARGO_PKG_VERSION")))?;
-    say(out, &format!("folder        {}", proxy.root().display()))?;
+    say(out, &format!("folder        {}", proxy.base_root().display()))?;
     say(out, &format!("listens on    {}:{} (plain HTTP, this computer only)", config.bind, config.port))?;
     if let Some(https) = &config.https {
         let redirect = https.redirect_port.map_or_else(String::new, |port| format!(", port {port} sends visitors to https"));
@@ -313,6 +334,15 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
     say(out, &format!("network pages {}: {} (network-pages in the config file)", config.network_pages.word(), config.network_pages.sentence()))?;
     let names = proxy.site_names();
     say(out, &format!("sites         {} (at most {}, setting sites); memory for the pages {} MiB, {} KiB for each site at most (setting memory-mb)", names.len(), limits.sites, limits.memory_mb, limits.site_memory_bytes() / 1024))?;
+    match crate::store::served::Served::look(proxy) {
+        Ok(served) => {
+            let answer: Vec<String> = served.hosts_of_before().into_iter().filter_map(|(host, answers)| answers.then_some(host)).collect();
+            if !answer.is_empty() {
+                say(out, &format!("from before   {}: visitors get the copy from the network before (azproxy site list says more)", answer.join(", ")))?;
+            }
+        }
+        Err(failure) => say(out, &format!("from before   not known: {}", failure.message))?,
+    }
     let pinned_list = crate::memory::PinnedList::load(proxy).unwrap_or_default();
     let live_mem = crate::status::MemoryStatus::load_fresh(proxy, now);
     say(
@@ -338,13 +368,13 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
         )?;
     }
     say(out, &format!("disk          {}", crate::deploykey::room::describe(proxy, limits)))?;
-    if let Some(walls) = crate::runner_says::Walls::ask(proxy.proxy_root()).line() {
+    if let Some(walls) = crate::runner_says::Walls::ask(proxy).line() {
         say(out, &format!("app walls     {walls}"))?;
     }
-    if let Some(cap) = crate::runner_says::MemoryCap::ask(proxy.proxy_root()).line() {
+    if let Some(cap) = crate::runner_says::MemoryCap::ask(proxy).line() {
         say(out, &format!("memory cap    {cap}"))?;
     }
-    match crate::runner_says::memory_of_runner(proxy.proxy_root()) {
+    match crate::runner_says::memory_of_runner(proxy) {
         RunnerMemory::Holds { held_mib, most_mib, more_processes } => {
             let more = match more_processes {
                 0 => String::new(),

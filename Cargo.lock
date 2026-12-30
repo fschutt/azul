@@ -3115,6 +3115,7 @@ dependencies = [
  "azlin-keyfind",
  "azlin-known",
  "azlin-local-account",
+ "azlin-mesh",
  "azlin-metrics",
  "azlin-orders",
  "azlin-root",

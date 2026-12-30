@@ -746,7 +746,8 @@ fn a_page_waits_no_longer_than_one_question_while_the_kept_answers_are_asked_aga
     bed.db.slow.store(600, SeqCst);
     let again = bed.answers.counts().again;
     bed.answers.ran("UPDATE wp_x SET a = 1");
-    thread::sleep(Duration::from_millis(200));
+    // One of the three connections belongs to that question now, so the third page has to wait for its end.
+    until("the kept answers are asked again", || bed.db.busy.load(SeqCst) > 0);
     let front = &bed.front;
     let waits: Vec<Duration> = thread::scope(|scope| {
         let pages: Vec<_> = (0..3)

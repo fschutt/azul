@@ -38,6 +38,8 @@ pub struct Keeper {
     pub host: String,
     /// What the last look saw of the bundle file (its date, its length and its number: a file that is put in place has another one, also within the same tick of the clock) and the status it wrote.
     last: Mutex<Option<(Option<(SystemTime, u64, u64)>, CertStatus)>>,
+    /// The folders in which the certificate of the host is looked for, the first one that has a file counts. Empty: the folder of the site alone.
+    places: Vec<Store>,
     /// The leaf of the self-signed pair that was put into the table; `None` while a certificate serves.
     own: Mutex<Option<[u8; 32]>>,
 }
@@ -45,7 +47,13 @@ pub struct Keeper {
 impl Keeper {
     #[must_use]
     pub fn new(certificates: Arc<Certificates>, policy: Policy, host: String) -> Keeper {
-        Keeper { certificates, policy, host, last: Mutex::new(None), own: Mutex::new(None) }
+        Keeper { certificates, policy, host, last: Mutex::new(None), places: Vec::new(), own: Mutex::new(None) }
+    }
+
+    /// For a site with a copy in another folder: until the new one has a certificate, the one of before is shown ([`crate::store::served`]).
+    #[must_use]
+    pub fn from_places(self, places: Vec<Store>) -> Keeper {
+        Keeper { places, ..self }
     }
 
     /// Whether the pair in use is the self-signed one of this server.
@@ -76,15 +84,16 @@ impl Keeper {
     /// proved again (the proof of the key is the costly part), and the status is written only when it differs from the one written last
     /// (the time of the look aside).
     pub fn look(&self, store: &Store, limits: &Limits, now: u64) -> (CertStatus, Option<String>) {
+        let source = self.places.iter().map(Store::bundle_file).find(|file| file.is_file()).unwrap_or_else(|| store.bundle_file());
         let mut log = None;
         let mut note = String::new();
         let mut refused = false;
-        let stamp = std::fs::metadata(store.bundle_file()).ok().and_then(|meta| meta.modified().ok().map(|time| (time, meta.len(), meta.ino())));
+        let stamp = std::fs::metadata(&source).ok().and_then(|meta| meta.modified().ok().map(|time| (time, meta.len(), meta.ino())));
         let held_before = self.certificates.get(&self.host);
         let unchanged = stamp.is_some()
             && held_before.as_ref().is_some_and(|loaded| loaded.facts.not_after > now)
             && self.last.lock().ok().and_then(|last| last.as_ref().map(|(seen, written)| (*seen, written.state))).is_some_and(|(seen, state)| seen == stamp && state == State::Serving);
-        match if unchanged { Err(Failure::new(exit::OK, "file-missing", "not read again")) } else { perm::read_capped(&store.bundle_file(), bundle_cap(limits) as u64 + 1) } {
+        match if unchanged { Err(Failure::new(exit::OK, "file-missing", "not read again")) } else { perm::read_capped(&source, bundle_cap(limits) as u64 + 1) } {
             Ok(bytes) => match check(&bytes, limits, self.policy, now, Some(&self.host)) {
                 Ok(loaded) => {
                     let in_use = self.certificates.get(&self.host);

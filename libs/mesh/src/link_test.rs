@@ -4,13 +4,15 @@ use std::{
     thread,
 };
 
+use azul_crypto::sig::SigningKeys;
 use rustls::{crypto::CryptoProvider, ClientConfig, HandshakeKind};
 
 use super::*;
 use crate::{
-    help::{id, keys, me, me_with, member_if, place},
-    me::{AnyKey, Member, NoMe},
+    help::{id, keys, me, me_of, me_with, member_if, place, KIND},
+    me::{AnyKey, Member, Members, NoMe},
     proof::{Claim, NoProof, Part},
+    NetworkKind, SUITE,
 };
 
 fn soon() -> Instant {
@@ -96,7 +98,7 @@ fn what_was_read_before_the_link_began_counts() {
 #[test]
 fn a_stranger_is_refused_before_his_signature_is_looked_at() {
     for is_in in [Member::No, Member::NotKnown, Member::Yes] {
-        let (a, b) = (me(), me_with(Arc::new(move |_, _| is_in)));
+        let (a, b) = (me(), me_with(move |_, _| is_in));
         let (one, two) = wire();
         thread::scope(|threads| {
             let answered = threads.spawn(|| answer(&b, place(), two, Vec::new()));
@@ -114,7 +116,7 @@ fn a_stranger_is_refused_before_his_signature_is_looked_at() {
         });
     }
     // Nobody is called that is no member either.
-    let (a, b) = (me_with(Arc::new(|_, _| Member::No)), me());
+    let (a, b) = (me_with(|_, _| Member::No), me());
     assert!(matches!(call(&a, wire().0, "main", b.id(), soon()), Err(Fault::NotMember)));
 }
 
@@ -137,6 +139,42 @@ fn another_server_at_the_address_is_refused_before_a_question() {
     assert!(matches!(two, Err(Fault::NoProof(NoProof::NotSigned))));
     assert!(matches!(one, Err(Fault::TurnedAway)), "{one:?}");
     assert!(matches!(call(&a, wire().0, "main", a.id(), soon()), Err(Fault::NotMember)));
+}
+
+/// The two networks have the same name, the servers have the same keys in both, and every server is a member for the other: only the kind keeps them apart.
+#[test]
+fn a_server_of_one_kind_of_network_gets_no_link_to_one_of_another_kind() {
+    let [a, b] = [(); 2].map(|()| keys().1);
+    let of = |kind, keys: &SigningKeys| me_of(kind, SigningKeys::from_bytes(SUITE, &keys.to_bytes()).unwrap(), |_, _| Member::Yes);
+    for one in NetworkKind::ALL {
+        for other in NetworkKind::ALL {
+            let (caller, answerer) = (of(one, &a), of(other, &b));
+            let (called, answered) = meet(&caller, answerer.id(), &answerer);
+            if one == other {
+                assert!(called.is_ok() && answered.is_ok(), "{one}");
+            } else {
+                assert!(matches!(answered, Err(Fault::NoProof(NoProof::OtherKind(kind))) if kind == one), "{one} calls {other}");
+                assert!(matches!(called, Err(Fault::TurnedAway)), "{one} calls {other}");
+            }
+        }
+    }
+}
+
+/// The answerer lets the caller in and is of another kind: the caller sees it and asks nothing.
+#[test]
+fn a_caller_takes_no_answer_from_a_server_of_another_kind_of_network() {
+    let a = me();
+    let other = me_of(NetworkKind::Ci, keys().1, |_, _| Member::Yes);
+    let (one, two) = wire();
+    thread::scope(|threads| {
+        let called = threads.spawn(|| call(&a, one, "main", other.id(), soon()));
+        let tls = ServerConnection::new(Arc::clone(&other.answers)).unwrap();
+        let mut open = Unproven::open(tls.into(), two, Vec::new(), soon()).unwrap();
+        assert_eq!(Claim::read(&open.proof().unwrap()).unwrap().kind, KIND);
+        let proof = other.prove(Part::Answerer, "main", a.id(), &open.exporter().unwrap()).unwrap();
+        open.send(PROOF, &proof).unwrap();
+        assert!(matches!(called.join().unwrap(), Err(Fault::NoProof(NoProof::OtherKind(NetworkKind::Ci)))));
+    });
 }
 
 /// Somebody in the middle who ends the TLS on both sides and passes both proofs on.
@@ -166,7 +204,7 @@ fn a_proof_that_is_passed_on_opens_nothing() {
 #[test]
 fn a_server_that_was_taken_out_is_silent_and_deaf_on_the_link_it_has_open() {
     static IN: AtomicBool = AtomicBool::new(true);
-    let (a, b) = (me(), me_with(Arc::new(|_, _| member_if(IN.load(Ordering::SeqCst)))));
+    let (a, b) = (me(), me_with(|_, _| member_if(IN.load(Ordering::SeqCst))));
     let open = || {
         IN.store(true, Ordering::SeqCst);
         let (one, two) = meet(&a, b.id(), &b);
@@ -295,7 +333,7 @@ fn a_record_that_is_too_long_or_of_no_kind_is_refused() {
 /// A caller without hybrid key exchange, and one that speaks another protocol: neither gets as far as a proof.
 #[test]
 fn tls_without_hybrid_keys_or_for_something_else_is_no_link() {
-    let b = me_with(Arc::new(|_, _| panic!("a proof was read")));
+    let b = me_with(|_, _| panic!("a proof was read"));
     let config = |provider: CryptoProvider, protocol: &[u8]| {
         let provider = Arc::new(provider);
         let mut config = ClientConfig::builder_with_provider(Arc::clone(&provider)).with_protocol_versions(&[&rustls::version::TLS13]).unwrap().dangerous().with_custom_certificate_verifier(Arc::new(AnyKey(provider))).with_no_client_auth();
@@ -319,5 +357,5 @@ fn tls_without_hybrid_keys_or_for_something_else_is_no_link() {
     assert!(matches!(opens(config(rustls_rustcrypto::provider(), PROTOCOL)), Fault::Tls(_)));
     assert!(matches!(opens(config(azlin_tls::strict_provider(), b"h2")), Fault::OtherVersion));
     assert!(matches!(opens(config(azlin_tls::strict_provider(), b"")), Fault::OtherVersion));
-    assert!(Me::new(keys().1, Arc::new(rustls_rustcrypto::provider()), Arc::new(|_, _| Member::Yes)).is_err_and(|why| why == NoMe::NotHybrid));
+    assert!(Me::new(keys().1, Arc::new(rustls_rustcrypto::provider()), Members::new(KIND, |_, _| Member::Yes)).is_err_and(|why| why == NoMe::NotHybrid));
 }
