@@ -165,6 +165,8 @@ fn the_state_in_a_header_says_which_body_follows() {
     assert_eq!(page(LogPage::InPacks { through }), BodyLength::None);
     assert_eq!(page(LogPage::Ends), BodyLength::UpTo(LOG_ENDS_BODY_MOST));
     assert_eq!(page(LogPage::NoEnds), BodyLength::None);
+    assert_eq!(page(LogPage::Guests), BodyLength::UpTo(GuestPlaces::MOST));
+    assert_eq!(page(LogPage::NoGuests), BodyLength::None);
 }
 
 #[test]
@@ -387,8 +389,12 @@ fn the_record_that_somebody_without_a_space_gets_is_the_one_he_asked_for() {
         path: List::new(vec![]).unwrap(),
         before: RestoreEpoch::ZERO,
     };
+    let (anna, carol) = (
+        AccountId::from_bytes([0x11; 16]),
+        AccountId::from_bytes([0x12; 16]),
+    );
     let team = Survived::TeamLog {
-        account: AccountId::from_bytes([0x11; 16]),
+        account: anna,
         seq: ChainSeq::new(6),
         hash,
     };
@@ -410,17 +416,24 @@ fn the_record_that_somebody_without_a_space_gets_is_the_one_he_asked_for() {
     );
     for ask in [&newest, &second] {
         assert_eq!(Ask::check(ask), Ok(()));
-        assert_eq!(ask.check_record(&with(2, vec![])), Ok(()), "a stranger");
-        assert_eq!(ask.check_record(&with(2, vec![team])), Ok(()), "a member");
         let shown = Err(Bad::NotAllowed { field: "shown" });
-        assert_eq!(ask.check_record(&with(2, vec![chain])), shown);
-        assert_eq!(ask.check_record(&with(2, vec![team, team])), shown);
-        let of = Err(Bad::NotAllowed { field: "of" });
-        assert_eq!(ask.check_record(&set_back()), of, "the one of a space");
+        let own = ask.check_record(&with(2, vec![team]), Some(anna));
+        assert_eq!(own, Ok(()), "a member");
+        for not_hers in [Some(carol), None] {
+            assert_eq!(ask.check_record(&with(2, vec![team]), not_hers), shown);
+        }
+        for asker in [Some(anna), None] {
+            assert_eq!(ask.check_record(&with(2, vec![]), asker), Ok(()));
+            assert_eq!(ask.check_record(&with(2, vec![chain]), asker), shown);
+            assert_eq!(ask.check_record(&with(2, vec![team, team]), asker), shown);
+            let of = Err(Bad::NotAllowed { field: "of" });
+            let said = ask.check_record(&set_back(), asker);
+            assert_eq!(said, of, "the one of a space");
+        }
     }
-    assert_eq!(newest.check_record(&with(3, vec![])), Ok(()));
+    assert_eq!(newest.check_record(&with(3, vec![]), None), Ok(()));
     let number = Err(Bad::NotAllowed { field: "number" });
-    assert_eq!(second.check_record(&with(3, vec![])), number);
+    assert_eq!(second.check_record(&with(3, vec![]), None), number);
     let none = asked(Setting::Is(RestoreEpoch::ZERO));
     assert_eq!(Ask::check(&none), number, "0 is no restore");
     for (found, body) in [(RestoreFound::Here, true), (RestoreFound::NotThere, false)] {

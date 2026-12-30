@@ -920,6 +920,10 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     minute later there are new heads again, and what was prepared is taken back.
   - `space_chain_get` returns the entries of the space's own chain and its signed head (5.9). It is a verb apart from
     `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
+  - `log_get` also gives back what the author of a key said beside it: how far each log of the space went (5.13), and how
+    far he had read in the team log of each guest's account. Example: Carol leaves her company. A device in the space
+    sees that the newest key was made before that, and makes the next one. Without the list it would have to guess, and
+    would make a new key each time or none at all.
   - `space_history_set` says whether somebody who joins gets the older keys (5.4). It is no part of `space_key_rotate`:
     an app may be allowed to change the key of a space, and nothing else about it.
   - `keys_add` leaves wraps of keys that are there already, without an entry. Example: a group gets a new key while the

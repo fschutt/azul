@@ -218,7 +218,8 @@ impl<S: Store> Inner<S> {
                     ..
                 }
                 | LogWanted::Ends
-                | LogWanted::SignedEnds { .. } => {
+                | LogWanted::SignedEnds { .. }
+                | LogWanted::GuestsOfKey { .. } => {
                     space_logs::log_get(self.enter(guest, &ask).await?, ask).await
                 }
             },

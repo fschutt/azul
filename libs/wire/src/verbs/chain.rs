@@ -303,6 +303,29 @@ header! {
 }
 
 header! {
+    /// The places in the team logs of all guests of a space, each account once and in order. It comes with a new key, in [`SpaceChange`], and goes back to a
+    /// device as the body of `log_get` ([`crate::verbs::LogWanted::GuestsOfKey`]). Both times it is the same bytes, and the entry of the key names their
+    /// hash.
+    ///
+    /// Example: Carol left her company with entry 40 of its team log. The newest key of the space "plans" was made when its author had read 38 entries of
+    /// that log, so Carol has the key, and the space needs a new one.
+    GuestPlaces {
+        1 must places: List<GuestPlace, 1, GUESTS_MOST>,
+    }
+}
+
+impl Body for GuestPlaces {
+    fn check(&self) -> Result<(), Bad> {
+        let places = self.places.as_slice();
+        if places.is_sorted_by(|one, next| one.account < next.account) {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "places" })
+        }
+    }
+}
+
+header! {
     /// The one body of all verbs that add an entry to the chain of a space: `space_create`, `space_key_rotate`, `space_history_set`, `grant_set`,
     /// `grant_revoke`, `retention_set`, `request_create`, `request_revoke`. Everything in it counts together or not at all.
     ///
@@ -313,9 +336,8 @@ header! {
         2 must keys: List<WrappedKey, 0, ENVELOPES_MOST>,
         /// How far each log of the space went when the key was made. The entry of a new key names the hash of this.
         3 must ends: Setting<Signed<SignedEnds>>,
-        /// For a new key of a space with guests, each account once and in order. The entry names the hash of this too. A space without guests has
-        /// `Unset`, so there is one way to say it.
-        4 must guests: Setting<List<GuestPlace, 1, GUESTS_MOST>>,
+        /// For a new key of a space with guests. The entry names the hash of this too. A space without guests has `Unset`, so there is one way to say it.
+        4 must guests: Setting<GuestPlaces>,
     }
 }
 
@@ -326,14 +348,8 @@ impl Body for SpaceChange {
             Body::check(ends)?;
         }
         match &self.guests {
-            Setting::Is(guests)
-                if !guests
-                    .as_slice()
-                    .is_sorted_by(|one, next| one.account < next.account) =>
-            {
-                Err(Bad::NotAllowed { field: "guests" })
-            }
-            Setting::Is(_) | Setting::Unset => Ok(()),
+            Setting::Is(guests) => guests.check(),
+            Setting::Unset => Ok(()),
         }
     }
 }
