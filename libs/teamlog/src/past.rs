@@ -288,7 +288,12 @@ impl Past {
                 | RegistryDelta::AccountEntitlement(_)
                 | RegistryDelta::Revocation { .. }
                 | RegistryDelta::Delegation { .. }
-                | RegistryDelta::EscrowOpen(_) => {}
+                | RegistryDelta::EscrowOpen(_)
+                | RegistryDelta::EscrowOpenStopped(_)
+                | RegistryDelta::GroupKey { .. }
+                | RegistryDelta::DeviceRefused(_)
+                | RegistryDelta::Waiting(_)
+                | RegistryDelta::WaitingOver { .. } => {}
             }
         }
     }
@@ -324,26 +329,15 @@ impl Past {
 impl TeamState {
     /// What the subject of an op can get at. Asked before the entry and after it, the difference is what
     /// the entry took away. An op that takes nothing from anybody has no subject here.
-    pub(crate) fn reach_of(&self, op: &Op, now: Stamp) -> Reach {
+    fn reach_of(&self, op: &Op, now: Stamp) -> Reach {
         match op {
             Op::MemberRole { member, .. }
             | Op::MemberSuspend { member }
             | Op::MemberRemove { member }
             | Op::GroupMember { member, .. }
             | Op::GroupRole { member, .. } => self.reach_of_member(member, now),
-            // Whoever has the device could do everything that the member can.
-            Op::DeviceRemove { device } => match self.device(device) {
-                Some(found) if found.state != DeviceState::Revoked => {
-                    let its_device = LostBy::Device {
-                        member: found.member,
-                        device: *device,
-                    };
-                    let mut reach = self.reach_of_member(&found.member, now);
-                    reach.whose = reach.whose.map(|_the_member| its_device);
-                    reach
-                }
-                Some(_) | None => Reach::default(),
-            },
+            // `reaches_of` asks for each device of its own.
+            Op::DeviceRemove { .. } => Reach::default(),
             // Everybody below it loses the groups that were above it.
             Op::GroupMove { group, .. } => {
                 Reach::below(*group, self.with_those_above(group), Until::Always)
@@ -373,7 +367,57 @@ impl TeamState {
             | Op::Delegate { .. }
             | Op::Entitlement { .. }
             | Op::App { .. }
-            | Op::GroupRename { .. } => Reach::default(),
+            | Op::GroupRename { .. }
+            | Op::DeviceRefuse { .. }
+            | Op::MemberRekey { .. }
+            | Op::GroupRekey { .. }
+            | Op::PasskeysSet { .. }
+            | Op::RecoverySet { .. }
+            | Op::Stop { .. }
+            | Op::AccountDelete => Reach::default(),
+        }
+    }
+
+    /// Everything that this op may take away, before it is applied: one reach for the member or the group it
+    /// is about, and one for each device of a `device_remove`.
+    ///
+    /// Caller: `apply`.
+    pub(crate) fn reaches_of(&self, op: &Op, now: Stamp) -> Vec<Reach> {
+        match op {
+            Op::DeviceRemove { which, .. } => self
+                .devices_hit_by(which)
+                .iter()
+                .map(|device| self.reach_of_device(device, now))
+                .collect(),
+            other => vec![self.reach_of(other, now)],
+        }
+    }
+
+    /// The same reach as `before`, now that the op is applied.
+    ///
+    /// Caller: `apply`.
+    pub(crate) fn reach_again(&self, op: &Op, before: &Reach, now: Stamp) -> Reach {
+        match before.whose {
+            Some(LostBy::Device { device, .. }) => self.reach_of_device(&device, now),
+            Some(LostBy::Member(_) | LostBy::InGroups(_) | LostBy::Below(_)) | None => {
+                self.reach_of(op, now)
+            }
+        }
+    }
+
+    /// Whoever has the device could do everything that the member can.
+    fn reach_of_device(&self, id: &DeviceId, now: Stamp) -> Reach {
+        match self.device(id) {
+            Some(found) if found.state != DeviceState::Revoked => {
+                let its_device = LostBy::Device {
+                    member: found.member,
+                    device: *id,
+                };
+                let mut reach = self.reach_of_member(&found.member, now);
+                reach.whose = reach.whose.map(|_the_member| its_device);
+                reach
+            }
+            Some(_) | None => Reach::default(),
         }
     }
 

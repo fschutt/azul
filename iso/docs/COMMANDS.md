@@ -5994,8 +5994,8 @@ Options:
   -h, --help                     Print help
 ```
 
-What a node's firewall lets in is the same at every provider: 443 (S3 over TLS) and 7001/udp (S3
-over iroh) open to everyone, 9000 while the block has no certificate, 7000 from each peer (as
+What a node's firewall lets in is the same at every provider: 443 (S3 over TLS), 7001/udp (S3
+over iroh) and 12611/udp (`azlin/1`) open to everyone, 9000 while the block has no certificate, 7000 from each peer (as
 ranges once the provider's rule limit is reached), 9100 and 22 from each admin address. How a
 provider takes it (rules per server, one firewall per block, its limits, replies and ICMP) is its
 type's: iso/docs/PROVIDERS.md. Nodes of a provider whose type has no firewall are skipped. IPv6 is

@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::keys::{MapTrust, PublicKeys, Purpose, RootKey};
 use crate::map::MapError;
-use crate::names::MapHash;
+use crate::names::{ClusterName, MapHash};
 use crate::sign::{short, MapRow};
 
 /// So many maps of one number are remembered. More say nothing new, and the list lies on every server.
@@ -142,7 +142,10 @@ impl Settlement {
         }
         let bytes = STANDARD.decode(text).map_err(|_| NoWord::Unreadable)?;
         let signed: Signed = serde_json::from_slice(&bytes).map_err(|_| NoWord::Unreadable)?;
-        if trust.root() != Some(&signed.root.root_id()) {
+        let Some(issuer) = trust.issuer() else {
+            return Err(NoWord::OtherRoot);
+        };
+        if issuer.root != signed.root.root_id() {
             return Err(NoWord::OtherRoot);
         }
         signed
@@ -150,7 +153,12 @@ impl Settlement {
             .verify(Purpose::Settle, signed.word.as_bytes(), &signed.sig)
             .map_err(|_| NoWord::BadSignature)?;
         let word: Word = serde_json::from_str(&signed.word).map_err(|_| NoWord::Unreadable)?;
-        if word.cluster != row.cluster || word.epoch != row.epoch || word.map != row.hash_of_body()
+        // the word names the cluster of its map, and this reader is about that one and no other
+        let here = ClusterName::parse(&word.cluster) == Ok(issuer.cluster);
+        if !here
+            || word.cluster != row.cluster
+            || word.epoch != row.epoch
+            || word.map != row.hash_of_body()
         {
             return Err(NoWord::OtherMap);
         }

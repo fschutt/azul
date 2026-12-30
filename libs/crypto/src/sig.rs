@@ -248,9 +248,12 @@ impl SigningKeys {
     }
 
     /// The seeds' concatenation, in the suite's order. Store it only sealed.
+    ///
+    /// The buffer has its whole length before the first byte is written. A buffer that grows moves
+    /// to another place, and the old place keeps the seed of Ed25519 in memory that nobody wipes.
     #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
-        let mut out = Zeroizing::new(Vec::new());
+        let mut out = Zeroizing::new(Vec::with_capacity(self.parts.iter().map(|part| part.seed.len()).sum()));
         for part in &self.parts {
             out.extend_from_slice(&part.seed);
         }

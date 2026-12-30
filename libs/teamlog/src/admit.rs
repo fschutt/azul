@@ -33,20 +33,23 @@ use azlin_policy::{
     apply as apply_patch, check_tightens, effective, next_epoch, quorum_met, DeviceApproval,
     Loosened, PolicyPatch, QuorumClass, Signatory,
 };
+use azlin_regbase::{SignerPublic, Way};
 use azlin_seams::{
     mutant, ByteCount, DeviceId, GroupId, MemberId, MemberKind, RestoreEpoch, Span, Stamp,
 };
 
+use crate::account::account_number;
 use crate::apply::{Actor, Admitted, EntryMeta, Link};
 use crate::authority::{role_assignable, role_touchable, row, Grant, QuorumFacts, Reach, Row};
 use crate::delegate::{is_delegable, live_delegation};
-use crate::devices::{Device, DeviceState, PublicKeys};
+use crate::devices::{Device, DeviceState};
 use crate::invite::{check_join, JoinArgs};
 use crate::members::{Member, MemberState};
 use crate::ops::{
     AppName, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState, Op, OpName,
-    PolicyScope, UnknownOp, APP_BODY_MAX,
+    PolicyScope, UnknownOp, Which, Wipe, APP_BODY_MAX,
 };
+use crate::passkeys::PasskeyRefusal;
 use crate::proposal::{Proposal, RawEntry, VerifiedSigner};
 use crate::roles::{at_most, is_admin_class, needs_scope, Role};
 use crate::state::{
@@ -269,6 +272,19 @@ pub enum Refusal {
         /// The number the change needs.
         need: u8,
     },
+    /// A passkey that came with the entry does not hold.
+    #[error("{0}")]
+    Passkey(PasskeyRefusal),
+    /// The first entry of an account names another account than its key and its random bytes give.
+    /// Somebody else may have known the number of the account before it was opened.
+    #[error("the number of the account does not belong to the key of its first device")]
+    NotItsNumber,
+    /// The check of this order is not written yet, so nobody may sign it.
+    #[error("{order} is not possible yet")]
+    NotYet {
+        /// The order.
+        order: OpName,
+    },
     /// A passkey assertion with user verification over this entry's hash is missing.
     #[error("a passkey assertion with user verification over this entry is missing")]
     AssertionMissing,
@@ -333,6 +349,9 @@ impl Refusal {
             | Refusal::OutOfScope { .. }
             | Refusal::QuorumShort { .. }
             | Refusal::AssertionMissing
+            | Refusal::Passkey(_)
+            | Refusal::NotItsNumber
+            | Refusal::NotYet { .. }
             | Refusal::PolicyForbids(_)
             | Refusal::LastOwner
             | Refusal::GroupCycle
@@ -364,6 +383,8 @@ enum Who<'a> {
     NewDevice { device: DeviceId, member: MemberId },
     /// A delegate key with a live delegation that covers the op.
     Delegate(&'a Delegation),
+    /// A member who has no device any more, with one of his ways back in.
+    Recovery { member: &'a Member, way: Way },
     /// The payments key.
     Payments,
 }
@@ -385,7 +406,7 @@ impl<'a> Ctx<'a> {
     fn signer_member(&self) -> Option<&'a Member> {
         match &self.who {
             Who::Member { member, .. } => Some(*member),
-            Who::NewDevice { .. } | Who::Delegate(_) | Who::Payments => None,
+            Who::NewDevice { .. } | Who::Delegate(_) | Who::Recovery { .. } | Who::Payments => None,
         }
     }
 
@@ -403,7 +424,11 @@ impl<'a> Ctx<'a> {
                 device: *device,
                 member: *member,
             },
-            Who::Delegate(delegation) => Actor::Delegate(delegation.key),
+            Who::Delegate(delegation) => Actor::Delegate(delegation.key.id()),
+            Who::Recovery { member, way } => Actor::Recovery {
+                member: member.id,
+                way: *way,
+            },
             Who::Payments => Actor::Payments,
         }
     }
@@ -511,7 +536,7 @@ fn gate(c: &Ctx<'_>, row: &Row, subject: Option<&MemberId>) -> Result<Gate, Refu
                 Err(c.no_role())
             }
         }
-        Who::NewDevice { .. } | Who::Payments => Err(c.no_role()),
+        Who::NewDevice { .. } | Who::Recovery { .. } | Who::Payments => Err(c.no_role()),
     }
 }
 
@@ -612,7 +637,7 @@ fn may_touch(c: &Ctx<'_>, subject_role: Role) -> bool {
     match &c.who {
         Who::Member { member, .. } => at_most(subject_role, member.role),
         Who::Delegate(_) => subject_role != Role::Owner,
-        Who::NewDevice { .. } | Who::Payments => false,
+        Who::NewDevice { .. } | Who::Recovery { .. } | Who::Payments => false,
     }
 }
 
@@ -636,7 +661,7 @@ fn signatory(member: &Member, device: &Device) -> Signatory {
 /// admin signatures for a quorum"). A cosignature of a suspended admin counts for nothing.
 fn counted_cosigners<'a>(c: &Ctx<'a>) -> Vec<(&'a Device, &'a Member)> {
     let mut counted = Vec::new();
-    for id in c.proposal.cosigners() {
+    for id in c.proposal.cosigning_devices() {
         let Some(device) = c.state.device(id) else {
             continue;
         };
@@ -654,14 +679,6 @@ fn counted_cosigners<'a>(c: &Ctx<'a>) -> Vec<(&'a Device, &'a Member)> {
     counted
 }
 
-/// Whether the entry carries an assertion that holds for this device's key.
-fn has_assertion(c: &Ctx<'_>, device: &Device) -> bool {
-    c.entry
-        .assertions
-        .iter()
-        .any(|assertion| assertion.key == device.id && assertion.holds())
-}
-
 /// The quorum of `class`: the signer and the counted cosigners, distinct people
 /// (`azlin_policy::quorum_met` under the account's policy). With `uv`, every one of them must also have
 /// a passkey assertion with user verification over this entry's hash (planning/architecture.md section
@@ -677,14 +694,14 @@ fn quorum(c: &Ctx<'_>, class: QuorumClass, uv: bool) -> Result<Vec<MemberId>, Re
     if let Who::Member { device, member } = &c.who {
         let signer = signatory(member, device);
         everyone.push(signer);
-        if has_assertion(c, device) {
+        if c.proposal.has_person(&member.id) {
             verified.push(signer);
         }
     }
     for (device, member) in counted_cosigners(c) {
         let cosigner = signatory(member, device);
         everyone.push(cosigner);
-        if has_assertion(c, device) {
+        if c.proposal.has_person(&member.id) {
             verified.push(cosigner);
         }
         cosigners.push(member.id);
@@ -718,30 +735,6 @@ fn limit(what: &'static str) -> Refusal {
 /// A refusal of a malformed argument.
 fn args(what: &'static str) -> Refusal {
     Refusal::Invalid(Invalid::Args(what))
-}
-
-/// The keys of an op must be of a size the state can hold. A signing bundle of suite 3 has exactly
-/// [`PublicKeys::STRONG_LEN`] bytes and starts with the Ed25519 key `sign`: the key that signs the first
-/// entry of a device is the key the state names for it.
-pub(crate) fn check_keys(keys: &PublicKeys) -> Result<(), Refusal> {
-    if keys
-        .pq
-        .as_ref()
-        .is_some_and(|pq| pq.len() > PublicKeys::PQ_MAX_LEN)
-    {
-        return Err(args("a post-quantum key is too long"));
-    }
-    if let Some(strong) = &keys.strong {
-        if strong.len() != PublicKeys::STRONG_LEN {
-            return Err(args("a signing bundle of suite 3 has the wrong length"));
-        }
-        if strong.get(..32) != Some(&keys.sign[..]) {
-            return Err(args(
-                "a signing bundle of suite 3 does not start with the Ed25519 key",
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// The state the chain stands in against the entry: its place in the chain at the leader's stamp, and its
@@ -829,6 +822,24 @@ fn resolve_signer<'a>(
         VerifiedSigner::Delegate(key) => {
             Ok(Who::Delegate(live_delegation(state, key, op.name(), now)?))
         }
+        VerifiedSigner::Recovery { member, way, key } => {
+            let member = state.member(member).ok_or(Refusal::SignerUnknown)?;
+            let listed = member
+                .recovery
+                .as_ref()
+                .and_then(|set| set.ways.get(way))
+                .map(|keys| keys.sign.id());
+            if listed != Some(*key) {
+                // The signature was verified against another state of the log.
+                return Err(Refusal::BadSignature);
+            }
+            if member.state != MemberState::Active {
+                return Err(Refusal::MemberNotActive {
+                    state: member.state,
+                });
+            }
+            Ok(Who::Recovery { member, way: *way })
+        }
         VerifiedSigner::Device { device, key } => {
             // The new device signs its own genesis or join with the key the entry registers.
             if let Op::Genesis {
@@ -838,7 +849,7 @@ fn resolve_signer<'a>(
                 ..
             } = op
             {
-                return if new == device && device_keys.sign == *key {
+                return if new == device && device_keys.signer_id() == *key {
                     Ok(Who::NewDevice {
                         device: *device,
                         member: *owner,
@@ -854,7 +865,7 @@ fn resolve_signer<'a>(
                 ..
             } = op
             {
-                return if new == device && device_keys.sign == *key {
+                return if new == device && device_keys.signer_id() == *key {
                     Ok(Who::NewDevice {
                         device: *device,
                         member: *member,
@@ -864,7 +875,7 @@ fn resolve_signer<'a>(
                 };
             }
             let found = state.device(device).ok_or(Refusal::SignerUnknown)?;
-            if state.device_key(*device) != Some(key) {
+            if state.device_key(*device).map(SignerPublic::id) != Some(*key) {
                 // The signature was verified against another state of the log.
                 return Err(Refusal::BadSignature);
             }
@@ -949,20 +960,20 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
 fn authorize(c: &Ctx<'_>) -> Result<Vec<MemberId>, Refusal> {
     match &c.entry.op {
         Op::Genesis {
-            member_keys,
             device_keys,
+            random,
             ..
         } => {
-            check_keys(member_keys)?;
-            check_keys(device_keys)?;
+            if account_number(device_keys.signer(), random) != c.entry.account {
+                return Err(Refusal::NotItsNumber);
+            }
             Ok(Vec::new())
         }
-        Op::DeviceAdd {
-            member,
-            device,
-            keys,
-        } => device_add(c, member, device, keys),
-        Op::DeviceRemove { device } => device_remove(c, device),
+        Op::DeviceAdd { member, device, .. } => device_add(c, member, device),
+        Op::DeviceRemove {
+            which: Which::One { device },
+            wipe: Wipe::Keep,
+        } => device_remove(c, device),
         Op::MemberInvite {
             member,
             kind,
@@ -974,19 +985,16 @@ fn authorize(c: &Ctx<'_>) -> Result<Vec<MemberId>, Refusal> {
         Op::MemberJoin {
             member,
             device,
-            member_keys,
-            device_keys,
             secret,
+            ..
         } => check_join(
             c.state,
             &JoinArgs {
                 member,
                 device,
-                member_keys,
-                device_keys,
                 secret,
             },
-            c.proposal.cosigners(),
+            &c.proposal.cosigning_devices().collect::<Vec<&DeviceId>>(),
             c.now,
         ),
         Op::MemberRole {
@@ -1024,6 +1032,14 @@ fn authorize(c: &Ctx<'_>) -> Result<Vec<MemberId>, Refusal> {
         Op::Delegate { key, ops, expires } => delegate(c, key, ops, *expires),
         Op::Entitlement { version, .. } => entitlement(c, *version),
         Op::App { name, body } => app_op(c, name, body),
+        Op::DeviceRemove { .. }
+        | Op::DeviceRefuse { .. }
+        | Op::MemberRekey { .. }
+        | Op::GroupRekey { .. }
+        | Op::PasskeysSet { .. }
+        | Op::RecoverySet { .. }
+        | Op::Stop { .. }
+        | Op::AccountDelete => Err(Refusal::NotYet { order: c.name() }),
     }
 }
 
@@ -1032,18 +1048,12 @@ fn authorize(c: &Ctx<'_>) -> Result<Vec<MemberId>, Refusal> {
 /// `enroll_hold`); `max_devices_per_member` | QuorumEnrollment (quorum path only). An admin's quorum
 /// enrols a device only for a member of no higher rank than its own, and only where `device_approval` is
 /// `self or quorum`.
-fn device_add(
-    c: &Ctx<'_>,
-    member: &MemberId,
-    device: &DeviceId,
-    keys: &PublicKeys,
-) -> Result<Vec<MemberId>, Refusal> {
+fn device_add(c: &Ctx<'_>, member: &MemberId, device: &DeviceId) -> Result<Vec<MemberId>, Refusal> {
     let g = gate(c, row(OpName::DeviceAdd), Some(member))?;
     let subject = c.subject(member)?;
     if subject.state != MemberState::Active {
         return Err(Refusal::Invalid(Invalid::WrongMemberState(subject.state)));
     }
-    check_keys(keys)?;
     if c.state.device(device).is_some() {
         return Err(Refusal::Invalid(Invalid::IdTaken));
     }
@@ -1284,7 +1294,7 @@ fn member_managed(c: &Ctx<'_>, member: &MemberId, managed: bool) -> Result<Vec<M
     }
     if managed {
         // Private to managed: the member's own Active device confirms.
-        let consented = c.proposal.cosigners().iter().any(|id| {
+        let consented = c.proposal.cosigning_devices().any(|id| {
             c.state.device(id).is_some_and(|device| {
                 device.member == subject.id && device.state.is_active_at(c.now)
             })
@@ -1815,7 +1825,7 @@ fn escrow_open(
 /// grant, key wrap or another delegation [plan 7.3]; an empty op set revokes | AdminChange.
 fn delegate(
     c: &Ctx<'_>,
-    key: &azlin_seams::KeyId,
+    key: &SignerPublic,
     ops: &std::collections::BTreeSet<OpName>,
     expires: Option<Stamp>,
 ) -> Result<Vec<MemberId>, Refusal> {
@@ -1826,7 +1836,7 @@ fn delegate(
         }
     }
     if ops.is_empty() {
-        if c.state.delegation(key).is_none() {
+        if c.state.delegation(&key.id()).is_none() {
             return Err(Refusal::SubjectUnknown);
         }
     } else {
@@ -1835,7 +1845,9 @@ fn delegate(
                 return Err(args("the expiry of a delegation is already over"));
             }
         }
-        if c.state.delegation(key).is_none() && c.state.delegations().count() >= MAX_DELEGATIONS {
+        if c.state.delegation(&key.id()).is_none()
+            && c.state.delegations().count() >= MAX_DELEGATIONS
+        {
             return Err(limit("delegations"));
         }
     }

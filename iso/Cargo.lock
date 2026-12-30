@@ -464,8 +464,12 @@ dependencies = [
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
+ "azlin-metabatch",
+ "azlin-metasafety",
+ "azlin-node-setup",
  "azlin-proto",
  "azlin-regbase",
+ "azlin-registry",
  "azlin-seams",
  "azlin-sync-node",
  "azlin-syscalls",
@@ -1138,7 +1142,10 @@ dependencies = [
 name = "azlin-sync-node"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-chain",
+ "azlin-content",
+ "azlin-links",
  "azlin-regbase",
  "azlin-seams",
  "thiserror 2.0.21",

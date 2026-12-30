@@ -121,8 +121,10 @@ pub fn cloud_rules(i: &Inputs) -> Vec<Value> {
             "rescue ssh from the operator",
         ));
     }
-    if let Some(p) = i.iroh_port.filter(|p| *p != 0) {
-        rules.push(json!({"direction": "in", "protocol": "udp", "port": p.to_string(), "source_ips": anyone.clone(), "description": "s3 over iroh"}));
+    for (port, what) in [(i.iroh_port, "s3 over iroh"), (i.door_port, "azlin/1")] {
+        if let Some(p) = port.filter(|p| *p != 0) {
+            rules.push(json!({"direction": "in", "protocol": "udp", "port": p.to_string(), "source_ips": anyone.clone(), "description": what}));
+        }
     }
     rules.push(
         json!({"direction": "in", "protocol": "icmp", "source_ips": anyone, "description": "icmp"}),
@@ -518,6 +520,7 @@ mod tests {
             admin_from: vec!["198.51.100.7/32".into()],
             plain_port: None,
             iroh_port: Some(7001),
+            door_port: Some(12611),
         }
     }
 
@@ -541,6 +544,10 @@ mod tests {
         assert_eq!(iroh.len(), 1, "{rules:#?}");
         assert_eq!(iroh[0]["protocol"], "udp");
         assert_eq!(iroh[0]["source_ips"], json!(["0.0.0.0/0", "::/0"]));
+        let door: Vec<&Value> = rules.iter().filter(|r| r["port"] == "12611").collect();
+        assert_eq!(door.len(), 1, "{rules:#?}");
+        assert_eq!(door[0]["protocol"], "udp");
+        assert_eq!(door[0]["source_ips"], json!(["0.0.0.0/0", "::/0"]));
         assert!(rules.iter().all(|r| r["direction"] == "in"));
         assert!(rules.iter().all(|r| r["port"] != "32768-65535"), "stateful");
     }

@@ -201,7 +201,8 @@ pub(crate) fn split_exact<'a>(
 pub fn kem_keygen(suite: SuiteId, rng: &mut dyn Rng) -> Result<(KemPublic, KemSecret), CryptoError> {
     let s = sealing_suite(suite)?;
     let mut bundle = Vec::new();
-    let mut seeds = Zeroizing::new(Vec::new());
+    // The whole length first: a buffer that grows leaves the first seed behind in memory that nobody wipes.
+    let mut seeds = Zeroizing::new(Vec::with_capacity(kem_secret_len(suite)?));
     for component in s.kem {
         let (public, seed) = comp_keygen(component.alg, rng)?;
         bundle.extend_from_slice(&public);

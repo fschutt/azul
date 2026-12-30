@@ -57,9 +57,9 @@ impl RestoreSigVerifier for ByMapKey {
             .0
             .check_restore(&key, &record.signed_bytes(), &sig.sig, i64::MAX);
         checked.map_err(|why| match why {
-            RestoreSigRefusal::UnknownKey { .. } | RestoreSigRefusal::RetiredKey { .. } => {
-                VerifyError::BadKey
-            }
+            RestoreSigRefusal::UnknownKey { .. }
+            | RestoreSigRefusal::RetiredKey { .. }
+            | RestoreSigRefusal::NotItsUse { .. } => VerifyError::BadKey,
             RestoreSigRefusal::BadSignature { .. } => VerifyError::BadSignature,
         })
     }

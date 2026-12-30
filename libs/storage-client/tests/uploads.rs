@@ -5,7 +5,7 @@ mod common;
 use std::{sync::Arc, time::Duration};
 
 use azlin_client::{
-    Client, ClientSettings, Found, Limits, Lost, NotDone, Resumed, Step, Stored, Uploads,
+    Client, ClientSettings, Committed, Found, Limits, Lost, NotDone, Resumed, Step, Uploads,
 };
 use azlin_content::{pack::SealedPack, PackId};
 use azlin_contract::native::{Status, Verb};
@@ -17,7 +17,6 @@ use azlin_wire::{
         WhyWait,
     },
     values::Wait,
-    verbs::{After, Deleted, ObjectClass, Rest},
 };
 use azul_testroom::Room;
 use common::{
@@ -221,7 +220,7 @@ async fn after_a_crash_at_any_step_the_upload_goes_on_where_it_was() {
             assert_eq!(resumed, [Resumed::Missing(id)], "{step:?}");
             next.store(SPACE, pack).await.unwrap();
         } else {
-            let there = matches!(resumed.as_slice(), [Resumed::Committed(Stored { pack, .. })] if *pack == id);
+            let there = matches!(resumed.as_slice(), [Resumed::Committed(Committed { pack, .. })] if *pack == id);
             assert!(there, "{step:?}: {resumed:?}");
         }
         assert_eq!(
@@ -508,53 +507,12 @@ async fn one_server_alone_does_not_hide_a_pack() {
         assert_eq!(client.pack(SPACE, id).await.unwrap(), expected);
 
         // What is on no server is not there, and each of them was asked once.
-        client
-            .delete(SPACE, vec![ObjectName::Pack { id }])
-            .await
-            .unwrap();
+        let name = ObjectName::Pack { id };
+        storage.state().objects.remove(&(SPACE, name)).unwrap();
         let before = storage.state().count(Verb::ObjectGet);
         assert_eq!(client.pack(SPACE, id).await.unwrap(), Found::NotThere);
         assert_eq!(storage.state().count(Verb::ObjectGet) - before, nodes);
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn what_is_stored_is_listed_and_what_is_deleted_is_gone() {
-    let storage = Storage::start(1);
-    let folder = Room::new("client");
-    let client = client(&storage, &folder).await;
-    let mut names = Vec::new();
-    for plain in [b"one", b"two", b"six"] {
-        let stored = client.store(SPACE, sealed(SPACE, plain)).await.unwrap();
-        names.push(ObjectName::Pack { id: stored.pack });
-    }
-    names.sort();
-    let page = client
-        .list(SPACE, ObjectClass::Pack, After::Start)
-        .await
-        .unwrap();
-    let listed: Vec<ObjectName> = page.objects.into_iter().map(|object| object.name).collect();
-    assert_eq!((&listed, page.rest), (&names, Rest::End));
-    let after = After::Name {
-        name: names[0].clone(),
-    };
-    let page = client.list(SPACE, ObjectClass::Pack, after).await.unwrap();
-    assert_eq!(page.objects.len(), 2);
-
-    let gone = client.delete(SPACE, names[..2].to_vec()).await.unwrap();
-    assert_eq!(
-        gone,
-        [
-            (names[0].clone(), Deleted::Gone),
-            (names[1].clone(), Deleted::Gone)
-        ]
-    );
-    let page = client
-        .list(SPACE, ObjectClass::Pack, After::Start)
-        .await
-        .unwrap();
-    assert_eq!(page.objects.len(), 1);
-    client.stop().await;
 }
 
 /// Somebody gives an upload up. The node throws away what it has, and nothing is left here that a
