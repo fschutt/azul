@@ -187,6 +187,12 @@ create table if not exists key_ends (   -- the operator's word that a payments k
   key text primary key,                 -- the name of the key, 96 hex digits
   text text not null,                   -- azlin-key-revoke-v1: whose key, since when, and the signature of a map key over both; nothing beside it counts
   made_at integer not null);
+create table if not exists account_orders (  -- the operator's orders about an account (azlin-oprows): the leader of the metadata group brings them into the registry
+  account text not null,                -- 32 hex digits
+  number integer not null,              -- goes up by one for each order about the account; the registry carries them out in this order
+  text text not null,                   -- azlin-account-order-v1 with the signature of a map key; nothing beside it counts
+  made_at integer not null,
+  primary key (account, number));
 -- RCONTROL17 RC11: an index for every query that runs often (Turso bills the rows a query reads).
 -- `schema apply` creates them after the tables and their newer columns (hrana::apply_schema).
 create index if not exists buckets_block on buckets(block_id);                 -- every node's poll

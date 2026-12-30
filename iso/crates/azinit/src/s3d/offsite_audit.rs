@@ -618,7 +618,8 @@ async fn check_one<S: Source + ?Sized>(
             log::warn!(target: "azlin::offsite", "{path}: the gap cannot be written again now ({e})");
             false
         }
-        Err(CopyFailure::Target(e)) => return Err(e),
+        // `Later`: too many files left the copy within the last hour, so this one waits for the next pass too
+        Err(CopyFailure::Target(e) | CopyFailure::Later(e)) => return Err(e),
     };
     let g = Gap {
         path,
