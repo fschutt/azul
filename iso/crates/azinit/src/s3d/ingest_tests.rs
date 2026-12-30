@@ -327,7 +327,7 @@ async fn c4_2_a_write_is_acknowledged_without_its_slow_sixth_disk() {
 
 /// REVIEW28 C4-2 (work order T3): a whole-chunk read asks five of the six shards and takes the
 /// FIRST FOUR that arrive: it does not wait for the fifth, whose disk is slow. Red when the read
-/// waits for every shard it asked (the `have.len() >= DATA_SHARDS` stop of `read_chunk` deleted).
+/// waits for every shard it asked (the stop of `gather` at `enough` shards deleted).
 #[tokio::test]
 async fn c4_2_a_whole_chunk_read_does_not_wait_for_the_fifth_shard() {
     let s = stage0();
@@ -672,7 +672,7 @@ async fn b3_ts9_two_positions_that_go_around_their_dead_homes_never_choose_one_d
 // ---- X-DELTA-TESTFIX-2, -6: positions that go around a skipped datacenter or dead disks, under limits ----
 
 /// The signing key of server `server` of [`three_dcs`].
-fn server_key(server: u32) -> SigningKey {
+pub(super) fn server_key(server: u32) -> SigningKey {
     SigningKey::from_bytes(&[server as u8; 32])
 }
 
@@ -680,7 +680,7 @@ fn server_key(server: u32) -> SigningKey {
 /// per datacenter, one per server, servers not used whole), ids from 1 in that order, each server
 /// signing with [`server_key`]. The stage-0 map above is one server with a limit of six: no limit
 /// binds there, so two positions that go around their homes cannot break one.
-fn three_dcs() -> ClusterMap {
+pub(super) fn three_dcs() -> ClusterMap {
     let mut m = azlin_proto::placement::fixture::first("test", Rule::THREE_DCS, 0);
     m.epoch = 1;
     let (mut server, mut disk) = (0u32, 0u32);
