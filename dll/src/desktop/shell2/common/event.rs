@@ -3198,26 +3198,95 @@ pub trait PlatformWindow {
         &mut self,
         content: &azul_layout::managers::selection::ClipboardContent,
     ) -> Published {
-        let published = ClipboardCopy::of(content)
-            .map_or(Published::Refused, |copy| self.write_clipboard_copy(&copy));
+        self.publish_encoded(ClipboardCopy::of(content).as_ref())
+    }
+
+    /// [`Self::publish_copy`] for a content that is encoded already; `None` when it could not be.
+    fn publish_encoded(&mut self, copy: Option<&ClipboardCopy>) -> Published {
+        let published = copy.map_or(Published::Refused, |copy| self.write_clipboard_copy(copy));
         match published {
-            Published::Done | Published::NotKnown => {}
+            Published::Done | Published::NotKnown | Published::NotYet(_) => {}
             // Only the log: the copy is where the person wants it, and a sound would say that it is not.
             Published::Unmarked => log_warn!(
                 super::debug_server::LogCategory::Resources,
                 "[copy] a secret is on the clipboard without a mark: a clipboard history on this system may keep it"
             ),
-            Published::Refused => {
-                log_warn!(
-                    super::debug_server::LogCategory::Resources,
-                    "[copy] the clipboard did not take the copy"
-                );
-                if let Some(lw) = self.get_layout_window_mut() {
-                    lw.sound_manager.play(azul_core::sound::SystemSound::Error);
-                }
-            }
+            Published::Refused => self.note_refused_copy(),
         }
         published
+    }
+
+    /// The log and the system's sound for a copy that is not on the clipboard.
+    fn note_refused_copy(&mut self) {
+        log_warn!(
+            super::debug_server::LogCategory::Resources,
+            "[copy] the clipboard did not take the copy"
+        );
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.sound_manager.play(azul_core::sound::SystemSound::Error);
+        }
+    }
+
+    /// A copy that a callback asked for (`CallbackInfo::set_clipboard_content`): puts it on the clipboard and sees to it that
+    /// the app hears the answer (`EventType::CopyAnswered`).
+    fn publish_app_copy(&mut self, content: &azul_layout::managers::selection::ClipboardContent) {
+        use azul_core::clipboard::CopyRefusal;
+
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.clipboard_manager.set_copy_content(content.clone());
+        }
+        let copy = ClipboardCopy::of(content);
+        let refusal = if copy.is_some() {
+            CopyRefusal::System
+        } else {
+            CopyRefusal::Content
+        };
+        let published = self.publish_encoded(copy.as_ref());
+        let state = super::copy_answer::at_once(published, refusal, azul_core::task::Instant::now());
+        self.tell_app_copy(azul_layout::managers::clipboard::AppCopy::of(content, state));
+    }
+
+    /// Where a copy of the app stands, for the window whose callbacks hear the answer: a popup is a part of the window that
+    /// opened it, and it is often closed before the answer comes, so its copy goes to that window (`transient::post_app_copy`).
+    fn tell_app_copy(&mut self, copy: azul_layout::managers::clipboard::AppCopy) {
+        if super::transient::post_app_copy(self.get_current_window_state(), &copy) {
+            self.request_regeneration_all_windows();
+            return;
+        }
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.clipboard_manager.copy_has(copy);
+        }
+        // The event fires in a pass, and an idle window has none.
+        self.sync_capability_pump_timer();
+    }
+
+    /// What became of a copy that this window's system answers late ([`Published::NotYet`]).
+    fn copy_outcome(&self, receipt: azul_layout::managers::clipboard::CopyReceipt) -> Published {
+        super::clipboard::copy_outcome(receipt)
+    }
+
+    /// Asks the system again about a copy of the app that it has not answered, and gives up after a second.
+    fn settle_waiting_copy(&mut self) {
+        use azul_core::clipboard::CopyAnswer;
+
+        let Some((receipt, waited_ms)) = self.get_layout_window().and_then(|lw| {
+            let (receipt, since) = lw.clipboard_manager.waiting_copy()?;
+            let waited = azul_core::task::Instant::now().duration_since(since);
+            Some((receipt, waited.as_millis_u64()))
+        }) else {
+            return;
+        };
+        let Some(answer) = super::copy_answer::later(self.copy_outcome(receipt), waited_ms) else {
+            return;
+        };
+        match answer {
+            CopyAnswer::Refused(_) => self.note_refused_copy(),
+            CopyAnswer::Accepted | CopyAnswer::AcceptedUnmarked | CopyAnswer::NotKnown => {}
+        }
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.clipboard_manager
+                .copy_has(azul_layout::managers::clipboard::AppCopy::Answered(answer));
+        }
     }
 
     /// Reads the system clipboard via this window (see [`Self::write_clipboard_copy`]).
@@ -4426,6 +4495,10 @@ pub trait PlatformWindow {
                 thread,
                 owner: None,
             });
+        }
+        // ... or copied something: this window hears the answer.
+        if let Some(copy) = outcome.app_copy {
+            self.tell_app_copy(copy);
         }
     }
 
@@ -6540,11 +6613,7 @@ pub trait PlatformWindow {
             // === Clipboard ===
             CallbackChange::SetCopyContent { target: _, content } => {
                 // Commit `On::Copy` override directly to the OS clipboard.
-                if let Some(lw) = self.get_layout_window_mut() {
-                    lw.clipboard_manager.set_copy_content(content.clone());
-                }
-                // drop: publish_copy has told the person, and no step of a copy waits for the answer
-                let _ = self.publish_copy(content);
+                self.publish_app_copy(content);
                 ProcessEventResult::DoNothing
             }
 
@@ -6552,11 +6621,7 @@ pub trait PlatformWindow {
                 // A user On::Cut callback overrode the clipboard content. Commit it
                 // to the OS clipboard (deletion of the selected text is handled by
                 // the CutToClipboard shortcut / user code, as before).
-                if let Some(lw) = self.get_layout_window_mut() {
-                    lw.clipboard_manager.set_copy_content(content.clone());
-                }
-                // drop: publish_copy has told the person, and no step of a copy waits for the answer
-                let _ = self.publish_copy(content);
+                self.publish_app_copy(content);
                 ProcessEventResult::DoNothing
             }
 
@@ -10220,6 +10285,7 @@ pub trait PlatformWindow {
             if let Some(lw) = self.get_layout_window_mut() {
                 super::capability_pump::pump(lw);
             }
+            self.settle_waiting_copy();
             self.sync_capability_pump_timer();
             // The app's lifecycle events a system callback (or the debug server) queued: the app's handler runs now,
             // on the loop thread, like a menu click (`desktop::lifecycle`).
@@ -10309,6 +10375,8 @@ pub trait PlatformWindow {
                 &w.media_session_manager,
                 // Include media-player playback provider.
                 &w.media_player_manager,
+                // Include the answer to a copy a callback asked for.
+                &w.clipboard_manager,
             )
         });
 
@@ -10328,7 +10396,7 @@ pub trait PlatformWindow {
         if let Some(p) = system_style_provider.as_ref() {
             event_providers.push(p as &dyn azul_core::events::EventProvider);
         }
-        if let Some((tm, sm, gm, geo, pm, bm, km, ed, scroll, te, dev, dial, media, player)) =
+        if let Some((tm, sm, gm, geo, pm, bm, km, ed, scroll, te, dev, dial, media, player, copy)) =
             providers_ref
         {
             event_providers.push(tm as &dyn azul_core::events::EventProvider);
@@ -10345,6 +10413,7 @@ pub trait PlatformWindow {
             event_providers.push(dial as &dyn azul_core::events::EventProvider);
             event_providers.push(media as &dyn azul_core::events::EventProvider);
             event_providers.push(player as &dyn azul_core::events::EventProvider);
+            event_providers.push(copy as &dyn azul_core::events::EventProvider);
         }
 
         // Get current timestamp
@@ -10442,6 +10511,7 @@ pub trait PlatformWindow {
                 w.permission_manager.clear_pending_changed();
                 w.biometric_manager.clear_pending_event();
                 w.keyring_manager.clear_pending_event();
+                w.clipboard_manager.clear_pending_event();
             }
             w.eyedropper_manager.clear_pending_event();
             // Media playback (11c): `get_pending_events` takes `&self`, so a

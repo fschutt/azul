@@ -52304,8 +52304,7 @@
                             {
                                 "Content": {
                                     "doc": [
-                                        "The content cannot be written in any form a clipboard takes (a picture that is not one, for example). The same",
-                                        "copy will be refused again."
+                                        "The content cannot be written in any form a clipboard takes. The same copy will be refused again."
                                     ]
                                 },
                                 "System": {

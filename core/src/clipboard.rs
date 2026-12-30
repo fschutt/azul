@@ -9,8 +9,7 @@
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CopyRefusal {
-    /// The content cannot be written in any form a clipboard takes (a picture that is not one, for example). The same
-    /// copy will be refused again.
+    /// The content cannot be written in any form a clipboard takes. The same copy will be refused again.
     Content,
     /// The system did not take it: another program holds the clipboard, the system denied it, or there is none here.
     /// A second try can work.

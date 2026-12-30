@@ -34,9 +34,20 @@ fn every_answer_is_one_event_and_stays_readable() {
         let mut clipboard = ClipboardManager::new();
         assert_eq!(clipboard.copy_answer(), None);
         clipboard.copy_has(AppCopy::Answered(answer));
-        assert!(clipboard.has_pending_copy(), "a pass has to come for the event");
-        assert_eq!(pass(&mut clipboard), [EventType::CopyAnswered], "{answer:?}");
-        assert_eq!(clipboard.copy_answer(), Some(answer), "the callback of the event reads it");
+        assert!(
+            clipboard.has_pending_copy(),
+            "a pass has to come for the event"
+        );
+        assert_eq!(
+            pass(&mut clipboard),
+            [EventType::CopyAnswered],
+            "{answer:?}"
+        );
+        assert_eq!(
+            clipboard.copy_answer(),
+            Some(answer),
+            "the callback of the event reads it"
+        );
         assert!(!clipboard.has_pending_copy());
         assert!(pass(&mut clipboard).is_empty(), "{answer:?} is told once");
     }
@@ -45,12 +56,21 @@ fn every_answer_is_one_event_and_stays_readable() {
 #[test]
 fn a_copy_that_waits_raises_nothing_until_it_is_answered() {
     let mut clipboard = ClipboardManager::new();
-    clipboard.copy_has(AppCopy::Waits { receipt: CopyReceipt(7), since: at(1) });
+    clipboard.copy_has(AppCopy::Waits {
+        receipt: CopyReceipt(7),
+        since: at(1),
+    });
     assert_eq!(clipboard.waiting_copy(), Some((CopyReceipt(7), &at(1))));
-    assert!(clipboard.has_pending_copy(), "somebody has to ask the system again");
+    assert!(
+        clipboard.has_pending_copy(),
+        "somebody has to ask the system again"
+    );
     assert_eq!(clipboard.copy_answer(), None);
     assert!(pass(&mut clipboard).is_empty());
-    assert!(clipboard.waiting_copy().is_some(), "a pass without an answer does not end the wait");
+    assert!(
+        clipboard.waiting_copy().is_some(),
+        "a pass without an answer does not end the wait"
+    );
 
     clipboard.copy_has(AppCopy::Answered(CopyAnswer::Accepted));
     assert_eq!(clipboard.waiting_copy(), None);
@@ -63,12 +83,22 @@ fn a_copy_that_waits_raises_nothing_until_it_is_answered() {
 fn a_newer_copy_takes_the_place_of_one_that_waits() {
     let mut clipboard = ClipboardManager::new();
     clipboard.copy_has(AppCopy::Answered(CopyAnswer::Accepted));
-    clipboard.copy_has(AppCopy::Waits { receipt: CopyReceipt(8), since: at(2) });
-    assert_eq!(clipboard.copy_answer(), None, "the answer to the first copy is not the one to the second");
+    clipboard.copy_has(AppCopy::Waits {
+        receipt: CopyReceipt(8),
+        since: at(2),
+    });
+    assert_eq!(
+        clipboard.copy_answer(),
+        None,
+        "the answer to the first copy is not the one to the second"
+    );
     assert!(pass(&mut clipboard).is_empty());
     clipboard.copy_has(AppCopy::Answered(CopyAnswer::Refused(CopyRefusal::System)));
     assert_eq!(pass(&mut clipboard), [EventType::CopyAnswered]);
-    assert_eq!(clipboard.copy_answer(), Some(CopyAnswer::Refused(CopyRefusal::System)));
+    assert_eq!(
+        clipboard.copy_answer(),
+        Some(CopyAnswer::Refused(CopyRefusal::System))
+    );
 }
 
 /// The clipboard is cleared a minute after a password was copied. That is not a copy, and "Copied" must not come up for it.
@@ -76,7 +106,14 @@ fn a_newer_copy_takes_the_place_of_one_that_waits() {
 fn an_emptied_clipboard_is_answered_with_silence() {
     let mut clipboard = ClipboardManager::new();
     clipboard.copy_has(AppCopy::Answered(CopyAnswer::Accepted));
-    clipboard.copy_was_emptied();
+    let nothing = ClipboardContent {
+        concealed: true,
+        ..ClipboardContent::default()
+    };
+    clipboard.copy_has(AppCopy::of(
+        &nothing,
+        AppCopy::Answered(CopyAnswer::Accepted),
+    ));
     assert!(!clipboard.has_pending_copy());
     assert!(pass(&mut clipboard).is_empty());
     assert_eq!(clipboard.copy_answer(), None);
@@ -85,7 +122,11 @@ fn an_emptied_clipboard_is_answered_with_silence() {
 #[test]
 fn a_content_is_empty_only_when_no_part_of_it_holds_something() {
     assert!(ClipboardContent::default().is_empty());
-    assert!(ClipboardContent { concealed: true, ..ClipboardContent::default() }.is_empty());
+    assert!(ClipboardContent {
+        concealed: true,
+        ..ClipboardContent::default()
+    }
+    .is_empty());
     let with = |part: fn(&mut ClipboardContent)| {
         let mut content = ClipboardContent::default();
         part(&mut content);

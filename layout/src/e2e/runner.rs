@@ -4309,11 +4309,7 @@ impl Runner {
 
         let clipboard = &mut self.layout_window.clipboard_manager;
         clipboard.set_copy_content(content.clone());
-        if content.is_empty() {
-            clipboard.copy_was_emptied();
-        } else {
-            clipboard.copy_has(AppCopy::Answered(CopyAnswer::Accepted));
-        }
+        clipboard.copy_has(AppCopy::of(content, AppCopy::Answered(CopyAnswer::Accepted)));
     }
 
     /// The `CallbackChange::Paste` arm - the same arm as the dll's

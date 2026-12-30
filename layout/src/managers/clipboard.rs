@@ -250,6 +250,21 @@ pub enum AppCopy {
     },
     /// The answer is there.
     Answered(CopyAnswer),
+    /// The callback put nothing on the clipboard (a password is taken off it again). The copy before is gone, and
+    /// nobody waits for its answer.
+    Emptied,
+}
+
+impl AppCopy {
+    /// What an app hears of a copy of `content`, when `state` is what became of it so far.
+    #[must_use]
+    pub fn of(content: &ClipboardContent, state: Self) -> Self {
+        if content.is_empty() {
+            Self::Emptied
+        } else {
+            state
+        }
+    }
 }
 
 /// The last copy that the callbacks of a window asked for.
@@ -306,12 +321,8 @@ impl ClipboardManager {
         self.last_copy = match copy {
             AppCopy::Waits { receipt, since } => LastCopy::Waits { receipt, since },
             AppCopy::Answered(answer) => LastCopy::ToTell(answer),
+            AppCopy::Emptied => LastCopy::None,
         };
-    }
-
-    /// A callback of this window emptied the clipboard: the last copy is gone, and nobody waits for its answer.
-    pub fn copy_was_emptied(&mut self) {
-        self.last_copy = LastCopy::None;
     }
 
     /// The copy the system has not answered yet, and since when.

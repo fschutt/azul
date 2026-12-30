@@ -52,6 +52,8 @@ pub mod capability_pump;
 /// shell makes about it, and the values the platforms take.
 pub mod capture_exclusion;
 pub mod clipboard;
+/// What an app hears of a copy it asked for (`CallbackInfo::get_copy_answer`).
+pub mod copy_answer;
 /// `WindowCreateOptions::create_callback`: the one function a shell calls to fire it (a phone shell dropped it).
 pub mod create_callback;
 pub mod debug_server;
