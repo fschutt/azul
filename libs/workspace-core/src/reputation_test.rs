@@ -173,7 +173,7 @@ fn all_lists_clear_is_one_calm_row() {
 #[test]
 fn the_delivery_rates_say_too_early_below_the_sample_and_judge_above_it() {
     let rec = rows(State::Found);
-    let check = |d: Delivery| {
+    let check = |d: Deliveries| {
         let mut i = inputs(&rec);
         i.delivery = Some(&d);
         findings(&i).into_iter().find(|c| c.id == "rep-delivery").unwrap()
@@ -192,7 +192,7 @@ fn the_delivery_rates_say_too_early_below_the_sample_and_judge_above_it() {
 #[test]
 fn mail_sent_without_tls_is_said_only_with_a_sample() {
     let rec = rows(State::Found);
-    let tls = |d: Delivery| {
+    let tls = |d: Deliveries| {
         let mut i = inputs(&rec);
         i.delivery = Some(&d);
         findings(&i).into_iter().find(|c| c.id == "rep-tls")
