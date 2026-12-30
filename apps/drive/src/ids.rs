@@ -354,6 +354,11 @@ pub const ARCHIVE_PAY: AzString = AzString::from_const_str("__azdrive_archive_pa
 pub const ARCHIVE_CODE: AzString = AzString::from_const_str("__azdrive_archive_code");
 pub const ARCHIVE_CODE_CONFIRM: AzString = AzString::from_const_str("__azdrive_archive_code_confirm");
 
+/// Why the drive of a space in view did not open, and "Try again" (`unlock.rs`).
+pub const CLOSED_VIEW: AzString = AzString::from_const_str("__azdrive_closed_view");
+/// What a person has to hear about the space in view, and what she can do (`space_state.rs`).
+pub const SPACE_BAR: AzString = AzString::from_const_str("__azdrive_space_bar");
+pub const SPACE_BAR_BUTTON: AzString = AzString::from_const_str("__azdrive_space_bar_button");
 /// The bar over the content while drives wait for the user's Unlock, its button, and the
 /// content of a locked drive's folder (`unlock.rs`).
 pub const UNLOCK_BAR: AzString = AzString::from_const_str("__azdrive_unlock_bar");
@@ -366,6 +371,7 @@ pub const KEYS_GONE_VIEW: AzString = AzString::from_const_str("__azdrive_keys_go
 /// tile, the code's box, Pick up), the posted order's waiting line and claim code, its pages'
 /// buttons.
 pub const ADD_CHOICE_CLAIM: AzString = AzString::from_const_str("__azdrive_add_choice_claim");
+pub const ADD_CHOICE_STORAGE: AzString = AzString::from_const_str("__azdrive_add_choice_storage");
 pub const ADD_CHOICE_OPERATORS: AzString = AzString::from_const_str("__azdrive_add_choice_operators");
 /// Buy storage's line with the storage operator that sells, when it is not Azlin.
 pub const ADD_SELLER: AzString = AzString::from_const_str("__azdrive_add_seller");

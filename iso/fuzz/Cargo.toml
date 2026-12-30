@@ -17,6 +17,8 @@ azlin-proto = { path = "../crates/azlin-proto" }
 # the token server's router and the payment providers' webhook parsers
 azlin-token = { path = "../crates/azlin-token" }
 azlin-contract = { path = "../../libs/contract" }
+# the questions and answers of azlin/1
+azlin-wire = { path = "../../libs/wire" }
 # the S3 front (s3_config, the stub store) and the store's pure parts
 azinit = { path = "../crates/azinit", features = ["fuzzing"] }
 # s3s and tokio: a compatible range only. azinit, which this crate depends on by path, takes both from the
@@ -198,5 +200,17 @@ doc = false
 [[bin]]
 name = "der_x509"
 path = "fuzz_targets/der_x509.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "wire_question"
+path = "fuzz_targets/wire_question.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "wire_answer"
+path = "fuzz_targets/wire_answer.rs"
 test = false
 doc = false

@@ -4,6 +4,8 @@
 //! One AzWorkspace at a time works on the files of the workspace (`azul_appkit::one_program`): a second start hands its wish to the window that
 //! is open already, as a short text, and ends.
 
+use azlin_client::first::{App, AzlinText};
+
 /// What a start is for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[must_use]
@@ -55,13 +57,11 @@ impl Wish {
     }
 }
 
-/// The longest link that is looked at, and the last one of an invitation among `links`.
-const LINK_MAX: usize = 8 << 10;
-
+/// The last link of an invitation among `links`. The other `azlin://` texts are for other apps, or name a storage.
 #[must_use]
 pub fn join_link(links: &[String]) -> Option<String> {
-    let begins = |link: &str| link.get(..azworkspace_core::invitation::LINK.len()).is_some_and(|start| start.eq_ignore_ascii_case(azworkspace_core::invitation::LINK));
-    links.iter().rev().map(|link| link.trim()).find(|link| link.len() <= LINK_MAX && begins(link)).map(str::to_string)
+    let invites = |link: &&str| matches!(AzlinText::read(link), Ok(AzlinText::App(text)) if text.app() == App::Join);
+    links.iter().rev().map(|link| link.trim()).find(invites).map(str::to_string)
 }
 
 #[cfg(test)]

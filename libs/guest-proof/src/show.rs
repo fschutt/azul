@@ -1,6 +1,6 @@
 //! Makes the answer to `member_get`: the entries, the rows and their ways to the root.
 //!
-//! It answers what was asked and decides nothing about who may ask. That is the question of the node.
+//! It answers what was asked. Whether somebody may ask it does not know. That is the question of the node.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,7 +8,7 @@ use azlin_regbase::{CosignedBy, SignerId, Way};
 use azlin_seams::{ChainSeq, DeviceId, GroupId, MemberId, Stamp};
 use azlin_teamlog::rows::{is_in, is_in_everyone, GroupRow, NoRow, RowId, RowWay, Shown, TeamRows};
 use azlin_teamlog::{
-    MemberState, Op, OpName, RawEntry, Role, Signer, TeamState, WaySet, MAX_GROUP_DEPTH,
+    GroupKind, MemberState, Op, OpName, RawEntry, Role, Signer, TeamState, WaySet, MAX_GROUP_DEPTH,
 };
 use azlin_wire::limits::{PROOF_ENTRIES_MOST, PROOF_MOST, PROOF_ROWS_MOST};
 use azlin_wire::values::{List, Setting, TeamStateRow, TreePlace, TreeRows};
@@ -387,9 +387,13 @@ impl<E> Answer<'_, E> {
             return Ok(());
         };
         self.needs([Need::Member(id)])?;
-        let everyone = team.group_row(&group);
-        if everyone.is_some_and(|everyone| is_in_everyone(&member, &everyone, now)) {
+        let whole = team.group_row(&group);
+        if let Some(everyone) = whole.filter(|group| group.kind == GroupKind::Everyone) {
+            // Nobody has a row in this one: his own row says whether he is in it, and since when he is not.
             self.has.others.insert(RowId::Group(group));
+            if !is_in_everyone(&member, &everyone, now) {
+                self.has.nobody = Some(RowId::InGroup { group, member: id });
+            }
             return Ok(());
         }
         let mut best: Option<(bool, ChainSeq, GroupId, Vec<GroupRow>)> = None;
@@ -439,7 +443,7 @@ impl<E> Answer<'_, E> {
                 continue;
             }
             let (sent, entry) = self.entry(place)?;
-            // One that a service signed shows nothing about a group to a guest.
+            // A guest does not go by one that a service signed.
             if !is_about_a_group(entry.op.name()) || !matches!(entry.signer, Signer::Device(_)) {
                 continue;
             }

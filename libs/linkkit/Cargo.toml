@@ -10,11 +10,21 @@ license = "MIT"
 description = "Azlin linkkit: the client side of links: URLs, keys and 'Only this person can open it'"
 publish = false
 
+[features]
+# The decoders of azlin-compress (zstd, brotli, Lepton): whoever reads the files of a link needs them, whoever only makes or
+# checks a link does not.
+unpack = ["dep:azlin-compress"]
+# A storage with one link in memory, for the tests of the page and of the apps.
+testing = []
+
 [dependencies]
+# What a file name may be: one table for whoever writes a name and whoever saves a file under it.
+azlin-beneath = { path = "../beneath" }
 azlin-cbor = { path = "../cbor" }
 # The way to a storage that the apps do not know: an azlin:// address behind the key of the link.
 azlin-cluster-map = { path = "../cluster-map" }
 # The sealed list of a link is a pack, and its files are pieces in packs.
+azlin-compress = { path = "../compress", optional = true }
 azlin-content = { path = "../content" }
 azlin-contract = { path = "../contract" }
 azlin-crypto = { path = "../crypto", default-features = false }
@@ -29,5 +39,6 @@ zeroize = "1.8"
 thiserror = "2"
 
 [dev-dependencies]
+azlin-compress = { path = "../compress" }
 # Random bytes that are the same in every run.
 azlin-keys = { path = "../keys", default-features = false, features = ["test-support"] }

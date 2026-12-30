@@ -179,6 +179,7 @@ pub(super) fn told(why: &SpaceRefusal, places: Places) -> Refused {
         | SpaceRefusal::ClearingNeedsAnApp
         | SpaceRefusal::GuestOfAnotherAccount
         | SpaceRefusal::ExternalIsInternal
+        | SpaceRefusal::AfterHead { .. }
         | SpaceRefusal::AnotherTable => ListSays::NoEntry,
         SpaceRefusal::BadSignature
         | SpaceRefusal::SignerUnknown
@@ -205,6 +206,7 @@ pub(super) fn told(why: &SpaceRefusal, places: Places) -> Refused {
         | SpaceRefusal::TooManyCapabilities
         | SpaceRefusal::TooManyRequests
         | SpaceRefusal::TooManyEnds
+        | SpaceRefusal::TooManyWait
         | SpaceRefusal::EpochExhausted => ListSays::Full,
         SpaceRefusal::Archived => ListSays::Archived,
         SpaceRefusal::KeyUnavailable

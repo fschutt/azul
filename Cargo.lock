@@ -1394,6 +1394,7 @@ dependencies = [
  "azlin-linkkit",
  "azlin-mesh",
  "azlin-regbase",
+ "azlin-requests",
  "azlin-run-program",
  "azlin-seams",
  "azlin-session",
@@ -1713,13 +1714,17 @@ dependencies = [
  "azlin-pay",
  "azlin-run-program",
  "azlin-sdt",
+ "azlin-seams",
  "azlin-search",
  "azlin-search-index",
+ "azlin-session",
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-termkit",
  "azlin-testroom",
+ "azlin-tls",
+ "azlin-wire",
  "azul-dll",
  "chrono",
  "ctor",
@@ -1848,10 +1853,12 @@ name = "azlin-escalate-e1"
 version = "0.1.0"
 dependencies = [
  "azlin-chain",
+ "azlin-crypto",
  "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
  "azlin-teamlog",
+ "base64 0.22.1",
 ]
 
 [[package]]
@@ -2061,19 +2068,27 @@ name = "azlin-link-page"
 version = "0.1.0"
 dependencies = [
  "azlin-cloud-kit",
+ "azlin-content",
+ "azlin-contract",
  "azlin-crypto",
+ "azlin-keys",
  "azlin-linkkit",
+ "azlin-regbase",
  "azlin-storage",
+ "azlin-wire",
  "getrandom 0.2.17",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
 name = "azlin-linkkit"
 version = "0.1.0"
 dependencies = [
+ "azlin-beneath",
  "azlin-cbor",
  "azlin-cluster-map",
+ "azlin-compress",
  "azlin-content",
  "azlin-contract",
  "azlin-crypto",
@@ -2174,11 +2189,16 @@ version = "0.1.0"
 dependencies = [
  "azlin-appkit",
  "azlin-cloud-kit",
+ "azlin-content",
  "azlin-crypto",
  "azlin-dns",
  "azlin-drop",
  "azlin-lookalike",
  "azlin-pim",
+ "azlin-regbase",
+ "azlin-requests",
+ "azlin-seams",
+ "azlin-spaces",
  "azlin-storage",
  "azlin-tls",
  "azlin-trust",

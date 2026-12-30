@@ -10,6 +10,9 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
+use azlin_proto::units::ByteSize;
+
+use super::budget::meminfo;
 use super::cache::ObjectCache;
 
 /// How often the guard looks.
@@ -42,7 +45,8 @@ impl Source for Proc {
         Sample {
             available: std::fs::read_to_string("/proc/meminfo")
                 .ok()
-                .and_then(|s| crate::s3d::s3::limits::parse_meminfo(&s, "MemAvailable")),
+                .and_then(|s| meminfo(&s, "MemAvailable"))
+                .map(ByteSize::get),
             some_avg10: std::fs::read_to_string("/proc/pressure/memory")
                 .ok()
                 .and_then(|s| parse_psi_some_avg10(&s)),
@@ -235,17 +239,14 @@ mod tests {
         let psi = "some avg10=12.34 avg60=3.00 avg300=1.00 total=123456\nfull avg10=5.00 avg60=1.00 avg300=0.50 total=6543\n";
         assert_eq!(parse_psi_some_avg10(psi), Some(12.34));
         assert_eq!(parse_psi_some_avg10("full avg10=5.00\n"), None);
-        let meminfo =
+        let text =
             "MemTotal:       65536000 kB\nMemFree:         1000 kB\nMemAvailable:   2048000 kB\n";
         assert_eq!(
-            crate::s3d::s3::limits::parse_meminfo(meminfo, "MemAvailable"),
-            Some(2048000 * 1024)
+            meminfo(text, "MemAvailable"),
+            Some(ByteSize::kib(2_048_000))
         );
-        assert_eq!(
-            crate::s3d::s3::limits::parse_meminfo(meminfo, "MemTotal"),
-            Some(65536000 * 1024)
-        );
-        assert_eq!(crate::s3d::s3::limits::parse_meminfo(meminfo, "Mem"), None);
+        assert_eq!(meminfo(text, "MemTotal"), Some(ByteSize::kib(65_536_000)));
+        assert_eq!(meminfo(text, "Mem"), None);
     }
 
     #[test]

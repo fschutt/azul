@@ -20,6 +20,10 @@ pub enum WhyNot {
     /// Its bytes are no entry, or they stand at another place than the server says.
     #[error("it is no entry of this list")]
     NoEntry,
+    /// A head is signed after the entries that it covers. Whoever puts an entry into next week wants an order that waits
+    /// to count today.
+    #[error("it is said to have come at {} (seconds since 1970), and the head of the list was signed at {}", .stamp.as_secs(), .head.as_secs())]
+    AfterHead { stamp: Stamp, head: Stamp },
     #[error(transparent)]
     Team(#[from] Refusal),
     #[error(transparent)]
@@ -54,6 +58,10 @@ pub enum BadList {
     /// the servers wants a wait to be over that is not.
     #[error("the signed head is from {} (seconds since 1970), and it is {} now", .signed.as_secs(), .now.as_secs())]
     HeadAhead { signed: Stamp, now: Stamp },
+    /// The newest signed head that a server has is an old one. An answer can be held up on its way, or somebody shows the
+    /// list of last night, in which the stolen phone still counts. Nobody can say which.
+    #[error("the newest signed head that the server gives is from {} (seconds since 1970), and it is {} now: it may keep entries back", .signed.as_secs(), .now.as_secs())]
+    HeadOld { signed: Stamp, now: Stamp },
     /// The storage was set back to a copy, and this device has not read the signed notice of it. Until then it cannot
     /// say which entries were lost.
     #[error("the storage was set back to a copy (number {restores}), and this device has not read the notice of it yet")]
@@ -65,7 +73,7 @@ pub enum BadList {
 }
 
 impl BadList {
-    /// Whether the person has to hear of it. The two others are over when this device has read more.
+    /// Whether the person has to hear of it. The others are over when this device has read more.
     #[must_use]
     pub const fn is_alarm(&self) -> bool {
         match self {
@@ -74,7 +82,9 @@ impl BadList {
             | BadList::LeavesOut { .. }
             | BadList::Entry { .. }
             | BadList::HeadAhead { .. } => true,
-            BadList::SetBack { .. } | BadList::NotReadSoFar { .. } => false,
+            BadList::HeadOld { .. } | BadList::SetBack { .. } | BadList::NotReadSoFar { .. } => {
+                false
+            }
         }
     }
 }

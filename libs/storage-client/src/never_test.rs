@@ -145,10 +145,7 @@ fn what_cannot_be_checked_is_not_known() {
     let next = Group::new(GROUP, 4);
     let by_the_next = weigh(NEW, signed, Ok(&next.key()), now);
     assert_eq!(by_the_next, Err(NoWord::OtherKey));
-    let forged = changed(
-        &group.sign(head(at(40, 0), NOW)),
-        head(never(1, 0), NOW),
-    );
+    let forged = changed(&group.sign(head(at(40, 0), NOW)), head(never(1, 0), NOW));
     let bad = Err(NoWord::Refused(DocumentRefusal::BadSignature(
         VerifyError::BadSignature,
     )));

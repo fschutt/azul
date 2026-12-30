@@ -8,8 +8,8 @@
 
 use azlin_keys::sign::POINTER_V2;
 use azlin_seams::{
-    max_sig_len, sign_set, signing_input, Ed25519Verifier, FakeScheme, SetVerifier, SigAlg,
-    SignatureVerifier, VerifyError, SET_DOMAIN,
+    max_sig_len, sign_set, signing_input, Ed25519Verifier, FakeScheme, FakeSets, SetVerifier,
+    SigAlg, SignatureVerifier, VerifyError, SET_DOMAIN,
 };
 use azul_crypto::limits::Limits;
 use azul_crypto::policy::Policy;
@@ -320,6 +320,39 @@ fn every_other_algorithm_is_unsupported_for_this_verifier_and_a_set_for_the_othe
         VerifyError::Unsupported(alg).to_string(),
         "the signature algorithm Set(SuiteId(3)) is not supported here"
     );
+}
+
+#[test]
+fn the_fake_sets_take_their_own_tags_and_no_single_algorithm() {
+    let (public, _) = good();
+    let alg = SigAlg::Set(SUITE_STRONG_1024);
+    let tag = FakeSets::sign(&public, &preimage());
+    assert_eq!(
+        FakeSets.verify(alg, &public, &preimage(), &tag),
+        Ok(()),
+        "its own tag"
+    );
+    assert_eq!(
+        FakeSets.verify(alg, &public, b"another preimage", &tag),
+        Err(VerifyError::BadSignature)
+    );
+    // The same Ed25519 key with another ML-DSA key is another bundle.
+    let mut other = public.clone();
+    *other.last_mut().expect("a bundle") ^= 1;
+    assert_eq!(
+        FakeSets.verify(alg, &other, &preimage(), &tag),
+        Err(VerifyError::BadSignature)
+    );
+    assert_eq!(
+        FakeSets.verify(alg, &public, &preimage(), &tag[1..]),
+        Err(VerifyError::Malformed)
+    );
+    for single in [SigAlg::Ed25519, SigAlg::MlDsa65, SigAlg::EcdsaP256] {
+        assert_eq!(
+            FakeSets.verify(single, &public, &preimage(), &tag),
+            Err(VerifyError::Unsupported(single))
+        );
+    }
 }
 
 #[test]

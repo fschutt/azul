@@ -4,7 +4,7 @@ use azlin_client::{Claimed, ClientVersion, Lost};
 use azlin_regbase::LeaderTime;
 use azlin_session::Ended;
 use azlin_wire::{
-    refuse::{ClientTooOld, HowEnded, QuotaExceeded, QuotaLine, RetryAfter, Revoked, WhatRevoked, WhyWait},
+    refuse::{ClientTooOld, HowEnded, ProofSent, QuotaExceeded, QuotaLine, RetryAfter, Revoked, WhatRevoked, WhyWait},
     values::{Amount, Wait},
 };
 
@@ -51,7 +51,7 @@ fn what_a_storage_refuses_has_a_code_by_what_helps() {
     for why in [WhyForbidden::NotProven, WhyForbidden::Expired, WhyForbidden::Role, WhyForbidden::Ended { how: over }] {
         assert_eq!(is(forbidden(why)), (Reach::Refused, "storage-denied"), "{why:?}");
     }
-    assert_eq!(is(refused(Revoked { what: WhatRevoked::Member })), (Reach::Refused, "storage-denied"));
+    assert_eq!(is(refused(Revoked { what: WhatRevoked::Member, proof: ProofSent::NotHere })), (Reach::Refused, "storage-denied"));
     assert_eq!(is(refused(NotFound { what: Missing::Request })), (Reach::Refused, "request-missing"));
     assert_eq!(is(not_done(&NotDone::NoRightAnyMore)), (Reach::Refused, "storage-denied"));
     // the same words when the server closes the connection with them

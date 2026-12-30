@@ -1025,6 +1025,9 @@ fn note_network(s: &mut DriveState, network: NetworkState) -> bool {
         return false;
     }
     s.sync_view.network = Some(network);
+    // An account that opens later knows it too.
+    #[cfg(feature = "encryption")]
+    s.keyrings.accounts().note_network(network.connected);
     println!(
         "AZDRIVE_NETWORK {:?} connected={} metered={} constrained={} hotspot={}",
         network.kind, network.connected, network.metered, network.constrained, network.hotspot

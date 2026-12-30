@@ -18,6 +18,7 @@ mod batch;
 pub mod group;
 pub mod network;
 pub mod stops;
+pub mod stops_door;
 mod trial;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -913,7 +914,13 @@ impl RaftNode {
     /// A readiness `reason` with why no core runs, where none does: the operator reads it in
     /// `/admin/status` (the authenticated route; `/health` stays the plain reason) and not only
     /// in the one `meta_corrupt` event the failed start raised (REVIEW28-delta X-DELTA-NODE-DATA-10).
+    /// An entry that this node leaves alone is named as well: "entry 50 (1f0c22ab) stopped this server
+    /// 3 times", with the order that looks whether it can be passed over.
     pub fn explained(&self, reason: String) -> String {
+        let reason = match self.sm.stops().and_then(stops::Stops::stuck) {
+            Some(stuck) => format!("{reason}; {stuck}"),
+            None => reason,
+        };
         match self.last_start_error() {
             Some(why) => format!("{reason}; this node's Raft core is not running: {why}"),
             None => reason,
