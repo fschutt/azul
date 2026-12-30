@@ -1233,7 +1233,8 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
     };
     check_chain(state, &meta, now)?;
     check_first_entry(state, e)?;
-    match what_it_does(state, &e.op) {
+    let gives = what_it_does(state, &e.op);
+    match gives {
         Gives::Gives => check_signed_time(e.at, now)?,
         Gives::Takes => {}
     }
@@ -1267,6 +1268,7 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
     Ok(
         Admitted::new(meta, now, c.actor(), counted, e.op.clone(), e.names_here()).counting(
             when,
+            gives,
             helpers,
             person::seen(&c),
         ),
