@@ -131,6 +131,23 @@ impl MemberList {
         })
     }
 
+    /// The team and this list as they were at `now`, and that time. When one of the two is known only up to an earlier time, it is that one: no wait
+    /// ends in the meantime, because somebody may have stopped it. Example: see [`TeamLog::at`].
+    ///
+    /// # Errors
+    ///
+    /// See [`Who::new`].
+    pub(crate) fn both_at(
+        &self,
+        team: &TeamLog,
+        now: Stamp,
+    ) -> Result<(TeamState, MemberList, Stamp), BadList> {
+        let now = team.known_until(self.signed.map_or(now, |signed| signed.min(now)));
+        let team_now = team.at(now);
+        let list = self.at(team, &team_now, now)?;
+        Ok((team_now, list, now))
+    }
+
     /// Whether the list goes as far as it has to. See [`TeamLog::check_end`].
     ///
     /// # Errors
@@ -257,11 +274,10 @@ impl Who {
         restores: Arc<Restores>,
         now: Stamp,
     ) -> Result<Who, BadList> {
-        let now = team.known_until(list.signed.map_or(now, |signed| signed.min(now)));
-        let team_now = team.at(now);
+        let (team, list, now) = list.both_at(team, now)?;
         Ok(Who {
-            list: list.at(team, &team_now, now)?,
-            team: team_now,
+            list,
+            team,
             restores,
             now,
         })

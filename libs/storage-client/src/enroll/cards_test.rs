@@ -1,4 +1,4 @@
-use azlin_seams::OsEntropy;
+use azlin_keys::SeededEntropy;
 
 use super::*;
 
@@ -12,10 +12,12 @@ fn address(account: u8) -> AccountAddress {
     }
 }
 
-fn cards(account: u8, member: u8) -> NewCards {
+/// The cards of one person. Another `draw` is another set of hers.
+fn cards(account: u8, member: u8, draw: u64) -> NewCards {
     let (address, member) = (address(account), MemberId::from_bytes([member; 16]));
     let form = WayForm::ForTests;
-    NewCards::draw(&address, member, form, Stamp::from_secs(0), &mut OsEntropy).unwrap()
+    let mut random = SeededEntropy::from_u64(draw);
+    NewCards::draw(&address, member, form, Stamp::from_secs(0), &mut random).unwrap()
 }
 
 fn read(texts: &[&Zeroizing<String>]) -> Result<Cards, NoCards> {
@@ -27,7 +29,7 @@ fn read(texts: &[&Zeroizing<String>]) -> Result<Cards, NoCards> {
 /// from the account and the person too.
 #[test]
 fn any_two_of_the_three_cards_give_the_way_back_and_one_gives_nothing() {
-    let new = cards(7, 3);
+    let new = cards(7, 3, 1);
     let [one, two, three] = new.texts() else {
         panic!("three cards");
     };
@@ -48,7 +50,7 @@ fn any_two_of_the_three_cards_give_the_way_back_and_one_gives_nothing() {
 /// of somebody else with a secret that is nobody's.
 #[test]
 fn cards_of_two_people_or_of_an_older_set_are_refused_and_so_is_text_between_them() {
-    let (anna, bob, older) = (cards(7, 3), cards(7, 4), cards(7, 3));
+    let (anna, bob, older) = (cards(7, 3, 1), cards(7, 4, 2), cards(7, 3, 3));
     let (one, his, before) = (&anna.texts()[0], &bob.texts()[1], &older.texts()[1]);
     assert_eq!(read(&[one, his]).err(), Some(NoCards::OtherPerson));
     assert!(matches!(read(&[one, before]), Err(NoCards::Shares(_))));

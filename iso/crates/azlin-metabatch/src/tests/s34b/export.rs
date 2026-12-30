@@ -55,7 +55,7 @@ fn the_hash_of_an_account_is_what_it_always_was() {
     let (_, manifest) = Group::with(account(1)).export(account(1)).unwrap();
     assert_eq!(
         manifest.total().to_string(),
-        "3cc3d7b191156fad1a69b48e8ec37772fdbdd90cb6be7bf1c6c47c45389e057b2a27979b3778c9413d7bc7f2450917a3"
+        "e8d30d1a86b7af6059868ff60bb6e5747c42ce0ba212ce9b822273b989f592490d699d372ee29cdeae6f18ab0840f675"
     );
     let (_, again) = Group::with(account(1)).export(account(1)).unwrap();
     assert_eq!(manifest, again);
@@ -82,8 +82,8 @@ fn the_hash_covers_everything() {
     );
     let mut swapped = whole.clone();
     let of = |n: usize| whole.0[n].of[&account(1)].clone();
-    swapped.0[2].of.insert(account(1), of(3));
-    swapped.0[3].of.insert(account(1), of(2));
+    swapped.0[0].of.insert(account(1), of(1));
+    swapped.0[1].of.insert(account(1), of(0));
     seen.push(swapped.export(account(1)).unwrap().1.total());
     let all = seen.len();
     seen.sort_unstable();
@@ -102,7 +102,7 @@ fn a_manifest_that_does_not_add_up_is_none() {
     assert_eq!(received(account(1), parts.clone()), Some(manifest.clone()));
     assert_eq!(received(account(2), parts.clone()), None);
     let mut swapped = parts.clone();
-    swapped.swap(1, 2);
+    swapped.swap(0, 1);
     assert_eq!(received(account(1), swapped), None);
     let mut changed = parts.clone();
     changed[0].1 = parts[1].1;
@@ -134,17 +134,20 @@ fn half_an_account_does_not_leave() {
     let parts: Vec<&dyn AccountPart> = group.0.iter().map(|p| p as &dyn AccountPart).collect();
     let mut turned = parts.clone();
     turned.swap(0, 1);
-    for wrong in [&parts[1..], &parts[..4], &turned[..], &[]] {
+    for wrong in [&parts[1..], &parts[..1], &turned[..], &[]] {
         assert_eq!(
             export_all(wrong, &account(1), READ, HELD),
             Err(ExportError::WrongParts)
         );
     }
     let mut without = group.clone();
-    without.0[3] = Rows::empty(PartName::Links);
+    without.0[1] = Rows::empty(PartName::Objects);
     assert_eq!(
         without.export(account(1)),
-        Err(ExportError::Part(PartName::Links, PartError::NoSuchAccount))
+        Err(ExportError::Part(
+            PartName::Objects,
+            PartError::NoSuchAccount
+        ))
     );
 }
 
@@ -161,14 +164,14 @@ fn every_part_is_checked_before_the_first_is_written() {
     };
 
     let mut changed = blobs.clone();
-    *changed[4].rows.last_mut().unwrap() ^= 1;
+    *changed[1].rows.last_mut().unwrap() ^= 1;
     assert_eq!(
         refused(&changed, &manifest),
         ImportError::HashMismatch(last)
     );
-    assert_eq!(refused(&blobs[..4], &manifest), ImportError::WrongParts);
+    assert_eq!(refused(&blobs[..1], &manifest), ImportError::WrongParts);
     let mut more = blobs.clone();
-    more.push(blobs[4].clone());
+    more.push(blobs[1].clone());
     assert_eq!(refused(&more, &manifest), ImportError::WrongParts);
     let mut turned = blobs.clone();
     turned.swap(0, 1);
@@ -183,7 +186,7 @@ fn every_part_is_checked_before_the_first_is_written() {
 
     // the last part is of another account, and its hash is right: only the part itself sees it
     let mut foreign = blobs.clone();
-    foreign[4].rows = others[4].rows.clone();
+    foreign[1].rows = others[1].rows.clone();
     let parts: Vec<_> = foreign
         .iter()
         .map(|b| (b.part, b.hash(&account(1))))
@@ -206,14 +209,12 @@ fn total(parts: &[(PartName, Hash48)]) -> Hash48 {
     hash.finish()
 }
 
-/// The server failed after two of five parts. The same call again writes the other three.
+/// The server failed after the first part. The same call again writes the other one.
 #[test]
 fn an_import_that_broke_off_goes_on() {
     let (blobs, manifest) = Group::with(account(1)).export(account(1)).unwrap();
     let mut group = Group::empty();
-    for n in 0..2 {
-        group.0[n].import(&account(1), &blobs[n].rows).unwrap();
-    }
+    group.0[0].import(&account(1), &blobs[0].rows).unwrap();
     assert_eq!(group.import(account(1), &blobs, &manifest), Ok(()));
     assert_eq!(group, Group::with(account(1)));
     // and once more, when only the answer was lost
@@ -226,7 +227,7 @@ fn an_import_that_broke_off_goes_on() {
 fn other_rows_of_the_account_are_not_written_over() {
     let (blobs, manifest) = Group::with(account(1)).export(account(1)).unwrap();
     let mut group = Group::empty();
-    group.0[4] = Rows::with(PartName::Objects, account(1), "older files");
+    group.0[1] = Rows::with(PartName::Objects, account(1), "older files");
     let before = group.clone();
     assert_eq!(
         group.import(account(1), &blobs, &manifest),

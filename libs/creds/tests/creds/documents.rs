@@ -1,7 +1,6 @@
 //! The four documents that a metadata group signs with its credential key: each one gets the name of its own
 //! kind and both signatures, and the holder of the key is told what he signs.
 
-use core::num::NonZeroU64;
 use std::cell::RefCell;
 
 use azlin_cbor::Value;
@@ -37,7 +36,6 @@ fn space_head() -> SpaceHead {
         space: SPACE,
         place: place(),
         log: SpaceLog::Never {
-            next: NonZeroU64::MIN,
             restores: RestoreEpoch::from_value(&Value::Uint(0)).expect("no restore"),
         },
         signed: at(ISSUED),

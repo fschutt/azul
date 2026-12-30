@@ -40,10 +40,11 @@ impl Bed {
     }
 
     fn follows(&mut self, store: &Supervisor) {
+        let node_toml = self.node_toml();
         follow_with(
             store,
             &mut self.beside,
-            &self.node_toml(),
+            &node_toml,
             &self.between,
             |child| child.for_a_test("/bin/cat"),
         );

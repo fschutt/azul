@@ -162,6 +162,7 @@ impl Account {
             epoch: place.restores,
             signer: Signer::Device(self.phone().id()),
             op,
+            names: None,
         });
         let bytes = bytes.unwrap();
         let key = self.phone().signing_key().unwrap();
