@@ -134,7 +134,11 @@ deny = [
 
 [sources]
 unknown-registry = "deny"
-# azul pulls several git deps (turso fork, remill, allsorts-azul, rust-fontconfig,
-# webrender). Git sources are allowed; crates.io is the only allowed registry.
-unknown-git = "allow"
+# crates.io is the only registry. A crate from git comes from one of these repositories, always at a commit; another one needs a line here.
+unknown-git = "deny"
+required-git-spec = "rev"
+allow-git = [
+    "https://github.com/fschutt/wasmer", # our fork of Wasmer: the engine inside azci and azrun
+    "https://github.com/yukiyokotani/office-open-xml-viewer", # reads Office files in the previews
+]
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -83,7 +83,7 @@ class Cooldown:
 
             patches = [mock.patch.object(sys, "argv", argv), mock.patch.object(lg, "fetch_published", ask)]
             if index is not None:
-                patches.append(mock.patch.object(lg, "fetch_index", lambda names, cache, workers=12: index))
+                patches.append(mock.patch.object(lg, "fetch_index", lambda names: index))
             out = io.StringIO()
             with contextlib.ExitStack() as stack:
                 for p in patches:
@@ -217,6 +217,35 @@ class PublishLookup(unittest.TestCase):
         got, calls, _ = self.run_lookup([http_error(429)], pkgs=pkgs, attempts=1, give_up_after=3)
         self.assertEqual(got, {})
         self.assertEqual(len(calls), 3)
+
+
+class IndexLookup(unittest.TestCase):
+    """What fetch_index makes of the answers of index.crates.io."""
+
+    LINE = json.dumps({"name": "rand", "vers": "0.10.5", "cksum": SUM, "yanked": False}).encode()
+
+    def ask(self, *answers):
+        left = list(answers)
+
+        def get(url, timeout=20):
+            one = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(one, Exception):
+                raise one
+            return one
+
+        with mock.patch.object(lg, "_get", get), mock.patch.object(lg.time, "sleep", lambda seconds: None):
+            return lg.fetch_index(["rand"])
+
+    def test_a_crate_without_an_answer_is_missing(self):
+        for answer_ in (http_error(500), http_error(403), TimeoutError(), b"<html>", b'{"vers": "0.10.5"}', b"\xff"):
+            self.assertEqual(self.ask(answer_), {}, answer_)
+
+    def test_a_short_failure_is_asked_again(self):
+        good = {"rand": {"0.10.5": {"cksum": SUM, "yanked": False}}}
+        self.assertEqual(self.ask(http_error(429), ConnectionResetError(), self.LINE), good)
+
+    def test_a_crate_that_the_index_does_not_have_has_no_version(self):
+        self.assertEqual(self.ask(http_error(404)), {"rand": {}})
 
 
 class ApprovalFile(unittest.TestCase):
@@ -370,7 +399,7 @@ class SeveralLocks(unittest.TestCase):
             argv += extra or []
             patches = [mock.patch.object(sys, "argv", argv), mock.patch.object(lg, "fetch_published", ask)]
             if index is not None:
-                patches.append(mock.patch.object(lg, "fetch_index", lambda names, cache, workers=12: index))
+                patches.append(mock.patch.object(lg, "fetch_index", lambda names: index))
             out = io.StringIO()
             with contextlib.ExitStack() as stack:
                 for p in patches:
@@ -413,6 +442,21 @@ class SeveralLocks(unittest.TestCase):
         rc, out, _ = self.run_guard(locks, checks=("yanked", "cksum"), index=index)
         self.assertEqual(rc, 1, out)
         self.assertIn("YANKED", out + "")
+
+    def test_a_version_that_the_index_does_not_name_is_red_and_never_counted_as_good(self):
+        locks = {"Cargo.lock": lock_text(("rand", "0.10.5", SUM))}
+        for index, why in (({}, "did not answer"), ({"rand": {}}, "has no such version"), ({"rand": {"0.10.4": {"yanked": False, "cksum": SUM}}}, "has no such version")):
+            with mock.patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}):
+                rc, out, _ = self.run_guard(locks, checks=("yanked", "cksum"), index=index)
+            self.assertEqual(rc, 1, out)
+            self.assertIn(why, out)
+            self.assertIn("yanked: ❌ 1 version(s) could not be looked up", out)
+            self.assertIn("checksums: ❌ 1 version(s) could not be looked up", out)
+
+    def test_a_lock_line_without_a_checksum_is_red(self):
+        text = f'version = 4\n\n[[package]]\nname = "rand"\nversion = "0.10.5"\nsource = "{lg.CRATES_IO}"\n'
+        rc, out, _ = self.run_guard({"Cargo.lock": text}, checks=("cksum",), index={"rand": {"0.10.5": {"yanked": False, "cksum": SUM}}})
+        self.assertEqual(rc, 1, out)
 
     def test_a_lock_that_the_base_ref_does_not_have_is_checked_in_full(self):
         # --changed-only: the root lock did not change; the runtime lock is new at the base, so all of it is in scope.
