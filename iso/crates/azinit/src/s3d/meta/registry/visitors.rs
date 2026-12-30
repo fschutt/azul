@@ -346,14 +346,12 @@ async fn front(
         let Some(door) = Door::find(view, checks.teams, &ask.asked, by.as_ref(), now)? else {
             return Ok(Found::NotThere);
         };
-        let nothing_blocked = BTreeSet::new();
         let visit = Visit {
             asked: &ask.asked,
             by: by.as_ref(),
             device: device_of(&ask),
             // the page itself says that there is a password
             password: Password::Shown,
-            blocked: &nothing_blocked,
             today: Today::NOT_ASKED,
         };
         Ok(match door.opens(&visit, now) {
@@ -475,13 +473,11 @@ async fn go_on(
         if door.account != account {
             return Ok(Found::Says(LinkOpened::OldCredential));
         }
-        let nothing_blocked = BTreeSet::new();
         let visit = Visit {
             asked: &ask.asked,
             by: by.as_ref(),
             device: device_of(&ask),
             password: Password::Shown,
-            blocked: &nothing_blocked,
             today: Today::NOT_ASKED,
         };
         Ok(match door.goes_on(&visit, &before, now) {

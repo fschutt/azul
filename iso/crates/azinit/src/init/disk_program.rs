@@ -145,13 +145,13 @@ pub enum Told {
 }
 
 /// The file of this program, which both of them are a part of.
-fn this_program() -> PathBuf {
+pub(in crate::init) fn this_program() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| "/init".into())
 }
 
 /// Who has the right that a process keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum KeptBy {
+pub(in crate::init) enum KeptBy {
     ThisProgram,
     /// Also the program that this process becomes.
     TheNextOneToo,
@@ -161,7 +161,7 @@ enum KeptBy {
 ///
 /// # Errors
 /// The kernel does not do it. The program must not go on.
-fn keep_only(keeps: CapabilitySet, kept_by: KeptBy) -> io::Result<()> {
+pub(in crate::init) fn keep_only(keeps: CapabilitySet, kept_by: KeptBy) -> io::Result<()> {
     // a right that the process did not have to begin with is not asked for: a test does not run as root
     let keeps = thread::capabilities(None)?.permitted & keeps;
     let sets = CapabilitySets {
@@ -206,7 +206,7 @@ fn leave_root(user: u32, keeps: CapabilitySet, kept_by: KeptBy) -> io::Result<()
 }
 
 /// The kernel ends this process when it works longer than it can need, and gives it no more memory than it can need.
-fn work_little() -> io::Result<()> {
+pub(in crate::init) fn work_little() -> io::Result<()> {
     let memory = addresses(&std::fs::read_to_string("/proc/self/status")?)
         .ok_or_else(|| io::Error::other("/proc/self/status has no line VmSize"))?
         .saturating_add(MEMORY_MORE);
@@ -233,7 +233,7 @@ fn addresses(status: &str) -> Option<u64> {
 }
 
 /// The kernel ends this process before the others when the memory of the server runs out. A process may always give itself a higher number.
-fn goes_first() -> io::Result<()> {
+pub(in crate::init) fn goes_first() -> io::Result<()> {
     std::fs::write("/proc/self/oom_score_adj", GOES_FIRST)
 }
 

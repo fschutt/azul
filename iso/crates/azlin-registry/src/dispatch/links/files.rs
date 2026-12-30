@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_regbase::{AccountId, Named, ObjectName, SpaceId};
 use azlin_wire::verbs::LinkGrant;
 
-use super::{NoLink, Stop};
+use super::{not_there, Stop};
 use crate::dispatch::sync::objects::{opened_by_a_link, LinkCount};
+use crate::dispatch::sync::step::object_row;
 use crate::share_rows::LinkNow;
 use crate::store::{Change, RegistryRead};
 use crate::sync_rows::{ObjectAt, SyncFact, SyncRow};
@@ -63,19 +64,21 @@ impl Files {
                 space,
                 name,
             };
-            let change = match view.object(&at)? {
-                Some(fact) => {
-                    let named = Named {
-                        name: at.name,
-                        hash: fact.hash,
-                    };
-                    opened_by_a_link(view, account, space, &named, count)?
-                }
+            // The end of a link is written at once, also when the file is still on its way out of a copy: the row about it is here already.
+            let named = match view.object(&at)? {
+                Some(fact) => Some(Named {
+                    name: at.name,
+                    hash: fact.hash,
+                }),
+                None => object_row(view, &at)?.map(|row| row.object),
+            };
+            let change = match named {
+                Some(named) => opened_by_a_link(view, account, space, &named, count)?,
                 None => None,
             };
             match (change, count) {
                 (Some(change), _) => changes.push(and_so_many_more(change, links)),
-                (None, LinkCount::More) => return Err(NoLink::NoSuchObject.into()),
+                (None, LinkCount::More) => return Err(not_there(view, account, space)?.into()),
                 (None, LinkCount::Less) => {}
             }
         }

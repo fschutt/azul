@@ -143,6 +143,8 @@ impl Machine {
             // Taken out before its hold was over. What it signed until then never counts, at no place.
             (Some(hold), Some(taken_out)) if taken_out <= hold => Was::Out { since: taken_out },
             (Some(hold), _) if at.now < hold => Was::Waits { until: hold },
+            // Somebody can have said no between this row and the end of the hold.
+            (Some(hold), None) if *signed < hold => Was::NotKnown,
             (Some(_) | None, _) => Was::There,
         }
     }

@@ -310,8 +310,8 @@ fn still_takes(view: &impl RegistryRead, command: &Command) -> Result<bool, Stor
     };
     Ok(match standing_of(view, account)? {
         Standing::NotErased => true,
-        // A space with a hold on it stays until somebody ends the hold.
-        Standing::Erasing => command.kind() == Kind::HoldSet,
+        // A space with a hold on it stays until somebody ends the hold. After a restore its files come back too.
+        Standing::Erasing => matches!(command.kind(), Kind::HoldSet | Kind::FilesBack),
         // The registry was restored from a backup that is older than the deletion. The account is closed until
         // the operator has said it again, and that order names no account here.
         Standing::SetAside | Standing::Gone => false,
@@ -322,7 +322,7 @@ fn still_takes(view: &impl RegistryRead, command: &Command) -> Result<bool, Stor
 fn goes_by_time(kind: Kind) -> bool {
     match kind.sender() {
         Sender::Cluster(Job::Tick) => true,
-        Sender::Cluster(Job::Keys | Job::LinkCounts | Job::Map)
+        Sender::Cluster(Job::Keys | Job::LinkCounts | Job::Map | Job::Restore)
         | Sender::People(..)
         | Sender::Service(_) => false,
     }

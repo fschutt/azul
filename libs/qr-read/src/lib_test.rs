@@ -8,7 +8,7 @@ use super::{read, SIDE_MAX, SIDE_MIN};
 /// The encoder AzReview draws the pairing code with.
 #[allow(dead_code)]
 #[path = "../../appkit/src/qr.rs"]
-mod qr;
+pub(crate) mod qr;
 
 /// A pseudo random number: the same pictures in every run.
 struct Dice(u64);

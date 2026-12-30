@@ -16,7 +16,9 @@ use tokio::time::Instant;
 use super::super::answer::Refused;
 use super::{own_line, Asks, Signed};
 use crate::contract::files::HEALTH_DIR;
-use crate::contract::orders::passed_on::{answer_file, order_file, salt_of, PassedOn, SALT_FILE};
+use crate::contract::orders::passed_on::{
+    answer_file, order_file, salt_of, PassedOn, NO_DESK, SALT_FILE,
+};
 use crate::util::durable::{claim, DurableFile};
 use crate::util::{present, safe_fs};
 
@@ -66,6 +68,7 @@ impl MachineDesk {
             return Err(Refused::NotBuilt);
         };
         let text = match safe_fs::read_regular_string(salt, 128) {
+            Ok(text) if text == NO_DESK => return Err(Refused::NotBuilt),
             Ok(text) => text,
             // init has started a moment ago
             Err(why) if why.kind() == io::ErrorKind::NotFound => return Err(Refused::NotNow),
