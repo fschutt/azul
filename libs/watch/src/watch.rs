@@ -33,6 +33,7 @@ use crate::{
     numbers::How,
     packages::Packages,
     proc::{Door, Proc, Process},
+    room::Room,
     sessions::{is_ssh, Says, Session, Sessions},
     setuid::{Step, Walk},
     share::{is_left_out, Left as NoPlace, Shares, Whose},
@@ -1551,7 +1552,7 @@ pub fn goodbye(desk: &Desk) -> std::io::Result<()> {
 /// Asks the lists of advisories in a thread of its own, for as long as somebody hears it.
 fn look_out(desk: &Desk, fetch: Box<dyn Fetch>, say: Say) -> mpsc::Receiver<Said> {
     let (tell, hear) = mpsc::sync_channel(64);
-    let own = desk.own_folder();
+    let (desk, own) = (desk.clone(), desk.own_folder());
     std::thread::spawn(move || {
         let mut memory: Memory = read_json(&own.join(MEMORY)).unwrap_or_default();
         loop {
@@ -1563,7 +1564,7 @@ fn look_out(desk: &Desk, fetch: Box<dyn Fetch>, say: Say) -> mpsc::Receiver<Said
                 // drop: without a list only our own programs are asked about
                 Err(_) => Programs::default(),
             };
-            for said in lookout::round(&list, &mut memory, &*fetch, now_ms()) {
+            for said in lookout::round(&list, &mut memory, &*fetch, now_ms(), desk.free(Room::Hole, now_ms())) {
                 if tell.send(said).is_err() {
                     return;
                 }

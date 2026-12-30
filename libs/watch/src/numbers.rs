@@ -103,6 +103,16 @@ pub struct Short {
     pub maker: String,
 }
 
+/// Whether an alert that a person has seen may go for another one: the first half of a room stays for a while.
+fn may_go(room: Room, now_ms: u64) -> impl FnMut(&&Short) -> bool {
+    let mut first = 0;
+    move |kept| {
+        let stays = first < room.places() / 2 && now_ms.saturating_sub(kept.came_ms) < SEEN_STAY_MS;
+        first += usize::from(stays);
+        !stays
+    }
+}
+
 /// The newest alert of the one who has the most places in a full room, when the maker of the new alert has fewer. It never weighs more than the new one.
 fn of_the_loudest<'a>(room: &'a [Short], new: &Short) -> Option<&'a Short> {
     let mut places: BTreeMap<&str, usize> = BTreeMap::new();
@@ -245,6 +255,14 @@ impl Numbers {
         Some(self.kept.remove(place).at)
     }
 
+    /// How many alerts about something that nobody has seen yet still find a place in this room, without one of them that is only counted.
+    #[must_use]
+    pub fn free(&self, room: Room, now_ms: u64, is_seen: &dyn Fn(At) -> bool) -> usize {
+        let taken = self.kept.iter().filter(|kept| kept.room == room);
+        let seen = taken.clone().filter(|kept| is_seen(kept.at)).filter(may_go(room, now_ms)).count();
+        room.places().saturating_sub(taken.count()) + seen
+    }
+
     /// Writes down an alert that has not been here. What becomes of it, and which kept one of the same room goes to make a place.
     pub fn take(&mut self, mut new: Short, is_seen: &dyn Fn(At) -> bool) -> (How, Option<At>) {
         self.write_down(new.at, new.came_ms);
@@ -261,13 +279,7 @@ impl Numbers {
         out.iter().filter(|kept| !is_seen(kept.at)).for_each(|kept| self.count(kept));
         // a note never takes the place of something that weighs more
         if out.is_none() && new.weight > Weight::Note {
-            let mut first = 0;
-            let may_go = |kept: &&Short| {
-                let stays = first < new.room.places() / 2 && new.came_ms.saturating_sub(kept.came_ms) < SEEN_STAY_MS;
-                first += usize::from(stays);
-                !stays
-            };
-            out = room.iter().filter(|kept| is_seen(kept.at)).find(may_go);
+            out = room.iter().filter(|kept| is_seen(kept.at)).find(may_go(new.room, new.came_ms));
         }
         if out.is_none() {
             // the newest of the lighter ones: also of these the first ones stay longest
