@@ -1,0 +1,4 @@
+# Programs from outside that a test starts and that Ubuntu does not have. scripts/ci/tool_for_tests.py loads them; a program that is not here is not loaded.
+# The owner says yes to each row before it is loaded for the first time. No product contains one of them.
+# name | version | system | address | sha256 | folder with the program | the test that needs it
+zig | 0.16.0 | x86_64-linux | https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz | 70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00 | zig-x86_64-linux-0.16.0 | azul-doc: azul_zig_passes_zig_ast_check
