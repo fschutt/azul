@@ -142,6 +142,11 @@ pub(crate) fn store(entries: &impl Entries, target: &str, blob: &[u8], protectio
     }
     // of one that cannot be read there is nothing to clear away
     let before = entries.read(target)?.and_then(|entry| Parts::of_comment(entry.comment.as_deref()).ok().flatten());
+    // a clock that stands still, or was set back, can give the version of the secret before once more: its entries must not be written over
+    let version = match &before {
+        Some(old) if old.version == version => Version { at: version.at + 1, ..version },
+        Some(_) | None => version,
+    };
     if blob.len() <= CREDENTIAL_BLOB_MAX {
         let comment = super::record::comment_of(protection);
         entries.write(target, blob, comment.as_deref().or(label))?;
@@ -160,8 +165,7 @@ pub(crate) fn store(entries: &impl Entries, target: &str, blob: &[u8], protectio
         }
     }
     // the new secret is kept from here on: what fails now is no error of the store
-    // a clock that stands still gives two versions one name: then the entries of the old one are the new ones already
-    let cleared = before.filter(|old| old.version != version).map_or(Ok(()), |old| clear(entries, target, &old));
+    let cleared = before.map_or(Ok(()), |old| clear(entries, target, &old));
     let swept = sweep(entries, target, |of| of.at.saturating_add(LEFT_OVER_AFTER) <= version.at);
     Ok(Before::of(cleared.and(swept)))
 }
