@@ -16,6 +16,10 @@
 //! sites, then the others one after the other in the same way. The first server that fails ends the run, and every server that
 //! the run had changed gets its old programs back, so that the network runs one build.
 //!
+//! One step has no way back: an azrun that gives each site a user of its own takes the place of one that had one user for all. The old runner is stopped first,
+//! and the new one tries itself with a small site. Up to there a failure starts the old one again, and no folder of a site has changed. Then the update makes the
+//! call `azrun cross`, and the sites get their users one after the other. One that cannot stays down alone.
+//!
 //! The app runner is its program, its engine and its PHP. The engine goes back with the programs. PHP lies in a folder of packages under
 //! its SHA-256 and takes no other's place, so it stays there.
 //!
@@ -33,7 +37,7 @@ use azdrive_cli::tools::{
     perm,
 };
 use azlin_sdt::{text::hex, Suite};
-use azrun::unit::Names;
+use azrun::{unit::Names, words::Crossing};
 use azul_crypto::{rng::OsRng, Rng};
 use azworkspace_core::{
     ssh::{Output, SshTransport},
@@ -43,7 +47,7 @@ use azworkspace_core::{
 use crate::{
     alert::Announced,
     app_install::ENGINE_PATH,
-    fleet::{look, look_at, query_of, sign_in, Seen, Standing, SITES_MOST},
+    fleet::{look, look_at, query_of, sign_in, Seen, Standing, Update, SITES_MOST},
     home::Home,
     install::{elf_arch, elf_interpreter, BINARY_MAX},
     outcome,
@@ -85,6 +89,9 @@ pub struct SiteCheck {
 pub enum Outcome {
     /// The new programs run, and the sites answer as before.
     Done(Vec<SiteCheck>),
+    /// The new programs run, and the sites, which had one user together, have a user each. There is no way back to the azrun of before. The sites with an app
+    /// were down for `down` seconds; `None` when an earlier update began it and was stopped on the way.
+    Crossed { sites: Vec<SiteCheck>, down: Option<u64> },
     /// The server had the programs already.
     Unchanged,
     /// The new programs failed, for the reason `why`; the old ones run again.
@@ -143,6 +150,9 @@ enum Task {
     Upgrade,
     /// The kept programs take their place.
     Back,
+    /// An update that gives each site a user of its own was stopped on the way, for example because the machine started again. Its new files are on the
+    /// server, and it goes on from there.
+    Finish,
 }
 
 /// The line of a script that sets `RAS`, what a step inside the folder of the app runner runs through.
@@ -189,7 +199,6 @@ RSERVICE={runner_service}
 ENGINE='{engine}'
 TOOLS={runner_home}/tools
 RHOME={runner_home}
-RUSER={runner_user}
 {runner_as}SOCKET={socket}
 WANT_PROXY='{want_proxy}'
 WANT_RUNNER='{want_runner}'
@@ -202,6 +211,9 @@ PROBE=''
 SITES=''
 RUNNER=0
 RWAS=''
+# 1: this update takes the server from one user for all sites to a user for each. The file `azrun.crossing` is there as long as that is on its way
+CROSSING=0
+HALTED=''
 # the client made the folder. Without it nobody waits for this script any more, and it was said that nothing was changed
 if ! [ -d "$STAGE" ]; then echo 'AZ-ERROR=late' >&2; exit 52; fi
 : > "$STAGE/began"
@@ -217,27 +229,49 @@ prepare() {{
 }}
 commit() {{
   $SUDO test -f "$1.new" || return 0
-  $SUDO mv -f -- "$1.keep" "$1.prev" && $SUDO mv -f -- "$1.new" "$1"
+  # an update that was stopped between these two has the first one behind it
+  if $SUDO test -f "$1.keep"; then $SUDO mv -f -- "$1.keep" "$1.prev" || return 1; fi
+  $SUDO mv -f -- "$1.new" "$1"
 }}
 # there is a program under the name at every moment
 swap() {{
   $SUDO test -f "$1.prev" || return 0
   second "$1" "$1.other" && $SUDO mv -f -- "$1.prev" "$1" && $SUDO mv -f -- "$1.other" "$1.prev"
 }}
-# before a way back. The runner that comes back can have the same user for all sites, and it cannot read the folders that this one gave to the users of the sites.
-# So this one gives them back while no app runs. It does that with its own rights and not as root, because the runner and the apps can write in these folders.
-# WHY says it when that did not work
-give_back() {{
-  if [ "$RUNNER" = 0 ] || [ -z "$WANT_RUNNER" ] || ! $SUDO test -f "$RUNIT.prev"; then return 0; fi
-  if ! $SUDO grep -q '^ExecStart=!' "$RUNIT" || $SUDO grep -q '^ExecStart=!' "$RUNIT.prev"; then return 0; fi
-  SAYS="$RSERVICE does not stop"
-  if {systemctl} stop "$RSERVICE"; then
-    case "$({query} is-active "$RSERVICE" 2>/dev/null)" in
-      inactive|failed) if SAYS=$($SUDO "$RBIN" as-service "$RUSER" give-back --home "$RHOME" 2>&1); then return 0; fi ;;
-    esac
-  fi
-  WHY="the folders of the sites did not go back to the user of azrun: $(printf '%s\n' "$SAYS" | head -n 1 | cut -c1-200)"
+# UNIT: whether it is the unit of an azrun that has one user for all sites. One that gives each site a user starts with `!`
+one_user() {{ $SUDO test -f "$1" && ! $SUDO grep -q '^ExecStart=!' "$1"; }}
+# the runner has stopped, and nobody writes in the folders of the sites
+halt() {{
+  {systemctl} stop "$RSERVICE" || return 1
+  case "$({query} is-active "$RSERVICE" 2>/dev/null)" in inactive|failed) return 0 ;; esac
   return 1
+}}
+# the last step of an update that gives each site a user of its own. Up to here the new runner has run a small site of its own and touched no folder of the
+# others. The call writes the mark `users`, after which the sites get their users, and no update goes back over it. The answer is one line of JSON, and this
+# script does not read it. A server on which azrun cannot have a user for each site gets no mark: then the sites are asked as in any other update
+cross_over() {{
+  if [ "$CROSSING" = 0 ]; then return 0; fi
+  if ! $SUDO "$RBIN" cross --socket "$SOCKET" > "$STAGE/crossing" 2>/dev/null; then WHY=crossing; return 1; fi
+  if $SUDO test -e "$RHOME/users"; then return 0; fi
+  CROSSING=0
+  healthy
+}}
+# the sites come again one after the other, each when its folders belong to its user. One that does not come stays down alone, with its reason in the state
+returned() {{
+  LEFT=$SITES
+  SINCE=$(date +%s)
+  while :; do
+    ask "$STAGE/round" $LEFT
+    BAD=''
+    for S in $LEFT; do
+      cp "$STAGE/round/$S" "$STAGE/after/$S" 2>/dev/null
+      # after an update that was stopped on the way the sites were down when it was asked for the first time
+      if ! same "$(code "$STAGE/before" "$S")" "$(code "$STAGE/round" "$S")" || {{ [ "$TASK" = finish ] && [ "$(code "$STAGE/round" "$S")" = 503 ]; }}; then BAD="$BAD $S"; fi
+    done
+    LEFT=$BAD
+    if [ -z "$LEFT" ] || [ $(($(date +%s) - SINCE)) -ge {START_SECONDS} ]; then return 0; fi
+    sleep 3
+  done
 }}
 forget() {{ $SUDO rm -f -- "$1.prev"; }}
 clean() {{ $SUDO rm -f -- "$1.new" "$1.keep" "$1.other"; }}
@@ -293,6 +327,8 @@ start() {{
   if [ "$RUNNER" = 1 ] && [ -n "$WANT_RUNNER$WANT_ENGINE" ] && [ "$RWAS" != inactive ]; then {systemctl} restart "$RSERVICE"; fi
   {systemctl} restart "$SERVICE"
 }}
+# the runner that was stopped for the crossing runs again, and the crossing is not on its way any more
+resume() {{ {systemctl} start "$RSERVICE"; $SUDO rm -f -- "$RBIN.crossing"; }}
 healthy() {{
   # the runner has to run when it ran before, or was started again
   if [ "$RUNNER" = 1 ] && [ "$RWAS" != inactive ] && {{ [ "$RWAS" = active ] || [ -n "$WANT_RUNNER$WANT_ENGINE" ]; }}; then
@@ -314,7 +350,10 @@ healthy() {{
     STARTS=1
     for S in $LEFT; do
       cp "$STAGE/round/$S" "$STAGE/after/$S" 2>/dev/null
-      if ! same "$(code "$STAGE/before" "$S")" "$(code "$STAGE/round" "$S")" || ! safe "$(code "$STAGE/before.tls" "$S")" "$(code "$STAGE/round.tls" "$S")"; then
+      C=$(code "$STAGE/round" "$S")
+      # the new runner starts no app before the sites have their users: the proxy says 503 for these, and any other site answers as before
+      if [ "$CROSSING" = 1 ] && [ "$C" = 503 ]; then C=$(code "$STAGE/before" "$S"); fi
+      if ! same "$(code "$STAGE/before" "$S")" "$C" || ! safe "$(code "$STAGE/before.tls" "$S")" "$(code "$STAGE/round.tls" "$S")"; then
         BAD="$BAD $S"
         [ "$(code "$STAGE/round" "$S")" = 503 ] || STARTS=0
       fi
@@ -361,7 +400,13 @@ main() {{
     chmod 0755 "$STAGE/$F"
     if ! "$STAGE/$F" $ASK >/dev/null 2>&1; then echo 'AZ-ERROR=binary-does-not-run'; return 42; fi
   done
-  if [ "$TASK" = upgrade ]; then
+  STOPPED=0
+  if [ "$RUNNER" = 1 ] && $SUDO test -e "$RBIN.crossing"; then STOPPED=1; fi
+  if [ "$TASK" = finish ]; then
+    if [ "$STOPPED" = 0 ]; then echo 'AZ-RESULT=unchanged'; return 0; fi
+    WANT_RUNNER=finish
+  elif [ "$TASK" = upgrade ]; then
+    if [ "$STOPPED" = 1 ]; then echo 'AZ-ERROR=half'; return 57; fi
     if ahead "$($SUDO cat "$BIN.serial" 2>/dev/null | head -n 1)" "$SERIAL"; then echo 'AZ-ERROR=older'; return 51; fi
     if [ -z "$WANT_PROXY" ] || [ "$(runs "$SERVICE" "$BIN")" = "$WANT_PROXY" ]; then WANT_PROXY=''; fi
     if [ "$RUNNER" = 0 ] || [ -z "$WANT_RUNNER" ] || [ "$(runs "$RSERVICE" "$RBIN")" = "$WANT_RUNNER" ]; then WANT_RUNNER=''; fi
@@ -370,11 +415,14 @@ main() {{
     if [ -z "$WANT_PROXY$WANT_RUNNER$WANT_ENGINE$WANT_PHP" ]; then echo 'AZ-RESULT=unchanged'; return 0; fi
   elif [ -n "$ONLY" ] && ! printf '%s\n' $ONLY | grep -qx "$(sha "$BIN")"; then echo 'AZ-ERROR=not-this'; return 53
   elif ! $SUDO test -x "$BIN.prev" && ! {{ [ "$RUNNER" = 1 ] && {{ $SUDO test -x "$RBIN.prev" || $SUDO test -x "$ENGINE.prev"; }}; }}; then echo 'AZ-ERROR=nothing-kept'; return 48
+  elif [ "$RUNNER" = 1 ] && one_user "$RUNIT.prev" && $SUDO test -e "$RHOME/users"; then echo 'AZ-ERROR=one-way'; return 54
   fi
   # a proxy that somebody stopped is not started by an update
   ACTIVE=$({query} is-active "$SERVICE" 2>/dev/null)
   if [ "$ACTIVE" = inactive ]; then echo 'AZ-ERROR=stopped'; return 43; fi
   if [ "$RUNNER" = 1 ]; then RWAS=$({query} is-active "$RSERVICE" 2>/dev/null); fi
+  # it was the update that stopped the runner, so it starts again
+  if [ "$STOPPED" = 1 ]; then RWAS=active; fi
   if ! cp "$BIN" "$STAGE/old"; then echo 'AZ-ERROR=disk'; return 49; fi
   if [ -x "$STAGE/azproxy" ]; then PROBE="$STAGE/azproxy"; else PROBE="$STAGE/old"; fi
   HOST=$($SUDO sed -n 's/^bind //p' "$CONF" | head -n 1)
@@ -392,8 +440,12 @@ main() {{
   if [ "$COUNT" -gt {SITES_MOST} ]; then echo "AZ-NOT-ASKED=$((COUNT - {SITES_MOST}))"; fi
   mkdir -p "$STAGE/after"
   ask "$STAGE/before" $SITES
-  each clean
-  if [ "$TASK" = upgrade ]; then
+  # an update that was stopped on the way has its new files ready
+  if [ "$TASK" != finish ]; then each clean; fi
+  if [ "$TASK" = finish ]; then
+    if ! each commit; then echo 'AZ-ERROR=disk'; return 49; fi
+    CROSSING=1
+  elif [ "$TASK" = upgrade ]; then
     # every new file is written and compared before the first one changes places
     READY=1
     if [ -n "$WANT_PROXY" ]; then
@@ -403,37 +455,62 @@ main() {{
     fi
     if [ -n "$WANT_RUNNER" ]; then
       if ! $SUDO "$STAGE/azrun" print-unit{instance_flag} --engine {ENGINE_PATH} > "$STAGE/runit" 2> "$STAGE/why" || ! [ -s "$STAGE/runit" ]; then each clean; echo "AZ-WHY=$(head -n 1 "$STAGE/why" | cut -c1-290)"; echo 'AZ-ERROR=unit'; return 44; fi
+      if one_user "$STAGE/runit"; then
+        if $SUDO test -e "$RHOME/users"; then each clean; echo 'AZ-ERROR=one-way'; return 54; fi
+      elif one_user "$RUNIT" && ! $SUDO test -e "$RHOME/users"; then CROSSING=1
+      fi
+      # the small site has to run, and a runner that somebody stopped is not started by an update
+      if [ "$CROSSING" = 1 ] && [ "$RWAS" = inactive ]; then each clean; echo 'AZ-ERROR=runner-stopped'; return 55; fi
       prepare "$RBIN" "$STAGE/azrun" 0755 || READY=0
       prepare "$RUNIT" "$STAGE/runit" 0644 || READY=0
     fi
     if [ -n "$WANT_ENGINE" ]; then prepare "$ENGINE" "$STAGE/wasmer" 0755 || READY=0; fi
     if [ "$READY" = 1 ] && [ -n "$WANT_PHP" ]; then package "$STAGE/php" "$TOOLS" "$WANT_PHP" || READY=0; fi
     if [ "$READY" = 0 ]; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
+    if [ "$CROSSING" = 1 ]; then
+      if ! $SUDO touch -- "$RBIN.crossing"; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
+      $SUDO sync -- "$RBIN.crossing" 2>/dev/null || true
+      HALTED=$(date +%s)
+      if ! halt; then resume; each clean; echo 'AZ-ERROR=runner-goes-on'; return 56; fi
+    fi
     # what this update leaves alone keeps no older one: it would be of another release
     each forget
-    if ! each commit; then each swap; each forget; each clean; echo 'AZ-ERROR=disk'; return 49; fi
+    if ! each commit; then each swap; each forget; each clean; if [ "$CROSSING" = 1 ]; then resume; fi; echo 'AZ-ERROR=disk'; return 49; fi
   else
     if [ "$RUNNER" = 1 ] && {{ $SUDO test -f "$RBIN.prev" || $SUDO test -f "$RUNIT.prev" || $SUDO test -f "$ENGINE.prev"; }}; then WANT_RUNNER=back; fi
-    if ! give_back; then echo "AZ-WHY=$WHY"; start; echo 'AZ-ERROR=folders'; return 54; fi
     each swap
   fi
   start
-  if healthy; then
-    echo 'AZ-RESULT=done'
+  if healthy && cross_over; then
+    if [ "$RUNNER" = 1 ]; then $SUDO rm -f -- "$RBIN.crossing"; fi
+    if [ "$CROSSING" = 1 ]; then
+      returned
+      if [ -n "$HALTED" ]; then echo "AZ-DOWN=$(($(date +%s) - HALTED))"; fi
+      echo 'AZ-RESULT=crossed'
+    else echo 'AZ-RESULT=done'
+    fi
     # what was taken back is not kept: a second rollback never starts it, an update brings it again
     if [ "$TASK" = back ]; then each forget
-    elif printf '%s\n' "$SERIAL" > "$STAGE/serial"; then $SUDO install -m 0644 "$STAGE/serial" "$BIN.serial"
+    elif [ "$TASK" = upgrade ] && printf '%s\n' "$SERIAL" > "$STAGE/serial"; then $SUDO install -m 0644 "$STAGE/serial" "$BIN.serial"
     fi
     said
   else
-    # the older programs come back also when this did not work: the proxy and the sites without an app need no runner
-    give_back
     echo "AZ-WHY=$WHY"
+    if [ "$WHY" = crossing ]; then echo "AZ-CROSSING=$(head -n 1 "$STAGE/crossing" | cut -c1-4000)"; fi
     said
+    if [ "$CROSSING" = 1 ]; then
+      # the runner writes the number of a site into `users` before it changes the first folder. Without a number all folders are as before. This can only be
+      # another way when the call wrote the mark and its answer was lost, or when a server without sites got its first one in these seconds
+      halt
+      if $SUDO test -s "$RHOME/users"; then resume; each clean; echo 'AZ-RESULT=stays'; return 0; fi
+      $SUDO rm -f -- "$RHOME/users"
+      CROSSING=0
+    fi
     each swap
     # a program that failed is not kept: a rollback never starts it
-    if [ "$TASK" = upgrade ]; then each forget; fi
+    if [ "$TASK" != back ]; then each forget; fi
     start
+    if [ "$RUNNER" = 1 ]; then $SUDO rm -f -- "$RBIN.crossing"; fi
     if healthy; then echo 'AZ-RESULT=back'; else echo 'AZ-RESULT=broken'; fi
   fi
   each clean
@@ -448,7 +525,7 @@ SAID=$(main 2>/dev/null < /dev/null) || RC=$?
 printf '%s\n' "$SAID"
 printf '%s\n' "$SAID" | sed -n 's/^AZ-ERROR=/AZ-ERROR=/p' >&2
 # and it stays in the folder until it was read
-rm -rf -- "$STAGE/azproxy" "$STAGE/azrun" "$STAGE/wasmer" "$STAGE/php" "$STAGE/old" "$STAGE/before" "$STAGE/before.tls" "$STAGE/round" "$STAGE/round.tls" "$STAGE/after" "$STAGE/unit" "$STAGE/runit" "$STAGE/why" "$STAGE/serial"
+rm -rf -- "$STAGE/azproxy" "$STAGE/azrun" "$STAGE/wasmer" "$STAGE/php" "$STAGE/old" "$STAGE/before" "$STAGE/before.tls" "$STAGE/round" "$STAGE/round.tls" "$STAGE/after" "$STAGE/unit" "$STAGE/runit" "$STAGE/why" "$STAGE/serial" "$STAGE/crossing"
 if printf '%s\nAZ-EXIT=%s\n' "$SAID" "$RC" > "$STAGE/answer"; then mv -f -- "$STAGE/answer" "$STAGE/ended"; fi
 exit $RC
 "#,
@@ -461,7 +538,6 @@ exit $RC
         root = instance.root_word(),
         runner_service = names.service(),
         runner_home = names.home(),
-        runner_user = names.user(),
         runner_as = runner_as(&names.user()),
         package = package_function("$RAS"),
         socket = names.socket(),
@@ -473,6 +549,7 @@ exit $RC
         task = match task {
             Task::Upgrade => "upgrade",
             Task::Back => "back",
+            Task::Finish => "finish",
         },
         query = query_of(instance),
         systemctl = instance.systemctl(),
@@ -497,7 +574,10 @@ fn refusal(word: &str) -> Option<Failure> {
         "binary-does-not-run" => failed("binary-does-not-run", "the new program does not run on the server: nothing was changed"),
         "probe" => failed("probe", "the new program cannot ask the proxy that runs: nothing was changed"),
         "unit" => failed("unit", "the new program did not say how its service is started: nothing was changed"),
-        "folders" => failed("folders", "the older azrun could not read the folders of the sites: nothing was changed"),
+        "one-way" => refused("one-way", "each site of this server has a user of its own, and that azrun is older than this: there is no way back to it"),
+        "runner-stopped" => refused("runner-stopped", "this update tries the new azrun before it changes the sites, and the app runner is stopped on the server: start it first"),
+        "runner-goes-on" => failed("runner-goes-on", "the app runner did not stop: nothing was changed"),
+        "half" => failed("half", "an update was stopped on the way on this server: run azproxy update again"),
         "disk" => failed("disk", "the program could not be written on the server (is its disk full?): nothing was changed"),
         _ => None,
     }
@@ -520,14 +600,26 @@ fn outcome_of(output: &Output) -> Result<Outcome, Failure> {
             Some(SiteCheck { site: words.next()?.to_string(), before: words.next()?.parse().ok()?, after: words.next()?.parse().ok()? })
         })
         .collect();
-    let why = || Why::read(&pick(output, "AZ-WHY").unwrap_or_default());
+    let why = || match Why::read(&pick(output, "AZ-WHY").unwrap_or_default()) {
+        Why::Other(word) if word == "crossing" => Why::Other(small_site(output)),
+        why => why,
+    };
     Ok(match pick(output, "AZ-RESULT").as_deref() {
         Some("done") => Outcome::Done(sites),
+        Some("crossed") => Outcome::Crossed { sites, down: pick(output, "AZ-DOWN").and_then(|text| text.parse().ok()) },
+        Some("stays") => Outcome::Broken { why: Why::Other(format!("{}, and the azrun of before cannot come back: a site has a user of its own already", why().text())) },
         Some("unchanged") => Outcome::Unchanged,
         Some("back") => Outcome::RolledBack { why: why(), sites },
         Some("broken") => Outcome::Broken { why: why() },
         _ => Outcome::Unknown { why: "the server did not say how it ended".to_string() },
     })
+}
+
+/// Why the small site of the new runner did not work. The program on the server said it in one JSON value; here it becomes one line of plain text.
+fn small_site(output: &Output) -> String {
+    let said = values(&output.stdout, "AZ-CROSSING", 5000).into_iter().next().and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+    let reason = said.and_then(|value| Crossing::of(value["stands"].as_str()?, value["why"].as_str())).and_then(|crossing| crossing.why().map(|why| why.chars().filter(|c| !c.is_control()).take(400).collect::<String>()));
+    format!("the new azrun could not give a user to a small site of its own, and no other site was changed ({})", reason.unwrap_or_else(|| "it did not say why".to_string()))
 }
 
 /// The file `part` of the release for the server with the SHA-256 of the RELEASE, a program checked for its CPU, and ours for being static:
@@ -639,6 +731,13 @@ fn change(remote: &Remote<'_>, stage: &str, text: &str, pause: &mut dyn FnMut())
     outcome
 }
 
+/// Runs a [`script`] that needs no file from here.
+fn run_without_files(remote: &Remote<'_>, instance: &Instance, task: Task, only: &[String], rng: &mut dyn Rng, pause: &mut dyn FnMut()) -> Result<Outcome, Failure> {
+    let stage = new_stage(rng)?;
+    remote.run_ok(&stage_script(&stage, instance), 60, "making a folder")?;
+    change(remote, &stage, &script(task, &stage, &[], 0, only, instance)?, pause)
+}
+
 fn new_stage(rng: &mut dyn Rng) -> Result<String, Failure> {
     Ok(format!("/tmp/azlin-stage.upgrade-{}", hex_token(rng, 8)?))
 }
@@ -663,7 +762,22 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
     let record = home.record(name)?;
     let instance = record.server()?;
     let remote = sign_in(ssh, home, &record)?;
-    let seen = look_at(&remote, &instance)?;
+    let mut seen = look_at(&remote, &instance)?;
+    let mut finished = Outcome::Unchanged;
+    match seen.update {
+        Update::Ended => {}
+        Update::StoppedOnTheWay => {
+            // Its files were announced to the watch when it began.
+            finished = run_without_files(&remote, &instance, Task::Finish, &[], rng, pause)?;
+            // drop: a watch that does not start again goes silent, and the other servers say so
+            let _ = remote.run(&crate::alert::restart_words(&instance), 60);
+            note_version(home, name, &remote, &instance);
+            match finished {
+                Outcome::Done(_) | Outcome::Crossed { .. } | Outcome::Unchanged => seen = look_at(&remote, &instance)?,
+                Outcome::RolledBack { .. } | Outcome::Broken { .. } | Outcome::Unknown { .. } | Outcome::NoProgram => return Ok(finished),
+            }
+        }
+    }
     let lacks = seen.lacks(release);
     if !lacks.is_empty() {
         return Err(Failure::new(exit::REFUSED, "no-server-build", release.lacks_text(&lacks, &seen.triple)));
@@ -677,7 +791,7 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
         }
     }
     if files.is_empty() {
-        return Ok(Outcome::Unchanged);
+        return Ok(finished);
     }
     let stage = new_stage(rng)?;
     let made = remote.run_ok(&stage_script(&stage, &instance), 60, "making a folder for the programs")?;
@@ -726,13 +840,11 @@ fn roll_back_from(ssh: &dyn SshTransport, home: &Home, name: &str, only: &[Strin
     let record = home.record(name)?;
     let instance = record.server()?;
     let remote = sign_in(ssh, home, &record)?;
-    let stage = new_stage(rng)?;
-    remote.run_ok(&stage_script(&stage, &instance), 60, "making a folder")?;
     match crate::alert::before_way_back(ssh, home, name) {
         // the programs go back whatever the watch answers: one that was not told reports them
         Announced::NoWatch | Announced::Told(_) | Announced::NotTold => {}
     }
-    let outcome = change(&remote, &stage, &script(Task::Back, &stage, &[], 0, only, &instance)?, &mut settle_pause)?;
+    let outcome = run_without_files(&remote, &instance, Task::Back, only, rng, &mut settle_pause)?;
     // In any case, since a program that does not run any more cannot say whether there is a watch.
     // drop: without a watch these words start nothing; one that does not start again goes silent, and the other servers say so
     let _ = remote.run(&crate::alert::restart_words(&instance), 60);
@@ -749,6 +861,8 @@ pub enum Step {
     Watching,
     /// It runs the new programs.
     Updated,
+    /// It runs the new programs, and each of its sites has a user of its own now. The sites in `still` did not come again: the reason of each is in the status.
+    Crossed { down: Option<u64>, still: Vec<String> },
     /// It ran them already.
     Current,
     /// The new programs failed there; the old ones run.
@@ -775,6 +889,11 @@ impl Step {
             Step::Updating => "updating".to_string(),
             Step::Watching => "updated; its sites are asked once more".to_string(),
             Step::Updated => "updated".to_string(),
+            Step::Crossed { down, still } => {
+                let down = down.map_or_else(String::new, |seconds| format!(". The sites with an app were down for {seconds} seconds"));
+                let still = if still.is_empty() { String::new() } else { format!(". Still down: {} (azproxy status says why)", still.join(", ")) };
+                format!("updated, and each site has a user of its own now{down}{still}")
+            }
             Step::Current => "up to date already".to_string(),
             Step::RolledBack(why) => format!("went back to the program of before: {}", why.text()),
             Step::TakenBack => "went back to the program of before, with the others".to_string(),
@@ -797,7 +916,7 @@ impl Rollout {
     /// Whether every server runs the release.
     #[must_use]
     pub fn complete(&self) -> bool {
-        self.servers.iter().all(|(_, step)| matches!(step, Step::Updated | Step::Current))
+        self.servers.iter().all(|(_, step)| matches!(step, Step::Updated | Step::Crossed { .. } | Step::Current))
     }
 }
 
@@ -826,6 +945,13 @@ pub trait Hands {
     fn watch(&mut self, name: &str, sites: &[SiteCheck]) -> Result<Option<Why>, Failure>;
 }
 
+/// The sites that answered before the crossing and give an error after it. An update that was stopped on the way does not know what they answered before, so
+/// each error counts there.
+fn still_down(sites: &[SiteCheck], down: Option<u64>) -> Vec<String> {
+    let error = |code: u16| code == 0 || code >= 500;
+    sites.iter().filter(|check| error(check.after) && (!error(check.before) || down.is_none())).map(|check| check.site.clone()).collect()
+}
+
 /// Brings `names` to a release: the first server that changes alone, then the others, each with a second look. The first failure
 /// ends the run and takes every server that it changed back, also one whose end is not known. `on` hears of every step.
 pub fn rollout(hands: &mut dyn Hands, names: &[String], on: &mut dyn FnMut(&str, &Step)) -> Rollout {
@@ -850,6 +976,15 @@ pub fn rollout(hands: &mut dyn Hands, names: &[String], on: &mut dyn FnMut(&str,
                     Err(failure) => Step::Unknown(failure.message),
                 }
             }
+            Ok(Outcome::Crossed { sites, down }) => {
+                changed.push(name.clone());
+                on(name, &Step::Watching);
+                match hands.watch(name, &sites) {
+                    Ok(None) => Step::Crossed { down, still: still_down(&sites, down) },
+                    Ok(Some(why)) => Step::RolledBack(why),
+                    Err(failure) => Step::Unknown(failure.message),
+                }
+            }
             Ok(Outcome::Unknown { why }) => {
                 changed.push(name.clone());
                 Step::Unknown(why)
@@ -859,7 +994,7 @@ pub fn rollout(hands: &mut dyn Hands, names: &[String], on: &mut dyn FnMut(&str,
             Err(failure) => Step::Failed(failure.message),
         };
         // a server that failed its second look still runs the new programs: it goes back with the others
-        failed = !matches!(step, Step::Updated | Step::Current | Step::NoProgram);
+        failed = !matches!(step, Step::Updated | Step::Crossed { .. } | Step::Current | Step::NoProgram);
         if !failed {
             on(name, &step);
         }
@@ -877,7 +1012,9 @@ pub fn rollout(hands: &mut dyn Hands, names: &[String], on: &mut dyn FnMut(&str,
                 // the programs of before failed as well, and the new ones run again
                 (Ok(Outcome::RolledBack { why, .. }), _) => Step::Unknown(format!("the programs of before did not run ({}), the new ones run again", why.text())),
                 (Ok(Outcome::Unknown { why }), _) => Step::Unknown(why),
-                (Ok(Outcome::Unchanged | Outcome::NoProgram), _) => Step::Unknown("the way back changed nothing".to_string()),
+                (Ok(Outcome::Unchanged | Outcome::NoProgram | Outcome::Crossed { .. }), _) => Step::Unknown("the way back changed nothing".to_string()),
+                // it runs well, and there is no way back from there
+                (Err(failure), was @ Step::Crossed { .. }) if failure.code == "one-way" => was,
                 (Err(failure), Step::Unknown(why)) => Step::Unknown(format!("{why}; {}", failure.message)),
                 (Err(failure), _) => Step::Unknown(format!("the new programs still run: {}", failure.message)),
             };
@@ -951,6 +1088,7 @@ impl Step {
             Step::Updating => "updating",
             Step::Watching => "watching",
             Step::Updated => "updated",
+            Step::Crossed { .. } => "crossed",
             Step::Current => "current",
             Step::RolledBack(_) => "rolled-back",
             Step::TakenBack => "taken-back",
@@ -989,6 +1127,10 @@ impl Way {
             return Way::Lacks(release.lacks_text(&lacks, &seen.triple));
         }
         let mut steps = Vec::new();
+        match seen.update {
+            Update::Ended => {}
+            Update::StoppedOnTheWay => steps.push("an update was stopped on the way and goes on".to_string()),
+        }
         for (part, standing) in [(Part::Proxy, seen.standing(Part::Proxy, release)), (Part::Runner, seen.runner_standing(release))] {
             match (part, standing) {
                 (_, Standing::Outdated) => {
@@ -1046,7 +1188,7 @@ pub fn command(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, names
                 Ok(Outcome::RolledBack { why, .. }) => Step::Failed(format!("the programs of before did not run ({}), the new ones run again", why.text())),
                 Ok(Outcome::Broken { why }) => Step::Broken(why),
                 Ok(Outcome::Unknown { why }) => Step::Unknown(why),
-                Ok(Outcome::Unchanged | Outcome::NoProgram) => Step::Failed("there was nothing to go back to".to_string()),
+                Ok(Outcome::Unchanged | Outcome::NoProgram | Outcome::Crossed { .. }) => Step::Failed("there was nothing to go back to".to_string()),
                 Err(failure) => {
                     worst = failure.exit;
                     Step::Failed(failure.message)

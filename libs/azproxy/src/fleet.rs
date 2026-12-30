@@ -70,8 +70,21 @@ pub struct Seen {
     pub lists: Vec<(String, u64)>,
     /// The sites of the proxy.
     pub sites: Vec<String>,
+    /// Whether the last update came to its end.
+    pub update: Update,
     /// The serial of the release it was updated to; none before the first update that wrote it.
     pub serial: Option<u128>,
+}
+
+/// Where the last update of a server is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Update {
+    /// It ended, or there was none.
+    #[default]
+    Ended,
+    /// It was to give each site a user of its own and did not end, for example because the machine started again. The sites with an app are down until
+    /// `azproxy update` goes on with it.
+    StoppedOnTheWay,
 }
 
 /// How a program stands against the release.
@@ -144,10 +157,10 @@ impl Seen {
         release.lacks(&parts, &self.triple)
     }
 
-    /// Whether a program of the server is not the one of `release`.
+    /// Whether a program of the server is not the one of `release`, or an update has to go on.
     #[must_use]
     pub fn outdated(&self, release: &Release) -> bool {
-        self.standing(Part::Proxy, release) == Standing::Outdated || self.runner_standing(release) == Standing::Outdated
+        self.update == Update::StoppedOnTheWay || self.standing(Part::Proxy, release) == Standing::Outdated || self.runner_standing(release) == Standing::Outdated
     }
 
     /// How the app runner stands against `release` with all that belongs to it: its program, its engine and its PHP. An update brings the three.
@@ -230,7 +243,7 @@ done
         service = instance.service(),
         // the app runner is a service of the system: a proxy that is a service of the user has none
         runner_line = match instance.mode() {
-            Mode::System => format!("{runner_as}if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {} {service}; if $SUDO test -f {ENGINE_PATH}; then echo \"ENGINE_SHA=$(az_sha {ENGINE_PATH})\"; fi; $RAS ls -1 {home}/tools 2>/dev/null | grep -E '^[0-9a-f]{{64}}$' | head -n {MAX_TOOLS} | sed 's/^/TOOL=/'; fi\n", azrun::unit::BINARY_PATH, runner_as = crate::upgrade::runner_as(&names.user()), service = names.service(), home = names.home()),
+            Mode::System => format!("{runner_as}if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {bin} {service}; if $SUDO test -e {bin}.crossing; then echo AZRUN_UPDATE=stopped; fi; if $SUDO test -f {ENGINE_PATH}; then echo \"ENGINE_SHA=$(az_sha {ENGINE_PATH})\"; fi; $RAS ls -1 {home}/tools 2>/dev/null | grep -E '^[0-9a-f]{{64}}$' | head -n {MAX_TOOLS} | sed 's/^/TOOL=/'; fi\n", bin = azrun::unit::BINARY_PATH, runner_as = crate::upgrade::runner_as(&names.user()), service = names.service(), home = names.home()),
             Mode::User => String::new(),
         },
     ))
@@ -259,7 +272,8 @@ pub fn parse_look(output: &Output) -> Seen {
     let sites = values(&output.stdout, "SITE", 260).into_iter().filter(|site| crate::store::valid_site_name(site)).take(SITES_MOST).map(str::to_string).collect();
     let engine = pick(output, "ENGINE_SHA").map(|text| Running { sha256: digest(&text).unwrap_or_default(), active: true, ..Running::default() });
     let tools = values(&output.stdout, "TOOL", 80).into_iter().take(MAX_TOOLS).filter_map(digest).collect();
-    Seen { triple, engine, tools, azproxy: running_in(output, "AZPROXY"), azrun: running_in(output, "AZRUN"), azci: running_in(output, "AZCI"), lists, sites, serial: pick(output, "SERIAL").filter(|text| text.len() <= 20).and_then(|text| text.parse().ok()) }
+    let update = if pick(output, "AZRUN_UPDATE").as_deref() == Some("stopped") { Update::StoppedOnTheWay } else { Update::Ended };
+    Seen { triple, engine, tools, update, azproxy: running_in(output, "AZPROXY"), azrun: running_in(output, "AZRUN"), azci: running_in(output, "AZCI"), lists, sites, serial: pick(output, "SERIAL").filter(|text| text.len() <= 20).and_then(|text| text.parse().ok()) }
 }
 
 /// The login of the proxy `record`, with its host key checked against the one that was confirmed. Nothing is confirmed here.
