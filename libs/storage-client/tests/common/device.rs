@@ -275,6 +275,14 @@ impl Device {
             .unwrap()
     }
 
+    /// The head on which this device stands. It has nothing that was not sent.
+    pub async fn stands(&self) -> Base {
+        match self.look(None).await {
+            HeadStep::Same(base) => base,
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// The list of files with this id.
     async fn list(&self, root: &FilesRoot) -> Files {
         let bytes = match self.log().read(&name_of_list(root)).await {

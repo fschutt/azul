@@ -140,6 +140,8 @@ pub struct State {
     pub lies: BTreeMap<usize, Head>,
     /// These nodes have lost the others of their group, and say so to every `hello`.
     pub cut_off: BTreeSet<usize>,
+    /// Every node has these objects, and no list of a node names them.
+    pub unlisted: BTreeSet<ObjectName>,
     /// These nodes are in no map that is made from now on.
     pub taken_out: BTreeSet<usize>,
     /// The node that leads.
@@ -268,6 +270,7 @@ impl Storage {
                 late: BTreeSet::new(),
                 lies: BTreeMap::new(),
                 cut_off: BTreeSet::new(),
+                unlisted: BTreeSet::new(),
                 taken_out: BTreeSet::new(),
                 leader: 0,
             })),
@@ -893,6 +896,7 @@ fn object_list(state: &State, list: &ObjectList) -> Vec<u8> {
         .iter()
         .filter(|((space, name), _)| *space == list.space && name.class() == list.class)
         .filter(|((_, name), _)| after.is_none_or(|after| name > after))
+        .filter(|((_, name), _)| !state.unlisted.contains(name))
         .map(|((_, name), object)| Listed {
             name: name.clone(),
             length: ObjectLength::new(object.bytes.len() as u64).unwrap(),
