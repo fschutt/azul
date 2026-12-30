@@ -14,7 +14,7 @@ use azlin_client::{
     first::{AzlinText, StorageAddress},
     new_keys::names::{EntryNames, Name},
 };
-use azlin_cluster_map::{fixture, pay_at::PayAt};
+use azlin_cluster_map::fixture;
 use azlin_contract::{IssueSchedule, ShownPrice};
 use azlin_seams::{MemberId, OsEntropy, Stamp};
 use azlin_wire::ids::EntitlementNumber;

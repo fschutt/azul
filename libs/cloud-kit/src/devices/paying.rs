@@ -21,7 +21,7 @@
 use std::{fmt, sync::Arc, time::Duration};
 
 use azlin_client::{first::AccountAddress, Client};
-use azlin_cluster_map::{keys::Issuer, names::HostName};
+use azlin_cluster_map::{keys::Issuer, names::HostName, pay_at::PayAt};
 use azlin_contract::{
     AbandonAnswer, ActionAnswer, Cents, Currency, LadderTier, Months, PriceLadder, RedeemRefusal,
     RenewalSignup, VatId,
@@ -57,6 +57,24 @@ use crate::{
 pub struct SoldBy {
     pub issuer: Issuer,
     pub site: HostName,
+}
+
+impl SoldBy {
+    /// Who sells in the storage of `client`. `None`: this storage takes no money, or this computer has not heard yet who runs it.
+    ///
+    /// Somebody who has no account yet gets it too, as soon as she has accepted the storage: until the first sign-in the client goes by the
+    /// signed list with the first servers.
+    #[must_use]
+    pub fn of(client: &Client) -> Option<SoldBy> {
+        let seller = client.seller()?;
+        match seller.pay_at {
+            PayAt::Site { host } => Some(SoldBy {
+                issuer: seller.issuer,
+                site: host,
+            }),
+            PayAt::Nobody => None,
+        }
+    }
 }
 
 /// The kind of the account that somebody gets with this plan.
@@ -406,8 +424,8 @@ impl fmt::Debug for Paying {
 }
 
 impl Paying {
-    /// The signed list of what the storage sells today, with `keys` as the memory for which key has signed the last one. It needs no account, so a
-    /// window can show it before somebody begins one.
+    /// The signed list of what the storage sells today. It needs no account, so a window can show it before somebody begins one. Which key has
+    /// signed the last one is written down among the keys of `folder`.
     ///
     /// # Errors
     ///
