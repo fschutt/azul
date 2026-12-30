@@ -8,6 +8,13 @@ fn address(port: u16) -> StorageAddress {
     StorageAddress::new(([203, 0, 113, 7], port).into(), key, root).expect("an address")
 }
 
+fn question(number: u64, port: u16) -> Question {
+    Question {
+        number,
+        address: address(port),
+    }
+}
+
 /// Somebody clicks on a text in a mail. The app opens with the text in the field, and that is all.
 #[test]
 fn a_text_that_was_clicked_on_connects_nobody() {
@@ -16,7 +23,7 @@ fn a_text_that_was_clicked_on_connects_nobody() {
     assert_eq!(page.on(Event::Opened(text.clone())), None);
     assert_eq!(page.typed(), text);
     assert_eq!(page.step(), &Step::Choose);
-    assert_eq!(page.on(Event::Connect), Some(Work::Meet(address(1))));
+    assert_eq!(page.on(Event::Connect), Some(Work::Meet(question(1, 1))));
     assert!(page.waits());
 }
 
@@ -25,7 +32,7 @@ fn a_text_that_was_clicked_on_connects_nobody() {
 fn a_second_text_does_not_take_the_place_of_the_first() {
     let mut page = Picker::new();
     let _ = page.on(Event::Typed(address(1).to_string()));
-    assert_eq!(page.on(Event::Connect), Some(Work::Meet(address(1))));
+    assert_eq!(page.on(Event::Connect), Some(Work::Meet(question(1, 1))));
     assert_eq!(page.on(Event::Opened(address(2).to_string())), None);
     assert_eq!(page.on(Event::Typed(address(2).to_string())), None);
     assert_eq!(
@@ -53,32 +60,40 @@ fn a_text_that_is_no_storage_says_so_at_the_field() {
     }
 }
 
-/// The person went back and asks another storage. What the first one says now belongs nowhere.
+/// The person went back and asks again, the same storage or another one. What the first one says now belongs nowhere.
 #[test]
 fn an_answer_that_nobody_waits_for_changes_nothing() {
     let mut page = Picker::new();
+    let failed = |question| Done::Failed(question, Fault::NotDone(NotDone::Stopped));
+    let mut before = Vec::new();
+    for (number, port) in [(1, 1), (2, 1), (3, 2)] {
+        let _ = page.on(Event::Typed(address(port).to_string()));
+        let asked = question(number, port);
+        assert_eq!(page.on(Event::Connect), Some(Work::Meet(asked)));
+        for old in &before {
+            page.done(failed(*old));
+            page.done(Done::Connected(*old));
+        }
+        page.done(Done::Left);
+        assert_eq!(page.step(), &Step::Meeting(address(port)));
+        before.push(asked);
+
+        assert_eq!(page.on(Event::Back), Some(Work::Leave));
+        page.done(failed(asked));
+        assert_eq!((page.step(), page.fault()), (&Step::Choose, None));
+    }
+}
+
+/// It did not work. The reason stands at the field, and the text is still there to try again.
+#[test]
+fn a_question_that_failed_leaves_the_text_in_the_field() {
+    let mut page = Picker::new();
     let _ = page.on(Event::Typed(address(1).to_string()));
     let _ = page.on(Event::Connect);
-    assert_eq!(page.on(Event::Back), Some(Work::Leave));
-    let failed = |port| Done::Failed(address(port), Fault::NotDone(NotDone::Stopped));
-    page.done(failed(1));
-    assert_eq!((page.step(), page.fault()), (&Step::Choose, None));
-
-    let _ = page.on(Event::Typed(address(2).to_string()));
-    let _ = page.on(Event::Connect);
-    page.done(Done::Connected(address(1)));
-    page.done(failed(1));
-    page.done(Done::Left);
-    assert_eq!(page.step(), &Step::Meeting(address(2)));
-
-    page.done(failed(2));
-    assert_eq!(page.step(), &Step::Choose);
-    assert_eq!(page.fault(), Some(&Fault::NotDone(NotDone::Stopped)));
-    assert_eq!(
-        page.typed(),
-        address(2).to_string(),
-        "the text stays, to try again"
-    );
+    let why = Fault::NotDone(NotDone::Stopped);
+    page.done(Done::Failed(question(1, 1), why.clone()));
+    assert_eq!((page.step(), page.fault()), (&Step::Choose, Some(&why)));
+    assert_eq!(page.typed(), address(1).to_string());
 }
 
 /// A phone shows a text with the account to a new laptop. The page keeps the number for the step after it.
@@ -87,7 +102,7 @@ fn the_account_in_a_text_is_there_for_the_next_step() {
     let mut page = Picker::new();
     let text = format!("{}&account={}", address(1), "0a".repeat(16));
     let _ = page.on(Event::Typed(text));
-    assert_eq!(page.on(Event::Connect), Some(Work::Meet(address(1))));
+    assert_eq!(page.on(Event::Connect), Some(Work::Meet(question(1, 1))));
     assert_eq!(page.account(), Some(AccountNumber::from_bytes([0x0a; 16])));
     let _ = page.on(Event::Back);
     let _ = page.on(Event::Typed(address(1).to_string()));
