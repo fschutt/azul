@@ -3,6 +3,7 @@
 use std::sync::{atomic::AtomicUsize, Barrier};
 
 use azcloud_kit::devices::{AccountAddress, AzlinText};
+use azlin_wire::claimed::Claimed;
 
 use super::*;
 
@@ -107,6 +108,27 @@ fn the_keychain_decides_who_is_asked() {
 }
 
 /// A computer that was taken out does not knock at the servers every minute.
+/// Example: Bob's invitation was used by somebody else. "The storage does not answer" would let him wait for ever.
+#[test]
+fn a_storage_that_takes_no_new_account_says_why() {
+    let forbidden = |why| Claimed::of(Refusal::Forbidden(Forbidden { why: WhyForbidden::NewAccount { why } }));
+    for (why, says) in [
+        (WhyNoAccount::NobodyPaid, "azdrive-account-not-paid"),
+        (WhyNoAccount::InvitationUnknown, "azdrive-account-invite-unknown"),
+        (WhyNoAccount::InvitationUsed, "azdrive-account-invite-used"),
+        (WhyNoAccount::InvitationOver, "azdrive-account-invite-over"),
+    ] {
+        for answer in [NotDone::Refused(forbidden(why)), NotDone::NoNode(NoLink::Refused(forbidden(why)))] {
+            assert_eq!(NotOpen::from(Fault::NoAnswer(answer)), NotOpen::Stays(Text::key(says)));
+        }
+    }
+    // What only a person can end is not tried again and again, and what ends by itself is.
+    assert!(matches!(NotOpen::from(Fault::NoAnswer(NotDone::NoRightAnyMore)), NotOpen::Stays(_)));
+    let offline = NotOpen::from(Fault::NoAnswer(NotDone::NoNode(NoLink::Silent)));
+    assert_eq!(offline, NotOpen::Later(Text::key("azdrive-account-offline")));
+    assert_eq!(NotOpen::from(Fault::NoSpaceKnown), NotOpen::Later(Text::key("azdrive-account-no-space")));
+}
+
 #[test]
 fn a_computer_that_was_taken_out_is_told_once() {
     use azlin_session::Ended;
