@@ -1,17 +1,18 @@
 //! The refusals: for each status that is not `ok` the fields with which the other side can do something.
 
-use azlin_content::pack::NotSealed as PackNotSealed;
+use azlin_content::{pack::NotSealed as PackNotSealed, PackName};
 use azlin_contract::native::{Status, REQUEST_HEADER_MAX_BYTES};
-use azlin_regbase::ClientVersion;
+use azlin_regbase::{ClientVersion, LeaderTime};
 use azlin_seams::{ChainSeq, Epoch, Hash48, RestoreEpoch};
 
 use crate::{
     bad::{Bad, NotWritten},
-    body::BodyLength,
+    body::{Body, BodyLength},
+    claimed::Claimed,
     head::Header,
-    ids::{MapEpoch, NodeId, ObjectVersion},
-    limits::{OTHERS_MOST, REFRESH_ANSWER_MOST},
-    values::{Amount, List, Wait},
+    ids::{LinkRevision, LogName, MapMark, NodeId, ObjectName, Place},
+    limits::{LOGS_NAMED_MOST, NEEDS_MOST, OTHERS_MOST, PROOF_MOST, REFRESH_ANSWER_MOST},
+    values::{Amount, List, Setting, Wait},
     verbs::{data::Held, space::HeadNow},
 };
 
@@ -22,18 +23,35 @@ choice! {
         /// The head that is there, as `head_get` answers it and with the same body, so the client can merge without another question. It is `Never`
         /// when the question expected a head and the space has none.
         1 Head { head: HeadNow },
-        /// The object has this version.
-        2 Version { version: ObjectVersion },
-        /// The question expected a version, and there is no such object.
-        3 NoObject,
+        /// The question builds on an object that is not there any more.
+        2 NoObject,
         /// The space has another key by now, because a member was removed. This one counts. The device seals its entry with it and tries again.
-        4 KeyEpoch { epoch: Epoch },
-        /// The signed log has this entry as its newest, so the one that was sent does not follow it. Whoever lost the answer to his own entry finds
-        /// it again by this hash.
-        5 Entry { seq: ChainSeq, hash: Hash48 },
+        3 KeyEpoch { epoch: Epoch },
+        /// The signed list has this entry as its newest, so the one that was sent does not follow it. The device reads the new ones and signs again.
+        4 Entry { seq: ChainSeq, hash: Hash48 },
         /// The storage has another restore with this number, or the number is not the next one. This is the number of the newest restore, so `azctl`
         /// makes the record again with the one after it.
-        6 Restore { newest: RestoreEpoch },
+        5 Restore { newest: RestoreEpoch },
+        /// There is an object with this name and other bytes. An object never changes, so the device takes another name.
+        6 OtherBytes { hash: PackName },
+        /// The right was looked up at this place, and a newer entry of the team log or of the member list may have changed it. The device reads the lists up to
+        /// here, and asks again when it still may.
+        7 Right { places: RightPlaces },
+        /// The link was changed in the meantime, and this is the number of the last change.
+        8 Link { changed: LinkRevision },
+        /// The table of a new key does not have the ends of these logs, or has a record of somebody who loses his right behind them. The names are in the
+        /// body, a [`LogNames`].
+        9 Ends,
+    }
+}
+
+header! {
+    /// How far the signed lists went when a right was looked up.
+    #[derive(Copy)]
+    RightPlaces {
+        1 must team: Place,
+        /// For a right in a space.
+        2 must space: Setting<Place>,
     }
 }
 
@@ -44,10 +62,23 @@ header! {
 }
 
 header! {
+    /// The body of `conflict` with [`Lost::Ends`]. When there are more logs, these are the first ones.
+    LogNames {
+        1 must logs: List<LogName, 1, LOGS_NAMED_MOST>,
+    }
+}
+
+impl Body for LogNames {
+    fn check(&self) -> Result<(), Bad> {
+        self.logs.rises("logs")
+    }
+}
+
+header! {
     /// The client chose this node by an old map.
     MapStale {
         /// The map that this node goes by.
-        1 must epoch: MapEpoch,
+        1 must map: MapMark,
     }
 }
 
@@ -90,6 +121,8 @@ words! {
         /// It speaks of this question only. When the one before it got no answer, that one may still have been done. Example: a `pack_commit` gets no
         /// answer, the client asks again and hears `TooFew`. Then it does not say "nothing was done", because the first one may have landed.
         4 TooFew,
+        /// A server is away, and the others have no room for the parts that would keep new data safe without it.
+        5 NoRoomWhileAway,
     }
 }
 
@@ -132,12 +165,39 @@ words! {
 }
 
 header! {
+    /// For [`Missing::Object`] the body is an [`ObjectNames`].
     NotFound {
         1 must what: Missing,
     }
 }
 
-words! {
+header! {
+    /// The objects that are not there. Example: a `head_set` names 40 packs that the new entry needs, and one of them was deleted in the meantime. The device
+    /// sends this one again, and not all 40.
+    ObjectNames {
+        1 must names: List<ObjectName, 1, NEEDS_MOST>,
+    }
+}
+
+impl Body for ObjectNames {
+    fn check(&self) -> Result<(), Bad> {
+        self.names.rises("names")
+    }
+}
+
+choice! {
+    /// How a right ended.
+    #[derive(Copy)]
+    HowEnded {
+        /// Somebody took it back with this entry.
+        1 ByEntry { place: Place },
+        /// It was given for a time, and that is over.
+        2 OnDay { time: LeaderTime },
+    }
+}
+
+choice! {
+    #[derive(Copy)]
     WhyForbidden {
         /// Only a device with a credential may ask this.
         1 Stranger,
@@ -155,8 +215,9 @@ words! {
         7 Unpaid,
         /// The account takes no writes for another reason: its operator holds it, its recovery code was used, or it is being closed.
         8 ReadOnly,
-        /// The device had a right in this space, and it has ended. It tries nothing again, and the files stay on the device.
-        9 Ended,
+        /// The device had a right in this space, and it has ended. The body is an [`crate::verbs::EndProof`]: the entry that ended it, or the one that gave it
+        /// for a time. Whether files go from the disk stands there under a signature.
+        9 Ended { how: HowEnded },
         /// The entry of a signed log needs the signatures of more people.
         10 Quorum,
         /// A signature of the entry does not verify, or its signer is no active device.
@@ -165,6 +226,10 @@ words! {
         12 Policy,
         /// The plan of the account does not have it.
         13 Plan,
+        /// The order needs a person: the signature of a passkey.
+        14 NoPerson,
+        /// This server cannot check this kind of question yet, so it does not do it.
+        15 NotYet,
     }
 }
 
@@ -248,7 +313,8 @@ words! {
 }
 
 header! {
-    /// The device stops and its user signs in again.
+    /// The device stops asking. Except for [`WhatRevoked::Credential`] the body is an [`crate::verbs::EndProof`], and only when that is right the device does
+    /// what the entry in it says. For a credential the user signs in again.
     Revoked {
         1 must what: WhatRevoked,
     }
@@ -312,10 +378,7 @@ macro_rules! refusals {
                 }
             }
 
-            /// # Errors
-            ///
-            /// The header is not the one of this status, or the status is `ok`.
-            pub fn decode(status: Status, header: &[u8]) -> Result<Refusal, Bad> {
+            pub(crate) fn read(status: Status, header: &[u8]) -> Result<Refusal, Bad> {
                 match status {
                     Status::Ok => Err(Bad::NoRefusal),
                     $(Status::$status => $status::decode(header).map(Refusal::$status),)+
@@ -361,15 +424,43 @@ refusals! {
 }
 
 impl Refusal {
-    /// The body behind this refusal. Two have one: the head that is there, and the refused refresh.
+    /// A refusal as a server sent it. It is told like everything else: "your device was removed" counts with its proof and not before.
+    ///
+    /// # Errors
+    ///
+    /// The header is not the one of this status, or the status is `ok`.
+    pub fn decode(status: Status, header: &[u8]) -> Result<Claimed<Refusal>, Bad> {
+        Refusal::read(status, header).map(Claimed::of)
+    }
+
+    /// The body behind this refusal.
     pub const fn body(&self) -> BodyLength {
         match self {
-            Refusal::Conflict(Conflict {
-                with: Lost::Head { head },
-            }) => head.body(),
-            Refusal::Forbidden(Forbidden {
-                why: WhyForbidden::Refresh,
-            }) => BodyLength::UpTo(REFRESH_ANSWER_MOST),
+            Refusal::Conflict(Conflict { with }) => match with {
+                Lost::Head { head } => head.body(),
+                Lost::Ends => BodyLength::UpTo(LogNames::MOST),
+                Lost::NoObject
+                | Lost::KeyEpoch { .. }
+                | Lost::Entry { .. }
+                | Lost::Restore { .. }
+                | Lost::OtherBytes { .. }
+                | Lost::Right { .. }
+                | Lost::Link { .. } => BodyLength::None,
+            },
+            Refusal::NotFound(NotFound {
+                what: Missing::Object,
+            }) => BodyLength::UpTo(ObjectNames::MOST),
+            Refusal::Forbidden(Forbidden { why }) => match why {
+                WhyForbidden::Refresh => BodyLength::UpTo(REFRESH_ANSWER_MOST),
+                WhyForbidden::Ended { .. } => BodyLength::UpTo(PROOF_MOST),
+                _ => BodyLength::None,
+            },
+            Refusal::Revoked(Revoked { what }) => match what {
+                WhatRevoked::Credential => BodyLength::None,
+                WhatRevoked::Device | WhatRevoked::Member | WhatRevoked::Account => {
+                    BodyLength::UpTo(PROOF_MOST)
+                }
+            },
             _ => BodyLength::None,
         }
     }
