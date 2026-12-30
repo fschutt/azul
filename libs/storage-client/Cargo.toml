@@ -53,6 +53,8 @@ azlin-cluster-map = { path = "../cluster-map", features = ["fixtures"] }
 azlin-space-log = { path = "../space-log", features = ["testkit"] }
 # Reads the source of this crate, for the test in tests/source.rs.
 azlin-srcgate = { path = "../srcgate" }
+# The tree over the members of a group, which a server signs.
+azlin-merkle = { path = "../merkle" }
 # A folder and a closed port of each test alone.
 azlin-testroom = { path = "../testroom" }
 # The provider that the apps hand in.
