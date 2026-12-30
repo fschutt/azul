@@ -8,7 +8,7 @@
 //!
 //! | type | what | size |
 //! |---|---|---|
-//! | [`CredentialNonce`] | the nonce of one credential (`reg_revocation` subject; the row of a device keeps the last two) | 16 bytes |
+//! | [`CredentialNonce`] | the nonce of one credential | 16 bytes |
 //! | [`DropId`] | one file in a file request ([`RequestId`], of azlin-keys) | 16 bytes |
 //! | [`LogName`] | a log inside a space | 16 bytes |
 //! | [`PeerId`] | where a device can be reached directly | 32 bytes |
@@ -207,11 +207,9 @@ macro_rules! counter {
 }
 
 byte_id! {
-    /// The nonce of one credential (planning/architecture.md section 5.11 `nonce`; section 5.3
-    /// `reg_revocation` "credential nonce"). Chosen by the leader before it proposes the refresh.
+    /// The nonce of one credential (planning/architecture.md section 5.11 `nonce`). Chosen by the leader before it proposes the refresh.
     ///
-    /// Caller: S9b (the refresh command), S9c (`RevokeCredential`), S9g (a revoked nonce refuses a
-    /// credential).
+    /// Caller: the refresh, which writes it into the row of the device, and the check, which refuses a credential that never reached its device.
     CredentialNonce, 16
 }
 

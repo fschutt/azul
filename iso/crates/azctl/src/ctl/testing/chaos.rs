@@ -4248,15 +4248,22 @@ async fn delete_cooloff(cx: &Ctx, suite: &mut Suite) {
                 for n in &cx.dev.nodes {
                     dh::set_fault(n, json!({"clock_offset": jump})).await?;
                 }
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                let mut out = None;
-                for n in &cx.dev.nodes {
-                    if let Ok(o) = dh::admin_post(n, "/admin/retention", json!({})).await {
-                        out = Some(o);
-                        break;
+                // a purge begins when the leader has heard from most of the nodes that their clocks went on too
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                let out = 'purged: loop {
+                    let mut refused = Vec::new();
+                    for n in &cx.dev.nodes {
+                        match dh::admin_post(n, "/admin/retention", json!({})).await {
+                            Ok(o) => break 'purged o,
+                            Err(why) => refused.push(format!("{}: {why}", n.name)),
+                        }
                     }
-                }
-                let out = out.ok_or("no node accepted the retention tick")?;
+                    if tokio::time::Instant::now() >= deadline {
+                        let refused = refused.join("; ");
+                        return Err(format!("no node accepted the retention tick: {refused}"));
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                };
                 // back on time, where the drive's credentials (12 h) and signatures are good:
                 // what the tick purged stays purged, the restore must find nothing to bring back
                 // (16 days ahead the GET read the expired credentials' 403, never the purge)

@@ -70,7 +70,7 @@ use azlin_regbase::{AccountId, ClientVersion, LeaderTime, Place, SpaceId};
 use azlin_registry::dispatch::Checks;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::question::Ask;
-use azlin_wire::refuse::{Leader, Missing, WhatRevoked, WhyForbidden, WhyNoAccount};
+use azlin_wire::refuse::{Leader, Missing, WhyForbidden, WhyNoAccount};
 use azlin_wire::verbs::Load;
 
 use super::account::Account;
@@ -529,8 +529,6 @@ impl<S: Store> Inner<S> {
                 leader: self.free.store.leader().await,
             },
             May::Expired => Refused::Expired,
-            // whoever took this one credential back says nothing about the device or its person
-            May::Revoked(what @ WhatRevoked::Credential) => Refused::Revoked(*what, Read::NotThere),
             May::Revoked(what) => Refused::Revoked(*what, self.free.store.proof(whether).await),
             // nobody refuses somebody who may
             May::Yes(_) => Refused::NotReadable,
