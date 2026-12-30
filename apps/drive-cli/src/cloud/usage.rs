@@ -45,7 +45,7 @@ commands:
   way-back --recovery-out F | --cards-out F [--yes]
                                  an account on storage servers: a new paper, or cards for three
                                  people, two of whom together can bring you back
-  sign-out --yes [--leave-uploads]
+  sign-out --yes [--leave-uploads] [--closed]
                                  an account on storage servers: this computer goes out of it and
                                  deletes its keys; the files in your folders stay
   rotate --yes [--out F]         \"I was hacked\": locks the drive down (every other device, key and
@@ -84,7 +84,9 @@ commands:
   rm <key>                       deletes a file
   sync, share                    refused: AzDrive's sync and Share take an Azlin drive through
                                  the encryption
-  lockdown --yes                 revokes every other device, key and link of the drive
+  lockdown --yes [--erase]       revokes every other device, key and link of the drive; with
+                                 --erase they also delete its files a day later (an account on
+                                 storage servers)
   lockdown-cancel --code-file F | -
                                  cancels a pending recovery-key lockdown (the recovery code signs)
   restore <prefix> --as-of T     restores objects as they were at T (RFC 3339)
