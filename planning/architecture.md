@@ -3307,7 +3307,10 @@ It extends what exists:
 4. **Authority is a signature[^digital-signature], never a row** (rule 7).
 5. **Revocation is immediate at the server and forward-only in cryptography.**
 6. **Every format is versioned and extensible**: deterministic Concise Binary Object Representation (CBOR)[^cbor] (RFC
-   8949 §4.2), unknown fields are ignored, and must-understand fields are listed in `crit`.
+   8949 §4.2), unknown fields are ignored, and must-understand fields are listed in `crit`. A signed
+   paper (5.11) is the exception: it is refused when it has a field that the reader does not know, in what is signed
+   and around it. *Example:* a newer credential says "for this space only". An older server that skipped the field
+   would open all spaces.
 7. **Nothing app-specific**: apps get generic capabilities[^capability], member kinds, record types and log ops.
 8. **Derived data is content**: captions, embeddings[^embedding] and optical character recognition (OCR) text are
    computed on devices, sealed with space keys and synced like files (5.16).

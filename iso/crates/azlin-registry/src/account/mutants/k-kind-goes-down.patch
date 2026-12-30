@@ -5,11 +5,11 @@
 diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
 --- a/iso/crates/azlin-registry/src/account/entitlement.rs
 +++ b/iso/crates/azlin-registry/src/account/entitlement.rs
-@@ -365,7 +365,7 @@
+@@ -395,7 +395,7 @@
      }
      let mut edited = row.clone();
      match kind_move(row.kind, facts.kind) {
--        KindMove::Down => return Ok(refused(AccountRefusal::EntitlementConflict)),
+-        KindMove::Down => return Ok(refused(AccountRefusal::KindGoesDown)),
 +        KindMove::Down => {}
          KindMove::Up => {
              edited.kind = facts.kind;
