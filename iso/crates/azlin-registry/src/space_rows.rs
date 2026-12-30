@@ -12,7 +12,7 @@
 //! | [`SpaceFact::Root`] | - | which space is the root of the account |
 //! | [`SpaceFact::Now`] | space | what the space is now: its kind, its newest key, the newest entry of its list |
 //! | [`SpaceFact::Grant`] | space, who | what somebody may do in it |
-//! | [`SpaceFact::Key`] | space, for whom, which key | a wrapped key. The registry cannot open it |
+//! | [`SpaceFact::Key`] | space, for whom, which key | a wrapped key, and whether somebody says that it does not open ([`Called`]). The registry cannot open it |
 //! | [`SpaceFact::Took`] | space, number of the entry | how the entry was judged when it came |
 //! | [`SpaceFact::Moved`] | space, number of the head | who moved the head of the space there |
 //!
@@ -36,6 +36,7 @@ use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::columns::{Column, ColumnKind, TimeKind};
+use crate::damaged::Called;
 use crate::entries::EntriesLimit;
 use crate::error::{CanonError, StoreError};
 use crate::store::RegistryRead;
@@ -148,6 +149,8 @@ pub struct KeyRow {
     /// An older key is sealed to it, and nothing on the outside of a sealed key says so. Example: key 3 lies there twice, once with 4 here and once
     /// with 9. Whoever has key 9 opens the second one, also when the first one is rubbish.
     pub newest: Epoch,
+    /// Whether somebody for whom it is says that it does not open.
+    pub called: Called,
     pub key: WrappedKey,
 }
 
@@ -556,6 +559,7 @@ fn put_key(w: &mut Writer, row: &KeyRow) {
     row.to.put(w);
     row.key.place().put(w);
     row.newest.put(w);
+    row.called.put(w);
     w.blob(row.key.envelope.as_bytes());
 }
 
@@ -567,11 +571,13 @@ fn get_key(r: &mut Reader<'_>, space: SpaceId) -> Result<KeyRow, CanonError> {
         recipient,
     } = WrapPlace::get(r)?;
     let newest = <Epoch as Canon>::get(r)?;
+    let called = Called::get(r)?;
     let most = usize::try_from(ENVELOPE_MOST).map_err(|_| CanonError::BadValue("Envelope"))?;
     let envelope = r.blob(most)?.to_vec();
     Ok(KeyRow {
         to,
         newest,
+        called,
         key: WrappedKey {
             kind,
             epoch,
