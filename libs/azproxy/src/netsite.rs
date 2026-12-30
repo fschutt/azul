@@ -1,5 +1,5 @@
 //! Which sites a network has: one small signed text for each. A server that joins the network, or was off when a site was put on the others,
-//! hears of the site from them ([`crate::catchup`]), makes it, and takes its version, so that nobody has to give it to that server
+//! hears of the site from them ([`crate::peers::takes`]), makes it, and takes its version, so that nobody has to give it to that server
 //! again. Its certificate comes from them as well ([`crate::certshare`]).
 //!
 //! ```text
@@ -46,15 +46,14 @@ use azul_crypto::{
 
 use crate::{
     approval,
-    catchup::live_of,
     control,
     limits::Limits,
     plan::{Mode, Plan},
-    proxylist,
     records::{ApprovedBuild, Refusal, MAX_SKEW_SECONDS},
     released,
+    serverlist,
     status::{load_publisher, save_publisher},
-    store::{valid_site_name, Store},
+    store::{live_of, valid_site_name, Store},
 };
 
 /// The first line of the text.
@@ -436,10 +435,7 @@ pub fn accept(store: &Store, text: &str, now: u64) -> Result<Taken, Failure> {
     let refused = |code: &'static str, words: String| Failure::new(exit::REFUSED, code, words);
     let owner = control::read_trusted(store)?.ok_or_else(|| refused("no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner".to_string()))?;
     let site = open(&owner, text, now).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
-    let own = control::proxy_fingerprint(store)?;
-    if proxylist::held(store.root(), &site.network)?.is_none_or(|list| list.member(&own).is_none()) {
-        return Err(refused("network-site-network", format!("this server is not in the network {} by the signed list it holds", site.network)));
-    }
+    serverlist::has_to_be_in(store, &site.network, "network-site-network")?;
     let root = store.root();
     perm::make_private_dir(&dir(root))?;
     perm::make_private_dir(&dir(root).join(&site.network))?;

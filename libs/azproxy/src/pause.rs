@@ -37,8 +37,9 @@ use azul_crypto::{
 };
 
 use crate::{
-    control, proxylist,
+    control,
     records::{Refusal, MAX_SIGNATURE_HEX, MAX_SKEW_SECONDS},
+    serverlist,
     store::{valid_site_name, Store},
 };
 
@@ -221,10 +222,7 @@ pub fn accept(store: &Store, text: &str, now: u64) -> Result<Option<Pause>, Fail
     let refused = |code: &'static str, words: String| Failure::new(exit::REFUSED, code, words);
     let owner = control::read_trusted(store)?.ok_or_else(|| refused("no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner".to_string()))?;
     let pause = open(&owner, text, now).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
-    let own = control::proxy_fingerprint(store)?;
-    if proxylist::held(store.root(), &pause.network)?.is_none_or(|list| list.member(&own).is_none()) {
-        return Err(refused("pause-network", format!("this server is not in the network {} by the signed list it holds", pause.network)));
-    }
+    serverlist::has_to_be_in(store, &pause.network, "pause-network")?;
     // A site that was taken away and comes back is a new one: no word from before counts for it.
     if pause.issued < crate::released::marks(store.root(), &pause.host).take {
         return Err(refused("pause-older", format!("the pause of {} is not taken: the site was taken away after it", pause.host)));

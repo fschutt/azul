@@ -45,13 +45,12 @@ use azul_crypto::{
 
 use crate::{
     app_database::Address,
-    catchup::live_of,
     control,
     limits::Limits,
     plan::{Mode, Plan, Rollout},
-    proxylist,
     records::{Refusal, MAX_SIGNATURE_HEX, MAX_SKEW_SECONDS},
-    store::{valid_site_name, Store},
+    serverlist,
+    store::{live_of, valid_site_name, Store},
 };
 
 /// The first line of a release.
@@ -395,10 +394,7 @@ pub fn accept(store: &Store, text: &str, now: u64, record_days: u64) -> Result<T
     let refused = |code: &'static str, words: String| Failure::new(exit::REFUSED, code, words);
     let owner = control::read_trusted(store)?.ok_or_else(|| refused("no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner".to_string()))?;
     let release = open(&owner, text, now).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
-    let own = control::proxy_fingerprint(store)?;
-    if proxylist::held(store.root(), &release.network)?.is_none_or(|list| list.member(&own).is_none()) {
-        return Err(refused("release-network", format!("this server is not in the network {} by the signed list it holds", release.network)));
-    }
+    serverlist::has_to_be_in(store, &release.network, "release-network")?;
     if now > release.issued.saturating_add(record_days.saturating_mul(86_400)) {
         return Err(refused("release-expired", format!("the release was signed more than {record_days} days ago (the setting record-days): the owner deploys again")));
     }

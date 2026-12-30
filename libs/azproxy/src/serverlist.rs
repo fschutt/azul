@@ -244,6 +244,20 @@ pub fn mine(root: &Path) -> Result<Option<ServerList>, Failure> {
     }
 }
 
+/// The check before a signed text of `network` is taken: the list that the server holds has to name it. Example: the word about a pause in `shop` is refused with
+/// `code` by a server that was taken out of `shop`.
+///
+/// # Errors
+///
+/// A refusal (2) for a server that is not in it, and as [`held`]: a list that cannot be read is no reason to take the text.
+pub(crate) fn has_to_be_in(store: &Store, network: &str, code: &'static str) -> Result<(), Failure> {
+    let own = control::proxy_fingerprint(store)?;
+    match held(store.root(), network)? {
+        Some(list) if list.member(&own).is_some() => Ok(()),
+        Some(_) | None => Err(Failure::new(exit::REFUSED, code, format!("this server is not in the network {network} by the signed list it holds"))),
+    }
+}
+
 /// What a server did with a list it was given.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]

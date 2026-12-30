@@ -87,16 +87,16 @@ pub fn round(sites: &Sites, keys: &Keys, members: &Members, other: &dyn Other, n
     exchange::round(&Folders(sites), members, other, hour_of(now))
 }
 
-/// The servers this one shares numbers with: those it shares its apps with.
+/// The servers this one shares numbers with: the others of its network.
 fn members_of(hub: &Hub) -> Option<Members> {
-    Some(Members { own: ServerId::parse(hub.own())?, others: hub.partners().iter().filter_map(|peer| ServerId::parse(&peer.id)).collect() })
+    Some(Members { own: ServerId::parse(hub.own())?, others: hub.peers().iter().filter_map(|peer| ServerId::parse(&peer.id)).collect() })
 }
 
 /// What a question of the server `from`, a member of the network, is answered: the words after `numbers`.
 pub(crate) fn answer(hub: &Hub, from: &str, words: &[&str]) -> (String, Vec<u8>) {
     let found = || {
         let (sites, members, from) = (hub.sites()?, members_of(hub)?, ServerId::parse(from)?);
-        // One that shares no apps with this server gets none of its numbers either.
+        // One that was taken out a moment ago gets none.
         if !members.others.contains(&from) {
             return None;
         }
@@ -107,7 +107,6 @@ pub(crate) fn answer(hub: &Hub, from: &str, words: &[&str]) -> (String, Vec<u8>)
 
 /// Another server over the link.
 struct Linked<'a> {
-    hub: &'a Hub,
     peer: &'a Arc<Peer>,
     id: ServerId,
 }
@@ -118,7 +117,7 @@ impl Other for Linked<'_> {
     }
 
     fn ask(&self, question: &str) -> Result<(String, Vec<u8>), String> {
-        self.peer.ask(self.hub.me(), &format!("numbers {question}"), MOST_ANSWER, ANSWER_TIME).map_err(|error| error.to_string())
+        self.peer.ask(&format!("numbers {question}"), MOST_ANSWER, ANSWER_TIME).map_err(|error| error.to_string())
     }
 }
 
@@ -132,13 +131,13 @@ pub fn run(sites: &Sites, hub: &Hub, stop: &AtomicBool, log: &mut dyn FnMut(&str
             continue;
         };
         known.retain(|id, _| members.others.contains(id));
-        for peer in hub.partners().iter().filter(|peer| peer.is_up()) {
+        for peer in hub.peers().iter().filter(|peer| peer.is_up()) {
             let Some(id) = ServerId::parse(&peer.id) else { continue };
             let (next, said) = known.entry(id).or_insert_with(|| (Instant::now(), String::new()));
             if Instant::now() < *next || stop.load(Ordering::SeqCst) {
                 continue;
             }
-            let why = round(sites, keys, &members, &Linked { hub, peer, id }, hub.now()).err().unwrap_or_default();
+            let why = round(sites, keys, &members, &Linked { peer, id }, hub.now()).err().unwrap_or_default();
             if why != *said {
                 log(&if why.is_empty() { format!("the numbers of {} come again", peer.name) } else { format!("no numbers from {}: {why}", peer.name) });
                 *said = why;

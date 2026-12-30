@@ -71,7 +71,7 @@ pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path, put: Put) -
     take_in(store, limits, now, file, publisher, put)
 }
 
-/// [`accept`] for a file that a peer sent ([`crate::catchup`]), which may take minutes. `publisher` is the one the site was pinned to when the
+/// [`accept`] for a file that a peer sent ([`crate::peers::takes`]), which may take minutes. `publisher` is the one the site was pinned to when the
 /// file was asked for. When the site was taken away meanwhile, or made again for somebody else, the file is refused and no folder is made:
 /// a site with no pin takes the publisher of the first file it sees, and that would be whoever the peer lets speak. That the peer has the version live
 /// does not say how its app keeps the database: only the release of the owner does ([`crate::released::Database`]).

@@ -86,7 +86,7 @@ pub fn name_of(home: &Home, network: &str) -> Result<Option<String>, Failure> {
 
 /// The addresses the name must have: every address of every server of the list, with the name of its server, in the order of the list.
 #[must_use]
-pub fn wanted(list: &ProxyList) -> Vec<(IpAddr, String)> {
+pub fn wanted(list: &ServerList) -> Vec<(IpAddr, String)> {
     list.members.iter().flat_map(|member| member.addresses.iter().map(|address| (*address, member.name.clone()))).collect()
 }
 
@@ -121,7 +121,7 @@ pub type Writer<'a> = &'a mut dyn FnMut(&str, &[(IpAddr, String)]) -> Result<Str
 /// # Errors
 ///
 /// A failure of the name file (74, 78), of the DNS host, or of the output.
-pub fn after_change(home: &Home, network: &str, list: Option<&ProxyList>, ask: &DnsAsk, write: Option<Writer<'_>>, out: &mut dyn Write) -> Result<(), Failure> {
+pub fn after_change(home: &Home, network: &str, list: Option<&ServerList>, ask: &DnsAsk, write: Option<Writer<'_>>, out: &mut dyn Write) -> Result<(), Failure> {
     if let Some(name) = &ask.name {
         save_name(home, network, name)?;
     }

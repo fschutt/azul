@@ -23,9 +23,9 @@ use azul_crypto::{rng::OsRng, Rng};
 use super::key::{Keys, Seed, SiteKey};
 use crate::{
     clock::Clock,
-    proxylist,
     serve::Trouble,
     server::Shared,
+    serverlist,
     sites::Sites,
     store::Store,
 };
@@ -73,8 +73,8 @@ pub fn server_id(proxy: &Store) -> Option<ServerId> {
 
 /// The name the server has in the signed list of its network, and since when.
 fn name_of(proxy: &Store, server: ServerId) -> Option<(u64, String)> {
-    let lists = proxylist::networks(proxy.root()).into_iter().filter_map(|network| proxylist::held(proxy.root(), &network).ok().flatten());
-    lists.filter_map(|list| list.members.iter().find(|member| ServerId::parse(&member.id) == Some(server)).map(|member| (list.serial, member.name.clone()))).next()
+    let list = serverlist::mine(proxy.root()).ok().flatten()?;
+    list.members.iter().find(|member| ServerId::parse(&member.id) == Some(server)).map(|member| (list.serial, member.name.clone()))
 }
 
 impl<'a> Keeper<'a> {
@@ -203,7 +203,7 @@ pub fn run(proxy: &Store, sites: &Sites, runtime: Option<&Path>, clock: &Clock, 
     let mut trouble = Trouble::new("the numbers of the sites");
     let mut last = Instant::now();
     // In a network the others may have the key of today: this server waits for it a while. Requests are counted meanwhile.
-    let is_alone = || sites.hub().is_none_or(|hub| hub.partners().is_empty());
+    let is_alone = || sites.hub().is_none_or(|hub| hub.peers().is_empty());
     // At once and not after the first second: a site without the key of the day counts requests and no visitors.
     keeper.fold(clock(), 0, is_alone());
     loop {

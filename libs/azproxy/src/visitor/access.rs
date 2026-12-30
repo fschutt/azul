@@ -1,6 +1,6 @@
 //! The access file of a site: how visitors sign in, and the keys of their tokens. The owner's computer writes it, signs it with the
 //! control key and gives it to every server of the site; a server takes it when its serial is higher than the one it holds, as it takes a
-//! proxy list ([`crate::proxylist`]). So every server of a network has the same settings and the same keys.
+//! server list ([`crate::serverlist`]). So every server of a network has the same settings and the same keys.
 //!
 //! ```text
 //! azproxy-access 1

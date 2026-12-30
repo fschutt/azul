@@ -2,11 +2,11 @@
 //! file, which is taken when it is newer and the owner signed it ([`super::access::accept`]), and the journal, whose facts are joined
 //! ([`super::journal::Journal::merge`]). A server that was off has everything after one round.
 //!
-//! The way between the servers is not here: [`export`] gives the bytes and [`take`] takes them. [`crate::catchup`] carries them, sealed to
-//! the server that asked. The bytes hold the keys of the site and the passwords of its provider and its mail server, so only the servers that
+//! The way between the servers is not here: [`export`] gives the bytes and [`take`] takes them. [`crate::peers::shares`]
+//! hands them to a server that has proved on its link who it is. The bytes hold the keys of the site and the passwords of its provider and its mail server, so only the servers that
 //! the owner named in the signed file get them: to be in a network with a server of the site is not enough.
 //!
-//! The seal says who may read an answer, not who made it: the public key of a server is no secret. The owner signs the settings, and nobody
+//! The link says which server hands the bytes over, and any server of the network may say something wrong. The owner signs the settings, and nobody
 //! signs the journal, so it comes with a proof under the keys of the site, which its servers have and nobody on the way has. Without the
 //! proof somebody between two servers could add a passkey of his own to any person.
 

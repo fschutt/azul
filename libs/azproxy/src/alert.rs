@@ -17,7 +17,7 @@ use crate::{
     args::Parsed,
     cli::{say, Env},
     control,
-    proxylist::{self, ProxyList},
+    serverlist,
     store::Store,
 };
 
@@ -54,20 +54,12 @@ pub(crate) fn desk_of(store: &Store, network: Option<&str>, own: &Id) -> Result<
     let members = move || match &name {
         None => Ok([(own_id.clone(), "this server".to_string())].into()),
         Some(name) => {
-            let list = proxylist::held(&root, name).map_err(|failure| failure.message)?.ok_or_else(|| format!("this server has no list of {name}"))?;
+            let list = serverlist::held(&root, name).map_err(|failure| failure.message)?.ok_or_else(|| format!("this server has no list of {name}"))?;
             Ok(list.members.into_iter().map(|member| (member.link.to_string(), member.name)).collect())
         }
     };
     let folder = store.root().join("watch").join(network.unwrap_or("alone"));
     Ok(Desk::new(&folder, network.unwrap_or(""), own, owner, Arc::new(members)))
-}
-
-/// The network that the watch of this server tells: a server in several tells the first one.
-fn network_of(store: &Store) -> Result<Option<ProxyList>, Failure> {
-    match proxylist::read_networks(store.root())?.first() {
-        Some(name) => proxylist::held(store.root(), name),
-        None => Ok(None),
-    }
 }
 
 /// The server itself, for a command with `--root`.
@@ -109,7 +101,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
     }
     let _ = env;
     let store = Store::new(crate::relay::command::root_of(parsed, "alert")?);
-    let network = network_of(&store)?.map(|list| list.network);
+    let network = serverlist::mine(store.root())?.map(|list| list.network);
     let own = Id::of(&store.link_key()?.verify_keys());
     let desk = desk_of(&store, network.as_deref(), &own).map_err(failed)?;
     match parsed.positionals.first().map(String::as_str) {
@@ -162,7 +154,7 @@ mod here {
         time::Duration,
     };
 
-    use azlin_mesh::{Me, Member as Membership, Members, NetworkKind};
+    use azlin_mesh::{files::May, net::Net, peer::Question, Id};
     use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
     use azlin_watch::{
         alert::Wall,
@@ -173,17 +165,19 @@ mod here {
         watch::{self, Connects, Depth, Host, Runs, Service, Setup},
     };
 
-    use super::{failed, json, proxylist, Arc, Desk, Failure, PathBuf, Store};
+    use super::{exit, failed, json, serverlist, Arc, Desk, Failure, PathBuf, Store};
     use crate::{
         acme,
         acme_dns::{Config, Provider},
-        peers::peer::Peer,
         server_program::{self, ServerSource},
+        serverlist::Joined,
         unit::{in_home, Instance},
     };
 
     /// How long a program may take to print its unit.
     const PRINT: Duration = Duration::from_secs(10);
+    /// How often the watch looks in which network the server is.
+    const LOOK_NETWORK: Duration = Duration::from_secs(5);
     /// How often the runner of the apps is asked what its walls refused.
     const ASK_RUNNER: Duration = Duration::from_secs(5);
 
@@ -337,39 +331,42 @@ mod here {
         }
     }
 
-    /// The links to the other servers of the network.
-    struct Links {
-        root: PathBuf,
-        network: String,
-        me: Me,
-        peers: Mutex<BTreeMap<String, Arc<Peer>>>,
-    }
-
-    impl Links {
-        fn peer(&self, server: &str) -> Result<Arc<Peer>, String> {
-            let list = proxylist::held(&self.root, &self.network).map_err(|failure| failure.message)?.ok_or("this server has no list of its network")?;
-            let member = list.members.iter().find(|member| member.link.to_string() == server).ok_or("the server is not in the list of the network")?;
-            let new = Peer::new(&self.network, member);
-            let mut peers = crate::peers::peer::lock(&self.peers);
-            if let Some(held) = peers.get(server).filter(|held| held.is_as(&new)) {
-                return Ok(Arc::clone(held));
-            }
-            let new = Arc::new(new);
-            peers.insert(server.to_string(), Arc::clone(&new));
-            Ok(new)
-        }
-    }
+    /// The links to the other servers of the network. The watch is a program of its own, so it has links of its own. It answers nobody: that does the proxy.
+    struct Links(Net);
 
     impl Line for Links {
         fn ask(&self, server: &str, question: &[u8], wait: Duration) -> Result<Vec<u8>, String> {
-            let words = format!("alert\n{}", String::from_utf8_lossy(question));
-            let (first, body) = self.peer(server)?.ask(&self.me, &words, MOST_WORDS, wait).map_err(|why| why.to_string())?;
-            match first.as_str() {
-                "ok" => Ok(body),
+            let words = [b"alert\n".as_slice(), question].concat();
+            let peer = Id::parse(server).and_then(|id| self.0.peer(&id)).ok_or("the server is not in the list of the network")?;
+            let reply = peer.ask(self.0.me(), &Question { words: &words, most: MOST_WORDS, wait, may_repeat: true }).map_err(|why| why.to_string())?;
+            match reply.first.as_slice() {
+                b"ok" => Ok(reply.body),
                 // an older azproxy refuses the question
-                other => Err(format!("its azproxy does not know the watch: {}", azlin_watch::prompt::plain(other, 80))),
+                other => Err(format!("its azproxy does not know the watch: {}", azlin_watch::prompt::plain(&String::from_utf8_lossy(other), 80))),
             }
         }
+    }
+
+    /// Ends the watch when the server gets into another network, or out of its own: the folder and the links of a watch are the ones of one network. systemd
+    /// starts it again a second later, as after an update.
+    fn end_with_network(root: PathBuf, network: Option<String>) -> std::io::Result<()> {
+        let looks = move || {
+            crate::fault::again("the look at the network of the watch", &|| false, &mut || loop {
+                thread::sleep(LOOK_NETWORK);
+                let now = match serverlist::joined(&root) {
+                    Ok(Joined::NoNetwork) => None,
+                    Ok(Joined::In(name)) => Some(name),
+                    // it says nothing about where the server is
+                    Err(_) => continue,
+                };
+                if now != network {
+                    println!("this server is in {} now: the watch starts again", now.as_ref().map_or_else(|| "no network".to_string(), |name| format!("the network {name}")));
+                    std::process::exit(exit::OK);
+                }
+            });
+        };
+        // drop: it ends with the program
+        thread::Builder::new().name("azproxy-watch-net".to_string()).spawn(looks).map(drop)
     }
 
     /// For a proxy without a network: there are no other servers to tell.
@@ -413,17 +410,13 @@ mod here {
         let program = std::env::current_exe().map_err(own_error)?;
         let runner = program.with_file_name("azrun");
         let account = crate::relay::command::own_user().ok_or_else(|| failed("/proc cannot be read".to_string()))?;
+        end_with_network(store.root().to_path_buf(), network.map(str::to_string)).map_err(own_error)?;
         let line: Arc<dyn Line> = match network {
             None => Arc::new(Alone),
             Some(network) => {
-                let (root, name) = (store.root().to_path_buf(), network.to_string());
-                let members = Members::new(NetworkKind::Proxy, move |asked, link| match proxylist::held(&root, &name) {
-                    Ok(Some(list)) if asked == name && list.members.iter().any(|member| member.link == *link) => Membership::Yes,
-                    Ok(_) => Membership::No,
-                    Err(_) => Membership::NotKnown,
-                });
-                let me = crate::peers::me_of(store, members)?;
-                Arc::new(Links { root: store.root().to_path_buf(), network: network.to_string(), me, peers: Mutex::default() })
+                let kept = Arc::new(serverlist::kept(store, network)?);
+                // It gives no files.
+                Arc::new(Links(Net::new(store.link_key()?, Arc::new(azlin_tls::strict_provider()), kept, Box::new(|_, _, _| May::Not)).map_err(|why| Failure::config("link-key", why.to_string()))?))
             }
         };
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
@@ -449,7 +442,7 @@ mod here {
     }
 
     /// The first word and the body of the answer to another server of the network.
-    pub(crate) fn answer(store: &Store, network: &str, own: &azlin_mesh::Id, from: &azlin_mesh::Id, question: &str) -> (&'static str, Vec<u8>) {
+    pub(crate) fn answer(store: &Store, network: &str, own: &Id, from: &Id, question: &str) -> (&'static str, Vec<u8>) {
         match super::desk_of(store, Some(network), own) {
             Ok(desk) => ("ok", desk.answer(from, question.as_bytes(), azlin_watch::now_ms())),
             Err(why) => ("no", json!({ "message": why }).to_string().into_bytes()),
