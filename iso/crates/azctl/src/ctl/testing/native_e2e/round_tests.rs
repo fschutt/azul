@@ -32,16 +32,16 @@ fn an_object_is_as_good_as_its_worst_chunk() {
             &held,
             UnixSecs::new(1_004),
         )
-        .seen
+        .map(|left| left.seen)
     };
     for (chunks, pieces) in [(&["a"][..], 4), (&["a", "b"], 3), (&["a", "nowhere"], 0)] {
         let expected = committed(4, pieces, chunks);
-        assert_eq!(left(chunks), expected);
+        assert_eq!(left(chunks), Ok(expected));
     }
-    assert_eq!(
-        left_of(Thing::Head, None, &held, UnixSecs::new(1_004)).seen,
-        Seen::CommitNotSeen
-    );
+    let not_seen = left_of(Thing::Head, None, &held, UnixSecs::new(1_004)).unwrap();
+    assert_eq!(not_seen.seen, Seen::CommitNotSeen);
+    // an object without chunks is no object with 0 pieces, which a reader may miss
+    assert!(left(&[]).is_err());
 }
 
 /// Only what is new may wait. What was at home on all three servers has four pieces on any two of them, however
@@ -68,9 +68,11 @@ fn metadata_that_went_back_is_not_taken() {
         version,
         committed_at: UnixSecs::new(1_000),
     };
-    assert!(new_enough(None, 0).is_err());
-    assert!(new_enough(Some(named(6)), 7).is_err());
-    assert_eq!(new_enough(Some(named(7)), 7), Ok(named(7)));
+    for least in [None, Some(7)] {
+        assert!(new_enough(None, least).is_err());
+        assert_eq!(new_enough(Some(named(7)), least), Ok(named(7)));
+    }
+    assert!(new_enough(Some(named(6)), Some(7)).is_err());
 }
 
 /// The answer "all at home" after 140 seconds is too late, although it is a yes.

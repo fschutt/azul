@@ -65,13 +65,20 @@ impl Held {
 
     /// How many different pieces of this chunk there are. Four are enough to read it.
     pub fn different(&self, chunk: &str) -> usize {
+        // collapse-ok: every disk that was asked has given its whole list, or there is no `Held` at all but an
+        // error. A chunk that is in none of the lists has 0 pieces on these disks
         self.0.get(chunk).map_or(0, |lies| lies.pieces.len())
     }
 
-    /// The same for the worst of these chunks.
-    pub fn fewest(&self, chunks: &[ChunkId]) -> usize {
+    /// The same for the worst of the chunks of an object.
+    ///
+    /// # Errors
+    /// The object has no chunk. That says nothing about pieces, and "0 pieces" would excuse a reader that gets
+    /// nothing. The storage of the test has at least one chunk for everything, also for a head of 71 bytes.
+    pub fn fewest(&self, chunks: &[ChunkId]) -> Result<usize, String> {
         let pieces = chunks.iter().map(|chunk| self.different(chunk));
-        pieces.min().unwrap_or(0)
+        let fewest = pieces.min();
+        fewest.ok_or_else(|| "the metadata names no chunk of it".to_string())
     }
 
     /// The pieces of this chunk that are not at home; all six when no disk has any.

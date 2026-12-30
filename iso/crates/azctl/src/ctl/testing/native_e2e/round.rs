@@ -249,14 +249,14 @@ impl<'a, 'b> Round<'a, 'b> {
         for thing in self.ledger.confirmed() {
             // the ones that run are asked themselves, also for what all three knew before
             let named = self.ask(&living, &thing).await?;
-            left.push(left_of(thing, Some(&named), &held, killed_at));
+            left.push(left_of(thing, Some(&named), &held, killed_at)?);
         }
         for thing in self.ledger.open() {
             // nobody was told of it, so no answer is right or wrong here
             let key = self.key(&thing);
             let account = self.bench.keys.account();
             let named = self.bench.nodes.named(&living, &account, &key).await?;
-            left.push(left_of(thing, named.as_ref(), &held, killed_at));
+            left.push(left_of(thing, named.as_ref(), &held, killed_at)?);
         }
         let newest = self.ledger.moves();
         for left in &left {
@@ -308,6 +308,7 @@ impl<'a, 'b> Round<'a, 'b> {
         };
         let held = self.bench.nodes.held_by(&living).await?;
         let pieces = held.fewest(&named.chunks);
+        let pieces = pieces.map_err(|why| format!("{thing:?}: {why}"))?;
         if too_few(pieces) {
             return Ok(true);
         }
@@ -350,13 +351,14 @@ impl<'a, 'b> Round<'a, 'b> {
     async fn ask(&mut self, nodes: &[String], thing: &Thing) -> Result<Named, NoPlace> {
         let (key, account) = (self.key(thing), self.bench.keys.account());
         let number = self.ledger.moves();
+        // none: the test has not asked for it before
         let least = match thing {
-            Thing::Head => self.head.as_ref().map_or(0, |(then, named)| {
+            Thing::Head => self.head.as_ref().map(|(then, named)| {
                 // every move of the head writes it anew, with a higher version
                 named.version + u64::from(number > *then)
             }),
             Thing::Pack { .. } | Thing::Entry { .. } => {
-                self.named.get(thing).map_or(0, |named| named.version)
+                self.named.get(thing).map(|named| named.version)
             }
         };
         let (started, behind) = (Instant::now(), BEHIND.as_secs());
@@ -583,15 +585,18 @@ fn excuse(seen: &Seen, at_home: &BTreeSet<ChunkId>) -> Result<Excuse, String> {
     Ok(Excuse::MayWait)
 }
 
-/// Compares what the metadata says with the version that it has said before.
-fn new_enough(found: Option<Named>, least: u64) -> Result<Named, String> {
-    match found {
-        Some(named) if named.version >= least => Ok(named),
-        Some(older) => Err(format!(
+/// Compares what the metadata says with the version that it has to have at least. Without one any is right.
+///
+/// # Errors
+/// It knows nothing, or only an older version.
+fn new_enough(found: Option<Named>, least: Option<u64>) -> Result<Named, String> {
+    match (found, least) {
+        (Some(older), Some(least)) if older.version < least => Err(format!(
             "only version {}, and {least} was there or has to be",
             older.version
         )),
-        None => Err("nothing of it".to_string()),
+        (Some(named), _) => Ok(named),
+        (None, _) => Err("nothing of it".to_string()),
     }
 }
 
@@ -640,17 +645,27 @@ fn confirmed_is_whole(chunk: &str, checked: Option<&Checked>) -> Result<(), Stri
 }
 
 /// What the disks in `held` have of a thing. An object is as good as its worst chunk.
-fn left_of(thing: Thing, named: Option<&Named>, held: &Held, killed_at: UnixSecs) -> Left {
+///
+/// # Errors
+/// It was committed without a chunk.
+fn left_of(
+    thing: Thing,
+    named: Option<&Named>,
+    held: &Held,
+    killed_at: UnixSecs,
+) -> Result<Left, String> {
     let seen = match named {
         None => Seen::CommitNotSeen,
         Some(named) => Seen::Committed {
             // both are whole seconds of one clock, so a commit just before the kill has the same one
             before: killed_at.since(named.committed_at).unwrap_or(Secs::new(0)),
-            pieces: held.fewest(&named.chunks),
+            pieces: held
+                .fewest(&named.chunks)
+                .map_err(|why| format!("{thing:?}: {why}"))?,
             chunks: named.chunks.clone(),
         },
     };
-    Left { thing, seen }
+    Ok(Left { thing, seen })
 }
 
 /// How busy the computer is, for the sentence about a limit of time that was missed.
