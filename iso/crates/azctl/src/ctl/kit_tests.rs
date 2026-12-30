@@ -16,16 +16,16 @@ use azlin_proto::units::ByteSize;
 use super::*;
 use crate::davmock::{serve_listener, Dav};
 
-const SERVER: (&str, &str) = ("server", "stand-in-writes");
-const READER: (&str, &str) = ("reader", "stand-in-reads");
+pub(super) const SERVER: (&str, &str) = ("server", "stand-in-writes");
+pub(super) const READER: (&str, &str) = ("reader", "stand-in-reads");
 /// The 30th of December 2026, 04:00.
-const MADE_AT: i64 = 1_798_603_200;
-const LATER: i64 = MADE_AT + 5 * 86_400;
+pub(super) const MADE_AT: i64 = 1_798_603_200;
+pub(super) const LATER: i64 = MADE_AT + 5 * 86_400;
 const SEAL: [u8; 32] = [0x33; 32];
 const CURSOR: &str = "groups/000001-ab/offsite.json";
 
 /// A provider that keeps its files in `dir`: one login writes, the other one only reads. Its address.
-async fn provider(dir: &Path) -> String {
+pub(super) async fn provider(dir: &Path) -> String {
     azinit::util::install_crypto_provider();
     std::fs::create_dir_all(dir.join("azlin")).unwrap();
     let dav = Dav::new(dir, Some(&format!("{}:{}", SERVER.0, SERVER.1)))
@@ -38,7 +38,7 @@ async fn provider(dir: &Path) -> String {
 }
 
 /// What the secrets repository says about the copy: the login of the servers, which writes.
-fn target(url: &str) -> OffsiteToml {
+pub(super) fn target(url: &str) -> OffsiteToml {
     OffsiteToml {
         url: Some(url.to_string()),
         user: Some(SERVER.0.to_string()),
@@ -48,14 +48,14 @@ fn target(url: &str) -> OffsiteToml {
     }
 }
 
-fn login((user, password): (&str, &str)) -> Asked {
+pub(super) fn login((user, password): (&str, &str)) -> Asked {
     Asked::Copy(Login {
         user: user.to_string(),
         password: Zeroizing::new(password.to_string()),
     })
 }
 
-fn kit(copy: OffSite, identity: &Identity) -> RecoveryKit {
+pub(super) fn kit(copy: OffSite, identity: &Identity) -> RecoveryKit {
     let about = About {
         cluster: ClusterName::parse(fixture::CLUSTER).unwrap(),
         made: UnixSecs::new(MADE_AT),
@@ -66,7 +66,7 @@ fn kit(copy: OffSite, identity: &Identity) -> RecoveryKit {
 }
 
 /// The databases as a server exports them: the map keys, and one row that a person would miss.
-fn databases(env: &str, made_at: i64, map_keys: &[KeyRow]) -> Export {
+pub(super) fn databases(env: &str, made_at: i64, map_keys: &[KeyRow]) -> Export {
     let text = |t: &str| Value::Text(t.to_string());
     let keys: Vec<Vec<Value>> = map_keys
         .iter()
@@ -118,7 +118,7 @@ fn databases(env: &str, made_at: i64, map_keys: &[KeyRow]) -> Export {
 }
 
 /// A server puts its export into the copy, sealed to `identity`, under `name`.
-async fn put_export(copy: &DavClient, export: &Export, identity: &Identity, name: &str) {
+pub(super) async fn put_export(copy: &DavClient, export: &Export, identity: &Identity, name: &str) {
     let to = Recipients::parse(std::iter::once(identity.public().as_str())).unwrap();
     let key = ed25519_dalek::SigningKey::from_bytes(&[21; 32]);
     let file = azinit::s3d::turso_export::seal(export, &to, &key).unwrap();

@@ -91,11 +91,12 @@ fn nothing_leaves_the_old_place_before_every_server_says_that_it_has_moved() {
             Stage::Waiting(vec![(2, why)])
         );
     }
-    for says in [uses(9), uses(10), refused(9, 10)] {
-        assert_eq!(
-            look(true, &all, [uses(6), says]),
-            Stage::Changed(EverybodyMoved(()))
-        );
+    let changed = Stage::Changed(EverybodyMoved(()));
+    assert_eq!(look(true, &all, [uses(6), uses(9)]), changed);
+    // server 2 has a list that is in no table any more: it may lead to the old address
+    for says in [uses(10), refused(9, 10)] {
+        let missing = Stage::ListsMissing(vec![2]);
+        assert_eq!(look(true, &all, [uses(6), says]), missing);
     }
     // a server that has never reported
     let lists: BTreeMap<_, _> = all.into_iter().collect();

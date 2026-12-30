@@ -297,9 +297,13 @@ pub struct EndsAgain {
 /// Signs every word about an ended key again with `by`, the map key that takes the place of the one before. A word counts for as long as
 /// the map key that signed it, so without this a stolen payments key would be good again a day after the next map key begins.
 ///
-/// The map key before may have been stolen too, and then the thief may have ended a key that is good. That is found out quickly and a
-/// new key helps, while a stolen key that goes on is not seen at all. So his word is signed again as well, and the answer names every
-/// word for the person to read.
+/// The map key directly before `by` may have been stolen, and then the thief may have ended a key that is good. That is found out quickly
+/// and a new key helps, while a stolen key that goes on is not seen at all. So his word is signed again as well, and the answer names
+/// every word for the person to read.
+///
+/// A word of an older map key counted for nobody before today, and it stays so. *Example:* map key 0 was stolen a year ago. Its thief
+/// writes into the table today that the payments key has ended. When map key 2 takes the place of key 1, this word goes into
+/// [`EndsAgain::left`].
 ///
 /// # Errors
 /// The database does not answer. What was signed stays, and another run signs the rest.
@@ -311,6 +315,8 @@ pub async fn sign_ends_again(
     let sql = "select key, text from key_ends where key > ? order by key limit 100";
     let mut again = EndsAgain::default();
     let mut last = String::new();
+    let gens = trust.trusted().iter().map(|pin| pin.gen);
+    let before = gens.filter(|gen| *gen < by.gen).max();
     loop {
         let page = ctl.client.query(sql, args![last.as_str()]).await?;
         if page.is_empty() {
@@ -322,20 +328,27 @@ pub async fn sign_ends_again(
             let Ok(word) = SignerRevocation::parse(&text) else {
                 continue;
             };
-            let of_the_operator = match word.check(trust, now()) {
-                Ok(()) | Err(RestoreSigRefusal::RetiredKey { .. }) => true,
-                Err(
-                    RestoreSigRefusal::UnknownKey { .. }
-                    | RestoreSigRefusal::NotItsUse { .. }
-                    | RestoreSigRefusal::BadSignature { .. },
-                ) => false,
-            };
-            let here = digits(&word.key) == last;
-            if !of_the_operator || !here || word.voucher == by.public().map_key_id() {
+            if digits(&word.key) != last || word.voucher == by.public().map_key_id() {
                 continue;
             }
             let (role, since) = (word.role, rfc3339(word.from.get()));
             let named = format!("the {role} key {last}, which has ended since {since}");
+            match word.check(trust, now()) {
+                Ok(()) => {}
+                Err(RestoreSigRefusal::RetiredKey { key_gen }) if Some(key_gen) == before => {}
+                Err(RestoreSigRefusal::RetiredKey { key_gen }) => {
+                    again.left.push(format!(
+                        "{named}: signed by map key {key_gen}, which had ended before. If it is right, `azctl map {} revoke` says it again",
+                        word_of(role)
+                    ));
+                    continue;
+                }
+                Err(
+                    RestoreSigRefusal::UnknownKey { .. }
+                    | RestoreSigRefusal::NotItsUse { .. }
+                    | RestoreSigRefusal::BadSignature { .. },
+                ) => continue,
+            }
             let new = SignerRevocation::issue(word.role, word.key, word.from, by)
                 .map_err(|e| e.to_string())
                 .and_then(|new| match new.check(trust, now()) {
