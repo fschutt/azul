@@ -101,11 +101,15 @@ pub mod server;
 pub mod setup;
 #[cfg(feature = "runner")]
 pub mod sys;
+#[cfg(all(feature = "runner", target_os = "macos"))]
+mod sys_mac;
 pub mod unit;
 #[cfg(feature = "runner")]
 pub mod stands;
 #[cfg(feature = "runner")]
 pub mod walls;
+#[cfg(all(feature = "runner", any(test, target_os = "macos")))]
+mod walls_mac;
 #[cfg(feature = "runner")]
 pub mod watchdog;
 #[cfg(feature = "runner")]
