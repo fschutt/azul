@@ -5,7 +5,7 @@ use std::cell::Cell;
 use azlin_contract::ReadOnlyWhy;
 use azlin_regbase::AccountId;
 
-use super::support::{credential_key, entry, refresh};
+use super::support::{credential_key, entry, gets_a_key, refresh};
 use crate::apply::{refusal_defects, Applied, Refusal};
 use crate::check::AccountSays;
 use crate::dispatch::{apply, order, AccountNeeds, Answer, Entry, Kind, Order, Reply, Stopped};
@@ -14,7 +14,7 @@ use crate::keys::KeyOutcome;
 use crate::rows::{AccountState, Holds, KeyState};
 use crate::session::RefreshOutcome;
 use crate::store::{Change, RegistryRead};
-use crate::testkit::{FaultyRead, Fixture, TestToken};
+use crate::testkit::{FaultyRead, Fixture};
 
 const STATES: [AccountState; 5] = [
     AccountState::Writable,
@@ -161,17 +161,17 @@ fn a_credential_is_signed_only_by_the_key_of_now() {
     let old = credential_key(&mut fx, 1, KeyState::Previous);
     let now = credential_key(&mut fx, 2, KeyState::Active);
     let next = credential_key(&mut fx, 3, KeyState::Staged);
-    let new = TestToken::from_bytes([7; 32]);
-    for key in [old, next] {
-        let cmd = refresh(&fx, fx.token.hash, &new, key);
+    let key = gets_a_key(&mut fx);
+    for signs_with in [old, next] {
+        let cmd = refresh(&fx, &key, None, 7, signs_with);
         let applied = apply(&fx.reg, &entry(&fx, 10), &cmd).expect("the store answers");
-        // no change: the device's token is still good for the next try
+        // no change: the row of the device does not know a credential that nobody got
         assert_eq!(
             applied,
             Applied::nothing(Answer::Stopped(Stopped::AnotherKeyIsActive))
         );
     }
-    let cmd = refresh(&fx, fx.token.hash, &new, now);
+    let cmd = refresh(&fx, &key, None, 7, now);
     let applied = apply(&fx.reg, &entry(&fx, 10), &cmd).expect("the store answers");
     assert!(matches!(
         applied.reply,
@@ -180,7 +180,7 @@ fn a_credential_is_signed_only_by_the_key_of_now() {
     assert!(applied
         .changes
         .iter()
-        .any(|change| matches!(change, Change::PutFamily(_))));
+        .any(|change| matches!(change, Change::PutDevice(_))));
 }
 
 #[test]

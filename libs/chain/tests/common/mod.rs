@@ -1,22 +1,26 @@
 //! Helpers the test files share: a small chain entry that hashes its fields with SHA-384, seeded
-//! chains, and fake signers and verifiers of heads and restore records over `FakeScheme`.
+//! chains, fake signers and verifiers of heads and restore records over `FakeScheme`, and two metadata groups that
+//! sign with real keys.
 //!
 //! The signed bytes of a head are the TEST's own (a fixed layout under a test domain, the restore epoch
 //! included: it is part of what a head signature covers): the real ones are the glue's (azlin-cbor,
 //! `signing_input`). What is signed of a restore comes out of the crate.
 #![allow(dead_code)]
 
+use std::sync::LazyLock;
+
 use azlin_chain::{
-    verify_record, ChainEntry, ChainId, Document, DocumentVerifier, Head, HeadVerifier,
-    RestoreNotice, RestoreRecord, RestoreRow, RestoreRows, RestoreSig, RestoreSigVerifier,
-    RestoreSigner, Restores, Signed, SignedEnds, SignedHead, SignedTime, SpaceHead, StrictTrust,
-    TeamHead, RESTORE_RECORD_V1,
+    verify_record, ChainEntry, ChainId, CredentialKey, Document, DocumentVerifier, GroupsOfMap,
+    Head, HeadVerifier, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows, RestoreSig,
+    RestoreSigVerifier, RestoreSigner, Restores, Signed, SignedHead, StrictTrust,
+    RESTORE_RECORD_V2,
 };
-use azlin_regbase::{MetaGroupId, SignerId};
+use azlin_regbase::{document_verifier, DocumentKey, MetaGroupId};
 use azlin_seams::sim::Rng;
 use azlin_seams::{
-    hash48, signing_input, AccountId, ChainSeq, Domain, FakeScheme, Hash48, KeyId, RestoreEpoch,
-    SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyError,
+    hash48, signing_input, AccountId, ChainSeq, Domain, Entropy, EntropyError, FakeScheme, Hash48,
+    KeyId, RestoreEpoch, SetVerifier, SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime,
+    VerifyError,
 };
 
 pub const ENTRY_DOMAIN: &str = "azlin-chain-test-entry-v1";
@@ -370,27 +374,102 @@ impl HeadVerifier for UnsupportedHeadVerifier {
 // What the metadata group signs: the two heads, the time, the ends of the logs
 // ---------------------------------------------------------------------------------------------
 
-/// The second metadata group. Its key signs in this file only for the time.
+/// The second metadata group. No account of the tests belongs to it.
 pub const OTHER_GROUP: MetaGroupId = MetaGroupId::new(2);
 
-fn other_group_key() -> KeyId {
-    key(0x6b)
+/// Bytes that count up. The same begin gives the same key, and the same signature under the same text.
+struct Counting(u8);
+
+impl Entropy for Counting {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
+        for byte in out {
+            *byte = self.0;
+            self.0 = self.0.wrapping_add(1);
+        }
+        Ok(())
+    }
 }
 
-/// `says`, signed by the group key under the name of its document.
+/// A key with both algorithms, the same one for the same `n`.
+pub fn document_key(n: u8) -> DocumentKey {
+    DocumentKey::generate(&mut Counting(n)).expect("the source never fails")
+}
+
+/// The keys of [`MetaGroupId::FIRST`] and of [`OTHER_GROUP`].
+static KEYS: LazyLock<[DocumentKey; 2]> = LazyLock::new(|| [1, 2].map(document_key));
+
+/// The key with which a metadata group signs.
+pub fn key_of(group: MetaGroupId) -> &'static DocumentKey {
+    let [first, other] = &*KEYS;
+    if group == OTHER_GROUP {
+        other
+    } else {
+        first
+    }
+}
+
+/// The metadata groups of a signed map, each with its keys. All accounts belong to the first one.
+pub struct Groups(pub Vec<(MetaGroupId, Vec<CredentialKey>)>);
+
+impl GroupsOfMap for Groups {
+    fn group_of(&self, _account: &AccountId) -> Option<MetaGroupId> {
+        self.0.first().map(|(group, _)| *group)
+    }
+
+    fn keys_of(&self, group: MetaGroupId) -> &[CredentialKey] {
+        match self.0.iter().find(|(name, _)| *name == group) {
+            Some((_, keys)) => keys,
+            None => &[],
+        }
+    }
+}
+
+/// `key` signs from `from` on and before `until`.
+pub fn signs_between(key: &DocumentKey, from: u64, until: u64) -> CredentialKey {
+    CredentialKey {
+        public: key.public().clone(),
+        from: at(from),
+        until: at(until),
+    }
+}
+
+/// Both groups of the tests, whose keys sign for 300 years.
+static GROUPS: LazyLock<Groups> = LazyLock::new(|| {
+    let row = |group| (group, vec![signs_between(key_of(group), 0, 10_000_000_000)]);
+    Groups(vec![row(MetaGroupId::FIRST), row(OTHER_GROUP)])
+});
+
+static SIGNATURES: LazyLock<SetVerifier> = LazyLock::new(document_verifier);
+
+/// What a device of the tests checks documents with. It knows both groups.
+pub fn documents() -> DocumentVerifier<'static> {
+    documents_of(&GROUPS)
+}
+
+/// The same with other groups or keys in the map.
+pub fn documents_of(groups: &Groups) -> DocumentVerifier<'_> {
+    DocumentVerifier {
+        groups,
+        signatures: &*SIGNATURES,
+    }
+}
+
+/// `says`, signed by the first group under the name of its document.
 pub fn group_signs<T: Document>(says: T) -> Signed<T> {
-    signs(&group_key(), says)
+    signs(key_of(MetaGroupId::FIRST), &T::DOMAIN, says)
 }
 
-/// `says`, signed by the key of [`OTHER_GROUP`].
+/// `says`, signed by [`OTHER_GROUP`].
 pub fn other_group_signs<T: Document>(says: T) -> Signed<T> {
-    signs(&other_group_key(), says)
+    signs(key_of(OTHER_GROUP), &T::DOMAIN, says)
 }
 
-fn signs<T: Document>(key: &KeyId, says: T) -> Signed<T> {
+/// `says`, signed by `key` under any name.
+pub fn signs<T: Document>(key: &DocumentKey, name: &Domain, says: T) -> Signed<T> {
     let text = says.text().expect("a document that somebody may sign");
-    let signature = FakeScheme::sign(key, &signing_input(&T::DOMAIN, &text));
-    Signed::new(says, signer_of(key), signature).expect("its text was just written")
+    let set = key.sign(name, &text, &mut Counting(9));
+    let set = set.expect("the source never fails").as_bytes().to_vec();
+    Signed::new(says, key.public().id(), set).expect("its text was just written")
 }
 
 /// Another text with the signature of `signed`: what somebody makes who has no key.
@@ -398,57 +477,12 @@ pub fn forged<T: Document>(signed: &Signed<T>, says: T) -> Signed<T> {
     Signed::new(says, signed.signer(), signed.signatures().to_vec()).expect("a text")
 }
 
-pub fn signer_of(key: &KeyId) -> SignerId {
-    SignerId::from_bytes(*name_of(key).as_bytes())
-}
-
-/// The verifier of the tests over `FakeScheme`. All accounts of the tests belong to the group with the group key.
-/// [`OTHER_GROUP`] has a key of its own.
-pub struct FakeDocuments;
-
-impl FakeDocuments {
-    fn check<T: Document>(document: &Signed<T>, key: &KeyId) -> Result<(), VerifyError> {
-        if document.signer() != signer_of(key) {
-            return Err(VerifyError::BadKey);
-        }
-        FakeScheme.verify(
-            SigAlg::Ed25519,
-            &FakeScheme::public_key(key),
-            &document.signed_bytes(),
-            document.signatures(),
-        )
-    }
-}
-
-impl DocumentVerifier for FakeDocuments {
-    fn verify_team_head(&self, head: &Signed<TeamHead>) -> Result<(), VerifyError> {
-        FakeDocuments::check(head, &group_key())
-    }
-
-    fn verify_space_head(&self, head: &Signed<SpaceHead>) -> Result<(), VerifyError> {
-        FakeDocuments::check(head, &group_key())
-    }
-
-    fn verify_time(&self, time: &Signed<SignedTime>) -> Result<(), VerifyError> {
-        let key = if time.told().group == OTHER_GROUP {
-            other_group_key()
-        } else {
-            group_key()
-        };
-        FakeDocuments::check(time, &key)
-    }
-
-    fn verify_ends(&self, ends: &Signed<SignedEnds>) -> Result<(), VerifyError> {
-        FakeDocuments::check(ends, &group_key())
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Restore records
 // ---------------------------------------------------------------------------------------------
 
 pub fn restore_preimage(rec: &RestoreRecord) -> Vec<u8> {
-    signing_input(&RESTORE_RECORD_V1, &rec.signed_bytes())
+    signing_input(&RESTORE_RECORD_V2, &rec.signed_bytes())
 }
 
 /// A signature of `rec` as it is now, by the fake key `key`, claimed for the role `by`.

@@ -1,6 +1,7 @@
 //! The tests of the dispatcher.
 
 mod batch_tests;
+mod by_tests;
 mod bytes_tests;
 mod kinds_tests;
 mod map_tests;

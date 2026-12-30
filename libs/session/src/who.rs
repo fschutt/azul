@@ -2,9 +2,9 @@
 
 use azlin_keys::Entropy;
 use azlin_regbase::{
-    hello_message, proof_message, sign_hello_proof, sign_key_proof, AccountId, DeviceId,
-    DocumentKey, Exporter, HardwareSignature, HelloFrom, HelloProof, KeyFault, KeyProof, MemberId,
-    ProofPurpose, SignerId, Way,
+    hello_message, proof_message, sign_hello_proof, sign_key_proof, AccountId, AsksFrom,
+    CredentialNonce, DeviceId, DocumentKey, Exporter, HardwareSignature, HelloFrom, HelloProof,
+    KeyFault, KeyProof, MemberId, SignerId, Way,
 };
 
 /// Who asks, as the program knows it from the day on which it was let in.
@@ -116,23 +116,20 @@ impl Me {
         })
     }
 
-    /// The proof for a question for a new credential.
+    /// The proof for a question for a new credential. `from` is what [`Who::asks`] gives.
     pub(crate) fn asks(
         &self,
+        from: &AsksFrom,
         exporter: &Exporter,
         signs: Signs<'_>,
         random: &mut dyn Entropy,
     ) -> Result<KeyProof, NotSigned> {
-        let (purpose, subject) = self.who.asks_as();
         let key = signs.key_named(self.who.key())?;
-        let proof = sign_key_proof(purpose, &self.account, subject, exporter, key, random)?;
+        let proof = sign_key_proof(from, &self.account, exporter, key, random)?;
         Ok(match signs {
-            Signs::KeyAndChip(_, chip) => proof.with_hardware(chip.sign(&proof_message(
-                purpose,
-                &self.account,
-                subject,
-                exporter,
-            ))?),
+            Signs::KeyAndChip(_, chip) => {
+                proof.with_hardware(chip.sign(&proof_message(from, &self.account, exporter))?)
+            }
             Signs::Key(_) => proof,
         })
     }
@@ -155,12 +152,17 @@ impl Who {
         }
     }
 
-    /// What the signature on a question for a new credential is for, and the id in it.
-    pub(crate) fn asks_as(&self) -> (ProofPurpose, &[u8; 16]) {
-        match self {
-            Who::Device { device, .. } => (ProofPurpose::Refresh, device.as_bytes()),
-            Who::App { member, .. } => (ProofPurpose::AppRefresh, member.as_bytes()),
-            Who::Recovering { member, .. } => (ProofPurpose::Recovery, member.as_bytes()),
+    /// What the signature on a question for a new credential is about. Only a device says what it got last
+    /// and how often it has asked since.
+    pub(crate) fn asks(&self, last: Option<CredentialNonce>, attempt: u32) -> AsksFrom {
+        match *self {
+            Who::Device { device, .. } => AsksFrom::Device {
+                device,
+                last,
+                attempt,
+            },
+            Who::App { member, .. } => AsksFrom::App(member),
+            Who::Recovering { member, .. } => AsksFrom::Recovery(member),
         }
     }
 }
