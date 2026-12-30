@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_regbase::SealPublic;
 use azlin_seams::sim::Rng;
-use azlin_seams::{AccountKind, ChainSeq, Epoch, GroupId, Stamp};
+use azlin_seams::{AccountKind, ChainSeq, Epoch, GroupId, KeyId, Stamp};
 use azul_crypto::kem::kem_public_len;
 use azul_crypto::registry::SUITE_STRONG_1024;
 
@@ -686,4 +686,45 @@ fn everybody_but_guests_gets_the_key_of_the_everyone_group() {
     let expected: Vec<_> = others.map(SealsTo::Member).collect();
     assert_eq!(keys.receivers_of_group(&group(9)), expected);
     assert_eq!(keys.of(SealsTo::Group(group(9))), NewestKey::NoneYet);
+}
+
+/// Whoever seals asks for the key itself, and the server that takes the wrap asks for its id. The key is there exactly when
+/// the id is, and it is the same one.
+#[test]
+fn the_key_to_seal_to_is_the_one_that_the_server_expects() {
+    let mut kit = with_keys();
+    assert!(kit.make_group(9, None).applied);
+    let laptop = Op::DeviceAdd {
+        member: member(7),
+        device: device(70),
+        keys: keys(70),
+        note: None,
+    };
+    assert!(kit.step(7, 7, laptop).applied);
+    let answers = |kit: &Kit| {
+        let now = kit.state.keys_now(now(kit)).expect("the log is read");
+        let members = [5, 6, 7, 77].map(|n| SealsTo::Member(member(n)));
+        let groups = [1, 2, 3, 4, 9, 99].map(|n| SealsTo::Group(group(n)));
+        let mut good = 0;
+        for whom in members.into_iter().chain(groups) {
+            let id = now
+                .public_key(whom)
+                .map(|key| KeyId::of_sealing(key.suite, &key.bytes));
+            match now.of(whom) {
+                NewestKey::Good { id: expected } => {
+                    good += 1;
+                    assert_eq!(id, Some(expected), "{whom:?}");
+                }
+                NewestKey::Due | NewestKey::NoneYet | NewestKey::Nobody => {
+                    assert_eq!(id, None, "{whom:?}");
+                }
+            }
+        }
+        good
+    };
+    let before = answers(&kit);
+    assert!(before >= 6, "{before}");
+    // The laptop is stolen. Member 7 and the group in which he is need a new key, and nobody seals to the old ones.
+    assert!(kit.step(7, 70, lose_device(7)).applied);
+    assert!(answers(&kit) < before);
 }
