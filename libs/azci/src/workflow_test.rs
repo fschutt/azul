@@ -437,6 +437,11 @@ fn a_link_that_leads_out_of_the_checkout_is_no_workflow_and_no_action_of_it() {
     symlink("../../ci/real.yml", folder.join("in.yml")).unwrap();
 
     assert_eq!(find(&root), [folder.join("in.yml")]);
+    // the folder can be the link itself: the workflows of another checkout of this person are none of this one
+    let other = place.join("other");
+    fs::create_dir_all(&other).unwrap();
+    symlink(root.join(".github"), other.join(".github")).unwrap();
+    assert!(find(&other).is_empty(), "{:?}", find(&other));
     let out = folder.join("out.yml");
     let why = read_file(&out, &options_near(&out)).unwrap_err();
     assert!(why.contains("out.yml") && why.contains("leads out") && !why.contains("the-secret"), "{why}");

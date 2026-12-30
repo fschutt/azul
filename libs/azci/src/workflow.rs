@@ -1425,6 +1425,13 @@ fn unique_id(jobs: &[Job], id: String) -> String {
     }
 }
 
+/// Whether the file at `path`, which was found in a folder below `root`, is outside of it: the file is a link, or a folder above it is one. One that
+/// cannot be looked up is outside.
+fn is_outside(root: &Path, path: &Path) -> bool {
+    let (Ok(root), Ok(real)) = (root.canonicalize(), path.canonicalize()) else { return true };
+    !real.starts_with(&root)
+}
+
 /// Whether the name `path` stands in the checkout `root`, and the file behind it does not. Example: `.github/workflows/ci.yml -> /home/me/.netrc`,
 /// whose lines would come back in the message that says why it is no workflow.
 fn leads_out(root: &Path, path: &Path) -> bool {
@@ -1469,7 +1476,7 @@ pub fn is_workflow_path(path: &str) -> bool {
 pub fn find(root: &Path) -> Vec<std::path::PathBuf> {
     let within = |folder: &&str| {
         let files = fs::read_dir(root.join(folder)).into_iter().flatten().flatten().map(|entry| entry.path());
-        let mut found: Vec<std::path::PathBuf> = files.filter(|path| path.extension().is_some_and(|end| end == "yml" || end == "yaml") && !leads_out(root, path)).collect();
+        let mut found: Vec<std::path::PathBuf> = files.filter(|path| path.extension().is_some_and(|end| end == "yml" || end == "yaml") && !is_outside(root, path)).collect();
         found.sort();
         found
     };
