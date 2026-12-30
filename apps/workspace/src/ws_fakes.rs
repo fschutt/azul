@@ -32,8 +32,10 @@ use azworkspace_core::{
     dns::{DnsLookup, Kind, StaticDns},
     dns_records::Expected,
     domain_connect::{Signed, UrlSigner},
-    server_orders::{mail::Got, signers::{Digest, Signers}, Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Tried, Updates},
+    mail_relay::RelayEntry,
+    server_orders::{mail::Got, relays::{Active, OldRelays}, signers::{Digest, Signers}, Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Tried, Updates},
     ssh::{HostKey, SshTransport, Target},
+    stalwart_plan::Secret,
     stalwart_ssh::Reach,
     words::{Outcome, Words},
     zone_net::{ServerEntry, ZoneNet},
@@ -497,9 +499,6 @@ impl SshTransport for SampleSsh {
         if script.contains("AZPROBE") {
             return crate::ws_mail_fakes::relay_look_answer(self.relay, script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
         }
-        if crate::ws_mail_fakes::is_relay_plan(script) {
-            return said("AZ-STATE=changed\n".to_string());
-        }
         if script.contains("ask stalwart ") {
             return said(self.upgrade.facts(&sample_facts(azul_appkit::update::unix_now())));
         }
@@ -663,6 +662,8 @@ pub(crate) struct SampleDoor {
     /// What is open on the servers that are locked down, by their hosts.
     open: Mutex<BTreeMap<String, BTreeSet<Port>>>,
     mailboxes: SampleMailboxes,
+    /// Every list of relays that a mail server got, and the keys in it.
+    relays: Mutex<Vec<Vec<(RelayEntry, Secret)>>>,
     /// What every server answers instead.
     refuses: Option<Words>,
 }
@@ -671,6 +672,11 @@ impl SampleDoor {
     #[cfg(test)]
     pub(crate) fn refusing(words: Words) -> SampleDoor {
         SampleDoor { refuses: Some(words), ..SampleDoor::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn relays_given(&self) -> Vec<Vec<(RelayEntry, Secret)>> {
+        self.relays.lock().expect("the lists of relays").clone()
     }
 
     fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, BTreeSet<Port>>> {
@@ -737,6 +743,18 @@ impl Door for SampleDoor {
             Some(words) => Came { orders: at.orders, met: Met::Not, result: Err(words.clone()) },
             None => self.came(at, lock, self.mailboxes.give(address, asked)).flat(),
         }
+    }
+
+    fn relays(&self, at: &Place, relays: &[Active<'_>]) -> Came<OldRelays> {
+        let lock = match at.orders {
+            TakesOrders::Yes { lock, .. } => lock,
+            TakesOrders::NotYet => Lock::Open,
+        };
+        if self.refuses.is_none() {
+            let list = relays.iter().map(|relay| (relay.entry.clone(), relay.secret.clone())).collect();
+            self.relays.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(list);
+        }
+        self.came(at, lock, OldRelays::Gone)
     }
 
     fn take_out(&self, at: &Place, seen: &Signers, key: Digest) -> Came<Signers> {

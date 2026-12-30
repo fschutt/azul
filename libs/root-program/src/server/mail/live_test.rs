@@ -22,9 +22,11 @@ use azlin_orders::{server::kernel, Ended};
 use super::*;
 use crate::{
     mail::{
+        relays::{OldRelays, Relay, Relays, Tls},
         ways::{Lock, Mailbox, Next, Sends, Way},
         Locked, Others, Renewed, WaysIn,
     },
+    names::{DnsName, Host},
     server::{bed::Bed, system::Answered},
     No as RootNo, Order as RootOrder, Seen,
 };
@@ -498,6 +500,42 @@ fn the_lists_name_every_way_in_and_each_one_ends_alone() {
     assert_eq!(end(&[&Way::Registered { id: found[0].id.clone() }]), Seen::Known(BTreeSet::new()));
     phones.iter().for_each(|phone| live.is_out(phone));
     assert_eq!(live.token(&other.phone), Door::Open);
+}
+
+#[test]
+#[cfg_attr(not(feature = "real-stalwart-tests"), ignore = "needs a real mail server: AZ_ACCESS_STALWART")]
+fn the_mail_server_takes_the_relays_and_gives_the_old_ones_up() {
+    let live = Live::new("live-relays");
+    let relay = |domain: &str, tls: Tls| Relay {
+        domain: DnsName::try_from(domain.to_string()).unwrap(),
+        host: Host::try_from("smtp.relay.example").unwrap(),
+        port: std::num::NonZeroU16::new(2525).unwrap(),
+        tls,
+        user: "sender".to_string(),
+        password: SecretText::new("$(id) '\"\\ {\"a\":1}".to_string()),
+    };
+    let set = |relays: Vec<Relay>| assert_eq!(live.done(Order::SetRelays { relays: Relays::try_from(relays).unwrap() }), Done::Relays(OldRelays::Gone));
+    let ours = |of: &str| -> Vec<Value> {
+        let all = live.admin(&format!("{of}/get"), json!({ "ids": null }));
+        all["list"].as_array().unwrap().iter().filter(|one| one["name"].as_str().is_some_and(|name| name.starts_with("relay-"))).cloned().collect()
+    };
+    let rules = || live.admin("x:MtaOutboundStrategy/get", json!({ "ids": ["singleton"] }))["list"][0].to_string();
+
+    set(vec![relay("example.org", Tls::StartTls), relay("second.example", Tls::FromTheStart)]);
+    let (routes, strategies) = (ours("x:MtaRoute"), ours("x:MtaTlsStrategy"));
+    assert_eq!((routes.len(), strategies.len()), (2, 2), "{routes:?} {strategies:?}");
+    assert!(routes.iter().all(|route| route["host"] == "smtp.relay.example" && route["port"] == 2525 && route["allowInvalidCerts"] == false), "{routes:?}");
+    assert_eq!(routes.iter().filter(|route| route["implicitTls"] == true).count(), 1);
+    assert!(strategies.iter().any(|strategy| strategy["startTls"] == "require") && strategies.iter().all(|strategy| strategy["allowInvalidCerts"] == false), "{strategies:?}");
+    let text = rules();
+    assert!(text.contains("sender_domain == 'example.org'") && routes.iter().chain(&strategies).all(|one| text.contains(one["name"].as_str().unwrap())), "{text}");
+
+    set(vec![relay("example.org", Tls::StartTls)]);
+    let next = ours("x:MtaRoute");
+    assert!(next.len() == 1 && routes.iter().all(|route| route["name"] != next[0]["name"]), "{next:?}");
+    set(Vec::new());
+    assert_eq!((ours("x:MtaRoute").len(), ours("x:MtaTlsStrategy").len()), (0, 0));
+    assert!(!rules().contains("example.org"));
 }
 
 #[test]

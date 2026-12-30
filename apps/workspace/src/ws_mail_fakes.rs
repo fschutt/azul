@@ -68,11 +68,6 @@ pub(crate) fn relay_look_answer(sample: RelaySample, script: &str) -> Option<Str
     Some(lines.iter().map(|line| format!("AZ-RELAY={line}\n")).collect())
 }
 
-/// Whether `script` puts a relay plan on the server (the sample server accepts it).
-pub(crate) fn is_relay_plan(script: &str) -> bool {
-    script.contains("MtaOutboundStrategy")
-}
-
 // ---- the reputation panel ----
 //
 // The sample world answers by the address of the server, as the real one does: the sample server has

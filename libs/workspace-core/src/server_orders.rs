@@ -15,6 +15,7 @@ pub mod access;
 pub mod accounts;
 pub mod mail;
 pub mod ports;
+pub mod relays;
 pub mod signers;
 
 use std::{collections::BTreeSet, fmt::Debug, time::Duration};

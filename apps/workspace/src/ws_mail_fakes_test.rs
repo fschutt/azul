@@ -101,12 +101,6 @@ fn a_relay_look_of_a_server_that_is_down_and_a_script_that_is_not_the_look_have_
 }
 
 #[test]
-fn only_a_script_with_the_outbound_strategy_is_taken_for_a_relay_plan() {
-    assert!(is_relay_plan("cli apply\n{\"object\":\"MtaOutboundStrategy\"}"));
-    assert!(!is_relay_plan("cli apply\n{\"object\":\"Domain\"}"));
-}
-
-#[test]
 fn the_sample_reverse_names_read_back_as_the_address_says() {
     let dns = sample_reverse_dns();
     assert_eq!(reputation::fcrdns(&dns, IP_GOOD), Rdns::Confirmed("mail.example.org".to_string()));

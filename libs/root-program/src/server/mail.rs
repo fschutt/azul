@@ -18,6 +18,7 @@ mod link;
 mod live_test;
 mod lock;
 mod password;
+mod relays;
 mod sending;
 mod ways;
 
@@ -297,18 +298,17 @@ impl<'a> Administered<'a> {
     }
 
     /// Makes or changes one object with a call like `x:Account/set`. `name` is its name in the request.
-    fn set(&self, call: &'static str, name: &str, what: impl Serialize) -> Changed {
-        let body = match body(ADMINISTRATION, [(call, what, "s")]) {
-            Ok(body) => body,
-            Err(no) => return Changed::No(no),
-        };
+    fn set(&self, call: &str, name: &str, what: impl Serialize) -> Changed {
+        self.send(call, what).map_or_else(|not| not, |changes| changes.of(name))
+    }
+
+    /// What the mail server says about a change. Without an answer nobody knows whether it was made.
+    fn send(&self, call: &str, what: impl Serialize) -> Result<Changes, Changed> {
+        let body = body(ADMINISTRATION, [(call, what, "s")]).map_err(Changed::No)?;
         match self.server.post(self.user, &self.login, &body) {
-            Posted::Answer(answer) => match Answers::read(&answer).and_then(|mut answers| answers.take::<Changes>(call, "s")) {
-                Ok(changes) => changes.of(name),
-                Err(_) => Changed::NotKnown,
-            },
-            Posted::No(no) => Changed::No(no),
-            Posted::NotKnown => Changed::NotKnown,
+            Posted::Answer(answer) => Answers::read(&answer).and_then(|mut answers| answers.take(call, "s")).map_err(|_| Changed::NotKnown),
+            Posted::No(no) => Err(Changed::No(no)),
+            Posted::NotKnown => Err(Changed::NotKnown),
         }
     }
 
@@ -440,7 +440,8 @@ pub fn rights(order: &Order) -> &'static [Right] {
         | Order::ListMailboxes { .. }
         | Order::ListServer
         | Order::EndWays { .. }
-        | Order::NewAdministrator => &[Right::Files],
+        | Order::NewAdministrator
+        | Order::SetRelays { .. } => &[Right::Files],
     }
 }
 
@@ -454,6 +455,7 @@ pub fn carry_out(order: Order, server: &dyn MailServer, system: &dyn System, pla
         Order::ListServer => listed(Administered::new(server, place).and_then(|mail| mail.whole_server()).map(Done::WholeServer)),
         Order::EndWays { ways } => ways::end(server, place, &ways),
         Order::NewAdministrator => administrator::renew(server, system, place, rng),
+        Order::SetRelays { relays } => relays::set(server, place, &relays, rng),
     }
 }
 

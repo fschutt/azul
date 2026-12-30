@@ -181,10 +181,8 @@ impl OwnedServer<'_> {
 
     fn whole_server(&self, known: &mut Known, rng: &mut dyn Rng) -> Outcome<WholeServer> {
         let sent = self.mail(known, Order::ListServer, rng);
-        match self.mail_done("", sent)? {
-            Done::WholeServer(server) => Ok(server),
-            Done::Added(_) | Done::Renewed(_) | Done::Locked(_) | Done::Mailboxes(_) | Done::EndedWays(_) | Done::NewAdministrator => Err(self.no_answer()),
-        }
+        let Done::WholeServer(server) = self.mail_done("", sent)? else { return Err(self.no_answer()) };
+        Ok(server)
     }
 
     /// What lets people in at the mail server of this server: the mailboxes, the app passwords, API keys and signed-in programs on them, the registered
@@ -216,12 +214,8 @@ impl OwnedServer<'_> {
         if let Sent::Ended(Ended::NotKnown(_)) = sent {
             return Err(Off::unreachable(Words::new(UNSURE).arg("address", address)));
         }
-        match self.mail_done(address, sent).map_err(Off::unreachable)? {
-            Done::Locked(locked) => Ok(LockedOne::Done(locked)),
-            Done::Added(_) | Done::Renewed(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) | Done::NewAdministrator => {
-                Err(Off::unreachable(self.no_answer()))
-            }
-        }
+        let Done::Locked(locked) = self.mail_done(address, sent).map_err(Off::unreachable)? else { return Err(Off::unreachable(self.no_answer())) };
+        Ok(LockedOne::Done(locked))
     }
 
     /// Ends these ways in, and answers with the ones that are still there.
@@ -229,14 +223,10 @@ impl OwnedServer<'_> {
         let mut still = BTreeSet::new();
         for some in ways.chunks(AT_ONCE) {
             let sent = self.mail(known, Order::EndWays { ways: some.iter().cloned().collect() }, rng);
-            match self.mail_done("", sent).map_err(Off::unreachable)? {
-                Done::EndedWays(ended) => match ended.still {
-                    Read::Known(ways) => still.extend(ways),
-                    Read::NotKnown => return Err(Off::unreachable(self.no_answer())),
-                },
-                Done::Added(_) | Done::Renewed(_) | Done::Locked(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::NewAdministrator => {
-                    return Err(Off::unreachable(self.no_answer()));
-                }
+            let Done::EndedWays(ended) = self.mail_done("", sent).map_err(Off::unreachable)? else { return Err(Off::unreachable(self.no_answer())) };
+            match ended.still {
+                Read::Known(ways) => still.extend(ways),
+                Read::NotKnown => return Err(Off::unreachable(self.no_answer())),
             }
         }
         Ok(still)

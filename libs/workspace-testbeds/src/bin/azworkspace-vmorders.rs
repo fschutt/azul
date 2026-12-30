@@ -23,40 +23,31 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::Write as _,
     path::{Path, PathBuf},
     process::ExitCode,
-    time::Duration,
 };
 
 use azlin_orders::{
     frame,
-    send::{Known, Login, Processor, Sender, Sent},
-    Ended, OsRng, Refusal, Rng,
+    send::{Known, Login, Sender, Sent},
+    Ended, OsRng, Refusal,
 };
 use azlin_root::{Order, Port, Protocol};
-use azul_crypto::{
-    registry::SUITE_STRONG_1024,
-    sig::{sig_keygen, SigningKeys},
-};
 use azworkspace_core::{
     access::model::{Ref, RefKind},
     orders::ToServer,
     server_orders::{OwnedServer, Taken},
     ssh::{check_host_key, pin, HostTrust, OpenSsh, Target},
     ssh_keys::fingerprint_of_line,
-    words::{Outcome, Words},
+    words::Words,
 };
+use azworkspace_testbeds::owner::{new_keys, Owner, LIMIT};
 
 const HELP: &str = "azworkspace-vmorders USER@HOST --port N --key FILE --work DIR --program FILE STEP [WORD..]\n\
     STEP: take | look | lock-down [PORT..] | no-yes [PORT..] | standing | updates | open PORT.. | stranger | accounts | take-key FILE.. | end NAME.. | bring-back NAME..";
-/// How long one order may take. The first lock down can install a package.
-const LIMIT: Duration = Duration::from_secs(600);
-
 struct Trial {
     target: Target,
-    work: PathBuf,
-    program: PathBuf,
+    owner: Owner,
     ssh: OpenSsh,
 }
 
@@ -68,53 +59,7 @@ fn text_of(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn new_keys(rng: &mut dyn Rng) -> Result<SigningKeys, String> {
-    sig_keygen(SUITE_STRONG_1024, rng).map(|(_, keys)| keys).map_err(|error| format!("no key: {error:?}"))
-}
-
-/// The owner of this work folder. The first step makes the key.
-fn owner(work: &Path) -> Result<SigningKeys, String> {
-    let path = work.join("owner.key");
-    match fs::read(&path) {
-        Ok(bytes) => SigningKeys::from_bytes(SUITE_STRONG_1024, &bytes).map_err(|error| format!("{}: {error:?}", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let keys = new_keys(&mut OsRng)?;
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let mut file = options.open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            file.write_all(&keys.to_bytes()).map_err(|error| format!("{}: {error}", path.display()))?;
-            Ok(keys)
-        }
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
-}
-
 impl Trial {
-    fn known_path(&self) -> PathBuf {
-        self.work.join("known.json")
-    }
-
-    /// What the app remembers of the server. `None` before the first step.
-    fn known(&self) -> Result<Option<Known>, String> {
-        match fs::read(self.known_path()) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| format!("known.json: {error}")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("known.json: {error}")),
-        }
-    }
-
-    fn keep(&self, known: Known) -> Result<(), String> {
-        serde_json::to_vec(&known).map_err(|error| error.to_string()).and_then(|bytes| fs::write(self.known_path(), bytes).map_err(|error| error.to_string()))
-    }
-
-    /// The program from the file. The file is for one processor, and a server with another one gets a refusal here.
-    fn fetch(&self, processor: Processor) -> Outcome<Vec<u8>> {
-        println!("the server has the processor {processor:?}");
-        fs::read(&self.program).map_err(|error| Words::new("azworkspace-orders-refused").arg("host", self.target.host.as_str()).arg("reason", error.to_string()))
-    }
-
     fn pin_host(&self) -> Result<(), String> {
         let known_hosts = &self.target.known_hosts;
         match check_host_key(&self.ssh, known_hosts, &self.target.host, self.target.port).map_err(|words| format!("host key: {words}"))? {
@@ -157,19 +102,19 @@ impl Trial {
     }
 
     fn step(&self, step: &str, rest: &[String]) -> Result<(), String> {
-        let keys = owner(&self.work)?;
-        let fetch = |processor| self.fetch(processor);
-        let server = OwnedServer { ssh: &self.ssh, target: &self.target, keys: &keys, name: "trial", program: &fetch, limit: LIMIT };
+        let keys = self.owner.keys();
+        let fetch = |processor| self.owner.fetch(&self.target.host, processor);
+        let server = OwnedServer { ssh: &self.ssh, target: &self.target, keys, name: "trial", program: &fetch, limit: LIMIT };
         let words = |words: Words| words.to_string();
         if step == "take" {
             self.pin_host()?;
-            let Taken { known, program, signers } = server.take_orders(self.known()?, &mut OsRng).map_err(words)?;
+            let Taken { known, program, signers } = server.take_orders(self.owner.known()?, &mut OsRng).map_err(words)?;
             println!("it takes the orders of this folder: {known:?}, {program:?}, {signers:?}");
-            return self.keep(known);
+            return self.owner.keep(known);
         }
-        let mut known = self.known()?.ok_or("run `take` first")?;
+        let mut known = self.owner.known()?.ok_or("run `take` first")?;
         let way = ToServer { ssh: &self.ssh, target: &self.target, limit: LIMIT };
-        let sender = Sender { way: &way, login: Login::of(&self.target.user), keys: &keys, name: "trial" };
+        let sender = Sender { way: &way, login: Login::of(&self.target.user), keys, name: "trial" };
         let done = match step {
             "look" => server.look_around(&mut known, &mut OsRng).map(|around| println!("{around:#?}")).map_err(words),
             "lock-down" => server.lock_down(&mut known, ports(rest)?, &mut OsRng, &mut std::thread::sleep).map(|locked| println!("{locked:#?}")).map_err(words),
@@ -193,7 +138,7 @@ impl Trial {
             _ => Err(HELP.to_string()),
         };
         // the number has risen whatever came of the order
-        self.keep(known)?;
+        self.owner.keep(known)?;
         done
     }
 
@@ -206,7 +151,7 @@ impl Trial {
             Sent::Ended(Ended::Refused(Refusal::NotSigned)) => println!("an order with another key: refused"),
             other => return Err(format!("an order with another key: {other:?}")),
         }
-        let fetch = |processor| self.fetch(processor);
+        let fetch = |processor| self.owner.fetch(&self.target.host, processor);
         let server = OwnedServer { ssh: &self.ssh, target: &self.target, keys: &keys, name: "trial", program: &fetch, limit: LIMIT };
         match server.take_orders(None, &mut OsRng) {
             Err(words) => println!("another owner: refused, {words}"),
@@ -229,9 +174,9 @@ fn run() -> Result<(), String> {
     let (key, work, program) = (named("--key")?, PathBuf::from(named("--work")?), PathBuf::from(named("--program")?));
     let step = next("STEP")?;
     let rest: Vec<String> = words.collect();
-    fs::create_dir_all(&work).map_err(|error| format!("{}: {error}", work.display()))?;
+    let owner = Owner::of(&work, &program)?;
     let target = Target { host: host.to_string(), port, user: user.to_string(), key_path: PathBuf::from(key), known_hosts: work.join("known_hosts") };
-    Trial { target, work, program, ssh: OpenSsh::default() }.step(&step, &rest)
+    Trial { target, owner, ssh: OpenSsh::default() }.step(&step, &rest)
 }
 
 fn main() -> ExitCode {

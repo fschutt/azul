@@ -115,7 +115,8 @@ impl OwnedServer<'_> {
             | No::NoRandom
             | No::NotWritten
             | No::NotStarted
-            | No::OldTokens => self.refused(&no),
+            | No::OldTokens
+            | No::NotReloaded => self.refused(&no),
         }
     }
 
@@ -139,11 +140,11 @@ impl OwnedServer<'_> {
     /// The words of the connection, `azworkspace-orders-<reason>`, or why the mail server does not have the mailbox now.
     pub fn add_mailbox(&self, known: &mut Known, address: &str, password: NewPassword, rng: &mut dyn Rng) -> Outcome<Made> {
         let sent = self.mail(known, Order::AddMailbox { address: address_of(address)?, password }, rng);
-        match self.mail_done(address, sent)? {
-            Done::Added(Password::Made { password }) => Ok(Made::ByTheServer(Secret::new(password.expose()))),
-            Done::Added(Password::AsTyped) => Ok(Made::AsTyped),
-            Done::Renewed(_) | Done::Locked(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) | Done::NewAdministrator => Err(self.no_answer()),
-        }
+        let Done::Added(password) = self.mail_done(address, sent)? else { return Err(self.no_answer()) };
+        Ok(match password {
+            Password::Made { password } => Made::ByTheServer(Secret::new(password.expose())),
+            Password::AsTyped => Made::AsTyped,
+        })
     }
 
     /// Gives the mailbox a new password that the server makes, and ends what was signed in with the old one. The password comes back once.
@@ -157,10 +158,8 @@ impl OwnedServer<'_> {
         if let Sent::Ended(Ended::NotKnown(_)) = sent {
             return Err(Words::new(UNSURE).arg("address", address));
         }
-        match self.mail_done(address, sent)? {
-            Done::Renewed(renewed) => Ok((Secret::new(renewed.password.expose()), ended(address, &renewed))),
-            Done::Added(_) | Done::Locked(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) | Done::NewAdministrator => Err(self.no_answer()),
-        }
+        let Done::Renewed(renewed) = self.mail_done(address, sent)? else { return Err(self.no_answer()) };
+        Ok((Secret::new(renewed.password.expose()), ended(address, &renewed)))
     }
 
     /// Sees to it that the mailbox is there and that somebody has its password. One that the server has already gets a new password, and nothing that the
@@ -187,10 +186,8 @@ impl OwnedServer<'_> {
         if let Sent::Ended(Ended::NotKnown(_)) = sent {
             return Err(Words::new(UNSURE).arg("address", address));
         }
-        match self.mail_done(address, sent)? {
-            Done::Locked(locked) => Ok(locked),
-            Done::Added(_) | Done::Renewed(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) | Done::NewAdministrator => Err(self.no_answer()),
-        }
+        let Done::Locked(locked) = self.mail_done(address, sent)? else { return Err(self.no_answer()) };
+        Ok(locked)
     }
 
     /// Gives the administrator of the mail server a new password that no person sees, and ends every sign-in from before.
@@ -203,10 +200,8 @@ impl OwnedServer<'_> {
         if let Sent::Ended(Ended::Stopped { why, left: Left::AsBefore }) = sent {
             return Err(Words::new("azworkspace-access-mail-admin").arg("detail", format!("{why:?}")));
         }
-        match self.mail_done("", sent)? {
-            Done::NewAdministrator => Ok(()),
-            Done::Added(_) | Done::Renewed(_) | Done::Locked(_) | Done::Mailboxes(_) | Done::WholeServer(_) | Done::EndedWays(_) => Err(self.no_answer()),
-        }
+        let Done::NewAdministrator = self.mail_done("", sent)? else { return Err(self.no_answer()) };
+        Ok(())
     }
 }
 

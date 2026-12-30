@@ -72,7 +72,6 @@
 1 libs/php-client/runtime/build.sh | SH057
 1 libs/sdt/src/browser_check.rs | SH071: stays
 4 libs/workspace-core/src/mail_back.rs | SH010
-2 libs/workspace-core/src/mail_relay.rs | SH072
 1 libs/workspace-core/src/metrics/source_drive.rs | SH016
 1 libs/workspace-core/src/metrics/source_mail.rs | SH016
 2 libs/workspace-core/src/metrics/source_server.rs | SH016

@@ -1,5 +1,6 @@
 //! The orders about the mail server on a server (Stalwart). It is a program of its own: `azlin-root` talks to it as its administrator.
 
+pub mod relays;
 pub mod ways;
 
 use std::collections::BTreeSet;
@@ -7,7 +8,10 @@ use std::collections::BTreeSet;
 use azlin_orders::{Role, SecretText};
 use serde::{Deserialize, Serialize};
 
-use self::ways::{EndedWays, Mailboxes, Way, WholeServer};
+use self::{
+    relays::{OldRelays, Relays},
+    ways::{EndedWays, Mailboxes, Way, WholeServer},
+};
 use crate::Seen;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +33,9 @@ pub enum Order {
     /// Gives the administrator of the mail server a new password that no person sees, and ends every sign-in from before. All programs that read or send
     /// mail here sign in again.
     NewAdministrator,
+    /// The mail of these domains goes through their relays from now on, and the mail of all others goes directly. A relay that is not in the list goes,
+    /// with its password.
+    SetRelays { relays: Relays },
 }
 
 /// What a new password does to the other ways into the mailbox: app passwords, API keys and passkeys.
@@ -128,6 +135,7 @@ impl Order {
             Order::ListServer => "mail-list-server",
             Order::EndWays { .. } => "mail-end-ways",
             Order::NewAdministrator => "mail-new-administrator",
+            Order::SetRelays { .. } => "mail-set-relays",
         }
     }
 
@@ -144,6 +152,8 @@ impl Order {
             Order::LockMailbox { .. } | Order::EndWays { .. } => Role::Admin,
             // the new password goes into a file of root, and no answer has it
             Order::NewAdministrator => Role::Admin,
+            // a relay reads the mail that leaves through it. An admin can read the mailboxes themselves already
+            Order::SetRelays { .. } => Role::Admin,
         }
     }
 }
@@ -158,6 +168,7 @@ pub enum Done {
     WholeServer(WholeServer),
     EndedWays(EndedWays),
     NewAdministrator,
+    Relays(OldRelays),
 }
 
 /// What a lock did. The old password is out in any case, also when another part could not be done.
@@ -319,6 +330,8 @@ pub enum No {
     NoPassword,
     /// The password could not be written down for the program that copies the mail into the drive, so no mailbox was made.
     NotStored,
+    /// The mail server has the new settings, and works with the old ones until it starts again.
+    NotReloaded,
 }
 
 #[cfg(test)]

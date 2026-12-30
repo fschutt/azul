@@ -3034,7 +3034,7 @@ azworkspace-relay-secret = Schlüssel oder Passwort
 azworkspace-relay-secret-placeholder = Schlüssel oder Passwort einfügen
 azworkspace-relay-switch-on = Relay einschalten
 azworkspace-relay-plan-unsafe = Die Angaben zum Relay enthalten ein unzulässiges Zeichen. Es wurde nichts geändert.
-azworkspace-relay-apply-failed = Der Server hat die Relay-Einstellung nicht angenommen: { $detail }
+azworkspace-relay-old-stays = Die Änderung gilt. Der Schlüssel des alten Relays ist noch auf dem Mailserver. Ändern Sie noch einmal ein Relay, um ihn zu entfernen.
 azworkspace-port25-use-relay = Stattdessen Relay nutzen
 
 # Mail: der Tab Ruf

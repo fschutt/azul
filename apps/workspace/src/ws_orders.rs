@@ -31,6 +31,7 @@ use azworkspace_core::{
     server_orders::{
         mail::Got,
         ports::{firewall_name, note_open, rows, text, ticked, Row},
+        relays::{Active, OldRelays},
         signers::{Digest, Signers},
         Around, Firewall, Known, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, SignIn, Taken,
     },
@@ -129,6 +130,9 @@ pub(crate) trait Door: Send + Sync {
 
     /// Makes the mailbox `address`, or gives it a new password that the server makes.
     fn password(&self, at: &Place, address: &str, asked: Asked) -> Came<Got>;
+
+    /// The mail of these domains goes through their relays from now on, and the mail of all others goes directly.
+    fn relays(&self, at: &Place, relays: &[Active<'_>]) -> Came<OldRelays>;
 
     /// Takes a key out of the list of the server. `seen` is the list that the person looked at.
     fn take_out(&self, at: &Place, seen: &Signers, key: Digest) -> Came<Signers>;
@@ -250,6 +254,10 @@ impl Door for RealDoor {
             Asked::NewPassword(others) => server.new_password(known, address, others, &mut OsRng).map(|(password, ended)| Got::NewPassword { password, ended: Box::new(ended) }),
         };
         self.give(at, passed).flat()
+    }
+
+    fn relays(&self, at: &Place, relays: &[Active<'_>]) -> Came<OldRelays> {
+        self.give(at, |server, known| server.set_relays(known, relays, &mut OsRng)).flat()
     }
 
     fn take_out(&self, at: &Place, seen: &Signers, key: Digest) -> Came<Signers> {

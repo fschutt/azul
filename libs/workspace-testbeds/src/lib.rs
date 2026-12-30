@@ -18,6 +18,7 @@
 //! | [`cloudflare_account`] | one account on the virtual network: the DNS API and the Registrar behind one host and one set of tokens |
 //! | [`cloudflare_oauth_sim`] | Cloudflare's sign-in: the consent page (approve, say no, turn a scope off), the token endpoint (PKCE, a code that works once, a refresh token that rotates) and the revoke endpoint |
 //! | [`move_dns_sim`] | the zone calls of the move (make a zone, activation check, import), the parent zone that names the name servers, and the network of the app |
+//! | [`owner`] | who gives the orders to a computer that is meant for a trial: a signing key and what is remembered of the server, in a folder |
 //! | [`provider_sims`] | the DNS APIs of Porkbun, Gandi, Hetzner, GoDaddy, Epik, Hostinger, IONOS and OVHcloud, each in its own dialect, and the Epik registrar, with a store of records, a refused key, a rate limit, a failure after some writes and slow actions |
 //! | [`vm_sim`] | the delete call for servers and keys of Hetzner Cloud, Vultr, DigitalOcean and Linode, each in its own dialect, with a refusal and a failure after the work was done |
 //! | [`smtp_relay_sim`] | an SMTP relay on the loopback: the greeting, the list of EHLO, the login, the mail dialogue, a login that is refused or delayed, a recipient that is deferred or refused, a port where nothing listens |
@@ -42,6 +43,7 @@ pub mod lab;
 pub mod loopback;
 pub mod move_dns_sim;
 pub mod net;
+pub mod owner;
 pub mod provider_sims;
 pub mod registrar_sim;
 pub mod smtp_relay_sim;

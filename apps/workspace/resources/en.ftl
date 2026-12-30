@@ -3113,7 +3113,7 @@ azworkspace-relay-secret = Key or password
 azworkspace-relay-secret-placeholder = Paste key or password
 azworkspace-relay-switch-on = Switch on relay
 azworkspace-relay-plan-unsafe = The relay settings contain a character that is not allowed. Nothing was changed.
-azworkspace-relay-apply-failed = Your server did not accept the relay setting: { $detail }
+azworkspace-relay-old-stays = The change is in force. The key of the old relay is still on the mail server. Change a relay again to remove it.
 azworkspace-port25-use-relay = Use relay instead
 
 # Mail: the Reputation tab

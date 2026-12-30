@@ -36,7 +36,6 @@
 //! | [`record`] | the header every stored record starts with (kind, version, suite, key id) |
 //! | [`mail_relay`] | sending the mail of a domain through a relay: eight services with cited facts and "My own relay", the choice per domain, the secret in the key store, the plan for Stalwart, the SPF include as a check |
 //! | [`mail_relay_probe`] | "Test the relay": a look from the server (connect, greeting, protection, login) without sending mail, and what a reply of the relay means |
-//! | [`mail_relay_apply`] | "Switch on" and "Send directly again": the look first, the plan on the server only when the relay is ready, the secrets in the script text and nowhere else, one call and no repeat |
 //! | [`mail_settings`] | the settings file of the mail server in the team drive, for AzMail: `server.json` |
 //! | [`mail_back`] | a mailbox out of the storage and back onto the mail server |
 //! | [`server_key`] | the upload key of the drive on the mail server: sealed, tested, changed, taken away |
@@ -178,7 +177,6 @@ pub mod policy;
 mod mail_admin;
 pub mod mail_back;
 pub mod mail_relay;
-pub mod mail_relay_apply;
 pub mod mail_relay_probe;
 pub mod mail_settings;
 pub mod port25_probe;
