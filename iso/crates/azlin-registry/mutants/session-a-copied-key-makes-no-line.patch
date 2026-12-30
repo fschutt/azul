@@ -1,0 +1,17 @@
+# row: session-a-copied-key-makes-no-line
+# why: the person does not hear that two computers ask with one key
+# killers: azlin-registry:a_copied_key_is_a_line_for_the_person_and_no_lock,
+#   azlin-registry:a_copy_shows_when_the_first_of_the_two_asks_again,
+#   azlin-registry:a_copy_that_asked_once_has_to_ask_again
+diff --git a/iso/crates/azlin-registry/src/session/last.rs b/iso/crates/azlin-registry/src/session/last.rs
+--- a/iso/crates/azlin-registry/src/session/last.rs
++++ b/iso/crates/azlin-registry/src/session/last.rs
+@@ -174,7 +174,7 @@
+             attempt = u32::MAX;
+             twice_on = Some(today);
+         }
+-        Match::Reused => twice_on = Some(today),
++        Match::Reused => {}
+     }
+     After::Gives(DeviceRow {
+         last_given: Some(LastGiven {

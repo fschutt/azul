@@ -7,13 +7,13 @@
 //! | rule | the tighter value | fields |
 //! |---|---|---|
 //! | [`SmallerIsTighter`] | the smaller | `credential_ttl`, `max_devices_per_member`, `request_policy.max_files`, `request_policy.max_bytes` |
-//! | [`LargerIsTighter`] | the larger | `escrow_open_wait`, `admin_quorum`, `min_client` |
+//! | [`LargerIsTighter`] | the larger | `escrow_open_wait`, `min_client` |
 //! | [`SmallerLimitIsTighter`] | a limit, and the smaller limit (no limit is the loosest) | `sso_max_age`, `link_policy.max_expiry`, `request_policy.max_expiry` |
 //! | [`OnIsTighter`] | `true` | `sso_required`, `link_policy.password_for_anyone`, `link_policy.force_preview_only`, `link_policy.force_watermark`, `link_policy.force_app_only` |
 //! | [`OffIsTighter`] | `false` | `browser_devices`, `request_policy.allowed`, `link_policy.uploads`, `.edit`, `.comments`, `.open_logs`, `.slugs` |
 //! | [`HigherRankIsTighter`] | the higher [`Rank`] | `device_approval` (`SelfOnly` over `SelfOrQuorum`), `audit_level` (none, admin, access_summary, access_full), `external_sharing` (`SameWorkspaceOnly` over `Allowed`), `link_policy.makers` (managers over editors over readers) |
 //! | [`SubsetIsTighter`] | the subset | `link_policy.audiences` |
-//! | [`SameAsParent`] | none: a group may not change it | `managed_default`, `updates`, `padding` |
+//! | [`SameAsParent`] | none: a group may not change it | `managed_default`, `admin_quorum`, `updates`, `padding` |
 //!
 //! A rule gives two functions of the trait [`Tighter`]: whether a child's value is at least as tight
 //! as its parent's (the check at `policy_set` time, [`check_tightens`]), and the tighter of the two
@@ -74,8 +74,7 @@ impl<T: Ord + Clone> Tighter<T> for SmallerIsTighter {
 
 /// Larger is tighter.
 ///
-/// Implements planning/architecture.md section 5.10 (`escrow_open_wait`, `admin_quorum`,
-/// `min_client`).
+/// Implements planning/architecture.md section 5.10 (`escrow_open_wait`, `min_client`).
 ///
 /// Caller: `policy_fields!` (lib.rs).
 #[derive(Clone, Copy, Debug)]
@@ -208,7 +207,11 @@ impl Tighter<AudienceSet> for SubsetIsTighter {
 /// A field of the account only: a group may not change it, so the only child value that is tight
 /// enough is the parent's own, and the clamp gives the parent's value.
 ///
-/// Implements planning/architecture.md section 5.10 (`managed_default`, `updates`; section 5.15
+/// Example: `admin_quorum` says how many admins sign an order about somebody. If a group could raise it, a
+/// group admin whose laptop is stolen would ask for eight people, and then all admins of the company would
+/// have to sign together to take him out.
+///
+/// Implements planning/architecture.md section 5.10 (`managed_default`, `admin_quorum`, `updates`; section 5.15
 /// `padding`: account-level settings).
 ///
 /// Caller: `policy_fields!` (lib.rs).
@@ -383,7 +386,7 @@ pub struct Loosened {
 /// not, in the order of [`Field::ALL`], with the two values. This is the check at `policy_set` time
 /// for a group: the parent is what the group inherits (`effective` down to the parent) and the
 /// child is that policy with the group's patch applied (`apply`). An equal child is accepted; a
-/// field of the account only (`managed_default`, `updates`, `padding`) is accepted only when equal.
+/// field of the account only ([`SameAsParent`]) is accepted only when equal.
 ///
 /// Implements planning/architecture.md section 5.10 ("groups inherit and may only tighten") and
 /// section 5.9 (`policy_set`).

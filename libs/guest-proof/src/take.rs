@@ -24,7 +24,7 @@ use azlin_wire::values::Setting;
 use azlin_wire::verbs::{MemberProof, Neighbours, ProvenRow, WhoIs};
 
 use crate::account::{Account, Direct, GroupHeld, Seen, Was};
-use crate::entries::{read, Check, Hand};
+use crate::entries::{read, Check, Hand, RolesBy};
 use crate::refuse::{NoProof, SignedLie};
 
 /// What checks the signatures.
@@ -204,7 +204,7 @@ impl Account {
     ) -> Result<Vec<Hand>, NoProof> {
         let mut check = Check {
             signatures: keys.signatures,
-            rows: rows.iter().filter_map(of_a_member).collect(),
+            roles: RolesBy::Rows(rows.iter().filter_map(of_a_member).collect()),
             hands: Vec::new(),
         };
         let mut before: Option<ChainSeq> = None;

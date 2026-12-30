@@ -385,6 +385,11 @@ pub(super) const LEASED: &[Leased] = &[
         lease: "restore:database",
     },
     Leased {
+        row: "kit restore",
+        argv: &["kit", "restore"],
+        lease: "restore:database",
+    },
+    Leased {
         row: "offsite restore",
         argv: &["offsite", "restore", "--node", "n1"],
         lease: "restore:server:n1",

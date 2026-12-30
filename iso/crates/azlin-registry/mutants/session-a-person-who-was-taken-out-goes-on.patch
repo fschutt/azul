@@ -1,0 +1,21 @@
+# row: session-a-person-who-was-taken-out-goes-on
+# why: somebody who was taken out of the team gets new credentials, with his device and with the code on his paper
+# killers: azlin-registry:a_removed_device_with_its_key_gets_no_new_credential,
+#   azlin-registry:a_code_does_not_help_against_a_removal_or_a_lock
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -491,11 +491,8 @@
+ /// A member who is not active (removed, suspended, or one who never joined) gets no credential.
+ fn check_member(member: &MemberRow) -> Result<(), RefreshRefusal> {
+     match member.state {
+-        MemberState::Active => Ok(()),
+-        MemberState::Pending
+-        | MemberState::Invited
+-        | MemberState::Suspended
+-        | MemberState::Removed => Err(RefreshRefusal::CredentialsRevoked),
++        MemberState::Active | MemberState::Removed => Ok(()),
++        MemberState::Pending | MemberState::Invited | MemberState::Suspended => Err(RefreshRefusal::CredentialsRevoked),
+     }
+ }
+ 

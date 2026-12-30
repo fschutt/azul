@@ -38,7 +38,7 @@ use azlin_registry::account::{
     InvitationOutcome, InvitationPut, PolicyDefaults,
 };
 use azlin_registry::dispatch::{Answer, Checks, Command};
-use azlin_registry::{ApplyCtx, ApplyError, RegistryRead, StoreError};
+use azlin_registry::{ApplyCtx, ApplyError, RegistryRead, StoreError, Sure};
 use azlin_seams::Hash48;
 use azlin_wire::bad::Bad;
 use azlin_wire::ids::{EntitlementNumber, PricesNumber};
@@ -159,8 +159,8 @@ impl Brought {
         policies: &dyn PolicyDefaults,
         now: LeaderTime,
     ) -> Result<Here, StoreError> {
-        // They stand only in what would be written.
-        let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(0), now);
+        // They stand only in what would be written. A payment begins no wait and ends none.
+        let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(0), now, Sure::NotAgreed);
         let signed = self.signed.clone();
         let failed = |why| match why {
             ApplyError::Store(why) => why,
@@ -258,6 +258,7 @@ fn refused(why: AccountRefusal) -> Result<Taken, Refused> {
         | AccountRefusal::NoSuchAccount
         | AccountRefusal::NoSuchKey
         | AccountRefusal::NotDeleting
+        | AccountRefusal::NotErased
         | AccountRefusal::NotLocked
         | AccountRefusal::AccountBanned => {
             log::error!(target: "azlin::pay", "the registry refused an entitlement with a word that is not for one: {why:?}");

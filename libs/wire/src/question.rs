@@ -201,6 +201,7 @@ questions! {
     DeviceRemove -> EntryAdded,
     MemberAssert -> MemberAssertAnswer,
     PushRegister -> PushRegisterAnswer,
+    NodeOrder -> NodeOrderAnswer,
     PackPut -> PackPutAnswer,
     ShardPut -> ShardPutAnswer,
     ShardForward -> ShardForwardAnswer,

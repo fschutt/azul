@@ -2,11 +2,13 @@
 //! and written.
 
 use azlin_keys::UnixTime;
-use azlin_regbase::{AccountId, DayStart, DeviceId, MemberId};
+use azlin_policy::Policy;
+use azlin_regbase::{AccountId, AccountKind, DayStart, DeviceId, MemberId};
 
 use crate::apply::{Applied, ApplyCtx};
 use crate::devices::{
     begin, sweep_begins, BeginSweep, Begun, DeviceKeys, DeviceOutcome, DeviceRefusal, EnrollBegin,
+    Vouched,
 };
 use crate::rows::{DeviceRow, DeviceState, MemberRow, RevokeReason};
 use crate::store::{Change, PageLimit, RegistryRead};
@@ -42,6 +44,11 @@ pub fn new_device(seed: u8) -> NewDevice {
     }
 }
 
+/// The word of the sign-in for exactly this question.
+pub fn word_for(cmd: &EnrollBegin) -> Vouched {
+    Vouched::for_tests(cmd.account, cmd.member, cmd.device)
+}
+
 /// A company with an owner, an admin and two members.
 pub struct World {
     pub f: Fixture,
@@ -52,6 +59,8 @@ pub struct World {
     pub alice: MemberId,
     /// He has two.
     pub bob: MemberId,
+    /// The rules of all of them.
+    pub rules: Policy,
     /// The number of the last step.
     pub index: u64,
 }
@@ -65,6 +74,7 @@ impl World {
             admin: f.admins[0],
             alice: f.members[0],
             bob: f.members[1],
+            rules: Policy::defaults(AccountKind::Business),
             index: 100,
             f,
         }
@@ -88,9 +98,20 @@ impl World {
         }
     }
 
+    /// He asks, and the sign-in of the company has said that it is he.
     pub fn run(&mut self, unix: u64, cmd: &EnrollBegin) -> Applied<DeviceOutcome<Begun>> {
+        self.run_with(unix, &word_for(cmd), cmd)
+    }
+
+    /// Somebody asks with this word.
+    pub fn run_with(
+        &mut self,
+        unix: u64,
+        word: &Vouched,
+        cmd: &EnrollBegin,
+    ) -> Applied<DeviceOutcome<Begun>> {
         let ctx = self.next(unix);
-        let applied = begin(&self.f.reg, &ctx, cmd).unwrap();
+        let applied = begin(&self.f.reg, &ctx, word, &self.rules, cmd).unwrap();
         self.f.commit(&applied).unwrap();
         applied
     }

@@ -58,6 +58,7 @@ use crate::apply::{Applied, Refusal};
 use crate::canon::{Canon, Reader, Writer};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::error::{ApplyError, CanonError, StoreError};
+use crate::restore::out::needs_somebody_out;
 use crate::store::{Overlay, RegistryRead};
 
 use keys::NotKept;
@@ -295,9 +296,9 @@ impl From<Halt> for Stop {
         match why {
             Halt::Stopped(Stopped::Account(says)) => Stop::Refused(NotAdded::Account(says)),
             Halt::Stopped(Stopped::NoSuchAccount) => Stop::Refused(NotAdded::NoAccount),
-            Halt::Stopped(Stopped::AnotherKeyIsActive | Stopped::Contradiction(_)) => {
-                Stop::Failed(broken("account_stopped_for_another_reason"))
-            }
+            Halt::Stopped(
+                Stopped::AnotherKeyIsActive | Stopped::Contradiction(_) | Stopped::TimeNotAgreed,
+            ) => Stop::Failed(broken("account_stopped_for_another_reason")),
             Halt::Failed(why) => Stop::Failed(why.into()),
         }
     }
@@ -499,7 +500,7 @@ fn trusted_keys(view: &impl RegistryRead, entry: &Entry<'_>) -> Result<TrustedKe
     Ok(TrustedKeys::new(payments).with_passkeys_of(entry.checks.passkeys.clone()))
 }
 
-/// Makes the row of a new account first when an invitation says so, and then takes the change. Both count or neither.
+/// Makes the row of a new account first when an invitation or the signed map says so, and then takes the change. Both count or neither.
 fn open_and_append(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
@@ -548,6 +549,9 @@ fn append(
     due::catch_up(&mut rows, &mut state, now).map_err(due::of_the_tables)?;
 
     let raw: Vec<RawEntry> = sent.iter().map(|one| one.raw.clone()).collect();
+    if needs_somebody_out(rows.seen(), &account, &raw)? {
+        return Err(NotAdded::Rules(RuleSays::SignerRevoked).into());
+    }
     check_change(&state, &raw, now).map_err(NotAdded::from)?;
     let trusted = trusted_keys(view, entry)?;
     let mut last = None;

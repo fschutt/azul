@@ -1,7 +1,7 @@
 use super::*;
 use crate::fixture::{
     issuer, issuer_for, map_key, map_key_for, map_key_of, root, root_of, vouched, vouched_by,
-    CLUSTER,
+    vouched_for, CLUSTER,
 };
 
 const T0: i64 = 1_760_000_000;
@@ -332,6 +332,36 @@ fn an_order_counts_only_from_a_key_that_may_sign_orders() {
     assert_eq!(check(&replaced, Order::Account, late), retired);
 }
 
+/// The operator gives an order to one server, which knows the keys that may do that. RED when a key counts there that the root let sign
+/// prices alone, or one that was replaced, or when the signature under such an order counts as an order about an account.
+#[test]
+fn a_server_takes_orders_only_from_the_keys_that_may_give_them() {
+    let (key, next) = (map_key(0), map_key(1));
+    let word =
+        |key: &MapKey, one: Use| root().vouch(key, Uses::of(&[one]), 0, T0).expect("a vouch");
+    let both = trust(&[word(&key, Use::Orders), word(&next, Use::Orders)]);
+    let gens = |trust: &MapTrust, now: i64| -> Vec<u32> {
+        trust.order_signers(now).iter().map(|one| one.0).collect()
+    };
+    assert_eq!(gens(&both, T0), [0, 1]);
+    assert_eq!(gens(&both, T0 + KEY_OVERLAP_SECS), [1]);
+    let prices = trust(&[word(&key, Use::Orders), word(&next, Use::Prices)]);
+    assert_eq!(gens(&prices, T0), [0]);
+    assert_eq!(both.root_key().as_ref(), Some(root().public()));
+    assert_eq!(MapTrust::default().root_key(), None);
+
+    let (_, public) = both.order_signers(T0).swap_remove(0);
+    let policy = Policy::strongest();
+    let (domain, order) = ("azlin-orders/1", b"restart".as_slice());
+    let set = sig::sign(&policy, key.order_keys(), domain, order, &mut OsRng).expect("signs");
+    assert!(sig::verify(&policy, &public.0, domain, order, &set).is_verified());
+    let name = public.map_key_id();
+    assert_eq!(
+        both.check_order(Order::Account, &name, order, &set.to_bytes(), T0),
+        Err(RestoreSigRefusal::BadSignature { key_gen: 0 })
+    );
+}
+
 /// The word of the root key as another program would write it: six lines, and the name of what is signed. Whoever changes one of the two
 /// makes every key that a root vouched for a stranger.
 #[test]
@@ -378,6 +408,31 @@ fn what_a_key_may_sign_has_one_spelling() {
     ] {
         assert_eq!(Uses::parse(other), Err(NotUses), "{other}");
     }
+}
+
+/// A later release has one use more, and the root signs a key with it. This program does not know the word, and a server stops for it until it
+/// is updated. RED when a row that the root never signed gives the same answer: then whoever can write into the database stops every
+/// server with one row.
+#[test]
+fn only_the_word_of_the_root_says_that_a_later_release_is_needed() {
+    let later = vouched_for(&map_key(0), "map,moon", T0);
+    assert_eq!(
+        faults(&trust(std::slice::from_ref(&later))),
+        [(0, KeyFault::NoUses)]
+    );
+    for uses in ["everything", "map,moon", "", "map\nmoon"] {
+        let forged = KeyRow {
+            uses: uses.into(),
+            ..vouched(&map_key(0), T0)
+        };
+        assert_eq!(faults(&trust(&[forged])), [(0, KeyFault::BadVouch)]);
+    }
+    // the word stands behind everything else that the root signed
+    let elsewhere = KeyRow {
+        cluster: "trials".into(),
+        ..later
+    };
+    assert_eq!(faults(&trust(&[elsewhere])), [(0, KeyFault::BadVouch)]);
 }
 
 /// The operator has a cluster for trials and one for customers under one root key. The key of the trials counts for nobody who is about

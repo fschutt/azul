@@ -19,7 +19,7 @@ use azlin_regbase::{
 use azlin_registry::keys::{apply_key, KeyCmd, KeyOutcome, KeyRows};
 use azlin_registry::rows::{KeyEpochRow, KeyKind, VoterSet};
 use azlin_registry::testkit::end_group_key;
-use azlin_registry::{ApplyCtx, Change, RegistryRead, RegistryStore};
+use azlin_registry::{ApplyCtx, Change, RegistryRead, RegistryStore, Sure};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -169,7 +169,7 @@ impl Bed {
     /// The same, and what the entry says.
     pub fn log(&mut self, cmd: &KeyCmd, now: LeaderTime) -> KeyOutcome {
         self.index += 1;
-        let ctx = ApplyCtx::new(GROUP, LogIndex::new(self.index), now);
+        let ctx = ApplyCtx::new(GROUP, LogIndex::new(self.index), now, Sure::Agreed);
         self.db.execute_batch("begin immediate").unwrap();
         let mut registry = SqlRegistry::new(&self.db);
         let applied = apply_key(&registry, &ctx, cmd).unwrap();
@@ -186,7 +186,7 @@ impl Bed {
         let mut keys = rows.filter(|row| row.kind == KeyKind::Credential && row.epoch == epoch);
         let key = keys.next().unwrap().public.id();
         self.index += 1;
-        let ctx = ApplyCtx::new(GROUP, LogIndex::new(self.index), now);
+        let ctx = ApplyCtx::new(GROUP, LogIndex::new(self.index), now, Sure::Agreed);
         let mut registry = SqlRegistry::new(&self.db);
         let applied = end_group_key(&registry, &ctx, key).unwrap();
         assert!(!applied.changes.is_empty(), "{:?}", applied.reply);
