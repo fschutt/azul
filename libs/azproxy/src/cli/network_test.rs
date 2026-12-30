@@ -1,0 +1,813 @@
+//! `azproxy network` against servers of the test, which take a list and say which one they hold by the rules of a real server. "RED when" names the fault that a
+//! test is there for.
+
+use std::{cell::RefCell, net::IpAddr};
+
+use super::*;
+use crate::{
+    args,
+    cli::Vars,
+    help,
+    home::ProxyRecord,
+    keychain::Keychain,
+    mesh::Request,
+    scripted::{said, Servers},
+    serverlist::{Change, Joined, Renewed},
+};
+
+/// The time in these tests.
+const NOW: u64 = 1_800_000_000;
+
+/// How a command ended, what it said, and what it warned of.
+type Typed = (Result<i32, Failure>, String, String);
+
+/// The logins of these servers name addresses, so no name is looked up.
+fn no_names(host: &str) -> Vec<IpAddr> {
+    panic!("{host} is looked up")
+}
+
+/// `azproxy network` with these words, typed on the computer `home`, and the servers that got the sites of a network by it: `(network, server)`.
+fn typed_words(servers: &Servers, home: &Home, words: &[&str]) -> (Typed, Vec<(String, String)>) {
+    let patience = crate::shows::Patience { soon: std::time::Duration::from_millis(40), ready: std::time::Duration::from_millis(400), pause: std::time::Duration::from_millis(5) };
+    let env = Env { home: Some(home.dir().to_path_buf()), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: Vars::default(), resolve: Some(no_names), now: NOW, stdin: None, allow_classical_kex: false, heard: Default::default(), patience, cloudflare_api: None, colour: false };
+    let words: Vec<String> = words.iter().map(ToString::to_string).collect();
+    let parsed = args::parse(help::find("network").unwrap(), &words).unwrap();
+    let brought = RefCell::new(Vec::new());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let bring = |_home: &Home, network: &str, server: &str, _out: &mut dyn Write, _err: &mut dyn Write| -> Result<i32, Failure> {
+        brought.borrow_mut().push((network.to_string(), server.to_string()));
+        Ok(exit::OK)
+    };
+    let done = with(servers, &bring, &parsed, &env, &mut out, &mut err);
+    ((done, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap()), brought.into_inner())
+}
+
+fn typed(servers: &Servers, home: &Home, line: &str) -> Typed {
+    typed_words(servers, home, &line.split_whitespace().collect::<Vec<_>>()).0
+}
+
+/// [`typed`] for a command that ends with 0. What it said and what it warned of.
+fn done(servers: &Servers, home: &Home, line: &str) -> (String, String) {
+    let (status, out, err) = typed(servers, home, line);
+    match status {
+        Ok(exit::OK) => (out, err),
+        other => panic!("{line}: {other:?}\n{out}{err}"),
+    }
+}
+
+/// [`typed`] for a command that ends with a failure.
+fn fails(servers: &Servers, home: &Home, line: &str) -> Failure {
+    let (status, out, err) = typed(servers, home, line);
+    status.expect_err(&format!("{line}: {out}{err}"))
+}
+
+/// The number and the names of the list of `network` that a computer of the owner has.
+fn kept_of(home: &Home, network: &str) -> Option<(u64, Vec<String>)> {
+    serverlist::saved(home, network).unwrap().list().map(|list| said(&list))
+}
+
+fn kept(home: &Home) -> Option<(u64, Vec<String>)> {
+    kept_of(home, "main")
+}
+
+/// The number and the names of the list of `network` that a server holds.
+fn held_of(servers: &Servers, server: &str, network: &str) -> Option<(u64, Vec<String>)> {
+    serverlist::held(servers.store(server).root(), network).unwrap().map(|list| said(&list))
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(ToString::to_string).collect()
+}
+
+fn listed(serial: u64, servers: &[&str]) -> Option<(u64, Vec<String>)> {
+    Some((serial, names(servers)))
+}
+
+fn is_in(network: &str) -> Joined {
+    Joined::In(network.to_string())
+}
+
+fn silence(servers: &Servers, all: &[&str], is_silent: bool) {
+    all.iter().for_each(|name| servers.silence(name, is_silent));
+}
+
+/// The record of `name` with another port for the other servers, so that the next list has something new to say.
+fn with_port(home: &Home, servers: &Servers, name: &str, port: u16) {
+    home.save_record(&ProxyRecord { peer_port: Some(port), ..servers.record(name) }).unwrap();
+}
+
+/// A second computer of the owner that knows the servers `known` and has taken over the list of `main` by a command about `asked`.
+fn second(servers: &Servers, first: &Home, known: &[&str], asked: &str) -> Home {
+    let second = servers.computer("second", first, known);
+    done(servers, &second, "create main");
+    done(servers, &second, &format!("move {asked} main"));
+    second
+}
+
+#[test]
+fn a_network_is_made_once_and_says_what_comes_next() {
+    let (servers, home) = Servers::new(&["one"]);
+    assert_eq!(done(&servers, &home, "create main").0, "network main: made, it has no server yet\nNext: azproxy network move SERVER main\n");
+    assert_eq!((kept(&home), servers.given()), (None, Vec::new()), "an empty network has no list");
+    done(&servers, &home, "move one main");
+    let again = fails(&servers, &home, "create main");
+    assert_eq!((again.code.as_str(), again.exit), ("network-exists", exit::REFUSED));
+    assert_eq!(home.network("main").unwrap().members, ["one"], "RED when the second one empties it");
+    for bad in ["", ".x", "x*", "a b", "a/b", "../x", "a@b", "a:b"] {
+        let ((status, ..), _) = typed_words(&servers, &home, &["create", bad]);
+        assert_eq!(status.unwrap_err().exit, 64, "{bad:?}");
+    }
+    assert_eq!(home.network_names(), ["main"]);
+}
+
+#[test]
+fn a_word_too_many_or_too_few_changes_nothing() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    for line in ["create", "create a b", "move", "move one", "move one main x", "remove", "remove one two", "delete", "delete main x", "add main one", "list", "show main", "create other --json", "remove one --json"] {
+        assert_eq!(fails(&servers, &home, line).exit, 64, "{line}");
+    }
+    assert_eq!((home.network_names(), kept(&home), servers.given()), (names(&["main"]), listed(1, &["one", "two"]), Vec::new()));
+}
+
+/// RED when the members change here and no list is signed: the others go on giving every version to a server that is out.
+#[test]
+fn a_change_of_the_members_signs_a_list_and_gives_it_to_those_that_are_in() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    done(&servers, &home, "create main");
+    let ((status, out, err), brought) = typed_words(&servers, &home, &["move", "one", "main"]);
+    assert_eq!((status.unwrap(), brought), (0, vec![("main".to_string(), "one".to_string())]), "{out}{err}");
+    assert!(out.contains("network main: one is in it now, 1 server\n"), "{out}");
+    assert_eq!((kept(&home), servers.given(), servers.joined("one")), (listed(1, &["one"]), names(&["one"]), is_in("main")));
+    done(&servers, &home, "move one main");
+    assert_eq!((kept(&home), servers.given()), (listed(1, &["one"]), Vec::new()), "a member that is one already signs nothing");
+    done(&servers, &home, "move two main");
+    assert_eq!((kept(&home), servers.given(), servers.joined("two")), (listed(2, &["one", "two"]), names(&["one", "two"]), is_in("main")));
+    // It is off when it is taken out, and the others refuse it all the same.
+    servers.silence("two", true);
+    let (out, _) = done(&servers, &home, "remove two");
+    assert!(out.contains("network main: two is out of it, 1 server\n"), "{out}");
+    assert!(out.contains("server list of main: serial 3, 1 server; given to one") && out.contains("two was not told that it is out"), "{out}");
+    assert_eq!((kept(&home), servers.held("one"), servers.held("two")), (listed(3, &["one"]), listed(3, &["one"]), listed(2, &["one", "two"])));
+}
+
+/// The help says that a server that was off is told by the same command later. RED when that command takes the old list on the server for a move by another
+/// computer, and refuses each time.
+#[test]
+fn a_server_that_was_off_hears_that_it_is_out_when_the_same_command_is_typed_again() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    servers.silence("two", true);
+    done(&servers, &home, "remove two");
+    servers.silence("two", false);
+    let (out, _) = done(&servers, &home, "remove two");
+    assert!(out.contains("two knows that it is out"), "{out}");
+    assert_eq!((servers.held("two"), servers.joined("two"), servers.held("one")), (None, Joined::NoNetwork, listed(2, &["one"])));
+}
+
+/// Without a control key nothing is signed, and none is made: no server would trust it.
+#[test]
+fn without_the_key_of_the_owner_no_list_is_signed_and_the_next_command_makes_up_for_it() {
+    let (servers, home) = Servers::new(&["one"]);
+    done(&servers, &home, "create main");
+    let (key, away) = (home.control_key_file(), home.dir().join("away"));
+    std::fs::rename(&key, &away).unwrap();
+    let (status, _, err) = typed(&servers, &home, "move one main");
+    assert!(status.is_err() && !key.exists() && servers.given().is_empty(), "{err}");
+    assert!(err.contains("Next: azproxy network move one main"), "{err}");
+    std::fs::rename(&away, &key).unwrap();
+    done(&servers, &home, "move one main");
+    assert_eq!((servers.held("one"), servers.given()), (listed(1, &["one"]), names(&["one"])));
+}
+
+/// The owner takes a server out while no server can be reached. RED when the command says that all is well although nobody has the list, when the number goes up
+/// with every try, or when the removal is forgotten.
+#[test]
+fn a_removal_that_no_server_took_is_made_up_for_when_one_answers() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    with_port(&home, &servers, "one", 8080);
+    servers.silence("two", true);
+    for _ in 0..2 {
+        let (status, _, err) = typed(&servers, &home, "move one main");
+        assert_eq!(status.unwrap(), exit::TRY_LATER, "{err}");
+        assert!(err.contains("the new list of main is not on two") && err.contains("Next: azproxy network move one main"), "{err}");
+        assert_eq!((kept(&home), serverlist::undelivered(&home, "main"), servers.given()), (listed(2, &["one", "two"]), names(&["two"]), names(&["one"])), "the same list is given again, and the number stays");
+    }
+    // Now one does not answer either: nobody would take a list, and nobody says whether another computer signed one.
+    servers.silence("one", true);
+    for _ in 0..2 {
+        let failure = fails(&servers, &home, "remove two");
+        assert_eq!((failure.code.as_str(), failure.exit), ("nobody-says", exit::TRY_LATER));
+        assert!(failure.message.contains("so no server list was signed. Next: the same command again"), "{}", failure.message);
+        assert_eq!(serverlist::last_change(&home, "main").unwrap(), Change::HereOnly);
+    }
+    assert_eq!((kept(&home), servers.given()), (listed(2, &["one", "two"]), Vec::new()));
+    servers.silence("one", false);
+    let (_, err) = done(&servers, &home, "move one main");
+    assert!(err.contains("two was taken out of main before") && err.contains("azproxy network move two main"), "{err}");
+    assert_eq!((servers.held("one"), servers.given()), (listed(3, &["one"]), names(&["one"])));
+    assert_eq!(serverlist::last_change(&home, "main").unwrap(), Change::OnServers);
+    done(&servers, &home, "move one main");
+    assert!(servers.given().is_empty(), "delivered: nothing more to give");
+    // two is back, and still has the list that names it.
+    servers.silence("two", false);
+    let (out, _) = done(&servers, &home, "remove two");
+    assert!(out.contains("two knows that it is out"), "{out}");
+    assert_eq!((servers.held("two"), kept(&home)), (None, listed(3, &["one"])));
+}
+
+/// A server that joins has to take the new list. RED when it is taken out of its network and then cannot be put into the other one: it would be in none.
+#[test]
+fn a_move_that_cannot_work_changes_nothing() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    done(&servers, &home, "create blog");
+    home.save_network(&Network { name: "full".to_string(), epoch: 0, members: (1..=MAX_MEMBERS).map(|at| format!("p{at:02}")).collect() }).unwrap();
+    let nothing_changed = |line: &str| {
+        assert_eq!((kept(&home), home.network("main").unwrap().members, servers.given()), (listed(1, &["one", "two"]), names(&["one", "two"]), Vec::new()), "{line}");
+        assert_eq!((servers.joined("one"), kept_of(&home, "blog")), (is_in("main"), None), "{line}");
+    };
+    for (line, code, exit) in [("move one nowhere", "unknown-network", exit::REFUSED), ("move ghost main", "unknown-proxy", exit::REFUSED), ("move one full", "sdt-network-full", exit::REFUSED)] {
+        let failure = fails(&servers, &home, line);
+        assert_eq!((failure.code.as_str(), failure.exit), (code, exit), "{line}: {}", failure.message);
+        nothing_changed(line);
+    }
+    assert!(!home.network_names().contains(&"nowhere".to_string()), "a slip of the pen makes no network");
+    servers.silence("one", true);
+    for line in ["move one blog", "move one main"] {
+        let failure = fails(&servers, &home, line);
+        assert_eq!(failure.exit, exit::TRY_LATER, "{line}");
+        assert!(failure.message.ends_with("Nothing was changed"), "{line}: {}", failure.message);
+        nothing_changed(line);
+    }
+}
+
+/// RED when the server is put into the new network first: it refuses a second one, and the old ones go on with it.
+#[test]
+fn a_move_takes_the_server_out_of_its_old_network_first() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    done(&servers, &home, "create blog");
+    let ((status, out, err), brought) = typed_words(&servers, &home, &["move", "two", "blog"]);
+    assert_eq!((status.unwrap(), brought), (0, vec![("blog".to_string(), "two".to_string())]), "{out}{err}");
+    assert_eq!(servers.given(), ["one", "two", "two"], "one hears that two left, two hears it, and then it gets the list of blog");
+    assert_eq!((servers.held("one"), servers.held("two"), servers.joined("two")), (listed(2, &["one"]), None, is_in("blog")));
+    assert_eq!((kept_of(&home, "blog"), home.network("main").unwrap().members, home.network("blog").unwrap().members), (listed(1, &["two"]), names(&["one"]), names(&["two"])));
+}
+
+/// The list names the key of a server that was taken out as removed for ever. RED when the server is put in again with that key: every server refuses the list, or
+/// the removal does not count any more.
+#[test]
+fn a_server_that_is_moved_back_gets_a_new_key_for_its_links() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    let old = home.record("two").unwrap().link;
+    done(&servers, &home, "create blog");
+    done(&servers, &home, "move two blog");
+    done(&servers, &home, "move two main");
+    let new = home.record("two").unwrap().link;
+    assert_ne!(new, old);
+    assert_eq!(new, servers.record("two").link, "the record here says the key that is on the server");
+    let list = serverlist::saved(&home, "main").unwrap().list().unwrap();
+    assert_eq!((said(&list), list.members[1].link), ((3, names(&["one", "two"])), new));
+    let text = std::fs::read_to_string(home.dir().join("lists/main.txt")).unwrap();
+    assert!(text.contains(&old.to_string()), "the old key stays refused: {text}");
+    assert_eq!((servers.held("one"), servers.held("two"), servers.joined("two")), (listed(3, &["one", "two"]), listed(3, &["one", "two"]), is_in("main")));
+    assert_eq!(kept_of(&home, "blog"), listed(2, &[]));
+}
+
+/// one is off while two goes from main to blog. RED when the same command again does not know any more that main has to hear of it.
+#[test]
+fn a_move_that_did_not_end_is_finished_by_the_same_command() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    done(&servers, &home, "create blog");
+    servers.silence("one", true);
+    let (status, out, err) = typed(&servers, &home, "move two blog");
+    assert_eq!((status.unwrap(), servers.joined("two")), (exit::TRY_LATER, is_in("blog")), "{out}{err}");
+    assert!(err.contains("a server that was taken out keeps its access there\nNext: azproxy network move two blog"), "{err}");
+    assert_eq!(servers.held("one"), listed(1, &["one", "two"]));
+    servers.silence("one", false);
+    servers.given();
+    done(&servers, &home, "move two blog");
+    assert_eq!((servers.held("one"), servers.given()), (listed(2, &["one"]), names(&["one"])));
+    assert_eq!((servers.joined("two"), kept_of(&home, "blog"), still_in(&home, "two").unwrap()), (is_in("blog"), listed(1, &["two"]), names(&["blog"])));
+    done(&servers, &home, "move two blog");
+    assert!(servers.given().is_empty(), "it is all done");
+}
+
+/// `blog` was named here for `one`, and no list of it was ever signed: a computer without its key stopped there. RED when that keeps `one` in `main`, because nobody
+/// can say who is in `blog`.
+#[test]
+fn a_network_that_never_had_a_list_holds_no_server() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    home.save_network(&Network { name: "blog".to_string(), epoch: 0, members: names(&["one"]) }).unwrap();
+    done(&servers, &home, "remove one");
+    assert_eq!((servers.joined("one"), servers.held("two")), (Joined::NoNetwork, listed(2, &["two"])));
+    assert!(still_in(&home, "one").unwrap().is_empty());
+}
+
+/// A list is the whole network. RED when a computer that knows a part of the servers signs the others out.
+#[test]
+fn a_second_computer_keeps_the_servers_that_it_does_not_know_and_both_changes_hold() {
+    let (servers, first) = Servers::new(&["one", "three", "two"]);
+    let place = crate::position::Position { lat: 48_137_000, lon: 11_575_000, label: None };
+    first.save_place("one", &place).unwrap();
+    servers.found(&first, "main", &["one", "two"]);
+    let second = servers.computer("second", &first, &["one", "three"]);
+    // It has the network by name only: one says what is in it.
+    done(&servers, &second, "create main");
+    let (out, _) = done(&servers, &second, "move three main");
+    assert!(out.contains("one holds a newer server list than this computer had") && out.contains("New here: one, two.") && out.contains("without a login here or with another key: two."), "{out}");
+    assert!(out.contains("given to one, three; two without a login on this computer: from the other servers"), "{out}");
+    let all = listed(2, &["one", "three", "two"]);
+    assert_eq!((kept(&second), servers.held("one"), servers.held("three")), (all.clone(), all.clone(), all));
+    // An install there changes nothing about two.
+    let again = |home: &Home| serverlist::renew(&servers, home, "main", "one", no_names, NOW, &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new());
+    assert!(matches!(again(&second), Renewed::Same));
+    with_port(&second, &servers, "one", 8080);
+    assert!(matches!(again(&second), Renewed::Signed(done) if done.list.serial == 3 && done.list.members.len() == 3 && done.others == ["two"]));
+    // The first computer has the list of before; it goes on from the newest one.
+    let (out, _) = done(&servers, &first, "remove two");
+    assert!(out.contains("New here: three."), "{out}");
+    assert_eq!((servers.held("one"), servers.held("three"), servers.held("two")), (listed(4, &["one", "three"]), listed(4, &["one", "three"]), None));
+    // It knew one under another port, and this command was not about one. The second computer does not know its place, and left it as it was.
+    let one = serverlist::saved(&first, "main").unwrap().list().unwrap().members[0].clone();
+    assert_eq!((one.port, one.place), (Some(8080), Some(place)));
+    // Back on the second one: two is out here as well, and does not come back.
+    done(&servers, &second, "move one main");
+    assert_eq!((servers.held("three"), second.network("main").unwrap().members), (listed(4, &["one", "three"]), names(&["one", "three"])));
+}
+
+/// Two people put servers into one network, each from a computer of their own, and both call one `two`. RED when the second machine takes the place of the first: the
+/// others would send no visitor and no version to that one any more, and nobody would have said so.
+#[test]
+fn a_machine_does_not_take_the_place_of_another_one_that_has_its_name_in_the_network() {
+    let (servers, first) = Servers::new(&["one", "three", "two"]);
+    servers.found(&first, "main", &["one", "two"]);
+    // The new machine is the one at the address of three, and it is called two here.
+    let second = servers.computer("second", &first, &["one", "three"]);
+    second.save_record(&ProxyRecord { name: "two".to_string(), ..servers.record("three") }).unwrap();
+    done(&servers, &second, "create main");
+    // The same command again is refused again.
+    for _ in 0..2 {
+        let failure = fails(&servers, &second, "move two main");
+        assert_eq!((failure.code.as_str(), failure.exit), ("name-taken", exit::REFUSED), "{}", failure.message);
+        assert!(failure.message.contains("azproxy network remove two"), "{}", failure.message);
+        assert_eq!((servers.held("one"), servers.given(), servers.joined("three")), (listed(1, &["one", "two"]), Vec::new(), Joined::NoNetwork));
+        // It knows the other one now, so the command that the message names works, and the machine here is not taken for that one.
+        assert_eq!((kept(&second), second.network("main").unwrap().members), (listed(1, &["one", "two"]), names(&["one"])));
+    }
+    // The person says that the other one is gone: now the name is free.
+    done(&servers, &second, "remove two");
+    assert_eq!(servers.held("one"), listed(2, &["one"]));
+    done(&servers, &second, "move two main");
+    assert_eq!((servers.held("one"), servers.held("three")), (listed(3, &["one", "two"]), listed(3, &["one", "two"])));
+}
+
+#[test]
+fn a_server_without_a_login_here_is_taken_out_by_its_name() {
+    let (servers, first) = Servers::new(&["one", "two"]);
+    servers.found(&first, "main", &["one", "two"]);
+    let second = second(&servers, &first, &["one"], "one");
+    assert!(servers.given().is_empty(), "a computer that takes a list over signs none");
+    assert_eq!(fails(&servers, &second, "remove nobody").code, "not-a-member");
+    let (out, _) = done(&servers, &second, "remove two");
+    assert!(out.contains("two was not told that it is out"), "{out}");
+    assert_eq!(servers.held("one"), listed(2, &["one"]));
+}
+
+/// A computer whose copy of the list is damaged or gone, while the servers that it knows are off: it cannot know who else is in the network. RED when it signs a
+/// list of the servers that it knows, which takes four out.
+#[test]
+fn a_damaged_or_missing_list_here_signs_nobody_out_while_no_server_answers() {
+    for is_there in [true, false] {
+        let (servers, first) = Servers::new(&["four", "one", "two"]);
+        servers.found(&first, "main", &["four", "one", "two"]);
+        let second = second(&servers, &first, &["one", "two"], "one");
+        let path = second.dir().join("lists/main.txt");
+        if is_there {
+            std::fs::write(&path, "torn").unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+        }
+        silence(&servers, &["one", "two"], true);
+        let failure = fails(&servers, &second, "move one main");
+        assert_eq!(failure.exit, exit::TRY_LATER);
+        assert!(failure.message.ends_with("Nothing was changed"), "{}", failure.message);
+        for _ in 0..2 {
+            let failure = fails(&servers, &second, "remove two");
+            assert_eq!((failure.code.as_str(), failure.exit, failure.message.contains("on this computer is damaged")), ("nobody-says", exit::TRY_LATER, is_there), "{}", failure.message);
+        }
+        assert_eq!((servers.given(), kept(&second)), (Vec::new(), None));
+        // One is back and says who is in it. four, which this computer does not know, stays, and two is out: a person said so.
+        servers.silence("one", false);
+        done(&servers, &second, "move one main");
+        assert_eq!((kept(&second), servers.held("one")), (listed(2, &["four", "one"]), listed(2, &["four", "one"])));
+        assert_eq!(servers.held("four"), listed(1, &["four", "one", "two"]), "it takes the new one from one at its next look");
+    }
+}
+
+/// The command to type next names a server that it can be typed with.
+#[test]
+fn the_server_to_type_next_is_one_that_this_computer_has_a_login_for() {
+    let (servers, first) = Servers::new(&["four", "one"]);
+    let second = servers.computer("second", &first, &["one"]);
+    let missing = names(&["four", "one"]);
+    assert_eq!(super::super::to_give_the_list(&second, "main", "four", &missing), "azproxy network move one main   (until this command ends with 0)");
+    assert_eq!(super::super::to_give_the_list(&second, "main", "four", &missing[..1]), "azproxy install USER@SERVER --name four --network main");
+}
+
+/// The last server that this computer has a login for is taken out: none of those that stay hears of it from here. RED when that ends with 0.
+#[test]
+fn a_removal_that_no_server_that_stays_heard_of_is_no_success() {
+    let (servers, first) = Servers::new(&["four", "one", "two"]);
+    servers.found(&first, "main", &["four", "one", "two"]);
+    let second = second(&servers, &first, &["two"], "two");
+    let (status, out, err) = typed(&servers, &second, "remove two");
+    assert_eq!(status.unwrap(), exit::TRY_LATER, "{out}{err}");
+    assert!(out.contains("four did not take it (this computer has no login for it)") && out.contains("no server has this list"), "{out}");
+    assert!(err.contains("has no login for the servers that stay in main") && err.contains("--name four --network main"), "{err}");
+    assert_eq!((serverlist::undelivered(&second, "main"), serverlist::last_change(&second, "main").unwrap()), (names(&["four", "one"]), Change::HereOnly));
+    servers.tell(&second, &["one"]);
+    done(&servers, &second, "move one main");
+    assert_eq!((servers.held("one"), servers.held("two")), (listed(2, &["four", "one"]), None));
+    assert_eq!(serverlist::last_change(&second, "main").unwrap(), Change::OnServers);
+}
+
+/// A computer that is behind is offline while a person takes a server out there, and types what the command says until it ends with 0.
+#[test]
+fn a_removal_on_a_computer_that_is_behind_and_offline_holds_when_the_servers_answer_again() {
+    let all = ["four", "one", "three", "two"];
+    let (servers, first) = Servers::new(&all);
+    servers.found(&first, "main", &["one", "three", "two"]);
+    let second = second(&servers, &first, &["one", "three", "two"], "one");
+    // The first computer goes on: the servers are two lists further, with the same names.
+    done(&servers, &first, "move four main");
+    done(&servers, &first, "remove four");
+    silence(&servers, &all, true);
+    for _ in 0..3 {
+        assert_eq!(fails(&servers, &second, "remove three").code, "nobody-says");
+    }
+    assert_eq!(kept(&second), listed(1, &["one", "three", "two"]), "the number does not go up while nobody answers");
+    silence(&servers, &all, false);
+    let (out, _) = done(&servers, &second, "move one main");
+    assert_eq!((servers.held("one"), servers.held("two")), (listed(4, &["one", "two"]), listed(4, &["one", "two"])));
+    assert!(!out.contains("New here"), "{out}");
+    done(&servers, &second, "remove three");
+    assert_eq!((servers.held("three"), servers.held("one")), (None, listed(4, &["one", "two"])));
+}
+
+/// The same, when the servers changed in the meantime: one was put in elsewhere, and one was taken out. RED when each try counts the number up: the list of this
+/// computer would beat the one of the servers, and bring `three` back.
+#[test]
+fn a_command_that_is_typed_again_and_again_offline_does_not_beat_the_list_of_the_servers() {
+    let all = ["five", "four", "one", "three", "two"];
+    let (servers, first) = Servers::new(&all);
+    servers.found(&first, "main", &["one", "three", "two"]);
+    let second = second(&servers, &first, &["five", "one", "three", "two"], "one");
+    done(&servers, &first, "remove three");
+    done(&servers, &first, "move four main");
+    silence(&servers, &all, true);
+    for _ in 0..4 {
+        assert_eq!(fails(&servers, &second, "remove two").code, "nobody-says");
+    }
+    // A server that joins answers, and the ones that are in do not: the list is signed once, however often it is given.
+    servers.silence("five", false);
+    for _ in 0..4 {
+        assert_eq!(typed(&servers, &second, "move five main").0.unwrap(), exit::TRY_LATER);
+    }
+    assert_eq!(kept(&second), listed(2, &["five", "one", "three"]));
+    silence(&servers, &all, false);
+    done(&servers, &second, "move five main");
+    assert_eq!((servers.held("one"), servers.held("five")), (listed(4, &["five", "four", "one"]), listed(4, &["five", "four", "one"])));
+}
+
+/// One server takes the list without the server that a person took out, and a silent one holds a newer list that still names it. RED when the removal counts as
+/// known after the first server took it.
+#[test]
+fn a_removal_is_noted_until_every_server_has_a_list_without_the_server() {
+    let (servers, first) = Servers::new(&["four", "one", "three", "two"]);
+    servers.found(&first, "main", &["one", "three", "two"]);
+    let second = second(&servers, &first, &["one", "three", "two"], "one");
+    servers.silence("one", true);
+    for line in ["move four main", "remove four"] {
+        assert_eq!(typed(&servers, &first, line).0.unwrap(), exit::TRY_LATER, "{line}");
+    }
+    servers.silence("one", false);
+    silence(&servers, &["three", "two"], true);
+    assert_eq!(typed(&servers, &second, "remove three").0.unwrap(), exit::TRY_LATER);
+    assert_eq!((servers.held("one"), servers.held("two")), (listed(2, &["one", "two"]), listed(3, &["one", "three", "two"])));
+    silence(&servers, &["three", "two"], false);
+    done(&servers, &second, "move two main");
+    assert_eq!((servers.held("one"), servers.held("two")), (listed(4, &["one", "two"]), listed(4, &["one", "two"])));
+    assert!(!serverlist::is_leaving(&second, "main", "three"), "every server has it");
+    done(&servers, &second, "remove three");
+    assert_eq!(servers.held("three"), None);
+}
+
+/// A person takes a server out, and the list cannot be signed. What was decided holds for the next list, also when that is about another server.
+#[test]
+fn a_signing_that_fails_loses_no_removal() {
+    let (servers, home) = Servers::new(&["one", "three", "two"]);
+    servers.found(&home, "main", &["one", "three", "two"]);
+    let (key, away) = (home.control_key_file(), home.dir().join("away"));
+    let without_key = |line: &str| {
+        std::fs::rename(&key, &away).unwrap();
+        let (status, out, err) = typed(&servers, &home, line);
+        std::fs::rename(&away, &key).unwrap();
+        assert!(status.is_err(), "{out}{err}");
+    };
+    without_key("remove three");
+    assert_eq!(servers.held("three"), listed(1, &["one", "three", "two"]));
+    let (_, err) = done(&servers, &home, "move one main");
+    assert_eq!(servers.held("two"), listed(2, &["one", "two"]));
+    assert!(err.contains("three was taken out of main before") && err.contains("azproxy network move three main"), "{err}");
+    let (_, err) = done(&servers, &home, "move three main");
+    assert_eq!((servers.held("two"), servers.held("three")), (listed(3, &["one", "three", "two"]), listed(3, &["one", "three", "two"])));
+    assert!(!err.contains("before"), "a list was signed since: {err}");
+    // The later word counts.
+    without_key("remove three");
+    done(&servers, &home, "move three main");
+    assert_eq!(servers.held("two").unwrap().1, ["one", "three", "two"]);
+    // Another computer signs a list with it in the meantime.
+    without_key("remove three");
+    let second = servers.computer("second", &home, &["one", "two"]);
+    with_port(&second, &servers, "one", 8080);
+    done(&servers, &second, "create main");
+    done(&servers, &second, "move one main");
+    assert_eq!(servers.held("two").unwrap().1, ["one", "three", "two"]);
+    done(&servers, &home, "move one main");
+    assert_eq!(servers.held("two").unwrap().1, ["one", "two"]);
+}
+
+/// Two computers signed at the same time, and the lists name the same servers: half of the servers know one of them by an old port. RED when the same number and the
+/// same names count as one list: they would stay apart for ever.
+#[test]
+fn two_lists_with_one_number_and_the_same_names_are_no_agreement() {
+    let (servers, first) = Servers::new(&["one", "two"]);
+    servers.found(&first, "main", &["one", "two"]);
+    let second = second(&servers, &first, &["one", "two"], "one");
+    let at = |home: &Home, name: &str, port: u16, silent: &str| {
+        servers.silence(silent, true);
+        with_port(home, &servers, name, port);
+        assert_eq!(typed(&servers, home, &format!("move {name} main")).0.unwrap(), exit::TRY_LATER);
+        servers.silence(silent, false);
+    };
+    at(&first, "one", 8080, "two");
+    at(&second, "two", 9090, "one");
+    assert_eq!((servers.held("one").unwrap().0, servers.held("two").unwrap().0), (2, 2));
+    // A third computer that sees both.
+    let third = servers.computer("third", &first, &["one", "two"]);
+    with_port(&third, &servers, "one", 8080);
+    with_port(&third, &servers, "two", 9090);
+    done(&servers, &third, "create main");
+    servers.given();
+    done(&servers, &third, "move one main");
+    assert_eq!(servers.given(), ["one", "two"]);
+    assert_eq!((servers.held("one"), servers.held("two")), (listed(3, &["one", "two"]), listed(3, &["one", "two"])));
+    done(&servers, &third, "move one main");
+    assert!(servers.given().is_empty(), "they agree now");
+}
+
+/// Two computers changed the network while each saw other servers: one took three out, the other put four in. Both words of the owner count. RED when the next list has
+/// only the change of one of them.
+#[test]
+fn of_two_lists_with_one_number_the_next_one_has_both_changes() {
+    let (servers, first) = Servers::new(&["four", "one", "three", "two"]);
+    servers.found(&first, "main", &["one", "three", "two"]);
+    let second = servers.computer("second", &first, &["four", "one", "three", "two"]);
+    done(&servers, &second, "create main");
+    silence(&servers, &["three", "two"], true);
+    assert_eq!(typed(&servers, &first, "remove three").0.unwrap(), exit::TRY_LATER);
+    silence(&servers, &["three", "two"], false);
+    servers.silence("one", true);
+    assert_eq!(typed(&servers, &second, "move four main").0.unwrap(), exit::TRY_LATER);
+    servers.silence("one", false);
+    assert_eq!((servers.held("one"), servers.held("two")), (listed(2, &["one", "two"]), listed(2, &["four", "one", "three", "two"])));
+    let (_, err) = done(&servers, &first, "move one main");
+    assert!(err.contains("two computers of yours changed main at the same time, and the change that put four in was lost"), "{err}");
+    for name in ["four", "one", "two"] {
+        assert_eq!(servers.held(name), listed(3, &["four", "one", "two"]), "{name}");
+    }
+}
+
+/// A backup of the owner's computer from before a server was taken out names that server as one of the network, and its list does too.
+#[test]
+fn an_old_backup_does_not_bring_a_removed_server_back() {
+    let (servers, first) = Servers::new(&["one", "three", "two"]);
+    servers.found(&first, "main", &["one", "three", "two"]);
+    let backup = servers.computer("backup", &first, &["one", "three", "two"]);
+    backup.save_network(&first.network("main").unwrap()).unwrap();
+    std::fs::create_dir_all(backup.dir().join("lists")).unwrap();
+    for file in ["main.txt", "owner.pub"] {
+        std::fs::copy(first.dir().join("lists").join(file), backup.dir().join("lists").join(file)).unwrap();
+    }
+    assert_eq!(kept(&backup), listed(1, &["one", "three", "two"]), "the backup is one that can be read");
+    done(&servers, &first, "remove three");
+    servers.given();
+    let (out, _) = done(&servers, &backup, "move two main");
+    assert!(servers.given().is_empty() && out.contains("No longer in it: three."), "{out}");
+    assert_eq!((kept(&backup), backup.network("main").unwrap().members), (listed(2, &["one", "two"]), names(&["one", "two"])));
+    assert!(matches!(serverlist::renew(&servers, &backup, "main", "two", no_names, NOW, &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()), Renewed::Same));
+    // Only the word of the owner brings it back, and with a new key.
+    let old = backup.record("three").unwrap().link;
+    done(&servers, &backup, "move three main");
+    assert_eq!((servers.held("one"), servers.held("three")), (listed(3, &["one", "three", "two"]), listed(3, &["one", "three", "two"])));
+    assert_ne!(backup.record("three").unwrap().link, old);
+}
+
+#[test]
+fn a_server_that_does_not_answer_stops_no_change_and_gets_the_list_when_it_is_back() {
+    let (servers, home) = Servers::new(&["one", "three", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    servers.silence("two", true);
+    let (status, out, err) = typed(&servers, &home, "move three main");
+    assert_eq!(status.unwrap(), exit::TRY_LATER, "{out}{err}");
+    assert!(err.contains("two did not say which server list of main it holds") && err.contains("it gets the new list from the others when it is back"), "{err}");
+    assert_eq!((servers.held("one"), servers.held("two")), (listed(2, &["one", "three", "two"]), listed(1, &["one", "two"])));
+    servers.silence("two", false);
+    done(&servers, &home, "move three main");
+    assert_eq!(servers.held("two"), listed(2, &["one", "three", "two"]));
+}
+
+/// This computer has the id of a key that the server does not have (a record from a backup). RED when the command ends with 0: the server is in no list that works.
+#[test]
+fn a_server_with_another_key_than_the_record_says_does_not_take_the_list() {
+    let (servers, home) = Servers::new(&["one"]);
+    servers.found(&home, "main", &["one"]);
+    home.save_record(&ProxyRecord { link: crate::fixtures::link(6), ..servers.record("one") }).unwrap();
+    let (status, out, err) = typed(&servers, &home, "move one main");
+    assert_eq!((status.unwrap(), servers.held("one")), (exit::TRY_LATER, listed(1, &["one"])), "{out}{err}");
+    assert!(err.contains("the new list of main is not on one"), "{err}");
+    servers.tell(&home, &["one"]);
+    done(&servers, &home, "move one main");
+    assert_eq!((servers.held("one"), servers.joined("one")), (listed(3, &["one"]), is_in("main")));
+}
+
+/// Two computers of the owner. The first one has `fra1` in `shop`, and the second one has moved it to `blog` since.
+fn moved_by_another_computer() -> (Servers, Home, Home) {
+    let all = ["blog1", "fra1", "shop1"];
+    let (servers, first) = Servers::new(&all);
+    servers.found(&first, "shop", &["fra1", "shop1"]);
+    let second = servers.computer("second", &first, &all);
+    done(&servers, &second, "create blog");
+    done(&servers, &second, "move blog1 blog");
+    // The second one does not know `shop`: fra1 says that it is in it.
+    done(&servers, &second, "move fra1 blog");
+    assert_eq!((servers.joined("fra1"), held_of(&servers, "shop1", "shop")), (is_in("blog"), listed(2, &["shop1"])));
+    servers.given();
+    (servers, first, second)
+}
+
+/// The person at the first computer types `network remove fra1` and means `shop`. RED when that takes it out of `blog`, which nobody there has heard of.
+#[test]
+fn a_server_that_another_computer_has_moved_stays_where_it_is() {
+    let (servers, first, _second) = moved_by_another_computer();
+    let failure = fails(&servers, &first, "remove fra1");
+    assert_eq!((failure.code.as_str(), failure.exit), ("other-network", exit::REFUSED));
+    assert!(failure.message.contains("fra1 is in the network blog now") && failure.message.ends_with("azproxy network remove fra1"), "{}", failure.message);
+    for server in ["blog1", "fra1"] {
+        assert_eq!(held_of(&servers, server, "blog"), listed(2, &["blog1", "fra1"]), "{server}");
+    }
+    assert!(servers.given().is_empty());
+    // This computer knows it now, and the same command means the new network.
+    assert_eq!((still_in(&first, "fra1").unwrap(), first.network("shop").unwrap().members), (names(&["blog"]), names(&["shop1"])));
+    done(&servers, &first, "remove fra1");
+    assert_eq!((servers.joined("fra1"), held_of(&servers, "blog1", "blog")), (Joined::NoNetwork, listed(3, &["blog1"])));
+    assert_eq!(held_of(&servers, "shop1", "shop"), listed(2, &["shop1"]));
+}
+
+/// The same while `fra1` is off, so that nobody can tell the first computer where it is.
+#[test]
+fn a_server_that_another_computer_has_moved_and_that_is_off_loses_only_the_network_that_is_known_here() {
+    let (servers, first, second) = moved_by_another_computer();
+    servers.silence("fra1", true);
+    done(&servers, &first, "remove fra1");
+    assert_eq!((first.network_names(), first.network("shop").unwrap().members), (names(&["shop"]), names(&["shop1"])));
+    servers.silence("fra1", false);
+    assert_eq!((servers.joined("fra1"), held_of(&servers, "blog1", "blog"), kept_of(&second, "blog")), (is_in("blog"), listed(2, &["blog1", "fra1"]), listed(2, &["blog1", "fra1"])));
+}
+
+/// Two lists here are damaged, so each of them may name `one`, and `one` is off. RED when the command takes it out of a network by a guess.
+#[test]
+fn with_two_damaged_lists_nobody_guesses_which_network_is_meant() {
+    let (servers, home) = Servers::new(&["one", "three", "two"]);
+    servers.found(&home, "blog", &["three"]);
+    servers.found(&home, "shop", &["two"]);
+    let texts = ["blog", "shop"].map(|network| home.dir().join("lists").join(format!("{network}.txt")));
+    texts.iter().for_each(|text| std::fs::write(text, "torn").unwrap());
+    servers.silence("one", true);
+    let failure = fails(&servers, &home, "remove one");
+    assert_eq!((failure.code.as_str(), failure.exit), ("list-damaged", exit::CONFIG), "{}", failure.message);
+    assert!(failure.message.contains("blog, shop") && failure.message.contains("Nothing was changed"), "{}", failure.message);
+    assert!(servers.given().is_empty() && texts.iter().all(|text| std::fs::read_to_string(text).unwrap() == "torn"));
+    assert_eq!((home.network("blog").unwrap().members, home.network("shop").unwrap().members), (names(&["three"]), names(&["two"])));
+}
+
+/// RED when a server that is off counts as one in no network: another computer may have put it into one.
+#[test]
+fn a_server_in_no_network_by_the_files_here_is_asked_and_one_that_is_off_is_not_judged() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["two"]);
+    let failure = fails(&servers, &home, "remove one");
+    assert_eq!((failure.code.as_str(), failure.exit), ("not-a-member", exit::REFUSED));
+    servers.silence("one", true);
+    let failure = fails(&servers, &home, "remove one");
+    assert_eq!((failure.code.as_str(), failure.exit), (crate::outcome::SSH_UNREACHABLE, exit::TRY_LATER), "{}", failure.message);
+}
+
+/// RED when nobody says that the server still answers with the sites of its old network, which get no new version there.
+#[test]
+fn a_move_names_the_sites_that_stay_behind_and_those_that_come() {
+    let (servers, home) = Servers::new(&["one", "two"]);
+    servers.found(&home, "main", &["one", "two"]);
+    done(&servers, &home, "create blog");
+    for (host, network) in [("new.example.org", "blog"), ("old.example.org", "main")] {
+        folders::write(&home, &folders::Binding { host: host.to_string(), network: network.to_string(), folder: home.dir().join(host), staging: folders::Staging::New }).unwrap();
+    }
+    let _site = servers.store("two").ensure_site("old.example.org").unwrap();
+    let (out, _) = done(&servers, &home, "move two blog");
+    assert!(out.contains("two gets the sites of blog: new.example.org\n"), "{out}");
+    let stays = "two still answers for these sites, and they get no new version there any more: old.example.org. To take one away:\n  azproxy site remove old.example.org --proxy two\n";
+    assert!(out.contains(stays), "{out}");
+    let (out, _) = done(&servers, &home, "remove two");
+    assert!(out.contains(stays) && !out.contains("gets the sites"), "{out}");
+}
+
+/// The server that is out still has the key of the account at the certificate authority.
+#[test]
+fn after_a_removal_the_next_line_says_how_to_make_the_account_key_good_for_nothing() {
+    let (servers, home) = Servers::new(&["one", "three", "two"]);
+    servers.found(&home, "main", &["one", "three", "two"]);
+    let (out, _) = done(&servers, &home, "remove three");
+    assert!(!out.contains("--new-account"), "a computer that has asked no authority for anything has no account key to give up: {out}");
+    std::fs::create_dir_all(crate::acme::acme_dir(&home)).unwrap();
+    let (out, _) = done(&servers, &home, "remove two");
+    assert!(out.contains("Next: azproxy cert HOST --acme --network main --new-account"), "{out}");
+}
+
+/// RED when a network goes while a server of it, or one that was taken out and has not heard of it, still goes by its list.
+#[test]
+fn a_network_is_deleted_only_when_nobody_goes_by_its_list_any_more() {
+    let (servers, home) = Servers::new(&["one"]);
+    servers.found(&home, "main", &["one"]);
+    let is_refused = |why: &str| {
+        let failure = fails(&servers, &home, "delete main");
+        assert_eq!((failure.code.as_str(), failure.exit), ("network-not-empty", exit::REFUSED), "{why}");
+        assert!(failure.message.ends_with("azproxy network remove one"), "{why}: {}", failure.message);
+        assert_eq!((home.network_names(), kept(&home)), (names(&["main"]), listed(1, &["one"])), "{why}");
+    };
+    is_refused("it has a server");
+    servers.silence("one", true);
+    assert_eq!(fails(&servers, &home, "remove one").code, "nobody-says");
+    assert!(home.network("main").unwrap().members.is_empty());
+    is_refused("one does not know that it is out");
+    servers.silence("one", false);
+    done(&servers, &home, "remove one");
+    folders::write(&home, &folders::Binding { host: "www.example.org".to_string(), network: "main".to_string(), folder: home.dir().join("www"), staging: folders::Staging::New }).unwrap();
+    let list = home.dir().join("lists/main.txt");
+    let text = std::fs::read(&list).unwrap();
+    std::fs::write(&list, "torn").unwrap();
+    let failure = fails(&servers, &home, "delete main");
+    assert_eq!((failure.code.as_str(), failure.exit), ("list-damaged", exit::CONFIG), "it may name somebody");
+    std::fs::write(&list, text).unwrap();
+    let (out, _) = done(&servers, &home, "delete main");
+    assert!(out.starts_with("network main: deleted\n") && out.contains("--network NAME: www.example.org\n"), "{out}");
+    assert!(home.network_names().is_empty() && !list.exists());
+    assert_eq!(fails(&servers, &home, "delete main").code, "unknown-network");
+    // One of the same name is another network, and begins anew.
+    done(&servers, &home, "create main");
+    done(&servers, &home, "move one main");
+    assert_eq!((kept(&home), servers.joined("one")), (listed(1, &["one"]), is_in("main")));
+}
+
+/// `azproxy install` without `--network`. RED when a server that another computer put into `main` is taken for one in no network and goes into `default`.
+#[test]
+fn an_install_without_a_network_asks_the_server_where_it_is() {
+    let (servers, first) = Servers::new(&["one", "two"]);
+    servers.found(&first, "main", &["one"]);
+    let second = servers.computer("second", &first, &["one", "two"]);
+    let asked = |network: Option<&str>| Request { network: network.map(str::to_string), ..Request::default() };
+    let goes = |home: &Home, server: &str, network: Option<&str>| of_install(&servers, home, server, asked(network)).map(|request| request.network);
+    assert_eq!(goes(&second, "one", None).unwrap().as_deref(), Some("main"));
+    assert_eq!(goes(&second, "one", Some("main")).unwrap().as_deref(), Some("main"));
+    assert_eq!(goes(&second, "two", None).unwrap().as_deref(), Some(networks::DEFAULT));
+    assert_eq!(goes(&second, "two", Some("shop")).unwrap().as_deref(), Some("shop"));
+    let failure = goes(&second, "one", Some("shop")).unwrap_err();
+    assert_eq!((failure.code.as_str(), failure.exit), ("in-network", exit::REFUSED));
+    assert!(failure.message.ends_with("azproxy network move one shop"), "{}", failure.message);
+    // The server cannot say it: nobody guesses, and a person can.
+    servers.loses_its_list("one");
+    let failure = goes(&second, "one", None).unwrap_err();
+    assert_eq!((failure.code.as_str(), failure.exit), ("list-damaged", exit::CONFIG));
+    assert!(failure.message.contains("--network NAME"), "{}", failure.message);
+    assert_eq!(goes(&second, "one", Some("main")).unwrap().as_deref(), Some("main"));
+    servers.silence("one", true);
+    assert_eq!(goes(&second, "one", None).unwrap_err().exit, exit::TRY_LATER);
+    // A computer that has it in a network needs no answer.
+    assert_eq!(goes(&first, "one", None).unwrap(), None);
+    assert_eq!(goes(&first, "one", Some("shop")).unwrap_err().code, "in-network");
+}

@@ -374,3 +374,7 @@ impl Servers<'_> {
         done
     }
 }
+
+#[cfg(test)]
+#[path = "network_test.rs"]
+mod tests;
