@@ -534,6 +534,33 @@ pub fn last(machine: Machine) -> Vec<Step> {
     out
 }
 
+/// What a program that works alone has no use for ([`alone`]).
+///
+/// The first line makes a process. The others change what is written about a file and not what is in it, and Landlock looks at none of them: a program that
+/// may open one disk and no file could still take the right to read away from the folder of every other disk, when both belong to its user.
+static NOT_ALONE: [&str; 15] = [
+    "fork", "vfork",
+    "chmod", "fchmod", "fchmodat",
+    "setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr",
+    "utime", "utimes", "futimesat", "utimensat",
+];
+
+/// A second filter over that of a job, for one program that does one thing and ends, for example `mkfs.xfs`. It makes no other process: that one would go on
+/// after the program has ended, with everything that was handed to it. It can start threads, and it changes no mode, attribute or time of a file. The kernel
+/// takes the harder answer of the two filters.
+#[must_use]
+pub fn alone(machine: Machine) -> Vec<Step> {
+    let mut out = begun(machine);
+    for number in NOT_ALONE.iter().filter_map(|name| number_of(name, machine)) {
+        out.extend(when(number, &[answer(NOT_THERE)]));
+    }
+    if let Some(number) = number_of("clone", machine) {
+        out.extend(when(number, &[argument(0), Step { code: ANY_BIT, yes: 1, no: 0, k: THREAD }, answer(REFUSED)]));
+    }
+    out.push(answer(OPEN));
+    out
+}
+
 /// How the signals of a process are kept inside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signals {
