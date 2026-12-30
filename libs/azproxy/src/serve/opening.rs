@@ -65,7 +65,7 @@ impl Loaded {
     /// What the runner has and where the apps run: those that run already go on without a pause.
     pub fn place(self, network_pages: NetworkPages, clock: &Clock, log: &mut dyn FnMut(&str)) -> Placed {
         let Loaded(fleet) = self;
-        match Hub::new(&fleet.proxy, &fleet.sites, clock, network_pages) {
+        match Hub::new(&fleet.room, &fleet.sites, clock, network_pages) {
             Ok(hub) => {
                 let hub = Arc::new(hub);
                 hub.look_at_runner();

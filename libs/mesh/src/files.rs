@@ -376,6 +376,8 @@ impl std::error::Error for NoSource {}
 pub enum NotFetched {
     /// Of the servers that were asked, by name, why each one gives no more. Empty when there was none to ask.
     From(Vec<(String, NoSource)>),
+    /// It is larger than the caller takes. Not one byte of it was written.
+    TooLarge { size: u64, most: u64 },
     /// This server's own disk.
     Disk(PathBuf, io::Error),
 }
@@ -385,6 +387,7 @@ impl fmt::Display for NotFetched {
         match self {
             NotFetched::From(reasons) if reasons.is_empty() => out.write_str("there is no server to get the file from"),
             NotFetched::From(reasons) => out.write_str(&reasons.iter().map(|(name, why)| format!("{name}: {why}")).collect::<Vec<_>>().join("; ")),
+            NotFetched::TooLarge { size, most } => write!(out, "the file has {size} bytes, and this server takes {most} at most"),
             NotFetched::Disk(path, error) => write!(out, "{}: {error}", path.display()),
         }
     }
@@ -618,11 +621,37 @@ enum Holding {
     Coming(Arc<Getting>),
 }
 
-/// The files that this server gives to the others of a network. Any member of that network gets them.
-#[derive(Debug, Default)]
-pub struct Shelf(Mutex<BTreeMap<(String, Digest), Holding>>);
+/// Whether a server may have a file.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum May {
+    Have,
+    /// It hears the same as for a file that is not here.
+    Not,
+}
+
+/// Says whether the server with this id, a member of this network, may have the file with this id. It is asked for every piece.
+pub type Rule = Box<dyn Fn(&str, &Id, &Digest) -> May + Send + Sync>;
+
+/// The files that this server gives to others of a network, each to those that the program lets have it.
+pub struct Shelf {
+    rule: Rule,
+    files: Mutex<BTreeMap<(String, Digest), Holding>>,
+}
+
+impl fmt::Debug for Shelf {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Shelf").field("files", &self.files).finish_non_exhaustive()
+    }
+}
 
 impl Shelf {
+    /// A shelf without files. There is none without a rule: whoever knows the id of a file is not yet somebody who may have it.
+    #[must_use]
+    pub fn new(rule: Rule) -> Shelf {
+        Shelf { rule, files: Mutex::default() }
+    }
+
     /// Gives the file `path` to the members of `network` from now on, and returns its id. The program calls [`Shelf::take_off`] before it changes or removes the file.
     ///
     /// # Errors
@@ -631,44 +660,48 @@ impl Shelf {
     pub fn put(&self, network: &str, path: &Path) -> io::Result<Digest> {
         let sheet = Sheet::of(&mut File::open(path)?)?;
         let id = sheet.id();
-        lock(&self.0).insert((network.to_string(), id), Holding::Whole { path: path.to_path_buf(), sheet: Arc::new(sheet) });
+        lock(&self.files).insert((network.to_string(), id), Holding::Whole { path: path.to_path_buf(), sheet: Arc::new(sheet) });
         Ok(id)
     }
 
     /// Gives what is here of a file that still comes. [`Shelf::put_whole`] when it has its name.
     pub fn put_coming(&self, network: &str, getting: &Arc<Getting>) {
-        lock(&self.0).insert((network.to_string(), getting.sheet.id()), Holding::Coming(Arc::clone(getting)));
+        lock(&self.files).insert((network.to_string(), getting.sheet.id()), Holding::Coming(Arc::clone(getting)));
     }
 
     /// As [`Shelf::put`], for a file that came and was checked piece by piece.
     pub fn put_whole(&self, network: &str, getting: &Getting) {
-        lock(&self.0).insert((network.to_string(), getting.sheet.id()), Holding::Whole { path: getting.to.clone(), sheet: Arc::new(getting.sheet.clone()) });
+        lock(&self.files).insert((network.to_string(), getting.sheet.id()), Holding::Whole { path: getting.to.clone(), sheet: Arc::new(getting.sheet.clone()) });
     }
 
     pub fn take_off(&self, network: &str, id: &Digest) {
-        lock(&self.0).remove(&(network.to_string(), *id));
+        lock(&self.files).remove(&(network.to_string(), *id));
     }
 
     /// The files that members of `network` get here.
     #[must_use]
     pub fn ids(&self, network: &str) -> BTreeSet<Digest> {
-        lock(&self.0).keys().filter(|(of, _)| of == network).map(|(_, id)| *id).collect()
+        lock(&self.files).keys().filter(|(of, _)| of == network).map(|(_, id)| *id).collect()
     }
 
-    /// Answers a question about a file: the first record and the body. `None` for a question about something else.
+    /// Answers a question about a file, which the server `from` asks: the first record and the body. `None` for a question about something else.
     ///
-    /// Without what was asked for, the first record is `none` when it is not here, `unread` when this server cannot read it, and `odd` for a question that this
+    /// Without what was asked for, the first record is `none` when it is not here or `from` may not have it, `unread` when this server cannot read it, and `odd` for a question that this
     /// version does not know.
     #[must_use]
-    pub fn answer(&self, network: &str, question: &[u8]) -> Option<(&'static str, Vec<u8>)> {
+    pub fn answer(&self, network: &str, from: &Id, question: &[u8]) -> Option<(&'static str, Vec<u8>)> {
         let words = std::str::from_utf8(question).ok()?.strip_prefix(WORD)?.strip_prefix(' ')?;
-        Some(self.look(network, &words.split(' ').collect::<Vec<_>>()))
+        Some(self.look(network, from, &words.split(' ').collect::<Vec<_>>()))
     }
 
-    fn look(&self, network: &str, words: &[&str]) -> (&'static str, Vec<u8>) {
+    fn look(&self, network: &str, from: &Id, words: &[&str]) -> (&'static str, Vec<u8>) {
         let but = |word| (word, Vec::new());
         let Some(id) = words.get(1).and_then(|id| Digest::try_from(unhex(id)?).ok()) else { return but("odd") };
-        let Some(holding) = lock(&self.0).get(&(network.to_string(), id)).cloned() else { return but("none") };
+        match (self.rule)(network, from, &id) {
+            May::Have => {}
+            May::Not => return but("none"),
+        }
+        let Some(holding) = lock(&self.files).get(&(network.to_string(), id)).cloned() else { return but("none") };
         let sheet = match &holding {
             Holding::Whole { sheet, .. } => sheet,
             Holding::Coming(getting) => &getting.sheet,

@@ -256,7 +256,7 @@ impl SitePlan {
         Line::new("azproxy").word("site").word("remove").arg(&self.host).flag("--network", &self.network).word("--yes")
     }
 
-    /// `azproxy preview --site HOST --revoke --network NAME`: the previews of the site end.
+    /// `azproxy site preview HOST --revoke --network NAME`: the previews of the site end.
     #[must_use]
     pub fn revoke_command(&self) -> String {
         self.revoke_line().finish()
@@ -269,7 +269,7 @@ impl SitePlan {
     }
 
     fn revoke_line(&self) -> Line {
-        Line::new("azproxy").word("preview").flag("--site", &self.host).word("--revoke").flag("--network", &self.network)
+        Line::new("azproxy").word("site").word("preview").arg(&self.host).word("--revoke").flag("--network", &self.network)
     }
 
     /// `azproxy site list --network NAME`: what the machines hold.
@@ -575,7 +575,7 @@ pub struct PreviewPlan {
 }
 
 impl PreviewPlan {
-    /// `azproxy preview --site HOST --version N --minutes M --network NAME`. The program prints the link; the line holds none.
+    /// `azproxy site preview HOST --version N --minutes M --network NAME`. The program prints the link; the line holds none.
     #[must_use]
     pub fn command(&self) -> String {
         self.line().finish()
@@ -588,7 +588,7 @@ impl PreviewPlan {
     }
 
     fn line(&self) -> Line {
-        Line::new("azproxy").word("preview").flag("--site", &self.site.host).number("--version", self.version).number("--minutes", self.minutes).flag("--network", &self.site.network)
+        Line::new("azproxy").word("site").word("preview").arg(&self.site.host).number("--version", self.version).number("--minutes", self.minutes).flag("--network", &self.site.network)
     }
 }
 

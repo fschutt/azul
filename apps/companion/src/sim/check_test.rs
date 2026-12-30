@@ -215,8 +215,9 @@ fn a_big_screen_of_boxes_is_checked_in_a_blink() {
     for i in 0..3000 {
         nodes.push(node(100 + i, Some(0), &["az-target", "az-row"], zone(0.0, 900.0 + i as f32 * 56.0, 393.0, 56.0)));
     }
-    let started = std::time::Instant::now();
+    let before = azul_testroom::thread_time();
     let found = check(&nodes, &env());
     assert!(found.is_empty(), "{:?}", found.first());
-    assert!(started.elapsed().as_millis() < 500, "{:?}", started.elapsed());
+    let took = azul_testroom::thread_time() - before;
+    assert!(took.as_millis() < 500, "{took:?}");
 }

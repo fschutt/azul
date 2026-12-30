@@ -39,6 +39,7 @@ pub use azdrive_cli::tools::exit::Failure;
 pub use azlin_sdt::network::Network;
 
 pub mod acme;
+pub mod acme_change;
 pub mod acme_dns;
 pub mod acme_owner;
 pub mod acme_serve;
@@ -59,7 +60,6 @@ pub mod asked;
 pub mod backstage;
 pub mod bring;
 pub mod builds;
-pub mod catchup;
 pub mod changes;
 pub mod check;
 pub mod certs;
@@ -82,6 +82,7 @@ pub mod edge;
 #[cfg(feature = "server")]
 pub mod ending;
 pub mod fetch;
+pub mod former;
 pub mod firstrun;
 pub mod firstrun_order;
 #[cfg(feature = "server")]
@@ -132,14 +133,13 @@ pub mod mayhave;
 pub mod mcp;
 pub mod memory;
 pub mod folders;
-#[cfg(feature = "server")]
-pub mod localserve;
 #[cfg(feature = "install")]
 pub mod farewell;
 pub mod machines;
 pub mod mesh;
 pub mod networks;
 pub mod netsite;
+pub mod network_overview;
 #[cfg(feature = "server")]
 pub mod numbers;
 pub mod numbers_command;
@@ -156,8 +156,11 @@ pub mod template_parts;
 pub mod pagefile;
 pub mod pages;
 pub mod plan;
+#[cfg(feature = "server")]
+pub mod preview;
 pub mod peers;
 pub mod place;
+pub mod serverlist;
 pub mod service_state;
 pub mod serving;
 pub mod shows;
@@ -165,7 +168,6 @@ pub mod shows;
 pub mod pool;
 pub mod position;
 pub mod proxy_protocol;
-pub mod proxylist;
 pub mod pull;
 pub mod push;
 pub mod random;
@@ -204,6 +206,8 @@ pub mod strict;
 #[cfg(feature = "server")]
 pub mod sync;
 pub mod takeaway;
+#[cfg(feature = "server")]
+pub mod takeover;
 pub mod tickets;
 pub mod tls;
 pub mod traffic;

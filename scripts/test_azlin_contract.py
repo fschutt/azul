@@ -12,6 +12,8 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -84,6 +86,25 @@ class TheMockStack(unittest.TestCase):
         self.assertEqual(calls[-2]["client"], hello)
         self.assertEqual(calls[-1]["client"], None)
         self.assertEqual(calls[-1]["idempotency"], key)
+
+    def test_a_call_is_in_the_log_before_its_answer_is_sent(self):
+        # The last entry of the log at the moment when the first byte of an answer leaves.
+        logged = []
+        handler, server = azlin_mock_stack.TokenHandler, self.stack.token
+        send = handler.end_headers
+
+        def looks_and_sends(answer):
+            calls = server.requests()
+            logged.append(calls[-1]["path"] if calls else None)
+            send(answer)
+
+        # An answer in JSON, a page, a page of a payment, and an answer without a body.
+        paths = ["/v1/tiers", "/return/ok", "/v1/pay/c1", "/_bridge/ok"]
+        with unittest.mock.patch.object(handler, "end_headers", looks_and_sends):
+            for path in paths:
+                with urllib.request.urlopen(self.stack.token_url + path, timeout=30) as answer:
+                    answer.read()
+        self.assertEqual(logged, paths)
 
 
 if __name__ == "__main__":

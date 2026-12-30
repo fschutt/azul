@@ -109,7 +109,7 @@ fn a_ref_that_is_a_link_or_a_pipe_is_left_out() {
     let heads = top.join(".git/refs/heads");
     std::os::unix::fs::symlink(bed.path().join("secret"), heads.join("link")).unwrap();
     std::os::unix::fs::symlink(bed.path(), heads.join("folder")).unwrap();
-    assert!(std::process::Command::new("mkfifo").arg(heads.join("pipe")).status().unwrap().success());
+    azul_testroom::named_pipe(&heads.join("pipe"));
     fs::write(heads.join("large"), "a".repeat(100_000)).unwrap();
     assert_eq!(open(&top).branches().map(|(name, _)| name).collect::<Vec<_>>(), ["main"]);
 }

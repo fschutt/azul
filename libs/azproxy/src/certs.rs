@@ -356,16 +356,17 @@ pub(crate) mod remote_cert {
         Ok(format!(
             "set -eu\n{privilege}ROOT={root}\nBIN={binary}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}{FILE_FUNCTIONS}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\ncat > \"$TMP/bundle\" <<'{marker}'\n{text}{newline}{marker}\n\
              if ! \"$BIN\" cert-check --site \"$SITE\" < \"$TMP/bundle\" > \"$TMP/check\" 2> \"$TMP/why\"; then echo \"AZ-ERROR=$(head -c 400 \"$TMP/why\" | tr '\\n' ' ')\" >&2; exit 43; fi\n\
-             if $AS test -f \"$ROOT/sites/$SITE/acme.txt\"; then\n  if grep -qx 'AZ-CERT-SELF=yes' \"$TMP/check\"; then echo 'AZ-ERROR=on-acme' >&2; exit 48; fi\n  echo 'AZ-ACME=yes'\nfi\n\
-             az_dir \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/tls\"\n\
-             az_rm \"$ROOT/sites/$SITE/tls/from\" \"$ROOT/sites/$SITE/state/acme.txt\" \"$ROOT/sites/$SITE/state/acme-now\" \"$ROOT/sites/$SITE/state/acme-open\"\n\
-             az_put 0600 \"$ROOT/sites/$SITE/tls/bundle.pem\" < \"$TMP/bundle\"\n\
+             if $AS test -f \"$ROOM/sites/$SITE/acme.txt\"; then\n  if grep -qx 'AZ-CERT-SELF=yes' \"$TMP/check\"; then echo 'AZ-ERROR=on-acme' >&2; exit 48; fi\n  echo 'AZ-ACME=yes'\nfi\n\
+             az_dir \"$ROOM/sites\" \"$ROOM/sites/$SITE\" \"$ROOM/sites/$SITE/tls\"\n\
+             az_rm \"$ROOM/sites/$SITE/tls/from\" \"$ROOM/sites/$SITE/state/acme.txt\" \"$ROOM/sites/$SITE/state/acme-now\" \"$ROOM/sites/$SITE/state/acme-open\"\n\
+             az_put 0600 \"$ROOM/sites/$SITE/tls/bundle.pem\" < \"$TMP/bundle\"\n\
              cat \"$TMP/check\"\n\
              LINE=''\n\
              for _ in $(seq 1 {tries}); do\n  LINE=$($AS \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^certificate  *//p' | head -n 1) || true\n  case \"$LINE\" in *{short}*) break ;; esac\n  sleep 2\ndone\n\
              case \"$LINE\" in *{short}*) echo 'AZ-TAKEN=yes' ;; *) echo 'AZ-TAKEN=no' ;; esac\n\
              echo \"AZ-CERTIFICATE=$LINE\"\n\
              echo \"AZ-SITE=$SITE\"\n\
+             az_stays\n\
              echo 'AZ-STATE=changed'\n",
             newline = if text.ends_with('\n') { "" } else { "\n" },
             tries = TAKE_SECONDS / 2,

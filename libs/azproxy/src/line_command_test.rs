@@ -23,7 +23,7 @@ fn a_site_has_no_line_until_the_owner_switches_it_on() {
     // One that is free.
     config.port = 0;
     let clock: Clock = std::sync::Arc::new(|| 1_800_000_000);
-    let mut started = start(&store, &config, &Limits::default(), &clock, &mut |_| {}).unwrap();
+    let mut started = start(&crate::store::rooms::NetworkRoom::of_test(&store), &config, &Limits::default(), &clock, &mut |_| {}).unwrap();
     let line: std::sync::Arc<Line> = std::sync::Arc::clone(started.fleet.sites.line());
     assert!(!line.is_on("blog.example.org") && !line.is_on("never.example.org"));
     assert_eq!(say("on"), (Ok(0), "the line of blog.example.org is on\n".into()));

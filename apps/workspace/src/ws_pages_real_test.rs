@@ -55,7 +55,7 @@ impl SshTransport for Lists {
         }
         // the login of a server is its name
         let Some((name, sites)) = self.0.iter().find(|(name, _)| *name == target.user) else { return UnreachableSsh.run(target, script, timeout) };
-        let listing = Listing { proxies: vec![ProxySites { proxy: (*name).to_string(), address: "a".to_string(), sites: Ok(sites.clone()), memory: None, peers: None, disk: None }] };
+        let listing = Listing { proxies: vec![ProxySites { proxy: (*name).to_string(), address: "a".to_string(), sites: Ok(sites.clone()), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }] };
         Ok(Output { code: 0, stdout: format!("AZ-RC=0\nAZ-JSON={}\n", listing.to_json()), stderr: String::new(), truncated: false, ..Output::default() })
     }
 }
@@ -79,7 +79,7 @@ fn bench_with(name: &str, proxies: &[&str], servers: Option<Lists>) -> (TempDir,
                 port: 8080,
                 // a list with one key for two servers is refused
                 bridge_public: vec![nr; 32],
-                link: azproxy::proxylist::LinkId::parse(&format!("{nr:02x}").repeat(48)).expect("96 digits"),
+                link: azproxy::serverlist::LinkId::parse(&format!("{nr:02x}").repeat(48)).expect("96 digits"),
                 version: "v".to_string(),
                 object: None,
                 drive: None,
@@ -109,6 +109,11 @@ fn sync(name: &str, members: &[&str]) -> NetworkSync {
     NetworkSync { name: name.to_string(), kind: NetworkKind::Pages, members: members.iter().map(ToString::to_string).collect() }
 }
 
+/// A network of this computer whose servers answered when they were put in: `network move` takes no other.
+fn has_network(home: &std::path::Path, name: &str, servers: &[&str]) {
+    Home::new(home.to_path_buf()).save_network(&Network { name: name.to_string(), epoch: 0, members: names(servers) }).unwrap();
+}
+
 fn ran(status: i32, rows: &[(&str, Answer<()>)]) -> Ran {
     Ran { status, rows: rows.iter().map(|(name, answer)| ((*name).to_string(), answer.clone())).collect(), out: Zeroizing::new(Vec::new()), why: "what azproxy said".to_string(), notes: Vec::new() }
 }
@@ -124,31 +129,41 @@ fn names(list: &[&str]) -> Vec<String> {
 #[test]
 fn a_change_of_a_network_is_made_in_the_home_of_azproxy_and_nothing_else_is() {
     let (_dir, home, _keyring, pages) = bench("pages-real-sync", &["web1", "web2", "web3"]);
-    let members = || Home::new(home.clone()).network("main").unwrap().members;
+    let members = |name: &str| Home::new(home.clone()).network(name).unwrap().members;
     let joined = |name: &str| MemberChange::Joined(name.to_string());
-    let made = pages.sync_network(&sync("main", &["web1"]), &joined("web1")).expect("made").delivery;
-    assert!(made.notes.iter().any(|note| note.contains("web1 did not say which server list of main it holds")), "{:?}", made.notes);
-    // no server answers here: the network is made in the home, and each one is named that has not got the new list
-    assert_eq!((made.done, made.missed, members()), (names(&[]), names(&["web1"]), names(&["web1"])));
-    assert_eq!((pages.sent("main"), pages.sent("never-made")), (Ok(networks::Sent::NotYet(NotYet::Other)), Ok(networks::Sent::Yes)));
-    // the window does not show web1 and web2, which another computer put in: they stay, and the window is told
-    pages.sync_network(&sync("main", &["web1", "web2"]), &joined("web2")).expect("added");
-    let changed = pages.sync_network(&sync("main", &["web3"]), &joined("web3")).expect("added");
-    assert_eq!((changed.delivery.missed, members()), (names(&["web1", "web2", "web3"]), names(&["web1", "web2", "web3"])));
-    assert_eq!(changed.learned, Learned { joined: names(&["web1", "web2"]), left: Vec::new() });
+    has_network(&home, "main", &["web1", "web2", "web3"]);
+    // no server answers here, so none goes into another network, and each one stays where it is
+    let refused = pages.sync_network(&sync("shop", &["web1"]), &joined("web1"));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!((members("shop"), members("main")), (names(&[]), names(&["web1", "web2", "web3"])));
+    // one can be taken out all the same
     let changed = pages.sync_network(&sync("main", &["elsewhere", "web2", "web3"]), &MemberChange::Left("web1".to_string())).expect("taken out");
-    assert_eq!((members(), changed.learned), (names(&["web2", "web3"]), Learned { joined: Vec::new(), left: names(&["elsewhere"]) }));
-    assert_eq!(pages.read_networks().unwrap(), vec![sync("main", &["web2", "web3"])]);
+    assert!(changed.delivery.notes.iter().any(|note| note.contains("web2 did not say which server list of main it holds")), "{:?}", changed.delivery.notes);
+    assert_eq!((pages.sent("main"), pages.sent("never-made")), (Ok(networks::Sent::NotYet(NotYet::Other)), Ok(networks::Sent::Yes)));
+    assert_eq!((members("main"), changed.learned), (names(&["web2", "web3"]), Learned { joined: Vec::new(), left: names(&["elsewhere"]) }));
+    assert_eq!(pages.read_networks().unwrap(), vec![sync("main", &["web2", "web3"]), sync("shop", &[])]);
     // it is out already: that is what the person asked for
     pages.sync_network(&sync("main", &["web2", "web3"]), &MemberChange::Left("web1".to_string())).expect("out as before");
     assert!(!home.join("lists/main.txt").exists(), "no list was signed while no server answered");
     assert_eq!(pages.sync_network(&sync("other", &["nobody"]), &joined("nobody")), Err(PagesError::Unreachable), "this computer has no login for it");
 }
 
+/// `network remove` takes a server out of the network where it is. A window that still shows `web1` in `main`, when a terminal moved it to `shop`, must not take
+/// it out of `shop`.
+#[test]
+fn a_server_that_was_moved_to_another_network_stays_there_when_the_window_takes_it_out_of_the_old_one() {
+    let (_dir, home, _keyring, pages) = bench("pages-real-moved", &["web1", "web2"]);
+    has_network(&home, "main", &["web2"]);
+    has_network(&home, "shop", &["web1"]);
+    let done = pages.sync_network(&sync("main", &["web2"]), &MemberChange::Left("web1".to_string())).expect("it is out already");
+    assert_eq!((done.delivery.notes, done.learned), (Vec::new(), Learned::default()), "no command ran");
+    assert_eq!(pages.read_networks().unwrap(), vec![sync("main", &["web2"]), sync("shop", &["web1"])]);
+}
+
 #[test]
 fn a_server_that_does_not_answer_is_unreachable_and_nothing_is_signed() {
-    let (_dir, _home, keyring, pages) = bench("pages-real-down", &["web1"]);
-    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
+    let (_dir, home, keyring, pages) = bench("pages-real-down", &["web1"]);
+    has_network(&home, "main", &["web1"]);
     let before = keyring.counts().1;
     assert!(matches!(pages.read_sites("main"), Err(PagesError::Unreachable)), "{:?}", pages.read_sites("main"));
     assert!(matches!(pages.read_sites("nothing"), Err(PagesError::Failed(_))), "no such network");
@@ -158,9 +173,9 @@ fn a_server_that_does_not_answer_is_unreachable_and_nothing_is_signed() {
 /// A new customer never typed a command, so no key was there: "New website" ended with "No owner key on this computer."
 #[test]
 fn the_first_website_of_a_network_makes_the_owner_key() {
-    let (dir, _home, _keyring, pages) = bench_with("pages-real-first", &["web1"], Some(Lists(vec![("web1", Vec::new())])));
-    // the servers answer and take nothing, so what comes after the package fails
-    drop(pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())));
+    let (dir, home, _keyring, pages) = bench_with("pages-real-first", &["web1"], Some(Lists(vec![("web1", Vec::new())])));
+    // the servers take nothing, so what comes after the package fails
+    has_network(&home, "main", &["web1"]);
     let folder = dir.path().join("site");
     std::fs::create_dir_all(folder.join("public")).unwrap();
     std::fs::write(folder.join("azproxy.json"), r#"{"format": 3, "site": {"name": "Kestrel", "hosts": ["www.example.org"], "kind": "static"}, "package": {"root": "public"}}"#).unwrap();
@@ -215,8 +230,8 @@ fn s1044_a_php_site_that_azproxy_refuses_is_not_deployed_and_the_reason_is_shown
 
 #[test]
 fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
-    let (dir, _home, keyring, pages) = bench_with("pages-real-no-key", &["web1"], Some(Lists(vec![("web1", vec![site("blog.example.org", 1, &[])])])));
-    drop(pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())));
+    let (dir, home, keyring, pages) = bench_with("pages-real-no-key", &["web1"], Some(Lists(vec![("web1", vec![site("blog.example.org", 1, &[])])])));
+    has_network(&home, "main", &["web1"]);
     let before = keyring.names();
     let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "www.example.org".to_string() }, version: 1, smaller: None, staged: false };
     let folder = DeploySource::Folder(dir.path().join("site").display().to_string());
@@ -246,8 +261,8 @@ fn no_key_is_made_while_a_server_of_another_network_has_a_website_or_does_not_an
 
 #[test]
 fn a_folder_is_read_and_a_site_that_is_not_built_is_refused_before_a_key_is_asked_for() {
-    let (dir, _home, keyring, pages) = bench("pages-real-look", &["web1"]);
-    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
+    let (dir, home, keyring, pages) = bench("pages-real-look", &["web1"]);
+    has_network(&home, "main", &["web1"]);
     let sites = dir.path().join("sites");
     let blog = sites.join("blog");
     std::fs::create_dir_all(blog.join("content")).unwrap();
@@ -390,9 +405,9 @@ fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
     shop.previews = PreviewInfo { count: 1, open: 1, loaded: None, last_end: 1_800_003_600, ends: vec![(4, 1_800_003_600)] };
     let listing = Listing {
         proxies: vec![
-            ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop, site("blog.example.org", 1, &[])]), memory: None, peers: None, disk: None },
-            ProxySites { proxy: "web2".to_string(), address: "b".to_string(), sites: Ok(vec![site("shop.example.org", 3, &[])]), memory: None, peers: None, disk: None },
-            ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("connection refused".to_string()), memory: None, peers: None, disk: None },
+            ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop, site("blog.example.org", 1, &[])]), memory: None, peers: None, disk: None, before: Ok(Vec::new()) },
+            ProxySites { proxy: "web2".to_string(), address: "b".to_string(), sites: Ok(vec![site("shop.example.org", 3, &[])]), memory: None, peers: None, disk: None, before: Ok(Vec::new()) },
+            ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("connection refused".to_string()), memory: None, peers: None, disk: None, before: Ok(Vec::new()) },
         ],
     };
     let json = serde_json::to_vec(&listing.to_json()).unwrap();
@@ -406,13 +421,13 @@ fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
     let share = |live: u64, percent: u8| {
         let mut shop = site("shop.example.org", live, &[]);
         shop.rollout = Some(RolloutInfo { percent, new_version: Some(4), new_root: "04".repeat(32), old_version: Some(3), old_root: Some("03".repeat(32)) });
-        let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop]), memory: None, peers: None, disk: None }] };
+        let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop]), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }] };
         sites_of_listing(&serde_json::to_vec(&listing.to_json()).unwrap()).unwrap()[0].proxies[0].rollout
     };
     assert_eq!(share(3, 0), None, "nobody gets it: it waits");
     assert_eq!(share(4, 100), None, "it is the live version, and a rollback goes to the one before");
     assert_eq!(share(3, 100), Some((4, 100)), "the server has not taken it yet");
-    let down = Listing { proxies: vec![ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("refused".to_string()), memory: None, peers: None, disk: None }] };
+    let down = Listing { proxies: vec![ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("refused".to_string()), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }] };
     assert_eq!(sites_of_listing(&serde_json::to_vec(&down.to_json()).unwrap()), Err(PagesError::Unreachable));
     assert!(matches!(sites_of_listing(b"not json"), Err(PagesError::Failed(_))));
 }
@@ -420,7 +435,7 @@ fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
 /// The app does not answer on one server, its backup failed there, and a file is damaged: each is one trouble of that server alone.
 #[test]
 fn a_network_has_no_website_yet_when_every_server_says_so() {
-    let server = |name: &str, sites| ProxySites { proxy: name.to_string(), address: "a".to_string(), sites, memory: None, peers: None, disk: None };
+    let server = |name: &str, sites| ProxySites { proxy: name.to_string(), address: "a".to_string(), sites, memory: None, peers: None, disk: None, before: Ok(Vec::new()) };
     let of = |proxies: Vec<ProxySites>| websites_of(&serde_json::to_vec(&Listing { proxies }.to_json()).unwrap());
     let silent = || server("web2", Err("connection refused".to_string()));
     assert_eq!(of(vec![server("web1", Ok(Vec::new())), server("web2", Ok(Vec::new()))]), Ok(Websites::NoneYet));
@@ -441,7 +456,7 @@ fn what_a_server_says_does_not_work_reaches_the_report_of_the_page() {
         ..Services::default()
     };
     shop.problem = Some("in one line".to_string());
-    let sites = |sites| ProxySites { proxy: "web".to_string(), address: "a".to_string(), sites: Ok(sites), memory: None, peers: None, disk: None };
+    let sites = |sites| ProxySites { proxy: "web".to_string(), address: "a".to_string(), sites: Ok(sites), memory: None, peers: None, disk: None, before: Ok(Vec::new()) };
     let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), ..sites(vec![shop]) }, ProxySites { proxy: "web2".to_string(), ..sites(vec![site("shop.example.org", 3, &[])]) }] };
     let read = sites_of_listing(&serde_json::to_vec(&listing.to_json()).unwrap()).unwrap();
     let [first, second] = read[0].proxies.as_slice() else { panic!("two servers: {read:?}") };
@@ -485,7 +500,7 @@ fn budget_refusals_map_to_refused_errors_and_memory_fields_parse() {
     pinned.memory_index_bytes = 512;
     pinned.memory_body_bytes = 1024;
     pinned.app_cache_bytes = 256;
-    let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![pinned]), memory: None, peers: None, disk: None }] };
+    let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![pinned]), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }] };
     let sites = sites_of_listing(&serde_json::to_vec(&listing.to_json()).unwrap()).unwrap();
     let p = &sites[0].proxies[0];
     assert_eq!((p.pinned, p.memory_index_bytes, p.memory_body_bytes, p.app_cache_bytes), (true, 512, 1024, 256));
@@ -558,7 +573,7 @@ fn a_call_for_the_database_is_done_when_every_server_that_is_there_did_it() {
 /// A site that answers is never given another database.
 #[test]
 fn the_place_of_a_new_site_is_free_begun_or_taken() {
-    let sites = |name: &str, sites| ProxySites { proxy: name.to_string(), address: "a".to_string(), sites, memory: None, peers: None, disk: None };
+    let sites = |name: &str, sites| ProxySites { proxy: name.to_string(), address: "a".to_string(), sites, memory: None, peers: None, disk: None, before: Ok(Vec::new()) };
     let shop = |live: bool, staged: &[u64], app: Option<Word>| {
         let mut one = site("shop.example.org", 1, staged);
         one.live = one.live.filter(|_| live);
@@ -633,8 +648,8 @@ fn the_file_of_a_folder_says_what_is_made_smaller() {
 /// values of the setup do not go into the folder.
 #[test]
 fn a_new_site_from_a_folder_takes_the_folder_as_it_is() {
-    let (dir, _home, _keyring, pages) = bench("pages-real-folder-site", &["web1"]);
-    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
+    let (dir, home, _keyring, pages) = bench("pages-real-folder-site", &["web1"]);
+    has_network(&home, "main", &["web1"]);
     let own = dir.path().join("my shop");
     let starter = azlin_sdt::starters::STARTERS.iter().find(|starter| starter.id() == "wordpress").expect("WordPress");
     for (path, text) in starter.render("My shop", "de_DE_formal").into_iter().chain([("app/wp-login.php".to_string(), "<?php".to_string())]) {
@@ -698,8 +713,8 @@ fn a_new_site_from_a_folder_takes_the_folder_as_it_is() {
 /// "The servers did not do it. The log has the reason." was all that a new website of AzDrive said that nobody had built.
 #[test]
 fn a_new_website_that_is_not_built_says_the_commands_before_a_key_is_asked_for() {
-    let (dir, _home, keyring, pages) = bench("pages-real-not-built", &["web1"]);
-    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
+    let (dir, home, keyring, pages) = bench("pages-real-not-built", &["web1"]);
+    has_network(&home, "main", &["web1"]);
     let shop = dir.path().join("sites/shop");
     std::fs::create_dir_all(&shop).unwrap();
     std::fs::write(shop.join("azproxy.json"), r#"{"format": 3, "site": {"name": "Shop", "hosts": ["shop.example.org"], "kind": "static"}, "package": {"root": "dist"}}"#).unwrap();

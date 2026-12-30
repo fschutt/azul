@@ -3,7 +3,7 @@
 //! ([`azworkspace_core::pages_net`] makes its words), so the window and the command line never differ.
 //!
 //! The networks are azproxy's own: the lists of the proxy records of this computer, in its home. A network of the workspace is
-//! made to match there (`network create | add | remove`); a member that azproxy has no record of (it was not installed from this
+//! made to match there (`network create | move | remove`); a member that azproxy has no record of (it was not installed from this
 //! computer) is a machine that missed the call. What a call for a network did on each machine is a row for each of them
 //! ([`azproxy::outcome::Heard`]), and never read from the text. The keys that sign (the owner key of a folder that is packed, the control
 //! key of the records) are azproxy's, in the keyring of its own service; the owner key is made with the
@@ -227,8 +227,8 @@ impl AzproxyPages {
 
 /// Whether a server of `network` knows its last change, as azproxy notes it in its home.
 pub(crate) fn sent_of(home: &azproxy::home::Home, network: &str) -> Result<networks::Sent, azproxy::Failure> {
-    use azproxy::proxylist::Change;
-    Ok(match azproxy::proxylist::last_change(home, network)? {
+    use azproxy::serverlist::Change;
+    Ok(match azproxy::serverlist::last_change(home, network)? {
         Change::OnServers => networks::Sent::Yes,
         Change::HereOnly => networks::Sent::NotYet(networks::NotYet::Other),
     })
@@ -562,7 +562,7 @@ fn troubles_of(services: &Services) -> Vec<PageTrouble> {
     troubles
 }
 
-/// The link of `version` that `azproxy preview` printed (`version 3: https://...`), wiped when it is dropped.
+/// The link of `version` that `azproxy site preview` printed (`version 3: https://...`), wiped when it is dropped.
 pub(crate) fn link_of(out: &[u8], version: u64) -> Option<Zeroizing<String>> {
     let text = Zeroizing::new(String::from_utf8_lossy(out).to_string());
     let head = format!("version {version}: ");
@@ -772,12 +772,12 @@ impl PagesBackend for AzproxyPages {
         }
         let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
         let is_made = || home.network_names().contains(&sync.name);
-        let is_in = |server: &str| azproxy::proxylist::members(&home, &sync.name).iter().any(|member| member == server);
+        let is_in = |server: &str| azproxy::serverlist::members(&home, &sync.name).iter().any(|member| member == server);
         // What azproxy says of the servers and of earlier removals.
         let mut notes: Vec<String> = Vec::new();
         // `is_so`: each command asks the servers first, and may hear that another computer did the same already
-        let mut call = |verb: &str, server: Option<&str>, is_so: &dyn Fn() -> bool| -> Result<(), PagesError> {
-            let args: Vec<String> = ["network", verb, sync.name.as_str()].into_iter().chain(server).map(str::to_string).collect();
+        let mut call = |words: &[&str], is_so: &dyn Fn() -> bool| -> Result<(), PagesError> {
+            let args: Vec<String> = ["network"].iter().chain(words).map(ToString::to_string).collect();
             let ran = self.azproxy.run(self.keychain()?, &args, None);
             match ran.status {
                 // a server that was off when the list went out is named below; when all were, the change waits here ([`PagesBackend::sent`])
@@ -793,16 +793,22 @@ impl PagesBackend for AzproxyPages {
             home.record(server).map_err(|_| PagesError::Unreachable)?;
         }
         if matches!(change, MemberChange::Made | MemberChange::Joined(_)) && !is_made() {
-            call("create", None, &is_made)?;
+            call(&["create", &sync.name], &is_made)?;
         }
         match change {
             MemberChange::Made => {}
-            MemberChange::Joined(server) => call("add", Some(server), &|| false)?,
-            MemberChange::Left(server) => call("remove", Some(server), &|| !is_in(server))?,
+            MemberChange::Joined(server) => call(&["move", server, &sync.name], &|| false)?,
+            // `network remove` takes a server out of the network where it is: one that another computer moved to `shop` stays in `shop`
+            MemberChange::Left(server) if !is_in(server) && !azproxy::machines::networks_shown(&home, server).is_empty() => {}
+            MemberChange::Left(server) => call(&["remove", server], &|| !is_in(server))?,
         }
-        let late = azproxy::proxylist::undelivered(&home, &sync.name);
+        // A server that does not answer is not put in, and "try it later" is no change that waits.
+        if matches!(change, MemberChange::Joined(server) if !is_in(server)) {
+            return Err(PagesError::Unreachable.with_notes(notes));
+        }
+        let late = azproxy::serverlist::undelivered(&home, &sync.name);
         let (missed, done): (Vec<String>, Vec<String>) = self.members(&sync.name)?.into_iter().partition(|name| late.contains(name));
-        Ok(Synced { delivery: Delivery { done, missed, notes, unsure: Vec::new() }, learned: Learned::of(&sync.members, &azproxy::proxylist::members(&home, &sync.name)) })
+        Ok(Synced { delivery: Delivery { done, missed, notes, unsure: Vec::new() }, learned: Learned::of(&sync.members, &azproxy::serverlist::members(&home, &sync.name)) })
     }
 
     fn sent(&self, name: &str) -> Result<networks::Sent, PagesError> {

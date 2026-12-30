@@ -1,7 +1,3 @@
-#[path = "../../../scripts/ci/leave_out.rs"]
-mod leave_out;
-
-use leave_out::{leave_out, Needs};
 use super::*;
 use std::os::unix::net::UnixStream;
 
@@ -58,14 +54,9 @@ fn a_request_over_the_limit_an_unknown_verb_and_a_broken_line_are_refused_with_o
 #[test]
 fn a_client_gets_a_signed_entry_from_a_signer_on_a_socket_with_modes_0700_and_0600() {
     use std::os::unix::fs::PermissionsExt;
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-signer-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).unwrap();
-    let socket = base.canonicalize().unwrap().join("run").join("signer.sock");
-    if socket.as_os_str().len() > 100 {
-        leave_out(Needs::ShortPath, &format!("{} is too long for a unix socket", socket.display()));
-        return;
-    }
+    // the path of a socket has room for about a hundred letters: a folder for temporary files is short, a checkout may lie deep
+    let room = azul_testroom::Room::new("signer");
+    let socket = room.canonicalize().unwrap().join("run").join("signer.sock");
     let signing = Signing::generate().unwrap();
     let (id, keys) = (signing.key_id().to_string(), signing.verify_keys());
     let served = socket.clone();
@@ -115,14 +106,9 @@ fn the_id_and_public_verbs_answer_what_a_reader_needs_to_believe_the_signer() {
 #[test]
 fn the_signer_answers_three_bad_requests_on_three_connections_and_then_signs() {
     use std::os::unix::net::UnixStream;
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-signer-keeps-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).unwrap();
-    let socket = base.canonicalize().unwrap().join("run").join("signer.sock");
-    if socket.as_os_str().len() > 100 {
-        leave_out(Needs::ShortPath, &format!("{} is too long for a unix socket", socket.display()));
-        return;
-    }
+    // the path of a socket has room for about a hundred letters: a folder for temporary files is short, a checkout may lie deep
+    let room = azul_testroom::Room::new("signer");
+    let socket = room.canonicalize().unwrap().join("run").join("signer.sock");
     let signing = Signing::generate().unwrap();
     let keys = signing.verify_keys();
     let served = socket.clone();

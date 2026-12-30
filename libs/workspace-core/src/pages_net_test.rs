@@ -190,7 +190,7 @@ fn a_site_is_the_address_on_each_network_that_serves_the_page() {
     assert_eq!(sites.iter().map(|s| (s.network.as_str(), s.host.as_str())).collect::<Vec<_>>(), vec![("main", HOST), ("edge", HOST)]);
     assert_eq!(sites[0].page, page);
     assert_eq!(sites[0].remove_command(), "azproxy site remove www.example.org --network main --yes");
-    assert_eq!(sites[0].revoke_command(), "azproxy preview --site www.example.org --revoke --network main");
+    assert_eq!(sites[0].revoke_command(), "azproxy site preview www.example.org --revoke --network main");
     assert_eq!(sites[0].list_command(), "azproxy site list --network main");
     assert_eq!(the(&ws, &page).vms.len(), 3);
     let one = ws.plan_page_unserve(&c, &page, &net).expect("the site on main");
@@ -470,7 +470,7 @@ fn a_preview_plan_names_the_version_and_the_time_and_the_line_has_no_link() {
     let c = ctx(ANNA, &limits);
     let plans = ws.plan_page_preview(&c, &page, "v4", 30).expect("a plan");
     assert_eq!((plans[0].label.as_str(), plans[0].version, plans[0].minutes), ("v4", 4, 30));
-    assert_eq!(plans[0].command(), "azproxy preview --site www.example.org --version 4 --minutes 30 --network main");
+    assert_eq!(plans[0].command(), "azproxy site preview www.example.org --version 4 --minutes 30 --network main");
     assert!(!plans[0].command().contains("azp-preview"));
     assert_eq!(key(ws.plan_page_preview(&c, &page, "v9", 30)), "azworkspace-pages-version-unknown");
     for minutes in [0, 10_081] {

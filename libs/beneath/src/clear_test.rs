@@ -56,7 +56,7 @@ fn a_folder_goes_with_its_files_links_and_folders() {
     symlink(dir.path().join("other"), goes.join("folder")).unwrap();
     symlink(dir.path().join("other/a"), goes.join("a/b/c/file")).unwrap();
     symlink("nowhere", goes.join("a/broken")).unwrap();
-    assert!(std::process::Command::new("mkfifo").arg(goes.join("a/pipe")).status().unwrap().success());
+    azul_testroom::named_pipe(&goes.join("a/pipe"));
     fs::write(dir.path().join("own/stays"), "x").unwrap();
     assert_eq!(own(&dir).clear("goes", usize::MAX).unwrap(), Cleared::All);
     assert_eq!(fs::read_dir(dir.path().join("own")).unwrap().count(), 1, "what is beside it stays");

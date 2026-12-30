@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -547,6 +548,32 @@ class RequestLog(ServerTest):
         self.assertEqual(log[1]["key"], "mail/inbox/0001.eml")
         self.assertEqual(log[1]["status"], 200)
         self.assertEqual(self.server.object_gets(), ["mail/inbox/0001.eml"])
+
+    def test_a_request_is_in_the_log_before_its_answer_is_sent(self):
+        # What the log says at the moment when the first byte of an answer leaves.
+        logged = []
+        handler = self.server.RequestHandlerClass
+        send = handler.end_headers
+
+        def looks_and_sends(answer):
+            logged.append([(r["op"], r["status"]) for r in self.server.requests()][-1:])
+            send(answer)
+
+        with unittest.mock.patch.object(handler, "end_headers", looks_and_sends):
+            self.client.request("PUT", BUCKET, "a.txt", body=b"a")
+            self.get("a.txt")
+            self.client.request("HEAD", BUCKET, "a.txt")
+            self.list(prefix="a")
+            self.get("not-there.txt")
+            self.client.request("DELETE", BUCKET, "a.txt")
+        self.assertEqual(logged, [
+            [("PutObject", 200)],
+            [("GetObject", 200)],
+            [("HeadObject", 200)],
+            [("ListObjectsV2", 200)],
+            [(None, 404)],
+            [("DeleteObject", 204)],
+        ])
 
 
 class Versions(unittest.TestCase):

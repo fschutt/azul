@@ -605,6 +605,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return bucket, key, raw_path, query_pairs
 
     def respond(self, status, body=b"", headers=None):
+        self.log_entry(status)
         self.send_response(status)
         for name, value in (headers or {}).items():
             self.send_header(name, str(value))
@@ -615,7 +616,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if body and self.command != "HEAD" and status != 204:
             self.wfile.write(body)
-        self.status = status
 
     def check_write_conditions(self, info):
         """A conditional PUT's If-None-Match: * (no object yet) and If-Match (that version)."""
@@ -731,11 +731,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def handle_any(self):
         self.request_id = uuid.uuid4().hex[:16].upper()
-        self.status = 0
         self.presigned = False
         bucket, key, raw_path, query_pairs = self.split_request()
         query = dict(query_pairs)
-        record = {
+        self.entry = {
             "time": time.time(),
             "method": self.command,
             "bucket": bucket,
@@ -744,7 +743,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "range": self.headers.get("Range"),
             "host": self.headers.get("Host"),
             "op": None,
+            "status": 0,
+            "request_id": self.request_id,
         }
+        self.logged = False
         resource = "/" + "/".join(p for p in (bucket, key) if p)
         body = b""
         try:
@@ -762,14 +764,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.server.front is not None:
                 refused = self.server.front(self.headers, bucket)
                 if refused is not None:
-                    record["op"] = "Front"
+                    self.entry["op"] = "Front"
                     self.fail(refused, resource, refused.headers)
                     return
             self.authenticate(raw_path, query_pairs, payload_hash or EMPTY_SHA256)
             fault = self.server.fault_of(bucket)
             if fault is not None:
                 status, code, message, headers = fault
-                record["op"] = "Fault"
+                self.entry["op"] = "Fault"
                 self.fail(S3Error(status, code, message), resource, headers)
                 return
             ban = self.server.ban_of(bucket)
@@ -777,7 +779,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 until, clock = ban
                 closed = until is not None and clock() >= until
                 if closed or self.presigned or self.command in ("PUT", "POST", "DELETE"):
-                    record["op"] = "Banned"
+                    self.entry["op"] = "Banned"
                     why = ("This drive was closed after its ban." if closed else
                            "This drive is banned: it takes no writes and serves no links.")
                     error = self.server.node_failure("drive_banned", why)
@@ -787,7 +789,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.server.read_only_of is not None and self.command in ("PUT", "POST", "DELETE"):
                 code = self.server.read_only_of(bucket)
                 if code is not None:
-                    record["op"] = "ReadOnly"
+                    self.entry["op"] = "ReadOnly"
                     error = self.server.node_failure(code, "This drive takes no writes now.")
                     self.fail(error, resource, error.headers)
                     return
@@ -797,18 +799,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise S3Error(400, "XAmzContentSHA256Mismatch",
                               "The provided 'x-amz-content-sha256' header does not match what was "
                               "computed.")
-            record["op"] = self.dispatch(bucket, key, query, body)
+            self.dispatch(bucket, key, query, body)
         except BadKey as e:
-            record["op"] = record["op"] or "Refused"
+            self.entry["op"] = self.entry["op"] or "Refused"
             self.fail(S3Error(400, "InvalidArgument", str(e)), resource)
         except S3Error as e:
             self.fail(e, resource, getattr(e, "headers", None))
         except (ConnectionError, BrokenPipeError):
-            self.status = 499
+            # The client went away. If its answer had begun, the entry is in the log already.
+            self.log_entry(499)
         finally:
-            record["status"] = self.status
-            record["request_id"] = self.request_id
-            self.server.record(record)
+            if not self.logged:
+                self.log_entry(0)
+
+    def log_entry(self, status):
+        """Puts this request into the server's log, once; a second call changes its status. A
+        request that ends without an answer, by a fault of this server, has the status 0.
+
+        `respond` calls it before it sends the first byte. A test that has its answer asks
+        `Server.requests()` at once, and the request has to be in the list by then."""
+        self.server.record(self.entry, status, new=not self.logged)
+        self.logged = True
 
     def dispatch(self, bucket, key, query, body):
         store = self.server.store
@@ -818,35 +829,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "<Bucket>%s%s</Bucket>" % (element("Name", b), element("CreationDate", iso8601(0)))
                     for b in store.buckets()
                 )
+                self.entry["op"] = "ListBuckets"
                 self.respond(200, xml_document("ListAllMyBucketsResult", "<Buckets>%s</Buckets>" % items),
                              {"Content-Type": "application/xml"})
-                return "ListBuckets"
+                return
             raise S3Error(405, "MethodNotAllowed", "The specified method is not allowed.")
         if not key and self.command == "PUT":
             store.create_bucket(bucket)
+            self.entry["op"] = "CreateBucket"
             self.respond(200, headers={"Location": "/" + bucket})
-            return "CreateBucket"
+            return
         if not store.has_bucket(bucket):
             raise S3Error(404, "NoSuchBucket", "The specified bucket does not exist", BucketName=bucket)
         if not key:
             if self.command == "HEAD":
+                self.entry["op"] = "HeadBucket"
                 self.respond(200, headers=self.space_headers(bucket))
-                return "HeadBucket"
+                return
             if self.command == "GET":
                 if query.get("list-type") != "2":
                     raise S3Error(501, "NotImplemented", "this test server lists with ListObjectsV2 "
                                                          "(list-type=2) only")
                 self.list_objects(bucket, query)
-                return "ListObjectsV2"
+                return
             if self.command == "POST" and "delete" in query:
                 return self.delete_objects(bucket, body)
             raise S3Error(405, "MethodNotAllowed", "The specified method is not allowed.")
         if self.command == "POST" and "uploads" in query:
             upload_id = store.start_upload(bucket, key)
+            self.entry["op"] = "CreateMultipartUpload"
             self.respond(200, xml_document("InitiateMultipartUploadResult", element("Bucket", bucket)
                                            + element("Key", key) + element("UploadId", upload_id)),
                          {"Content-Type": "application/xml"})
-            return "CreateMultipartUpload"
+            return
         if "uploadId" in query:
             return self.multipart(bucket, key, query, body)
         if self.command in ("GET", "HEAD"):
@@ -857,8 +872,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise S3Error(404, "NoSuchKey", "The specified key does not exist.", Key=key)
             none_match = self.headers.get("If-None-Match")
             if none_match is not None and same_etag(none_match, info["etag"]):
+                self.entry["op"] = "HeadObject" if self.command == "HEAD" else "GetObject"
                 self.respond(304, headers={"ETag": info["etag"]})
-                return "HeadObject" if self.command == "HEAD" else "GetObject"
+                return
             headers = {
                 "Content-Type": mimetypes.guess_type(key)[0] or "application/octet-stream",
                 "ETag": info["etag"],
@@ -871,12 +887,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 headers["Content-Range"] = "bytes %d-%d/%d" % (start, end, info["size"])
                 headers["Content-Length"] = end - start + 1
                 data = b"" if self.command == "HEAD" else store.read(bucket, key, start, end)
+                self.entry["op"] = "HeadObject" if self.command == "HEAD" else "GetObject"
                 self.respond(206, data, headers)
             else:
                 headers["Content-Length"] = info["size"]
                 data = b"" if self.command == "HEAD" else store.read(bucket, key)
+                self.entry["op"] = "HeadObject" if self.command == "HEAD" else "GetObject"
                 self.respond(200, data, headers)
-            return "HeadObject" if self.command == "HEAD" else "GetObject"
+            return
         if self.command == "PUT" and self.headers.get("x-amz-copy-source") is not None:
             source = urllib.parse.unquote(self.headers["x-amz-copy-source"].split("?", 1)[0])
             source_bucket, _, source_key = source.lstrip("/").partition("/")
@@ -891,20 +909,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.check_quota(bucket, len(data), old["size"] if old else 0)
                 etag = store.write(bucket, key, data)
             result = element("LastModified", iso8601(store.info(bucket, key)["mtime"])) + element("ETag", etag)
+            self.entry["op"] = "CopyObject"
             self.respond(200, xml_document("CopyObjectResult", result), {"Content-Type": "application/xml"})
-            return "CopyObject"
+            return
         if self.command == "PUT":
             with store.write_lock:
                 old = store.info(bucket, key)
                 self.check_write_conditions(old)
                 self.check_quota(bucket, len(body), old["size"] if old else 0)
                 etag = store.write(bucket, key, body)
+            self.entry["op"] = "PutObject"
             self.respond(200, headers={"ETag": etag})
-            return "PutObject"
+            return
         if self.command == "DELETE":
             store.delete(bucket, key)
+            self.entry["op"] = "DeleteObject"
             self.respond(204)
-            return "DeleteObject"
+            return
         raise S3Error(405, "MethodNotAllowed", "The specified method is not allowed.")
 
     def delete_objects(self, bucket, body):
@@ -948,9 +969,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "<Error>%s%s%s</Error>" % (element("Key", key), element("Code", code),
                                        element("Message", message))
             for key, code, message in failed)
+        self.entry["op"] = "DeleteObjects"
         self.respond(200, xml_document("DeleteResult", children),
                      {"Content-Type": "application/xml"})
-        return "DeleteObjects"
 
     def check_quota(self, bucket, adding, replacing=0, skip_folder=None, skip_part=None):
         """QuotaExceeded when the bucket's stored bytes, its unfinished uploads' parts (less the
@@ -1008,22 +1029,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with store.write_lock:
                 self.check_quota(bucket, len(body), skip_folder=folder, skip_part=number)
                 etag = store.write_part(folder, number, body)
+            self.entry["op"] = "UploadPart"
             self.respond(200, headers={"ETag": etag})
-            return "UploadPart"
+            return
         if self.command == "GET":
             parts = "".join(
                 "<Part>%s%s%s</Part>" % (element("PartNumber", n), element("ETag", e), element("Size", size))
                 for n, e, size in store.parts(folder)
             )
+            self.entry["op"] = "ListParts"
             self.respond(200, xml_document("ListPartsResult", element("Bucket", bucket)
                                            + element("Key", key) + element("UploadId", upload_id)
                                            + element("IsTruncated", "false") + parts),
                          {"Content-Type": "application/xml"})
-            return "ListParts"
+            return
         if self.command == "DELETE":
             store.abort(folder)
+            self.entry["op"] = "AbortMultipartUpload"
             self.respond(204)
-            return "AbortMultipartUpload"
+            return
         if self.command == "POST":
             try:
                 root = ElementTree.fromstring(body)
@@ -1045,10 +1069,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.check_quota(bucket, sum(sizes.get(n, 0) for n, _ in listed),
                                  old["size"] if old else 0, skip_folder=folder)
                 etag = store.complete(folder, bucket, key, listed)
+            self.entry["op"] = "CompleteMultipartUpload"
             self.respond(200, xml_document("CompleteMultipartUploadResult", element("Bucket", bucket)
                                            + element("Key", key) + element("ETag", etag)),
                          {"Content-Type": "application/xml"})
-            return "CompleteMultipartUpload"
+            return
         raise S3Error(405, "MethodNotAllowed", "The specified method is not allowed.")
 
     def list_objects(self, bucket, query):
@@ -1109,6 +1134,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if rest and page:
             kind, value = page[-1]
             parts.append(element("NextContinuationToken", encode_token(value, kind == "prefix")))
+        self.entry["op"] = "ListObjectsV2"
         self.respond(200, xml_document("ListBucketResult", "".join(parts)),
                      {"Content-Type": "application/xml"})
 
@@ -1249,8 +1275,13 @@ class Server(http.server.ThreadingHTTPServer):
         host, port = self.server_address[:2]
         return "http://%s:%d" % (host, port)
 
-    def record(self, entry):
+    def record(self, entry, status, new):
+        """Sets the status of a request and, if it is `new`, adds it to the log and to the log
+        file. The file keeps the status of the answer also when the client goes away during it."""
         with self._lock:
+            entry["status"] = status
+            if not new:
+                return
             self._log.append(entry)
             if self.log_path:
                 with open(self.log_path, "a", encoding="utf-8") as f:

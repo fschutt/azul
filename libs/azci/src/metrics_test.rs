@@ -267,7 +267,7 @@ fn the_program_of_a_step_is_a_plain_name_and_nothing_else_of_the_command() {
 #[test]
 fn the_sampler_writes_the_samples_of_a_running_process_into_the_ring() {
     let dir = folder("sampler");
-    let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let mut child = std::process::Command::new(azul_testroom::child()).args(["wait", "30000"]).spawn().unwrap();
     let channel = Channel::new(Ring::open(&dir.join("ring"), DEFAULT_RING_BYTES, Vec::new()));
     let sampler = Sampler::start(child.id(), &dir, Duration::from_millis(250), channel.clone());
     // on a loaded machine the sampler gets its turns late: wait for the third sample, at most 30 s
