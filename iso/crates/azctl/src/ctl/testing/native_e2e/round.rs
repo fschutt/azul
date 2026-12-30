@@ -13,8 +13,8 @@ use azlin_proto::units::{Millis, Secs, UnixSecs};
 use azlin_regbase::SpaceId;
 use tokio::task::JoinHandle;
 
-use super::keys::Flaw;
-use super::orders::{Device, Line, Orders, Step};
+use super::orders::{Line, Orders, Step};
+use super::people::Person;
 use super::pieces::{stand, too_few, Checked, ChunkId, Held, Lies, Name, Named, Stand};
 use super::report::{Event, Left, Load, Seen, Times};
 use super::verdict::{Ledger, MayWait, Outcome, Thing, Up};
@@ -50,15 +50,13 @@ impl From<NoPlace> for String {
 pub struct Round<'a, 'b> {
     pub bench: &'a mut Bench<'b>,
     pub name: String,
-    pub space: SpaceId,
-    pub writer: Device,
+    /// Who works in this round. The account and its space are new.
+    pub person: Person,
     /// The folder with the copies of what was sent.
     pub kept: PathBuf,
     pub ledger: Ledger,
-    /// What the metadata said of the packs and entries. It never changes for these.
+    /// What the metadata said of the packs and entries. It never changes.
     named: BTreeMap<Thing, Named>,
-    /// The number of the head, and what the metadata said of it then.
-    head: Option<(u64, Named)>,
     /// The chunks that were at home on all servers when the test last asked. Nothing excuses the loss of a
     /// piece of these.
     at_home: BTreeSet<ChunkId>,
@@ -84,24 +82,21 @@ pub struct Reader<'a> {
 }
 
 impl<'a, 'b> Round<'a, 'b> {
-    /// A new space with a writer.
+    /// A new account with an empty space.
     ///
     /// # Errors
-    /// The system gives no random bytes, or the disk is full.
-    pub fn begin(bench: &'a mut Bench<'b>, name: String) -> Result<Round<'a, 'b>, String> {
-        let space = bench.keys.space()?;
+    /// The storage does not take the account, or the disk is full.
+    pub async fn begin(bench: &'a mut Bench<'b>, name: String) -> Result<Round<'a, 'b>, String> {
         Ok(Round {
-            writer: bench.keys.device(space, Flaw::None)?,
+            person: Person::arrives(bench, &name).await?,
             kept: bench.files.kept(&name)?,
             ledger: Ledger::default(),
             named: BTreeMap::new(),
-            head: None,
             at_home: BTreeSet::new(),
             slowest: Duration::ZERO,
             times: Times::default(),
             bench,
             name,
-            space,
         })
     }
 
@@ -117,10 +112,8 @@ impl<'a, 'b> Round<'a, 'b> {
         steps: Vec<Step>,
     ) -> Result<Orders, String> {
         let folder = format!("{}-writer", self.name);
-        let writer = &self.writer;
-        let orders = self
-            .bench
-            .orders(writer, writer, &folder, self.space, steps)?;
+        let (computer, space) = (&self.person.writer, self.person.space);
+        let orders = self.bench.orders(computer, &folder, space, steps)?;
         Ok(Orders {
             patience_secs: Secs::from_duration(patience),
             connect_ms: Millis::from_duration(connect),
@@ -163,11 +156,8 @@ impl<'a, 'b> Round<'a, 'b> {
                 "{name}: not all of the packs {packs:?} were sealed"
             ));
         }
-        let device = self.bench.keys.device(self.space, Flaw::None)?;
-        let orders = self
-            .bench
-            .orders(&device, &self.writer, name, self.space, vec![]);
-        let mut orders = orders?;
+        let (computer, space) = (&self.person.reader, self.person.space);
+        let mut orders = self.bench.orders(computer, name, space, vec![])?;
         if let Some(patience) = how.patience {
             orders.patience_secs = Secs::from_duration(patience);
         }
@@ -247,8 +237,8 @@ impl<'a, 'b> Round<'a, 'b> {
         for thing in self.ledger.open() {
             // nobody was told of it, so no answer is right or wrong here
             let key = self.key(&thing);
-            let account = self.bench.keys.account();
-            let named = self.bench.nodes.named(&living, &account, &key).await?;
+            let account = &self.person.account;
+            let named = self.bench.nodes.named(&living, account, &key).await?;
             left.push(left_of(thing, named.as_ref(), &held, killed_at)?);
         }
         let newest = self.ledger.moves();
@@ -263,7 +253,6 @@ impl<'a, 'b> Round<'a, 'b> {
                 Thing::Pack { number, .. } => {
                     may_wait.packs.insert(*number);
                 }
-                Thing::Head => may_wait.head = true,
                 Thing::Entry { number, .. } if *number == newest => may_wait.head = true,
                 // a new reader asks for the newest entry only
                 Thing::Entry { .. } => {}
@@ -295,8 +284,8 @@ impl<'a, 'b> Round<'a, 'b> {
         let is_it = |thing: &&Thing| matches!(thing, Thing::Pack { number, .. } if *number == pack);
         let thing = open.iter().find(is_it);
         let thing = thing.ok_or_else(|| format!("pack {pack} is not open"))?;
-        let (key, account) = (self.key(thing), self.bench.keys.account());
-        let Some(named) = self.bench.nodes.named(&living, &account, &key).await? else {
+        let (key, account) = (self.key(thing), &self.person.account);
+        let Some(named) = self.bench.nodes.named(&living, account, &key).await? else {
             return Ok(false);
         };
         let held = self.bench.nodes.held_by(&living).await?;
@@ -312,7 +301,7 @@ impl<'a, 'b> Round<'a, 'b> {
 
     /// The key of something in the bucket of the account, as the node makes it.
     fn key(&self, thing: &Thing) -> String {
-        let space = &self.space;
+        let space = &self.person.space;
         match thing {
             Thing::Pack { id, .. } => {
                 // two digits in front, so that no folder of a file system gets too many entries
@@ -320,12 +309,11 @@ impl<'a, 'b> Round<'a, 'b> {
                 format!("s/{space}/p/{two}/{id}")
             }
             Thing::Entry { object, .. } => format!("s/{space}/.azlin/meta/{object}"),
-            Thing::Head => format!("s/{space}/.azlin/head"),
         }
     }
 
-    /// What the metadata has for something that a client was told is there. For a pack or an entry that is
-    /// what it said the first time, since these never change.
+    /// What the metadata has for something that a client was told is there: what it said the first time, since a pack
+    /// and an entry never change.
     ///
     /// # Errors
     /// As [`Round::ask`].
@@ -342,29 +330,15 @@ impl<'a, 'b> Round<'a, 'b> {
     /// All have answered for [`BEHIND`], and none knows it, or only an older version: that is the worst that
     /// can happen. Or one of them does not answer.
     pub async fn ask(&mut self, nodes: &[String], thing: &Thing) -> Result<Named, NoPlace> {
-        let (key, account) = (self.key(thing), self.bench.keys.account());
-        let number = self.ledger.moves();
+        let (key, account) = (self.key(thing), &self.person.account);
         // none: the test has not asked for it before
-        let least = match thing {
-            Thing::Head => self.head.as_ref().map(|(then, named)| {
-                // every move of the head writes it anew, with a higher version
-                named.version + u64::from(number > *then)
-            }),
-            Thing::Pack { .. } | Thing::Entry { .. } => {
-                self.named.get(thing).map(|named| named.version)
-            }
-        };
+        let least = self.named.get(thing).map(|named| named.version);
         let (started, behind) = (Instant::now(), BEHIND.as_secs());
         loop {
-            let found = self.bench.nodes.named(nodes, &account, &key).await;
+            let found = self.bench.nodes.named(nodes, account, &key).await;
             let why = match found.map(|found| new_enough(found, least)) {
                 Ok(Ok(named)) => {
-                    match thing {
-                        Thing::Head => self.head = Some((number, named.clone())),
-                        Thing::Pack { .. } | Thing::Entry { .. } => {
-                            self.named.insert(thing.clone(), named.clone());
-                        }
-                    }
+                    self.named.insert(thing.clone(), named.clone());
                     return Ok(named);
                 }
                 Ok(Err(why)) => NoPlace::Lost(format!(

@@ -15,15 +15,23 @@ pub enum Answered {
         /// has the texts, and leaves out a word that it does not know.
         notices: Vec<SmallText>,
         /// The devices of this person, for the list in the settings. When one of them has a day in
-        /// `twice_on`, show the person a line: somebody else may have a copy of the key of that device, or
-        /// the device came back from a backup. The person takes it out and lets it in again. An app and a
-        /// recovery way get no list.
+        /// `twice_on`, show the person a line: "Maybe somebody else has a copy of this computer's key."
+        /// It says "maybe", because the device can also have come back from a backup. The person takes it
+        /// out and lets it in again. An app and a recovery way get no list.
         own: Vec<OwnDevice>,
         /// Whether the next start of the program finds it.
         saved: Saved,
     },
     /// The server says no. The old credential is still there and good until its end.
     Refused(Refused),
+    /// The servers have already answered a later question of this device, so this one counts no more.
+    /// Example: the laptop asks, and the program is started again before the answer comes. It begins to
+    /// count at 1 again, and the servers are at 1 already.
+    ///
+    /// Ask again at once, with the same [`Turn`](crate::Turn): the next question has a higher number than
+    /// the one that the server has named. Ask another server, so that none can keep this device busy with
+    /// this answer.
+    AskAgain,
 }
 
 /// Whether a new credential is written down.
@@ -118,8 +126,10 @@ impl Refused {
     }
 }
 
-/// The server says yes, and what it sends is not used. The device is as it was before the question.
-/// The fault is the server's, so the next question goes to another one.
+/// The answer is not used. The device is as it was before the question.
+///
+/// At [`NotTaken::GivenUp`] a later question is still on its way, so wait for its answer. In all other cases
+/// the fault is the server's, and the next question goes to another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NotTaken {
     /// The credential cannot be read, or it has ended before it began.
@@ -133,6 +143,18 @@ pub enum NotTaken {
     /// Then the log has two histories, and one of them is false. The person has to hear that.
     #[error("the server knows another history of this team")]
     OtherHistory,
+    /// The credential is from an earlier time than the one that this device has. A server has kept it back,
+    /// and gives it out now.
+    #[error("the server sent an older credential than the one of this device")]
+    Older,
+    /// The credential was given out by servers that knew fewer entries of the team log than this device
+    /// does. With it the device would take their old list for the present one.
+    #[error("the server sent a credential from an older list of this team")]
+    OlderList,
+    /// It is the answer to a question that was given up. This device has asked again since, and the servers
+    /// count the credential in this answer as lost.
+    #[error("this is the answer to a question that was given up")]
+    GivenUp,
 }
 
 #[cfg(test)]

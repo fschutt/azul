@@ -153,7 +153,7 @@ pub(crate) fn team_head(signed: Stamp) -> TeamHead {
     }
 }
 
-fn space_head(signed: Stamp) -> SpaceHead {
+pub(crate) fn space_head(signed: Stamp) -> SpaceHead {
     SpaceHead {
         account: ACCOUNT,
         space: SpaceId::from_bytes([2; 16]),

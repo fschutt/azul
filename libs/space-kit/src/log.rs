@@ -93,7 +93,7 @@ pub enum Written {
 
 impl Written {
     /// The end of a write that has sent nothing.
-    fn unsent(why: DriveError) -> Written {
+    pub(crate) fn unsent(why: DriveError) -> Written {
         match why {
             DriveError::NotArrived { .. } => Written::NotReached(why),
             _ if of_the_drive(&why) => Written::NotReached(why),

@@ -119,8 +119,8 @@ pub use policy::{AccountPolicy, PolicyCore, PolicyRest};
 pub use rows::{
     AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, GroupKind,
     GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, InvitationRow,
-    KeyEpochRow, LastGiven, LogLine, MemberRow, MemberState, RevocationRow, RevocationSubject,
-    RevokeReason, VoterSet,
+    KeyEpochRow, LastGiven, LogLine, LostCredential, MemberRow, MemberState, RevocationRow,
+    RevocationSubject, RevokeReason, VoterSet,
 };
 pub use said::Said;
 pub use share_rows::{
