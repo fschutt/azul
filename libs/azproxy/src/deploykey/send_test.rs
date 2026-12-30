@@ -53,9 +53,9 @@ fn served(proxies: &[&Store], run: &dyn Fn(&[SocketAddr])) {
                 let config = Config { root: proxy.root().to_path_buf(), port, ..Config::default() };
                 let root = (*proxy).clone();
                 let server = scope.spawn(move || {
-                    let transport = crate::proxylist::peer_transport();
+                    let links = crate::link_sim::LinkSim::new();
                     let log = Mutex::new(Vec::new());
-                    crate::serve::serve(&root, &config, &roomy(), &NoOpener, &transport, clock, stop, &mut |line| log.lock().unwrap().push(line.to_string()))
+                    crate::serve::serve(&root, &config, &roomy(), &NoOpener, &*links, clock, stop, &mut |line| log.lock().unwrap().push(line.to_string()))
                 });
                 let address = SocketAddr::from(([127, 0, 0, 1], port));
                 let until = std::time::Instant::now() + Duration::from_secs(20);

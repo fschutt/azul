@@ -20,7 +20,7 @@ fn first(settings: &Value) -> Access {
 
 fn proxy(dir: &TempDir, name: &str, public: &VerifyKeys) -> Store {
     let store = Store::new(dir.path().join(name));
-    commands::keygen(store.root(), &mut Vec::new()).unwrap();
+    commands::keygen(store.root(), commands::Keys::Missing, &mut Vec::new()).unwrap();
     trust(&store, &public_text(public), false).unwrap();
     store.ensure_site(SITE).unwrap();
     store
@@ -266,7 +266,7 @@ fn a_server_that_trusts_nobody_takes_nothing() {
     let dir = TempDir::new("azproxy-access-none");
     let (_, keys) = generate_control_key(&mut OsRng).unwrap();
     let store = Store::new(dir.path().join("a"));
-    commands::keygen(store.root(), &mut Vec::new()).unwrap();
+    commands::keygen(store.root(), commands::Keys::Missing, &mut Vec::new()).unwrap();
     store.ensure_site(SITE).unwrap();
     let text = sign(&first(&users()), &keys, NOW, &mut OsRng).unwrap();
     assert_eq!(accept(&store, &text, From::Peer, NOW).unwrap_err().code, "no-owner-control-key");

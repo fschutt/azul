@@ -629,4 +629,4 @@ impl Takes<'_> {
 
 #[cfg(test)]
 #[path = "takes_test.rs"]
-mod tests;
+pub(crate) mod tests;

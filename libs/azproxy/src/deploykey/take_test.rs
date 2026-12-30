@@ -225,6 +225,24 @@ fn a_version_that_the_owner_went_back_from_stays_away() {
     assert_eq!(bed.upload(&live, Do::Live, 4, CLOSED), Ok(Done::Live), "the next number goes on");
 }
 
+/// A site without a single deploy key has such files too: a server of the network was cut off while it gave a version of the owner.
+#[test]
+fn an_unfinished_file_of_another_server_goes_after_a_day_also_where_there_is_no_deploy_key() {
+    let bed = Bed::new();
+    assert!(!crate::deploykey::list::dir(&bed.site).is_dir());
+    let folder = bed.site.incoming_dir();
+    let begun = |name: &str, hours: u64| {
+        let file = fs::File::create(folder.join(name)).unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3_600)).unwrap();
+    };
+    for (name, hours) in [("shared-0a.sdt.0b.part", 25), ("shared-0c.sdt.0b.part", 1), ("another.sdt", 25)] {
+        begun(name, hours);
+    }
+    assert!(settle(&bed.site, &roomy(), NOW).is_empty());
+    let left = |name: &str| folder.join(name).exists();
+    assert_eq!((left("shared-0a.sdt.0b.part"), left("shared-0c.sdt.0b.part"), left("another.sdt")), (false, true, true));
+}
+
 #[test]
 fn a_key_with_no_previews_makes_none() {
     let bed = Bed::new();

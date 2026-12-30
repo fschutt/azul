@@ -244,7 +244,7 @@ impl Bed {
         let mut bed = Bed { dir, keys, clock, database, provider, mails, nodes: Vec::new(), more: more.to_string(), kind, app: Arc::default() };
         for number in 0..count {
             let store = Store::new(bed.dir.path().join(format!("node-{number}")));
-            commands::keygen(store.root(), &mut Vec::new()).unwrap();
+            commands::keygen(store.root(), commands::Keys::Missing, &mut Vec::new()).unwrap();
             trust(&store, &public_text(&public), false).unwrap();
             store.ensure_site(HOST).unwrap();
             let node = bed.start(store);
