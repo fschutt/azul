@@ -231,7 +231,7 @@ async fn run_on(setup: &Setup, store: &Store, job: &Job, record: &mut Record) ->
             return None;
         }
     };
-    let sent = if record.job.is_none() { send(setup, worker, store, job, record, &caller, &target, &blob_store).await } else { Start::Runs };
+    let sent = if record.job.is_none() { send(setup, store, job, record, &caller, &target, &blob_store).await } else { Start::Runs };
     let mut turned_away = None;
     match sent {
         Start::Runs => attach_until_ended(setup, &Worker::of(store), job, record, &caller, &target, &blob_store).await,
@@ -268,7 +268,7 @@ enum Start {
 }
 
 /// Sends the files and the job to the box and writes its code into the record.
-async fn send(setup: &Setup, worker: &Result<Worker, String>, store: &Store, job: &Job, record: &mut Record, caller: &Caller, target: &Target, blob_store: &BlobStore) -> Start {
+async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, caller: &Caller, target: &Target, blob_store: &BlobStore) -> Start {
     let mut spec = job.spec();
     let native = match crate::native_sent::question_of(job) {
         Ok(question) => question,
@@ -285,7 +285,7 @@ async fn send(setup: &Setup, worker: &Result<Worker, String>, store: &Store, job
     }
     let built = match Parts::of(job) {
         Some(parts) => ci_net::files_of(&parts),
-        None => worker.clone().and_then(|worker| blobs::build_manifest(worker, &job.work(), &remote::sent(job))),
+        None => Worker::of(store).and_then(|worker| blobs::build_manifest(worker, &job.work(), &remote::sent(job))),
     };
     let (manifest, paths) = match built {
         Ok(pair) => pair,
