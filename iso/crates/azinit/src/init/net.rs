@@ -6,10 +6,10 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
 
-use azlin_proto::node_toml::Net;
+use azlin_proto::{node_json::NodeJson, node_toml::Net};
 use rustix::io::Errno;
 
-use super::parse;
+use super::{net_cards, parse};
 use crate::util::sys_raw::{self, Ifreq, IfreqOp, Inet4Ioctl, Inet6Ioctl};
 use crate::{initlog, initwarn};
 
@@ -1110,6 +1110,13 @@ pub fn configure(nets: &[Net], dns: &[String]) -> Configured {
         leases,
         wanting,
     }
+}
+
+/// As [`configure`], for a server that has only its `node.json`: a node that asks to join, or a server that was started from the ISO. The cards are named by
+/// their numbers there ([`net_cards`]).
+pub fn configure_given(node: &NodeJson) -> Configured {
+    let dns: Vec<String> = node.dns.iter().map(ToString::to_string).collect();
+    configure(&net_cards::at_this_server(&net_cards::nets_of(node)), &dns)
 }
 
 /// How long an interface that has no lease waits after a failed try before it asks again.

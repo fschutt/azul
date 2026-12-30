@@ -46,7 +46,7 @@ use rustix::{io::Errno, net::RecvFlags, process::Signal};
 
 use self::{disk::OnDisk, door::Settings, network::Answers};
 use super::{
-    net,
+    net, net_cards,
     page::FromIso,
     power::Request,
     reconcile::Once,
@@ -423,21 +423,22 @@ impl Office {
     /// Sets the network up, takes the claim, and opens the port.
     fn open(given: &Given) -> Result<Office, String> {
         let Given { node, claim, owner } = given;
+        let nets = net_cards::at_this_server(&net_cards::nets_of(node));
+        let dns: Vec<String> = node.dns.iter().map(ToString::to_string).collect();
         let net::Configured {
             resolvers: _,
             leases,
             wanting,
-        } = net::configure_given(node);
+        } = net::configure(&nets, &dns);
         // the reverse-path filter would refuse the answer to a first question for an address
-        if network::has_address(node, &leases) {
+        if network::has_address(&nets, &leases) {
             super::sysctls_after_network();
         }
-        let is_written = Answers::here(node, &leases).write(Path::new(FOLDER));
+        let is_written = Answers::here(&nets, &leases).write(Path::new(FOLDER));
         if let Err(error) = is_written {
             // the owner's computer then shows that the addresses are not known
             initwarn!("iso: the addresses were not noted: {error}");
         }
-        let dns = node.dns.iter().map(ToString::to_string).collect();
         net::renewal_thread(leases, wanting, dns, super::sysctls_after_network);
         status::set_phase(status::NET);
 

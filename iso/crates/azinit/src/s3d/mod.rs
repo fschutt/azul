@@ -74,6 +74,8 @@ use openraft::BasicNode;
 use self::cluster::{Client as ClusterClient, RpcHandler};
 use self::control::Control;
 use self::ec::Layout;
+use self::meta::registry::issue::{self, AskedRefresh, Refreshed};
+use self::meta::registry::look;
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
 use crate::contract::exit::Fault;
@@ -410,6 +412,8 @@ pub struct Node {
     pub startup: startup::Startup,
     /// When this server last ran each of the leader's daily jobs ([`leader_jobs::LeaderJobs`]).
     pub jobs: leader_jobs::LeaderJobs,
+    /// Signs the credentials that this server gives out while it leads the metadata group.
+    pub signs: Arc<dyn meta::registry::issue::Signs>,
     /// The row version each `bucket_frozen` record is of ([`status::refrozen`]).
     pub frozen_gens: crate::util::durable::Durable<std::collections::BTreeMap<String, i64>>,
     /// The cluster RPCs refused because they spoke for another node than their caller: turns
@@ -971,6 +975,14 @@ impl Node {
             }
         }
         Err(NodeError::Unavailable(format!("no majority: {last}")))
+    }
+
+    /// Has the leader of the metadata group answer a question for a new credential.
+    pub async fn refresh(&self, asked: &AskedRefresh) -> Result<Refreshed, NodeError> {
+        self.at_leader("/rpc/registry/refresh", asked, || async {
+            issue::refresh(self, asked).await
+        })
+        .await
     }
 
     /// Linearizable read of an object's metadata.
@@ -1553,6 +1565,21 @@ impl Node {
                 let req: rpc::MetaGet = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
                     Ok(()) => Some(self.local_meta_get(&req).await.map_err(internal)?),
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
+            ("POST", "/rpc/registry/applied") => {
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => Some(look::applied(self).map_err(internal)?),
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
+            ("POST", "/rpc/registry/refresh") => {
+                let asked = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => Some(issue::refresh(self, &asked).await.map_err(internal)?),
                     Err(_) => None,
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
@@ -2518,6 +2545,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         home,
         startup: startup::Startup::default(),
         jobs: leader_jobs::LeaderJobs::load(Some(leader_jobs_file)),
+        signs: Arc::new(meta::registry::issue::NoSigner),
         frozen_gens,
         refusals: Default::default(),
         shards: OnceLock::new(),

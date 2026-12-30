@@ -223,6 +223,7 @@ fn n21_no_payer_anywhere() {
             account: acct(1),
             tier: tier("P1"),
             days: Days::new(1),
+            rest: Rest::DayForDay,
             source,
         },
         Event::PeriodReduced {
@@ -242,7 +243,10 @@ fn n21_no_payer_anywhere() {
             until: None,
         },
     ];
-    clean("PeriodGranted", &["account", "tier", "days", "source"]);
+    clean(
+        "PeriodGranted",
+        &["account", "tier", "days", "rest", "source"],
+    );
     clean("PeriodReduced", &["account", "days", "source", "of"]);
     clean("TierChanged", &["account", "tier", "source"]);
     clean("Invited", &["account", "tier", "until"]);

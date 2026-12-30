@@ -1337,7 +1337,10 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             let (_, claim2) = claim_pair();
             let (_, ck2) = post(
                 "/v1/checkout".into(),
-                priced(json!({"tier": "100GB", "method": "card", "months": 1, "claim_key": claim2})).await?,
+                priced(
+                    json!({"tier": "100GB", "method": "card", "months": 1, "claim_key": claim2}),
+                )
+                .await?,
                 None,
             )
             .await?;

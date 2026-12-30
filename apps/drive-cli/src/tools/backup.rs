@@ -1196,12 +1196,13 @@ pub fn list(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         let size = size_of(&item.key);
         let shown = session::shown(cx.settings, &item.key);
         if cx.settings.json {
-            let line = json!({ "key": shown, "created": item.created, "size": size, "kind": kind, "server": item.by, "disputed": item.disputed, "damaged": item.by.as_deref() == Some(retention::DAMAGED), "whole": item.whole, "checked": item.check == Check::Answered });
+            let line = json!({ "key": shown, "created": item.created, "size": size, "kind": kind, "server": item.by, "disputed": item.disputed, "damaged": item.damaged, "whole": item.whole, "checked": item.check == Check::Answered });
             text.push_str(&format!("{line}\n"));
         } else {
             // The mark tells the servers apart; their names are sealed in the backups.
             let server = match &item.by {
-                Some(by) if by == retention::DAMAGED => "  copy of a damaged database, or made without --pre and --post".to_string(),
+                _ if item.damaged && item.disputed => "  one record calls it a copy of a damaged database, another does not".to_string(),
+                _ if item.damaged => "  copy of a damaged database, or made without --pre and --post".to_string(),
                 None if item.disputed => "  several servers".to_string(),
                 Some(by) if several => format!("  server {}", by.get(..8).unwrap_or(by)),
                 None if several => "  no server".to_string(),
@@ -1329,7 +1330,7 @@ struct Newest {
 impl Newest {
     fn of(all: Vec<retention::Candidate>) -> Newest {
         let servers = servers_in(&all);
-        let (damaged, good): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b.by.as_deref() == Some(retention::DAMAGED));
+        let (damaged, good): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b.damaged);
         let last = |all: &mut dyn Iterator<Item = retention::Candidate>| all.max_by(|a, b| a.created.cmp(&b.created).then_with(|| a.key.cmp(&b.key)));
         Newest {
             checked: last(&mut good.iter().filter(|b| b.check == Check::Answered).cloned()),
@@ -1372,15 +1373,18 @@ fn look_up(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, 
     let last = here.last_good(settings);
     let Newest { good, damaged, servers, .. } = here;
     if let Some(damaged) = damaged.as_ref().filter(|d| restore && good.as_ref().is_none_or(|g| g.created < d.created)) {
-        return Err(Failure::new(
-            exit::INTEGRITY,
-            "newest-damaged",
+        let (key, at) = (session::shown(settings, &damaged.key), timefmt::utc(damaged.created));
+        // Whoever may add backups can also put a record beside a good one.
+        let text = if damaged.disputed {
             format!(
-                "{what}: the newest backup of {target}, {} of {} UTC, is a copy of a damaged database, or was made without its --pre and --post. {last}. Nothing was restored: give the name of the one to take",
-                session::shown(settings, &damaged.key),
-                timefmt::utc(damaged.created)
-            ),
-        ));
+                "{what}: one record of the newest backup of {target}, {key} of {at} UTC, says that it is a copy of a damaged database, or was made without its --pre and --post, and another record does not say it. azdrive backup verify --restore-test {key} shows whether it is whole. {last}. Nothing was restored: give the name of the one to take"
+            )
+        } else {
+            format!(
+                "{what}: the newest backup of {target}, {key} of {at} UTC, is a copy of a damaged database, or was made without its --pre and --post. {last}. Nothing was restored: give the name of the one to take"
+            )
+        };
+        return Err(Failure::new(exit::INTEGRITY, "newest-damaged", text));
     }
     // A copy of a damaged database is taken when there is nothing else, or by its own name.
     if let (Some(good), Some(damaged)) = (&good, &damaged) {

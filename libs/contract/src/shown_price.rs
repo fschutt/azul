@@ -59,7 +59,10 @@ impl PriceNow {
         let (agreed, now) = match self {
             PriceNow::List { list, price } => {
                 let agreed = match shown {
-                    Some(ShownPrice::List { list: seen, price: read }) => seen == list && read == price,
+                    Some(ShownPrice::List {
+                        list: seen,
+                        price: read,
+                    }) => seen == list && read == price,
                     Some(ShownPrice::AtMost { .. }) | None => false,
                 };
                 (agreed, price)

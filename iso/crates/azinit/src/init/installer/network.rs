@@ -16,10 +16,10 @@ use std::{
 };
 
 use azlin_node_setup::server::system::Asked;
-use azlin_proto::node_json::{Mac, NodeJson};
+use azlin_proto::node_toml::Net;
 
 use crate::{
-    init::{net, parse::Lease},
+    init::parse::{static_addr, Lease},
     util::durable::DurableFile,
 };
 
@@ -46,40 +46,26 @@ pub struct Answers {
 }
 
 impl Answers {
-    /// What init set up from the settings in the ISO.
+    /// What init set up from the settings in the ISO: `nets` with the names of the kernel.
     #[must_use]
-    pub fn here(node: &NodeJson, leases: &[(String, Lease)]) -> Answers {
-        let names: Vec<(Mac, String)> = net::interfaces()
-            .into_iter()
-            .filter_map(|name| {
-                let path = Path::new(net::NET_CLASS).join(&name).join("address");
-                let mac = std::fs::read_to_string(path).ok()?;
-                Some((Mac::try_from(mac.trim().to_string()).ok()?, name))
-            })
-            .collect();
+    pub fn here(nets: &[Net], leases: &[(String, Lease)]) -> Answers {
         // a kernel without IPv6 has no such file
         let six = std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
-        Answers::of(node, leases, &names, &six)
+        Answers::of(nets, leases, &six)
     }
 
     /// `six` is the kernel's list of IPv6 addresses. A network can give one that is not in the settings.
-    fn of(
-        node: &NodeJson,
-        leases: &[(String, Lease)],
-        names: &[(Mac, String)],
-        six: &str,
-    ) -> Answers {
+    fn of(nets: &[Net], leases: &[(String, Lease)], six: &str) -> Answers {
         let mut answers = Answers::default();
-        for card in &node.net {
-            let Some((_, name)) = names.iter().find(|(mac, _)| *mac == card.card) else {
-                continue;
-            };
-            for fixed in &card.fixed {
-                if let IpAddr::V4(ip) = fixed.addr.ip() {
-                    answers.address(name, IpAddr::V4(ip), fixed.addr.network().into(), "");
+        for net in nets {
+            for address in &net.addr {
+                if let Ok((IpAddr::V4(ip), length)) = static_addr(address) {
+                    answers.address(&net.iface, IpAddr::V4(ip), length.into(), "");
                 }
-                if let Some(router) = fixed.gw {
-                    answers.router(name, router);
+            }
+            for router in [&net.gateway4, &net.gateway6].into_iter().flatten() {
+                if let Ok(router) = router.parse() {
+                    answers.router(&net.iface, router);
                 }
             }
         }
@@ -154,8 +140,8 @@ fn address6(line: &str) -> Option<(&str, Ipv6Addr, u32, &'static str)> {
 
 /// Whether this server has an address that another computer can reach.
 #[must_use]
-pub fn has_address(node: &NodeJson, leases: &[(String, Lease)]) -> bool {
-    !leases.is_empty() || node.net.iter().any(|card| !card.fixed.is_empty())
+pub fn has_address(nets: &[Net], leases: &[(String, Lease)]) -> bool {
+    !leases.is_empty() || nets.iter().any(|net| !net.addr.is_empty())
 }
 
 #[cfg(test)]

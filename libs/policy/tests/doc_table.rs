@@ -1,12 +1,9 @@
-//! Check 1: `Policy::defaults(kind)` against the plan's own table (planning/architecture.md section
-//! 5.10). The test reads the document, finds the table, reads every row (the four-value rows, the
+//! Check 1: `Policy::defaults(kind)` against the plan's own table (planning/tables.md, 5.10). The test reads the document, finds the table, reads every row (the four-value rows, the
 //! single-value rows, and the rows with a special cell) and compares each cell with the default of
 //! its kind. A copy of the document with one cell edited, a row added or a row removed must fail:
 //! `defaults_test_fails_when_a_table_cell_is_edited`.
 //!
-//! The plan is found by the rule R7 (`AZLIN_PLAN_MD`; else the sibling checkout of azul-apps; if it
-//! is absent the test prints `SKIPPED: plan not present` and passes only while `AZLIN_PLAN_MD` is
-//! unset).
+//! The table of the smallest and the largest value of each rule is compared with `ends.rs` in the same way.
 //!
 //! Implements planning/architecture.md section 5.10 (the account policy, the table) and section 5.15
 //! (M4).
@@ -17,11 +14,11 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use azlin_policy::{
-    required_people, AccountKind, AdminQuorum, AuditLevel, DeviceApproval, ExternalSharing,
-    ManagedDefault, PaddingPolicy, Policy, QuorumClass, UpdatePolicy,
+    ends, required_people, AccountKind, AdminQuorum, AuditLevel, ClientVersion, DeviceApproval,
+    ExternalSharing, LinkMakers, ManagedDefault, PaddingPolicy, Policy, QuorumClass, UpdatePolicy,
 };
-use azlin_seams::Span;
-use common::{backticked, plan_text, table_rows, KINDS};
+use azlin_seams::{ByteCount, Span};
+use common::{backticked, table_rows, tables_text, KINDS};
 
 /// The rows of the table, by their first cell (the backticked names, joined by a comma), as the
 /// text of the value cell.
@@ -95,14 +92,12 @@ fn hours(row: &str, cell: &str) -> Result<u64, String> {
 
 /// The rows of the table that this crate knows, by name; a row that is in the document and not
 /// here, or here and not in the document, is a problem.
-const KNOWN_ROWS: [&str; 16] = [
+const KNOWN_ROWS: [&str; 15] = [
     "credential_ttl_s",
     "device_approval",
     "max_devices_per_member",
     "managed_default",
     "sso_required,sso_max_age_s",
-    "enroll_hold_s",
-    "passkey_recovery",
     "escrow_open_wait_s",
     "audit_level",
     "admin_quorum",
@@ -112,6 +107,7 @@ const KNOWN_ROWS: [&str; 16] = [
     "external_sharing",
     "allowed_networks",
     "updates",
+    "min_client",
 ];
 
 /// Compares every cell of the table of `plan` with `Policy::defaults`; every mismatch is a line of
@@ -249,25 +245,6 @@ fn check_defaults(plan: &str) -> Result<(), Vec<String>> {
             p.sso_max_age
         }));
         Ok(found)
-    });
-    check("enroll_hold_s", &|value| {
-        let want = Span::hours(hours("enroll_hold_s", value)? as u32);
-        Ok(every_kind("enroll_hold_s", want, &defaults, |p| {
-            p.enroll_hold
-        }))
-    });
-    check("passkey_recovery", &|value| {
-        per_kind(
-            "passkey_recovery",
-            value,
-            &defaults,
-            |cell| match cell {
-                "on" => Ok(true),
-                "off" => Ok(false),
-                other => Err(format!("an unknown cell {other:?}")),
-            },
-            |p| p.passkey_recovery,
-        )
     });
     check("escrow_open_wait_s", &|value| {
         let want = Span::hours(hours("escrow_open_wait_s", value)? as u32);
@@ -432,7 +409,38 @@ fn check_defaults(plan: &str) -> Result<(), Vec<String>> {
             )])
         }
     });
-    // The rows of link_policy and request_policy are read by tests/link_policy.rs.
+    check("min_client", &|value| {
+        // "...; 0.0.0, which is every version, until an admin sets one"
+        let start = value
+            .split_once("; ")
+            .and_then(|(_, rest)| rest.split_once(','))
+            .map(|(version, _)| version)
+            .ok_or_else(|| format!("min_client: no start value in {value:?}"))?;
+        let numbers: Vec<u16> = start
+            .split('.')
+            .filter_map(|number| number.parse().ok())
+            .collect();
+        let [major, minor, patch] = numbers[..] else {
+            return Err(format!("min_client: {start:?} is no version"));
+        };
+        let want = ClientVersion::new(major, minor, patch);
+        Ok(every_kind("min_client", want, &defaults, |p| p.min_client))
+    });
+    check("link_policy", &|value| {
+        // The one item of the row with start values; the names of the items are read by
+        // tests/link_policy.rs, as those of request_policy.
+        let makers = value
+            .split_once("`makers`: ")
+            .map(|(_, makers)| makers)
+            .ok_or_else(|| format!("link_policy: no `makers` in {value:?}"))?;
+        per_kind(
+            "link_policy makers",
+            makers,
+            &defaults,
+            |cell| LinkMakers::from_str(cell).map_err(|e| format!("{e}: {cell:?}")),
+            |p| p.link_policy.makers,
+        )
+    });
     // `padding` is not a row of the table (planning/architecture.md section 5.15, M4).
     for kind in KINDS {
         let policy = Policy::defaults(kind);
@@ -452,9 +460,7 @@ fn check_defaults(plan: &str) -> Result<(), Vec<String>> {
 
 #[test]
 fn defaults_match_architecture_5_10_table() {
-    let Some(plan) = plan_text() else {
-        return;
-    };
+    let plan = tables_text();
     if let Err(problems) = check_defaults(&plan) {
         panic!(
             "Policy::defaults does not match the table of 5.10:\n{}",
@@ -475,9 +481,7 @@ fn edited(plan: &str, old: &str, new: &str) -> String {
 
 #[test]
 fn defaults_test_fails_when_a_table_cell_is_edited() {
-    let Some(plan) = plan_text() else {
-        return;
-    };
+    let plan = tables_text();
     // The unedited document passes (so that every failure below is the edit's).
     if let Err(problems) = check_defaults(&plan) {
         panic!("the unedited plan fails: {problems:?}");
@@ -495,14 +499,24 @@ fn defaults_test_fails_when_a_table_cell_is_edited() {
             "credential_ttl_s",
         ),
         (
-            "| `device_approval` | self / self / self or quorum / self or quorum |",
-            "| `device_approval` | self / self / self / self or quorum |",
+            "| `device_approval` | self or quorum / self or quorum / self or quorum / self or quorum |",
+            "| `device_approval` | self or quorum / self or quorum / self / self or quorum |",
             "device_approval",
         ),
         (
-            "| `device_approval` | self / self / self or quorum / self or quorum |",
+            "| `device_approval` | self or quorum / self or quorum / self or quorum / self or quorum |",
             "| `device_approval` | self or quorum / self / self or quorum / self or quorum |",
             "device_approval",
+        ),
+        (
+            "`makers`: readers / readers / editors / editors |",
+            "`makers`: readers / readers / readers / editors |",
+            "makers",
+        ),
+        (
+            "0.0.0, which is every version,",
+            "1.0.0, which is every version,",
+            "min_client",
         ),
         (
             "| `max_devices_per_member` | 10 |",
@@ -518,16 +532,6 @@ fn defaults_test_fails_when_a_table_cell_is_edited() {
             "| no / no / optional / optional;",
             "| yes / no / optional / optional;",
             "sso_required",
-        ),
-        (
-            "| `enroll_hold_s` | 48 h for any enrollment",
-            "| `enroll_hold_s` | 24 h for any enrollment",
-            "enroll_hold_s",
-        ),
-        (
-            "| on / on / off / off;",
-            "| on / on / on / off;",
-            "passkey_recovery",
         ),
         (
             "| `escrow_open_wait_s` | 72 h for an active member |",
@@ -610,5 +614,191 @@ fn defaults_test_fails_when_a_table_cell_is_edited() {
                 .any(|p| p.contains("missing row") && p.contains("escrow_open_wait_s")),
             "{problems:?}"
         ),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The smallest and the largest value of each rule.
+// ---------------------------------------------------------------------------------------------
+
+/// `15 minutes`, `24 hours`, `14 days`, `1 day`.
+fn span_in_words(text: &str) -> Result<Span, String> {
+    let (number, unit) = text
+        .split_once(' ')
+        .ok_or_else(|| format!("{text:?} is no length of time"))?;
+    let number: u32 = number
+        .parse()
+        .map_err(|_| format!("{number:?} is no number"))?;
+    match unit {
+        "minutes" => Ok(Span::minutes(number)),
+        "hour" | "hours" => Ok(Span::hours(number)),
+        "day" | "days" => Ok(Span::days(number)),
+        other => Err(format!("{other:?} is no unit of time")),
+    }
+}
+
+/// A cell of the table up to its first `;` or `,`: `50; it counts only ...` is 50.
+fn first_words(cell: &str) -> &str {
+    cell.split([';', ',']).next().unwrap_or(cell).trim()
+}
+
+/// The row of a rule that has a smallest and a largest length of time.
+fn span_row(cells: &[String], want: ends::Between<Span>) -> Result<(), String> {
+    let [_, smallest, largest] = cells else {
+        return Err(format!("three cells, not {cells:?}"));
+    };
+    let read = ends::Between {
+        smallest: span_in_words(first_words(smallest))?,
+        largest: span_in_words(first_words(largest))?,
+    };
+    if read == want {
+        Ok(())
+    } else {
+        Err(format!("the table says {read:?}, the code {want:?}"))
+    }
+}
+
+/// The row of a rule that has a smallest and a largest number.
+fn number_row(cells: &[String], smallest: u8, largest: u8) -> Result<(), String> {
+    let want = [smallest.to_string(), largest.to_string()];
+    let read: Vec<&str> = cells.iter().skip(1).map(|cell| first_words(cell)).collect();
+    if read == want {
+        Ok(())
+    } else {
+        Err(format!("the table says {read:?}, the code {want:?}"))
+    }
+}
+
+/// The row whose cells are exactly these.
+fn word_row(cells: &[String], want: [&str; 2]) -> Result<(), String> {
+    if cells.iter().skip(1).eq(want) {
+        Ok(())
+    } else {
+        Err(format!("the table says {cells:?}, expected {want:?}"))
+    }
+}
+
+/// Compares the table of the ends with `ends.rs`: every mismatch is a line of the error, and a row more
+/// or less is one too.
+fn check_ends(plan: &str) -> Result<(), Vec<String>> {
+    let rows = match table_rows(plan, "| Rule | Smallest | Largest |") {
+        Ok(rows) => rows,
+        Err(error) => return Err(vec![error]),
+    };
+    let mut problems = Vec::new();
+    let mut names = Vec::new();
+    for cells in &rows {
+        let Some(name) = cells.first() else {
+            continue;
+        };
+        names.push(name.as_str());
+        let result = match name.as_str() {
+            "`credential_ttl_s`" => span_row(cells, ends::CREDENTIAL_TTL),
+            "`escrow_open_wait_s`" => span_row(cells, ends::ESCROW_OPEN_WAIT),
+            "`sso_max_age_s`" => span_row(cells, ends::SSO_MAX_AGE),
+            "`max_devices_per_member`" => {
+                number_row(cells, ends::MAX_DEVICES.smallest, ends::MAX_DEVICES.largest)
+            }
+            "`admin_quorum`" => number_row(
+                cells,
+                ends::ADMIN_QUORUM.smallest.get(),
+                ends::ADMIN_QUORUM.largest.get(),
+            ),
+            "`link_policy` maximum expiry, `request_policy` maximum expiry" => {
+                if ends::MAX_EXPIRY == ends::AtLeast(Span::days(1)) {
+                    word_row(cells, ["1 day", "none"])
+                } else {
+                    Err(format!("the code says {:?}", ends::MAX_EXPIRY))
+                }
+            }
+            "`request_policy` maximum files, maximum bytes" => {
+                if ends::MAX_FILES == ends::AtLeast(1)
+                    && ends::MAX_BYTES == ends::AtLeast(ByteCount::mib(1))
+                {
+                    word_row(cells, ["1 file, 1 MB", "none"])
+                } else {
+                    Err(format!(
+                        "the code says {:?} and {:?}",
+                        ends::MAX_FILES,
+                        ends::MAX_BYTES
+                    ))
+                }
+            }
+            // An end that depends on who signs: `min_client_fits`, tests/ends.rs.
+            "`min_client`" => word_row(
+                cells,
+                ["-", "the version of the device that signs the rule"],
+            ),
+            // No end of the value: where somebody signs in, the owners are left out.
+            "`sso_required`" => word_row(cells, ["does not apply to owners", "-"]),
+            "the other fields" => Ok(()),
+            other => Err(format!("unknown row {other:?}")),
+        };
+        if let Err(problem) = result {
+            problems.push(format!("{name}: {problem}"));
+        }
+    }
+    if names.len() != 10 {
+        problems.push(format!("ten rows, not {}: {names:?}", names.len()));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
+#[test]
+fn the_ends_of_the_rules_are_those_of_the_table() {
+    let plan = tables_text();
+    assert_eq!(check_ends(&plan), Ok(()));
+    for (old, new, names) in [
+        (
+            "| 15 minutes | 12 hours |",
+            "| 1 minutes | 12 hours |",
+            "credential_ttl_s",
+        ),
+        (
+            "| 15 minutes | 12 hours |",
+            "| 15 minutes | 30 days |",
+            "credential_ttl_s",
+        ),
+        (
+            "| 24 hours | 14 days |",
+            "| 24 hours | 15 days |",
+            "escrow_open_wait_s",
+        ),
+        (
+            "| 1 hour | 90 days, or none |",
+            "| 1 day | 90 days, or none |",
+            "sso_max_age_s",
+        ),
+        (
+            "| 2 | 50; it counts",
+            "| 1 | 50; it counts",
+            "max_devices_per_member",
+        ),
+        (
+            "| 1 | 8; what counts",
+            "| 1 | 9; what counts",
+            "admin_quorum",
+        ),
+        (
+            "| 1 file, 1 MB | none |",
+            "| 1 file, 2 MB | none |",
+            "maximum files",
+        ),
+        (
+            "| `sso_required` | does not apply to owners | - |\n",
+            "",
+            "ten rows",
+        ),
+    ] {
+        let copy = edited(&plan, old, new);
+        let problems = check_ends(&copy).expect_err(new);
+        assert!(
+            problems.iter().any(|problem| problem.contains(names)),
+            "the edit {old:?} -> {new:?} gave {problems:?}"
+        );
     }
 }

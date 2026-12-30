@@ -196,8 +196,26 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "lib.rs declares exactly the files of src/"
     );
     let expected: BTreeSet<String> = [
-        "access", "admit", "apply", "charge", "codec", "epochs", "grant", "keep", "kind", "ops",
-        "places", "proposal", "request", "role", "state", "writers",
+        "access",
+        "admit",
+        "apply",
+        "authority",
+        "charge",
+        "codec",
+        "epochs",
+        "grant",
+        "guests",
+        "keep",
+        "kind",
+        "ops",
+        "places",
+        "proposal",
+        "request",
+        "role",
+        "state",
+        "tables",
+        "waits",
+        "writers",
     ]
     .iter()
     .map(|s| s.to_string())

@@ -5,13 +5,18 @@
 //! to the client: he hears whether it is worth to ask again.
 
 use azlin_content::pack::NotSealed as WhyNot;
+use azlin_content::PackName;
+use azlin_known::Read;
 use azlin_regbase::ClientVersion;
+use azlin_seams::Epoch;
 use azlin_wire::bad::Bad;
-use azlin_wire::ids::{MapEpoch, ObjectVersion};
+use azlin_wire::body::Body as _;
+use azlin_wire::ids::{MapMark, ObjectName};
+use azlin_wire::limits::NEEDS_MOST;
 use azlin_wire::refuse::{
-    BadRequest, ClientTooOld, Conflict, Forbidden, Lagging, Leader, Lost, MapStale, Missing,
-    NotFound, NotReady, NotSealed, Overloaded, QuotaExceeded, QuotaLine, Refusal, RetryAfter,
-    Revoked, UnsupportedVerb, WhatRevoked, WhyBad, WhyForbidden, WhyWait,
+    BadRequest, ClientTooOld, Conflict, Forbidden, HowEnded, Lagging, Leader, Lost, MapStale,
+    Missing, NotFound, NotReady, NotSealed, ObjectNames, Overloaded, QuotaExceeded, QuotaLine,
+    Refusal, RetryAfter, Revoked, UnsupportedVerb, WhatRevoked, WhyBad, WhyForbidden, WhyWait,
 };
 use azlin_wire::values::{Amount, List, Wait};
 use azlin_wire::verbs::HeadNow;
@@ -34,6 +39,16 @@ const fn millis(number: u64) -> Wait {
     }
 }
 
+/// How a right ended, with the signed entries that prove it (`azlin_wire::verbs::EndProof`, as it is written).
+///
+/// A device that hears "you are out" closes. What it does with its files says the proof: without one a server that
+/// somebody took over could empty the computers of a whole company.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    pub how: HowEnded,
+    pub proof: Bytes,
+}
+
 /// Why a question was not done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
@@ -45,12 +60,22 @@ pub enum Refused {
     NotProven,
     /// The credential held once, and its time is over.
     Expired,
+    /// The registry gives him no new credential. The bytes are the answer that says why.
+    NoCredential(Bytes),
     /// A second `hello` on this connection, for somebody else.
     SecondCaller,
     /// The credential does not reach this space, or it may read there and not write.
     OutOfScope,
-    /// He had a right there, and it ended.
-    Ended,
+    /// He had a right there, and it ended. `NotKnown`: this server cannot show the entry that ended it now.
+    Ended(Read<Ended>),
+    /// He, his device or his credential was taken out of the account.
+    Revoked(WhatRevoked, Read<Ended>),
+    /// The order needs somebody at the keyboard: the signature of a passkey.
+    NoPerson,
+    /// This server cannot check this kind of question yet, so it does not do it.
+    NotYet,
+    /// Another reason of the protocol why he may not. Those with a body have a case of their own here.
+    Forbidden(WhyForbidden),
     /// This server has not read yet what the caller has: somebody let him in a second ago, for example.
     Behind {
         leader: Leader,
@@ -61,7 +86,10 @@ pub enum Refused {
     ReadOnly,
     /// The account is closed or locked: nothing of it is given out.
     Shut,
+    /// There is none. For objects there is [`Refused::NoObjects`], which names them.
     Missing(Missing),
+    /// These objects are not there: the one that he wants to read, or some that a new head needs.
+    NoObjects(Vec<ObjectName>),
     /// The node could not read what it needs to know. Whether the object is there is not known.
     NotReadable,
     /// Not now, and soon perhaps. After a write it may still have happened: the answer of the metadata group
@@ -81,9 +109,11 @@ pub enum Refused {
     TooManyUploads,
     /// This node takes no more now, or is about to stop. Another one can.
     Busy,
-    /// The client chose this node by an older map than the one the node has.
+    /// A server is away, and the others have no room for the pieces that would keep new data safe without it.
+    NoRoomWhileAway,
+    /// The client chose this node by another map than the one the node has.
     OldMap {
-        newest: MapEpoch,
+        newest: MapMark,
     },
     /// The cluster has no map yet.
     NoMap,
@@ -96,12 +126,16 @@ pub enum Refused {
         now: HeadNow,
         value: Bytes,
     },
-    /// Another version is there than the condition says.
-    OtherVersion {
-        now: ObjectVersion,
+    /// The name has other bytes already, and an object never changes.
+    OtherBytes {
+        hash: PackName,
     },
-    /// The condition names a version, and there is no such object.
-    NothingToReplace,
+    /// The space has another key by now.
+    OtherKey {
+        epoch: Epoch,
+    },
+    /// Somebody else was faster, in one of the ways that have no body.
+    Lost(Lost),
     Full {
         used: u64,
         limit: u64,
@@ -117,8 +151,22 @@ pub enum Refused {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Told {
     Nothing,
-    /// The refusal, and the body behind it. Only the head that is there has one.
+    /// The refusal, and the body behind it.
     Refusal(Refusal, Bytes),
+}
+
+/// The body of `not_found` for objects.
+fn names(objects: Vec<ObjectName>) -> Result<Bytes, Refused> {
+    let mut objects = objects;
+    objects.sort();
+    objects.dedup();
+    objects.truncate(NEEDS_MOST);
+    let names = List::new(objects).ok_or(Refused::NotReadable)?;
+    let written = ObjectNames { names }.write();
+    written.map(Bytes::from).map_err(|why| {
+        log::error!(target: "azlin::native", "azlin/1: the names of objects that are missing cannot be written: {why}");
+        Refused::NotReadable
+    })
 }
 
 impl Refused {
@@ -131,11 +179,29 @@ impl Refused {
                 let with = Lost::Head { head: now };
                 return Told::Refusal(Conflict { with }.into(), value);
             }
+            Refused::NoCredential(answer) => {
+                return Told::Refusal(forbidden(WhyForbidden::Refresh), answer);
+            }
             Refused::Stranger => forbidden(WhyForbidden::Stranger),
             Refused::NotProven => forbidden(WhyForbidden::NotProven),
             Refused::Expired => forbidden(WhyForbidden::Expired),
             Refused::OutOfScope => forbidden(WhyForbidden::Role),
-            Refused::Ended => forbidden(WhyForbidden::Ended),
+            Refused::Ended(Read::Known(Ended { how, proof })) => {
+                return Told::Refusal(forbidden(WhyForbidden::Ended { how }), proof);
+            }
+            // that the right ended is not said without the entry that ended it
+            Refused::Ended(Read::NotThere | Read::NotKnown(_)) => again(WHILE, WhyWait::Node),
+            Refused::Revoked(what, proof) => {
+                let proof = match proof {
+                    Read::Known(Ended { how: _, proof }) => proof,
+                    // the device stops here and keeps what it has, until it hears the reason from another server
+                    Read::NotThere | Read::NotKnown(_) => Bytes::new(),
+                };
+                return Told::Refusal(Revoked { what }.into(), proof);
+            }
+            Refused::NoPerson => forbidden(WhyForbidden::NoPerson),
+            Refused::NotYet => forbidden(WhyForbidden::NotYet),
+            Refused::Forbidden(why) => forbidden(why),
             Refused::Behind { leader } => Lagging { leader }.into(),
             Refused::Unpaid => forbidden(WhyForbidden::Unpaid),
             Refused::ReadOnly => forbidden(WhyForbidden::ReadOnly),
@@ -144,6 +210,15 @@ impl Refused {
             }
             .into(),
             Refused::Missing(what) => NotFound { what }.into(),
+            Refused::NoObjects(objects) => {
+                return match names(objects) {
+                    Ok(names) => {
+                        let what = Missing::Object;
+                        Told::Refusal(NotFound { what }.into(), names)
+                    }
+                    Err(why) => why.told(),
+                };
+            }
             Refused::NotReadable => again(WHILE, WhyWait::Node),
             Refused::NotNow => again(MOMENT, WhyWait::Node),
             Refused::TooFew => again(MOMENT, WhyWait::TooFew),
@@ -157,20 +232,22 @@ impl Refused {
                 // an empty list of the others is allowed, so this is never reached
                 None => again(MOMENT, WhyWait::Node),
             },
-            Refused::OldMap { newest } => MapStale { epoch: newest }.into(),
+            Refused::NoRoomWhileAway => again(WHILE, WhyWait::NoRoomWhileAway),
+            Refused::OldMap { newest } => MapStale { map: newest }.into(),
             Refused::NoMap => NotReady { wait: WHILE }.into(),
             Refused::NotSealed(why) => NotSealed { why: why.into() }.into(),
             Refused::Bad(bad) => bad.into(),
             Refused::OtherHash => BadRequest { why: WhyBad::Body }.into(),
             Refused::SecondCaller => BadRequest { why: WhyBad::Order }.into(),
-            Refused::OtherVersion { now } => {
-                let with = Lost::Version { version: now };
+            Refused::OtherBytes { hash } => {
+                let with = Lost::OtherBytes { hash };
                 Conflict { with }.into()
             }
-            Refused::NothingToReplace => {
-                let with = Lost::NoObject;
+            Refused::OtherKey { epoch } => {
+                let with = Lost::KeyEpoch { epoch };
                 Conflict { with }.into()
             }
+            Refused::Lost(with) => Conflict { with }.into(),
             Refused::Full { used, limit } => QuotaExceeded {
                 line: QuotaLine::Storage,
                 used: Amount::of(used),

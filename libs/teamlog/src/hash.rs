@@ -22,7 +22,7 @@
 use azlin_policy::{
     LinkPolicy, LinkPolicyPatch, Policy, PolicyPatch, RequestPolicy, RequestPolicyPatch,
 };
-use azlin_regbase::{CosignedBy, Way};
+use azlin_regbase::{ClientVersion, CosignedBy, Way};
 use azlin_seams::{hash48, Hash48};
 
 use crate::apply::Actor;
@@ -156,6 +156,7 @@ fn member(enc: &mut Enc, value: &Member) {
         key_stands,
         in_role,
         admin_since,
+        role_from,
         passkeys,
         passkey_missed_until,
         recovery,
@@ -184,6 +185,7 @@ fn member(enc: &mut Enc, value: &Member) {
     }
     since_when(enc, *in_role);
     since_when(enc, *admin_since);
+    enc.u64(role_from.get());
     enc.count(passkeys.len());
     for (id, key) in passkeys {
         enc.bytes(id.as_bytes());
@@ -275,6 +277,7 @@ fn group(enc: &mut Enc, value: &Group) {
 
 fn link_policy(enc: &mut Enc, value: &LinkPolicy) {
     let LinkPolicy {
+        makers,
         audiences,
         max_expiry,
         password_for_anyone,
@@ -287,6 +290,7 @@ fn link_policy(enc: &mut Enc, value: &LinkPolicy) {
         open_logs,
         slugs,
     } = value;
+    enc.str(makers.as_str());
     let classes = audiences.classes();
     enc.count(classes.len());
     for class in classes {
@@ -329,8 +333,6 @@ fn policy(enc: &mut Enc, value: &Policy) {
         managed_default,
         sso_required,
         sso_max_age,
-        enroll_hold,
-        passkey_recovery,
         escrow_open_wait,
         audit_level,
         admin_quorum,
@@ -340,6 +342,7 @@ fn policy(enc: &mut Enc, value: &Policy) {
         external_sharing,
         updates,
         padding,
+        min_client,
     } = value;
     enc.u64(credential_ttl.as_secs());
     enc.str(device_approval.as_str());
@@ -347,8 +350,6 @@ fn policy(enc: &mut Enc, value: &Policy) {
     enc.str(managed_default.as_str());
     enc.bool(*sso_required);
     span_opt(enc, *sso_max_age);
-    enc.u64(enroll_hold.as_secs());
-    enc.bool(*passkey_recovery);
     enc.u64(escrow_open_wait.as_secs());
     enc.str(audit_level.as_str());
     enc.u8(admin_quorum.get());
@@ -358,10 +359,18 @@ fn policy(enc: &mut Enc, value: &Policy) {
     enc.str(external_sharing.as_str());
     enc.str(updates.as_str());
     enc.str(padding.as_str());
+    version(enc, *min_client);
+}
+
+fn version(enc: &mut Enc, value: ClientVersion) {
+    for part in [value.major(), value.minor(), value.patch()] {
+        enc.u32(u32::from(part));
+    }
 }
 
 fn link_policy_patch(enc: &mut Enc, value: &LinkPolicyPatch) {
     let LinkPolicyPatch {
+        makers,
         audiences,
         max_expiry,
         password_for_anyone,
@@ -374,6 +383,7 @@ fn link_policy_patch(enc: &mut Enc, value: &LinkPolicyPatch) {
         open_logs,
         slugs,
     } = value;
+    enc.opt(*makers, |enc, word| enc.str(word.as_str()));
     enc.opt(audiences.as_ref(), |enc, set| {
         let classes = set.classes();
         enc.count(classes.len());
@@ -433,8 +443,6 @@ fn policy_patch(enc: &mut Enc, value: &PolicyPatch) {
         managed_default,
         sso_required,
         sso_max_age,
-        enroll_hold,
-        passkey_recovery,
         escrow_open_wait,
         audit_level,
         admin_quorum,
@@ -444,6 +452,7 @@ fn policy_patch(enc: &mut Enc, value: &PolicyPatch) {
         external_sharing,
         updates,
         padding,
+        min_client,
     } = value;
     enc.opt(*credential_ttl, |enc, span| enc.u64(span.as_secs()));
     enc.opt(*device_approval, |enc, word| enc.str(word.as_str()));
@@ -451,8 +460,6 @@ fn policy_patch(enc: &mut Enc, value: &PolicyPatch) {
     enc.opt(*managed_default, |enc, word| enc.str(word.as_str()));
     enc.opt(*sso_required, |enc, flag| enc.bool(flag));
     enc.opt(*sso_max_age, span_opt);
-    enc.opt(*enroll_hold, |enc, span| enc.u64(span.as_secs()));
-    enc.opt(*passkey_recovery, |enc, flag| enc.bool(flag));
     enc.opt(*escrow_open_wait, |enc, span| enc.u64(span.as_secs()));
     enc.opt(*audit_level, |enc, word| enc.str(word.as_str()));
     enc.opt(*admin_quorum, |enc, quorum| enc.u8(quorum.get()));
@@ -462,6 +469,7 @@ fn policy_patch(enc: &mut Enc, value: &PolicyPatch) {
     enc.opt(*external_sharing, |enc, word| enc.str(word.as_str()));
     enc.opt(*updates, |enc, word| enc.str(word.as_str()));
     enc.opt(*padding, |enc, word| enc.str(word.as_str()));
+    enc.opt(*min_client, version);
 }
 
 fn delegation(enc: &mut Enc, value: &Delegation) {

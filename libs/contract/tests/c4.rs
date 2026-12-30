@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use azlin_contract::dbtokens::{
-    access, Access, Database, DbDescriptor, DescriptorDocument, DescriptorType, NodeToken,
-    Principal, Roots, TokenScope, Writer, ACCESS, DB_TABLE,
+    access, Access, Auth, Database, DbDescriptor, DescriptorDocument, DescriptorType, Grant,
+    NodeToken, Principal, Roots, TokenScope, Writer, ACCESS, DB_TABLE, MAX_FALLBACKS,
 };
 use azlin_contract::links::{
     LinkAudience, LinkGroup, LinkKind, LinkNotify, LinkRights, Strength, LINK_OPTIONS,
@@ -804,7 +804,7 @@ fn document(entry: impl Fn(&str) -> String) -> String {
 
 fn libsql(name: &str) -> String {
     format!(
-        "{{\"type\": \"libsql\", \"url\": \"libsql://{name}.example.net\", \"auth\": {{\"bearer\": \"sealed-{name}\"}}, \"roots\": \"turso\", \"fallback\": [\"libsql://{name}-b.example.net\"]}}"
+        "{{\"type\": \"libsql\", \"url\": \"libsql://{name}.example.net\", \"access\": \"read\", \"auth\": {{\"bearer\": \"sealed-{name}\"}}, \"roots\": \"turso\", \"fallback\": [{{\"url\": \"libsql://{name}-b.example.net\", \"auth\": {{\"bearer\": \"sealed-{name}-b\"}}, \"roots\": \"turso\"}}]}}"
     )
 }
 
@@ -815,8 +815,9 @@ fn parse(json: &str) -> Result<std::collections::BTreeMap<Database, DbDescriptor
     }
 }
 
-const MIXED_CTL: &str = "{\"type\": \"sqld\", \"url\": \"https://db.example.net:8080\", \"auth\": {\"basic\": {\"user\": \"u\", \"password\": \"sealed-p\"}}, \"roots\": {\"pinned_hash\": \"ab\"}}";
-const MIXED_REL: &str = "{\"type\": \"node-local\", \"url\": \"file:/var/lib/azlin/rel.db\"}";
+const MIXED_CTL: &str = "{\"type\": \"sqld\", \"url\": \"https://db.example.net:8080\", \"access\": \"read\", \"auth\": {\"basic\": {\"user\": \"u\", \"password\": \"sealed-p\"}}, \"roots\": {\"pinned_hash\": \"ab\"}}";
+const MIXED_REL: &str =
+    "{\"type\": \"node-local\", \"url\": \"file:/var/lib/azlin/rel.db\", \"access\": \"read\"}";
 
 fn mixed() -> String {
     document(|name| match name {
@@ -834,7 +835,13 @@ fn a_document_of_eight_descriptors_reads_and_each_part_is_typed() {
     assert_eq!(ctl.kind, DescriptorType::Libsql);
     assert_eq!(ctl.url, "libsql://ctl.example.net");
     assert_eq!(ctl.roots, Some(Roots::Turso));
-    assert_eq!(ctl.fallback, ["libsql://ctl-b.example.net"]);
+    assert_eq!(ctl.access, Grant::Read);
+    let [older] = ctl.fallback.as_slice() else {
+        panic!("one fallback: {:?}", ctl.fallback);
+    };
+    assert_eq!(older.url, "libsql://ctl-b.example.net");
+    // the token of the new address does not open the old database
+    assert_eq!(older.auth, Auth::Bearer("sealed-ctl-b".into()));
     let read = parse(&mixed()).expect("reads");
     assert_eq!(read[&Database::Ctl].kind, DescriptorType::Sqld);
     assert_eq!(
@@ -871,7 +878,7 @@ fn a_document_that_is_not_all_eight_typed_descriptors_is_refused() {
     // a name twice (serde's map would keep the last)
     let twice = document(libsql).replacen(
         "{\"ctl\":",
-        "{\"ctl\": {\"type\": \"libsql\", \"url\": \"libsql://x\", \"auth\": {\"bearer\": \"t\"}, \"roots\": \"system\"}, \"ctl\":",
+        "{\"ctl\": {\"type\": \"libsql\", \"url\": \"libsql://x\", \"access\": \"read\", \"auth\": {\"bearer\": \"t\"}, \"roots\": \"system\"}, \"ctl\":",
         1,
     );
     assert_eq!(parse(&twice), Err("json"));
@@ -879,11 +886,11 @@ fn a_document_that_is_not_all_eight_typed_descriptors_is_refused() {
         assert_eq!(parse(bad), Err("json"), "{bad}");
     }
     let libsql_with = |url: &str| {
-        format!("{{\"type\": \"libsql\", \"url\": \"{url}\", \"auth\": {{\"bearer\": \"t\"}}, \"roots\": \"system\"}}")
+        format!("{{\"type\": \"libsql\", \"url\": \"{url}\", \"access\": \"read\", \"auth\": {{\"bearer\": \"t\"}}, \"roots\": \"system\"}}")
     };
-    let extra = "{\"type\": \"libsql\", \"url\": \"libsql://a\", \"auth\": {\"bearer\": \"t\"}, \"roots\": \"system\", \"extra\": 1}";
+    let extra = "{\"type\": \"libsql\", \"url\": \"libsql://a\", \"access\": \"read\", \"auth\": {\"bearer\": \"t\"}, \"roots\": \"system\", \"extra\": 1}";
     assert_eq!(parse(&one("ctl", extra)), Err("json"));
-    let postgres = "{\"type\": \"postgres\", \"url\": \"libsql://a\", \"auth\": {\"bearer\": \"t\"}, \"roots\": \"system\"}";
+    let postgres = "{\"type\": \"postgres\", \"url\": \"libsql://a\", \"access\": \"read\", \"auth\": {\"bearer\": \"t\"}, \"roots\": \"system\"}";
     assert_eq!(parse(&one("ctl", postgres)), Err("json"));
     for url in ["http://a", "libsql://", "https://", "ftp://a", "a", ""] {
         assert_eq!(
@@ -895,42 +902,133 @@ fn a_document_that_is_not_all_eight_typed_descriptors_is_refused() {
     assert_eq!(
         parse(&one(
             "ctl",
-            "{\"type\": \"node-local\", \"url\": \"libsql://a\"}"
+            "{\"type\": \"node-local\", \"url\": \"libsql://a\", \"access\": \"read\"}"
         )),
         Err("bad_url")
     );
     assert_eq!(
         parse(&one(
             "ctl",
-            "{\"type\": \"node-local\", \"url\": \"file:\"}"
+            "{\"type\": \"node-local\", \"url\": \"file:\", \"access\": \"read\"}"
         )),
         Err("bad_url")
     );
     assert_eq!(
         parse(&one(
             "ctl",
-            "{\"type\": \"libsql\", \"url\": \"libsql://a\", \"roots\": \"system\"}"
+            "{\"type\": \"libsql\", \"url\": \"libsql://a\", \"access\": \"read\", \"roots\": \"system\"}"
         )),
         Err("auth_roots")
     );
     assert_eq!(
         parse(&one(
             "ctl",
-            "{\"type\": \"libsql\", \"url\": \"libsql://a\", \"auth\": {\"bearer\": \"t\"}}"
+            "{\"type\": \"libsql\", \"url\": \"libsql://a\", \"access\": \"read\", \"auth\": {\"bearer\": \"t\"}}"
         )),
         Err("auth_roots")
     );
     assert_eq!(
         parse(&one(
             "ctl",
-            "{\"type\": \"node-local\", \"url\": \"file:/x\", \"roots\": \"system\"}"
+            "{\"type\": \"node-local\", \"url\": \"file:/x\", \"access\": \"read\", \"roots\": \"system\"}"
         )),
         Err("auth_roots")
     );
     assert_eq!(
-        parse(&one("ctl", "{\"type\": \"libsql\", \"url\": \"libsql://a\", \"auth\": {\"bearer\": \"t\"}, \"roots\": \"system\", \"fallback\": [\"http://b\"]}")),
+        parse(&one("ctl", "{\"type\": \"libsql\", \"url\": \"libsql://a\", \"access\": \"read\", \"auth\": {\"bearer\": \"t\"}, \"roots\": \"system\", \"fallback\": [{\"url\": \"http://b\", \"auth\": {\"bearer\": \"t\"}, \"roots\": \"system\"}]}")),
         Err("bad_fallback")
     );
+}
+
+/// A server's own list: the five databases that it opens, with the access of the plan.
+fn of_a_server(entry: impl Fn(&str, &str) -> Option<String>) -> String {
+    let body: Vec<String> = Database::ALL
+        .iter()
+        .filter_map(|db| {
+            let access = match access(Principal::Node, *db).token() {
+                TokenScope::None => "",
+                TokenScope::ReadOnly => "read",
+                TokenScope::ReadWrite => "write",
+            };
+            entry(db.name(), access).map(|text| format!("\"{}\": {text}", db.name()))
+        })
+        .collect();
+    format!("{{{}}}", body.join(", "))
+}
+
+fn with_access(name: &str, access: &str) -> String {
+    libsql(name).replace("\"access\": \"read\"", &format!("\"access\": \"{access}\""))
+}
+
+fn planned(name: &str, access: &str) -> Option<String> {
+    (!access.is_empty()).then(|| with_access(name, access))
+}
+
+#[test]
+fn a_server_takes_the_databases_that_it_opens_and_no_other() {
+    let read = |json: &str| {
+        serde_json::from_str::<DescriptorDocument>(json)
+            .expect("the form of a document")
+            .for_holder(Principal::Node)
+            .map_err(|e| e.kind())
+    };
+    let own = read(&of_a_server(planned)).expect("the plan's five");
+    let names: Vec<&str> = own.keys().map(|db| db.name()).collect();
+    assert_eq!(names, ["ctl", "rel", "fleet", "tele", "bulk"]);
+    assert_eq!(own[&Database::Fleet].access, Grant::Write);
+
+    let more = of_a_server(|name, access| match name {
+        "accounts" => Some(with_access(name, "read")),
+        _ => planned(name, access),
+    });
+    assert_eq!(read(&more), Err("not_for_holder"));
+    let less = of_a_server(|name, access| match name {
+        "fleet" => None,
+        _ => planned(name, access),
+    });
+    assert_eq!(read(&less), Err("missing_database"));
+    // `ctl` holds the keys of the servers: a list that lets one of them write there is wrong, not generous
+    let writes = of_a_server(|name, access| match name {
+        "ctl" => Some(with_access(name, "write")),
+        _ => planned(name, access),
+    });
+    assert_eq!(read(&writes), Err("wrong_access"));
+}
+
+#[test]
+fn the_older_addresses_are_few_and_a_file_on_the_server_has_none() {
+    let older = |count: usize| {
+        let one = "{\"url\": \"libsql://b\", \"auth\": {\"bearer\": \"t\"}, \"roots\": \"system\"}";
+        format!("\"fallback\": [{}]", vec![one; count].join(", "))
+    };
+    let ctl = |fields: &str| {
+        document(|name| match name {
+            "ctl" => format!("{{\"access\": \"read\", {fields}}}"),
+            _ => libsql(name),
+        })
+    };
+    let remote = "\"type\": \"libsql\", \"url\": \"libsql://a\", \"auth\": {\"bearer\": \"t\"}, \"roots\": \"system\"";
+    let most = ctl(&format!("{remote}, {}", older(MAX_FALLBACKS)));
+    assert_eq!(parse(&most).map(|_| ()), Ok(()));
+    let over = ctl(&format!("{remote}, {}", older(MAX_FALLBACKS + 1)));
+    assert_eq!(parse(&over), Err("bad_fallback"));
+    let file = "\"type\": \"node-local\", \"url\": \"file:/x\"";
+    assert_eq!(
+        parse(&ctl(&format!("{file}, {}", older(1)))),
+        Err("bad_fallback")
+    );
+}
+
+#[test]
+fn a_document_that_was_written_reads_the_same_again() {
+    for json in [document(libsql), mixed()] {
+        let first: DescriptorDocument = serde_json::from_str(&json).expect("reads");
+        let written = serde_json::to_string(&first).expect("writes");
+        assert_eq!(
+            serde_json::from_str::<DescriptorDocument>(&written).expect("reads"),
+            first
+        );
+    }
 }
 
 #[test]
@@ -965,7 +1063,7 @@ fn the_db_tokens_fixture_is_what_the_constants_say() {
         .collect();
     let no_auth = document(|name| {
         if name == "ctl" {
-            "{\"type\": \"libsql\", \"url\": \"libsql://a\", \"roots\": \"system\"}".to_string()
+            "{\"type\": \"libsql\", \"url\": \"libsql://a\", \"access\": \"read\", \"roots\": \"system\"}".to_string()
         } else {
             libsql(name)
         }
@@ -1285,6 +1383,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     ("azlin-pg-v1", "hash: where a chunk is placed"),
     ("azlin-registry-state-v1", "hash: the state of the registry"),
     ("azlin-signer-id-v1", "hash: the id of a signing key"),
+    (
+        "azlin-box-id-v1",
+        "hash: the id of the key that a server's secrets are sealed to, in the map",
+    ),
     (
         "azlin-space-entry-hash-v1",
         "hash: an entry of the log of a space",

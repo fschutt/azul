@@ -320,12 +320,15 @@ dependencies = [
  "aws-lc-rs",
  "azlin-content",
  "azlin-creds",
+ "azlin-keys",
  "azlin-known",
  "azlin-linkpass",
  "azlin-links",
  "azlin-mesh",
  "azlin-metabatch",
  "azlin-metasafety",
+ "azlin-node-setup",
+ "azlin-orders",
  "azlin-proto",
  "azlin-regbase",
  "azlin-registry",
@@ -397,6 +400,7 @@ dependencies = [
 name = "azlin-cluster-map"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azlin-crypto",
  "base64 0.22.1",
  "serde",
@@ -500,6 +504,18 @@ name = "azlin-directory"
 version = "0.1.0"
 
 [[package]]
+name = "azlin-entitle"
+version = "0.1.0"
+dependencies = [
+ "azlin-creds",
+ "azlin-keys",
+ "azlin-proto",
+ "azlin-regbase",
+ "azlin-seams",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azlin-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -590,6 +606,35 @@ dependencies = [
  "azlin-proto",
  "azlin-regbase",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-node-setup"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-orders",
+ "azlin-proto",
+ "crc32fast",
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "zstd",
+]
+
+[[package]]
+name = "azlin-orders"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-run-program",
+ "libc",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -733,6 +778,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-run-program"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-seams"
 version = "0.1.0"
 dependencies = [
@@ -827,9 +881,11 @@ dependencies = [
  "azlin-contract",
  "azlin-credits",
  "azlin-crypto",
+ "azlin-entitle",
  "azlin-pay-methods",
  "azlin-priceview",
  "azlin-proto",
+ "azlin-regbase",
  "azlin-tax",
  "base64 0.22.1",
  "blake3",

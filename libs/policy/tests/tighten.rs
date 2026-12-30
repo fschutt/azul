@@ -17,8 +17,8 @@ use azlin_policy::tighten::{
 };
 use azlin_policy::{
     check_tightens, clamp, AccountKind, AdminQuorum, AudienceClass, AudienceSet, AuditLevel,
-    DeviceApproval, ExternalSharing, Field, Loosened, ManagedDefault, PaddingPolicy, Policy, Rank,
-    Tighter, UpdatePolicy,
+    ClientVersion, DeviceApproval, ExternalSharing, Field, LinkMakers, Loosened, ManagedDefault,
+    PaddingPolicy, Policy, Rank, Tighter, UpdatePolicy, ANY_CLIENT,
 };
 use azlin_seams::sim::Rng;
 use azlin_seams::{ByteCount, Span};
@@ -200,22 +200,6 @@ tightenable!(
     None => "none"
 );
 tightenable!(
-    child_that_loosens_enroll_hold_is_refused_naming_field_parent_child,
-    child_that_tightens_enroll_hold_is_accepted,
-    Field::EnrollHold,
-    |p: &mut Policy, v| p.enroll_hold = v,
-    Span::hours(96) => "345600 s",
-    Span::hours(48) => "172800 s"
-);
-tightenable!(
-    child_that_loosens_passkey_recovery_is_refused_naming_field_parent_child,
-    child_that_tightens_passkey_recovery_is_accepted,
-    Field::PasskeyRecovery,
-    |p: &mut Policy, v| p.passkey_recovery = v,
-    false => "off",
-    true => "on"
-);
-tightenable!(
     child_that_loosens_escrow_open_wait_is_refused_naming_field_parent_child,
     child_that_tightens_escrow_open_wait_is_accepted,
     Field::EscrowOpenWait,
@@ -238,6 +222,14 @@ tightenable!(
     |p: &mut Policy, v| p.admin_quorum = v,
     AdminQuorum::new(3).expect("3") => "3",
     AdminQuorum::new(2).expect("2") => "2"
+);
+tightenable!(
+    child_that_loosens_link_makers_is_refused_naming_field_parent_child,
+    child_that_tightens_link_makers_is_accepted,
+    Field::LinkMakers,
+    |p: &mut Policy, v| p.link_policy.makers = v,
+    LinkMakers::Managers => "managers",
+    LinkMakers::Editors => "editors"
 );
 tightenable!(
     child_that_loosens_link_audiences_is_refused_naming_field_parent_child,
@@ -380,6 +372,14 @@ tightenable!(
     ExternalSharing::SameWorkspaceOnly => "same_workspace_only",
     ExternalSharing::Allowed => "allowed"
 );
+tightenable!(
+    child_that_loosens_min_client_is_refused_naming_field_parent_child,
+    child_that_tightens_min_client_is_accepted,
+    Field::MinClient,
+    |p: &mut Policy, v| p.min_client = v,
+    ClientVersion::new(2, 1, 0) => "2.1.0",
+    ANY_CLIENT => "0.0.0"
+);
 
 /// The two tests of a field of the account only.
 macro_rules! account_only {
@@ -481,7 +481,7 @@ fn every_loosened_field_is_listed_in_the_order_of_the_table() {
     child.padding = PaddingPolicy::Full; // changed
     child.link_policy.uploads = true; // looser
     child.credential_ttl = Span::hours(2); // looser
-    child.enroll_hold = Span::hours(96); // TIGHTER: not listed
+    child.escrow_open_wait = Span::hours(96); // TIGHTER: not listed
     let refused = check_tightens(&parent, &child).expect_err("loosened");
     let fields: Vec<Field> = refused.iter().map(|l| l.field).collect();
     assert_eq!(
@@ -504,8 +504,6 @@ fn a_child_that_tightens_everything_is_accepted_and_the_clamp_keeps_it() {
     loose.max_devices_per_member = 10;
     loose.sso_required = false;
     loose.sso_max_age = None;
-    loose.enroll_hold = Span::hours(48);
-    loose.passkey_recovery = true;
     loose.escrow_open_wait = Span::hours(72);
     loose.audit_level = AuditLevel::None;
     loose.admin_quorum = AdminQuorum::ONE;
@@ -513,18 +511,18 @@ fn a_child_that_tightens_everything_is_accepted_and_the_clamp_keeps_it() {
     loose.request_policy = azlin_policy::RequestPolicy::unbounded();
     loose.browser_devices = true;
     loose.external_sharing = ExternalSharing::Allowed;
+    loose.min_client = ANY_CLIENT;
 
     let mut tight = loose.clone();
     tight.credential_ttl = Span::minutes(15);
     tight.device_approval = DeviceApproval::SelfOnly;
-    tight.max_devices_per_member = 1;
+    tight.max_devices_per_member = 2;
     tight.sso_required = true;
     tight.sso_max_age = Some(Span::hours(1));
-    tight.enroll_hold = Span::hours(96);
-    tight.passkey_recovery = false;
     tight.escrow_open_wait = Span::hours(96);
     tight.audit_level = AuditLevel::AccessFull;
     tight.admin_quorum = AdminQuorum::new(3).expect("3");
+    tight.link_policy.makers = LinkMakers::Managers;
     tight.link_policy.audiences = AudienceSet::NONE;
     tight.link_policy.max_expiry = Some(Span::days(1));
     tight.link_policy.password_for_anyone = true;
@@ -542,6 +540,7 @@ fn a_child_that_tightens_everything_is_accepted_and_the_clamp_keeps_it() {
     tight.request_policy.max_bytes = ByteCount::kib(1);
     tight.browser_devices = false;
     tight.external_sharing = ExternalSharing::SameWorkspaceOnly;
+    tight.min_client = ClientVersion::new(1, 0, 0);
 
     assert_eq!(check_tightens(&loose, &tight), Ok(()));
     assert_eq!(clamp(&loose, &tight), tight);
@@ -697,11 +696,15 @@ fn ranks_follow_the_words_of_the_plan() {
     laws::<HigherRankIsTighter, DeviceApproval>(DeviceApproval::ALL, true);
     laws::<HigherRankIsTighter, AuditLevel>(AuditLevel::ALL, true);
     laws::<HigherRankIsTighter, ExternalSharing>(ExternalSharing::ALL, true);
+    laws::<HigherRankIsTighter, LinkMakers>(LinkMakers::ALL, true);
     // audit_level: none < admin < access_summary < access_full.
     let ranks: Vec<u8> = AuditLevel::ALL.iter().map(Rank::tightness).collect();
     assert_eq!(ranks, vec![0, 1, 2, 3]);
     assert!(DeviceApproval::SelfOnly.tightness() > DeviceApproval::SelfOrQuorum.tightness());
     assert!(ExternalSharing::SameWorkspaceOnly.tightness() > ExternalSharing::Allowed.tightness());
+    // makers of a link: whoever reads, whoever writes, whoever manages.
+    let ranks: Vec<u8> = LinkMakers::ALL.iter().map(Rank::tightness).collect();
+    assert_eq!(ranks, vec![0, 1, 2]);
 }
 
 #[test]

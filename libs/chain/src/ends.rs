@@ -11,6 +11,7 @@ use azlin_regbase::written::{fields, group};
 use azlin_regbase::{LogName, NotRead, RecordPlace, Written};
 use azlin_seams::{AccountId, Domain, SpaceId, Stamp};
 
+use crate::fresh::Proven;
 use crate::signed::{Document, DocumentRefusal, DocumentVerifier, NoDocument, Signed, LOG_ENDS_V1};
 use crate::text;
 
@@ -45,8 +46,9 @@ pub struct SignedEnds {
     pub space: SpaceId,
     /// The leader's time when it was signed.
     pub at: Stamp,
-    /// The ends in the order of the names, each log once and at most [`LOG_ENDS_MOST`]. A log without a
-    /// record is not among them.
+    /// The ends in the order of the names, each log once and at most [`LOG_ENDS_MOST`]. Each log of the space that
+    /// has a record is there, also one in which nobody has written since the last key. A log without a record is
+    /// not among them.
     pub ends: Vec<LogRecordEnd>,
 }
 
@@ -64,7 +66,7 @@ pub struct LogRecordEnd {
 }
 
 impl SignedEnds {
-    /// The end of this log; `None` when it had no record.
+    /// The end of this log; `None` when it had no record at that moment.
     #[must_use]
     pub fn end(&self, log: &LogName) -> Option<RecordPlace> {
         match self.ends.binary_search_by_key(log, |row| row.log) {
@@ -90,23 +92,32 @@ impl SignedEnds {
 
 impl Document for SignedEnds {
     const DOMAIN: Domain = LOG_ENDS_V1;
+    const LIMITS: Limits = TABLE;
 
-    fn text(&self) -> Result<Vec<u8>, NoDocument> {
+    fn signed_at(&self) -> Stamp {
+        self.at
+    }
+
+    fn obeys(&self) -> Result<(), NoDocument> {
         self.ordered()?;
-        let value = group([
+        self.ends
+            .iter()
+            .try_for_each(|row| text::something(&row.end.running))
+    }
+
+    fn to_value(&self) -> Value {
+        group([
             text::bytes(self.account.as_bytes()),
             self.space.to_value(),
             Value::Uint(self.at.as_secs()),
             Value::Array(self.ends.iter().map(Written::to_value).collect()),
-        ]);
-        text::write(&value, &TABLE)
+        ])
     }
 
-    fn read(text: &[u8]) -> Result<SignedEnds, NoDocument> {
-        let value = text::read(text, &TABLE)?;
-        let [account, space, at, ends] = fields(&value)?;
+    fn from_value(value: &Value) -> Result<SignedEnds, NoDocument> {
+        let [account, space, at, ends] = fields(value)?;
         let rows = ends.as_array().ok_or(NoDocument::Unreadable)?;
-        let ends = SignedEnds {
+        Ok(SignedEnds {
             account: AccountId::from_bytes(text::exactly(account)?),
             space: SpaceId::from_value(space)?,
             at: Stamp::from_secs(text::number(at)?),
@@ -114,9 +125,7 @@ impl Document for SignedEnds {
                 .iter()
                 .map(LogRecordEnd::from_value)
                 .collect::<Result<_, _>>()?,
-        };
-        ends.ordered()?;
-        Ok(ends)
+        })
     }
 }
 
@@ -137,6 +146,9 @@ impl Written for LogRecordEnd {
 impl Signed<SignedEnds> {
     /// The ends, when the metadata group signed them for this space of this account.
     ///
+    /// Whoever names the ends in a new key takes the [`crate::Fresh`] of it: in a table of yesterday the messages of
+    /// today are behind the end, and would count for nobody.
+    ///
     /// The device compares them with what it has read itself. When one of the ends stands lower or has another
     /// hash, it puts its own name under none of them.
     ///
@@ -148,12 +160,13 @@ impl Signed<SignedEnds> {
         account: AccountId,
         space: SpaceId,
         by: &dyn DocumentVerifier,
-    ) -> Result<&SignedEnds, DocumentRefusal> {
-        if self.says.account != account || self.says.space != space {
+    ) -> Result<Proven<'_, SignedEnds>, DocumentRefusal> {
+        let says = self.told();
+        if says.account != account || says.space != space {
             return Err(DocumentRefusal::OtherList);
         }
         by.verify_ends(self)
             .map_err(DocumentRefusal::BadSignature)?;
-        Ok(&self.says)
+        Ok(Proven::of(says))
     }
 }

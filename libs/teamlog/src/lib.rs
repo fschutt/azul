@@ -144,8 +144,8 @@ pub use order::{
     NEW_IN_THE_ROLE, ONE_DEVICE_ALONE, WITH_THE_PAPER, WITH_TWO_CONTACTS,
 };
 pub use passkeys::{BadPasskeyKey, PasskeyKey, PasskeyParty, PasskeyRefusal, PASSKEY_KEY_MOST};
-pub use person_keys::NoPersonKeys;
 pub use past::{Counts, DeviceThen, Loss, LostBy, MemberThen, NotReadSoFar, Then};
+pub use person_keys::NoPersonKeys;
 pub use proposal::{
     Proposal, RawEntry, Signer, TrustedKeys, ASSERTIONS_MAX, COSIGS_MAX, PREIMAGE_MAX,
     TEAM_LOG_DOMAIN,

@@ -13,6 +13,9 @@
 //! - **A place that is not there** is refused with every entry. Else a manager could name place 9,000 of a log
 //!   that has 60 entries, and nobody could say any more who may write in the space.
 //!
+//! An entry that has to wait gives its right at the end of the wait. So everybody who was taken out until then
+//! counts.
+//!
 //! What gives a right is said by a comparison and not by the name of the order: afterwards the grantee may do
 //! something that he could not do before. A grant that makes an editor a viewer takes away.
 
@@ -20,14 +23,14 @@ use std::collections::BTreeSet;
 
 use azlin_known::Read;
 use azlin_regbase::{Fits, Place};
-use azlin_seams::{mutant, AccountId, ByteCount, ChainSeq, RestoreEpoch};
+use azlin_seams::{mutant, AccountId, ByteCount, ChainSeq, RestoreEpoch, Stamp};
 
 use crate::admit::{AccountView, SpaceRefusal, TakenOut};
 use crate::grant::{Deletes, Grant, Grantee};
 use crate::ops::{GrantTo, SpaceOp};
 use crate::request::{FileRequest, RequestRow};
 use crate::role::{role_caps, Caps, GrantRole};
-use crate::state::SpaceState;
+use crate::state::{EntryRecord, SpaceState};
 
 /// Whether the place that an entry names is still in the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +84,7 @@ fn more_room(before: Option<ByteCount>, after: Option<ByteCount>) -> bool {
 }
 
 /// Whether a grant with these fields allows something that the one before it, if there was one, did not.
-fn gives_more(
+pub(crate) fn gives_more(
     before: Option<&Grant>,
     to: &GrantTo,
     role: GrantRole,
@@ -161,23 +164,65 @@ fn who_gains(state: &SpaceState, op: &SpaceOp) -> BTreeSet<Grantee> {
     }
 }
 
-/// The newest place after `place` at which one of these grantees lost something.
-fn last_loss(
-    account: &dyn AccountView,
-    of: AccountId,
-    place: ChainSeq,
+/// The places at which one of these grantees lost something.
+fn losses(
+    out: Read<Vec<TakenOut>>,
     grantees: &BTreeSet<Grantee>,
-) -> Result<Option<ChainSeq>, SpaceRefusal> {
-    let out = match account.taken_out_after(of, place) {
+) -> Result<Vec<ChainSeq>, SpaceRefusal> {
+    let out = match out {
         Read::Known(out) => out,
         Read::NotThere | Read::NotKnown(_) => return Err(SpaceRefusal::TeamLogUnreadable),
     };
-    let is_named = |out: &TakenOut| out.had.iter().any(|had| grantees.contains(had));
-    Ok(out
-        .iter()
-        .filter(|out| is_named(out))
-        .map(|out| out.at)
-        .max())
+    let is_named = |out: &&TakenOut| out.had.iter().any(|had| grantees.contains(had));
+    Ok(out.iter().filter(is_named).map(|out| out.at).collect())
+}
+
+/// How far the author had read, in the log as it is now: the place that he names. When a restore took it away
+/// it is the last entry that he had read and that is still there.
+///
+/// Example: his entry names place 75. The servers went back to entry 45, and Bob left with the new entry 46.
+/// The author did not know that, although 46 is less than 75.
+fn read_up_to(
+    account: &dyn AccountView,
+    of: AccountId,
+    place: &Place,
+    named: Named,
+) -> Result<ChainSeq, SpaceRefusal> {
+    match named {
+        Named::IsThere => Ok(place.seq),
+        Named::Lost => match account.last_common(of, place) {
+            Read::Known(last) => Ok(last),
+            // The two logs have only the first entry in common.
+            Read::NotThere => Ok(ChainSeq::MIN),
+            Read::NotKnown(_) => Err(SpaceRefusal::TeamLogUnreadable),
+        },
+    }
+}
+
+/// Whether somebody who would get a right by this waiting entry lost something in the log of the team before
+/// the wait was over.
+///
+/// The log of a guest's account is not looked at. Not everybody can read it, and then two readers of the same
+/// list would come to two states. [`crate::Writers`] looks a guest up at the end of the wait.
+pub(crate) fn lost_while_it_waited(
+    state: &SpaceState,
+    account: &dyn AccountView,
+    record: &EntryRecord,
+    until: Stamp,
+) -> Result<bool, SpaceRefusal> {
+    let mut gains = who_gains(state, &record.op);
+    gains.retain(|grantee| match grantee {
+        Grantee::Member(_) | Grantee::Group(_) => true,
+        Grantee::External { .. } | Grantee::Capability(_) => false,
+    });
+    if gains.is_empty() {
+        return Ok(false);
+    }
+    let here = state.account();
+    let named = look_up(account, here, &record.team)?;
+    let read = read_up_to(account, here, &record.team, named)?;
+    let losses = losses(account.taken_out_until(read, until), &gains)?;
+    Ok(!losses.is_empty())
 }
 
 /// Refuses an entry that gives something to somebody who was taken out after the place that it names. `named`
@@ -201,36 +246,30 @@ pub(crate) fn check_gains(
         // files up at it.
         let guest = look_up_guest(account, *of, log)?;
         let gains = who_gains(state, op);
-        match guest {
-            Named::IsThere if !gains.is_empty() => {
-                if let Some(taken_out) = last_loss(account, *of, log.seq, &gains)? {
-                    return Err(SpaceRefusal::TakenOutAfterThePlace {
-                        named: *log,
-                        taken_out,
-                    });
-                }
-            }
-            // The servers of the guest's account were set back after the grant was made. Whoever reads the list
-            // a year later cannot tell this from a grant that named the lost place on purpose, and the list has
-            // to stay readable. `AccountView::guest` has said that he belongs to his account.
-            Named::IsThere | Named::Lost => {}
+        if gains.is_empty() {
+            return Ok(());
         }
-        return Ok(());
+        let read = read_up_to(account, *of, log, guest)?;
+        let losses = losses(account.taken_out_after(*of, read), &gains)?;
+        return match losses.into_iter().max() {
+            Some(taken_out) => Err(SpaceRefusal::TakenOutAfterThePlace {
+                named: *log,
+                taken_out,
+            }),
+            None => Ok(()),
+        };
     }
     let gains = who_gains(state, op);
     if gains.is_empty() {
         return Ok(());
     }
-    match named {
-        Named::IsThere => {}
-        // The author knew of the restore, so he can read the log of today.
-        Named::Lost if team.restores < epoch => {
-            return Err(SpaceRefusal::TeamLogLost { named: *team });
-        }
-        // The entry is as old as the place.
-        Named::Lost => return Ok(()),
+    // The author knew of the restore, so he can read the log of today.
+    if named == Named::Lost && team.restores < epoch {
+        return Err(SpaceRefusal::TeamLogLost { named: *team });
     }
-    match last_loss(account, here, team.seq, &gains)? {
+    let read = read_up_to(account, here, team, named)?;
+    let losses = losses(account.taken_out_after(here, read), &gains)?;
+    match losses.into_iter().max() {
         Some(taken_out) if !mutant!("spaces_rekey_removal_unread") => {
             Err(SpaceRefusal::TakenOutAfterThePlace {
                 named: *team,

@@ -1,5 +1,7 @@
 //! What a server starts from its disk when the ISO is in the drive.
 
+use azlin_proto::admin_doc::StartedBy;
+
 use super::*;
 
 /// The boot menu of an image, with this slot as the one that starts.
@@ -41,7 +43,7 @@ fn starts(root: &Path) -> Result<&'static str, NoStart> {
         assert!(words.contains(&format!("azlin.slot={}", release.slot).as_str()));
         assert!(words.contains(&"init=/init"));
         // the node knows that the ISO is in the drive, and does not take itself for the ISO
-        assert!(words.contains(&STILL_THERE));
+        assert_eq!(upgrade::started_by_line(&release.line), StartedBy::Iso);
         assert!(!words.contains(&azlin_proto::iso_start::MARK));
         release.slot
     })

@@ -466,7 +466,7 @@ pub const ESP_FLAGS: MountFlags = MountFlags::NOATIME
 const ESP_OPTIONS: &str = "umask=0077";
 
 /// Mounts the FAT volume `dev` read-only at `at`, within [`ESP_MOUNT_LIMIT`].
-fn mount_read_only(dev: &str, at: &str) -> Result<(), String> {
+pub(super) fn mount_read_only(dev: &str, at: &str) -> Result<(), String> {
     let (src, to) = (dev.to_string(), at.to_string());
     let mounted = super::sys::run_bounded(
         &format!("mount:{at}"),

@@ -525,8 +525,8 @@ impl Unreadable {
 
 /// The number that the server `was` of the map `lost` has in `next`. One that is not there is listed as removed.
 fn home_of(next: &mut ClusterMap, lost: &ClusterMap, was: &Server) -> u32 {
-    let same = |s: &&Server| s.link == was.link || s.sign_pubkey == was.sign_pubkey;
-    let there = next.servers.iter().find(same).or(next.server(was.id));
+    let same = next.servers.iter().find(|s| s.shares_a_key(was));
+    let there = same.or(next.server(was.id));
     if let Some(there) = there {
         return there.id;
     }
