@@ -45,6 +45,17 @@ fn the_mail_server_runs_with_few_rights() {
     assert!(!unit.contains("root\n") && !unit.contains("ReadWritePaths"));
 }
 
+/// The list that is open comes first: systemd takes the kind of the first line for the whole.
+#[test]
+fn some_calls_of_the_kernel_are_taken_out_of_the_open_list() {
+    let at = |start: &str| WALLS.iter().position(|wall| wall.starts_with(start)).unwrap();
+    let (open, taken) = (at("SystemCallFilter=@system-service"), at("SystemCallFilter=~"));
+    assert!(open < taken);
+    for call in ["@aio", "@keyring", "@setuid", "splice", "vmsplice", "userfaultfd", "process_vm_readv"] {
+        assert!(WALLS[taken]["SystemCallFilter=~".len()..].split(' ').any(|word| word == call), "{call}: {}", WALLS[taken]);
+    }
+}
+
 /// The password itself is in one file, which only root reads. The mail server gets the hash.
 #[test]
 fn only_one_file_has_the_password() {
