@@ -39,6 +39,9 @@ settings![
     "CTL_TOKEN",
     // The one of the orders and of what the accounts have. They lie in one, because an order and the month that it pays
     // change in one step.
+    //
+    // `BOOKS_URL` has to name the same address as `CTL_URL`. The daily backup and `azctl` ask only that one: orders in a
+    // database of their own would be in no backup, and `azctl payments` would not find them. `azlin-pay check` tells it.
     "BOOKS_URL",
     "BOOKS_TOKEN",
     // The database of the deliveries that nobody has read yet.
