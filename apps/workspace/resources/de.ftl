@@ -5442,7 +5442,7 @@ azworkspace-access-log-whole = { $count ->
 }
 azworkspace-access-log-broken = Zeile { $line } wurde geändert oder fehlt
 azworkspace-access-rule-nowhere = Noch nicht aktiv
-azworkspace-access-hand-forwarding = Weiterleitungen, Verteiler und Hooks prüfen, die diese Person eingerichtet haben kann
+azworkspace-access-hand-forwarding = Weiterleitungen, Verteiler, Hooks, Relays und Mail-Kopien prüfen, die diese Person eingerichtet haben kann
 azworkspace-access-item-mail-grant = Angemeldete App oder Gerät
 azworkspace-access-foreign-effect = Wer einen entfernten Zugang benutzt, muss sich neu anmelden.
 azworkspace-access-foreign-all-go = Alle entfernen

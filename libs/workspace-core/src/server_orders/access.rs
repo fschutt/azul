@@ -7,12 +7,12 @@
 //!
 //! Each order looks again before it answers, so what this module calls gone was seen to be gone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_orders::Ended;
 use azlin_root::{
     mail::{
-        ways::{Found, Kind, Lock, Mailbox, Next, Sends, Way, WholeServer},
+        ways::{Found, Kind, Lock, Mailbox, Next, Sender, Sends, Way, WholeServer},
         Address, Done, Locked, No, Order,
     },
     Seen as Read, Shown,
@@ -24,12 +24,15 @@ use crate::{
         model::{outside_names, Entry, Ref, RefKind, Seen, MAX_REFS},
         seam::{Off, Taken},
     },
+    mesh::clean_text,
     timing::unix_from_iso,
     words::{Outcome, Words},
 };
 
 /// How many ways in one order ends.
 const AT_ONCE: usize = 500;
+/// How many letters of the name of a relay, a hook or a list are shown.
+const NAME_LETTERS: usize = 40;
 
 /// All mailboxes of a server, or the first ones of too many.
 enum All {
@@ -100,7 +103,27 @@ fn name_of(kind: Kind) -> &'static str {
         Kind::Milter => "MtaMilter",
         Kind::WebHook => "WebHook",
         Kind::Script => "SieveSystemScript",
+        Kind::Relay => "MtaRoute",
+        Kind::Copy => "azdrive",
     }
+}
+
+/// What the server itself sends elsewhere, a line for each.
+fn outside_of(sends: &BTreeMap<Kind, Read<Vec<Sender>>>) -> Vec<String> {
+    let mut outside = Vec::new();
+    for kind in Kind::ALL {
+        let name = name_of(kind);
+        match sends.get(&kind) {
+            Some(Read::Known(senders)) => outside.extend(senders.iter().map(|sender| {
+                let arrow = if sender.to.is_empty() { "" } else { " \u{2192} " };
+                // a line is cut at its end, and whoever gave the name could make it long enough to hide where the mail goes
+                format!("{name} {}{arrow}{}", clean_text(sender.name.as_str(), NAME_LETTERS), join(&sender.to))
+            })),
+            // an older server does not name every kind
+            Some(Read::NotKnown) | None => outside.push(format!("{name}?")),
+        }
+    }
+    outside
 }
 
 /// What the access page shows. A part that the server could not read makes the list a cut one: nothing is proven with it.
@@ -109,7 +132,9 @@ fn seen_of(all: &All, server: &WholeServer) -> Seen {
         All::Whole(mailboxes) => (mailboxes, false),
         All::Cut(mailboxes) => (mailboxes, true),
     };
-    let (mut entries, mut outside) = (Vec::new(), Vec::new());
+    let mut entries = Vec::new();
+    // before the rules of the mailboxes: the list is cut somewhere, and a hundred rules would hide a relay
+    let mut outside = outside_of(&server.sends);
     for mailbox in mailboxes {
         let address = mailbox.address.as_str();
         let mark = match &mailbox.lock {
@@ -141,16 +166,6 @@ fn seen_of(all: &All, server: &WholeServer) -> Seen {
             made_at: made_at(&program.made),
         })),
         Read::NotKnown => cut = true,
-    }
-    for (kind, senders) in &server.sends {
-        let kind = name_of(*kind);
-        match senders {
-            Read::Known(senders) => outside.extend(senders.iter().map(|sender| {
-                let arrow = if sender.to.is_empty() { "" } else { " \u{2192} " };
-                format!("{kind} {}{arrow}{}", sender.name.as_str(), join(&sender.to))
-            })),
-            Read::NotKnown => outside.push(format!("{kind}?")),
-        }
     }
     let cut = cut || entries.len() > MAX_REFS;
     entries.truncate(MAX_REFS);

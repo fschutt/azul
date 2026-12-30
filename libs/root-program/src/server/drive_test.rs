@@ -426,6 +426,28 @@ fn the_copying_starts_when_the_server_knows_the_drive_and_has_the_key() {
     assert_eq!(own(&bed, Order::SetDrive { drive: drive() }), stopped(No::NotStarted, Left::Changed));
 }
 
+/// Whoever set the drive may have left since. The list of what sends mail elsewhere names the storage, and the key that opens the copies.
+#[test]
+fn the_storage_and_the_key_of_the_copies_are_listed() {
+    let (bed, _server) = bed("drive-listed");
+    let place = bed.owned.bed.home.place();
+    let listed = |to: &[&str]| Ok(to.iter().map(|to| Sender { name: "d-1".into(), to: vec![(*to).into()] }).collect());
+    let (storage, key) = ("https://storage.example.org/copies", "key 0123456789abcdef0123456789abcdef");
+    assert_eq!(copies(place), Ok(Vec::new()));
+    assert_eq!(own(&bed, Order::SetDrive { drive: drive() }), done(Done::DriveSet(Copying::WaitsForKey)));
+    assert_eq!(copies(place), listed(&[storage, key]));
+    // one without the other is listed too: an order that stopped between the two files left it
+    let seal_to = bed.owned.bed.text(SEAL_TO);
+    fs::remove_file(bed.owned.bed.at(SEAL_TO)).unwrap();
+    assert_eq!(copies(place), listed(&[storage]));
+    bed.owned.bed.put(SEAL_TO, &seal_to);
+    fs::remove_file(bed.owned.bed.at(DRIVE)).unwrap();
+    assert_eq!(copies(place), listed(&[key]));
+    // what cannot be read is not called empty
+    bed.owned.bed.put(DRIVE, "{");
+    assert_eq!(copies(place), Err(No::NotRead));
+}
+
 #[test]
 fn a_rule_says_what_becomes_of_the_mail() {
     let (bed, server) = bed("drive-rules");

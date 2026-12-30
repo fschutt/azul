@@ -24,7 +24,7 @@ use super::*;
 use crate::{
     mail::{
         relays::{OldRelays, Relay, Relays, Tls},
-        ways::{Lock, Mailbox, Next, Sends, Way},
+        ways::{Kind, Lock, Mailbox, Next, Sends, Way},
         Locked, Others, Renewed, WaysIn,
     },
     names::{DnsName, Host},
@@ -579,7 +579,7 @@ fn the_lists_name_every_way_in_and_each_one_ends_alone() {
     assert!(live.admin("x:OAuthClient/set", json!({ "create": { "c": registered } }))["created"]["c"]["id"].is_string());
     let phones = [&own, &colleague].map(|own| live.phone(&own.name(), own.password.expose(), Some(&client)));
     let Done::WholeServer(whole) = live.done(Order::ListServer) else { panic!("no list") };
-    assert_eq!(whole.sends.len(), 6);
+    assert!(whole.sends.keys().eq(&Kind::ALL), "{whole:?}");
     assert!(whole.sends.values().all(|sends| matches!(sends, Seen::Known(_))), "{whole:?}");
     let Seen::Known(programs) = whole.registered else { panic!("the programs are not known") };
     let found: Vec<_> = programs.iter().filter(|program| program.name.as_str() == "Backup" && program.contacts.iter().any(|found| found.as_str() == contact)).collect();

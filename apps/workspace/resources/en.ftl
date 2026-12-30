@@ -5442,7 +5442,7 @@ azworkspace-access-log-whole = { $count ->
 }
 azworkspace-access-log-broken = Line { $line } was changed or is missing
 azworkspace-access-rule-nowhere = Not active yet
-azworkspace-access-hand-forwarding = Check forwarding, mailing lists and hooks that this person may have set up
+azworkspace-access-hand-forwarding = Check forwarding, mailing lists, hooks, relays and mail copies that this person may have set up
 azworkspace-access-item-mail-grant = Signed-in app or device
 azworkspace-access-foreign-effect = Anyone who uses a removed login has to sign in again.
 azworkspace-access-foreign-all-go = Remove all

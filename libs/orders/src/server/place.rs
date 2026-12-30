@@ -51,6 +51,29 @@ fn read<T>(result: io::Result<T>) -> Read<T> {
     }
 }
 
+/// The content of an open file of at most `most` bytes.
+fn read_whole(file: Read<File>, most: u64) -> Read<Content> {
+    file.and_then(|file| {
+        // one byte more than allowed, to see whether there is more
+        let mut bytes = Zeroizing::new(Vec::new());
+        let taken = file.metadata().and_then(|about| {
+            bytes.reserve_exact(usize::try_from(about.len().min(most).saturating_add(1)).map_err(|_| io::ErrorKind::OutOfMemory)?);
+            (&file).take(most.saturating_add(1)).read_to_end(&mut bytes)?;
+            Ok(about.mode() & 0o7777)
+        });
+        match taken {
+            Ok(_) if bytes.len() as u64 > most => Read::NotKnown(Why::TooLong { most }),
+            Ok(mode) => Read::Known(Content { bytes, mode }),
+            Err(error) => Read::NotKnown(why(&error)),
+        }
+    })
+}
+
+/// Whether it belongs to one of these users, and nobody else can write in it.
+fn only_of(users: &[u32], about: &Metadata) -> Result<(), Why> {
+    if users.contains(&about.uid()) && about.mode() & 0o022 == 0 { Ok(()) } else { Err(Why::Refused) }
+}
+
 impl Place {
     /// The whole machine, and root owns it.
     #[must_use]
@@ -77,7 +100,7 @@ impl Place {
 
     /// Whether it belongs to the owner and nobody else can write in it.
     fn ours(&self, about: &Metadata) -> Result<(), Why> {
-        if about.uid() == self.user && about.mode() & 0o022 == 0 { Ok(()) } else { Err(Why::Refused) }
+        only_of(&[self.user], about)
     }
 
     /// Whether `path` is a folder that only the owner can change, with every folder above it.
@@ -142,6 +165,11 @@ impl Place {
 
     /// Opens a file for reading. Without waiting, because a named pipe could stand there.
     pub fn open(&self, path: &Path) -> Read<File> {
+        self.open_of(path, &[self.user])
+    }
+
+    /// As [`Place::open`], for a file of one of these users. The folders above it have to be ours.
+    fn open_of(&self, path: &Path, users: &[u32]) -> Read<File> {
         if let Some(parent) = path.parent() {
             match self.folder(parent) {
                 Read::Known(()) => {}
@@ -150,7 +178,7 @@ impl Place {
         }
         read(OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(self.at(path))).and_then(|file| match file.metadata() {
             Ok(about) if !about.is_file() => Read::NotKnown(Why::Refused),
-            Ok(about) => match self.ours(&about) {
+            Ok(about) => match only_of(users, &about) {
                 Ok(()) => Read::Known(file),
                 Err(why) => Read::NotKnown(why),
             },
@@ -160,20 +188,13 @@ impl Place {
 
     /// Reads a file of at most `most` bytes.
     pub fn read(&self, path: &Path, most: u64) -> Read<Content> {
-        self.open(path).and_then(|file| {
-            // one byte more than allowed, to see whether there is more
-            let mut bytes = Zeroizing::new(Vec::new());
-            let taken = file.metadata().and_then(|about| {
-                bytes.reserve_exact(usize::try_from(about.len().min(most).saturating_add(1)).map_err(|_| io::ErrorKind::OutOfMemory)?);
-                (&file).take(most.saturating_add(1)).read_to_end(&mut bytes)?;
-                Ok(about.mode() & 0o7777)
-            });
-            match taken {
-                Ok(_) if bytes.len() as u64 > most => Read::NotKnown(Why::TooLong { most }),
-                Ok(mode) => Read::Known(Content { bytes, mode }),
-                Err(error) => Read::NotKnown(why(&error)),
-            }
-        })
+        read_whole(self.open(path), most)
+    }
+
+    /// As [`Place::read`], for a file that [`Place::put_for`] gave to another account. That account can have changed it since: this says what a service
+    /// goes by, and not what root wrote.
+    pub fn read_for(&self, path: &Path, most: u64, owner: Account) -> Read<Content> {
+        read_whole(self.open_of(path, &[self.user, owner.user]), most)
     }
 
     /// Opens the lock file `path`, and makes it when it is missing.

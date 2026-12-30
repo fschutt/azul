@@ -22,6 +22,7 @@ use crate::{
         ways::{EndedWays, Found, Id, Kind, Lock, Mailbox, Mailboxes, Next, Registered, Sender, Sends, Way, WholeServer},
         Done, Mark, No,
     },
+    server::drive,
     Seen, Shown,
 };
 
@@ -36,6 +37,7 @@ const LISTS: usize = 2000;
 const ANSWER_MOST: usize = 700 << 10;
 /// How long one part of it can get. A mailbox with more ways in than this is not listed as one that has only some of them.
 const PART_MOST: usize = 100 << 10;
+const ROUTES: &str = "x:MtaRoute/get";
 
 #[derive(Deserialize)]
 struct Ids {
@@ -139,6 +141,21 @@ struct Thing {
     hostname: Option<String>,
 }
 
+/// Where the mail goes that leaves the server.
+#[derive(Deserialize)]
+struct Route {
+    id: String,
+    /// `Local` and `Mx` for the mail that goes to the server of its address, and `Relay` for the mail that goes to another one first.
+    #[serde(rename = "@type")]
+    kind: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    host: Option<String>,
+}
+
 fn id(text: &str) -> Result<Id, No> {
     Id::try_from(text.to_string()).map_err(|_| No::Answer)
 }
@@ -157,7 +174,7 @@ fn length(of: &impl Serialize) -> usize {
 }
 
 /// A part of an answer. One that is too long is not known: a list with some of its lines left out looks whole.
-fn part<T: Serialize>(part: Result<T, No>) -> Seen<T> {
+fn part<T: Serialize, E>(part: Result<T, E>) -> Seen<T> {
     part.map_or(Seen::NotKnown, |part| if length(&part) <= PART_MOST { Seen::Known(part) } else { Seen::NotKnown })
 }
 
@@ -285,7 +302,7 @@ impl Administered<'_> {
         Ok(Mailboxes { list, next })
     }
 
-    pub(super) fn whole_server(&self) -> Result<WholeServer, No> {
+    pub(super) fn whole_server(&self, place: &Place) -> Result<WholeServer, No> {
         let all = json!({ "ids": null });
         let things = [
             (Kind::List, "x:MailingList/get"),
@@ -296,6 +313,8 @@ impl Administered<'_> {
         ];
         let mut calls = vec![json!(["x:OAuthClient/get", all, "r"]), json!(["x:Domain/get", all, "d"])];
         calls.extend(things.iter().map(|(_, method)| json!([method, all, method])));
+        // a relay has a password in it, which is not asked for
+        calls.push(json!([ROUTES, { "ids": null, "properties": ["@type", "name", "description", "host"] }, "o"]));
         let mut answers = self.ask(&Value::Array(calls))?;
         // without the domains nobody can say what is elsewhere
         let names: Vec<CatchAll> = answers.list("x:Domain/get", "d")?;
@@ -309,6 +328,8 @@ impl Administered<'_> {
         for (kind, method) in things {
             sends.insert(kind, part(answers.list::<Thing>(method, method).map(|list| list.iter().filter_map(|thing| thing.sender(kind, &domains)).collect())));
         }
+        sends.insert(Kind::Relay, part(answers.list::<Route>(ROUTES, "o").map(|list| list.iter().filter_map(Route::sender).collect())));
+        sends.insert(Kind::Copy, part(drive::copies(place)));
         let registered: Result<Vec<Registered>, No> = answers.list::<Client>("x:OAuthClient/get", "r").and_then(|list| list.iter().map(Client::shown).collect());
         Ok(WholeServer { registered: part(registered), sends })
     }
@@ -452,11 +473,22 @@ impl Thing {
                 away if away.is_empty() => return None,
                 away => away,
             },
-            Kind::CatchAll | Kind::Hook | Kind::Milter | Kind::WebHook | Kind::Script => {
+            Kind::CatchAll | Kind::Hook | Kind::Milter | Kind::WebHook | Kind::Script | Kind::Relay | Kind::Copy => {
                 [&self.url, &self.hostname].into_iter().flatten().filter(|to| !to.is_empty()).map(|to| to.as_str().into()).collect()
             }
         };
         Some(Sender { name: name([self.address.as_deref(), self.name.as_deref(), self.description.as_deref(), Some(self.id.as_str())]), to })
+    }
+}
+
+impl Route {
+    fn sender(&self) -> Option<Sender> {
+        if ["Local", "Mx"].contains(&self.kind.as_str()) {
+            return None;
+        }
+        let to = self.host.iter().filter(|host| !host.is_empty()).map(|host| host.as_str().into()).collect();
+        // the name of ours is `relay-5f0c...-0`, and the description says whose mail it is
+        Some(Sender { name: name([self.description.as_deref(), self.name.as_deref(), Some(self.id.as_str())]), to })
     }
 }
 

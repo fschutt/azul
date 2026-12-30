@@ -119,6 +119,13 @@ fn a_file_for_a_service_is_made_whole_and_belongs_to_it() {
     place.put_for(path, &content("hunter2", 0o600), Account { user: own.uid(), group: own.gid() }).unwrap();
     let about = fs::symlink_metadata(place.at(path)).unwrap();
     assert!(about.is_file() && about.mode() & 0o7777 == 0o600);
+    // root reads it again when it belongs to root or to the service, and never one of a third account or one that others can write
+    let (root, service) = (own.uid() + 1, own.uid());
+    assert_eq!((only_of(&[root, service], &about), only_of(&[root, root + 1], &about)), (Ok(()), Err(Why::Refused)));
+    assert_eq!(text(place.read_for(path, 10, Account { user: root, group: own.gid() })), Read::Known("hunter2".to_string()));
+    fs::set_permissions(place.at(path), Permissions::from_mode(0o620)).unwrap();
+    assert_eq!(text(place.read_for(path, 10, Account { user: service, group: own.gid() })), Read::NotKnown(Why::Refused));
+    fs::set_permissions(place.at(path), Permissions::from_mode(0o600)).unwrap();
     assert_eq!((fs::read_to_string(place.at(path)).unwrap().as_str(), fs::read_to_string(place.at(Path::new("/shadow"))).unwrap().as_str()), ("hunter2", "x"));
 
     // whoever is not root cannot give a file away: the old one stays, and nothing else is left

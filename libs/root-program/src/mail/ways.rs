@@ -3,7 +3,7 @@
 //! ```text
 //! ListMailboxes { from: 0 }      the first mailboxes with their app passwords, API keys and signed-in programs. next: At(200)
 //! ListMailboxes { from: 200 }    the ones behind them. next: End
-//! ListServer                     the registered programs, and what the server itself sends elsewhere
+//! ListServer                     the registered programs, and what the server itself sends elsewhere: relays and the copies in the drive too
 //! EndWays { ways: [...] }        ends these, looks again, and answers with the ones that are still there
 //! ```
 //!
@@ -134,14 +134,14 @@ pub struct Registered {
     pub made: Seen<Shown>,
 }
 
-/// What a mail server has that can send mail elsewhere.
+/// What a mail server has that can send mail elsewhere. The ones of which there can be many are the last ones, so that a long list cuts none of the others off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
-    /// An address that gets the mail for all names that a domain does not have.
-    CatchAll,
-    /// A mailing list with addresses that are not on this server.
-    List,
+    /// Another server that the mail of a domain goes out through.
+    Relay,
+    /// The drive that gets a sealed copy of the mail, and the key that opens the copies.
+    Copy,
     /// Another program that sees each mail while it comes in (MTA hook).
     Hook,
     /// The same, over the older protocol `milter`.
@@ -150,12 +150,21 @@ pub enum Kind {
     WebHook,
     /// A script that runs for all mail.
     Script,
+    /// An address that gets the mail for all names that a domain does not have.
+    CatchAll,
+    /// A mailing list with addresses that are not on this server.
+    List,
+}
+
+impl Kind {
+    /// An answer names each of them. One that is missing in it was not looked at, for example by an older server.
+    pub const ALL: [Kind; 8] = [Kind::Relay, Kind::Copy, Kind::Hook, Kind::Milter, Kind::WebHook, Kind::Script, Kind::CatchAll, Kind::List];
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sender {
     pub name: Shown,
-    /// Addresses or servers. Empty for a script.
+    /// Addresses or servers. Empty for a script. For the copies in the drive once the storage and once the key: `key 0123...`.
     pub to: Vec<Shown>,
 }
 
