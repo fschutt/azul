@@ -612,6 +612,15 @@ pub(crate) fn later(time: LeaderTime, by: Span) -> LeaderTime {
     time.checked_add(by).map_or(last, |later| later.min(last))
 }
 
+/// Whether the files of a space are back after a restore. The rows about them come first, and the files one by one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilesBack {
+    /// Some may still be missing here, and come out of the copy.
+    OnTheWay,
+    /// Whatever is not there now does not come any more.
+    All,
+}
+
 /// The signed record of a restore, with the rows about this space.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoreRow {
@@ -620,6 +629,8 @@ pub struct RestoreRow {
     pub document: Vec<u8>,
     /// The head that `restore_as_of` made. `None`: the whole storage was brought back from a copy.
     pub head: Option<HeadPlace>,
+    /// `restore_as_of` brings no file from elsewhere, so there all of them are here.
+    pub files: FilesBack,
 }
 
 /// The record of a restore for everybody ([`SyncFact::Signed`]), or for one account ([`SyncFact::OfTeam`]).
@@ -1693,6 +1704,10 @@ impl Canon for SyncFact {
                         put_head_place(w, at);
                     }
                 }
+                w.u8(match row.files {
+                    FilesBack::OnTheWay => 1,
+                    FilesBack::All => 2,
+                });
             }),
             SyncFact::Ends(space, row) => of(12, space, &|w| {
                 row.key_epoch.put(w);
@@ -1741,6 +1756,11 @@ impl Canon for SyncFact {
                         0 => None,
                         1 => Some(get_head_place(r)?),
                         _ => return Err(CanonError::BadTag("HeadPlace")),
+                    },
+                    files: match r.u8()? {
+                        1 => FilesBack::OnTheWay,
+                        2 => FilesBack::All,
+                        _ => return Err(CanonError::BadTag("FilesBack")),
                     },
                 },
             )),

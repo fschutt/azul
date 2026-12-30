@@ -52,15 +52,15 @@ use super::heads::{head_is, head_row, locked_by_the_rule, put_head, NextHead};
 use super::objects::{needed_by, show};
 use super::refused::NoSync;
 use super::step::{after, restored, Step, Stop, Thing, OTHER_ROW};
-use super::RestoreAsOf;
+use super::{FilesAreBack, RestoreAsOf};
 use crate::dispatch::spaces::heads as moves;
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::restore::numbers::NUMBER_MOST;
 use crate::store::{Change, RegistryRead};
 use crate::sync_rows::{
-    each_sync_row, ByHead, GoOn, Gone, HeadPlace, HeadRow, HeadWriter, NewestRestores, ObjectMove,
-    ObjectRow, ObjectSeen, Prepared, RestoreRow, SetsBackRow, SettingBack, SignedRow, SyncFact,
-    SyncPart, SyncRow, SyncRowKey, Then, CLUSTER,
+    each_sync_row, ByHead, FilesBack, GoOn, Gone, HeadPlace, HeadRow, HeadWriter, NewestRestores,
+    ObjectMove, ObjectRow, ObjectSeen, Prepared, RestoreRow, SetsBackRow, SettingBack, SignedRow,
+    SyncFact, SyncPart, SyncRow, SyncRowKey, Then, CLUSTER,
 };
 
 /// How many objects one order looks at. Each of them is one small row, so an order stays far below a second.
@@ -261,6 +261,22 @@ pub(super) fn set_back<V: RegistryRead>(
         step.drop_row(SyncPart::SetsBack);
     }
     Ok(Went::Done(was_set_back(Again::Now, place)))
+}
+
+/// All files of the space are back that the copy has. From now on an object that is not there is gone. A second order like this changes nothing.
+pub(super) fn files_are_back<V: RegistryRead>(
+    step: &mut Step<'_, V>,
+    said: &FilesAreBack,
+) -> Result<(), Stop> {
+    let row = restore_row(step, said.restore)?.ok_or(NoSync::NoSuchRestore)?;
+    match row.files {
+        FilesBack::All => {}
+        FilesBack::OnTheWay => {
+            let files = FilesBack::All;
+            step.put(SyncFact::Restore(said.space, RestoreRow { files, ..row }));
+        }
+    }
+    Ok(())
 }
 
 const fn was_set_back(again: Again, at: HeadPlace) -> wire::Restored {
@@ -614,7 +630,8 @@ fn restore_row<V: RegistryRead>(
     row_of(&step.rows, &step.account.account, &step.space.space, number)
 }
 
-fn row_of(
+/// What the registry knows about one restore in one space. `None`: that restore did not touch the space.
+pub(crate) fn row_of(
     rows: &(impl RegistryRead + ?Sized),
     account: &AccountId,
     space: &SpaceId,
@@ -749,6 +766,7 @@ fn keep<V: RegistryRead>(
         number,
         document: written(&asked.record)?,
         head: Some(head),
+        files: FilesBack::All,
     };
     step.put(SyncFact::Restore(step.space.space, row));
     let alone = wire::SignedRestore {

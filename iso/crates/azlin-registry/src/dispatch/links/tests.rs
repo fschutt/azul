@@ -6,7 +6,7 @@
 use azlin_creds::{AppPerms, AppScope, Scope, Scopes};
 use azlin_links::PublicLinkId;
 use azlin_regbase::{AccountRole, Again, DayStart, MemberKind, SpaceId};
-use azlin_seams::ByteCount;
+use azlin_seams::{ByteCount, RestoreEpoch};
 use azlin_spaces::GrantRole;
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::LinkRevision;
@@ -31,8 +31,11 @@ use crate::rows::{AccountDoor, AppFacts, AppScopes, MemberState};
 use crate::said::Said;
 use crate::share_rows::example::{grant, link_id, none_set, object};
 use crate::share_rows::{BlockRow, LinkBlock, ShareFact};
-use crate::store::{Change, RegistryRead as _};
-use crate::sync_rows::{ObjectAt, ObjectFact, ObjectSeen, SyncFact, SyncPart, SyncRowKey};
+use crate::store::{Change, RegistryRead as _, RegistryStore as _};
+use crate::sync_rows::{
+    FilesBack, NewestRestores, ObjectAt, ObjectChange, ObjectFact, ObjectMove, ObjectSeen,
+    RestoreRow, SyncFact, SyncPart, SyncRow, SyncRowKey, CLUSTER,
+};
 
 /// The team, and what lies in its spaces.
 struct Links {
@@ -324,6 +327,59 @@ fn a_file_counts_the_links_that_open_it() {
     assert_eq!((team.links_of(1), team.links_of(9)), (0, 0));
     assert_eq!(team.ends(BOB, &[link_id(1)]), [LinkEnded::Already]);
     assert_eq!(team.links_of(1), 0);
+}
+
+fn another(team: &mut Links) -> LinksReply {
+    let make = team.make(BOB, 2, PHOTOS);
+    team.give(&make)
+}
+
+/// The servers burnt down, and the photo that a link opens still comes out of the copy. RED when the link cannot end before the photo is there, when
+/// the photo counts a link that has ended, or when Bob hears that the photo is gone.
+#[test]
+fn a_link_to_a_file_that_is_still_on_its_way_ends_at_once() {
+    let mut team = Links::new();
+    team.makes(BOB, 1, PHOTOS);
+    for n in [1, 9] {
+        let at = ObjectAt {
+            account: account(),
+            space: PHOTOS,
+            name: object(n),
+        };
+        let was = team.bed.fx.reg.object(&at).unwrap().unwrap();
+        let to = ObjectMove::Purge;
+        let gone = Change::ChangeObject(ObjectChange { at, was, to });
+        team.bed.fx.reg.commit(&[gone]).unwrap();
+    }
+    assert_eq!(
+        another(&mut team),
+        LinksReply::Refused(NoLink::NoSuchObject)
+    );
+
+    let number = RestoreEpoch::new(7);
+    let newest = SyncFact::Restores(NewestRestores {
+        any: number,
+        of_storage: number,
+    });
+    let row = SyncFact::Restore(
+        PHOTOS,
+        RestoreRow {
+            number,
+            document: Vec::new(),
+            head: None,
+            files: FilesBack::OnTheWay,
+        },
+    );
+    let rows = [(CLUSTER, newest), (account(), row)];
+    let rows = rows.map(|(account, fact)| Change::PutSyncRow(SyncRow { account, fact }));
+    team.bed.fx.reg.commit(&rows).unwrap();
+    assert_eq!(
+        another(&mut team),
+        LinksReply::Refused(NoLink::ObjectOnItsWay)
+    );
+    assert_eq!(team.links_of(1), 1);
+    assert_eq!(team.ends(BOB, &[link_id(1)]), [LinkEnded::Now]);
+    assert_eq!((team.links_of(1), team.links_of(9)), (0, 0));
 }
 
 /// RED when each link of an order reads the count from before the order: of three links that end, one would count, and nobody could delete the
