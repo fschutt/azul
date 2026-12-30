@@ -341,6 +341,10 @@ pub struct FakeAccount {
     pub guests: Read<FakeLog>,
     /// Everybody who was taken out of the account 2.
     pub guests_out: Vec<TakenOut>,
+    /// Those of them who came back.
+    pub guests_back: BTreeSet<Grantee>,
+    /// The file with the team log cannot be read.
+    pub log_is_damaged: bool,
     /// What the passkeys of the signer say.
     pub person: PersonSays,
     pub history: Read<HistoryDays>,
@@ -364,6 +368,8 @@ impl FakeAccount {
             in_group_since: BTreeMap::new(),
             guests: Read::Known(FakeLog::first()),
             guests_out: Vec::new(),
+            guests_back: BTreeSet::new(),
+            log_is_damaged: false,
             // Whoever signs in these tests says yes with a finger, unless a test says something else.
             person: PersonSays::Yes,
             history: Read::Known(HistoryDays::LEAST),
@@ -513,6 +519,9 @@ impl AccountView for FakeAccount {
     }
 
     fn fits(&self, of: AccountId, place: &Place) -> Fits {
+        if self.log_is_damaged {
+            return Fits::NotKnown;
+        }
         if of == self.id {
             return place.fits(&self.log);
         }
@@ -568,7 +577,8 @@ impl AccountView for FakeAccount {
                 account: of,
                 member: member_id,
             };
-            let is_out = self.guests_out.iter().any(|out| out.had.contains(&grantee));
+            let is_out = !self.guests_back.contains(&grantee)
+                && self.guests_out.iter().any(|out| out.had.contains(&grantee));
             Read::Known(GuestSays {
                 first_entry: log.hash_at(seq(0)),
                 standing: if is_out {
