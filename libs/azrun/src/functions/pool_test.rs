@@ -13,7 +13,12 @@ struct Rig {
 
 impl Rig {
     fn new(limits: PoolLimits) -> Rig {
-        Rig { pools: Pools::start(limits, Arc::new(Direct::new())), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") }
+        Rig::beside(limits, &Arc::default())
+    }
+
+    /// The pools of one network of a machine whose other pools are in `together`.
+    fn beside(limits: PoolLimits, together: &Arc<Together>) -> Rig {
+        Rig { pools: Pools::start(limits, Arc::new(Direct::new()), together), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") }
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -310,6 +315,97 @@ fn a_call_takes_the_place_of_a_sandbox_that_nobody_asked_for() {
     rig.announce(set("other.test", 1, rig.dir.path()));
     assert!(rig.call_of("other.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).is_ok());
     assert!(rig.call(&json!({ "do": "echo" })).is_ok());
+}
+
+/// A server went into another network, and the sites of both have functions. RED when each network has the whole cap for itself, so that the machine runs twice as
+/// many sandboxes as it has memory for, or when a call of the one waits in vain because the sandboxes of the other stand by.
+#[test]
+fn two_networks_share_the_places_of_the_machine() {
+    let together = Arc::default();
+    let limits = PoolLimits { sandboxes: 2, ahead: 1, ..patient() };
+    let (first, second) = (Rig::beside(limits.clone(), &together), Rig::beside(limits, &together));
+    for site in ["one.test", "two.test"] {
+        first.announce(set(site, 1, first.dir.path()));
+        first.until_ready(site, 1, 1);
+    }
+    second.announce(set("shop.test", 1, second.dir.path()));
+    let all = || first.pools.view(None)["alive"].as_u64().unwrap() + second.pools.view(None)["alive"].as_u64().unwrap();
+    // Longer than two looks of a keeper.
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(all(), 2, "the second one starts none ahead");
+    assert!(second.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).is_ok(), "a call gets a place");
+    assert!(first.call_of("one.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).is_ok(), "also one of the first network after it");
+    // The places of a network that ended are free.
+    first.pools.shutdown();
+    second.announce(set("blog.test", 1, second.dir.path()));
+    second.until_ready("shop.test", 1, 1);
+    second.until_ready("blog.test", 1, 1);
+    assert_eq!(together.lock().alive.len(), 1);
+}
+
+/// Two calls of another network wait: one came before the call of this one, one after it. RED when a network takes a free place that is for a call that came first.
+#[test]
+fn a_free_place_is_for_the_call_that_came_first() {
+    let together: Arc<Together> = Arc::default();
+    let rig = Rig::beside(PoolLimits { sandboxes: 1, ahead: 1, ..patient() }, &together);
+    let echo = |wait: u64| rig.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_millis(wait));
+    // Other pools that never look: their calls wait as long as the test wants. The first one stands there before a sandbox could be started ahead.
+    let other = ("other.test".to_string(), 1);
+    let first = together.queue(u64::MAX, &other);
+    rig.announce(set("shop.test", 1, rig.dir.path()));
+    assert!(matches!(echo(1500), Err(Failure::Busy { .. })), "the place is for the call that waits already");
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| echo(60_000));
+        let until = Instant::now() + Duration::from_secs(60);
+        while together.lock().queue.len() < 2 {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _later = together.queue(u64::MAX, &other);
+        drop(first);
+        assert!(waits.join().unwrap().is_ok(), "nobody is before it any more");
+    });
+    assert!(together.lock().queue.is_empty());
+}
+
+/// RED when a network whose calls come without a pause keeps the only place, or when the one that was there first gets it each time.
+#[test]
+fn three_networks_with_calls_without_a_pause_share_one_place() {
+    let together = Arc::default();
+    let limits = PoolLimits { sandboxes: 1, ahead: 1, ..patient() };
+    let rigs = [(); 3].map(|()| Rig::beside(limits.clone(), &together));
+    for rig in &rigs {
+        rig.announce(set("shop.test", 1, rig.dir.path()));
+    }
+    let answered = [(); 3].map(|()| AtomicUsize::new(0));
+    thread::scope(|scope| {
+        let until = Instant::now() + Duration::from_secs(60);
+        let all_have = || answered.iter().all(|count| count.load(Ordering::SeqCst) >= 3);
+        for (rig, count) in rigs.iter().zip(&answered) {
+            for _ in 0..2 {
+                scope.spawn(move || {
+                    while !all_have() && Instant::now() < until {
+                        if rig.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).is_ok() {
+                            count.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                });
+            }
+        }
+    });
+    assert!(answered.iter().all(|count| count.load(Ordering::SeqCst) >= 3), "{answered:?}");
+}
+
+/// RED when a call that comes while others wait takes the sandbox that was started for the first of them.
+#[test]
+fn a_new_call_does_not_go_before_the_ones_that_wait() {
+    let together: Arc<Together> = Arc::default();
+    let key = ("shop.test".to_string(), 1);
+    let (first, second) = (together.queue(1, &key), together.queue(1, &key));
+    let _elsewhere = together.queue(2, &key);
+    assert_eq!([Some(&first), Some(&second), None].map(|ticket| together.before(1, &key, ticket)), [0, 1, 2]);
+    drop(first);
+    assert_eq!([Some(&second), None].map(|ticket| together.before(1, &key, ticket)), [0, 1]);
 }
 
 #[test]

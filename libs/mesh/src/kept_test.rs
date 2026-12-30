@@ -82,6 +82,14 @@ fn no_change_is_lost_when_many_change_the_list_at_once() {
 }
 
 #[test]
+fn a_file_that_is_longer_than_any_list_is_refused_by_its_length() {
+    let folder = Folder::new("long");
+    let path = folder.path().join("servers");
+    fs::write(&path, "x".repeat(MOST_KNOWN_BYTES + 1)).unwrap();
+    assert!(matches!(Kept::new(&path, KIND, "main", keys().0).read(), Err(Trouble::Refused(Refused::Malformed(Wrong::TooLong)))));
+}
+
+#[test]
 fn an_offered_list_is_kept_only_when_it_is_newer() {
     let folder = Folder::new("offer");
     let (public, secret) = keys();

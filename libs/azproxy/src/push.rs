@@ -71,7 +71,7 @@ pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path, put: Put) -
     take_in(store, limits, now, file, publisher, put)
 }
 
-/// [`accept`] for a file that a peer sent ([`crate::catchup`]), which may take minutes. `publisher` is the one the site was pinned to when the
+/// [`accept`] for a file that a peer sent ([`crate::peers::takes`]), which may take minutes. `publisher` is the one the site was pinned to when the
 /// file was asked for. When the site was taken away meanwhile, or made again for somebody else, the file is refused and no folder is made:
 /// a site with no pin takes the publisher of the first file it sees, and that would be whoever the peer lets speak. That the peer has the version live
 /// does not say how its app keeps the database: only the release of the owner does ([`crate::released::Database`]).
@@ -86,11 +86,11 @@ pub fn accept_from_peer(store: &Store, limits: &Limits, now: u64, file: &Path, p
     take_in(store, limits, now, file, Some(publisher), Put::AsSet)
 }
 
-/// The root of the version in a signed file; `None` for one that does not open.
-pub(crate) fn root_of(file: &Path, limits: &Limits) -> Option<[u8; 32]> {
+/// The number and the root of the version in a signed file; `None` for one that does not open.
+pub(crate) fn version_in(file: &Path, limits: &Limits) -> Option<(u64, [u8; 32])> {
     let source = azlin_sdt::FileSource::open(file).ok()?;
     let options = azlin_sdt::sdtfile::OpenOptions { limits: limits.sdt.clone(), program_version: env!("CARGO_PKG_VERSION").to_string(), publisher: None };
-    azlin_sdt::sdtfile::open(&source, &options).ok().map(|file| file.build_id)
+    azlin_sdt::sdtfile::open(&source, &options).ok().and_then(|file| Some((file.meta.generated.as_ref()?.version, file.build_id)))
 }
 
 fn take_in(store: &Store, limits: &Limits, now: u64, file: &Path, publisher: Option<[u8; 32]>, put: Put) -> Result<Accepted, Failure> {
@@ -148,6 +148,12 @@ pub fn describe(accepted: &Accepted) -> String {
 /// As [`accept`], and (74) when the output cannot be written.
 pub fn accept_report(store: &Store, limits: &Limits, now: u64, file: &Path, put: Put, out: &mut dyn Write) -> Result<(), Failure> {
     let accepted = accept(store, limits, now, file, put)?;
+    if let (Accepted::Live { version, files }, Some(host)) = (&accepted, store.site_name()) {
+        if let Some(waits) = crate::store::served::still_former(&store.proxy(), &host)? {
+            let line = format!("accepted: version {version} is in place ({files} files), and visitors still get the site from the network before: {}", waits.words(&host));
+            return writeln!(out, "{line}").map_err(|error| Failure::io("the output", &error));
+        }
+    }
     // "is live" is said once the running server answers with the version, not when it is named on the disk.
     let taken = match accepted {
         Accepted::Live { version, .. } => crate::serving::wait_for(store, version, std::time::Duration::from_secs(crate::serving::WAIT_SECONDS)),
@@ -226,11 +232,12 @@ pub(crate) mod remote_push {
              trap '$SUDO rm -rf \"$STAGE\"' EXIT\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              {chosen}{FILE_FUNCTIONS}\
-             az_dir \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/incoming\"\n\
-             az_put 0600 \"$ROOT/sites/$SITE/incoming/{incoming}\" < \"$STAGE/push.sdt\"\n\
+             az_dir \"$ROOM/sites\" \"$ROOM/sites/$SITE\" \"$ROOM/sites/$SITE/incoming\"\n\
+             az_put 0600 \"$ROOM/sites/$SITE/incoming/{incoming}\" < \"$STAGE/push.sdt\"\n\
+             az_stays\n\
              RC=0\n\
-             OUT=$($AS \"$BIN\" accept \"$ROOT/sites/$SITE/incoming/{incoming}\"{config} --root \"$ROOT\" --site \"$SITE\"{flags} 2>&1) || RC=$?\n\
-             az_rm \"$ROOT/sites/$SITE/incoming/{incoming}\"\n\
+             OUT=$($AS \"$BIN\" accept \"$ROOM/sites/$SITE/incoming/{incoming}\"{config} --root \"$ROOT\" --site \"$SITE\"{flags} 2>&1) || RC=$?\n\
+             az_rm \"$ROOM/sites/$SITE/incoming/{incoming}\"\n\
              echo \"AZ-RC=$RC\"\n\
              echo \"AZ-NOTE=$(printf '%s' \"$OUT\" | tail -n 1)\"\n\
              echo \"AZ-SITE=$SITE\"\n\
@@ -259,16 +266,12 @@ pub(crate) mod remote_push {
     }
 
     /// The hosts that a file names, in small letters.
-    pub fn hosts_in(file: &Path, words_of_limits: &[String], cap: u64) -> Result<Vec<String>, Failure> {
-        meta_in(file, words_of_limits, cap).map(|meta| hosts_of(&meta))
-    }
-
-    fn hosts_of(meta: &SiteMeta) -> Vec<String> {
+    pub(super) fn hosts_of(meta: &SiteMeta) -> Vec<String> {
         meta.site.hosts.iter().map(|host| host.to_ascii_lowercase()).collect()
     }
 
     /// What a file says of its site.
-    fn meta_in(file: &Path, words_of_limits: &[String], cap: u64) -> Result<SiteMeta, Failure> {
+    pub(super) fn meta_in(file: &Path, words_of_limits: &[String], cap: u64) -> Result<SiteMeta, Failure> {
         let words = file.display().to_string();
         let source = azlin_sdt::FileSource::open(file).map_err(|error| crate::packager::failure_of(&words, &error))?;
         // A file that is over a limit is one that this person raised, as for the server.

@@ -5,7 +5,9 @@
 //! `list` reads the records in `<home>/proxies/`. `look` says what a server has and `remove` takes azproxy away from it ([`crate::farewell`]). A
 //! proxy that is in a network with others is not removed: it is taken out of the network first, so that the next deploy to the network does not go to it.
 
-use azdrive_cli::tools::exit::{self, Failure};
+#[cfg(feature = "install")]
+use azdrive_cli::tools::exit;
+use azdrive_cli::tools::exit::Failure;
 
 use crate::home::{Home, ProxyRecord};
 
@@ -75,7 +77,7 @@ pub fn networks_shown(home: &Home, name: &str) -> Vec<String> {
 /// Whether nobody else is in `network`, also no server that another computer put in: its signed list names those.
 #[cfg(feature = "install")]
 fn is_alone_in(home: &Home, network: &str, name: &str) -> bool {
-    home.network(network).is_ok_and(|one| one.members == [name]) && crate::proxylist::saved(home, network).is_ok_and(|kept| kept.list().is_none_or(|list| list.members.iter().all(|member| member.name == name)))
+    home.network(network).is_ok_and(|one| one.members == [name]) && crate::serverlist::saved(home, network).is_ok_and(|kept| kept.list().is_none_or(|list| list.members.iter().all(|member| member.name == name)))
 }
 
 /// Empties the networks that had only `name`: nobody is left who would have to be told.
@@ -102,8 +104,7 @@ pub fn check_not_in_network(home: &Home, name: &str) -> Result<(), Failure> {
     if networks.is_empty() {
         return Ok(());
     }
-    let steps: Vec<String> = networks.iter().map(|network| format!("azproxy network remove {network} {name}")).collect();
-    Err(Failure::new(exit::REFUSED, "in-network", format!("{name} is a member of {}, and the next deploy to the network would still go to it. Take it out first: {}", networks.join(", "), steps.join(" ; "))))
+    Err(Failure::new(exit::REFUSED, "in-network", format!("{name} is a member of {}, and the next deploy to the network would still go to it. Take it out first: azproxy network remove {name}", networks.join(", "))))
 }
 
 /// The machines this computer installed on, by name. A record that cannot be read is a line of its own with the reason.

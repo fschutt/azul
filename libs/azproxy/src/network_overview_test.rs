@@ -28,7 +28,7 @@ fn bench(servers: &[&str]) -> (TempDir, Home) {
 fn listing(home: &Home, silent: &[&str]) -> Listing {
     let one = |name: String| {
         let sites = if silent.contains(&name.as_str()) { Err("no route to it".to_string()) } else { Ok(Vec::new()) };
-        ProxySites { address: format!("{name}.example.org"), proxy: name, sites, memory: None, peers: None, disk: None }
+        ProxySites { address: format!("{name}.example.org"), proxy: name, sites, memory: None, peers: None, disk: None, before: Ok(Vec::new()) }
     };
     Listing { proxies: home.names().into_iter().map(one).collect() }
 }
@@ -60,9 +60,9 @@ fn a_server_in_no_network_stands_at_the_end_with_the_command_that_puts_it_into_d
     let (_dir, home) = bench(&["web1", "web2", "web3"]);
     network(&home, "apps", &["web1"]);
     let overview = shown(&home, &[]);
-    assert!(overview.text().ends_with("in no network:\n  web2   answers   web2.example.org\n  web3   answers   web3.example.org\nNext: azproxy network create default web2 web3\n"), "{}", overview.text());
+    assert!(overview.text().ends_with("in no network:\n  web2   answers   web2.example.org\n  web3   answers   web3.example.org\nNext: azproxy network move web2 default\n"), "{}", overview.text());
     network(&home, "default", &["web2"]);
-    assert_eq!(shown(&home, &[]).next(), "azproxy network add default web3");
+    assert_eq!(shown(&home, &[]).next(), "azproxy network move web3 default");
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn a_network_file_that_is_damaged_is_named_and_nobody_is_sent_into_another_netwo
     let overview = shown(&home, &[]);
     let text = overview.text();
     assert!(text.starts_with("default: it cannot be read: ") && text.contains("in no network that can be read:\n  web1"), "{text}");
-    assert!(!text.contains("network add") && !text.contains("network create"), "{text}");
+    assert!(!text.contains("network move") && !text.contains("network create"), "{text}");
     assert_eq!(overview.reach(), Reach::NotAll);
 }
 
@@ -103,7 +103,7 @@ fn the_json_has_the_networks_the_servers_outside_and_the_next_command() {
     let expected = json!({
         "networks": [{ "name": "default", "problem": null, "servers": [{ "name": "web1", "address": "web1.example.org", "answers": false, "why": "no route to it" }] }],
         "outside": [{ "name": "web2", "address": "web2.example.org", "answers": true, "why": null }],
-        "next": "azproxy network add default web2",
+        "next": "azproxy network move web2 default",
     });
     assert_eq!(shown(&home, &["web1"]).to_json(), expected);
 }

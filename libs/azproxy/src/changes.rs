@@ -223,7 +223,7 @@ pub(crate) fn note_record(store: &Store, now: u64, owner_key: &VerifyKeys, recor
         Body::Pin { host, pinned } => (what::PINNED, host.as_str(), if *pinned { "on" } else { "off" }.to_string(), String::new()),
     };
     let more = if more.is_empty() { signed } else { format!("{more}; {signed}") };
-    note(store.proxy_root(), now, &Change { who: &who, what, site, name: &name, more: &more })
+    note(store.base_root(), now, &Change { who: &who, what, site, name: &name, more: &more })
 }
 
 /// The newest changes of the server with the state folder `root`, of one site or of all.

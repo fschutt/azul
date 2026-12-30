@@ -266,7 +266,7 @@ fn settings_that_cannot_be_read_close_a_site_that_starts_and_leave_a_running_one
     let lines = bed.nodes[0].shared.visitor.look(&bed.nodes[0].store, NOW);
     assert!(lines.join("\n").contains("the ones of before stay"), "{lines:?}");
     assert_eq!(bed.browser().open("/members/").status, 303);
-    let proxy = Store::new(bed.nodes[0].store.proxy_root());
+    let proxy = Store::new(bed.nodes[0].store.base_root());
     let node = bed.start(proxy);
     bed.nodes[0] = node;
     let reply = bed.browser().open("/");
@@ -292,7 +292,7 @@ fn a_session_holds_on_every_server_of_the_site_and_through_a_restart() {
         assert_eq!(there.open("/members/").status, 200, "{node}");
         assert_eq!(there.token().as_deref(), Some(token.as_str()), "the same token on each server: one set of limits");
     }
-    let proxy = Store::new(bed.nodes[1].store.proxy_root());
+    let proxy = Store::new(bed.nodes[1].store.base_root());
     let node = bed.start(proxy);
     bed.nodes[1] = node;
     assert!(claims_on(&bed, 1, &token).is_ok());
@@ -338,7 +338,7 @@ fn a_rotation_signs_nobody_out_while_it_reaches_the_servers_one_by_one() {
 fn share(bed: &Bed, from: usize, to: usize) {
     let bytes = crate::visitor::share::export(&bed.nodes[from].store, &bed.ids()[to], bed.now()).unwrap();
     let node = &bed.nodes[to];
-    crate::visitor::share::take(&Store::new(node.store.proxy_root()), HOST, &bytes, bed.now()).unwrap();
+    crate::visitor::share::take(&Store::new(node.store.base_root()), HOST, &bytes, bed.now()).unwrap();
     let _ = node.shared.visitor.look(&node.store, bed.now());
 }
 
@@ -1018,7 +1018,7 @@ fn a_version_that_closes_a_folder_is_closed_whatever_the_settings_say() {
     let mut bed = Bed::with(1, &anonymous, "static", &closes("passkeys"));
     std::fs::remove_file(crate::visitor::access::file(&bed.nodes[0].store)).unwrap();
     let _ = std::fs::remove_file(bed.nodes[0].store.access_state_file());
-    let node = bed.start(Store::new(bed.nodes[0].store.proxy_root()));
+    let node = bed.start(Store::new(bed.nodes[0].store.base_root()));
     assert!(node.shared.visitor.site().is_none() && !node.shared.visitor.is_broken());
     bed.nodes[0] = node;
     assert_eq!((seen(&mut bed.browser(), "/members/"), seen(&mut bed.browser(), "/")), ((503, true), (200, false)));
@@ -1154,7 +1154,7 @@ fn what_is_closed_at_one_host_of_a_site_is_closed_at_the_other_one() {
             if never_had_settings {
                 std::fs::remove_file(crate::visitor::access::file(&www.nodes[0].store)).unwrap();
                 let _ = std::fs::remove_file(www.nodes[0].store.access_state_file());
-                let node = www.start(Store::new(www.nodes[0].store.proxy_root()));
+                let node = www.start(Store::new(www.nodes[0].store.base_root()));
                 assert!(node.shared.visitor.site().is_none() && !node.shared.visitor.is_broken());
                 www.nodes[0] = node;
             }
@@ -1174,7 +1174,7 @@ fn what_is_closed_at_one_host_of_a_site_is_closed_at_the_other_one() {
             let broken = Bed::new(1, &users());
             let file = crate::visitor::access::file(&broken.nodes[0].store);
             std::fs::write(&file, "nonsense").unwrap();
-            www.nodes[0].sites.add(HOST, Arc::clone(&broken.start(Store::new(broken.nodes[0].store.proxy_root())).shared));
+            www.nodes[0].sites.add(HOST, Arc::clone(&broken.start(Store::new(broken.nodes[0].store.base_root())).shared));
             assert!(page(&www, "GET", "/style.css").starts_with("HTTP/1.1 503"));
             www.nodes[0].sites.remove(HOST);
             assert!(page(&www, "GET", "/members/").starts_with("HTTP/1.1 200"), "a host that does not run here closes nothing");
@@ -1526,7 +1526,7 @@ fn a_statement_that_is_closed_at_one_host_of_a_site_is_closed_at_the_other_one()
         // Settings that cannot be read close both.
         let broken = Bed::new(1, &users());
         std::fs::write(crate::visitor::access::file(&broken.nodes[0].store), "nonsense").unwrap();
-        www.nodes[0].sites.add(HOST, Arc::clone(&broken.start(Store::new(broken.nodes[0].store.proxy_root())).shared));
+        www.nodes[0].sites.add(HOST, Arc::clone(&broken.start(Store::new(broken.nodes[0].store.base_root())).shared));
         assert_eq!(ask(&www, ""), (true, 0), "{settings}: beside a site whose settings are damaged");
         www.nodes[0].sites.remove(HOST);
         assert_eq!(ask(&www, ""), (false, 1), "a host that does not run here closes nothing");
@@ -1581,7 +1581,7 @@ fn the_line_is_closed_where_the_statements_are() {
         assert_eq!(line_of(&www, HOST, None), 404, "the switch is for each host");
         let broken = Bed::new(1, &users());
         std::fs::write(crate::visitor::access::file(&broken.nodes[0].store), "nonsense").unwrap();
-        www.nodes[0].sites.add(HOST, Arc::clone(&broken.start(Store::new(broken.nodes[0].store.proxy_root())).shared));
+        www.nodes[0].sites.add(HOST, Arc::clone(&broken.start(Store::new(broken.nodes[0].store.base_root())).shared));
         assert_eq!(line_of(&www, WWW, None), 4401, "{settings}: beside a site whose settings are damaged");
     }
 }

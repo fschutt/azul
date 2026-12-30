@@ -139,13 +139,15 @@ has 'network main: two joined, the network has 2 servers' "$base/install2.log"
 "$azproxy" network 2>&1 | tee "$base/network.log"
 has 'main: 2 servers' "$base/network.log"
 has 'Next: azproxy deploy FOLDER --network main' "$base/network.log"
-"$azproxy" network list | tee "$base/network-list.log"
-has 'epoch 0  2 proxies: one, two' "$base/network-list.log"
-"$azproxy" network show main | tee "$base/network-show.log"
-has 'proxies 2 of at most 15' "$base/network-show.log"
 test "$(cat "$AZPROXY_HOME/networks/main")" = "$(printf 'azproxy-network 1\nepoch 0\nmember one\nmember two')" || { echo "FAIL: the network file is not what was said"; cat "$AZPROXY_HOME/networks/main"; exit 1; }
-if "$azproxy" network create main one > "$base/again.log" 2>&1; then echo "FAIL: a network was made twice"; exit 1; fi
+if "$azproxy" network create main > "$base/again.log" 2>&1; then echo "FAIL: a network was made twice"; exit 1; fi
 has 'is there already' "$base/again.log"
+"$azproxy" network create spare 2>&1 | tee "$base/spare.log"
+has 'network spare: made, it has no server yet' "$base/spare.log"
+"$azproxy" network delete spare 2>&1 | tee "$base/spare-gone.log"
+has 'network spare: deleted' "$base/spare-gone.log"
+if "$azproxy" network delete main > "$base/delete-main.log" 2>&1; then echo "FAIL: a network with servers was deleted"; exit 1; fi
+has 'the network main is not empty: one, two' "$base/delete-main.log"
 for proxy in one two; do
   "$azproxy" set poll-seconds=5 --proxy "$proxy" 2>&1 | tee "$base/set-$proxy.log"
   has 'the proxy was restarted and reads the new settings' "$base/set-$proxy.log"
@@ -161,7 +163,7 @@ echo "== site a.test: one public link, both proxies follow it"
 printf '<h1>a one</h1>' > "$base/a/index.html"
 printf 'docs a' > "$base/a/docs/index.html"
 "$azproxy" package "$base/a" "$base/linka/a.sdt" --version 1 2>&1 | tee "$base/package-a1.log"
-has "Next: azproxy deploy $base/linka/a.sdt" "$base/package-a1.log"
+has "Next: azproxy preview $base/linka/a.sdt" "$base/package-a1.log"
 pk_a="$(pk_of "$base/package-a1.log")"
 "$link_sim" --file "$base/linka/a.sdt" --id abcdefghijkl --port "$link_a" > "$base/link-a.log" 2>&1 &
 sim_a=$!
@@ -207,7 +209,7 @@ test "$(grep -c 'sites         3' "$base/status1.log")" = 2 || { echo "FAIL: not
 for host in a.test b.test c.test; do
   test "$(grep -c "site          $host" "$base/status1.log")" = 2 || { echo "FAIL: $host is not on both proxies"; exit 1; }
 done
-sudo test -d /var/lib/azproxy/sites/c.test && sudo test -d /var/lib/azproxy-two/sites/c.test || { echo "FAIL: a site has no folder on a proxy"; exit 1; }
+sudo test -d /var/lib/azproxy/now/sites/c.test && sudo test -d /var/lib/azproxy-two/now/sites/c.test || { echo "FAIL: a site has no folder on a proxy"; exit 1; }
 
 echo "== a deploy with a proxy that cannot be reached: the others take the file, the exit status says it"
 cp "$AZPROXY_HOME/proxies/two" "$AZPROXY_HOME/proxies/ghost"
@@ -217,16 +219,20 @@ ghost_link="$(sed -n 's/^LINK_ID=//p' "$base/ghost-keys")"
 test "${#ghost_link}" = 96 || { echo "FAIL: the ghost has no key for links"; exit 1; }
 test "${#ghost_key}" = 3330 || { echo "FAIL: the key of the ghost is not the 3,330 digits of a key of suite 3"; exit 1; }
 sed -i "s/^ssh-port .*/ssh-port 2/; s/^bridge-public .*/bridge-public $ghost_key/; s/^link .*/link $ghost_link/; /^instance /d" "$AZPROXY_HOME/proxies/ghost"
-"$azproxy" network add main ghost 2>&1 | tee "$base/add-ghost.log"
-has 'added ghost' "$base/add-ghost.log"
+before="$(cat "$AZPROXY_HOME/networks/main")"
+if "$azproxy" network move ghost main > "$base/move-ghost.log" 2>&1; then echo "FAIL: a server that does not answer was put into a network"; cat "$base/move-ghost.log"; exit 1; fi
+cat "$base/move-ghost.log"
+test "$(cat "$AZPROXY_HOME/networks/main")" = "$before" || { echo "FAIL: a refused move changed the network"; cat "$AZPROXY_HOME/networks/main"; exit 1; }
+# a member that went off later: it answered when it was put in
+printf 'azproxy-network 1\nepoch 0\nmember ghost\nmember one\nmember two\n' > "$AZPROXY_HOME/networks/main"
 printf '<h1>c two</h1>' > "$base/c/index.html"
 if "$azproxy" deploy "$base/c" --network main --site c.test --version 2 > "$base/deploy-c2.log" 2>&1; then echo "FAIL: a deploy with an unreachable proxy exited 0"; cat "$base/deploy-c2.log"; exit 1; fi
 cat "$base/deploy-c2.log"
 has 'network main: 2 of 3 proxies took the file; not reached, nothing was sent: ghost' "$base/deploy-c2.log"
 has 'azproxy: ghost: ' "$base/deploy-c2.log"
 wait_both c.test '<h1>c one</h1>' '<h1>c two</h1>' 30
-"$azproxy" network remove main ghost 2>&1 | tee "$base/remove-ghost.log"
-has 'network main: took out ghost. 2 proxies now, epoch 1.' "$base/remove-ghost.log"
+"$azproxy" network remove ghost 2>&1 | tee "$base/remove-ghost.log"
+has 'network main: ghost is out of it, 2 servers' "$base/remove-ghost.log"
 
 echo "== after a proxy is taken out, both members take the next file"
 printf '<h1>c three</h1>' > "$base/c/index.html"
@@ -235,9 +241,11 @@ has 'network main: 2 of 2 proxies took the file' "$base/deploy-c3.log"
 wait_both c.test '<h1>c two</h1>' '<h1>c three</h1>' 30
 
 echo "== a proxy that is taken out gets no further file, and keeps what it has"
-"$azproxy" network remove main two 2>&1 | tee "$base/remove-two.log"
-has 'network main: took out two. 1 proxy now, epoch 2.' "$base/remove-two.log"
-has 'azproxy site remove HOST --proxy NAME' "$base/remove-two.log"
+"$azproxy" network remove two 2>&1 | tee "$base/remove-two.log"
+has 'network main: two is out of it, 1 server' "$base/remove-two.log"
+has 'From the network before:' "$base/remove-two.log"
+for host in a.test b.test c.test; do has "two: visitors of $host get the copy from the network before" "$base/remove-two.log"; done
+has 'azproxy site remove HOST --from-before --proxy two' "$base/remove-two.log"
 printf '<h1>c four</h1>' > "$base/c/index.html"
 "$azproxy" deploy "$base/c" --network main --site c.test --version 4 2>&1 | tee "$base/deploy-c4.log"
 has 'network main: 1 of 1 proxies took the file' "$base/deploy-c4.log"
@@ -251,7 +259,8 @@ test "$(systemctl is-active azproxy.service)" = active
 "$azproxy" status --long --proxy one | tee "$base/status-one.log"
 has 'sites         3' "$base/status-one.log"
 "$azproxy" status --long --proxy two | tee "$base/status-two.log"
-has 'sites         3' "$base/status-two.log"
+has 'sites         0' "$base/status-two.log"
+has 'from before   a.test, b.test, c.test' "$base/status-two.log"
 has "listens on    127.0.0.1:$port2 (plain HTTP" "$base/status-two.log"
 has 'folder        /var/lib/azproxy-two' "$base/status-two.log"
 has "listens on    127.0.0.1:$port1 (plain HTTP" "$base/status-one.log"

@@ -25,10 +25,11 @@ use zeroize::Zeroizing;
 
 use crate::{
     control::Seen,
-    home::{valid_name, Home, ProxyRecord},
+    deploykey::owner::{ended, remember_ended, Ended},
+    home::{valid_name, Home, NetworkNotes, ProxyRecord},
     keychain::Keychain,
     machines::networks_of,
-    proxylist::{saved, Kept},
+    serverlist::{owner::{note_import, owner_text}, saved, Saved},
 };
 
 /// The most files of one folder that are read.
@@ -38,8 +39,8 @@ const FILES_MOST: usize = 1000;
 const FILE_MAX: u64 = 256 * 1024;
 
 /// The folders whose files are copied when this home has no file of that name: the ids of the sites, the places, the list of
-/// the builds, the folder a site was deployed from, the name in DNS.
-static PLAIN: [&str; 6] = ["sites", "network-sites", "places", "builds", "folders", "dns"];
+/// the builds, the folder a site was deployed from.
+static PLAIN: [&str; 4] = ["sites", "places", "builds", "folders"];
 
 /// What came over.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -81,7 +82,7 @@ fn key_text(file: &Path) -> Result<Zeroizing<String>, Failure> {
 /// A file of this home that the import writes, with its text.
 struct Write {
     /// The folder in the home.
-    folder: &'static str,
+    folder: PathBuf,
     name: String,
     bytes: Vec<u8>,
 }
@@ -92,6 +93,9 @@ struct Planned {
     owner: Option<Zeroizing<String>>,
     control: Option<Zeroizing<String>>,
     files: Vec<Write>,
+    /// The networks whose server list comes over, and the home that it comes from.
+    lists: Vec<String>,
+    from: Home,
     /// The counters of the records: the file name with the higher numbers of both homes.
     counters: Vec<(String, Seen)>,
     /// The confirmed host keys of the servers that come over and have none here.
@@ -99,6 +103,8 @@ struct Planned {
     /// Records of this home under another name that are a proxy of the folder: the server was found by itself before, and called as
     /// the server is. The name of the folder is the one that the networks use.
     renamed: Vec<String>,
+    /// The deploy keys that were ended there. Both lists are joined, so that neither computer signs one of them again.
+    ended: Vec<Ended>,
 }
 
 /// The host keys that `from` confirmed for the servers of `records` and `to` has none for: one line for each key, with the name of that
@@ -194,7 +200,7 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
         for (name, file) in files(&dir.join(sub)) {
             // a page as a file can be large, and is made again by the next deploy
             if !name.ends_with(".sdt") && !to.dir().join(sub).join(&name).exists() {
-                found.push(Write { folder: sub, name, bytes: perm::read_capped(&file, FILE_MAX)? });
+                found.push(Write { folder: sub.into(), name, bytes: perm::read_capped(&file, FILE_MAX)? });
             }
         }
     }
@@ -205,20 +211,63 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
         mine.raise(&theirs);
         counters.push((name, mine));
     }
-    for network in &done.networks {
-        let newer = match (saved(&from, &network.name)?, saved(to, &network.name)?) {
-            (Kept::List(theirs), Kept::List(mine)) => theirs.serial > mine.serial,
-            (Kept::List(_), Kept::Nothing | Kept::Damaged(_)) => true,
-            (Kept::Nothing | Kept::Damaged(_), _) => false,
+    // A list is read with the key beside it. One that another key signed is of no use here.
+    let (their_owner, my_owner) = (owner_text(&from), owner_text(to));
+    let is_one_owner = my_owner.is_none() || my_owner == their_owner;
+    if let (Some((name, bytes)), None) = (their_owner, my_owner) {
+        found.push(Write { folder: "lists".into(), name: name.to_string(), bytes });
+    }
+    let mut lists = Vec::new();
+    for network in done.networks.iter().filter(|_| is_one_owner) {
+        let (theirs, mine) = (saved(&from, &network.name)?, saved(to, &network.name)?);
+        // The notes go by the id of the network, so the ones of two networks with one name lie apart.
+        if let Saved::List(list) = &theirs {
+            found.extend(notes(&from.notes_of(&list.origin), &from, to)?);
+        }
+        let newer = match (theirs, mine) {
+            // Of two networks with one name that were founded at different times neither is the newer one: the one of this computer stays.
+            (Saved::List(theirs), Saved::List(mine)) => theirs.origin == mine.origin && theirs.serial > mine.serial,
+            (Saved::List(_), Saved::Nothing | Saved::Damaged(_)) => true,
+            (Saved::Nothing | Saved::Damaged(_), _) => false,
         };
         if newer {
             let name = format!("{}.txt", network.name);
             let bytes = perm::read_capped(&dir.join("lists").join(&name), FILE_MAX)?;
-            found.push(Write { folder: "lists", name, bytes });
+            found.push(Write { folder: "lists".into(), name, bytes });
+            lists.push(network.name.clone());
         }
     }
     let hosts = host_keys(&from, to, &done.proxies)?;
-    Ok(Planned { done, owner, control, files: found, counters, hosts, renamed })
+    // Read here too, so that a damaged list of either computer refuses the import before anything is written.
+    let _mine = ended(to)?;
+    let ended = ended(&from)?;
+    Ok(Planned { done, owner, control, files: found, lists, from, counters, hosts, renamed, ended })
+}
+
+/// When a note about a site was signed, as it says itself.
+fn issued(text: &[u8]) -> Option<u64> {
+    String::from_utf8_lossy(text).lines().find_map(|line| line.strip_prefix("issued ")?.parse().ok())
+}
+
+/// The notes about one network that come over: the ones that `to` does not have, and of the ones about a site those that were signed later than the one here. Example:
+/// the other computer took a site away from the network, and here is the older word that it is on it. The name in DNS and the servers that came stay as they are here.
+fn notes(theirs: &NetworkNotes, from: &Home, to: &Home) -> Result<Vec<Write>, Failure> {
+    let of_hosts = NetworkNotes::OF_HOSTS.iter().flat_map(|folder| files(&theirs.dir().join(folder)));
+    let of_network = NetworkNotes::OF_NETWORK.iter().map(|name| ((*name).to_string(), theirs.dir().join(name))).filter(|(_, file)| file.is_file());
+    let mut found = Vec::new();
+    for (name, file) in of_hosts.chain(of_network) {
+        let Some(folder) = file.parent().and_then(|folder| folder.strip_prefix(from.dir()).ok()).map(Path::to_path_buf) else { continue };
+        let (bytes, mine) = (perm::read_capped(&file, FILE_MAX)?, to.dir().join(&folder).join(&name));
+        let comes = !mine.exists() || {
+            let mine = issued(&perm::read_capped(&mine, FILE_MAX)?);
+            // One without a time that can be read stays: nobody knows what it said.
+            issued(&bytes).zip(mine).is_some_and(|(theirs, mine)| theirs > mine)
+        };
+        if comes {
+            found.push(Write { folder, name, bytes });
+        }
+    }
+    Ok(found)
 }
 
 /// Brings the home in `folder` into `to`, and its keys into the keyring `keychain`.
@@ -237,6 +286,7 @@ pub fn import(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Imported,
         keychain.import_control_key(text)?;
     }
     perm::make_private_dir(to.dir())?;
+    remember_ended(to, &plan.ended)?;
     for record in &plan.done.proxies {
         to.save_record(record)?;
     }
@@ -246,10 +296,17 @@ pub fn import(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Imported,
     for network in &plan.done.networks {
         to.save_network(network)?;
     }
+    // A server that was taken out there may know the key of an ACME account that this computer has.
+    for network in &plan.lists {
+        note_import(to, &plan.from, network)?;
+    }
     let _lock = to.lock()?;
     for file in &plan.files {
-        let sub = to.dir().join(file.folder);
-        perm::make_private_dir(&sub)?;
+        let mut sub = to.dir().to_path_buf();
+        for part in &file.folder {
+            sub.push(part);
+            perm::make_private_dir(&sub)?;
+        }
         perm::write_file(&sub.join(&file.name), &file.bytes, 0o600, true)?;
     }
     for (name, counters) in &plan.counters {

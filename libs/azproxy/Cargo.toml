@@ -149,11 +149,6 @@ name = "link_sim"
 path = "examples/link_sim.rs"
 required-features = ["link-sim"]
 
-[[example]]
-name = "sign_list"
-path = "examples/sign_list.rs"
-required-features = ["link-sim"]
-
 # The client of `bench/run.sh`, which measures how many requests a second a server answers from memory.
 [[example]]
 name = "load"

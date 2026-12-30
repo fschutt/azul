@@ -1,13 +1,5 @@
-use azul_storage::testing::TempDir;
-
 use super::*;
-use crate::{site::Site, store::Store};
-
-fn proxy() -> (TempDir, Store) {
-    let dir = TempDir::new("azproxy-sites");
-    let store = Store::new(dir.path().join("proxy"));
-    (dir, store)
-}
+use crate::site::Site;
 
 fn shared() -> Arc<Shared> {
     Arc::new(Shared::new(None::<Site>))

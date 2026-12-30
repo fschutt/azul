@@ -106,11 +106,9 @@ impl Overview {
     /// What to type next.
     #[must_use]
     pub fn next(&self) -> String {
-        let has_default = self.networks.iter().any(|network| network.name == DEFAULT);
-        let outside: Vec<&str> = self.outside.iter().map(|row| row.name.as_str()).collect();
         // While a network cannot be read, a server that seems to be in none may be in that one.
-        if !outside.is_empty() && self.networks.iter().all(|network| network.servers.is_ok()) {
-            return format!("azproxy network {} {DEFAULT} {}", if has_default { "add" } else { "create" }, outside.join(" "));
+        if !self.outside.is_empty() && self.networks.iter().all(|network| network.servers.is_ok()) {
+            return format!("azproxy network move {} {DEFAULT}", self.outside[0].name);
         }
         match self.networks.iter().find(|network| network.servers.as_ref().is_ok_and(|servers| !servers.is_empty())) {
             None => "azproxy install USER@HOST".to_string(),

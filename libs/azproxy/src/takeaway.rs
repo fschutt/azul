@@ -16,9 +16,9 @@ use azdrive_cli::tools::{
 use serde_json::{json, Value};
 
 use crate::{
-    catchup::{live_of, SIGNED_FILE},
     relay::command::is_own,
-    store::{is_version_name, valid_site_name, Store},
+    runner_says,
+    store::{is_version_name, live_of, rooms, served::Served, valid_site_name, Store, SIGNED_FILE},
 };
 
 #[cfg(feature = "server")]
@@ -73,6 +73,8 @@ impl Amount {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SiteHas {
     pub host: String,
+    /// The folder of the network that this copy is from, for a network that the server went out of. `None` for the one it is in.
+    pub from: Option<rooms::RoomName>,
     pub standing: Standing,
     /// The number of the version that is kept, and the size of its file.
     pub version: Option<(u64, Amount)>,
@@ -95,13 +97,21 @@ pub struct SiteHas {
 }
 
 /// What [`SiteHas::names`] gives: two servers with the same are the same for a person who agreed to one of them.
-type Names<'a> = (&'a str, Standing, Vec<&'a str>, &'a [String], &'a [String], &'a [String], [bool; 4]);
+#[cfg(feature = "install")]
+type Names<'a> = (&'a str, Option<rooms::RoomName>, Standing, Vec<&'a str>, &'a [String], &'a [String], &'a [String], [bool; 4]);
 
 impl SiteHas {
     /// What it has, without how much.
+    #[cfg(feature = "install")]
     pub(crate) fn names(&self) -> Names<'_> {
         let data = self.data.iter().map(|(name, _)| name.as_str()).collect();
-        (&self.host, self.standing, data, &self.keys, &self.passwords, &self.earlier, [self.version.is_some(), self.certificate, self.visitors, self.access])
+        (&self.host, self.from, self.standing, data, &self.keys, &self.passwords, &self.earlier, [self.version.is_some(), self.certificate, self.visitors, self.access])
+    }
+
+    /// Its host, and for a copy of an earlier network which one that is.
+    #[must_use]
+    pub fn label(&self) -> String {
+        self.from.map_or_else(|| self.host.clone(), |from| format!("{} (from the network before, folder {from})", self.host))
     }
 
     /// What is kept, in one line.
@@ -134,7 +144,7 @@ impl SiteHas {
     #[must_use]
     pub fn goes_text(&self, label: &str) -> String {
         let mut goes = Vec::new();
-        if self.standing == Standing::Here {
+        if self.standing == Standing::Here && self.from.is_none() {
             goes.push("visitors no longer get it".to_string());
         }
         if self.certificate {
@@ -144,6 +154,7 @@ impl SiteHas {
             goes.push(format!("its passwords of other services are deleted: {}", names(&self.passwords)));
         }
         let goes = if goes.is_empty() { "nothing more goes".to_string() } else { goes.join("; ") };
+        let label = self.from.map_or_else(|| label.to_string(), |from| format!("{label}, the copy from the network before (folder {from})"));
         format!("{label}: {goes}\n  stays there: {}\n", self.kept_text())
     }
 
@@ -154,6 +165,7 @@ impl SiteHas {
     fn to_json(&self) -> Value {
         json!({
             "host": self.host,
+            "from": self.from.map(|from| from.to_string()),
             "standing": self.standing.word(),
             "version": self.version.map(|(number, amount)| json!({ "number": number, "bytes": amount.bytes, "files": amount.files })),
             "data": self.data.iter().map(|(name, amount)| json!({ "name": name, "files": amount.files, "bytes": amount.bytes, "others": amount.others })).collect::<Vec<_>>(),
@@ -172,6 +184,10 @@ impl SiteHas {
         let words = |value: &Value| value.as_array()?.iter().map(|word| word.as_str().map(str::to_string)).collect::<Option<Vec<String>>>();
         Some(SiteHas {
             host: value["host"].as_str().filter(|host| valid_site_name(host))?.to_string(),
+            from: match &value["from"] {
+                Value::Null => None,
+                from => Some(rooms::RoomName::parse(from.as_str()?)?),
+            },
             standing: Standing::parse(value["standing"].as_str()?)?,
             version: if value["version"].is_null() { None } else { Some((value["version"]["number"].as_u64()?, amount(&value["version"])?)) },
             data: value["data"].as_array()?.iter().map(|one| Some((one["name"].as_str()?.to_string(), amount(one)?))).collect::<Option<Vec<_>>>()?,
@@ -354,7 +370,7 @@ fn places(root: &Path, runner: Option<&Path>) -> Result<BTreeMap<String, Places>
 fn version_of(folder: &Path) -> Result<Option<(u64, String)>, Failure> {
     let Some(versions) = below(folder, &["versions"])? else { return Ok(None) };
     let names: Vec<String> = entries(&versions)?.into_iter().filter(|(name, kind)| kind.is_dir() && is_version_name(name)).map(|(name, _)| name).collect();
-    let live = live_of(&Store::new(folder)).map(|(_, name)| name).filter(|name| names.contains(name));
+    let live = live_of(&Store::taken_away(folder)).map(|(_, name)| name).filter(|name| names.contains(name));
     let Some(name) = live.or_else(|| names.last().cloned()) else { return Ok(None) };
     Ok(name.split_once('-').and_then(|(number, _)| number.parse().ok()).map(|number| (number, name)))
 }
@@ -374,7 +390,7 @@ fn secrets(root: &Path, host: &str, folder: Option<&Path>) -> Result<Secrets, Fa
     // The newest folder of the site that has settings of a relay says which name is its password. A name that only an older one used can be a key
     // of the app by now.
     let removed = removed_of(root, host)?.into_iter().rev();
-    let relay = folder.map(Path::to_path_buf).into_iter().chain(removed).map(|folder| crate::relay::store::secrets_named(&Store::new(&folder).relay_dir())).find(|named| !named.names.is_empty()).unwrap_or_default();
+    let relay = folder.map(Path::to_path_buf).into_iter().chain(removed).map(|folder| crate::relay::store::secrets_named(&Store::taken_away(&folder).relay_dir())).find(|named| !named.names.is_empty()).unwrap_or_default();
     for (name, kind) in entries(&dir)? {
         if !kind.is_file() || name.starts_with('.') {
             continue;
@@ -405,7 +421,7 @@ fn removed_of(root: &Path, host: &str) -> Result<Vec<PathBuf>, Failure> {
 
 /// The files with people in a folder of a website, and the names under which they are kept.
 pub(crate) fn people(folder: &Path) -> Result<Vec<(PathBuf, &'static str)>, Failure> {
-    let store = Store::new(folder);
+    let store = Store::taken_away(folder);
     let mut found = Vec::new();
     for (path, name) in [(crate::visitor::journal::file(&store), "visitors.txt"), (crate::visitor::access::file(&store), "access.txt")] {
         if is_file(&path)? {
@@ -434,16 +450,17 @@ pub(crate) fn earlier_of(root: &Path, host: &str, place: Option<&Path>) -> Resul
 /// # Errors
 ///
 /// As [`look`].
-pub(crate) fn doors(root: &Path, host: &str) -> Result<Vec<PathBuf>, Failure> {
+pub(crate) fn doors(proxy: &Store, host: &str) -> Result<Vec<PathBuf>, Failure> {
+    let root = proxy.room_root();
     let mut found = Vec::new();
     for folder in &removed_of(root, host)? {
-        if let Some(tls) = Store::new(folder).bundle_file().parent() {
+        if let Some(tls) = Store::taken_away(folder).bundle_file().parent() {
             if let Some(tls) = tls.file_name().and_then(|name| name.to_str()).map(|name| below(folder, &[name])).transpose()?.flatten() {
                 found.push(tls);
             }
         }
     }
-    found.extend(secrets(root, host, None)?.passwords.iter().map(|name| root.join("secrets").join(host).join(name)));
+    found.extend(secrets(root, host, None)?.passwords.iter().map(|name| proxy.secrets_dir().join(host).join(name)));
     Ok(found)
 }
 
@@ -452,14 +469,35 @@ pub(crate) fn is_database_password(name: &str) -> bool {
     matches!(name, "MYSQL_PASSWORD" | "DATABASE_URL") || name.starts_with("DB_")
 }
 
-/// Lists what this server has: `root` is the folder of the proxy, `runner` the one of the app runner when there is one, `only` one website of it.
+/// The folders of all networks that this server has been in, the one it is in first. Each comes with the folder of the app runner for it (`runner` is its home).
+fn folders_of(proxy: &Store, runner: Option<&Path>) -> Result<Vec<Part>, Failure> {
+    Ok(Served::look(proxy)?.folders().into_iter().map(|(from, store)| Part { runner: runner.map(|home| runner_says::home_in(home, &store)), from, store }).collect())
+}
+
+/// The folder of one network.
+struct Part {
+    from: Option<rooms::RoomName>,
+    store: Store,
+    runner: Option<PathBuf>,
+}
+
+/// Lists what this server has in the folder of the network that it is in, and then in the ones of the networks that it went out of: `runner` is the home of the
+/// app runner when there is one, `only` one website.
 ///
 /// # Errors
 ///
 /// An IO failure (74) for whatever cannot be read, and `link` for a link where a folder has to be: a list with a gap would let somebody agree to lose
 /// what it does not name.
-pub fn look(root: &Path, runner: Option<&Path>, only: Option<&str>) -> Result<Listing, Failure> {
+pub fn look(proxy: &Store, runner: Option<&Path>, only: Option<&str>) -> Result<Listing, Failure> {
     let mut sites = Vec::new();
+    for part in folders_of(proxy, runner)? {
+        look_in(&part, only, &mut sites)?;
+    }
+    Ok(Listing { sites })
+}
+
+fn look_in(part: &Part, only: Option<&str>, sites: &mut Vec<SiteHas>) -> Result<(), Failure> {
+    let (root, runner) = (part.store.room_root(), part.runner.as_deref());
     for (host, place) in places(root, runner)? {
         if only.is_some_and(|only| only != host) {
             continue;
@@ -493,21 +531,21 @@ pub fn look(root: &Path, runner: Option<&Path>, only: Option<&str>) -> Result<Li
         }
         let Secrets { keys, passwords } = secrets(root, &host, folder)?;
         let certificate = match folder {
-            Some(folder) => is_file(&Store::new(folder).bundle_file())?,
+            Some(folder) => is_file(&Store::taken_away(folder).bundle_file())?,
             None => false,
         };
         let visitors = match folder {
-            Some(folder) => is_file(&crate::visitor::journal::file(&Store::new(folder)))?,
+            Some(folder) => is_file(&crate::visitor::journal::file(&Store::taken_away(folder)))?,
             None => false,
         };
         let access = match folder {
-            Some(folder) => is_file(&crate::visitor::access::file(&Store::new(folder)))?,
+            Some(folder) => is_file(&crate::visitor::access::file(&Store::taken_away(folder)))?,
             None => false,
         };
         let earlier = earlier_of(root, &host, folder)?.into_iter().map(|(name, _)| name).collect();
-        sites.push(SiteHas { host, standing: place.standing, version, data, replaced, keys, passwords, certificate, visitors, access, earlier });
+        sites.push(SiteHas { host, from: part.from, standing: place.standing, version, data, replaced, keys, passwords, certificate, visitors, access, earlier });
     }
-    Ok(Listing { sites })
+    Ok(())
 }
 
 /// `azproxy keep`: the list as one line `KEEP={...}`, and with `--to DIR` the folder where all of it lies now, `KEPT=PATH`, or `KEPT=` for a
@@ -525,11 +563,13 @@ pub(crate) fn command(parsed: &crate::args::Parsed, now: u64, out: &mut dyn io::
         return Err(Failure::usage("keep: --site is a host name in lower case letters, digits, - and ."));
     }
     let say = |out: &mut dyn io::Write, line: String| writeln!(out, "{line}").map_err(|error| Failure::io("the output", &error));
+    // A server that nobody has set up has nothing.
+    let proxy = if root.exists() { Some(rooms::open(&root)?) } else { None };
     match folder("to")? {
-        None => say(out, format!("KEEP={}", look(&root, runner.as_deref(), only)?.to_json()))?,
+        None => say(out, format!("KEEP={}", proxy.map_or_else(|| Ok(Listing { sites: Vec::new() }), |proxy| look(&proxy, runner.as_deref(), only))?.to_json()))?,
         #[cfg(feature = "server")]
         Some(to) if only.is_none() => {
-            let kept = save::save(&root, runner.as_deref(), &to, now)?;
+            let kept = proxy.map(|proxy| save::save(&proxy, runner.as_deref(), &to, now)).transpose()?.flatten();
             say(out, format!("KEPT={}", kept.map(|path| path.display().to_string()).unwrap_or_default()))?;
         }
         Some(_) => {

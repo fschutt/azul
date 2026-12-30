@@ -78,7 +78,7 @@ status_has() { # text, host, seconds
   done
 }
 versions_of() { # folder of the proxy, host: how many decoded versions of 1, 2 and 3 there are
-  sudo ls "$1/sites/$2/versions" | grep -c '^0000000000000000000[123]-' || true
+  sudo ls "$1/now/sites/$2/versions" | grep -c '^0000000000000000000[123]-' || true
 }
 
 cat > "$base/probe.py" <<'PY'
@@ -251,7 +251,7 @@ printf '<h1>s two</h1>' > "$base/s/index.html"
 "$azproxy" deploy "$base/s" --version 2 --percent 0 2>&1 | tee "$base/deploy-s2.log"
 has 'network main: 2 of 2 proxies took the file' "$base/deploy-s2.log"
 has 's.test: v2 is on the servers and nobody sees it yet; everybody still sees v1' "$base/deploy-s2.log"
-grep -q '^Next: azproxy preview --site s.test --network main' <<< "$(tail -n 1 "$base/deploy-s2.log")" || { echo "FAIL: the last line of the second deploy"; exit 1; }
+grep -q '^Next: azproxy site preview s.test --network main' <<< "$(tail -n 1 "$base/deploy-s2.log")" || { echo "FAIL: the last line of the second deploy"; exit 1; }
 test -f "$AZPROXY_HOME/builds/s.test.sdt" || { echo "FAIL: a deploy keeps no file in the folder of azproxy"; exit 1; }
 sleep 12
 same_on_both s.test '<h1>s one</h1>'
@@ -277,7 +277,7 @@ echo "== a preview: one browser sees version 3, nobody else does"
 printf '<h1>s three</h1>' > "$base/s/index.html"
 "$azproxy" deploy "$base/s" --version 3 --percent 0 2>&1 | tee "$base/deploy-s3.log"
 has 'network main: 2 of 2 proxies took the file' "$base/deploy-s3.log"
-"$azproxy" preview --site s.test --version 3 --minutes 5 --network main 2>&1 | tee "$base/preview.log"
+"$azproxy" site preview s.test --version 3 --minutes 5 --network main 2>&1 | tee "$base/preview.log"
 has 'one: applied preview seq' "$base/preview.log"
 has 'two: applied preview seq' "$base/preview.log"
 token="$(sed -n 's/^version 3: https:\/\/s\.test\/?azp-preview=\([0-9a-f]*\)$/\1/p' "$base/preview.log")"
@@ -394,7 +394,7 @@ printf '<h1>v three</h1>' > "$base/v/index.html"
 has 'version 3, root' "$base/deploy-v3.log"
 has 'everybody still sees v1' "$base/deploy-v3.log"
 rm -f "$AZPROXY_HOME/builds/v.test.txt"
-(cd "$base/v" && "$azproxy" preview --minutes 5 2>&1) | tee "$base/v-preview.log"
+(cd "$base/v" && "$azproxy" site preview --minutes 5 2>&1) | tee "$base/v-preview.log"
 has 'version 3: https://v.test/?azp-preview=' "$base/v-preview.log"
 (cd "$base/v" && "$azproxy" deploy --percent 5 2>&1) | tee "$base/v-rollout5.log"
 has 'v.test: v3 to 5 of every 100 visitors, v1 to the rest' "$base/v-rollout5.log"

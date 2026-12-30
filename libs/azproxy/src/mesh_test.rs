@@ -32,7 +32,7 @@ fn site(host: &str) -> SiteInfo {
 }
 
 fn listing(names: &[&str], hosts: &[&str]) -> Listing {
-    Listing { proxies: names.iter().map(|name| ProxySites { proxy: (*name).to_string(), address: format!("{name}.example.org"), sites: Ok(hosts.iter().map(|host| site(host)).collect()), memory: None, peers: None, disk: None }).collect() }
+    Listing { proxies: names.iter().map(|name| ProxySites { proxy: (*name).to_string(), address: format!("{name}.example.org"), sites: Ok(hosts.iter().map(|host| site(host)).collect()), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }).collect() }
 }
 
 fn bind(home: &Home, host: &str, network: &str, folder: &std::path::Path) {
@@ -302,7 +302,7 @@ fn row(certificate: Option<(&str, bool)>) -> SiteInfo {
 
 /// What the servers `servers` answered for the site of `row`: each with its row, or without one when the server does not have the site.
 fn round_of(servers: Vec<(&str, Option<SiteInfo>)>) -> CertificateRound {
-    let proxies = servers.into_iter().map(|(name, info)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(info.into_iter().collect()), memory: None, peers: None, disk: None }).collect();
+    let proxies = servers.into_iter().map(|(name, info)| ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(info.into_iter().collect()), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }).collect();
     Listing { proxies }.certificate_round("pages.example.org")
 }
 
@@ -357,8 +357,8 @@ fn a_server_without_a_certificate_makes_the_deploy_order_even_when_another_serve
     assert_eq!(two_lack, CertificateRound { words: None, lacking: vec!["web1".to_string(), "web2".to_string()] });
     // A server that could not be asked is not counted as one that has none.
     let proxies = vec![
-        ProxySites { proxy: "web1".to_string(), address: "web1.example.org".to_string(), sites: Ok(vec![row(Some(("serving", false)))]), memory: None, peers: None, disk: None },
-        ProxySites { proxy: "web2".to_string(), address: "web2.example.org".to_string(), sites: Err("the connection failed".to_string()), memory: None, peers: None, disk: None },
+        ProxySites { proxy: "web1".to_string(), address: "web1.example.org".to_string(), sites: Ok(vec![row(Some(("serving", false)))]), memory: None, peers: None, disk: None, before: Ok(Vec::new()) },
+        ProxySites { proxy: "web2".to_string(), address: "web2.example.org".to_string(), sites: Err("the connection failed".to_string()), memory: None, peers: None, disk: None, before: Ok(Vec::new()) },
     ];
     let asked = Listing { proxies }.certificate_round("pages.example.org");
     assert_eq!(certificate_step(Some(&asked), &points, "web2.example.org"), CertificateStep::InPlace("certificate 60 days".to_string()));
@@ -414,18 +414,15 @@ fn a_network_that_cannot_be_read_stops_an_install_without_a_network_before_the_s
 #[cfg(feature = "install")]
 #[test]
 fn a_server_that_only_the_signed_list_of_a_network_names_does_not_join_default() {
-    use crate::proxylist::{sign, Member, ProxyList};
+    use crate::serverlist::{Member, ServerList};
     let (_dir, home) = home_with(&["web2", "web3"]);
     let mut shop = Network::new("shop").unwrap();
     shop.add("web2").unwrap();
     home.save_network(&shop).unwrap();
     let member = |name: &str, byte: u8| Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None, port: None };
-    let list = ProxyList { network: "shop".to_string(), serial: 2, issued: 1_800_000_000, members: vec![member("web2", 5), member("web3", 7)] };
-    let mut rng = azul_crypto::rng::OsRng;
-    let signed = sign(&list, &crate::records::generate_control_key(&mut rng).unwrap().1, 1_800_000_000, &mut rng).unwrap();
-    std::fs::create_dir_all(home.dir().join("lists")).unwrap();
+    let list = ServerList { network: "shop".to_string(), origin: crate::fixtures::ORIGIN, serial: 2, issued: 1_800_000_000, members: vec![member("web2", 5), member("web3", 7)] };
+    crate::fixtures::keep_list(&home, &list, &crate::records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap().1);
     let path = home.dir().join("lists/shop.txt");
-    std::fs::write(&path, signed).unwrap();
     let request = Request::read(&parsed(&["root@web3"]), &home).unwrap();
     assert_eq!(request.clone().or_default(&home, "web3").unwrap().network, None);
     std::fs::write(&path, "no list").unwrap();

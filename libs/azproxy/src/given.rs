@@ -4,10 +4,12 @@
 //! A note beside the secrets (`ROOT/secrets/.given/HOST`, mode 0600) has a line for each version: its number and a digest of the secrets it was
 //! started with. It is a file and no memory of the proxy, because the programs go on when the proxy starts again.
 
-use std::{fs, path::{Path, PathBuf}};
+use std::{fs, path::PathBuf};
 
 use azdrive_cli::tools::perm;
 use azlin_sdt::{text::hex, Suite};
+
+use crate::store::Store;
 
 /// The most versions in the note of a site: the live one, both of a share, and previews.
 const MOST: usize = 64;
@@ -29,8 +31,8 @@ pub struct Mark(String);
 impl Mark {
     /// The mark of the secrets of `host` with these names as they are in the files now; `None` when one is away, empty or cannot be read.
     #[must_use]
-    pub fn of(root: &Path, host: &str, names: &[&String]) -> Option<Mark> {
-        let folder = root.join("secrets").join(host);
+    pub fn of(store: &Store, host: &str, names: &[&String]) -> Option<Mark> {
+        let folder = store.secrets_dir().join(host);
         let mut secrets: Vec<(&str, String)> = Vec::with_capacity(names.len());
         for name in names {
             let bytes = perm::read_capped(&folder.join(name), crate::peers::secrets::MOST_VALUE as u64).ok()?;
@@ -58,34 +60,34 @@ impl Mark {
     }
 }
 
-fn file(root: &Path, host: &str) -> PathBuf {
-    root.join("secrets").join(".given").join(host)
+fn file(store: &Store, host: &str) -> PathBuf {
+    store.secrets_dir().join(".given").join(host)
 }
 
 /// The lines of the note: the number of a version and its mark.
-fn read(root: &Path, host: &str) -> Vec<(u64, Mark)> {
-    let text = perm::read_capped(&file(root, host), 64 * 1024).ok().and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_default();
+fn read(store: &Store, host: &str) -> Vec<(u64, Mark)> {
+    let text = perm::read_capped(&file(store, host), 64 * 1024).ok().and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_default();
     text.lines().filter_map(|line| line.split_once(' ').and_then(|(number, mark)| Some((number.parse().ok()?, Mark(mark.to_string()))))).collect()
 }
 
 /// Notes what `version` is started with. Without a mark, or on a disk that takes nothing, the note of the site goes: a line of an earlier start
 /// would have the program started again and again.
-pub fn note(root: &Path, host: &str, version: u64, mark: Option<&Mark>) {
-    let mut lines = read(root, host);
+pub fn note(store: &Store, host: &str, version: u64, mark: Option<&Mark>) {
+    let mut lines = read(store, host);
     lines.retain(|(number, _)| *number != version);
     lines.extend(mark.map(|mark| (version, mark.clone())));
     let text: String = lines.iter().skip(lines.len().saturating_sub(MOST)).map(|(number, Mark(mark))| format!("{number} {mark}\n")).collect();
-    let written = perm::make_private_dir(&root.join("secrets")).and_then(|()| perm::make_private_dir(&root.join("secrets").join(".given"))).and_then(|()| perm::write_file(&file(root, host), text.as_bytes(), 0o600, true));
+    let written = perm::make_private_dir(&store.secrets_dir()).and_then(|()| perm::make_private_dir(&store.secrets_dir().join(".given"))).and_then(|()| perm::write_file(&file(store, host), text.as_bytes(), 0o600, true));
     if written.is_err() {
         // drop: a note that cannot be taken away either is on a disk where no secret can be set
-        let _ = fs::remove_file(file(root, host));
+        let _ = fs::remove_file(file(store, host));
     }
 }
 
 /// How the secrets of `host` stand to the ones that `version` was started with.
 #[must_use]
-pub fn look(root: &Path, host: &str, version: u64, now: Option<&Mark>) -> Given {
-    match (now, read(root, host).into_iter().find(|(number, _)| *number == version)) {
+pub fn look(store: &Store, host: &str, version: u64, now: Option<&Mark>) -> Given {
+    match (now, read(store, host).into_iter().find(|(number, _)| *number == version)) {
         (Some(now), Some((_, had))) if had == *now => Given::Same,
         (Some(_), Some(_)) => Given::Old,
         (None, _) | (_, None) => Given::NotKnown,
