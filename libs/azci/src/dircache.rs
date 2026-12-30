@@ -29,6 +29,8 @@ const SHOWN_KEY: usize = 24;
 const MOST_FILES: usize = 200_000;
 /// The most bytes of all patterns of one `hashFiles`. GitHub takes no longer expression than this one.
 const MOST_PATTERN_BYTES: usize = 21_000;
+/// The most letters of the patterns in front of the reason why a `hashFiles` has no answer. The summary of a run shows 1,000 letters of a reason.
+const SHOWN_PATTERNS: usize = 200;
 /// Folders a `hashFiles` does not read: what git keeps, build output, installed packages and the files azci puts beside a job are not part
 /// of a checkout.
 static SKIPPED_FOLDERS: [&str; 4] = [".git", "target", "node_modules", ".azci-job"];
@@ -295,7 +297,7 @@ impl Digests {
             Reader::By(worker) => worker.hash_files(&self.root, patterns),
             Reader::Nobody(why) => Err(why.clone()),
         }
-        .map_err(|why| format!("hashFiles({}) has no answer: {why}", patterns.join(", ")));
+        .map_err(|why| format!("hashFiles({}) has no answer: {why}", crate::textfmt::cut(&patterns.join(", "), SHOWN_PATTERNS)));
         self.answers().insert(patterns.to_vec(), digest.clone());
         digest
     }

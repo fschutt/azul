@@ -110,6 +110,7 @@ fn patterns_longer_than_an_expression_of_github_give_no_digest() {
     for patterns in [words(&["*".repeat(30_000).as_str()]), words(&many)] {
         let why = listing(&root).hash_files(&patterns).unwrap_err();
         assert!(why.contains("at most 21000"), "{why}");
+        assert!(why.chars().count() < 1_000, "the summary of a run cuts the reason off: {} letters", why.chars().count());
     }
 }
 
