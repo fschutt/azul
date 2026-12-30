@@ -244,8 +244,7 @@ impl ThisDevice {
                 }
                 // The new computer gets the place that this one has seen. A server that shows it an older list gives the same alarm there.
                 Err(alarm) if alarm.is_alarm() => {
-                    let seen = block_on(Remembered::members(self.client(), space))??;
-                    seen.map(|head| head.place)
+                    block_on(Remembered::members(self.client(), space))??.map(|seen| seen.place)
                 }
                 Err(why) => return Err(why),
             };
