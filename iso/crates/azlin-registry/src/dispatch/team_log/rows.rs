@@ -367,12 +367,12 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
             },
             keys: member.keys.as_ref().map(|keys| keys.columns().clone()),
             key_epoch: member.key_epoch,
-            quota_cap: held.and_then(|held| held.quota_cap),
+            quota_cap: held.as_ref().and_then(|held| held.quota_cap),
             log_seq: member.log_seq.get(),
             added_at: DayStart::of(member.added_at),
             removed_at: member.removed_at.map(DayStart::of),
             app: match &member.app {
-                Some(app) => Some(app_facts(app)?),
+                Some(app) => Some(app_facts(app, held.and_then(|held| held.app))?),
                 None => None,
             },
         };
@@ -878,7 +878,8 @@ fn sealed(bytes: Option<&[u8]>) -> Result<Option<SealedBlob>, ApplyError> {
     }
 }
 
-fn app_facts(app: &log::AppSpec) -> Result<AppFacts, ApplyError> {
+/// `held` is what the row says until now. What a device has to prove about itself is no part of the log, so that stays.
+fn app_facts(app: &log::AppSpec, held: Option<AppFacts>) -> Result<AppFacts, ApplyError> {
     let mut names = Vec::new();
     for name in &app.scopes {
         names.extend_from_slice(name.as_str().as_bytes());
@@ -887,6 +888,6 @@ fn app_facts(app: &log::AppSpec) -> Result<AppFacts, ApplyError> {
     Ok(AppFacts {
         apps: AppScopes::new(names).map_err(|_| broken("names_of_apps_too_long"))?,
         expires_at: app.expires_at.map(DayStart::of),
-        attestation_policy: None,
+        attestation_policy: held.and_then(|held| held.attestation_policy),
     })
 }
