@@ -536,6 +536,12 @@ impl StateMachine {
         self
     }
 
+    /// What this server knows about entries that stopped it. `None` in tools and tests, which have no files beside meta.db.
+    #[must_use]
+    pub fn stops(&self) -> Option<&Stops> {
+        self.stops.as_deref()
+    }
+
     /// Writes the numbers of the group's keys into `pins` before the entry that raised them counts.
     pub fn with_pins(mut self, pins: Arc<Pins>) -> StateMachine {
         self.pins = Some(pins);
