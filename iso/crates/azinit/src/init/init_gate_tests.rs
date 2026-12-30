@@ -21,6 +21,7 @@ const ROOTS: [Root; 1] = [Root {
 const MAIN_THREAD: &[&str] = &[
     "iso/crates/azinit/src/init/mod.rs",
     "iso/crates/azinit/src/init/config_source.rs",
+    "iso/crates/azinit/src/init/installer.rs",
     "iso/crates/azinit/src/init/jobs.rs",
     "iso/crates/azinit/src/init/netx.rs",
     "iso/crates/azinit/src/init/reconcile.rs",
@@ -31,11 +32,23 @@ const MAIN_THREAD: &[&str] = &[
 ];
 
 /// The disk modules: what they do with a disk runs on the disk worker.
-const DISK_MODULES: &[&str] = &["disks", "disk_reconcile", "config", "format", "upgrade"];
+const DISK_MODULES: &[&str] = &[
+    "disk",
+    "disks",
+    "disk_reconcile",
+    "config",
+    "format",
+    "upgrade",
+];
 
 /// The names of the disk modules the main thread may use directly, each with why it touches no
 /// disk (or is bounded on the way down).
 const MAIN_MAY_USE: &[(&str, &str, &str)] = &[
+    (
+        "disk",
+        "OnDisk",
+        "a type: what a look at a disk has found (installer.rs)",
+    ),
     (
         "disks",
         "mounted_data_dirs",
@@ -189,6 +202,7 @@ fn disk_api_needles() -> Vec<Needle> {
 fn allows() -> Vec<Allow> {
     const TMPFS: &str = "tmpfs, procfs or sysfs: not a disk";
     vec![
+        Allow::exactly("iso/crates/azinit/src/init/installer.rs", "std::fs::", 2, "the command line of the kernel, and /proc/<pid>/status of a program at the door"),
         Allow::exactly("iso/crates/azinit/src/init/mod.rs", "std::fs::", 9, "the run directories and node.toml's copy (tmpfs /run), the early mounts' table and targets, the boot id (procfs)"),
         Allow::exactly("iso/crates/azinit/src/init/netx.rs", "std::fs::", 1, "node.toml's copy in /run (tmpfs): its length and time"),
         Allow::exactly("iso/crates/azinit/src/init/supervisor.rs", "std::fs::", 2, "/proc/<pid>/status of a child just started, and the pipe with its settings"),
@@ -426,6 +440,8 @@ fn b7_10_root_mutates_nothing_in_a_tree_s3d_owns_by_path() {
     const DEVICE: &str = "a device (the console, /dev/kmsg, /dev/watchdog), not a file of a tree";
     const MOUNT: &str =
         "root's own path: a mount point made on the RAM root, or a directory of /run";
+    const INSTALLER: &str =
+        "the notes of a server that was started from the ISO, under /run/azlin/iso (root's tmpfs)";
     const REQUEST: &str = "the final name of a request s3d left in a directory under /run/azlin, which s3d cannot move (its parent is root's): an unlink never follows a link";
     let allows = [
         Allow::exactly("iso/crates/azinit/src/init/log.rs", "OpenOptions::new", 1, DEVICE),
@@ -452,6 +468,9 @@ fn b7_10_root_mutates_nothing_in_a_tree_s3d_owns_by_path() {
         Allow::exactly("iso/crates/azinit/src/init/net.rs", "DurableFile", 1, "/etc/resolv.conf on the initramfs"),
         Allow::exactly("iso/crates/azinit/src/init/netx.rs", "DurableFile", 1, "the network extras' status under /run/azlin (root's tmpfs)"),
         Allow::exactly("iso/crates/azinit/src/init/smartd.rs", "DurableFile", 1, "the disk health readings under /run/azlin (root's tmpfs)"),
+        Allow::exactly("iso/crates/azinit/src/init/installer/disk.rs", "DurableFile", 2, "the mark of the ISO on the ESP (FAT, the boot disk: root's)"),
+        Allow::exactly("iso/crates/azinit/src/init/installer/network.rs", "DurableFile", 2, INSTALLER),
+        Allow::exactly("iso/crates/azinit/src/init/installer/orders.rs", "DurableFile", 3, INSTALLER),
         Allow::exactly("iso/crates/azinit/src/init/upgrade.rs", "DurableFile", 17, "the ESP (FAT, the boot disk: root's) and the hand-over's failure record under /run/azlin/next (root's directory)"),
     ];
     let wrong = gate::judge(&gate::hits(&files, &needles), &allows);
