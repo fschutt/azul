@@ -169,10 +169,11 @@ impl Requests {
         &self.dir
     }
 
-    /// The file of a request, of a decision (`accept`, `refuse`, `ask`) or of the answer (`result`).
+    /// The file of a request, of a decision (`accept`, `refuse`, `ask`) or of the answer (`result`). The one place where a handle
+    /// becomes a file name: it goes through [`handle_of`], so `../../notes` is `notes` in this folder.
     #[must_use]
     pub fn file(&self, handle: &str, ending: &str) -> PathBuf {
-        self.dir.join(format!("{handle}.{ending}"))
+        self.dir.join(format!("{}.{ending}", handle_of(handle)))
     }
 
     /// The open requests at `now` (seconds since 1970), at most [`MAX_REQUESTS`], the one that ends first first. A file that is too
@@ -215,9 +216,8 @@ impl Requests {
         if !VERBS.contains(&verb) {
             return Err(format!("no decision called {verb:?}"));
         }
-        let handle = handle_of(handle);
-        let _ = fs::remove_file(self.file(&handle, "result"));
-        write_private(&self.file(&handle, verb), format!("{from}\n{}", digits_of(code)).as_bytes())
+        let _ = fs::remove_file(self.file(handle, "result"));
+        write_private(&self.file(handle, verb), format!("{from}\n{}", digits_of(code)).as_bytes())
     }
 
     /// The decision that waits for the request `handle`, taken away: the verb, who decided, the digits of the code.

@@ -74,6 +74,24 @@ fn a_decision_goes_to_the_serving_machine_and_its_answer_comes_back_once() {
     assert!(requests.write_decision("laptop", "delete", "window", "").is_err());
 }
 
+/// Every way from a handle to a file ends in the folder of the requests, whoever calls it.
+#[test]
+fn a_handle_with_steps_in_it_stays_in_the_folder_of_the_requests() {
+    let folder = Folder::new("steps");
+    let requests = Requests::of_mesh(&folder.0);
+    let outside = folder.0.join("laptop.result");
+    fs::create_dir_all(requests.dir()).unwrap();
+    fs::write(&outside, "ok: not an answer").unwrap();
+    assert_eq!(requests.take_result("../laptop"), None);
+    assert!(outside.is_file(), "a file beside the folder stays");
+    requests.write_result("../laptop", &Ok("in".to_string())).unwrap();
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "ok: not an answer");
+    for handle in ["../x", "/etc/x", "a/../../x", "..", "x\\y", "pc.home", ""] {
+        assert_eq!(requests.file(handle, "json").parent(), Some(requests.dir()), "{handle:?}");
+        assert_eq!(requests.file(&handle_of(handle), "json"), requests.file(handle, "json"), "a clean handle stays as it is: {handle:?}");
+    }
+}
+
 #[test]
 fn names_codes_and_folders_are_read_the_way_azci_reads_them() {
     assert_eq!(clean_name("../my pc!"), "my-pc");
