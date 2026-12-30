@@ -20,12 +20,15 @@ use std::sync::OnceLock;
 /// The child slots the hook kills (the supervisor keeps their pids here).
 pub const S3D: usize = 0;
 pub const LOGSHIP: usize = 1;
+pub const DOOR: usize = 2;
+pub const ROWS: usize = 3;
+pub const COPY: usize = 4;
 
 /// This run's number in the boot: 0 for the first start, one more for each re-execution.
 static RUN: AtomicU32 = AtomicU32::new(0);
 /// The pids of the supervised children, by slot. 0: not running. The supervisor writes them, the
 /// hook kills them.
-static CHILDREN: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
+static CHILDREN: [AtomicI32; 5] = [const { AtomicI32::new(0) }; 5];
 /// The path and arguments for the next run, built at install time so the hook has less that can
 /// fail. None when this boot's runs are used up.
 static NEXT: OnceLock<Option<(CString, Vec<CString>)>> = OnceLock::new();

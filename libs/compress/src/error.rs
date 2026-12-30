@@ -7,8 +7,9 @@ use std::fmt;
 pub enum Error {
     /// The bytes are not what this crate wrote, or they were changed or cut off.
     Damaged(String),
-    /// Written by a newer version: an unknown format version, flag, transform, codec or
-    /// dictionary. An old reader refuses these by name instead of guessing.
+    /// This program cannot open it, another one may: a newer version wrote it (an unknown format
+    /// version, flag, transform, codec or dictionary), or it needs a part this program was built
+    /// without (the feature `pictures`). The file itself may be whole, so this is never `Damaged`.
     Unsupported(String),
     /// Over a limit: a size, the memory cap, a decompression bomb.
     Limit(String),
@@ -22,7 +23,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Damaged(why) => write!(f, "damaged compressed data: {why}"),
-            Error::Unsupported(what) => write!(f, "written by a newer version: {what}"),
+            Error::Unsupported(what) => write!(f, "this program cannot open it: {what}"),
             Error::Limit(what) => write!(f, "over a limit: {what}"),
             Error::Io(why) => write!(f, "i/o: {why}"),
             Error::Codec(why) => write!(f, "codec: {why}"),

@@ -16,14 +16,14 @@ use super::account::{Account, RootSpace};
 use super::ends;
 use super::heads::{self, NotEnough};
 use super::keys::{self, KeyRefused};
-use super::refused::{told, Refused};
+use super::refused::{by_the_rules, Refused};
 use super::sent::{self, NotAnEntry};
 use super::writes::{self, next_due};
-use super::{lists, message_of, Added, SpacesCmd, SpacesReply};
+use super::{lists, message_of, Added, Message, Sent, SpacesReply};
 use crate::apply::{Applied, ApplyCtx};
 use crate::check::Places;
 use crate::dispatch::team_log::{policy_of, team_now, NoTeam};
-use crate::dispatch::{account_takes, Entry, Halt, Kind, Order as _, Stopped};
+use crate::dispatch::{account_takes, Entry, Halt, Stopped};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::space_rows::{SpaceFact, SpaceRowKey, SpaceRowOf, Took};
@@ -86,15 +86,12 @@ pub(super) fn failed(why: StoreError) -> Stop {
 pub(super) fn take(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
-    cmd: &SpacesCmd,
+    sent: &Sent,
 ) -> Result<Applied<SpacesReply>, Stop> {
     let ApplyCtx { now, .. } = entry.ctx;
     let checks = entry.checks;
-    let sent = cmd.sent();
     let (account, space) = (sent.account, sent.space);
-    sent.change.check().map_err(|_| NotAnEntry::Text)?;
-    let signed = sent::read(&sent.change.entry)?;
-    names_the_same(&signed, &space, cmd.kind())?;
+    let signed = read(sent)?;
 
     let log = LogOf::Space(space);
     let before = view.log_mark(&account, &log).map_err(failed)?;
@@ -106,7 +103,7 @@ pub(super) fn take(
     if let Some(added) = stands_there(&signed, &list)? {
         return Ok(Applied::nothing(SpacesReply::Added(added)));
     }
-    account_takes(view, &account, cmd.needs_when_new(), now)?;
+    account_takes(view, &account, sent.message.needs_when_new(), now)?;
     from_this_account(&signed.text.op)?;
     if let SpaceOp::Create { kind, .. } = &signed.text.op {
         may_begin(view, &account, &space, *kind)?;
@@ -134,13 +131,18 @@ pub(super) fn take(
         space: list.chain_head().map(|head| Place {
             seq: head.seq,
             hash: head.hash,
-            restores: list.chain().epoch(),
+            restores: team.tip().epoch(),
         }),
     };
+    // An entry says after which restore of the storage it was written, and the list goes on from there. Whoever could name one that never was
+    // would lift the list above every honest entry, and nobody could take him out of the space any more.
+    if signed.text.epoch != team.tip().epoch() {
+        return Err(Refused::ReadOn(places).into());
+    }
     // A rule that hears "not known" refuses. When the store was the reason, it is no refusal: another server may have read the row.
     let refused = |why: SpaceRefusal| match people.failure() {
         Some(why) => failed(why),
-        None => Stop::Refused(told(&why, places)),
+        None => Stop::Refused(by_the_rules(&why, places)),
     };
     let proposal = verify_entry(&signed, &people, checks.signatures, now).map_err(refused)?;
     let who = people.signer_facts(signer);
@@ -177,12 +179,10 @@ pub(super) fn take(
         // Whoever has read the newest entry of the team log knows for whom he makes a key. Everybody else reads on first: Bob may have a new
         // key of his own since then.
         why if places.team == Some(signed.text.team) => Refused::Key(why),
-        KeyRefused::NoneFor { .. }
-        | KeyRefused::NoLink { .. }
+        KeyRefused::NotThere { .. }
         | KeyRefused::NotNeeded { .. }
         | KeyRefused::OfSomethingElse { .. }
-        | KeyRefused::NoPublicKey(_)
-        | KeyRefused::NoAddressFor(_) => Refused::ReadOn(places),
+        | KeyRefused::NoPublicKey(_) => Refused::ReadOn(places),
     })?;
 
     let whole = sent.change.entry.encode();
@@ -245,10 +245,18 @@ fn newest_place_of(team: &TeamState) -> Option<Place> {
     })
 }
 
+/// The entry in the message ([`Sent::entry`]).
+pub(super) fn read(sent: &Sent) -> Result<SpaceEntry, Refused> {
+    sent.change.check().map_err(|_| NotAnEntry::Text)?;
+    let signed = sent::read(&sent.change.entry)?;
+    names_the_same(&signed, &sent.space, sent.message)?;
+    Ok(signed)
+}
+
 /// The message and the entry in it speak of the same space and of the same change.
 ///
 /// Without this somebody could send the entry for one space under the name of another one in which he has more rights.
-fn names_the_same(entry: &SpaceEntry, space: &SpaceId, message: Kind) -> Result<(), Refused> {
+fn names_the_same(entry: &SpaceEntry, space: &SpaceId, message: Message) -> Result<(), Refused> {
     if entry.text.space != *space {
         return Err(Refused::OtherSpace);
     }

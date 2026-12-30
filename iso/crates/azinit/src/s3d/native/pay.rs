@@ -182,7 +182,9 @@ fn refused(why: AccountRefusal) -> Result<Taken, Refused> {
         AccountRefusal::WrongAccount
         | AccountRefusal::IssuedInTheFuture
         | AccountRefusal::KindGoesDown
-        | AccountRefusal::InvitationOver => no_entitlement(),
+        | AccountRefusal::InvitationOver
+        // nor does another paper bring back an account that was erased
+        | AccountRefusal::Erased => no_entitlement(),
         // they are the answers to other orders
         AccountRefusal::BadOperatorRow
         | AccountRefusal::GraceTooLong

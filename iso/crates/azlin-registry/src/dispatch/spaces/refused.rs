@@ -3,12 +3,21 @@
 use azlin_chain::ChainRefusal;
 use azlin_seams::{ChainSeq, Hash48};
 use azlin_spaces::SpaceRefusal;
-use azlin_wire::refuse::LogNames;
+use azlin_wire::head::Header as _;
+use azlin_wire::refuse::{
+    BadRequest, Conflict, Forbidden, LogNames, Lost, Missing, NotFound, Refusal as WireRefusal,
+    RetryAfter, RightPlaces, WhyBad, WhyForbidden, WhyWait,
+};
+use azlin_wire::values::{Setting, Wait};
+use azlin_wire::verbs::KeyOf;
 
 use super::keys::KeyRefused;
+use super::sealed::Unsound;
 use super::sent::NotAnEntry;
 use crate::apply::{Code, Refusal};
 use crate::check::{AccountSays, Places};
+use crate::dispatch::sync::refused::HeadIs;
+use crate::dispatch::sync::NoSync;
 
 /// Why a change is not taken. Nothing of it was written.
 ///
@@ -50,9 +59,10 @@ pub enum Refused {
     Account(AccountSays),
     #[error(transparent)]
     List(#[from] ListSays),
-    /// The new key names an entry of the files after which honest work would be lost, or one that the log does not have.
+    /// The new key names an entry of the files after which honest work would be lost, or one that the log does not have. The device reads the
+    /// files up to this head and makes its key once more.
     #[error("the new key has to name a later entry of the files")]
-    NamesOldFiles,
+    NamesOldFiles(HeadIs),
     #[error("somebody of whom the lists here do not know moved the head of the space")]
     WriterNotKnown,
     #[error(transparent)]
@@ -89,35 +99,7 @@ pub enum ListSays {
 
 impl Refusal for Refused {
     fn code(&self) -> Code {
-        match self {
-            Refused::NotAnEntry(_)
-            | Refused::OtherSpace
-            | Refused::OtherMessage
-            | Refused::TablesNotTaken
-            | Refused::Key(_) => Code::BadRequest,
-            Refused::OtherAccount | Refused::NotAFamily => Code::Forbidden,
-            Refused::NoSpace | Refused::NoTeam => Code::NotFound,
-            Refused::NumberTaken
-            | Refused::NotNewest { .. }
-            | Refused::ReadOn(_)
-            | Refused::Ends(_)
-            | Refused::NamesOldFiles => Code::Conflict,
-            Refused::Account(says) => says.code(),
-            Refused::WriterNotKnown => Code::RetryAfter,
-            Refused::List(says) => match says {
-                ListSays::NoEntry => Code::BadRequest,
-                ListSays::Signature
-                | ListSays::Role
-                | ListSays::Quorum
-                | ListSays::NoPasskey
-                | ListSays::Policy
-                | ListSays::LastManager
-                | ListSays::Full
-                | ListSays::Archived => Code::Forbidden,
-                ListSays::NoSuchPerson => Code::NotFound,
-                ListSays::NotKnown => Code::RetryAfter,
-            },
-        }
+        self.told().0.status()
     }
 
     fn reason(&self) -> &'static str {
@@ -135,7 +117,7 @@ impl Refusal for Refused {
             Refused::TablesNotTaken => "tables_not_taken",
             Refused::Ends(_) => "ends_of_logs",
             Refused::Account(says) => says.reason(),
-            Refused::NamesOldFiles => "names_old_files",
+            Refused::NamesOldFiles(_) => "names_old_files",
             Refused::WriterNotKnown => "writer_not_known",
             Refused::Key(_) => "wrapped_key",
             Refused::List(says) => match says {
@@ -159,8 +141,103 @@ impl Refusal for Refused {
     }
 }
 
+/// What a client waits before it asks again when something could not be read here: a second.
+const A_MOMENT: Wait = match Wait::new(1_000) {
+    Some(wait) => wait,
+    None => panic!("a second is a wait that the protocol has"),
+};
+
+impl Refused {
+    /// The refusal of the protocol, and its body.
+    #[must_use]
+    pub fn told(&self) -> (WireRefusal, Vec<u8>) {
+        let conflict = |with| WireRefusal::from(Conflict { with });
+        let missing = |what| WireRefusal::from(NotFound { what });
+        let forbidden = |why| WireRefusal::from(Forbidden { why });
+        let wrong = || {
+            WireRefusal::from(BadRequest {
+                why: WhyBad::NotAllowed,
+            })
+        };
+        let later = || {
+            WireRefusal::from(RetryAfter {
+                wait: A_MOMENT,
+                why: WhyWait::Node,
+            })
+        };
+        let plain = match self {
+            // The program that asked has a fault: it asks the same rules before it sends something. The number of a new space is random, so nobody
+            // meets one that is taken by accident.
+            Refused::NotAnEntry(_)
+            | Refused::OtherSpace
+            | Refused::OtherMessage
+            | Refused::NumberTaken
+            | Refused::Key(
+                KeyRefused::NotNeeded { .. }
+                | KeyRefused::OfSomethingElse { .. }
+                | KeyRefused::NoPublicKey(_)
+                | KeyRefused::NotAnyMore(_),
+            )
+            | Refused::List(ListSays::NoEntry) => wrong(),
+            Refused::Key(KeyRefused::NotThere { space, place, .. }) => conflict(Lost::NoWrap {
+                of: KeyOf::Space { space: *space },
+                place: *place,
+            }),
+            Refused::Key(KeyRefused::Envelope(Unsound { epoch, why })) => {
+                WireRefusal::from(BadRequest {
+                    why: WhyBad::Wrap {
+                        epoch: *epoch,
+                        why: *why,
+                    },
+                })
+            }
+            Refused::NoSpace => missing(Missing::Space),
+            Refused::NotNewest { seq, hash } => conflict(Lost::Entry {
+                seq: *seq,
+                hash: *hash,
+            }),
+            Refused::ReadOn(places) => match places.team {
+                Some(team) => conflict(Lost::Right {
+                    places: RightPlaces {
+                        team,
+                        space: places.space.map_or(Setting::Unset, Setting::Is),
+                    },
+                }),
+                None => wrong(),
+            },
+            Refused::Ends(logs) => match logs.encode() {
+                Ok(names) => return (conflict(Lost::Ends), names),
+                // It is made here with at least one name and at most as many as fit.
+                Err(_) => later(),
+            },
+            Refused::NamesOldFiles(head) => {
+                return (
+                    conflict(Lost::Head { head: head.now() }),
+                    head.value.clone(),
+                );
+            }
+            Refused::NoTeam | Refused::List(ListSays::NoSuchPerson) => missing(Missing::Person),
+            // One place says what a closed or an unpaid account answers, for the files and for the lists.
+            Refused::Account(says) => return NoSync::Account(*says).told(),
+            Refused::NotAFamily => forbidden(WhyForbidden::Plan),
+            Refused::TablesNotTaken => forbidden(WhyForbidden::NotYet),
+            Refused::List(ListSays::Signature) => forbidden(WhyForbidden::EntrySignature),
+            Refused::List(ListSays::Role) => forbidden(WhyForbidden::Role),
+            Refused::List(ListSays::Quorum) => forbidden(WhyForbidden::Quorum),
+            Refused::List(ListSays::NoPasskey) => forbidden(WhyForbidden::NoPerson),
+            Refused::OtherAccount
+            | Refused::List(ListSays::Policy | ListSays::LastManager | ListSays::Full) => {
+                forbidden(WhyForbidden::Policy)
+            }
+            Refused::List(ListSays::Archived) => forbidden(WhyForbidden::ReadOnly),
+            Refused::WriterNotKnown | Refused::List(ListSays::NotKnown) => later(),
+        };
+        (plain, Vec::new())
+    }
+}
+
 /// What a refusal of the rules means for whoever sent the change. `places` is how far the two lists go here.
-pub(super) fn told(why: &SpaceRefusal, places: Places) -> Refused {
+pub(super) fn by_the_rules(why: &SpaceRefusal, places: Places) -> Refused {
     let says = match why {
         // The device reads the lists again and signs once more.
         SpaceRefusal::RootExists

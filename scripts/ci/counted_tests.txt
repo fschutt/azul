@@ -24,7 +24,7 @@ app-identity| 5 | libazul | -p azlin-app-identity --lib --features link
 # own_ci.py ran none of these five until 23 December (secrets: its command in rust.yml starts a server beside it; two of the 36 need that server and say so). The numbers come from counting the tests in the sources, a little less for the two large ones;
 # after the first run: counted_tests.py --note metrics space-kit linkkit linkpass secrets
 metrics     | 180 | -       | -p azlin-metrics
-space-kit   | 200 | -       | -p azlin-space-kit
+space-kit   | 300 | -       | -p azlin-space-kit --features azlin
 linkkit     | 8 | -       | -p azlin-linkkit
 linkpass    | 5 | -       | -p azlin-linkpass
 secrets     | 36 | -       | -p azlin-secrets
@@ -32,7 +32,7 @@ mesh        | 89 | -       | -p azlin-mesh --features tokio --lib
 # (counted in the sources, like the ones above.)
 together    | 16 | -       | -p azlin-together --lib
 together-ui | 33 | libazul | -p azlin-together-ui --lib
-tasks-core  | 70 | -       | -p azlin-tasks-core --features test-space
+tasks-core  | 71 | -       | -p azlin-tasks-core --features test-space,azlin
 cluster-map | 80 | -       | -p azlin-cluster-map
 wire        | 53 | -       | -p azlin-wire --test gate
 storage-client | 118 | -    | -p azlin-client

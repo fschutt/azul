@@ -1,13 +1,18 @@
-//! Starts and watches init's two children. Both are this same binary in another role, each with a user of
-//! its own:
+//! Starts and watches init's children. Each is this same binary in another role, with a user of its own:
 //!
 //! - `s3d` (uid 1000), the S3 server and the store.
 //! - `logship` (uid 1001), which ships the log ring and the boot status to its database.
+//! - `door` (uid 1002), which reads what strangers send over `azlin/1` and hands each question to the store.
+//! - `rows` (uid 1004), which asks the control database for the store and has the token for it.
+//! - `copy` (uid 1005), which copies for the store to another provider and has the password for it.
+//!
+//! Which of the last three there are says node.toml ([`super::children`]).
 //!
 //! A child begins with nothing: no capability, an empty environment, its own part of node.toml on
 //! standard input, and a line to init on handle 3. It closes its locks ([`super::locks`]) and says so on
 //! the line. init looks at it from outside ([`vet_started`]) and only then sends it the sockets that it
-//! opened for it. A child that says nothing within [`LOCKS_LIMIT`] is ended.
+//! opened for it, and its ends of the lines to
+//! the other children ([`super::between_programs`]). A child that says nothing within [`LOCKS_LIMIT`] is ended.
 //!
 //! A child that exits is restarted after a backoff. Its stdout and stderr are pipes that init reads
 //! into the log ring. On shutdown a child gets SIGTERM, a grace period, then SIGKILL, and init
@@ -18,18 +23,26 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustix::fs::{fcntl_setfl, OFlags};
 use rustix::process::{Signal, WaitStatus};
 
-use azlin_proto::node_toml::NodeToml;
+use azlin_proto::node_toml::{NativeToml, NodeToml};
 use azlin_proto::units::Secs;
+use azlin_proto::Secret;
 
+use super::between_programs::{lines_of, Between};
 use super::ring::Source;
 use crate::contract::exit::ExitClass;
 use crate::contract::roles;
-use crate::contract::started::{settings_text, Handed, StoreSettings, LOCKED, SETTINGS_MAX};
+use crate::contract::started::{
+    settings_text, DoorSettings, Handed, LineName, Settings, Side, StoreSettings, LOCKED,
+    SETTINGS_MAX,
+};
+use crate::s3d::node_rows::RowsSettings;
+use crate::s3d::offsite::program::CopySettings;
 use crate::util::sys_raw::RunAs;
 use crate::{initlog, initwarn};
 
@@ -38,6 +51,12 @@ pub const S3D_UID: u32 = 1000;
 /// The user (and group) of the log shipper. It is another one than the store's, so that neither can
 /// read the files, the memory or the settings of the other.
 pub const LOGSHIP_UID: u32 = 1001;
+/// The user (and group) of the door for `azlin/1`.
+pub const DOOR_UID: u32 = 1002;
+/// The user (and group) of the program that asks the control database.
+pub const ROWS_UID: u32 = 1004;
+/// The user (and group) of the program that copies to another provider.
+pub const COPY_UID: u32 = 1005;
 
 /// How long a child has to close its locks. It takes milliseconds; a machine that is short of memory
 /// takes longer.
@@ -219,6 +238,30 @@ enum Program {
         data_dirs: Vec<String>,
     },
     Logs,
+    Beside(Beside),
+}
+
+/// A program that takes work off the store. Each has the other end of one or two lines of the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Beside {
+    /// The door for `azlin/1`.
+    Door,
+    /// Asks the control database.
+    Rows,
+    /// Copies to another provider.
+    Copy,
+}
+
+impl Beside {
+    /// The one at the other end of this line of the store.
+    #[must_use]
+    pub fn at(line: LineName) -> Beside {
+        match line {
+            LineName::Connections | LineName::Proofs => Beside::Door,
+            LineName::Rows => Beside::Rows,
+            LineName::Copies => Beside::Copy,
+        }
+    }
 }
 
 impl Program {
@@ -227,7 +270,55 @@ impl Program {
         match self {
             Program::Store { .. } => roles::S3D,
             Program::Logs => roles::LOGSHIP,
+            Program::Beside(Beside::Door) => roles::DOOR,
+            Program::Beside(Beside::Rows) => roles::ROWS,
+            Program::Beside(Beside::Copy) => roles::COPY,
         }
+    }
+
+    /// `oom_score_adj` of the kernel: the higher, the sooner the program is ended when the memory of the server runs out. The store goes last: it
+    /// has what the customers are writing at this moment. The door goes first: how much it holds is up to strangers, and its clients ask again.
+    fn goes_before_the_store(&self) -> u32 {
+        match self {
+            Program::Store { .. } => 0,
+            Program::Beside(Beside::Door) => 600,
+            Program::Logs | Program::Beside(Beside::Rows | Beside::Copy) => 300,
+        }
+    }
+}
+
+/// What a child that starts now is told, and what init opens for it after that.
+struct Given {
+    /// What stands on its standard input.
+    settings: Vec<u8>,
+    /// The part of the settings with which the child has to start again when node.toml has another value ([`Supervisor::renew`]).
+    lasting: Vec<u8>,
+    /// The port of the door.
+    native: Option<NativeToml>,
+    lines: Vec<(LineName, Side)>,
+}
+
+impl Given {
+    fn of<S: Settings>(settings: &S) -> Result<Given, String> {
+        let text = settings_text(settings)?;
+        Ok(Given {
+            lasting: text.clone(),
+            settings: text,
+            native: None,
+            lines: settings.lines(),
+        })
+    }
+
+    fn open(&self, between: &Between) -> Result<Handed, String> {
+        let native = match &self.native {
+            None => Vec::new(),
+            Some(native) => crate::util::native_sockets::open(native)
+                .map_err(|e| format!("UDP port {} of [native]: {e}", native.port))?,
+        };
+        let lines = between
+            .ends(&self.lines)
+            .map_err(|e| format!("its lines to the other programs: {e}"))?;
+        Ok(Handed { native, lines })
     }
 }
 
@@ -292,9 +383,17 @@ fn pipe_with(settings: &[u8]) -> std::io::Result<OwnedFd> {
     Ok(read)
 }
 
+/// What comes when a child has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterThis {
+    TheNext,
+    /// No other one: node.toml does not ask for this program any more.
+    Nobody,
+}
+
 /// One supervised child: how to start it, and its restart state.
 pub struct Supervisor {
-    /// `s3d` or `logship`, for log lines and thread names.
+    /// The word of its program (`roles`), for log lines and thread names.
     pub name: &'static str,
     /// The ring source the child's output lines get.
     source: Source,
@@ -306,13 +405,19 @@ pub struct Supervisor {
     run_as: RunAs,
     /// init's copy of node.toml. Each start gives the child its part of what stands there now.
     node_toml: PathBuf,
-    /// The settings the running child got.
+    /// init's ends of the lines between the children.
+    between: Arc<Between>,
+    /// The settings of the running child, without those that may change while it runs ([`Given::lasting`]).
     given: Vec<u8>,
+    /// The lines of the child that was started last.
+    lines: Vec<LineName>,
     /// The running child. None while it is down.
     pub child: Option<Child>,
     stage: Stage,
     /// init ends the running child because its settings changed ([`Supervisor::renew`]).
     renewing: bool,
+    /// Whether another child comes after this one.
+    after: AfterThis,
     /// Failed starts in a row. Sets the backoff, and is reset after a run of over 10 minutes.
     failures: u32,
     /// When the child was started last, for the reset of `failures`.
@@ -340,6 +445,7 @@ impl Supervisor {
         program: Program,
         run_as: RunAs,
         node_toml: &str,
+        between: &Arc<Between>,
     ) -> Supervisor {
         Supervisor {
             name: program.role(),
@@ -349,10 +455,13 @@ impl Supervisor {
             program,
             run_as,
             node_toml: node_toml.into(),
+            between: Arc::clone(between),
             given: Vec::new(),
+            lines: Vec::new(),
             child: None,
             stage: Stage::Down,
             renewing: false,
+            after: AfterThis::TheNext,
             failures: 0,
             last_start: Instant::now(),
             restart_at: None,
@@ -364,8 +473,8 @@ impl Supervisor {
     }
 
     /// The store of the node whose node.toml lies at `node_toml` (init's copy), with the data disks
-    /// mounted now.
-    pub fn s3d(node_toml: &str, data_dirs: &[String]) -> Supervisor {
+    /// mounted now. `between`: init's ends of the lines to the programs beside it.
+    pub fn s3d(node_toml: &str, data_dirs: &[String], between: &Arc<Between>) -> Supervisor {
         Supervisor::new(
             Source::S3d,
             super::panic::S3D,
@@ -374,6 +483,7 @@ impl Supervisor {
             },
             RunAs::User(S3D_UID),
             node_toml,
+            between,
         )
     }
 
@@ -384,7 +494,33 @@ impl Supervisor {
             Program::Logs,
             RunAs::User(LOGSHIP_UID),
             node_toml,
+            // it works with no other program
+            &Arc::default(),
         )
+    }
+
+    /// The program `which` beside the store that has the other ends of `between`.
+    pub fn beside(which: Beside, node_toml: &str, between: &Arc<Between>) -> Supervisor {
+        let (source, slot, user) = match which {
+            Beside::Door => (Source::Door, super::panic::DOOR, DOOR_UID),
+            Beside::Rows => (Source::Rows, super::panic::ROWS, ROWS_UID),
+            Beside::Copy => (Source::Copy, super::panic::COPY, COPY_UID),
+        };
+        let program = Program::Beside(which);
+        Supervisor::new(source, slot, program, RunAs::User(user), node_toml, between)
+    }
+
+    /// Which program beside the store this is. None: the store or the log shipper.
+    pub fn is_beside(&self) -> Option<Beside> {
+        match self.program {
+            Program::Beside(which) => Some(which),
+            Program::Store { .. } | Program::Logs => None,
+        }
+    }
+
+    /// The lines of the child that was started last. Empty before the first start.
+    pub fn lines(&self) -> &[LineName] {
+        &self.lines
     }
 
     /// The same with the program `exe`, for a test. Only root can start a program as another user: a test
@@ -407,36 +543,73 @@ impl Supervisor {
     pub fn set_data_dirs(&mut self, now: &[String]) {
         match &mut self.program {
             Program::Store { data_dirs } => *data_dirs = now.to_vec(),
-            Program::Logs => {}
+            Program::Logs | Program::Beside(_) => {}
         }
     }
 
-    /// What a child that starts now is given: its settings, and the sockets it asks for.
+    /// What a child that starts now is given: its settings, and the sockets and lines it asks for.
     ///
     /// # Errors
     /// node.toml does not read, a value for this program is missing, or a port is not free.
+    #[cfg(test)]
     pub(crate) fn given_now(&self) -> Result<(Vec<u8>, Handed), String> {
+        let given = self.given()?;
+        let handed = given.open(&self.between)?;
+        Ok((given.settings, handed))
+    }
+
+    /// What node.toml says now for this program.
+    fn given(&self) -> Result<Given, String> {
         let at = self.node_toml.display();
         let text = crate::util::safe_fs::read_regular_string(
             &self.node_toml,
             crate::contract::files::NODE_TOML_MAX,
         )
         .map_err(|e| format!("{at}: {e}"))?;
+        let parsed = || NodeToml::parse(&text).map_err(|e| format!("{at}: {e}"));
         match &self.program {
             Program::Store { data_dirs } => {
-                let node = NodeToml::parse(&text).map_err(|e| format!("{at}: {e}"))?;
-                let native = match &node.native {
-                    None => Vec::new(),
-                    Some(native) => crate::util::native_sockets::open(native)
-                        .map_err(|e| format!("UDP port {} of [native]: {e}", native.port))?,
-                };
-                let settings = settings_text(&StoreSettings::of(&node, data_dirs))?;
-                Ok((settings, Handed { native }))
+                let node = parsed()?;
+                Given::of(&StoreSettings::of(&node, data_dirs).with(&lines_of(&node)))
             }
             Program::Logs => {
                 let settings = super::logship::settings_of(&text)
                     .ok_or_else(|| format!("{at} has no node id or no token for the log"))?;
-                Ok((settings_text(&settings)?, Handed::default()))
+                Given::of(&settings)
+            }
+            Program::Beside(Beside::Door) => {
+                let node = parsed()?;
+                let memory = crate::s3d::memory::budget::mem_total().map_err(|e| e.to_string())?;
+                let native = node
+                    .native
+                    .clone()
+                    .ok_or_else(|| format!("{at} has no [native] any more"))?;
+                let settings = DoorSettings {
+                    node_id: node.node_id,
+                    memory: memory.get(),
+                };
+                Ok(Given {
+                    native: Some(native),
+                    ..Given::of(&settings)?
+                })
+            }
+            Program::Beside(Beside::Rows) => {
+                let settings = RowsSettings::of(&parsed()?);
+                // The store hands a new token to the running program itself, before it stands in node.toml. A start for it would cut off the
+                // questions that wait for an answer.
+                let lasting = settings_text(&RowsSettings {
+                    token: Secret::new(String::new()),
+                    ..settings.clone()
+                })?;
+                Ok(Given {
+                    lasting,
+                    ..Given::of(&settings)?
+                })
+            }
+            Program::Beside(Beside::Copy) => {
+                let settings = CopySettings::of(&parsed()?)
+                    .ok_or_else(|| format!("{at} has no [offsite] url any more"))?;
+                Given::of(&settings)
             }
         }
     }
@@ -464,10 +637,11 @@ impl Supervisor {
     }
 
     fn spawn(&mut self) -> Result<(), NotStarted> {
-        let (settings, sockets) = self.given_now().map_err(NotStarted::NotReady)?;
+        let given = self.given().map_err(NotStarted::NotReady)?;
+        let sockets = given.open(&self.between).map_err(NotStarted::NotReady)?;
         let own =
             |e: std::io::Error| NotStarted::NotReady(format!("its settings and its line: {e}"));
-        let input = pipe_with(&settings).map_err(own)?;
+        let input = pipe_with(&given.settings).map_err(own)?;
         let (line, theirs) = UnixStream::pair().map_err(own)?;
         line.set_nonblocking(true).map_err(own)?;
         // The kernel hands unknown command line parameters to init as environment variables, so the
@@ -492,8 +666,16 @@ impl Supervisor {
             super::log::forward(self.source, self.name, err);
         }
         super::panic::set_child(self.slot, Some(c.id()));
+        let adj = self.program.goes_before_the_store();
+        if let Err(e) = std::fs::write(
+            format!("/proc/{}/oom_score_adj", c.id()),
+            format!("{adj}\n"),
+        ) {
+            initwarn!("{}: oom_score_adj: {e}", self.name);
+        }
         self.child = Some(c);
-        self.given = settings;
+        self.lines = sockets.lines.names();
+        self.given = given.lasting;
         self.last_start = Instant::now();
         self.stage = Stage::Locking {
             line,
@@ -564,9 +746,10 @@ impl Supervisor {
                     Vetted::Serves => match super::locks::send(&line, &sockets) {
                         Ok(()) => {
                             initlog!(
-                                "{name}: its locks are closed after {} ms; it has {} socket(s)",
+                                "{name}: its locks are closed after {} ms; it has {} socket(s) and the lines {:?}",
                                 since.elapsed().as_millis(),
-                                sockets.native.len()
+                                sockets.native.len(),
+                                sockets.lines.names()
                             );
                             self.stage = Stage::Runs { _line: line };
                         }
@@ -577,20 +760,20 @@ impl Supervisor {
         }
     }
 
-    /// init wrote a new node.toml. The log shipper has no way to it, so it ends and starts again with
-    /// the new values when its part is another one (the store renews the token of the control database,
-    /// which the log shipper uses as long as node.toml has no `[logs]`). The store made the change
-    /// itself, and gets the file at its next start.
+    /// init wrote a new node.toml. A child has no way to it, so it ends and starts again with the new values when its part is another one.
+    /// Example: the store renews the token of the control database, and the log shipper uses that one as long as node.toml has no `[logs]`.
+    /// The store made the change itself, and gets the file at its next start. The programs beside it work for the store as it runs, so they
+    /// go on without a change that takes them away until then.
     pub fn renew(&mut self) {
-        match self.program {
-            Program::Store { .. } => return,
-            Program::Logs => {}
+        match (&self.program, self.after) {
+            (Program::Store { .. }, _) | (_, AfterThis::Nobody) => return,
+            (Program::Logs | Program::Beside(_), AfterThis::TheNext) => {}
         }
         let Some(pid) = self.child.as_ref().map(Child::id) else {
             return;
         };
-        match self.given_now() {
-            Ok((settings, _)) if settings == self.given => {}
+        match self.given() {
+            Ok(given) if given.lasting == self.given => {}
             Ok(_) => {
                 initlog!(
                     "{}: node.toml has other values for it: it starts again",
@@ -603,6 +786,31 @@ impl Supervisor {
             }
             Err(why) => initwarn!("{}: {why}; it goes on with the values it has", self.name),
         }
+    }
+
+    /// node.toml does not ask for this program any more: the child ends at once, and no other one comes.
+    pub fn retire(&mut self) {
+        self.after = AfterThis::Nobody;
+        self.restart_at = None;
+        let Some(c) = self.child.as_ref() else {
+            return;
+        };
+        initlog!(
+            "{}: node.toml does not ask for it any more: it ends",
+            self.name
+        );
+        if let Err(e) = super::sys::kill(c.id() as i32, Signal::KILL) {
+            initwarn!("{}: SIGKILL: {e}", self.name);
+        }
+    }
+
+    pub fn is_retired(&self) -> bool {
+        self.after == AfterThis::Nobody
+    }
+
+    /// Whether the program was retired and its last child is gone.
+    pub fn is_gone(&self) -> bool {
+        self.is_retired() && self.child.is_none()
     }
 
     /// The liveness probe found the child hung: SIGKILL; the reaper sees the exit and restarts it.
@@ -630,6 +838,10 @@ impl Supervisor {
         self.stage = Stage::Down;
         super::panic::set_child(self.slot, None);
         self.started.store(0, std::sync::atomic::Ordering::Relaxed);
+        match self.after {
+            AfterThis::Nobody => return true,
+            AfterThis::TheNext => {}
+        }
         if std::mem::take(&mut self.renewing) {
             self.restart_at = Some(Instant::now());
             return true;
@@ -697,6 +909,21 @@ impl Supervisor {
 
     pub fn backoff(&self) -> Duration {
         Duration::from_secs((1u64 << self.failures.min(6)).min(60))
+    }
+
+    /// Since when the child has its sockets and serves, counted from its start. None: it does not.
+    pub fn serves_since(&self) -> Option<Instant> {
+        self.is_serving().then_some(self.last_start)
+    }
+
+    /// SIGTERM, and no wait: [`Supervisor::stop`] comes later.
+    pub fn ask_to_end(&self) {
+        let Some(c) = self.child.as_ref() else {
+            return;
+        };
+        if let Err(e) = super::sys::kill(c.id() as i32, Signal::TERM) {
+            initwarn!("{}: SIGTERM: {e}", self.name);
+        }
     }
 
     /// SIGTERM, then up to `grace` for the drain, then SIGKILL and at most 10 s more.
@@ -974,7 +1201,7 @@ mod tests {
     #[test]
     fn x_delta_node_data_5_exit_70_and_a_liveness_kill_are_hung_starts_and_three_roll_back() {
         let now = || Secs::new(super::super::liveness::mono());
-        let mut s = Supervisor::s3d("/run/azlin/node.toml", &[]);
+        let mut s = Supervisor::s3d("/run/azlin/node.toml", &[], &Arc::default());
         for _ in 0..3 {
             let child = Command::new("/bin/sh")
                 .args(["-c", "exit 70"])
@@ -993,7 +1220,7 @@ mod tests {
             Some(crate::contract::exit::RollbackWhy::Hangs(3))
         );
         // a child init killed for hanging
-        let mut k = Supervisor::s3d("/run/azlin/node.toml", &[]);
+        let mut k = Supervisor::s3d("/run/azlin/node.toml", &[], &Arc::default());
         for _ in 0..3 {
             let child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
             k.child = Some(child);
@@ -1011,7 +1238,7 @@ mod tests {
             Some(crate::contract::exit::RollbackWhy::Hangs(3))
         );
         // a SIGKILL that was not init's: a failed start, not a hung one
-        let mut oom = Supervisor::s3d("/run/azlin/node.toml", &[]);
+        let mut oom = Supervisor::s3d("/run/azlin/node.toml", &[], &Arc::default());
         for _ in 0..3 {
             let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
             child.kill().unwrap();
@@ -1021,7 +1248,7 @@ mod tests {
         assert_eq!(oom.crashes.count(now()), 3);
         assert_eq!(oom.crashes.rollback_due(now()), None);
         // an exit of the environment is neither
-        let mut env = Supervisor::s3d("/run/azlin/node.toml", &[]);
+        let mut env = Supervisor::s3d("/run/azlin/node.toml", &[], &Arc::default());
         for _ in 0..3 {
             let child = Command::new("/bin/sh")
                 .args(["-c", "exit 75"])
@@ -1044,7 +1271,7 @@ mod tests {
         let there = node_toml.display().to_string();
         for (node_toml, counted) in [(there.as_str(), 1), ("/nonexistent/node.toml", 0)] {
             for s in [
-                Supervisor::s3d(node_toml, &[]),
+                Supervisor::s3d(node_toml, &[], &Arc::default()),
                 Supervisor::logship(node_toml),
             ] {
                 let mut s = s.for_a_test("/nonexistent/azinit");

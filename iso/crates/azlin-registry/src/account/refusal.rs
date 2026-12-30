@@ -75,11 +75,14 @@ pub enum AccountRefusal {
     InvitationUsed,
     /// The last day of the invitation is over: `conflict`, `invitation_over`.
     InvitationOver,
+    /// The account was erased: `conflict`, `erased`. No paper brings it back, so the payments service sends no
+    /// other one and tells its operator.
+    Erased,
 }
 
 impl AccountRefusal {
     /// Every refusal, in declaration order.
-    pub const ALL: [AccountRefusal; 16] = [
+    pub const ALL: [AccountRefusal; 17] = [
         AccountRefusal::BadEntitlement,
         AccountRefusal::KeyRevoked,
         AccountRefusal::WrongAccount,
@@ -96,6 +99,7 @@ impl AccountRefusal {
         AccountRefusal::KindGoesDown,
         AccountRefusal::InvitationUsed,
         AccountRefusal::InvitationOver,
+        AccountRefusal::Erased,
     ];
 }
 
@@ -115,7 +119,8 @@ impl Refusal for AccountRefusal {
             | AccountRefusal::AccountBanned
             | AccountRefusal::KindGoesDown
             | AccountRefusal::InvitationUsed
-            | AccountRefusal::InvitationOver => Code::Conflict,
+            | AccountRefusal::InvitationOver
+            | AccountRefusal::Erased => Code::Conflict,
             AccountRefusal::NoSuchAccount | AccountRefusal::NoSuchKey => Code::NotFound,
         }
     }
@@ -138,6 +143,7 @@ impl Refusal for AccountRefusal {
             AccountRefusal::KindGoesDown => "kind_goes_down",
             AccountRefusal::InvitationUsed => "invitation_used",
             AccountRefusal::InvitationOver => "invitation_over",
+            AccountRefusal::Erased => "erased",
         }
     }
 

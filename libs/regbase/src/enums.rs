@@ -93,7 +93,7 @@ words! {
     /// the refusals of the other registry units (devices, account, keys, checks) carry their own
     /// words through `Refusal::reason`, which are not on a refresh answer.
     ///
-    /// Caller: S9b (`RefreshRefusal::word`), S9e (`RefreshAnswerWire::reason`), S9h (the client's
+    /// Caller: S9b (`RefreshRefusal::word`), S9e (`RefreshAnswerWire::Refused`), S9h (the client's
     /// decision table).
     RefusalWord, "refusal word", {
         /// The proof is not one that this device can make.

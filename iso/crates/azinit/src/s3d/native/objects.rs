@@ -2,8 +2,9 @@
 
 use azlin_content::PackName;
 use azlin_proto::units::ByteSize;
-use azlin_registry::dispatch::sync::{read, GivenOrder, OrderDone, OrderSays, OrderWay};
+use azlin_registry::dispatch::sync::{GivenOrder, OrderDone, OrderSays, OrderWay};
 use azlin_registry::dispatch::sync::{SyncCmd, SyncReply};
+use azlin_registry::restore::paper;
 use azlin_seams::{ByteCount, RestoreEpoch};
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::ObjectName;
@@ -150,7 +151,8 @@ async fn restore<S: Store>(
 ) -> Result<Reply<S>, Refused> {
     allowed.lets_read()?;
     let (account, space) = (allowed.account(), allowed.space());
-    let record = allowed.look(move |rows| read::restore_document(rows, &account, &space, number));
+    let by = allowed.reads_restores_as();
+    let record = allowed.look(move |rows| paper(rows, &account, &space, number, by));
     let record = record.await?;
     let record = record.ok_or(Refused::Missing(Missing::Restore))?;
     let document = record.encode();

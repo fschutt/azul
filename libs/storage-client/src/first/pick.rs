@@ -13,7 +13,9 @@
 
 use std::{fmt, sync::Arc};
 
-use azlin_cluster_map::address::{AccountNumber, App, AzlinText, NotRead, StorageAddress};
+use azlin_cluster_map::address::{
+    AccountNumber, App, AzlinText, InvitationSecret, NotRead, StorageAddress,
+};
 
 use super::{
     contact::{begin, Begun, Met, Stranger},
@@ -134,6 +136,7 @@ pub struct Picker {
     step: Step,
     fault: Option<Fault>,
     account: Option<AccountNumber>,
+    invitation: Option<InvitationSecret>,
     /// How often somebody has pressed "Connect".
     asked: u64,
 }
@@ -152,6 +155,7 @@ impl Picker {
             step: Step::Choose,
             fault: None,
             account: None,
+            invitation: None,
             asked: 0,
         }
     }
@@ -175,6 +179,14 @@ impl Picker {
     #[must_use]
     pub const fn account(&self) -> Option<AccountNumber> {
         self.account
+    }
+
+    /// The secret in the text, when it was an invitation. Example: her brother runs the storage and has sent her a line with
+    /// `&invite=`. The app shows the secret when it opens her account ([`crate::account`]), and she gets the plan that he has signed
+    /// for her. Without it she would only get what the storage gives to everybody.
+    #[must_use]
+    pub const fn invitation(&self) -> Option<InvitationSecret> {
+        self.invitation
     }
 
     /// Whether the page waits for an answer, so that only "Back" does something.
@@ -210,12 +222,13 @@ impl Picker {
                     return None;
                 }
                 match storage_in(&self.typed) {
-                    Ok((address, account)) => {
+                    Ok(named) => {
                         self.fault = None;
-                        self.account = account;
-                        self.step = Step::Meeting(address);
+                        self.account = named.account;
+                        self.invitation = named.invitation;
+                        self.step = Step::Meeting(named.storage);
                         self.asked += 1;
-                        Some(Work::Meet(self.question(address)))
+                        Some(Work::Meet(self.question(named.storage)))
                     }
                     Err(why) => {
                         self.fault = Some(why);
@@ -278,10 +291,29 @@ impl Picker {
     }
 }
 
-fn storage_in(text: &str) -> Result<(StorageAddress, Option<AccountNumber>), Fault> {
+/// What a text names.
+struct Named {
+    storage: StorageAddress,
+    account: Option<AccountNumber>,
+    invitation: Option<InvitationSecret>,
+}
+
+fn storage_in(text: &str) -> Result<Named, Fault> {
+    let named = |storage| Named {
+        storage,
+        account: None,
+        invitation: None,
+    };
     match AzlinText::read(text).map_err(Fault::Text)? {
-        AzlinText::Storage(address) => Ok((address, None)),
-        AzlinText::Account(address) => Ok((address.storage, Some(address.account))),
+        AzlinText::Storage(address) => Ok(named(address)),
+        AzlinText::Account(address) => Ok(Named {
+            account: Some(address.account),
+            ..named(address.storage)
+        }),
+        AzlinText::Invited(invited) => Ok(Named {
+            invitation: Some(invited.secret),
+            ..named(invited.storage)
+        }),
         AzlinText::App(other) => Err(Fault::OtherApp(other.app())),
     }
 }

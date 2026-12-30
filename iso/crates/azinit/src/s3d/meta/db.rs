@@ -31,6 +31,7 @@ use azlin_proto::placement::pg_of;
 use azlin_proto::raft::*;
 use azlin_proto::restore_status::RestoreRan;
 use azlin_proto::rpc::UploadMeta;
+use azlin_registry::dispatch::By;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::registry::checks::Checker;
@@ -648,7 +649,7 @@ impl MetaDb {
                 at,
                 inner,
             } => apply_proposed(tx, index, leader, id, *from, *at, inner, checker)?,
-            other => Self::apply_any(tx, index, other, checker)?,
+            other => Self::apply_any(tx, index, other, By::Cluster, checker)?,
         };
         if let Some(t) = req.time() {
             note_leader_time(tx, t)?;
@@ -671,11 +672,13 @@ impl MetaDb {
             .map_or(0, i64::from_be_bytes))
     }
 
-    /// An order of the registry, a change that somebody asked for, or any other request.
+    /// An order of the registry, a change that somebody asked for, or any other request. `by` says by which right an order comes. For an
+    /// entry that names no right it is [`By::Cluster`]: then it can be an order of the leader, and never one of a person.
     pub(super) fn apply_any(
         tx: &Transaction<'_>,
         index: u64,
         req: &RaftRequest,
+        by: By<'_>,
         checker: &Checker,
     ) -> Result<RaftResponse> {
         match req {
@@ -691,9 +694,11 @@ impl MetaDb {
                     order,
                     objects: objects.as_deref(),
                 };
-                order::apply(tx, index, &logged, checker)
+                order::apply(tx, index, &logged, by, checker)
             }
-            RaftRequest::Asked { by, inner } => right::apply(tx, index, by, inner, checker),
+            RaftRequest::Asked { by: whose, inner } => {
+                right::apply(tx, index, whose, inner, checker)
+            }
             other => Self::apply_objects(tx, index, other),
         }
     }
@@ -2784,7 +2789,7 @@ fn apply_proposed(
                         end_unopened(tx, session, *at)?;
                         RaftResponse::NoSuchSession
                     }
-                    Some(_) => MetaDb::apply_any(tx, index, inner, checker)?,
+                    Some(_) => MetaDb::apply_any(tx, index, inner, By::Cluster, checker)?,
                 },
                 // a session may use no more chunk ids than one entry carries: the GC derives at
                 // most that many from an ended one's nonce, so more would leak their shards
@@ -2795,7 +2800,7 @@ fn apply_proposed(
                         "a session of {chunk_limit} chunk ids, over the {SESSION_CHUNKS_MAX} one entry carries"
                     ))
                 }
-                _ => MetaDb::apply_any(tx, index, inner, checker)?,
+                _ => MetaDb::apply_any(tx, index, inner, By::Cluster, checker)?,
             };
             // a placed commit that wrote nothing ends its session, as a commit that ran does
             // (a move's late write refused before its commit ran left it open for 7 days)

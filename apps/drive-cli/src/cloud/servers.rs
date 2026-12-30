@@ -1,5 +1,5 @@
 //! `azdrive cloud` for an account on Azlin servers that speak azlin/1: `signup --storage`, `join`, `invite`, `lockdown`, `refresh`, `status`,
-//! `up`, `down`, `ls`, `rm`, and in test builds `sync`.
+//! `mail-server`, `up`, `down`, `ls`, `rm`, and in test builds `sync`.
 //!
 //! The first command of an account names the storage by its `azlin://` line. From then on the state folder says whose it is, and every other
 //! command of the same folder goes to these servers ([`takes`]). No token server and no S3 is asked.
@@ -21,7 +21,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use azcloud_kit::{
     devices::{
         connect, here, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Fault, Here, Joining, SeenCode, SignUp, StorageAddress,
-        ThisDevice, Way, Whom,
+        ThisDevice, Voucher, Way, Whom,
     },
     settings::Settings,
     space::SpaceDrive,
@@ -32,7 +32,7 @@ use azlin_regbase::DayStart;
 use azul_storage::{ctl::Quiet, ByteRange, Drive, DriveError, Precondition};
 use serde_json::{json, Value};
 
-use super::{account::open_state, args::Args, files, Output};
+use super::{account::open_state, args::Args, files, mail_server::mail_server, Output};
 use crate::this_program;
 
 /// The longest code or line that is read. A code has about 6 KB.
@@ -76,6 +76,7 @@ pub(super) fn run(command: &str, settings: &Settings, args: &Args) -> Result<Out
         "refresh" => with_device(settings, args, refresh),
         "status" => status(settings, args),
         "devices" => with_device(settings, args, devices),
+        "mail-server" => with_device(settings, args, |device| mail_server(device, args)),
         "up" => with_drive(settings, args, |drive| up(drive, args)),
         "down" => {
             let (key, file) = files::down_words(args)?;
@@ -140,10 +141,30 @@ fn drive_of(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<Spa
     Ok(device.drive(space, &name, Some(device.folder_of(space)))?)
 }
 
-/// The storage that a line names. A line with an account in it is one for a computer that joins.
-fn storage_of(line: &str) -> Result<StorageAddress> {
-    match AzlinText::read(line).map_err(|why| anyhow!("--storage: {why}"))? {
-        AzlinText::Storage(storage) => Ok(storage),
+/// Where a new account is opened, and the secret of an invitation when the line has one.
+struct Opens {
+    storage: StorageAddress,
+    voucher: Option<Voucher>,
+}
+
+/// The storage that the line behind `--storage` names. A dash stands for a line on standard input, and an invitation comes only that way: with
+/// its secret anybody opens the account, and every user of this computer sees the arguments of a program.
+fn storage_of(said: &str, input: impl BufRead) -> Result<Opens> {
+    let from_input = said == "-";
+    let mut line = String::from(said);
+    if from_input {
+        line.clear();
+        input.take(MOST_TEXT).read_line(&mut line).context("the line on standard input")?;
+    }
+    match AzlinText::read(&line).map_err(|why| anyhow!("--storage: {why}"))? {
+        AzlinText::Storage(storage) => Ok(Opens { storage, voucher: None }),
+        AzlinText::Invited(invited) if from_input => Ok(Opens {
+            storage: invited.storage,
+            voucher: Some(Voucher::from_bytes(*invited.secret.bytes())),
+        }),
+        AzlinText::Invited(_) => {
+            bail!("--storage: this line is an invitation, and other users of this computer can see it there. Give it on standard input: --storage -")
+        }
         AzlinText::Account(_) => bail!("--storage: this line is for a computer that joins an account (azdrive cloud join)"),
         AzlinText::App(_) => bail!("--storage: this line is for an app and names no storage"),
     }
@@ -154,7 +175,7 @@ fn signup(settings: &Settings, args: &Args) -> Result<Output> {
         bail!("azdrive cloud signup --storage takes no --name, --tier and --operator: the storage has its own plans. Nothing was done");
     }
     let line = args.value("--storage").ok_or_else(|| anyhow!("azdrive cloud signup --storage LINE --recovery-out FILE"))?;
-    let storage = storage_of(line)?;
+    let Opens { storage, voucher } = storage_of(line, std::io::stdin().lock())?;
     // Before the account is opened: nobody shall have an account whose paper could not be written.
     let paper = args.path("--recovery-out");
     let paper = paper.ok_or_else(|| anyhow!("--recovery-out FILE is missing: without this paper nobody can bring the account back"))?;
@@ -164,7 +185,7 @@ fn signup(settings: &Settings, args: &Args) -> Result<Output> {
     paper.write(new.paper().as_bytes()).with_context(|| format!("{}", paper.path().display()))?;
 
     let client = connect(&folder, &storage, &starts)?;
-    let sent = new.send(Arc::clone(&client), this_program::version(), None);
+    let sent = new.send(Arc::clone(&client), this_program::version(), voucher);
     let device = match sent {
         Ok(device) => device,
         Err(why) => {
@@ -213,7 +234,7 @@ fn join(settings: &Settings, args: &Args) -> Result<Output> {
     input.context("the line of the other computer")?;
     let address = match AzlinText::read(&line).map_err(|why| anyhow!("the line of the other computer: {why}"))? {
         AzlinText::Account(address) => address,
-        AzlinText::Storage(_) | AzlinText::App(_) => bail!("this line names no account: take the one that `azdrive cloud invite` gives"),
+        AzlinText::Storage(_) | AzlinText::Invited(_) | AzlinText::App(_) => bail!("this line names no account: take the one that `azdrive cloud invite` gives"),
     };
     let device = comes_in(&joining, &folder, &address)?;
     let value = json!({
@@ -280,7 +301,7 @@ fn same_words(said: &str, shown: &str) -> bool {
 }
 
 /// The text of a file, or of standard input for `-`.
-fn text_in(file: &Path) -> Result<String> {
+pub(super) fn text_in(file: &Path) -> Result<String> {
     let mut text = String::new();
     let read = if file == Path::new("-") {
         std::io::stdin().lock().take(MOST_TEXT).read_to_string(&mut text)

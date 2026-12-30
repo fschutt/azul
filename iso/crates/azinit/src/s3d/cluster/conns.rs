@@ -29,7 +29,7 @@ use tokio::net::TcpStream;
 use tokio::time::{timeout_at, Instant};
 
 use super::net::{Named, Net, NETWORK};
-use super::{capped, collect_metered, BodyError, ClusterError, RPC_BODY_MAX};
+use super::{capped, collect_metered, BodyError, ClusterError};
 use crate::util::panics::{guard, GuardedExecutor, Panicked};
 
 /// How long a connection may take until it is open: TCP, the handshake, both proofs.
@@ -311,7 +311,7 @@ impl Conns {
         }
     }
 
-    /// Sends `request` to `node` at `addr` and reads the answer, until `by`.
+    /// Sends `request` to `node` at `addr` and reads the answer, until `by` and no more than `most` bytes.
     ///
     /// # Errors
     ///
@@ -322,6 +322,7 @@ impl Conns {
         addr: &str,
         mut request: Request<Full<Bytes>>,
         by: Instant,
+        most: ByteSize,
     ) -> Result<(StatusCode, Bytes), ClusterError> {
         let unsent = |why: &NoLine| ClusterError::Unsent(why.to_string());
         let mut last = String::new();
@@ -356,13 +357,15 @@ impl Conns {
                 }
             };
             let status = answer.status();
-            let body = collect_metered(answer.into_body(), capped(ByteSize::of_len(RPC_BODY_MAX)));
+            let body = collect_metered(answer.into_body(), capped(most));
             let body = match timeout_at(by, body).await {
                 Ok(Ok(body)) => body,
                 Ok(Err(why)) => {
                     self.silent(node, &line, fault_of_body(&why));
                     let why = match why {
-                        BodyError::Over(Over::TooBig) => format!("more than {RPC_BODY_MAX} bytes"),
+                        BodyError::Over(Over::TooBig) => {
+                            format!("more than {} bytes", most.get())
+                        }
                         BodyError::Over(over) => over.name().to_string(),
                         BodyError::Broken(why) => why,
                     };

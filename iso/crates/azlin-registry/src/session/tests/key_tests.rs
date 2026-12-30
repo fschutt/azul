@@ -3,8 +3,8 @@
 
 use azlin_contract::DriveAccess;
 use azlin_regbase::{
-    AccountId, ClientVersion, DayStart, DeviceId, HardwareChip, HardwareSignature, MemberId,
-    MemberKind, ProofPurpose,
+    AccountId, AsksFrom, ClientVersion, DayStart, DeviceId, HardwareChip, HardwareSignature,
+    MemberId, MemberKind,
 };
 
 use crate::digest::registry_digest;
@@ -21,8 +21,8 @@ use super::support::{
 
 const NOW: u64 = SCENARIO_NOW;
 
-/// S9B-14: the signature is one of this device, for this account, over this connection and for this purpose.
-/// Everything else is `Unauthorized`, and no row changes.
+/// S9B-14: the signature is one of this device, for this account, over this connection, about this question and
+/// for nothing else. Everything else is `Unauthorized`, and no row changes.
 #[test]
 fn s9b_14_a_key_proof_must_be_this_devices_signature_over_this_exact_thing() {
     let (mut fx, key) = with_key(0x36);
@@ -33,9 +33,14 @@ fn s9b_14_a_key_proof_must_be_this_devices_signature_over_this_exact_thing() {
     give_device_key(&mut fx, other_device, &other_key);
     let (other_account, other_account_device) = second_account(&mut fx, &key);
 
-    let signs = |purpose: ProofPurpose, account: &AccountId, subject: DeviceId| {
-        key_proof(purpose, account, subject.as_bytes(), 0x51, &key)
+    let signs = |from: AsksFrom, account: &AccountId| key_proof(&from, account, 0x51, &key);
+    let asks = |device: DeviceId, last: Option<u8>, attempt: u32| AsksFrom::Device {
+        device,
+        last: last.map(nonce),
+        attempt,
     };
+    // an app and a way back are named by the id of a member. This one has the bytes of the device's id
+    let same_id = MemberId::from_bytes(*device.as_bytes());
     let good = device_proof(&fx, device, &key, 0x51);
     let other_connection = ProofOnConnection {
         exporter: connection(0x61),
@@ -51,27 +56,32 @@ fn s9b_14_a_key_proof_must_be_this_devices_signature_over_this_exact_thing() {
         (
             "the other device's subject, signed with this key",
             device,
-            signs(ProofPurpose::Refresh, &account, other_device),
+            signs(asks(other_device, None, 1), &account),
         ),
         (
             "another account",
             device,
-            signs(ProofPurpose::Refresh, &other_account, device),
+            signs(asks(device, None, 1), &other_account),
         ),
         (
-            "the purpose of an enrollment",
+            "another number",
             device,
-            signs(ProofPurpose::EnrollFinish, &account, device),
+            signs(asks(device, None, 2), &account),
         ),
         (
-            "the purpose of an app principal",
+            "another last credential",
             device,
-            signs(ProofPurpose::AppRefresh, &account, device),
+            signs(asks(device, Some(1), 1), &account),
         ),
         (
-            "the purpose of a way back",
+            "the question of an app principal",
             device,
-            signs(ProofPurpose::Recovery, &account, device),
+            signs(AsksFrom::App(same_id), &account),
+        ),
+        (
+            "the question of a way back",
+            device,
+            signs(AsksFrom::Recovery(same_id), &account),
         ),
         (
             "this key, another device's row",
@@ -90,12 +100,12 @@ fn s9b_14_a_key_proof_must_be_this_devices_signature_over_this_exact_thing() {
         ),
     ];
     for (what, subject, proof) in proofs {
-        let applied = run(&fx.reg, &fx, NOW, &proof_cmd(&fx, subject, proof, None, 1));
+        let applied = run(&fx.reg, &fx, NOW, &proof_cmd(&fx, subject, proof, 1));
         assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized, "{what}");
         assert!(changes_nothing(&applied), "{what}");
     }
     // the control: the good proof is accepted
-    let ok = run(&fx.reg, &fx, NOW, &proof_cmd(&fx, device, good, None, 1));
+    let ok = run(&fx.reg, &fx, NOW, &proof_cmd(&fx, device, good, 1));
     assert!(matches!(ok.reply, RefreshOutcome::Granted(_)));
 }
 
@@ -113,7 +123,7 @@ fn s9b_14_a_refresh_needs_the_chips_signature_when_the_row_names_one() {
         ("missing", own.clone()),
         ("wrong", own.with_hardware(foreign)),
     ] {
-        let applied = run(&fx.reg, &fx, NOW, &proof_cmd(&fx, device, proof, None, 1));
+        let applied = run(&fx.reg, &fx, NOW, &proof_cmd(&fx, device, proof, 1));
         assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized, "{what}");
         assert!(changes_nothing(&applied), "{what}");
     }
@@ -126,7 +136,7 @@ fn s9b_14_a_chips_signature_that_the_row_does_not_name_is_refused() {
     let (fx, key) = with_key(0x3a);
     let proof = device_proof(&fx, fx.device, &key, 0x5b)
         .with_hardware(HardwareSignature::from_bytes([7; HardwareSignature::LEN]));
-    let cmd = proof_cmd(&fx, fx.device, proof, None, 1);
+    let cmd = proof_cmd(&fx, fx.device, proof, 1);
     let applied = run(&fx.reg, &fx, NOW, &cmd);
     assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
     assert!(changes_nothing(&applied));
@@ -280,7 +290,7 @@ fn s9b_15_concurrent_instances_all_refresh() {
     assert_eq!(registry_digest(&base).unwrap(), digest);
 }
 
-/// S9B-15 (who may): a bad signature, another purpose, a person's id, an unknown member and another
+/// S9B-15 (who may): a bad signature, one about another question, a person's id, an unknown member and another
 /// account are `Unauthorized`; an attestation policy on the row needs matching facts; the account's
 /// own checks apply (a lock, a ban, an old client) and the single sign-on rule does not.
 #[test]
@@ -290,6 +300,11 @@ fn s9b_15_who_may_refresh_as_an_app() {
     let member = add_app(&mut fx, &key, day(30), MemberState::Active, None);
     let good = app_proof(&fx, member, &key, 0x73);
     let (account, owner) = (fx.account, fx.owner);
+    let of_a_device = AsksFrom::Device {
+        device: DeviceId::from_bytes(*member.as_bytes()),
+        last: None,
+        attempt: 1,
+    };
     let proofs: Vec<(&str, MemberId, ProofOnConnection)> = vec![
         (
             "another key",
@@ -297,15 +312,9 @@ fn s9b_15_who_may_refresh_as_an_app() {
             app_proof(&fx, member, &key_of(0x45), 0x73),
         ),
         (
-            "the purpose of a device",
+            "the question of a device",
             member,
-            key_proof(
-                ProofPurpose::Refresh,
-                &account,
-                member.as_bytes(),
-                0x73,
-                &key,
-            ),
+            key_proof(&of_a_device, &account, 0x73, &key),
         ),
         (
             "another connection",

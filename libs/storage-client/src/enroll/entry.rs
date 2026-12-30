@@ -3,8 +3,10 @@
 use std::collections::BTreeSet;
 
 use azlin_keys::strong::{person::WrapName, KeyBundle};
-use azlin_regbase::{document_verifier, DocumentKey, Fits, Place, ReadList};
-use azlin_seams::{AccountId, ChainSeq, Entropy, Hash48, RestoreEpoch, Span, Stamp};
+use azlin_regbase::{
+    document_verifier, CosignedBy, Cosigner, DocumentKey, Fits, Place, ReadList,
+};
+use azlin_seams::{AccountId, ChainSeq, DeviceId, Entropy, Hash48, RestoreEpoch, Span, Stamp};
 use azlin_teamlog::{
     admit, apply, canonical_of, check_change, entry_bytes, entry_hash, read_entry,
     verify_signatures, BadChange, DecodedEntry, Device, EntryCodec, Invalid, Op, RawEntry, Refusal,
@@ -81,13 +83,13 @@ impl<'a> Inside<'a> {
 /// afterwards: whoever is, gets the key of the person. Without the copy it would have to know the rules a second time.
 /// Example: a new paper that one device made alone waits for 30 days, and until then both papers have to open the
 /// account.
-pub(super) struct Signed {
-    pub(super) entries: Vec<TeamEntry>,
+pub(crate) struct Signed {
+    pub(crate) entries: Vec<TeamEntry>,
     pub(super) after: TeamState,
 }
 
 impl Signed {
-    pub(super) fn behind(
+    pub(crate) fn behind(
         log: &TeamState,
         by: (Signer, &DocumentKey),
         now: Stamp,
@@ -95,6 +97,44 @@ impl Signed {
         ent: &mut dyn Entropy,
     ) -> Result<Signed, NoEntry> {
         let entries = sign_all(Spot::after(log)?, by, now, orders, ent)?;
+        Signed::tried(log, entries, now)
+    }
+
+    /// The same for one order that needs a second signature. The device `beside` signs the same bytes as `by`.
+    ///
+    /// Example: a mail server comes into the account. Its first entry is signed with a new key that nobody knows, and the
+    /// laptop that has invited it signs beside it. Without the laptop the rules refuse the entry here, before it is sent.
+    pub(super) fn with_another(
+        log: &TeamState,
+        by: (Signer, &DocumentKey),
+        beside: (DeviceId, &DocumentKey),
+        now: Stamp,
+        order: Op,
+        ent: &mut dyn Entropy,
+    ) -> Result<Signed, NoEntry> {
+        let mut entries = sign_all(Spot::after(log)?, by, now, vec![order], ent)?;
+        let (device, key) = beside;
+        for entry in &mut entries {
+            let text = canonical_of(entry.entry.as_bytes()).ok_or(TooLong)?;
+            let signatures = key
+                .sign(&TEAM_LOG_DOMAIN, text, ent)
+                .map_err(NoKeys::from)?;
+            let cosigner = Cosigner {
+                by: CosignedBy::Device { device },
+                signatures,
+            };
+            entry.cosigners = List::new(vec![cosigner]).ok_or(TooLong)?;
+        }
+        Signed::tried(log, entries, now)
+    }
+
+    /// The entries, when the rules take them behind `log`. There is no other way to a [`Signed`]: nothing is sent that
+    /// was not read here as everybody else reads it.
+    pub(super) fn tried(
+        log: &TeamState,
+        entries: Vec<TeamEntry>,
+        now: Stamp,
+    ) -> Result<Signed, NoEntry> {
         let raw = entries
             .iter()
             .map(as_read)
@@ -117,10 +157,13 @@ impl Signed {
 
 /// An entry that was just signed, as whoever gets it reads it.
 fn as_read(entry: &TeamEntry) -> Result<RawEntry, Refusal> {
+    let cosigners = entry.cosigners.as_slice().iter();
     read_entry(SentEntry {
         entry: entry.entry.as_bytes().to_vec(),
         signatures: entry.signatures.as_bytes().to_vec(),
-        cosigners: Vec::new(),
+        cosigners: cosigners
+            .map(|cosigner| (cosigner.by, cosigner.signatures.as_bytes().to_vec()))
+            .collect(),
         passkeys: Vec::new(),
         names: None,
     })
@@ -249,3 +292,7 @@ pub fn arrived(sent: Stamp, stamped: Stamp) -> Arrived {
         Some(_) | None => Arrived::InTime,
     }
 }
+
+#[cfg(test)]
+#[path = "entry_test.rs"]
+mod tests;

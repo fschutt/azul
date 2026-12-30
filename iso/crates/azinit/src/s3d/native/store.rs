@@ -12,16 +12,16 @@ use azlin_chain::{
 };
 use azlin_known::{Read, Why};
 use azlin_mesh::Id;
+use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{AccountId, LeaderTime, Place as PlaceInLog};
-use azlin_registry::check::may;
 use azlin_registry::dispatch::team_log::{team_now, NoTeam};
 use azlin_registry::dispatch::Checks;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::ids::NodeId;
 use azlin_wire::refuse::Leader;
-use azlin_wire::verbs::{Load, WhichObjects};
+use azlin_wire::verbs::{Load, ObjectHealth, WhichObjects};
 use bytes::Bytes;
 use futures::Stream;
 use tokio::sync::mpsc;
@@ -42,7 +42,8 @@ use crate::s3d::memory::cache::Reader;
 use crate::s3d::memory::pressure::{Begin, Body};
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::look::{self, Looked as LookedAt};
-use crate::s3d::meta::registry::{right, SqlRegistry};
+use crate::s3d::meta::registry::member::{AskedPaper, Paper};
+use crate::s3d::meta::registry::right;
 use crate::s3d::placed::{self, BodyWritten};
 use crate::s3d::s3::limits::{
     mono_now, BucketRates, KeyLimits, KeySlot, Rates, WriteSlot, WriteSlots,
@@ -142,6 +143,12 @@ pub trait Store: Send + Sync + 'static {
         asked: AskedRefresh,
     ) -> impl Future<Output = Result<Refreshed, NodeError>> + Send;
 
+    /// Has the leader of the metadata group sign a paper that says who somebody is in his account.
+    fn assert_member(
+        &self,
+        asked: AskedPaper,
+    ) -> impl Future<Output = Result<Paper, NodeError>> + Send;
+
     /// The signed entries with which somebody lost a right or his account. `NotKnown`: this server cannot show them now.
     fn proof(&self, whether: &Whether) -> impl Future<Output = Read<Ended>> + Send;
 
@@ -163,10 +170,13 @@ pub trait Store: Send + Sync + 'static {
         -> impl Future<Output = Read<SignedPaper<TeamHead>>> + Send;
 
     /// The same for the ends of the logs of a space.
-    fn sign_ends(
+    fn log_ends(
         &self,
         table: SignedEnds,
     ) -> impl Future<Output = Read<SignedPaper<SignedEnds>>> + Send;
+
+    /// The keys whose signature this server believes when it is about the map.
+    fn map_keys(&self) -> MapTrust;
 
     /// What an account costs here, as this server has read it.
     fn prices(&self) -> Read<Arc<Prices>>;
@@ -245,6 +255,12 @@ pub trait Store: Send + Sync + 'static {
 
     /// Asks the servers which pieces of an object they have.
     fn stored(&self, object: &Wanted) -> impl Future<Output = Result<Stored, NodeError>> + Send;
+
+    /// Asks the servers whether an object is whole. None of them signs for what it says.
+    fn health(
+        &self,
+        object: &Wanted,
+    ) -> impl Future<Output = Result<ObjectHealth, NodeError>> + Send;
 
     /// Gives up what was written and not committed.
     fn forget(&self, written: &BodyWritten) -> impl Future<Output = ()> + Send;
@@ -357,20 +373,9 @@ impl Store for NodeStore {
         whether: &Whether,
         rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Read<Seen<T>> {
-        let (whether, now) = (whether.clone(), self.now());
-        // one state of the database for the right and for what it lets him see
-        let read = self.node.sm.read(move |db| {
-            let view = SqlRegistry::new(&db.conn);
-            let checks = db.checker.checks();
-            let seen = match may(&view, checks.teams, &whether, now) {
-                Ok(May::Yes(_)) => rows(&view, &checks).map(Seen::Answer),
-                Ok(may_not) => Ok(Seen::MayNot(may_not)),
-                Err(why) => Err(why),
-            };
-            seen.map_err(|why| view.why(why))
-        });
-        match read.await {
-            Ok(seen) => Read::Known(seen),
+        match look::look_as_with(&self.node.sm, whether.clone(), self.now(), rows).await {
+            Ok(LookedAt::Rows(_, rows)) => Read::Known(Seen::Answer(rows)),
+            Ok(LookedAt::MayNot(may_not)) => Read::Known(Seen::MayNot(may_not)),
             Err(why) => {
                 log::warn!(target: "azlin::native", "azlin/1: the registry cannot be read now: {why}");
                 Read::NotKnown(Why::Unreadable)
@@ -386,6 +391,10 @@ impl Store for NodeStore {
         self.node.refresh(&asked).await
     }
 
+    async fn assert_member(&self, asked: AskedPaper) -> Result<Paper, NodeError> {
+        self.node.assert_member(&asked).await
+    }
+
     async fn proof(&self, _: &Whether) -> Read<Ended> {
         // nobody signs the heads of the logs yet, and without them the entries prove nothing
         Read::NotKnown(Why::NoAnswer)
@@ -393,16 +402,15 @@ impl Store for NodeStore {
 
     async fn stand(&self, account: &AccountId) -> Read<PlaceInLog> {
         let (account, now) = (*account, self.now());
-        let read = self.node.sm.read(move |db| {
-            let rows = SqlRegistry::new(&db.conn);
-            match team_now(&rows, db.checker.teams(), &account, now) {
+        let read = look::look_with(&self.node.sm, move |rows, checks| {
+            match team_now(rows, checks.teams, &account, now) {
                 Ok(team) => Ok(team.head().map(|head| PlaceInLog {
                     seq: head.seq,
                     hash: head.hash,
                     restores: team.tip().epoch(),
                 })),
                 Err(NoTeam::NotBegun) => Ok(None),
-                Err(NoTeam::Unreadable(why)) => Err(why.to_string()),
+                Err(NoTeam::Unreadable(why)) => Err(why),
             }
         });
         match read.await {
@@ -436,8 +444,14 @@ impl Store for NodeStore {
         self.signs.team_head(head).await
     }
 
-    async fn sign_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
-        self.signs.sign_ends(table).await
+    async fn log_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
+        self.signs.log_ends(table).await
+    }
+
+    fn map_keys(&self) -> MapTrust {
+        let map = self.node.control.map();
+        // without a map no key counts
+        map.map_or_else(MapTrust::default, |map| map.trust(&[]))
     }
 
     fn prices(&self) -> Read<Arc<Prices>> {
@@ -602,6 +616,10 @@ impl Store for NodeStore {
 
     async fn stored(&self, object: &Wanted) -> Result<Stored, NodeError> {
         stored::ask(&self.node, object).await
+    }
+
+    async fn health(&self, object: &Wanted) -> Result<ObjectHealth, NodeError> {
+        stored::health(&self.node, object).await
     }
 
     async fn forget(&self, written: &BodyWritten) {
