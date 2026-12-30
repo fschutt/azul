@@ -506,6 +506,7 @@ impl MapState {
     /// Judges one poll's rows: refusals become events (each once), a good newer map is saved
     /// and installed.
     pub fn judge(&self, keys: &[KeyRow], rows: &[MapRow], now: i64) -> PollReport {
+        self.not_ahead(now);
         let trust = self.trust(keys);
         // the held map itself, so a successor's disks and servers are checked against it even when Turso no
         // longer lists the held epoch's row; its memory alone does what it can (X-DELTA-NODE5-11)
@@ -553,6 +554,32 @@ impl MapState {
         }
         *self.last.write().unwrap_or_else(|p| p.into_inner()) = Some(report.clone());
         report
+    }
+
+    /// Corrects [`MapState::anew_from`] when it lies ahead of `now`: this node took the map with a clock that was ahead, e.g. in the year
+    /// 2100, and nothing would leave the trash until then. The time starts anew now instead, but not before the date of the map that is
+    /// held: a clock that is behind must not make it earlier than the dispute was settled.
+    fn not_ahead(&self, now: i64) {
+        let Some(anew_from) = self.anew_from().filter(|from| *from > now) else {
+            return;
+        };
+        let Some(mut file) = self.held().file(None) else {
+            return;
+        };
+        let latest = now.max(file.row.created_at);
+        if anew_from <= latest {
+            return;
+        }
+        file.anew_from = Some(latest);
+        *self.anew_from.write().unwrap_or_else(|p| p.into_inner()) = file.anew_from;
+        let written = self
+            .dir
+            .as_ref()
+            .map(|dir| write_json(&dir.join(MAP_FILE), &file));
+        // when it is not written, the next start corrects it again
+        if let Some(Err(e)) = written {
+            log::error!(target: "azlin::map", "from when the time of the trash counts is not written down: {e}");
+        }
     }
 
     /// From here on nothing is deleted, and it is written down. When the disk does not take it, the dispute counts all the same and
