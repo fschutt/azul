@@ -17,12 +17,15 @@
 //! An account can hold more than its new plan gives. Then it takes no more files, and its people can still read and delete. So the
 //! command shows both plans side by side, and asks before it makes something smaller or ends it earlier.
 //!
-//! The payments key signs, and it is in the key store of this computer ([`super::payments_key`]). Accounts that are paid for belong
+//! The map key asks the servers what the account has ([`super::server_orders`]), and the payments key signs the plan
+//! ([`super::payments_key`]). Both are in the key store of this computer. Accounts that are paid for belong
 //! to the payments site, and this command cannot change them: the map names the key of the site.
 
 use std::convert::Infallible;
 use std::str::FromStr;
 
+use azinit::contract::orders::ItsPaper;
+use azinit::util::now as unix_now;
 use azlin_client::WhyNever;
 use azlin_creds::{
     sign_entitlement, verify_entitlement, EntitlementClaims, EntitlementError, EntitlementFor,
@@ -38,10 +41,11 @@ use azlin_regbase::{
 use azlin_seams::ByteCount;
 use serde::Serialize;
 
-use super::account_invite::{day_of, over_from, FIRST, KEPT};
+use super::account_invite::{day_of, over_from, way_to, FIRST, KEPT};
 use super::config::confirm;
-use super::control::parse_size;
-use super::pay_deliver::{Put, Storage};
+use super::control::{parse_size, Ctl};
+use super::pay_deliver::{LiveStorage, Put, Storage};
+use super::server_orders::{show_account, Orders};
 use super::{map, out, payments_key};
 
 /// What follows `azctl account set`.
@@ -115,11 +119,60 @@ pub enum Done {
 
 /// The servers, for whoever changes a plan.
 pub(crate) trait Accounts: Storage {
-    /// The paper that the account has now, as it was signed. `None`: it has none.
+    /// The paper that the account has now, as it was signed. Nobody has checked its signature yet.
     ///
     /// # Errors
     /// No server said it.
-    async fn paper_of(&self, account: &AccountId) -> anyhow::Result<Option<Vec<u8>>>;
+    async fn paper_of(&self, account: &AccountId) -> anyhow::Result<ItsPaper>;
+}
+
+/// The servers of a cluster: the map key of this computer asks them what an account has, and anybody can bring them a signed plan.
+struct Live {
+    orders: Orders,
+    storage: LiveStorage,
+}
+
+impl Storage for Live {
+    async fn put(&self, paper: Vec<u8>) -> Put {
+        self.storage.put(paper).await
+    }
+}
+
+impl Accounts for Live {
+    async fn paper_of(&self, account: &AccountId) -> anyhow::Result<ItsPaper> {
+        show_account(&self.orders, *account).await
+    }
+}
+
+/// `azctl account set`.
+///
+/// # Errors
+/// The cluster has no published map, this computer has no payments key that the map names or no map key, or the storage does not take the
+/// plan. The account has then what it had, and the text says so.
+pub async fn set(ctl: &Ctl, env: &str, args: &SetArgs) -> anyhow::Result<Done> {
+    let Some((_, map)) = map::published(ctl, env, &args.cluster).await? else {
+        return Err(out::err(
+            out::NOT_CONFIGURED,
+            format!(
+                "cluster {} has no published map yet, so it has no account: `azctl map apply` publishes the first one",
+                args.cluster
+            ),
+        ));
+    };
+    let now = unix_now();
+    let key = payments_key::own_in(env, &map, now)?;
+    let ended = map::end_key::ended_payments(ctl, env, &map).await?;
+    let folder = tempfile::tempdir()?;
+    let live = Live {
+        storage: LiveStorage::by(way_to(&map)?.1, folder.path().to_path_buf()).await?,
+        orders: Orders::open(ctl, env, &args.cluster).await?,
+    };
+    let asks = |question: &str| ask(question, args.yes);
+    let done = set_with(&map, &ended, args, &key, &live, &asks, now).await;
+    let Live { orders, storage } = live;
+    orders.stop().await;
+    storage.stop().await;
+    done
 }
 
 /// What the account has now.
@@ -130,8 +183,10 @@ enum Has {
     /// The key is not in the map any more, or it was stolen before it signed this. The plan is no beginning for the next one then: a thief may have signed
     /// it.
     Over(EntitlementClaims),
-    /// The storage knows no paper of this account.
-    Nothing,
+    /// The account is there, and it never had a plan.
+    NoPlan,
+    /// The storage has no such account.
+    NoAccount,
 }
 
 /// Which question comes next.
@@ -219,13 +274,15 @@ impl Has {
     /// # Errors
     /// The server shows something that is no paper of this account.
     fn read(
-        paper: Option<Vec<u8>>,
+        paper: ItsPaper,
         account: AccountId,
         anchors: &AnchorSet,
         now: i64,
     ) -> anyhow::Result<Has> {
-        let Some(paper) = paper else {
-            return Ok(Has::Nothing);
+        let paper = match paper {
+            ItsPaper::Signed { entitlement } => entitlement.0,
+            ItsPaper::None => return Ok(Has::NoPlan),
+            ItsPaper::NoAccount => return Ok(Has::NoAccount),
         };
         let odd = |why: EntitlementError| {
             out::err(
@@ -266,7 +323,7 @@ impl Has {
     fn plan(&self) -> Option<Plan> {
         match self {
             Has::Counts(claims) | Has::Over(claims) => Some(plan_of(claims)),
-            Has::Nothing => None,
+            Has::NoPlan | Has::NoAccount => None,
         }
     }
 }
@@ -284,7 +341,7 @@ fn next_of(has: &Has, args: &SetArgs, now: i64) -> anyhow::Result<EntitlementCla
                 .ok_or_else(|| refused("the plan of this account has the highest number".into()))?,
             ..old.clone()
         },
-        Has::Over(_) | Has::Nothing => whole(has, args, issued_at)?,
+        Has::Over(_) | Has::NoPlan | Has::NoAccount => whole(has, args, issued_at)?,
     };
     next.whom = EntitlementFor::Account(args.account);
     next.issued_at = issued_at;
@@ -311,7 +368,7 @@ fn next_of(has: &Has, args: &SetArgs, now: i64) -> anyhow::Result<EntitlementCla
             old.kind.as_str(),
             next.kind.as_str()
         ))),
-        Has::Counts(_) | Has::Over(_) | Has::Nothing => Ok(next),
+        Has::Counts(_) | Has::Over(_) | Has::NoPlan | Has::NoAccount => Ok(next),
     }
 }
 
@@ -323,7 +380,8 @@ fn whole(has: &Has, args: &SetArgs, issued_at: DayStart) -> anyhow::Result<Entit
             old.version.checked_add(1).unwrap_or(FIRST),
             "a key has signed the plan of this account that does not count any more",
         ),
-        Has::Nothing => (FIRST, "the storage knows no plan of this account"),
+        Has::NoPlan => (FIRST, "this account never had a plan"),
+        Has::NoAccount => (FIRST, "the storage knows no account with this number"),
     };
     let (Some(kind), Some(space), Some(seats), Some(_)) =
         (args.kind, args.space, args.seats, &args.until)
@@ -374,7 +432,8 @@ fn question(has: &Has, next: &EntitlementClaims, look: Look, now: i64) -> Option
         Look::Again => why.push("Somebody else has changed this account in this moment.".into()),
     }
     match has {
-        Has::Nothing => why.push(
+        Has::NoPlan => why.push("This account never had a plan. Compare its number with the one in the app.".into()),
+        Has::NoAccount => why.push(
             "The storage knows no account with this number. Whoever has the device with this number can open the account with this plan. Compare the number with the one in the app.".into(),
         ),
         Has::Over(_) => {

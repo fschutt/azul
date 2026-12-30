@@ -19,6 +19,7 @@
 
 use std::num::NonZeroU64;
 
+use azinit::contract::orders::{ItsAccount, PublicLinkId};
 use azlin_keys::Span;
 use azlin_oprows::{AccountOrder, Does, Said};
 use azlin_proto::args;
@@ -33,9 +34,10 @@ use azinit::util::now;
 use super::account_invite::{day_of, over_from};
 use super::config::confirm;
 use super::control::Ctl;
-use super::map::{own_trust, signing_key};
+use super::map::{self, own_trust, signing_key};
 use super::out::{self, Action};
 use super::prices;
+use super::server_orders::{whose_link, Orders};
 use super::target::{Target, TargetKind, Targets};
 
 /// A new row. An order that somebody else has just written stays: it is not written over.
@@ -172,21 +174,70 @@ fn erased_on(day: &str, now: i64) -> anyhow::Result<DayStart> {
     day_of(at).ok_or_else(|| out::err(out::REFUSED, format!("--day {day} is no day")))
 }
 
-/// The order that blocks the link `link`, or lets it open again.
-///
-/// # Errors
-/// It is no id of a link.
-pub fn about_link(link: &str, opens: LinkIs) -> anyhow::Result<Does> {
-    let link = link.trim().parse().map_err(|_| {
+/// The id of a link, as the operator writes it.
+fn link_id(link: &str) -> anyhow::Result<PublicLinkId> {
+    link.trim().parse().map_err(|_| {
         out::err(
             out::USAGE,
             "a link has 12 characters from a to z and 2 to 7: they stand in its address behind /l/ and before the #. Do not type what comes behind the #: it opens the file",
         )
-    })?;
-    Ok(match opens {
-        LinkIs::Blocked => Does::BlockLink { link },
-        LinkIs::Open => Does::UnblockLink { link },
     })
+}
+
+/// What follows `azctl link block` and `azctl link unblock`.
+#[derive(clap::Args, Debug, Clone)]
+pub struct LinkArgs {
+    /// The 12 characters behind /l/ in its address.
+    pub link_id: String,
+    /// The account it belongs to: 32 digits. Without it azctl asks a server.
+    #[arg(long)]
+    pub account: Option<AccountId>,
+    #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+    pub cluster: String,
+    /// Show what the order does; order nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+/// `azctl link block` and `azctl link unblock`.
+///
+/// # Errors
+/// As [`give`]; there is no such link, or no server says whose it is.
+pub async fn order_link(
+    ctl: &Ctl,
+    env: &str,
+    args: &LinkArgs,
+    is: LinkIs,
+    yes: bool,
+) -> anyhow::Result<Action> {
+    let link = link_id(&args.link_id)?;
+    let account = match args.account {
+        Some(account) => account,
+        None => owner_of(ctl, env, &args.cluster, link).await?,
+    };
+    give(ctl, env, account, is.of(link), yes, args.dry_run).await
+}
+
+/// The account that a link belongs to. A server says it. If it names a wrong one, the order changes nothing: the storage looks for the
+/// link among those of the account in the order.
+async fn owner_of(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+    link: PublicLinkId,
+) -> anyhow::Result<AccountId> {
+    let orders = Orders::open(ctl, env, cluster).await?;
+    let said = whose_link(&orders, link).await;
+    orders.stop().await;
+    match said? {
+        ItsAccount::Is { account } => Ok(account),
+        ItsAccount::NoLink => Err(out::err(
+            out::NOT_FOUND,
+            format!(
+                "the storage has no link {link}: compare it with the address that was reported"
+            ),
+        )),
+    }
 }
 
 /// What a link is after an order about it.
@@ -194,6 +245,24 @@ pub fn about_link(link: &str, opens: LinkIs) -> anyhow::Result<Does> {
 pub enum LinkIs {
     Blocked,
     Open,
+}
+
+impl LinkIs {
+    /// The order after which it is so.
+    const fn of(self, link: PublicLinkId) -> Does {
+        match self {
+            LinkIs::Blocked => Does::BlockLink { link },
+            LinkIs::Open => Does::UnblockLink { link },
+        }
+    }
+}
+
+/// The order that blocks a link, or lets it open again.
+///
+/// # Errors
+/// It is no id of a link.
+pub fn about_link(link: &str, is: LinkIs) -> anyhow::Result<Does> {
+    Ok(is.of(link_id(link)?))
 }
 
 /// What an order does, for a person.
