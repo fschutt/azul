@@ -424,12 +424,24 @@ pub struct Temp {
     pub saves: bool,
 }
 
+/// How many files and folders the ignore file leaves out, and the names of the first ones. What is in such a folder is not counted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ignored {
+    pub count: usize,
+    pub first: Vec<String>,
+}
+
+/// How many of them are named.
+const IGNORED_NAMED: usize = 5;
+
 /// What a scan found.
 #[derive(Clone, Debug, Default)]
 pub struct Scan {
     pub files: BTreeMap<String, LocalFile>,
     /// Files and folders a rule took.
     pub excluded: usize,
+    /// Those of them that a line of the folder's ignore file took.
+    pub ignored: Ignored,
     /// Files not synced, and why (symbolic links, unreadable, too big, ...).
     pub skipped: Vec<(String, String)>,
     /// Files read and hashed (the rest kept their base's hash).
@@ -480,6 +492,17 @@ impl Scan {
         self.unknown.keys().any(|p| covers(p))
             || self.links.keys().any(|p| covers(p))
             || self.mounts.iter().any(|p| covers(p))
+    }
+
+    /// Counts `key`, which a rule with this `reason` leaves out.
+    fn leave_out(&mut self, key: &str, reason: &str) {
+        self.excluded += 1;
+        if reason == super::rules::IGNORED {
+            self.ignored.count += 1;
+            if self.ignored.first.len() < IGNORED_NAMED {
+                self.ignored.first.push(key.to_string());
+            }
+        }
     }
 
     fn tell(&mut self, code: Code, key: &str, detail: impl Into<String>) {
@@ -1133,8 +1156,8 @@ pub fn scan_settled(
                         .filter(|target| link_stays_inside(&key, target))
                         .map(str::to_string);
                     if let Some(target) = inside {
-                        if rules.excluded(&key).is_some() {
-                            out.excluded += 1;
+                        if let Some(reason) = rules.excluded(&key) {
+                            out.leave_out(&key, reason);
                             continue;
                         }
                         if super::remote::check_key(&key).is_ok() && names::key_problem(&key).is_none()
@@ -1168,8 +1191,8 @@ pub fn scan_settled(
                     continue;
                 }
                 Kind::Dir => {
-                    if rules.excluded_dir(&key).is_some() {
-                        out.excluded += 1;
+                    if let Some(reason) = rules.excluded_dir(&key) {
+                        out.leave_out(&key, reason);
                         continue;
                     }
                     // A folder whose own key is longer than a key may be holds no file that can
@@ -1216,7 +1239,7 @@ pub fn scan_settled(
                 }
             }
             if let Some(reason) = rules.excluded(&key) {
-                out.excluded += 1;
+                out.leave_out(&key, reason);
                 let saves = matches!(reason, super::rules::TEMP | super::rules::LOCK);
                 out.temps.insert(
                     key,

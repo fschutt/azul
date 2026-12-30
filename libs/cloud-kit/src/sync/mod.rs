@@ -5313,6 +5313,17 @@ fn run_pass<R: SyncRemote + ?Sized>(
             }
             report.tell_problem(problem);
         }
+        // Somebody else wrote the ignore file, and it leaves out files that were made here. The person takes them for sent, so one row says it.
+        let theirs = remote.files.get(rules::IGNORE_FILE).filter(|_| !own);
+        let is_theirs = theirs.is_some_and(|file| scan.files.get(rules::IGNORE_FILE).is_some_and(|here| here.hash == file.hash));
+        if is_theirs && scan.ignored.count > 0 {
+            let names = scan.ignored.first.join(", ");
+            let more = if scan.ignored.count > scan.ignored.first.len() { ", ..." } else { "" };
+            let why = format!("another device wrote this file. It leaves out {} files and folders that are here, and the drive does not get them: {names}{more}", scan.ignored.count);
+            let mut problem = problems::Problem::new(Code::IgnoreChange, rules::IGNORE_FILE, why);
+            problem.severity = problems::Severity::Warning;
+            report.tell_problem(problem);
+        }
         // An ignore file that takes every name: nothing of this folder syncs, new files neither, and
         // nobody sees which (the scan does not list what is left out).
         let takes = |name: &str| root.rules.excluded(name) == Some(rules::IGNORED);

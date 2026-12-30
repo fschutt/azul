@@ -10,8 +10,10 @@
 //! (`node_modules/` then `!keep/node_modules/`): the last rule that matches an
 //! entry decides, as in `.gitignore`. A folder excluded keeps everything in it
 //! excluded, so a `!` re-includes a folder, not one file inside an excluded
-//! one. No `!` takes back the folder's own bookkeeping (`/.azlin/`, a state
-//! folder). `\!` starts a pattern with a literal `!`.
+//! one. The ignore file comes with the drive, so another member can have written
+//! it: no `!` takes back the folder's own bookkeeping (`/.azlin/`, a state
+//! folder), a repository's `.git` or what is shaped like a secret, which would go
+//! up for everybody then. `\!` starts a pattern with a literal `!`.
 //!
 //! Every sync has [`BASE_RULES`]: temporary and lock files, the operating
 //! system's bookkeeping, database journals (a database syncs closed, as its
@@ -213,10 +215,9 @@ impl Rule {
         })
     }
 
-    /// A rule no `!` takes back: the folder's own bookkeeping.
+    /// A rule no `!` takes back: the folder's own bookkeeping, a repository's internals and secrets.
     fn protected(&self) -> bool {
-        !self.negated
-            && (self.reason == BOOKKEEPING || self.reason == STATE || self.reason == INSTALL)
+        !self.negated && [BOOKKEEPING, STATE, INSTALL, VCS, SECRET].contains(&self.reason.as_str())
     }
 
     /// Whether the rule takes the entry whose path from the root is `parts`

@@ -19,6 +19,7 @@ use crate::{
     sync::{
         evict_file,
         local::hash_bytes,
+        problems::{Code, Problem, Severity},
         remote::{index_key, RemoteIndex},
         session::{AutoDownload, SyncSession, SyncStates, INDEX_FILE},
         standing::{Behind, Why},
@@ -270,6 +271,31 @@ fn a_computer_that_is_added_sends_nothing_that_the_drives_ignore_file_leaves_out
         }
         assert!(there().contains_key(&new), "{name}: it waited for one pass");
     }
+}
+
+/// A member wrote a line into the ignore file of a shared drive. The new files of everybody else stayed on their computers, and they took them for sent.
+#[test]
+fn a_person_hears_which_files_the_ignore_file_of_another_one_keeps_here() {
+    let store = Arc::new(S3Bucket::new());
+    let (a, b) = (paired("standing-writes", &store, |_| {}), paired("standing-hears", &store, |_| {}));
+    a.write(".azcloudignore", b"plans/\n*.txt\n");
+    a.write("a.txt", b"a");
+    a.pass();
+    b.write("plans/new.md", b"new");
+    b.write("b.txt", b"b");
+    // The first pass brings the ignore file.
+    b.pass();
+    let (states, _) = b.pass();
+    let told = |device: &Paired| {
+        let of_the_file = |p: &Problem| p.code == Code::IgnoreChange && p.key == ".azcloudignore";
+        device.session.problems().problems.into_iter().find(of_the_file)
+    };
+    let row = told(&b).expect("a row for the ignore file");
+    assert!(row.detail.contains("leaves out 2 files and folders") && row.detail.contains("b.txt") && row.detail.contains("plans"), "{}", row.detail);
+    assert_eq!((row.severity, states.behind()), (Severity::Warning, None), "it is no fault of the folder");
+    a.write("mine.txt", b"mine");
+    a.pass();
+    assert_eq!(told(&a), None, "who wrote the file knows what it leaves out");
 }
 
 /// Two people change the ignore file at the same time, and the question which one counts waits. The first pass forgot that a file had been left

@@ -223,6 +223,19 @@ fn no_negated_rule_takes_back_the_bookkeeping_or_a_file_in_an_excluded_folder() 
     assert_eq!(home.excluded("azcloud/secrets.json"), Some(STATE));
 }
 
+/// The ignore file comes with a shared drive. A line of another member sent the `.git` of a project, with the token in the address of its remote, and
+/// keys that lay in the folder.
+#[test]
+fn no_line_of_an_ignore_file_sends_a_repository_or_a_secret() {
+    let mut rules = Rules::azlin_data();
+    rules.add_ignore_file("!.git\n!.git/\n!**/.git\n!*.pem\n!.env\n!*\n");
+    for key in ["shop/.git/config", ".git", "shop/.hg/hgrc", "keys/server.pem", "shop/.env", "id_ed25519"] {
+        assert!(rules.excluded(key).is_some(), "{key}");
+    }
+    assert!(rules.excluded_dir("shop/.git").is_some());
+    assert_eq!(rules.excluded("a.log"), None, "other rules can be taken back");
+}
+
 /// `\!` is a literal `!` at a pattern's start, not a negation.
 #[test]
 fn an_escaped_bang_is_a_name_that_starts_with_it() {
