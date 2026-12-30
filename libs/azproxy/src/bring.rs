@@ -137,6 +137,12 @@ pub fn unread(listing: &Listing, new: &str) -> Vec<(String, String)> {
     listing.proxies.iter().filter(|proxy| proxy.proxy != new).filter_map(|proxy| Some((proxy.proxy.clone(), proxy.sites.as_ref().err()?.clone()))).collect()
 }
 
+/// Whether the site holds its new versions back until the owner says that they go live. One server that says so is enough: one that a stranger took over
+/// cannot take that away from the new server while another one still has it.
+fn is_staged(listing: &Listing, new: &str, host: &str) -> bool {
+    listing.proxies.iter().filter(|proxy| proxy.proxy != new).filter_map(|proxy| proxy.sites.as_ref().ok()).flatten().any(|site| site.host == host && site.mode == "staged")
+}
+
 /// The plan for the server `new` of a network. `kept` gives, for a host, the build file of this computer and its root (64 hexadecimal digits).
 /// `approved` gives the approval of a host that this computer signed, as [`crate::approval::word_of`] writes it. `ours` says whether a publisher is one of
 /// the owner for a host ([`crate::approval::is_ours`]). `spreads` says whether the servers of the network know the host as a site of it.
@@ -198,7 +204,8 @@ pub fn plan(listing: &Listing, new: &str, kept: &dyn Fn(&str) -> Option<(PathBuf
                         Address::There | Address::NotSaid => Put::AsSet,
                         Address::Nowhere => Put::Known,
                     };
-                    Step::Push { host, file, version: live.version, from, staged: site.mode == "staged", acme, shares, put }
+                    let staged = is_staged(listing, new, &host);
+                    Step::Push { host, file, version: live.version, from, staged, acme, shares, put }
                 }
                 (None, _) if spreads(&host) => Step::Wait { version: live.version, from, acme, address: address_in(listing, new, &host), host },
                 (None, Some(_)) => Step::Skip { why: Skipped::OtherBuild { from, version: live.version }, host },

@@ -65,6 +65,16 @@ fn a_new_server_follows_links_gets_the_live_build_and_is_told_what_is_left_out()
     assert_eq!(unread(&picture, "new1"), vec![("sfo1".to_string(), "did not answer".to_string())]);
 }
 
+/// The first server is asked first and says that every version goes live at once. The second one still holds them back.
+#[test]
+fn one_server_that_holds_versions_back_is_enough_for_the_new_one() {
+    let row = |mode: &str| Ok(vec![site("files.test", Some((7, 'a')), None, mode, false)]);
+    for (first, second, wanted) in [("auto", "staged", true), ("staged", "auto", true), ("auto", "auto", false)] {
+        let steps = plan(&listing(vec![("fra1", row(first)), ("sfo1", row(second)), ("new1", Ok(Vec::new()))]), "new1", &kept, &|_| None, &|_, _| true, &|_| false);
+        assert!(matches!(steps[..], [Step::Push { staged, .. }] if staged == wanted), "{first}, {second}: {steps:?}");
+    }
+}
+
 #[test]
 fn a_second_run_finds_the_site_in_place_and_a_site_with_nothing_live_is_named_once() {
     let picture = listing(vec![
