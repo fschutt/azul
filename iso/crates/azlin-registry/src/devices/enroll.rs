@@ -279,6 +279,7 @@ pub(crate) fn approve(
         kind: EventKind::LogAppended,
         account: facts.account,
         subject: EventSubject::TeamLog {
+            seq: facts.entry_seq,
             op: word(OP_DEVICE_ADD)?,
             subject: LogSubject::Device(facts.device),
         },
