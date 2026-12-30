@@ -85,7 +85,9 @@ impl PersonComing {
         let address = match here(folder)? {
             Here::Coming(address) => address,
             Here::Nobody => return Err(Fault::NoAccount),
-            Here::Opening(_) | Here::Back(_) | Here::In(_) => return Err(Fault::HasAccount),
+            Here::Opening(_) | Here::LetIn(_) | Here::Back(_) | Here::In(_) => {
+                return Err(Fault::HasAccount)
+            }
         };
         // The keys are there since the first day. When they are gone, other ones would have other words.
         let kept = folder.begin_person(address, || Err(Fault::HalfOpened))?;

@@ -8,6 +8,7 @@ use super::*;
 
 const PROGRAM: Program = Program {
     name: "Azlin Bridge",
+    keys: "bridge",
     version: "1.2.3",
 };
 
@@ -24,7 +25,7 @@ fn folder_in(dir: &TempDir) -> AccountFolder {
 #[test]
 fn a_folder_without_an_account_has_no_mailbox_and_that_is_no_error() {
     let dir = TempDir::new("space-account-nobody");
-    assert!(Mailbox::open(&folder_in(&dir), PROGRAM).unwrap().is_none());
+    assert!(Mailbox::open(folder_in(&dir), PROGRAM).unwrap().is_none());
 }
 
 #[test]
@@ -33,9 +34,9 @@ fn a_folder_that_cannot_be_read_is_never_taken_for_an_empty_one() {
     let folder = folder_in(&dir);
     std::fs::create_dir_all(dir.0.join("account")).unwrap();
     std::fs::write(dir.0.join("account/account.json"), b"{\"form\": 99}").unwrap();
-    assert!(Mailbox::open(&folder, PROGRAM).is_err());
+    assert!(Mailbox::open(folder.clone(), PROGRAM).is_err());
     let mut was_shown = false;
-    let joined = join(&folder, PROGRAM, |_| {
+    let joined = join(folder.clone(), PROGRAM, |_| {
         was_shown = true;
         Ok(storage_line())
     });
@@ -48,7 +49,7 @@ fn the_other_computer_gets_a_code_and_six_words_and_only_a_line_for_a_device_cou
     let dir = TempDir::new("space-account-lines");
     let folder = folder_in(&dir);
     let try_with = |line: Result<String, String>| {
-        join(&folder, PROGRAM, |shown| {
+        join(folder.clone(), PROGRAM, |shown| {
             assert!(!shown.code.is_empty());
             assert_eq!(shown.words.split_whitespace().count(), 6, "{}", shown.words);
             line

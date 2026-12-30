@@ -241,12 +241,23 @@ or relays mail.
 
 ## 9. The seam for incoming mail
 
-The drive's own mail server (`azdrive deliver` beside Stalwart, `libs/deliver`) seals a copy of each
-new message to the drive's public drop key and uploads it to `.azlin/drop/<random>` with a key that
-can only add there. A device of the drive opens the copy, files it into the encrypted `mail/` folders
-and deletes the drop. The server never holds a key that opens a copy, and no message is ever written
-into the bucket in the clear. `azdrive cloud mail-key` makes the key pair and shows its public half,
-which AzWorkspace asks for. The contract between the server and the drive is `libs/deliver/CONTRACT.md`.
+A mail server of your own (`azdrive deliver` beside Stalwart, `libs/deliver`) sends a copy of each new message into an account on
+Azlin servers. It seals the message to the public key of a file request in the space of the account, signs it, and puts it there. It has no
+key that opens a copy. A device of the account opens the new messages, files them into the encrypted `mail/` folders and deletes them
+from the request (`azmail_core::mail_in`).
+
+AzMail is one of the devices of the account then (`apps/mail/src/space_mail.rs`). There is no token server and no drive token:
+
+1. The wizard or Account Settings shows a code and six words. The keys of this device are drawn for that.
+2. AzDrive on another computer of the account reads the code, shows the same six words, and lets the device in. It shows a line.
+3. The line goes into the field in AzMail, and AzMail is in the account.
+
+What AzMail knows about the account is in `<AzMail folder>/<account id>/device/`, and its keys are in the keyring under a name of their own
+(`azlin-account/<account>/mail/...`). Send / Receive takes the new messages in and then brings the local copy to the state of the drive, as sections 4 and 5
+say. What stays in the request is said with its number and the reason. The first of them is an alarm: a message is sealed with a key that is
+not from the account.
+
+`azdrive cloud mail-server` lets a mail server into the account. The contract between the server and the drive is `libs/deliver/CONTRACT.md`.
 
 ## 10. Testing it locally
 
