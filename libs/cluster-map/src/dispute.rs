@@ -105,20 +105,19 @@ pub struct Settlement {
 }
 
 impl Settlement {
-    /// Whether it ends `dispute`: it names this number, and one of the maps that were seen for it. A word about another number or about
-    /// a map that nobody has seen here says nothing about this dispute.
+    /// Whether it ends `dispute`: it says something about this number, that is, it begins there or below. A word that begins above it says
+    /// nothing about this dispute.
     ///
-    /// Or the history that counts has no map with this number, because it left the other one below it: there are 3 and 3' on top of 2, and
-    /// 2' is the one that counts. The word names 2' and no 3, so none of the two counts.
+    /// The map that it names need not be one of those that this reader has seen. Example: the row of 2 was replaced by 2' and then by 2'',
+    /// and a server that was off at first saw only the last two. When 2 counts, that server must go on as well.
+    ///
+    /// The history that counts may also have no map with this number, because it left the other one below it: there are 3 and 3' on
+    /// top of 2, and 2' is the one that counts. The word names 2' and no 3, so none of the two counts.
     #[must_use]
     pub fn ends(&self, dispute: &Dispute) -> bool {
-        match self.counts.get(&dispute.epoch) {
-            Some(hash) => dispute.hashes.contains(hash),
-            None => self
-                .counts
-                .first_key_value()
-                .is_some_and(|(first, _)| *first < dispute.epoch),
-        }
+        self.counts
+            .first_key_value()
+            .is_some_and(|(first, _)| *first <= dispute.epoch)
     }
 
     /// Whether the map `hash` with the number `epoch` is one that does not count: it lies at or above the first number that the word

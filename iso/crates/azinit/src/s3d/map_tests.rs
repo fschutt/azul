@@ -268,6 +268,30 @@ fn every_node_knows_from_when_the_time_of_the_trash_counts_anew() {
     }
 }
 
+/// A node takes the map that settles the dispute while its clock says 2100. RED when the trash is then kept until 2100, also after the
+/// clock is right again. RED too when a clock that is behind moves the moment to before the dispute was settled.
+#[test]
+fn a_clock_that_was_ahead_does_not_keep_the_trash_for_good() {
+    let maps = TwoMaps::new();
+    let s = maps.in_dispute();
+    let day = 86_400;
+    let ahead = T0 + 80 * 365 * day;
+    let row = maps.settled();
+    assert_eq!(s.judge(&maps.keys, &[row.clone()], ahead).took, Some(4));
+    assert_eq!(s.anew_from(), Some(ahead));
+    let s = node(maps.dir.path());
+    let rows = [row];
+    for (now, from) in [
+        (T0 + day, T0 + day),
+        (T0 + 2 * day, T0 + day),
+        (T0 - day, T0),
+    ] {
+        s.judge(&maps.keys, &rows, now);
+        assert_eq!(s.anew_from(), Some(from), "{now}");
+    }
+    assert_eq!(node(maps.dir.path()).anew_from(), Some(T0));
+}
+
 /// RED when a node with a full disk goes on deleting, or when it never writes the dispute down.
 #[test]
 fn a_dispute_that_could_not_be_written_down_counts_and_is_written_at_the_next_poll() {

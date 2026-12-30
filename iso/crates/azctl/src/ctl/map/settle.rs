@@ -9,7 +9,11 @@
 //! holds 3'. A map that is built on the one that counts does not count by itself: the person names the newest one that is right.
 //!
 //! The new map has a number above every one that a server or this computer holds: a server never takes a lower one than its own. A disk
-//! that was in use on a side that is given up stays listed, because there may be files on it.
+//! that was in use on a side that is given up stays listed, because there may be files on it. When files could become unreadable all the
+//! same, the command refuses until the person says `--lose-files`. Example: two servers joined on the side that is given up.
+//!
+//! A server may know of a second map that this computer never saw. So the root key names the whole history that counts, as far back as
+//! this computer has it, and `--counts` with the newest map works although no dispute is known here.
 //!
 //! The map key has signed both maps. If nobody can say how that came about, somebody else has the key. So the command offers to replace it
 //! in the same step. The root key's word is good without that.
@@ -19,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_proto::placement::map::{ClusterMap, Disk, DiskState, Server, ServerState};
 use azlin_proto::placement::names::MapHash;
 use azlin_proto::placement::sign::{self, Dispute, MapKey, MapMemory, MapRow, MapTrust, RootKey};
+use azlin_proto::placement::{DiskId, PlaceError, Placer, PARITY_SHARDS, PG_COUNT, SHARDS};
 use azlin_proto::time::rfc3339;
 use serde_json::json;
 
@@ -51,6 +56,8 @@ pub struct Answers<'a> {
     pub counts: Option<&'a str>,
     /// Replace the map key as well.
     pub new_key: bool,
+    /// Go on although files that were saved on a side that is given up can become unreadable.
+    pub lose_files: bool,
     pub yes: bool,
     pub dry_run: bool,
 }
@@ -61,18 +68,25 @@ struct Known {
     row: MapRow,
     map: ClusterMap,
     hash: MapHash,
+    /// The database has its row. Otherwise it is only a copy on this computer, and no server may ever have seen it.
+    published: bool,
 }
 
 impl Known {
     /// None when the row is not signed by a key that the root key vouches for. The end of a key does not count: the map may have been
     /// signed before it.
-    fn of(trust: &MapTrust, cluster: &str, row: MapRow) -> Option<Known> {
+    fn of(trust: &MapTrust, cluster: &str, row: MapRow, published: bool) -> Option<Known> {
         if row.cluster != cluster {
             return None;
         }
         let map = sign::verify_row(trust, &row, i64::MIN).ok()?;
         let hash = row.hash_of_body();
-        Some(Known { row, map, hash })
+        Some(Known {
+            row,
+            map,
+            hash,
+            published,
+        })
     }
 
     fn memory(&self) -> MapMemory {
@@ -109,8 +123,10 @@ impl Found {
         let held = ctl.seen.read(|seen| seen.maps().remove(cluster))?;
         let mut known: Vec<Known> = Vec::new();
         let copies = kept_rows(env, cluster, held.as_ref())?;
-        for row in rows.into_iter().chain(copies) {
-            if let Some(map) = Known::of(trust, cluster, row) {
+        let rows = rows.into_iter().map(|row| (row, true));
+        let copies = copies.into_iter().map(|row| (row, false));
+        for (row, published) in rows.chain(copies) {
+            if let Some(map) = Known::of(trust, cluster, row, published) {
                 if !known.iter().any(|k| k.hash == map.hash) {
                     known.push(map);
                 }
@@ -140,11 +156,15 @@ impl Found {
         known.chain(held).max().unwrap_or(0)
     }
 
-    /// The first number that two maps have, and every map from there on, by its number; none when no number has two. Below a map that
-    /// settled a dispute there is nothing left to say.
-    fn dispute(&self) -> Option<Sides> {
+    /// The first number that two maps have, and every map from there on, by its number. When no number has two, only the newest map.
+    /// None when this computer knows no map at all.
+    ///
+    /// Below a map that settled a dispute there is nothing left to say, but only when that map is published. A run of this command that
+    /// was cut off before that leaves a copy here, and no server has it.
+    fn sides(&self) -> Option<Sides> {
         let settles = |map: &&Known| map.memory().settles;
-        let settled = self.known.iter().filter(settles).map(|map| map.map.epoch);
+        let published = self.known.iter().filter(|map| map.published);
+        let settled = published.filter(settles).map(|map| map.map.epoch);
         let settled = settled.max().unwrap_or(0);
 
         let mut maps: BTreeMap<u64, BTreeSet<MapHash>> = BTreeMap::new();
@@ -167,12 +187,24 @@ impl Found {
             }
         }
         let mut maps = maps.split_off(&settled);
-        let (first, _) = maps.iter().find(|(_, hashes)| hashes.len() > 1)?;
-        let first = *first;
+        let mut several = maps.iter().filter(|(_, hashes)| hashes.len() > 1);
+        let disputed = several.next().map(|(epoch, _)| *epoch);
+        let first = disputed.or_else(|| maps.keys().next_back().copied())?;
         Some(Sides {
-            first,
+            disputed,
             maps: maps.split_off(&first),
         })
+    }
+
+    /// The map that `map` is built on. For one that settled a dispute it may lie several numbers below.
+    fn below(&self, map: &Known) -> Option<(u64, MapHash)> {
+        let below = map.map.epoch.checked_sub(1).filter(|epoch| *epoch > 0)?;
+        if !map.memory().settles {
+            return Some((below, map.map.prev));
+        }
+        let is_prev = |k: &&Known| k.hash == map.map.prev && k.map.epoch <= below;
+        let prev = self.known.iter().find(is_prev)?;
+        Some((prev.map.epoch, prev.hash))
     }
 
     fn map(&self, epoch: u64, hash: &MapHash) -> Option<&Known> {
@@ -188,7 +220,9 @@ impl Found {
                 name(epoch, hash)
             )];
         };
-        let below = self.map(epoch.saturating_sub(1), &map.map.prev);
+        let below = self
+            .below(map)
+            .and_then(|(epoch, hash)| self.map(epoch, &hash));
         let what = match below {
             Some(below) => format!("it changes this on {}", name(below.map.epoch, &below.hash)),
             None => "this is all that is in it".to_string(),
@@ -222,9 +256,9 @@ fn kept_rows(env: &str, cluster: &str, held: Option<&MapMemory>) -> anyhow::Resu
 /// The maps of a dispute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Sides {
-    /// The lowest number that two maps have.
-    first: u64,
-    /// The maps from there on.
+    /// The lowest number that two maps have. None: this computer knows of no such number, but a server may.
+    disputed: Option<u64>,
+    /// The maps from there on; without a dispute only the newest one.
     maps: BTreeMap<u64, BTreeSet<MapHash>>,
 }
 
@@ -257,7 +291,7 @@ impl Sides {
             [] => Err(out::err(
                 out::REFUSED,
                 format!(
-                    "no map in this dispute has a hash that begins with {counts:?}:\n{}",
+                    "no map that can count has a hash that begins with {counts:?}. There are:\n{}",
                     self.list(found)
                 ),
             )),
@@ -279,29 +313,31 @@ impl Sides {
         lines.collect::<Vec<_>>().join("\n")
     }
 
-    /// The history that leads to `newest`, from the first disputed number on: what the root key signs.
+    /// The history that leads to `newest`: what the root key signs. It goes back as far as this computer has the maps, and at least to the
+    /// first disputed number, because a server may know of a dispute further below.
     fn history(&self, found: &Found, newest: &Known) -> anyhow::Result<BTreeMap<u64, MapHash>> {
         let mut counts = BTreeMap::from([(newest.map.epoch, newest.hash)]);
         let mut at = newest;
-        while at.map.epoch > self.first {
-            let (epoch, hash) = (at.map.epoch.saturating_sub(1), at.map.prev);
-            counts.insert(epoch, hash);
-            // the first one is only named, so its hash is enough
-            if epoch == self.first {
-                break;
+        loop {
+            let below = found.below(at);
+            // the last one is only named, so its hash is enough
+            counts.extend(below);
+            let lowest = counts.keys().next().copied().unwrap_or(0);
+            match below.and_then(|(epoch, hash)| found.map(epoch, &hash)) {
+                Some(map) => at = map,
+                None if self.disputed.is_none_or(|first| lowest <= first) => return Ok(counts),
+                None => {
+                    return Err(out::err(
+                        out::REFUSED,
+                        format!(
+                            "{} is built on the map {}, and this computer has no copy of that one: run the command on the computer that signed it",
+                            at.name(),
+                            short(&at.map.prev)
+                        ),
+                    ))
+                }
             }
-            at = found.map(epoch, &hash).ok_or_else(|| {
-                out::err(
-                    out::REFUSED,
-                    format!(
-                        "{} is built on {}, and this computer has no copy of that one: run the command on the computer that signed it",
-                        at.name(),
-                        name(epoch, &hash)
-                    ),
-                )
-            })?;
         }
-        Ok(counts)
     }
 
     /// The maps that do not count when `counts` do.
@@ -311,12 +347,13 @@ impl Sides {
     }
 
     /// The dispute as a server remembers it.
-    fn as_seen(&self, since: i64) -> Dispute {
-        Dispute {
-            epoch: self.first,
+    fn as_seen(&self, since: i64) -> Option<Dispute> {
+        let epoch = self.disputed?;
+        Some(Dispute {
+            epoch,
             since,
-            hashes: self.maps.get(&self.first).cloned().unwrap_or_default(),
-        }
+            hashes: self.maps.get(&epoch)?.clone(),
+        })
     }
 }
 
@@ -352,25 +389,29 @@ const fn in_use(state: DiskState) -> bool {
 /// Keeps `disk` of the map `lost` in the list of `next`. It stays in use when it is still in a server of the cluster; otherwise it is
 /// listed as out. A server that holds `lost` takes no map in which the disk is missing, or in which it would be written from the
 /// beginning.
+///
+/// Both sides may have given the same number to two disks. The one of the side that counts keeps it then. A new number for the other
+/// one would not help: its pieces are looked for under the old one.
 fn bring_over(next: &mut ClusterMap, lost: &ClusterMap, disk: &Disk) -> Option<String> {
-    let now = next.disk(disk.id).cloned();
-    if now.as_ref().is_some_and(|now| in_use(now.state)) {
-        return None;
-    }
     let was = lost.server(disk.server)?;
     let home = home_of(next, lost, was);
-    let member = |s: &Server| match s.state {
-        ServerState::Member => s.link == was.link,
-        ServerState::Removed => false,
-    };
-    let its_server = next.server(home).is_some_and(member);
-    let same_disk = now
+    let now = next.disk(disk.id).cloned();
+    let same = now
         .as_ref()
-        .is_none_or(|now| now.server == home && now.tag == disk.tag);
+        .is_none_or(|now| same_disk(next, now, was, disk));
+    if now.as_ref().is_some_and(|now| in_use(now.state)) {
+        return (!same).then(|| {
+            format!(
+                "disk {} is another one on the side that is given up, in server {}: that one is not used any more",
+                disk.id, was.name
+            )
+        });
+    }
+    let member = next.server(home).is_some_and(|now| is_member(now, was));
     let tag_is_free = !next
         .disks_of(home)
         .any(|k| k.id != disk.id && k.tag == disk.tag && k.state != DiskState::Out);
-    let state = if its_server && same_disk && tag_is_free {
+    let state = if member && same && tag_is_free {
         disk.state
     } else {
         DiskState::Out
@@ -389,6 +430,83 @@ fn bring_over(next: &mut ClusterMap, lost: &ClusterMap, disk: &Disk) -> Option<S
         was.name,
         state.as_str()
     ))
+}
+
+/// Whether `now` in the map `next` is the disk `disk` that another map lists in the server `was`.
+fn same_disk(next: &ClusterMap, now: &Disk, was: &Server, disk: &Disk) -> bool {
+    now.tag == disk.tag && next.server(now.server).is_some_and(|s| s.link == was.link)
+}
+
+/// Whether `now` is the server `was` and still in the cluster.
+fn is_member(now: &Server, was: &Server) -> bool {
+    match now.state {
+        ServerState::Member => now.link == was.link,
+        ServerState::Removed => false,
+    }
+}
+
+/// Whether the servers still read `disk` of the map `lost` when `next` counts. A disk that is listed as out is not opened.
+fn still_read(next: &ClusterMap, lost: &ClusterMap, disk: &Disk) -> bool {
+    let (Some(was), Some(now)) = (lost.server(disk.server), next.disk(disk.id)) else {
+        return false;
+    };
+    let opened = match now.state {
+        DiskState::In | DiskState::Draining => true,
+        DiskState::New | DiskState::BurnIn | DiskState::Out => false,
+    };
+    let home = next.server(now.server);
+    opened && same_disk(next, now, was, disk) && home.is_some_and(|now| is_member(now, was))
+}
+
+/// What cannot be read any more under the new map.
+#[derive(Debug, Default)]
+struct Unreadable {
+    /// The placement groups of a side that is given up that have too few pieces left, the most of any side.
+    groups: usize,
+    /// The disks of these groups that no server opens any more.
+    disks: BTreeSet<DiskId>,
+}
+
+/// Places every group with each map that is given up, and looks which of its pieces lie on disks that are still read. A file needs 4 of
+/// its 6 pieces.
+fn unreadable(next: &ClusterMap, given_up: &[&Known]) -> anyhow::Result<Unreadable> {
+    let mut all = Unreadable::default();
+    for lost in given_up.iter().map(|lost| &lost.map) {
+        let gone: BTreeSet<DiskId> = lost
+            .disks
+            .iter()
+            .filter(|disk| !still_read(next, lost, disk))
+            .map(|disk| disk.id)
+            .collect();
+        let placements = match Placer::new(lost).all() {
+            Ok(placements) => placements,
+            // nobody could save a file under this map
+            Err(PlaceError::NotEnoughDisks(_)) => continue,
+            Err(e @ (PlaceError::BadPg(_) | PlaceError::Unfilled)) => return Err(e.into()),
+        };
+        let mut groups = 0;
+        for placement in placements {
+            let missing = placement.disks.iter().filter(|disk| gone.contains(*disk));
+            let missing: Vec<DiskId> = missing.copied().collect();
+            if missing.len() > PARITY_SHARDS {
+                groups += 1;
+                all.disks.extend(missing);
+            }
+        }
+        all.groups = all.groups.max(groups);
+    }
+    Ok(all)
+}
+
+impl Unreadable {
+    fn describe(&self) -> String {
+        let disks: Vec<String> = self.disks.iter().map(ToString::to_string).collect();
+        format!(
+            "in {} of {PG_COUNT} groups more than {PARITY_SHARDS} of the {SHARDS} pieces of a file lie on disks that are not read any more: {}. Files that were saved there on the side that is given up are lost then",
+            self.groups,
+            disks.join(", ")
+        )
+    }
 }
 
 /// The number that the server `was` of the map `lost` has in `next`. One that is not there is listed as removed.
@@ -469,8 +587,8 @@ async fn database_clock(ctl: &Ctl) -> anyhow::Result<i64> {
 struct Order {
     next: ClusterMap,
     counts: BTreeMap<u64, MapHash>,
-    /// The dispute as the servers know it.
-    dispute: Dispute,
+    /// The dispute as the servers know it. None when this computer knows of none.
+    dispute: Option<Dispute>,
 }
 
 impl Order {
@@ -492,7 +610,7 @@ impl Order {
             .map_err(|e| refused(e.into()))?;
         for side in sides {
             let held = MapMemory {
-                dispute: Some(self.dispute.clone()),
+                dispute: self.dispute.clone(),
                 ..side.memory()
             };
             let look = sign::accept_over(
@@ -528,8 +646,8 @@ impl Order {
 /// changes nothing and unlocks no key.
 ///
 /// # Errors
-/// No two maps have one number. `counts` is missing, or it names no map or more than one. The root key is needed and not named, or is the
-/// one of another cluster. A server that holds one of the maps would not take the new one. The keychain or
+/// `counts` is missing, or it names no map or more than one. Files could become unreadable, and nobody said `lose_files`. The root key is
+/// needed and not named, or is the one of another cluster. A server that holds one of the maps would not take the new one. The keychain or
 /// the database does not answer. In all of these cases no map was published.
 pub async fn settle(
     ctl: &Ctl,
@@ -541,6 +659,7 @@ pub async fn settle(
     let Answers {
         counts,
         new_key,
+        lose_files,
         yes,
         dry_run,
     } = answers;
@@ -556,25 +675,31 @@ pub async fn settle(
         (Root::Open(_) | Root::NotNamed | Root::File(_), _) => own_trust(ctl, env).await?,
     };
 
+    if !own_key && trust.rows().is_empty() {
+        return Err(out::err(
+            out::REFUSED,
+            "this is not the root key of the cluster: it vouches for none of the map keys in the control database",
+        ));
+    }
+
     let found = Found::read(ctl, env, cluster, &trust).await?;
-    let sides = found.dispute().ok_or_else(|| {
+    let sides = found.sides().ok_or_else(|| {
         out::err(
             out::REFUSED,
-            format!(
-                "no two maps of cluster {cluster} have one number, as far as this computer knows"
-            ),
+            format!("this computer knows no signed map of cluster {cluster}"),
         )
     })?;
     let Some(counts) = counts else {
-        return Err(out::err(
-            out::REFUSED,
-            format!(
-                "two or more maps of cluster {cluster} have the number {}. Name the newest one that is right with `--counts` and the beginning of its hash. All others from number {} on are given up:\n{}",
-                sides.first,
-                sides.first,
-                sides.list(&found)
+        let maps = sides.list(&found);
+        let what = match sides.disputed {
+            Some(first) => format!(
+                "two or more maps of cluster {cluster} have the number {first}. Name the newest one that is right with `--counts` and the beginning of its hash. All others from number {first} on are given up:\n{maps}"
             ),
-        ));
+            None => format!(
+                "no two maps of cluster {cluster} have one number, as far as this computer knows. When a server reports two, name the newest map with `--counts` and the beginning of its hash:\n{maps}"
+            ),
+        };
+        return Err(out::err(out::REFUSED, what));
     };
     let counting = sides.chosen(&found, counts)?;
     let counts = sides.history(&found, counting)?;
@@ -603,6 +728,18 @@ pub async fn settle(
     let (next, brought) = next_map(counting, &lost, number, now());
     next.validate()
         .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+    let unreadable = unreadable(&next, &lost)?;
+    if unreadable.groups > 0 && !lose_files {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "nothing was changed: {}. Name the other map with `--counts`, or say `--lose-files`",
+                unreadable.describe()
+            ),
+        ));
+    }
+    // a map of which there is no copy here may name disks that this computer knows nothing about
+    let all_known = sides.disputed.is_some() && lost.len() == given_up.len();
 
     let mut a = Action::destructive(
         "map settle",
@@ -614,12 +751,13 @@ pub async fn settle(
         Targets::one(Target::own(
             TargetKind::Database,
             format!(
-                "cluster {cluster}'s published map: {} is given up, and map {number} takes its place on every server",
-                given_up
-                    .iter()
-                    .map(|(epoch, hash)| name(*epoch, hash))
-                    .collect::<Vec<_>>()
-                    .join("; ")
+                "cluster {cluster}'s published map: map {number} takes its place on every server, and {}",
+                if given_up.is_empty() {
+                    "every map that is not in its history is given up".to_string()
+                } else {
+                    let names = given_up.iter().map(|(epoch, hash)| name(*epoch, hash));
+                    format!("{} is given up", names.collect::<Vec<_>>().join("; "))
+                }
             ),
         )),
     );
@@ -634,12 +772,27 @@ pub async fn settle(
             "replace the map key, and sign the rest again with the new one".to_string(),
         );
     }
+    if sides.disputed.is_none() {
+        a.warnings.push(
+            "this computer knows of no two maps with one number: go on only when a server reports two"
+                .to_string(),
+        );
+    }
     a.warnings
-        .push("writing stands still until then, reading goes on, and nothing is lost".to_string());
+        .push("writing stands still until then, and reading goes on".to_string());
+    a.warnings.push(if unreadable.groups > 0 {
+        unreadable.describe()
+    } else if all_known {
+        "nothing is lost".to_string()
+    } else {
+        "this computer has no copy of a map that is given up, so it cannot say whether files lie on disks that only that map names".to_string()
+    });
     a.warnings.push("this is the map that counts:".to_string());
     a.warnings
         .extend(found.describe(counting.map.epoch, &counting.hash));
-    a.warnings.push("this is given up:".to_string());
+    if !given_up.is_empty() {
+        a.warnings.push("this is given up:".to_string());
+    }
     for (epoch, hash) in &given_up {
         a.warnings.extend(found.describe(*epoch, hash));
         if found.map(*epoch, hash).is_none() {
@@ -688,11 +841,8 @@ pub async fn settle(
         dispute: sides.as_seen(now()),
     };
     order.next.created_at = now();
-    let holders: Vec<&Known> = found
-        .known
-        .iter()
-        .filter(|map| map.map.epoch >= sides.first)
-        .collect();
+    let mut holders: Vec<&Known> = vec![counting];
+    holders.extend(lost.iter().copied());
     let row = order.signed(&key, &root, &trust, &holders)?;
 
     a.warnings.extend(seal_keys_first(ctl, &row).await?);

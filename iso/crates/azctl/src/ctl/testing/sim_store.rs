@@ -389,7 +389,7 @@ struct Sim {
     operator_key: MapKey,
     /// The operator's chain: epoch -> (hash, map).
     chain: BTreeMap<u64, (MapHash, ClusterMap)>,
-    /// The first number that two maps have, XX when there is no such number, or when the owner has
+    /// The first number that two maps have. None when there is no such number, or when the owner has
     /// settled it.
     disputed: Option<u64>,
     /// One-way cuts until a time.
