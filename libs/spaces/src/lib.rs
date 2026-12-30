@@ -25,7 +25,7 @@
 //! | `apply`, `Admitted`, `SpaceEffects`, `replay`: the deterministic apply | [`apply`](mod@apply) | 5.9, 5.5, 5.6 |
 //! | `epoch_authorized`, `SpaceChains`, `chain_visible_to`: authorized key epochs | [`epochs`] | 5.5, 5.4 |
 //! | `access`, `Principal`: what a node checks per connection | [`access`](mod@access) | 2.4, 5.15 M6 |
-//! | `settle`: entries that wait for their time | [`waits`] | 7.5 |
+//! | `settle`, `settle_stored`: entries that wait for their time | [`waits`] | 7.5 |
 //! | `check_tables`: the tables beside a new key | [`tables`] | 5.9 |
 //! | `Writers`: who could write at an earlier moment, for the check of the space's log | [`writers`] | 5.9, 5.13 |
 //! | `OtherTeam`: the same for somebody of an account whose log is not at hand | [`guests`] | 5.12 |
@@ -197,7 +197,7 @@ pub use state::{
     MAX_ENTRIES, MAX_GRANTS, MAX_LOG_ENDS, MAX_REQUESTS, STATE_HASH_DOMAIN,
 };
 pub use tables::check_tables;
-pub use waits::settle;
+pub use waits::{settle, settle_stored, settle_to_head, MOST_WAITING};
 pub use writers::{Due, DueReason, Writers};
 
 /// The ids of the mutation guards of this crate (`azlin_seams::mutant!`), each at one decision that a
@@ -210,7 +210,7 @@ pub use writers::{Due, DueReason, Writers};
 /// as a parameter of the process).
 ///
 /// Seam: the mutant hold of lane W1-S16b, S47a (the escalation lane attacks the same rules).
-pub const MUTANT_IDS: [&str; 85] = [
+pub const MUTANT_IDS: [&str; 87] = [
     "spaces_access_archived_writable",
     "spaces_access_external_ignores_account",
     "spaces_access_groups_ignored",
@@ -250,6 +250,7 @@ pub const MUTANT_IDS: [&str; 85] = [
     "spaces_grants_limit_unchecked",
     "spaces_group_unchecked",
     "spaces_hash_unchecked",
+    "spaces_head_unchecked",
     "spaces_history_needs_no_manage",
     "spaces_last_manager_check_off",
     "spaces_leave_any_grantee",
@@ -294,6 +295,7 @@ pub const MUTANT_IDS: [&str; 85] = [
     "spaces_viewer_writes",
     "spaces_visible_uses_current_mode",
     "spaces_wait_ends_unjudged",
+    "spaces_waits_unlimited",
     "spaces_writer_at_his_own_place",
     "spaces_writer_ignores_the_wait",
 ];

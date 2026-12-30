@@ -138,7 +138,6 @@ impl<'a> CredentialIssuer<'a> {
             account: AccountId::from_bytes(PROBE_ID),
             member: MemberId::from_bytes(PROBE_ID),
             device: None,
-            family: None,
             policy_epoch: PolicyEpoch::ZERO,
             scopes: Some(scopes),
             issued_at: now,

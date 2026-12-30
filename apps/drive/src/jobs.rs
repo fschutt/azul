@@ -606,6 +606,12 @@ pub(crate) enum Job {
     /// A round of drives' keyring entries, read one after the other (`unlock.rs`): quietly for
     /// the window's own work, asking for the user's Unlock.
     ReadKeys(crate::unlock::KeysRound),
+    /// This computer begins anew in a space whose note it has lost.
+    #[cfg(feature = "encryption")]
+    BeginAnew {
+        drive_id: String,
+        space: azcloud_kit::space::SpaceDrive,
+    },
     /// "Restore as of...": the Azlin drive `drive_id` put back as it was at `as_of` (seconds
     /// since 1970) - an encrypted one by its own restore (`encrypted`), else its bucket by the
     /// token server at `token_url` ([`crate::restore::run`]).
@@ -706,6 +712,8 @@ impl Job {
             | Job::RemoveIndex { .. }
             | Job::BucketSpace { .. }
             | Job::ReadKeys(_) => false,
+            #[cfg(feature = "encryption")]
+            Job::BeginAnew { .. } => true,
             Job::Sync(job) => job.cuts_data(),
             Job::Hosts(job) => job.cuts_data(),
             #[cfg(feature = "encryption")]
@@ -770,6 +778,9 @@ impl Job {
             },
             #[cfg(feature = "encryption")]
             Job::Encryption(job) => job.keyring_use(keyrings),
+            // The account of the space is open.
+            #[cfg(feature = "encryption")]
+            Job::BeginAnew { .. } => KeyringUse::None,
             Job::Page(job) if job.needs_owner_key() => KeyringUse::Person("package a page"),
             Job::Page(_) => KeyringUse::None,
             Job::Hosts(job) if job.asks_keyring() => KeyringUse::Person("give a server a backup key"),
@@ -1153,6 +1164,9 @@ pub(crate) enum Outcome {
     Sync(crate::sync_jobs::SyncOutcome),
     /// What a [`Job::ReadKeys`] round read, drive by drive.
     KeysRead(crate::unlock::KeysRead),
+    /// What a [`Job::BeginAnew`] came to.
+    #[cfg(feature = "encryption")]
+    BeganAnew { drive_id: String, done: Result<(), String> },
     /// What "Restore as of..." of `drive_id` as of `as_of` came to, or why not.
     DriveRestored {
         drive_id: String,
@@ -4939,6 +4953,8 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             crate::sync_jobs::run(job, &mut emit)
         }
         Job::ReadKeys(round) => Outcome::KeysRead(crate::unlock::read_round(round, keyrings)),
+        #[cfg(feature = "encryption")]
+        Job::BeginAnew { drive_id, space } => Outcome::BeganAnew { drive_id, done: crate::space_state::begin_anew(&space) },
         Job::RestoreDrive {
             drive_id,
             as_of,

@@ -1024,13 +1024,14 @@ azdrive cloud config --json
 Make a new encrypted drive at the token server.
 
 ```text
-azdrive cloud signup [--tier SIZE] [--name NAME] [--recovery-out FILE] [--operator NAME]
+azdrive cloud signup [--storage LINE] [--tier SIZE] [--name NAME] [--recovery-out FILE] [--operator NAME]
 ```
 
-Makes a new drive at the token server and encrypts it as it is made. The recovery code is shown once: on the screen, or in the file --recovery-out names, which only you can read. Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the test stops the command before any drive is made.
+Makes a new drive at the token server and encrypts it as it is made. The recovery code is shown once: on the screen, or in the file --recovery-out names, which only you can read. Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the test stops the command before any drive is made. With --storage the account is opened on the storage servers of that azlin:// line, and --recovery-out is needed: the paper in that file brings the account back when every computer of it is lost.
 
 Flags:
 
+- `--storage LINE`: open the account on these storage servers: the azlin:// line of the storage
 - `--tier SIZE`: the size of the drive; default 100GB
 - `--name NAME`: the name of the drive; default Azlin Storage
 - `--recovery-out FILE`: write the recovery code into this file
@@ -1040,6 +1041,7 @@ Examples:
 
 ```bash
 azdrive cloud signup --recovery-out ./recovery.txt
+azdrive cloud signup --storage 'azlin://203.0.113.7:12611/KEY?map=ROOT' --recovery-out ./paper.txt
 ```
 
 ### `azdrive cloud invite`
@@ -1047,40 +1049,61 @@ azdrive cloud signup --recovery-out ./recovery.txt
 Make a join code for another device.
 
 ```text
-azdrive cloud invite [--member NAME] [--out FILE]
+azdrive cloud invite [--member NAME] [--code-file FILE --words WORDS] [--out FILE]
 ```
 
-Makes a join code for another device. The code is a secret: whoever has it joins the drive once. It carries the key of an encrypted drive, sealed for the device that joins, so that device reads the files too. The code is printed, or with --out it goes into a file that only you can read.
+Makes a join code for another device. The code is a secret: whoever has it joins the drive once. It carries the key of an encrypted drive, sealed for the device that joins, so that device reads the files too. The code is printed, or with --out it goes into a file that only you can read. In an account on storage servers it goes the other way round: the new computer shows a code and six words (azdrive cloud join). The code comes in with --code-file, and the words that the new computer shows with --words. When they are the words of the code, the computer is let in, and the answer is a line that it needs. That line is no secret.
 
 Flags:
 
+- `--code-file FILE`: the file with the code that the new computer shows; - reads standard input
+- `--words WORDS`: the six words on the screen of the new computer
 - `--member NAME`: the member the code is for: a family of tokens of its own
-- `--out FILE`: write the code into this file instead of printing it
+- `--out FILE`: write the code, or the line, into this file instead of printing it
 
 Examples:
 
 ```bash
 azdrive cloud invite --out ./join.txt
+azdrive cloud invite --code-file ./code.txt --words 'tamo rida pelo nuka sibo vera'
 ```
 
 ### `azdrive cloud join`
 
-Join the drive of a join code.
+Join the drive of a join code, or show a code to be let in.
 
 ```text
-azdrive cloud join --code-file FILE | -
+azdrive cloud join [--code-file FILE | -] [--out FILE]
 ```
 
-This device joins the drive of a join code. The code is read from a file, or from standard input with a dash. A code on the command line would show in ps and in the history of the shell, so it is refused there.
+This device joins the drive of a join code. The code is read from a file, or from standard input with a dash. A code on the command line would show in ps and in the history of the shell, so it is refused there. Without --code-file this computer comes into an account on storage servers: it makes its keys, shows a code and six words, and waits for the line that `azdrive cloud invite` gives on a computer of that account. The line comes on standard input. After a quarter of an hour the code is too old.
 
 Flags:
 
 - `--code-file FILE`: the file with the join code
+- `--out FILE`: write the code and the words of this computer into this file (JSON) instead of showing them
 
 Examples:
 
 ```bash
 azdrive cloud join --code-file ./join.txt
+azdrive cloud join
+```
+
+### `azdrive cloud devices`
+
+List the devices of your account on storage servers.
+
+```text
+azdrive cloud devices
+```
+
+Lists your devices as the signed list of the account has them: since when each one is in, and whether it still has to wait. This computer reads and checks the list itself. It is for an account on storage servers.
+
+Examples:
+
+```bash
+azdrive cloud devices --json
 ```
 
 ### `azdrive cloud status`

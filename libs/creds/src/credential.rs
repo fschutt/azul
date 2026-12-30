@@ -31,12 +31,14 @@ use core::fmt;
 use azlin_cbor::{decode, IntMap, IntMapBuilder};
 use azlin_regbase::{
     document_verifier, verify_hello_proof, AccountId, AnchorSet, CredentialNonce, DeviceId,
-    Exporter, FamilyId, HardwareKey, HelloFrom, HelloProof, KeyEpoch, LeaderTime, MemberId,
-    MetaGroupId, Place, PolicyEpoch, ProofError, SignatureSet,
+    Exporter, HardwareKey, HelloFrom, HelloProof, KeyEpoch, LeaderTime, MemberId, MetaGroupId,
+    Place, PolicyEpoch, ProofError, SignatureSet,
 };
 use azlin_seams::SignatureVerifier;
 
-use crate::canon::{build, bytes_of, preimage_of, read_set, write, Canonical, OUTER_LIMITS};
+use crate::canon::{
+    build, bytes_of, finish_closed, preimage_of, read_set, write, Canonical, OUTER_LIMITS,
+};
 use crate::cert::Certificate;
 use crate::claims::{CredentialClaims, Holder, SsoClaim};
 use crate::error::{CanonicalError, CredError, WireError};
@@ -137,7 +139,7 @@ impl Credential {
 
     /// The credential of canonical bytes, STRICTLY: the codec's checks, a certificate of exactly its
     /// keys, a complete signature set, claims that parse (an unknown scope kind is `UnknownScope`). A
-    /// key of the wrapper or of the claims that nobody knows is ignored unless `crit` lists it.
+    /// key of the wrapper or of the claims that nobody knows is refused.
     ///
     /// Caller: the nodes' connection handler (S6), S9g's tests, `verify_credential_bytes`.
     pub fn decode(bytes: &[u8]) -> Result<Credential, WireError> {
@@ -146,7 +148,7 @@ impl Credential {
         let payload = map.req_bytes(K_CLAIMS)?;
         let cert = Certificate::from_value(map.req_value(K_CERT)?)?;
         let sig = read_set(&mut map, K_SIG)?;
-        map.finish()?;
+        finish_closed(map)?;
         let claims = CredentialClaims::decode_payload(payload)?;
         Ok(Credential {
             claims,
@@ -232,11 +234,6 @@ impl VerifiedCredential {
     /// The device; `None` for an app principal, a link or a request.
     pub fn device(&self) -> Option<DeviceId> {
         self.claims.device
-    }
-
-    /// The family whose token the refresh spent; `None` for an app principal and a link.
-    pub fn family(&self) -> Option<FamilyId> {
-        self.claims.family
     }
 
     /// The policy epoch the credential was issued under (S9g refuses an older one).
@@ -357,14 +354,14 @@ fn check_holder(claims: &CredentialClaims, shown: &Shown<'_>) -> Result<(), Cred
 }
 
 /// Does NOT consult revocations: this verifies a signature chain, a lifetime and the placement of the
-/// account, nothing about the registry's revocation rows. A credential whose nonce, family, device,
+/// account, nothing about the registry's revocation rows. A credential whose nonce, device,
 /// member or key epoch is revoked still verifies here; S9g's `check_connection` refuses it against the
 /// registry.
 ///
 /// What it checks, in this order, and the first failure is the answer: the node's clock is trusted
 /// (`ClockUntrusted`); the signed bytes parse and the claims are well shaped, `expires_at` after
-/// `issued_at`, at most `max_credential_lifetime`, a credential of no device carries scopes, a device
-/// credential names its family, a device and an app name their key and nobody else does (`Malformed`,
+/// `issued_at`, at most `max_credential_lifetime`, a credential of no device carries scopes,
+/// a device and an app name their key and nobody else does (`Malformed`,
 /// `LifetimeTooLong`, `UnknownScope`); the certificate's window
 /// is sane (`CertMalformed`); the credential's `key_epoch` is the certificate's (`CertMismatch`); not
 /// before `issued_at - skew` (`NotYetValid`) and before `expires_at` (`Expired`); the certificate's

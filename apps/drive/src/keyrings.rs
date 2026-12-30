@@ -42,6 +42,9 @@ pub(crate) struct Keyrings {
     owner: Arc<dyn KeyringStore>,
     /// The storage operators the workers read, for the window that opens their drives.
     operators: crate::way::KnownOperators,
+    /// The accounts whose spaces are drives here. A worker opens them, with their keys out of these keyrings.
+    #[cfg(feature = "encryption")]
+    accounts: crate::accounts::Accounts,
 }
 
 impl Keyrings {
@@ -65,7 +68,16 @@ impl Keyrings {
             background: make(Asking::Never),
             owner: Arc::new(azlin_keyring_of(gate, azlin_sdt::custody::OWNER_SERVICE, Asking::User)),
             operators: crate::way::KnownOperators::default(),
+            #[cfg(feature = "encryption")]
+            accounts: crate::accounts::Accounts::beside(None),
         }
+    }
+
+    /// These keyrings, with the accounts that are kept beside the drives file.
+    #[cfg(feature = "encryption")]
+    #[must_use]
+    pub(crate) fn with_accounts(self, accounts: crate::accounts::Accounts) -> Keyrings {
+        Keyrings { accounts, ..self }
     }
 
     /// Keyrings made of `user` and `background` (a test's, over a counting map), behind `gate`,
@@ -91,6 +103,8 @@ impl Keyrings {
             user: make(user),
             background: make(background),
             operators: crate::way::KnownOperators::default(),
+            #[cfg(feature = "encryption")]
+            accounts: crate::accounts::Accounts::beside(None),
         }
     }
 
@@ -112,6 +126,12 @@ impl Keyrings {
     /// The storage operators whose cards were read with these keyrings since the start.
     pub(crate) fn operators(&self) -> &crate::way::KnownOperators {
         &self.operators
+    }
+
+    /// The accounts of this window.
+    #[cfg(feature = "encryption")]
+    pub(crate) fn accounts(&self) -> &crate::accounts::Accounts {
+        &self.accounts
     }
 
     /// The keyring of the owner's key of the pages: it may show the system's prompt, so only the work of

@@ -36,7 +36,7 @@ pub enum BadChange {
     #[error("a new member brings his ways back in with the first entry")]
     NoWayBackIn,
     /// A device takes another device of the person out and does not name the person's next key.
-    #[error("the lock without the new key is refused")]
+    #[error("the lock without the new key behind it is refused")]
     LockWithoutNewKey,
     /// A device signs itself out and names the next key of the person. It would know that key, and so it would
     /// be out in name only.
@@ -58,7 +58,7 @@ pub fn check_change(state: &TeamState, entries: &[RawEntry], now: Stamp) -> Resu
     if entries.len() > MOST_ENTRIES_OF_A_CHANGE {
         return Err(BadChange::TooMany);
     }
-    for entry in entries {
+    for (index, entry) in entries.iter().enumerate() {
         match &entry.op {
             Op::Genesis { owner, .. } => needs_ways(entries, owner)?,
             Op::MemberJoin { member, .. } => {
@@ -68,7 +68,10 @@ pub fn check_change(state: &TeamState, entries: &[RawEntry], now: Stamp) -> Resu
                     Some(MemberKind::App) | None => {}
                 }
             }
-            Op::DeviceRemove { .. } => new_key_beside_a_lock(state, entries, entry, now)?,
+            Op::DeviceRemove { .. } => {
+                let (before, from_here) = entries.split_at(index);
+                new_key_behind_a_lock(state, before, from_here, entry, now)?;
+            }
             _ => {}
         }
     }
@@ -86,11 +89,13 @@ fn needs_ways(entries: &[RawEntry], of: &MemberId) -> Result<(), BadChange> {
     }
 }
 
-/// A device that takes another one of its person out names the next key beside it. A device that goes itself does
-/// not. Whoever has no key of the person, an admin or the code on the paper, cannot name one: then it is due.
-fn new_key_beside_a_lock(
+/// A device that takes another one of its person out names the next key behind it: a key that comes before would be
+/// sealed while the stolen phone still counts, and a moment later it would be due again. A device that goes itself
+/// names none. Whoever has no key of the person, an admin or the code on the paper, cannot name one: then it is due.
+fn new_key_behind_a_lock(
     state: &TeamState,
-    entries: &[RawEntry],
+    before: &[RawEntry],
+    from_here: &[RawEntry],
     lock: &RawEntry,
     now: Stamp,
 ) -> Result<(), BadChange> {
@@ -105,11 +110,13 @@ fn new_key_beside_a_lock(
         member: person,
     };
     let hit = state.devices_hit_by(which, &by, now);
-    let names_a_key = entries
-        .iter()
-        .any(|entry| matches!(&entry.op, Op::MemberRekey { member, .. } if *member == person));
+    let names_a_key = |entries: &[RawEntry]| {
+        entries
+            .iter()
+            .any(|entry| matches!(&entry.op, Op::MemberRekey { member, .. } if *member == person))
+    };
     if hit.contains(signer) {
-        return if names_a_key {
+        return if names_a_key(before) || names_a_key(from_here) {
             Err(BadChange::NewKeyFromTheOneWhoGoes)
         } else {
             Ok(())
@@ -121,7 +128,7 @@ fn new_key_beside_a_lock(
             .device(id)
             .is_some_and(|device| device.member == person && device.state.is_active_at(now))
     });
-    if had_the_key && !names_a_key {
+    if had_the_key && !names_a_key(from_here) {
         return Err(BadChange::LockWithoutNewKey);
     }
     Ok(())

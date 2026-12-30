@@ -21,7 +21,7 @@ use azlin_cluster_map::fixture::map_key;
 use azlin_known::Read;
 use azlin_seams::{AccountId, RestoreEpoch};
 use azlin_space_log::{EntryRef, Members};
-use azlin_wire::ids::{MapEpoch, ObjectName};
+use azlin_wire::ids::{MapEpoch, MapMark, ObjectName};
 use azul_testroom::Room;
 use common::{
     device::{settings, Device, Log, Shared},
@@ -55,7 +55,7 @@ struct Restless<'a> {
     client: &'a Client,
     storage: &'a Storage,
     /// They are signed before the test begins, on a thread with more stack.
-    maps: Mutex<Vec<(MapEpoch, Vec<u8>)>>,
+    maps: Mutex<Vec<(MapMark, Vec<u8>)>>,
 }
 
 impl Restless<'_> {
@@ -99,10 +99,7 @@ async fn the_work_on_a_head_fits_on_a_small_stack() {
         }
     }
     bob.add("bob.txt");
-    let signed = |epoch| {
-        let epoch = MapEpoch::new(epoch).unwrap();
-        (epoch, storage.signed_map(&map_key(0), epoch))
-    };
+    let signed = |epoch| storage.signed_map(&map_key(0), MapEpoch::new(epoch).unwrap());
     let restless = Restless {
         log: bob.log(),
         client: &bob.client,
@@ -172,5 +169,7 @@ async fn a_start_an_upload_and_a_deletion_fit_on_a_small_stack() {
     let named = BTreeSet::from([id]);
     on_a_small_stack(anna.client.not_listed(SPACE, &named)).unwrap();
     let gone = Unneeded::after(&base, vec![object], Instead::NothingWasNeeded).unwrap();
+    let order = anna.orders(gone.order());
+    let gone = gone.ordered(order).unwrap();
     on_a_small_stack(anna.client.delete(&gone)).unwrap();
 }

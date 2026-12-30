@@ -1117,7 +1117,11 @@ pub enum ReplayRefusal {
 ///
 /// `view` is the account as the entries were made in it: for a chain that is checked long after the fact
 /// the glue replays step by step with the facts as of each entry instead, and calls `admit` and `apply`
-/// itself.
+/// itself, and [`crate::settle_to_head`] at the end.
+///
+/// `head` is the time of the signed head that covers the entries. An entry that lies after it is refused
+/// ([`SpaceRefusal::AfterHead`]). The state stands at the time of the newest entry: [`crate::settle`] brings it to the
+/// time of the head.
 ///
 /// Implements planning/architecture.md section 5.9 ("the chain authenticates itself, any copy can
 /// restore it") and section 12 E1 (every device runs its own check).
@@ -1129,11 +1133,13 @@ pub fn replay(
     account: AccountId,
     steps: Vec<ReplayStep>,
     view: &dyn AccountView,
+    head: Stamp,
 ) -> Result<SpaceState, ReplayRefusal> {
     let mut state = SpaceState::new(space, account);
     for step in steps {
         let at = step.proposal.entry().text.seq;
-        let admitted = admit(&state, &step.proposal, &step.who, view, step.now)
+        let admitted = waits::came_before(step.now, head)
+            .and_then(|()| admit(&state, &step.proposal, &step.who, view, step.now))
             .map_err(|why| ReplayRefusal::Refused { at, why })?;
         let effects = apply(&mut state, admitted);
         if !effects.applied {
@@ -1150,7 +1156,7 @@ pub fn replay(
 /// time by the rules or the people of today.
 ///
 /// A wait that is over ends as `Judged::wait` of its entry says. When the last entry is there, the time of a
-/// waiting one can have come since; then [`crate::settle`] ends it, by the kept outcome too.
+/// waiting one can have come since. If the node had ended that wait, [`crate::settle_stored`] does it again.
 ///
 /// # Errors
 ///
@@ -1173,7 +1179,7 @@ pub fn apply_stored(
     let ends = match waits::settled_as_stored(state, at) {
         Ok(None) => Vec::new(),
         Ok(Some(settled)) => settled.ends,
-        Err(waits::NoOutcome) => return Err(not_applied),
+        Err(waits::NoOutcome { .. }) => return Err(not_applied),
     };
     let admitted = Admitted::new(record, Vec::new(), judged.counts_from, ends);
     let effects = apply(state, admitted);

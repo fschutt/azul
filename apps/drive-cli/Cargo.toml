@@ -8,10 +8,9 @@ description = """
     azdrive: the one program that runs on the user's own mail server, with two sides that run as two
     units under two users. `azdrive deliver` (the azlin-deliver library) reads new mail from
     Stalwart, seals it and hands it over through a spool folder. `azdrive sync` watches the spool
-    folder, uploads each sealed file to the team drive under .azlin/drop/<name> with azlin-storage
-    (resumable, multipart for big files), reads the object back and compares it with its own file,
-    and only then writes the ack that lets the deliver side delete the mail. Plain Rust without
-    libazul; the library part is shared with the desktop app.
+    folder, puts each sealed file into the file request of a space, and writes the ack when enough
+    servers of the storage have signed that they hold it; the ack lets the deliver side delete the
+    mail. Plain Rust without libazul; the library part is shared with the desktop app.
 """
 publish = false
 
@@ -38,11 +37,24 @@ rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled
 # (rustls, the pure-Rust RustCrypto provider, the Mozilla roots), so no crate enters Cargo.lock.
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 # The TLS client policy: the hybrid groups for every host, a classical group only for a host the caller names (`with_policy`).
-azlin-tls = { path = "../../libs/tls", features = ["ureq", "shared-config"] }
+azlin-tls = { path = "../../libs/tls", features = ["ureq", "shared-config", "quic"] }
+
+# ---- a storage of its own: `storage check` asks its servers, `sync` puts the mail into a file request ----
+# Over azlin/1, on one thread.
+azlin-client = { path = "../../libs/storage-client" }
+azlin-content = { path = "../../libs/content" }
+azlin-creds = { path = "../../libs/creds" }
+azlin-keys = { path = "../../libs/keys", default-features = false, features = ["os-rng"] }
+azlin-regbase = { path = "../../libs/regbase" }
+azlin-seams = { path = "../../libs/seams", default-features = false }
+azlin-session = { path = "../../libs/session" }
+azlin-wire = { path = "../../libs/wire" }
+bytes = "1"
+tokio = { version = "1", default-features = false, features = ["net", "rt", "time"] }
 
 # ---- feature `cloud`: `azdrive cloud <verb>`, the account and the files of an Azlin drive (the former `azcloud`) ----
 # Every crate is in Cargo.lock already: azlin-cloud-kit is the kit the desktop apps share, the rest is what its command
-# line used (anyhow, dirs 6, the shared config's trusted roots). No reqwest, no tokio, no iroh: the HTTPS of these verbs is
+# line used (anyhow, dirs 6, the shared config's trusted roots). No reqwest, no iroh: the HTTPS of these verbs is
 # ureq under azlin-tls (src/cloud/https.rs), and an Azlin drive over iroh is not in this program.
 azlin-cloud-kit = { path = "../../libs/cloud-kit", optional = true }
 # The shared Azlin config (`~/.azlin/config.json`) and the roots its `trust` section names, as certificates, for a process without libazul.
@@ -56,6 +68,10 @@ dirs = { version = "6", optional = true }
 libc = "0.2"
 
 [dev-dependencies]
+# A storage in the test's own process, for `sync`.
+azlin-client = { path = "../../libs/storage-client", features = ["testkit"] }
+azlin-cluster-map = { path = "../../libs/cluster-map" }
+azlin-keys = { path = "../../libs/keys", default-features = false, features = ["os-rng", "test-support"] }
 # Whether a client asks what the person has blocked (`azlin_trust::testing`).
 azlin-trust = { path = "../../libs/trust", features = ["testing"] }
 # The tests of the cloud verbs are a TEST build: their transport reaches the servers on this computer
@@ -79,7 +95,7 @@ cloud = ["dep:azlin-cloud-kit", "dep:azlin-appkit-config", "dep:anyhow", "dep:di
 # go through the encryption and the drive index, `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`,
 # `mail-key`, `git-remote`; `invite` seals the drive key into the join code and `join` takes it. The keys live in the state
 # folder's secrets file.
-encryption = ["cloud", "azlin-cloud-kit/encryption", "azlin-storage/encryption"]
+encryption = ["cloud", "azlin-cloud-kit/encryption", "azlin-cloud-kit/space", "azlin-storage/encryption"]
 # A TEST build (the E2E scripts against a local stack): `--token-url`, `--profile`, `--s3-url` and their variables
 # (`AZLIN_TOKEN_URL`, ...) and the shared config's `endpoints` choose where the drive token goes. A shipped `azdrive cloud` talks
 # to the live token server and ignores all of them (azul_appkit_config::anchors).

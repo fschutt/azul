@@ -28,13 +28,33 @@ use azlin_policy::ExternalSharing;
 use azlin_seams::{mutant, AccountRole, ChainSeq, Stamp};
 
 use crate::admit::{caps_of, AccountView, SpaceRefusal};
-use crate::apply::{perform, plan, Counted, SpaceDelta, SpaceEffects, WaitEnd};
+use crate::apply::{perform, plan, Counted, ReplayRefusal, SpaceDelta, SpaceEffects, WaitEnd};
 use crate::grant::Grantee;
 use crate::keep::Keep;
 use crate::ops::{GrantTo, SpaceOp};
 use crate::places;
 use crate::role::SpaceRole;
-use crate::state::{Authority, EntryRecord, SpaceState, WaitOver, Waiting};
+use crate::state::{Actor, Authority, EntryRecord, SpaceState, WaitOver, Waiting};
+
+/// The most orders of one person that may wait in a space at the same time.
+///
+/// Example: a program on the computer of a manager lets in one stranger after the other, without a passkey. Without
+/// a limit the list would be full, and nobody new could come in before somebody has stopped them all.
+///
+/// Implements planning/architecture.md section 1.4 rule 4 and section 7.5.
+///
+/// Caller: `admit` (one more order that waits is refused at the bound).
+pub const MOST_WAITING: usize = 64;
+
+/// Whether one more order of this person may wait.
+pub(crate) fn has_room(state: &SpaceState, who: &Actor) -> Result<(), SpaceRefusal> {
+    let his = state.waiting.values().filter(|waiting| waiting.by == *who);
+    if his.count() < MOST_WAITING || mutant!("spaces_waits_unlimited") {
+        Ok(())
+    } else {
+        Err(SpaceRefusal::TooManyWait)
+    }
+}
 
 /// What an order is about. Of two orders about the same thing the newer one counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +150,10 @@ pub(crate) fn settled(
 
 /// An entry waits whose time is over, and its row does not say how the wait ended.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct NoOutcome;
+pub(crate) struct NoOutcome {
+    /// That entry.
+    pub(crate) entry: ChainSeq,
+}
 
 /// The same with the outcomes that were kept. See [`crate::apply_stored`].
 pub(crate) fn settled_as_stored(
@@ -138,10 +161,11 @@ pub(crate) fn settled_as_stored(
     now: Stamp,
 ) -> Result<Option<Settled>, NoOutcome> {
     settled_by(state, now, |state, waiting| {
-        match state.stored_ends.get(&waiting.place.seq) {
+        let entry = waiting.place.seq;
+        match state.stored_ends.get(&entry) {
             Some(how @ (WaitEnd::Counts | WaitEnd::NotAllowedAnyMore)) => Ok(*how),
             // Such an end comes with an entry of the list, and that one stands before this moment.
-            Some(WaitEnd::Stopped | WaitEnd::Overtaken) | None => Err(NoOutcome),
+            Some(WaitEnd::Stopped | WaitEnd::Overtaken) | None => Err(NoOutcome { entry }),
         }
     })
 }
@@ -358,13 +382,73 @@ pub fn settle(
     if !account.same_account(state.account) {
         return Err(SpaceRefusal::WrongAccount);
     }
-    let Some(settled) = settled(state, account, now)? else {
-        return Ok(SpaceEffects::applied());
+    let settled = settled(state, account, now)?;
+    Ok(take_over(state, settled))
+}
+
+/// The same for whoever has read a list up to a head that the metadata group has signed, at the time `head`.
+///
+/// It asks first whether the newest entry is older than the head. Example: Mallory's right as a manager waits for 24
+/// hours, and a server that works for him gives the next entry the time of tomorrow. The wait would be over for
+/// everybody who reads that entry. But no server can sign a head before the time of its entries, and no device
+/// takes a head that lies ahead of the time that it knows.
+///
+/// # Errors
+///
+/// [`SpaceRefusal::AfterHead`]: an alarm. The entries have changed the state already, so whoever hears this goes back to
+/// the state that he had before he read them. Otherwise the errors of [`settle`].
+///
+/// Implements planning/architecture.md section 7.5 (a hold ends by itself).
+///
+/// Caller: a device after it has read the entries that came with a head (SPACE-KIT, CLIENT).
+pub fn settle_to_head(
+    state: &mut SpaceState,
+    account: &dyn AccountView,
+    head: Stamp,
+) -> Result<SpaceEffects, SpaceRefusal> {
+    if let Some(newest) = state.chain.head() {
+        came_before(newest.at, head)?;
+    }
+    settle(state, account, head)
+}
+
+/// Whether an entry came before the signed head that covers it.
+pub(crate) fn came_before(entry: Stamp, head: Stamp) -> Result<(), SpaceRefusal> {
+    if entry <= head || mutant!("spaces_head_unchecked") {
+        Ok(())
+    } else {
+        Err(SpaceRefusal::AfterHead { entry, head })
+    }
+}
+
+/// The same for a list that the node reads from its rows: each wait ends as its row says ([`crate::Judged`]),
+/// and nobody is asked again. Call it after [`crate::apply_stored`] of all entries, with the time up to which
+/// the node had ended the waits when it wrote the rows.
+///
+/// # Errors
+///
+/// [`ReplayRefusal::NotApplied`]: the time of this entry has come, and its row does not say how the wait ended.
+/// The state stays as it was.
+///
+/// Implements planning/architecture.md section 7.5 and section 5.9.
+///
+/// Caller: the node, when it reads a member list from its rows (SPACES-APPLY).
+pub fn settle_stored(state: &mut SpaceState, now: Stamp) -> Result<SpaceEffects, ReplayRefusal> {
+    match settled_as_stored(state, now) {
+        Ok(settled) => Ok(take_over(state, settled)),
+        Err(NoOutcome { entry }) => Err(ReplayRefusal::NotApplied { at: entry }),
+    }
+}
+
+/// Puts the state after the waits into the place of the one before them.
+fn take_over(state: &mut SpaceState, settled: Option<Settled>) -> SpaceEffects {
+    let Some(settled) = settled else {
+        return SpaceEffects::applied();
     };
     *state = settled.state;
     let mut effects = settled.effects;
     if let Some(row) = state.row() {
         effects.rows.insert(0, SpaceDelta::Space(row));
     }
-    Ok(effects)
+    effects
 }

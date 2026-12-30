@@ -189,7 +189,7 @@ impl Leads for Node {
 
     async fn log(&self, order: &Command) -> Result<Answer, NodeError> {
         let said = self.propose(order::request(order)).await?;
-        order::answer(said)
+        Ok(order::every_answer(said)?)
     }
 }
 
