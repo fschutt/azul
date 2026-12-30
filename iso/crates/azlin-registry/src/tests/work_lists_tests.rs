@@ -1,14 +1,12 @@
 //! The tick's work lists (`devices_unapproved_before`, `accounts_step_due`,
-//! `families_idle_before`, `revocations_prunable`): each follows its row's own column at the
-//! boundary, answers oldest due
+//! `revocations_prunable`): each follows its row's own column at the boundary, answers oldest due
 //! first with ties by id, and is bounded by its limit (S9A-07's "bounded" half for the lists that
 //! have no cursor). The predicates are shared by `MemRegistry` and `Overlay`, so the differential
 //! test of S9A-05 cannot see a wrong boundary: these checks name it.
 
 use azlin_keys::UnixTime;
-use azlin_regbase::{AccountId, DayStart, DeviceId, FamilyId, LeaderTime};
+use azlin_regbase::{AccountId, DayStart, DeviceId, KeyEpoch, LeaderTime, MetaGroupId};
 
-use crate::family::first;
 use crate::rows::{DeviceState, RevocationRow, RevocationSubject, RevokeReason};
 use crate::store::{Overlay, RegistryRead};
 use crate::testkit::Fixture;
@@ -76,79 +74,16 @@ fn s9a_07_accounts_step_due_follows_step_due() {
     );
 }
 
-/// A family is idle before a day when it is not revoked and `last_used < day`: a family last used ON
-/// the day is not idle; a revoked family never is. Least recently used first, ties by id.
-#[test]
-fn s9a_07_families_idle_before_follows_last_used() {
-    let mut f = Fixture::personal();
-    let (account, owner, device) = (f.account, f.owner, f.device);
-    let mk = |f: &mut Fixture, last_used: u64, revoked: bool| -> FamilyId {
-        let id = FamilyId::from_bytes(f.rng.bytes::<16>());
-        let token = crate::testkit::TestToken::new(&mut f.rng).hash;
-        let mut row = first(account, owner, device, id, token, day(0));
-        row.last_used = day(last_used);
-        if revoked {
-            row.revoked_at = Some(day(last_used));
-        }
-        f.reg.seed(&[Change::PutFamily(row)]);
-        id
-    };
-    let old_a = mk(&mut f, 2, false);
-    let old_b = mk(&mut f, 2, false);
-    let older = mk(&mut f, 1, false);
-    let on_the_day = mk(&mut f, 5, false);
-    let _revoked_old = mk(&mut f, 0, true);
-    let many = PageLimit::MAX;
-    // the personal fixture's own family was last used on day 0 (the fixture's today is day 0)
-    let idle = f.reg.families_idle_before(day(5), many).unwrap();
-    assert!(
-        idle.contains(&f.family),
-        "the fixture's family, last used on day 0"
-    );
-    assert!(
-        !idle.contains(&on_the_day),
-        "last used ON the day is not idle"
-    );
-    assert!(
-        !idle.contains(&_revoked_old),
-        "a revoked family is never idle"
-    );
-    let mut ties = [old_a, old_b];
-    ties.sort();
-    let pos = |id: &FamilyId| idle.iter().position(|x| x == id).unwrap();
-    assert!(
-        pos(&f.family) < pos(&older)
-            && pos(&older) < pos(&ties[0])
-            && pos(&ties[0]) < pos(&ties[1])
-    );
-    assert!(
-        f.reg.families_idle_before(day(0), many).unwrap().is_empty(),
-        "nothing was used before day 0"
-    );
-    assert_eq!(
-        f.reg.families_idle_before(day(6), many).unwrap().len(),
-        idle.len() + 1
-    );
-    assert_eq!(
-        f.reg
-            .families_idle_before(day(5), PageLimit::new(2).unwrap())
-            .unwrap(),
-        idle[..2].to_vec()
-    );
-}
-
 /// A revocation is prunable on a day when `prune_after <= day`: on that day itself, not the day
 /// before; rows with no `prune_after` are never listed.
 #[test]
 fn s9a_07_revocations_prunable_follows_prune_after() {
     let mut f = Fixture::new();
-    let nonce = |n: u8| {
-        RevocationSubject::CredentialNonce(crate::base::CredentialNonce::from_bytes([n; 16]))
-    };
-    let row = |n: u8, prune_after: Option<DayStart>| RevocationRow {
-        subject: nonce(n),
+    let key = |n: u32| RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(n));
+    let row = |n: u32, prune_after: Option<DayStart>| RevocationRow {
+        subject: key(n),
         at: day(0),
-        reason: RevokeReason::Operator,
+        reason: RevokeReason::Compromised,
         prune_after,
     };
     f.reg.seed(&[
@@ -164,26 +99,26 @@ fn s9a_07_revocations_prunable_follows_prune_after() {
     );
     assert_eq!(
         f.reg.revocations_prunable(day(2), many).unwrap(),
-        vec![nonce(2), nonce(4)],
+        vec![key(2), key(4)],
         "on the day; ties by subject"
     );
     assert_eq!(
         f.reg.revocations_prunable(day(9), many).unwrap(),
-        vec![nonce(2), nonce(4), nonce(1)]
+        vec![key(2), key(4), key(1)]
     );
     assert_eq!(
         f.reg.revocations_prunable(day(9), PageLimit::ONE).unwrap(),
-        vec![nonce(2)]
+        vec![key(2)]
     );
     // the overlay answers the same boundaries over its own writes
     let mut overlay = Overlay::new(&f.reg);
     overlay.push(&[
-        Change::DeleteRevocation(nonce(2)),
+        Change::DeleteRevocation(key(2)),
         Change::PutRevocation(row(5, Some(day(2)))),
     ]);
     assert_eq!(
         overlay.revocations_prunable(day(2), many).unwrap(),
-        vec![nonce(4), nonce(5)]
+        vec![key(4), key(5)]
     );
 }
 

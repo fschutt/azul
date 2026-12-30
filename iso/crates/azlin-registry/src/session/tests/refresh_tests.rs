@@ -18,7 +18,6 @@ use crate::digest::registry_digest;
 use crate::error::{ApplyError, StoreError};
 use crate::rows::{
     AccountState, DeviceRow, DeviceState, Holds, LastGiven, LostCredential, MemberState,
-    RevocationRow, RevocationSubject, RevokeReason,
 };
 use crate::session::{
     apply_refresh, Grant, GrantFacts, Match, Reaches, RefreshCmd, RefreshOutcome, RefreshRefusal,
@@ -30,8 +29,8 @@ use crate::testkit::{first_entry, CountingRead, FaultyRead, Fixture, SeededRng};
 use super::support::{
     ask, at, being_erased, changes_nothing, commit, day, day_of, device_cmd, device_proof,
     device_row, edit_account, edit_device, edit_member, erase, give_device_key, grant_of, key_of,
-    nonce, proof_cmd, question, refusal_of, run, scenarios, second_account, stamp, text, with_key,
-    DAY, SCENARIO_NOW, TODAY,
+    memory, nonce, proof_cmd, question, refusal_of, run, scenarios, second_account, stamp, text,
+    with_key, DAY, SCENARIO_NOW, TODAY,
 };
 
 /// The time of most questions.
@@ -308,6 +307,7 @@ fn hurdles() -> Vec<Hurdle> {
         (
             "a client that is too old",
             |fx| {
+                role_is(fx, AccountRole::Member);
                 let min = ClientVersion::new(2, 0, 0);
                 edit_account(fx, |row| row.min_client = Some(min));
             },
@@ -425,7 +425,7 @@ fn a_removed_device_with_its_key_gets_no_new_credential() {
         fx.reg.commit(&[change]).unwrap();
         let ctx = fx.ctx(9, NOW);
         let counted = CountingRead::new(&fx.reg);
-        let applied = apply_refresh(&counted, &ctx, &again).unwrap();
+        let applied = apply_refresh(&counted, &memory(), &ctx, &again).unwrap();
         assert!(
             matches!(applied.reply, RefreshOutcome::Refused(_)),
             "{what}: {applied:?}"
@@ -434,7 +434,7 @@ fn a_removed_device_with_its_key_gets_no_new_credential() {
         for nth in 1..=counted.total() {
             let broken = FaultyRead::new(&fx.reg, nth);
             assert_eq!(
-                apply_refresh(&broken, &ctx, &again),
+                apply_refresh(&broken, &memory(), &ctx, &again),
                 Err(ApplyError::Store(StoreError::Unavailable)),
                 "{what}, read {nth}"
             );
@@ -623,11 +623,12 @@ fn s9b_11_a_banned_account_reads_until_its_grace_ends() {
     }
 }
 
-/// S9B-12: a client below the account's least version hears that version; an account without one takes any.
+/// S9B-12: a program below the least version of the account hears that version; an account without one takes any.
 #[test]
 fn s9b_12_client_too_old() {
     let min = ClientVersion::new(2, 0, 0);
     let (mut fx, key) = with_key(SEED);
+    role_is(&mut fx, AccountRole::Member);
     edit_account(&mut fx, |row| row.min_client = Some(min));
     let mut cmd = device_cmd(&fx, &key, None, 1);
     for client in [
@@ -656,6 +657,30 @@ fn s9b_12_client_too_old() {
     cmd.client = ClientVersion::new(0, 0, 1);
     let applied = run(&fx.reg, &fx, NOW, &cmd);
     assert!(matches!(applied.reply, RefreshOutcome::Granted(_)));
+}
+
+/// Somebody who was an admin for a minute has asked for a program that nobody has. An owner gets in with the one
+/// that he has, and takes the rule back. Everybody else waits for that.
+#[test]
+fn an_owner_gets_in_with_an_old_program() {
+    let (mut fx, key) = with_key(SEED);
+    let min = ClientVersion::new(65_535, 0, 0);
+    edit_account(&mut fx, |row| row.min_client = Some(min));
+    let cmd = device_cmd(&fx, &key, None, 1);
+    let applied = run(&fx.reg, &fx, NOW, &cmd);
+    assert!(matches!(applied.reply, RefreshOutcome::Granted(_)));
+    for role in [
+        AccountRole::Admin,
+        AccountRole::GroupAdmin,
+        AccountRole::Helpdesk,
+        AccountRole::Member,
+        AccountRole::Guest,
+    ] {
+        role_is(&mut fx, role);
+        let applied = run(&fx.reg, &fx, NOW, &cmd);
+        let expected = RefreshRefusal::ClientTooOld { min };
+        assert_eq!(refusal_of(&applied), expected, "{role:?}");
+    }
 }
 
 // ---- the sign-in at the company ----------------------------------------------------------------------
@@ -1062,7 +1087,7 @@ fn s9b_18_two_questions_in_one_batch() {
     let [first, second] = [(1, 2), (2, 3)]
         .map(|(attempt, gives)| question(&fx, &key, (Some(1), attempt), gives, gives));
     for cmd in [&first, &second] {
-        let applied = apply_refresh(&batch, &fx.ctx(7, NOW), cmd).unwrap();
+        let applied = apply_refresh(&batch, &memory(), &fx.ctx(7, NOW), cmd).unwrap();
         assert_eq!(grant_of(&applied).facts.nonce, cmd.nonce);
         batch.push(&applied.changes);
     }
@@ -1073,9 +1098,9 @@ fn s9b_18_two_questions_in_one_batch() {
     assert_eq!((last.named, last.gave), (Some(nonce(1)), nonce(3)));
 
     let mut other_way = Overlay::new(&base);
-    let applied = apply_refresh(&other_way, &fx.ctx(7, NOW), &second).unwrap();
+    let applied = apply_refresh(&other_way, &memory(), &fx.ctx(7, NOW), &second).unwrap();
     other_way.push(&applied.changes);
-    let late = apply_refresh(&other_way, &fx.ctx(7, NOW), &first).unwrap();
+    let late = apply_refresh(&other_way, &memory(), &fx.ctx(7, NOW), &first).unwrap();
     assert_eq!(late.reply, RefreshOutcome::NotTheNewest { attempt: 2 });
     assert!(changes_nothing(&late));
     let stored = base.device(&fx.device).unwrap().unwrap();
@@ -1113,24 +1138,24 @@ fn s9b_22_a_store_failure_is_an_error_not_a_refusal() {
         let name = scenario.name;
         let ctx = scenario.fx.ctx(7, scenario.unix);
         let counting = CountingRead::new(&scenario.fx.reg);
-        let baseline = apply_refresh(&counting, &ctx, &scenario.cmd).unwrap();
+        let baseline = apply_refresh(&counting, &memory(), &ctx, &scenario.cmd).unwrap();
         let reads = counting.total();
         assert!(reads >= 1, "{name}: the apply read nothing");
         for nth in 1..=reads {
             let faulty = FaultyRead::new(&scenario.fx.reg, nth);
             assert_eq!(
-                apply_refresh(&faulty, &ctx, &scenario.cmd),
+                apply_refresh(&faulty, &memory(), &ctx, &scenario.cmd),
                 Err(ApplyError::Store(StoreError::Unavailable)),
                 "{name}: read {nth} of {reads}"
             );
         }
         let faulty = FaultyRead::new(&scenario.fx.reg, reads + 1);
-        let same = apply_refresh(&faulty, &ctx, &scenario.cmd).unwrap();
+        let same = apply_refresh(&faulty, &memory(), &ctx, &scenario.cmd).unwrap();
         assert_eq!(same, baseline, "{name}");
     }
 }
 
-/// S9B-23: the number of the credential is the command's, and it is what a revocation names.
+/// S9B-23: the number of the credential is the command's.
 #[test]
 fn s9b_23_credential_nonces_are_the_commands() {
     for scenario in scenarios() {
@@ -1139,21 +1164,6 @@ fn s9b_23_credential_nonces_are_the_commands() {
             assert_eq!(grant.facts.nonce, scenario.cmd.nonce, "{}", scenario.name);
         }
     }
-    let (mut fx, key) = with_key(SEED);
-    let applied = ask(&mut fx, &key, None, 9, NOW);
-    let revoked = RevocationRow {
-        subject: RevocationSubject::CredentialNonce(grant_of(&applied).facts.nonce),
-        at: day(2),
-        reason: RevokeReason::Operator,
-        prune_after: Some(day(3)),
-    };
-    fx.reg.seed(&[Change::PutRevocation(revoked.clone())]);
-    assert_eq!(
-        fx.reg
-            .revocation(&RevocationSubject::CredentialNonce(nonce(9)))
-            .unwrap(),
-        Some(revoked)
-    );
 }
 
 /// S9B-25 (R3): the row that a refresh writes knows the day on which the device was seen, and no hour. An
