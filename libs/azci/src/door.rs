@@ -112,6 +112,8 @@ pub const LOOPBACK_PORT: u16 = 1;
 struct OnLoopback {
     socket: std::path::PathBuf,
     ended: Arc<AtomicBool>,
+    /// The engine gives a port to a program that takes this lock: while the door has it, no program of the job stands in its place.
+    _port: crate::fsio::Lock,
 }
 
 #[cfg(unix)]
@@ -296,6 +298,8 @@ impl Door {
     pub fn on_the_loopback(&self, folder: &std::path::Path, pass: &mut Pass) -> Result<(), String> {
         let socket = folder.join(LOOPBACK_PORT.to_string());
         let failed = |e: io::Error| crate::fsio::io_error(&socket, &e);
+        // the name that the engine gives to the lock of a port (job-loopback.patch, `Kept::lock_of`)
+        let port = crate::fsio::lock_file_for(&folder.join(format!("{LOOPBACK_PORT}~")), LAST_WORDS)?.ok_or_else(|| format!("a program of the job has port {LOOPBACK_PORT} of the loopback, where azci listens"))?;
         match std::fs::remove_file(&socket) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(failed(e)),
             _ => {}
@@ -303,7 +307,7 @@ impl Door {
         let listener = std::os::unix::net::UnixListener::bind(&socket).map_err(failed)?;
         let ended = Arc::new(AtomicBool::new(false));
         let (shared, word, over) = (self.shared.clone(), pass.word.clone(), ended.clone());
-        pass._on_loopback = Some(OnLoopback { socket: socket.clone(), ended });
+        pass._on_loopback = Some(OnLoopback { socket: socket.clone(), ended, _port: port });
         thread::Builder::new().name("door-loopback".to_string()).spawn(move || listen_on_loopback(&listener, &shared, &word, &over)).map_err(failed)?;
         Ok(())
     }
