@@ -86,6 +86,10 @@ impl Out for Hears {
         self.to.send(piece).await.map_err(|_| Gone::Left)
     }
 
+    async fn left(&mut self) {
+        self.to.closed().await;
+    }
+
     fn end(&mut self) -> Result<(), Gone> {
         self.ended.store(IN_THE_ORDINARY_WAY, Ordering::Relaxed);
         Ok(())

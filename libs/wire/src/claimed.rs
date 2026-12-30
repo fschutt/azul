@@ -9,7 +9,7 @@ use crate::{bad::Bad, body::Body};
 /// There is no `From` out of a `Claimed`, and no `Deref`: a search for the three names below finds every place that believes a server.
 ///
 /// It holds for refusals and for the news of a `watch` as well. "Your device was removed" without its proof
-/// ([`crate::verbs::EndProof`]) leads to the next server, and never to an empty disk.
+/// ([`crate::verbs::RightProof`]) leads to the next server, and never to an empty disk.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claimed<T>(T);

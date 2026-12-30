@@ -67,6 +67,8 @@ pub struct Ctx {
     pub key: KeyId,
 }
 
+/// The text that is signed and sealed. It has the whole id of a file request, and whoever has that id can send files
+/// there. So a log line uses `{:?}`, which has only the first bytes.
 impl fmt::Display for Ctx {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.of {

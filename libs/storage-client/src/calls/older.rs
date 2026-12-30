@@ -5,6 +5,7 @@ use azlin_seams::SpaceId;
 use azlin_wire::{
     body::Body,
     claimed::Claimed,
+    head::Header,
     ids::HeadNumber,
     limits::HEADS_MOST,
     values::HeadCount,

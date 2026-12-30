@@ -23,7 +23,9 @@
 //!   and only when it has any. The rows about its spaces follow in the same way
 //!   ([`crate::space_rows::space_rows_digest`]), and behind them the wrapped keys, the notes and the ways
 //!   back of its team ([`crate::team_rows::team_rows_digest`]), and then its links and its file requests
-//!   ([`crate::share_rows::share_rows_digest`]).
+//!   ([`crate::share_rows::share_rows_digest`]). At the end stand the rows about erased accounts
+//!   ([`crate::erase_rows::erase_rows_digest`]), and the signed log of each account that has a line and no row
+//!   any more, so two servers that kept different entries of it do not have the same digest.
 //!
 //! The hashed message starts with the domain (the bytes, no length) and a version byte, then the
 //! sections: each section is `0x01` and a row for every row, then `0x00`. The format is pinned by a
@@ -35,13 +37,14 @@ use azlin_regbase::AccountId;
 
 use crate::canon::{Canon, Writer};
 use crate::entries::entries_digest;
+use crate::erase_rows::{each_erase_row, erase_rows_digest, EraseRow, EraseRowKey};
 use crate::error::StoreError;
 use crate::rows::{
     AccountRow, DeviceRow, GroupMemberRow, GroupPolicyRow, GroupRow, LogLine, MemberRow,
     RevocationRow, RevocationSubject,
 };
 use crate::share_rows::share_rows_digest;
-use crate::space_rows::space_rows_digest;
+use crate::space_rows::{space_rows_digest, Further};
 use crate::store::{GroupMemberKey, KeyEpochKey, LogSeq, PageLimit, RegistryRead, PAGE_MAX};
 use crate::sync_rows::sync_rows_digest;
 use crate::team_rows::team_rows_digest;
@@ -86,8 +89,10 @@ const SYNC_ROWS_FOLLOW: u8 = 7;
 /// The root key of the cluster and the newest map follow (only when the registry has taken a map).
 const CLUSTER_FOLLOWS: u8 = 8;
 
-/// The invitations follow, behind everything else (only when there is one).
+/// The invitations follow (only when there is one).
 const INVITATIONS_FOLLOW: u8 = 9;
+/// The digest of the rows about erased accounts follows, behind everything else (only when there is one).
+const ERASED_FOLLOW: u8 = 10;
 
 /// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
 pub(crate) trait Sink {
@@ -294,6 +299,58 @@ pub fn account_digest(r: &impl RegistryRead, id: &AccountId) -> Result<[u8; 32],
     Ok(digest_of_rows(id, &rows))
 }
 
+/// The digests of the rows of an account that stand beside its own tables, each behind its marker.
+fn write_rows_beside(
+    r: &impl RegistryRead,
+    sink: &mut impl Sink,
+    account: &AccountId,
+) -> Result<(), StoreError> {
+    if let Some(entries) = entries_digest(r, account)? {
+        sink.put(&[ENTRIES_FOLLOW]);
+        sink.put(&entries);
+    }
+    if let Some(rows) = space_rows_digest(r, account)? {
+        sink.put(&[SPACE_ROWS_FOLLOW]);
+        sink.put(&rows);
+    }
+    if let Some(rows) = team_rows_digest(r, account)? {
+        sink.put(&[TEAM_ROWS_FOLLOW]);
+        sink.put(&rows);
+    }
+    if let Some(rows) = share_rows_digest(r, account)? {
+        sink.put(&[SHARE_ROWS_FOLLOW]);
+        sink.put(&rows);
+    }
+    if let Some(rows) = sync_rows_digest(r, account)? {
+        sink.put(&[SYNC_ROWS_FOLLOW]);
+        sink.put(&rows);
+    }
+    Ok(())
+}
+
+/// The rows about erased accounts, and what is left of an account that is gone: the entries of its team log. It has no row of its own any
+/// more, so the accounts before do not cover it.
+fn write_erased(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), StoreError> {
+    let Some(rows) = erase_rows_digest(r)? else {
+        return Ok(());
+    };
+    sink.put(&[ERASED_FOLLOW]);
+    sink.put(&rows);
+    each_erase_row(r, EraseRowKey::FIRST, |row| {
+        let EraseRow::Line(line) = row else {
+            return Ok(Further::Enough);
+        };
+        if r.account(&line.account)?.is_none() {
+            sink.put(&[ROW_FOLLOWS]);
+            sink.put(line.account.as_bytes());
+            write_rows_beside(r, sink, &line.account)?;
+        }
+        Ok::<Further, StoreError>(Further::Yes)
+    })?;
+    sink.put(&[END_OF_SECTION]);
+    Ok(())
+}
+
 /// The message of the whole registry's digest.
 fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), StoreError> {
     let mut w = Writer::new();
@@ -317,26 +374,7 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
             sink.put(&[ROW_FOLLOWS]);
             sink.put(row.account.as_bytes());
             sink.put(&digest);
-            if let Some(entries) = entries_digest(r, &row.account)? {
-                sink.put(&[ENTRIES_FOLLOW]);
-                sink.put(&entries);
-            }
-            if let Some(rows) = space_rows_digest(r, &row.account)? {
-                sink.put(&[SPACE_ROWS_FOLLOW]);
-                sink.put(&rows);
-            }
-            if let Some(rows) = team_rows_digest(r, &row.account)? {
-                sink.put(&[TEAM_ROWS_FOLLOW]);
-                sink.put(&rows);
-            }
-            if let Some(rows) = share_rows_digest(r, &row.account)? {
-                sink.put(&[SHARE_ROWS_FOLLOW]);
-                sink.put(&rows);
-            }
-            if let Some(rows) = sync_rows_digest(r, &row.account)? {
-                sink.put(&[SYNC_ROWS_FOLLOW]);
-                sink.put(&rows);
-            }
+            write_rows_beside(r, sink, &row.account)?;
         }
         if done {
             break;
@@ -376,7 +414,7 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
         sink.put(&[INVITATIONS_FOLLOW]);
         section(sink, &invitations);
     }
-    Ok(())
+    write_erased(r, sink)
 }
 
 /// The digest of the whole registry state: every account's digest in id order, every revocation,

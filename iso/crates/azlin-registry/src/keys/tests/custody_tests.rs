@@ -6,6 +6,7 @@ use azlin_creds::{sign_probe, ProbedKey, SeedSigner};
 use azlin_regbase::{MetaGroupId, SealedBlob};
 
 use super::support::*;
+use crate::account::AccountWrite;
 use crate::keys::{
     EpochPin, KeyCmd, KeyOutcome, KeyRefusal, CREDENTIAL_TAIL, KEY_BLOB_MAX, NO_END,
 };
@@ -218,12 +219,8 @@ fn s9f_02_a_public_key_is_used_once() {
         &[1, 2, 3],
     );
     assert_eq!(world.apply(&first, now), KeyOutcome::Done);
-    let revoke = KeyCmd::Revoke {
-        kind: KeyKind::Credential,
-        epoch: e(2),
-        reason: crate::rows::RevokeReason::Compromised,
-    };
-    assert_eq!(world.apply(&revoke, now), KeyOutcome::Done);
+    let revoked = world.revoke(KeyKind::Credential, 2, now);
+    assert_eq!(revoked, Ok(AccountWrite::Updated));
 
     let again = stage_with(
         &mut world,

@@ -8,7 +8,7 @@ use std::{
     fs::File,
     io::{ErrorKind, Read},
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -16,16 +16,15 @@ use azlin_client::{
     enroll::OwnDevice, Account, Client, ClientVersion, HelloNeeds, Holder, Introduction,
     NoCredential, Renewal,
 };
-use azlin_creds::refresh::{RefreshAnswerWire, RefreshRequest};
+use azlin_creds::{OwnDevice as Seen, RefreshAnswerWire, RefreshRequest};
 use azlin_regbase::{DocumentKey, Exporter};
 use azlin_seams::{AccountId, OsEntropy};
 use azlin_session::{
-    Answered, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, Sent, Session, Show,
-    Signs, Stored, Turn, Who,
+    Answered, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, Session, Show, Signs,
+    Stored, Turn, Who,
 };
 use azlin_wire::values::CredentialBytes;
 use azul_storage::runtime::block_on;
-use zeroize::Zeroizing;
 
 use super::{fault::Fault, folder::AccountFolder};
 use crate::{
@@ -66,7 +65,7 @@ impl Keep for Credential {
             Err(why) if why.kind() == ErrorKind::NotFound => return Ok(Stored::Nothing),
             Err(_no_right_or_no_disk) => return Err(KeepFault::NotRead),
         };
-        let mut record = Zeroizing::new(Vec::new());
+        let mut record = Vec::new();
         let read = file.take(MOST).read_to_end(&mut record);
         read.map_err(|_| KeepFault::NotRead)?;
         Ok(Stored::Record(record))
@@ -82,6 +81,8 @@ pub(super) struct Voice {
     session: Session<Credential>,
     key: Arc<DocumentKey>,
     version: ClientVersion,
+    /// What the servers said about the devices of the person with the last credential that this program got.
+    seen: Mutex<Vec<Seen>>,
 }
 
 impl Voice {
@@ -105,10 +106,16 @@ impl Voice {
             locks: folder.locks(),
         };
         Ok(Voice {
-            session: Session::open(me, keep)?,
+            session: Session::open(me, keep),
             key: Arc::new(key),
             version,
+            seen: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The devices of the person with the day on which each was seen last. Empty until this program has got a credential itself.
+    pub(super) fn seen(&self) -> MutexGuard<'_, Vec<Seen>> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The key with which this computer signs, also the entries of its spaces.
@@ -167,23 +174,23 @@ impl Account for Voice {
 pub(super) fn renew(client: &Client, voice: &Arc<Voice>) -> Result<(), Fault> {
     let began = Instant::now();
     let turn = loop {
-        match voice.session.begin(local_time()) {
+        match voice.session.begin() {
             Ok(turn) => break turn,
             // Another program of this computer has just got one, and this one has it now too.
             Err(NotNow::Renewed) => return Ok(()),
             Err(NotNow::OnItsWay) if began.elapsed() < OTHER_ASKS => std::thread::sleep(LOOK_AGAIN),
-            Err(NotNow::OnItsWay | NotNow::Until(_)) => return Err(Fault::Busy),
-            Err(why @ NotNow::SignInFirst) => return Err(Fault::Computer(why.to_string())),
-            Err(NotNow::Keep(why)) => return Err(why.into()),
+            Err(NotNow::OnItsWay) => return Err(Fault::Busy),
         }
     };
     let asks = Asks {
         voice: Arc::clone(voice),
-        step: Mutex::new(Step::Before(turn)),
+        turn,
     };
-    let answered = block_on(client.refresh(asks))??;
-    match answered? {
-        Answered::Renewed { .. } => Ok(()),
+    match block_on(client.refresh(asks))??? {
+        Answered::Renewed { own, .. } => {
+            *voice.seen() = own;
+            Ok(())
+        }
         Answered::Refused(why) => Err(why.into()),
     }
 }
@@ -191,52 +198,22 @@ pub(super) fn renew(client: &Client, voice: &Arc<Voice>) -> Result<(), Fault> {
 /// One renewal, from the first server that is asked to the one that answers.
 struct Asks {
     voice: Arc<Voice>,
-    step: Mutex<Step>,
-}
-
-enum Step {
-    /// No question is on its way.
-    Before(Turn<Credential>),
-    /// One is.
-    Asked(Sent<Credential>),
-    /// The last question could not be made.
-    Over,
+    turn: Turn<Credential>,
 }
 
 impl Renewal for Asks {
     type Answered = Result<Answered, NotTaken>;
 
     fn question(&self, exporter: &Exporter) -> Result<RefreshRequest, NoCredential> {
-        let mut step = self.step.lock().unwrap_or_else(PoisonError::into_inner);
-        let turn = match std::mem::replace(&mut *step, Step::Over) {
-            Step::Before(turn) => turn,
-            // The server before gave no answer. A question that is signed with a key can go to the next one at once.
-            Step::Asked(sent) => sent.nothing_done(),
-            Step::Over => return Err(NoCredential),
-        };
         let Voice { key, version, .. } = self.voice.as_ref();
-        let asked = turn.question(
-            exporter,
-            *version,
-            Signs::Key(key),
-            &mut OsEntropy,
-            local_time(),
-        );
-        let (question, sent) = asked.map_err(|_| NoCredential)?;
-        *step = Step::Asked(sent);
-        Ok(question)
+        let asked = self
+            .turn
+            .question(exporter, *version, Signs::Key(key), &mut OsEntropy);
+        asked.map_err(|_| NoCredential)
     }
 
     fn answered(self, answer: RefreshAnswerWire) -> Result<Answered, NotTaken> {
-        match self
-            .step
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
-            Step::Asked(sent) => sent.answered(answer, local_time()),
-            // There is no answer without a question.
-            Step::Before(_) | Step::Over => Err(NotTaken::Unreadable),
-        }
+        self.turn.answered(answer, local_time())
     }
 }
 

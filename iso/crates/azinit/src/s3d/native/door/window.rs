@@ -42,7 +42,8 @@ impl Budget {
     }
 
     /// What a transfer over a way of `round_trip` gets on top of the small window: as much as fits on the
-    /// way at full speed, or what is left.
+    /// way at full speed, and at most half of what is left. So nobody takes all of it, however many connections
+    /// he opens: the next one always gets something.
     fn take(&self, round_trip: Duration) -> ByteSize {
         let micros = u64::try_from(round_trip.as_micros()).unwrap_or(u64::MAX);
         let fits = self.window.speed.get().saturating_mul(micros) / 1_000_000;
@@ -50,7 +51,7 @@ impl Budget {
             .max(self.window.large_from)
             .min(self.window.large_to);
         let mut free = held(&self.free);
-        let gets = wanted.min(*free);
+        let gets = wanted.min(ByteSize::new(free.get() / 2));
         *free = free.saturating_sub(gets);
         gets
     }
