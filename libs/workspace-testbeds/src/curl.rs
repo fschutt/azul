@@ -84,6 +84,43 @@ impl Transport for Curl {
     }
 }
 
+/// Asks a trial server from here, as a stranger on the network does, and answers the last number that it said. Its certificate is not looked at: the one of
+/// a trial server comes from no authority.
+fn as_stranger(words: &[&str], lines: &[(&str, &str)]) -> Result<u16, String> {
+    let all: Vec<String> = ["--disable", "--silent", "--show-error", "--insecure", "--max-time", "60"].iter().chain(words).chain(&["--config", "-"]).map(|word| (*word).to_string()).collect();
+    // the text of the answer is not asked for
+    let lines: Vec<(&str, &str)> = lines.iter().copied().chain([("output", "/dev/null")]).collect();
+    let ran = Run::new(Program::on_path("curl"), all, Env::ours(&[SYSTEM, NETWORK]), Time::AtMost(Duration::from_secs(65)))
+        .input(Input::Bytes(config(&lines)))
+        .out(Output::Kept(Cap::first(1 << 10)))
+        .run()
+        .map_err(|error| error.to_string())?;
+    // a no of a mail server ends curl with an error, and the number is there all the same
+    match split(ran.out.whole().map_err(|_| "the answer is too long")?)?.0 {
+        0 => Err(format!("curl {}: {}", ran.end, ran.err.text().trim())),
+        said => Ok(said),
+    }
+}
+
+/// The number that a page of a trial server answers with. `signed`: a line `user` for curl, or nothing.
+///
+/// # Errors
+///
+/// Nobody answers there.
+pub fn page(url: &str, signed: &[(&str, &str)]) -> Result<u16, String> {
+    let lines: Vec<(&str, &str)> = [("url", url)].iter().chain(signed).copied().collect();
+    as_stranger(&["--proto", "=http,https"], &lines)
+}
+
+/// Asks a trial server to send the letter in `file` on, over TLS and without a sign-in, and answers its last number.
+///
+/// # Errors
+///
+/// Nobody answers there, or it speaks no TLS.
+pub fn send_on(url: &str, from: &str, to: &str, file: &str) -> Result<u16, String> {
+    as_stranger(&["--proto", "=smtp,smtps", "--ssl-reqd"], &[("url", url), ("mail-from", from), ("mail-rcpt", to), ("upload-file", file)])
+}
+
 #[cfg(test)]
 #[path = "curl_test.rs"]
 mod curl_test;

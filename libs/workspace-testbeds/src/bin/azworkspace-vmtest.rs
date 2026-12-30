@@ -9,6 +9,9 @@
 //! this computer, with a file that is not the one of its entry, and with a version that the program itself does not confirm. `--skip-deliver` leaves this
 //! part out, for a computer without a way to the addresses of the list.
 //!
+//! In between it asks the server for what a stranger must not get: to send mail on to somebody else, at the ports 25, 465 and 587, and the pages of the
+//! administration at 80 and 443, also with the password of a mailbox and of the administrator.
+//!
 //! The computer is changed for real: its firewall closes, nobody signs in with a password any more, and the mail server runs on it. Use a computer that is
 //! meant for it (a new virtual machine, a container with systemd, a CI runner). Everything for the server comes from here, so the server itself needs no
 //! way to the internet. The one mail goes from this computer to port 25 of the server.
@@ -32,7 +35,7 @@ use azworkspace_core::{
     timing::{Pace as _, SystemPace},
 };
 use azworkspace_testbeds::{
-    curl::Curl,
+    curl::{self, Curl},
     hand_in::{hand_in, Handed},
     trial::{finish, Flag, Login, Place, Steps, Trial, Verdict, Way},
 };
@@ -49,6 +52,7 @@ static TAKE_AWAY: Command = Command::fixed(r#"SUDO=; [ "$(id -u)" -eq 0 ] || SUD
 static LOOK: Command = Command::fixed(
     r#"SUDO=; [ "$(id -u)" -eq 0 ] || SUDO="sudo -n"; if [ -f /usr/local/bin/azdrive ]; then echo "program $(sha256sum /usr/local/bin/azdrive | cut -d " " -f 1)"; fi; for u in azlin-deliver azlin-sync; do if [ -f /etc/systemd/system/$u.service ]; then echo "service $u"; fi; echo "member $u $(id -nG $u)"; done; for d in /etc/azlin /var/lib/azlin /etc/azlin/mailboxes /var/lib/azlin/state /var/lib/azlin/spool /var/lib/azlin/sync; do if $SUDO test -d $d; then echo "folder $($SUDO stat -c "%n %a %U:%G" $d)"; fi; done"#,
 );
+static LISTENS: Command = Command::fixed("ss -H -l -t -n");
 static VERIFY: Command = Command::fixed("systemd-analyze verify /etc/systemd/system/azlin-deliver.service /etc/systemd/system/azlin-sync.service 2>&1");
 
 /// The folders of the contract with their mode and their owner (section 1).
@@ -267,6 +271,49 @@ fn changed(steps: &Steps, state: StepState) -> usize {
     steps.iter().filter(|(step, did)| *step != StepId::Verify && *did == state).count()
 }
 
+/// The pages of the administration, of the sign-in for programs, and of the interface that both use.
+static CLOSED: [&str; 6] = ["/admin", "/login", "/api/", "/jmap", "/auth/device", "/metrics"];
+
+/// What a stranger must not get. A server that sends the mail of strangers on is on every list of senders of spam within hours.
+fn strangers(trial: &Trial, place: &Place, login: &Login, v: &mut Verdict) -> Result<(), String> {
+    println!("--- what a stranger gets");
+    let host = if place.host.contains(':') { format!("[{}]", place.host) } else { place.host.clone() };
+    let elsewhere = "somebody@example.com";
+    for from in ["stranger@example.net", &login.user] {
+        let letter = format!("From: {from}\nTo: {elsewhere}\nSubject: azworkspace vmtest\n\nnobody may send this on\n");
+        let handed = hand_in(&place.host, from, elsewhere, &letter)?;
+        v.say(matches!(&handed, Handed::Refused(why) if why.starts_with('5')), format!("port 25 sends no mail of {from} on: {handed:?}"));
+
+        let file = place.work.join("stranger.eml");
+        fs::write(&file, letter).map_err(|error| format!("{}: {error}", file.display()))?;
+        for door in ["smtp://HOST:587", "smtps://HOST:465"] {
+            let said = curl::send_on(&door.replace("HOST", &host), from, elsewhere, file.to_str().ok_or("a folder that is no text")?)?;
+            v.say((500..600).contains(&said), format!("{door} sends no mail of {from} on without a sign-in: {said}"));
+        }
+    }
+
+    let administrator = trial.administrator()?;
+    let user = |login: &Login| curl::kept(format!("{}:{}", login.user, login.password.expose()).as_bytes());
+    let (mailbox, administrator) = (user(login), user(&administrator));
+    for (who, signed) in [("nobody", None), ("the mailbox", Some(&mailbox)), ("the administrator", Some(&administrator))] {
+        let signed = signed.map(|user| std::str::from_utf8(user)).transpose().map_err(|_| "a password that is no text")?.map(|user| ("user", user));
+        let mut open = Vec::new();
+        for path in CLOSED {
+            for scheme in ["https", "http"] {
+                match curl::page(&format!("{scheme}://{host}{path}"), signed.as_slice())? {
+                    404 => {}
+                    said => open.push(format!("{scheme} {path}: {said}")),
+                }
+            }
+        }
+        v.say(open.is_empty(), format!("the administration is closed at the public ports for {who}: {open:?}"));
+    }
+    let listens = trial.text(LISTENS, &[])?;
+    let admin: Vec<&str> = listens.lines().filter_map(|line| line.split_whitespace().nth(3)).filter(|address| address.ends_with(":8080")).collect();
+    v.say(admin == ["127.0.0.1:8080"], format!("the administration listens on the server alone: {admin:?}"));
+    Ok(())
+}
+
 /// The way in alone: a command runs, and with the client of the phones the key exchange is one of the strong ones.
 fn sign_in(trial: &Trial, way: Way, v: &mut Verdict) -> Result<(), String> {
     v.say(true, "the computer lets the key in and runs a command");
@@ -337,6 +384,7 @@ fn run(args: &[String]) -> Result<Verdict, String> {
     v.say(health.iter().all(|check| check.level != Level::Fail), "no check of the health is a failure");
     let tried = trial.order(|server, known| server.try_mailbox(known, &login.user, &login.password, &mut OsRng)).map_err(|words| format!("test mail: {words}"))?;
     v.say(matches!(tried.tried, Tried::Arrived { .. }), format!("the test mail of the app arrives: {:?}", tried.tried));
+    strangers(&trial, &place, &login, &mut v)?;
     zone_comparison(&trial, &trial.administrator()?, &place, &set_up.installed.keys, &mut v)?;
     match with_drive {
         Drive::Tried => drive(&trial, &place.work, &mut v)?,
