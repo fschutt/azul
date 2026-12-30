@@ -1,0 +1,35 @@
+[package]
+name = "azlin-guest-proof"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Shows to somebody of another account who belongs to a team, and checks it there: the signed entries that brought a
+    person and a device in, and their rows under the root in the signed head of the log. No socket, no file, no clock.
+"""
+publish = false
+
+[features]
+# Teams with real keys and real entries, for the tests of this crate and of the programs that use it.
+testkit = []
+
+[dependencies]
+# The signed head of a team log, and what a device remembers of it.
+azlin-chain = { path = "../chain" }
+# "Not known" stays an answer of its own.
+azlin-known = { path = "../known" }
+azlin-regbase = { path = "../regbase" }
+azlin-seams = { path = "../seams" }
+# Who may write in a space asks what is known here.
+azlin-spaces = { path = "../spaces" }
+# The entries of a team log, their rules, and the tree over the team.
+azlin-teamlog = { path = "../teamlog" }
+# The question and the answer (`member_get`).
+azlin-wire = { path = "../wire" }
+thiserror = "2"
+
+[dev-dependencies]
+azlin-guest-proof = { path = ".", features = ["testkit"] }
+azlin-space-log = { path = "../space-log" }
