@@ -3,8 +3,8 @@
 use std::num::NonZeroU64;
 
 use azlin_chain::{
-    LastEntry, LogRecordEnd, Signed, SignedEnds, SignedTime, SpaceHead, SpaceLog, TeamHead,
-    TimeAnswer,
+    Document, LastEntry, LogRecordEnd, Signed, SignedEnds, SignedTime, SpaceHead, SpaceLog,
+    TeamHead, TimeAnswer,
 };
 use azlin_merkle::{LeafIndex, TreeSize};
 use azlin_regbase::{MetaGroupId, SignerId};
@@ -21,12 +21,9 @@ use super::{
 };
 
 /// What the metadata group says, and its signature.
-fn signed<T>(says: T) -> Signed<T> {
-    Signed {
-        says,
-        signer: SignerId::from_bytes([0x18; 48]),
-        signatures: signatures().as_bytes().to_vec(),
-    }
+fn signed<T: Document>(says: T) -> Signed<T> {
+    let signer = SignerId::from_bytes([0x18; 48]);
+    Signed::new(says, signer, signatures().as_bytes().to_vec()).unwrap()
 }
 
 pub fn team_head() -> Signed<TeamHead> {

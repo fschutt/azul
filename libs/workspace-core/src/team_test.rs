@@ -85,9 +85,14 @@ fn gone(kind: Kind, id: &str) -> Change {
 
 /// Whether the line of `member` counts.
 fn counts(team: &Team, member: &str, changes: &[Change]) -> Result<Team, String> {
+    counts_at(team, member, AT, changes)
+}
+
+/// The same of a line that was written at the time `at`.
+fn counts_at(team: &Team, member: &str, at: u64, changes: &[Change]) -> Result<Team, String> {
     let mut after = team.clone();
     let text = lines(changes).unwrap().remove(0);
-    after.take(&Said { number: team.read + 1, member, at: AT, text: &text });
+    after.take(&Said { number: team.read + 1, member, at, text: &text });
     match after.refused.last().filter(|refused| refused.line == after.read) {
         None => Ok(after),
         Some(refused) => {
@@ -157,12 +162,88 @@ fn the_last_owner_stays_and_the_founder_is_one_until_the_list_says_who() {
     assert_eq!(counts(&team, ANNA, &[gone(Kind::Person, ANNA_ID)]).map(|_| ()), last.clone());
     assert_eq!(counts(&team, ANNA, &[set(&team, Kind::Person, ANNA_ID, |value| value["role"] = "Admin".into())]).map(|_| ()), last);
     let two = counts(&team, ANNA, &[set(&team, Kind::Person, BEN_ID, |value| value["role"] = "Owner".into())]).unwrap();
-    let left = counts(&two, BEN, &[gone(Kind::Person, ANNA_ID)]).unwrap();
+    // Ben asked for it, and two days are over
+    let asked = counts(&two, BEN, &[asks(&two, ANNA_ID)]).unwrap();
+    let left = counts_at(&asked, BEN, AT + OWNER_WAIT_SECS, &[gone(Kind::Person, ANNA_ID)]).unwrap();
     assert_eq!((left.person_of(ANNA), left.person_of(BEN)), (None, Some((BEN_ID.to_string(), Role::Owner))), "the founder is nobody any more");
     // before anybody is in the list
     let empty = Team::new(ANNA);
     assert_eq!((empty.person_of(ANNA), empty.person_of(BEN)), (Some((String::new(), Role::Owner)), None));
     assert!(counts(&empty, BEN, &[Change { kind: Kind::About, id: String::new(), value: Some("Mine".into()) }]).is_err());
+}
+
+/// The change that asks an owner to go. The time that it says is not the one that counts.
+fn asks(team: &Team, person: &str) -> Change {
+    set(team, Kind::Person, person, |value| value["leaves_at"] = 1.into())
+}
+
+/// Two owners: neither throws the other one out, or makes less of him, on the same day.
+#[test]
+fn an_owner_goes_two_days_after_another_one_asked() {
+    let (_, _, team) = shared_by_anna();
+    let team = counts(&team, ANNA, &[set(&team, Kind::Person, BEN_ID, |value| value["role"] = "Owner".into())]).unwrap();
+    let less = |team: &Team| set(team, Kind::Person, BEN_ID, |value| { value["role"] = "Member".into(); drop(value.as_object_mut().unwrap().remove("leaves_at")); });
+    let waits = Err("azworkspace-owner-waits".to_string());
+    for change in [gone(Kind::Person, BEN_ID), less(&team)] {
+        assert_eq!(counts(&team, ANNA, &[change.clone()]).map(|_| ()), waits, "nobody asked: {change:?}");
+        assert_eq!(counts_at(&team, ANNA, AT + 9 * OWNER_WAIT_SECS, &[asks(&team, BEN_ID), change]).map(|_| ()), waits, "both in one line");
+    }
+    let asked = counts(&team, ANNA, &[asks(&team, BEN_ID)]).unwrap();
+    assert_eq!(asked.person(BEN_ID).unwrap().leaves_at, Some(AT + OWNER_WAIT_SECS), "from the time of the line");
+    let again = counts_at(&asked, ANNA, AT + 100, &[set(&asked, Kind::Person, BEN_ID, |value| value["leaves_at"] = 2.into())]).unwrap();
+    assert_eq!(again.person(BEN_ID).unwrap().leaves_at, Some(AT + OWNER_WAIT_SECS), "whoever asks twice changes nothing");
+    for change in [gone(Kind::Person, BEN_ID), less(&asked)] {
+        assert_eq!(counts_at(&asked, ANNA, AT + OWNER_WAIT_SECS - 1, &[change.clone()]).map(|_| ()), waits, "{change:?}");
+        assert!(counts_at(&asked, ANNA, AT + OWNER_WAIT_SECS, &[change.clone()]).is_ok(), "{change:?}");
+    }
+    assert!(asked.has_to_wait(BEN_ID, ANNA, AT + OWNER_WAIT_SECS - 1) && !asked.has_to_wait(BEN_ID, ANNA, AT + OWNER_WAIT_SECS));
+    // he goes by himself whenever he wants
+    assert!(counts(&team, BEN, &[gone(Kind::Person, BEN_ID)]).is_ok());
+}
+
+/// Ben says no, and Anna has to ask anew.
+#[test]
+fn an_owner_who_says_no_stays() {
+    let (_, _, team) = shared_by_anna();
+    let team = counts(&team, ANNA, &[set(&team, Kind::Person, BEN_ID, |value| value["role"] = "Owner".into())]).unwrap();
+    let asked = counts(&team, ANNA, &[asks(&team, BEN_ID)]).unwrap();
+    let no = |value: &mut Value| drop(value.as_object_mut().unwrap().remove("leaves_at"));
+    let stays = counts_at(&asked, BEN, AT + 47 * 3600, &[set(&asked, Kind::Person, BEN_ID, no)]).unwrap();
+    let late = AT + 2 * OWNER_WAIT_SECS;
+    assert_eq!(counts_at(&stays, ANNA, late, &[gone(Kind::Person, BEN_ID)]).map(|_| ()), Err("azworkspace-owner-waits".to_string()));
+    let anew = counts_at(&stays, ANNA, late, &[asks(&stays, BEN_ID)]).unwrap();
+    assert_eq!(anew.person(BEN_ID).unwrap().leaves_at, Some(late + OWNER_WAIT_SECS));
+}
+
+/// Only an owner asks, and only an owner who is in is asked: an administrator does not, and somebody who never came in needs no time to say no.
+#[test]
+fn only_owners_ask_an_owner_to_go() {
+    let (_, _, team) = shared_by_anna();
+    let no = Err("azworkspace-not-allowed".to_string());
+    assert_eq!(counts(&team, BEN, &[asks(&team, ANNA_ID)]).map(|_| ()), no);
+    assert!(counts(&team, ANNA, &[asks(&team, BEN_ID)]).is_err(), "Ben is no owner");
+    let two = counts(&team, ANNA, &[set(&team, Kind::Person, EMIL_ID, |value| value["role"] = "Owner".into())]).unwrap();
+    assert!(counts(&two, ANNA, &[asks(&two, EMIL_ID)]).is_err(), "nobody came in as Emil");
+    assert!(counts(&two, ANNA, &[gone(Kind::Person, EMIL_ID)]).is_ok());
+}
+
+/// The workspace was shared as Anna, and belongs to Emil. Emil is an owner now and comes in; Anna's entry goes two days later, and not before.
+#[test]
+fn a_wrong_owner_is_replaced_and_leaves_after_48_hours() {
+    let (mut anna, _, team) = shared_by_anna();
+    anna.hand_over(ANNA_ID, EMIL_ID, AT).unwrap();
+    let change = team.changes(&anna);
+    assert_eq!(change.len(), 2, "one line with the two entries: {change:?}");
+    let handed = counts(&team, ANNA, &change).unwrap();
+    assert_eq!((handed.expected_role(EMIL_ID), handed.person(ANNA_ID).unwrap().leaves_at), (Some(Role::Owner), Some(AT + OWNER_WAIT_SECS)));
+    // an administrator lets nobody in as an owner, so Anna does it
+    let emil = |value: &mut Value| value["member"] = "e5".into();
+    assert!(counts(&handed, BEN, &[set(&handed, Kind::Person, EMIL_ID, emil)]).is_err());
+    let in_now = counts(&handed, ANNA, &[set(&handed, Kind::Person, EMIL_ID, emil)]).unwrap();
+    assert_eq!(counts_at(&in_now, "e5", AT + OWNER_WAIT_SECS - 1, &[gone(Kind::Person, ANNA_ID)]).map(|_| ()), Err("azworkspace-owner-waits".to_string()));
+    let right = counts_at(&in_now, "e5", AT + OWNER_WAIT_SECS, &[gone(Kind::Person, ANNA_ID)]).unwrap();
+    assert_eq!((right.person_of(ANNA), right.person_of("e5")), (None, Some((EMIL_ID.to_string(), Role::Owner))));
+    assert!(right.took_out(ANNA));
 }
 
 /// Who joined says which account is the own one, and nothing else.

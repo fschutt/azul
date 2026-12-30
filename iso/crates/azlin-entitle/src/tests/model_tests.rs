@@ -58,6 +58,7 @@ impl Model {
                 account,
                 tier,
                 days,
+                rest: _,
                 source,
             } => {
                 let m = self.accounts.entry(*account).or_default();
@@ -252,9 +253,10 @@ fn stream(seed: u64) {
                     account: acct(account),
                     tier: tier(plan_tier),
                     days: Days::new(rng.between(1, 60)),
+                    rest: Rest::DayForDay,
                     source: Source {
                         id: chain,
-                        kind: SourceKind::Token,
+                        kind: SourceKind::Operator,
                     },
                 }),
             71..=82 => Some(change(a, plan_tier, id)),

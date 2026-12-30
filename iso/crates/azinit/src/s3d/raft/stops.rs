@@ -12,7 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use azlin_metasafety::guard::{PassOver, Taken};
+use azlin_metasafety::crashloop::Stuck;
+use azlin_metasafety::guard::{PassOver, Retry, Taken};
 use azlin_metasafety::skip::{SkipFault, SkipStore, Waiting};
 use azlin_metasafety::status::StuckLine;
 use azlin_metasafety::{
@@ -22,7 +23,7 @@ use azlin_metasafety::{
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::RaftResponse;
 use azlin_regbase::{LeaderTime, LogIndex, SmallText};
-use rusqlite::params;
+use rusqlite::{params, Connection};
 
 use super::trial::{failure_of, last_applied};
 use super::TypeConfig;
@@ -52,7 +53,33 @@ pub enum Halt {
 }
 
 /// What this server knows about entries that stopped it. The state machine asks it before each entry ([`Stops::apply`]).
-pub struct Stops(Mutex<Guard<NoteFile, SkipFile>>);
+pub struct Stops {
+    /// It is held while an entry applies, which can take seconds.
+    guard: Mutex<Guard<NoteFile, SkipFile>>,
+    /// What the guard said last. The status page reads it and does not wait for an entry.
+    stand: Mutex<Stand>,
+}
+
+/// How this server stands to the log of its metadata group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stand {
+    /// The last entry that is in its meta.db.
+    pub applied: LogIndex,
+    /// The entry that it leaves alone. It applies no later one.
+    pub stuck: Option<Stuck>,
+    /// The entries for which the operator's word lies here.
+    pub waiting: Vec<Stuck>,
+}
+
+impl Stand {
+    fn of(guard: &Guard<NoteFile, SkipFile>) -> Stand {
+        Stand {
+            applied: guard.applied(),
+            stuck: guard.stuck(),
+            waiting: guard.waiting().collect(),
+        }
+    }
+}
 
 impl Stops {
     /// Reads the two notes in `dir`, the directory of the open meta.db `db`. `release` is the release of this program: the
@@ -80,11 +107,22 @@ impl Stops {
         if let Some(stuck) = guard.stuck() {
             log::error!(target: "azlin::raft", "{}", StuckLine(stuck));
         }
-        Ok(Stops(Mutex::new(guard)))
+        Ok(Stops {
+            stand: Mutex::new(Stand::of(&guard)),
+            guard: Mutex::new(guard),
+        })
     }
 
-    fn guard(&self) -> MutexGuard<'_, Guard<NoteFile, SkipFile>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Asks the guard, and keeps for the status page how the server stands afterwards.
+    fn with_guard<T>(&self, ask: impl FnOnce(&mut Guard<NoteFile, SkipFile>) -> T) -> T {
+        let mut guard = self.guard.lock().unwrap_or_else(PoisonError::into_inner);
+        let answer = ask(&mut guard);
+        *self.kept() = Stand::of(&guard);
+        answer
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Stand> {
+        self.stand.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Applies the next entry of the log with `apply`, or passes it over, or leaves it alone.
@@ -103,30 +141,31 @@ impl Stops {
     ) -> Result<RaftResponse, Halt> {
         let index = LogIndex::new(entry.log_id.index);
         let hash = hash_of(entry)?;
-        let mut guard = self.guard();
-        let answer = match guard.before(index, hash)? {
-            Step::Apply => match apply(db, entry) {
-                Ok(answer) => answer,
-                Err(why) => {
-                    // a note that cannot be written is no reason to hide why the entry failed
-                    if let Err(note) = guard.failed(index, hash, &failure_of(&why)) {
-                        log::error!(target: "azlin::raft", "entry {index} stopped this server, and that could not be written down: {note}");
+        self.with_guard(|guard| {
+            let answer = match guard.before(index, hash)? {
+                Step::Apply => match apply(db, entry) {
+                    Ok(answer) => answer,
+                    Err(why) => {
+                        // a note that cannot be written is no reason to hide why the entry failed
+                        if let Err(note) = guard.failed(index, hash, &failure_of(&why)) {
+                            log::error!(target: "azlin::raft", "entry {index} stopped this server, and that could not be written down: {note}");
+                        }
+                        return Err(Halt::Failed(why));
                     }
-                    return Err(Halt::Failed(why));
+                },
+                Step::PassOver(skip) => {
+                    pass_over(db, entry, &skip)?;
+                    log::warn!(target: "azlin::raft", "entry {index} ({}) was passed over by the operator's word", hash.short());
+                    RaftResponse::Error("the operator had this entry passed over".into())
                 }
-            },
-            Step::PassOver(skip) => {
-                pass_over(db, entry, &skip)?;
-                log::warn!(target: "azlin::raft", "entry {index} ({}) was passed over by the operator's word", hash.short());
-                RaftResponse::Error("the operator had this entry passed over".into())
+                Step::Stuck(stuck) => return Err(Halt::LeftAlone(StuckLine(stuck))),
+            };
+            // the entry is committed. If the note stays, the next start sees that the entry is in meta.db and takes the note away
+            if let Err(note) = guard.done() {
+                log::warn!(target: "azlin::raft", "the note about entry {index} is still there: {note}");
             }
-            Step::Stuck(stuck) => return Err(Halt::LeftAlone(StuckLine(stuck))),
-        };
-        // the entry is committed. If the note stays, the next start sees that the entry is in meta.db and takes the note away
-        if let Err(note) = guard.done() {
-            log::warn!(target: "azlin::raft", "the note about entry {index} is still there: {note}");
-        }
-        Ok(answer)
+            Ok(answer)
+        })
     }
 
     /// A snapshot of another server took the place of meta.db, and goes up to the entry `applied`.
@@ -134,13 +173,19 @@ impl Stops {
     /// # Errors
     /// The note could not be taken away. The snapshot counts all the same.
     pub fn snapshot(&self, applied: u64) -> Result<(), GuardError> {
-        self.guard().snapshot(LogIndex::new(applied))
+        self.with_guard(|guard| guard.snapshot(LogIndex::new(applied)))
     }
 
     /// The entry that this server leaves alone, as a line for its status and for the notice to the operator.
     #[must_use]
     pub fn stuck(&self) -> Option<StuckLine> {
-        self.guard().stuck().map(StuckLine)
+        self.kept().stuck.map(StuckLine)
+    }
+
+    /// How this server stands to the log, for its status page.
+    #[must_use]
+    pub fn stand(&self) -> Stand {
+        self.kept().clone()
     }
 
     /// Takes the operator's signed word that one entry is passed over, and keeps it until this server comes to that entry.
@@ -154,7 +199,15 @@ impl Stops {
         trust: &MapTrust,
         now: LeaderTime,
     ) -> Result<Taken, GuardError> {
-        self.guard().take_skip(signed, trust, now)
+        self.with_guard(|guard| guard.take_skip(signed, trust, now))
+    }
+
+    /// The operator wants this server to try the entry `at` again, for example after the disk under meta.db was replaced.
+    ///
+    /// # Errors
+    /// The note about the entry could not be taken away. The server goes on leaving the entry alone.
+    pub fn retry(&self, at: Stuck) -> Result<Retry, GuardError> {
+        self.with_guard(|guard| guard.retry(at))
     }
 }
 
@@ -181,6 +234,32 @@ fn pass_over(db: &MetaDb, entry: &Entry, skip: &PassOver) -> Result<(), MetaErro
     drop(put);
     tx.commit()?;
     Ok(())
+}
+
+/// The entries that this server passed over, the newest first, at most `most` of them.
+///
+/// # Errors
+/// meta.db does not answer, or a row in it is damaged.
+pub fn passed_over(conn: &Connection, most: usize) -> Result<Vec<Stuck>, MetaError> {
+    let mut read =
+        conn.prepare("select key, value from sm_meta where substr(key, 1, length(?1)) = ?1")?;
+    let rows = read.query_map([PASSED], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+    })?;
+    let mut passed = Vec::new();
+    for row in rows {
+        let (key, value) = row?;
+        let index = key.strip_prefix(PASSED).and_then(|n| n.parse().ok());
+        let entry = std::str::from_utf8(&value).ok().and_then(EntryHash::parse);
+        let (Some(index), Some(entry)) = (index, entry) else {
+            return Err(MetaError::Encoding(format!("the row {key:?}")));
+        };
+        let index = LogIndex::new(index);
+        passed.push(Stuck { index, entry });
+    }
+    passed.sort_by(|one, other| other.index.cmp(&one.index));
+    passed.truncate(most);
+    Ok(passed)
 }
 
 /// Reads a small file. None when it is not there.

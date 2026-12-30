@@ -1,12 +1,13 @@
 //! What somebody who may can do with the objects of a space: read them, write them, take them away.
 //!
-//! An object is named by what it is ([`Lies`]): "the head", "the pack with this id". Where it lies in the store is worked
-//! out here, from the account and the space of the right. So a handler that mixes up two spaces cannot be written.
+//! An object is named by its [`ObjectName`]: "the pack with this id". Where it lies in the store is worked out here, from
+//! the account and the space of the right. So a handler that mixes up two spaces cannot be written.
 
 use azlin_proto::raft::{ListPage, ObjectMeta, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{LeaderTime, SpaceId};
-use azlin_wire::ids::ObjectName;
+use azlin_regbase::{AccountId, LeaderTime, SpaceId};
+use azlin_registry::sync_rows::{ObjectAt, ObjectFact, ObjectSeen};
+use azlin_wire::ids::{Again, ObjectName};
 use azlin_wire::verbs::ObjectClass;
 use bytes::Bytes;
 use futures::Stream;
@@ -15,19 +16,20 @@ use tokio::sync::mpsc;
 use super::{may, About, Allowed, By, Kind, NotDone, OfSpace, Said};
 use crate::s3d::native::account::{Account, Writes};
 use crate::s3d::native::answer::Refused;
-use crate::s3d::native::commit::{version_of, Fate, Verdict};
+use crate::s3d::native::commit::{time_of, Fate, Verdict};
 use crate::s3d::native::mark::Mark;
-use crate::s3d::native::names::{Bucket, Lies, Place, Shelf};
+use crate::s3d::native::names::{Bucket, Place, Shelf};
 use crate::s3d::native::room::{Room, Used};
 use crate::s3d::native::store::{Store, Way};
-use crate::s3d::native::uploads::{Once, OnlyIf};
+use crate::s3d::native::uploads::Once;
 use crate::s3d::placed::BodyWritten;
+use crate::s3d::stored::{Stored, Wanted};
 use crate::s3d::NodeError;
 
 /// A right with which objects are read.
 pub trait Reads: Kind<Held = OfSpace> {
     /// Whether it reaches this object.
-    fn reaches(about: &About, what: &Lies) -> bool;
+    fn reaches(about: &About, what: &ObjectName) -> bool;
 
     /// Whether the state of the account lets somebody with this right read.
     ///
@@ -37,7 +39,7 @@ pub trait Reads: Kind<Held = OfSpace> {
 }
 
 impl Reads for may::Read {
-    fn reaches(_: &About, _: &Lies) -> bool {
+    fn reaches(_: &About, _: &ObjectName) -> bool {
         true
     }
 
@@ -48,18 +50,17 @@ impl Reads for may::Read {
 
 impl Reads for may::Open {
     /// Only the object in the header: a link opens that one, and whoever has the link must not get to the others.
-    fn reaches(about: &About, what: &Lies) -> bool {
-        match (about, what) {
-            (About::Object(_, named), Lies::Object(wanted)) => named == wanted,
-            (About::Object(_, _), Lies::Head) => false,
-            (
-                About::Account
-                | About::Space(_)
-                | About::Upload(_)
-                | About::Request(_)
-                | About::Link(_),
-                _,
-            ) => false,
+    fn reaches(about: &About, what: &ObjectName) -> bool {
+        match about {
+            About::Object(_, named) | About::Part(_, named, _) => named == what,
+            About::Account
+            | About::Space(_)
+            | About::Log(_, _)
+            | About::Upload(_)
+            | About::Request(_)
+            | About::Link(_)
+            | About::Invitation { .. }
+            | About::NewAccount(_) => false,
         }
     }
 
@@ -73,7 +74,7 @@ impl Reads for may::Open {
 macro_rules! reads_what_it_changes {
     ($($right:ident)+) => {
         $(impl Reads for may::$right {
-            fn reaches(_: &About, _: &Lies) -> bool {
+            fn reaches(_: &About, _: &ObjectName) -> bool {
                 true
             }
 
@@ -89,42 +90,35 @@ reads_what_it_changes!(Change Append Manage);
 /// A right with which objects are written.
 pub trait WritesObjects: Kind<Held = OfSpace> {
     /// Whether it may put something there.
-    fn may_put(about: &About, what: &Lies) -> bool;
+    fn may_put(about: &About, what: &ObjectName) -> bool;
 }
 
 impl WritesObjects for may::Change {
-    fn may_put(_: &About, _: &Lies) -> bool {
+    fn may_put(_: &About, _: &ObjectName) -> bool {
         true
     }
 }
 
 impl WritesObjects for may::Drop {
     /// Only into the file request whose address he has. He gets no way to the files of the space, not even to their names.
-    fn may_put(about: &About, what: &Lies) -> bool {
+    fn may_put(about: &About, what: &ObjectName) -> bool {
         match (about, what) {
-            (About::Request(his), Lies::Object(ObjectName::Drop { request, .. })) => his == request,
-            (
-                About::Request(_),
-                Lies::Object(ObjectName::Pack { .. } | ObjectName::Repository { .. }) | Lies::Head,
-            )
+            (About::Request(his), ObjectName::Drop { request, .. }) => his == request,
+            (About::Request(_), ObjectName::Pack { .. } | ObjectName::Repository { .. })
             | (
                 About::Account
                 | About::Space(_)
                 | About::Object(_, _)
+                | About::Part(_, _, _)
+                | About::Log(_, _)
                 | About::Upload(_)
-                | About::Link(_),
+                | About::Link(_)
+                | About::Invitation { .. }
+                | About::NewAccount(_),
                 _,
             ) => false,
         }
     }
-}
-
-/// What became of an object that was to go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Removed {
-    Now,
-    /// There was none.
-    NotThere,
 }
 
 impl<S: Store, R: Kind<Held = OfSpace>> Allowed<S, R> {
@@ -133,11 +127,15 @@ impl<S: Store, R: Kind<Held = OfSpace>> Allowed<S, R> {
         self.held.space
     }
 
-    fn place(&self, what: &Lies) -> Place {
-        match what {
-            Lies::Head => Place::head_in(&self.held.bucket, &self.held.space),
-            Lies::Object(name) => Place::object_in(&self.held.bucket, &self.held.space, name),
-        }
+    /// The account that has the space. It is the one that the registry names, and not always the one of the person: a
+    /// guest has another one.
+    #[must_use]
+    pub const fn account(&self) -> AccountId {
+        self.held.owner
+    }
+
+    fn place(&self, what: &ObjectName) -> Place {
+        Place::object_in(&self.held.bucket, &self.held.space, what)
     }
 
     /// How much the account may hold after this write.
@@ -191,10 +189,10 @@ impl<S: Store, R: Reads> Allowed<S, R> {
     /// The right does not reach it, the state of the account does not allow it, or it cannot be read now.
     pub async fn row(
         &self,
-        what: &Lies,
+        what: &ObjectName,
         doing: &'static str,
     ) -> Result<Option<ObjectMeta>, Refused> {
-        R::lets_read(&self.held.account)?;
+        self.lets_read()?;
         if !R::reaches(self.about(), what) {
             return Err(Refused::OutOfScope);
         }
@@ -202,10 +200,18 @@ impl<S: Store, R: Reads> Allowed<S, R> {
         row.map_err(|why| Refused::by_store(&why, doing))
     }
 
+    /// Whether the state of the account lets somebody with this right read.
+    ///
+    /// # Errors
+    /// The account is closed or locked.
+    pub fn lets_read(&self) -> Result<(), Refused> {
+        R::lets_read(&self.held.account)
+    }
+
     /// The bytes of an object from `from` up to and without `to`. Each piece was checked against its shards.
     pub fn bytes(
         &self,
-        what: &Lies,
+        what: &ObjectName,
         row: &ObjectMeta,
         from: u64,
         to: u64,
@@ -291,7 +297,8 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
         self.inner.free.forget(written).await;
     }
 
-    /// Asks the metadata group to make `written` the object `what`, if `only_if` holds there.
+    /// Asks the metadata group to make `written` the object `what`. An object never changes: when the name is taken, the
+    /// answer says whether the same bytes are there.
     ///
     /// # Errors
     /// [`Refused::TooFew`]: it did not count, and it never will, because nothing was logged. Every other one: nobody knows
@@ -299,9 +306,8 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
     pub async fn commit(
         &self,
         written: &BodyWritten,
-        what: &Lies,
+        what: &ObjectName,
         mark: &Mark,
-        only_if: &OnlyIf,
     ) -> Result<Verdict, Refused> {
         if !R::may_put(self.about(), what) {
             self.forget(written).await;
@@ -314,15 +320,16 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
             created_at: i64::try_from(self.inner.free.now().as_secs()).unwrap_or(i64::MAX),
             ..ObjectMeta::default()
         };
-        let (if_match, if_nothing) = match only_if {
-            OnlyIf::Always => (None, false),
-            OnlyIf::Nothing => (None, true),
-            OnlyIf::Mark(mark) => (Some(mark.clone()), false),
-        };
         let place = self.place(what);
         let bucket = place.bucket().as_str().to_string();
         let key = place.key().to_string();
-        let request = written.put_request(bucket, key, object, if_match, if_nothing);
+        let only_if_nothing = true;
+        let put = written.put_request(bucket, key, object, None, only_if_nothing);
+        // A deleted object is hidden for some days. While it is, its name is taken: with a second one beside it, the end
+        // of its time would take the wrong one away.
+        let request = RaftRequest::PutIfAbsent {
+            inner: Box::new(put),
+        };
         let said = match self.propose(request).await {
             Ok(said) => said,
             Err(NotDone::NoRight(refused)) => {
@@ -334,12 +341,11 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
             }
         };
         let verdict = match said {
-            RaftResponse::Written {
-                version,
-                last_modified,
-                ..
-            } => return version_of(version, last_modified).map(Verdict::Counts),
-            RaftResponse::PreconditionFailed => Verdict::NotMet,
+            RaftResponse::Written { last_modified, .. } => {
+                let (again, time) = (Again::Now, time_of(last_modified));
+                return Ok(Verdict::Counts { again, time });
+            }
+            RaftResponse::PreconditionFailed => self.there(what, mark).await?,
             RaftResponse::QuotaExceeded => Verdict::Full,
             RaftResponse::NoSuchSession => Verdict::NoUpload,
             other @ (RaftResponse::Ok
@@ -352,6 +358,10 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
             | RaftResponse::Purged { .. }
             | RaftResponse::PurgedPage { .. }
             | RaftResponse::RestoredPage { .. }
+            | RaftResponse::Batch(_)
+            | RaftResponse::Registry { .. }
+            // `propose` has answered it already
+            | RaftResponse::RightGone
             | RaftResponse::Error(_)) => {
                 log::error!(target: "azlin::native", "azlin/1: the metadata group answered a commit with {other:?}");
                 return Err(Refused::NotReadable);
@@ -364,6 +374,65 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
         Ok(verdict)
     }
 
+    /// The name is taken: whether by the same bytes, and whether they can be read.
+    async fn there(&self, what: &ObjectName, mark: &Mark) -> Result<Verdict, Refused> {
+        let row = self.inner.free.store.row(&self.place(what)).await;
+        let row = row.map_err(|why| Refused::by_store(&why, "looking for an object"))?;
+        let Some(row) = row else {
+            return self.hidden(what, mark).await;
+        };
+        match Mark::parse(&row.etag) {
+            Some(there) if there.hash == mark.hash => Ok(Verdict::Counts {
+                again: Again::Already,
+                time: time_of(row.created_at),
+            }),
+            Some(there) => Ok(Verdict::OtherBytes(there.hash)),
+            None => {
+                log::error!(target: "azlin::native", "azlin/1: an object is there that this door did not write");
+                Err(Refused::NotReadable)
+            }
+        }
+    }
+
+    /// The name is taken and nobody can read the object: somebody has deleted it.
+    async fn hidden(&self, what: &ObjectName, mark: &Mark) -> Result<Verdict, Refused> {
+        let at = ObjectAt {
+            account: self.held.owner,
+            space: self.held.space,
+            name: what.clone(),
+        };
+        let fact = self.look(move |rows| rows.object(&at)).await?;
+        match fact {
+            Some(ObjectFact { hash, .. }) if hash != mark.hash => Ok(Verdict::OtherBytes(hash)),
+            Some(ObjectFact {
+                seen: ObjectSeen::Hidden { .. },
+                ..
+            }) => Ok(Verdict::Hidden),
+            // It came back, or its time ended, between the two looks. Or this server has not read of the deletion yet.
+            // The client asks once more and hears which of them it is.
+            Some(ObjectFact {
+                seen: ObjectSeen::There,
+                ..
+            })
+            | None => Err(Refused::NotNow),
+        }
+    }
+
+    /// What the servers have of an object whose commit counted, and their receipts.
+    ///
+    /// # Errors
+    /// Nobody can tell now. The object is there all the same.
+    pub async fn stored(&self, what: &ObjectName, mark: &Mark) -> Result<Stored, Refused> {
+        let object = Wanted {
+            place: self.place(what),
+            mark: *mark,
+        };
+        let stored = self.inner.free.store.stored(&object).await;
+        stored.map_err(|why| {
+            Refused::by_store(&why, "asking the servers for their receipts").after_a_step()
+        })
+    }
+
     /// Ends an upload whose commit was asked for, and says whether that commit counted.
     ///
     /// # Errors
@@ -371,7 +440,7 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
     pub async fn settle(
         &self,
         written: &BodyWritten,
-        what: &Lies,
+        what: &ObjectName,
         mark: &Mark,
     ) -> Result<Fate, Refused> {
         settle(&*self.inner.free.store, written, &self.place(what), mark).await
@@ -380,11 +449,10 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
     /// What a commit asks for, with the place that it is for. An upload keeps it, so that whoever cancels it finds the
     /// object again.
     #[must_use]
-    pub fn once(&self, name: ObjectName, only_if: OnlyIf) -> Once {
+    pub fn once(&self, name: ObjectName) -> Once {
         Once {
-            place: Place::object_in(&self.held.bucket, &self.held.space, &name),
+            place: self.place(&name),
             name,
-            only_if,
         }
     }
 }
@@ -401,36 +469,6 @@ impl<S: Store> Allowed<S, may::OwnUpload> {
         mark: &Mark,
     ) -> Result<Fate, Refused> {
         settle(&*self.inner.free.store, written, &once.place, mark).await
-    }
-}
-
-impl<S: Store> Allowed<S, may::Change> {
-    /// Takes an object away.
-    ///
-    /// # Errors
-    /// The state of the account does not allow it, the right has ended, or nobody knows whether it went.
-    pub async fn delete(&self, name: ObjectName) -> Result<Removed, NotDone> {
-        self.may_delete().map_err(NotDone::NoRight)?;
-        if self.deletes_from().is_some() {
-            return Err(NotDone::NoRight(Refused::ReadOnly));
-        }
-        let place = self.place(&Lies::Object(name));
-        let request = RaftRequest::Delete {
-            bucket: place.bucket().as_str().to_string(),
-            key: place.key().to_string(),
-            at: i64::try_from(self.inner.free.now().as_secs()).unwrap_or(i64::MAX),
-            if_match: None,
-        };
-        match self.propose(request).await? {
-            RaftResponse::Deleted { existed: true } => Ok(Removed::Now),
-            RaftResponse::Deleted { existed: false } | RaftResponse::NotFound => {
-                Ok(Removed::NotThere)
-            }
-            other => {
-                let why = format!("the metadata group answered a delete with {other:?}");
-                Err(NotDone::Store(NodeError::Internal(why)))
-            }
-        }
     }
 }
 
@@ -458,9 +496,8 @@ async fn settle<S: Store>(
     let row = store.row(place).await;
     let row = row.map_err(|why| Refused::by_store(&why, "looking for an object").after_a_step())?;
     match row {
-        Some(row) if row.etag == mark.to_string() => {
-            version_of(row.version, row.created_at).map(Fate::Counted)
-        }
+        // an object never changes, so the same mark is this very object, whoever sent it
+        Some(row) if row.etag == mark.to_string() => Ok(Fate::Counted(time_of(row.created_at))),
         Some(_) | None => {
             if written.session.is_none() {
                 store.forget(written).await;

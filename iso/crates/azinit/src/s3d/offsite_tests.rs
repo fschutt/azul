@@ -8,6 +8,7 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
+use azlin_proto::units::{deadline_for, Throughput};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -21,8 +22,8 @@ use crate::s3d::meta::db::MetaDb;
 /// Range, DELETE, MOVE, PROPFIND at Depth 0, 1 and infinity (a request without a Depth is one at
 /// infinity). The quirks of servers in the field can be switched on.
 #[derive(Default)]
-struct Dav {
-    files: BTreeMap<String, Vec<u8>>,
+pub(super) struct Dav {
+    pub(super) files: BTreeMap<String, Vec<u8>>,
     dirs: std::collections::BTreeSet<String>,
     /// A ranged GET is answered with the whole file.
     ignore_range: bool,
@@ -58,7 +59,7 @@ fn remove_tree(d: &mut Dav, dir: &str) {
     d.files.retain(|k, _| !k.starts_with(dir));
 }
 
-type Shared = Arc<Mutex<Dav>>;
+pub(super) type Shared = Arc<Mutex<Dav>>;
 
 fn parent(path: &str) -> String {
     let p = path.trim_end_matches('/');
@@ -78,6 +79,7 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
         .and_then(|v| v.to_str().ok())
         .and_then(|u| u.split_once("://").map(|(_, rest)| rest.to_string()))
         .and_then(|rest| rest.find('/').map(|i| rest[i..].to_string()));
+    let keeps = req.headers().get("overwrite").is_some_and(|v| v == "F");
     let range = req
         .headers()
         .get("range")
@@ -193,6 +195,15 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
                 None => reply(StatusCode::OK, f.clone()),
             },
         },
+        // RFC 4918 9.9.4: with Overwrite: F a file that has the name stays, and nothing moves
+        "MOVE"
+            if keeps
+                && destination
+                    .as_ref()
+                    .is_some_and(|to| d.files.contains_key(to)) =>
+        {
+            reply(StatusCode::PRECONDITION_FAILED, vec![])
+        }
         "MOVE" => match (d.files.remove(&path), destination) {
             (Some(f), Some(to)) => {
                 let existed = d.files.insert(to, f).is_some();
@@ -261,7 +272,7 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
 }
 
 /// Starts the stand-in; returns its base URL (with a `/copy/` prefix collection) and its state.
-async fn dav_server() -> (String, Shared) {
+pub(super) async fn dav_server() -> (String, Shared) {
     let (root, dav) = dav_server_empty().await;
     dav.lock().unwrap().dirs.insert("/copy/".into());
     (format!("{root}copy/"), dav)
@@ -289,6 +300,58 @@ async fn dav_server_empty() -> (String, Shared) {
         }
     });
     (format!("http://{addr}/"), dav)
+}
+
+/// Hands each connection to a program in this process, as the line of init does on a server.
+struct Line(Arc<program::Program>);
+
+impl crate::s3d::node_rows::talk::Opens for Line {
+    fn open(&self) -> std::io::Result<Box<dyn crate::s3d::node_rows::talk::Stream>> {
+        let (here, there) = tokio::io::duplex(4096);
+        let program = self.0.clone();
+        tokio::spawn(async move {
+            // the store sees that the connection ended
+            let _ = program.serve(Box::new(there)).await;
+        });
+        Ok(Box::new(here))
+    }
+}
+
+/// node.toml of a server that copies to `url` and seals the copy when `key` is there.
+pub(super) fn node_that_copies(
+    url: &str,
+    key: Option<[u8; 32]>,
+) -> azlin_proto::node_toml::NodeToml {
+    let seed = azlin_proto::b64(&[1u8; 32]);
+    let mut node = azlin_proto::node_toml::NodeToml::parse(&format!(
+        "node_id = 9\nseed = \"base64:{seed}\"\ncontrol_token = \"t\"\n"
+    ))
+    .unwrap();
+    node.offsite = azlin_proto::node_toml::OffsiteToml {
+        url: Some(url.into()),
+        user: Some("u1".into()),
+        password: Some("pw".into()),
+        key: key.map(|key| azlin_proto::b64(&key).into()),
+        ..Default::default()
+    };
+    node
+}
+
+/// The client of a store that has no login: a program obeys its orders, and lets `deletes_an_hour`
+/// files leave the copy.
+pub(super) fn beside(url: &str, key: Option<[u8; 32]>, deletes_an_hour: u32) -> DavClient {
+    crate::util::install_crypto_provider();
+    let node = node_that_copies(url, key);
+    let settings = program::CopySettings::of(&node).unwrap();
+    let http = crate::util::http::build_client(std::time::Duration::from_secs(30));
+    let root = dav::Dav::new(&settings.target, http);
+    let program = program::Program::new(root, settings.sealed, deletes_an_hour);
+    let cfg = azlin_proto::node_toml::OffsiteToml {
+        user: None,
+        password: None,
+        ..node.offsite
+    };
+    DavClient::beside(&cfg, Arc::new(Line(Arc::new(program)))).unwrap()
 }
 
 fn client(url: &str) -> DavClient {
@@ -5595,7 +5658,7 @@ fn an_offsite_restore_of_an_empty_object_writes_it() {
             .unwrap_or_else(|e| panic!("the leader refused it: {e:?}"));
         index += 1;
         let tx = db.conn.transaction().unwrap();
-        let r = MetaDb::apply_logged(&tx, index, Some(1), &sealed).unwrap();
+        let r = MetaDb::apply_logged(&tx, index, Some(1), &sealed, &db.checker).unwrap();
         tx.commit().unwrap();
         r
     };
@@ -6665,4 +6728,96 @@ fn d11_a_lost_chunk_asked_at_a_stamp_in_the_future_is_asked_again() {
         outcome: Outcome::Gone,
     };
     assert!(!ask_again(gone, now, u64::MAX), "gone stays gone");
+}
+
+/// RED when a copy or a restore does not get through the program that has the login: the copier says a
+/// name that the program does not take, or bytes are lost on the way.
+#[tokio::test]
+async fn a_whole_copy_and_its_restore_go_through_the_program() {
+    let (url, dav) = dav_server().await;
+    let c = beside(&url, Some(SEAL_KEY), 100);
+    let src = Mem::new().cutting();
+    *src.group.lock().unwrap() = Read::Found("01ABCdef".to_string());
+    let large = payload("large", 3 * 1024 * 1024 + 5);
+    src.put("a.txt", &payload("a", 3_000), 100);
+    src.put("empty", b"", 101);
+    let version = src.put("large", &large, 102);
+    let group = c.at(&GroupDir::named(1, "01ABCdef").dir);
+    let mut st = CopyState::default();
+    let done = round(&src, &group, &mut st, 200).await.unwrap();
+    assert_eq!((done.objects, st.last_error.clone()), (3, None));
+    {
+        let held = dav.lock().unwrap();
+        let below = "/copy/groups/000001-01ABCdef/";
+        assert!(held
+            .files
+            .keys()
+            .all(|k| k.starts_with(below) && !k.ends_with(layout::PART)));
+        let object = object_path("b", "large", version);
+        assert!(held.files[&format!("{below}{object}")] == large);
+        for path in [CURSOR.to_string(), sidecar_path(&object)] {
+            assert!(
+                held.files[&format!("{below}{path}")].starts_with(seal::MAGIC),
+                "{path}"
+            );
+        }
+        assert!(
+            held.files.keys().any(|k| k.ends_with(".db")),
+            "{:?}",
+            held.files.keys()
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (_dst, report) = restore_fresh(&c, dir.path()).await;
+    assert!(report.done == 3 && report.failed.is_empty(), "{report:?}");
+    assert_eq!(
+        copy_groups(&c).await.unwrap().len(),
+        2,
+        "the root and the group"
+    );
+}
+
+/// RED when the copier forgets a version that may leave the copy only later, or stops copying for it.
+#[tokio::test]
+async fn what_may_not_leave_the_copy_yet_leaves_it_in_a_later_round() {
+    let (url, dav) = dav_server().await;
+    let c = beside(&url, None, 3);
+    let src = Mem::new();
+    let old: Vec<u64> = (0..2)
+        .map(|n| src.put("a", &[n; 9], 100 + i64::from(n)))
+        .collect();
+    src.put("a", b"the newest", 103);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    src.apply(RaftRequest::Retention {
+        at: 10_000,
+        uploads_before: 0,
+        cold_before: 0,
+        purge: vec![("b".into(), 9_000)],
+    });
+    src.put("b", b"after it", 10_001);
+    let done = round(&src, &c, &mut st, 10_100).await.unwrap();
+    assert_eq!(
+        (done.objects, done.purged),
+        (1, 1),
+        "two files of three went, then one more"
+    );
+    assert_eq!((st.last_error.clone(), st.lag), (None, Secs::ZERO));
+    let holds = |version: u64| {
+        let path = format!("/copy/{}", object_path("b", "a", version));
+        dav.lock().unwrap().files.contains_key(&path)
+    };
+    assert_eq!(
+        old.iter().map(|v| holds(*v)).collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert_eq!(
+        Source::purges_waiting(&src, st.purge_seq).await,
+        Ok(1),
+        "it is not forgotten"
+    );
+    // an hour later, which is a program that has let none go yet
+    let c = beside(&url, None, 3);
+    let done = round(&src, &c, &mut st, 13_800).await.unwrap();
+    assert_eq!((done.purged, holds(old[1])), (1, false));
 }

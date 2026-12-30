@@ -40,6 +40,7 @@ pub mod fake;
 pub mod model;
 pub mod plan;
 pub mod seam;
+pub mod shared;
 pub mod work;
 
 pub use model::{Account, AccountUse, Book, Cause, Ends, Hand, Holding, Job, Names, Phase, Place, Ref, RefKind, Seen, Sessions, Step, StepState, Stops, Work};
