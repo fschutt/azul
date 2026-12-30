@@ -632,7 +632,8 @@ pub fn serve(room: &NetworkRoom, config: &Config, limits: &Limits, opener: &(dyn
     let (tx, rx) = mpsc::channel::<String>();
     let restart = Arc::new(AtomicBool::new(false));
     let control_stop = Arc::new(AtomicBool::new(false));
-    let mut restarting = false;
+    // Why the proxy ends so that a new start begins.
+    let mut anew = None;
     // Goes up with every turn of the loop below, for the word to systemd that this program works.
     let turns = Arc::new(AtomicU64::new(0));
     thread::scope(|scope| {
@@ -776,13 +777,12 @@ pub fn serve(room: &NetworkRoom, config: &Config, limits: &Limits, opener: &(dyn
                 break;
             }
             if restart.load(Ordering::SeqCst) {
-                restarting = true;
+                anew = Some("its settings were changed");
                 break;
             }
             // A command moved this server to another network: a new start opens the folder of that one, and nothing of this one is carried over in the memory.
             if ticks.is_multiple_of(10) && matches!(rooms::counts(store), Ok(false)) {
-                log("this server went into another network or out of its own");
-                restarting = true;
+                anew = Some("this server was moved into another network or out of its own");
                 break;
             }
             thread::sleep(Duration::from_millis(100));
@@ -825,8 +825,8 @@ pub fn serve(room: &NetworkRoom, config: &Config, limits: &Limits, opener: &(dyn
         log(&line);
     }
     started.stop();
-    if restarting {
-        return Err(Failure::new(exit::TRY_LATER, "restart", "the settings or the network of this server are other ones: the proxy ends and is started again"));
+    if let Some(why) = anew {
+        return Err(Failure::new(exit::TRY_LATER, "restart", format!("{why}, so the proxy ends, and what started it starts it again")));
     }
     Ok(())
 }

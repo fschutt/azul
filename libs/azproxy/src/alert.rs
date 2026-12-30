@@ -365,7 +365,7 @@ mod here {
                 // One that cannot be read says nothing about where the server is.
                 match crate::store::rooms::counts(&store) {
                     Ok(false) => {
-                        println!("this server went into another network or out of its own: the watch starts again");
+                        println!("this server was moved into another network or out of its own, so the watch ends, and what started it starts it again. If nothing does: azproxy alert serve --root {}", store.base_root().display());
                         std::process::exit(exit::OK);
                     }
                     Ok(true) | Err(_) => {}

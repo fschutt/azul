@@ -66,6 +66,11 @@ pub fn sync(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write
     })
 }
 
+/// A service manager, or the process above this one ([`first`]), starts the server again. This is the last line for a person who has neither.
+fn with_the_command(failure: Failure, parsed: &Parsed) -> Failure {
+    Failure { message: format!("{}. If nothing does: azproxy serve{}", failure.message, parsed.flags_text()), ..failure }
+}
+
 /// `azproxy serve`: the server, until it is stopped.
 ///
 /// # Errors
@@ -83,6 +88,10 @@ pub fn serve(parsed: &Parsed, env: &Env, err: &mut dyn Write) -> Result<i32, Fai
     let mut log = |line: &str| {
         let _ = writeln!(err, "azproxy: {line}");
     };
-    crate::serve::serve(&store, &config, &limits, &opener, &UreqTransport::for_links(limits.link_private), &clock, &stop, &mut log)?;
+    crate::serve::serve(&store, &config, &limits, &opener, &UreqTransport::for_links(limits.link_private), &clock, &stop, &mut log).map_err(|failure| if failure.code == "restart" { with_the_command(failure, parsed) } else { failure })?;
     Ok(exit::OK)
 }
+
+#[cfg(test)]
+#[path = "serve_command_test.rs"]
+mod tests;
