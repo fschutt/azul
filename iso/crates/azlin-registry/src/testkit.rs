@@ -34,7 +34,7 @@ use azlin_regbase::{
 use azlin_seams::{hash48, ByteCount};
 
 use crate::apply::{Applied, ApplyCtx};
-use crate::entries::{EntryKey, EntryRow, LogOf};
+use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::StoreError;
 use crate::events::DerivedEvent;
 use crate::family;
