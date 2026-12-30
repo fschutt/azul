@@ -16,6 +16,7 @@ own-ci-script | python3 scripts/test_own_ci.py
 guide-samples | python3 scripts/test_check_guide_samples.py
 arch-guard | python3 scripts/test_arch_guard.py && bash scripts/ci/arch_guard.sh
 pixel-diff | python3 -I scripts/test_e2e_pixel_diff.py
+own-folder | python3 scripts/test_own_folder.py && python3 sync-chaos/test_clean.py
 offered-apps | python3 scripts/offered.py check
 desktop-packages | python3 scripts/windows_schemas.py fetch "$RUNNER_TEMP/schemas" && python3 scripts/test_desktop_packages.py --schemas "$RUNNER_TEMP/schemas"
 job-graph | python3 scripts/ci/check_job_graph.py check && python3 scripts/test_check_job_graph.py
