@@ -154,7 +154,7 @@ mod imp {
 /// the file, and a disk without marks (FAT, a share without streams) has always had files without
 /// one.
 pub fn mark_downloaded(path: &Path) {
-    // collapse-ok: the download landed; what a disk that keeps no marks refuses is the check the
+    // drop: the download landed; what a disk that keeps no marks refuses is the check the
     // system would have made, which that disk never made for anything.
     let _ = mark_now(path);
 }
