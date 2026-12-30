@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use azlin_client::{
     enroll::{NewAccount, OwnDevice, WithKey},
+    new_keys::names::{EntryNames, Name},
     signed_in::{MemberList, NewSpace, TeamLog},
 };
 use azlin_keys::strong::recovery::WayForm;
@@ -23,6 +24,15 @@ fn at(minute: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + 60 * minute)
 }
 
+/// The names with which somebody opens an account. Her device has none here.
+fn called(person: &str) -> EntryNames {
+    EntryNames::Person {
+        name: Name::new(person).unwrap(),
+        mail: None,
+        device: None,
+    }
+}
+
 /// Anna's laptop, her account, and her space.
 struct Anna {
     new: NewAccount,
@@ -33,7 +43,13 @@ struct Anna {
 
 impl Anna {
     fn new() -> Anna {
-        let new = NewAccount::draw(AccountKind::Personal, at(0), &mut OsEntropy).unwrap();
+        let new = NewAccount::draw(
+            AccountKind::Personal,
+            &called("Anna"),
+            at(0),
+            &mut OsEntropy,
+        )
+        .unwrap();
         let mut team = TeamLog::new(new.account(), TrustedKeys::none());
         let opens = new.first_change(WayForm::ForTests, &mut OsEntropy).unwrap();
         team_takes(&mut team, &opens, at(0));
