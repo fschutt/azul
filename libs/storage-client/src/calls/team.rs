@@ -1,6 +1,6 @@
 //! The team log of an account: who belongs to it, with which devices.
 
-use azlin_chain::TeamHead;
+use azlin_chain::{Signed, TeamHead};
 use azlin_regbase::{AccountId, Exporter};
 use azlin_seams::ChainSeq;
 use azlin_wire::{
@@ -31,6 +31,10 @@ pub struct TeamPart {
     /// The end of the log, as the metadata group has signed it. The signature is checked. Whether it lies behind what this device has
     /// accepted before is the question of `azlin_chain::HeadPin::offer_team`.
     pub head: TeamHead,
+    /// The same with its signature. The entries have a signature each, and the time of an entry is only the word of this one server. The team that
+    /// the metadata group has signed (`TeamHead::state`) says whether these times are right: `azlin_guest_proof::compare` takes the whole log and
+    /// this. When they give two teams, this is the proof.
+    pub signed: Signed<TeamHead>,
     /// The entries as the server gave them. `azlin_teamlog` checks each one, and that the last one is the end that `head` names.
     pub rows: Vec<TeamRow>,
     pub rest: Rest,
@@ -144,13 +148,14 @@ impl Client {
         teller.has_answered(answer.from);
         let said = answer.said.to_check();
         let rows = row::<TeamRow>(&answer.body, said.rows)?;
-        let head = self
+        let signed = self
             .says(account, said.head, move |head, by| {
-                head.check(account, by).map(|says| *says.says())
+                head.check(account, by).map(|_says| head.clone())
             })
             .await?;
         Ok(TeamPart {
-            head,
+            head: *signed.told(),
+            signed,
             rows,
             rest: said.rest,
         })
