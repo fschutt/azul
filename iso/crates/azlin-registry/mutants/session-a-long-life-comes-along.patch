@@ -1,0 +1,15 @@
+# row: session-a-long-life-comes-along
+# why: somebody comes into a group whose credentials live for half an hour, and the one that he has goes on for hours
+# killers: azlin-registry:a_shorter_life_counts_for_a_credential_from_before
+diff --git a/iso/crates/azlin-registry/src/session/rules.rs b/iso/crates/azlin-registry/src/session/rules.rs
+--- a/iso/crates/azlin-registry/src/session/rules.rs
++++ b/iso/crates/azlin-registry/src/session/rules.rs
+@@ -197,7 +197,7 @@
+     pub(crate) fn go_on(&self, role: AccountRole, given: Given, now: LeaderTime) -> GoesOn {
+         // no such time in the calendar: it lies after every end
+         let end = given.since.checked_add(self.lives());
+-        if end.is_some_and(|end| now >= end) {
++        if end.is_some_and(|end| now >= end && now < end) {
+             return GoesOn::No;
+         }
+         let max_age = match self.company {
