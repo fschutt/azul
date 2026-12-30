@@ -105,7 +105,9 @@ fn a_site_that_is_not_here_is_left_out() {
     count_at(&b, 20);
     a.sites.remove(HOST);
     assert_eq!(pull(&a, &b, NOW).0, 0);
-    assert!(!Folders(&a.sites).with("../etc", &mut |_| ()) && !Folders(&b.sites).with("../etc", &mut |_| ()));
+    for server in [&a, &b] {
+        assert!(!Folders { sites: &server.sites, is_shared: &|_| true }.with("../etc", &mut |_| ()));
+    }
 }
 
 /// b has the site from another network. Neither its numbers nor its name go to a, and what a says about a site of that name is not added to it.

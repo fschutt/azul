@@ -1931,7 +1931,7 @@ fn remove_over(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, e
     let mut not_told: Vec<(&str, Failure)> = Vec::new();
     let mut no_dns: Vec<(&str, Failure)> = Vec::new();
     note_leaving(&home, name, &networks)?;
-    let one = [name];
+    let one = [name.as_str()];
     let about = match how {
         How::Forget => About::Without(name),
         How::TakeAway => About::Leaving(&one),
