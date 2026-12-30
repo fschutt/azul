@@ -74,6 +74,13 @@ used_in = "apps/drive/src/archive.rs:248"   # from code: the first use in the so
 # effect: POST_NOTIFICATIONS
 purpose = { en = "Messages about your drives, such as a sync problem, a new device or a renewal, appear as notifications.", de = "Meldungen zu Ihren Laufwerken, etwa ein Synchronisierungsproblem, ein neues Gerät oder eine Verlängerung, erscheinen als Benachrichtigungen." }   # new
 
+# What AzDrive opens: the address of a storage (azlin://203.0.113.7:12611/...) and a link that somebody has sent (azlin://drive/l/<id>#<key>).
+# The scheme is shared with the other Azlin apps, and only Android looks at the word after it: there an address of a storage is pasted.
+# On the other systems the open handler (apps/drive/src/opened.rs) leaves the words of the other apps alone.
+[links]
+schemes = ["azlin"]
+hosts = ["drive"]
+
 # The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
 # "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
 [store.pictures]

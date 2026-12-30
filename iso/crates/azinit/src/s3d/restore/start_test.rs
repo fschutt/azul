@@ -16,13 +16,13 @@ use azlin_seams::{AccountRole, Hash48};
 use super::*;
 
 /// The day after the fire.
-pub(in crate::s3d::restore) const NOW: u64 = 1_800_400_000;
+pub(in crate::s3d) const NOW: u64 = 1_800_400_000;
 
 /// Two months before a restore, so that the number can be told from the time of an entry.
 const EARLIER: i64 = 1_795_000_000;
 
 /// A storage that burnt down. Anna had a laptop and a phone.
-pub(in crate::s3d::restore) struct Lost {
+pub(in crate::s3d) struct Lost {
     dir: tempfile::TempDir,
     rows: MetaDb,
     pub anna: AccountId,
@@ -130,11 +130,20 @@ impl Lost {
 
     /// Prepares `folder` as an order does.
     pub fn comes_back(&self, folder: &Path) -> Made {
+        let (made, ready) = self.is_prepared(folder, here().place);
+        ready.counts(folder).unwrap();
+        made
+    }
+
+    /// The same for a server whose empty group is at `place`, up to the note.
+    pub fn is_prepared(&self, folder: &Path, place: Place) -> (Made, Ready) {
         std::fs::create_dir_all(folder).unwrap();
         let snapshot = self.snapshot();
         let order = self.order(&snapshot);
-        let made = prepare(folder, &snapshot, &self.beside(), &order, &here(), &keys());
-        made.unwrap()
+        let here = Here { place, ..here() };
+        let prepared = prepare(folder, &snapshot, &self.beside(), &order, &here, &keys());
+        assert!(!folder.join(READY).exists(), "it does not count yet");
+        prepared.unwrap()
     }
 }
 
@@ -165,13 +174,12 @@ fn keys() -> MapKeys {
 }
 
 /// The first new server. It was in a group of its own for some minutes.
-pub(in crate::s3d::restore) fn here() -> Here {
+pub(in crate::s3d) fn here() -> Here {
     Here {
         me: 1,
         issuer: Some(issuer()),
         now: LeaderTime::from_secs(NOW),
-        term: 2,
-        index: 40,
+        place: Place { term: 2, index: 40 },
     }
 }
 
@@ -262,15 +270,20 @@ fn the_term_is_above_every_one_that_this_server_has_heard() {
     let lost = Lost::new();
     let snapshot = lost.snapshot();
     let order = lost.order(&snapshot);
-    let here = Here {
+    let place = Place {
         term: NOW + 5,
         index: 5_000,
-        ..here()
     };
-    let folder = lost.folder();
-    prepare(&folder, &snapshot, &lost.beside(), &order, &here, &keys()).unwrap();
-    let note = std::fs::read(folder.join(READY)).unwrap();
-    let ready: Ready = serde_json::from_slice(&note).unwrap();
+    let here = Here { place, ..here() };
+    let prepared = prepare(
+        &lost.folder(),
+        &snapshot,
+        &lost.beside(),
+        &order,
+        &here,
+        &keys(),
+    );
+    let (_, ready) = prepared.unwrap();
     assert_eq!(ready.term, NOW + 6);
 }
 
@@ -372,6 +385,7 @@ fn a_list_with_unknown_names_is_no_fault() {
     beside.add_out(line(Who::Device(DeviceId::from_bytes([99; 16]))));
     beside.add_out(line(Who::Member(MemberId::from_bytes([99; 16]))));
     let folder = lost.folder();
-    let made = prepare(&folder, &snapshot, &beside, &order, &here(), &keys()).unwrap();
+    let prepared = prepare(&folder, &snapshot, &beside, &order, &here(), &keys());
+    let (made, _) = prepared.unwrap();
     assert_eq!(made.stay_out, 3);
 }

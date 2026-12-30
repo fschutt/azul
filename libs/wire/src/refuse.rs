@@ -2,7 +2,7 @@
 
 use azlin_content::{pack::NotSealed as PackNotSealed, PackName};
 use azlin_contract::native::{Status, REQUEST_HEADER_MAX_BYTES};
-use azlin_regbase::{ClientVersion, LeaderTime};
+use azlin_regbase::{AccountKind, ClientVersion, LeaderTime};
 use azlin_seams::{ChainSeq, Epoch, Hash48, RestoreEpoch};
 
 use crate::{
@@ -250,8 +250,9 @@ choice! {
     }
 }
 
-words! {
-    /// Why nobody may open this account. An invitation is known by its secret of 32 bytes, so only somebody who has it hears what became of it.
+choice! {
+    /// Why a new account is not opened. An invitation is known by its secret of 32 bytes, so only somebody who has it hears what became of it.
+    #[derive(Copy)]
     WhyNoAccount {
         /// Nobody has paid for it, and no invitation came with the entry. The app offers to pay.
         1 NobodyPaid,
@@ -261,6 +262,10 @@ words! {
         3 InvitationUsed,
         /// Its last day is over, or the key that signed it counts no more. The one who sent it can make another one.
         4 InvitationOver,
+        /// The account is one of this kind, and the first entry has softer rules than such an account begins with. The app draws the account again with
+        /// this kind. Example: the operator invited a company, and the app drew the account of a private person, where one administrator is enough and
+        /// files may leave the company.
+        5 SofterRules { kind: AccountKind },
     }
 }
 

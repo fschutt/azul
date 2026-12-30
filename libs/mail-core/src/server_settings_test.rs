@@ -33,7 +33,7 @@ fn azlin_account(email: &str) -> Account {
         auth: AuthKind::Password,
         protocol: Protocol::Imap,
         folder: None,
-        azlin: Some(AzlinLink { token_url: String::new(), drive_id: String::from("d_1") }),
+        azlin: Some(AzlinLink { at: crate::account::DriveAt::Bucket, token_url: String::new(), drive_id: String::from("d_1") }),
     }
 }
 

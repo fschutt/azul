@@ -4,13 +4,25 @@ use azlin_keys::{strong::recovery::WayForm, strong::KeyBundle, SeededEntropy};
 use azlin_seams::{AccountKind, MemberId, MemberKind, Stamp};
 use azlin_teamlog::{invite_hash, AppSpec, InviteSecret, Op, Refusal, Role, Signer, TeamState};
 
-use super::{sign_all, NoEntry, Signed, Spot};
-use crate::enroll::{own_keys::public_of, NewAccount, OwnDevice};
+use super::{sign_all, LogEnd, NoEntry, Signed, Spot};
+use crate::{
+    enroll::{own_keys::public_of, NewAccount, OwnDevice},
+    new_keys::names::{EntryNames, Name},
+};
 
 const NOW: Stamp = Stamp::from_secs(1_830_000_000);
 
 fn drawn(seed: u64) -> SeededEntropy {
     SeededEntropy::from_u64(seed)
+}
+
+/// The names with which somebody opens an account. Her device has none here.
+fn called(person: &str) -> EntryNames {
+    EntryNames::Person {
+        name: Name::new(person).unwrap(),
+        mail: None,
+        device: None,
+    }
 }
 
 /// Anna's account, opened on her phone, and an app that she has invited. `joins` is the entry with which it comes in.
@@ -23,10 +35,17 @@ struct Invited {
 }
 
 fn invited() -> Invited {
-    let anna = NewAccount::draw(AccountKind::Personal, NOW, &mut drawn(1)).unwrap();
+    let anna =
+        NewAccount::draw(AccountKind::Personal, &called("Anna"), NOW, &mut drawn(1)).unwrap();
     let opens = anna.first_change(WayForm::ForTests, &mut drawn(2)).unwrap();
     let empty = TeamState::empty(anna.account());
-    let opened = Signed::tried(&empty, opens.entries.as_slice().to_vec(), NOW).unwrap();
+    let opened = Signed::tried(
+        &empty,
+        LogEnd::JustNow,
+        opens.entries.as_slice().to_vec(),
+        NOW,
+    )
+    .unwrap();
 
     let member = MemberId::from_bytes([7; 16]);
     let secret = InviteSecret([8; 32]);
@@ -103,7 +122,7 @@ fn a_join_without_the_signature_of_a_known_device_is_refused_here() {
         vec![at.joins.clone()],
         &mut drawn(6),
     );
-    let alone = Signed::tried(&at.log, alone.unwrap(), NOW);
+    let alone = Signed::tried(&at.log, LogEnd::JustNow, alone.unwrap(), NOW);
     assert_eq!(why(alone), Some(Refusal::InviteInvalid));
 
     let stranger = OwnDevice::draw(&mut drawn(9)).unwrap();

@@ -11,7 +11,7 @@ use azlin_regbase::{
 use azlin_registry::check::{About, Asker, Known, Reach, Whether, Who};
 use azlin_registry::entries::{EntryKey, EntryRow, LogMark, LogOf};
 use azlin_registry::rows::{DeviceState, KeyKind, KeyState, MemberState, RevokeReason};
-use azlin_registry::testkit::{devices_out, filler_keys, first_entry, Fixture};
+use azlin_registry::testkit::{devices_out, filler_keys, first_entry, Fixture, FIRST_KEY};
 use azlin_registry::{ApplyCtx, Change, KeyEpochRow, PageLimit, RegistryRead, RegistryStore};
 use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_teamlog::{
@@ -123,6 +123,7 @@ pub(crate) fn opened_by(owner: MemberId) -> Opened {
             device: Some(DEVICE),
         },
         nonce: CredentialNonce::from_bytes([1; 16]),
+        signed_with: FIRST_KEY,
         rules,
         place,
         reach: Reach::AllOfThePerson,

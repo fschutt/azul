@@ -257,7 +257,7 @@ fn tick(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) -> bool {
         .filter(|account| opened || !crate::needs_keyring_read(s, account))
         .map(|account| Candidate {
             id: account.id.as_str(),
-            has_secret: s.secrets.contains_key(&account.id),
+            has_secret: s.secrets.contains_key(&account.id) || account.is_on_servers(),
         })
         .collect();
     let plan = s.clock.plan(Instant::now(), syncing, &candidates);

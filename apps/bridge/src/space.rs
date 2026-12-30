@@ -17,15 +17,16 @@ use azcloud_kit::{
 };
 use azmail_core::{
     mail_in::{Stay, Stays},
-    space_account::{self, Joined, Mailbox, NotIn, Program},
+    space_account::{self, Joined, Mailbox, NotIn, NotOpened, Program},
 };
-use azul_storage::{keyring::KeyringStore, DriveError};
+use azul_storage::keyring::KeyringStore;
 
 use crate::store::{drive_error, Incoming};
 
 /// What the bridge says about itself to a storage.
 pub const PROGRAM: Program = Program {
     name: "Azlin Bridge",
+    keys: "bridge",
     version: env!("CARGO_PKG_VERSION"),
 };
 
@@ -44,8 +45,8 @@ fn folder_of(state_dir: &StateDir, secrets: &Arc<dyn KeyringStore>) -> AccountFo
 /// # Errors
 ///
 /// The folder cannot be read, the servers do not take the bridge any more, or none of them answers.
-pub fn open(state_dir: &StateDir, secrets: &Arc<dyn KeyringStore>) -> Result<Option<Mailbox>, DriveError> {
-    Mailbox::open(&folder_of(state_dir, secrets), PROGRAM)
+pub fn open(state_dir: &StateDir, secrets: &Arc<dyn KeyringStore>) -> Result<Option<Mailbox>, NotOpened> {
+    Mailbox::open(folder_of(state_dir, secrets), PROGRAM)
 }
 
 /// Brings the bridge into an account. `let_in` shows the code and the words to the person and gives the line of her other computer.
@@ -63,7 +64,7 @@ pub fn join(
     if !protection.keeps_key_material() {
         return Err(Fault::PlainSecrets(protection.refusal()).into());
     }
-    space_account::join(&folder_of(state_dir, secrets), PROGRAM, let_in)
+    space_account::join(folder_of(state_dir, secrets), PROGRAM, let_in)
 }
 
 /// Shows the code on the command line, or puts it into the file `out`, and reads the line from `input`.
@@ -94,7 +95,7 @@ pub(crate) fn ask(shown: &Shown, out: Option<&Path>, input: impl BufRead) -> Res
 pub fn incoming(mailbox: Arc<Mailbox>) -> Incoming {
     let told = Mutex::new(Told::default());
     Arc::new(move || {
-        let taken = mailbox.mail().receive().map_err(drive_error)?;
+        let taken = mailbox.receive().map_err(drive_error)?;
         let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
         for line in told.news(&taken.stay, Instant::now()) {
             eprintln!("[azul-bridge] {line}");

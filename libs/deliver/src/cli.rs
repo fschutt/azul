@@ -42,8 +42,7 @@ pub struct Parts {
 }
 
 impl Parts {
-    /// The real clock, the real HTTP client, the operating system's random source. There is no check of the receipts in this
-    /// version, so mails are copied and none is deleted.
+    /// The real clock, the real HTTP client, the operating system's random source.
     #[must_use]
     pub fn system() -> Parts {
         Parts {

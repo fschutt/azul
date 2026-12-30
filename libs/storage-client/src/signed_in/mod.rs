@@ -38,6 +38,6 @@ pub use new_space::{NewSpace, NoSpace};
 pub use read::{
     read_guests, read_keys, read_person, read_space, read_team, NotRead, Remembered,
 };
-pub use share::{RightChange, RightStands, SharedAs, SharedWith};
+pub use share::{shared, RightChange, RightStands, SharedAs, SharedWith};
 pub use space::{MemberList, Who};
 pub use team::TeamLog;

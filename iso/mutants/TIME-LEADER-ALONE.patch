@@ -1,0 +1,15 @@
+# row: time-of-the-group
+# why: the leader writes what its own clock shows into every entry, and says that all agree
+# killers: azinit:s3d::raft::members_test::a_leader_whose_clock_jumps_ahead_ends_no_wait_and_lets_another_one_lead, azinit:s3d::raft::clock::stamps::tests::a_clock_that_jumps_moves_no_entry
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-LEADER-ALONE.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/clock/stamps.rs
++++ b/iso/crates/azinit/src/s3d/raft/clock/stamps.rs
+@@ -193,6 +193,8 @@
+                 }
+             }
+         }
++        stamp.time = moment.wall.whole_secs();
++        stamp.sure = Sure::Agreed;
+         Ok(stamp)
+     }
+ 

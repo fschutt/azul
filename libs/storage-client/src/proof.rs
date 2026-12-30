@@ -1,7 +1,8 @@
 //! Whether a server may say "you have no right any more": the signed entries that prove it.
 //!
 //! [`Client::shown_end`] is what a server has sent, and here it is checked. The check itself is in `azlin-guest-proof`, the same one that the
-//! storage makes before it sends something. From this device it needs the key of the metadata group and the lists that were read before.
+//! storage makes before it sends something. From this device it needs the lists that were read before, and the map: that names the key that vouches for
+//! the one that signed the proof.
 //!
 //! | what came | what the device does |
 //! |---|---|
@@ -22,7 +23,10 @@ use azlin_regbase::{document_verifier, RequestId};
 use azlin_seams::{AccountId, SpaceId};
 use azlin_spaces::Grantee;
 use azlin_teamlog::TeamState;
-use azlin_wire::{values::Setting, verbs::RightProof};
+use azlin_wire::{
+    values::{CertificateBytes, Setting},
+    verbs::RightProof,
+};
 
 use crate::{
     client::Client,
@@ -96,8 +100,8 @@ impl Client {
     pub async fn was_taken_out(&self, me: Me, log: &TeamLog) -> Result<Out, NotShown> {
         let proof = self.shown_end(EndOf::Account);
         let proof = proof.ok_or(NotShown::OnlyAWord)?.to_check();
-        let log = log.clone();
-        self.with_the_key(log.account(), move |key| {
+        let (log, certificate) = (log.clone(), proof.certificate.clone());
+        self.with_the_key(log.account(), certificate, move |key| {
             out_of_the_account(key, &me, &proof, &log)
         })
         .await
@@ -122,7 +126,8 @@ impl Client {
         let proof = proof.ok_or(NotShown::OnlyAWord)?.to_check();
         let now = self.time().await?.ok();
         let (log, list) = (log.clone(), list.clone());
-        self.with_the_key(log.account(), move |key| {
+        let certificate = proof.certificate.clone();
+        self.with_the_key(log.account(), certificate, move |key| {
             out_of_a_space(key, now, &me, &proof, (&log, &list))
         })
         .await
@@ -150,7 +155,8 @@ impl Client {
         let proof = self.who_made_request(space, request).await?.to_check();
         let now = self.time().await?.ok();
         let log = log.filter(|log| log.account() == account).cloned();
-        self.with_the_key(account, move |key| {
+        let certificate = proof.certificate.clone();
+        self.with_the_key(account, certificate, move |key| {
             let heads = heads(key, now, (account, space), &proof)?;
             let signatures = document_verifier();
             let team = log.as_ref().map(|log| (log, log.at(heads.team.signed)));
@@ -166,18 +172,17 @@ impl Client {
         .await
     }
 
-    /// Runs a check on a thread that may take its time, with the key of the group that signs for `account`.
+    /// Runs a check on a thread that may take its time, with the key that the certificate names. It has to be one of the group that signs for `account`.
     async fn with_the_key<T: Send + 'static>(
         &self,
         account: AccountId,
+        certificate: CertificateBytes,
         check: impl FnOnce(&GroupKey) -> Result<T, NotShown> + Send + 'static,
     ) -> Result<T, NotShown> {
-        let key = self.group_key();
-        let checking = self.tasks.blocking(move || {
-            let key = key().map_err(NoWord::NoKey)?;
-            key.signs_for(account).map_err(NoWord::NoKey)?;
-            check(&key)
-        });
+        let key = self.key_of_a_proof(account, certificate);
+        let checking = self
+            .tasks
+            .blocking(move || check(&key().map_err(NoWord::NoKey)?));
         checking.await.map_err(|_| NotDone::Stopped)?
     }
 }

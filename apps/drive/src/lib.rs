@@ -319,9 +319,15 @@ mod vouchers;
 mod devices;
 /// AzDrive's words through azul's localization: its resources, the kit's error table.
 mod l10n;
+/// The window for a link that somebody has sent.
+#[cfg(feature = "encryption")]
+mod link_window;
 /// Links of an encrypted drive that open in a browser: Share, and "My links".
 #[cfg(feature = "encryption")]
 mod links;
+/// The same for a drive that is a space on Azlin servers.
+#[cfg(feature = "encryption")]
+mod storage_links;
 /// The older versions of a file on an encrypted drive, and the way back.
 #[cfg(feature = "encryption")]
 mod versions;
@@ -1289,6 +1295,9 @@ pub(crate) enum Popup {
     /// The computers of the account of a space.
     #[cfg(feature = "encryption")]
     Devices(Box<account_devices::Dialog>),
+    /// A link that somebody has sent.
+    #[cfg(feature = "encryption")]
+    OpenLink(Box<link_window::Dialog>),
     /// The folder sync's dialogs: pairing a drive with a folder, a conflict (D52), stopping.
     Sync(sync_view::SyncDialog),
     /// "Restore as of..." of an Azlin drive: the time typed, why not, a restore on its way.
@@ -4292,6 +4301,8 @@ pub(crate) extern "C" fn on_job_done(
         Outcome::Hosts(outcome) => backup_host::finished(&mut info, &handle, s, outcome),
         #[cfg(feature = "encryption")]
         Outcome::Links(outcome) => links::finished(&mut info, s, outcome),
+        #[cfg(feature = "encryption")]
+        Outcome::SpaceLinks(outcome) => links::space_finished(&mut info, s, outcome),
         #[cfg(all(feature = "encryption", not(any(target_os = "android", target_os = "ios"))))]
         Outcome::Bridge(result) => ui_bridge::finished(s, result),
         #[cfg(feature = "encryption")]
@@ -4323,6 +4334,8 @@ pub(crate) extern "C" fn on_job_done(
         Outcome::Storage { serial, done } => add_flow::storage_done(&mut info, &handle, s, serial, done),
         #[cfg(feature = "encryption")]
         Outcome::Devices(outcome) => account_devices::done(s, outcome),
+        #[cfg(feature = "encryption")]
+        Outcome::OpenLink(outcome) => link_window::done(s, outcome),
         Outcome::Operators { serial, done } => add_flow::operators_done(&mut info, &handle, s, serial, done),
     }
     // A dialog that waited for the one before it (a new drive's recovery sheet, an answer that

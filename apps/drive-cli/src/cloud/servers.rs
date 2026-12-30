@@ -1,11 +1,11 @@
 //! `azdrive cloud` for an account on Azlin servers that speak azlin/1: `signup --storage`, `join`, `invite`, `recover --paper`, `way-back`, `lockdown`,
-//! `refresh`, `status`, `mail-server`, `up`, `down`, `ls`, `rm`, and in test builds `sync`.
+//! `sign-out`, `refresh`, `status`, `mail-server`, `up`, `down`, `ls`, `rm`, and in test builds `sync`.
 //!
 //! The first command of an account names the storage by its `azlin://` line. From then on the state folder says whose it is, and every other
 //! command of the same folder goes to these servers ([`takes`]). No token server and no S3 is asked.
 //!
 //! ```text
-//! laptop$ azdrive cloud signup --storage azlin://203.0.113.7:12611/<key>?map=<root key> --recovery-out ./paper.txt
+//! laptop$ azdrive cloud signup --storage azlin://203.0.113.7:12611/<key>?map=<root key> --name "Anna" --recovery-out ./paper.txt
 //! phone$  azdrive cloud join --out ./shown.json          (shows a code and six words, and waits for a line)
 //! laptop$ azdrive cloud invite --code-file ./code.txt --words "tamo ruda ..." --out ./line.txt
 //! phone$  (gets the line on its standard input, and is in)
@@ -20,8 +20,8 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use azcloud_kit::{
     devices::{
-        connect, here, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, Fault, Here, Joining,
-        MadeWays, NewWay, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, StillHas, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
+        connect, here, sign_out, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, EntryNames, Fault, Here, Joining, KeysNow,
+        MadeWays, Name, NewKey, NewWay, NextKeyBy, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, SignedOut, SpaceKeyNow, StillHas, StillOnTheWay, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
     },
     settings::Settings,
     space::SpaceDrive,
@@ -29,6 +29,7 @@ use azcloud_kit::{
 };
 use azlin_client::{ClientSettings, Limits};
 use azlin_regbase::DayStart;
+use azlin_seams::SpaceId;
 use azul_storage::{ctl::Quiet, ByteRange, Drive, DriveError, Precondition};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -57,9 +58,13 @@ pub(super) fn takes(command: &str, settings: &Settings, args: &Args) -> Result<b
     if !state.is_dir() {
         return Ok(false);
     }
+    // Also when nobody is signed in here: the last time the program can have ended before it had deleted all keys.
+    if command == "sign-out" {
+        return Ok(true);
+    }
     Ok(match here(&folder_of(settings, args)?)? {
         Here::Nobody => false,
-        Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::In(_) => true,
+        Here::Opening(_) | Here::Coming(_) | Here::LetIn(_) | Here::Back(_) | Here::In(_) => true,
     })
 }
 
@@ -75,18 +80,19 @@ pub(super) fn run(command: &str, settings: &Settings, args: &Args) -> Result<Out
         "invite" => with_device(settings, args, |device| invite(device, args)),
         "recover" => recover(settings, args),
         "way-back" => with_device(settings, args, |device| way_back(device, args)),
-        "lockdown" => with_device(settings, args, |device| lockdown(device, args)),
+        "lockdown" => with_device(settings, args, |device| lockdown(device, settings, args)),
+        "sign-out" => leaves(settings, args),
         "refresh" => with_device(settings, args, refresh),
         "status" => status(settings, args),
         "devices" => with_device(settings, args, devices),
         "mail-server" => with_device(settings, args, |device| mail_server(device, args)),
-        "up" => with_drive(settings, args, |drive| up(drive, args)),
+        "up" => writes(settings, args, |drive| up(drive, args)),
         "down" => {
             let (key, file) = files::down_words(args)?;
             with_drive(settings, args, |drive| down(drive, key, &file, args.on("--yes")))
         }
         "ls" => with_drive(settings, args, |drive| ls(drive, args)),
-        "rm" => with_drive(settings, args, |drive| rm(drive, args)),
+        "rm" => writes(settings, args, |drive| rm(drive, args)),
         #[cfg(feature = "test-hooks")]
         "sync" => sync(settings, args),
         other => bail!("azdrive cloud {other}: not for an account on storage servers. Nothing was done"),
@@ -135,13 +141,83 @@ fn still_in<T>(device: &ThisDevice, done: Result<T>) -> Result<T> {
 }
 
 fn with_drive<T>(settings: &Settings, args: &Args, work: impl FnOnce(&SpaceDrive) -> Result<T>) -> Result<T> {
-    with_device(settings, args, |device| work(&drive_of(device, settings, args)?))
+    with_device(settings, args, |device| work(&drive_of(device, settings, args)?.1))
 }
 
-fn drive_of(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<SpaceDrive> {
-    let name = open_state(settings, args)?.device(args.value("--device-name"))?.name;
+fn drive_of(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<(SpaceId, SpaceDrive)> {
     let space = device.first_space()?;
+    Ok((space, drive_of_space(device, space, settings, args)?))
+}
+
+fn drive_of_space(device: &ThisDevice, space: SpaceId, settings: &Settings, args: &Args) -> Result<SpaceDrive> {
+    let name = open_state(settings, args)?.device(args.value("--device-name"))?.name;
     Ok(device.drive(space, &name, Some(device.folder_of(space)))?)
+}
+
+/// The same for a command that writes.
+fn writes(settings: &Settings, args: &Args, work: impl FnOnce(&SpaceDrive) -> Result<Output>) -> Result<Output> {
+    with_device(settings, args, |device| {
+        let (space, drive) = drive_of(device, settings, args)?;
+        let keys = keys_first(device, space, &drive);
+        Ok(with_note(work(&drive)?, &keys))
+    })
+}
+
+/// Makes the keys that are due and gives them to whoever does not have them, before something new is sealed. Example: this morning Anna took Bob out, and
+/// the file that she saves now gets a key that he never had.
+///
+/// The answer is what she has to know. Nothing in it stops her from saving the file: the servers give Bob nothing more, with whatever key it is sealed.
+fn keys_first(device: &ThisDevice, space: SpaceId, drive: &SpaceDrive) -> Vec<String> {
+    let mut says = Vec::from_iter(account_keys(device));
+    says.extend(space_keys(device, space, drive));
+    says.dedup();
+    says
+}
+
+/// The same for every space, after somebody has been taken out. A space that nobody opens for a month would keep its old key that long.
+fn all_keys(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<Vec<String>> {
+    let mut says = Vec::from_iter(account_keys(device));
+    for space in device.spaces()? {
+        match drive_of_space(device, space, settings, args) {
+            Ok(drive) => says.extend(space_keys(device, space, &drive)),
+            Err(why) => says.push(format!("the space {space}: {why:#}")),
+        }
+    }
+    says.dedup();
+    Ok(says)
+}
+
+const NO_TIME: &str = "the servers do not know the time now, so new keys wait until they do";
+
+fn account_keys(device: &ThisDevice) -> Option<String> {
+    match device.keep_keys() {
+        Ok(KeysNow::Good) => None,
+        Ok(KeysNow::NoSignedTime) => Some(String::from(NO_TIME)),
+        Err(why) => Some(format!("the keys of the account: {why}")),
+    }
+}
+
+fn space_keys(device: &ThisDevice, space: SpaceId, drive: &SpaceDrive) -> Option<String> {
+    let says = match device.keep_keys_of(space, drive) {
+        Ok(SpaceKeyNow::Good) => return None,
+        Ok(SpaceKeyNow::NoSignedTime) => NO_TIME,
+        Ok(SpaceKeyNow::OthersHaveIt(NextKeyBy::AManager)) => {
+            "somebody who is out still has the key of these files; it changes when a computer of a manager is on"
+        }
+        Ok(SpaceKeyNow::OthersHaveIt(NextKeyBy::NobodyWithAGuest)) => {
+            "somebody who is out still has the key of these files; it cannot change while a guest from another account is in the space"
+        }
+        Err(why) => return Some(format!("the keys of the files: {why}")),
+    };
+    Some(String::from(says))
+}
+
+fn with_note((mut value, mut text): Output, keys: &[String]) -> Output {
+    value["keys"] = json!(keys);
+    for said in keys {
+        text.push_str(&format!("Note: {said}.\n"));
+    }
+    (value, text)
 }
 
 /// Where a new account is opened, and the secret of an invitation when the line has one.
@@ -175,17 +251,21 @@ fn storage_of(said: &str, input: impl BufRead) -> Result<Opens> {
 }
 
 fn signup(settings: &Settings, args: &Args) -> Result<Output> {
-    if args.value("--name").is_some() || args.value("--tier").is_some() || args.value("--operator").is_some() {
-        bail!("azdrive cloud signup --storage takes no --name, --tier and --operator: the storage has its own plans. Nothing was done");
+    if args.value("--tier").is_some() || args.value("--operator").is_some() {
+        bail!("azdrive cloud signup --storage takes no --tier and --operator: the storage has its own plans. Nothing was done");
     }
-    let line = args.value("--storage").ok_or_else(|| anyhow!("azdrive cloud signup --storage LINE --recovery-out FILE"))?;
+    let line = args.value("--storage").ok_or_else(|| anyhow!("azdrive cloud signup --storage LINE --name NAME --recovery-out FILE"))?;
+    let name = named(args, "--name")?.ok_or_else(|| {
+        anyhow!("--name NAME is missing: the people whom you let into your spaces read it. No server can read it, and it cannot be changed later")
+    })?;
+    let who = EntryNames::Person { name, mail: None, device: named(args, "--device-name")? };
     let Opens { storage, voucher } = storage_of(line, std::io::stdin().lock())?;
     // Before the account is opened: nobody shall have an account whose paper could not be written.
     let paper = args.path("--recovery-out");
     let paper = paper.ok_or_else(|| anyhow!("--recovery-out FILE is missing: without this paper nobody can bring the account back"))?;
     let paper = OutFile::prepare(&paper).with_context(|| format!("{}", paper.display()))?;
     let folder = folder_of(settings, args)?;
-    let new = SignUp::begin(&folder, &storage, AccountKind::Personal)?;
+    let new = SignUp::begin(&folder, &storage, AccountKind::Personal, &who)?;
     paper.write(new.paper().as_bytes()).with_context(|| format!("{}", paper.path().display()))?;
 
     let client = connect(&folder, &storage, &starts)?;
@@ -213,10 +293,17 @@ fn signup(settings: &Settings, args: &Args) -> Result<Output> {
     Ok((value, text))
 }
 
+/// A name that others will read. Nothing is guessed when the flag is missing.
+fn named(args: &Args, flag: &str) -> Result<Option<Name>> {
+    args.value(flag).map(|name| Name::new(name).with_context(|| format!("{flag} {name:?}"))).transpose()
+}
+
 fn join(settings: &Settings, args: &Args) -> Result<Output> {
     let folder = folder_of(settings, args)?;
     match here(&folder)? {
         Here::Nobody => {}
+        // It has shown its code already, and somebody has let it in.
+        Here::LetIn(_) => return has_come(ThisDevice::open(&folder, &starts)),
         Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::In(_) => return Err(Fault::HasAccount.into()),
     }
     let joining = Joining::begin()?;
@@ -241,7 +328,21 @@ fn join(settings: &Settings, args: &Args) -> Result<Output> {
         AzlinText::Person(_) => bail!("this line invites a person, and not one more computer of somebody who is in the account"),
         AzlinText::Storage(_) | AzlinText::Invited(_) | AzlinText::App(_) => bail!("this line names no account: take the one that `azdrive cloud invite` gives"),
     };
-    let device = comes_in(&joining, &folder, &address)?;
+    has_come(comes_in(&joining, &folder, &address))
+}
+
+/// A computer that has to wait has done its part: the next `azdrive cloud join` goes on with the same keys.
+fn has_come(came: Result<ThisDevice, Fault>) -> Result<Output> {
+    let device = match came {
+        Ok(device) => device,
+        Err(Fault::Waits { until }) => {
+            let until = until.map(|until| azul_storage::time::iso8601(until.as_secs()));
+            let when = until.as_deref().unwrap_or("the end of its wait");
+            let text = format!("this computer is let in. It counts from {when} on: run azdrive cloud join again then.\n");
+            return Ok((json!({"ok": true, "waits_until": until}), text));
+        }
+        Err(why) => return Err(why.into()),
+    };
     let value = json!({
         "ok": true,
         "account": device.account().to_string(),
@@ -252,12 +353,9 @@ fn join(settings: &Settings, args: &Args) -> Result<Output> {
     Ok((value, text))
 }
 
-fn comes_in(joining: &Joining, folder: &AccountFolder, address: &AccountAddress) -> Result<ThisDevice> {
+fn comes_in(joining: &Joining, folder: &AccountFolder, address: &AccountAddress) -> Result<ThisDevice, Fault> {
     let client = connect(folder, &address.storage, &starts)?;
-    joining.hears(folder, address, Arc::clone(&client), this_program::version()).map_err(|why| {
-        stop(&client);
-        why.into()
-    })
+    joining.hears(folder, address, Arc::clone(&client), this_program::version()).inspect_err(|_| stop(&client))
 }
 
 fn stop(client: &azlin_client::Client) {
@@ -365,6 +463,32 @@ fn old_paper_until(counts: Counts) -> String {
     }
 }
 
+/// "Sign out on this computer". The files of the folders stay, the keys go.
+fn leaves(settings: &Settings, args: &Args) -> Result<Output> {
+    let folder = folder_of(settings, args)?;
+    if matches!(here(&folder)?, Here::In(_)) && !args.on("--yes") {
+        bail!(
+            "this takes the computer out of your account and deletes its keys here. The files in your folders stay. Another device of yours, your paper \
+             or your cards let you in again. Nothing was done; with --yes it is"
+        );
+    }
+    let on_the_way = if args.on("--leave-uploads") { StillOnTheWay::LeaveBehind } else { StillOnTheWay::Wait };
+    let out = match sign_out(&folder, &starts, on_the_way)? {
+        SignedOut::Done(out) => out,
+        SignedOut::StillWaited => {
+            let text = "this computer was let in and still had to wait. Its keys are deleted. Take it out of the list on your other computer, too.\n";
+            return Ok((json!({"ok": true, "out_since": Value::Null}), String::from(text)));
+        }
+        SignedOut::StillSends { uploads } => bail!(
+            "{uploads} uploads of this computer are not in the storage yet. Nothing was done. Try it again later, or with --leave-uploads: then your \
+             other devices never get them"
+        ),
+    };
+    let since = azul_storage::time::iso8601(out.at.as_secs());
+    let text = format!("this computer is out of the account since {since}, and its keys are deleted. The files in your folders are still here.\n");
+    Ok((json!({"ok": true, "out_since": since}), text))
+}
+
 /// Makes a new paper, or cards for three people, or both.
 fn way_back(device: &ThisDevice, args: &Args) -> Result<Output> {
     let (paper, cards) = (args.path("--recovery-out"), args.path("--cards-out"));
@@ -448,7 +572,12 @@ fn invite(device: &ThisDevice, args: &Args) -> Result<Output> {
     }
     // Before anything is signed: a line that nobody gets leaves a computer in the account that never comes in.
     let out = args.path("--out").map(|out| OutFile::prepare(&out).with_context(|| format!("{}", out.display()))).transpose()?;
-    let line = device.let_in(&seen.same_words())?.to_string();
+    let same = seen.same_words();
+    let same = match named(args, "--new-device-name")? {
+        Some(name) => same.called(name),
+        None => same,
+    };
+    let line = device.let_in(&same)?.to_string();
     match out {
         Some(out) => {
             out.write(format!("{line}\n").as_bytes()).with_context(|| format!("{}", out.path().display()))?;
@@ -483,14 +612,20 @@ pub(super) fn text_in(file: &Path) -> Result<String> {
     Ok(text)
 }
 
-fn lockdown(device: &ThisDevice, args: &Args) -> Result<Output> {
+fn lockdown(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<Output> {
     if !args.on("--yes") {
         bail!("azdrive cloud lockdown --yes takes every other device out of the account. Nothing was done");
     }
     let gone = device.take_out(Whom::AllOthers)?;
-    let ids: Vec<String> = gone.iter().map(ToString::to_string).collect();
-    let text = format!("{} devices are out. Each of them has to be let in again\n", ids.len());
-    Ok((json!({"ok": true, "taken_out": ids}), text))
+    let ids: Vec<String> = gone.devices.iter().map(ToString::to_string).collect();
+    let (new_key, later) = match gone.key {
+        NewKey::Made => (true, ""),
+        NewKey::Later => (false, ". Your new key comes as soon as the servers know the time"),
+    };
+    let text = format!("{} devices are out. Each of them has to be let in again{later}\n", ids.len());
+    // The devices are out. What is left to do with the keys is no reason to say anything else.
+    let keys = all_keys(device, settings, args).unwrap_or_else(|why| vec![format!("the keys: {why:#}")]);
+    Ok(with_note((json!({"ok": true, "taken_out": ids, "new_key": new_key}), text), &keys))
 }
 
 fn refresh(device: &ThisDevice) -> Result<Output> {
@@ -504,6 +639,7 @@ fn status(settings: &Settings, args: &Args) -> Result<Output> {
         Here::In(account) => account,
         Here::Opening(_) => return Err(Fault::HalfOpened.into()),
         Here::Coming(_) => bail!("this computer was invited, and whoever invited it has not let it in yet"),
+        Here::LetIn(_) => bail!("this computer was let in and has to wait. azdrive cloud join says until when, and goes on when the wait is over"),
         Here::Back(_) => bail!("this computer came with the paper or two cards and waits. Run the same azdrive cloud recover again when the wait is over"),
         Here::Nobody => return Err(Fault::NoAccount.into()),
     };
@@ -657,7 +793,8 @@ fn sync(settings: &Settings, args: &Args) -> Result<Output> {
     let name = state.device(args.value("--device-name"))?.name;
     let folder = super::folder::folder_to_sync(&state, args)?;
     with_device(settings, args, |device| {
-        let drive = drive_of(device, settings, args)?;
+        let (space, drive) = drive_of(device, settings, args)?;
+        let keys = keys_first(device, space, &drive);
         let mut setup = SyncSetup::new(drive.id(), "", &folder);
         setup.auto_download = AutoDownload::Everything;
         let pairing = setup.state_dir(&state.sync_dir());
@@ -670,7 +807,7 @@ fn sync(settings: &Settings, args: &Args) -> Result<Output> {
                 return Err(out.into());
             }
         }
-        Ok(done)
+        Ok(with_note(done, &keys))
     })
 }
 

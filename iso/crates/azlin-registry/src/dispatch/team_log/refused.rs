@@ -261,8 +261,8 @@ impl From<&log::Refusal> for RuleSays {
         use log::Refusal as Why;
         match why {
             Why::Chain(_) | Why::EpochNotAnnounced { .. } => RuleSays::NotInPlace,
-            // Only a device says this, about a head that a server gave it. Here no entry is held against a head.
-            Why::StampedAhead { .. } => RuleSays::NotInPlace,
+            // Only a device says these two, about a head that a server gave it. Here no entry is held against a head.
+            Why::StampedAhead { .. } | Why::StampedBeforeHead(_) => RuleSays::NotInPlace,
             Why::SignedAhead { .. } => RuleSays::SignedAhead,
             Why::BadSignature => RuleSays::BadSignature,
             Why::SignerUnknown => RuleSays::SignerUnknown,
