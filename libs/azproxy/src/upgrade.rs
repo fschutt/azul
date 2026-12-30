@@ -89,7 +89,8 @@ pub enum Outcome {
     Unchanged,
     /// The new programs failed, for the reason `why`; the old ones run again.
     RolledBack { why: Why, sites: Vec<SiteCheck> },
-    /// The new programs failed, and the old ones do not answer either. A person has to look at the server.
+    /// The new programs failed, and the old ones do not answer either, or some files are of one release and some of the other. A person has to look at
+    /// the server.
     Broken { why: Why },
     /// The script began, and how it ended is not known. The server counts as changed.
     Unknown { why: String },
@@ -201,6 +202,7 @@ PROBE=''
 SITES=''
 RUNNER=0
 RWAS=''
+MIXED=0
 # the client made the folder. Without it nobody waits for this script any more, and it was said that nothing was changed
 if ! [ -d "$STAGE" ]; then echo 'AZ-ERROR=late' >&2; exit 52; fi
 : > "$STAGE/began"
@@ -218,11 +220,20 @@ commit() {{
   $SUDO test -f "$1.new" || return 0
   $SUDO mv -f -- "$1.keep" "$1.prev" && $SUDO mv -f -- "$1.new" "$1"
 }}
-# there is a program under the name at every moment
-swap() {{
-  $SUDO test -f "$1.prev" || return 0
-  second "$1" "$1.other" && $SUDO mv -f -- "$1.prev" "$1" && $SUDO mv -f -- "$1.other" "$1.prev"
+# FILE: a second name for the file that is there, before the first one changes places. One that somebody took away since the update stays away: `alert off`
+# removes the unit of the watch, and the other programs still go back
+aside() {{
+  if ! $SUDO test -f "$1.prev" || ! $SUDO test -f "$1"; then return 0; fi
+  # the new file never came to its place: the kept one is the one that is there
+  if $SUDO cmp -s "$1.prev" "$1"; then return 0; fi
+  second "$1" "$1.other"
 }}
+# there is a program under the name at every moment
+turn() {{
+  $SUDO test -f "$1.other" || return 0
+  $SUDO mv -f -- "$1.prev" "$1" && $SUDO mv -f -- "$1.other" "$1.prev"
+}}
+swap() {{ each aside && each turn; }}
 forget() {{ $SUDO rm -f -- "$1.prev"; }}
 clean() {{ $SUDO rm -f -- "$1.new" "$1.keep" "$1.other"; }}
 each() {{
@@ -397,13 +408,21 @@ main() {{
     if [ "$READY" = 0 ]; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
     # what this update leaves alone keeps no older one: it would be of another release
     each forget
-    if ! each commit; then each swap; each forget; each clean; echo 'AZ-ERROR=disk'; return 49; fi
+    if ! each commit; then
+      if swap; then each forget; each clean; echo 'AZ-ERROR=disk'; return 49; fi
+      MIXED=1
+    fi
   else
     if [ "$RUNNER" = 1 ] && {{ $SUDO test -f "$RBIN.prev" || $SUDO test -f "$RUNIT.prev" || $SUDO test -f "$ENGINE.prev"; }}; then WANT_RUNNER=back; fi
-    each swap
+    if ! each aside; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
+    each turn || MIXED=1
   fi
   start
-  if healthy; then
+  if [ "$MIXED" = 1 ]; then
+    # some files are of one release and some of the other: the kept ones stay for the person who looks
+    echo 'AZ-WHY=some files could not be put in their places'
+    echo 'AZ-RESULT=broken'
+  elif healthy; then
     echo 'AZ-RESULT=done'
     # what was taken back is not kept: a second rollback never starts it, an update brings it again
     if [ "$TASK" = back ]; then each forget
@@ -413,11 +432,11 @@ main() {{
   else
     echo "AZ-WHY=$WHY"
     said
-    each swap
+    swap || MIXED=1
     # a program that failed is not kept: a rollback never starts it
-    if [ "$TASK" = upgrade ]; then each forget; fi
+    if [ "$TASK" = upgrade ] && [ "$MIXED" = 0 ]; then each forget; fi
     start
-    if healthy; then echo 'AZ-RESULT=back'; else echo 'AZ-RESULT=broken'; fi
+    if [ "$MIXED" = 0 ] && healthy; then echo 'AZ-RESULT=back'; else echo 'AZ-RESULT=broken'; fi
   fi
   each clean
   echo "VERSION=$("$BIN" version 2>/dev/null | head -n 1)"

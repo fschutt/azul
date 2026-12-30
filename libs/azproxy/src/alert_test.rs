@@ -142,6 +142,8 @@ fn the_watch_is_stopped_right_behind_its_goodbye() {
     assert_eq!(lines[0], "$SUDO systemctl disable alert-azproxy-shop.service");
     assert!(lines[1].starts_with("$AS \"/usr/local/bin/azproxy\" alert stop --root '/var/lib/azproxy-shop'"), "{text}");
     assert_eq!(lines[2], "$SUDO systemctl stop alert-azproxy-shop.service");
+    let unit = "/etc/systemd/system/alert-azproxy-shop.service";
+    assert_eq!(lines[3], format!("$SUDO rm -f -- \"{unit}\" \"{unit}.prev\""), "what an update kept goes too");
 }
 
 /// The program of the test prints the words that it is started with.

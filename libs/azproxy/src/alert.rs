@@ -557,14 +557,15 @@ mod from_afar {
 
     /// The script that makes the service of the watch on a server, or takes it away. systemd starts a watch again a second after it ended by itself. So
     /// `off` disables the service first, which may take that long, and stops it right behind the goodbye of the watch: that one takes away the decoy
-    /// files in the folders of keys, and a watch that began again would put them back.
+    /// files in the folders of keys, and a watch that began again would put them back. The unit that an update kept goes with it: it belongs to a watch
+    /// that is off.
     pub(super) fn script_of(instance: &crate::unit::Instance, to: Switch) -> String {
         let service = instance.watch_service();
         let (unit, systemctl) = (instance.watch_unit_path(), instance.systemctl());
         let begin = format!("set -eu\n{}", instance.privilege());
         match to {
             Switch::On => format!("{begin}$SUDO mkdir -p \"$(dirname \"{unit}\")\"\n$SUDO tee \"{unit}\" >/dev/null <<'AZ_UNIT'\n{}AZ_UNIT\n{systemctl} daemon-reload\n{systemctl} enable {service}\n{systemctl} restart {service}\n", unit_of(instance)),
-            Switch::Off => format!("{begin}if [ -f \"{unit}\" ]; then\n{systemctl} disable {service}\n$AS \"{}\" alert {STOP} --root {} || true # drop: a watch that does not run says no goodbye\n{systemctl} stop {service}\n$SUDO rm -f -- \"{unit}\"\n{systemctl} daemon-reload\nfi\n", instance.binary(), instance.root_word()),
+            Switch::Off => format!("{begin}if [ -f \"{unit}\" ]; then\n{systemctl} disable {service}\n$AS \"{}\" alert {STOP} --root {} || true # drop: a watch that does not run says no goodbye\n{systemctl} stop {service}\n$SUDO rm -f -- \"{unit}\" \"{unit}.prev\"\n{systemctl} daemon-reload\nfi\n", instance.binary(), instance.root_word()),
         }
     }
 
