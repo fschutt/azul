@@ -1,5 +1,6 @@
 use super::*;
 use crate::applyloop::{go_on, Applier, RunEnd};
+use crate::crashloop::LastApply;
 use crate::dryrun::ScratchFault;
 use crate::skip::SkipFault;
 use crate::testing::{log_of, record, signed, start, trust, Disk, Ledger, Mood, NOW};
@@ -94,7 +95,7 @@ fn only_the_first_entry_after_a_start_is_noted() {
         RunEnd::CaughtUp
     );
     assert_eq!(disk.writes(), 1);
-    assert_eq!(disk.note(), crate::crashloop::LastApply::Finished);
+    assert_eq!(disk.note(), LastApply::Finished);
 }
 
 #[test]
