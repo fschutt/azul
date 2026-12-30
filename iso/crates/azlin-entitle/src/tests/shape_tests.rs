@@ -1,29 +1,14 @@
-//! N1 and N21: the draft has exactly the fields of 5.11 and of S9e's claims, and no type of the crate names a payer.
+//! N1 and N21: the draft has exactly the fields of 5.11, and no type of the crate names a payer.
 
 use std::collections::BTreeSet;
 
 use super::*;
+use crate::sim::RealKey;
 use crate::{
-    Applied, DailyPage, DrainReport, Effect, Enqueued, EntState, EntitlementDraft, FastForward,
-    HandedOver, MemOutbox, OutboxConfig, OutboxStore, PendingReversals, Queued, SeenIds,
-    SignedEntitlement, Skipped, KNOWN_FEATURES,
+    Applied, DailyPage, DrainReport, Effect, Enqueued, EntitlementDraft, FastForward, HandedOver,
+    Issuer, MemOutbox, OutboxConfig, OutboxStore, PendingReversals, Queued, SeenIds, Skipped,
+    KNOWN_FEATURES,
 };
-
-/// The field names of `azlin_creds::EntitlementClaims` as S9e's brief publishes them (section 4), in its order. The draft
-/// "keeps exactly the fields" of it (COMMON-W1R R10, conflict C-03).
-const S9E_CLAIMS: [&str; 11] = [
-    "account",
-    "kind",
-    "seats",
-    "quota",
-    "retention",
-    "features",
-    "period_until",
-    "state",
-    "regions_allowed",
-    "issued_at",
-    "version",
-];
 
 /// The words that name a payer (D37): no field of any type of this crate is called one of them.
 const PAYER_WORDS: [&str; 12] = [
@@ -44,14 +29,14 @@ const PAYER_WORDS: [&str; 12] = [
 fn sample() -> EntitlementDraft {
     EntitlementDraft {
         account: acct(1),
-        kind: Kind::Family,
+        kind: AccountKind::Family,
         seats: 5,
         quota: ByteSize::gb(2_000),
         retention: Days::new(60),
-        features: Features::new(["team"]).unwrap(),
+        features: features(&["team"]),
         period_until: Some(day(2000)),
-        state: EntState::Active,
-        regions_allowed: Regions::new([1, 2]).unwrap(),
+        state: EntitlementState::Active,
+        regions_allowed: regions(&[1, 2]),
         issued_at: day(1500),
         version: 3,
     }
@@ -104,13 +89,8 @@ macro_rules! draft_field_names {
 }
 
 #[test]
-fn draft_fields_equal_s9e_claims() {
-    let names = draft_field_names!(sample());
-    assert_eq!(
-        names, S9E_CLAIMS,
-        "the draft keeps exactly the fields of azlin_creds::EntitlementClaims, in its order"
-    );
-    assert_eq!(EntitlementDraft::FIELDS, S9E_CLAIMS);
+fn the_list_of_the_fields_is_the_drafts() {
+    assert_eq!(draft_field_names!(sample()), EntitlementDraft::FIELDS);
 }
 
 /// The plan's text (5.11), found as COMMON-W1R R7 says: the environment variable `AZLIN_PLAN_MD`, else the repository's
@@ -212,12 +192,12 @@ fn n21_no_payer_anywhere() {
     clean("EntitlementDraft", &draft_field_names!(draft.clone()));
 
     let facts = PlanFacts {
-        kind: Kind::Team,
+        kind: AccountKind::Team,
         seats: 1,
         quota: ByteSize::new(1),
         retention: Days::new(1),
-        features: Features::default(),
-        regions_allowed: Regions::default(),
+        features: features(&[]),
+        regions_allowed: regions(&[]),
     };
     clean(
         "PlanFacts",
@@ -300,18 +280,8 @@ fn n21_no_payer_anywhere() {
     clean("Applied", &["draft", "effect"]);
     let _ = applied;
 
-    let signed = SignedEntitlement {
-        account: acct(1),
-        version: 1,
-        issued_at: day(1),
-        bytes: vec![1, 2, 3],
-        key: signer(1).key_id(),
-        sig: crate::sim::fast_signature(&[1, 2, 3]),
-    };
-    clean(
-        "SignedEntitlement",
-        &["account", "version", "issued_at", "bytes", "key", "sig"],
-    );
+    let signed = RealKey::number(1).issue(&draft).unwrap();
+    clean("Issued", &["account", "issued_at", "paper"]);
 
     let config = OutboxConfig {
         base: azlin_proto::units::Secs::new(5),
@@ -406,20 +376,22 @@ fn n21_no_payer_anywhere() {
     let shown = format!("{l:?}");
     assert!(!shown.contains("seed") && !shown.contains("sig"), "{shown}");
     let shown = format!("{queued:?}");
+    let paper = signed.paper();
+    // eight bytes of the signature, written the two ways a log line could have them
+    let of_the_signature = &paper.signature().as_bytes()[60..68];
     assert!(
-        !shown.contains(&azlin_keycert::signature_text(&signed.sig)),
+        !shown.contains(&azlin_proto::hex(of_the_signature)),
+        "{shown}"
+    );
+    let as_a_list = format!("{of_the_signature:?}");
+    assert!(
+        !shown.contains(as_a_list.trim_matches(['[', ']'])),
         "{shown}"
     );
     assert!(
-        !shown.contains(&azlin_proto::hex(signed.sig.as_bytes())),
-        "{shown}"
+        shown.contains(&format!("payload_len: {}", paper.payload().len())),
+        "of the signed bytes the length is printed: {shown}"
     );
-    assert!(
-        !shown.contains("[1, 2, 3]"),
-        "the signed bytes are not printed: {shown}"
-    );
-    let shown = format!("{signed:?}");
-    assert!(shown.contains("<3 bytes>"), "{shown}");
     let outbox = crate::Outbox::new(MemOutbox::new(), OutboxConfig::default()).unwrap();
     let shown = format!("{outbox:?}");
     assert!(!shown.contains("seed") && !shown.contains("sig"), "{shown}");

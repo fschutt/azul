@@ -66,7 +66,7 @@ fn s9e_22_verifying_one_credential_costs_two_signature_sets() {
         "the certificate first, under its own domain"
     );
     assert!(
-        seen[1].starts_with(b"azlin-credential-v2\0"),
+        seen[1].starts_with(b"azlin-credential-v3\0"),
         "then the credential, under its own domain"
     );
 }
@@ -271,6 +271,8 @@ fn s9e_12_no_error_text_carries_a_byte_of_a_key_or_a_signature() {
         AssertError::BadSignature,
         AssertError::UnknownAccount,
         AssertError::GroupMismatch,
+        AssertError::Proof(ProofError::Bad),
+        AssertError::Proof(ProofError::OtherKey),
     ] {
         add(format!("{e} / {e:?}"));
     }
