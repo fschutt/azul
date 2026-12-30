@@ -5,14 +5,18 @@ use std::fmt::Debug;
 use azlin_cluster_map::fixture;
 use azlin_cluster_map::map::Rule;
 use azlin_contract::{DriveAccess, ReadOnlyWhy};
-use azlin_creds::{certify, SeedSigner};
-use azlin_keys::UnixTime;
+use azlin_creds::{certify, OwnDevice, SeedSigner};
+use azlin_keys::{Epoch, UnixTime};
 use azlin_regbase::{
-    ClientVersion, CredentialNonce, DayStart, FamilyId, Generation, HardwareChip,
-    HardwareSignature, KeyEpoch, MemberId, MetaGroupId, Place, PolicyEpoch, ProofPurpose,
-    SealedBlob, SignedBytes, SmallText, TokenHash, VoterId, Way,
+    ClientVersion, CredentialNonce, DayStart, HardwareChip, HardwareSignature, KeyEpoch, MemberId,
+    MetaGroupId, Place, PolicyEpoch, ProofPurpose, SealedBlob, SignedBytes, SmallText, SpaceId,
+    VoterId, Way,
 };
-use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
+use azlin_seams::{ChainSeq, Hash48, KeyId, RestoreEpoch};
+use azlin_wire::values::{Envelope, List, Setting, Signatures, SpaceEntryBytes};
+use azlin_wire::verbs::{
+    Audience, KeyOf, LinkCreate, LinkKind, SpaceChange, SpaceEntry, WrapKind, WrappedKey,
+};
 
 use super::support::TODAY;
 use crate::account::{
@@ -24,17 +28,19 @@ use crate::canon::{from_slice, to_vec, Canon};
 use crate::check::AccountSays;
 use crate::devices;
 use crate::dispatch::map::{MapCmd, MapRefused, MapReply, SentMap};
+use crate::dispatch::sync::SyncSwept;
 use crate::dispatch::team_log::due::{Contradicts, TeamsSettled};
 use crate::dispatch::tick::{TickCmd, Ticked};
 use crate::dispatch::{Answer, Broken, Command, Refresh, Stopped};
 use crate::entries::LogOf;
 use crate::error::Invariant;
 use crate::keys::{EpochPin, KeyCmd, KeyOutcome, KeyRefusal, KeySweep};
-use crate::rows::{AccountState, Holds, KeyFailure, KeyKind, RevokeReason};
+use crate::rows::{AccountState, AppScopes, Holds, KeyFailure, KeyKind, RevokeReason};
 use crate::session::{
-    self, AttestationFacts, DeviceProof, Grant, GrantFacts, RefreshCmd, RefreshOutcome,
-    RefreshRefusal, RefreshSubject, SsoFacts,
+    AttestationFacts, Grant, GrantFacts, Reaches, RefreshCmd, RefreshOutcome, RefreshRefusal,
+    RefreshSubject, SsoFacts,
 };
+use crate::share_rows::example;
 use crate::store::PageLimit;
 use crate::testkit::{filler_signer, key_proof, public_point, signing_key, Fixture, SeededEntropy};
 
@@ -55,8 +61,6 @@ fn refresh(fx: &Fixture, subject: RefreshSubject) -> Command {
         cmd: RefreshCmd {
             account: fx.account,
             subject,
-            new_hash: Some(TokenHash::from_bytes([1; 32])),
-            new_family: None,
             nonce: CredentialNonce::from_bytes([2; 16]),
             client: ClientVersion::new(1, 2, 3),
             restores: RestoreEpoch::new(4),
@@ -85,14 +89,13 @@ fn orders() -> Vec<Command> {
     let mut orders: Vec<Command> = [
         RefreshSubject::Device {
             device: fx.device,
-            proof: DeviceProof::Token {
-                family: FamilyId::from_bytes([3; 16]),
-                hash: TokenHash::from_bytes([4; 32]),
-            },
+            proof: of_the_phone,
+            last: None,
         },
         RefreshSubject::Device {
             device: fx.device,
-            proof: DeviceProof::Key(with_its_chip),
+            proof: with_its_chip,
+            last: Some(CredentialNonce::from_bytes([4; 16])),
         },
         RefreshSubject::App {
             member: app,
@@ -199,18 +202,17 @@ fn key_orders() -> Vec<KeyCmd> {
     ]
 }
 
-fn granted(fx: &Fixture) -> RefreshOutcome {
+fn granted(fx: &Fixture, reaches: Reaches, own: Vec<OwnDevice>) -> RefreshOutcome {
     RefreshOutcome::Granted(Grant {
         facts: GrantFacts {
             account: fx.account,
             member: fx.owner,
             device: Some(fx.device),
-            family: Some(FamilyId::from_bytes([3; 16])),
             policy_epoch: PolicyEpoch::new(4),
             issued_at: at(10),
             expires_at: at(3_610),
             nonce: CredentialNonce::from_bytes([5; 16]),
-            scopes: None,
+            reaches,
             sso: Some(SsoFacts {
                 provider: word("example"),
                 auth_time: at(5),
@@ -223,8 +225,7 @@ fn granted(fx: &Fixture) -> RefreshOutcome {
                 restores: RestoreEpoch::new(1),
             },
         },
-        generation: Some(Generation::new(2)),
-        family_expires_at: Some(DayStart::of(at(0))),
+        own,
         access: DriveAccess::ReadOnly(ReadOnlyWhy::Unpaid),
     })
 }
@@ -264,7 +265,18 @@ fn answers() -> Vec<Answer> {
         AccountOutcome::Stale { current: 7 },
         AccountOutcome::Refused(AccountRefusal::NoSuchAccount),
     ];
-    let mut answers = vec![Answer::Refresh(granted(&fx))];
+    let own = |twice_on| OwnDevice {
+        device: fx.device,
+        last_seen: DayStart::of(at(0)),
+        twice_on,
+    };
+    let own = vec![own(Some(DayStart::of(at(0)))), own(None)];
+    let apps = AppScopes::new(b"ci\n".to_vec()).expect("a short name");
+    let mut answers = vec![
+        Answer::Refresh(granted(&fx, Reaches::AllOfThePerson, own)),
+        Answer::Refresh(granted(&fx, Reaches::Apps(apps), Vec::new())),
+        Answer::Refresh(granted(&fx, Reaches::Recovering, Vec::new())),
+    ];
     answers.extend(
         refused
             .into_iter()
@@ -311,12 +323,6 @@ fn answers() -> Vec<Answer> {
                 pruned: 3,
                 more: true,
             }),
-            families: Ok(session::SweepReport {
-                examined: 4,
-                never_opened: 5,
-                idle: 6,
-                more: false,
-            }),
             revocations: Err(broken),
             invitations: Ok(InvitationSweep {
                 gone: 11,
@@ -328,6 +334,14 @@ fn answers() -> Vec<Answer> {
             }),
             keys: Ok(KeySweep {
                 retired: vec![(KeyKind::Credential, KeyEpoch::new(8))],
+            }),
+            sync: Ok(SyncSwept {
+                heads: 12,
+                objects: 13,
+                orders: 14,
+                records: 15,
+                later: 16,
+                lost: 17,
             }),
         }),
     ]);
@@ -384,7 +398,7 @@ fn an_order_stands_in_the_log_with_these_bytes() {
     let stopped = Answer::Stopped(Stopped::AnotherKeyIsActive);
     assert_eq!(to_vec(&stopped), [0, 3]);
     assert!(from_slice::<Command>(&[0]).is_err());
-    assert!(from_slice::<Command>(&[16]).is_err());
+    assert!(from_slice::<Command>(&[17]).is_err());
 }
 
 #[test]
@@ -405,4 +419,71 @@ fn an_order_says_which_account_it_is_about() {
         };
         assert_eq!(order.account(), expected, "{:?}", order.kind());
     }
+}
+
+/// The key of a space for somebody.
+fn wrapped(to: u8) -> WrappedKey {
+    WrappedKey {
+        kind: WrapKind::SpaceKey,
+        epoch: Epoch::FIRST,
+        recipient: KeyId::from_bytes([to; 32]),
+        of: KeyOf::Space {
+            space: SpaceId::from_bytes([5; 16]),
+        },
+        envelope: Envelope::new(vec![1, 2, 3]).expect("a few bytes"),
+    }
+}
+
+/// The server that somebody asks has compared the fields of a body with each other. The servers of the group do
+/// it again, because an order is only as good as the server that sent it.
+#[test]
+fn a_body_that_contradicts_itself_is_no_order() {
+    let change = |keys| SpaceChange {
+        entry: SpaceEntry {
+            entry: SpaceEntryBytes::new(vec![1; 8]).expect("a short entry"),
+            signatures: Signatures::new(vec![2; 40]).expect("a few bytes"),
+            cosigners: List::new(Vec::new()).expect("nobody"),
+            passkeys: List::new(Vec::new()).expect("nobody"),
+        },
+        keys: List::new(keys).expect("two keys"),
+        ends: Setting::Unset,
+        guests: Setting::Unset,
+    };
+    let reads = |keys| from_slice::<SpaceChange>(&to_vec(&change(keys)));
+    let good = vec![wrapped(1), wrapped(2)];
+    assert_eq!(reads(good.clone()), Ok(change(good)));
+    // one key for one person two times: which of the two counts?
+    assert!(reads(vec![wrapped(1), wrapped(1)]).is_err());
+}
+
+/// The same for a question: each kind of message is read by the reader that does the most for it.
+#[test]
+fn a_question_that_contradicts_itself_is_no_order() {
+    use crate::canon::{Reader, Writer};
+    use crate::dispatch::bytes::put_message;
+    use crate::dispatch::bytes::reading::{AsBody, AsHeader, AsQuestion, Of};
+    let people = |people: [u8; 2]| {
+        let people = people.map(|n| MemberId::from_bytes([n; 16])).to_vec();
+        LinkCreate {
+            link: example::link_id(8),
+            space: SpaceId::from_bytes([2; 16]),
+            kind: LinkKind::Selection,
+            manifest: example::object(9),
+            options: example::none_set(Audience::People {
+                people: List::new(people).expect("two people"),
+            }),
+            request: Setting::Unset,
+            comments: Setting::Unset,
+        }
+    };
+    #[allow(clippy::needless_borrow)]
+    let reads = |question: LinkCreate| {
+        let mut w = Writer::new();
+        put_message(&question, &mut w);
+        let bytes = w.into_bytes();
+        (&&&Of::<LinkCreate>::new()).read_from(&mut Reader::new(&bytes))
+    };
+    assert_eq!(reads(people([5, 6])), Ok(people([5, 6])));
+    assert!(reads(people([6, 5])).is_err(), "a list has one order");
+    assert!(reads(people([5, 5])).is_err(), "and names nobody twice");
 }
