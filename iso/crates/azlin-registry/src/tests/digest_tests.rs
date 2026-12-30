@@ -6,14 +6,14 @@ use std::collections::BTreeSet;
 
 use azlin_keys::UnixTime;
 use azlin_regbase::{AccountId, DayStart, MemberId, SmallText, VoterId};
+use azlin_seams::hash48;
 
 use crate::digest::{
-    account_digest, registry_digest, registry_message, ACCOUNT_STATE_DOMAIN, DIGEST_VERSION,
-    REGISTRY_STATE_DOMAIN,
+    account_digest, registry_digest, registry_parts, ACCOUNT_STATE_DOMAIN, REGISTRY_STATE_DOMAIN,
 };
 use crate::policy::PolicyCore;
 use crate::rows::{
-    AccountRow, AppFacts, DeviceRow, FamilyRow, KeyEpochRow, LogAction, LogLine, MemberRow,
+    AccountRow, AppFacts, DeviceRow, KeyEpochRow, LastGiven, LogAction, LogLine, MemberRow,
     RevocationRow, VoterSet,
 };
 use crate::testkit::{
@@ -30,34 +30,25 @@ fn hex(bytes: &[u8]) -> String {
 /// encoding, of a section, of the domain or of the golden registry changes it, and fails S9A-08).
 ///
 /// The two values are also computed without this crate, by `digest_by_hand.py` beside this file: it puts the
-/// messages together from the tables in `canon.rs` and `digest.rs` and hashes them with a BLAKE3 of its own.
+/// parts together from the tables in `canon.rs` and `digest.rs` and hashes them with the SHA-384 of Python.
 /// Whoever changes the format changes that program too, and does not copy the values out of the failed test.
 const GOLDEN_REGISTRY_DIGEST: &str =
-    "ce1646714cd22877c633b4897d984f62977a4bdaa7f6cb6d62edb72d2ad11ea8";
+    "7fb7ea3d4b75a360ab5f99cc59eb6c27b8d95be638b96ad44a81d458276d9db102c20e84530bf8bf33b789afa534bf70";
 
 /// The digest of the golden account (its one account).
 const GOLDEN_ACCOUNT_DIGEST: &str =
-    "20e83fa9fa7e852ace29e35892e6d26bb39bfa7750d30929e08763dac120bd76";
+    "4f7403a2f62b3e4762792b19716adfa0c8c2bda6dfa29fb966c1d9d672efef83131ba25f71f7d431c986434bcf8a65cc";
 
-/// S9A-08 `state_digest_golden`: the digest of the golden registry equals a hex literal; the hashed
-/// message starts with the domain `azlin-registry-state-v1` and a version byte, and its BLAKE3 is
-/// the digest.
+/// S9A-08 `state_digest_golden`: the digest of the golden registry equals a hex literal, and it is the hash of
+/// its parts under the domain `azlin-registry-state-v1`.
 #[test]
 fn s9a_08_state_digest_golden() {
     let registry = golden_registry();
     let digest = registry_digest(&registry).unwrap();
-    let message = registry_message(&registry).unwrap();
-    assert!(
-        message.starts_with(b"azlin-registry-state-v1\x01"),
-        "domain, then the version byte"
-    );
+    let parts = registry_parts(&registry).unwrap();
+    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
     assert_eq!(REGISTRY_STATE_DOMAIN, "azlin-registry-state-v1");
-    assert_eq!(DIGEST_VERSION, 1);
-    assert_eq!(
-        &digest,
-        blake3::hash(&message).as_bytes(),
-        "the digest is BLAKE3 of the message"
-    );
+    assert_eq!(digest, hash48(REGISTRY_STATE_DOMAIN, &parts));
 
     let account = registry
         .accounts_page(None, PageLimit::ONE)
@@ -67,8 +58,8 @@ fn s9a_08_state_digest_golden() {
     assert_eq!(ACCOUNT_STATE_DOMAIN, "azlin-account-state-v1");
     assert_eq!(
         (
-            hex(&digest),
-            hex(&account_digest(&registry, &account).unwrap())
+            hex(digest.as_bytes()),
+            hex(account_digest(&registry, &account).unwrap().as_bytes())
         ),
         (
             GOLDEN_REGISTRY_DIGEST.to_string(),
@@ -79,8 +70,6 @@ fn s9a_08_state_digest_golden() {
     // an empty registry has a digest too, and it is not the golden one
     let empty = registry_digest(&MemRegistry::new()).unwrap();
     assert_ne!(empty, digest);
-    let message = registry_message(&MemRegistry::new()).unwrap();
-    assert!(message.starts_with(b"azlin-registry-state-v1\x01"));
     // the domains separate the two digests: an account digest is not a registry digest
     assert_ne!(ACCOUNT_STATE_DOMAIN, REGISTRY_STATE_DOMAIN);
 }
@@ -144,7 +133,7 @@ fn s9a_09_digest_is_field_sensitive() {
             // DRIFT X-DELTA-W1S9A-18: a member row is keyed by (account, member): with another account
             // it is ANOTHER row, under an account that has no account row here, and a row of an account
             // that does not exist is outside the registry digest (S9i's invariants refuse such a row).
-            // A device or a family is keyed by its own id: with another account it MOVES, and its old
+            // A device is keyed by its own id: with another account it MOVES, and its old
             // account's digest changes.
             assert_eq!(
                 digest, base,
@@ -166,11 +155,11 @@ fn s9a_09_digest_is_field_sensitive() {
         ("reg_account", "", AccountRow::FIELDS),
         ("reg_member", "", MemberRow::FIELDS),
         ("reg_device", "", DeviceRow::FIELDS),
-        ("reg_family", "", FamilyRow::FIELDS),
         ("reg_revocation", "", RevocationRow::FIELDS),
         ("reg_key_epoch", "", KeyEpochRow::FIELDS),
         ("reg_account", "policy.core", PolicyCore::FIELDS),
         ("reg_member", "app", AppFacts::FIELDS),
+        ("reg_device", "last_given", LastGiven::FIELDS),
     ];
     for (table, _nested, fields) in expected {
         for field in fields {
@@ -185,7 +174,6 @@ fn s9a_09_digest_is_field_sensitive() {
         ("reg_account", AccountRow::COLUMN_FIELDS),
         ("reg_member", MemberRow::COLUMN_FIELDS),
         ("reg_device", DeviceRow::COLUMN_FIELDS),
-        ("reg_family", FamilyRow::COLUMN_FIELDS),
         ("reg_revocation", RevocationRow::COLUMN_FIELDS),
         ("reg_key_epoch", KeyEpochRow::COLUMN_FIELDS),
     ] {
@@ -253,11 +241,11 @@ fn s9a_09_digest_is_field_sensitive() {
     }
     // a removed row is a change too
     let mut registry = golden.clone();
-    let family = golden
-        .families_page(&account, None, PageLimit::ONE)
+    let revocation = golden
+        .revocations_page(None, PageLimit::ONE)
         .unwrap()
         .remove(0);
-    registry.seed(&[Change::DeleteFamily(family.family)]);
+    registry.seed(&[Change::DeleteRevocation(revocation.subject)]);
     assert_ne!(registry_digest(&registry).unwrap(), base);
 }
 
@@ -266,7 +254,7 @@ fn s9a_09_digest_is_field_sensitive() {
 fn s9a_09_account_digest_is_isolated() {
     let mut fixture = Fixture::business(1, 2);
     let a = fixture.account;
-    // a second account B with a member, a device and a family
+    // a second account B with a member and a device
     let b = AccountId::from_bytes([0xb0; 16]);
     let owner_b = MemberId::from_bytes([0xb1; 16]);
     let changes = vec![
@@ -279,8 +267,7 @@ fn s9a_09_account_digest_is_isolated() {
         )),
     ];
     fixture.reg.seed(&changes);
-    let device_b = fixture.add_device(b, owner_b, crate::DeviceState::Active);
-    fixture.add_family(device_b).unwrap();
+    fixture.add_device(b, owner_b, crate::DeviceState::Active);
     let digest_a = account_digest(&fixture.reg, &a).unwrap();
     let digest_b = account_digest(&fixture.reg, &b).unwrap();
     let registry = registry_digest(&fixture.reg).unwrap();
@@ -301,7 +288,7 @@ fn s9a_09_account_digest_is_isolated() {
     edited.seed(&[Change::AppendLog(LogLine {
         account: b,
         at: DayStart::of(UnixTime::from_secs(1_800_000_000)),
-        action: LogAction::Lockdown,
+        action: LogAction::Locked,
         by: None,
         detail: SmallText::empty(),
     })]);

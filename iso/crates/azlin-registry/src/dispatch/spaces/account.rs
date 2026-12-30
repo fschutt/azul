@@ -11,7 +11,7 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
-use azlin_keys::{DirectoryError, StrongKey};
+use azlin_keys::{DirectoryError, Span, StrongKey};
 use azlin_known::{Read, Why};
 use azlin_policy::Policy;
 use azlin_regbase::{EntryRead, Fits, Kept, PasskeyProof, Place, ReadList};
@@ -29,6 +29,10 @@ use crate::entries::{EntryKey, LogOf};
 use crate::error::StoreError;
 use crate::restore::history::kept_since;
 use crate::store::RegistryRead;
+
+/// Longer than any time in a group for which a rule of the member lists asks. The longest is seven days: so long somebody manages a space before he
+/// takes out a manager who was there before him.
+const LONG_AGO: Span = Span::days(30);
 
 /// Whether the account has its root space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +92,11 @@ impl<'a, R: RegistryRead + ?Sized> Account<'a, R> {
     /// The failure of the store behind an answer "not known", if there was one.
     pub fn failure(&self) -> Option<StoreError> {
         self.failed.get()
+    }
+
+    fn is_long_ago(&self, then: Stamp) -> bool {
+        let since = self.now.elapsed_since(then);
+        since.is_some_and(|since| since >= LONG_AGO)
     }
 
     fn found(&self, device: &DeviceId) -> Result<&'a Device, DirectoryError> {
@@ -286,6 +295,10 @@ impl<R: RegistryRead + ?Sized> AccountView for Account<'_, R> {
         Read::Known(losses.map(|loss| TakenOut::new(loss, of, of)).collect())
     }
 
+    fn admins(&self) -> Read<usize> {
+        Read::Known(self.then.admins(self.now))
+    }
+
     fn member_kind(&self, member: MemberId) -> Read<MemberKind> {
         match self.team.member(&member) {
             Some(member) => Read::Known(member.kind),
@@ -293,8 +306,9 @@ impl<R: RegistryRead + ?Sized> AccountView for Account<'_, R> {
         }
     }
 
-    /// Goes back over the places at which something about him or about the groups changed, until one before which he was not in the group. The log
-    /// can have 50,000 entries, and between two of these places nothing changes.
+    /// Goes back over the places at which something about him or about the groups changed, until one before which he was not in the group, or to one
+    /// that is old enough for every rule: then this is the answer, and he may have been in it longer. The log can have 50,000 entries, and between
+    /// two of these places nothing changes.
     fn in_group_since(&self, member: MemberId, group: GroupId) -> Read<Stamp> {
         let is_in = |then: &Then<'_>| then.groups_of(&member, self.now).contains(&group);
         if !is_in(&self.then) {
@@ -309,7 +323,14 @@ impl<R: RegistryRead + ?Sized> AccountView for Account<'_, R> {
         for place in places.into_iter().rev() {
             let before = place.get().checked_sub(1).map(ChainSeq::new);
             let was_in = match before.map(|before| self.team.at_place(before)) {
-                Some(Ok(then)) => is_in(&then),
+                Some(Ok(then)) => {
+                    let was_in = is_in(&then);
+                    // Whoever asks wants to know whether it is seven days. Which year it was changes nothing.
+                    if was_in && self.is_long_ago(then.stamp()) {
+                        return Read::Known(then.stamp());
+                    }
+                    was_in
+                }
                 Some(Err(_)) => return Read::NotKnown(Why::NoAnswer),
                 // It is the first entry of the log.
                 None => false,

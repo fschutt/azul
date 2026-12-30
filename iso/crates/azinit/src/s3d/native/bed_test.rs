@@ -117,7 +117,7 @@ pub(crate) enum Fault {
     /// The group has no leader until the test ends it: no entry is logged and no row is read.
     NoLeader,
     /// The group takes entries of this kind and says nothing, until the test ends it. Then it does what they ask.
-    /// [`ROW`] is a question for a row, [`CONTROL`] one for the control database.
+    /// [`ROW`] is a question for a row, of an object or of the registry. [`CONTROL`] is one for the control database.
     Silent(&'static str),
 }
 
@@ -559,7 +559,8 @@ fn by_the_credential(whether: &Whether) -> May {
         })
     };
     let known = match (&whether.asker, whether.right) {
-        (_, Right::Anybody) => return yes(None),
+        // a paper that somebody signed proves itself, whoever brings it
+        (_, Right::Anybody | Right::Service) => return yes(None),
         (Asker::Known(known), _) => known,
         (Asker::Stranger | Asker::OtherNode, _) => return May::Smaller,
     };
@@ -664,6 +665,7 @@ impl Store for Arc<Desk> {
         whether: &Whether,
         rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Read<Seen<T>> {
+        self.silence(ROW).await;
         match Desk::around(self).may(whether) {
             May::Yes(_) => {}
             may_not => return Read::Known(Seen::MayNot(may_not)),
@@ -1383,6 +1385,19 @@ impl Bed {
         let ask = commit(space, upload, name.clone());
         let got = self.ask(guest, ask, b"").await;
         (name, got.done())
+    }
+
+    /// Deletes an object of Alice as the leader does it. Nobody looks at locks or at the head here.
+    pub(crate) fn hide(&self, name: &ObjectName) {
+        let place = Place::object(&ALICE, &HERS, name);
+        let delete = RaftRequest::Delete {
+            bucket: place.bucket().as_str().to_string(),
+            key: place.key().to_string(),
+            at: NOW as i64,
+            if_match: None,
+        };
+        let said = self.desk.group.apply(&delete);
+        assert!(matches!(said, RaftResponse::Deleted { .. }), "{said:?}");
     }
 
     /// Reads an object of Alice from its beginning to its end.

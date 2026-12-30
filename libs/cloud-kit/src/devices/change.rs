@@ -146,7 +146,7 @@ impl ThisDevice {
         let epoch = epoch.map_err(Fault::NoPersonKey)?.key_epoch;
         let missing = block_on(self.client().missing_keys(KeyOf::Member { member }, epoch))??;
         let stored = BTreeSet::new();
-        let inside = self.inside(&log, person, &stored, now)?;
+        let inside = self.inside(team, person, &stored, now)?;
         // Whom the server names counts for nothing: the key is sealed only for devices that the log has.
         if let Some(wraps) = missing_wraps(&inside, missing.to_ask_next(), &mut OsEntropy)? {
             block_on(self.client().add_keys(&wraps))??;
@@ -156,20 +156,15 @@ impl ThisDevice {
 
     fn inside<'a>(
         &'a self,
-        log: &'a azlin_teamlog::TeamState,
+        team: &TeamLog,
         person: &'a [KeyBundle],
         stored: &'a BTreeSet<azlin_keys::strong::person::WrapName>,
         now: Stamp,
     ) -> Result<Inside<'a>, Fault> {
-        Ok(Inside {
-            log,
-            me: self.own(),
-            person: person
-                .first()
-                .ok_or(Fault::NoPersonKey(NoPersonKey::NotGiven))?,
-            stored,
-            now,
-        })
+        let newest = person
+            .first()
+            .ok_or(Fault::NoPersonKey(NoPersonKey::NotGiven))?;
+        Ok(Inside::of(team, self.own(), newest, stored, now)?)
     }
 
     /// What this computer has seen of the storage.
@@ -202,11 +197,21 @@ impl ThisDevice {
         sends: Sends,
         make: impl Fn(&Inside<'_>, &TeamLog) -> Result<TeamChange, Fault>,
     ) -> Result<(), Fault> {
+        self.changes_with(sends, |team, now| self.person(team, now), make)
+    }
+
+    /// The same for a computer that has no envelope with the key of the person yet. `person` says how it gets the key.
+    pub(super) fn changes_with(
+        &self,
+        sends: Sends,
+        person: impl Fn(&TeamLog, Stamp) -> Result<Vec<KeyBundle>, Fault>,
+        make: impl Fn(&Inside<'_>, &TeamLog) -> Result<TeamChange, Fault>,
+    ) -> Result<(), Fault> {
         for _ in 0..TRIES {
             let team = self.team()?;
             let now = self.now()?;
-            let (log, person, stored) = (team.at(now), self.person(&team, now)?, BTreeSet::new());
-            let change = make(&self.inside(&log, &person, &stored, now)?, &team)?;
+            let (person, stored) = (person(&team, now)?, BTreeSet::new());
+            let change = make(&self.inside(&team, &person, &stored, now)?, &team)?;
             let mine = last_of(&change).ok_or(Fault::NotConfirmed)?;
             match self.send(sends, &change) {
                 Ok(added) => return self.reads_back(&mine, &added),

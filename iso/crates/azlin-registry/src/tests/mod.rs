@@ -10,8 +10,10 @@
 //! | `work_lists_tests` | S9A-07, the tick's work lists at their boundaries |
 //! | `digest_tests` | S9A-08, -09 |
 //! | `dump_tests` | S9A-10 |
+//! | `dump_rows_tests` | what an account takes along when it moves, table by table, and what keeps it from moving |
 //! | `entries_tests` | the entries of the signed logs: written with their rows, never replaced, read page by page |
 //! | `space_rows_tests` | the rows about the spaces: whose space it is, the order of the keys, the overlay, the digest |
+//! | `team_rows_tests` | the rows about a team: the order of the keys, the overlay, the digest |
 //! | `events_tests` | S9A-14 and the apply plumbing |
 //! | `group_rows_tests` | the rows of the user groups and the rule that no operator database holds a group table |
 //! | `group_store_tests` | the store seam of the user groups: pages, the overlay, the digest, the dump, `group_changes` |
@@ -21,6 +23,7 @@
 
 mod digest_tests;
 mod doc_tables;
+mod dump_rows_tests;
 mod dump_tests;
 mod entries_tests;
 mod events_tests;
@@ -33,4 +36,5 @@ mod signing_tests;
 mod space_rows_tests;
 mod store_tests;
 mod support;
+mod team_rows_tests;
 mod work_lists_tests;

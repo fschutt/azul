@@ -191,6 +191,25 @@ fn only_what_gives_a_lot_or_cannot_be_taken_back_asks_for_a_person() {
     assert_eq!(waits_for(&w, grant_op(m(7), SpaceRole::Manager)), Ok(0));
 }
 
+/// A program on Anna's laptop has no finger of hers. It invents a passkey, puts it beside an order that makes Mallory
+/// a manager, and hopes that a guest, who cannot check it, counts the order at once.
+#[test]
+fn an_order_with_a_wrong_passkey_is_refused_and_does_not_wait() {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let op = grant_op(m(7), SpaceRole::Manager);
+    let mut entry = w.build(device(1), op.clone(), &[]);
+    entry.passkeys = vec![passkey_proof()];
+    for person in [PersonSays::No, PersonSays::HasNone] {
+        w.account.person = person;
+        let refused = SpaceRefusal::NeedsAPasskey { op: op.name() };
+        assert_eq!(refusal_of(w.admit_entry(&entry)), refused, "{person:?}");
+        // Without the passkey the same order comes in, and everybody has a day to stop it.
+        assert_eq!(waits_for(&w, op.clone()), Ok(DAY), "{person:?}");
+    }
+    w.account.person = PersonSays::Yes;
+    w.admit_entry(&entry).expect("her own passkey");
+}
+
 /// As long as a space says nothing about its old versions the account does, and that is what counts as before.
 #[test]
 fn a_first_number_of_days_is_compared_with_the_one_of_the_account() {

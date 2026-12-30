@@ -14,7 +14,6 @@ use azlin_registry::{Change, RegistryStore};
 use azlin_seams::{AccountRole, Hash48};
 
 use super::*;
-use crate::s3d::restore::signed::MapKeys;
 
 /// The day after the fire.
 pub(in crate::s3d::restore) const NOW: u64 = 1_800_400_000;
@@ -162,7 +161,7 @@ fn order(record: &RestoreRecord, snapshot: &Path, by: &MapKey) -> Order {
 
 fn keys() -> MapKeys {
     let trust = key_trust(Some(&issuer()), &[vouched(&map_key(0), 0)], &[]);
-    MapKeys::new(trust, i64::try_from(NOW).unwrap())
+    MapKeys::new(trust, LeaderTime::from_secs(NOW))
 }
 
 /// The first new server. It was in a group of its own for some minutes.

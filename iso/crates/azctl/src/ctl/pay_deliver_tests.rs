@@ -32,6 +32,8 @@ struct Books {
     rows: BTreeMap<String, Row>,
     /// Deliveries that nobody has read.
     unread: u32,
+    /// How often the operator was told that somebody pays for nothing.
+    told: u32,
     asked: u32,
 }
 
@@ -96,6 +98,10 @@ impl Payments {
                     match said {
                         Delivered::Has { version } => row.has = version,
                         Delivered::HasAnother { newest } => row.version = newest + 1,
+                        Delivered::Never { version, .. } => {
+                            row.has = version;
+                            books.told += 1;
+                        }
                     }
                 }
                 let (page, next) = page(after, books, true);
@@ -161,6 +167,8 @@ struct Servers {
     has: Mutex<BTreeMap<String, u64>>,
     /// It takes nothing for these.
     refuses: BTreeSet<&'static str>,
+    /// These were deleted.
+    erased: BTreeSet<&'static str>,
     /// It answers so many times, and then no more.
     answers: Option<Mutex<u32>>,
 }
@@ -188,6 +196,9 @@ impl Storage for Servers {
         let number: u64 = number.parse().unwrap();
         if self.refuses.contains(account) {
             return Put::Refused("the plan does not fit".to_string());
+        }
+        if self.erased.contains(account) {
+            return Put::Never(WhyNever::Erased);
         }
         let mut has = self.has.lock().unwrap();
         match has.get(account) {
@@ -247,6 +258,24 @@ async fn an_entitlement_that_is_refused_does_not_hold_the_others_up() {
     assert!(!round.is_whole());
     assert_eq!(site.row("1").has, 0, "it comes again");
     assert_eq!(site.row("3").has, 1);
+}
+
+/// RED when an entitlement for a deleted account is brought once a minute for ever: no run would be whole any more, and nobody
+/// would look at the next one that fails.
+#[tokio::test]
+async fn an_entitlement_for_a_deleted_account_comes_once() {
+    let site = Payments::with(&[("1", 1, 0), ("2", 1, 0)]);
+    let storage = Servers {
+        erased: BTreeSet::from(["1"]),
+        ..Servers::default()
+    };
+    let round = run(&site, &storage).await;
+    assert_eq!((round.brought, round.never, round.refused), (1, 1, 0));
+    assert!(round.is_whole());
+    assert!(text(&round).contains("never gets"), "{}", text(&round));
+    let round = run(&site, &storage).await;
+    assert_eq!((round.brought, round.never), (0, 0));
+    assert_eq!(site.books.lock().unwrap().told, 1);
 }
 
 /// The storage goes away in the middle. What it took is written down, and the rest comes with the next run.

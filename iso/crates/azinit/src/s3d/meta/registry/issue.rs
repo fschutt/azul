@@ -26,6 +26,7 @@ use azlin_creds::{
 use azlin_keys::OsEntropy;
 use azlin_regbase::{Exporter, LeaderTime, LogIndex, MetaGroupId, SignerId, SmallText};
 use azlin_registry::account::notices;
+use azlin_registry::dispatch::team_log::TeamStates;
 use azlin_registry::dispatch::{Answer, Checks, Command, Refresh, Stopped};
 use azlin_registry::error::{ApplyError, Invariant};
 use azlin_registry::restore::newest_of_storage;
@@ -40,13 +41,16 @@ use serde::{Deserialize, Serialize};
 
 use super::look::look_with;
 use super::order;
+use crate::s3d::keyholder::clock::AnotherTime;
 use crate::s3d::{Node, NodeError};
 
 /// Signs what the leader gives out.
 ///
-/// The key lies with a program of its own ([`crate::s3d::keyholder`]). It gets the facts of a paper as typed values and
-/// writes the paper itself. A call "sign these bytes" does not exist, so whoever takes over the program that asks can
-/// have papers written as long as he is in it, and leaves without the key.
+/// The key lies with the keyholder ([`crate::s3d::keyholder`]). It gets the facts of a paper as typed values and writes
+/// the paper itself. A call "sign these bytes" does not exist, and it checks the time in the facts with its own clock.
+///
+/// It runs in the process that asks. So whoever takes that process over can read the key in its memory. The callers use
+/// this trait alone, and they stay as they are when the keyholder becomes a program of its own.
 pub trait Signs: Send + Sync {
     /// Opens the credential key that is active in this server's rows now, if it is not open yet, and says which one it
     /// is.
@@ -76,6 +80,9 @@ pub enum NotSigned {
     /// Another key was opened since the question began.
     #[error("another credential key is open")]
     AnotherKey,
+    /// The facts have the time of another day.
+    #[error("{0}")]
+    AnotherTime(#[from] AnotherTime),
     /// One account had more papers written than it may in this time.
     #[error("too many papers for one account")]
     TooMany,
@@ -216,12 +223,13 @@ enum Before {
 /// Asks the rows of `view` whether `cmd` would be granted at `now`. It changes nothing.
 fn before(
     view: &dyn RegistryRead,
+    teams: &dyn TeamStates,
     now: LeaderTime,
     cmd: &RefreshCmd,
 ) -> Result<Before, StoreError> {
     // the number of the entry is for the events, and there are none of a question that is not logged
     let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(0), now);
-    let applied = match apply_refresh(&view, &ctx, cmd) {
+    let applied = match apply_refresh(&view, teams, &ctx, cmd) {
         Ok(applied) => applied,
         Err(ApplyError::Store(why)) => return Err(why),
         Err(ApplyError::Invariant(why)) => return Ok(Before::Contradiction(why)),
@@ -262,7 +270,7 @@ pub async fn refresh(leader: &impl Leads, asked: &AskedRefresh) -> Result<Refres
         let cmd = prepare(asked, restores)?;
         let (now, question) = (leader.now(), cmd.clone());
         let words = match leader
-            .look(move |rows| before(rows, now, &question))
+            .look_with(move |rows, checks| before(rows, checks.teams, now, &question))
             .await?
         {
             Before::Yes(words) => words,

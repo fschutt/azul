@@ -1,0 +1,17 @@
+# row: session-a-copied-key-is-a-lock
+# why: a device that seems to ask from two computers gets no credential any more: a folder from a backup locks its owner out
+# killers: azlin-registry:a_copied_key_is_a_line_for_the_person_and_no_lock,
+#   azlin-registry:a_device_that_lost_its_record_but_not_its_key_goes_on,
+#   azlin-registry:two_computers_do_not_throw_each_other_out
+diff --git a/iso/crates/azlin-registry/src/session/last.rs b/iso/crates/azlin-registry/src/session/last.rs
+--- a/iso/crates/azlin-registry/src/session/last.rs
++++ b/iso/crates/azlin-registry/src/session/last.rs
+@@ -174,7 +174,7 @@
+             attempt = u32::MAX;
+             twice_on = Some(today);
+         }
+-        Match::Reused => twice_on = Some(today),
++        Match::Reused => return After::NotTheNewest { attempt },
+     }
+     After::Gives(DeviceRow {
+         last_given: Some(LastGiven {

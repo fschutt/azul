@@ -23,10 +23,12 @@
 use std::convert::Infallible;
 use std::str::FromStr;
 
+use azlin_client::WhyNever;
 use azlin_creds::{
     sign_entitlement, verify_entitlement, EntitlementClaims, EntitlementError, EntitlementFor,
     SeedSigner, SignedEntitlement,
 };
+use azlin_keycert::SignerRevocation;
 use azlin_keys::{OsEntropy, Span};
 use azlin_proto::placement::map::{AccountKind, ClusterMap};
 use azlin_proto::units::ByteSize;
@@ -37,6 +39,7 @@ use azlin_seams::ByteCount;
 use serde::Serialize;
 
 use super::account_invite::{day_of, over_from, FIRST, KEPT};
+use super::config::confirm;
 use super::control::parse_size;
 use super::pay_deliver::{Put, Storage};
 use super::{map, out, payments_key};
@@ -124,7 +127,7 @@ pub(crate) trait Accounts: Storage {
 enum Has {
     /// A payments key that the map names has signed it.
     Counts(EntitlementClaims),
-    /// The key is not in the map any more, or it was stolen. The plan is no beginning for the next one then: a thief may have signed
+    /// The key is not in the map any more, or it was stolen before it signed this. The plan is no beginning for the next one then: a thief may have signed
     /// it.
     Over(EntitlementClaims),
     /// The storage knows no paper of this account.
@@ -139,16 +142,26 @@ enum Look {
     Again,
 }
 
-/// Changes the plan of an account. `asks` is the question to the operator.
+/// The question to the operator. `--yes` answers it, and he can still read afterwards what was asked: it goes where the messages go,
+/// so a program that reads the answer of this one is not disturbed.
+pub(crate) fn ask(question: &str, yes: bool) -> anyhow::Result<bool> {
+    if yes {
+        errln!("{question}");
+    }
+    confirm(question, yes)
+}
+
+/// Changes the plan of an account. `ended` are the payments keys that the operator has ended, and `asks` is the question to him.
 pub(crate) async fn set_with(
     map: &ClusterMap,
+    ended: &[SignerRevocation],
     args: &SetArgs,
     key: &SeedSigner,
     storage: &impl Accounts,
     asks: &(dyn Fn(&str) -> anyhow::Result<bool> + Sync),
     now: i64,
 ) -> anyhow::Result<Done> {
-    let anchors = payments_key::anchors_of(map);
+    let anchors = payments_key::anchors_of(map, ended);
     let mut look = Look::First;
     loop {
         let paper = storage.paper_of(&args.account).await?;
@@ -174,6 +187,18 @@ pub(crate) async fn set_with(
                 ))
             }
             Put::Higher(_) | Put::SameNumber => look = Look::Again,
+            Put::Never(why) => {
+                let why = match why {
+                    WhyNever::Erased => "this account was deleted, and no plan brings it back",
+                    WhyNever::SmallerKind => "this account is of a larger kind by now, and it never gets a smaller one",
+                    // A plan of an account has no last day behind which it is refused.
+                    WhyNever::Over => "the storage calls this plan an invitation",
+                };
+                return Err(out::err(
+                    out::REFUSED,
+                    format!("{why}. Nothing was changed"),
+                ));
+            }
             Put::Refused(why) => {
                 return Err(out::err(
                     out::REFUSED,
@@ -213,7 +238,8 @@ impl Has {
             EntitlementFor::Account(whose) if whose != account => {
                 return Err(odd(EntitlementError::ForSomebodyElse))
             }
-            // an account that came with an invitation has that as its first paper
+            // An account that came with an invitation has that as its first paper. Only the storage knows which account it is, so the
+            // operator sees the plan before he signs the next one.
             EntitlementFor::Account(_) | EntitlementFor::FirstWhoShows(_) => {}
         }
         let claims = paper.claims().clone();
@@ -295,7 +321,7 @@ fn whole(has: &Has, args: &SetArgs, issued_at: DayStart) -> anyhow::Result<Entit
         // Where the key was stolen, the storage takes any number: the thief could have used the highest one.
         Has::Counts(old) | Has::Over(old) => (
             old.version.checked_add(1).unwrap_or(FIRST),
-            "a key has signed the plan of this account that the map does not name any more",
+            "a key has signed the plan of this account that does not count any more",
         ),
         Has::Nothing => (FIRST, "the storage knows no plan of this account"),
     };
@@ -351,10 +377,15 @@ fn question(has: &Has, next: &EntitlementClaims, look: Look, now: i64) -> Option
         Has::Nothing => why.push(
             "The storage knows no account with this number. Whoever has the device with this number can open the account with this plan. Compare the number with the one in the app.".into(),
         ),
-        Has::Over(_) => why.push(
-            "A key has signed the plan of this account that the map does not name any more.".into(),
-        ),
-        Has::Counts(old) => why.extend(gets_less(old, next)),
+        Has::Over(_) => {
+            why.push("A key has signed the plan of this account that does not count any more.".into())
+        }
+        Has::Counts(old) => {
+            if let EntitlementFor::FirstWhoShows(_) = old.whom {
+                why.push("The account came with an invitation, and that does not say whose it is. Compare the plan with the one that you gave this person.".into());
+            }
+            why.extend(gets_less(old, next));
+        }
     }
     if why.is_empty() {
         return None;

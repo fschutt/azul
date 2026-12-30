@@ -703,6 +703,14 @@ impl<S: Store, R: Kind> Allowed<S, R> {
     }
 }
 
+impl<S: Store, R: Kind> Allowed<S, R> {
+    /// Who asks, with the credential that he showed. For a check in the registry that has to ask about many spaces at once.
+    #[must_use]
+    pub const fn asker(&self) -> &Asker {
+        &self.whether.asker
+    }
+}
+
 impl<S: Store, R: Kind<Held = OfPeople>> Allowed<S, R> {
     /// The account that the question is about, as the registry names it. `None`: it is about none, for example "what time is
     /// it".

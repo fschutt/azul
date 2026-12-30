@@ -61,7 +61,7 @@ impl NextKey {
         orders: Vec<Op>,
         ent: &mut dyn Entropy,
     ) -> Result<(TeamChange, KeyBundle), NoEntry> {
-        let before = key_in(inside.log, &self.member)?;
+        let before = key_in(&inside.log, &self.member)?;
         let signed = inside.sign(orders, ent)?;
         let person = person_in(&signed.after, &self.member, inside.now)?;
         let older = Older::Held {
@@ -110,7 +110,7 @@ impl Renewed {
         // The ways come first. Whoever has the old paper has the key of today, so the key that follows the new ways is the
         // one that he does not have.
         if let NewWays::These(ways) = ways {
-            orders.push(set_of(inside.log, &member, ways)?);
+            orders.push(set_of(&inside.log, &member, ways)?);
         }
         orders.push(next.order());
         let (change, person) = next.change(inside, orders, ent)?;
@@ -129,6 +129,22 @@ impl Renewed {
     }
 }
 
+/// The ways that the person has, with this one in the place of the one of its kind.
+///
+/// Example: Anna makes a new paper. The cards that her brother and her friends have stay good, so the new set names them again: a way that a
+/// new set leaves out ends.
+///
+/// # Errors
+///
+/// This device is not in the account.
+pub fn ways_with(inside: &Inside<'_>, new: WayPublic) -> Result<Vec<WayPublic>, NoEntry> {
+    let person = person_in(&inside.log, &inside.own()?.member, inside.now)?;
+    let has = person.ways.counts().ways().iter();
+    let mut ways: Vec<_> = has.filter(|way| way.way != new.way).cloned().collect();
+    ways.push(new);
+    Ok(ways)
+}
+
 /// A new set of ways back, with the key of the person as it is. For somebody who has lost the paper and knows that nobody
 /// else found it. How long the set waits before it counts says the log: a device alone can be a stolen one. When it
 /// counts, the next key of the person is due ([`Renewed`] with [`NewWays::AsBefore`]).
@@ -142,7 +158,7 @@ pub fn new_ways(
     ent: &mut dyn Entropy,
 ) -> Result<TeamChange, NoEntry> {
     let member = inside.own()?.member;
-    let signed = inside.sign(vec![set_of(inside.log, &member, ways)?], ent)?;
+    let signed = inside.sign(vec![set_of(&inside.log, &member, ways)?], ent)?;
     let person = person_in(&signed.after, &member, inside.now)?;
     let older = older_of(&person);
     let envelopes = seal(inside, &person, inside.person, older, ent)?;
@@ -166,7 +182,7 @@ pub fn missing_wraps(
     ent: &mut dyn Entropy,
 ) -> Result<Option<NewWraps>, NoEntry> {
     let member = inside.own()?.member;
-    let person = person_in(inside.log, &member, inside.now)?;
+    let person = person_in(&inside.log, &member, inside.now)?;
     let envelopes = seal(inside, &person, inside.person, older_of(&person), ent)?;
     let mut keys = all_wrapped(envelopes, &person)?;
     keys.retain(|key| {

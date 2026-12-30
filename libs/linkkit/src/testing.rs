@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use azlin_cbor::Value;
 use azlin_cluster_map::{
     address::StorageAddress,
     names::{LinkId, RootId},

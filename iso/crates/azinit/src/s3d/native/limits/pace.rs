@@ -235,6 +235,10 @@ impl<K: Customer> Pace<K> {
 
     /// Takes the rates that the settings of the cluster say now. Rows that nobody can read change no rate, and stand in
     /// the log once.
+    ///
+    /// Whoever moved too much before the change waits for what comes in [`AT_ONCE`] at the longest. Example: 1 GiB too much
+    /// is a wait of 8 seconds at 128 MiB/s. When the rate goes down to 1 MiB/s it would be 17 minutes, for bytes that he
+    /// moved when he was allowed to.
     pub fn set(&self, read: Result<Rates, NoRate>) -> Heard {
         let mut all = self.all();
         match read {
@@ -244,6 +248,10 @@ impl<K: Customer> Pace<K> {
                     return Heard::Same;
                 }
                 all.rates = rates;
+                let most = rates.bytes.full().saturating_neg();
+                for left in all.left.values_mut() {
+                    left.bytes = left.bytes.max(most);
+                }
                 Heard::New(rates)
             }
             Err(why) => {

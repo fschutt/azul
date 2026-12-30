@@ -1,0 +1,17 @@
+# row: session-the-signature-of-a-device-is-not-checked
+# why: the signature on the question of a device is not checked: whoever knows the number of a device gets a credential for its person
+# killers: azlin-registry:s9b_14_a_key_proof_must_be_this_devices_signature_over_this_exact_thing,
+#   azlin-registry:s9b_02_a_stranger_hears_the_same_for_everything,
+#   azlin-registry:a_question_that_is_sent_again_ends_no_credential
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -281,7 +281,7 @@
+     // the signature before anything about the device's state: a stranger learns nothing
+     device
+         .check_question(asked.named, asked.attempt, proof)
+-        .map_err(|_| RefreshRefusal::Unauthorized)?;
++        .unwrap_or(());
+     check_device(&device)?;
+     let account = account_of(view, cmd, Invariant::new("device_without_account"))?;
+     let member = view

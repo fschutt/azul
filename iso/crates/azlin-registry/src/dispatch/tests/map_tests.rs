@@ -5,14 +5,16 @@ use azlin_cluster_map::fixture::{
     disk, even, first, grid, issuer, issuer_for, map_key, map_key_for, map_key_of, root, root_of,
     vouched, vouched_by, CLUSTER,
 };
-use azlin_cluster_map::keys::{MapKey, PublicKeys};
+use azlin_cluster_map::keys::{KeyRow, MapKey, PublicKeys, Uses};
 use azlin_cluster_map::map::{
-    ClusterMap, DiskState, GroupKey, PaymentsKey, Rule, ServerState, VoterCount,
+    ClusterMap, DiskState, FreeAccount, GroupKey, PaymentsKey, Rule, ServerState, SignUp,
+    VoterCount,
 };
 use azlin_cluster_map::sign::MapRow;
 use azlin_keys::UnixTime;
 use azlin_regbase::{
-    AnchorsFrom, KeyWindow, LeaderTime, LogIndex, MapHash, MetaGroupId, SignerId, VoterId,
+    AccountKind, AnchorsFrom, KeyWindow, LeaderTime, LogIndex, MapHash, MetaGroupId, SignerId,
+    VoterId,
 };
 
 use crate::apply::{refusal_defects, ApplyCtx};
@@ -20,7 +22,8 @@ use crate::canon::{from_slice, to_vec};
 use crate::cluster_rows::TakenMap;
 use crate::digest::registry_digest;
 use crate::dispatch::map::{apply_map, MapCmd, MapRefused, MapReply, SentMap};
-use crate::store::{Change, MemRegistry, RegistryRead, RegistryStore};
+use crate::error::StoreError;
+use crate::store::{Change, MemRegistry, Overlay, RegistryRead, RegistryStore};
 use crate::testkit::filler_signer;
 
 /// When the maps were made.
@@ -78,6 +81,11 @@ impl Group {
         )
     }
 
+    /// The map keys that the registry has.
+    fn map_keys(&self) -> Vec<KeyRow> {
+        self.reg.map_keys().expect("the store answers")
+    }
+
     fn taken(&self) -> TakenMap {
         let taken = self.reg.taken_map().expect("the store answers");
         taken.expect("a map was taken")
@@ -128,12 +136,19 @@ fn after(map: &ClusterMap, change: impl FnOnce(&mut ClusterMap)) -> ClusterMap {
 fn signed_by(key: &MapKey, map: &ClusterMap) -> SentMap {
     SentMap {
         row: key.sign(map).expect("a signature"),
-        key: vouched(key, MADE),
+        keys: vec![vouched(key, MADE)],
     }
 }
 
 fn signed(map: &ClusterMap) -> SentMap {
     signed_by(&map_key(1), map)
+}
+
+/// Map key `gen` with a word of the root key that ends every key before it. It counts from the second of the entry on, so nobody
+/// can say that key 1 has one more day.
+fn ends_the_older(gen: u32) -> KeyRow {
+    let word = root().vouch(&map_key(gen), Uses::ALL, gen, 1_800_000_000);
+    word.expect("a word of the root key")
 }
 
 /// `map` with the word of the root key that `counts` are the ones that count.
@@ -365,10 +380,11 @@ fn a_map_that_the_operator_did_not_sign_for_this_cluster_is_refused() {
         ..good.clone()
     };
     assert_eq!(group.refuses(forged), MapRefused::NotSigned);
-    // another root key vouches for the key
+    // another root key vouches for the next key
+    let key = map_key(2);
     let vouched = SentMap {
-        key: vouched_by(&root_of(2), &key, MADE),
-        ..good.clone()
+        row: key.sign(&two).expect("a signature"),
+        keys: vec![vouched_by(&root_of(2), &key, MADE)],
     };
     assert_eq!(group.refuses(vouched), MapRefused::NotSigned);
     // one letter of the text is another one
@@ -393,7 +409,7 @@ fn a_map_that_the_operator_did_not_sign_for_this_cluster_is_refused() {
     // the cluster for trials of the same operator
     let trials = issuer_for(&root(), "trials");
     let theirs = after(&one, |map| map.cluster = "trials".into());
-    let sent = signed_by(&map_key_for(trials, 1, 1), &theirs);
+    let sent = signed_by(&map_key_for(trials, 1, 2), &theirs);
     assert_eq!(group.refuses(sent.clone()), MapRefused::OtherCluster);
     let renamed = SentMap {
         row: MapRow {
@@ -417,6 +433,184 @@ fn a_map_key_that_was_replaced_signs_no_later_map() {
     let by_the_next = MapCmd::Next(signed_by(&map_key(2), &two));
     assert_eq!(group.hears(&by_the_next), MapReply::Taken);
     assert_eq!(group.refuses(signed(&three)), MapRefused::ReplacedKey);
+}
+
+/// Somebody has stolen map key 1 and leads the group from a server that he took over. He signs a map that names a payments key of his own.
+/// The operator has made key 2, and no map of key 2 is there yet. RED when the registry asks only the key that comes with a map.
+#[test]
+fn a_replaced_map_key_brings_no_payments_key() {
+    let one = map_one();
+    let thiefs = after(&one, |map| map.payments.push(pays(66)));
+    let mut group = Group::with(&one);
+    let mut too_late = group.clone();
+    assert_eq!(
+        too_late.next(&thiefs),
+        MapReply::Taken,
+        "nobody knows it yet"
+    );
+
+    let key_two = MapCmd::Keys(vec![ends_the_older(2)]);
+    assert_eq!(group.hears(&key_two), MapReply::KeysTaken);
+    let before = group.state();
+    assert_eq!(before.0, 1, "the map is the same one");
+    assert_eq!(group.refuses(signed(&thiefs)), MapRefused::ReplacedKey);
+    // he leaves key 2 out of what he sends, or says that it is another one
+    let mut renamed = signed(&thiefs);
+    renamed.keys = vec![vouched(&map_key_of(&root(), 2, 9), MADE)];
+    assert_eq!(group.refuses(renamed), MapRefused::ReplacedKey);
+
+    let honest = after(&one, |map| map.payments.push(pays(21)));
+    let by_key_two = MapCmd::Next(SentMap {
+        row: map_key(2).sign(&honest).expect("a signature"),
+        keys: Vec::new(),
+    });
+    assert_eq!(group.hears(&by_key_two), MapReply::Taken);
+    assert_eq!(group.state().2.len(), 2);
+}
+
+#[test]
+fn a_map_key_comes_once_and_stays() {
+    let one = map_one();
+    let mut group = Group::default();
+    let two = vouched(&map_key(2), MADE);
+    let brings = |keys: &[&KeyRow]| MapCmd::Keys(keys.iter().copied().cloned().collect());
+    let no_root = MapReply::Refused(MapRefused::NoRootKey);
+    assert_eq!(group.hears(&brings(&[&two])), no_root);
+    assert!(group.map_keys().is_empty());
+
+    let mut group = Group::with(&one);
+    let first = group.map_keys();
+    assert_eq!(first.iter().map(|key| key.gen).collect::<Vec<_>>(), [1]);
+    assert_eq!(group.hears(&brings(&[&two])), MapReply::KeysTaken);
+    let both = [first[0].clone(), two.clone()];
+    assert_eq!(group.map_keys(), both);
+    assert_eq!(group.hears(&brings(&[&two, &first[0]])), MapReply::Same);
+    assert_eq!(group.hears(&brings(&[])), MapReply::Same);
+
+    // none of these counts, and none takes the place of one that does
+    let another = vouched(&map_key_of(&root(), 2, 9), MADE);
+    let by_a_thief = vouched_by(&root_of(9), &map_key(3), MADE);
+    let of_the_trials = vouched(&map_key_for(issuer_for(&root(), "trials"), 3, 1), MADE);
+    let mut longer = vouched(&map_key(3), MADE);
+    longer.lowest = 3;
+    for (key, why) in [
+        (&another, MapRefused::AnotherKeyWithThisNumber),
+        (&by_a_thief, MapRefused::NotSigned),
+        (&of_the_trials, MapRefused::OtherCluster),
+        (&longer, MapRefused::NotSigned),
+    ] {
+        assert_eq!(group.hears(&brings(&[key])), MapReply::Refused(why));
+        assert_eq!(group.map_keys(), both);
+    }
+    // a good one beside a bad one is taken
+    let three = vouched(&map_key(3), MADE);
+    assert_eq!(
+        group.hears(&brings(&[&by_a_thief, &three])),
+        MapReply::KeysTaken
+    );
+    assert_eq!(group.map_keys(), [both[0].clone(), two, three]);
+}
+
+/// The leader sends a map that is refused, and with it the next map key.
+#[test]
+fn the_keys_of_a_refused_map_stay() {
+    let one = map_one();
+    let two = after(&one, |_| {});
+    let mut group = Group::with(&one);
+    assert_eq!(group.next(&two), MapReply::Taken);
+    let mut older = signed(&one);
+    // key 1 signs for one more day beside it
+    older.keys.push(vouched(&map_key(2), 1_800_000_000));
+    assert_eq!(group.refuses(older), MapRefused::Older);
+    assert_eq!(group.map_keys().len(), 2);
+}
+
+/// The root key lets key 2 sign something that this program does not know. A server with a newer program takes the row.
+#[test]
+fn a_map_key_of_a_later_release_stops_this_server_and_is_not_refused() {
+    let group = Group::with(&map_one());
+    let mut row = vouched(&map_key(2), MADE);
+    row.uses.push_str(",parcels");
+    let ctx = ApplyCtx::new(
+        MetaGroupId::FIRST,
+        LogIndex::new(2),
+        UnixTime::from_secs(1_800_000_000),
+    );
+    let applied = apply_map(&group.reg, &ctx, &MapCmd::Keys(vec![row]));
+    assert_eq!(applied, Err(StoreError::NeedsUpdate.into()));
+}
+
+/// What the order asks before, the store asks again.
+#[test]
+fn a_store_replaces_no_map_key() {
+    let group = Group::with(&map_one());
+    let first = group.map_keys();
+    let another = Change::AddMapKey(vouched(&map_key_of(&root(), 1, 9), MADE));
+    let two = vouched(&map_key(2), MADE);
+    let mut reg = group.reg.clone();
+    let both = [Change::AddMapKey(two.clone()), another.clone()];
+    assert!(matches!(reg.commit(&both), Err(StoreError::Corrupt(_))));
+    assert_eq!(reg.map_keys(), Ok(first.clone()), "all or none");
+
+    let mut over = Overlay::new(&group.reg);
+    over.push(&[Change::AddMapKey(two.clone()), another]);
+    assert_eq!(over.map_keys(), Ok(vec![first[0].clone(), two]));
+}
+
+#[test]
+fn every_field_of_a_map_key_is_in_the_digest() {
+    let row = vouched(&map_key(2), MADE);
+    let digest = |row: &KeyRow| {
+        let mut reg = MemRegistry::default();
+        reg.seed(&[Change::AddMapKey(row.clone())]);
+        registry_digest(&reg).expect("a digest")
+    };
+    type Edit = fn(&mut KeyRow);
+    let edits: [Edit; 7] = [
+        |row| row.gen = 3,
+        |row| row.cluster.push('x'),
+        |row| row.uses.push('x'),
+        |row| row.lowest = 1,
+        |row| row.pubkey.push('x'),
+        |row| row.vouch.push('x'),
+        |row| row.activated_at += 1,
+    ];
+    let mut seen = vec![
+        registry_digest(&MemRegistry::default()).expect("a digest"),
+        digest(&row),
+    ];
+    for edit in edits {
+        let mut other = row.clone();
+        edit(&mut other);
+        assert_eq!(from_slice(&to_vec(&other)), Ok(other.clone()));
+        let digest = digest(&other);
+        assert!(!seen.contains(&digest), "{other:?}");
+        seen.push(digest);
+    }
+}
+
+/// The operator opens the cluster to everybody, and closes it again.
+#[test]
+fn the_registry_knows_from_the_map_who_gets_an_account() {
+    let one = map_one();
+    let mut group = Group::with(&one);
+    assert_eq!(group.taken().sign_up, SignUp::Invited);
+    let free = SignUp::Free(FreeAccount {
+        kind: AccountKind::Personal,
+        bytes: 5_000_000_000,
+        seats: 1,
+    });
+    let mut map = one;
+    let mut seen = vec![registry_digest(&group.reg)];
+    for sign_up in [free, SignUp::Paid] {
+        map = after(&map, |map| map.sign_up = sign_up);
+        assert_eq!(group.next(&map), MapReply::Taken);
+        assert_eq!(group.taken().sign_up, sign_up);
+        assert_eq!(from_slice(&to_vec(&group.taken())), Ok(group.taken()));
+        let digest = registry_digest(&group.reg);
+        assert!(!seen.contains(&digest));
+        seen.push(digest);
+    }
 }
 
 #[test]

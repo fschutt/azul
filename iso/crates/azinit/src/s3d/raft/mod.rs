@@ -29,6 +29,8 @@ use std::time::Duration;
 
 use azlin_metabatch::BatchStats;
 use azlin_proto::raft::{RaftRequest, RaftResponse, BATCH_PROTOCOL};
+use azlin_regbase::LeaderTime;
+use azlin_timeguard::{MassKind, MassPermit};
 use futures::future::BoxFuture;
 use openraft::error::{CheckIsLeaderError, ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
@@ -1127,29 +1129,47 @@ impl RaftNode {
             Deletes::NotByTime => return Ok(()),
             Deletes::ByTime { kind, up_to } => (kind, up_to),
         };
+        self.permit(kind, up_to).await?;
+        Ok(())
+    }
+
+    /// Asks before many things are deleted because time went by. `up_to` is the latest date by which something goes. The permit is good for
+    /// some minutes ([`TimeKeeper::permit`]).
+    ///
+    /// Example: Anna deleted her account two weeks ago, and it has a million files. The leader asks once and then writes the entries that
+    /// take her files away, 500 rows each. While the time is not certain her files stay.
+    ///
+    /// # Errors
+    ///
+    /// Another server leads, or [`ProposeError::NotProposed`]: the deletion waits, and the text says why.
+    #[allow(clippy::result_large_err)] // openraft's error types, as they come
+    pub async fn permit(
+        &self,
+        kind: MassKind,
+        up_to: LeaderTime,
+    ) -> Result<Arc<MassPermit>, ProposeError> {
+        let voters = self.voters_that_i_lead()?;
+        let permit = self.time.permit(kind, &voters, up_to).await;
+        permit.map_err(|why| {
+            ProposeError::NotProposed(format!(
+                "it deletes what is older than a date, and the time is not certain, so it waits: {why}"
+            ))
+        })
+    }
+
+    /// Who votes, when this server leads. While the voters change these are two sets. Only the leader hears the clocks of the others.
+    #[allow(clippy::result_large_err)] // openraft's error types, as they come
+    fn voters_that_i_lead(&self) -> Result<Vec<BTreeSet<u64>>, ProposeError> {
         let Some(raft) = self.handle() else {
             return Err(ProposeError::NotProposed(NO_CORE.into()));
         };
-        // the watch's guard is let go at the end of the block
-        let (leader, voters) = {
-            let metrics = raft.metrics();
-            let metrics = metrics.borrow();
-            let membership = metrics.membership_config.membership();
-            (
-                metrics.current_leader,
-                membership.get_joint_config().clone(),
-            )
-        };
-        // only the leader hears the clocks of the others
-        if leader != Some(self.id) {
-            return Err(ProposeError::NotLeader(leader));
+        let metrics = raft.metrics();
+        let metrics = metrics.borrow();
+        if metrics.current_leader != Some(self.id) {
+            return Err(ProposeError::NotLeader(metrics.current_leader));
         }
-        match self.time.permit(kind, &voters, up_to).await {
-            Ok(_) => Ok(()),
-            Err(why) => Err(ProposeError::NotProposed(format!(
-                "it deletes what is older than a date, and the time is not certain, so it waits: {why}"
-            ))),
-        }
+        let membership = metrics.membership_config.membership();
+        Ok(membership.get_joint_config().clone())
     }
 
     /// Tries `entries` on this server's own copy, logs what passed, one entry behind the other, and gives every request its

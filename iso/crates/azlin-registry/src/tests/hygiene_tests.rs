@@ -183,8 +183,8 @@ fn s9a_26_the_crates_declare_every_file_and_forbid_what_they_forbid() {
         read.len()
     );
     for foundation in [
-        "lib", "rows", "policy", "family", "store", "apply", "events", "digest", "dump", "columns",
-        "error", "canon",
+        "lib", "rows", "policy", "store", "apply", "events", "digest", "dump", "columns", "error",
+        "canon",
     ] {
         let wanted = format!("iso/crates/azlin-registry/src/{foundation}.rs");
         assert!(

@@ -200,6 +200,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "admit",
         "apply",
         "authority",
+        "by_proofs",
         "charge",
         "codec",
         "epochs",
@@ -731,6 +732,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "an_invented_place_is_refused_with_a_removal_too",
     ),
     (
+        "spaces_quorum_of_people_who_are_not_there",
+        "the_admin_quorum_is_never_larger_than_the_number_of_admins",
+    ),
+    (
         "spaces_rekey_admin_override",
         "an_admin_who_is_not_a_manager_cannot_rekey",
     ),
@@ -855,6 +860,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "spaces_writer_ignores_the_wait",
         "a_role_that_waits_lets_nobody_write_yet",
     ),
+    (
+        "spaces_wrong_passkey_waits",
+        "an_order_with_a_wrong_passkey_is_refused_and_does_not_wait",
+    ),
 ];
 
 /// The text of every test source of the crate: `tests/*.rs` and `tests/common/mod.rs`.
@@ -945,6 +954,7 @@ fn every_named_check_of_the_brief_is_a_test() {
         "grant_by_editor_viewer_uploader_refused",
         "grant_by_an_account_admin_who_is_not_a_manager_refused_without_override",
         "admin_override_needs_the_admin_quorum",
+        "the_admin_quorum_is_never_larger_than_the_number_of_admins",
         "revoke_by_the_grantee_is_leave_and_allowed",
         "last_manager_cannot_be_revoked",
         "suspended_or_removed_member_signs_nothing",

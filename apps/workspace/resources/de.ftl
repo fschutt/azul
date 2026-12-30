@@ -510,7 +510,7 @@ azworkspace-drift-action-check-again = Erneut prüfen
 # Die vier Schritte nach dem Mailserver; jeder sagt im letzten Satz, wie er rückgängig gemacht wird
 azworkspace-install-step-deliver = Die beiden Programme installieren, die E-Mails ins Laufwerk bringen, ohne sie zu starten. Rückgängig: beide Dienste stoppen, beide Programme entfernen. Mail, die in ihrem Ordner wartet, bleibt.
 azworkspace-install-step-names = Die DNS-Einträge der Domain hinzufügen. Rückgängig: die DNS-Einträge entfernen, die Azlin hinzugefügt hat. Die App listet sie auf.
-azworkspace-install-step-drive = Den Server mit dem Laufwerk verbinden. Die beiden Dienste starten, sobald er seinen Upload-Schlüssel hat. Rückgängig: die Dienste stoppen und die Verbindung entfernen. Mail, die schon im Laufwerk ist, bleibt dort.
+azworkspace-install-step-drive = Den Server mit dem Laufwerk verbinden. Die beiden Dienste starten, sobald er seinen Schlüssel für den Speicher hat. Rückgängig: die Dienste stoppen und die Verbindung entfernen. Mail, die schon im Laufwerk ist, bleibt dort.
 azworkspace-install-step-sync-rule = Die Regeln für den Mail-Sync festlegen: was gelöscht wird, sobald es im Laufwerk ist, und wann. Rückgängig: die alten Regeln wiederherstellen.
 azworkspace-deliver-binaries = Die Programmliste hat keine Datei von azlin-deliver und azdrive für die CPU { $target }.
 azworkspace-deliver-binary-bad = Das Programm { $name } kann nicht installiert werden: Das Feld { $field } ist nicht gültig.
@@ -1655,8 +1655,8 @@ azworkspace-sync-none-lead = Die E-Mails liegen nur auf dem Server. Speicher hin
 azworkspace-sync-add-storage = Speicher hinzufügen
 azworkspace-sync-not-looked = Noch nicht geprüft
 azworkspace-sync-missing-title = Sicherungsprogramm fehlt auf dem Server
-azworkspace-sync-idle-title = Upload-Schlüssel fehlt
-azworkspace-sync-idle = Das Sicherungsprogramm startet, sobald der Server seinen Upload-Schlüssel hat.
+azworkspace-sync-idle-title = Schlüssel für den Speicher fehlt
+azworkspace-sync-idle = Das Sicherungsprogramm startet, sobald der Server seinen Schlüssel für den Speicher hat.
 azworkspace-sync-setting-title = E-Mails nach Sicherung vom Server löschen
 azworkspace-sync-setting-lead = Der Server löscht eine Nachricht, sobald sie im Speicher liegt und geprüft ist. Mail-Apps (IMAP) zeigen nur, was noch auf dem Server liegt.
 azworkspace-sync-on = An
@@ -1704,9 +1704,13 @@ azworkspace-sync-step-skipped = auf dem Server gelassen
 azworkspace-sync-step-failed = konnte nicht kopiert werden
 azworkspace-sync-code-storage-down = Speicher nicht erreichbar. Die Kopie läuft weiter, sobald er zurück ist.
 azworkspace-sync-code-storage-denied = Der Speicher hat die Anmeldung des Servers abgelehnt.
+azworkspace-sync-code-storage-other = Unter dieser Adresse antwortet ein anderer Speicher. Der Server sendet dorthin keine E-Mails.
+azworkspace-sync-code-request = Die Dateianfrage nimmt von diesem Server keine E-Mails mehr an. Fügen Sie unter „Mail“ > „Sicherung“ eine neue Zeile ein.
+azworkspace-sync-code-request-key = Der Server hat für dieselbe Dateianfrage einen anderen öffentlichen Schlüssel erhalten. Die Sicherung ist gestoppt, und es wird keine E-Mail gelöscht. Prüfen Sie, wer Zugang zum Server hat.
+azworkspace-sync-code-map = Die Serverliste des Speichers passt nicht zu der von vorher. Es wird keine E-Mail gelöscht.
 azworkspace-sync-code-storage-full = Der Speicher ist voll oder kann nicht beschrieben werden.
 azworkspace-sync-code-clock = Die Uhr des Servers geht falsch, deshalb lehnt der Speicher den Server ab. Stellen Sie die Uhr richtig.
-azworkspace-sync-code-credentials = Der Upload-Schlüssel fehlt oder ist abgelaufen. Ändern Sie ihn unter „Mail“ > „Sicherung“.
+azworkspace-sync-code-credentials = Der Server hat keinen gültigen Schlüssel für den Speicher. Fügen Sie unter „Mail“ > „Sicherung“ eine neue Zeile ein.
 azworkspace-sync-code-update = Azlin auf dem Server aktualisieren.
 azworkspace-sync-code-disk = Die Platte des Servers ist fast voll. Die Kopie wartet.
 azworkspace-sync-code-jmap-down = Der Mailserver hat dem Sicherungsprogramm nicht geantwortet.
@@ -3084,9 +3088,9 @@ azworkspace-rep-card-open = { $title } öffnen
 
 # ---- the copy to the drive: what the user gives, the four steps ----
 azworkspace-drive-title = Mail-Sicherung auf dem Laufwerk
-azworkspace-drive-info = Der Server braucht den Bucket, die Region und den öffentlichen Schlüssel des Laufwerks.
+azworkspace-drive-info = Der Server kann E-Mails im Laufwerk ablegen. Lesen oder löschen kann er sie dort nicht.
 azworkspace-drive-enter = Angaben eintragen
-azworkspace-drive-summary = Bucket { $bucket }, Region { $region }, Schlüssel { $key }.
+azworkspace-drive-summary = Speicher { $storage }, Dateianfrage { $request }.
 azworkspace-drive-run = Sicherung einrichten
 azworkspace-drive-run-again = Schritte erneut ausführen
 azworkspace-drive-change = Angaben ändern
@@ -3101,13 +3105,12 @@ azworkspace-drive-saved = Gespeichert. Drücken Sie „Sicherung einrichten“, 
 azworkspace-drive-removed = Die Angaben wurden aus der App entfernt. Auf dem Server ändert sich nichts.
 azworkspace-drive-needs-mail = Richten Sie zuerst den Mailserver ein.
 azworkspace-drive-needs-storage = Wählen Sie zuerst unter Einstellungen ein Laufwerk für Ihre E-Mails.
-azworkspace-drive-needs-key = Der öffentliche Schlüssel des Laufwerks fehlt. Fügen Sie ihn in das Formular ein.
-azworkspace-drive-drop-bad = { $why ->
-    [empty] Fügen Sie zuerst den öffentlichen Schlüssel des Laufwerks ein.
-    [too-big] Der Text ist zu lang für einen Schlüssel.
-    [not-json] Der Text ist kein Schlüssel. Fügen Sie den Eintrag ein, den das Laufwerk zeigt.
-    [other-drive] Dieser Schlüssel gehört zu einem anderen Laufwerk.
-   *[other] Im Text steht kein Schlüssel.
+azworkspace-drive-needs-key = Geben Sie zuerst den Bucket mit den älteren Kopien an.
+azworkspace-drive-needs-line = Fügen Sie zuerst die Zeile aus mail-copy.txt ein.
+azworkspace-drive-line-bad = { $why ->
+    [newer] Diese Zeile braucht eine neuere Version der App. Aktualisieren Sie die App.
+    [damaged] Die Zeile ist nicht vollständig. Kopieren Sie sie noch einmal.
+   *[other] Das ist nicht die Zeile aus mail-copy.txt.
 }
 azworkspace-drive-list-bad = Die Programmliste kann nicht gelesen werden.
 azworkspace-drive-list-unpublished = Die Programme für den Server sind für diese Version der App nicht veröffentlicht. Aktualisieren Sie die App.
@@ -3115,55 +3118,43 @@ azworkspace-drive-folder-bad = Der Ordner ist kein gültiger Pfad.
 azworkspace-drive-folder-missing = Den Ordner { $folder } gibt es auf diesem Computer nicht.
 azworkspace-drive-names-none = Ihre Domain hat noch keine DNS-Einträge für E-Mail. Installieren Sie zuerst den Mailserver.
 azworkspace-drive-sheet-form = Angaben für die Sicherung
+azworkspace-drive-sender-ask = Befehl abrufen
+azworkspace-busy-drive-sender = Öffentlicher Schlüssel des Servers wird gelesen
+azworkspace-drive-command = Führen Sie den Befehl auf einem Computer aus, der beim Laufwerk angemeldet ist. Fügen Sie dann die Zeile aus mail-copy.txt ein.
+azworkspace-drive-command-copy = Befehl kopieren
+azworkspace-drive-command-copied = Der Befehl wurde kopiert.
+azworkspace-drive-line = Zeile aus mail-copy.txt
+azworkspace-drive-line-placeholder = Zeile einfügen
+azworkspace-drive-line-kept = Dateianfrage { $request } ist gespeichert. Das Feld leer lassen, um sie zu behalten.
 azworkspace-drive-sheet-remove = Angaben entfernen
-azworkspace-drive-bucket = Bucket
+azworkspace-drive-bucket = Bucket mit älteren Kopien (optional)
 azworkspace-drive-bucket-placeholder = zum Beispiel mail-drops
-azworkspace-drive-region = Region
+azworkspace-drive-region = Region des Buckets
 azworkspace-drive-region-placeholder = auto
-azworkspace-drive-key = Öffentlicher Schlüssel des Laufwerks
-azworkspace-drive-key-placeholder = Schlüssel oder Text von drop.json einfügen
-azworkspace-drive-key-kept = Ein Schlüssel ist gespeichert ({ $key }). Das Feld leer lassen, um ihn zu behalten.
 azworkspace-drive-folder = Laufwerksordner auf diesem Computer (optional)
 azworkspace-drive-folder-placeholder = zum Beispiel /home/anna/AzDrive/team
 azworkspace-drive-save = Speichern
-azworkspace-drive-remove-lead = Entfernt Bucket, Region, Schlüssel und Ordner aus der App. Auf dem Server ändert sich nichts.
+azworkspace-drive-remove-lead = Entfernt Dateianfrage, Bucket und Ordner aus der App. Auf dem Server ändert sich nichts.
 azworkspace-drive-remove-go = Entfernen
 
-# ---- Hochladeschlüssel des Mailservers (ws_drive_key.rs) ----
-azworkspace-drive-done-no-key = Die Schritte sind erledigt. Der Upload-Schlüssel fehlt noch.
-azworkspace-busy-drive-key = Upload-Schlüssel wird geändert
-azworkspace-drive-key-missing = Upload-Schlüssel fehlt
-azworkspace-drive-key-add = Upload-Schlüssel hinzufügen
-azworkspace-drive-key-there = Upload-Schlüssel mit der Endung { $key }, hinzugefügt { $ago }.
-azworkspace-drive-key-change = Schlüssel ändern
+# ---- Schlüssel des Mailservers für den Speicher (ws_drive_key.rs) ----
+azworkspace-drive-done-no-key = Die Schritte sind erledigt. Der Server braucht noch einen Schlüssel für den Speicher. Fügen Sie eine neue Zeile ein.
+azworkspace-busy-drive-key = Schlüssel wird vom Server entfernt
+azworkspace-drive-key-missing = Server hat keinen Schlüssel für den Speicher
+azworkspace-drive-key-title = Serverschlüssel
+azworkspace-drive-key-add = Neue Zeile einfügen
+azworkspace-drive-key-there = Serverschlüssel mit der Endung { $key }, hinzugefügt { $ago }.
 azworkspace-drive-key-take = Schlüssel entfernen
-azworkspace-drive-sheet-upload-key = Upload-Schlüssel für den Server
-azworkspace-drive-sheet-take-key = Upload-Schlüssel entfernen
-azworkspace-drive-key-rights = Berechtigungen kopieren
-azworkspace-drive-key-rights-copied = Die Berechtigungen wurden kopiert.
-azworkspace-drive-key-id = Schlüssel-ID
-azworkspace-drive-key-id-placeholder = Schlüssel-ID einfügen
-azworkspace-drive-key-secret = Geheimer Schlüssel
-azworkspace-drive-key-secret-placeholder = Geheimen Schlüssel einfügen
-azworkspace-drive-key-go = Zum Server hinzufügen
-azworkspace-drive-key-given = Der Upload-Schlüssel funktioniert. Die Mail-Sicherung läuft.
-azworkspace-drive-key-changed = Der neue Upload-Schlüssel funktioniert. Löschen Sie den Schlüssel mit der Endung { $key } bei Ihrem Speicher.
-azworkspace-drive-key-taken = Die Mail-Sicherung ist gestoppt. Löschen Sie den Schlüssel mit der Endung { $key } bei Ihrem Speicher.
-azworkspace-drive-key-take-lead = Die Mail-Sicherung wird gestoppt. Die E-Mails bleiben auf dem Server und im Speicher.
-azworkspace-drive-key-end-it = Löschen Sie danach den Schlüssel mit der Endung { $key } bei Ihrem Speicher.
-azworkspace-drive-key-bad = { $field ->
-    [id] Die Schlüssel-ID ist leer oder enthält ein ungültiges Zeichen.
-    [secret] Der geheime Schlüssel ist leer oder enthält ein ungültiges Zeichen.
-   *[other] Der Schlüssel ist ungültig.
-}
+azworkspace-drive-sheet-take-key = Serverschlüssel entfernen
+azworkspace-drive-key-given = Der Serverschlüssel funktioniert. Die Mail-Sicherung läuft.
+azworkspace-drive-key-taken = Die Mail-Sicherung ist gestoppt. Der Server hat keinen Schlüssel für den Speicher mehr.
+azworkspace-drive-key-take-lead = Die Mail-Sicherung wird gestoppt. Die E-Mails bleiben auf dem Server und im Laufwerk.
 azworkspace-drive-key-no-link = Richten Sie zuerst die Sicherung ein.
 azworkspace-drive-key-no-seal = Der Server kann den Schlüssel nicht verschlüsselt speichern. Er braucht systemd 250 oder neuer.
 azworkspace-drive-key-not-loaded = Das Sicherungsprogramm ist mit dem Schlüssel nicht gestartet.
-azworkspace-drive-key-denied = Der Speicher hat den Schlüssel abgelehnt.
-azworkspace-drive-key-ended = Der Upload-Schlüssel ist abgelaufen.
-azworkspace-drive-key-wide = Dieser Schlüssel darf mehr, als E-Mail-Kopien hinzuzufügen. Der Server behält ihn nicht. Löschen Sie ihn bei Ihrem Speicher.
+azworkspace-drive-key-denied = Der Speicher nimmt den Serverschlüssel nicht an. Fügen Sie eine neue Zeile ein.
 azworkspace-drive-key-old-program = Das Sicherungsprogramm auf dem Server ist zu alt. Führen Sie die Schritte erneut aus.
-azworkspace-drive-key-stuck = Der Server hat die Änderung nicht übernommen. Prüfen Sie den Server und fügen Sie den Schlüssel dann erneut hinzu.
+azworkspace-drive-key-stuck = Der Server hat die Änderung nicht übernommen. Prüfen Sie den Server und führen Sie die Schritte dann erneut aus.
 azworkspace-drive-key-not-running = Der Speicher nimmt den Schlüssel an, aber das Sicherungsprogramm beendet sich wieder. Der Schlüssel wurde nicht gespeichert.
 azworkspace-drive-key-still-running = Das Sicherungsprogramm wurde nicht beendet. Starten Sie den Server neu.
 

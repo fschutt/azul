@@ -35,7 +35,7 @@ use noq::{ConnectError, Connecting, VarInt};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::{
-    account::{Account, Holder, Introduction, Speaker},
+    account::{Account, Holder, Introduction, Says, Speaker},
     ends::ShownEnds,
     fault::NoLink,
     link::{close_when_unused, Link, Proven, Sending, Unproven},
@@ -378,6 +378,23 @@ impl Pool {
             }
             why
         })
+    }
+
+    /// Greets a node with a credential that has just come and that nobody here has checked yet. What the node says about it is noted nowhere.
+    pub(crate) async fn greet_with(
+        &self,
+        node: Proven,
+        map: HasMap,
+        says: Says,
+    ) -> Result<Link, NoLink> {
+        let exporter = Exporter::from_bytes(*node.exporter());
+        let said = self.tasks.blocking(move || says(&exporter)).await;
+        let said = said
+            .map_err(|_| NoLink::Ended)?
+            .map_err(|_| NoLink::NoCredential)?;
+        let hello = self.hello_as(Caller::Known, map, written(said)?)?;
+        let greeted = node.greet(&hello, self.limits.answer).await;
+        greeted.map_err(|(why, _)| why)
     }
 
     /// Greets a node for a visit to a link. The account of this program is named only for [`VisitsAs::Person`].

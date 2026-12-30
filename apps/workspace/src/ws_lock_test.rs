@@ -315,7 +315,7 @@ fn no_secret_stays_in_the_memory_of_a_locked_window() {
     ws.drafts.cf_token = PastedKey::typed(&owner, SECRET);
     ws.drafts.move_key.0 = secret();
     ws.drafts.buy.key = secret();
-    ws.drafts.drive.upload_secret.0 = secret();
+    ws.drafts.drive.line.0 = secret();
     (ws.drafts.mail.token, ws.drafts.mail.relay_secret) = (secret(), secret());
     (ws.drafts.mail.ovh_app, ws.drafts.mail.ovh_secret, ws.drafts.mail.ovh_consumer) = (secret(), secret(), secret());
     (ws.drafts.secrets.store_token, ws.drafts.secrets.value, ws.drafts.secrets.new_value) = (secret(), secret(), secret());
@@ -337,7 +337,7 @@ fn no_secret_stays_in_the_memory_of_a_locked_window() {
         &drafts.team_code,
         &drafts.move_key.0,
         &drafts.buy.key,
-        &drafts.drive.upload_secret.0,
+        &drafts.drive.line.0,
         &drafts.mail.token,
         &drafts.mail.relay_secret,
         &drafts.mail.ovh_app,

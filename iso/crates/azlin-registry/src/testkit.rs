@@ -707,9 +707,6 @@ impl Vary for RevocationSubject {
             RevocationSubject::Member(account, member) => {
                 RevocationSubject::Member(*account, member.mutated())
             }
-            RevocationSubject::CredentialNonce(nonce) => {
-                RevocationSubject::CredentialNonce(nonce.mutated())
-            }
             RevocationSubject::KeyEpoch(group, epoch) => {
                 RevocationSubject::KeyEpoch(*group, epoch.mutated())
             }
@@ -1005,6 +1002,7 @@ impl Fixture {
             Change::PutAccount(account_row),
             Change::PutMember(owner_row),
             Change::PutDevice(device_row),
+            Change::PutLogMark(LogMark::after(None, &first_entry(account), None)),
             Change::AddEntry(first_entry(account)),
         ]);
         fixture
@@ -1023,6 +1021,7 @@ impl Fixture {
             Change::PutAccount(account_row),
             Change::PutMember(owner_row),
             Change::PutDevice(device_row),
+            Change::PutLogMark(LogMark::after(None, &first_entry(account), None)),
             Change::AddEntry(first_entry(account)),
         ]);
         fixture.add_device(account, owner, DeviceState::Active);
@@ -1406,9 +1405,9 @@ pub fn golden_changes() -> Vec<Change> {
             prune_after: None,
         },
         RevocationRow {
-            subject: RevocationSubject::CredentialNonce(CredentialNonce::from_bytes([0xd1; 16])),
+            subject: RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(2)),
             at: day(13),
-            reason: RevokeReason::Operator,
+            reason: RevokeReason::Compromised,
             prune_after: Some(day(14)),
         },
         RevocationRow {

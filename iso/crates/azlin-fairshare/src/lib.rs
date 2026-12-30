@@ -50,7 +50,7 @@ mod weight;
 pub use budget::{BudgetRules, DownloadBudget, MonthKey};
 pub use engine::{Config, ConfigError, FairShare, LinkSample, Observed, Reading, Stats};
 pub use pacer::{Admit, Pacer};
-pub use plan::{Direction, Grant, Pace, Plan, Standing};
+pub use plan::{Direction, Grant, Pace, Plan, SlowRate, Standing, Standstill};
 pub use today::{ServedToday, TodayFull, TodayLimits};
 pub use waterfill::{water_fill, Demand};
 pub use weight::{Permille, PermilleError, PlanWeights, Weight, WeightError, WeightOf};

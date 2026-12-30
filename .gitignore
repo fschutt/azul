@@ -75,6 +75,8 @@ APIKEY.txt
 !/iso/Cargo.lock
 !/iso/fuzz/Cargo.lock
 !/iso/azworker/*/Cargo.lock
+# The payments of a storage are a program for a site, not for a server: a workspace and a lock of their own.
+!/iso/crates/azlin-pay-service/Cargo.lock
 # AzCtl links azctl, so it has a workspace and a lock of its own as well.
 !/apps/azctl/Cargo.lock
 commits.txt

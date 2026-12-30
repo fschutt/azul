@@ -9,6 +9,12 @@
 //!                                         in one step: the keys, the voters, and that it was map 8
 //! ```
 //!
+//! The map keys come the same way, each with the word of the root key, also when there is no new map
+//! ([`MapCmd::Keys`]). They stay for good. Example: somebody has stolen map key 1. The operator makes key 2,
+//! whose word ends key 1 at once. From the step on in which the registry hears of key 2, no map of the thief
+//! counts any more. Without that step he could bring in a payments key of his own until the operator signs
+//! the next map.
+//!
 //! The registry checks entitlements, credentials and the keys of the group with these keys. So it does
 //! not take the leader's word: every server checks both signatures again while it applies the order,
 //! against the root key that stands in the registry since its first map ([`MapCmd::First`]).
@@ -20,7 +26,7 @@
 
 use core::slice;
 
-use azlin_cluster_map::keys::{key_trust, Issuer, KeyRow, PublicKeys};
+use azlin_cluster_map::keys::{key_trust, Issuer, KeyFault, KeyRow, MapTrust, PublicKeys};
 use azlin_cluster_map::map::ClusterMap;
 use azlin_cluster_map::sign::{accept, MapMemory, MapRow, Outcome, Refusal as Why};
 use azlin_regbase::{
@@ -30,7 +36,7 @@ use azlin_regbase::{
 
 use crate::account::carry_revocations;
 use crate::apply::{Applied, ApplyCtx, Code, Refusal};
-use crate::cluster_rows::{RevokedKeys, TakenMap};
+use crate::cluster_rows::{RevokedKeys, TakenMap, MAP_KEYS_MAX};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::rows::VoterSet;
 use crate::store::{Change, RegistryRead};
@@ -38,16 +44,17 @@ use crate::store::{Change, RegistryRead};
 /// Every key in a map is of this suite: Ed25519 and ML-DSA-87.
 const KEYS_OF_A_MAP: SuiteId = SuiteId(3);
 
-/// A signed map, and the key that signed it with the root key's word for that key.
+/// A signed map, and what a server needs to check it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SentMap {
     /// The map with its signatures. A map that ends a dispute has the word of the root key in it.
     pub row: MapRow,
-    /// The map key.
-    pub key: KeyRow,
+    /// The map keys that the leader has and the registry has not, each with the root key's word. The key
+    /// that signed the map is one of them, or the registry has it already.
+    pub keys: Vec<KeyRow>,
 }
 
-/// The order to take a map.
+/// The order to take a map, or map keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MapCmd {
     /// The first map of a new group. The registry keeps the root key and the name of the cluster from
@@ -60,6 +67,8 @@ pub enum MapCmd {
     },
     /// The next one.
     Next(SentMap),
+    /// Map keys that the registry has not, without a map.
+    Keys(Vec<KeyRow>),
 }
 
 /// The answer to it.
@@ -69,9 +78,12 @@ pub enum MapReply {
     Taken,
     /// It counts from now on, and it has the word of the root key about two maps with one number.
     Settled,
-    /// It is the one that counts already.
+    /// It is the one that counts already. For map keys: the registry has all of them.
     Same,
-    /// The map before it goes on counting.
+    /// The registry has a map key more than before.
+    KeysTaken,
+    /// The map before it goes on counting. The map keys that came with it are there all the same, if their
+    /// words hold.
     Refused(MapRefused),
 }
 
@@ -103,13 +115,17 @@ pub enum MapRefused {
     NoPaymentsKey,
     /// It names no server that votes.
     NoVoters,
-    /// It names more keys than the registry keeps, or more keys were revoked.
+    /// It names more keys than the registry keeps, or more keys were revoked. Or there are too many map
+    /// keys.
     TooManyKeys,
+    /// The registry has another map key with this number, or another word of the root key for it. The first
+    /// one stays.
+    AnotherKeyWithThisNumber,
 }
 
 impl MapRefused {
     /// Each of them once.
-    pub const VARIANTS: [MapRefused; 13] = [
+    pub const VARIANTS: [MapRefused; 14] = [
         MapRefused::NoRootKey,
         MapRefused::HasARootKey,
         MapRefused::NotSigned,
@@ -123,6 +139,7 @@ impl MapRefused {
         MapRefused::NoPaymentsKey,
         MapRefused::NoVoters,
         MapRefused::TooManyKeys,
+        MapRefused::AnotherKeyWithThisNumber,
     ];
 }
 
@@ -137,6 +154,7 @@ impl Refusal for MapRefused {
             MapRefused::HasARootKey
             | MapRefused::Older
             | MapRefused::AnotherWithThisNumber
+            | MapRefused::AnotherKeyWithThisNumber
             | MapRefused::TakesBack => Code::Conflict,
             MapRefused::Unreadable
             | MapRefused::NoPaymentsKey
@@ -160,6 +178,7 @@ impl Refusal for MapRefused {
             MapRefused::NoPaymentsKey => "no_payments_key",
             MapRefused::NoVoters => "no_voters",
             MapRefused::TooManyKeys => "too_many_keys",
+            MapRefused::AnotherKeyWithThisNumber => "another_map_key_with_this_number",
         }
     }
 
@@ -172,41 +191,102 @@ fn refused(why: MapRefused) -> Applied<MapReply> {
     Applied::nothing(MapReply::Refused(why))
 }
 
-/// Takes a map, or says why not. The keys, the voters and the mark of the map are written in one step.
+/// Takes a map and map keys, or says why not. The keys, the voters and the mark of the map are written in
+/// one step.
 ///
-/// A refusal changes one thing at most: when the map shows that two maps have one number, the registry
-/// writes that down, and takes no later map until the root key has said which one counts.
+/// Two things are written even when the map is refused. One is every new map key whose word holds: with it
+/// comes the word that ends an older one. The other is a dispute: when the map shows that two maps have one
+/// number, the registry writes that down, and takes no later map until the root key has said which one
+/// counts. Of a first map that is refused no trace stays.
 ///
 /// # Errors
-/// The store did not answer. Or the map has a form that only a later release of this program reads:
-/// then this server stops before the entry until it is updated. The others take the map, so a refusal
+/// The store did not answer. Or the map or a key has a form that only a later release of this program
+/// reads: then this server stops before the entry until it is updated. The others take it, so a refusal
 /// here would leave this server with other rows than theirs.
 pub fn apply_map(
     view: &impl RegistryRead,
     ctx: &ApplyCtx,
     cmd: &MapCmd,
 ) -> Result<Applied<MapReply>, ApplyError> {
-    let mut changes = Vec::new();
-    let (issuer, map) = match (cmd, view.issuer()?) {
-        (MapCmd::First { issuer, map }, None) => {
-            changes.push(Change::PutIssuer(*issuer));
-            (*issuer, map)
-        }
-        (MapCmd::Next(map), Some(issuer)) => (issuer, map),
+    let (issuer, keys, row) = match (cmd, view.issuer()?) {
+        (MapCmd::First { issuer, map }, None) => (*issuer, &map.keys, Some(&map.row)),
+        (MapCmd::Next(map), Some(issuer)) => (issuer, &map.keys, Some(&map.row)),
+        (MapCmd::Keys(keys), Some(issuer)) => (issuer, keys, None),
         (MapCmd::First { .. }, Some(_)) => return Ok(refused(MapRefused::HasARootKey)),
-        (MapCmd::Next(_), None) => return Ok(refused(MapRefused::NoRootKey)),
+        (MapCmd::Next(_) | MapCmd::Keys(_), None) => return Ok(refused(MapRefused::NoRootKey)),
     };
+    if keys.len() > MAP_KEYS_MAX {
+        return Ok(refused(MapRefused::TooManyKeys));
+    }
+    let held = view.map_keys()?;
+    let trust = key_trust(Some(&issuer), &held, keys);
+    if trust
+        .refused()
+        .iter()
+        .any(|key| key.why == KeyFault::NoUses)
+    {
+        // the root key lets it sign something that this program does not know yet
+        return Err(StoreError::NeedsUpdate.into());
+    }
+    if trust.rows().len() > MAP_KEYS_MAX {
+        return Ok(refused(MapRefused::TooManyKeys));
+    }
+    let new = trust.rows().iter().filter(|key| !held.contains(key));
+    let new: Vec<Change> = new.cloned().map(Change::AddMapKey).collect();
+    let mut applied = match row {
+        None => Applied::nothing(about_the_keys(&trust, new.is_empty())),
+        Some(row) => take(view, ctx, &issuer, &trust, row)?,
+    };
+    let is_refused = matches!(applied.reply, MapReply::Refused(_));
+    let mut changes = match cmd {
+        MapCmd::First { .. } if is_refused => return Ok(applied),
+        MapCmd::First { issuer, .. } => vec![Change::PutIssuer(*issuer)],
+        MapCmd::Next(_) | MapCmd::Keys(_) => Vec::new(),
+    };
+    changes.extend(new);
+    changes.append(&mut applied.changes);
+    applied.changes = changes;
+    Ok(applied)
+}
+
+/// The answer to map keys that came without a map.
+fn about_the_keys(trust: &MapTrust, none_is_new: bool) -> MapReply {
+    if !none_is_new {
+        return MapReply::KeysTaken;
+    }
+    let Some(refused) = trust.refused().first() else {
+        return MapReply::Same;
+    };
+    MapReply::Refused(match refused.why {
+        KeyFault::Taken => MapRefused::AnotherKeyWithThisNumber,
+        KeyFault::OtherCluster => MapRefused::OtherCluster,
+        KeyFault::NotAKey
+        | KeyFault::NoVouch
+        | KeyFault::OtherRoot
+        | KeyFault::NoUses
+        | KeyFault::EndsItself
+        | KeyFault::BadVouch => MapRefused::NotSigned,
+    })
+}
+
+/// Takes the map in `row`, or says why not.
+fn take(
+    view: &impl RegistryRead,
+    ctx: &ApplyCtx,
+    issuer: &Issuer,
+    trust: &MapTrust,
+    row: &MapRow,
+) -> Result<Applied<MapReply>, ApplyError> {
     let cluster = issuer.cluster.as_str();
-    if map.row.cluster != cluster {
+    if row.cluster != cluster {
         return Ok(refused(MapRefused::OtherCluster));
     }
     let before = view.taken_map()?;
     let held = before.as_ref().map(|taken| &taken.memory);
-    let trust = key_trust(Some(&issuer), &[], slice::from_ref(&map.key));
     let now = i64::try_from(ctx.now.as_secs()).map_err(|_| Invariant::new("time_of_an_entry"))?;
-    let seen = accept(&trust, held, cluster, slice::from_ref(&map.row), now);
+    let seen = accept(trust, held, cluster, slice::from_ref(row), now);
     let Some((row, of_the_map)) = &seen.take else {
-        let reply = why_not(&seen, held, &map.row)?;
+        let reply = why_not(&seen, held, row)?;
         return Ok(not_taken(before, seen, reply));
     };
 
@@ -217,19 +297,18 @@ pub fn apply_map(
         Ok(both) => both,
         Err(why) => return Ok(refused(why)),
     };
-    let memory = MapMemory::of(row, of_the_map);
-    let reply = if memory.settles {
+    let taken = TakenMap::of(row, of_the_map, revoked);
+    let reply = if taken.memory.settles {
         MapReply::Settled
     } else {
         MapReply::Taken
     };
-    changes.extend([
-        Change::PutAnchors(anchors),
-        Change::PutVoters(voters),
-        Change::PutTakenMap(TakenMap { memory, revoked }),
-    ]);
     Ok(Applied {
-        changes,
+        changes: vec![
+            Change::PutAnchors(anchors),
+            Change::PutVoters(voters),
+            Change::PutTakenMap(taken),
+        ],
         events: Vec::new(),
         effects: Vec::new(),
         reply,

@@ -303,6 +303,14 @@ pub trait AccountView {
     /// knows them. It is asked only for a place that fits.
     fn taken_out_after(&self, of: AccountId, place: ChainSeq) -> Read<Vec<TakenOut>>;
 
+    /// How many people of this account are an active owner or admin now. An app does not count. It is asked only
+    /// when fewer people have signed than the `admin_quorum` of the policy says.
+    ///
+    /// Example: the rule of a company says two, and it has one owner and one admin. The admin leaves. From then on
+    /// the answer is 1, and what the owner signs alone holds. `azlin_teamlog` counts in the same way for the orders
+    /// of its own list.
+    fn admins(&self) -> Read<usize>;
+
     /// Whether the member is a person or an app. [`Read::NotThere`]: this account has no such member.
     fn member_kind(&self, member: MemberId) -> Read<MemberKind>;
 
@@ -514,9 +522,10 @@ pub enum SpaceRefusal {
     /// Only an app gets the right to delete without the limits for people.
     #[error("only an app may delete without a limit")]
     ClearingNeedsAnApp,
-    /// What the order takes away cannot be given back, so a person has to say yes with a passkey, and she has
-    /// none.
-    #[error("{op} needs a passkey: set one up first")]
+    /// What the order takes away cannot be given back, so a person has to say yes with a passkey, and none of hers
+    /// signed it. Or a passkey lies beside an order that could wait without one, and it is not hers or signed
+    /// another entry.
+    #[error("{op} needs a passkey of the person who signs it")]
     NeedsAPasskey {
         /// The op.
         op: SpaceOpName,
@@ -785,6 +794,8 @@ impl Ctx<'_> {
     /// The admin quorum of an override: the signer and the cosigners whose cosignature counts are
     /// different people; a cosigner counts only if it is an active owner or admin of this account (an
     /// app never counts). Returns the members of the cosigners that counted.
+    ///
+    /// An account that has fewer owners and admins than the rule says needs all of them, and no more.
     fn admin_quorum(&self, p: &SpaceProposal) -> Result<Vec<MemberId>, SpaceRefusal> {
         let mut signatories = vec![Signatory {
             member: self.who.member,
@@ -817,16 +828,29 @@ impl Ctx<'_> {
         if mutant!("spaces_override_quorum_skipped") {
             return Ok(counted);
         }
-        quorum_met(
-            self.account.policy(),
-            QuorumClass::AdminChange,
-            &signatories,
-        )
-        .map_err(|short| SpaceRefusal::QuorumShort {
-            have: short.have,
-            need: short.need,
-        })?;
-        Ok(counted)
+        let policy = self.account.policy();
+        let short = match quorum_met(policy, QuorumClass::AdminChange, &signatories) {
+            Ok(()) => return Ok(counted),
+            Err(short) => short,
+        };
+        let there_are = match self.account.admins() {
+            // More than 255 are never fewer than the rule says. Whoever signs is one of them, so 0 is a mistake.
+            Read::Known(people) => u8::try_from(people.max(1)).unwrap_or(u8::MAX),
+            Read::NotThere | Read::NotKnown(_) => return Err(SpaceRefusal::TeamLogUnreadable),
+        };
+        let need = if mutant!("spaces_quorum_of_people_who_are_not_there") {
+            short.need
+        } else {
+            short.need.min(there_are)
+        };
+        if short.have >= need {
+            Ok(counted)
+        } else {
+            Err(SpaceRefusal::QuorumShort {
+                have: short.have,
+                need,
+            })
+        }
     }
 
     /// `space_create`: the creation rules.

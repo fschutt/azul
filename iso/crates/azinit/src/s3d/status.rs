@@ -3414,12 +3414,17 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             // the Raft protocol this node speaks: what a bucket move waits for (OD21)
             let protocol = [raft_protocol_stmt(node.node_id as i64)];
             send_signal(client, SIGNAL_RAFT_PROTOCOL, &protocol, &mut sent).await;
-            // the cluster-map epoch this node holds: how `azctl map progress` sees a new epoch
-            // spread
-            if let Some(mem) = node.control.map().and_then(|m| m.memory()) {
+            // which map this node holds: how `azctl map progress` sees a new one spread. The number and the hash go in one
+            // statement, so a reader never sees the number of one map beside the hash of another
+            let held = node.control.map().and_then(|m| m.memory());
+            if let Some(Ok(mark)) = held.map(|held| held.mark()) {
                 let set = Stmt::new(
-                    "update node_status set map_epoch = ?1 where node_id = ?2",
-                    args![mem.epoch, node.node_id as i64],
+                    "update node_status set map_epoch = ?1, map_hash = ?2 where node_id = ?3",
+                    args![
+                        mark.number().get(),
+                        mark.hash().to_string(),
+                        node.node_id as i64
+                    ],
                 );
                 send_signal(client, SIGNAL_MAP_EPOCH, &[set], &mut sent).await;
             }

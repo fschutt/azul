@@ -256,7 +256,7 @@ impl StoragePage {
             (Some(account), _) if line.trim().is_empty() => AccountAddress { storage, account },
             (
                 _,
-                Ok(AzlinText::Storage(_) | AzlinText::Invited(_) | AzlinText::App(_)) | Err(_),
+                Ok(AzlinText::Storage(_) | AzlinText::Person(_) | AzlinText::Invited(_) | AzlinText::App(_)) | Err(_),
             ) => {
                 self.error = Text::key("azdrive-storage-no-line");
                 return None;
@@ -457,7 +457,7 @@ impl StorageWork {
                 let found = match (here(&with.folder.folder), accounts.here_at(&with.address, keys)) {
                     (Ok(Here::Opening(_)), _) => Found::Begun,
                     (_, Some(account)) => Found::Account(account),
-                    (Ok(Here::In(_) | Here::Nobody) | Err(_), None) => Found::Nothing,
+                    (Ok(Here::In(_) | Here::Coming(_) | Here::Back(_) | Here::Nobody) | Err(_), None) => Found::Nothing,
                 };
                 Ok(StorageDone::Picked { done, found })
             }

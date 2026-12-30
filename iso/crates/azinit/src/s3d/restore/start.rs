@@ -15,10 +15,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use azlin_chain::{verify_record, RestoreNotice, RestoreOf, RestoreRefusal, RestoreTrust};
+use azlin_chain::{RestoreNotice, RestoreOf};
 use azlin_erasure::Journal;
 use azlin_proto::placement::sign::Issuer;
 use azlin_regbase::LeaderTime;
+use azlin_registry::dispatch::sync::restore::{MapKeys, NotByTheOperator};
 use azlin_registry::restore::numbers::CLOCKS_APART_MOST;
 use azlin_registry::restore::{out, NotReadable, NotWritten, Plan};
 use azlin_registry::{RegistryRead, StoreError};
@@ -116,7 +117,7 @@ pub struct Made {
 #[derive(Debug, thiserror::Error)]
 pub enum NotPrepared {
     #[error("the record of the restore does not count: {0}")]
-    Record(RestoreRefusal),
+    Record(#[from] NotByTheOperator),
     #[error("the record is about the files of one space and not about the storage")]
     OfOneSpace,
     #[error("the record is from the second {}, and by the clock here it is {}; one of the two clocks is wrong", .signed.as_secs(), .now.as_secs())]
@@ -161,11 +162,10 @@ pub fn prepare(
     beside: &Journal,
     order: &Order,
     here: &Here,
-    trust: &dyn RestoreTrust,
+    keys: &MapKeys,
 ) -> Result<Made, NotPrepared> {
-    let notice = RestoreNotice::from(order.record.clone());
-    verify_record(&notice, trust).map_err(NotPrepared::Record)?;
-    let record = notice.record;
+    keys.check(&order.record)?;
+    let record = RestoreNotice::from(order.record.clone()).record;
     match record.of {
         RestoreOf::Storage => {}
         RestoreOf::Space { .. } => return Err(NotPrepared::OfOneSpace),

@@ -81,6 +81,7 @@ impl Wire for Turso {
             .split_once("/v1/organizations/acme")
             .map_or("", |(_, rest)| rest)
             .to_string();
+        let read_only = path.contains("authorization=read-only");
         let path = path.split('?').next().unwrap_or("").to_string();
         let mut w = self.0.lock().unwrap();
         w.calls.push(format!("{method} {path}"));
@@ -113,12 +114,33 @@ impl Wire for Turso {
                 .map(|n| serde_json::json!({"Name": n}))
                 .collect();
             answer(200, serde_json::json!({"databases": names}))
+        } else if method == "GET" {
+            let name = path.trim_start_matches("/databases/");
+            match w.dbs.get(name) {
+                Some(_) => answer(
+                    200,
+                    serde_json::json!({"database": {"Name": name, "Hostname": format!("{name}.turso.test")}}),
+                ),
+                None => answer(404, serde_json::json!({"error": "no such database"})),
+            }
         } else if let Some(name) = path
             .strip_prefix("/databases/")
             .and_then(|r| r.strip_suffix("/auth/tokens"))
         {
             match w.version(name) {
-                Some(v) => answer(200, serde_json::json!({"jwt": format!("tok:{name}:{v}")})),
+                Some(v) => {
+                    let tables: serde_json::Value =
+                        serde_json::from_slice(&body.unwrap_or_default()).unwrap_or_default();
+                    let kind = match (read_only, tables.get("fine_grained_permissions").is_some()) {
+                        (true, _) => "read",
+                        (false, true) => "server",
+                        (false, false) => "tok",
+                    };
+                    answer(
+                        200,
+                        serde_json::json!({"jwt": format!("{kind}:{name}:{v}")}),
+                    )
+                }
                 None => answer(404, serde_json::json!({"error": "no such database"})),
             }
         } else if let Some(name) = path
@@ -158,11 +180,9 @@ impl HttpPost for Turso {
     ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
         let w = self.0.lock().unwrap();
         let opens = w.dbs.keys().any(|name| {
+            let token = w.version(name).map(|v| format!(":{name}:{v}"));
             url.contains(&format!("{name}.turso.test"))
-                && w.version(name)
-                    .map(|v| format!("tok:{name}:{v}"))
-                    .as_deref()
-                    == bearer
+                && token.is_some_and(|t| bearer.is_some_and(|b| b.ends_with(&t)))
         });
         let (status, body) = if opens {
             (200, ONE_RESULT)
@@ -274,4 +294,27 @@ async fn arch31_4p_a_probe_that_cannot_be_made_says_why_and_leaves_nothing() {
         matches!(&found, GroupRevoke::NotTried(w) if w.contains("no right to make a database")),
         "{found:?}"
     );
+}
+
+/// RED when a server gets a token that writes where the plan has it read: Turso makes a full one when nobody says otherwise.
+#[tokio::test]
+async fn a_token_says_what_its_holder_may_do() {
+    let turso = Turso::new(false);
+    let p = platform();
+    let name = "azlin-trial-rel";
+    p.create_database(&turso, name).await.unwrap();
+    for (may, kind) in [
+        (May::Read, "read"),
+        (May::Write, "tok"),
+        (May::AsServer, "server"),
+    ] {
+        let token = p.mint(&turso, name, Days::new(1), may).await.unwrap();
+        assert_eq!(token, format!("{kind}:{name}:1"));
+    }
+    let there = p.address(&turso, name).await.unwrap();
+    assert_eq!(
+        there.as_deref(),
+        Some("libsql://azlin-trial-rel.turso.test")
+    );
+    assert_eq!(p.address(&turso, "azlin-trial-ops").await, Ok(None));
 }

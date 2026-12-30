@@ -12,7 +12,8 @@ use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 
 use crate::{
     ids::RecordNumber,
-    written::{fields, group, hash_of_something, NotRead, Written},
+    time::LeaderTime,
+    written::{fields, group, hash_of_something, NotRead, OwnNumber, Written},
 };
 
 /// An entry of a team log or of a member list, and which history it belongs to. It stands in every
@@ -34,7 +35,7 @@ pub struct Place {
 impl Written for Place {
     fn to_value(&self) -> Value {
         group([
-            self.seq.to_value(),
+            OwnNumber(self.seq).to_value(),
             self.hash.to_value(),
             self.restores.to_value(),
         ])
@@ -43,7 +44,7 @@ impl Written for Place {
     fn from_value(value: &Value) -> Result<Self, NotRead> {
         let [seq, hash, restores] = fields(value)?;
         Ok(Place {
-            seq: Written::from_value(seq)?,
+            seq: OwnNumber::from_value(seq)?.0,
             hash: hash_of_something(hash)?,
             restores: Written::from_value(restores)?,
         })
@@ -122,7 +123,60 @@ pub enum Beside {
     LaterRestore,
 }
 
+/// The end of a list, as a head says it that this device has checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndOfList {
+    /// The last entry.
+    pub last: Place,
+    /// The time that is signed in the head.
+    pub signed_at: LeaderTime,
+}
+
+/// Since when a device has a thing that somebody signed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstHad {
+    /// The signed time of the metadata group, counted on from the moment at which this device asked for it. Never the clock on the
+    /// wall: somebody whose clock runs ahead would call an honest author a liar.
+    At(LeaderTime),
+    /// This device had no signed time then.
+    NotKnown,
+}
+
+/// Whether a device goes on waiting for the entry that somebody has named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waiting {
+    /// It reads on, and asks again with the next head.
+    GoesOn,
+    /// There was no such entry when the author signed. This is the same as [`Fits::OtherHash`]: the thing is bad, its author is the
+    /// one to name, and it stops nobody else.
+    OtherHash,
+}
+
 impl Place {
+    /// Whether to wait any longer for this place, which was [`Fits::NotReadYet`].
+    ///
+    /// Whoever signs can only have read what was there before. So a head that was signed after this device had the thing has the
+    /// place in it, or the place was invented.
+    ///
+    /// Example: Eve writes a message and names entry 9,000 of a team log that has 40. The message is sealed, so no server sees it.
+    /// Anna's phone has the message since 14:02. The head of 14:09 says that entry 41 is the last one, and the phone goes on without
+    /// Eve's message. Without this rule everybody would read on for ever.
+    ///
+    /// Caller: whoever reads an entry of files or a message with a place in it, each time a newer head has come.
+    pub fn waiting(&self, first_had: FirstHad, newest: &EndOfList) -> Waiting {
+        let FirstHad::At(first_had) = first_had else {
+            return Waiting::GoesOn;
+        };
+        if newest.signed_at <= first_had {
+            return Waiting::GoesOn;
+        }
+        match self.beside(&newest.last) {
+            Beside::After | Beside::LaterRestore | Beside::OtherHash => Waiting::OtherHash,
+            // It is there, or a restore took it away. Reading on shows which.
+            Beside::Same | Beside::Before | Beside::EarlierRestore => Waiting::GoesOn,
+        }
+    }
+
     /// How this place lies to the place `known`, for example the one that this device remembers. The
     /// number of the restore is compared first.
     ///

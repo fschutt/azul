@@ -18,7 +18,6 @@
 //! What the devices do with the record is in `libs/chain`, and what is signed in `azlin_registry::restore`.
 
 pub mod begin;
-pub mod signed;
 pub mod start;
 
 use std::path::Path;
@@ -28,13 +27,13 @@ use std::time::Duration;
 use azlin_erasure::Journal;
 use azlin_proto::admin_doc::{parse_object, RestoreBeginAnswer, RestoreBeginRequest};
 use azlin_regbase::LeaderTime;
+use azlin_registry::dispatch::sync::restore::MapKeys;
 use azlin_wire::head::Header;
 use azlin_wire::verbs::SignedRestore;
 
 use super::meta::db::{MetaDb, MetaError};
 use super::offsite::{self, journal, DavClient};
 use super::{Node, NodeError};
-use signed::MapKeys;
 use start::{Here, NotPrepared, Order};
 
 /// Where a restore is prepared, beside meta.db.
@@ -127,7 +126,7 @@ async fn prepare(node: &Arc<Node>, body: &[u8]) -> Result<RestoreBeginAnswer, Re
         term,
         index,
     };
-    let keys = MapKeys::new(maps.trust(&[]), crate::util::now());
+    let keys = MapKeys::new(maps.trust(&[]), here.now);
 
     let folder = node.meta_paths.dir.join(FOLDER);
     anew(&folder).map_err(|why| Refused::Failed(format!("{}: {why}", folder.display())))?;

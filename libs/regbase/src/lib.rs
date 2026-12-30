@@ -100,7 +100,9 @@ pub use peer::{NoAddress, PeerAddress};
 pub use person::{
     CosignedBy, Cosigner, PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature, Way,
 };
-pub use place::{Beside, EntryRead, Fits, Kept, Place, ReadList, RecordPlace};
+pub use place::{
+    Beside, EndOfList, EntryRead, FirstHad, Fits, Kept, Place, ReadList, RecordPlace, Waiting,
+};
 pub use proof::{
     hello_message, proof_message, sign_hello_proof, sign_key_proof, verify_hello_proof,
     verify_key_proof, AsksFrom, Challenge, Exporter, HelloFrom, HelloProof, KeyProof, ProofKeys,
@@ -111,4 +113,4 @@ pub use strong::{
     bundle_lens, strong_columns_len, strong_columns_len_max, SealPublic, StrongColumns,
 };
 pub use time::{DayStart, LeaderClock, LeaderTime};
-pub use written::{NotRead, Written};
+pub use written::{NotRead, OwnNumber, Written};
