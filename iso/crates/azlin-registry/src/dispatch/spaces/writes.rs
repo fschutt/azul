@@ -81,7 +81,7 @@ fn keys_that_go(
         changes.push(Change::DropSpaceRow {
             account: *account,
             space: *space,
-            which: Droppable::Key { to, place },
+            which: Droppable::Key { to: stop.to, place },
         });
         Ok(Further::Yes)
     })?;

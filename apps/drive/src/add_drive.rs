@@ -72,6 +72,9 @@ pub(crate) enum AddPage {
     Country,
     /// The storage operators of this computer beside Azlin ([`crate::operators`]).
     Operators,
+    /// A storage of azlin/1 by its address, and an account there ([`crate::storage_page`]).
+    #[cfg(feature = "encryption")]
+    Storage,
 }
 
 /// The tier list of Buy storage.
@@ -211,6 +214,9 @@ pub(crate) struct AddDialog {
 
     // ---- Storage operators ----
     pub operators: OperatorsPage,
+    /// "Other storage".
+    #[cfg(feature = "encryption")]
+    pub storage: crate::storage_page::StoragePage,
     /// Whose storage Buy storage sells; `None`: Azlin's.
     pub operator: Option<Row>,
 }
@@ -350,6 +356,8 @@ impl AddDialog {
             renew: None,
             closed: Vec::new(),
             operators: OperatorsPage::default(),
+            #[cfg(feature = "encryption")]
+            storage: crate::storage_page::StoragePage::default(),
             operator: None,
         }
     }
@@ -416,6 +424,13 @@ impl AddDialog {
             Some(order) => PayState::InFlight { checkout_id: order.checkout_id.clone() },
             None => PayState::Choosing,
         };
+    }
+
+    /// The page "Other storage".
+    #[cfg(feature = "encryption")]
+    pub(crate) fn choose_storage(&mut self) {
+        self.page = AddPage::Storage;
+        self.notice.clear();
     }
 
     /// The page "Storage operators".
@@ -560,6 +575,8 @@ impl AddDialog {
             | AddPage::Choose
             | AddPage::ClaimCode
             | AddPage::Country => AddPage::Choose,
+            #[cfg(feature = "encryption")]
+            AddPage::Storage => AddPage::Choose,
             AddPage::Voucher => AddPage::Buy,
         };
         self.error.clear();
@@ -707,6 +724,8 @@ impl AddDialog {
             AddPage::ClaimCode => String::from("claim-code"),
             AddPage::Country => String::from("country"),
             AddPage::Operators => String::from("operators"),
+            #[cfg(feature = "encryption")]
+            AddPage::Storage => String::from("storage"),
         }
     }
 

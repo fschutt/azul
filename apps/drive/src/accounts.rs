@@ -12,7 +12,7 @@
 //! <config>/azul-storage/accounts/2/     another one, for example of the employer
 //! ```
 //!
-//! Everything here but [`Accounts::keep_only`], [`Accounts::is_open`] and [`Accounts::trouble`] waits for the disk, the keychain or the network,
+//! Everything here but [`Accounts::keep_only`], [`Accounts::is_open`], [`Accounts::trouble`] and [`Accounts::boards`] waits for the disk, the keychain or the network,
 //! so a worker calls it and never the window.
 
 use std::{
@@ -33,7 +33,8 @@ use azcloud_kit::{
     space::SpaceDrive,
     state::StateDir,
 };
-use azlin_client::{first::Way, ClientSettings, ClientVersion, Limits, Platform};
+use azlin_client::{first::Way, Boards, ClientSettings, ClientVersion, Limits, Platform};
+use azlin_contract::silent::{Network, Pace};
 use azul_appkit::l10n::{Phrase, Text};
 use azul_storage::{
     keyring::{KeyringError, KeyringStore},
@@ -262,6 +263,8 @@ pub(crate) struct Accounts {
     root: Option<PathBuf>,
     starts: Arc<Starts>,
     seats: Arc<Mutex<BTreeMap<String, Arc<Seat<ThisDevice>>>>>,
+    /// What the clients have found out about the servers of their storages, by the number of the account ([`crate::server_watch`]).
+    boards: Arc<Mutex<Boards>>,
 }
 
 impl std::fmt::Debug for Accounts {
@@ -278,7 +281,25 @@ impl Accounts {
             root: dir.map(|dir| dir.join(DIR)),
             starts: Arc::new(client_settings),
             seats: Arc::default(),
+            boards: Arc::default(),
         }
+    }
+
+    /// What there is to say about the servers. The rounds that write it wait for the network somewhere else, so this answers at once.
+    pub(crate) fn boards(&self) -> MutexGuard<'_, Boards> {
+        locked(&self.boards)
+    }
+
+    /// The system told whether this computer has a network. Without one no server is called silent.
+    pub(crate) fn note_network(&self, connected: bool) {
+        self.boards().set_network(Network::from_connected(Some(connected)));
+    }
+
+    /// From now on this account's client asks all day whether its servers are there.
+    fn watched(&self, account: &str, device: ThisDevice) -> ThisDevice {
+        let board = self.boards().open(account);
+        device.client().watch(Pace::APP, board);
+        device
     }
 
     pub(crate) fn starts(&self) -> &Arc<Starts> {
@@ -351,14 +372,15 @@ impl Accounts {
     pub(crate) fn device(&self, account: &str, keys: &Arc<dyn KeyringStore>) -> Result<(ThisDevice, u64), NotOpen> {
         self.seat(account).open(|| {
             let folder = self.folder_of(account, keys)?;
-            ThisDevice::open(&folder, self.starts.as_ref()).map_err(NotOpen::from)
+            let device = ThisDevice::open(&folder, self.starts.as_ref()).map_err(NotOpen::from)?;
+            Ok(self.watched(account, device))
         })
     }
 
     /// Takes an account that this computer has just come into. It is open already.
     pub(crate) fn take(&self, device: &ThisDevice) -> Result<(), NotOpen> {
         let account = device.address().account.to_string();
-        self.seat(&account).open(|| Ok(device.clone())).map(|_| ())
+        self.seat(&account).open(|| Ok(self.watched(&account, device.clone()))).map(|_| ())
     }
 
     /// The drive of a space, with its account opened first.
@@ -385,6 +407,7 @@ impl Accounts {
         for (account, seat) in locked(&self.seats).iter() {
             if !open.contains(account.as_str()) {
                 seat.close();
+                self.boards().close(account);
             }
         }
     }
