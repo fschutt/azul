@@ -109,7 +109,7 @@ struct Counted {
 
 /// The place of a version that starts soon. It is free again when this is dropped.
 #[derive(Debug)]
-pub struct Place<'a>(&'a Census);
+pub struct Reserved<'a>(&'a Census);
 
 impl Census {
     fn counted(&self) -> std::sync::MutexGuard<'_, Counted> {
@@ -122,7 +122,7 @@ impl Census {
     /// # Errors
     ///
     /// What `full` makes of the number of versions.
-    pub fn place<E>(&self, most: usize, full: impl FnOnce(usize) -> E) -> Result<Place<'_>, E> {
+    pub fn place<E>(&self, most: usize, full: impl FnOnce(usize) -> E) -> Result<Reserved<'_>, E> {
         let mut counted = self.counted();
         counted.there.retain(|one| one.strong_count() > 0);
         let running = counted.there.iter().filter_map(Weak::upgrade).filter(|one| one.is_running()).count();
@@ -131,11 +131,11 @@ impl Census {
             return Err(full(taken));
         }
         counted.coming = counted.coming.saturating_add(1);
-        Ok(Place(self))
+        Ok(Reserved(self))
     }
 }
 
-impl Place<'_> {
+impl Reserved<'_> {
     /// Starts the version. Until it stands in the list the place counts for it, and never both do.
     ///
     /// # Errors
@@ -155,7 +155,7 @@ impl Place<'_> {
     }
 }
 
-impl Drop for Place<'_> {
+impl Drop for Reserved<'_> {
     fn drop(&mut self) {
         self.give_back(None);
     }
