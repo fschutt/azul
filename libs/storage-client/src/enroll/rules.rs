@@ -348,7 +348,7 @@ impl AdminOrder {
     }
 
     fn tried(&self, inside: &Inside<'_>) -> Result<Signed, NoEntry> {
-        Signed::tried(&inside.log, vec![self.entry.clone()], inside.now)
+        inside.tried(vec![self.entry.clone()])
     }
 
     /// The people whose signatures it has.
