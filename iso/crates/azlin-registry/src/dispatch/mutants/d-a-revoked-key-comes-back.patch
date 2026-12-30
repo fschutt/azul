@@ -1,0 +1,14 @@
+# row: W1S9I-d-a-revoked-key-comes-back
+# why: a stolen payments key that a map in between has left out counts again
+# killers: azlin-registry:a_revoked_key_stays_revoked_after_the_next_map
+diff --git a/iso/crates/azlin-registry/src/dispatch/map.rs b/iso/crates/azlin-registry/src/dispatch/map.rs
+--- a/iso/crates/azlin-registry/src/dispatch/map.rs
++++ b/iso/crates/azlin-registry/src/dispatch/map.rs
+@@ -375,7 +375,6 @@
+     let named = keys_of(map, mark, stored)?;
+     let mut anchors = carry_revocations(stored, named);
+     // a key that a map in between has left out is not in `stored`
+-    revoked.mark(&mut anchors);
+     if anchors.check().is_err() || revoked.count() > RevokedKeys::MOST {
+         return Err(MapRefused::TooManyKeys);
+     }
