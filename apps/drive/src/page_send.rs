@@ -22,11 +22,11 @@ use azlin_page_approval::{
 };
 use azlin_sdt::{filelock, pack::AZPROXY_VERSION, rng::OsRng};
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType, TextInputOnTextInputCallbackType},
+    callbacks::{ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, DropDownOnChoiceChangeCallbackType, TextInputOnTextInputCallbackType},
     prelude::*,
     str::String as AzString,
     vec::StringVec,
-    widgets::{ButtonType, DropDown, OnTextInputReturn, TextInputState, TextInputValid},
+    widgets::{ButtonType, CheckBox, CheckBoxState, DropDown, OnTextInputReturn, TextInputState, TextInputValid},
 };
 use azul_appkit::l10n::{self, t, t_args, Arg, Phrase, Text};
 use azul_storage::{ctl::Quiet, keyring::KeyringStore, Drive};
@@ -74,12 +74,21 @@ impl Source {
     }
 }
 
+/// Whether this person has sent a page to the key of an admin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Met {
+    Before,
+    /// Everyone who may write to a drive can put a card there that says "Anna (admin)". The person compares the code with the admin first.
+    Never,
+}
+
 /// An admin who takes pages, and the drive where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AdminAt {
     drive: String,
     drive_name: String,
     card: Card,
+    met: Met,
 }
 
 /// The form.
@@ -89,12 +98,27 @@ pub(crate) struct Form {
     /// `None` while the drives are looked at.
     admins: Option<Vec<AdminAt>>,
     chosen: usize,
+    /// The code of the chosen admin is the one that the admin said.
+    compared: bool,
     name: String,
     note: String,
     /// The place in [`request::DAYS`].
     days: usize,
     error: Text,
     busy: bool,
+}
+
+impl Form {
+    /// What is missing before the page can go to `admin`: the key of the words.
+    fn lacks(&self, admin: &AdminAt) -> Option<&'static str> {
+        if azlin_page_approval::plain(&self.name, MAX_NAME).is_empty() {
+            Some("azdrive-send-err-name")
+        } else if admin.met == Met::Never && !self.compared {
+            Some("azdrive-send-err-code")
+        } else {
+            None
+        }
+    }
 }
 
 /// What was sent.
@@ -223,13 +247,21 @@ fn change<T>(file: &Path, edit: impl FnOnce(&mut SentList) -> Result<T, Text>) -
 pub(crate) fn run(work: Work, owner: &dyn KeyringStore) -> Done {
     match work {
         Work::Admins { drives, file, now } => {
+            // a list that cannot be read is said when the page is sent; until then every admin is a new one
+            let sent = SentList::load(&file).unwrap_or_default();
+            let met = |card: &Card| if sent.list.iter().any(|sent| sent.admin == card.id) { Met::Before } else { Met::Never };
             let mut admins = Vec::new();
             for shared in &drives {
                 // a drive that does not answer has no admins to offer; the others have
                 let cards = place::admins(shared.drive.as_ref(), now).unwrap_or_default();
-                admins.extend(cards.into_iter().map(|card| AdminAt { drive: shared.id.clone(), drive_name: shared.name.clone(), card }));
+                admins.extend(cards.into_iter().map(|card| AdminAt { drive: shared.id.clone(), drive_name: shared.name.clone(), met: met(&card), card }));
             }
-            Done::Admins { admins, name: SentList::load(&file).map(|list| list.name).unwrap_or_default() }
+            // the first one is chosen when the form opens
+            admins.sort_by_key(|at| match at.met {
+                Met::Before => 0,
+                Met::Never => 1,
+            });
+            Done::Admins { admins, name: sent.name }
         }
         Work::Send { letter, file, now } => Done::Sent(send(&letter, &file, owner, now)),
         Work::Look { drives, file, now } => Done::Looked(look(&drives, &file, now)),
@@ -421,8 +453,8 @@ extern "C" fn on_send(mut data: RefAny, mut info: CallbackInfo) -> Update {
         let Some(form) = form_mut(s).filter(|form| !form.busy) else { return };
         let Some(source) = form.source.clone() else { return };
         let Some(admin) = form.admins.as_ref().and_then(|admins| admins.get(form.chosen)).cloned() else { return };
-        if azlin_page_approval::plain(&form.name, MAX_NAME).is_empty() {
-            form.error = Text::key("azdrive-send-err-name");
+        if let Some(why) = form.lacks(&admin) {
+            form.error = Text::key(why);
             return;
         }
         let Some(to) = drives.into_iter().find(|shared| shared.id == admin.drive) else {
@@ -498,7 +530,15 @@ extern "C" fn on_text(mut data: RefAny, _info: CallbackInfo, state: TextInputSta
 extern "C" fn on_admin(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
     with_state(&mut data, &mut info, |_, _, s| {
         if let Some(form) = form_mut(s) {
-            form.chosen = index;
+            (form.chosen, form.compared) = (index, false);
+        }
+    })
+}
+
+extern "C" fn on_compared(mut data: RefAny, mut info: CallbackInfo, state: CheckBoxState) -> Update {
+    with_state(&mut data, &mut info, |_, _, s| {
+        if let Some(form) = form_mut(s) {
+            form.compared = state.checked;
         }
     })
 }
@@ -530,6 +570,19 @@ fn choice(app: &RefAny, name: &str, choices: Vec<AzString>, selected: usize, id:
     vec![label(name), choice]
 }
 
+/// "The admin told me this code", for a key that this person has sent nothing to yet.
+fn compared_row(app: &RefAny, on: bool) -> Dom {
+    let check = CheckBox::create(on)
+        .with_accessibility_name(l10n::label("azdrive-send-code-compared"))
+        .with_on_toggle(app.clone(), on_compared as CheckBoxOnToggleCallbackType)
+        .dom()
+        .with_id(AzString::from("__azdrive_send_compared"));
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: center; padding: 4px 0px;")
+        .with_child(check)
+        .with_child(line("azdrive-send-code-compared").with_css("margin-left: 8px;"))
+}
+
 /// The title and the content of the dialog.
 pub(crate) fn dialog_parts(dialog: &Dialog, app: &RefAny) -> (String, Dom) {
     match dialog {
@@ -552,6 +605,9 @@ fn form_parts(form: &Form, app: &RefAny) -> Dom {
             rows.extend(choice(app, "azdrive-send-admin", names, form.chosen.min(admins.len() - 1), "__azdrive_send_admin", on_admin as DropDownOnChoiceChangeCallbackType));
             if let Some(at) = admins.get(form.chosen) {
                 rows.push(text_line(&Phrase::new("azdrive-send-admin-code").arg("code", at.card.code()).into()).with_css("font-size: 12px; opacity: 0.75;"));
+                if at.met == Met::Never {
+                    rows.push(compared_row(app, form.compared));
+                }
             }
             rows.extend(field(app, Field::Name, "azdrive-send-name", &form.name, "__azdrive_send_name"));
             rows.extend(field(app, Field::Note, "azdrive-send-message", &form.note, "__azdrive_send_note"));
