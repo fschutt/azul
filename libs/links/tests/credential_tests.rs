@@ -124,7 +124,7 @@ fn same_key(r: &LinkRecord) -> KeyBound {
         audience: r.options().audience.clone(),
         kind: r.kind(),
         subfolders: r.options().subfolders,
-        manifest_object: *r.manifest_object(),
+        manifest_object: r.manifest_object().clone(),
         grants: r.grants().clone(),
         opaque_record: r.opaque_record().cloned(),
         wraps: r.wraps().cloned().collect(),
@@ -712,8 +712,8 @@ fn a_credential_reads_only_what_the_grants_name() {
     // An object no grant names; the manifest object is the link's own.
     assert!(!reads(object(5), None));
     assert!(!reads(object(5), Some(range(0, 10))));
-    assert!(reads(*linked.manifest_object(), None));
-    assert!(reads(*linked.manifest_object(), Some(range(0, 10))));
+    assert!(reads(linked.manifest_object().clone(), None));
+    assert!(reads(linked.manifest_object().clone(), Some(range(0, 10))));
 
     // The credential itself: not after it ended, not another link's, not one older than the key.
     let may =

@@ -5,7 +5,8 @@
 //!
 //! 1. `-` behind the flag: the standard input, for scripts (`printf %s "$KEY" | azproxy deploy public --key -`).
 //! 2. The credential file of systemd, for a service: `LoadCredential=` puts it into the folder that the service gets.
-//! 3. The keyring of the system, after the person was there (fingerprint or password); unlocked so for five minutes.
+//! 3. The keyring of the system, after the person was there (fingerprint or password). It stays unlocked for five minutes inside one
+//!    running program; the next command asks again, and no file keeps a time.
 //! 4. A prompt at the terminal that shows none of what is typed, as ssh does.
 //!
 //! The program gives the keyring, the question for the person and the prompt; this module decides which of them is asked.

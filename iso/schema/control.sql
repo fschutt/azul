@@ -297,7 +297,8 @@ create table if not exists node_status (       -- the heartbeat, every 30 s
   map_epoch integer,                    -- the cluster-map epoch the node holds (`azctl map progress`)
   pg_health text,                       -- JSON (azlin_proto::pghealth::PgHealth): its placement groups, backlog, scrubs, compaction
   raft_protocol integer,                -- the Raft protocol the node speaks (azlin_proto::raft::PROTOCOL): a bucket move waits for every node to read its entries
-  received_at integer);                 -- when this database took the heartbeat, by its own clock (azlin_proto::control::Heard): a heartbeat's age is read on one clock
+  received_at integer,                  -- when this database took the heartbeat, by its own clock (azlin_proto::control::Heard): a heartbeat's age is read on one clock
+  map_hash text);                       -- the hash of the map that map_epoch numbers: two signed maps can have one number (azlin_cluster_map::mark)
 create table if not exists node_config (       -- changes that need no reboot (§7.7 rule 8), read on each poll
   key text primary key, value text not null,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
@@ -408,11 +409,14 @@ create table if not exists cluster_maps (
   sig text not null,                    -- <for the map>.<for the list of seeds made from it>, each Ed25519 and ML-DSA-87; a map that settles which of two maps with one number counts has a third part: .<the root key's word about that>
   created_at integer not null,
   primary key (cluster, epoch));
-create table if not exists map_keys (   -- the operator's map keys: the cluster's root key vouches for each
+create table if not exists map_keys (   -- the operator's map keys: the cluster's root key vouches for each, over every column but created_at
   gen integer primary key,
   pubkey text not null,                 -- its open half: Ed25519 and ML-DSA-87
   vouched_by integer, vouch text,       -- always null; <the root key's open half>.<its signatures>: node.toml [map] root names that key
-  activated_at integer not null, created_at integer not null);
+  activated_at integer not null, created_at integer not null,
+  cluster text not null default '',     -- the one cluster that the key signs for
+  uses text not null default '',        -- what it may sign: map,seeds,prices,restores,skips or a part of it
+  lowest integer not null default 0);   -- the lowest generation that still signs beside this one: a stolen key ends with the word for the next
 create table if not exists node_inventory (   -- a node's hardware report, newest only; the node writes its own row
   node_id integer primary key,
   reported_at integer not null,

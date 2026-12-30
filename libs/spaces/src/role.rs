@@ -19,6 +19,7 @@
 
 use core::fmt;
 
+use azlin_regbase::RequestId;
 use azlin_seams::mutant;
 
 /// The role of a grant: the one role vocabulary of a space.
@@ -50,6 +51,39 @@ words!(
         Uploader => "uploader",
     ]
 );
+
+/// The role that a grant gives, with what belongs to it.
+///
+/// Implements planning/architecture.md section 5.4 (the one role vocabulary) and section 5.12 (an uploader
+/// sends his files to a file request).
+///
+/// Caller: `SpaceOp::Grant`, `Grant::role`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GrantRole {
+    /// [`SpaceRole::Manager`].
+    Manager,
+    /// [`SpaceRole::Editor`].
+    Editor,
+    /// [`SpaceRole::Viewer`].
+    Viewer,
+    /// [`SpaceRole::Uploader`]. The address of the file request comes to him sealed, like a key.
+    Uploader {
+        /// The file request to which he sends.
+        request: RequestId,
+    },
+}
+
+impl GrantRole {
+    /// The role alone.
+    pub const fn word(self) -> SpaceRole {
+        match self {
+            GrantRole::Manager => SpaceRole::Manager,
+            GrantRole::Editor => SpaceRole::Editor,
+            GrantRole::Viewer => SpaceRole::Viewer,
+            GrantRole::Uploader { request: _ } => SpaceRole::Uploader,
+        }
+    }
+}
 
 /// The read bit.
 const READ_BIT: u8 = 0b001;
