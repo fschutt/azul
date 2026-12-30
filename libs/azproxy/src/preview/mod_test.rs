@@ -115,7 +115,7 @@ fn the_script_is_read_out_of_a_page_as_it_is() {
 #[test]
 fn a_strict_policy_lets_the_reload_through_and_everything_else_stays_as_on_a_server() {
     let dir = TempDir::new("azproxy-preview");
-    let json = PLAIN.replace(" } }", " },\n  \"headers\": [{ \"match\": \"/*\", \"set\": { \"Content-Security-Policy\": \"default-src 'none'; script-src 'self'\", \"X-Own\": \"1\" } }] }");
+    let json = PLAIN.replace(" } }", " },\n  \"headers\": [{ \"match\": \"/*\", \"set\": { \"Content-Security-Policy\": \"default-src 'none'; script-src 'self'\", \"X-Robots-Tag\": \"noindex\" } }] }");
     let site = Arc::new(load(dir.path(), &json, 1, &[("index.html", b"<h1>one</h1>".to_vec())]));
     let asked = |accept: &str| http::parse(&head("GET /", &format!("Host: localhost\r\nAccept: {accept}"))).unwrap();
     let preview = preview();
@@ -123,7 +123,7 @@ fn a_strict_policy_lets_the_reload_through_and_everything_else_stays_as_on_a_ser
     let page = answer("text/html");
     let hash = &preview.hash;
     assert_eq!(page.header("Content-Security-Policy"), Some(format!("default-src 'none'; script-src 'self' {hash}; connect-src 'self'").as_str()));
-    assert_eq!(page.header("X-Own"), Some("1"));
+    assert_eq!(page.header("X-Robots-Tag"), Some("noindex"));
     let said = preview.policies_to_say();
     assert!(said.len() == 1 && said[0].contains("connect-src"), "{said:?}");
     let _again = answer("text/html");
