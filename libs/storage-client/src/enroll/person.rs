@@ -9,7 +9,7 @@ use azlin_keys::{
     },
 };
 use azlin_regbase::{SealPublic, SignerPublic, Way as WayInLog};
-use azlin_seams::{Entropy, Epoch, MemberId, Stamp};
+use azlin_seams::{Entropy, Epoch, KeyId, MemberId, Stamp};
 use azlin_teamlog::{Op, PublicKeys, TeamState, TooLong, WayKeys};
 use azlin_wire::{
     values::{Envelope, List, SealedNote, Setting},
@@ -142,9 +142,12 @@ pub(super) fn change_of(
 /// One envelope as a message carries it.
 fn wrapped(wrap: PersonWrap, person: &Person) -> Option<WrappedKey> {
     let (kind, epoch, recipient) = match wrap.name {
-        WrapName::Older { epoch } => (WrapKind::Older, epoch, person.key.keys.kem.key_id()),
+        WrapName::Older { epoch } => (WrapKind::Older, epoch, KeyId::of_kem(&person.key.keys.kem)),
         WrapName::Key { epoch, to } => {
-            let is_way = person.ways.all().any(|(_, way)| way.seal.key_id() == to);
+            let is_way = person
+                .ways
+                .all()
+                .any(|(_, way)| KeyId::of_kem(&way.seal) == to);
             let kind = if is_way {
                 WrapKind::Recovery
             } else {
