@@ -22,9 +22,6 @@ use crate::events::{Audience, DerivedEvent, EventKind, EventSubject};
 use crate::rows::{DeviceRow, DeviceState};
 use crate::store::{Change, RegistryRead};
 
-/// The most bytes of the signatures under an address.
-const SIGNATURES_MOST: usize = 16 * 1024;
-
 /// What a device says about the ways to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Way {
@@ -228,7 +225,7 @@ fn put_address(w: &mut Writer, address: &PeerAddress) {
     address.device.put(w);
     w.raw(address.peer.as_bytes());
     address.until.put(w);
-    w.blob(address.signatures.as_bytes());
+    address.signatures.put(w);
 }
 
 fn get_address(r: &mut Reader<'_>) -> Result<PeerAddress, CanonError> {
@@ -236,8 +233,7 @@ fn get_address(r: &mut Reader<'_>) -> Result<PeerAddress, CanonError> {
         device: DeviceId::get(r)?,
         peer: PeerId::from_bytes(r.array::<32>()?),
         until: LeaderTime::get(r)?,
-        signatures: SignatureSet::from_bytes(r.blob(SIGNATURES_MOST)?)
-            .map_err(|_| CanonError::BadValue("SignatureSet"))?,
+        signatures: SignatureSet::get(r)?,
     })
 }
 
