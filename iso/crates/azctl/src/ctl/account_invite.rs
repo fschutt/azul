@@ -21,6 +21,7 @@ use std::path::PathBuf;
 
 use azinit::util::now as unix_now;
 use azlin_client::first::{StorageAddress, Way};
+use azlin_client::WhyNever;
 use azlin_creds::{
     sign_entitlement, Canonical, EntitlementClaims, EntitlementFor, SeedSigner, SignedEntitlement,
 };
@@ -171,10 +172,18 @@ async fn invite_with<S: Site>(
     let paper = signs.sign(&claims).await?;
     match storage.put(paper).await {
         Put::Has => {}
-        Put::Higher(_) | Put::SameNumber => {
+        Put::Higher(_)
+        | Put::SameNumber
+        | Put::Never(WhyNever::Erased | WhyNever::SmallerKind) => {
             return Err(out::err(
                 out::FAILED,
                 "the storage has another invitation with this secret, which 32 random bytes never give: nothing was made",
+            ))
+        }
+        Put::Never(WhyNever::Over) => {
+            return Err(out::err(
+                out::REFUSED,
+                "the last day of the invitation is over by the clock of the storage. Is the clock of this computer right? Nothing was made",
             ))
         }
         Put::Refused(why) => {
