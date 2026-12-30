@@ -131,9 +131,11 @@ pub fn current_uid() -> u32 {
 // ---------------------------------------------------------------------------------------------
 // the list
 
-/// One program of the list.
+/// One line of the list: one program for the jobs of one repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
+    /// `owner/name` in small letters.
+    pub repo: String,
     pub name: String,
     /// The file the name was resolved to, after the links.
     pub path: PathBuf,
@@ -143,18 +145,18 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// `linux NAME PATH SIZE MTIME INODE`
+    /// `linux OWNER/NAME PROGRAM PATH SIZE MTIME INODE`
     pub fn to_line(&self) -> String {
-        format!("{KIND} {} {} {} {} {}", self.name, self.path.display(), self.size, self.mtime_ns, self.inode)
+        format!("{KIND} {} {} {} {} {} {}", self.repo, self.name, self.path.display(), self.size, self.mtime_ns, self.inode)
     }
 
     pub fn parse(line: &str) -> Option<Entry> {
         let words: Vec<&str> = line.split_whitespace().collect();
-        let [kind, name, path, size, mtime, inode] = words.as_slice() else { return None };
+        let [kind, repo, name, path, size, mtime, inode] = words.as_slice() else { return None };
         if *kind != KIND || valid_name(name).is_err() || !path.starts_with('/') {
             return None;
         }
-        Some(Entry { name: name.to_string(), path: PathBuf::from(path), size: size.parse().ok()?, mtime_ns: mtime.parse().ok()?, inode: inode.parse().ok()? })
+        Some(Entry { repo: repo_name(repo)?, name: name.to_string(), path: PathBuf::from(path), size: size.parse().ok()?, mtime_ns: mtime.parse().ok()?, inode: inode.parse().ok()? })
     }
 }
 
@@ -180,8 +182,7 @@ impl List {
     pub fn parse(text: &str) -> List {
         let mut linux: Vec<Entry> = Vec::new();
         for entry in text.lines().filter_map(Entry::parse) {
-            linux.retain(|known| known.name != entry.name);
-            linux.push(entry);
+            put(&mut linux, entry);
         }
         List { macos: Allowed::parse(text), linux, run_as_me: text.lines().filter_map(|line| repo_name(line.strip_prefix(RUN_AS_ME)?)).collect() }
     }
@@ -198,8 +199,41 @@ impl List {
         text
     }
 
-    pub fn find(&self, name: &str) -> Option<&Entry> {
-        self.linux.iter().find(|entry| entry.name == name)
+    /// The line for the program `name` and the jobs of `repo`. The same program for another repository is another line.
+    pub fn find(&self, name: &str, repo: &str) -> Option<&Entry> {
+        self.linux.iter().find(|entry| entry.name == name && entry.repo.eq_ignore_ascii_case(repo))
+    }
+
+    /// Puts the program on the list, in place of the line that it had for the same repository.
+    pub fn allow(&mut self, entry: Entry) {
+        put(&mut self.linux, entry);
+    }
+
+    /// Takes the program off the list: for one repository, or for each one.
+    pub fn forbid(&mut self, name: &str, of: Of<'_>) {
+        self.linux.retain(|known| known.name != name || !of.holds(&known.repo));
+    }
+}
+
+fn put(linux: &mut Vec<Entry>, entry: Entry) {
+    linux.retain(|known| known.name != entry.name || known.repo != entry.repo);
+    linux.push(entry);
+}
+
+/// Whose lines of the list are meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Of<'a> {
+    /// Those of the repository `owner/name`.
+    Repo(&'a str),
+    EachRepo,
+}
+
+impl Of<'_> {
+    fn holds(self, repo: &str) -> bool {
+        match self {
+            Of::Repo(named) => named.eq_ignore_ascii_case(repo),
+            Of::EachRepo => true,
+        }
     }
 }
 
@@ -239,9 +273,14 @@ pub fn write(root: &Path, list: &List) -> Result<(), String> {
 // ---------------------------------------------------------------------------------------------
 // putting a program on the list
 
-/// The line a person types on the node to allow a program.
+/// The line a person types on the node to allow a program, where the repository is not known: `azci native allow linux tar --repo OWNER/NAME`.
 pub fn allow_line(name: &str) -> String {
-    format!("azci native allow {KIND} {name}")
+    allow_line_for(name, "OWNER/NAME")
+}
+
+/// The line a person types on the node to allow a program for the jobs of `repo`.
+pub fn allow_line_for(name: &str, repo: &str) -> String {
+    format!("azci native allow {KIND} {name} --repo {repo}")
 }
 
 /// Whether the list refuses a name.
@@ -291,8 +330,8 @@ fn folders_above(real: &Path, me: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Finds `name` in the folders, in order, and judges the file: the entry that `native allow` writes.
-pub fn resolve(name: &str, folders: &[PathBuf], me: u32) -> Result<Entry, String> {
+/// Finds `name` in the folders, in order, and judges the file: the entry that `native allow` writes for the jobs of `repo`.
+pub fn resolve(name: &str, repo: &str, folders: &[PathBuf], me: u32) -> Result<Entry, String> {
     valid_name(name)?;
     if refused(name) {
         return Err(refusal(name, name));
@@ -307,14 +346,15 @@ pub fn resolve(name: &str, folders: &[PathBuf], me: u32) -> Result<Entry, String
         if refused(real_name) {
             return Err(refusal(name, real_name));
         }
-        return judge_file(name, real, me);
+        return judge_file(name, repo, real, me);
     }
     let places: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
     Err(format!("{name}: no such program in {}", places.join(", ")))
 }
 
 /// The entry for the program `name` at the resolved path `real`, when the file and every folder above it are fit for a native step.
-fn judge_file(name: &str, real: PathBuf, me: u32) -> Result<Entry, String> {
+fn judge_file(name: &str, repo: &str, real: PathBuf, me: u32) -> Result<Entry, String> {
+    let repo = repo_name(repo).ok_or("a repository is named OWNER/NAME")?;
     let text = real.to_str().ok_or_else(|| format!("{}: the path is not text", real.display()))?;
     if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(format!("{text}: the path has a space or a control character, and the list keeps one path in one word"));
@@ -336,16 +376,16 @@ fn judge_file(name: &str, real: PathBuf, me: u32) -> Result<Entry, String> {
         return Err(format!("{text}: the file belongs to user id {}, who is neither root nor the user of azci", f.owner));
     }
     folders_above(&real, me)?;
-    Ok(Entry { name: name.to_string(), path: real, size: f.size, mtime_ns: f.mtime_ns, inode: f.inode })
+    Ok(Entry { repo, name: name.to_string(), path: real, size: f.size, mtime_ns: f.mtime_ns, inode: f.inode })
 }
 
 /// The entry for the `node` of the folder of `pin` in the store at `root`: the one program that a list holds although the name is on
 /// the refused list. The path is the one that [`crate::nodejs::verified_program`] returns (the pinned archive, with the tree that was
 /// unpacked), and that one path alone counts: a `node` of the path of the node, of another folder or of a link stays refused.
-pub fn resolve_own_node(root: &Path, pin: &crate::nodejs::Pin, me: u32) -> Result<Entry, String> {
+pub fn resolve_own_node(root: &Path, repo: &str, pin: &crate::nodejs::Pin, me: u32) -> Result<Entry, String> {
     let program = crate::nodejs::verified_program(root, pin)?;
     let real = program.canonicalize().map_err(|e| format!("{}: {e}", program.display()))?;
-    judge_file(OWN_NODE, real, me)
+    judge_file(OWN_NODE, repo, real, me)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -574,20 +614,24 @@ impl Place {
         Place { root: store.root.clone(), folders: FOLDERS.iter().map(PathBuf::from).collect(), me: current_uid(), cgroup: cgroup::Source::of_linux(), machine: crate::processor::Machine::here() }
     }
 
-    /// The entry of the list for the step, or the sentence that says what to do.
-    pub fn admit(&self, step: &Step) -> Result<Entry, String> {
-        self.admit_with(step, &crate::nodejs::pins_here(crate::runtime::MANIFEST).unwrap_or_default())
+    /// The entry of the list for the step of a job of `repo`, or the sentence that says what to do. `repo` is the one that this node noted for the
+    /// job ([`crate::native_policy::repo_of_job`]); a job without one gets no program of the list.
+    pub fn admit(&self, step: &Step, repo: Option<&str>) -> Result<Entry, String> {
+        self.admit_with(step, repo, &crate::nodejs::pins_here(crate::runtime::MANIFEST).unwrap_or_default())
     }
 
     /// [`Place::admit`] with the pins of Node given: the answer of `pins_here` for this machine.
-    pub(crate) fn admit_with(&self, step: &Step, pins: &[crate::nodejs::Pin]) -> Result<Entry, String> {
+    pub(crate) fn admit_with(&self, step: &Step, repo: Option<&str>, pins: &[crate::nodejs::Pin]) -> Result<Entry, String> {
         if self.me == 0 {
             return Err("a native step does not start as root: run azci as a user of its own on this node".to_string());
         }
+        let Some(repo) = repo else {
+            return Err(format!("{}: the list of native programs of this node is for the repositories that it names, and the repository of this job is not known here. The step runs in a job that this node starts from its own checkout, whose remote origin is on GitHub", step.program));
+        };
         let (list, why) = read(&self.root);
-        let Some(entry) = list.find(&step.program) else {
+        let Some(entry) = list.find(&step.program, repo) else {
             let counted = why.map(|why| format!(" ({why})")).unwrap_or_default();
-            return Err(format!("{} is not on the list of native programs of this node{counted}. On the node, run: {}", step.program, allow_line(&step.program)));
+            return Err(format!("{} is not on the list of native programs of this node for {repo}{counted}. On the node, run: {}", step.program, allow_line_for(&step.program, repo)));
         };
         let real = entry.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if refused(&entry.name) || refused(real) {
@@ -637,14 +681,15 @@ impl Place {
         let file = fs::File::open(&entry.path).map_err(|e| format!("{}: {e}", entry.path.display()))?;
         let now = facts(&file.metadata().map_err(|e| format!("{}: {e}", entry.path.display()))?);
         if now.size != entry.size || now.mtime_ns != entry.mtime_ns || now.inode != entry.inode || !now.file {
-            return Err(format!("{} changed since it was allowed: {}", entry.name, allow_line(&entry.name)));
+            return Err(format!("{} changed since it was allowed: {}", entry.name, allow_line_for(&entry.name, &entry.repo)));
         }
         self.fits(entry)?;
         let mut said = Vec::new();
         let begin = format!(
-            "ts_ms={} job={} event=exec program={} path={} size={} argv={} requester={}",
+            "ts_ms={} job={} event=exec repo={} program={} path={} size={} argv={} requester={}",
             now_ms(),
             run.code,
+            entry.repo,
             entry.name,
             entry.path.display(),
             entry.size,
@@ -875,9 +920,10 @@ pub fn supervise(store: &Store, job: &Job, hidden: &[String]) -> Done {
     let started = (|| -> Result<Done, String> {
         let spec = job.read_spec()?;
         let step = Step::parse(&spec.command)?;
-        crate::native_policy::check_here(&store.root, crate::native_policy::repo_of_job(&job.dir).as_deref())?;
+        let repo = crate::native_policy::repo_of_job(&job.dir);
+        crate::native_policy::check_here(&store.root, repo.as_deref())?;
         let place = Place::of(store);
-        let entry = place.admit(&step)?;
+        let entry = place.admit(&step, repo.as_deref())?;
         let home = job.dir.join("native-home");
         private::make_folder(&home).map_err(|e| format!("{}: {e}", home.display()))?;
         let requester = fs::read_to_string(job.dir.join("origin")).map(|t| t.trim().to_string()).unwrap_or_else(|_| "unrecorded".to_string());
@@ -906,14 +952,19 @@ pub fn supervise(store: &Store, job: &Job, hidden: &[String]) -> Done {
 /// The words of a note of the check that a program of a `@linux` step is on a node's list: `reason_of` reads them (lower case).
 pub static NOTE_MARK: &str = "runs natively only on a node that listed it";
 
-/// The names on the list of the store at `root`; a list that is refused counts as empty.
-pub fn names(root: &Path) -> BTreeSet<String> {
-    read(root).0.linux.into_iter().map(|entry| entry.name).collect()
+/// The names that the list of the store at `root` holds for the jobs of `repo`; a list that is refused counts as empty.
+pub fn names_for(root: &Path, repo: &str) -> BTreeSet<String> {
+    names(root, Of::Repo(repo))
 }
 
-/// The names on the list of the store of this user.
+fn names(root: &Path, of: Of<'_>) -> BTreeSet<String> {
+    read(root).0.linux.into_iter().filter(|entry| of.holds(&entry.repo)).map(|entry| entry.name).collect()
+}
+
+/// The names on the list of the store of this user, for whatever repository. Another machine that asks learns no name of a repository; whether the step
+/// runs is decided here once the job is here ([`Place::admit`]).
 pub fn names_here() -> BTreeSet<String> {
-    Store::default_root().map(|root| names(&root)).unwrap_or_default()
+    Store::default_root().map(|root| names(&root, Of::EachRepo)).unwrap_or_default()
 }
 
 /// The line `azci __facts` adds: the names only, in order, a comma between them.
@@ -986,7 +1037,7 @@ pub fn list_text(list: &List, why: Option<&str>) -> String {
     }
     lines.push(format!("@linux programs on the list: {} ({})", list.linux.len(), allow_line("PROGRAM")));
     for entry in &list.linux {
-        lines.push(format!("{} is {} ({} bytes)", entry.name, entry.path.display(), entry.size));
+        lines.push(format!("{} for {} is {} ({} bytes)", entry.name, entry.repo, entry.path.display(), entry.size));
     }
     lines.push("jobs of a repository with --native: after its line \"native\" is approved (azci config approve, in a checkout of it)".to_string());
     lines.join("\n")

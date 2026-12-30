@@ -322,7 +322,7 @@ fn a_list_file_with_a_bit_of_group_or_others_is_refused_with_its_chmod_line() {
     let base = folder("list-mode");
     fs::create_dir_all(&base).unwrap();
     let file = base.join("native-allow");
-    fs::write(&file, "linux qemu-img /usr/bin/qemu-img 1 2 3\n").unwrap();
+    fs::write(&file, "linux octocat/hello qemu-img /usr/bin/qemu-img 1 2 3\n").unwrap();
     for (mode, ok) in [(0o600, true), (0o400, true), (0o660, false), (0o640, false), (0o606, false), (0o644, false), (0o700, false), (0o4600, false)] {
         set_mode(&file, mode);
         let found = open_checked(&file);

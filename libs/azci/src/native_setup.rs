@@ -198,7 +198,7 @@ pub fn text(user: &str, root: &Path, list: &Result<(), String>, cgroup: &Result<
         "systemctl daemon-reload".to_string(),
         format!("systemctl enable --now {SIGNER}.service azci.service"),
         format!("# as {user}: the list of the programs is the file {} with mode 600, and azci writes it so", native_linux::list_path(root).display()),
-        "azci native allow linux PROGRAM".to_string(),
+        native_linux::allow_line("PROGRAM"),
         "# what this node holds now".to_string(),
     ];
     lines.push(match list {

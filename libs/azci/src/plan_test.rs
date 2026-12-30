@@ -1608,7 +1608,7 @@ fn when_every_node_lacks_the_program_the_job_is_unrunnable_and_the_plan_says_whi
     assert_eq!(plan.unrunnable[0].1.len(), 2, "{:?}", plan.unrunnable);
     assert!(plan.unrunnable[0].1[0].starts_with("no node has /dev/kvm"), "{:?}", plan.unrunnable);
     assert_eq!(plan.unrunnable[0].1[1], crate::native_linux::split_note("qemu-system-x86_64"));
-    assert!(plan.unrunnable[0].1[1].ends_with("azci native allow linux qemu-system-x86_64"), "{:?}", plan.unrunnable);
+    assert!(plan.unrunnable[0].1[1].ends_with("azci native allow linux qemu-system-x86_64 --repo OWNER/NAME"), "{:?}", plan.unrunnable);
     // a node that listed another program says why it was passed over
     let scheduler_nodes = FakeNetwork::parse(LINUX_NODES, "n.toml").unwrap().nodes;
     let job = plan.jobs[index(&plan, "vm")].clone();

@@ -755,7 +755,7 @@ fn a_script_that_nobody_may_execute_is_named() {
 
 fn memory_sentence_of(number: usize) -> String {
     let (name, peak, cap) = over_cap_of_the_flow();
-    format!("step {number} needs about {peak} MiB ({name}); a wasm guest has {cap} MiB: it runs on a native node, or as the step `@linux cargo ...` once the node ran `azci native allow linux cargo`")
+    format!("step {number} needs about {peak} MiB ({name}); a wasm guest has {cap} MiB: it runs on a native node, or as the step `@linux cargo ...` once the node ran `azci native allow linux cargo --repo OWNER/NAME`")
 }
 
 #[test]

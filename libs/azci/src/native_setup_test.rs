@@ -102,7 +102,7 @@ fn the_lines_make_a_user_of_its_own_and_tell_what_the_node_holds() {
     assert_eq!(lines.iter().filter(|line| **line == "NoNewPrivileges=yes").count(), 2);
     assert!(lines.contains(&"RuntimeDirectoryMode=0750") && said.contains("AZCI_CACHE_SIGNER_SOCKET=/run/azci-sign/socket"), "{said}");
     assert!(said.contains("# as builder: the list of the programs is the file /home/azci/.azci/native-allow with mode 600"), "{said}");
-    assert!(lines.contains(&"azci native allow linux PROGRAM"), "{said}");
+    assert!(lines.contains(&"azci native allow linux PROGRAM --repo OWNER/NAME"), "{said}");
     assert!(lines.contains(&"list file: in order"), "{said}");
     assert!(said.contains("\ncgroup: /sys/fs/cgroup/azci.service hands down cpu memory pids"), "{said}");
     assert!(lines.contains(&"group kvm: this user is in it"), "{said}");

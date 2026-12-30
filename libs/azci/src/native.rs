@@ -38,6 +38,8 @@ const STEP_LIMIT: Duration = Duration::from_secs(6 * 3600);
 const MACOS: &str = "macos";
 /// The flag by which the person lets the jobs of one repository run without a user of their own. It names what they can do then.
 pub const RUN_AS_ME: &str = "--run-as-me";
+/// The flag that names the repository whose jobs may start a program.
+const REPO: &str = "--repo";
 
 /// A step waits while the load per CPU is above this ...
 const BUSY_LOAD: f64 = 0.8;
@@ -93,14 +95,14 @@ fn allowed(store: &Store) -> Option<Allowed> {
 /// The entry for the `node` of the folder node24 of the store: that folder is verified when it holds the pinned archive and filled from
 /// nodejs.org otherwise (the person at the node asked for it with `allow linux node`), and the program has to answer `--version` with a
 /// version of that major version. The `node` of the path of the node stays refused.
-fn own_node(store: &Store, place: &native_linux::Place) -> Result<native_linux::Entry, String> {
+fn own_node(store: &Store, repo: &str, place: &native_linux::Place) -> Result<native_linux::Entry, String> {
     use crate::nodejs;
     let pin = nodejs::pins_here(crate::runtime::MANIFEST)?.into_iter().next().ok_or("no archive of Node is pinned")?;
     if nodejs::verified_program(&store.root, &pin).is_err() {
         crate::say(&format!("Node {} is fetched from nodejs.org into the folder {} of this store", pin.version, pin.name()));
         nodejs::install(&store.root, &pin, &nodejs::Host::here(), &nodejs::fetch_archive)?;
     }
-    let entry = native_linux::resolve_own_node(&store.root, &pin, place.me)?;
+    let entry = native_linux::resolve_own_node(&store.root, repo, &pin, place.me)?;
     let answer = nodejs::answer_of(&entry.path).ok_or_else(|| format!("{}: the program fails to answer --version", entry.path.display()))?;
     match nodejs::judge(&answer, pin.major) {
         nodejs::Seen::Ready(version) => crate::say(&format!("the node of the folder {} is {version}", pin.name())),
@@ -114,7 +116,7 @@ fn own_node(store: &Store, place: &native_linux::Place) -> Result<native_linux::
     Ok(entry)
 }
 
-/// `azci native [list | allow macos [--busy-load X] [--free-memory N] | forbid macos | allow linux PROGRAM | forbid linux PROGRAM | setup --print [--user NAME]]`
+/// `azci native [list | allow macos [--busy-load X] [--free-memory N] | forbid macos | allow linux PROGRAM --repo OWNER/NAME | forbid linux PROGRAM [--repo OWNER/NAME] | setup --print [--user NAME]]`
 pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: azci native (`azci native --help` lists the forms)";
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -123,7 +125,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             let (list, why) = native_linux::read(&store.root);
             crate::say(&native_linux::list_text(&list, why.as_deref()));
         }
-        ["allow", "linux", name] => {
+        ["allow", "linux", name] => return Err(format!("say for which repository: {}", native_linux::allow_line(name))),
+        ["allow", "linux", name, REPO, repo] => {
             if !cfg!(target_os = "linux") {
                 return Err("this is not a Linux machine".to_string());
             }
@@ -132,36 +135,47 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
                 return Err("a native step does not start as root: run azci as a user of its own on this node".to_string());
             }
             let entry = if *name == native_linux::OWN_NODE {
-                own_node(store, &place)?
+                own_node(store, repo, &place)?
             } else {
-                native_linux::resolve(name, &place.folders, place.me)?
+                native_linux::resolve(name, repo, &place.folders, place.me)?
             };
             let (mut list, why) = native_linux::read(&store.root);
             if let Some(why) = why {
                 return Err(format!("the list of this node is refused: {why}"));
             }
             let said = format!(
-                "{} is {} ({} bytes). A step `{} {} WORDS` of a job runs it here as this user, with the words as its argv.",
+                "{} is {} ({} bytes). A step `{} {} WORDS` of a job of {} runs it here as this user, with the words as its argv.",
                 entry.name,
                 entry.path.display(),
                 entry.size,
                 native_linux::MARK,
-                entry.name
+                entry.name,
+                entry.repo
             );
-            list.linux.retain(|known| known.name != entry.name);
-            list.linux.push(entry);
+            list.allow(entry);
             native_linux::write(&store.root, &list)?;
             crate::say(&said);
         }
         ["setup", rest @ ..] => native_setup::command(store, rest)?,
-        ["forbid", "linux", name] => {
+        ["forbid", "linux", name, of @ ..] => {
+            let of = match of {
+                [] => native_linux::Of::EachRepo,
+                [REPO, repo] => native_linux::Of::Repo(repo),
+                _ => return Err(USAGE.to_string()),
+            };
             let (mut list, why) = native_linux::read(&store.root);
             if let Some(why) = why {
                 return Err(format!("the list of this node is refused: {why}"));
             }
-            list.linux.retain(|known| known.name != *name);
+            if let native_linux::Of::Repo(repo) = of {
+                native_linux::repo_name(repo).ok_or("a repository is named OWNER/NAME")?;
+            }
+            list.forbid(name, of);
             native_linux::write(&store.root, &list)?;
-            crate::say(&format!("{name} is off the list of this node"));
+            crate::say(&match of {
+                native_linux::Of::EachRepo => format!("{name} is off the list of this node"),
+                native_linux::Of::Repo(repo) => format!("{name} is off the list of this node for {repo}"),
+            });
         }
         ["allow", MACOS, RUN_AS_ME, repo] => {
             // an agent does not say yes for the person

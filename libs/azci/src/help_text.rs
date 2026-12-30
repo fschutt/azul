@@ -1456,7 +1456,7 @@ pub static COMMANDS: &[Cmd] = &[
         group: Group::Rare,
         tops: &[
             ("azci native list", "show the programs this node runs natively"),
-            ("azci native allow linux PROGRAM", "put a program of this Linux node on the list that @linux steps run from"),
+            ("azci native allow linux PROGRAM --repo OWNER/NAME", "let the @linux steps of one repository run a program of this Linux node"),
             ("azci native forbid linux PROGRAM", "take a program off that list"),
             ("sudo azci native box", "once on a machine: what the boxes of native jobs need of its administrator"),
             ("sudo azci native box --for NAME", "the same for the jobs of another account"),
@@ -1470,8 +1470,9 @@ pub static COMMANDS: &[Cmd] = &[
         sentence: "Lets this node run steps natively: the programs of its own list as @linux steps, and on a Mac the @macos steps of a file.",
         usages: &[
             "azci native list",
-            "azci native allow linux PROGRAM",
+            "azci native allow linux PROGRAM --repo OWNER/NAME",
             "azci native forbid linux PROGRAM",
+            "azci native forbid linux PROGRAM --repo OWNER/NAME",
             "sudo azci native box",
             "sudo azci native box --for NAME --for NAME",
             "sudo azci native box --from PATH",
@@ -1489,7 +1490,7 @@ pub static COMMANDS: &[Cmd] = &[
             "azci native forbid macos",
         ],
         examples: &[
-            ("put a program on the list", "azci native allow linux qemu-system-x86_64"),
+            ("put a program on the list", "azci native allow linux qemu-system-x86_64 --repo alice/shop"),
             ("what is on the list", "azci native list"),
             ("take it off", "azci native forbid linux qemu-system-x86_64"),
             ("make a user of its own for the steps", "azci native setup --print"),
@@ -1497,6 +1498,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("allow the Mac", "azci native allow macos"),
         ],
         flags: &[
+            ("--repo", "OWNER/NAME", "with allow linux and forbid linux: the repository whose jobs may start the program"),
             ("--busy-load", "X", "with allow macos: the load above which the Mac refuses a step"),
             ("--everyone", "", "with box: every account of the machine can start native jobs"),
             ("--for", "NAME", "with box: the account whose jobs run here, in place of the one that types it"),
