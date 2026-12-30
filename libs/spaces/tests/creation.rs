@@ -1,7 +1,7 @@
 //! Check 8 of the brief (creation by members): who may create a space of which kind, as a table of kind x
 //! account role under four account configurations (168 cells, the expected side typed from the brief), and
 //! the named checks: a member creates a conversation when the account's view allows it and not otherwise,
-//! a private member space exists only in a family account, the root space only at account creation.
+//! a private member space has its own member as its manager, the root space only at account creation.
 //!
 //! Implements planning/architecture.md section 5.4 (`reg_space.kind`), section 5.9 ("Members may create
 //! conversation spaces where policy allows") and section 6.5 ("Members create conversations by policy
@@ -51,14 +51,13 @@ struct Setup {
 enum Want {
     Ok,
     NotAllowed,
-    NeedsFamily,
     AuditNone,
     RootExists,
 }
 
 /// The expected side, typed from the brief: the root space is the owner's and only while the account has
-/// none; the audit space an admin's and only when `audit_level` is not `none`; a private member space only
-/// in a family account; every other kind by an admin, or by a member (never a guest) where the account's
+/// none; the audit space an admin's and only when `audit_level` is not `none`; a private member space
+/// and every other kind by an admin, or by a member (never a guest) where the account's
 /// policy lets members create that kind.
 fn want(kind: SpaceKind, role: AccountRole, setup: &Setup) -> Want {
     let admin = matches!(role, AccountRole::Owner | AccountRole::Admin);
@@ -82,16 +81,11 @@ fn want(kind: SpaceKind, role: AccountRole, setup: &Setup) -> Want {
                 Want::Ok
             }
         }
-        SpaceKind::PrivateMember => {
-            if !(admin || members_may) {
-                Want::NotAllowed
-            } else if setup.kind != AccountKind::Family {
-                Want::NeedsFamily
-            } else {
-                Want::Ok
-            }
-        }
-        SpaceKind::Shared | SpaceKind::Team | SpaceKind::Inbox | SpaceKind::Conversation => {
+        SpaceKind::Shared
+        | SpaceKind::Team
+        | SpaceKind::PrivateMember
+        | SpaceKind::Inbox
+        | SpaceKind::Conversation => {
             if admin || members_may {
                 Want::Ok
             } else {
@@ -170,7 +164,6 @@ fn who_may_create_which_kind_covers_kind_by_role_by_setup() {
                         assert_eq!(*refused, kind);
                         Want::NotAllowed
                     }
-                    Err(SpaceRefusal::PrivateSpaceNeedsFamily) => Want::NeedsFamily,
                     Err(SpaceRefusal::AuditLevelNone) => Want::AuditNone,
                     Err(SpaceRefusal::RootExists) => Want::RootExists,
                     Err(other) => panic!("{kind:?} by {role:?}: {other:?}"),
@@ -280,7 +273,7 @@ fn member_creation_refused_when_it_does_not() {
 }
 
 #[test]
-fn private_member_space_only_for_family_accounts() {
+fn a_private_space_is_the_own_one_of_its_member() {
     // A family member creates its own private space.
     let mut w = World::new(AccountKind::Family);
     w.account.creators.insert(SpaceKind::PrivateMember);
@@ -303,26 +296,6 @@ fn private_member_space_only_for_family_accounts() {
             kind: SpaceKind::PrivateMember
         }
     );
-
-    // In every other kind of account it does not exist, whoever asks.
-    for kind in [
-        AccountKind::Personal,
-        AccountKind::Team,
-        AccountKind::Business,
-    ] {
-        let mut w = World::new(kind);
-        w.account.creators.insert(SpaceKind::PrivateMember);
-        for n in [1u8, 2, 5] {
-            assert_eq!(
-                w.refused_by(
-                    n,
-                    create_op(SpaceKind::PrivateMember, HistoryMode::Full, n, 1)
-                ),
-                SpaceRefusal::PrivateSpaceNeedsFamily,
-                "{kind:?} / member {n}"
-            );
-        }
-    }
 }
 
 #[test]

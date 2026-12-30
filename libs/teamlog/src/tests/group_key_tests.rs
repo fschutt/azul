@@ -17,6 +17,7 @@ use crate::admit::{Invalid, Refusal};
 use crate::effects::RegistryDelta;
 use crate::group_keys::{GroupKeyNow, GroupKeyReason};
 use crate::ops::{GroupKind, GroupRole, GroupState, NextGroupKey, Op, Which, Wipe};
+use crate::receivers::{Claim, NewestKey, SealsTo};
 use crate::roles::Role;
 use crate::state::TeamState;
 
@@ -545,4 +546,71 @@ fn a_key_is_due_exactly_when_somebody_who_could_have_it_is_out() {
         }
     }
     assert!(good > 500 && needs > 500, "{good} good keys, {needs} due");
+}
+
+// ---- to whom something is sealed ---------------------------------------------------------------------------
+
+#[test]
+fn a_group_in_a_group_gets_one_wrap_for_all_its_people() {
+    let mut kit = with_keys();
+    kit.enrol(8, Role::Guest, &[3]);
+    let keys = kit.state.keys_now(now(&kit)).expect("the log is read");
+    let of = |n: u8| keys.receivers_of_group(&group(n));
+    let person = |n: u8| SealsTo::Member(member(n));
+    assert_eq!(of(3), vec![person(5), person(8)]);
+    assert_eq!(of(2), vec![person(6), SealsTo::Group(group(3))]);
+    assert_eq!(of(1), vec![SealsTo::Group(group(2))]);
+    assert_eq!(of(99), vec![]);
+    // Whoever is in a group below may have the key, and nobody else.
+    for (who, claim) in [
+        (5, Claim::Yes),
+        (6, Claim::Yes),
+        (8, Claim::Yes),
+        (7, Claim::No),
+    ] {
+        assert_eq!(keys.claim_to_group(&member(who), &group(1)), claim, "{who}");
+    }
+    assert_eq!(keys.claim_to_group(&member(6), &group(3)), Claim::No);
+}
+
+#[test]
+fn nobody_seals_to_a_key_that_somebody_outside_has() {
+    let mut kit = with_keys();
+    let good = kit
+        .state
+        .keys_now(now(&kit))
+        .expect("read")
+        .of(SealsTo::Group(group(4)));
+    assert!(matches!(good, NewestKey::Good { .. }));
+    assert!(kit.step(1, 1, take_out(4, 7)).applied);
+    let of = |kit: &Kit, whom| kit.state.keys_now(now(kit)).expect("read").of(whom);
+    assert_eq!(of(&kit, SealsTo::Group(group(4))), NewestKey::Due);
+    assert!(kit.step(1, 1, rekey(4, 2)).applied);
+    let next = of(&kit, SealsTo::Group(group(4)));
+    assert!(matches!(next, NewestKey::Good { .. }));
+    assert_ne!(next, good);
+    // A group without people, and somebody who is not there.
+    assert!(kit.make_group(9, None).applied);
+    assert_eq!(of(&kit, SealsTo::Group(group(9))), NewestKey::Nobody);
+    assert_eq!(of(&kit, SealsTo::Member(member(77))), NewestKey::Nobody);
+}
+
+#[test]
+fn everybody_but_guests_gets_the_key_of_the_everyone_group() {
+    let mut kit = with_keys();
+    kit.enrol(8, Role::Guest, &[4]);
+    assert!(kit.make_group(9, None).applied);
+    let to_all = Op::GroupKind {
+        group: group(9),
+        kind: GroupKind::Everyone,
+    };
+    assert!(kit.step(1, 1, to_all).applied);
+    let keys = kit.state.keys_now(now(&kit)).expect("the log is read");
+    let everybody: Vec<_> = kit.state.members().map(|member| member.id).collect();
+    let guest = member(8);
+    assert!(everybody.contains(&guest));
+    let others = everybody.into_iter().filter(|id| *id != guest);
+    let expected: Vec<_> = others.map(SealsTo::Member).collect();
+    assert_eq!(keys.receivers_of_group(&group(9)), expected);
+    assert_eq!(keys.of(SealsTo::Group(group(9))), NewestKey::NoneYet);
 }

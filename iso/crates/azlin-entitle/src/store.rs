@@ -20,8 +20,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound;
 
 use azlin_proto::units::Days;
+use azlin_regbase::EntitlementState;
 
-use crate::draft::{state_at, EntState};
+use crate::draft::state_at;
 use crate::ids::{AccountId, Day, EventId, TierId};
 
 /// How many recent once-only ids an account remembers. An event happens once per period or less, so 64 covers years;
@@ -300,10 +301,10 @@ impl AccountState {
 
     /// The state word of the latest entitlement: the one derivation [`state_at`] at the day it was issued.
     #[must_use]
-    pub fn registry_state(&self) -> EntState {
+    pub fn registry_state(&self) -> EntitlementState {
         match self.last_issued {
             Some(issued) => state_at(self.period_until, issued),
-            None => EntState::Active,
+            None => EntitlementState::Active,
         }
     }
 
@@ -318,7 +319,7 @@ impl AccountState {
     pub fn lapse_due(&self, day: Day) -> bool {
         self.version > 0
             && matches!(self.period_until, Some(end) if end < day)
-            && self.registry_state() == EntState::Active
+            && self.registry_state() == EntitlementState::Active
     }
 
     /// Whether the daily pass on `day` has something to issue for the account: a draft that is owed, or a lapse.

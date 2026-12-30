@@ -4,12 +4,12 @@
 
 use azlin_keys::{Entropy, EntropyError, Span};
 use azlin_regbase::{
-    new_key_suite, AccountId, AccountKind, AnchorSet, DayStart, EntitlementState, Features,
-    KeyWindow, LeaderTime, RegionId, RegionSet, SmallText,
+    new_key_suite, AccountId, AccountKind, AnchorSet, AnchorsFrom, DayStart, EntitlementState,
+    Features, KeyWindow, LeaderTime, RegionId, RegionSet, SmallText,
 };
 use azlin_seams::ByteCount;
 
-use super::{sign_entitlement, verify_entitlement, EntitlementClaims};
+use super::{sign_entitlement, verify_entitlement, EntitlementClaims, EntitlementFor};
 use crate::error::EntitlementError;
 use crate::signer::{SeedSigner, Signer};
 
@@ -31,7 +31,7 @@ fn at(secs: u64) -> LeaderTime {
 
 fn claims(issued_day: u64) -> EntitlementClaims {
     EntitlementClaims {
-        account: AccountId::from_bytes([0x11; 16]),
+        whom: EntitlementFor::Account(AccountId::from_bytes([0x11; 16])),
         kind: AccountKind::Team,
         seats: 25,
         quota: ByteCount::gib(500),
@@ -63,7 +63,7 @@ fn a_stolen_payments_key_cannot_back_date_an_entitlement() {
         }],
         operator: Vec::new(),
         identity: Vec::new(),
-        map_epoch: 5,
+        from: AnchorsFrom::NoMap,
     };
     let thief_now = at(300 * DAY + 10);
     let signed = |issued_day: u64| {

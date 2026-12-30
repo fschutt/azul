@@ -418,6 +418,7 @@ fn a_sheet_reads_back_and_shows_no_key_in_a_log() {
     for again in [read(sheet.text()), read(&codes.join("\n"))] {
         assert_eq!(*again.unwrap().to_text(), *kit.to_text());
     }
+    assert_eq!(Sheet::read(&codes.join("\n")), Ok(sheet.clone()));
     assert_eq!(format!("{sheet:?}"), format!("Sheet(eu1, {})", kit.root()));
     let why = read("azlin-recovery-kit-1 cluster: eu1").unwrap_err();
     assert!(!why.to_string().contains("eu1"), "{why}");
