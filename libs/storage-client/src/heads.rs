@@ -39,8 +39,8 @@ use crate::{
     disk::{Name, Trouble},
     fault::{Lost, NotDone},
     head::{
-        step, Accepted, At, Base, Common, Fell, Halt, HeadStep, History, Misled, Moved, NotReady,
-        NotShown, Ours, Refusal, Stands, Theirs, Unsure,
+        step, Accepted, At, Base, Common, Fell, Halt, HeadStep, History, Misled, Moved, NewHead,
+        NotReady, NotShown, Ours, Refusal, Stands, Theirs, Unsure,
     },
     memory::{Memory, Shown, Told, Tried, Weighed},
     node::NodeId,
