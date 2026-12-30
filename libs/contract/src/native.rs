@@ -298,7 +298,8 @@ pub enum Right {
     OwnUpload = 11,
     /// A server of this cluster, by its key in the signed map.
     OtherNode = 12,
-    /// The payments service or the operator, by a key that the signed map names.
+    /// Whoever brings a paper that the payments service or the operator has signed, with a key that the signed map names. The paper proves itself, so the
+    /// question goes on for a stranger too, and the order looks at the signature.
     Service = 13,
     /// Somebody without a credential who names an open invitation, or an account that has no first entry yet. Both are looked up before the
     /// body is read.
