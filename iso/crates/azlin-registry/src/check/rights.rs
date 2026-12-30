@@ -53,12 +53,13 @@ use azlin_teamlog::{DeviceState as TeamDevice, MemberState as TeamMember, TeamSt
 use azlin_wire::refuse::WhatRevoked;
 
 use super::asked::{About, Asker, Known, May, Places, Reach, Whether, Yes};
+use super::key::SignedWith;
 use super::{account, rows, NoRow};
 use crate::dispatch::team_log::{team_now, NoTeam, TeamStates};
 use crate::entries::{EntryKey, LogOf};
 use crate::erase_rows::{kept, open_to, OpenTo, Owner};
 use crate::error::StoreError;
-use crate::rows::{DeviceState, MemberState};
+use crate::rows::{DeviceState, MemberState, RevocationSubject};
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::RegistryRead;
 
@@ -393,6 +394,14 @@ impl Look<'_> {
     fn caller<'k>(&self, known: &'k Known) -> Result<Caller<'k>, No> {
         let who = known.who;
         if self.now >= known.until {
+            return Err(No::Is(May::Expired));
+        }
+        // Whoever has stolen the key of the group makes credentials in the name of anybody. When the
+        // operator takes that key back, all of them end, also on a connection that is open. The devices
+        // get their next credential from the new key.
+        let SignedWith { group, epoch } = known.signed_with;
+        let key = RevocationSubject::KeyEpoch(group, epoch);
+        if self.view.revocation(&key)?.is_some() {
             return Err(No::Is(May::Expired));
         }
         let with = with(known)?;

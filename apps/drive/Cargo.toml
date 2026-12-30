@@ -23,6 +23,9 @@ azlin-contract = { path = "../../libs/contract" }
 azlin-tls = { path = "../../libs/tls", features = ["quic"], optional = true }
 azlin-seams = { path = "../../libs/seams", optional = true }
 azlin-wire = { path = "../../libs/wire", optional = true }
+# The code of a new computer as squares, and what reads them with the camera (src/camera.rs).
+azlin-enroll = { path = "../../libs/enroll", optional = true }
+azlin-qr-read = { path = "../../libs/qr-read", features = ["azul"], optional = true }
 # Links to files on such a storage: their address and keys, and what unpacks the files for somebody who opens one.
 azlin-linkkit = { path = "../../libs/linkkit", features = ["unpack"], optional = true }
 # The id, the names and the icon of the app at run time, from its app.toml and icon.png.
@@ -132,7 +135,7 @@ fake-providers = ["azlin-pay/fake-providers"]
 # Azlin drive opens through azlin-storage's AutoEncrypted and the drive index; a NEW Azlin drive
 # is encrypted as it is made (its keys, the recovery sheet); an older plaintext one keeps
 # opening and its menu offers "Encrypt this drive" (the files moved into the encryption).
-encryption = ["azlin-storage/encryption", "azlin-storage/runtime", "azlin-cloud-kit/encryption", "azlin-cloud-kit/space", "dep:azlin-tls", "dep:azlin-seams", "dep:azlin-wire", "dep:azlin-linkkit"]
+encryption = ["azlin-storage/encryption", "azlin-storage/runtime", "azlin-cloud-kit/encryption", "azlin-cloud-kit/space", "dep:azlin-tls", "dep:azlin-seams", "dep:azlin-wire", "dep:azlin-linkkit", "dep:azlin-enroll", "dep:azlin-qr-read"]
 # The phone sheet's Share row (src/share.rs): `CallbackInfo::share(ShareRequest)` and `can_share()` of the
 # platform's share sheet (WP-F's, on master): on by default, a desktop answers `can_share()` with false and shows
 # no Share row; the calls are marked `WP-F share`.

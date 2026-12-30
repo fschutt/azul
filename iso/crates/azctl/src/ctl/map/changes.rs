@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use super::same_content;
 use super::sign_up::sign_up_words;
+use super::time_servers::words_beside;
 use crate::ctl::mapedit::RuleChoice;
 
 /// The share of a disk that takes as much as its size says.
@@ -221,6 +222,8 @@ pub enum MapField {
     Receipts,
     /// How somebody gets an account: `paid`, `invited`, or what a free account has.
     SignUp,
+    /// Whom the servers ask for the time. Of two lists: the servers that the other one lacks.
+    TimeServers,
     /// Pieces with data and spare ones, `4 + 2`.
     Pieces,
     /// Whether every datacenter takes the same share, whatever its size (`yes`, `no`).
@@ -470,6 +473,7 @@ impl<'m> Diff<'m> {
             key_numbers,
             payments,
             sign_up,
+            time_servers,
             seeds,
         } = new;
         if old.operator != *operator {
@@ -504,8 +508,13 @@ impl<'m> Diff<'m> {
             ),
             (
                 MapField::SignUp,
-                Some(sign_up_words(old.sign_up)),
-                Some(sign_up_words(*sign_up)),
+                Some(sign_up_words(&old.sign_up)),
+                Some(sign_up_words(sign_up)),
+            ),
+            (
+                MapField::TimeServers,
+                words_beside(&old.time_servers, time_servers),
+                words_beside(time_servers, &old.time_servers),
             ),
         ]);
         self.name_of_a_key(
@@ -1025,6 +1034,7 @@ impl fmt::Display for MapField {
             MapField::VoteCount => "number of votes",
             MapField::Receipts => "servers that confirm a file",
             MapField::SignUp => "way to an account",
+            MapField::TimeServers => "list of time servers",
             MapField::Pieces => "pieces with data and spare ones",
             MapField::EveryDc => "even share for each datacenter",
             MapField::EveryServer => "even share for each server of a datacenter",

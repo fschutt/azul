@@ -12,7 +12,7 @@
 //!
 //! | step | function |
 //! |---|---|
-//! | the program comes into the account | [`join`] |
+//! | the program comes into the account | [`join`], or [`Coming`] in a window that shows the code and gets the line later |
 //! | the mailbox at each start | [`Mailbox::open`] |
 
 use std::{fmt, path::PathBuf, sync::Arc};
@@ -20,15 +20,18 @@ use std::{fmt, path::PathBuf, sync::Arc};
 use azcloud_kit::devices::{connect, here, AccountAddress, AccountFolder, AzlinText, Fault, Here, Joining, Shown, ThisDevice, Way};
 use azlin_client::{ClientSettings, Limits, Platform};
 use azlin_regbase::ClientVersion;
-use azul_storage::{runtime::block_on, DriveError};
+use azul_storage::{encrypted::AutoEncrypted, runtime::block_on, DriveError};
 
-use crate::mail_in_space::SpaceMail;
+use crate::{mail_in::TakenIn, mail_in_space::SpaceMail};
 
 /// What a mail program says about itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Program {
     /// It stands in the names of conflict copies, for example `letter (conflict, Azlin Bridge).txt`.
     pub name: &'static str,
+    /// The word in the names of its keys in the keychain, for example `bridge`. AzDrive, AzMail and the Bridge share one keychain, and each of
+    /// them has keys of its own.
+    pub keys: &'static str,
     /// `env!("CARGO_PKG_VERSION")` of the program. A storage can refuse one that is too old.
     pub version: &'static str,
 }
@@ -93,15 +96,16 @@ impl Mailbox {
     /// # Errors
     ///
     /// The folder cannot be read, the servers do not take this program any more, or none of them answers.
-    pub fn open(folder: &AccountFolder, program: Program) -> Result<Option<Mailbox>, DriveError> {
-        match here(folder)? {
+    pub fn open(folder: AccountFolder, program: Program) -> Result<Option<Mailbox>, NotOpened> {
+        let folder = folder.of_program(program.keys);
+        match here(&folder)? {
             Here::Nobody => return Ok(None),
             // A mail program begins no account. When one was begun here all the same, the device says so.
             Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::In(_) => {}
         }
-        let device = Open(ThisDevice::open(folder, &move |folder, way| program.starts(folder, way))?);
+        let device = Open(ThisDevice::open(&folder, &move |folder, way| program.starts(folder, way))?);
         let space = device.0.first_space()?;
-        let mail = SpaceMail::open(&device.0, space, program.name)?;
+        let mail = SpaceMail::open(&device.0, space, program.name).map_err(NotOpened::Drive)?;
         Ok(Some(Mailbox { mail, device }))
     }
 
@@ -110,10 +114,60 @@ impl Mailbox {
         &self.mail
     }
 
-    /// This program in its account, for the time of the servers and for what only a device can ask.
-    #[must_use]
-    pub const fn device(&self) -> &ThisDevice {
-        &self.device.0
+    /// Takes in the new mails ([`SpaceMail::receive`]). A program that runs all day calls this before each round of its work: it also asks for
+    /// the next credential of this device in time.
+    ///
+    /// # Errors
+    ///
+    /// The servers do not take this program any more, or the storage did not answer.
+    pub fn receive(&self) -> Result<TakenIn, DriveError> {
+        self.device.0.ready()?;
+        self.mail.receive()
+    }
+
+    /// The folders with the mails, for one round of work.
+    ///
+    /// # Errors
+    ///
+    /// The servers do not take this program any more, or none of them gives the next credential.
+    pub fn files(&self) -> Result<&Arc<AutoEncrypted>, DriveError> {
+        self.device.0.ready()?;
+        Ok(self.mail.files())
+    }
+}
+
+/// Why the mailbox did not open.
+#[derive(Debug)]
+pub enum NotOpened {
+    /// The account. With [`Fault::SignedOut`] this program was taken out of it, and it has to come in anew.
+    Fault(Fault),
+    /// The lists or the keys of the space.
+    Drive(DriveError),
+}
+
+impl fmt::Display for NotOpened {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotOpened::Fault(why) => write!(f, "{why}"),
+            NotOpened::Drive(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for NotOpened {}
+
+impl From<Fault> for NotOpened {
+    fn from(why: Fault) -> NotOpened {
+        NotOpened::Fault(why)
+    }
+}
+
+impl From<NotOpened> for DriveError {
+    fn from(why: NotOpened) -> DriveError {
+        match why {
+            NotOpened::Fault(why) => why.into(),
+            NotOpened::Drive(why) => why,
+        }
     }
 }
 
@@ -158,33 +212,89 @@ pub struct Joined {
     pub device: String,
 }
 
-/// Brings this program into an account.
+/// A program on its way into an account: its code is on the screen, and the line of the other computer is not here yet.
 ///
-/// `let_in` shows the code and the six words, and gives the line that the other computer shows after a person has compared the words. It may
-/// wait for that person: the code counts for a quarter of an hour.
+/// ```no_run
+/// # use azcloud_kit::devices::AccountFolder;
+/// # use azmail_core::space_account::{Coming, NotIn, Program};
+/// # fn ask_person(_: &azcloud_kit::devices::Shown) -> String { String::new() }
+/// fn comes(folder: AccountFolder) -> Result<(), NotIn> {
+///     let program = Program { name: "AzMail", keys: "mail", version: "1.0.0" };
+///     let coming = Coming::begin(folder, program)?;
+///     let line = ask_person(coming.shown());
+///     println!("in the account {}", coming.hears(&line)?.account);
+///     Ok(())
+/// }
+/// ```
+#[derive(Debug)]
+pub struct Coming {
+    folder: AccountFolder,
+    program: Program,
+    joining: Joining,
+    shown: Shown,
+}
+
+impl Coming {
+    /// Draws the keys of this program. They are on no disk before the servers know them.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::HasAccount`]: the folder has an account already. Or the folder cannot be read.
+    pub fn begin(folder: AccountFolder, program: Program) -> Result<Coming, Fault> {
+        let folder = folder.of_program(program.keys);
+        match here(&folder)? {
+            Here::Nobody => {}
+            Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::In(_) => return Err(Fault::HasAccount),
+        }
+        let joining = Joining::begin()?;
+        let shown = joining.shown()?;
+        Ok(Coming {
+            folder,
+            program,
+            joining,
+            shown,
+        })
+    }
+
+    /// What the screen shows. All of it is public. It counts for a quarter of an hour.
+    #[must_use]
+    pub const fn shown(&self) -> &Shown {
+        &self.shown
+    }
+
+    /// Goes on with the line that the other computer shows after a person has compared the words. When the network fails in the middle, the same
+    /// call can be made again.
+    ///
+    /// # Errors
+    ///
+    /// [`NotIn`]. The folder has no account then.
+    pub fn hears(&self, line: &str) -> Result<Joined, NotIn> {
+        let address = account_in(line)?;
+        let program = self.program;
+        let client = connect(&self.folder, &address.storage, &move |folder, way| program.starts(folder, way))?;
+        let device = self.joining.hears(&self.folder, &address, Arc::clone(&client), program.version()).map_err(|why| {
+            // drop: without a runtime there is no client that could be running
+            drop(block_on(client.stop()));
+            why
+        })?;
+        let device = Open(device);
+        Ok(Joined {
+            account: device.0.account().to_string(),
+            device: device.0.id().to_string(),
+        })
+    }
+}
+
+/// Brings this program into an account. `let_in` shows the code and the six words, and gives the line of the other computer. It may wait for the
+/// person.
 ///
 /// # Errors
 ///
-/// [`NotIn`]. The folder has no account then, and the next try begins with a new code.
-pub fn join(folder: &AccountFolder, program: Program, let_in: impl FnOnce(&Shown) -> Result<String, String>) -> Result<Joined, NotIn> {
-    match here(folder)? {
-        Here::Nobody => {}
-        Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::In(_) => return Err(Fault::HasAccount.into()),
-    }
-    let joining = Joining::begin()?;
-    let line = let_in(&joining.shown()?).map_err(NotIn::NoLine)?;
-    let address = account_in(&line)?;
-    let client = connect(folder, &address.storage, &move |folder, way| program.starts(folder, way))?;
-    let device = joining.hears(folder, &address, Arc::clone(&client), program.version()).map_err(|why| {
-        // drop: without a runtime there is no client that could be running
-        drop(block_on(client.stop()));
-        why
-    })?;
-    let device = Open(device);
-    Ok(Joined {
-        account: device.0.account().to_string(),
-        device: device.0.id().to_string(),
-    })
+/// See [`Coming`].
+pub fn join(folder: AccountFolder, program: Program, let_in: impl FnOnce(&Shown) -> Result<String, String>) -> Result<Joined, NotIn> {
+    let coming = Coming::begin(folder, program)?;
+    let line = let_in(coming.shown()).map_err(NotIn::NoLine)?;
+    coming.hears(&line)
 }
 
 fn account_in(line: &str) -> Result<AccountAddress, NotIn> {

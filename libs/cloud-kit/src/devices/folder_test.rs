@@ -104,3 +104,26 @@ fn two_programs_in_one_account_keep_their_own_keys() {
         std::fs::remove_dir_all(state.path()).unwrap();
     }
 }
+
+/// Bob has let Anna's new laptop in, and it counts tomorrow. She closes the program and opens it again. RED when the laptop has other keys then: it
+/// would wait anew each day. A second code that somebody shows meanwhile does not take the place of the first.
+#[test]
+fn a_computer_that_has_to_wait_has_the_same_keys_tomorrow() {
+    let state = state("waits");
+    let own = draw().unwrap();
+    AccountFolder::of(&state).waits(&address(1), &own).unwrap();
+
+    let folder = AccountFolder::of(&state);
+    assert_eq!(here(&folder).unwrap(), Here::LetIn(address(1)));
+    assert_eq!(folder.own_device(&address(1)).unwrap().id(), own.id());
+    assert_eq!(folder.waits(&address(1), &own), Ok(()));
+    for other in [address(1), address(2)] {
+        let refused = folder.waits(&other, &draw().unwrap());
+        assert_eq!(refused, Err(Fault::HasAccount));
+    }
+    assert_eq!(folder.own_device(&address(1)).unwrap().id(), own.id());
+
+    folder.is_in(address(1), (&own, ANNA), Vec::new()).unwrap();
+    assert!(matches!(here(&folder).unwrap(), Here::In(_)));
+    std::fs::remove_dir_all(state.path()).unwrap();
+}
