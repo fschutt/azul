@@ -48,7 +48,7 @@ fn begin(req: &RaftRequest) -> MetaDb {
         let key = KeyEpochRow {
             group: MetaGroupId::FIRST,
             kind: KeyKind::Credential,
-            epoch: KeyEpoch::FIRST,
+            epoch: KeyEpoch::new(1),
             public: filler_signer(1),
             cert: None,
             not_before: LeaderTime::from_secs(10),
@@ -499,7 +499,7 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
 /// The last credential of the group's first key has ended.
 fn key_retired() -> RaftRequest {
     let order = Command::GroupKey(KeyCmd::Retire {
-        epoch: KeyEpoch::FIRST,
+        epoch: KeyEpoch::new(1),
     });
     let mut request = order::request(&order);
     request.stamp(40, Sure::Agreed);

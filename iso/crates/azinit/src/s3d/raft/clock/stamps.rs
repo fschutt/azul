@@ -17,12 +17,14 @@ use std::collections::BTreeSet;
 use azlin_proto::time_doc::EntryTimes;
 use azlin_regbase::{LeaderTime, VoterId};
 use azlin_timeguard::clock::Elapsed;
+use azlin_timeguard::sources::UntrustedWhy;
 use azlin_timeguard::voters::{MajorityClock, VotersFault};
 use azlin_timeguard::{
-    time_has_passed, How, Leadership, Passed, Stamp, Stamper, SteadyTime, Sure, VoterClocks, Whose,
+    time_has_passed, Held, How, Leadership, Passed, Stamp, Stamper, SteadyTime, Sure, VoterClocks,
+    Whose,
 };
 
-use super::{ClockOf, Known, TimeKeeper};
+use super::{ClockOf, Doubt, Known, Moment, TimeKeeper, TimeSays};
 
 /// Whether this server makes the times of the entries.
 #[derive(Debug)]
@@ -59,6 +61,40 @@ pub enum NoStamp {
     /// The group has no voters that could be asked.
     #[error("{0}")]
     Voters(VotersFault),
+}
+
+/// Who leads the group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leads<'a> {
+    /// This server, in `term`.
+    Me {
+        /// The number of the term.
+        term: u64,
+        /// The servers that vote, as in [`TimeKeeper::stamp`].
+        voters: &'a [BTreeSet<u64>],
+    },
+    /// Another one, or nobody.
+    NotMe,
+}
+
+/// Why this server signs no paper now. Whoever wanted one asks again in a moment, and by then another server may lead.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NotSigned {
+    /// Its clock does not fit the signed time.
+    #[error("the clock of this server is wrong: {0}")]
+    ClockIsWrong(UntrustedWhy),
+    /// It cannot compare its clock, and those of the voters do not help.
+    #[error("this server does not know what time it is: {0}")]
+    StandsStill(Held),
+    /// It cannot ask the voters.
+    #[error("this server does not know what time it is: {0}")]
+    NoStamp(NoStamp),
+}
+
+/// A time as an entry of the log has it.
+#[must_use]
+pub fn in_an_entry(time: LeaderTime) -> i64 {
+    i64::try_from(time.as_secs()).unwrap_or(i64::MAX)
 }
 
 impl TimeKeeper {
@@ -105,9 +141,79 @@ impl TimeKeeper {
         let moment = self.clocks.moment();
         self.look(moment);
         let mut known = self.known();
-        self.enough_answer(&known, voters, moment.steady)?;
+        let mut stamps = match &known.office {
+            Office::Taken(now) if now.number == term => now.stamps.clone(),
+            Office::Taken(_) | Office::NotTaken => return Err(NoStamp::NotInOffice),
+        };
+        let stamp = self.next(&known, &mut stamps, voters, moment)?;
+        match stamp.sure {
+            Sure::Agreed => known.agreed = known.agreed.max(stamp.time),
+            Sure::NotAgreed => {}
+        }
+        known.office = Office::Taken(Term {
+            number: term,
+            stamps,
+            last: Some(stamp),
+        });
+        Ok(stamp)
+    }
+
+    /// The time for a paper that this server signs now. It is only for signing: whether something is over is a question for
+    /// [`TimeKeeper::stamp`] and for the time that stands in an entry.
+    ///
+    /// Example: the leader signs a pass that lets Anna's phone in for an hour. With a clock that is a year ahead it would sign one for a year
+    /// and an hour, so it signs none.
+    ///
+    /// A clock that fits the signed time is enough. Without signed time the clocks of the voters hold back the one of the leader.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSigned`]: there is no such time now.
+    pub fn to_sign(&self, leads: Leads<'_>) -> Result<LeaderTime, NotSigned> {
+        let moment = self.clocks.moment();
+        let own = moment.wall.whole_secs();
+        match self.look(moment) {
+            TimeSays::Certain(_) => return Ok(own),
+            TimeSays::NotCertain(Doubt::Wrong(why)) => return Err(NotSigned::ClockIsWrong(why)),
+            TimeSays::NotCertain(Doubt::NoServers(_) | Doubt::NotCompared(_)) => {}
+        }
+        let (term, voters) = match leads {
+            Leads::Me { term, voters } => (term, voters),
+            Leads::NotMe => return Ok(own),
+        };
+        let known = self.known();
+        let mut stamps = match &known.office {
+            Office::Taken(now) if now.number == term => now.stamps.clone(),
+            // its first entry comes with the next order
+            Office::Taken(_) | Office::NotTaken => {
+                Stamper::taking_office(self.me, known.agreed, self.rules)
+            }
+        };
+        let stamp = self
+            .next(&known, &mut stamps, voters, moment)
+            .map_err(NotSigned::NoStamp)?;
+        match stamp.how {
+            How::Clock | How::SlowedBySteadyClock(_) | How::SlowedByVoters(_) => Ok(stamp.time),
+            How::Held(why) => Err(NotSigned::StandsStill(why)),
+        }
+    }
+
+    /// The latest time on which the group agreed while this server led it. The log can have a later one, of another leader.
+    #[must_use]
+    pub fn last_agreed(&self) -> LeaderTime {
+        self.known().agreed
+    }
+
+    fn next(
+        &self,
+        known: &Known,
+        stamps: &mut Stamper,
+        voters: &[BTreeSet<u64>],
+        moment: Moment,
+    ) -> Result<Stamp, NoStamp> {
+        self.enough_answer(known, voters, moment.steady)?;
         let mut sets = self
-            .clocks_of(&known, voters, moment)
+            .clocks_of(known, voters, moment)
             .map_err(NoStamp::Voters)?;
         let rules = self.rules.voters();
         // the set of which most are not that far yet, or of which too few know the time
@@ -124,14 +230,7 @@ impl TimeKeeper {
             return Err(NoStamp::Voters(VotersFault::Nobody));
         };
         let mut slowest = sets.swap_remove(slowest);
-        let Known { office, check, .. } = &mut *known;
-        let now = match office {
-            Office::Taken(now) if now.number == term => now,
-            Office::Taken(_) | Office::NotTaken => return Err(NoStamp::NotInOffice),
-        };
-        let mut stamp = now
-            .stamps
-            .next(moment.wall, moment.steady, check, &mut slowest);
+        let mut stamp = stamps.next(moment.wall, moment.steady, &known.check, &mut slowest);
         // the others have to be sure as well
         for clocks in &sets {
             match time_has_passed(stamp.time, clocks, moment.steady, rules) {
@@ -142,7 +241,6 @@ impl TimeKeeper {
                 }
             }
         }
-        now.last = Some(stamp);
         Ok(stamp)
     }
 

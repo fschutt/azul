@@ -208,6 +208,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "restore",
         "restores",
         "restore_epoch_tests",
+        "seen",
         "signed",
         "signed_time",
         "text",
@@ -566,6 +567,10 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "chain_fresh_future_head_accepted",
         "a_head_from_a_clock_that_was_wrong_counts_for_nothing",
+    ),
+    (
+        "chain_seen_old_stamp_accepted",
+        "an_entry_that_a_head_does_not_cover_is_not_older_than_the_head",
     ),
     (
         "chain_time_of_another_group_accepted",

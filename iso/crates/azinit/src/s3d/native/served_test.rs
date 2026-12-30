@@ -3,19 +3,28 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use azlin_chain::TimeQuestion;
 use azlin_content::pack::{pack_id, pack_name};
 use azlin_proto::contract4::native::Status;
 use azlin_regbase::SpaceId;
+use azlin_registry::testkit::map_mark;
 use azlin_wire::bad::Bad;
-use azlin_wire::ids::MapEpoch;
 use azlin_wire::values::ObjectLength;
 use azlin_wire::verbs::{ObjectClass, PackPut, Ping};
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::mpsc;
 
+use super::super::between::ComesFrom;
 use super::super::door::far::{Far, FarKeys};
 use super::super::test_client::{written, SOON};
 use super::*;
+
+/// Is somebody there?
+fn a_ping() -> Ping {
+    Ping {
+        nonce: TimeQuestion::from_bytes([4; TimeQuestion::LEN]),
+    }
+}
 
 /// Says how each body ended, and counts the guests that are there.
 struct Store {
@@ -149,7 +158,7 @@ fn put(length: u64) -> Vec<u8> {
         pack: pack_id(&hash),
         length: ObjectLength::new(length).unwrap(),
         hash,
-        map: MapEpoch::FIRST,
+        map: map_mark(1),
         class: ObjectClass::Pack,
     };
     written(question, b"")
@@ -159,7 +168,7 @@ fn put(length: u64) -> Vec<u8> {
 async fn a_question_is_read_once_more_and_answered() {
     let bed = Bed::new();
     let client = bed.connects().await;
-    let ping = written(Ping {}, b"");
+    let ping = written(a_ping(), b"");
     assert_eq!(asks(&client, &ping, &[]).await, yes());
     // bytes that the honest door never passes on
     let more = [&ping[..], b"more"].concat();
@@ -223,7 +232,7 @@ async fn nonsense_on_the_line_stops_nobody() {
     bed.door.send(&[7; LINK], &udp).await.unwrap();
     bed.door.send(&[7; LINK - 1], &line).await.unwrap();
     let client = bed.connects().await;
-    assert_eq!(asks(&client, &written(Ping {}, b""), &[]).await, yes());
+    assert_eq!(asks(&client, &written(a_ping(), b""), &[]).await, yes());
     assert_eq!(bed.guests.load(Ordering::SeqCst), 1);
 }
 
@@ -240,7 +249,7 @@ async fn a_door_gets_no_more_than_its_share() {
         let client = bed.connects().await;
         for _ in 0..5 {
             let mut wire = client.open().unwrap();
-            let question = written(Ping {}, b"");
+            let question = written(a_ping(), b"");
             words::write(&mut wire, Asks::Question, &question)
                 .await
                 .unwrap();
@@ -278,7 +287,7 @@ async fn nobody_is_left_when_the_door_ends() {
     let bed = Bed::new();
     let clients = [bed.connects().await, bed.connects().await];
     for client in &clients {
-        asks(client, &written(Ping {}, b""), &[]).await;
+        asks(client, &written(a_ping(), b""), &[]).await;
     }
     assert_eq!(bed.guests.load(Ordering::SeqCst), 2);
     drop(clients);
@@ -339,13 +348,16 @@ async fn a_client_is_sent_away_when_the_store_has_ended() {
     };
     let first = serve(answers, store(), MOST).unwrap();
     let far = Far::new(Line::of(asks_end).unwrap()).unwrap();
-    let link = Link { exporter: [3; 64] };
+    let link = Link {
+        exporter: [3; 64],
+        from: ComesFrom::from_bytes([4; 16]),
+    };
     let guest = far.enter(link);
     let ask = |guest| {
         let far = &far;
         async move {
             let (mut body, mut out) = (Client::default(), Client::default());
-            let question = Question::Ping(Ping {});
+            let question = Question::Ping(a_ping());
             let after = far.answer(guest, question, &mut body, &mut out);
             (timeout(SOON, after).await.unwrap(), out.whole)
         }
@@ -397,6 +409,19 @@ async fn a_proof_comes_back_or_the_reason_why_there_is_none() {
         }
     };
     timeout(SOON, gone).await.unwrap();
+}
+
+/// The store counts the wrong passwords of a visitor by his network, and only the door has seen that. RED when it does not come over the line,
+/// or in the place of the other value.
+#[test]
+fn the_store_hears_from_where_a_connection_comes() {
+    let from = ComesFrom::of("192.0.2.7".parse().unwrap());
+    let link = Link {
+        exporter: [3; 64],
+        from,
+    };
+    let read = Link::from_bytes(&link.to_bytes());
+    assert_eq!((read.exporter, read.from), ([3; 64], from));
 }
 
 #[test]

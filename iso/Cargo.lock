@@ -607,6 +607,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-enroll",
  "azlin-groupkeys",
+ "azlin-guest-proof",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
@@ -1054,6 +1055,7 @@ dependencies = [
 name = "azlin-oprows"
 version = "0.1.0"
 dependencies = [
+ "azlin-links",
  "azlin-proto",
  "azlin-regbase",
  "thiserror 2.0.21",

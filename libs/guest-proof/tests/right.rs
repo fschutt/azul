@@ -88,19 +88,15 @@ fn with_heads<T>(
     let account = company.account();
     let team = proof.team_head.check(account, servers.documents());
     let team = team.expect("signed").fresh(&time, running).expect("of now");
-    let space = match &proof.space_head {
-        Setting::Unset => None,
-        Setting::Is(head) => {
-            let known = head.check(account, head.told().space, servers.documents());
-            Some(
-                known
-                    .expect("signed")
-                    .fresh(&time, running)
-                    .expect("of now"),
-            )
-        }
+    let Setting::Is(head) = &proof.space_head else {
+        panic!("a proof about a space has two heads");
     };
-    ask(&Heads { team, space })
+    let space = head.check(account, head.told().space, servers.documents());
+    let space = space.expect("signed").fresh(&time, running);
+    ask(&Heads {
+        team,
+        space: space.expect("of now"),
+    })
 }
 
 /// What Anna's laptop says. `read` is the company as it was when the laptop read the log last.
@@ -122,9 +118,10 @@ fn laptop(
         list: None,
         passkeys: None,
     };
-    with_heads(company, servers, proof, |heads| {
-        reader.out_of_the_account(&ANNA, proof, heads)
-    })
+    let head = proof
+        .team_head
+        .check(company.account(), servers.documents());
+    reader.out_of_the_account(&ANNA, proof, head.expect("signed"))
 }
 
 /// An entry behind the end of the log that says it is from device `by`, signed with the key of device `key`, and a head
@@ -260,18 +257,19 @@ fn a_server_alone_erases_no_device() {
         assert!(matches!(why, NoProof::AnotherAccount { .. }), "{why:?}");
     }
     // Another head than the one that was checked.
-    let heads = with_heads(&company, &servers, &quiet, |heads| {
-        let signatures = document_verifier();
-        let reader = Reader {
-            account: company.account(),
-            signatures: &signatures,
-            own: None,
-            list: None,
-            passkeys: None,
-        };
-        reader.out_of_the_account(&ANNA, &of_carl, heads)
-    });
-    assert_eq!(heads, Err(NoProof::HeadNotSigned));
+    let signatures = document_verifier();
+    let reader = Reader {
+        account: company.account(),
+        signatures: &signatures,
+        own: None,
+        list: None,
+        passkeys: None,
+    };
+    let head = quiet
+        .team_head
+        .check(company.account(), servers.documents());
+    let why = reader.out_of_the_account(&ANNA, &of_carl, head.expect("signed"));
+    assert_eq!(why, Err(NoProof::HeadNotSigned));
 }
 
 /// Dora is a member like every other one, and works together with the servers. She signs that Anna's laptop is out.

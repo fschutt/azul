@@ -222,6 +222,26 @@ fn a_new_address_shows_the_same_files_and_the_old_one_opens_nothing() {
         .is_err());
 }
 
+/// Two of three servers are away. The third one has the list, and when it breaks a link to that list opens nothing.
+#[test]
+fn a_link_is_made_only_when_enough_servers_have_its_list() {
+    let world = World::new();
+    let few = LinkFault::TooFewServers(TooFewReceipts);
+    world.inside().few_servers = true;
+    let Err(why) = world.links.make(offer().0) else {
+        panic!("a link that can get lost")
+    };
+    assert_eq!(why, few);
+    assert!(world.inside().created.is_empty());
+
+    // The same for a new address: the old one goes on.
+    world.inside().few_servers = false;
+    let old = world.links.make(offer().0).unwrap().link;
+    world.inside().few_servers = true;
+    assert_eq!(world.links.renew(&world.only(), None).unwrap_err(), few);
+    assert_eq!(world.only().row.link, old);
+}
+
 /// Carl was a manager and is taken out. He could copy all links of the space.
 #[test]
 fn all_links_of_a_space_get_new_addresses() {

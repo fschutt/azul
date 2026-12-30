@@ -4,7 +4,11 @@
 //! words than her laptop, and Anna says no.
 //!
 //! The words are made of the whole code: the number of the device, all its public keys and the key in its chip. For the same six
-//! words Mallory would have to try about 2^65 codes, and a code lives for a quarter of an hour.
+//! words as one certain laptop Mallory would have to try about 2^65 codes. He can begin years before, because no time stands in a code. With
+//! 2^50 codes made in advance he hits once in 65,000 attempts, and at each of the others Anna sees two different phrases.
+//!
+//! Two codes with the same words can be made on purpose, in about 2^33 tries. So a program never looks anything up by the words, and never
+//! keeps them as what a person agreed to: what was compared is the code.
 //!
 //! A word is two syllables, for example "tamo". It is the same in every language, so a German laptop and an English phone show the
 //! same words.

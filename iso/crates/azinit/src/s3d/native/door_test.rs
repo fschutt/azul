@@ -6,14 +6,16 @@
 use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use azlin_chain::TimeQuestion;
 use azlin_content::pack::{pack_id, pack_name};
 use azlin_proto::contract4::native::{
     ResponsePrefix, Verb, REQUEST_HEADER_MAX_BYTES, REQUEST_PREFIX_BYTES,
 };
 use azlin_proto::units::{ByteSize, Secs};
 use azlin_regbase::{ClientVersion, Features, SpaceId};
+use azlin_registry::testkit::map_mark;
 use azlin_wire::bad::Bad;
-use azlin_wire::ids::{MapEpoch, UploadId};
+use azlin_wire::ids::UploadId;
 use azlin_wire::limits::OBJECT_MOST;
 use azlin_wire::question::{Ask, Question};
 use azlin_wire::refuse::{Refusal, UnsupportedVerb};
@@ -29,6 +31,13 @@ use super::*;
 use crate::s3d::cluster::tls::hybrid_provider;
 
 const SPACE: SpaceId = SpaceId::from_bytes([5; 16]);
+
+/// Is somebody there?
+fn a_ping() -> Ping {
+    Ping {
+        nonce: TimeQuestion::from_bytes([4; TimeQuestion::LEN]),
+    }
+}
 
 fn hello() -> Hello {
     Hello {
@@ -48,7 +57,7 @@ fn put(body: &[u8]) -> PackPut {
         pack: pack_id(&hash),
         length: ObjectLength::new(body.len() as u64).unwrap(),
         hash,
-        map: MapEpoch::FIRST,
+        map: map_mark(1),
         class: ObjectClass::Pack,
     }
 }
@@ -399,7 +408,7 @@ fn ok(body: &[u8]) -> Got {
 async fn the_node_proves_itself_first(way: Way) {
     let mut bed = Bed::silent(way, limits());
     let client = Client::connect(bed.door.address()).await.unwrap();
-    let (mut send, receive) = client.begin(&written(Ping {}, b"")).await;
+    let (mut send, receive) = client.begin(&written(a_ping(), b"")).await;
     send.finish().unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
@@ -444,7 +453,7 @@ async fn a_key_exchange_that_is_not_hybrid_gets_nowhere(way: Way) {
 async fn bytes_that_are_no_question_get_an_answer_and_reach_nobody(way: Way) {
     let mut bed = Bed::new(way, limits());
     let client = bed.client().await;
-    let ping = written(Ping {}, b"");
+    let ping = written(a_ping(), b"");
     let changed = |from: usize, new: &[u8]| {
         let mut bytes = ping.clone();
         bytes[from..from + new.len()].copy_from_slice(new);
@@ -487,10 +496,12 @@ async fn bytes_that_are_no_question_get_an_answer_and_reach_nobody(way: Way) {
             "{bytes:?}"
         );
     }
-    assert_eq!(ping.len(), REQUEST_PREFIX_BYTES + 1);
+    // the length of its header stands in the first bytes, and nothing comes after the header
+    let says = u32::from_be_bytes(ping[4..8].try_into().unwrap());
+    assert_eq!(ping.len(), REQUEST_PREFIX_BYTES + says as usize);
     assert!(bed.seen.try_recv().is_err());
     // and the connection goes on
-    assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
+    assert_eq!(client.ask(a_ping(), b"").await, ok(b""));
 }
 
 /// A body that breaks off is not a body that ended, and neither is one of another length than its header
@@ -598,9 +609,9 @@ async fn a_stranger_does_not_stay(way: Way) {
     let (stranger, known) = (bed.client().await, bed.client().await);
     assert_eq!(bed.door.connections(), (2, 2));
     known.ask(hello(), b"").await;
-    stranger.ask(Ping {}, b"").await;
+    stranger.ask(a_ping(), b"").await;
     assert_eq!(stranger.closed_with().await, 0);
-    assert_eq!(known.ask(Ping {}, b"").await, ok(b""));
+    assert_eq!(known.ask(a_ping(), b"").await, ok(b""));
     assert_eq!(bed.door.connections(), (1, 0));
 }
 
@@ -615,7 +626,7 @@ async fn a_full_node_refuses_and_goes_on(way: Way) {
     );
     let (one, two) = (bed.client().await, bed.client().await);
     assert!(Client::connect(bed.door.address()).await.is_err());
-    assert_eq!(two.ask(Ping {}, b"").await, ok(b""));
+    assert_eq!(two.ask(a_ping(), b"").await, ok(b""));
     one.connection.close(VarInt::from_u32(0), b"");
     let free = async {
         while bed.door.connections().0 > 1 {
@@ -638,7 +649,7 @@ async fn a_client_shows_its_address_when_many_are_there(way: Way) {
         },
     );
     let client = bed.client().await;
-    assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
+    assert_eq!(client.ask(a_ping(), b"").await, ok(b""));
 }
 
 /// A client takes its question back and asks the next one, again and again, while the node still works on
@@ -667,7 +678,7 @@ async fn questions_that_were_taken_back_still_count(way: Way) {
     }
     assert_eq!(bed.most.load(Ordering::SeqCst), 3);
     bed.gate.add_permits(100);
-    assert_eq!(client.ask(Ping {}, b"").await, ok(b""));
+    assert_eq!(client.ask(a_ping(), b"").await, ok(b""));
 }
 
 /// A client asks for much and reads nothing. Others get their answers meanwhile, and after a time of
@@ -686,7 +697,7 @@ async fn a_slow_reader_does_not_hold_the_node(way: Way) {
         assert!(matches!(bed.sees().await, Seen::Asked(..)));
     }
     let other = bed.client().await;
-    assert_eq!(other.ask(Ping {}, b"").await, ok(b""));
+    assert_eq!(other.ask(a_ping(), b"").await, ok(b""));
     // it was answered before the node had enough of the slow one
     assert!(matches!(bed.sees().await, Seen::Asked(Verb::Ping)));
     for _ in 0..3 {
@@ -784,7 +795,8 @@ async fn a_device_that_takes_no_news_is_let_go(way: Way) {
 async fn a_verb_hears_that_its_client_has_left(way: Way) {
     let mut bed = Bed::new(way, limits());
     let client = bed.client().await;
-    let question = written(LockGet { space: SPACE }, b"");
+    let of = HeldThing::Space;
+    let question = written(LockGet { space: SPACE, of }, b"");
     let (mut send, mut receive) = client.begin(&question).await;
     send.finish().unwrap();
     assert_eq!(bed.sees().await, Seen::Asked(Verb::LockGet));
