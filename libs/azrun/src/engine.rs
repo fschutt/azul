@@ -15,7 +15,7 @@
 //! `--no-sandbox-for-tests`, and the service unit never passes it.
 
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
