@@ -37,7 +37,7 @@ mod linux {
                 ask::Asked,
                 mkfs::become_mkfs,
                 read::{self, Begun},
-                Extent, Holds, Question, Start, USER,
+                Holds, Question, Start, Volume, USER,
             },
             supervisor::{proc_creds, ProcCreds},
         },
@@ -51,7 +51,7 @@ mod linux {
     const MKFS: &str = "AZLIN_MKFS_XFS";
 
     const MB: usize = 1 << 20;
-    const START: Question = Question::Start(Extent::WholeDisk);
+    const START: Question = Question::Start;
 
     /// The first bytes of a disk that took its program over, and what the program does then.
     const TRIES: &[u8] = b"tries what the locks refuse";
@@ -100,7 +100,7 @@ mod linux {
         } else if is(OTHER) {
             say(br#"{"read":{"xfs":null,"fat":null,"holds":"nothing","format":"sda"}}"#);
         } else if is(LONG) {
-            say(br#"{"read":{"xfs":"azlin-data1/../../run","fat":null,"holds":"something"}}"#);
+            say(br#"{"read":{"xfs":null,"fat":"azlin-data1/../../run","holds":"something"}}"#);
         } else if is(FLOOD) {
             // init closes its end when it has heard enough
             let mut line = line();
@@ -201,7 +201,7 @@ mod linux {
 
         fn says(&self, first: &[u8]) -> Result<Start, String> {
             self.asked()
-                .start_of(self.disk(first), Extent::WholeDisk)
+                .start_of(self.disk(first))
                 .map_err(|why| why.to_string())
         }
     }
@@ -222,7 +222,10 @@ mod linux {
     fn cases(at: &Place) {
         case("a_disk_is_read_by_the_program", || {
             let wanted = Start::Read {
-                xfs: Some("azlin-data3".into()),
+                xfs: Some(Volume {
+                    label: "azlin-data3".into(),
+                    id: [0; 16],
+                }),
                 fat: None,
                 holds: Holds::Something,
             };
@@ -331,8 +334,8 @@ mod linux {
         };
         let label = || {
             let disk = File::open(&disk).expect("the disk opens");
-            match at.asked().start_of(disk, Extent::WholeDisk) {
-                Ok(Start::Read { xfs, holds, .. }) => (xfs, holds),
+            match at.asked().start_of(disk) {
+                Ok(Start::Read { xfs, holds, .. }) => (xfs.map(|v| v.label), holds),
                 other => panic!("{other:?}"),
             }
         };

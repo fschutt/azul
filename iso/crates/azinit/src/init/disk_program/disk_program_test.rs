@@ -24,7 +24,7 @@ fn only_a_question_to_the_firmware_keeps_a_right_of_root() {
     for question in Question::ALL {
         let keeps = question.needs();
         match question {
-            Question::Start(_) => assert!(keeps.is_empty(), "{question:?}: {keeps:?}"),
+            Question::Start => assert!(keeps.is_empty(), "{question:?}: {keeps:?}"),
             Question::Health(_) | Question::SelfTest(..) => {
                 assert_eq!(keeps, CapabilitySet::SYS_RAWIO, "{question:?}");
             }

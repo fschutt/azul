@@ -13,12 +13,14 @@ fn with(mut disk: Vec<u8>, at: usize, bytes: &[u8]) -> Vec<u8> {
     disk
 }
 
+/// The start of a file system of XFS with this label.
 fn xfs(label: &[u8]) -> Vec<u8> {
-    with(with(blank(3 * END), 0, b"XFSB"), 108, label)
+    let disk = with(blank(3 * END), 0, b"XFSB");
+    with(with(disk, 32, b"sixteen of it..."), 108, label)
 }
 
 fn holds(disk: Vec<u8>) -> Holds {
-    match start_of(&mut Cursor::new(disk), Extent::WholeDisk) {
+    match start_of(&mut Cursor::new(disk)) {
         Start::Read { holds, .. } => holds,
         Start::Unreadable => panic!("it reads"),
     }
@@ -43,21 +45,24 @@ impl Seek for Worn {
 }
 
 #[test]
-fn a_label_is_read_from_the_first_sector() {
+fn the_labels_and_the_number_are_read_from_the_first_sector() {
     // the longest label of a data disk fills the place in the superblock to its last byte
     for label in ["azlin-data3", "azlin-data12"] {
-        let start = start_of(&mut Cursor::new(xfs(label.as_bytes())), Extent::Partition);
+        let start = start_of(&mut Cursor::new(xfs(label.as_bytes())));
         let wanted = Start::Read {
-            xfs: Some(label.into()),
+            xfs: Some(Volume {
+                label: label.into(),
+                id: *b"sixteen of it...",
+            }),
             fat: None,
-            holds: Holds::Unknown,
+            holds: Holds::Something,
         };
         assert_eq!(start, wanted);
     }
     let boot = with(blank(SECTOR), 510, &[0x55, 0xAA]);
     let boot = with(with(boot, 0x0E, &[32, 0]), 66, &[0x29]);
     let boot = with(boot, 71, b"AZLINESP   ");
-    let start = start_of(&mut Cursor::new(boot), Extent::Partition);
+    let start = start_of(&mut Cursor::new(boot));
     assert!(
         matches!(&start, Start::Read { xfs: None, fat: Some(label), .. } if label == "AZLINESP"),
         "{start:?}"
@@ -90,7 +95,7 @@ fn a_disk_that_does_not_read_or_is_too_small_is_never_blank() {
     assert_eq!(holds(blank(2 * END - 1)), Holds::Unknown);
     assert_eq!(holds(blank(SECTOR)), Holds::Unknown);
     let mut worn = Worn(Cursor::new(blank(3 * END)));
-    let start = start_of(&mut worn, Extent::WholeDisk);
+    let start = start_of(&mut worn);
     assert!(
         matches!(
             start,
@@ -103,7 +108,7 @@ fn a_disk_that_does_not_read_or_is_too_small_is_never_blank() {
     );
     // the first sector is enough to know that something is there
     let mut worn = Worn(Cursor::new(xfs(b"azlin-data1")));
-    let start = start_of(&mut worn, Extent::WholeDisk);
+    let start = start_of(&mut worn);
     assert!(
         matches!(
             start,
@@ -114,18 +119,6 @@ fn a_disk_that_does_not_read_or_is_too_small_is_never_blank() {
         ),
         "{start:?}"
     );
-    let empty = start_of(&mut Cursor::new(blank(SECTOR - 1)), Extent::WholeDisk);
+    let empty = start_of(&mut Cursor::new(blank(SECTOR - 1)));
     assert_eq!(empty, Start::Unreadable);
-}
-
-/// Of a partition nobody asks whether it is blank, and its end is not read.
-#[test]
-fn a_partition_is_not_called_blank() {
-    let start = start_of(&mut Cursor::new(blank(3 * END)), Extent::Partition);
-    let wanted = Start::Read {
-        xfs: None,
-        fat: None,
-        holds: Holds::Unknown,
-    };
-    assert_eq!(start, wanted);
 }

@@ -29,7 +29,7 @@ use rustix::{
 };
 use serde::de::DeserializeOwned;
 
-use super::{this_program, Extent, Question, Start, Told, USER};
+use super::{this_program, Question, Start, Told, USER};
 use crate::{
     contract::roles,
     s3d::smart::Speaks,
@@ -74,7 +74,7 @@ pub struct Asked<'a> {
 ///
 /// # Errors
 /// The program did not start or did not answer. That a device does not open is an answer: [`Start::Unreadable`].
-pub fn start_of(dev: &str, extent: Extent) -> Result<Start, NoAnswer> {
+pub fn start_of(dev: &str) -> Result<Start, NoAnswer> {
     // without O_NONBLOCK: a card reader says here that it has no card
     let Ok(disk) = open(dev, OFlags::empty()) else {
         return Ok(Start::Unreadable);
@@ -83,7 +83,7 @@ pub fn start_of(dev: &str, extent: Extent) -> Result<Start, NoAnswer> {
         exe: &this_program(),
         starts_as: RunAs::User(USER),
     };
-    asked.start_of(disk, extent)
+    asked.start_of(disk)
 }
 
 /// The health of the disk `dev` that is mounted as `label`, read at `now`. What fails is named in `error`.
@@ -160,8 +160,8 @@ impl Asked<'_> {
     ///
     /// # Errors
     /// The program did not start, or what it said is no answer.
-    pub fn start_of(&self, disk: File, extent: Extent) -> Result<Start, NoAnswer> {
-        looked_at(self.answer(disk, Question::Start(extent))?)
+    pub fn start_of(&self, disk: File) -> Result<Start, NoAnswer> {
+        looked_at(self.answer(disk, Question::Start)?)
     }
 
     /// Starts the program with `disk` as all that it has, and waits for its answer.
@@ -268,19 +268,15 @@ fn up_to_the_end(mut line: UnixStream, longest: Duration) -> io::Result<Vec<u8>>
 
 /// The start of a device, when it can be one. A label is a folder's name later, and part of an answer to the store.
 fn looked_at(start: Start) -> Result<Start, NoAnswer> {
-    let fits = |label: &Option<String>, most: usize| {
-        label.as_ref().is_none_or(|l| l.chars().count() <= most)
-    };
-    match &start {
-        Start::Read { xfs, fat, .. }
-            if !(fits(xfs, XFS_LABEL_MOST) && fits(fat, FAT_LABEL_MOST)) =>
-        {
-            Err(NoAnswer(
-                "a label that is longer than the place for it on a disk".into(),
-            ))
+    if let Start::Read { xfs, fat, .. } = &start {
+        let volume = xfs.as_ref().map_or(0, |v| v.label.chars().count());
+        let fat = fat.as_ref().map_or(0, |label| label.chars().count());
+        if volume > XFS_LABEL_MOST || fat > FAT_LABEL_MOST {
+            let why = "a label that is longer than the place for it on a disk";
+            return Err(NoAnswer(why.into()));
         }
-        Start::Read { .. } | Start::Unreadable => Ok(start),
     }
+    Ok(start)
 }
 
 /// What the program said of a disk, with what init knows itself: which disk it is, how it was asked, and when. The program is not believed there.

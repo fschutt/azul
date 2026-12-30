@@ -33,19 +33,11 @@ pub const USER: u32 = 1007;
 /// How long `azinit disk` may work. Two megabytes are read in a few milliseconds, and to wait for the disk is no work.
 const WORK_SECONDS: u64 = 5;
 
-/// What a device is to the question for its start.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Extent {
-    /// A whole disk. It can be blank, and then its end is read too.
-    WholeDisk,
-    Partition,
-}
-
 /// What `azinit disk` asks its disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Question {
-    /// Which labels are at the start, and whether the disk is blank. The answer: [`Start`].
-    Start(Extent),
+    /// What is at the start, and whether the disk or partition is blank. The answer: [`Start`].
+    Start,
     /// What the disk says about itself. The answer: `DiskHealth`.
     Health(Speaks),
     /// Whether it starts this self-test, or ends the one that runs (none). The answer: [`Told`].
@@ -53,9 +45,8 @@ pub enum Question {
 }
 
 impl Question {
-    const ALL: [Question; 10] = [
-        Question::Start(Extent::WholeDisk),
-        Question::Start(Extent::Partition),
+    const ALL: [Question; 9] = [
+        Question::Start,
         Question::Health(Speaks::Ata),
         Question::Health(Speaks::Scsi),
         Question::SelfTest(Speaks::Ata, Some(TestKind::Short)),
@@ -70,8 +61,7 @@ impl Question {
     #[must_use]
     pub fn word(self) -> &'static str {
         match self {
-            Question::Start(Extent::WholeDisk) => "start-of-disk",
-            Question::Start(Extent::Partition) => "start-of-partition",
+            Question::Start => "start",
             Question::Health(Speaks::Ata) => "health-ata",
             Question::Health(Speaks::Scsi) => "health-scsi",
             Question::SelfTest(Speaks::Ata, Some(TestKind::Short)) => "test-short-ata",
@@ -93,11 +83,21 @@ impl Question {
     /// The one right of root that the program keeps for this question.
     fn needs(self) -> CapabilitySet {
         match self {
-            Question::Start(_) => CapabilitySet::empty(),
+            Question::Start => CapabilitySet::empty(),
             // the kernel lets a command to the disk itself through with this right only
             Question::Health(_) | Question::SelfTest(..) => CapabilitySet::SYS_RAWIO,
         }
     }
+}
+
+/// A file system of XFS, as its first sector names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Volume {
+    /// Empty when it has none.
+    pub label: String,
+    /// The number that `mkfs.xfs` drew for it. It is on this disk only, unless somebody copied the whole disk.
+    pub id: [u8; 16],
 }
 
 /// What is at the start of a device.
@@ -105,8 +105,7 @@ impl Question {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Start {
     Read {
-        /// The label of XFS, when there is one.
-        xfs: Option<String>,
+        xfs: Option<Volume>,
         /// The label of FAT, when there is one.
         fat: Option<String>,
         holds: Holds,
@@ -115,14 +114,14 @@ pub enum Start {
     Unreadable,
 }
 
-/// Whether anything is on a whole disk. Only one that surely holds nothing is ever formatted.
+/// Whether anything is on a disk or a partition. Only one that surely holds nothing is ever formatted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Holds {
     /// Both ends are zero.
     Nothing,
     Something,
-    /// It is a partition, or one end does not read.
+    /// One end does not read, or it is too small to have two.
     Unknown,
 }
 
