@@ -3,33 +3,41 @@
 use azlin_regbase::{Again, LeaderTime};
 use azlin_seams::{ChainSeq, Hash48};
 use azlin_wire::refuse::LogNames;
-use azlin_wire::verbs::{SpaceChange, WhyUnsound};
+use azlin_wire::verbs::{NewWraps, SpaceChange, WhyUnsound, WrapsAdded};
 
 use super::keys::KeyRefused;
 use super::sealed::Unsound;
 use super::sent::NotAnEntry;
-use super::{Added, ListSays, Refused, Sent, SpacesCmd, SpacesReply};
+use super::{Added, ListSays, Message, NewKeys, Refused, Sent, SpacesCmd, SpacesReply};
 use crate::canon::{Canon, Reader, Writer};
 use crate::error::CanonError;
 
-messages_in_bytes! { SpaceChange, LogNames }
+messages_in_bytes! { SpaceChange, NewWraps, WrapsAdded, LogNames }
 
-fields_in_bytes! { Sent { account, space, change } }
+fields_in_bytes! { Sent { message, account, space, change } }
+
+fields_in_bytes! { NewKeys { account, member, device, keys } }
 
 variants_in_bytes! { SpacesCmd {
-    1 => Create(sent),
-    2 => KeyRotate(sent),
-    3 => HistorySet(sent),
-    4 => GrantSet(sent),
-    5 => GrantRevoke(sent),
-    6 => RetentionSet(sent),
-    7 => RequestCreate(sent),
-    8 => RequestRevoke(sent),
+    1 => Change(sent),
+    2 => KeysAdd(new),
+} }
+
+variants_in_bytes! { Message {
+    1 => SpaceCreate,
+    2 => SpaceKeyRotate,
+    3 => SpaceHistorySet,
+    4 => GrantSet,
+    5 => GrantRevoke,
+    6 => RetentionSet,
+    7 => RequestCreate,
+    8 => RequestRevoke,
 } }
 
 variants_in_bytes! { SpacesReply {
     1 => Added(added),
     2 => Refused(why),
+    3 => Keys(added),
 } }
 
 impl Canon for Added {
@@ -146,14 +154,12 @@ variants_in_bytes! { ListSays {
 } }
 
 variants_in_bytes! { KeyRefused {
-    1 => NoneFor { to, epoch },
-    2 => NoLink { of },
-    3 => NotNeeded { epoch },
-    4 => OfSomethingElse { epoch },
-    5 => NoPublicKey(to),
-    6 => NoAddressFor(to),
-    7 => NotAnyMore(to),
-    8 => Envelope(why),
+    1 => NotThere { space, to, place },
+    2 => NotNeeded { epoch },
+    3 => OfSomethingElse { epoch },
+    4 => NoPublicKey(to),
+    5 => NotAnyMore(to),
+    6 => Envelope(why),
 } }
 
 fields_in_bytes! { Unsound { epoch, why } }

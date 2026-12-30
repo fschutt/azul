@@ -30,7 +30,7 @@ use azul_crypto::{rng::OsRng, sig::sig_keygen};
 use azul_testroom::Room;
 use common::{
     device::settings,
-    group::{first_entry, NOW},
+    group::{first_entry, Group, NOW},
     person::{Renews, ACCOUNT},
     seal::sealed,
     storage::{Fate, Proving, Storage},
@@ -355,6 +355,28 @@ async fn a_renewal_that_does_not_count_goes_to_another_server() {
         assert_eq!(asked, expected);
         client.stop().await;
     }
+}
+
+/// A server that somebody has taken over sends a credential that it made up. No key of the storage has signed it, so the device does not keep
+/// it, and another server is asked. The first time the device has no map at all, and it fetches one before it judges.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credential_that_a_server_made_up_is_not_kept() {
+    let storage = Storage::start(2);
+    let folder = Room::new("client");
+    let client = Client::start(settings(&storage, &folder)).await.unwrap();
+    let person = storage.person();
+    client.sign_in(Arc::new(person.clone()));
+    let made_up = Group::default().credential(person.key_id());
+    let answer = RefreshAnswerWire::granted(made_up, Vec::new(), Vec::new());
+    let says = Fate::says_with(SessionRefreshAnswer {}, &answer.encode().unwrap());
+    storage.state().fate(Verb::SessionRefresh, says);
+    let answer = client.refresh(Renews::of(person)).await.unwrap();
+    assert_eq!(new_one(&answer), person.next_credential());
+    let mut asked = asked_for_a_credential(&storage);
+    asked.sort_unstable();
+    assert_eq!(asked, [0, 1]);
+    assert_eq!(person.was_asked(), 0, "a hello with the old credential");
+    client.stop().await;
 }
 
 /// Each server says that it has heard a later question. The client does not go round among them for ever, and says that it has no answer.

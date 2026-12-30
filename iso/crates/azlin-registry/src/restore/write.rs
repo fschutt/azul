@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_chain::{
     ChainId, RestoreNotice, RestoreRecord, RestoreSig, RowName, RowsError, ShownRow,
 };
+use azlin_regbase::AccountId;
 use azlin_wire::head::Header;
 use azlin_wire::restore::NotSendable;
 use azlin_wire::verbs::SignedRestore;

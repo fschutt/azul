@@ -128,15 +128,9 @@ fn makes_a_key(
         ends: named.map(|table| TableName::of(&bytes(table))),
         guests: None,
     };
-    let sent = Sent {
-        account: account(),
-        space: SPACE,
-        change: SpaceChange {
-            ends: beside.map_or(Setting::Unset, |table| Setting::Is(table.clone())),
-            ..change(bed.entry(ALICE, op.clone()), bed.keys_of(number))
-        },
-    };
-    bed.gives(&order(sent, &op))
+    let mut sent = sent(&op, bed.entry(ALICE, op.clone()), bed.keys_of(number));
+    sent.change.ends = beside.map_or(Setting::Unset, |table| Setting::Is(table.clone()));
+    bed.gives(&sent)
 }
 
 fn wrong(logs: &[LogName]) -> Result<Added, Refused> {

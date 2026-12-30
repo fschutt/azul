@@ -294,6 +294,12 @@ fn app_claims() -> CredentialClaims {
     c
 }
 
+/// The claims of an app that does what its grants say.
+fn app_itself_claims() -> CredentialClaims {
+    let scopes = Scopes::new(vec![Scope::AppItself]).expect("one scope");
+    as_app(claims_of(grant()), scopes)
+}
+
 /// The app's credential, the one of the row `credential_app_wire`.
 pub fn app_credential() -> Credential {
     let f = fixture();
@@ -306,6 +312,7 @@ fn credential_rows() -> Vec<Row> {
     for (name, claims) in [
         ("credential_device", claims_of(grant())),
         ("credential_app", app_claims()),
+        ("credential_app_itself", app_itself_claims()),
     ] {
         let credential = signed_credential(&f.cred, &f.cert, claims);
         rows.push(Row::new(

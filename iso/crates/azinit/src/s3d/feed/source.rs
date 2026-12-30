@@ -15,6 +15,7 @@ use openraft::LogId;
 
 use super::rows::{self, Page, Round, Since, Wanted};
 use crate::s3d::meta::db::{MetaDb, MetaError};
+use crate::s3d::meta::registry::look;
 use crate::s3d::meta::StateMachine;
 use crate::s3d::raft::{OwnCopy, RaftNode};
 use crate::s3d::NodeError;
@@ -59,9 +60,13 @@ impl NodeSource {
         let sm = self.sm.clone();
         Box::pin(async move {
             let read = sm.read(ask).await;
-            read.map_err(|why| NodeError::Internal(format!("the feed: {why}")))
+            read.map_err(unread)
         })
     }
+}
+
+fn unread(why: MetaError) -> NodeError {
+    NodeError::Internal(format!("the feed: {why}"))
 }
 
 /// The last entry in this state of the database. It is written in the transaction of the entry itself, so no row is
@@ -92,6 +97,23 @@ impl Source for NodeSource {
         &self,
         spaces: Vec<(AccountId, SpaceId)>,
     ) -> Coming<Vec<(SpaceId, Option<HeadNumber>)>> {
-        self.read(move |db| rows::heads(db, &spaces))
+        let sm = self.sm.clone();
+        Box::pin(async move { heads_of(&sm, spaces).await.map_err(unread) })
     }
 }
+
+/// The numbers of the heads of these spaces ([`rows::heads`]). They are read as every other answer from the registry: a
+/// group that follows another root key than this server is not believed.
+///
+/// # Errors
+/// The database did not answer in time, is damaged, or belongs to another root key.
+async fn heads_of(
+    sm: &StateMachine,
+    spaces: Vec<(AccountId, SpaceId)>,
+) -> Result<Vec<(SpaceId, Option<HeadNumber>)>, MetaError> {
+    look::look(sm, move |view| rows::heads(view, &spaces)).await
+}
+
+#[cfg(test)]
+#[path = "source_test.rs"]
+mod tests;

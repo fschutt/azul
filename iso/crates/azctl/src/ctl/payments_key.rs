@@ -13,10 +13,11 @@
 use azlin_creds::{SeedSigner, Signer};
 use azlin_keys::OsEntropy;
 use azlin_proto::placement::address::fingerprint;
-use azlin_proto::placement::map::ClusterMap;
+use azlin_proto::placement::map::{ClusterMap, PaymentsKey};
 use azlin_proto::placement::sign::PublicKeys;
 use azlin_proto::{b64, b64_decode};
-use azlin_regbase::DocumentKey;
+use azlin_regbase::{AnchorSet, DocumentKey, KeyWindow, LeaderTime, SignerPublic};
+use azul_crypto::registry::SUITE_STRONG_1024;
 
 use super::config::secret_name;
 use super::{keychain, map, out};
@@ -81,7 +82,7 @@ pub(crate) fn own_in(env: &str, map: &ClusterMap, now: i64) -> anyhow::Result<Se
         keychain::Read::Absent => {
             return Err(out::err(
                 out::NOT_CONFIGURED,
-                format!("this computer has no payments key of {env}, so it can sign no invitation. `azctl map payments-key set` makes one and names it in the draft, and `azctl map apply` tells the servers. If another computer has the key, run this there"),
+                format!("this computer has no payments key of {env}, so it can sign no plan for anybody. `azctl map payments-key set` makes one and names it in the draft, and `azctl map apply` tells the servers. If another computer has the key, run this there"),
             ))
         }
         keychain::Read::Failed(why) => return Err(keychain::not_read(WHAT, &why)),
@@ -94,13 +95,31 @@ pub(crate) fn own_in(env: &str, map: &ClusterMap, now: i64) -> anyhow::Result<Se
         return Err(out::err(
             out::REFUSED,
             format!(
-                "the map of cluster {} does not name the payments key of this computer ({}), so the servers would refuse the invitation. `azctl map payments-key set` names it in the draft, and `azctl map apply` tells the servers",
+                "the map of cluster {} does not name the payments key of this computer ({}), so the servers would refuse what it signs. `azctl map payments-key set` names it in the draft, and `azctl map apply` tells the servers",
                 map.cluster,
                 fingerprint(&public.signer_id())
             ),
         ));
     }
     Ok(key)
+}
+
+/// The payments keys that the servers of `map` believe, and since when.
+pub(crate) fn anchors_of(map: &ClusterMap) -> AnchorSet {
+    let at = |second: i64| LeaderTime::from_secs(u64::try_from(second).unwrap_or(0));
+    // one that cannot be read signs for nobody
+    let window = |one: &PaymentsKey| {
+        Some(KeyWindow {
+            public: SignerPublic::new(SUITE_STRONG_1024, &one.key.to_bytes()).ok()?,
+            not_before: at(one.from),
+            not_after: one.until.map(at),
+            revoked_from: None,
+        })
+    };
+    AnchorSet {
+        payments: map.payments.iter().filter_map(window).collect(),
+        ..AnchorSet::empty()
+    }
 }
 
 fn read(name: &str, entry: &str) -> anyhow::Result<SeedSigner> {

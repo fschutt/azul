@@ -46,8 +46,8 @@ impl Asked for LogAppend {
 }
 
 impl Asked for LogGet {
-    /// The table of all ends is about the space, and every other question about one log. The orders are a subject of their own: an admin of the
-    /// account reads them, also in a space that he is not in.
+    /// The log of the orders has a case of its own, because the owners of an account read it also when they are not in the space. The table of all ends is
+    /// about the space, and every other question about one log.
     fn about(&self) -> About {
         match &self.what {
             LogWanted::Records {

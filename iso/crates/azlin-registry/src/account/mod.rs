@@ -33,8 +33,7 @@
 //!
 //! - [`EntitlementVerifier`]: the S9i glue over `azlin_creds::verify_entitlement`;
 //! - [`PolicyDefaults`]: the S9-int glue over `azlin-policy`;
-//! - [`OperatorVerifier`] and [`KeyRevocationVerifier`]: the S45-INT-5 glue over `azlin-oprows` and
-//!   `azlin-keycert`;
+//! - [`OperatorVerifier`] and [`KeyRevocationVerifier`]: azinit, over `azlin-oprows` and `azlin-keycert`;
 //! - [`DeleteFacts`]: built by S46's glue after it verified the signed `account_delete` entry.
 //!
 //! The drift rows of this unit are in `notes/audits/closeout-2026-11/delta/W1S9D.tsv`.

@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 
 use azlin_regbase::{
     CredentialNonce, IdParseError, KeyEpoch, LogIndex, MetaGroupEpoch, MetaGroupId, PeerId,
-    RequestId, VoterId,
+    RecordNumber, RequestId, VoterId,
 };
+use azlin_seams::RestoreEpoch;
 
 use crate::common::{Counting, Failing, Rng};
 
@@ -166,4 +167,31 @@ fn s9a_23_counters_never_wrap() {
     assert_eq!(LogIndex::new(7).to_string(), "7");
     assert_eq!(format!("{:?}", KeyEpoch::new(3)), "KeyEpoch(3)");
     assert!(LogIndex::new(1) < LogIndex::new(2));
+}
+
+/// The number of a record is the restore after which it was written, times 2^32, plus its place in the log.
+#[test]
+fn the_number_of_a_record_has_a_restore_and_a_place() {
+    let restore = RestoreEpoch::new(7);
+    let number = RecordNumber::at(restore, 91).unwrap();
+    assert_eq!(number.get(), 7 * 4_294_967_296 + 91);
+    assert_eq!((number.restore(), number.place()), (restore, 91));
+    assert_eq!(RecordNumber::new(number.get()), Some(number));
+    assert_eq!(number.next(), RecordNumber::at(restore, 92));
+    // A record of a later restore has the higher number, wherever it stands.
+    assert!(RecordNumber::at(RestoreEpoch::new(8), 1) > Some(number));
+
+    let first = RecordNumber::FIRST;
+    assert_eq!((first.restore(), first.place()), (RestoreEpoch::ZERO, 1));
+    // No record has the place 0, and after the last place there is none.
+    assert_eq!(RecordNumber::new(0), None);
+    assert_eq!(RecordNumber::new(7 * 4_294_967_296), None);
+    assert_eq!(RecordNumber::at(restore, 0), None);
+    assert_eq!(RecordNumber::at(restore, u32::MAX).unwrap().next(), None);
+    assert_eq!(RecordNumber::at(RestoreEpoch::new(4_294_967_296), 1), None);
+    let last = RecordNumber::new(u64::MAX).unwrap();
+    assert_eq!(
+        (last.restore().get(), last.place()),
+        (4_294_967_295, u32::MAX)
+    );
 }

@@ -14,7 +14,8 @@ description = """
 publish = false
 
 [dependencies]
-azlin-storage = { path = "../storage" }
+# The program that packs pictures switches on `pictures` itself.
+azlin-storage = { path = "../storage", default-features = false }
 # No link mode here: the consumer chooses it. The apps name `link-dynamic` on their own `azul`
 # dependency (or turn on the feature `link-dynamic` below); a program that links azul statically
 # (azci's window) names `link-static` and gets only that.

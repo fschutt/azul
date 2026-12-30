@@ -48,9 +48,6 @@ const TAG_PANICS: u8 = 0xEE;
 /// The largest plain text one deflate record may hold. A decoder holds it whole while it
 /// rebuilds the stream, so this bounds a decode's memory whatever the record claims.
 pub(crate) const MAX_DEFLATE_PLAIN: u64 = 64 << 20;
-/// The most plain text one byte of deflate data can stand for (a 258-byte match in under two
-/// bits, RFC 1951).
-pub(crate) const MAX_DEFLATE_EXPANSION: u64 = 1032;
 /// The longest deflate stream a record may rebuild: twice its plain text plus 64 KiB. Every
 /// stream an encoder writes in practice fits; one that does not is left as a literal.
 const MAX_STREAM_PER_PLAIN: u64 = 2;

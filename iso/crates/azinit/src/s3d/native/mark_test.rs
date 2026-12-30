@@ -1,47 +1,49 @@
 use super::*;
 
-fn pack(upload: u8) -> Mark {
-    Mark::Pack {
-        hash: PackName::from_bytes([0xAB; 32]),
-        upload: UploadId::from_bytes([upload; 16]),
-    }
-}
-
-fn head(number: u64) -> Mark {
-    Mark::Head {
-        number: HeadNumber::new(number).unwrap(),
-        hash: HeadHash::from_bytes([0xCD; 48]),
+fn mark(holds: Holds, byte: u8) -> Mark {
+    Mark {
+        holds,
+        hash: PackName::from_bytes([byte; 32]),
     }
 }
 
 #[test]
 fn a_mark_is_read_as_it_was_written() {
-    for mark in [pack(1), head(1), head(u64::MAX)] {
+    for holds in [Holds::Files, Holds::Records] {
+        let mark = mark(holds, 0xAB);
         assert_eq!(Mark::parse(&mark.to_string()), Some(mark));
     }
-    assert_eq!(
-        pack(1).to_string(),
-        format!("pack-{}-{}", "ab".repeat(32), "01".repeat(16))
-    );
-    assert_eq!(head(7).to_string(), format!("head-7-{}", "cd".repeat(48)));
+    let hash = "ab".repeat(32);
+    let text = |holds| mark(holds, 0xAB).to_string();
+    assert_eq!(text(Holds::Files), format!("pack-{hash}"));
+    assert_eq!(text(Holds::Records), format!("records-{hash}"));
 }
 
-/// The same bytes sent twice are two versions, and so are two heads with one hash. RED without the upload or
-/// the number in the text: "replace version 7" would then also replace version 8.
+/// The pack with the messages of a conversation has the name of a pack, and only its mark says what it is. RED when both have
+/// one mark: "which packs of files are there" then answers with messages, and a program that clears away what it does not
+/// know deletes them.
 #[test]
-fn two_versions_never_have_one_mark() {
-    assert_ne!(pack(1).to_string(), pack(2).to_string());
-    assert_ne!(head(1).to_string(), head(2).to_string());
+fn records_and_files_with_the_same_bytes_have_two_marks() {
+    let (files, records) = (mark(Holds::Files, 1), mark(Holds::Records, 1));
+    assert_ne!(files.to_string(), records.to_string());
+    for (class, holds) in [
+        (ObjectClass::Pack, Holds::Files),
+        (ObjectClass::Repository, Holds::Files),
+        (ObjectClass::Drop, Holds::Files),
+        (ObjectClass::Records, Holds::Records),
+    ] {
+        assert_eq!(Holds::of(class), holds, "{class:?}");
+    }
 }
 
 /// Anything else is no mark: what the old door wrote, a second spelling of the same, a part of one.
 #[test]
 fn nothing_else_is_a_mark() {
-    let pack = pack(1).to_string();
-    let head = head(7).to_string();
+    let pack = mark(Holds::Files, 0xAB).to_string();
     for text in [
         String::new(),
         "*".to_string(),
+        "pack-".to_string(),
         // the MD5 of an upload in one piece, and of one in parts
         "d41d8cd98f00b204e9800998ecf8427e".to_string(),
         "d41d8cd98f00b204e9800998ecf8427e-3".to_string(),
@@ -49,12 +51,11 @@ fn nothing_else_is_a_mark() {
         format!("\"{pack}\""),
         format!("{pack}-"),
         format!("{pack}-00"),
+        format!("{pack}00"),
         pack[..pack.len() - 2].to_string(),
+        pack.replace("pack", "Pack"),
         pack.replace("pack", "head"),
-        head.replace("head-7", "head-07"),
-        head.replace("head-7", "head-+7"),
-        head.replace("head-7", "head-0"),
-        head.replace("head", "pack"),
+        pack.replace("pack-", "pack-0x"),
     ] {
         assert_eq!(Mark::parse(&text), None, "`{text}`");
     }

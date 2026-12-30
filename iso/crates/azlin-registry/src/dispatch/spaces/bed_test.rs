@@ -33,7 +33,8 @@ use azlin_wire::ids::Cosigner;
 use azlin_wire::refuse::LogNames;
 use azlin_wire::values::{Envelope, List, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes};
 use azlin_wire::verbs::{
-    KeyOf, SpaceChange, SpaceEntry, TeamEntry, WhyUnsound, WrapKind, WrapPlace, WrappedKey,
+    KeyOf, NewWraps, SpaceChange, SpaceEntry, TeamEntry, WhyUnsound, WrapAdded, WrapKind,
+    WrapPlace, WrappedKey,
 };
 use azul_crypto::header::{Header, Kind as HeaderKind};
 use azul_crypto::kem::kem_keygen_from_seed;
@@ -47,7 +48,7 @@ use super::lists::{list_now, NoMemory, RecentSpaces, SpaceStates};
 use super::sealed::Unsound;
 use super::sent::NotAnEntry;
 use super::waits::end_waits;
-use super::{Added, ListSays, Refused, Sent, SpacesCmd, SpacesReply};
+use super::{Added, ListSays, Message, NewKeys, Refused, Sent, SpacesCmd, SpacesReply};
 use crate::apply::{Applied, ApplyCtx};
 use crate::check::{AccountSays, Places};
 use crate::dispatch::sync::refused::HeadIs;
@@ -56,7 +57,7 @@ use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::{Answer, Checks, Command, Entry};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::ApplyError;
-use crate::space_rows::{Moved, SpaceFact, SpaceRowKey, SpaceRowOf};
+use crate::space_rows::{KeyFor, Moved, SpaceFact, SpaceRowKey, SpaceRowOf};
 use crate::store::{Change, MemRegistry, RegistryRead, RegistryStore};
 use crate::testkit::Fixture;
 
@@ -325,17 +326,38 @@ pub fn point(number: u64) -> LogPoint {
     }
 }
 
-/// The order that carries this entry.
-pub fn order(sent: Sent, op: &SpaceOp) -> SpacesCmd {
+/// The message that carries such an entry.
+pub const fn message(op: &SpaceOp) -> Message {
     match op {
-        SpaceOp::Create { .. } => SpacesCmd::Create(sent),
-        SpaceOp::Grant { .. } => SpacesCmd::GrantSet(sent),
-        SpaceOp::Revoke { .. } | SpaceOp::Stop { .. } => SpacesCmd::GrantRevoke(sent),
-        SpaceOp::Rekey { .. } | SpaceOp::LogEndAdd { .. } => SpacesCmd::KeyRotate(sent),
-        SpaceOp::History { .. } => SpacesCmd::HistorySet(sent),
-        SpaceOp::Keep(_) => SpacesCmd::RetentionSet(sent),
-        SpaceOp::RequestSet(_) => SpacesCmd::RequestCreate(sent),
-        SpaceOp::RequestEnd { .. } => SpacesCmd::RequestRevoke(sent),
+        SpaceOp::Create { .. } => Message::SpaceCreate,
+        SpaceOp::Grant { .. } => Message::GrantSet,
+        SpaceOp::Revoke { .. } | SpaceOp::Stop { .. } => Message::GrantRevoke,
+        SpaceOp::Rekey { .. } | SpaceOp::LogEndAdd { .. } => Message::SpaceKeyRotate,
+        SpaceOp::History { .. } => Message::SpaceHistorySet,
+        SpaceOp::Keep(_) => Message::RetentionSet,
+        SpaceOp::RequestSet(_) => Message::RequestCreate,
+        SpaceOp::RequestEnd { .. } => Message::RequestRevoke,
+    }
+}
+
+pub const MESSAGES: [Message; 8] = [
+    Message::SpaceCreate,
+    Message::SpaceKeyRotate,
+    Message::SpaceHistorySet,
+    Message::GrantSet,
+    Message::GrantRevoke,
+    Message::RetentionSet,
+    Message::RequestCreate,
+    Message::RequestRevoke,
+];
+
+/// An entry with its keys, sent with its own message.
+pub fn sent(op: &SpaceOp, entry: SpaceEntry, keys: Vec<WrappedKey>) -> Sent {
+    Sent {
+        message: message(op),
+        account: account(),
+        space: SPACE,
+        change: change(entry, keys),
     }
 }
 
@@ -358,6 +380,32 @@ fn checks<'a>(teams: &'a RecentTeams, spaces: &'a dyn SpaceStates) -> Checks<'a>
     }
 }
 
+/// The key with this number did not come for somebody whose own key has this id.
+pub fn no_key_for(to: &Grantee, recipient: KeyId, number: u32) -> KeyRefused {
+    KeyRefused::NotThere {
+        space: SPACE,
+        to: KeyFor::Somebody(*to),
+        place: WrapPlace {
+            epoch: epoch(number),
+            kind: WrapKind::SpaceKey,
+            recipient,
+        },
+    }
+}
+
+/// Key `number` did not come, sealed to the newest one.
+pub fn no_link(number: u32, newest: u32) -> KeyRefused {
+    KeyRefused::NotThere {
+        space: SPACE,
+        to: KeyFor::LaterKey,
+        place: WrapPlace {
+            epoch: epoch(number),
+            kind: WrapKind::Older,
+            recipient: id_of_key(newest),
+        },
+    }
+}
+
 /// One refusal of each kind.
 pub fn every_refusal() -> Vec<Refused> {
     let places = Places {
@@ -369,15 +417,11 @@ pub fn every_refusal() -> Vec<Refused> {
         space: None,
     };
     let keys = [
-        KeyRefused::NoneFor {
-            to: person(BOB),
-            epoch: epoch(2),
-        },
-        KeyRefused::NoLink { of: epoch(1) },
+        no_key_for(&person(BOB), id_of_key(2), 2),
+        no_link(1, 2),
         KeyRefused::NotNeeded { epoch: epoch(3) },
         KeyRefused::OfSomethingElse { epoch: epoch(4) },
         KeyRefused::NoPublicKey(team_of(SALES)),
-        KeyRefused::NoAddressFor(person(CAROL)),
         KeyRefused::NotAnyMore(person(DAVE)),
         KeyRefused::Envelope(Unsound {
             epoch: epoch(5),
@@ -732,20 +776,21 @@ impl Bed {
     }
 
     /// The order comes, and its rows are written.
-    pub fn gives(&mut self, cmd: &SpacesCmd) -> Result<Added, Refused> {
+    pub fn gives(&mut self, sent: &Sent) -> Result<Added, Refused> {
+        let cmd = SpacesCmd::Change(sent.clone());
         let applied = self
-            .applies(&self.reg, &self.memory, cmd)
+            .applies(&self.reg, &self.memory, &cmd)
             .expect("a registry that answers");
         self.commits(&applied.changes);
         self.now += 10;
         match applied.reply {
             Answer::Spaces(SpacesReply::Added(added)) => {
                 // This server goes on with the list that it has worked out. Another one reads it from the rows, and it is the same.
-                let space = cmd.sent().space;
+                let space = sent.space;
                 let kept = list_now(&self.reg, &self.memory, &account(), &space);
                 let kept = kept.expect("a list that can be read").expect("a space");
                 let read = self.list_of(space).expect("a space");
-                assert_eq!(kept.state_hash(), read.state_hash(), "{cmd:?}");
+                assert_eq!(kept.state_hash(), read.state_hash(), "{sent:?}");
                 Ok(added)
             }
             Answer::Spaces(SpacesReply::Refused(why)) => {
@@ -757,6 +802,27 @@ impl Bed {
         }
     }
 
+    /// Keys come without an entry. The answer says for each one what became of it.
+    pub fn brings(&mut self, by: u8, keys: Vec<WrappedKey>) -> Vec<WrapAdded> {
+        let new = NewKeys {
+            account: account(),
+            member: member(by),
+            device: device(by),
+            keys: NewWraps {
+                keys: List::new(keys).expect("a few keys"),
+            },
+        };
+        let applied = self
+            .applies(&self.reg, &self.memory, &SpacesCmd::KeysAdd(new))
+            .expect("a registry that answers");
+        self.commits(&applied.changes);
+        self.now += 10;
+        match applied.reply {
+            Answer::Spaces(SpacesReply::Keys(said)) => said.outcomes.as_slice().to_vec(),
+            other => panic!("no answer about keys: {other:?}"),
+        }
+    }
+
     /// An entry comes with its own message.
     pub fn sends(
         &mut self,
@@ -764,14 +830,7 @@ impl Bed {
         entry: SpaceEntry,
         keys: Vec<WrappedKey>,
     ) -> Result<Added, Refused> {
-        self.gives(&order(
-            Sent {
-                account: account(),
-                space: SPACE,
-                change: change(entry, keys),
-            },
-            op,
-        ))
+        self.gives(&sent(op, entry, keys))
     }
 
     pub fn tries(&mut self, by: u8, op: SpaceOp, keys: Vec<WrappedKey>) -> Result<Added, Refused> {

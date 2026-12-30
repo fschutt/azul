@@ -1,15 +1,108 @@
-//! The head of a space.
+//! The head of a space. When a new one counts is decided by the registry, in the step in which it writes it, and has its
+//! tests there (`azlin_registry::dispatch::sync`). Here is which order the node makes of a message, and what a device hears.
+
+use std::ops::RangeInclusive;
 
 use azlin_proto::contract4::native::Status;
-use azlin_regbase::SpaceId;
-use azlin_seams::Epoch;
-use azlin_wire::refuse::{BadRequest, Conflict, Lost, Refusal, WhyBad, WhyWait};
+use azlin_proto::units::ByteSize;
+use azlin_regbase::LeaderTime;
+use azlin_registry::dispatch::sync::refused::HeadIs;
+use azlin_registry::dispatch::sync::NoSync;
+use azlin_registry::sync_rows::{
+    HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads as Kept, SpaceSync, SyncFact, SyncRow,
+};
+use azlin_registry::Change;
+use azlin_seams::{Epoch, RestoreEpoch};
+use azlin_wire::head::Header as _;
+use azlin_wire::ids::{Again, HeadHash, HeadNumber};
+use azlin_wire::refuse::{Conflict, Forbidden, Lost, Refusal, WhyForbidden, WhyWait};
+use azlin_wire::values::{HeadCount, List};
+use azlin_wire::verbs::{Expected, Heads, Rest, Writer};
 
 use super::super::session::Guest;
 use super::super::test_bed::*;
 use super::*;
 
-fn cas(expected: Expected) -> HeadSet {
+/// The kind of the entry that brings an order to the registry.
+const ORDER: &str = "Registry";
+
+fn number(number: u64) -> HeadNumber {
+    HeadNumber::new(number).unwrap()
+}
+
+fn hash(number: u64) -> HeadHash {
+    HeadHash::from_bytes([u8::try_from(number).unwrap(); 48])
+}
+
+/// The bytes of a head. The node cannot read them.
+fn value(number: u64) -> Vec<u8> {
+    format!("the head {number}").into_bytes()
+}
+
+fn place(at: u64) -> HeadPlace {
+    HeadPlace {
+        number: number(at),
+        hash: hash(at),
+        time: LeaderTime::from_secs(NOW),
+    }
+}
+
+fn at(at: u64) -> HeadNow {
+    HeadNow::At {
+        number: number(at),
+        hash: hash(at),
+        restores: RestoreEpoch::ZERO,
+    }
+}
+
+const NEVER: HeadNow = HeadNow::Never {
+    restores: RestoreEpoch::ZERO,
+};
+
+/// This server has read these heads of the space of Alice, and the last one is the newest.
+fn has_read(bed: &Bed, heads: RangeInclusive<u64>) {
+    let (oldest, newest) = (*heads.start(), *heads.end());
+    let row = |fact| {
+        Change::PutSyncRow(SyncRow {
+            account: ALICE,
+            fact,
+        })
+    };
+    let kept = Kept {
+        oldest: number(oldest),
+        newest: place(newest),
+    };
+    let now = SpaceSync {
+        heads: Some(kept),
+        ..SpaceSync::EMPTY
+    };
+    let heads = heads.map(|head| HeadRow {
+        at: place(head),
+        writer: HeadWriter::Device(LAPTOP),
+        key_epoch: Epoch::new(1).unwrap(),
+        restores: RestoreEpoch::ZERO,
+        restored: None,
+        locked: None,
+        stays: if head == newest {
+            HeadStays::Newest
+        } else {
+            HeadStays::Until(LeaderTime::from_secs(NOW + HOUR))
+        },
+        value: value(head),
+    });
+    let heads = heads.map(|head| row(SyncFact::Head(HERS, head)));
+    let rows: Vec<Change> = heads.chain([row(SyncFact::Now(HERS, now))]).collect();
+    bed.desk.around().registry.seed(&rows);
+}
+
+fn get(newest: Newest) -> HeadGet {
+    HeadGet {
+        space: HERS,
+        newest,
+    }
+}
+
+fn set(expected: Expected) -> HeadSet {
     HeadSet {
         space: HERS,
         expected,
@@ -17,187 +110,227 @@ fn cas(expected: Expected) -> HeadSet {
     }
 }
 
-async fn read(bed: &Bed, guest: &Guest) -> (HeadNow, Vec<u8>) {
-    let ask = HeadGet {
-        space: HERS,
-        newest: Newest::Never,
-    };
-    let got = bed.ask(guest, ask, b"").await;
-    let told = got.done::<HeadGetAnswer>();
-    assert_eq!(told.seen, Seen::Leader);
-    (told.head, got.body)
+/// The body of `head_set`: the head with this number, whose entry has the hash of `entry`.
+fn body(number: u64, entry: &[u8]) -> NewHead {
+    new_head(&value(number), &part(&format!("log/{number}")), entry)
 }
 
-fn hash(value: &[u8]) -> HeadHash {
-    HeadValue::new(value.to_vec()).hash()
+async fn sends(bed: &Bed, guest: &Guest, new: &NewHead) -> Got {
+    let body = new.encode().unwrap();
+    bed.ask(guest, set(Expected::Never), &body).await
 }
 
-const NEVER: HeadNow = HeadNow::Never { restores: RESTORES };
-
-fn at(number: u64, value: &[u8]) -> HeadNow {
-    HeadNow::At {
-        number: HeadNumber::new(number).unwrap(),
-        hash: hash(value),
-        restores: RESTORES,
-    }
+/// The registry took it.
+fn taken(at: u64) -> SyncReply {
+    SyncReply::Head(HeadDone {
+        again: Again::Now,
+        at: place(at),
+    })
 }
 
-fn on(number: u64, value: &[u8]) -> Expected {
-    Expected::Head {
-        number: HeadNumber::new(number).unwrap(),
-        hash: hash(value),
-    }
-}
-
-fn conflict(head: HeadNow) -> Refusal {
-    let with = Lost::Head { head };
-    Conflict { with }.into()
-}
-
+/// RED when the order says another account, space or device than those of the credential: the history of a folder then
+/// names somebody who did not write there.
 #[tokio::test]
-async fn a_head_begins_at_one_and_rises_by_one() {
+async fn a_new_head_becomes_an_order_of_the_one_who_sent_it() {
     let bed = Bed::new();
-    let alice = bed.alice().await;
-    assert_eq!(read(&bed, &alice).await, (NEVER, vec![]));
-    let values: [&[u8]; 3] = [b"the first", b"the second", b"the third"];
-    let mut expected = Expected::Never;
-    for (value, number) in values.into_iter().zip(1..) {
-        let got = bed.ask(&alice, cas(expected), value).await;
-        let told = got.done::<HeadSetAnswer>();
-        assert_eq!((told.number.get(), told.hash), (number, hash(value)));
-        assert_eq!(told.time.as_secs(), NOW);
-        let now = read(&bed, &alice).await;
-        assert_eq!(now, (at(number, value), value.to_vec()));
-        expected = on(number, value);
-    }
+    let laptop = bed.laptop().await;
+    let new = body(1, b"an entry");
+    bed.desk.will_say(taken(1));
+    let got = sends(&bed, &laptop, &new).await.done::<HeadSetAnswer>();
+    assert_eq!((got.number, got.hash), (number(1), hash(1)));
+    assert_eq!((got.again, got.time.as_secs()), (Again::Now, NOW));
+    let may_lose = MayLose::OneServer;
+    assert_eq!(got.pieces, Pieces::Home { may_lose });
+
+    let who = laptop.session().unwrap().known.who;
+    let order = SyncCmd::HeadSet(Set {
+        account: ALICE,
+        by: HeadBy {
+            account: ALICE,
+            member: who.member,
+            device: LAPTOP,
+        },
+        ask: set(Expected::Never),
+        new,
+    });
+    assert_eq!(bed.desk.sync_orders(), [order]);
 }
 
-/// Two devices build on the same head at the same time. RED when the metadata group does not compare the mark: the
-/// later one then takes the place of the other, whose files are gone.
+/// Another device was faster. RED when the refusal comes without the head that is there: the device then needs one more
+/// question before it can put its change on top.
 #[tokio::test]
-async fn of_two_new_heads_exactly_one_wins() {
+async fn whoever_was_too_late_gets_the_head_that_is_there() {
     let bed = Bed::new();
-    let (alice, phone) = (bed.alice().await, bed.alice().await);
-    let mut expected = Expected::Never;
-    for number in 1..=5 {
-        let (one, two) = (format!("{number} of one"), format!("{number} of two"));
-        let (first, second) = tokio::join!(
-            bed.ask(&alice, cas(expected), one.as_bytes()),
-            bed.ask(&phone, cas(expected), two.as_bytes()),
-        );
-        let (winner, loser) = match (first.status(), second.status()) {
-            (Status::Ok, Status::Conflict) => (one, second),
-            (Status::Conflict, Status::Ok) => (two, first),
-            both => panic!("{both:?}"),
-        };
-        let winner = winner.as_bytes();
-        // the other one hears which head is there, and needs no further question to build on it
-        assert_eq!(loser.refused(), conflict(at(number, winner)));
-        assert_eq!(loser.body, winner);
-        let now = read(&bed, &alice).await;
-        assert_eq!(now, (at(number, winner), winner.to_vec()));
-        expected = on(number, winner);
-    }
-}
-
-/// RED when only the number is compared: after a restore the same number can stand for another head.
-#[tokio::test]
-async fn the_number_and_the_hash_both_have_to_be_right() {
-    let bed = Bed::new();
-    let alice = bed.alice().await;
-    let value = b"the head that is there";
-    let got = bed.ask(&alice, cas(Expected::Never), value).await;
-    got.done::<HeadSetAnswer>();
-    let before = bed.desk.entries();
-    for expected in [
-        Expected::Never,
-        on(1, b"another one"),
-        on(2, value),
-        on(2, b"another one"),
+    let laptop = bed.laptop().await;
+    let new = body(5, b"an entry");
+    for (there, now, hears) in [
+        (Some((number(4), hash(4))), at(4), value(4)),
+        (None, NEVER, vec![]),
     ] {
-        let got = bed.ask(&alice, cas(expected), b"mine").await;
-        assert_eq!(got.refused(), conflict(at(1, value)), "{expected:?}");
-        assert_eq!(got.body, value);
+        bed.desk.will_say(SyncReply::No(NoSync::OtherHead(HeadIs {
+            restores: RestoreEpoch::ZERO,
+            at: there,
+            value: hears.clone(),
+        })));
+        let got = sends(&bed, &laptop, &new).await;
+        let with = Lost::Head { head: now };
+        assert_eq!(got.refused(), Conflict { with }.into());
+        assert_eq!(got.body, hears);
     }
-    assert_eq!(bed.desk.entries(), before, "something was written");
-
-    // a space without a head has none to build on
-    let bed = Bed::new();
-    let alice = bed.alice().await;
-    let got = bed.ask(&alice, cas(on(1, value)), b"mine").await;
-    assert_eq!(got.refused(), conflict(NEVER));
-    assert!(got.body.is_empty());
 }
 
-/// The answer of the metadata group got lost. The node finds out what became of the head and does not leave that to
-/// the client. RED when it says "not now" about a head that is there: the device builds the same change twice.
+/// The history says for each head which device wrote it, and an app has none. RED when an app gets one in with the right to
+/// write alone.
 #[tokio::test]
-async fn a_lost_answer_is_looked_up() {
+async fn an_app_puts_no_head() {
     let bed = Bed::new();
-    let alice = bed.alice().await;
-    bed.desk.around().fault = Some(Fault::LostAfter("Commit"));
-    let got = bed.ask(&alice, cas(Expected::Never), b"one").await;
-    assert_eq!(got.done::<HeadSetAnswer>().number, HeadNumber::FIRST);
-    let now = (at(1, b"one"), b"one".to_vec());
-    assert_eq!(read(&bed, &alice).await, now);
-
-    bed.desk.around().fault = Some(Fault::LostBefore("Commit"));
-    let got = bed.ask(&alice, cas(on(1, b"one")), b"two").await;
-    // it was handed to the group, so nobody promises that nothing was done
-    assert_eq!(got.waits(), WhyWait::Node);
-    assert_eq!(bed.desk.entries().last(), Some(&"SessionAbort"));
-    assert_eq!(read(&bed, &alice).await, now);
-    let got = bed.ask(&alice, cas(on(1, b"one")), b"two").await;
-    assert_eq!(got.done::<HeadSetAnswer>().number.get(), 2);
+    let app = bed.alice().await;
+    let got = sends(&bed, &app, &body(1, b"an entry")).await;
+    let why = WhyForbidden::Role;
+    assert_eq!(got.refused(), Forbidden { why }.into());
+    assert!(bed.desk.sync_orders().is_empty());
 }
 
-/// While the group has no leader, or too few pieces of the old head can be read, nothing of a question is done, and
-/// the client hears that. RED when it hears "it may have been done": it then says so to its user, also of a read.
-#[tokio::test]
-async fn with_too_few_servers_nothing_is_done_and_the_answer_says_so() {
-    let bed = Bed::new();
-    let alice = bed.alice().await;
-    let got = bed.ask(&alice, cas(Expected::Never), b"one").await;
-    got.done::<HeadSetAnswer>();
-    let get = HeadGet {
-        space: HERS,
-        newest: Newest::Never,
-    };
-    let set = || cas(on(1, b"one"));
-
-    bed.desk.around().fault = Some(Fault::NoLeader);
-    let got = bed.ask(&alice, get.clone(), b"").await;
-    assert_eq!(got.waits(), WhyWait::TooFew);
-    let got = bed.ask(&alice, set(), b"two").await;
-    assert_eq!(got.waits(), WhyWait::TooFew);
-
-    // the leader goes between the bytes and their commit
-    bed.desk.around().fault = Some(Fault::NoLeaderFor("Commit"));
-    let got = bed.ask(&alice, set(), b"two").await;
-    assert_eq!(got.waits(), WhyWait::TooFew);
-    let last = bed.desk.entries().pop();
-    assert_eq!(last, Some("SessionAbort"), "the bytes keep their room");
-    bed.desk.around().fault = None;
-    assert_eq!(read(&bed, &alice).await, (at(1, b"one"), b"one".to_vec()));
-
-    bed.desk.break_disks();
-    let got = bed.ask(&alice, get, b"").await;
-    assert_eq!(got.waits(), WhyWait::TooFew);
-    let got = bed.ask(&alice, set(), b"two").await;
-    assert_eq!(got.waits(), WhyWait::TooFew);
-}
-
-/// The new head counts, its answer gets lost, and then the group has no leader, so the node cannot look. RED when it
-/// says "nothing was done": the client then sends the same change again without a look, on a head that is gone.
+/// RED when "nothing was done" is said of a head that may count: the device then builds the same change a second time.
 #[tokio::test]
 async fn a_head_that_may_count_is_never_called_not_done() {
     let bed = Bed::new();
-    let alice = bed.alice().await;
-    bed.desk.around().fault = Some(Fault::LostAfterThenNoLeader("Commit"));
-    let got = bed.ask(&alice, cas(Expected::Never), b"one").await;
+    let laptop = bed.laptop().await;
+    let new = body(1, b"an entry");
+    for lost in [Fault::LostAfter(ORDER), Fault::LostBefore(ORDER)] {
+        bed.desk.around().fault = Some(lost);
+        bed.desk.will_say(taken(1));
+        let got = sends(&bed, &laptop, &new).await;
+        assert_eq!(got.waits(), WhyWait::Node, "{lost:?}");
+        bed.desk.around().replies.clear();
+    }
+    // nobody leads the group, so nothing was logged, and nothing will be
+    bed.desk.around().fault = Some(Fault::NoLeader);
+    let got = sends(&bed, &laptop, &new).await;
+    assert_eq!(got.waits(), WhyWait::TooFew);
+}
+
+/// The group takes the order and says nothing. RED when the device waits longer than it is told to, or hears that nothing
+/// was done.
+#[tokio::test]
+async fn a_group_that_says_nothing_keeps_nobody_waiting() {
+    let bed = Bed::new();
+    let laptop = bed.laptop().await;
+    let new = body(1, b"an entry").encode().unwrap();
+    bed.desk.around().fault = Some(Fault::Silent(ORDER));
+    let got = bed.ask_late(&laptop, set(Expected::Never), &new).await;
     assert_eq!(got.waits(), WhyWait::Node);
+    bed.desk.speak();
+}
+
+/// The head stands, and nobody knows how safe its entry is. RED when that is an error, because the device then sends the
+/// head again, or when it is "at home", because it then frees its own copy.
+#[tokio::test]
+async fn a_head_whose_pieces_nobody_knows_is_done_and_not_at_home() {
+    let bed = Bed::new();
+    let laptop = bed.laptop().await;
+    bed.desk.around().fault = Some(Fault::NoRows);
+    bed.desk.will_say(taken(1));
+    let got = sends(&bed, &laptop, &body(1, b"an entry")).await;
+    assert_eq!(got.done::<HeadSetAnswer>().pieces, UNKNOWN);
+
     bed.desk.around().fault = None;
-    assert_eq!(read(&bed, &alice).await, (at(1, b"one"), b"one".to_vec()));
+    let may_lose = MayLose::TwoServers;
+    bed.desk.around().pieces = Pieces::NotHome { may_lose };
+    bed.desk.will_say(taken(2));
+    let got = sends(&bed, &laptop, &body(2, b"another one")).await;
+    let pieces = got.done::<HeadSetAnswer>().pieces;
+    assert_eq!(pieces, Pieces::NotHome { may_lose });
+}
+
+/// RED when the better of two answers counts.
+#[test]
+fn the_entry_that_is_the_least_safe_counts() {
+    let home = |may_lose| Pieces::Home { may_lose };
+    let away = |may_lose| Pieces::NotHome { may_lose };
+    let (one, two) = (MayLose::OneServer, MayLose::TwoServers);
+    assert_eq!(worse(home(two), home(one)), home(one));
+    assert_eq!(worse(home(one), away(two)), away(one));
+    assert_eq!(worse(away(two), home(two)), away(two));
+}
+
+/// Somebody deletes in a full account and makes room with it, and that is a new head. RED when it is counted as a file.
+#[tokio::test]
+async fn a_full_account_takes_a_head_and_no_file() {
+    let bed = Bed::new();
+    let (laptop, bytes) = (bed.laptop().await, pack(1_000));
+    bed.desk
+        .change(&ALICE, |row| row.quota_bytes = ByteSize::new(1));
+    let got = bed.ask(&laptop, bed.put(HERS, &bytes), &bytes).await;
+    assert_eq!(got.status(), Status::QuotaExceeded);
+    bed.desk.will_say(taken(1));
+    let got = sends(&bed, &laptop, &body(1, b"an entry")).await;
+    assert_eq!(got.status(), Status::Ok);
+}
+
+/// RED when a body that nobody can read, or whose list of files contradicts itself, gets to the registry.
+#[tokio::test]
+async fn a_body_that_is_no_head_orders_nothing() {
+    let bed = Bed::new();
+    let laptop = bed.laptop().await;
+    let new = body(1, b"an entry");
+    let twice = [new.needs.as_slice(), new.needs.as_slice()].concat();
+    let twice = NewHead {
+        needs: List::new(twice).unwrap(),
+        ..new.clone()
+    };
+    let free_and_needed = NewHead {
+        freed: new.needs.clone(),
+        ..new.clone()
+    };
+    let long = vec![0; usize::try_from(NewHead::MOST).unwrap() + 1];
+    let good = new.encode().unwrap();
+    for wrong in [
+        long,
+        good[..good.len() - 1].to_vec(),
+        twice.encode().unwrap(),
+        free_and_needed.encode().unwrap(),
+    ] {
+        let got = bed.ask(&laptop, set(Expected::Never), &wrong).await;
+        assert_eq!(got.status(), Status::BadRequest);
+    }
+    assert!(bed.desk.sync_orders().is_empty());
+}
+
+#[tokio::test]
+async fn the_newest_head_is_the_one_that_is_shown() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let got = bed.ask(&alice, get(Newest::Never), b"").await;
+    let told = got.done::<HeadGetAnswer>();
+    assert_eq!((told.head, told.seen), (NEVER, Seen::Leader));
+    assert!(got.body.is_empty());
+
+    has_read(&bed, 1..=3);
+    let got = bed.ask(&alice, get(Newest::Never), b"").await;
+    let told = got.done::<HeadGetAnswer>();
+    assert_eq!((told.head, told.seen), (at(3), Seen::Leader));
+    assert_eq!(got.body, value(3));
+}
+
+/// Without a leader this server shows what it has and says so. RED when it says "that is the newest one", or when it shows
+/// an older head than the device has seen: a slow server then looks like one whose files went back.
+#[tokio::test]
+async fn a_server_that_cannot_ask_the_leader_says_that_there_may_be_a_newer_one() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    has_read(&bed, 1..=3);
+    bed.desk.around().fault = Some(Fault::NoLeader);
+    let seen = |seen| Newest::Head {
+        number: number(seen),
+    };
+    for newest in [Newest::Never, seen(2), seen(3)] {
+        let got = bed.ask(&alice, get(newest), b"").await;
+        let told = got.done::<HeadGetAnswer>();
+        assert_eq!((told.head, told.seen), (at(3), Seen::MaybeOld));
+    }
+    let got = bed.ask(&alice, get(seen(4)), b"").await;
+    assert_eq!(got.status(), Status::Lagging);
 }
 
 /// RED when a node that cannot read says "nobody has written one yet": the device then begins the space anew.
@@ -205,52 +338,64 @@ async fn a_head_that_may_count_is_never_called_not_done() {
 async fn a_head_that_cannot_be_read_is_not_never() {
     let bed = Bed::new();
     let alice = bed.alice().await;
-    let got = bed.ask(&alice, cas(Expected::Never), b"one").await;
-    got.done::<HeadSetAnswer>();
-    let ask = HeadGet {
-        space: HERS,
-        newest: Newest::Never,
-    };
+    has_read(&bed, 1..=1);
     bed.desk.around().fault = Some(Fault::NoRows);
-    let got = bed.ask(&alice, ask.clone(), b"").await;
-    assert_eq!(got.status(), Status::RetryAfter);
-    let got = bed.ask(&alice, cas(on(1, b"one")), b"two").await;
-    assert_eq!(got.status(), Status::RetryAfter);
-
-    bed.desk.around().fault = None;
-    bed.desk.break_disks();
-    let got = bed.ask(&alice, ask, b"").await;
+    let got = bed.ask(&alice, get(Newest::Never), b"").await;
     assert_eq!(got.status(), Status::RetryAfter);
 }
 
-/// RED when the limit is judged after the bytes were kept, or when an empty head is taken: it looks like none.
+fn list(from: u64, most: u64) -> HeadList {
+    HeadList {
+        space: HERS,
+        from: number(from),
+        most: HeadCount::new(most).unwrap(),
+    }
+}
+
+/// RED when a head is missing where one part ends and the next one begins, or when the ones that are gone look as if they
+/// never were.
 #[tokio::test]
-async fn a_head_has_a_length() {
+async fn the_old_heads_come_in_parts() {
     let bed = Bed::new();
     let alice = bed.alice().await;
-    let long = vec![1; HEAD_MOST as usize + 1];
-    for (value, why) in [(&long[..], WhyBad::TooLong), (&long[..0], WhyBad::Body)] {
-        let got = bed.ask(&alice, cas(Expected::Never), value).await;
-        assert_eq!(got.refused(), BadRequest { why }.into());
+    let got = bed.ask(&alice, list(1, 5), b"").await;
+    let told = got.done::<HeadListAnswer>();
+    assert_eq!((told.kept, told.rest), (KeptHeads::Never, Rest::End));
+
+    // the first one was too old and is gone
+    has_read(&bed, 2..=5);
+    let kept = KeptHeads::From {
+        oldest: number(2),
+        newest: number(5),
+    };
+    for (from, most, heads, rest) in [
+        (1, 2, 2..=3, Rest::More),
+        (4, 1, 4..=4, Rest::More),
+        (4, 2, 4..=5, Rest::End),
+        (5, 9, 5..=5, Rest::End),
+    ] {
+        let got = bed.ask(&alice, list(from, most), b"").await;
+        let told = got.done::<HeadListAnswer>();
+        assert_eq!((told.kept, told.rest), (kept, rest), "from {from}");
+        let read = Heads::decode(&got.body).unwrap().heads.into_vec();
+        let read: Vec<_> = read
+            .into_iter()
+            .map(|head| (head.number, head.writer, head.value.as_bytes().to_vec()))
+            .collect();
+        let writer = Writer::Device { device: LAPTOP };
+        let wanted = heads.map(|head| (number(head), writer, value(head)));
+        assert_eq!(read, wanted.collect::<Vec<_>>(), "from {from}");
     }
-    assert!(bed.desk.entries().is_empty());
-    let got = bed.ask(&alice, cas(Expected::Never), &long[1..]).await;
-    assert_eq!(got.status(), Status::Ok);
 }
 
-/// RED when the space is not in the place of the head.
+/// Whoever lost the answer to his `head_set` looks here whether it happened. RED when a server that may be behind answers
+/// "it is not there".
 #[tokio::test]
-async fn each_space_has_a_head_of_its_own() {
+async fn an_old_list_of_heads_is_no_answer() {
     let bed = Bed::new();
-    let all = azlin_creds::AppPerms::READ.union(azlin_creds::AppPerms::WRITE);
-    let another = SpaceId::from_bytes([3; 16]);
-    let alice = bed.authority.app(ALICE, &[(HERS, all), (another, all)]);
-    let alice = bed.guest(&alice).await;
-    let there = HeadSet {
-        space: another,
-        ..cas(Expected::Never)
-    };
-    let got = bed.ask(&alice, there, b"over there").await;
-    got.done::<HeadSetAnswer>();
-    assert_eq!(read(&bed, &alice).await, (NEVER, vec![]));
+    let alice = bed.alice().await;
+    has_read(&bed, 1..=1);
+    bed.desk.around().fault = Some(Fault::NoLeader);
+    let got = bed.ask(&alice, list(1, 5), b"").await;
+    assert_eq!(got.waits(), WhyWait::TooFew);
 }

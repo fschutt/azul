@@ -79,14 +79,20 @@ fn a_photo_with_changed_pieces_or_another_size_is_refused() {
     for wrong in [-1, 1] {
         assert_eq!(
             unpacker.undo(&transform, &pieces, size(wrong)),
-            Err(Changed)
+            Err(Unreadable::Changed)
         );
     }
     let half = &pieces[..pieces.len() / 2];
-    assert_eq!(unpacker.undo(&transform, half, size(0)), Err(Changed));
+    assert_eq!(
+        unpacker.undo(&transform, half, size(0)),
+        Err(Unreadable::Changed)
+    );
     let newer = TransformRef {
         id: transform.id + 1,
         ..transform
     };
-    assert_eq!(unpacker.undo(&newer, &pieces, size(0)), Err(Changed));
+    assert_eq!(
+        unpacker.undo(&newer, &pieces, size(0)),
+        Err(Unreadable::NotInThisProgram)
+    );
 }
