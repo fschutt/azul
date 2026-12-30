@@ -15854,9 +15854,10 @@ fn fp_clipboard(m: &azul_layout::managers::clipboard::ClipboardManager) -> Manag
     ManagerFingerprint::new(
         usize::from(m.has_paste_content()) + usize::from(m.has_copy_content()),
         format!(
-            "paste={}({paste}) copy={}({copy})",
+            "paste={}({paste}) copy={}({copy}) answer={:?}",
             m.has_paste_content(),
-            m.has_copy_content()
+            m.has_copy_content(),
+            m.copy_answer()
         ),
     )
 }

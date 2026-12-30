@@ -24,7 +24,21 @@
 //!    - After callback, content is cleared for next operation
 //!
 //! 3. **Cut Flow**: Same as Copy + delete selection
+//!
+//! 4. **Copy Answer**: a callback's own copy → shell → `EventType::CopyAnswered` → User Callback
+//!
+//!    - The shell tells the manager what the system said ([`ClipboardManager::copy_has`]), at once or, where the
+//!      system answers late, in a later pass
+//!    - The callback of the event reads it via `get_copy_answer()`
 
+use alloc::vec::Vec;
+
+use azul_core::{
+    clipboard::CopyAnswer,
+    dom::DomNodeId,
+    events::{EventData, EventProvider, EventSource as CoreEventSource, EventType, SyntheticEvent},
+    task::Instant,
+};
 use azul_css::{AzString, OptionString};
 
 use crate::managers::selection::{ClipboardContent, OptionClipboardContent};
@@ -220,6 +234,40 @@ impl SystemClipboard {
     }
 }
 
+/// The name of one copy whose answer comes later. Only the shell that gave it out reads it (iOS: the change count of
+/// the pasteboard before the copy; Wayland: the object that offers the copy).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CopyReceipt(pub u64);
+
+/// Where a copy that a callback asked for stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppCopy {
+    /// The system has it and says later whether it took it.
+    Waits {
+        receipt: CopyReceipt,
+        /// When the copy was made.
+        since: Instant,
+    },
+    /// The answer is there.
+    Answered(CopyAnswer),
+}
+
+/// The last copy that the callbacks of a window asked for.
+///
+/// A newer copy replaces an older one, also one that is not answered yet: what the older one put on the clipboard is
+/// not there any more. So an app that remembers only its last copy never takes the answer of one for that of another.
+#[derive(Debug, Clone, Default)]
+enum LastCopy {
+    /// No callback of this window has copied, or the clipboard was emptied since.
+    #[default]
+    None,
+    Waits { receipt: CopyReceipt, since: Instant },
+    /// The answer is there and its event has not been raised.
+    ToTell(CopyAnswer),
+    /// The event is raised.
+    Told(CopyAnswer),
+}
+
 /// Manages clipboard content flow between system clipboard and application
 ///
 /// This manager temporarily holds clipboard content during clipboard operations,
@@ -234,6 +282,10 @@ pub struct ClipboardManager {
     /// Content to be written to system clipboard after copy/cut
     /// Set by user callbacks via `CallbackInfo::set_copy_content()`
     pending_copy_content: Option<ClipboardContent>,
+
+    /// What became of the last copy a callback asked for
+    /// (`CallbackInfo::get_copy_answer()`).
+    last_copy: LastCopy,
 }
 
 impl ClipboardManager {
@@ -243,6 +295,56 @@ impl ClipboardManager {
         Self {
             pending_paste_content: None,
             pending_copy_content: None,
+            last_copy: LastCopy::None,
+        }
+    }
+
+    // The answer to a copy (System → Application)
+
+    /// A callback of this window copied, and this is what became of it so far.
+    pub fn copy_has(&mut self, copy: AppCopy) {
+        self.last_copy = match copy {
+            AppCopy::Waits { receipt, since } => LastCopy::Waits { receipt, since },
+            AppCopy::Answered(answer) => LastCopy::ToTell(answer),
+        };
+    }
+
+    /// A callback of this window emptied the clipboard: the last copy is gone, and nobody waits for its answer.
+    pub fn copy_was_emptied(&mut self) {
+        self.last_copy = LastCopy::None;
+    }
+
+    /// The copy the system has not answered yet, and since when.
+    #[must_use]
+    pub const fn waiting_copy(&self) -> Option<(CopyReceipt, &Instant)> {
+        match &self.last_copy {
+            LastCopy::Waits { receipt, since } => Some((*receipt, since)),
+            LastCopy::None | LastCopy::ToTell(_) | LastCopy::Told(_) => None,
+        }
+    }
+
+    /// Whether a pass has to come for the last copy: to ask the system again, or to raise the event.
+    #[must_use]
+    pub const fn has_pending_copy(&self) -> bool {
+        match &self.last_copy {
+            LastCopy::Waits { .. } | LastCopy::ToTell(_) => true,
+            LastCopy::None | LastCopy::Told(_) => false,
+        }
+    }
+
+    /// The answer to the last copy, `None` while there is none.
+    #[must_use]
+    pub const fn copy_answer(&self) -> Option<CopyAnswer> {
+        match &self.last_copy {
+            LastCopy::ToTell(answer) | LastCopy::Told(answer) => Some(*answer),
+            LastCopy::None | LastCopy::Waits { .. } => None,
+        }
+    }
+
+    /// The pass has collected the event ([`EventProvider::get_pending_events`]): the next one does not raise it again.
+    pub fn clear_pending_event(&mut self) {
+        if let LastCopy::ToTell(answer) = &self.last_copy {
+            self.last_copy = LastCopy::Told(*answer);
         }
     }
 
@@ -307,6 +409,26 @@ impl ClipboardManager {
         self.pending_copy_content.is_some()
     }
 }
+
+impl EventProvider for ClipboardManager {
+    /// One window-level `CopyAnswered` for the last copy of a callback, once its answer is there.
+    fn get_pending_events(&self, timestamp: Instant) -> Vec<SyntheticEvent> {
+        match &self.last_copy {
+            LastCopy::ToTell(_) => alloc::vec![SyntheticEvent::new(
+                EventType::CopyAnswered,
+                CoreEventSource::User,
+                DomNodeId::ROOT,
+                timestamp,
+                EventData::None,
+            )],
+            LastCopy::None | LastCopy::Waits { .. } | LastCopy::Told(_) => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "copy_answer_test.rs"]
+mod copy_answer_test;
 
 #[cfg(test)]
 mod autotest_generated {

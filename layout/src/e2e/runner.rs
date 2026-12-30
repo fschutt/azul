@@ -1399,6 +1399,7 @@ impl Runner {
                 &lw.permission_manager,
                 &lw.biometric_manager,
                 &lw.keyring_manager,
+                &lw.clipboard_manager,
                 // The start and the end of a scroll gesture (`ScrollStart` / `ScrollEnd`).
                 &lw.scroll_manager,
                 // An input method's composition (`CompositionStart` / `Update` / `End`).
@@ -1455,6 +1456,7 @@ impl Runner {
             lw.permission_manager.clear_pending_changed();
             lw.biometric_manager.clear_pending_event();
             lw.keyring_manager.clear_pending_event();
+            lw.clipboard_manager.clear_pending_event();
             // One start and one end per gesture: `get_pending_events` takes `&self`.
             lw.scroll_manager.pending_scroll_phase.clear();
             // One CompositionStart / Update / End per IME step, as in the DLL:
@@ -3786,15 +3788,11 @@ impl Runner {
                 self.apply_paste(&content)
             }
             CallbackChange::SetCopyContent { target: _, content } => {
-                self.layout_window
-                    .clipboard_manager
-                    .set_copy_content(content.clone());
+                self.take_copy(content);
                 ProcessEventResult::DoNothing
             }
             CallbackChange::SetCutContent { target: _, content } => {
-                self.layout_window
-                    .clipboard_manager
-                    .set_copy_content(content.clone());
+                self.take_copy(content);
                 ProcessEventResult::DoNothing
             }
             CallbackChange::CreateNewWindow { .. } => {
@@ -4300,6 +4298,21 @@ impl Runner {
                     ProcessEventResult::ShouldRegenerateDomCurrentWindow
                 }
             }
+        }
+    }
+
+    /// A copy that a callback asked for goes into the window's own copy content, and the callback hears of it as from a
+    /// desktop that took it (`CopyAnswered` in the next pass).
+    fn take_copy(&mut self, content: &azul_layout::managers::selection::ClipboardContent) {
+        use azul_core::clipboard::CopyAnswer;
+        use azul_layout::managers::clipboard::AppCopy;
+
+        let clipboard = &mut self.layout_window.clipboard_manager;
+        clipboard.set_copy_content(content.clone());
+        if content.is_empty() {
+            clipboard.copy_was_emptied();
+        } else {
+            clipboard.copy_has(AppCopy::Answered(CopyAnswer::Accepted));
         }
     }
 

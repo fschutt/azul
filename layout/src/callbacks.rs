@@ -8742,6 +8742,18 @@ impl CallbackInfo {
         self.get_layout_window().app_services.clipboard.read().into()
     }
 
+    /// What became of the last copy this window's callbacks asked for (`set_clipboard_content`, `set_copy_content`, `set_cut_content`), or `None` while the system has not answered it.
+    ///
+    /// Read it in a `WindowEventFilter::CopyAnswered` callback, and say "Copied" there and not where the copy was asked for: it can be refused. A copy made in a popup is answered in the window the popup belongs to. Emptying the clipboard is not a copy and gets no answer.
+    ///
+    /// # Returns
+    ///
+    /// `OptionCopyAnswer::Some(CopyAnswer)` when available, or `OptionCopyAnswer::None` if absent.
+    #[must_use]
+    pub fn get_copy_answer(&self) -> Option<azul_core::clipboard::CopyAnswer> {
+        self.get_layout_window().clipboard_manager.copy_answer()
+    }
+
     /// Sets custom clipboard content written when `FocusEventFilter::Copy` or `FocusEventFilter::Cut` completes.
     ///
     /// # Arguments

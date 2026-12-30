@@ -324,6 +324,8 @@ pub mod audio;
 pub mod biometric;
 /// Camera-capture POD types (`CaptureStreamId`, `CameraConfig`, `CameraFacing`, `StreamState`).
 pub mod camera;
+/// The answer to a copy that an app asked for (`CopyAnswer`, `CopyRefusal`).
+pub mod clipboard;
 /// Converts `CssPropertyCache` into compact three-tier numeric cache.
 pub mod compact;
 /// Linear-time DOM diffing for incremental updates.
