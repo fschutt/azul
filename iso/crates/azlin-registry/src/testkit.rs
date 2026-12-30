@@ -1002,6 +1002,7 @@ impl Fixture {
             Change::PutAccount(account_row),
             Change::PutMember(owner_row),
             Change::PutDevice(device_row),
+            Change::PutLogMark(LogMark::after(None, &first_entry(account), None)),
             Change::AddEntry(first_entry(account)),
         ]);
         fixture
@@ -1020,6 +1021,7 @@ impl Fixture {
             Change::PutAccount(account_row),
             Change::PutMember(owner_row),
             Change::PutDevice(device_row),
+            Change::PutLogMark(LogMark::after(None, &first_entry(account), None)),
             Change::AddEntry(first_entry(account)),
         ]);
         fixture.add_device(account, owner, DeviceState::Active);
