@@ -31,7 +31,7 @@ pub(crate) async fn says(ctl: &Ctl, id: u64, change: impl FnOnce(&mut Facts)) {
 }
 
 /// [`says`] with the key `by`.
-async fn signs(ctl: &Ctl, id: u64, by: &Seed, change: impl FnOnce(&mut Facts)) {
+pub(crate) async fn signs(ctl: &Ctl, id: u64, by: &Seed, change: impl FnOnce(&mut Facts)) {
     let now = ctl.db_now().await.expect("the clock").get();
     let mut facts = Facts {
         server: id,
