@@ -35,7 +35,7 @@ use azdrive_cli::{
 use azworkspace_core::{
     metrics::{
         export::civil,
-        host::{self, Got, Machine as _, Paper, Question, Role, UnitName, MAIL_UNITS},
+        host::{self, Got, Paper, Question, Role, UnitName, MAIL_UNITS},
         Limits,
     },
     server_orders::{
