@@ -60,7 +60,7 @@ fn start(ws: &mut Ws, running: bool) {
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.key = Some(made_key());
     }
-    ws.workspace.onboarding.storage = StorageAnswer { skipped: false, server: "storage.example.org".to_string(), drive: "team-drive".to_string() };
+    ws.workspace.onboarding.storage = StorageAnswer { server: "storage.example.org".to_string(), drive: "team-drive".to_string() };
     ws.services.ssh = Arc::new(SampleSsh::with_sync(if running { SyncSample::Running } else { SyncSample::Missing }));
     // a scene before this one may have put lines into the sample DNS: this one starts with none
     ws.services.sample_dns = Some(0);

@@ -5,7 +5,7 @@
 
 use azul::prelude::*;
 use azworkspace_core::{
-    admin_model::{Added, ConnectPath, Goal, MailDomain, Page, Person, Role, ServerRole},
+    admin_model::{Added, ConnectPath, MailDomain, Page, Person, Role, ServerRole},
     advanced::{self, PtrSpec},
     checks::Fix,
     cloudflare::InTheWay,
@@ -239,11 +239,8 @@ pub(crate) enum Act {
     /// "Start again": the answers go; servers and domains made so far stay.
     StartAgain,
     GoTo(Page),
-    Choose(Goal),
     /// "Look it up": who keeps the DNS of the web address, and who sold it.
     QuickAddress,
-    /// An answer of the question at the foot of a page (0 the right one, 1 the other).
-    PickAnswer(usize),
     /// A company of the list, or "I manage my DNS myself".
     Pick(Pick),
     /// "I have no domain yet".
@@ -266,8 +263,6 @@ pub(crate) enum Act {
     WaitNo,
     /// Sets up the mail server now.
     InstallNow,
-    /// "Skip storage": the question is left for later in Settings.
-    SkipStorage,
     // ---- the install on a server ----
     /// Looks at the steps of the install on the server (nothing is changed).
     LookInstall(String),
@@ -409,13 +404,6 @@ fn look_versions(ws: &mut Ws, out: &mut Vec<Effect>) {
 fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
     let page = ws.workspace.onboarding.page;
     match page {
-        Page::Goal if ws.workspace.onboarding.goal == Some(Goal::Look) => {
-            // looking around needs no setup: the app opens
-            ws.workspace.onboarding.finished = true;
-            ws.onboarding_open = false;
-            out.push(Effect::Save);
-            return;
-        }
         Page::WebAddress => {
             if let Some(key) = ws_picker::blocked(ws) {
                 ws.notice = Some(Words::new(key));
@@ -495,7 +483,6 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
             return;
         }
         Page::Done => {
-            ws.workspace.onboarding.finished = true;
             ws.onboarding_open = false;
             out.push(Effect::Save);
             return;
@@ -593,7 +580,7 @@ fn add_whose(ws: &mut Ws, unless: Whose, name: &str, local: &str, domain: MailDo
     }
 }
 
-/// What the user chose on page 4 is kept with the domain: the company that looks after it, or that
+/// What the user chose on page 1 is kept with the domain: the company that looks after it, or that
 /// the lines are copied by hand.
 fn keep_pick(ws: &mut Ws, domain: &str) {
     let (provider, path) = match ws.onboard.picker.pick {
@@ -952,10 +939,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             match step {
                 crate::ws_guide::Step::Website | crate::ws_guide::Step::Files | crate::ws_guide::Step::People | crate::ws_guide::Step::Ci | crate::ws_guide::Step::Domain => {}
                 crate::ws_guide::Step::Email => {
-                    // whoever chose the email is not asked again what he wants
-                    let setup = &mut ws.workspace.onboarding;
-                    if setup.page < Page::WebAddress {
-                        (setup.goal, setup.page, setup.furthest) = (Some(Goal::Mail), Page::WebAddress, setup.furthest.max(Page::WebAddress));
+                    // the mail was set up once and its server is gone: from the first page, not from "Email is ready"
+                    if ws.workspace.onboarding.finished {
+                        out.extend(reduce(ws, Act::StartAgain));
                     }
                     out.extend(reduce(ws, Act::Resume));
                 }
@@ -1257,7 +1243,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             out.push(Effect::Save);
         }
         Act::GoTo(page) => ws.workspace.onboarding.go_to(page),
-        Act::Choose(goal) => ws.workspace.onboarding.goal = Some(goal),
         Act::CfCheck(domain) => {
             match ws_cloudflare::token(ws, &domain) {
                 Ok((company, token)) => {
@@ -1299,7 +1284,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 work(ws, "azworkspace-busy-who", WsJob::Identify { typed, services }, &mut out);
             }
         }
-        Act::PickAnswer(which) => ws.onboard.picked = (which < 2).then_some(which),
         Act::Pick(pick) => ws.onboard.picker.pick = Some(pick),
         Act::NoDomain => {
             ws.onboard.picker.mode = Mode::NoDomain;
@@ -1341,10 +1325,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::WaitNo => {
             ws.onboard.picker.wait = None;
             ws.onboard.picker.mode = Mode::NoDomain;
-        }
-        Act::SkipStorage => {
-            ws.workspace.onboarding.storage.skipped = true;
-            next_page(ws, &mut out);
         }
         Act::InstallNow => {
             let server = ws.workspace.onboarding.server.clone().or_else(|| ws.server_open.clone());
@@ -1476,11 +1456,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             look_at(ws, &name, &mut out);
         }
     }
-    // what a quick check said and the answer to the question belong to their page: another page
-    // starts without them
+    // what a look at the domain said belongs to its page: another page starts without it
     if ws.workspace.onboarding.page != page_before {
         ws.onboard.quick = crate::ws_onboard::Quick::Idle;
-        ws.onboard.picked = None;
     }
     crate::ws_ci::look_at_list(ws, &mut out);
     out

@@ -8,7 +8,7 @@ fn record() -> String {
 }
 
 fn storage() -> StorageAnswer {
-    StorageAnswer { skipped: false, server: "storage.example.org".to_string(), drive: "team-drive".to_string() }
+    StorageAnswer { server: "storage.example.org".to_string(), drive: "team-drive".to_string() }
 }
 
 fn complete() -> DriveSetup {
@@ -59,7 +59,7 @@ fn what_is_missing_is_named_before_anything_is_written() {
     let limits = Limits::default();
     let key = |setup: &DriveSetup, storage: &StorageAnswer| setup.files(storage, &limits).expect_err("refused").key;
     assert_eq!(key(&complete(), &StorageAnswer::default()), "azworkspace-drive-needs-storage");
-    assert_eq!(key(&complete(), &StorageAnswer { skipped: true, ..storage() }), "azworkspace-drive-needs-storage");
+    assert_eq!(key(&complete(), &StorageAnswer { drive: String::new(), ..storage() }), "azworkspace-drive-needs-storage");
     assert_eq!(key(&complete(), &StorageAnswer { server: String::new(), ..storage() }), "azworkspace-drive-needs-storage");
     assert_eq!(key(&DriveSetup { drop: None, ..complete() }, &storage()), "azworkspace-drive-needs-key");
     let bad_bucket = DriveSetup { bucket: "no spaces here".to_string(), ..complete() }.files(&storage(), &limits).expect_err("refused");

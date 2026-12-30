@@ -916,7 +916,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
                     let provider = found.provider_name();
                     view.discovery = Some(found);
                     if let Some(entry) = ws.workspace.domain_mut(&domain) {
-                        // the company the user chose on page 4 stays when the provider's page says nothing
+                        // the company the user chose on page 1 stays when the provider's page says nothing
                         if provider.is_some() {
                             entry.provider = provider;
                         }

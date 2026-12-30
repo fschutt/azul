@@ -335,9 +335,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::Resume
         | Act::StartAgain
         | Act::GoTo(_)
-        | Act::Choose(_)
         | Act::QuickAddress
-        | Act::PickAnswer(_)
         | Act::Pick(_)
         | Act::NoDomain
         | Act::BackToList
@@ -349,7 +347,6 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::WaitYes
         | Act::WaitNo
         | Act::InstallNow
-        | Act::SkipStorage
         | Act::LookInstall(_)
         | Act::ApplyStep(..)
         | Act::KeepStep(..) => Wants::Nothing,

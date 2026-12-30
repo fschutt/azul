@@ -25,7 +25,7 @@ fn window() -> Ws {
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.key = Some(made_key());
     }
-    ws.workspace.onboarding.storage = StorageAnswer { skipped: false, server: "storage.example.org".to_string(), drive: "team-drive".to_string() };
+    ws.workspace.onboarding.storage = StorageAnswer { server: "storage.example.org".to_string(), drive: "team-drive".to_string() };
     ws.open_section(Section::Mail);
     ws.tab = 3;
     ws

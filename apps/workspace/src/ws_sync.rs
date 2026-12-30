@@ -201,10 +201,10 @@ fn keep_settings(path: &Path, settings: &[Setting]) {
     }
 }
 
-/// A storage is linked: the first setup got an answer to the storage question.
+/// A storage is linked: Settings, Storage location names a team drive.
 pub(crate) fn linked(ws: &Ws) -> bool {
     let storage = &ws.workspace.onboarding.storage;
-    !storage.skipped && !storage.drive.trim().is_empty()
+    !storage.drive.trim().is_empty()
 }
 
 /// The addresses of the people whose mailbox is made. A mailbox whose last change failed (a new password that was not

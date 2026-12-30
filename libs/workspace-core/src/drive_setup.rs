@@ -69,12 +69,12 @@ impl DriveSetup {
     ///
     /// # Errors
     ///
-    /// `azworkspace-drive-needs-storage` when the storage question has no drive or no server,
+    /// `azworkspace-drive-needs-storage` when Settings has no drive or no server for the storage,
     /// `azworkspace-drive-needs-key` when no drop key is given, and
     /// `azworkspace-drive-link-bad` with the field that is not valid.
     pub fn files(&self, storage: &StorageAnswer, limits: &Limits) -> Outcome<(DriveLink, DropFile)> {
         let drive = storage.drive.trim();
-        if storage.skipped || drive.is_empty() {
+        if drive.is_empty() {
             return Err(Words::new("azworkspace-drive-needs-storage"));
         }
         let endpoint = endpoint_of(&storage.server)?;

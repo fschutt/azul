@@ -46,7 +46,7 @@ fn window(steps: bool) -> (Ws, Arc<Writing>) {
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.key = Some(made_key());
     }
-    ws.workspace.onboarding.storage = StorageAnswer { skipped: false, server: "storage.example.org".to_string(), drive: "team-drive".to_string() };
+    ws.workspace.onboarding.storage = StorageAnswer { server: "storage.example.org".to_string(), drive: "team-drive".to_string() };
     let ssh = Arc::new(Writing { inner: SampleSsh::default(), scripts: Mutex::new(Vec::new()) });
     ws.services.ssh = ssh.clone();
     ws.open_section(Section::Mail);

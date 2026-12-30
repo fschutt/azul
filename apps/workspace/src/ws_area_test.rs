@@ -40,6 +40,9 @@ fn mail_that_is_half_set_up_shows_the_steps_and_the_button_of_the_next_one() {
     let dom = mail_page(&mut m);
     assert!(has_id(&dom, "workspace-mail-steps") && has_id(&dom, "workspace-setup-go-0"));
     assert!(!has_id(&dom, "workspace-mail-start") && !has_id(&dom, "workspace-mail-add"), "one main button");
+    assert!(!has_id(&dom, "workspace-mail-continue"), "the pages of the setup are finished: there is no page to go on with");
+    m.ws.workspace.onboarding.finished = false;
+    assert!(has_id(&mail_page(&mut m), "workspace-mail-continue"), "whoever paused the pages finds the way back on the page of the mail");
 }
 
 #[test]
