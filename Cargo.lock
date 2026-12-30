@@ -1969,6 +1969,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-guest-proof"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-crypto",
+ "azlin-guest-proof",
+ "azlin-known",
+ "azlin-merkle",
+ "azlin-policy",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-space-log",
+ "azlin-spaces",
+ "azlin-teamlog",
+ "azlin-wire",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azlin-icons-haiku"
 version = "0.1.0"
 dependencies = [
