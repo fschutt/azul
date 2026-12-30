@@ -12,6 +12,8 @@ description = """
 publish = false
 
 [dependencies]
+# The table of signs that nobody sees.
+azlin-beneath = { path = "../beneath" }
 
 [lib]
 name = "azlin_lookalike"

@@ -143,14 +143,7 @@ impl<'a, 'b> Round<'a, 'b> {
     /// # Errors
     /// It does not come, or stands open.
     pub async fn comes_back(&mut self, node: &str) -> Result<(), String> {
-        let started = Instant::now();
-        self.bench.nodes.start_again(node)?;
-        self.bench.nodes.wait_open(node).await?;
-        self.bench.files.say(&Event::Back {
-            node,
-            after_ms: Millis::from_duration(started.elapsed()),
-        })?;
-        self.bench.nodes.behind_their_locks().map(|_| ())
+        self.bench.comes_back(node).await
     }
 
     /// Reads the head and these packs on a new device, and judges what comes.
@@ -613,7 +606,7 @@ fn new_enough(found: Option<Named>, least: Option<u64>) -> Result<Named, String>
 
 /// # Errors
 /// The pieces were on their way for longer than [`HOME_WITHIN`], also when they are all there now.
-fn in_time(took: Duration) -> Result<(), String> {
+pub fn in_time(took: Duration) -> Result<(), String> {
     if took <= HOME_WITHIN {
         return Ok(());
     }

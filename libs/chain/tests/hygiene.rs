@@ -93,9 +93,12 @@ fn c10_crate_hygiene() {
     let dependencies: BTreeSet<String> = section_keys(&manifest, "[dependencies]")
         .into_iter()
         .collect();
+    // The codec and the base types came with the documents that the metadata group signs: their bytes are made here.
     let expected: BTreeSet<String> = [
+        "azlin-cbor",
         "azlin-keys",
         "azlin-merkle",
+        "azlin-regbase",
         "azlin-seams",
         "zeroize",
         "thiserror",
@@ -111,7 +114,6 @@ fn c10_crate_hygiene() {
         "proptest",
         "serde",
         "serde_json",
-        "azlin-cbor",
     ] {
         assert!(
             !dependencies.contains(forbidden),
@@ -195,12 +197,18 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
     // cannot live in tests/); lib.rs declares it behind `#[cfg(test)]`.
     let expected: BTreeSet<String> = [
         "checkpoint",
+        "ends",
         "entry",
+        "heads",
         "link",
         "peers",
         "pin",
+        "position",
         "restore",
         "restore_epoch_tests",
+        "signed",
+        "signed_time",
+        "text",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -479,6 +487,10 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "chain_pin_epoch_floor_off",
         "a_head_signed_before_the_restore_cannot_advance_the_pin",
+    ),
+    (
+        "chain_pin_place_floor_off",
+        "a_head_from_before_a_restore_is_refused_for_a_list_that_is_new_here_too",
     ),
     (
         "chain_peer_skips_signature_check",

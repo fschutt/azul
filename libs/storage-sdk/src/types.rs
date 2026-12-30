@@ -859,8 +859,18 @@ impl_vec_clone!(StorageInvitation, StorageInvitationVec, StorageInvitationVecDes
 impl_vec_partialeq!(StorageInvitation, StorageInvitationVec);
 impl_option!(StorageInvitation, OptionStorageInvitation, copy = false, [Debug, Clone, PartialEq]);
 
-/// A file that was sent to a space and that a manager decides about, because its sender may not send files there any
-/// more.
+/// Why a file that was sent to a space is not in it by itself.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StorageHeldReason {
+    /// Its sender, or the member who made the link it came through, may not send files here any more. Example: Ben was
+    /// removed while his file was on its way.
+    SenderMayNotSend,
+    /// The link it came through had ended, and whoever ended it did not see this file yet.
+    LinkHadEnded,
+}
+
+/// A file that was sent to a space and that a manager decides about. `why` says for what reason.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct StorageHeldFile {
@@ -876,6 +886,8 @@ pub struct StorageHeldFile {
     pub member: AzString,
     /// The id of the link it came through. Anybody who has the link may have sent it.
     pub link_id: OptionString,
+    /// Why it is not in the space.
+    pub why: StorageHeldReason,
 }
 
 impl_vec!(StorageHeldFile, StorageHeldFileVec, StorageHeldFileVecDestructor, StorageHeldFileVecDestructorType, StorageHeldFileVecSlice, OptionStorageHeldFile);

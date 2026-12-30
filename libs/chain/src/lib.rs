@@ -17,6 +17,8 @@
 //! | the head a device pins and never lets go backwards: [`HeadPin`], [`PinVerdict`], [`HeadRefusal`] | [`pin`] | 5.9, 5.13, 6.10 V3 |
 //! | heads exchanged between devices: [`compare_peer`], [`PeerVerdict`] | [`peers`] | 5.9 |
 //! | checkpoints: [`checkpoint_due`], [`Checkpoint`], [`verify_from_checkpoint`] | [`checkpoint`] | 5.9 |
+//! | what the metadata group signs: [`TeamHead`], [`SpaceHead`], [`SignedTime`], [`SignedEnds`] | [`signed`], [`heads`], [`signed_time`], [`ends`] | 5.9, 5.13, 2.4 |
+//! | how far an author had read: [`Position`], [`Home`] | [`position`] | 5.9 |
 //! | a device's re-anchoring after an announced restore: [`reanchor`], [`RestoreTrust`] | [`restore`] | 2.17, 5.13, 12 E4 |
 //!
 //! The rules, in one place: an entry is the NEXT one only if it belongs to the chain, its copy is
@@ -57,30 +59,48 @@
 #![warn(missing_docs)]
 
 pub mod checkpoint;
+pub mod ends;
 pub mod entry;
+pub mod heads;
 pub mod link;
 pub mod peers;
 pub mod pin;
+pub mod position;
 pub mod restore;
+pub mod signed;
+pub mod signed_time;
+mod text;
 
 // The restore epoch (defined once, in `azlin-seams`): re-exported because it is part of the signed
 // head and of every entry.
 pub use azlin_seams::RestoreEpoch;
 
 pub use checkpoint::{
-    checkpoint_due, verify_from_checkpoint, Checkpoint, CHECKPOINT_AGE, CHECKPOINT_ENTRIES,
+    checkpoint_due, verify_after_space_head, verify_after_team_head, verify_from_checkpoint,
+    Checkpoint, CHECKPOINT_AGE, CHECKPOINT_ENTRIES,
 };
+pub use ends::{LogRecordEnd, SignedEnds, LOG_ENDS_MOST};
 pub use entry::{
     require_signed, Alarm, ChainEntry, ChainId, ChainKind, Head, HeadVerifier, SignedHead,
 };
+pub use heads::{HeadAge, LastEntry, SpaceHead, SpaceLog, TeamHead, HEAD_AGE_MOST};
 pub use link::{verify_from_genesis, Admitted, Chain, ChainRefusal, Placement, RefusalClass, Tip};
-pub use peers::{compare_peer, PeerVerdict};
+pub use peers::{compare_peer, compare_peer_space, compare_peer_team, PeerVerdict};
 pub use pin::{HeadPin, HeadRefusal, PinVerdict, MAX_PINNED_CHAINS};
+pub use position::{Home, Position};
 pub use restore::{
     reanchor, rollback_alarm, verify_record, Kept, LogEnd, Moved, Reanchored, ResendRange,
     RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow, RestoreRows, RestoreSig,
     RestoreSigVerifier, RestoreSigner, RestoreTrust, RowName, RowsError, ShownRow, StrictTrust,
     VerifiedRestore, MAX_SHOWN_ROWS, RESTORE_RECORD_V1,
+};
+pub use signed::{
+    Document, DocumentRefusal, DocumentVerifier, NoDocument, Signed, LOG_ENDS_V1, SPACE_HEAD_V1,
+    TEAM_HEAD_V1, TIME_V1,
+};
+pub use signed_time::{
+    NoTime, SignedTime, TimeAnswer, TimeQuestion, TimeQuestions, TimeRefusal, TIME_PATH_MOST,
+    TIME_QUESTIONS_MOST,
 };
 
 #[cfg(test)]

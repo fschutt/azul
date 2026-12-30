@@ -35,6 +35,9 @@
 //! - **Only sealed things go out.** [`Client::store`] takes a sealed pack, and no call takes bytes.
 //! - **A lost answer is not a second commit.** After a fault the client first finds out what the
 //!   storage has.
+//! - **What one server says is no proof.** It comes as [`Claimed`], which can be shown and which can
+//!   decide what is asked next. What deletes something takes a type that was checked: [`Stored`] and
+//!   [`Unneeded`].
 //! - **A head is a hint where to look, never a fact.** The entry behind it is signed, and it is
 //!   checked here with [`azlin_space_log`]. A head without the work of this device in its history is merged and never taken.
 //! - **What this device has accepted, it does not forget.** An older state is refused, also after a
@@ -49,20 +52,27 @@
 //! | `client` | start, stop, and the way of one question |
 //! | `link`, `pool`, `tls` | one connection with its proof, all connections, the encryption |
 //! | `nodes`, `chart` | which servers there are, from the signed map |
+//! | [`first`] | the way from an `azlin://` text to a client, and the question to the person before it |
 //! | `repeat` | what is asked again, where and when |
 //! | `uploads`, `journal` | a pack on its way, and the note that survives a crash |
-//! | `objects` | reading, listing, deleting |
+//! | `objects`, `unneeded` | reading, listing, deleting, and what may be deleted |
+//! | `claimed`, `stored` | what a server has told, and when a pack is safe |
+//! | `question`, `rows` | when a person is asked before files go, and what a changed file does on this disk |
 //! | `heads`, `head`, `memory` | the newest state of a space, and what this device knows of it |
 //! | `restored` | the signed notice that the storage was set back to a copy |
+//! | [`enroll`] | opening an account, letting a device in and taking one out |
 //! | `disk`, `tasks`, `turns` | small files, the tasks of this client, one after the other |
 
 #![forbid(unsafe_code)]
 
 mod account;
 mod chart;
+mod claimed;
 mod client;
 mod disk;
+pub mod enroll;
 mod fault;
+pub mod first;
 mod head;
 mod heads;
 mod journal;
@@ -72,26 +82,39 @@ mod node;
 mod nodes;
 mod objects;
 mod pool;
+mod question;
 mod repeat;
 mod restored;
+mod rows;
 mod settings;
+mod stored;
 mod tasks;
 mod tls;
 mod turns;
+mod unneeded;
 mod uploads;
 
 pub use account::{Account, Holder, Introduction, NoCredential};
 pub use azlin_cluster_map::open::{Anchors, Refused as NoMap};
+pub use claimed::Claimed;
 pub use client::{Client, NoStart};
 pub use disk::Trouble;
 pub use fault::{Lost, NoLink, NotDone};
 pub use head::{
-    Base, Common, HeadStep, History, Moved, NotReady, Ours, Refusal, Survivor, Theirs, Unsure,
+    Base, Common, HeadStep, History, Moved, NewHead, NotReady, Ours, Refusal, Survivor, Theirs,
+    Unsure,
 };
 pub use memory::BadHead;
 pub use node::{NodeAt, NodeId};
 pub use objects::{Found, Page, Part};
+pub use question::{
+    losses, question, Change, Files, Question, Recently, Since, Unreadable, ALL_FROM, AT_ONCE,
+    A_DAY, FEW, MANY_AT_ONCE, UNREADABLE_FROM,
+};
 pub use restored::NoNotice;
+pub use rows::{on_this_disk, Compared, Done, First, Todo, Where};
 pub use settings::{BadLimit, ClientSettings, Limits};
+pub use stored::{MayLose, Pieces, Stored, TooFewReceipts};
 pub use tls::NoTls;
-pub use uploads::{Resumed, Step, Stored, Uploads};
+pub use unneeded::{Instead, Named, StillNeeded, Unneeded};
+pub use uploads::{Committed, Resumed, Step, Uploads};

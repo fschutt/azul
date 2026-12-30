@@ -27,6 +27,7 @@ use tokio::{
 use crate::{
     account::Account,
     chart::{nodes_of, Chart, NotKept},
+    claimed::Claimed,
     disk::{Folder, Name, Trouble},
     fault::{Lost, NoLink, NotDone},
     link::{Broke, Sending},
@@ -98,7 +99,7 @@ impl std::error::Error for NoStart {}
 /// An answer, and the node that gave it.
 pub(crate) struct Answer<A> {
     pub(crate) from: NodeId,
-    pub(crate) said: A,
+    pub(crate) said: Claimed<A>,
     pub(crate) body: Vec<u8>,
 }
 
@@ -108,7 +109,7 @@ pub(crate) enum Unanswered {
     Look(Lost),
     /// The node refused. The body is the head that won, or the refused refresh.
     Refused {
-        why: Refusal,
+        why: Claimed<Refusal>,
         body: Vec<u8>,
         from: NodeId,
     },
@@ -356,7 +357,7 @@ impl Client {
                     self.nodes.has_answered(node);
                     return Ok(Answer {
                         from: node.id,
-                        said,
+                        said: Claimed::new(said),
                         body,
                     });
                 }
@@ -415,7 +416,7 @@ impl Client {
                 return Err(NotAsked::NoLink(why));
             }
         };
-        self.chart.hear_of(link.node().map);
+        self.chart.hear_of(link.node().to_ask_next().map);
         link.ask(sending, time).await.map_err(|why| match why {
             Broke::NotSent => NotAsked::NoLink(NoLink::Ended),
             Broke::Lost(lost) => NotAsked::Lost(lost),
@@ -430,9 +431,20 @@ impl Client {
                 Leader::Node { node } => id_of(&node),
                 Leader::Electing => None,
             }),
-            // The other nodes that `overloaded` names are nodes of the map, which the question goes
-            // to anyway.
-            _ => {}
+            // The other nodes that it names are nodes of the map, which the question goes to anyway.
+            Refusal::Overloaded(_)
+            | Refusal::Conflict(_)
+            | Refusal::RetryAfter(_)
+            | Refusal::NotReady(_)
+            | Refusal::NotFound(_)
+            | Refusal::Forbidden(_)
+            | Refusal::UnsupportedVerb(_)
+            | Refusal::BadRequest(_)
+            | Refusal::NotSealed(_)
+            | Refusal::Revoked(_)
+            | Refusal::QuotaExceeded(_)
+            | Refusal::Locked(_)
+            | Refusal::ClientTooOld(_) => {}
         }
     }
 
@@ -480,7 +492,7 @@ impl Client {
                 // Nothing that a node may answer to this question.
                 Err(Stop::NewMap { .. }) => return Err(NotDone::NoAnswer(Lost::Odd)),
             };
-            match answer.said.body {
+            match answer.said.to_ask_next().body {
                 MapBody::Same | MapBody::Seeds if before.is_some() => {
                     self.chart.is_newest();
                     return Ok(());
@@ -527,12 +539,8 @@ enum NotAsked {
 /// A question whose fields contradict each other never leaves. A node would refuse it with the same
 /// word.
 pub(crate) fn unwritable() -> NotDone {
-    NotDone::Refused(
-        BadRequest {
-            why: WhyBad::NotAllowed,
-        }
-        .into(),
-    )
+    let why = WhyBad::NotAllowed;
+    NotDone::Refused(Claimed::new(BadRequest { why }.into()))
 }
 
 /// A client that was not stopped ends its tasks all the same, without a goodbye to the nodes.
