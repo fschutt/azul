@@ -123,9 +123,17 @@ if [ "$mode" = system ]; then
   for unit in $units; do
     on_server "systemd-analyze verify /etc/systemd/system/$unit 2>&1 | sed 's/^/note  /' | head -n 20"
     walls="$(on_server "P=\$($systemctl show -P MainPID $unit); \$S grep -E '^(Uid|NoNewPrivs|Seccomp|CapEff|CapBnd):' /proc/\$P/status | tr -s '\t ' ' ' | tr '\n' ' '; $systemctl show -P MemoryMax -P TasksMax -P NRestarts $unit | tr '\n' ' '")"
+    # A service with a range of users is alone with them in a user namespace of its own, and has five rights over them (azrun/src/range.rs).
+    begins="$(printf '%s\n' "$unit" | on_server 'read -r U; if grep -q "^ExecStart=!" "/etc/systemd/system/$U"; then echo as-root; else echo as-its-user; fi')"
+    users="$(printf '%s\n' "$unit" | on_server 'read -r U; P=$($S systemctl show -P MainPID "$U"); if [ "$($S readlink "/proc/$P/ns/user")" = "$($S readlink /proc/1/ns/user)" ]; then echo of-the-machine; else echo of-its-own; fi')"
     echo "      $unit: $walls"
     case "$walls" in *'Uid: 0 '*) fail "$unit runs as root" ;; *'NoNewPrivs: 1 '*'Seccomp: 2 '*) ;; *) fail "$unit runs without its walls" ;; esac
-    case "$unit $walls" in azrun*'CapEff: 0000000000000000 CapBnd: 0000000000000000 '* | azproxy*'CapBnd: 0000000000000'*) ;; *) fail "$unit has rights of root" ;; esac
+    case "$unit $begins $users $walls" in
+      azproxy*' as-its-user of-the-machine '*'CapBnd: 0000000000000'*) ;;
+      azrun*' as-root of-its-own '*'CapEff: 00000000000800e1 CapBnd: 0000000000000000 '*) echo "      each site has a user of its own" ;;
+      azrun*' as-its-user of-the-machine '*'CapEff: 0000000000000000 CapBnd: 0000000000000000 '*) echo "note  this server gives no range of users: one user for all sites" ;;
+      *) fail "$unit has rights that it should not have ($begins, users $users)" ;;
+    esac
   done
   ok "both run as users of their own, with a filter for system calls and without the rights of root"
 fi
