@@ -428,6 +428,23 @@ impl Account {
         }
     }
 
+    /// The highest place of this log that something signed has shown: the end of the newest head that was taken, or a later
+    /// place that somebody has named since. [`None`]: neither has come yet.
+    ///
+    /// Example: whoever makes the next key of a space writes the place into it that he knows of the company of each guest. From
+    /// then on every device of the space refuses an older answer about that company ([`Account::must_reach`]).
+    ///
+    /// Caller: `azlin-storage-client`, for the table of a new key.
+    #[must_use]
+    pub fn known_place(&self) -> Option<Place> {
+        let shown = self.newest.as_ref().map(|newest| newest.told().place);
+        if self.is_behind() {
+            self.least
+        } else {
+            shown
+        }
+    }
+
     /// Whether the newest head that was taken comes up to everything that was named. When it does not, ask
     /// again before somebody is judged by it.
     #[must_use]

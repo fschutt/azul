@@ -20,7 +20,7 @@ use azlin_chain::{DocumentVerifier, GroupTime, HeadPin, Restores, Running, Signe
 use azlin_contract::native::Status;
 use azlin_guest_proof::{Account, Head, KeyNow, Keys, NoProof, WhoIsWrong};
 use azlin_known::{Read, Why};
-use azlin_regbase::document_verifier;
+use azlin_regbase::{document_verifier, Place};
 use azlin_seams::{AccountId, Hash48, MemberId, SpaceId, Stamp};
 use azlin_spaces::{GrantRole, Grantee, LetIn, OtherTeam, SpaceState, ToAsk};
 use azlin_wire::{
@@ -106,6 +106,25 @@ impl Others {
     pub(super) fn signed(&self, account: AccountId) -> Option<Stamp> {
         let head = self.accounts.get(&account)?.team.head()?;
         Some(head.told().signed)
+    }
+
+    /// For each account with a guest in this space: the highest place of its log that this device knows
+    /// ([`Account::known_place`]).
+    ///
+    /// The order that has let in a guest names a place, so every one of them has one. An account that is missing here all the same
+    /// is one of which this device has read no order, and whoever asks has to stop.
+    pub(super) fn places_of_guests(&self, list: &SpaceState) -> BTreeMap<AccountId, Place> {
+        let guests = list
+            .active_grants()
+            .filter_map(|grant| match grant.grantee {
+                Grantee::External { account, member: _ } => Some(account),
+                Grantee::Member(_) | Grantee::Group(_) | Grantee::Capability(_) => None,
+            });
+        let places = guests.filter_map(|account| {
+            let known = self.accounts.get(&account)?;
+            Some((account, known.team.known_place()?))
+        });
+        places.collect()
     }
 
     /// To which key something may be sealed for somebody of another account ([`Account::key_now`]).

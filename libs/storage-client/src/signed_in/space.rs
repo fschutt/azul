@@ -1,6 +1,6 @@
 //! The member list of a space, as this device has read and checked it.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use azlin_chain::{ChainRefusal, Restores, SeenHead};
 use azlin_guest_proof::KeyNow;
@@ -567,6 +567,13 @@ impl Who {
         now: Stamp,
     ) -> Read<KeyNow<'_>> {
         self.list.others.key_now(account, member, now)
+    }
+
+    /// For each account with a guest in this space: the highest place of its log that this device knows. The next key of the
+    /// space names them, so that no device takes an older answer about those accounts from then on.
+    #[must_use]
+    pub fn places_of_guests(&self) -> BTreeMap<AccountId, Place> {
+        self.list.others.places_of_guests(&self.list.state)
     }
 
     /// Asks both lists about one thing.
