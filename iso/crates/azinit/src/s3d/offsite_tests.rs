@@ -29,6 +29,8 @@ pub(super) struct Dav {
     ignore_range: bool,
     /// Every request is answered with this status (a target that is down or full).
     refuse: Option<u16>,
+    /// The login can only read: whatever writes is answered with 403.
+    only_reads: bool,
     /// Every request waits this long first (a slow target).
     delay_ms: u64,
     /// OPTIONS answers without a DAV header: a plain HTTP server, not a WebDAV one.
@@ -125,6 +127,9 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
     };
     if let Some(code) = d.refuse {
         return reply(StatusCode::from_u16(code).unwrap(), vec![]);
+    }
+    if d.only_reads && ["PUT", "MKCOL", "MOVE", "DELETE"].contains(&method.as_str()) {
+        return reply(StatusCode::FORBIDDEN, vec![]);
     }
     match method.as_str() {
         "OPTIONS" => {
@@ -2006,6 +2011,36 @@ async fn b4_2_no_snapshot_that_checks_is_unverified() {
         .passes()
         .expect_err("an unverified restore is not whole");
     assert!(why.contains("cannot confirm"), "{why}");
+}
+
+/// The login in the recovery kit can only read. The provider says 403 to everything that writes, and the copy comes back all the same.
+#[tokio::test]
+async fn a_login_that_can_only_read_is_enough_for_a_restore() {
+    let (url, dav) = dav_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_src, _c, _, a) = copy_with_two_snapshots(&url, dir.path()).await;
+    dav.lock().unwrap().only_reads = true;
+    // a client that has seen nothing of the target yet
+    let kit = client(&url);
+    let refused = kit.put_bytes("probe", Bytes::from_static(b"x")).await;
+    assert!(refused.is_err(), "the login writes");
+    let dst = Mem::new();
+    let options = RestoreOptions::default();
+    let report = restore_with(&dst, &kit, None, options, dir.path(), &|_| {}).await;
+    assert!(report.unwrap().passes().is_ok());
+    assert_eq!(stored(&dst, "a"), Some(a));
+}
+
+/// A typing error in the address. "Nothing to restore" would be a green report about a storage that is gone.
+#[tokio::test]
+async fn an_address_without_a_copy_is_no_empty_copy() {
+    let (root, _dav) = dav_server_empty().await;
+    let dir = tempfile::tempdir().unwrap();
+    let options = RestoreOptions::default();
+    let nowhere = client(&format!("{root}cpoy/"));
+    let refused = restore_with(&Mem::new(), &nowhere, None, options, dir.path(), &|_| {}).await;
+    let why = refused.expect_err("a restore out of nothing");
+    assert!(why.contains("there is no copy at"), "{why}");
 }
 
 /// A snapshot torn at the provider is passed over for the older one, said (the report keeps the
