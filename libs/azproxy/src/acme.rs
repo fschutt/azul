@@ -1065,8 +1065,8 @@ fn scope_ok(scope: &str) -> bool {
 }
 
 /// The name of an account at an authority, `account-SCOPE-AUTHORITY`: whom it is for (a network, or one proxy) and the authority. Its files
-/// have this name on the owner's computer and on the servers, so a server that is in two networks keeps their accounts apart: with one for
-/// both, a server of the one network gets certificates for the websites of the other.
+/// have this name on the owner's computer and on the servers, so a server that moves to another network keeps the accounts of the two apart: with one
+/// for both, a server of the one network gets certificates for the websites of the other.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountName(String);
 

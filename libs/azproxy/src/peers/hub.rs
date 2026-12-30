@@ -1,4 +1,4 @@
-//! What one server knows of its networks: the servers of the signed lists, how they stand, and the apps that run here. One thread keeps
+//! What one server knows of its network: the servers of the signed list, how they stand, and the apps that run here. One thread keeps
 //! it fresh ([`Hub::run`]), one more for each other server asks how it stands.
 
 use std::{
@@ -500,7 +500,7 @@ impl Hub {
 
     /// Counts a request that runs here.
     #[must_use]
-    pub fn begin(&self, name: &str) -> Running<'_> {
+    pub fn running(&self, name: &str) -> Running<'_> {
         let app = self.app(name);
         app.running.fetch_add(1, Ordering::Relaxed);
         self.running.fetch_add(1, Ordering::Relaxed);

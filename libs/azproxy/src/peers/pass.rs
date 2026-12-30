@@ -221,7 +221,7 @@ impl Write for Outlet<'_> {
 ///
 /// The refusal.
 pub fn run_here<R: BufRead>(hub: &Arc<Hub>, app: &str, request: &Request, reader: &mut R, writer: &mut dyn Write, visit: &Visit<'_>) -> Result<Relayed, (Refused, bool)> {
-    let _running = hub.begin(app);
+    let _running = hub.running(app);
     let mut reader = Once { inner: reader, used: false };
     let whose = hub.whose(app, request, visit.peer);
     let mut heard = Heard::new(writer, Some(&whose));

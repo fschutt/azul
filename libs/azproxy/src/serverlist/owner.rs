@@ -32,6 +32,9 @@ use crate::{
 /// Below this many the owner hears how many servers can still be taken out of a network: the list names every one of them for ever.
 const FEW_REMOVALS: usize = 100;
 
+/// The file of [`owner_file`].
+const OWNER_FILE: &str = "owner.pub";
+
 fn lists(home: &Home) -> PathBuf {
     home.dir().join("lists")
 }
@@ -42,7 +45,14 @@ fn file(home: &Home, network: &str) -> PathBuf {
 
 /// The public half of the key that signed the lists here. A command that only reads a list checks it with this one, so it asks the keyring for nothing.
 fn owner_file(home: &Home) -> PathBuf {
-    lists(home).join("owner.pub")
+    lists(home).join(OWNER_FILE)
+}
+
+/// The public key with which the lists here are read, as its file has it: the name of the file in the folder `lists`, and the text. `None` without one that is a key.
+pub(crate) fn owner_text(home: &Home) -> Option<(&'static str, Vec<u8>)> {
+    let bytes = perm::read_capped(&owner_file(home), crate::records::MAX_BUNDLE_BYTES as u64).ok()?;
+    crate::records::public_from_text(std::str::from_utf8(&bytes).ok()?).ok()?;
+    Some((OWNER_FILE, bytes))
 }
 
 /// Keeps `owner` as the key that signs the lists here. The lists of another key count as damaged from then on.
