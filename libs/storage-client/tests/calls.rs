@@ -14,6 +14,7 @@ use azlin_content::{pack::pack_name, PackId, PackName};
 use azlin_contract::native::Verb;
 use azlin_regbase::{LeaderTime, LogName, MemberId, RecordNumber, RecordPlace};
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, RestoreEpoch, SpaceId, Span};
+use azlin_spaces::TableName;
 use azlin_sync_node::{HoldOn, LockKind, Order};
 use azlin_wire::{
     body::Body,
@@ -44,7 +45,7 @@ use azul_testroom::Room;
 use bytes::Bytes;
 use common::{
     device::{settings, Device, Shared},
-    group::{first_entry, later, NOW},
+    group::{earlier, first_entry, later, Group, NOW},
     person::{ACCOUNT, DEVICE},
     storage::{Fate, Storage},
     OTHER_SPACE, SPACE,
@@ -750,6 +751,46 @@ async fn the_ends_of_another_space_are_not_those_of_this_one() {
     let told = app.client.log_ends(ACCOUNT, SPACE).await;
     let is_refused = matches!(told, Err(NotDone::NoWord(NoWord::Refused(_))));
     assert!(is_refused, "{told:?}");
+    app.client.stop().await;
+}
+
+/// The group that signs gets a new key every 30 days. In March a device reads messages from before the key of January, and it cannot check the signature
+/// under the table of that time any more. The entry of the key names the table. So the right one counts, and a server that shows another one is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ends_of_a_key_from_january_are_read_in_march() {
+    let app = App::beside(2).await;
+    let in_january = Group::default();
+    let table = |last| -> Signed<SignedEnds> {
+        let end = LogRecordEnd {
+            log: LogName::from_bytes([7; 16]),
+            end: record(last),
+        };
+        in_january.sign(SignedEnds {
+            account: ACCOUNT,
+            space: SPACE,
+            at: earlier(Span::days(60)),
+            ends: vec![end],
+        })
+    };
+    let says = |ends: &Signed<SignedEnds>| {
+        let page = LogPage::Ends;
+        Fate::says_with(LogGetAnswer { page }, &ends.write().unwrap())
+    };
+    let (ours, shorter) = (table(4), table(3));
+    let named = TableName::of(&ours.write().unwrap());
+    let key = Epoch::new(2).unwrap();
+    app.hears(Verb::LogGet, [says(&shorter), says(&ours)]);
+    let told = app.client.log_ends_of_key(SPACE, key, &named).await;
+    assert_eq!(told, Ok(Some(ours)));
+    let asked = app.asked(Verb::LogGet);
+    assert_ne!(asked[0], asked[1]);
+
+    let page = LogPage::NoEnds;
+    let hidden = Fate::says(LogGetAnswer { page });
+    let shorter = (0..9).map(|_| says(&shorter));
+    app.hears(Verb::LogGet, [hidden].into_iter().chain(shorter));
+    let told = app.client.log_ends_of_key(SPACE, key, &named).await;
+    assert_eq!(told, Ok(None));
     app.client.stop().await;
 }
 
