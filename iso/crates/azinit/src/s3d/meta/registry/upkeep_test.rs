@@ -1,10 +1,12 @@
 //! The leader's own work: the keys of the group, from the first one to the end of an old one, and what is due because time went by.
 
 use azlin_proto::keys::Seed;
-use azlin_regbase::{KeyEpoch, LeaderTime, VoterId};
+use azlin_regbase::{DayStart, KeyEpoch, LeaderTime, VoterId};
+use azlin_registry::entries::LogMark;
 use azlin_registry::rows::{DeviceState, KeyState};
 use azlin_registry::testkit::Fixture;
 use azlin_registry::Change;
+use azlin_seams::Hash48;
 
 use super::super::issue::Signs;
 use super::super::leader_tests::{Leader, DAY, T0};
@@ -156,7 +158,7 @@ async fn another_server_sends_no_other_order_this_way() {
     leader.keys.open().await.unwrap();
 }
 
-/// A new laptop waits for two days until it counts.
+/// Somebody asks to be let in as Anna, and nobody lets him in. After a week the storage forgets him.
 #[tokio::test]
 async fn what_is_due_is_done_once_and_a_quiet_cluster_logs_no_entry() {
     let leader = Leader::new().await;
@@ -167,7 +169,7 @@ async fn what_is_due_is_done_once_and_a_quiet_cluster_logs_no_entry() {
     let mut base = Fixture::personal();
     let laptop = base.add_device(base.account, base.owner, DeviceState::Pending);
     let mut row = base.reg.device(&laptop).unwrap().unwrap();
-    row.hold_until = Some(LeaderTime::from_secs(T0 + 2 * DAY));
+    row.last_seen = DayStart::of(LeaderTime::from_secs(T0));
     let account = base.reg.account(&base.account).unwrap().unwrap();
     let member = base.reg.member(&base.account, &base.owner).unwrap();
     leader.commit(&[
@@ -175,13 +177,42 @@ async fn what_is_due_is_done_once_and_a_quiet_cluster_logs_no_entry() {
         Change::PutMember(member.unwrap()),
         Change::PutDevice(row),
     ]);
-    leader.days_later(1);
+    leader.days_later(7);
     assert_eq!(do_what_is_due(&leader).await, quiet);
-    assert_eq!(leader.entries(), entries, "it waits until tomorrow");
-    leader.days_later(2);
+    assert_eq!(leader.entries(), entries, "this day is still his");
+    leader.days_later(8);
     assert_eq!(do_what_is_due(&leader).await, quiet);
     assert_eq!(do_what_is_due(&leader).await, quiet);
     assert_eq!(leader.entries(), entries + 1);
     let row = look(&leader.sm, move |view| view.device(&laptop)).await;
-    assert_eq!(row.unwrap().unwrap().state, DeviceState::Active);
+    assert_eq!(row.unwrap().unwrap().state, DeviceState::Revoked);
+}
+
+/// Somebody has damaged a row of Anna's team log. The regular work goes on without her, and the operator reads whose log it is. It is
+/// looked at again an hour later.
+#[tokio::test]
+async fn a_damaged_team_log_is_told_with_its_account() {
+    let leader = Leader::new().await;
+    let base = Fixture::personal();
+    let account = base.reg.account(&base.account).unwrap().unwrap();
+    let member = base.reg.member(&base.account, &base.owner).unwrap();
+    leader.commit(&[
+        Change::PutAccount(account),
+        Change::PutMember(member.unwrap()),
+        Change::PutLogMark(LogMark {
+            account: base.account,
+            log: LogOf::Team,
+            run: Hash48::from_bytes([9; 48]),
+            settled: LeaderTime::from_secs(T0),
+            due: Some(LeaderTime::from_secs(T0 + 1)),
+        }),
+    ]);
+    leader.days_later(1);
+    let told = do_what_is_due(&leader).await;
+    let whose = format!("the team log of {:?}", base.account);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told.iter().all(|line| line.contains(&whose)), "{told:?}");
+    let entries = leader.entries();
+    assert!(do_what_is_due(&leader).await.is_empty());
+    assert_eq!(leader.entries(), entries, "it rests");
 }

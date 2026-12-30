@@ -24,7 +24,7 @@ use azlin_registry::dispatch::team_log::door::{look_at, Signatures, Stays};
 use azlin_registry::dispatch::team_log::keys::KeyRefused;
 use azlin_registry::dispatch::team_log::refused::{InvitationSays, RuleSays};
 use azlin_registry::dispatch::team_log::{
-    AddsAs, Append, NoTeam, NotAdded, TeamLogCmd, TeamLogReply, TeamStates,
+    lies_under, AddsAs, Append, NoTeam, NotAdded, TeamLogCmd, TeamLogReply, TeamStates,
 };
 use azlin_registry::dispatch::{Answer, Command, Stopped};
 use azlin_registry::entries::{EntriesLimit, EntryKey, EntryRow, LogOf};
@@ -34,6 +34,7 @@ use azlin_wire::bad::Bad;
 use azlin_wire::body::Body as _;
 use azlin_wire::frame::frame;
 use azlin_wire::head::Header;
+use azlin_wire::ids::Voucher;
 use azlin_wire::question::Ask;
 use azlin_wire::refuse::{BadRequest, Lost, Missing, WhyBad, WhyForbidden, WhyNoAccount};
 use azlin_wire::values::{Rows, Setting};
@@ -56,8 +57,18 @@ impl Asked for TeamLogAppend {
         match self.adding {
             Adding::Member | Adding::Recovering => About::Account,
             Adding::Invited { account, member } => About::Invitation { account, member },
-            Adding::First { account, .. } => About::NewAccount(account),
+            Adding::First { account, voucher } => About::NewAccount {
+                account,
+                voucher: set(voucher).as_ref().and_then(lies_under),
+            },
         }
+    }
+}
+
+fn set(voucher: Setting<Voucher>) -> Option<Voucher> {
+    match voucher {
+        Setting::Is(secret) => Some(secret),
+        Setting::Unset => None,
     }
 }
 
@@ -88,10 +99,7 @@ where
         Adding::Member => AddsAs::Member,
         Adding::Invited { member, .. } => AddsAs::Invited { member },
         Adding::First { voucher, .. } => AddsAs::First {
-            invitation: match voucher {
-                Setting::Is(secret) => Some(secret),
-                Setting::Unset => None,
-            },
+            invitation: set(voucher),
         },
         Adding::Recovering => AddsAs::Recovering,
     };
@@ -205,7 +213,9 @@ impl Entry for TeamLogCmd {
             (AddsAs::Invited { member: comes }, About::Invitation { account, member }) => {
                 comes == member && *account == change.account
             }
-            (AddsAs::First { .. }, About::NewAccount(account)) => *account == change.account,
+            (AddsAs::First { invitation }, About::NewAccount { account, voucher }) => {
+                *account == change.account && *voucher == invitation.as_ref().and_then(lies_under)
+            }
             _ => false,
         };
         if !(of_this_verb && of_this_one) {

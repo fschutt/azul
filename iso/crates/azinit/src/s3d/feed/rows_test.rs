@@ -8,10 +8,10 @@ use azlin_wire::ids::{DropId, HeadNumber, ObjectName, RequestId};
 use azlin_wire::values::Amount;
 use azlin_wire::verbs::{Ended, KeyOwner, News};
 
-use super::super::test_source::Memory;
+use super::super::test_source::{heads_in, Memory};
 use super::super::{Part, Parts, Scope};
 use super::{
-    forget, heads, page, round, Item, More, Page, Reached, Sees, Since, Wanted, Whom, ENDED_MOST,
+    forget, page, round, Item, More, Page, Reached, Sees, Since, Wanted, Whom, ENDED_MOST,
     ROWS_MOST, VERSIONS_MOST,
 };
 
@@ -143,7 +143,7 @@ fn a_space_is_read_where_its_owner_has_it() {
     assert_eq!(news(&read(&group, Scope::Space(S1), 0)), []);
     group.head(BERT, S1, 9);
     let both = [(ANNA, S1), (BERT, S1)];
-    let numbers = group.0.with_db(|db| heads(db, &both)).unwrap();
+    let numbers = group.0.with_db(|db| heads_in(db, &both)).unwrap();
     assert_eq!(numbers, [(S1, None), (S1, HeadNumber::new(9))]);
 }
 
@@ -406,10 +406,10 @@ fn a_row_that_cannot_be_read_is_not_silence() {
         assert!(page(db, &wanted(Scope::Account(ANNA))).is_err());
         assert!(page(db, &wanted(Scope::Space(S1))).is_err());
         // the numbers of the heads come from the registry
-        assert!(heads(db, &[(ANNA, S1)]).is_ok());
+        assert!(heads_in(db, &[(ANNA, S1)]).is_ok());
         db.conn
             .execute("update reg_sync_row set row = x'00'", [])
             .unwrap();
-        assert!(heads(db, &[(ANNA, S1)]).is_err());
+        assert!(heads_in(db, &[(ANNA, S1)]).is_err());
     });
 }

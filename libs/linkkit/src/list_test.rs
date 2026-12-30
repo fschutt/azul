@@ -18,7 +18,7 @@ fn bytes(length: usize, seed: u8) -> Vec<u8> {
 }
 
 /// The file as a visitor reads it, with what he may read of the packs.
-fn read(list: &Arc<SharedList>, file: usize, packs: &Packs) -> Result<Vec<u8>, Changed> {
+fn read(list: &Arc<SharedList>, file: usize, packs: &Packs) -> Result<Vec<u8>, Unreadable> {
     let mut reading = Reading::new(Arc::clone(list), file).unwrap();
     let mut out = Vec::new();
     while let Some(need) = reading.needs() {
@@ -181,15 +181,18 @@ fn a_file_that_is_not_the_one_of_the_list_is_refused() {
     let pack = &packs[&need.pack];
     let mut sealed = pack[need.from as usize..(need.from + need.length) as usize].to_vec();
     sealed[30] ^= 1;
-    assert_eq!(reading.give(&sealed, &TurnedAround), Err(Changed));
+    assert_eq!(
+        reading.give(&sealed, &TurnedAround),
+        Err(Unreadable::Changed)
+    );
     assert_eq!(
         reading.give(
             &pack[need.length as usize..][..need.length as usize],
             &TurnedAround
         ),
-        Err(Changed)
+        Err(Unreadable::Changed)
     );
-    assert_eq!(reading.end(), Err(Changed), "it is not whole");
+    assert_eq!(reading.end(), Err(Unreadable::Changed), "it is not whole");
 
     // The pieces are right and the hash of the file is another one.
     let mut other = Arc::into_inner({
@@ -198,7 +201,7 @@ fn a_file_that_is_not_the_one_of_the_list_is_refused() {
     })
     .unwrap();
     other.files[0].blake3[0] ^= 1;
-    assert_eq!(read(&Arc::new(other), 0, &packs), Err(Changed));
+    assert_eq!(read(&Arc::new(other), 0, &packs), Err(Unreadable::Changed));
 }
 
 #[test]
@@ -230,8 +233,8 @@ fn a_file_that_was_stored_in_a_smaller_form_comes_back_whole() {
     opened.files[0].transform.as_mut().unwrap().id = 8;
     assert_eq!(
         read(&Arc::new(opened), 0, &packs),
-        Err(Changed),
-        "a form that nobody knows"
+        Err(Unreadable::NotInThisProgram),
+        "a form of a later version"
     );
 }
 

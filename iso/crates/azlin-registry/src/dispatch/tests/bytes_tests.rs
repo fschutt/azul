@@ -27,7 +27,7 @@ use crate::account::{
 };
 use crate::canon::{from_slice, to_vec, Canon};
 use crate::check::AccountSays;
-use crate::devices;
+use crate::devices::{BeginSweep, RevocationSweep};
 use crate::dispatch::map::{MapCmd, MapRefused, MapReply, SentMap};
 use crate::dispatch::sync::SyncSwept;
 use crate::dispatch::team_log::due::{Contradicts, TeamsSettled};
@@ -154,6 +154,7 @@ fn orders() -> Vec<Command> {
             map: map(),
         }),
         Command::Map(MapCmd::Next(map())),
+        Command::Map(MapCmd::Keys(map().keys)),
     ]);
     orders
 }
@@ -164,7 +165,10 @@ fn map() -> SentMap {
     let map = fixture::grid(1, 1, 1, Rule::ONE_SERVER, fixture::even);
     SentMap {
         row: key.sign(&map).expect("a signature"),
-        key: fixture::vouched(&key, 5),
+        keys: vec![
+            fixture::vouched(&key, 5),
+            fixture::vouched(&fixture::map_key(2), 9),
+        ],
     }
 }
 
@@ -300,10 +304,15 @@ fn answers() -> Vec<Answer> {
     answers.push(Answer::Refresh(RefreshOutcome::NotTheNewest { attempt: 3 }));
     answers.extend(stopped.into_iter().map(Answer::Stopped));
     answers.extend(
-        [MapReply::Taken, MapReply::Settled, MapReply::Same]
-            .into_iter()
-            .chain(MapRefused::VARIANTS.map(MapReply::Refused))
-            .map(Answer::Map),
+        [
+            MapReply::Taken,
+            MapReply::Settled,
+            MapReply::Same,
+            MapReply::KeysTaken,
+        ]
+        .into_iter()
+        .chain(MapRefused::VARIANTS.map(MapReply::Refused))
+        .map(Answer::Map),
     );
     answers.extend(accounts.into_iter().map(Answer::Account));
     answers.extend(
@@ -339,10 +348,8 @@ fn answers() -> Vec<Answer> {
                 }],
                 more: true,
             }),
-            holds: Ok(devices::SweepReport {
-                activated: 1,
+            begins: Ok(BeginSweep {
                 expired: 2,
-                pruned: 3,
                 more: true,
             }),
             revocations: Err(broken),
@@ -408,6 +415,10 @@ fn every_order_has_one_form() {
 #[test]
 fn every_answer_has_one_form() {
     answers().iter().for_each(has_one_form);
+    has_one_form(&RevocationSweep {
+        pruned: 3,
+        more: true,
+    });
 }
 
 #[test]

@@ -12,8 +12,10 @@
 //! owns it (S16c's link record, S16f's paired request, S16a's comment log); an app principal's scope
 //! names a space and the permissions on it ([`AppPerms`]: read, write, manage, the three capabilities
 //! of the registry's grants). The scope of a recovery way ([`Scope::Recovering`]) names nothing: it is
-//! about the account and the member of the credential, and stands alone. A later unit adds a kind by a new number here, in a new version of this
-//! crate: an older verifier refuses it.
+//! about the account and the member of the credential, and stands alone. The scope of an app that does
+//! what its grants say ([`Scope::AppItself`]) names nothing either and stands alone too: the node looks
+//! the grants up for each question, as it does for a person. A later unit adds a kind by a new number
+//! here, in a new version of this crate: an older verifier refuses it.
 //!
 //! [`Scopes`] is canonical by construction: sorted, without duplicates, at most [`MAX_SCOPES`], and at
 //! most one app scope per space (the permissions of two are their union). The wire decoder REFUSES any
@@ -38,6 +40,7 @@ const KIND_REQUEST_UPLOAD: u64 = 2;
 const KIND_LOG_APPEND: u64 = 3;
 const KIND_APP: u64 = 4;
 const KIND_RECOVERING: u64 = 5;
+const KIND_APP_ITSELF: u64 = 6;
 
 /// One 16-byte reference of a scope: bytes, a `Debug` that prints four of them, no `Default`.
 macro_rules! scope_ref {
@@ -193,6 +196,10 @@ pub enum Scope {
     /// log of his account and send the entries that a way may sign: throw out his own devices, bring one
     /// in, stop what stands lower. No files, no grants, no rules.
     Recovering,
+    /// An app that may do what its grants say at the moment of the question. The node looks them up each
+    /// time, so a space that somebody gives to a mail server counts at once, and one that is taken away
+    /// ends at once. It names no space: whoever reads it still has to look for the grant.
+    AppItself,
 }
 
 impl fmt::Debug for Scope {
@@ -203,6 +210,7 @@ impl fmt::Debug for Scope {
             Scope::LogAppend { log } => write!(f, "LogAppend({log:?})"),
             Scope::App(app) => write!(f, "App({app:?})"),
             Scope::Recovering => f.write_str("Recovering"),
+            Scope::AppItself => f.write_str("AppItself"),
         }
     }
 }
@@ -229,7 +237,8 @@ pub enum ScopedOp {
         /// The log.
         log: LogRef,
     },
-    /// An app principal using a space with these permissions.
+    /// An app principal using a space with these permissions. [`Scope::AppItself`] does not cover it: the
+    /// credential alone never opens a space, the grant of the app has to be looked up.
     App {
         /// The space.
         space: SpaceId,
@@ -239,6 +248,9 @@ pub enum ScopedOp {
     /// Reading the team log, or sending an entry to it, with a recovery way. Whether the way may sign this
     /// entry is decided where the entry is checked.
     Recovering,
+    /// An app asking with its grants. That it is an app, and that a grant reaches this space, is decided
+    /// where the grants are read.
+    AppItself,
     /// An operation that no scope names.
     Unscoped,
 }
@@ -299,7 +311,7 @@ fn covers(scope: &Scope, op: &ScopedOp) -> bool {
         (Scope::App(app), ScopedOp::App { space, need }) => {
             app.space == *space && app.perms.contains(*need)
         }
-        (Scope::Recovering, ScopedOp::Recovering) => true,
+        (Scope::Recovering, ScopedOp::Recovering) | (Scope::AppItself, ScopedOp::AppItself) => true,
         _ => false,
     }
 }
@@ -311,7 +323,8 @@ fn scope_within(inner: &Scope, outer: &Scope) -> bool {
         (Scope::LinkRead { .. }, Scope::LinkRead { .. })
         | (Scope::RequestUpload { .. }, Scope::RequestUpload { .. })
         | (Scope::LogAppend { .. }, Scope::LogAppend { .. })
-        | (Scope::Recovering, Scope::Recovering) => inner == outer,
+        | (Scope::Recovering, Scope::Recovering)
+        | (Scope::AppItself, Scope::AppItself) => inner == outer,
         _ => false,
     }
 }
@@ -331,6 +344,7 @@ fn meet(a: &Scope, b: &Scope) -> Option<Scope> {
         | (Scope::RequestUpload { .. }, Scope::RequestUpload { .. })
         | (Scope::LogAppend { .. }, Scope::LogAppend { .. })
         | (Scope::Recovering, Scope::Recovering)
+        | (Scope::AppItself, Scope::AppItself)
             if a == b =>
         {
             Some(*a)
@@ -378,7 +392,7 @@ impl Scopes {
     /// none.
     pub(crate) fn names_app(&self) -> bool {
         self.0.iter().any(|scope| match scope {
-            Scope::App(_) => true,
+            Scope::App(_) | Scope::AppItself => true,
             Scope::LinkRead { .. }
             | Scope::RequestUpload { .. }
             | Scope::LogAppend { .. }
@@ -390,6 +404,18 @@ impl Scopes {
     pub(crate) fn names_recovery(&self) -> bool {
         self.0.iter().any(|scope| match scope {
             Scope::Recovering => true,
+            Scope::LinkRead { .. }
+            | Scope::RequestUpload { .. }
+            | Scope::LogAppend { .. }
+            | Scope::App(_)
+            | Scope::AppItself => false,
+        })
+    }
+
+    /// Whether some scope is one that no credential carries beside another scope or for a device.
+    pub(crate) fn names_one_that_stands_alone(&self) -> bool {
+        self.0.iter().any(|scope| match scope {
+            Scope::Recovering | Scope::AppItself => true,
             Scope::LinkRead { .. }
             | Scope::RequestUpload { .. }
             | Scope::LogAppend { .. }
@@ -460,6 +486,7 @@ impl Scopes {
                         uint_of(u64::from(app.perms.bits())),
                     ]),
                     Scope::Recovering => Value::Array(vec![uint_of(KIND_RECOVERING)]),
+                    Scope::AppItself => Value::Array(vec![uint_of(KIND_APP_ITSELF)]),
                 })
                 .collect(),
         )
@@ -515,8 +542,10 @@ fn scope_from_value(item: &Value) -> Result<Scope, WireError> {
             }))
         }
         [Value::Uint(KIND_RECOVERING)] => Ok(Scope::Recovering),
+        [Value::Uint(KIND_APP_ITSELF)] => Ok(Scope::AppItself),
         [Value::Uint(
-            KIND_LINK_READ | KIND_REQUEST_UPLOAD | KIND_LOG_APPEND | KIND_APP | KIND_RECOVERING,
+            KIND_LINK_READ | KIND_REQUEST_UPLOAD | KIND_LOG_APPEND | KIND_APP | KIND_RECOVERING
+            | KIND_APP_ITSELF,
         ), ..] => Err(WireError::Malformed),
         [Value::Uint(_), ..] => Err(WireError::UnknownScope),
         _ => Err(WireError::Malformed),

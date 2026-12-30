@@ -101,8 +101,9 @@ zeroize = "1"
 # What the apps and the services say to each other (serde only).
 azlin-contract = { path = "../libs/contract" }
 # The app's own client of the token server, for the tests that buy a drive with it.
-azlin-cloud-kit = { path = "../libs/cloud-kit" }
-azul-storage = { package = "azlin-storage", path = "../libs/storage" }
+# without the feature `pictures`: no server packs pictures, and its crates stay out of this lock file
+azlin-cloud-kit = { path = "../libs/cloud-kit", default-features = false }
+azul-storage = { package = "azlin-storage", path = "../libs/storage", default-features = false }
 # The prepaid credits: the ledger and what the token server and the payment sandbox share.
 azlin-credits = { path = "../libs/credits" }
 # The payment methods registry and the payment sandbox (test data only).

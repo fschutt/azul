@@ -4,22 +4,23 @@ use std::{
     fmt,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
 
 use azlin_client::{Account, HelloNeeds, Holder, Introduction, NoCredential, Renewal, Renewed};
-use azlin_creds::{RefreshAnswerWire, RefreshFrom, RefreshRequest};
+use azlin_creds::{Credential, RefreshAnswerWire, RefreshFrom, RefreshRequest};
 use azlin_regbase::{
     proof::{
         sign_hello_proof, sign_key_proof, verify_hello_proof, verify_key_proof, HelloFrom,
         HelloProof, ProofKeys,
     },
-    AccountId, AsksFrom, ClientVersion, DeviceId, DocumentKey, Exporter, SignatureSet,
+    AccountId, AsksFrom, ClientVersion, DeviceId, DocumentKey, Exporter, SignatureSet, SignerId,
     SignerPublic,
 };
 use azlin_seams::{Entropy, EntropyError};
+use azlin_session::Issuers;
 use azlin_wire::{
     head::Header,
     question::Answered,
@@ -48,7 +49,7 @@ pub struct Person {
     key: Arc<DocumentKey>,
     credential: Arc<CredentialBytes>,
     /// What a node gives out for a renewal.
-    next_credential: Arc<Vec<u8>>,
+    next_credential: Arc<Mutex<Vec<u8>>>,
     /// How often this person was asked who he is.
     asked: Arc<AtomicUsize>,
     /// How long this person needs to open the keychain, in milliseconds.
@@ -72,7 +73,7 @@ impl Person {
         let credential = || group.credential(key.public().id());
         Person {
             credential: Arc::new(CredentialBytes::new(credential()).unwrap()),
-            next_credential: Arc::new(credential()),
+            next_credential: Arc::new(Mutex::new(credential())),
             key: Arc::new(key),
             asked: Arc::new(AtomicUsize::new(0)),
             needs: Arc::new(AtomicU64::new(0)),
@@ -95,8 +96,18 @@ impl Person {
         self.asked.load(Ordering::SeqCst)
     }
 
-    pub fn next_credential(&self) -> &[u8] {
-        &self.next_credential
+    /// The name of the key of this device.
+    pub fn key_id(&self) -> SignerId {
+        self.key.public().id()
+    }
+
+    pub fn next_credential(&self) -> Vec<u8> {
+        self.next_credential.lock().unwrap().clone()
+    }
+
+    /// From now on this is what a node gives out for a renewal.
+    pub fn gets_next(&self, credential: Vec<u8>) {
+        *self.next_credential.lock().unwrap() = credential;
     }
 
     /// Whether this `hello` is from this person's device, and for the connection with this exporter.
@@ -111,13 +122,21 @@ impl Person {
         };
         let from = HelloFrom::Device(DEVICE);
         let named = self.key.public().id();
-        hello.credential == *self.credential
-            && verify_hello_proof(&from, &ACCOUNT, exporter, &named, None, &proof).is_ok()
+        let shown = hello.credential.as_bytes();
+        let is_ours = shown == self.credential.as_bytes() || shown == self.next_credential();
+        is_ours && verify_hello_proof(&from, &ACCOUNT, exporter, &named, None, &proof).is_ok()
     }
 
     /// From now on the nodes have answered so many renewals of this device.
     pub fn has_renewed(&self, times: u32) {
         self.renewals.store(times, Ordering::SeqCst);
+    }
+
+    /// The proof that this device has its key, for a `hello` on the connection with this exporter.
+    fn proves(&self, exporter: &Exporter) -> Result<HelloProof, NoCredential> {
+        let from = HelloFrom::Device(DEVICE);
+        let proof = sign_hello_proof(&from, &ACCOUNT, exporter, &self.key, &mut Random);
+        proof.map_err(|_| NoCredential)
     }
 
     /// What a node answers to a `session_refresh` on the connection with this exporter: a new credential for this device and its key. A
@@ -153,7 +172,7 @@ impl Person {
         if is_ours {
             let last = self.renewals.fetch_max(*attempt, Ordering::SeqCst);
             let answer = if *attempt > last {
-                let new = self.next_credential.to_vec();
+                let new = self.next_credential();
                 RefreshAnswerWire::granted(new, Vec::new(), Vec::new())
             } else {
                 RefreshAnswerWire::NotTheNewest { attempt: last }
@@ -175,11 +194,9 @@ impl Account for Person {
         if self.refuses.load(Ordering::SeqCst) {
             return Err(NoCredential);
         }
-        let from = HelloFrom::Device(DEVICE);
-        let proof = sign_hello_proof(&from, &ACCOUNT, exporter, &self.key, &mut Random);
         Ok(Introduction {
             credential: CredentialBytes::clone(&self.credential),
-            holder: Holder::Key(proof.map_err(|_| NoCredential)?),
+            holder: Holder::Key(self.proves(exporter)?),
         })
     }
 }
@@ -225,13 +242,28 @@ impl Renewal for Renews {
         })
     }
 
-    fn answered(&self, answer: RefreshAnswerWire) -> Renewed<RefreshAnswerWire> {
-        match answer {
+    fn proves(&self, exporter: &Exporter) -> Result<HelloProof, NoCredential> {
+        self.person.proves(exporter)
+    }
+
+    fn answered(
+        &self,
+        answer: RefreshAnswerWire,
+        issuers: &dyn Issuers,
+    ) -> Renewed<RefreshAnswerWire> {
+        match &answer {
             RefreshAnswerWire::NotTheNewest { attempt } => {
-                self.attempt.fetch_max(attempt, Ordering::SeqCst);
+                self.attempt.fetch_max(*attempt, Ordering::SeqCst);
                 Renewed::AskAnother
             }
-            answer @ (RefreshAnswerWire::Granted { .. } | RefreshAnswerWire::Refused { .. }) => {
+            RefreshAnswerWire::Granted { credential, .. }
+                if issuers
+                    .gave_out(&Credential::decode(credential).unwrap())
+                    .is_err() =>
+            {
+                Renewed::AskAnother
+            }
+            RefreshAnswerWire::Granted { .. } | RefreshAnswerWire::Refused { .. } => {
                 Renewed::Over(answer)
             }
         }

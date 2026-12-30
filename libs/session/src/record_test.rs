@@ -1,3 +1,4 @@
+use azlin_creds::{Scope, Scopes};
 use azlin_keys::UnixTime;
 use azlin_regbase::{AccountId, DeviceId, MemberId};
 
@@ -103,8 +104,10 @@ fn an_app_takes_its_own_credential_only() {
         account: claims(0).account,
         who: Who::App { member, key },
     };
+    // It lists no spaces: the servers look up what was given to the app.
     let mine = CredentialClaims {
         device: None,
+        scopes: Some(Scopes::new(vec![Scope::AppItself]).unwrap()),
         ..claims(0)
     };
     let mine = credential(mine);

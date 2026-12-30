@@ -5,11 +5,13 @@
 //! `s9e3_<what_it_asserts>`. Who may use a credential is `holder`; that every document needs both of its
 //! signatures is `one_of_two`. The probe of a new key is `probe_tests`. To whom an assertion is shown is
 //! `shown_tests`, the place in the team log `place_tests`, and the credential of somebody who comes back
-//! with his code `recovery_tests`.
+//! with his code `recovery_tests`. The credential of an app that does what its grants say is
+//! `app_itself_tests`.
 //!
 //! The crate's hygiene (S9E-15 and S9E-19) is `tests/hygiene.rs`; the witness types' `compile_fail`
 //! doctests (S9E-11) are in the documentation of the types.
 
+mod app_itself_tests;
 mod assertion_tests;
 mod chain;
 mod costs;

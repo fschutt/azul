@@ -15,10 +15,9 @@
 //!   dropping it discards them. It is the leader's dry run of a batch (S40a) and the way a batch's
 //!   later entries see its earlier ones.
 //!
-//! The reads that are tick work lists (`devices_hold_due`, `devices_unapproved_before`,
-//! `accounts_step_due`, `revocations_prunable`, `invitations_over`) answer "oldest due first, ties by id" and at most
-//! `limit` rows; the row that makes them due is the row's own column, so the store needs no business rule: a device is hold-due when it is `Pending` and
-//! `hold_until <= now`, an enrollment begin nobody approved is a `Pending` device with no
+//! The reads that are tick work lists (`devices_unapproved_before`, `accounts_step_due`,
+//! `revocations_prunable`, `invitations_over`) answer "oldest due first, ties by id" and at most `limit` rows; the row that
+//! makes them due is the row's own column, so the store needs no business rule: an enrollment begin nobody approved is a `Pending` device with no
 //! `hold_until` that was last seen before `day`, an account is step-due when `step_due <= now`, a
 //! revocation is prunable on `day` when `prune_after <= day`.
 
@@ -26,14 +25,14 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
 
-use azlin_cluster_map::keys::Issuer;
+use azlin_cluster_map::keys::{Issuer, KeyRow};
 use azlin_regbase::{
     AccountId, AnchorSet, BoundError, DayStart, DeviceId, DropId, KeyEpoch, LeaderTime, MemberId,
     MetaGroupId, ObjectName, RequestId, SpaceId, UserGroupId,
 };
 use azlin_seams::{ByteCount, ChainSeq, Hash48};
 
-use crate::cluster_rows::TakenMap;
+use crate::cluster_rows::{adds_map_key, TakenMap};
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::erase_rows::{
     check_taken, page_over, EraseDrop, EraseRow, EraseRowKey, Owner, TakeOut, Taken,
@@ -234,6 +233,9 @@ macro_rules! registry_read_methods {
             fn issuer(&self) -> Option<azlin_cluster_map::keys::Issuer>;
             /// What the group keeps of the newest map that it has taken.
             fn taken_map(&self) -> Option<$crate::cluster_rows::TakenMap>;
+            /// Every map key that the group knows, each with the word of the root key, in the order of their numbers. The ones that
+            /// were replaced are among them: their successors end them, and `azlin_cluster_map::keys::key_trust` reads all of them.
+            fn map_keys(&self) -> Vec<azlin_cluster_map::keys::KeyRow>;
             /// The key epoch rows of one metadata group in key order; at most
             /// [`KEY_EPOCHS_PER_GROUP_MAX`].
             fn key_epochs(&self, group: MetaGroupId) -> Vec<KeyEpochRow>;
@@ -298,9 +300,6 @@ macro_rules! registry_read_methods {
             fn erase_row(&self, key: &$crate::erase_rows::EraseRowKey) -> Option<$crate::erase_rows::EraseRow>;
             /// The rows about erased accounts from there on, in the order of their keys.
             fn erase_rows_page(&self, from: core::ops::Bound<&$crate::erase_rows::EraseRowKey>, limit: PageLimit) -> Vec<$crate::erase_rows::EraseRow>;
-            /// The devices whose enrollment hold is over at `now` (`Pending`, `hold_until <= now`),
-            /// oldest hold first, ties by id.
-            fn devices_hold_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<DeviceId>;
             /// The enrollment begins nobody approved: `Pending` devices with no `hold_until` that
             /// were last seen before `day` (`last_seen < day`), least recently seen first, ties by
             /// id.
@@ -388,6 +387,9 @@ pub enum Change {
     PutIssuer(Issuer),
     /// Writes which map is the newest one.
     PutTakenMap(TakenMap),
+    /// Writes a map key. It stays for good, so there is no change that takes one away, and a commit refuses another one with its number
+    /// ([`StoreError::Corrupt`]). The same row a second time changes nothing.
+    AddMapKey(KeyRow),
     /// Writes a key epoch row.
     PutKeyEpoch(KeyEpochRow),
     /// Removes the row of a key that ended long ago: a group keeps only its newest rows
@@ -492,14 +494,6 @@ pub trait RegistryStore: RegistryRead {
 }
 
 // ---- the work lists' predicates ----------------------------------------------------------------------
-
-/// The ordering key of a device whose hold is over at `now`.
-fn hold_due_key(row: &DeviceRow, now: LeaderTime) -> Option<(LeaderTime, DeviceId)> {
-    match (row.state, row.hold_until) {
-        (DeviceState::Pending, Some(until)) if until <= now => Some((until, row.device)),
-        _ => None,
-    }
-}
 
 /// The ordering key of an enrollment begin nobody approved: a device that is `Pending`, has no
 /// hold and was last seen before `day`.
@@ -655,6 +649,11 @@ struct LogBook {
     lines: VecDeque<LoggedLine>,
 }
 
+/// Adds a map key. The one that stands under its number stays.
+fn add_map_key(rows: &mut BTreeMap<u32, KeyRow>, row: &KeyRow) {
+    rows.entry(row.gen).or_insert_with(|| row.clone());
+}
+
 /// Whether a store may keep these anchors.
 ///
 /// # Errors
@@ -700,6 +699,7 @@ pub struct MemRegistry {
     voters: VoterSet,
     issuer: Option<Issuer>,
     taken_map: Option<TakenMap>,
+    map_keys: BTreeMap<u32, KeyRow>,
     key_epochs: BTreeMap<KeyEpochKey, KeyEpochRow>,
     groups: BTreeMap<(AccountId, UserGroupId), GroupRow>,
     group_members: BTreeMap<(AccountId, UserGroupId, MemberId), GroupMemberRow>,
@@ -838,6 +838,21 @@ impl MemRegistry {
         Ok(())
     }
 
+    /// Checks that no map key in `changes` has the number of another one.
+    fn validate_map_keys(&self, changes: &[Change]) -> Result<(), StoreError> {
+        let mut added: BTreeMap<u32, &KeyRow> = BTreeMap::new();
+        for change in changes {
+            let Change::AddMapKey(row) = change else {
+                continue;
+            };
+            let held = self.map_keys.get(&row.gen);
+            if adds_map_key(held.or_else(|| added.get(&row.gen).copied()), row)? {
+                added.insert(row.gen, row);
+            }
+        }
+        Ok(())
+    }
+
     fn put_device(&mut self, row: &DeviceRow) {
         if let Some(old) = self.devices.get(&row.device) {
             self.devices_by_account.remove(&(old.account, old.device));
@@ -951,6 +966,7 @@ impl MemRegistry {
             Change::PutVoters(voters) => self.voters = voters.clone(),
             Change::PutIssuer(issuer) => self.issuer = Some(*issuer),
             Change::PutTakenMap(taken) => self.taken_map = Some(taken.clone()),
+            Change::AddMapKey(row) => add_map_key(&mut self.map_keys, row),
             Change::PutKeyEpoch(row) => {
                 self.key_epochs.insert(KeyEpochKey::of(row), row.clone());
             }
@@ -1218,6 +1234,10 @@ impl RegistryRead for MemRegistry {
 
     fn taken_map(&self) -> Result<Option<TakenMap>, StoreError> {
         Ok(self.taken_map.clone())
+    }
+
+    fn map_keys(&self) -> Result<Vec<KeyRow>, StoreError> {
+        Ok(self.map_keys.values().cloned().collect())
     }
 
     fn key_epochs(&self, group: MetaGroupId) -> Result<Vec<KeyEpochRow>, StoreError> {
@@ -1531,19 +1551,6 @@ impl RegistryRead for MemRegistry {
             .collect())
     }
 
-    fn devices_hold_due(
-        &self,
-        now: LeaderTime,
-        limit: PageLimit,
-    ) -> Result<Vec<DeviceId>, StoreError> {
-        let due: BTreeMap<(LeaderTime, DeviceId), DeviceId> = self
-            .devices
-            .values()
-            .filter_map(|row| hold_due_key(row, now).map(|key| (key, row.device)))
-            .collect();
-        Ok(due.into_values().take(limit.get()).collect())
-    }
-
     fn devices_unapproved_before(
         &self,
         day: DayStart,
@@ -1603,6 +1610,7 @@ impl RegistryStore for MemRegistry {
         self.validate_entries(changes)?;
         self.validate_spaces(changes)?;
         self.validate_shares(changes)?;
+        self.validate_map_keys(changes)?;
         check_taken(changes, |account| {
             Ok(self.erase.contains_key(&EraseRowKey::Under(*account)))
         })?;
@@ -1708,6 +1716,7 @@ pub struct Overlay<'a, R: RegistryRead> {
     voters: Option<VoterSet>,
     issuer: Option<Issuer>,
     taken_map: Option<TakenMap>,
+    map_keys: BTreeMap<u32, KeyRow>,
     key_epochs: BTreeMap<KeyEpochKey, Option<KeyEpochRow>>,
     groups: BTreeMap<(AccountId, UserGroupId), Option<GroupRow>>,
     group_members: BTreeMap<(AccountId, UserGroupId, MemberId), Option<GroupMemberRow>>,
@@ -1742,6 +1751,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             voters: None,
             issuer: None,
             taken_map: None,
+            map_keys: BTreeMap::new(),
             key_epochs: BTreeMap::new(),
             groups: BTreeMap::new(),
             group_members: BTreeMap::new(),
@@ -1851,6 +1861,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                 Change::PutVoters(voters) => self.voters = Some(voters.clone()),
                 Change::PutIssuer(issuer) => self.issuer = Some(*issuer),
                 Change::PutTakenMap(taken) => self.taken_map = Some(taken.clone()),
+                Change::AddMapKey(row) => add_map_key(&mut self.map_keys, row),
                 Change::PutKeyEpoch(row) => {
                     self.key_epochs
                         .insert(KeyEpochKey::of(row), Some(row.clone()));
@@ -2181,6 +2192,13 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             Some(taken) => Ok(Some(taken.clone())),
             None => self.base.taken_map(),
         }
+    }
+
+    fn map_keys(&self) -> Result<Vec<KeyRow>, StoreError> {
+        let mut rows = self.map_keys.clone();
+        // one that stands is never replaced
+        rows.extend(self.base.map_keys()?.into_iter().map(|row| (row.gen, row)));
+        Ok(rows.into_values().collect())
     }
 
     fn key_epochs(&self, group: MetaGroupId) -> Result<Vec<KeyEpochRow>, StoreError> {
@@ -2669,29 +2687,6 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         limit: PageLimit,
     ) -> Result<Vec<EraseRow>, StoreError> {
         page_over(self.base, &self.erase, from, limit)
-    }
-
-    fn devices_hold_due(
-        &self,
-        now: LeaderTime,
-        limit: PageLimit,
-    ) -> Result<Vec<DeviceId>, StoreError> {
-        let fetch = self.margin(limit, self.devices.len())?;
-        let mut due: BTreeMap<(LeaderTime, DeviceId), DeviceId> = BTreeMap::new();
-        for id in self.base.devices_hold_due(now, fetch)? {
-            // the overlay's row decides for a device it has
-            if let Some(row) = self.device(&id)? {
-                if let Some(key) = hold_due_key(&row, now) {
-                    due.insert(key, id);
-                }
-            }
-        }
-        for row in self.devices.values().flatten() {
-            if let Some(key) = hold_due_key(row, now) {
-                due.insert(key, row.device);
-            }
-        }
-        Ok(due.into_values().take(limit.get()).collect())
     }
 
     fn devices_unapproved_before(

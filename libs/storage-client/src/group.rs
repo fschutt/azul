@@ -17,11 +17,12 @@ use std::collections::BTreeSet;
 
 use azlin_chain::{CredentialKey, DocumentVerifier, GroupsOfMap, Signed};
 use azlin_cluster_map::map::{ClusterMap, GroupNumbers};
-use azlin_creds::{verify_cert, CertError, Certificate, Credential};
+use azlin_creds::{verify_cert, verify_given_out, CertError, Certificate, Credential};
 use azlin_regbase::{
     document_verifier, AccountId, AnchorSet, KeyWindow, LeaderTime, MetaGroupId, SignerId,
     SignerPublic,
 };
+use azlin_session::{Issuers, NotGivenOut};
 use azul_crypto::registry::SUITE_STRONG_1024;
 
 /// What the map says about the keys of the metadata groups.
@@ -54,6 +55,15 @@ pub enum NoGroupKey {
 }
 
 impl GroupKeys {
+    /// Those of a device that has no map. Nobody vouches for any key.
+    pub(crate) fn nobody() -> GroupKeys {
+        GroupKeys {
+            identity: AnchorSet::empty(),
+            numbers: Vec::new(),
+            groups: 0,
+        }
+    }
+
     pub(crate) fn of(map: &ClusterMap) -> GroupKeys {
         let at = |seconds: i64| LeaderTime::from_secs(u64::try_from(seconds).unwrap_or(0));
         // Two keys with one number, or one that cannot be read, vouch for nobody: a certificate finds no signer then.
@@ -116,6 +126,13 @@ impl GroupKeys {
                 SignsFor::Only(account)
             },
         })
+    }
+}
+
+impl Issuers for GroupKeys {
+    fn gave_out(&self, credential: &Credential) -> Result<(), NotGivenOut> {
+        self.of_credential(credential).map_err(|_| NotGivenOut)?;
+        verify_given_out(credential, &self.identity).map_err(|_| NotGivenOut)
     }
 }
 

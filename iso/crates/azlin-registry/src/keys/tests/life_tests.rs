@@ -2,8 +2,9 @@
 //! for the old one, and what has ended is wiped and stays ended (planning/architecture.md section 1.4 rule
 //! 9, section 2.19 "Deleted once used").
 
+use azlin_cluster_map::keys::MapTrust;
 use azlin_creds::{sign_probe, ProbedKey, SeedSigner};
-use azlin_regbase::{AnchorSet, DayStart, LeaderTime, LogIndex, MetaGroupId, SignedBytes};
+use azlin_regbase::{DayStart, LeaderTime, LogIndex, MetaGroupId, SignedBytes};
 
 use super::support::*;
 use crate::account::{
@@ -369,7 +370,7 @@ impl KeyRevocationVerifier for Says {
     fn verify(
         &self,
         _signed: &SignedBytes,
-        _anchors: &AnchorSet,
+        _trust: &MapTrust,
         _now: LeaderTime,
     ) -> Result<KeyRevocationFacts, OperatorError> {
         self.0
@@ -424,7 +425,6 @@ fn a_word_about_one_kind_of_key_ends_none_of_the_other() {
             of,
             key,
             from: at(2, 0),
-            signed_at: DayStart::of(at(3, 0)),
         };
         assert_eq!(
             said(&mut world, Says(Ok(facts)), at(3, 0)),
@@ -445,7 +445,6 @@ fn a_key_of_the_group_ends_at_once_whatever_date_stands_in_the_word() {
             of: RevokedKind::Group,
             key: world.key_id(KeyKind::Credential, 1),
             from,
-            signed_at: DayStart::of(at(3, 0)),
         };
         said(&mut world, Says(Ok(facts)), at(3, 0));
         assert_eq!(world.state(1), KeyState::Revoked);

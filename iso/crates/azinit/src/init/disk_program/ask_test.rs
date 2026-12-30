@@ -132,3 +132,19 @@ fn a_disk_is_opened_by_its_name_and_never_by_a_path() {
     // a name that no device has is an answer, and no fault of the node
     assert_eq!(start_of("no-such-disk").unwrap(), Start::Unreadable);
 }
+
+/// init's main loop takes the exit of every child. A program that is done in a few milliseconds can be gone before this thread gets a handle for it. Its
+/// answer counts all the same: without it, a data disk would not be mounted at the start of the server.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_has_ended_already_is_gone_and_no_fault() {
+    let mut child = Command::new("/proc/self/exe")
+        .arg("--list")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let number = child.id();
+    assert!(matches!(process_of(number), Ok(Process::Runs(_))));
+    child.wait().unwrap();
+    assert!(matches!(process_of(number), Ok(Process::IsGone)));
+}

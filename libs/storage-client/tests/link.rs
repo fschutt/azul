@@ -30,7 +30,7 @@ use azul_crypto::{rng::OsRng, sig::sig_keygen};
 use azul_testroom::Room;
 use common::{
     device::settings,
-    group::{first_entry, NOW},
+    group::{first_entry, Group, NOW},
     person::{Renews, ACCOUNT},
     seal::sealed,
     storage::{Fate, Proving, Storage},
@@ -285,8 +285,9 @@ async fn a_connection_that_nobody_uses_is_closed_and_made_again() {
     client.stop().await;
 }
 
-/// The credential of a device ran out. A node lets nobody in with it, so the question for the next
-/// one goes over a connection without it, and the key signs what the node drew for that connection.
+/// The credential of a device ran out, or it is a new device. A node lets nobody in with it, so the question for the next one goes over a
+/// connection without it, and the key signs what the node drew for that connection. The device has no map either, and a stranger gets none. So
+/// it fetches the map with the credential that has just come, and then sees whether that one counts.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_credential_comes_over_a_connection_without_the_old_one() {
     let storage = Storage::start(1);
@@ -297,6 +298,35 @@ async fn a_new_credential_comes_over_a_connection_without_the_old_one() {
     let answer = client.refresh(Renews::of(person)).await.unwrap();
     assert_eq!(new_one(&answer), person.next_credential());
     assert_eq!(person.was_asked(), 0, "a hello with the old credential");
+    assert_eq!(storage.state().count(Verb::MapGet), 1);
+    client.stop().await;
+}
+
+/// The device was off for a month. The storage signs its credentials with another key by now, and only the newest map says so. The device
+/// has the map from before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credential_by_a_new_key_counts_after_the_new_map_is_here() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let client = Client::start(settings(&storage, &folder)).await.unwrap();
+    let person = storage.person();
+    client.sign_in(Arc::new(person.clone()));
+    client.ping().await.unwrap();
+    client.stop().await;
+    let (before, group) = (person.was_asked(), Group::default());
+    person.gets_next(group.credential(person.key_id()));
+    storage.state().group = Arc::new(group);
+    storage.publish_map(2);
+
+    let client = Client::start(settings(&storage, &folder)).await.unwrap();
+    client.sign_in(Arc::new(person.clone()));
+    let answer = client.refresh(Renews::of(person)).await.unwrap();
+    assert_eq!(new_one(&answer), person.next_credential());
+    assert_eq!(
+        person.was_asked(),
+        before,
+        "a hello with the old credential"
+    );
     client.stop().await;
 }
 
@@ -355,6 +385,28 @@ async fn a_renewal_that_does_not_count_goes_to_another_server() {
         assert_eq!(asked, expected);
         client.stop().await;
     }
+}
+
+/// A server that somebody has taken over sends a credential that it made up. No key of the storage has signed it, so the device does not keep
+/// it, and another server is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credential_that_a_server_made_up_is_not_kept() {
+    let storage = Storage::start(2);
+    let folder = Room::new("client");
+    let client = Client::start(settings(&storage, &folder)).await.unwrap();
+    let person = storage.person();
+    client.sign_in(Arc::new(person.clone()));
+    let made_up = Group::default().credential(person.key_id());
+    let answer = RefreshAnswerWire::granted(made_up, Vec::new(), Vec::new());
+    let says = Fate::says_with(SessionRefreshAnswer {}, &answer.encode().unwrap());
+    storage.state().fate(Verb::SessionRefresh, says);
+    let answer = client.refresh(Renews::of(person)).await.unwrap();
+    assert_eq!(new_one(&answer), person.next_credential());
+    let mut asked = asked_for_a_credential(&storage);
+    asked.sort_unstable();
+    assert_eq!(asked, [0, 1]);
+    assert_eq!(person.was_asked(), 0, "a hello with the old credential");
+    client.stop().await;
 }
 
 /// Each server says that it has heard a later question. The client does not go round among them for ever, and says that it has no answer.

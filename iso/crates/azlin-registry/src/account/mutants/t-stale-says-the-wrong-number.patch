@@ -4,12 +4,12 @@
 diff --git a/iso/crates/azlin-registry/src/account/operator.rs b/iso/crates/azlin-registry/src/account/operator.rs
 --- a/iso/crates/azlin-registry/src/account/operator.rs
 +++ b/iso/crates/azlin-registry/src/account/operator.rs
-@@ -306,7 +306,7 @@
+@@ -372,7 +372,7 @@
          return Ok(refused(AccountRefusal::NoSuchAccount));
      };
      if facts.seq <= row.operator_seq {
 -        return Ok(stale(row.operator_seq));
 +        return Ok(stale(facts.seq));
      }
-     let edit = match edit_for(&row, facts.action, ctx.now) {
-         Ok(Some(edit)) => edit,
+     let edit = match facts.action {
+         OperatorAction::Lock => Ok(lock(&row)),

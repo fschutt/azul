@@ -159,10 +159,14 @@ impl Command {
                 // these are signed, and the order looks up who signed them
                 SyncCmd::LogAppend(_) | SyncCmd::Order(_) | SyncCmd::RestoreAsOf(_) => None,
             },
+            Command::Spaces(cmd) => match cmd {
+                SpacesCmd::KeysAdd(new) => Some(new.sent_by()),
+                // it is signed, and the order looks up who signed it
+                SpacesCmd::Change(_) => None,
+            },
             Command::Refresh(_)
             | Command::Enroll(_)
             | Command::TeamLog(_)
-            | Command::Spaces(_)
             | Command::Guests(_)
             | Command::Requests(_)
             | Command::Entitlement(_)
@@ -248,7 +252,7 @@ impl Answer {
             },
             Answer::Tick(_) => None,
             Answer::Map(reply) => match reply {
-                MapReply::Taken | MapReply::Settled | MapReply::Same => None,
+                MapReply::Taken | MapReply::Settled | MapReply::Same | MapReply::KeysTaken => None,
                 MapReply::Refused(refusal) => Some(refusal),
             },
             Answer::Invitation(outcome) => match outcome {
