@@ -3,10 +3,20 @@
 //! an empty anchor set is never "no check").
 
 use azlin_regbase::{
-    AnchorSet, BoundError, KeyWindow, LeaderTime, MetaGroupId, SignerPublic, ANCHOR_WINDOWS_MAX,
+    AnchorSet, AnchorsFrom, BoundError, KeyWindow, LeaderTime, MapBeside, MapEpoch, MapHash,
+    MapMark, MetaGroupId, SignerPublic, ANCHOR_WINDOWS_MAX,
 };
 
 use crate::common::filler_signer;
+
+/// The mark of a map with this number, whose text is `text`.
+fn mark(number: u64, text: &str) -> MapMark {
+    MapMark::new(MapEpoch::new(number).unwrap(), MapHash::of(text)).unwrap()
+}
+
+fn map(number: u64) -> AnchorsFrom {
+    AnchorsFrom::Map(mark(number, "one"))
+}
 
 fn at(secs: u64) -> LeaderTime {
     LeaderTime::from_secs(secs)
@@ -65,7 +75,7 @@ fn s9a_30_payments_and_operator_windows_overlap_during_a_rotation() {
         payments: vec![window(1, 0, Some(1_000)), window(2, 900, None)],
         operator: vec![window(5, 0, None), window(6, 500, Some(700))],
         identity: Vec::new(),
-        map_epoch: 4,
+        from: map(4),
     };
     assert_eq!(keys(set.payments_at(at(0))), [1]);
     assert_eq!(keys(set.payments_at(at(899))), [1]);
@@ -104,7 +114,7 @@ fn s9a_30_identity_windows_are_per_metadata_group() {
             (g0, window(12, 100, None)),
             (g0, window(13, 50, Some(150))),
         ],
-        map_epoch: 1,
+        from: map(1),
     };
     assert_eq!(keys(set.identity_at(g0, at(49))), [10]);
     assert_eq!(keys(set.identity_at(g0, at(50))), [10, 13]);
@@ -214,11 +224,29 @@ fn s9a_30_the_revocation_instant_is_data_the_lookups_do_not_read() {
         payments: vec![stolen.clone()],
         operator: vec![revoked(5, 0, None, 10)],
         identity: vec![(MetaGroupId::FIRST, revoked(9, 0, None, 10))],
-        map_epoch: 3,
+        from: map(3),
     };
     assert_eq!(set.payments_at(at(160)), vec![&stolen]);
     assert_eq!(set.payments_at(at(160))[0].revoked_from, Some(at(150)));
     assert_eq!(keys(set.operator_at(at(500))), [5]);
     assert_eq!(keys(set.identity_at(MetaGroupId::FIRST, at(500))), [9]);
     assert_eq!(set.check(), Ok(()));
+}
+
+/// Two operators sign at the same time, and both maps have the number 7. The number alone would say "the same".
+#[test]
+fn anchors_of_another_map_with_this_number_are_not_the_same() {
+    let known = mark(7, "one");
+    let beside = |from: AnchorsFrom| from.beside(&known);
+    assert_eq!(beside(map(7)), MapBeside::Same);
+    assert_eq!(
+        beside(AnchorsFrom::Map(mark(7, "two"))),
+        MapBeside::AnotherWithThisNumber
+    );
+    assert_eq!(beside(map(6)), MapBeside::Older);
+    assert_eq!(beside(map(8)), MapBeside::Newer);
+    assert_eq!(beside(AnchorsFrom::NoMap), MapBeside::Older);
+    assert_eq!(AnchorSet::empty().from, AnchorsFrom::NoMap);
+    assert_eq!(AnchorsFrom::NoMap.to_string(), "no map");
+    assert!(map(7).to_string().starts_with("map 7 ("));
 }

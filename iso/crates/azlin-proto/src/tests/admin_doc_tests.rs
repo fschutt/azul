@@ -478,6 +478,7 @@ fn full_status() -> NodeAdminStatus {
             vswitch: VswitchStatus::default(),
             time: TimeStatus::default(),
             upgrade: UpgradeStatus::default(),
+            started_by: StartedBy::Disk,
             at: Some(UnixSecs::new(5)),
         }),
         admin_token: AdminTokenLife {

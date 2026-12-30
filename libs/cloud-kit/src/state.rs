@@ -183,6 +183,12 @@ impl StateDir {
         crate::outbox::Outbox::new(self.root.join(crate::outbox::OUTBOX_DIR))
     }
 
+    /// Which map key signed the last prices seen with this folder ([`crate::prices::SeenSigners`]), beside the drive tokens.
+    #[must_use]
+    pub fn signers(&self) -> crate::prices::SeenSigners {
+        crate::prices::SeenSigners::new(std::sync::Arc::new(self.secrets()))
+    }
+
     /// The storage operators the person added for this folder ([`crate::operators`]): their pins
     /// beside the drive tokens, their cards in `operators.json`.
     #[must_use]

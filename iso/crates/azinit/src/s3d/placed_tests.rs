@@ -344,10 +344,13 @@ fn a_disk_in_maintenance_takes_no_new_shard_and_stays_in_the_placement() {
     let pg = pg_of(&[3u8; 16]);
     let home = Placer::new(&m).place(pg).unwrap().disks[0];
     cache.set_overlay(
-        ClusterView::committed(vec![(
-            Subject::Disk(home),
-            Liveness::Maintenance { until: i64::MAX },
-        )]),
+        ClusterView::committed(
+            vec![(
+                Subject::Disk(home),
+                Liveness::Maintenance { until: i64::MAX },
+            )],
+            AwayMark::NEVER,
+        ),
         &[],
     );
     assert!(!cache.may_hold(home, pg, 0), "no put while in maintenance");
@@ -368,13 +371,16 @@ fn a_disk_down_with_io_errors_leaves_the_placement_at_once() {
     let pg = pg_of(&[3u8; 16]);
     let home = Placer::new(&m).place(pg).unwrap().disks[0];
     cache.set_overlay(
-        ClusterView::committed(vec![(
-            Subject::Disk(home),
-            Liveness::Down {
-                since: crate::util::now(),
-                io_errors: true,
-            },
-        )]),
+        ClusterView::committed(
+            vec![(
+                Subject::Disk(home),
+                Liveness::Down {
+                    since: crate::util::now(),
+                    io_errors: true,
+                },
+            )],
+            AwayMark::NEVER,
+        ),
         &[],
     );
     let v = cache.view().unwrap();
@@ -835,8 +841,9 @@ async fn a_failed_open_is_ended_and_its_late_apply_holds_nothing() {
     use std::cell::{Cell, RefCell};
     let apply = |db: &RefCell<MetaDb>, index: u64, req: &RaftRequest| {
         let mut db = db.borrow_mut();
+        let db: &mut MetaDb = &mut db;
         let tx = db.conn.transaction().unwrap();
-        let r = MetaDb::apply_logged(&tx, index, Some(1), req).unwrap();
+        let r = MetaDb::apply_logged(&tx, index, Some(1), req, &db.checker).unwrap();
         tx.commit().unwrap();
         r
     };
@@ -1101,11 +1108,12 @@ impl LivenessSide for FakeLiveness {
     fn own(&self, _map: &ClusterMap, _me: u32, _t: i64) -> Vec<(Subject, Liveness)> {
         self.own.clone()
     }
-    fn committed(&self) -> futures::future::BoxFuture<'_, Read<Vec<(Subject, Liveness)>>> {
-        let r: Read<Vec<(Subject, Liveness)>> = if self.unreadable {
+    fn committed(&self) -> futures::future::BoxFuture<'_, Read<ClusterView>> {
+        let r: Read<ClusterView> = if self.unreadable {
             Read::Failed("database disk image is malformed".into())
         } else {
-            Read::Found(self.committed.lock().unwrap().clone())
+            let table = self.committed.lock().unwrap().clone();
+            Read::Found(ClusterView::committed(table, AwayMark::NEVER))
         };
         Box::pin(std::future::ready(r))
     }
@@ -1295,30 +1303,64 @@ fn testround29_a_node_remembers_the_last_overlay_that_showed_a_datacenter_down()
     let (_d, cache) = loaded(&three_datacenters());
     assert_eq!(cache.dc_down_ago(), None);
     cache.set_overlay(
-        ClusterView::committed(vec![(Subject::Server(2), Liveness::Up)]),
+        ClusterView::committed(vec![(Subject::Server(2), Liveness::Up)], AwayMark::NEVER),
         &[],
     );
     assert_eq!(cache.dc_down_ago(), None, "every datacenter answers");
     cache.set_overlay(
-        ClusterView::committed(vec![(
-            Subject::Server(3),
-            Liveness::Down {
-                since: T0,
-                io_errors: false,
-            },
-        )]),
+        ClusterView::committed(
+            vec![(
+                Subject::Server(3),
+                Liveness::Down {
+                    since: T0,
+                    io_errors: false,
+                },
+            )],
+            AwayMark::NEVER,
+        ),
         &[],
     );
     let ago = cache.dc_down_ago().expect("counted down");
     assert!(ago.get() <= 1, "{ago:?}");
     cache.set_overlay(
-        ClusterView::committed(vec![(Subject::Server(3), Liveness::Up)]),
+        ClusterView::committed(vec![(Subject::Server(3), Liveness::Up)], AwayMark::NEVER),
         &[],
     );
     assert!(
         cache.dc_down_ago().is_some(),
         "answers again: the cover goes on"
     );
+}
+
+/// The writers go by the newest table and by this server's own disks. RED when the time goes on although somebody went away
+/// or came back meanwhile: a look from before that would count.
+#[tokio::test(start_paused = true)]
+async fn the_time_a_change_is_known_begins_anew_with_every_change() {
+    let (_dir, maps) = loaded(&map(1));
+    let known = |maps: &MapCache| {
+        maps.away_known()
+            .map(|(mark, since)| (mark.get(), since.elapsed().as_secs()))
+    };
+    let down = Liveness::Down {
+        since: 5,
+        io_errors: true,
+    };
+    let own = |state: Liveness| [(Subject::Disk(1), state)];
+    let table = |mark: u64| ClusterView::committed(Vec::new(), AwayMark::at(mark));
+    assert_eq!(known(&maps), None);
+    maps.set_overlay(table(3), &own(Liveness::Up));
+    tokio::time::advance(Duration::from_secs(50)).await;
+    maps.set_overlay(table(3), &own(Liveness::Up));
+    assert_eq!(known(&maps), Some((3, 50)));
+    maps.set_overlay(table(4), &own(Liveness::Up));
+    assert_eq!(known(&maps), Some((4, 0)));
+    tokio::time::advance(Duration::from_secs(7)).await;
+    // a disk of this server fails, and the group has not heard of it
+    maps.set_overlay(table(4), &own(down));
+    assert_eq!(known(&maps), Some((4, 0)));
+    tokio::time::advance(Duration::from_secs(7)).await;
+    maps.set_overlay(table(4), &own(down));
+    assert_eq!(known(&maps), Some((4, 7)));
 }
 
 /// X-DELTA-NODE2-6: `forget_stale_index` removed a disk's index on the SSD when `Path::exists()` said

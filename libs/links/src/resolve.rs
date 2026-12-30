@@ -797,6 +797,18 @@ pub fn resolve(r: &LinkRecord, c: &ResolveCtx<'_>) -> Result<Resolved, ResolveRe
     })
 }
 
+/// Whether the link is over, whoever asks: it was ended, it was used, or one of its dates has passed. A
+/// paused link is not over, it may come back.
+///
+/// Implements planning/architecture.md section 5.12 ("a paired request ends with its link").
+///
+/// Caller: `request_upload` in the registry, for a file request that belongs to a link.
+#[must_use]
+pub fn over(r: &LinkRecord, now: Stamp) -> Option<LinkEnded> {
+    let state = gate_ended(r).and_then(|()| gate_dates(r, now).map(|_| ()));
+    state.err().and_then(|why| why.ends_link())
+}
+
 /// Whether the link has a password, so that `link_login` (S16e) runs before the link opens: the
 /// question S16e's routing asks BEFORE `resolve` (`resolve` itself refuses a password link until the
 /// login has passed).

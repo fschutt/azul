@@ -10,15 +10,20 @@ use std::time::Duration;
 use azlin_metabatch::BatchLimits;
 use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::raft::{
-    LiveFact, Locator, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes,
+    ChunkRef, LiveFact, Locator, ObjectMeta, OrderFrom, QuotaCheck, RaftRequest, RaftResponse,
+    StoredBytes,
 };
 use azlin_proto::units::{ByteSize, Millis};
+use azlin_regbase::{AccountId, SignedBytes};
+use azlin_registry::account::EntitlementPut;
+use azlin_registry::dispatch::Command;
 use futures::future::join_all;
 use tokio::sync::Notify;
 
 use super::super::tests::group_of;
-use super::{way_of, Answer, Log, Queue, Way, ENTRY_MAX, SERVERS};
-use crate::s3d::raft::{ProposeError, RaftNode};
+use super::{deal, way_of, Answer, Log, Queue, Way, ENTRY_MAX, SERVERS};
+use crate::s3d::meta::registry::order;
+use crate::s3d::raft::{entry_fits, ProposeError, RaftNode, MAX_CHUNKS_PER_ENTRY};
 
 /// Longer than the log of a test takes, on a clock that moves by itself.
 const LONG: Duration = Duration::from_secs(10);
@@ -65,17 +70,9 @@ impl List {
     }
 }
 
-impl Log for List {
-    async fn append(&self, requests: Vec<RaftRequest>) -> Vec<Answer> {
-        let keys: Vec<String> = requests.iter().map(key_of).collect();
-        let version = {
-            let mut entries = self.entries.lock().unwrap();
-            entries.push(keys.clone());
-            entries.len() as u64
-        };
-        if self.stuck.load(Ordering::SeqCst) {
-            self.freed.notified().await;
-        }
+impl List {
+    /// The answers to one entry with writes of `keys`.
+    fn answer(&self, keys: Vec<String>, version: u64) -> Vec<Answer> {
         let mut answers: Vec<Answer> = keys
             .into_iter()
             .map(|key| {
@@ -95,6 +92,26 @@ impl Log for List {
             answers.pop();
         }
         answers
+    }
+}
+
+impl Log for List {
+    async fn append(&self, entries: Vec<Vec<RaftRequest>>) -> Vec<Vec<Answer>> {
+        let keys = |entry: Vec<RaftRequest>| entry.iter().map(key_of).collect::<Vec<_>>();
+        let entries: Vec<Vec<String>> = entries.into_iter().map(keys).collect();
+        let first = {
+            let mut list = self.entries.lock().unwrap();
+            list.extend(entries.iter().cloned());
+            (list.len() - entries.len() + 1) as u64
+        };
+        if self.stuck.load(Ordering::SeqCst) {
+            self.freed.notified().await;
+        }
+        entries
+            .into_iter()
+            .zip(first..)
+            .map(|(keys, version)| self.answer(keys, version))
+            .collect()
     }
 }
 
@@ -218,6 +235,16 @@ fn a_wrapped_write_is_a_write_of_the_same_object() {
                 inner: Box::new(put("d", "a")),
             }),
         },
+        RaftRequest::Asked {
+            by: vec![1],
+            inner: Box::new(put("d", "a")),
+        },
+        RaftRequest::Registry {
+            from: OrderFrom::Somebody,
+            at: 1,
+            order: vec![1],
+            objects: Some(Box::new(put("d", "a"))),
+        },
         RaftRequest::Delete {
             bucket: "d".into(),
             key: "a".into(),
@@ -236,6 +263,27 @@ fn a_wrapped_write_is_a_write_of_the_same_object() {
         assert_eq!(place.line, plain.line, "{request:?}");
     }
     assert_ne!(place(&put("e", "a")).line, plain.line, "another drive");
+}
+
+/// The orders of an account wait behind its files, and not behind the orders of everybody. An order about no account goes
+/// alone, and so do bytes that do not read: the servers' line is not theirs.
+#[test]
+fn an_order_stands_in_the_line_of_its_account() {
+    let account = AccountId::from_bytes([7; 16]);
+    let paid = Command::Entitlement(EntitlementPut {
+        account,
+        signed: SignedBytes::new(vec![1]).unwrap(),
+    });
+    let order = place(&order::request(&paid));
+    assert_eq!(order.line, place(&put(&account.to_string(), "a")).line);
+    assert_eq!(order.target, None);
+    let unread = RaftRequest::Registry {
+        from: OrderFrom::Somebody,
+        at: 1,
+        order: vec![0xff; 40],
+        objects: None,
+    };
+    assert_eq!(way_of(&unread).unwrap(), Way::Alone);
 }
 
 /// A purge of a drive with a million files takes as long as it takes. Nobody who saves a file shares its entry.
@@ -279,6 +327,13 @@ fn what_changes_many_objects_goes_alone() {
             limit: 10,
         },
         RaftRequest::GcDone { before: 1 },
+        // the regular work of the registry
+        RaftRequest::Registry {
+            from: OrderFrom::Leader,
+            at: 1,
+            order: vec![1],
+            objects: None,
+        },
     ];
     for request in many {
         // the leader puts a request id around it, which changes nothing
@@ -303,6 +358,52 @@ fn a_request_bigger_than_an_entry_goes_alone() {
         matches!(half, Way::Together(_)),
         "half an entry has company"
     );
+}
+
+/// The pieces of a file are counted in every way in which its write can be wrapped, so that no entry gets bigger than the
+/// messages between the servers may be.
+#[test]
+fn the_pieces_of_a_wrapped_write_are_counted() {
+    let write = |chunks: usize| {
+        let mut write = put("d", "a");
+        if let RaftRequest::Put { meta, .. } = &mut write {
+            let piece = ChunkRef {
+                id: [1; 16],
+                len: 1,
+                piece_len: 1,
+                rot: 0,
+                pieces: Vec::new(),
+                blake3: [0; 32],
+                epoch: 1,
+            };
+            meta.chunks = vec![piece; chunks];
+        }
+        write
+    };
+    let wrapped = |chunks: usize| {
+        [
+            write(chunks),
+            RaftRequest::Asked {
+                by: vec![1],
+                inner: Box::new(write(chunks)),
+            },
+            RaftRequest::Registry {
+                from: OrderFrom::Somebody,
+                at: 1,
+                order: vec![1],
+                objects: Some(Box::new(write(chunks))),
+            },
+            RaftRequest::Batch {
+                requests: vec![write(chunks - 1), write(1)],
+            },
+        ]
+    };
+    for request in wrapped(MAX_CHUNKS_PER_ENTRY) {
+        assert!(entry_fits(&request), "{}", request.kind());
+    }
+    for request in wrapped(MAX_CHUNKS_PER_ENTRY + 1) {
+        assert!(!entry_fits(&request), "{}", request.kind());
+    }
 }
 
 /// The servers' own reports stand in one line. A cluster in which many disks fail reports a lot, and gets one turn in each
@@ -478,6 +579,41 @@ async fn the_task_ends_with_the_queue() {
     .expect("the task still holds the queue");
 }
 
+/// The answers of an entry are dealt out in the order of its requests. An entry that answers fewer things than it was asked
+/// says of none of them whose answer it is: all hear that nobody knows. And what the log says of the whole entry holds for
+/// each request in it.
+#[test]
+fn an_entry_with_too_few_answers_answers_nobody() {
+    let two = || vec![RaftResponse::QuotaExceeded, RaftResponse::Ok];
+    let dealt = deal(2, Ok(RaftResponse::Batch(two())));
+    assert!(
+        matches!(
+            dealt.as_slice(),
+            [Ok(RaftResponse::QuotaExceeded), Ok(RaftResponse::Ok)]
+        ),
+        "{dealt:?}"
+    );
+    for wrong in [
+        Ok(RaftResponse::Batch(two())),
+        Ok(RaftResponse::Batch(Vec::new())),
+        Ok(RaftResponse::Ok),
+    ] {
+        let dealt = deal(3, wrong);
+        assert_eq!(dealt.len(), 3);
+        for answer in dealt {
+            assert!(answer.unwrap_err().may_have_applied());
+        }
+    }
+    let dealt = deal(3, Err(ProposeError::NotLeader(Some(2))));
+    assert_eq!(dealt.len(), 3);
+    for answer in dealt {
+        assert!(
+            matches!(answer, Err(ProposeError::NotLeader(Some(2)))),
+            "{answer:?}"
+        );
+    }
+}
+
 /// A server that leads a group of one.
 async fn leader(dir: &std::path::Path) -> Arc<RaftNode> {
     crate::util::install_crypto_provider();
@@ -562,5 +698,158 @@ async fn the_same_request_twice_is_written_once_and_answered_twice() {
     let (first, second) = (first.unwrap(), second.unwrap());
     assert!(matches!(first, RaftResponse::Written { .. }), "{first:?}");
     assert_eq!(first, second);
+    node.shutdown().await;
+}
+
+/// Forty writes of forty files at once, and the entry of each.
+async fn entries_of_forty(node: &RaftNode, round: &str) -> Vec<u64> {
+    let writes = (0..40).map(|n| node.propose_to_log(put("d", &format!("{round}-{n}"))));
+    let answers = join_all(writes).await;
+    // the version of an object is the number of its entry
+    answers
+        .into_iter()
+        .map(|answer| match answer {
+            Ok(RaftResponse::Written { version, .. }) => version,
+            other => panic!("{round}: {other:?}"),
+        })
+        .collect()
+}
+
+/// Forty people save a file in the same moment: that is one entry, so one write to the disk and not forty. While a server
+/// of the group may still go back to a release that cannot read such an entry, each of them has its own.
+#[tokio::test]
+async fn forty_files_saved_at_once_are_one_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = leader(dir.path()).await;
+    let mut entries = entries_of_forty(&node, "together").await;
+    entries.dedup();
+    assert_eq!(entries.len(), 1, "one entry: {entries:?}");
+
+    node.set_upgrade_pending(true);
+    let mut entries = entries_of_forty(&node, "alone").await;
+    entries.sort_unstable();
+    entries.dedup();
+    assert_eq!(entries.len(), 40, "an entry each: {entries:?}");
+    node.shutdown().await;
+}
+
+/// The name of the file whose row the database of [`refusing`] does not take.
+const POISON: &str = "poison";
+
+/// A server that leads a group of one, and whose database does not take one name. An entry with that name would stop it, as
+/// it would stop every server of a bigger group.
+async fn refusing(dir: &std::path::Path) -> Arc<RaftNode> {
+    let node = leader(dir).await;
+    node.sm
+        .lock()
+        .conn
+        .execute_batch(&format!(
+            "create trigger no_poison before insert on objects when new.key = '{POISON}'
+             begin select raise(abort, 'this name (test)'); end;"
+        ))
+        .unwrap();
+    node
+}
+
+/// Nine people save something, and one of the requests is one that no server of the group can apply. Its sender hears that,
+/// it is never in the log, and the other eight are saved. Without the trial the entry would be in the log, and the group would
+/// stop there.
+#[tokio::test]
+async fn a_request_that_stops_every_server_is_not_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = refusing(dir.path()).await;
+    let keys: Vec<String> = (0..9)
+        .map(|n| {
+            if n == 4 {
+                POISON.into()
+            } else {
+                format!("file-{n}")
+            }
+        })
+        .collect();
+    let answers = join_all(keys.iter().map(|key| node.propose_to_log(put("d", key)))).await;
+    for (key, answer) in keys.iter().zip(&answers) {
+        if key == POISON {
+            assert!(matches!(answer, Ok(RaftResponse::Error(_))), "{answer:?}");
+        } else {
+            assert_eq!(etag(answer), key);
+        }
+    }
+    // alone in its entry it is refused as well
+    let alone = node.propose_to_log(put("d", POISON)).await;
+    assert!(matches!(alone, Ok(RaftResponse::Error(_))), "{alone:?}");
+    let after = node.propose_to_log(put("d", "after")).await;
+    assert_eq!(etag(&after), "after", "the group goes on");
+    assert!(node.metrics().running_state.is_ok());
+    let stored = node.sm.lock().object("d", POISON, false).unwrap();
+    assert!(stored.is_none(), "{stored:?}");
+    node.shutdown().await;
+}
+
+/// What may not share an entry is tried as well.
+#[tokio::test]
+async fn what_goes_alone_is_tried_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = leader(dir.path()).await;
+    assert!(node.propose_to_log(put("d", "a")).await.is_ok());
+    node.sm
+        .lock()
+        .conn
+        .execute_batch(
+            "create trigger no_purge before delete on objects
+             begin select raise(abort, 'no purge (test)'); end;",
+        )
+        .unwrap();
+    let purge = RaftRequest::BucketPurge {
+        bucket: "d".into(),
+        at: 1,
+    };
+    let answer = node.propose_to_log(purge).await;
+    assert!(matches!(answer, Ok(RaftResponse::Error(_))), "{answer:?}");
+    let after = node.propose_to_log(put("d", "after")).await;
+    assert_eq!(etag(&after), "after", "the group goes on");
+    node.shutdown().await;
+}
+
+/// The disk of the leader is full. That is no fault of the request: its sender hears that it was not logged and may send it
+/// again, and it is saved once there is room.
+#[tokio::test]
+async fn a_full_disk_refuses_nobody_for_good() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = leader(dir.path()).await;
+    assert!(node.propose_to_log(put("d", "first")).await.is_ok());
+    let sql = |sql: &str| node.sm.lock().conn.execute_batch(sql).unwrap();
+    let pages: i64 = node
+        .sm
+        .lock()
+        .conn
+        .query_row("pragma page_count", [], |row| row.get(0))
+        .unwrap();
+    sql(&format!("pragma max_page_count = {pages}"));
+    let long = "k".repeat(ByteSize::kib(256).to_usize());
+    let full = node.propose_to_log(put("d", &long)).await;
+    assert!(
+        matches!(full, Err(ProposeError::NotProposed(_))),
+        "{full:?}"
+    );
+    assert!(node.metrics().running_state.is_ok(), "no entry stopped it");
+    sql("pragma max_page_count = 1073741823");
+    let room = node.propose_to_log(put("d", &long)).await;
+    assert_eq!(etag(&room), long);
+    node.shutdown().await;
+}
+
+/// A server that does not lead tries no entry: it says who leads.
+#[tokio::test]
+async fn a_server_that_does_not_lead_says_so() {
+    crate::util::install_crypto_provider();
+    let dir = tempfile::tempdir().unwrap();
+    // the other server is not there, so nobody has a majority
+    let node = group_of(dir.path(), &[(1, "127.0.0.1:1"), (2, "127.0.0.1:2")]).await;
+    let answer = node.propose_to_log(put("d", "a")).await;
+    assert!(
+        matches!(answer, Err(ProposeError::NotLeader(None))),
+        "{answer:?}"
+    );
     node.shutdown().await;
 }

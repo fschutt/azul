@@ -5,7 +5,7 @@
 use azlin_proto::units::Days;
 
 use super::*;
-use crate::sim::{Faults, Registry, Rig};
+use crate::sim::{Faults, RealKey, Registry, Rig};
 use crate::{LedgerError, OutboxConfig};
 
 const TIERS: [&str; 5] = ["P1", "P2", "F2", "T5", "B10"];
@@ -71,9 +71,10 @@ pub(super) fn drive(
                     account: acct(account),
                     tier: tier(plan_tier),
                     days: Days::new(rng.between(1, 60)),
+                    rest: Rest::DayForDay,
                     source: Source {
                         id: chain,
-                        kind: SourceKind::Token,
+                        kind: SourceKind::Operator,
                     },
                 }),
             10 if !done.is_empty() => {
@@ -221,7 +222,7 @@ fn n16_a_registry_that_is_ahead_of_the_ledger_is_followed() {
         *rig.ledger.store_mut() = before;
         // the restart: the latest entitlement of every account the restored ledger knows goes out again
         let known: Vec<AccountId> = rig.ledger.store().iter().map(|(id, _)| *id).collect();
-        let latest: Vec<crate::SignedEntitlement> = known
+        let latest: Vec<crate::Issued> = known
             .iter()
             .filter_map(|id| rig.latest_signed(id))
             .collect();
@@ -245,41 +246,32 @@ fn n16_a_registry_that_is_ahead_of_the_ledger_is_followed() {
 }
 
 #[test]
-fn n16_a_few_runs_with_the_real_key_and_the_real_directory() {
-    let map = signer(9);
-    let pay = signer(1);
+fn n16_a_few_runs_with_a_real_key_and_a_registry_that_verifies() {
+    let trusted = || anchors(vec![window(&signer(1), 0, None)]);
+    // the registry's clock is ahead of every day the runs reach
+    let now = day(1_000_000).start().start();
     for seed in 0..12u64 {
         let book = book();
-        let dir = directory(
-            &map,
-            vec![statement(Role::Payments, 1, &pay, 0, None, "payments-1")],
-            vec![],
-        );
         let mut rng = Rng(seed + 555);
-        let reg = Registry::with_directory(dir, at(1_000));
+        let reg = Registry::with_anchors(trusted(), now);
         let mut rig = Rig::new(&book, seed, reg, Faults::RANDOM, OutboxConfig::default());
-        rig.signer = Box::new(signer(1));
+        rig.issuer = Box::new(RealKey::number(1));
         drive(&mut rig, &mut rng, 2, 8).unwrap();
         assert!(rig.drain(), "seed {seed}");
         let problems = rig.diverged();
         assert!(problems.is_empty(), "seed {seed}: {problems:?}");
         assert_eq!(rig.pages, 0, "the real key verifies: nothing is refused");
     }
-    // an entitlement signed by a key the directory does not vouch for is refused, kept and paged, never dropped
+    // an entitlement signed by a key that is none of the map's is refused, kept and paged, never dropped
     let book = book();
-    let dir = directory(
-        &map,
-        vec![statement(Role::Payments, 1, &pay, 0, None, "payments-1")],
-        vec![],
-    );
     let mut rig = Rig::new(
         &book,
         1,
-        Registry::with_directory(dir, at(1_000)),
+        Registry::with_anchors(trusted(), now),
         Faults::NONE,
         OutboxConfig::default(),
     );
-    rig.signer = Box::new(signer(5));
+    rig.issuer = Box::new(RealKey::number(5));
     rig.event(grant(1, "P1", 30, 1)).unwrap();
     for _ in 0..3 {
         rig.tick();

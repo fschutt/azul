@@ -3,6 +3,8 @@
 use azlin_proto::args;
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::map::ClusterMap;
+use azlin_proto::placement::prices::PriceAnchor;
+use azlin_proto::placement::rows::price_row;
 use azlin_proto::placement::sign::MapKey;
 use azlin_proto::prices::{self, Book, Ladder, SignedRow};
 
@@ -19,7 +21,7 @@ use super::map::{self, Draft, NotSignedHere};
 use super::map_tests::with_a_published_epoch;
 use super::operator_card::{self, CardDoc, Words};
 use super::out::{self, Action};
-use super::prices::{insert_signed, signed_row};
+use super::prices::insert_signed;
 use super::seen::Seen;
 use super::signed_lists::ListKind;
 
@@ -58,7 +60,7 @@ async fn thief_adds_server(ctl: &Ctl, key: &MapKey, map: &ClusterMap, id: u32) -
 async fn price_rows(ctl: &Ctl) -> Vec<SignedRow> {
     let sql = "select * from price_ladders order by version";
     let rows = ctl.client.query(sql, vec![]).await.unwrap();
-    rows.iter().map(|r| signed_row(&r, "version")).collect()
+    rows.iter().map(price_row).collect()
 }
 
 /// The newest epoch and the generation that signed it.
@@ -96,13 +98,14 @@ fn makes_no_new_key(a: &Action) -> bool {
     a.warnings.iter().any(|w| w.contains("makes no new key"))
 }
 
-/// The generations of the map keys that the card names for prices.
-fn price_generations(card: &CardDoc) -> Vec<Option<u64>> {
+/// The lowest generation of a map key whose prices count for whoever has the card.
+fn lowest_for_prices(card: &CardDoc) -> u32 {
     let card: Value = serde_json::from_str(&card.text).unwrap();
     let body = STANDARD.decode(card["body"].as_str().unwrap()).unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap();
-    let keys = body["price_keys"].as_array().expect("price keys");
-    keys.iter().map(|key| key["generation"].as_u64()).collect()
+    let anchor = PriceAnchor::parse(body["prices"].as_str().expect("who signs")).unwrap();
+    assert_eq!(anchor.issuer, fixture::issuer());
+    anchor.lowest
 }
 
 /// The hostile act: the map key was stolen, and the thief publishes a map in which his server 9 joins. The operator replaces the key.
@@ -237,6 +240,7 @@ fn a_new_map_key_signs_the_price_lists_again_and_not_the_one_of_the_thief() {
             contact: String::new(),
         };
         let (card, _) = operator_card::publish(&ctl, "trial", &words).await.unwrap();
+        assert_eq!(lowest_for_prices(&card), 0);
 
         let e = rotate(&ctl, NotSignedHere::Ask, false)
             .await
@@ -262,7 +266,7 @@ fn a_new_map_key_signs_the_price_lists_again_and_not_the_one_of_the_thief() {
             .unwrap()
             .expect("a card");
         assert!(renewed.serial > card.serial);
-        assert_eq!(price_generations(&renewed), [Some(1)]);
+        assert_eq!(lowest_for_prices(&renewed), 1);
     });
 }
 

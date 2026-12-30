@@ -363,6 +363,22 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 ],
             },
         ),
+        (
+            "registry",
+            RaftRequest::Registry {
+                from: OrderFrom::Somebody,
+                at: AT,
+                order: vec![4, 5],
+                objects: Some(Box::new(put())),
+            },
+        ),
+        (
+            "asked",
+            RaftRequest::Asked {
+                by: vec![6, 7, 8],
+                inner: Box::new(put()),
+            },
+        ),
     ]
 }
 
@@ -561,6 +577,13 @@ fn every_nested_raft_enum_variant_has_a_fixture() {
             other => panic!("{name}: variant {next} exists and is not listed here: {other:?}"),
         }
     }
+    let from = |f: OrderFrom| match f {
+        OrderFrom::Somebody | OrderFrom::Leader => f,
+    };
+    indexes(
+        "OrderFrom",
+        &[from(OrderFrom::Somebody), from(OrderFrom::Leader)],
+    );
     let quota = |q: QuotaCheck| match q {
         QuotaCheck::Enforce(_) | QuotaCheck::Exempt(_) => q,
     };
@@ -666,6 +689,9 @@ fn k12_1_every_raft_entry_variant_has_an_authority_row() {
         ("put_if_absent", "member"),
         // any reader marks a piece missing; the leader keeps k locators per chunk, whoever asks
         ("piece_missing", "member"),
+        ("batch", "leader"),
+        ("registry", "member"),
+        ("asked", "member"),
     ];
     let mut wrong = Vec::new();
     for (name, req) in examples() {
@@ -717,8 +743,9 @@ fn every_raft_entry_variant_has_a_name_of_its_own() {
 #[test]
 fn k8_8_every_stamped_variant_reports_its_time() {
     const T: i64 = 1_800_000_000;
-    // the leader's ticks: their time is part of what they ask, not stamped
-    let own_time = ["retention", "retention_page"];
+    // the leader's ticks: their time is part of what they ask, not stamped. The entries of a batch
+    // were stamped before they were put together
+    let own_time = ["retention", "retention_page", "batch"];
     let no_time = [
         "piece_relocated",
         "piece_missing",
@@ -844,6 +871,14 @@ fn response_examples() -> Vec<(&'static str, RaftResponse)> {
                 RaftResponse::Error("no room".into()),
             ]),
         ),
+        (
+            "registry",
+            RaftResponse::Registry {
+                answer: vec![1, 2, 3],
+                objects: Some(Box::new(RaftResponse::Ok)),
+            },
+        ),
+        ("right_gone", RaftResponse::RightGone),
     ]
 }
 
@@ -975,4 +1010,55 @@ fn a_batch_says_of_itself_what_its_entries_say() {
     // one entry alone is a list of itself
     assert_eq!(mixed.each(), [at(7), put(), at(5)]);
     assert_eq!(put().each(), [put()]);
+}
+
+/// An order of the registry with a commit beside it is one entry for whoever looks at the commit: the same server has
+/// to send it, the leader checks the same receipts and stamps the same quota. Without a commit it writes no file.
+#[test]
+fn an_order_of_the_registry_shows_the_change_of_objects_beside_it() {
+    let commit = || {
+        let mut all = examples().into_iter();
+        all.find(|(name, _)| *name == "commit").unwrap().1
+    };
+    let order = |from, objects: Option<RaftRequest>| RaftRequest::Registry {
+        from,
+        at: 0,
+        order: vec![1],
+        objects: objects.map(Box::new),
+    };
+    let asked = |inner| RaftRequest::Asked {
+        by: vec![2],
+        inner: Box::new(inner),
+    };
+    let mut both = asked(order(OrderFrom::Somebody, Some(commit())));
+    assert_eq!(both.origin(), commit().origin());
+    assert_eq!(both.bucket(), commit().bucket());
+    assert_eq!(both.key(), commit().key());
+    assert_eq!(both.uncharged(), &commit());
+    assert!(both.is_user_write());
+    assert_eq!(both.quota_mut(), commit().quota_mut());
+    assert_eq!(both.proof_mut(), commit().proof_mut());
+    both.stamp(77);
+    assert_eq!(both.time(), Some(77));
+    assert_eq!(both.uncharged().time(), Some(77));
+    assert_eq!(both.protocol(), REGISTRY_PROTOCOL);
+
+    // another right, another order or another commit is another entry; another time is the same one
+    let one = asked(order(OrderFrom::Somebody, Some(commit())));
+    assert_eq!(one.fingerprint(), both.fingerprint());
+    let alone = order(OrderFrom::Somebody, None);
+    assert_ne!(one.fingerprint(), asked(alone.clone()).fingerprint());
+    let by_another = RaftRequest::Asked {
+        by: vec![3],
+        inner: Box::new(alone.clone()),
+    };
+    assert_ne!(by_another.fingerprint(), asked(alone.clone()).fingerprint());
+
+    assert_eq!(alone.origin(), Origin::Member);
+    assert!(!alone.is_user_write());
+    assert_eq!((alone.bucket(), alone.key()), (None, None));
+    assert_eq!(alone.uncharged(), &alone);
+    // the leader's own work is never taken from another server, whatever stands beside it
+    let own = order(OrderFrom::Leader, Some(put()));
+    assert_eq!(asked(own).origin(), Origin::Leader);
 }

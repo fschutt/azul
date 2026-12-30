@@ -1,8 +1,7 @@
 //! One database, one handle (ARCH29 9.12.3, lane ARCH31-4P; planning/architecture.md 4.1 one writer each, D37).
 //!
-//! The control database was one place and `hrana::Client` its one door. Since version 5 its tables live in four databases (`ctl`, `ops`,
-//! `accounts`, `biz`: [`crate::authority::HOMES`]) and a process holds one door for each it may open. A [`Handle`] is a [`Client`] tagged with its
-//! [`Db`] and a GUARD: every statement that goes through it is read with [`crate::hrana::tables_of`], the one reading of a statement's tables, and a
+//! The control database was one place and `hrana::Client` its one door. Now its tables live in eight databases ([`crate::authority::HOMES`]) and a
+//! process holds one door for each it may open. A [`Handle`] is a [`Client`] tagged with its [`Db`] and a GUARD: every statement that goes through it is read with [`crate::hrana::tables_of`], the one reading of a statement's tables, and a
 //! table that lives in another database is a statement for another handle (`Home::Every` tables, `schema_meta` and `leases`, are any handle's; a name
 //! the matrix does not list is neutral). [`Dbs`] holds the handles a process has: the token server's are `ctl`, `accounts` and `biz`; AzCtl's are all four
 //! (`ops`, `accounts` and `biz` on first use, so a command that needs only `ctl` needs no other token). The guard sits in the [`Client`] itself
@@ -33,27 +32,45 @@ pub enum Mode {
     Refuse,
 }
 
-/// The first table of `sql` that does not live in `db`, with the database it lives in. A table of every database, and a name no schema file has (a node's
-/// own SQLite tables), is none.
+/// Which tables the handle of a database takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Every table at the address of the database: for `ctl`, `rel`, `fleet`, `tele` and `bulk` these are the tables of all five ([`physical`]).
+    Address,
+    /// The tables of the database alone, because `azctl db move` gave it an address of its own.
+    Own,
+}
+
+/// The first table of `sql` that does not lie at the address of `db`, with the database it lives in. A table of every database, and a name no schema file
+/// has (a node's own SQLite tables), is none.
 #[must_use]
 pub fn foreign_table(db: Db, sql: &str) -> Option<(String, Db)> {
-    let here = physical(db);
+    foreign_to(db, Reach::Address, sql)
+}
+
+/// The first table of `sql` that a handle of `db` with this `reach` does not take, with the database it lives in.
+#[must_use]
+pub fn foreign_to(db: Db, reach: Reach, sql: &str) -> Option<(String, Db)> {
+    let place = |one: Db| match reach {
+        Reach::Address => physical(one),
+        Reach::Own => one,
+    };
     tables_of(sql).into_iter().find_map(|t| {
         table(&t)?;
         match home_of(&t) {
-            Home::One(home) if home != here => Some((t, home)),
-            _ => None,
+            Home::One(home) if place(home) != place(db) => Some((t, home)),
+            Home::One(_) | Home::Every => None,
         }
     })
 }
 
-/// The database whose schema file holds the tables of `db`: the node databases that do not exist before 4b and 4c (`fleet`, `tele`, `bulk`, and `rel`) are
-/// `ctl`'s file.
+/// The database at whose address the tables of `db` lie as long as nobody has moved it ([`crate::schema::beside_ctl`]).
 #[must_use]
 pub const fn physical(db: Db) -> Db {
-    match db {
-        Db::Ops | Db::Accounts | Db::Biz => db,
-        Db::Ctl | Db::Rel | Db::Fleet | Db::Tele | Db::Bulk => Db::Ctl,
+    if crate::schema::beside_ctl(db) {
+        Db::Ctl
+    } else {
+        db
     }
 }
 
@@ -88,16 +105,18 @@ struct Seen {
 pub struct Guard {
     db: Db,
     mode: Mode,
+    reach: Reach,
     seen: Seen,
 }
 
 impl Guard {
     /// The guard of `db`, in `mode`.
     #[must_use]
-    pub fn new(db: Db, mode: Mode) -> Guard {
+    pub fn new(db: Db, mode: Mode, reach: Reach) -> Guard {
         Guard {
             db,
             mode,
+            reach,
             seen: Seen::default(),
         }
     }
@@ -132,7 +151,7 @@ impl Guard {
     pub fn check<'a>(&self, sqls: impl IntoIterator<Item = &'a str>) -> Result<(), HranaError> {
         for sql in sqls {
             self.seen.seen.fetch_add(1, Ordering::Relaxed);
-            let Some((table, home)) = foreign_table(self.db, sql) else {
+            let Some((table, home)) = foreign_to(self.db, self.reach, sql) else {
                 continue;
             };
             self.seen.foreign.fetch_add(1, Ordering::Relaxed);
@@ -182,9 +201,19 @@ impl<H> Clone for Handle<H> {
 }
 
 impl<H: HttpPost> Handle<H> {
-    /// The handle of `db` over `client`, in `mode`: a clone of `client` under a new guard (`client` itself stays as it was, unguarded).
+    /// The handle of `db` over `client`, in `mode`: a clone of `client` under a new guard (`client` itself stays as it was, unguarded). It takes every
+    /// table at that address.
     pub fn new(db: Db, client: Client<H>, mode: Mode) -> Handle<H> {
-        let guard = Arc::new(Guard::new(db, mode));
+        Handle::with_reach(db, client, mode, Reach::Address)
+    }
+
+    /// The handle of a database that has an address of its own. A statement for any other database is refused before it is sent.
+    pub fn apart(db: Db, client: Client<H>) -> Handle<H> {
+        Handle::with_reach(db, client, Mode::Refuse, Reach::Own)
+    }
+
+    fn with_reach(db: Db, client: Client<H>, mode: Mode, reach: Reach) -> Handle<H> {
+        let guard = Arc::new(Guard::new(db, mode, reach));
         Handle {
             client: client.guarded(Arc::clone(&guard)),
             guard,
@@ -222,8 +251,8 @@ impl<H> std::ops::Deref for Handle<H> {
     }
 }
 
-/// The handles a process holds, by database. A process that may not open a database has no handle for it: the token server holds `ctl`, `accounts` and
-/// `biz`, a node holds `ctl` alone, AzCtl all four.
+/// The handles a process holds, by database. A process that may not open a database has no handle for it: a server has none for `ops`, `accounts` and
+/// `biz`.
 pub struct Dbs<H> {
     handles: Vec<Handle<H>>,
 }
@@ -253,14 +282,22 @@ impl<H: HttpPost> Dbs<H> {
         self
     }
 
-    /// The four logical databases over ONE physical one (the dev stack and the expand phase of 9.12.4): a handle of each over `client`, in `mode`.
+    /// All eight databases in one, as on the local stack: a handle of each over `client`, in `mode`.
     #[must_use]
     pub fn one_physical(client: &Client<H>, mode: Mode) -> Dbs<H> {
-        [Db::Ctl, Db::Ops, Db::Accounts, Db::Biz]
-            .into_iter()
-            .fold(Dbs::new(), |dbs, db| {
-                dbs.with(Handle::new(db, client.clone(), mode))
-            })
+        Db::ALL.into_iter().fold(Dbs::new(), |dbs, db| {
+            dbs.with(Handle::new(db, client.clone(), mode))
+        })
+    }
+
+    /// The handle that takes the statements of `db`: its own, else the one of `ctl` for a database that still lies beside it. A program asks for the
+    /// database it means, so it does not change when `azctl db move` gives that database an address.
+    #[must_use]
+    pub fn at(&self, db: Db) -> Option<&Handle<H>> {
+        self.get(db).or_else(|| match physical(db) {
+            beside if beside == db => None,
+            beside => self.get(beside),
+        })
     }
 
     /// The handle of `db`, if this process has one.

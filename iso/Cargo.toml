@@ -77,6 +77,7 @@ azlin-known = { path = "../libs/known" }
 azlin-seams = { path = "../libs/seams" }
 azlin-regbase = { path = "../libs/regbase" }
 azlin-creds = { path = "../libs/creds" }
+azlin-session = { path = "../libs/session" }
 # The protocol azlin/1 between a storage server and its clients: the fields of each question and answer, and what they speak of
 # (packs, the heads of a space, an answer that can say "not known").
 azlin-wire = { path = "../libs/wire" }
@@ -91,6 +92,10 @@ azlin-space-log = { path = "../libs/space-log" }
 # The servers check with them what a device has signed.
 azlin-teamlog = { path = "../libs/teamlog" }
 azlin-spaces = { path = "../libs/spaces" }
+# The rules of the links and of the file requests, for the servers.
+azlin-links = { path = "../libs/links" }
+azlin-linkpass = { path = "../libs/linkpass" }
+azlin-requests = { path = "../libs/requests" }
 azlin-chain = { path = "../libs/chain" }
 azlin-policy = { path = "../libs/policy" }
 # A program that is started, the filter of system calls.

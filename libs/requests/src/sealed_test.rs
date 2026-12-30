@@ -8,9 +8,7 @@ fn file(name: &str) -> Head {
         what: What::File {
             name: SentName::new(name).unwrap(),
         },
-        end: Some(End {
-            hash: Hash48::from_bytes([5; 48]),
-        }),
+        more: None,
     }
 }
 
@@ -41,16 +39,18 @@ fn a_file_opens_with_the_key_of_its_request() {
         &["$seen".into()],
         Some("a@b.c"),
     );
+    let secret = || FileSecret::draw(&mut Counting(5)).unwrap();
     let last = Head::Next {
         first: drop_id(3),
+        secret: secret(),
         number: 2,
-        end: None,
+        rest: Rest::Last,
     };
     for head in [
         file("meter.jpg"),
         Head::First {
             what: What::Mail(mail),
-            end: None,
+            more: Some(secret()),
         },
         last,
     ] {
@@ -90,7 +90,7 @@ fn a_full_piece_is_no_longer_than_an_object_may_be() {
     let longest_head = sealed(
         &Head::First {
             what: mail,
-            end: None,
+            more: None,
         },
         b"",
     );
@@ -131,7 +131,7 @@ fn a_mail_with_odd_flags_still_arrives() {
     );
     let head = Head::First {
         what: What::Mail(odd),
-        end: None,
+        more: None,
     };
     assert_eq!(opened(1, 1, 1, &sealed(&head, b"mail")).unwrap().head, head);
 }
@@ -141,16 +141,25 @@ fn a_mail_with_odd_flags_still_arrives() {
 fn a_head_that_is_not_known_says_so() {
     let read = |value: Value| Head::from_value(&value);
     assert_eq!(read(case(3, [])), Err(NotRead::UnknownCase));
-    let end = || case(1, []);
+    let whole = || case(1, []);
     assert_eq!(
-        read(case(1, [case(9, []), end()])),
+        read(case(1, [case(9, []), whole()])),
         Err(NotRead::UnknownCase)
     );
-    let first = drop_id(3).to_value();
-    for number in [0, 1, u64::from(u32::MAX) + 1] {
-        let next = case(2, [first.clone(), Value::Uint(number), end()]);
-        assert_eq!(read(next), Err(NotRead::OverLimit), "piece {number}");
+    let (first, secret) = (drop_id(3).to_value(), Value::Bytes(vec![7; 32]));
+    let next = |number| {
+        let head = [
+            first.clone(),
+            secret.clone(),
+            Value::Uint(number),
+            Rest::Last.to_value(),
+        ];
+        read(case(2, head))
+    };
+    assert!(next(2).is_ok() && next(1_000).is_ok());
+    for number in [0, 1, 1_001, u64::from(u32::MAX) + 3] {
+        assert_eq!(next(number), Err(NotRead::OverLimit), "piece {number}");
     }
-    let no_name = case(1, [case(1, [Value::Text(String::new())]), end()]);
+    let no_name = case(1, [case(1, [Value::Text(String::new())]), whole()]);
     assert_eq!(read(no_name), Err(NotRead::OverLimit));
 }

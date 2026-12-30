@@ -12,7 +12,7 @@ use crate::fixture::{
 use crate::map::{
     Classes, GroupKey, KeyNumbers, PaymentsKey, Rule, StorageClass, VoterCount, MAX_TEXT,
 };
-use crate::names::RootId;
+use crate::names::{BoxId, RootId};
 
 const T0: i64 = 1_760_000_000;
 
@@ -1212,7 +1212,8 @@ fn a_server_never_gets_other_keys_under_its_number() {
     let memory = MapMemory::of(&row, &first);
     let link_key = |m: &mut ClusterMap| m.servers[0].link = link(9);
     let sign_key = |m: &mut ClusterMap| m.servers[0].sign_pubkey = "another".into();
-    let changes: [&dyn Fn(&mut ClusterMap); 2] = [&link_key, &sign_key];
+    let box_key = |m: &mut ClusterMap| m.servers[0].seal = crate::fixture::server(9, 1).seal;
+    let changes: [&dyn Fn(&mut ClusterMap); 3] = [&link_key, &sign_key, &box_key];
     for change in changes {
         let mut next = first.successor(T0);
         change(&mut next);
@@ -1421,27 +1422,44 @@ fn golden() -> ClusterMap {
     m
 }
 
-/// The golden map of form 2, `golden/map-2.json`, with the names filled in that a test cannot compute: the text and its hash were made
-/// by a program in another language, so this holds the form and not only the code to itself.
-#[test]
-fn the_golden_map_reads_and_is_written_the_same() {
-    let text = include_str!("../golden/map-2.json").trim_end();
+/// [`golden`] as it stands in `golden/map-2.json`: with names that a test cannot compute.
+fn golden_in_file() -> ClusterMap {
     let mut map = golden();
     map.root = RootId::from_bytes([0xab; 48]);
     map.prev = MapHash::from_bytes([0xcd; 48]);
     for (server, byte) in map.servers.iter_mut().zip([0x01, 0x02]) {
         server.link = LinkId::from_bytes([byte; 48]);
+        server.seal = BoxId::from_bytes([byte + 0x10; 48]);
         server.sign_pubkey = format!("signer {byte}");
     }
     map.servers[1]
         .udp
         .push("[2001:db8::2]:12611".parse().expect("an address"));
+    map
+}
+
+/// The golden map of form 2: the text and its hash were made by a program in another language, so this holds the form and not only the
+/// code to itself.
+#[test]
+fn the_golden_map_reads_and_is_written_the_same() {
+    let text = include_str!("../golden/map-2.json").trim_end();
+    let map = golden_in_file();
     assert_eq!(read(text), Ok(map.clone()));
     assert_eq!(text_of(&map), text);
     assert_eq!(
         map_hash(&map).to_string(),
         include_str!("../golden/map-2.sha384").trim_end()
     );
+}
+
+/// The list of the seeds of that map, `golden/seeds-2.json`, made by the same other program from the map and its hash.
+#[test]
+fn the_golden_list_of_seeds_reads_and_is_written_the_same() {
+    let text = include_str!("../golden/seeds-2.json").trim_end();
+    let map = golden_in_file();
+    let list = SeedList::of(&map, map_hash(&map));
+    assert_eq!(list.text(), text);
+    assert_eq!(crate::seeds::read(text), Ok(list));
 }
 
 #[test]

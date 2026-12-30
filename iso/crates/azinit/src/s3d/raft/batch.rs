@@ -21,12 +21,14 @@ use azlin_metabatch::{
     Request, RequestId, DEFAULT_MAX_QUEUED_PER_ACCOUNT, DEFAULT_MAX_QUEUED_TOTAL,
     DEFAULT_MAX_REQUESTS, DEFAULT_MAX_WAIT,
 };
-use azlin_proto::raft::{RaftRequest, RaftResponse};
+use azlin_proto::raft::{OrderFrom, RaftRequest, RaftResponse};
 use azlin_proto::units::{ByteSize, Millis};
 use tokio::sync::{oneshot, Notify};
 use tokio::time::Instant;
 
 use super::ProposeError;
+use crate::s3d::meta::registry::order;
+use crate::s3d::native::names::Bucket;
 
 /// What became of one request.
 pub(super) type Answer = Result<RaftResponse, ProposeError>;
@@ -37,8 +39,12 @@ const ENTRY_MAX: ByteSize = ByteSize::mib(1);
 
 /// Where the entries go. The node's own Raft, or a test's list.
 pub(super) trait Log: Send + Sync + 'static {
-    /// Logs `requests` and waits until they are applied. One answer for each of them, in their order.
-    fn append(&self, requests: Vec<RaftRequest>) -> impl Future<Output = Vec<Answer>> + Send;
+    /// Logs `entries`, one behind the other, and waits until they are applied. The answers stand as the requests do: one list
+    /// for each entry, and in it one answer for each request.
+    fn append(
+        &self,
+        entries: Vec<Vec<RaftRequest>>,
+    ) -> impl Future<Output = Vec<Vec<Answer>>> + Send;
 }
 
 /// The object that a request writes.
@@ -128,7 +134,24 @@ fn shape(request: &RaftRequest) -> Option<(AccountKey, Option<Target>)> {
         RaftRequest::Charged { inner, .. }
         | RaftRequest::PutIfMoved { inner }
         | RaftRequest::PutIfAbsent { inner }
+        | RaftRequest::Asked { inner, .. }
         | RaftRequest::Proposed { inner, .. } => shape(inner),
+        RaftRequest::Registry {
+            from,
+            order: bytes,
+            objects,
+            at: _,
+        } => match (from, objects) {
+            (OrderFrom::Somebody, Some(objects)) => shape(objects),
+            // Without an account it is alone. In one line with the orders of all servers, whoever sends a lot of them would
+            // hold up everybody.
+            (OrderFrom::Somebody, None) => {
+                let account = order::account_of(bytes)?;
+                Some((line_of(Bucket::of(&account).as_str()), None))
+            }
+            // the regular work goes over many rows
+            (OrderFrom::Leader, Some(_) | None) => None,
+        },
         RaftRequest::BucketPurge { .. }
         | RaftRequest::Restore { .. }
         | RaftRequest::Retention { .. }
@@ -137,7 +160,9 @@ fn shape(request: &RaftRequest) -> Option<(AccountKey, Option<Target>)> {
         | RaftRequest::RestorePage { .. }
         | RaftRequest::GcDone { .. }
         | RaftRequest::FoundGroup { .. }
-        | RaftRequest::Noop => None,
+        | RaftRequest::Noop
+        // only the leader puts requests together, and it does so after this question
+        | RaftRequest::Batch { .. } => None,
     }
 }
 
@@ -382,17 +407,39 @@ async fn run<L: Log>(log: Weak<L>, book: Arc<Book>) {
 /// Mostly this is one entry. When somebody wrote the same object three times within the 2 ms, it is three entries, and only
 /// the second and the third write of that object are in the later ones.
 async fn hand_over<L: Log>(log: &L, batch: Batch<Waiting>) {
-    let entries = entries_of(batch).into_iter().map(|entry| async move {
-        let (requests, senders): (Vec<_>, Vec<_>) =
-            entry.into_iter().map(|w| (w.request, w.answer)).unzip();
-        let answers = log.append(requests).await;
-        // a request without an answer hears that it may have applied: its sender is dropped here
-        for (sender, answer) in senders.into_iter().zip(answers) {
-            // whoever asked may be gone
-            drop(sender.send(answer));
+    let (entries, senders): (Vec<Vec<_>>, Vec<Vec<_>>) = entries_of(batch)
+        .into_iter()
+        .map(|entry| entry.into_iter().map(|w| (w.request, w.answer)).unzip())
+        .unzip();
+    let answers = log.append(entries).await;
+    // a request without an answer hears that it may have applied: its sender is dropped here
+    for (sender, answer) in senders
+        .into_iter()
+        .zip(answers)
+        .flat_map(|(senders, answers)| senders.into_iter().zip(answers))
+    {
+        // whoever asked may be gone
+        drop(sender.send(answer));
+    }
+}
+
+/// The answers to the `many` requests of one entry, from the answer to the entry.
+pub(super) fn deal(many: usize, answer: Answer) -> Vec<Answer> {
+    match answer {
+        Ok(RaftResponse::Batch(answers)) if answers.len() == many => {
+            answers.into_iter().map(Ok).collect()
         }
-    });
-    futures::future::join_all(entries).await;
+        // nobody can say which answer is whose
+        Ok(_) => vec![Err(no_answer()); many],
+        Err(why) => vec![Err(why); many],
+    }
+}
+
+/// What a request hears whose entry was logged and that got no answer.
+pub(super) fn no_answer() -> ProposeError {
+    ProposeError::MaybeApplied(
+        "the entry gave no answer to this request; it may still apply".into(),
+    )
 }
 
 /// The entries of a batch: no object is written twice in one of them, and every request is in the earliest one that takes

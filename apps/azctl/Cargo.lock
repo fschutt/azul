@@ -541,11 +541,13 @@ dependencies = [
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
+ "azlin-orders",
  "azlin-pair",
  "azlin-pay-methods",
  "azlin-pay-sandbox",
  "azlin-proto",
  "azlin-regbase",
+ "azlin-registry",
  "azlin-run-program",
  "azlin-seams",
  "azlin-space-log",
@@ -605,16 +607,23 @@ dependencies = [
  "aws-lc-rs",
  "azlin-content",
  "azlin-creds",
+ "azlin-keys",
  "azlin-known",
+ "azlin-linkpass",
+ "azlin-links",
  "azlin-mesh",
  "azlin-metabatch",
  "azlin-metasafety",
+ "azlin-node-setup",
+ "azlin-orders",
  "azlin-proto",
  "azlin-regbase",
  "azlin-registry",
+ "azlin-requests",
  "azlin-seams",
  "azlin-sync-node",
  "azlin-syscalls",
+ "azlin-teamlog",
  "azlin-wire",
  "base64 0.22.1",
  "blake3",
@@ -706,6 +715,7 @@ dependencies = [
 name = "azlin-appkit-config"
 version = "0.1.0"
 dependencies = [
+ "azlin-cluster-map",
  "azlin-crypto",
  "azlin-storage",
  "azlin-trust",
@@ -754,24 +764,32 @@ dependencies = [
  "azlin-contract",
  "azlin-creds",
  "azlin-crypto",
+ "azlin-enroll",
+ "azlin-keys",
  "azlin-known",
  "azlin-mesh",
+ "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
  "azlin-space-log",
+ "azlin-spaces",
  "azlin-sync-node",
+ "azlin-teamlog",
+ "azlin-webauthn",
  "azlin-wire",
  "bytes",
  "noq",
  "rustls",
  "thiserror 2.0.21",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
 name = "azlin-cluster-map"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azlin-crypto",
  "base64 0.22.1",
  "serde",
@@ -870,6 +888,29 @@ name = "azlin-directory"
 version = "0.1.0"
 
 [[package]]
+name = "azlin-enroll"
+version = "0.1.0"
+dependencies = [
+ "azlin-policy",
+ "azlin-regbase",
+ "azlin-seams",
+ "base64 0.22.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-entitle"
+version = "0.1.0"
+dependencies = [
+ "azlin-creds",
+ "azlin-keys",
+ "azlin-proto",
+ "azlin-regbase",
+ "azlin-seams",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azlin-fonts-calmet"
 version = "0.1.0"
 dependencies = [
@@ -908,6 +949,15 @@ dependencies = [
 [[package]]
 name = "azlin-known"
 version = "0.1.0"
+
+[[package]]
+name = "azlin-linkpass"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "thiserror 2.0.21",
+ "zeroize",
+]
 
 [[package]]
 name = "azlin-links"
@@ -969,10 +1019,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-node-setup"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-orders",
+ "azlin-proto",
+ "crc32fast",
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "zstd",
+]
+
+[[package]]
 name = "azlin-office-core"
 version = "0.1.0"
 dependencies = [
  "zip",
+]
+
+[[package]]
+name = "azlin-orders"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-known",
+ "azlin-run-program",
+ "libc",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -1100,21 +1179,40 @@ dependencies = [
 name = "azlin-registry"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-chain",
+ "azlin-content",
  "azlin-contract",
  "azlin-creds",
  "azlin-keys",
  "azlin-known",
+ "azlin-links",
  "azlin-policy",
  "azlin-proto",
  "azlin-regbase",
+ "azlin-requests",
  "azlin-seams",
  "azlin-space-log",
  "azlin-spaces",
+ "azlin-sync-node",
  "azlin-teamlog",
  "azlin-wire",
  "blake3",
  "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-requests"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-content",
+ "azlin-crypto",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-spaces",
  "thiserror 2.0.21",
  "zeroize",
 ]
@@ -1249,6 +1347,7 @@ dependencies = [
  "azlin-chain",
  "azlin-crypto",
  "azlin-directory",
+ "azlin-keys",
  "azlin-merkle",
  "azlin-policy",
  "azlin-regbase",
@@ -1265,9 +1364,11 @@ dependencies = [
  "azlin-contract",
  "azlin-credits",
  "azlin-crypto",
+ "azlin-entitle",
  "azlin-pay-methods",
  "azlin-priceview",
  "azlin-proto",
+ "azlin-regbase",
  "azlin-tax",
  "base64 0.22.1",
  "blake3",

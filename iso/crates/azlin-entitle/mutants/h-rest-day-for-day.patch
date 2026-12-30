@@ -1,0 +1,16 @@
+# row: W1S13A-h-rest-day-for-day
+# why: 360 days of a small plan and one month of a big one make 390 days of the big one
+# killers: azlin-entitle:a_month_of_a_bigger_plan_does_not_make_the_days_of_the_small_one_bigger
+diff --git a/iso/crates/azlin-entitle/src/ledger.rs b/iso/crates/azlin-entitle/src/ledger.rs
+--- a/iso/crates/azlin-entitle/src/ledger.rs
++++ b/iso/crates/azlin-entitle/src/ledger.rs
+@@ -410,9 +410,6 @@
+             let base = match (state.period_until, rest) {
+                 (Some(end), _) if end > today && !changes => end,
+                 (Some(end), Rest::DayForDay) if end > today => {
+-                    if source.kind != SourceKind::Operator {
+-                        return Err(LedgerError::RestNotWeighed);
+-                    }
+                     end
+                 }
+                 (Some(end), Rest::Worth(days)) if end > today => {

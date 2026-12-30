@@ -33,6 +33,8 @@ fn claims() -> AssertionClaims {
         groups: vec![group_id(1), group_id(5), group_id(9)],
         issued: at(ISSUED_A),
         expires: at(ISSUED_A + 300),
+        holder: device_key().public().id(),
+        place: place(),
     }
 }
 
@@ -48,14 +50,24 @@ fn issuer_of(f: &Fixture) -> AssertionIssuer<'_> {
 }
 
 fn verdict(f: &Fixture, a: &Assertion, secs: u64) -> Result<(), AssertError> {
-    verify_assertion(a, &f.anchors, &placement(), now(secs), &f.rules, &account()).map(|_| ())
+    let shown = held(a);
+    verify_assertion(
+        a,
+        &shown.paper(),
+        &f.anchors,
+        &placement(),
+        now(secs),
+        &f.rules,
+        &account(),
+    )
+    .map(drop)
 }
 
 /// An assertion of arbitrary claims, signed by the fixture's credential key.
 fn signed(f: &Fixture, c: AssertionClaims) -> Assertion {
-    use azlin_creds::{Canonical, MEMBER_ASSERT_V1};
+    use azlin_creds::{Canonical, MEMBER_ASSERT_V2};
     let payload = c.canonical_bytes().expect("canonical claims");
-    let sig = f.cred.over(&MEMBER_ASSERT_V1, &payload);
+    let sig = f.cred.over(&MEMBER_ASSERT_V2, &payload);
     Assertion::from_parts(c, f.cert.clone(), sig).expect("an assertion")
 }
 
@@ -66,6 +78,7 @@ fn s9e_07_an_assertion_round_trips() {
     let assertion = issuer.issue(claims(), &mut ent()).expect("an assertion");
     let verified = verify_assertion(
         &assertion,
+        &held(&assertion).paper(),
         &f.anchors,
         &placement(),
         now(ISSUED_A),
@@ -81,6 +94,8 @@ fn s9e_07_an_assertion_round_trips() {
     assert_eq!(verified.groups(), c.groups.as_slice());
     assert_eq!(verified.issued(), c.issued);
     assert_eq!(verified.expires(), c.expires);
+    assert_eq!(verified.holder(), device_key().public().id());
+    assert_eq!(verified.place(), place());
     assert_eq!(verified.group(), GROUP);
     // The wire form is stable, and the bytes verify in one call.
     let bytes = assertion.encode().expect("encodes");
@@ -89,6 +104,7 @@ fn s9e_07_an_assertion_round_trips() {
     assert_eq!(again.encode().expect("encodes again"), bytes);
     assert!(verify_assertion_bytes(
         &bytes,
+        &held_bytes(&bytes).paper(),
         &f.anchors,
         &placement(),
         now(ISSUED_A),
@@ -150,6 +166,7 @@ fn s9e_07_an_assertion_for_another_account_is_refused() {
     assert_eq!(
         verify_assertion(
             &a,
+            &held(&a).paper(),
             &f.anchors,
             &placement(),
             now(ISSUED_A),
@@ -164,6 +181,7 @@ fn s9e_07_an_assertion_for_another_account_is_refused() {
     assert_eq!(
         verify_assertion_bytes(
             &a.encode().expect("encodes"),
+            &held(&a).paper(),
             &f.anchors,
             &placement(),
             now(ISSUED_A),
@@ -211,7 +229,7 @@ fn s9e_07_the_issuer_sorts_and_deduplicates_the_groups() {
 /// The bytes of an assertion around an arbitrary list of groups, signed by the fixture's credential key.
 fn craft(f: &Fixture, groups: Vec<Value>) -> Vec<u8> {
     use azlin_cbor::encode;
-    use azlin_creds::MEMBER_ASSERT_V1;
+    use azlin_creds::MEMBER_ASSERT_V2;
     let c = claims();
     let payload = IntMapBuilder::new()
         .put(1, Value::Bytes(c.account.as_bytes().to_vec()))
@@ -221,10 +239,12 @@ fn craft(f: &Fixture, groups: Vec<Value>) -> Vec<u8> {
         .put(5, Value::Array(groups))
         .put(6, Value::Uint(ISSUED_A))
         .put(7, Value::Uint(ISSUED_A + 300))
+        .put(8, Value::Bytes(c.holder.as_bytes().to_vec()))
+        .put(9, place_value(&c.place))
         .build()
         .expect("a payload");
     let payload_bytes = encode(&payload, &BIG).expect("the payload");
-    let sig = f.cred.over(&MEMBER_ASSERT_V1, &payload_bytes);
+    let sig = f.cred.over(&MEMBER_ASSERT_V2, &payload_bytes);
     let cert = f.cert.to_value().expect("the certificate");
     wrapped(&payload_bytes, cert, sig.as_bytes())
 }
@@ -240,6 +260,7 @@ fn s9e_07_a_verifier_refuses_groups_that_are_not_sorted_distinct_and_few() {
     assert!(
         verify_assertion_bytes(
             &ok,
+            &held_bytes(&ok).paper(),
             &f.anchors,
             &placement(),
             now(ISSUED_A),
@@ -266,6 +287,7 @@ fn s9e_07_a_verifier_refuses_groups_that_are_not_sorted_distinct_and_few() {
         assert_eq!(
             verify_assertion_bytes(
                 &bytes,
+                &held_bytes(&bytes).paper(),
                 &f.anchors,
                 &placement(),
                 now(ISSUED_A),
@@ -290,6 +312,7 @@ fn s9e_07_a_verifier_refuses_groups_that_are_not_sorted_distinct_and_few() {
     assert_eq!(
         verify_assertion_bytes(
             &bytes,
+            &held_bytes(&bytes).paper(),
             &f.anchors,
             &placement(),
             now(ISSUED_A),
@@ -303,6 +326,7 @@ fn s9e_07_a_verifier_refuses_groups_that_are_not_sorted_distinct_and_few() {
     let bytes = craft(&f, many[..MAX_GROUPS].to_vec());
     assert!(verify_assertion_bytes(
         &bytes,
+        &held_bytes(&bytes).paper(),
         &f.anchors,
         &placement(),
         now(ISSUED_A),
@@ -341,6 +365,7 @@ fn s9e_07_an_assertions_role_is_a_word_of_its_vocabulary() {
         let bytes = a.encode().expect("encodes");
         let verified = verify_assertion_bytes(
             &bytes,
+            &held_bytes(&bytes).paper(),
             &f.anchors,
             &placement(),
             now(ISSUED_A),
@@ -361,6 +386,7 @@ fn s9e_07_the_chain_and_the_clock_apply_to_assertions_too() {
         assert_eq!(
             verify_assertion(
                 &a,
+                &held(&a).paper(),
                 &f.anchors,
                 &placement(),
                 VerifierNow::untrusted(node(secs)),
@@ -375,6 +401,7 @@ fn s9e_07_the_chain_and_the_clock_apply_to_assertions_too() {
     assert_eq!(
         verify_assertion(
             &a,
+            &held(&a).paper(),
             &azlin_regbase::AnchorSet::empty(),
             &placement(),
             now(ISSUED_A),
@@ -388,6 +415,7 @@ fn s9e_07_the_chain_and_the_clock_apply_to_assertions_too() {
     assert_eq!(
         verify_assertion(
             &a,
+            &held(&a).paper(),
             &other_group,
             &placement(),
             now(ISSUED_A),
@@ -404,7 +432,7 @@ fn s9e_07_the_chain_and_the_clock_apply_to_assertions_too() {
         use azlin_creds::Canonical;
         forged.canonical_bytes().expect("bytes")
     };
-    let sig = signer(8).over(&azlin_creds::MEMBER_ASSERT_V1, &payload);
+    let sig = signer(8).over(&azlin_creds::MEMBER_ASSERT_V2, &payload);
     let bad = Assertion::from_parts(forged, f.cert.clone(), sig).expect("an assertion");
     assert_eq!(verdict(&f, &bad, ISSUED_A), Err(AssertError::BadSignature));
     // A credential's signature is not an assertion's: the same payload cannot be moved between them.
@@ -508,6 +536,8 @@ assertion_table!(assertion_mutations, assertion_fields_are_all_listed {
     groups => |c| c.groups.push(UserGroupId::from_bytes([0xEE; 16])),
     issued => |c| c.issued = at(c.issued.as_secs() + 1),
     expires => |c| c.expires = at(c.expires.as_secs() + 1),
+    holder => |c| c.holder = app_key().public().id(),
+    place => |c| c.place = next_place(),
 });
 
 #[test]
@@ -520,7 +550,11 @@ fn s9e_02_any_changed_assertion_field_breaks_the_signature() {
         "the control verifies"
     );
     let mutations = assertion_mutations();
-    assert_eq!(mutations.len(), 7, "the seven fields of 5.11");
+    assert_eq!(
+        mutations.len(),
+        9,
+        "the seven fields of 5.11, the holder and the place"
+    );
     for (field, mutate) in mutations {
         let mut changed = claims();
         mutate(&mut changed);
@@ -533,6 +567,7 @@ fn s9e_02_any_changed_assertion_field_breaks_the_signature() {
         assert_eq!(
             verify_assertion(
                 &forged,
+                &held(&forged).paper(),
                 &f.anchors,
                 &placement(),
                 now(ISSUED_A),
@@ -548,14 +583,14 @@ fn s9e_02_any_changed_assertion_field_breaks_the_signature() {
 
 #[test]
 fn s9e_08_an_assertions_signature_is_for_its_domain_only() {
-    use azlin_creds::{Canonical, ALL_DOMAINS, MEMBER_ASSERT_V1};
+    use azlin_creds::{Canonical, ALL_DOMAINS, MEMBER_ASSERT_V2};
     let f = fixture();
     let a = signed(&f, claims());
     let payload = claims().canonical_bytes().expect("bytes");
     assert_eq!(payload, a.payload());
     for domain in ALL_DOMAINS {
         let ok = holds(domain, &payload, &f.cert.cred_pub, a.signature());
-        assert_eq!(ok, *domain == MEMBER_ASSERT_V1, "under {domain:?}");
+        assert_eq!(ok, *domain == MEMBER_ASSERT_V2, "under {domain:?}");
     }
-    assert_eq!(<AssertionClaims as Canonical>::DOMAIN, MEMBER_ASSERT_V1);
+    assert_eq!(<AssertionClaims as Canonical>::DOMAIN, MEMBER_ASSERT_V2);
 }

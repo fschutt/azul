@@ -1,0 +1,128 @@
+//! What the entries of one change need from each other (planning/architecture.md section 7.5).
+//!
+//! A change of the team has up to four entries, and the leader takes all of them or none. `admit` sees one entry
+//! at a time, and each of them can be right by itself while the change is wrong. Example: Anna takes her stolen
+//! phone out and forgets the new key. Then the phone goes on opening what is sealed to her from now on.
+
+use azlin_seams::{MemberId, MemberKind, Stamp};
+
+use crate::apply::Actor;
+use crate::ops::Op;
+use crate::proposal::{RawEntry, Signer};
+use crate::state::TeamState;
+
+/// The most entries of one change.
+///
+/// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up front).
+///
+/// Caller: `check_change`; `admit` (what comes in the same change as a new device).
+pub const MOST_ENTRIES_OF_A_CHANGE: usize = 4;
+
+/// Why the entries of a change do not belong together.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `check_change`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum BadChange {
+    /// It has no entry.
+    #[error("a change without an entry")]
+    Empty,
+    /// It has more than [`MOST_ENTRIES_OF_A_CHANGE`].
+    #[error("a change has at most {MOST_ENTRIES_OF_A_CHANGE} entries")]
+    TooMany,
+    /// Somebody comes to the account, and his ways back in are missing. Without them his files are lost with his
+    /// only device.
+    #[error("a new member brings his ways back in with the first entry")]
+    NoWayBackIn,
+    /// A device takes another device of the person out and does not name the person's next key.
+    #[error("the lock without the new key is refused")]
+    LockWithoutNewKey,
+    /// A device signs itself out and names the next key of the person. It would know that key, and so it would
+    /// be out in name only.
+    #[error("a device that signs itself out makes no new key")]
+    NewKeyFromTheOneWhoGoes,
+}
+
+/// Whether the entries of one change belong together. `state` is the state before the change, settled to `now`.
+///
+/// It says no more than that. Whether each of them may enter the log is what [`crate::admit`] says.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: the metadata group before it admits the first entry of a change, and the device before it sends one.
+pub fn check_change(state: &TeamState, entries: &[RawEntry], now: Stamp) -> Result<(), BadChange> {
+    if entries.is_empty() {
+        return Err(BadChange::Empty);
+    }
+    if entries.len() > MOST_ENTRIES_OF_A_CHANGE {
+        return Err(BadChange::TooMany);
+    }
+    for entry in entries {
+        match &entry.op {
+            Op::Genesis { owner, .. } => needs_ways(entries, owner)?,
+            Op::MemberJoin { member, .. } => {
+                match state.member(member).map(|found| found.kind) {
+                    Some(MemberKind::Person) => needs_ways(entries, member)?,
+                    // `admit` refuses a join without an invitation.
+                    Some(MemberKind::App) | None => {}
+                }
+            }
+            Op::DeviceRemove { .. } => new_key_beside_a_lock(state, entries, entry, now)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn needs_ways(entries: &[RawEntry], of: &MemberId) -> Result<(), BadChange> {
+    let brings = entries
+        .iter()
+        .any(|entry| matches!(&entry.op, Op::RecoverySet { member, .. } if member == of));
+    if brings {
+        Ok(())
+    } else {
+        Err(BadChange::NoWayBackIn)
+    }
+}
+
+/// A device that takes another one of its person out names the next key beside it. A device that goes itself does
+/// not. Whoever has no key of the person, an admin or the code on the paper, cannot name one: then it is due.
+fn new_key_beside_a_lock(
+    state: &TeamState,
+    entries: &[RawEntry],
+    lock: &RawEntry,
+    now: Stamp,
+) -> Result<(), BadChange> {
+    let (Op::DeviceRemove { which, .. }, Signer::Device(signer)) = (&lock.op, &lock.signer) else {
+        return Ok(());
+    };
+    let Some(person) = state.device(signer).map(|device| device.member) else {
+        return Ok(());
+    };
+    let by = Actor::Device {
+        device: *signer,
+        member: person,
+    };
+    let hit = state.devices_hit_by(which, &by, now);
+    let names_a_key = entries
+        .iter()
+        .any(|entry| matches!(&entry.op, Op::MemberRekey { member, .. } if *member == person));
+    if hit.contains(signer) {
+        return if names_a_key {
+            Err(BadChange::NewKeyFromTheOneWhoGoes)
+        } else {
+            Ok(())
+        };
+    }
+    // A device that still waited never had a key.
+    let had_the_key = hit.iter().any(|id| {
+        state
+            .device(id)
+            .is_some_and(|device| device.member == person && device.state.is_active_at(now))
+    });
+    if had_the_key && !names_a_key {
+        return Err(BadChange::LockWithoutNewKey);
+    }
+    Ok(())
+}

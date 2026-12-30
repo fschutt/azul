@@ -23,6 +23,8 @@ description = """
 publish = false
 
 [dependencies]
+# The root key of the storage and the keys it vouches for: the price list is signed with one of them.
+azlin-cluster-map = { path = "../cluster-map" }
 # The `Transport` seam, the S3 drive the credentials open, the drives-file entry and
 # the time and URL helpers (no new crates: azlin-storage is the apps' storage layer).
 azlin-storage = { path = "../storage" }
@@ -43,6 +45,23 @@ azlin-contract = { path = "../contract" }
 # seal, the Ed25519 of the device and recovery keys. This crate names no primitive crate except the
 # RSA of the blind signatures (below).
 azlin-crypto = { path = "../crypto" }
+# A drive whose storage is a space on Azlin servers (space/, devices/; feature `space`). Optional: libazul contains this crate and has
+# no client of azlin/1.
+azlin-client = { path = "../storage-client", optional = true }
+azlin-chain = { path = "../chain", optional = true }
+azlin-content = { path = "../content", optional = true }
+azlin-known = { path = "../known", optional = true }
+azlin-regbase = { path = "../regbase", optional = true }
+azlin-seams = { path = "../seams", features = ["os-rng"], optional = true }
+azlin-space-log = { path = "../space-log", optional = true }
+azlin-wire = { path = "../wire", optional = true }
+azlin-keys = { path = "../keys", default-features = false, optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"], optional = true }
+azlin-enroll = { path = "../enroll", optional = true }
+azlin-creds = { path = "../creds", optional = true }
+azlin-spaces = { path = "../spaces", optional = true }
+azlin-teamlog = { path = "../teamlog", optional = true }
+azlin-session = { path = "../session", optional = true }
 # The link to a page that opens files of an encrypted drive in a browser (page_links.rs, feature `encryption`).
 azlin-linkkit = { path = "../linkkit", optional = true }
 # The sync's name policy compares names in NFC, as macOS stores them decomposed and other systems
@@ -75,6 +94,17 @@ miniz_oxide = "0.8"
 libc = "0.2"
 
 [dev-dependencies]
+# tests/space.rs: the test storage of the client, over real QUIC.
+azlin-cluster-map = { path = "../cluster-map", features = ["fixtures"] }
+azlin-creds = { path = "../creds" }
+azlin-mesh = { path = "../mesh" }
+azlin-space-log = { path = "../space-log", features = ["testkit"] }
+azlin-sync-node = { path = "../sync-node" }
+azlin-tls = { path = "../tls", features = ["quic"] }
+bytes = "1"
+noq = { version = "1.7", default-features = false, features = ["ring", "rustls", "runtime-tokio"] }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 # A clock for the tests of speed: how long the thread has computed.
 azlin-testroom = { path = "../testroom" }
 # The one temporary folder for tests (azul_storage::testing::TempDir).
@@ -102,6 +132,26 @@ default = []
 # code's key seal. Off in the kit itself; the apps on it (AzDrive, AzMail, the mail core,
 # azcloud) turn it on by default - "we always encrypt and compress".
 encryption = ["azlin-storage/encryption", "dep:azlin-linkkit"]
+# The drive of a space over azlin/1 (space/), and the devices of its account (devices/).
+space = [
+    "encryption",
+    "azlin-storage/runtime",
+    "dep:azlin-chain",
+    "dep:azlin-client",
+    "dep:azlin-content",
+    "dep:azlin-known",
+    "dep:azlin-regbase",
+    "dep:azlin-seams",
+    "dep:azlin-space-log",
+    "dep:azlin-wire",
+    "dep:azlin-keys",
+    "dep:tokio",
+    "dep:azlin-enroll",
+    "dep:azlin-creds",
+    "dep:azlin-spaces",
+    "dep:azlin-teamlog",
+    "dep:azlin-session",
+]
 # The sync's base as a SQLite state database (sync/base.rs): a `.db` local index. turso, the
 # pure-Rust SQLite azul's `Db` and azlin-storage's index cache run on (turso-azul 0.7.4, default
 # features off; in Cargo.lock already). Not for 32-bit Linux, like the dll's `db-sqlite`.
@@ -138,3 +188,8 @@ name = "azsync_bench"
 path = "src/bin/azsync_bench.rs"
 required-features = ["encryption", "state-db"]
 test = false
+
+[[test]]
+name = "space"
+path = "tests/space.rs"
+required-features = ["space"]

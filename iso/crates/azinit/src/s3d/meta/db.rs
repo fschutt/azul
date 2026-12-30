@@ -21,9 +21,11 @@
 //! another's, so it is no protocol (REVIEW28 B1-7).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use azlin_proto::ingest::chunk_id;
 use azlin_proto::outcome::Read;
+use azlin_proto::pghealth::AwayMark;
 use azlin_proto::placement::liveness::{Liveness, Subject};
 use azlin_proto::placement::pg_of;
 use azlin_proto::raft::*;
@@ -31,12 +33,17 @@ use azlin_proto::restore_status::RestoreRan;
 use azlin_proto::rpc::UploadMeta;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
+use super::registry::checks::Checker;
+use super::registry::order::{self, Logged};
+use super::registry::right;
 pub use crate::s3d::store::volume::COLD_BASE;
 
 /// The object metadata of this block, one SQLite database.
 pub struct MetaDb {
     /// The connection. The state machine applies each entry in a transaction of its own on it.
     pub conn: Connection,
+    /// What the orders of the registry are checked with.
+    pub checker: Arc<Checker>,
 }
 
 /// One cold tombstone for the cold exporter.
@@ -458,6 +465,13 @@ fn sql_u64(v: u64) -> i64 {
 }
 
 impl MetaDb {
+    fn on(conn: Connection) -> MetaDb {
+        MetaDb {
+            conn,
+            checker: Arc::new(Checker::new()),
+        }
+    }
+
     pub fn open(path: &Path) -> Result<MetaDb> {
         if let Some(p) = path.parent() {
             let _ = std::fs::create_dir_all(p);
@@ -465,9 +479,10 @@ impl MetaDb {
         let conn = crate::util::sqlite::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(super::registry::SCHEMA)?;
         migrate(&conn)?;
         sync_retained(&conn)?;
-        Ok(MetaDb { conn })
+        Ok(MetaDb::on(conn))
     }
 
     /// A second connection to a meta.db another one writes (WAL): the snapshot builder reads a
@@ -475,7 +490,7 @@ impl MetaDb {
     pub fn open_reader(path: &Path) -> Result<MetaDb> {
         let conn = crate::util::sqlite::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
-        Ok(MetaDb { conn })
+        Ok(MetaDb::on(conn))
     }
 
     /// A reader of the state machine's meta.db ([`super::sm::StateMachine::read`]): it never
@@ -484,7 +499,7 @@ impl MetaDb {
         let conn = crate::util::sqlite::open(path)?;
         conn.busy_timeout(budget)?;
         conn.pragma_update(None, "query_only", true)?;
-        Ok(MetaDb { conn })
+        Ok(MetaDb::on(conn))
     }
 
     /// A read transaction for a read of several statements, so it sees one state of meta.db;
@@ -509,7 +524,6 @@ impl MetaDb {
         f: impl FnOnce(&MetaDb) -> T,
     ) -> Result<(T, bool)> {
         use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
         let stopped = Arc::new(AtomicBool::new(false));
         let deadline = std::time::Instant::now() + budget;
         let flag = stopped.clone();
@@ -541,7 +555,8 @@ impl MetaDb {
     pub fn open_memory() -> Result<MetaDb> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
-        Ok(MetaDb { conn })
+        conn.execute_batch(super::registry::SCHEMA)?;
+        Ok(MetaDb::on(conn))
     }
 
     // ---- openraft applied state -------------------------------------------------------------------
@@ -608,8 +623,9 @@ impl MetaDb {
     /// Applies one entry inside a transaction (the caller commits it together with `last_applied`).
     /// The entry's leader time, if later than the group's, becomes the group's (K8-8). The leader
     /// that logged it is not known here: [`MetaDb::apply_logged`] is the log's.
+    #[cfg(test)]
     pub fn apply(tx: &Transaction<'_>, index: u64, req: &RaftRequest) -> Result<RaftResponse> {
-        Self::apply_logged(tx, index, None, req)
+        Self::apply_logged(tx, index, None, req, &Checker::new())
     }
 
     /// [`MetaDb::apply`] of an entry `leader` logged (the node of its log id): a
@@ -620,6 +636,7 @@ impl MetaDb {
         index: u64,
         leader: Option<u64>,
         req: &RaftRequest,
+        checker: &Checker,
     ) -> Result<RaftResponse> {
         let resp = match req {
             RaftRequest::Proposed {
@@ -627,8 +644,8 @@ impl MetaDb {
                 from,
                 at,
                 inner,
-            } => apply_proposed(tx, index, leader, id, *from, *at, inner)?,
-            other => Self::apply_as(tx, index, other, None)?,
+            } => apply_proposed(tx, index, leader, id, *from, *at, inner, checker)?,
+            other => Self::apply_any(tx, index, other, checker)?,
         };
         if let Some(t) = req.time() {
             note_leader_time(tx, t)?;
@@ -639,10 +656,52 @@ impl MetaDb {
     /// The latest leader time an applied entry carried (K8-8): a leader stamps no earlier than
     /// it ([`azlin_proto::raft::leader_stamp`]). 0 before any.
     pub fn leader_time(&self) -> Result<i64> {
-        Ok(self
-            .meta_get(LEADER_TIME)?
+        Self::leader_time_in(&self.conn)
+    }
+
+    /// [`MetaDb::leader_time`] as the transaction of an entry sees it.
+    pub fn leader_time_in(conn: &Connection) -> Result<i64> {
+        let mut time = conn.prepare_cached("select value from sm_meta where key=?1")?;
+        let time: Option<Vec<u8>> = time.query_row([LEADER_TIME], |row| row.get(0)).optional()?;
+        Ok(time
             .and_then(|b| <[u8; 8]>::try_from(b.as_slice()).ok())
             .map_or(0, i64::from_be_bytes))
+    }
+
+    /// An order of the registry, a change that somebody asked for, or any other request.
+    pub(super) fn apply_any(
+        tx: &Transaction<'_>,
+        index: u64,
+        req: &RaftRequest,
+        checker: &Checker,
+    ) -> Result<RaftResponse> {
+        match req {
+            RaftRequest::Registry {
+                from,
+                at,
+                order,
+                objects,
+            } => {
+                let logged = Logged {
+                    from: *from,
+                    at: *at,
+                    order,
+                    objects: objects.as_deref(),
+                };
+                order::apply(tx, index, &logged, checker)
+            }
+            RaftRequest::Asked { by, inner } => right::apply(tx, index, by, inner, checker),
+            other => Self::apply_objects(tx, index, other),
+        }
+    }
+
+    /// A request that changes objects and asks the registry nothing.
+    pub(super) fn apply_objects(
+        tx: &Transaction<'_>,
+        index: u64,
+        req: &RaftRequest,
+    ) -> Result<RaftResponse> {
+        Self::apply_as(tx, index, req, None)
     }
 
     /// [`MetaDb::apply`], a write charged to `charge`'s share when it is one.
@@ -657,6 +716,17 @@ impl MetaDb {
             // the leader puts an entry under its request id once, outermost
             RaftRequest::Proposed { .. } => {
                 RaftResponse::Error("a proposed entry inside another entry".into())
+            }
+            // the state machine takes a batch apart before this
+            RaftRequest::Batch { .. } => {
+                RaftResponse::Error("a batch of entries inside another entry".into())
+            }
+            // these two stand outermost, or under a request id
+            RaftRequest::Registry { .. } => {
+                RaftResponse::Error("an order of the registry inside another entry".into())
+            }
+            RaftRequest::Asked { .. } => {
+                RaftResponse::Error("a change that somebody asked for inside another entry".into())
             }
             RaftRequest::Charged {
                 share,
@@ -1209,6 +1279,7 @@ impl MetaDb {
                 at,
                 entries,
             } => {
+                let before = away(tx)?;
                 // a report replaces what its reporter said before, and its reporter is up
                 tx.execute("delete from liveness where reporter=?1", params![reporter])?;
                 tx.execute(
@@ -1220,6 +1291,12 @@ impl MetaDb {
                     tx.execute(
                         "insert or replace into liveness(kind, id, state, reporter, at) values(?1,?2,?3,?4,?5)",
                         params![kind, id, enc(&f.state)?, reporter, at],
+                    )?;
+                }
+                if away(tx)? != before {
+                    tx.execute(
+                        "insert or replace into sm_meta(key, value) values(?1, ?2)",
+                        params![AWAY_MARK, &index.to_be_bytes()[..]],
                     )?;
                 }
                 RaftResponse::Ok
@@ -1918,6 +1995,21 @@ impl MetaDb {
         Ok(out)
     }
 
+    /// The entry that last changed who is away ([`AwayMark`]). A server compares it with what the others say before it
+    /// goes down for its update.
+    pub fn away_mark(&self) -> Read<AwayMark> {
+        Read::total(self.meta_get(AWAY_MARK)).and_then(|entry| match entry.as_deref() {
+            None => Read::Found(AwayMark::NEVER),
+            Some(bytes) => match <[u8; 8]>::try_from(bytes) {
+                Ok(entry) => Read::Found(AwayMark::at(u64::from_be_bytes(entry))),
+                Err(_) => Read::Failed(format!(
+                    "{} bytes as the last change of who is away",
+                    bytes.len()
+                )),
+            },
+        })
+    }
+
     /// A placed chunk's acknowledged shards (position, disk, BLAKE3), as its commit recorded them.
     pub fn chunk_shards(&self, id: &[u8; 16]) -> Read<Vec<azlin_proto::ingest::ShardRecord>> {
         let b = self
@@ -2472,6 +2564,26 @@ pub const SESSION_CHUNKS_MAX: usize = crate::s3d::raft::MAX_CHUNKS_PER_ENTRY;
 /// `sm_meta`'s key of the group's leader time ([`MetaDb::leader_time`]): eight bytes, big endian.
 const LEADER_TIME: &str = "leader_time";
 
+/// `sm_meta`'s key of [`MetaDb::away_mark`]: eight bytes, big endian.
+const AWAY_MARK: &str = "away_mark";
+
+/// The disks, servers and datacenters that the table does not call up, by kind and number. When this changes, chunks were
+/// or will be written around somebody.
+fn away(tx: &Transaction<'_>) -> Result<std::collections::BTreeSet<(i64, i64)>> {
+    let mut st = tx.prepare_cached("select kind, id, state from liveness")?;
+    let mut rows = st.query([])?;
+    let mut out = std::collections::BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        match dec::<LiveState>(&row.get::<_, Vec<u8>>(2)?)? {
+            LiveState::Up => {}
+            LiveState::Down { .. } | LiveState::Maintenance { .. } => {
+                out.insert((row.get(0)?, row.get(1)?));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Restores `keys` of `bucket` as of `as_of` (D38; [`RaftRequest::Restore`] and its pages): each
 /// key's latest version at `as_of` becomes current again, a key created after it is undone. The
 /// keys brought back or undone.
@@ -2550,12 +2662,18 @@ fn expire_sessions_some(tx: &Transaction<'_>, at: i64, limit: u64) -> Result<u64
     Ok(n)
 }
 
-/// Whether `bucket`/`key` has any version, live or deleted (ST-34).
+/// Whether `bucket`/`key` has a version that is there or can still come back (ST-34).
+///
+/// Example: Anna deletes a pack. As long as she can bring it back, nobody writes it a second time:
+/// the registry would later purge the new object in place of the old one. Once the registry has
+/// given it up ([`moves::GIVEN_UP`]) it is gone for everybody, and a device may send the same pack
+/// again, although the regular work has not cleared the row away yet.
 fn any_version(tx: &Transaction<'_>, bucket: &str, key: &str) -> Result<bool> {
     Ok(tx
         .query_row(
-            "select 1 from objects where bucket=?1 and key=?2 limit 1",
-            params![bucket, key],
+            "select 1 from objects where bucket=?1 and key=?2 \
+             and (deleted_at is null or deleted_at > ?3) limit 1",
+            params![bucket, key, moves::GIVEN_UP],
             |r| r.get::<_, i64>(0),
         )
         .optional()?
@@ -2639,6 +2757,7 @@ fn apply_proposed(
     from: u64,
     at: i64,
     inner: &RaftRequest,
+    checker: &Checker,
 ) -> Result<RaftResponse> {
     // one request id answers only the entry it was drawn for: the same entry again (a retry, a
     // late apply) gets the first answer; another one under it is refused and applies nothing,
@@ -2662,7 +2781,7 @@ fn apply_proposed(
                         end_unopened(tx, session, *at)?;
                         RaftResponse::NoSuchSession
                     }
-                    Some(_) => MetaDb::apply_as(tx, index, inner, None)?,
+                    Some(_) => MetaDb::apply_any(tx, index, inner, checker)?,
                 },
                 // a session may use no more chunk ids than one entry carries: the GC derives at
                 // most that many from an ended one's nonce, so more would leak their shards
@@ -2673,14 +2792,15 @@ fn apply_proposed(
                         "a session of {chunk_limit} chunk ids, over the {SESSION_CHUNKS_MAX} one entry carries"
                     ))
                 }
-                _ => MetaDb::apply_as(tx, index, inner, None)?,
+                _ => MetaDb::apply_any(tx, index, inner, checker)?,
             };
             // a placed commit that wrote nothing ends its session, as a commit that ran does
             // (a move's late write refused before its commit ran left it open for 7 days)
             if let RaftRequest::Commit { proof, .. } | RaftRequest::PartCommit { proof, .. } =
                 inner.uncharged()
             {
-                if !matches!(resp, RaftResponse::Written { .. }) {
+                // whoever lost his right may have got it back: his server looks once more and asks again
+                if !matches!(resp, RaftResponse::Written { .. } | RaftResponse::RightGone) {
                     if let Some(s) = session_row(tx, &proof.session)? {
                         if s.committed.is_none() {
                             orphan(tx, &s, at)?;
@@ -3092,7 +3212,7 @@ fn load_version(
     }))
 }
 
-fn insert_chunks(tx: &Transaction<'_>, chunks: &[ChunkRef]) -> Result<Vec<[u8; 16]>> {
+fn insert_chunks(tx: &Connection, chunks: &[ChunkRef]) -> Result<Vec<[u8; 16]>> {
     let mut ids = Vec::with_capacity(chunks.len());
     for c in chunks {
         let n = tx.execute(
@@ -3176,8 +3296,8 @@ fn add_garbage(tx: &Transaction<'_>, slot: u32, l: &Locator) -> Result<()> {
     Ok(())
 }
 
-fn insert_object(
-    tx: &Transaction<'_>,
+pub(super) fn insert_object(
+    tx: &Connection,
     version: u64,
     bucket: &str,
     key: &str,
@@ -3207,7 +3327,7 @@ fn insert_object(
     Ok(())
 }
 
-fn tombstone(tx: &Transaction<'_>, bucket: &str, key: &str, version: u64, at: i64) -> Result<()> {
+fn tombstone(tx: &Connection, bucket: &str, key: &str, version: u64, at: i64) -> Result<()> {
     // a live version is retained from now on: its bytes join the bucket's counter (one that was
     // retained already is not counted twice)
     let live: Option<i64> = tx
@@ -3228,7 +3348,7 @@ fn tombstone(tx: &Transaction<'_>, bucket: &str, key: &str, version: u64, at: i6
 }
 
 /// The bucket's retained bytes change by `bytes` (the counter of [`MetaDb::retained`]).
-fn adjust_retained(tx: &Transaction<'_>, bucket: &str, bytes: i64) -> Result<()> {
+fn adjust_retained(tx: &Connection, bucket: &str, bytes: i64) -> Result<()> {
     tx.execute(
         "insert into bucket_retained(bucket, bytes) values(?1,?2) on conflict(bucket) do update set bytes = max(0, bytes + ?2)",
         params![bucket, bytes],
@@ -3236,7 +3356,7 @@ fn adjust_retained(tx: &Transaction<'_>, bucket: &str, bytes: i64) -> Result<()>
     Ok(())
 }
 
-fn adjust_usage(tx: &Transaction<'_>, bucket: &str, bytes: i64, objects: i64) -> Result<()> {
+fn adjust_usage(tx: &Connection, bucket: &str, bytes: i64, objects: i64) -> Result<()> {
     tx.execute(
         "insert into bucket_usage(bucket, bytes, objects) values(?1,?2,?3) on conflict(bucket) do update set bytes = max(0, bytes + ?2), objects = max(0, objects + ?3)",
         params![bucket, bytes, objects],
@@ -3303,7 +3423,7 @@ fn relocate(
 }
 
 fn delete_current(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     bucket: &str,
     key: &str,
     cur: &ObjectMeta,
@@ -3316,12 +3436,7 @@ fn delete_current(
     Ok(RaftResponse::Deleted { existed: true })
 }
 
-fn writer_of(
-    tx: &Transaction<'_>,
-    bucket: &str,
-    key: &str,
-    version: u64,
-) -> Result<Option<String>> {
+fn writer_of(tx: &Connection, bucket: &str, key: &str, version: u64) -> Result<Option<String>> {
     Ok(tx
         .query_row(
             "select writer from objects where bucket=?1 and key=?2 and version=?3",
@@ -3334,7 +3449,7 @@ fn writer_of(
 
 /// Charges version `version` of `key` to `share` (none: the owner, as the column says already).
 fn set_writer(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     bucket: &str,
     key: &str,
     version: u64,
@@ -3351,7 +3466,7 @@ fn set_writer(
 
 /// What `share` stores in `bucket` changes by `bytes` and `objects`; nothing for the owner.
 fn adjust_share(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     bucket: &str,
     share: Option<&str>,
     bytes: i64,
@@ -3382,7 +3497,7 @@ fn share_usage_tx(conn: &Connection, bucket: &str, share: &str) -> Result<(u64, 
 
 /// The stored bytes of `bucket` its owner's quota counts: everything but what shares store
 /// there.
-fn owner_used_tx(conn: &Connection, bucket: &str) -> Result<u64> {
+pub(super) fn owner_used_tx(conn: &Connection, bucket: &str) -> Result<u64> {
     let stored: i64 = conn
         .query_row(
             "select bytes from bucket_usage where bucket=?1",
@@ -3646,6 +3761,9 @@ fn purge_rows(
     }
     Ok((n, bytes))
 }
+
+#[path = "db_moves.rs"]
+pub mod moves;
 
 #[cfg(test)]
 #[path = "db_placed_tests.rs"]

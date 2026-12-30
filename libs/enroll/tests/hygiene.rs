@@ -108,7 +108,7 @@ fn crate_hygiene() {
     let dependencies: BTreeSet<String> = section_keys(&manifest, "[dependencies]")
         .into_iter()
         .collect();
-    let expected: BTreeSet<String> = ["azlin-seams", "azlin-policy", "thiserror"]
+    let expected: BTreeSet<String> = ["azlin-seams", "azlin-policy", "base64", "thiserror"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -219,6 +219,8 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "limits",
         "notices",
         "release",
+        "join_code",
+        "squares",
     ]
     .iter()
     .map(|s| s.to_string())

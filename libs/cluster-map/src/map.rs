@@ -13,10 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::SocketAddr;
 
+use azul_crypto::kem::KemPublic;
 use serde::{Deserialize, Serialize};
 
 use crate::keys::PublicKeys;
-use crate::names::{ClusterName, LinkId, MapHash, RootId};
+use crate::names::{BoxId, ClusterName, LinkId, MapHash, RootId};
 use crate::{DATA_SHARDS, PARITY_SHARDS, PG_BITS, SHARDS};
 
 pub type DcId = u32;
@@ -562,12 +563,53 @@ pub struct Server {
     pub sign_pubkey: String,
     /// The key it proves itself with on the links between the servers and to an app (`azlin/1`).
     pub link: LinkId,
+    /// The key that secrets for this server are sealed to, such as a key of the metadata group or the token of a database.
+    pub seal: BoxId,
     /// Whether it is still a server of the cluster.
     pub state: ServerState,
     /// host:port of its cluster RPC.
     pub cluster_addr: String,
     /// Where an app dials it over UDP: one IPv4 address, one IPv6 address, or both.
     pub udp: Vec<SocketAddr>,
+}
+
+/// Why nothing is sealed to a key for a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NoSeal {
+    /// The server was taken out of the cluster: it gets no secret any more.
+    #[error("the server was removed from the cluster")]
+    Removed,
+    /// The map names another key for it.
+    #[error("the map names another key for this server")]
+    OtherKey,
+}
+
+impl Server {
+    /// Whether both have the same three keys. A machine makes all of them from one secret, so a server with another one is another
+    /// server.
+    #[must_use]
+    pub fn same_keys(&self, other: &Server) -> bool {
+        self.sign_pubkey == other.sign_pubkey && self.link == other.link && self.seal == other.seal
+    }
+
+    /// Whether one of the three keys is the same: then both are one machine, or one of them took a key that is not its own.
+    #[must_use]
+    pub fn shares_a_key(&self, other: &Server) -> bool {
+        self.sign_pubkey == other.sign_pubkey || self.link == other.link || self.seal == other.seal
+    }
+
+    /// Whether a secret for this server may be sealed to `key`. The key comes from the server or from a row of a database, and neither
+    /// is believed: only the key that the signed map names is this server's.
+    ///
+    /// # Errors
+    /// Why not.
+    pub fn takes_secrets_by(&self, key: &KemPublic) -> Result<(), NoSeal> {
+        match self.state {
+            ServerState::Removed => Err(NoSeal::Removed),
+            ServerState::Member if BoxId::of(key) == self.seal => Ok(()),
+            ServerState::Member => Err(NoSeal::OtherKey),
+        }
+    }
 }
 
 /// A disk as placement needs it. The node finds its own disks by `tag`.
@@ -896,9 +938,10 @@ impl ClusterMap {
 
     fn servers_ok(&self, dcs: &BTreeSet<DcId>) -> Result<(), MapError> {
         let mut servers = BTreeSet::new();
-        // the removed servers stand in these two as well: the key of one that was taken out joins no
+        // the removed servers stand in these three as well: the key of one that was taken out joins no
         // more under another number
         let mut links: BTreeMap<LinkId, ServerId> = BTreeMap::new();
+        let mut seals: BTreeMap<BoxId, ServerId> = BTreeMap::new();
         let mut signers: BTreeMap<&str, ServerId> = BTreeMap::new();
         let mut dialed: BTreeMap<SocketAddr, ServerId> = BTreeMap::new();
         for s in &self.servers {
@@ -920,6 +963,7 @@ impl ClusterMap {
             }
             let shared = links
                 .insert(s.link, s.id)
+                .or_else(|| seals.insert(s.seal, s.id))
                 .or_else(|| signers.insert(s.sign_pubkey.as_str(), s.id));
             if let Some(other) = shared {
                 return invalid(format!("servers {other} and {} have the same key", s.id));

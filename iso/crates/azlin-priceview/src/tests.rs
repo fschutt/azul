@@ -1,5 +1,6 @@
 use azlin_contract::PriceLadder;
 use azlin_proto::placement::fixture;
+use azlin_proto::placement::prices::{PriceAnchor, Signers};
 use azlin_proto::placement::sign::{check_signature, key_trust, MapKey, MapTrust, Purpose};
 use azlin_proto::prices::{self, Capacity, Sold};
 
@@ -39,7 +40,7 @@ fn signed_bytes(ladder: &Ladder) -> Vec<u8> {
     prices::canonical(ladder)
 }
 
-fn app_reads(row: &SignedLadderWire) -> PriceLadder {
+fn app_reads(row: &SignedList) -> PriceLadder {
     serde_json::from_str(&row.body).expect("the app reads the body")
 }
 
@@ -154,10 +155,10 @@ fn a_refused_row_is_not_handed_on() {
         signed_rows(&book, &rows).into_keys().collect::<Vec<_>>(),
         [1]
     );
-    assert!(ladder_ref(&second, &signed_rows(&book, &rows))
-        .unwrap()
-        .signed
-        .is_none());
+    // the ladder of the unsigned row brings nothing, also not together with a signed one that is announced
+    let signed = signed_rows(&book, &rows);
+    let coming = vec![signed[&1].clone()];
+    assert_eq!(signed_prices(&second, coming, &signed, trust.rows()), None);
 }
 
 /// An announced change comes with the ladder it moves to, and its prices are that ladder's.
@@ -196,4 +197,35 @@ fn an_announced_price_comes_with_its_signature() {
         .prices
         .iter()
         .all(|(id, prices)| to.moves_to(id.as_str(), prices.as_ref())));
+    let signed = signed_rows(&book, &rows);
+    let all = signed_prices(&first, ladders, &signed, trust.rows()).expect("signed");
+    let versions: Vec<u64> = all.lists.iter().map(|l| app_reads(l).version).collect();
+    assert_eq!(versions, [1, 2], "the one on sale comes first");
+}
+
+/// The answer brings the word of the root key for the map key that signed, and no other row: an app that was built before that map key
+/// was made shows the prices.
+#[test]
+fn the_signed_prices_bring_the_key_that_signed_them() {
+    let old = fixture::map_key(3);
+    let rows = [
+        fixture::vouched(&old, T0 - 2),
+        fixture::vouched(&key(), T0 - 1),
+    ];
+    let trust = key_trust(Some(&fixture::issuer()), &[], &rows);
+    let ladder = ladders().remove(0);
+    let row = prices::sign_ladder(&key(), &ladder, T0).expect("signs");
+    let (book, _) = Book::from_rows(&trust, &[row.clone()], &[], T0);
+    let signed = signed_rows(&book, &[row]);
+    let sent = signed_prices(&ladder, Vec::new(), &signed, trust.rows()).expect("signed");
+    let got = SignedPrices::from_bytes(&sent.to_bytes().expect("fits")).expect("reads");
+    assert_eq!(got.keys, rows[1..]);
+    let anchor = PriceAnchor {
+        issuer: fixture::issuer(),
+        lowest: 3,
+    };
+    let mut signers = Signers::new(&anchor, None, &got.keys);
+    let list = &got.lists[0];
+    let message = app_reads(list).canonical();
+    assert_eq!(signers.check(list.key_gen, &message, &list.sig, T0), Ok(()));
 }

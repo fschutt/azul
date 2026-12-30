@@ -262,6 +262,34 @@ pub enum Roots {
     PinnedHash(String),
 }
 
+/// `access` of a descriptor: what the token in it does on the whole database. It says the same as [`ACCESS`]
+/// for the holder ([`DescriptorDocument::for_holder`]), so a program that is given a token for writing where
+/// the plan has it read stops here and not at its first write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Grant {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "write")]
+    Write,
+}
+
+/// The most addresses in `fallback`.
+pub const MAX_FALLBACKS: usize = 4;
+
+/// An address that a program only reads from while the first one does not answer. Example: `fleet` moved from
+/// Turso to a server of ours, and for a week the old database stays as it was.
+///
+/// It has a token of its own: the one for the new address does not open the old database, since a provider
+/// makes a token for one database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fallback {
+    /// `libsql://` or `https://host:port`.
+    pub url: String,
+    pub auth: Auth,
+    pub roots: Roots,
+}
+
 /// One database's descriptor, inside the signed endpoints document (4.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -270,12 +298,15 @@ pub struct DbDescriptor {
     pub kind: DescriptorType,
     /// `libsql://` or `https://host:port` (a `node-local` one is a `file:` path).
     pub url: String,
+    pub access: Grant,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<Auth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roots: Option<Roots>,
     /// The read-only fallbacks for a grace period (4.1 "Rotating tokens and moving databases"); none when
-    /// the key is absent.
-    #[serde(default)]
-    pub fallback: Vec<String>,
+    /// the key is absent, at most [`MAX_FALLBACKS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<Fallback>,
 }
 
 /// Why a descriptor or a document of descriptors is refused.
@@ -288,6 +319,10 @@ pub enum DescriptorError {
     BadUrl(&'static str),
     AuthRoots(&'static str),
     BadFallback(&'static str),
+    /// A database that this holder has no token for.
+    NotForHolder(&'static str),
+    /// Another access than the plan gives this holder.
+    WrongAccess(&'static str),
 }
 
 impl DescriptorError {
@@ -301,6 +336,8 @@ impl DescriptorError {
             DescriptorError::BadUrl(_) => "bad_url",
             DescriptorError::AuthRoots(_) => "auth_roots",
             DescriptorError::BadFallback(_) => "bad_fallback",
+            DescriptorError::NotForHolder(_) => "not_for_holder",
+            DescriptorError::WrongAccess(_) => "wrong_access",
         }
     }
 }
@@ -325,8 +362,15 @@ impl fmt::Display for DescriptorError {
             ),
             DescriptorError::BadFallback(name) => write!(
                 f,
-                "`{name}`: a fallback url that is not `libsql://` or `https://`"
+                "`{name}`: a fallback is a `libsql://` or `https://` address, there are at most {MAX_FALLBACKS} of them, \
+                 and node-local has none"
             ),
+            DescriptorError::NotForHolder(name) => {
+                write!(f, "`{name}` is a database that this holder does not open")
+            }
+            DescriptorError::WrongAccess(name) => {
+                write!(f, "`{name}`: the access is another one than the plan gives this holder")
+            }
         }
     }
 }
@@ -335,8 +379,8 @@ impl std::error::Error for DescriptorError {}
 
 /// The object of descriptors, read so that a name twice is refused (serde's map would keep the last). Read
 /// it with the JSON reader of the caller (`serde_json::from_str::<DescriptorDocument>`) and call
-/// [`DescriptorDocument::validate`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// [`DescriptorDocument::validate`] or [`DescriptorDocument::for_holder`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DescriptorDocument(pub BTreeMap<String, DbDescriptor>);
 
 impl<'de> Deserialize<'de> for DescriptorDocument {
@@ -393,8 +437,11 @@ impl DbDescriptor {
                 if self.auth.is_some() || self.roots.is_some() {
                     return Err(DescriptorError::AuthRoots(name));
                 }
+                if !self.fallback.is_empty() {
+                    return Err(DescriptorError::BadFallback(name));
+                }
             }
-            _ => {
+            DescriptorType::Libsql | DescriptorType::Turso | DescriptorType::Sqld => {
                 if !remote_url(&self.url) {
                     return Err(DescriptorError::BadUrl(name));
                 }
@@ -403,7 +450,8 @@ impl DbDescriptor {
                 }
             }
         }
-        if self.fallback.iter().any(|u| !remote_url(u)) {
+        if self.fallback.len() > MAX_FALLBACKS || self.fallback.iter().any(|f| !remote_url(&f.url))
+        {
             return Err(DescriptorError::BadFallback(name));
         }
         Ok(())
@@ -417,6 +465,47 @@ impl DescriptorDocument {
     ///
     /// See [`DescriptorError`].
     pub fn validate(self) -> Result<BTreeMap<Database, DbDescriptor>, DescriptorError> {
+        let out = self.named()?;
+        for db in Database::ALL {
+            if !out.contains_key(db) {
+                return Err(DescriptorError::MissingDatabase(db.name()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The descriptors of the databases that `holder` opens, each with the access that [`ACCESS`] gives him:
+    /// all of them and no other. A server that finds `accounts` in its own list takes the list as wrong and
+    /// not as a present, and one without `fleet` could report nothing.
+    ///
+    /// # Errors
+    ///
+    /// See [`DescriptorError`].
+    pub fn for_holder(
+        self,
+        holder: Principal,
+    ) -> Result<BTreeMap<Database, DbDescriptor>, DescriptorError> {
+        let out = self.named()?;
+        for db in Database::ALL {
+            let name = db.name();
+            let want = match access(holder, *db).token() {
+                TokenScope::None if out.contains_key(db) => {
+                    return Err(DescriptorError::NotForHolder(name))
+                }
+                TokenScope::None => continue,
+                TokenScope::ReadOnly => Grant::Read,
+                TokenScope::ReadWrite => Grant::Write,
+            };
+            let descriptor = out.get(db).ok_or(DescriptorError::MissingDatabase(name))?;
+            if descriptor.access != want {
+                return Err(DescriptorError::WrongAccess(name));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every name read as one of the eight, and every descriptor checked by itself.
+    fn named(self) -> Result<BTreeMap<Database, DbDescriptor>, DescriptorError> {
         let mut out = BTreeMap::new();
         for (name, descriptor) in self.0 {
             let Some(db) = Database::parse(&name) else {
@@ -424,11 +513,6 @@ impl DescriptorDocument {
             };
             descriptor.check(db)?;
             out.insert(db, descriptor);
-        }
-        for db in Database::ALL {
-            if !out.contains_key(db) {
-                return Err(DescriptorError::MissingDatabase(db.name()));
-            }
         }
         Ok(out)
     }

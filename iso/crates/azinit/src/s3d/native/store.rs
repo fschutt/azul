@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use azlin_known::{Read, Why};
 use azlin_mesh::Id;
-use azlin_proto::raft::{ListPage, ObjectMeta, QuotaCheck, RaftRequest};
+use azlin_proto::raft::{ListPage, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::LeaderTime;
 use azlin_registry::{RegistryRead, StoreError};
@@ -21,12 +21,15 @@ use futures::Stream;
 use tokio::sync::mpsc;
 
 use super::account::{Account, Around, Home, Move};
-use super::allowed::{by_the_credential, By, May, Said, Seen, Whether};
+use super::allowed::{By, May, Said, Seen, Whether};
 use super::names::{Bucket, Place, Shelf};
 use super::room::Used;
 use crate::s3d::control::Looked;
 use crate::s3d::map::Signed;
 use crate::s3d::memory::cache::Reader;
+use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
+use crate::s3d::meta::registry::look::{self, Looked as LookedAt};
+use crate::s3d::meta::registry::right;
 use crate::s3d::placed::{self, BodyWritten};
 use crate::s3d::s3::limits::{
     mono_now, BucketRates, KeyLimits, KeySlot, Rates, WriteSlot, WriteSlots,
@@ -107,6 +110,12 @@ pub trait Store: Send + Sync + 'static {
 
     /// Reads as far as the leader of the metadata group has read now.
     fn catch_up(&self) -> impl Future<Output = Result<(), NodeError>> + Send;
+
+    /// Has the leader of the metadata group answer a question for a new credential.
+    fn refresh(
+        &self,
+        asked: AskedRefresh,
+    ) -> impl Future<Output = Result<Refreshed, NodeError>> + Send;
 
     /// Who leads the metadata group, as far as this server knows.
     fn leader(&self) -> impl Future<Output = Leader> + Send;
@@ -252,22 +261,38 @@ impl Store for NodeStore {
         }
     }
 
-    /// The rights of an app stand in its credential, and nobody else gets in yet.
     async fn may(&self, whether: &Whether) -> Read<May> {
-        Read::Known(by_the_credential(whether))
+        match look::look_as(&self.node.sm, whether.clone(), self.now(), |_| Ok(())).await {
+            Ok(LookedAt::Rows(yes, ())) => Read::Known(May::Yes(yes)),
+            Ok(LookedAt::MayNot(may)) => Read::Known(may),
+            Err(why) => {
+                log::warn!(target: "azlin::native", "azlin/1: the registry cannot be read now: {why}");
+                Read::NotKnown(Why::Unreadable)
+            }
+        }
     }
 
     async fn look<T: Send + 'static>(
         &self,
-        _whether: &Whether,
-        _rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+        whether: &Whether,
+        rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
     ) -> Read<Seen<T>> {
-        // this server keeps no copy of the registry yet
-        Read::NotKnown(Why::NoAnswer)
+        match look::look_as(&self.node.sm, whether.clone(), self.now(), rows).await {
+            Ok(LookedAt::Rows(_, answer)) => Read::Known(Seen::Answer(answer)),
+            Ok(LookedAt::MayNot(may)) => Read::Known(Seen::MayNot(may)),
+            Err(why) => {
+                log::warn!(target: "azlin::native", "azlin/1: the registry cannot be read now: {why}");
+                Read::NotKnown(Why::Unreadable)
+            }
+        }
     }
 
     async fn catch_up(&self) -> Result<(), NodeError> {
-        Ok(())
+        look::catch_up(&self.node).await
+    }
+
+    async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, NodeError> {
+        self.node.refresh(&asked).await
     }
 
     async fn leader(&self) -> Leader {
@@ -395,8 +420,16 @@ impl Store for NodeStore {
         .await
     }
 
-    async fn propose(&self, _by: By, request: RaftRequest) -> Result<Said, NodeError> {
-        self.node.propose(request).await.map(Said::Done)
+    async fn propose(&self, by: By, request: RaftRequest) -> Result<Said, NodeError> {
+        let request = match by {
+            // the leader looks in its newest rows, so how far this server had read does not matter to it
+            By::Asker { whether, places: _ } => right::asked(&whether, request),
+            By::OwnWork => request,
+        };
+        Ok(match self.node.propose(request).await? {
+            RaftResponse::RightGone => Said::RightGone,
+            said => Said::Done(said),
+        })
     }
 
     async fn forget(&self, written: &BodyWritten) {

@@ -16,9 +16,9 @@
 //!   the local stack's is rebuilt and a trial or live one refused.
 //!
 //! The version is [`VERSION`], in `schema_meta` (Turso has no `pragma user_version` to write),
-//! with the epoch beside it once there was a squash. Since version 5 the schema is five files
-//! (`azlin_proto::schema`, ARCH29 9.12: `common.sql` and the files of `ctl`, `ops`, `accounts` and `biz`):
-//! [`SCHEMA_SQL`] is all of them, applied to the one database until the physical split, with ONE version for
+//! with the epoch beside it once there was a squash. The schema is nine files
+//! (`azlin_proto::schema`: `common.sql` and one for each of the eight databases):
+//! [`SCHEMA_SQL`] is all of them, for one database that holds the whole set, with ONE version for
 //! the set and one pin per database ([`SCHEMA_PINS`]: its file and `common.sql`) at [`SCHEMA_SHA256_AT`]
 //! (epoch, version): changing a file fails a test until the version is bumped and a migration for it added,
 //! or the epoch raised by a squash; then `UPDATE_PINS=1` writes the new hash of exactly the files that changed
@@ -63,7 +63,12 @@ pub const FIRST: i64 = 1;
 /// written by the test `rf12_pin_schema_hashes` under `UPDATE_PINS=1`, never by hand. It carries on the pin that was
 /// control.sql's alone up to version 4.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256: &str = "0c7e3d6258a46a01f70e417d5eaec15d197835defce44fff99ab6ebb73179355";
+pub const SCHEMA_SHA256: &str = "76fc02e66d79e4d744a7f1b15631cf50120d59c994f863a7021bd76f90f58a94";
+
+/// The same for `rel`: `common.sql` and `rel.sql`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SCHEMA_SHA256_REL: &str =
+    "dbddc95fced23f011c4f7ce9087cb6642d40a29fec749de3af4f4a43cbafe859";
 
 /// The same for `ops`: `common.sql` and `ops.sql`.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -80,11 +85,27 @@ pub const SCHEMA_SHA256_ACCOUNTS: &str =
 pub const SCHEMA_SHA256_BIZ: &str =
     "7650fe4c28041d67163d1a19d5e28cf0560f0cfd23a5915a82358e6ce84ea0c2";
 
-/// The pin of every database that has a schema file, with the name of its const (the test writes a pin by that name): one
+/// The same for `fleet`: `common.sql` and `fleet.sql`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SCHEMA_SHA256_FLEET: &str =
+    "689eed768eeefcf2afdcabf1005e4ced91a216d09eeb000d85ab11d4bad7bd48";
+
+/// The same for `tele`: `common.sql` and `tele.sql`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SCHEMA_SHA256_TELE: &str =
+    "fe0daa3c7627ff43cd5a020b09c0e95f6d04a3029631fb18a3b42b28ce9b4fb0";
+
+/// The same for `bulk`: `common.sql` and `bulk.sql`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SCHEMA_SHA256_BULK: &str =
+    "c33413d03defca6ed3e47beb61253c1e1da1c1eee7c6285e75a047bb9ff63954";
+
+/// The pin of every database, with the name of its const (the test writes a pin by that name): one
 /// pin per file, so a change to `accounts.sql` is not covered by a bump made for `biz.sql` (ARCH29 9.12.3).
 #[cfg_attr(not(test), allow(dead_code))]
 pub const SCHEMA_PINS: &[(Db, &str, &str)] = &[
     (Db::Ctl, "SCHEMA_SHA256", SCHEMA_SHA256),
+    (Db::Rel, "SCHEMA_SHA256_REL", SCHEMA_SHA256_REL),
     (Db::Ops, "SCHEMA_SHA256_OPS", SCHEMA_SHA256_OPS),
     (
         Db::Accounts,
@@ -92,13 +113,16 @@ pub const SCHEMA_PINS: &[(Db, &str, &str)] = &[
         SCHEMA_SHA256_ACCOUNTS,
     ),
     (Db::Biz, "SCHEMA_SHA256_BIZ", SCHEMA_SHA256_BIZ),
+    (Db::Fleet, "SCHEMA_SHA256_FLEET", SCHEMA_SHA256_FLEET),
+    (Db::Tele, "SCHEMA_SHA256_TELE", SCHEMA_SHA256_TELE),
+    (Db::Bulk, "SCHEMA_SHA256_BULK", SCHEMA_SHA256_BULK),
 ];
 
 /// The (epoch, version) the pins were made at: a changed schema file is pinned only at a
 /// higher one (`repin`, in the tests), so no change gets its pin without its version and
 /// migration, or its squash.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 12);
+pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 13);
 
 /// The numbered steps after [`FIRST`]: version `n` is what a database at `n - 1` runs to get there
 /// (`(2, include_str!("../../../../schema/migrations/002.sql"))`, ..).
@@ -114,6 +138,7 @@ pub const STEPS: &[(i64, &str)] = &[
     (10, include_str!("../../../../schema/migrations/010.sql")),
     (11, include_str!("../../../../schema/migrations/011.sql")),
     (12, include_str!("../../../../schema/migrations/012.sql")),
+    (13, include_str!("../../../../schema/migrations/013.sql")),
 ];
 
 /// What a database says about its schema.

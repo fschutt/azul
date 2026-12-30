@@ -7,11 +7,12 @@
 //!
 //! An event never says more than that something changed. What it is, the device reads itself, with its own rights.
 
-use azlin_contract::native::{Right, Verb};
+use azlin_content::pack::pack_name;
+use azlin_contract::native::{Right, Verb, SPACES_PER_WATCH};
 use azlin_links::PublicLinkId;
 use azlin_regbase::{
-    AccountId, DeviceId, FamilyId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, SmallText,
-    SpaceId, UserGroupId,
+    AccountId, DeviceId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, SmallText, SpaceId,
+    UserGroupId,
 };
 use azlin_seams::{ChainSeq, Epoch, PolicyEpoch};
 
@@ -40,6 +41,10 @@ header! {
     Watch {
         /// One place for each metadata group that has spaces of this device, in the order of the groups. Without any the node begins with now.
         1 must cursor: List<Position, 0, GROUPS_MOST>,
+        /// How many spaces the device names first. Until it has named so many, each piece of news has the place from `cursor` again. Otherwise a device
+        /// with 3,000 spaces could name 1,000, keep the place of the first news, and lose its line: nobody would ever tell it what had changed in the
+        /// other 2,000.
+        2 must first: Amount,
     }
 }
 
@@ -78,6 +83,25 @@ header! {
         1 must from: SpaceId,
         2 must to: SpaceId,
         3 must fingerprint: Fingerprint,
+    }
+}
+
+impl SpaceRange {
+    /// The hash over a part of the list, as the device and the node both compute it. A space without a head has the number 0. The order does not matter.
+    #[must_use]
+    pub fn fingerprint_of(
+        spaces: impl IntoIterator<Item = (SpaceId, Option<HeadNumber>)>,
+    ) -> Fingerprint {
+        let mut sum = [0; 32];
+        for (space, head) in spaces {
+            let mut row = [0; 24];
+            row[..16].copy_from_slice(space.as_bytes());
+            row[16..].copy_from_slice(&head.map_or(0, HeadNumber::get).to_be_bytes());
+            for (byte, one) in sum.iter_mut().zip(pack_name(&row).as_bytes()) {
+                *byte ^= one;
+            }
+        }
+        Fingerprint::from_bytes(sum)
     }
 }
 
@@ -120,10 +144,8 @@ choice! {
     /// What was taken back.
     #[derive(Copy)]
     Ended {
-        /// One sign-in: a row of tokens.
-        1 Family { family: FamilyId },
-        2 Device { device: DeviceId },
-        3 Member { member: MemberId },
+        1 Device { device: DeviceId },
+        2 Member { member: MemberId },
     }
 }
 
@@ -168,7 +190,8 @@ choice! {
 header! {
     /// One message of the node.
     WatchNews {
-        /// Everything up to this place was told. The device keeps it for its next [`Watch`].
+        /// Everything up to this place was told. The device keeps it for its next [`Watch`]. The place of [`News::Resync`] counts only after the device has
+        /// compared its list of spaces. Whoever keeps it before that loses what happened in between when it stops there.
         1 must at: Position,
         2 must news: News,
     }
@@ -189,6 +212,9 @@ impl Ask for Watch {
     }
 
     fn check(&self) -> Result<(), Bad> {
+        if self.first.get() > SPACES_PER_WATCH {
+            return Err(Bad::OverLimit { field: "first" });
+        }
         let groups = self.cursor.as_slice();
         if groups.is_sorted_by(|one, next| one.group < next.group) {
             Ok(())

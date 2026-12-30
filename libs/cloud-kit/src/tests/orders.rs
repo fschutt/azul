@@ -16,7 +16,7 @@ use azul_storage::{
     testing::TempDir,
 };
 
-use super::{header, json, Fake, Shared, TOKEN};
+use super::{header, json, quoted, Fake, Shared, TOKEN};
 use crate::{
     pending::{
         self, AddError, Begun, Intent, OrderError, PendingCheckout, Polled, POSTING_LIFE_SECS,
@@ -223,7 +223,7 @@ fn az_p8_a_lost_answer_leaves_a_record_and_the_same_order_asked_again_gets_the_f
     let first = ClaimKey::generate().unwrap();
     let draft = PendingCheckout::posting(&first, "100GB", TOKEN, "Photos");
     let lost = pending::place_order(&shared, &draft, |claim| {
-        server.checkout("100GB", 12, "sepa", claim, CheckoutFor::NewDrive)
+        server.checkout(&quoted("100GB", 12), "sepa", claim, CheckoutFor::NewDrive)
     })
     .expect_err("no answer");
     assert!(matches!(lost, OrderError::Token(_)), "{lost:?}");
@@ -241,7 +241,7 @@ fn az_p8_a_lost_answer_leaves_a_record_and_the_same_order_asked_again_gets_the_f
             first.to_base64(),
             "the claim key of the first attempt"
         );
-        server.checkout("100GB", 12, "sepa", claim, CheckoutFor::NewDrive)
+        server.checkout(&quoted("100GB", 12), "sepa", claim, CheckoutFor::NewDrive)
     })
     .expect("the first answer");
     assert_eq!(placed.answer.checkout_id, "ck_1");
@@ -279,7 +279,7 @@ fn az_p8_a_refused_order_leaves_no_record_and_a_busy_server_leaves_one() {
     let claim = ClaimKey::generate().unwrap();
     let draft = PendingCheckout::posting(&claim, "100GB", TOKEN, "Photos");
     let error = pending::place_order(&shared, &draft, |claim| {
-        server.checkout("100GB", 12, "sepa", claim, CheckoutFor::NewDrive)
+        server.checkout(&quoted("100GB", 12), "sepa", claim, CheckoutFor::NewDrive)
     })
     .expect_err("refused");
     assert!(
@@ -302,7 +302,7 @@ fn az_p8_a_refused_order_leaves_no_record_and_a_busy_server_leaves_one() {
         });
     let draft = PendingCheckout::posting(&claim, "100GB", TOKEN, "Photos");
     let error = pending::place_order(&shared, &draft, |claim| {
-        server.checkout("100GB", 12, "sepa", claim, CheckoutFor::NewDrive)
+        server.checkout(&quoted("100GB", 12), "sepa", claim, CheckoutFor::NewDrive)
     })
     .expect_err("busy");
     assert!(

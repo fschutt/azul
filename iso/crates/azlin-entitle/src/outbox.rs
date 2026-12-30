@@ -22,12 +22,13 @@
 
 use std::collections::BTreeMap;
 
-use azlin_keycert::{SignatureSet, SignerId};
 use azlin_proto::retry::Backoff;
 use azlin_proto::units::{Secs, UnixSecs, WorkerClock};
 
+use crate::draft::{state_at, EntitlementDraft};
 use crate::ids::{AccountId, Day};
-use crate::sign::SignedEntitlement;
+use crate::plan::PlanFacts;
+use crate::sign::{Issued, Issuer};
 use crate::store::{StoreError, Violation};
 
 /// The clock of the payments service: its own, the Worker's marker kept for the type (a rename to `ServiceClock` in
@@ -155,7 +156,7 @@ pub trait Sink {
     /// # Errors
     ///
     /// [`SinkError`]: no answer.
-    fn put(&mut self, entitlement: &SignedEntitlement) -> Result<SinkAnswer, SinkError>;
+    fn put(&mut self, entitlement: &Issued) -> Result<SinkAnswer, SinkError>;
 }
 
 /// A source of jitter for the backoff: the service's randomness, a seeded generator in a test. Nothing here draws
@@ -238,7 +239,7 @@ pub fn backoff(config: &OutboxConfig, attempts: u32, jitter_percent: u8) -> Secs
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Queued {
     /// The entitlement.
-    pub entitlement: SignedEntitlement,
+    pub entitlement: Issued,
     /// How many times its submission failed since it was queued.
     pub attempts: u32,
     /// When it is due next.
@@ -321,13 +322,13 @@ impl OutboxStore for MemOutbox {
     }
 
     fn put(&mut self, queued: Queued) -> Result<(), StoreError> {
-        self.items.insert(queued.entitlement.account, queued);
+        self.items.insert(queued.entitlement.account(), queued);
         Ok(())
     }
 
     fn remove(&mut self, account: &AccountId, version: u64) -> Result<bool, StoreError> {
         match self.items.get(account) {
-            Some(have) if have.entitlement.version == version => {
+            Some(have) if have.entitlement.version() == version => {
                 self.items.remove(account);
                 Ok(true)
             }
@@ -337,7 +338,7 @@ impl OutboxStore for MemOutbox {
 
     fn due(&self, now: ServiceTime, limit: usize) -> Result<Vec<Queued>, StoreError> {
         let mut due: Vec<&Queued> = self.items.values().filter(|q| q.next_at <= now).collect();
-        due.sort_by_key(|q| (q.next_at, q.entitlement.account));
+        due.sort_by_key(|q| (q.next_at, q.entitlement.account()));
         Ok(due.into_iter().take(limit).cloned().collect())
     }
 
@@ -523,16 +524,16 @@ impl<O: OutboxStore> Outbox<O> {
     pub fn enqueue(
         &mut self,
         now: ServiceTime,
-        entitlement: SignedEntitlement,
+        entitlement: Issued,
     ) -> Result<Enqueued, OutboxError> {
-        let account = entitlement.account;
+        let account = entitlement.account();
         match self.store.get(&account)? {
-            Some(have) if have.entitlement.version > entitlement.version => {
+            Some(have) if have.entitlement.version() > entitlement.version() => {
                 self.older_dropped = self.older_dropped.saturating_add(1);
                 Ok(Enqueued::OlderDropped)
             }
-            Some(have) if have.entitlement.version == entitlement.version => {
-                if have.entitlement.bytes == entitlement.bytes {
+            Some(have) if have.entitlement.version() == entitlement.version() => {
+                if have.entitlement.says_the_same(&entitlement) {
                     Ok(Enqueued::AlreadyQueued)
                 } else {
                     Err(OutboxError::SameVersionOtherBytes)
@@ -567,11 +568,7 @@ impl<O: OutboxStore> Outbox<O> {
     /// # Errors
     ///
     /// [`OutboxError::Store`].
-    pub fn due(
-        &mut self,
-        now: ServiceTime,
-        limit: usize,
-    ) -> Result<Vec<SignedEntitlement>, OutboxError> {
+    pub fn due(&mut self, now: ServiceTime, limit: usize) -> Result<Vec<Issued>, OutboxError> {
         let limit = limit.min(MAX_DUE_BATCH);
         if limit == 0 {
             return Ok(Vec::new());
@@ -615,7 +612,7 @@ impl<O: OutboxStore> Outbox<O> {
         let Some(queued) = self.store.get(account)? else {
             return Ok(Next::Done);
         };
-        if queued.entitlement.version != version {
+        if queued.entitlement.version() != version {
             return Ok(Next::Done);
         }
         match answer {
@@ -665,7 +662,7 @@ impl<O: OutboxStore> Outbox<O> {
     pub fn resubmit_since(
         &mut self,
         snapshot: ServiceTime,
-        all_latest: &mut dyn Iterator<Item = SignedEntitlement>,
+        all_latest: &mut dyn Iterator<Item = Issued>,
     ) -> Result<u64, OutboxError> {
         let Some(from) = Day::of(snapshot) else {
             return Err(OutboxError::BadSnapshot);
@@ -677,7 +674,7 @@ impl<O: OutboxStore> Outbox<O> {
             if scanned > RESUBMIT_SCAN_MAX {
                 return Err(OutboxError::ScanTooLong);
             }
-            if entitlement.issued_at < from {
+            if entitlement.issued_at() < from {
                 continue;
             }
             match self.enqueue(DUE_NOW, entitlement)? {
@@ -708,8 +705,8 @@ impl<O: OutboxStore> Outbox<O> {
             let answer = sink.put(&entitlement);
             let next = self.report(
                 now,
-                &entitlement.account,
-                entitlement.version,
+                &entitlement.account(),
+                entitlement.version(),
                 answer,
                 jitter,
             )?;
@@ -717,7 +714,7 @@ impl<O: OutboxStore> Outbox<O> {
                 Next::Done => report.done += 1,
                 Next::RetryAt(_) => report.retry += 1,
                 Next::FastForward(current) => report.fast_forward.push(FastForward {
-                    account: entitlement.account,
+                    account: entitlement.account(),
                     current,
                 }),
                 Next::Page(account) => report.pages.push(account),
@@ -732,47 +729,55 @@ fn violation(rule: &'static str) -> Violation {
 }
 
 /// The suite an [`OutboxStore`] must pass: one item per account, `remove` by version, `due` by time and id.
-/// `fresh` makes a new empty store each time it is called; a failure is the rule that was broken. `signature` is
-/// any complete signature set: the store keeps it and never checks it.
+/// `fresh` makes a new empty store each time it is called; a failure is the rule that was broken. `issuer` signs the
+/// entitlements the suite stores; `plan` is any plan.
 ///
-/// Seam: first caller is S13-INT-3's tests of the SQL `OutboxStore`; [`MemOutbox`] passes it in this crate's tests.
+/// Caller: the tests of every store ([`MemOutbox`] passes it in this crate's).
 ///
 /// # Errors
 ///
 /// [`Violation`] naming the first rule the store broke.
 pub fn outbox_conformance<O: OutboxStore>(
-    signature: &SignatureSet,
+    issuer: &mut dyn Issuer,
+    plan: &PlanFacts,
     fresh: &mut dyn FnMut() -> O,
 ) -> Result<(), Violation> {
-    let item = |n: u8, version: u64, next_at: i64| Queued {
-        entitlement: SignedEntitlement {
-            account: AccountId::from_bytes([n; 16]),
-            version,
-            issued_at: Day::new(1),
-            bytes: vec![n, 1, 2, 3],
-            key: SignerId::from_bytes([n; SignerId::LEN]),
-            sig: signature.clone(),
-        },
+    let mut issue = |n: u8, version: u64| {
+        let today = Day::new(1);
+        issuer
+            .issue(&EntitlementDraft::of_plan(
+                AccountId::from_bytes([n; 16]),
+                plan.clone(),
+                None,
+                state_at(None, today),
+                today,
+                version,
+            ))
+            .map_err(|_| violation("the issuer signs the entitlements of the suite"))
+    };
+    let item = |entitlement: &Issued, next_at: i64| Queued {
+        entitlement: entitlement.clone(),
         attempts: 0,
         next_at: UnixSecs::new(next_at),
     };
 
     let mut store = fresh();
     let a = AccountId::from_bytes([1; 16]);
+    let (third, fifth) = (issue(1, 3)?, issue(1, 5)?);
     if store.get(&a) != Ok(None) || store.len() != Ok(0) {
         return Err(violation(
             "a new store is empty and an absent account reads as Ok(None)",
         ));
     }
-    if store.put(item(1, 3, 100)) != Ok(()) || store.get(&a) != Ok(Some(item(1, 3, 100))) {
+    if store.put(item(&third, 100)) != Ok(()) || store.get(&a) != Ok(Some(item(&third, 100))) {
         return Err(violation("a put reads back as written"));
     }
-    if store.put(item(1, 5, 200)) != Ok(()) || store.len() != Ok(1) {
+    if store.put(item(&fifth, 200)) != Ok(()) || store.len() != Ok(1) {
         return Err(violation(
             "a put replaces the account's item: one item per account",
         ));
     }
-    if store.remove(&a, 3) != Ok(false) || store.get(&a) != Ok(Some(item(1, 5, 200))) {
+    if store.remove(&a, 3) != Ok(false) || store.get(&a) != Ok(Some(item(&fifth, 200))) {
         return Err(violation("remove of another version removes nothing"));
     }
     if store.remove(&a, 5) != Ok(true) || store.get(&a) != Ok(None) || store.len() != Ok(0) {
@@ -781,12 +786,16 @@ pub fn outbox_conformance<O: OutboxStore>(
     // due: next_at <= now, soonest first, ties by account id, at most the limit
     let mut store = fresh();
     for (n, at) in [(3u8, 50i64), (2, 50), (4, 10), (5, 500)] {
-        if store.put(item(n, 1, at)) != Ok(()) {
+        if store.put(item(&issue(n, 1)?, at)) != Ok(()) {
             return Err(violation("a put reads back as written"));
         }
     }
     let ids = |list: Result<Vec<Queued>, StoreError>| {
-        list.map(|l| l.iter().map(|q| q.entitlement.account).collect::<Vec<_>>())
+        list.map(|l| {
+            l.iter()
+                .map(|q| q.entitlement.account())
+                .collect::<Vec<_>>()
+        })
     };
     let want = [4u8, 2, 3].map(|n| AccountId::from_bytes([n; 16])).to_vec();
     if ids(store.due(UnixSecs::new(100), 10)) != Ok(want.clone()) {

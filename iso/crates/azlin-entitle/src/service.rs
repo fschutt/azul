@@ -16,14 +16,12 @@
 //! get the order wrong (mark before queue loses a draft). [`settle_fast_forwards`] does the same for the answers of
 //! [`Outbox::drain_once`] that ask the ledger to move its version.
 
-use azlin_keycert::KeySigner;
-
 use crate::draft::EntitlementDraft;
 use crate::ids::{AccountId, Day};
 use crate::ledger::{Ledger, LedgerError};
 use crate::outbox::{Enqueued, FastForward, Outbox, OutboxError, OutboxStore, ServiceTime};
 use crate::plan::PlanBook;
-use crate::sign::{sign, Canon, SignError};
+use crate::sign::{Issuer, SignError};
 use crate::store::AccountStore;
 
 /// Why a draft was not handed over.
@@ -63,12 +61,11 @@ pub struct HandedOver {
 pub fn hand_over<S: AccountStore, P: PlanBook + ?Sized, O: OutboxStore>(
     ledger: &mut Ledger<'_, S, P>,
     outbox: &mut Outbox<O>,
-    canon: &dyn Canon,
-    signer: &dyn KeySigner,
+    issuer: &mut dyn Issuer,
     now: ServiceTime,
     draft: &EntitlementDraft,
 ) -> Result<HandedOver, HandOverError> {
-    let signed = sign(draft, canon, signer)?;
+    let signed = issuer.issue(draft)?;
     let enqueued = outbox.enqueue(now, signed)?;
     let marked = ledger.handed_over(&draft.account, draft.version);
     Ok(HandedOver { enqueued, marked })
@@ -118,15 +115,14 @@ pub struct Settled {
 pub fn settle_fast_forwards<S: AccountStore, P: PlanBook + ?Sized, O: OutboxStore>(
     ledger: &mut Ledger<'_, S, P>,
     outbox: &mut Outbox<O>,
-    canon: &dyn Canon,
-    signer: &dyn KeySigner,
+    issuer: &mut dyn Issuer,
     now: ServiceTime,
     today: Day,
     requests: &[FastForward],
 ) -> Settled {
     let mut settled = Settled::default();
     for request in requests {
-        let one = settle_one(ledger, outbox, canon, signer, now, today, request);
+        let one = settle_one(ledger, outbox, issuer, now, today, request);
         match one {
             Ok(true) => settled.handed += 1,
             Ok(false) => {}
@@ -143,15 +139,14 @@ pub fn settle_fast_forwards<S: AccountStore, P: PlanBook + ?Sized, O: OutboxStor
 fn settle_one<S: AccountStore, P: PlanBook + ?Sized, O: OutboxStore>(
     ledger: &mut Ledger<'_, S, P>,
     outbox: &mut Outbox<O>,
-    canon: &dyn Canon,
-    signer: &dyn KeySigner,
+    issuer: &mut dyn Issuer,
     now: ServiceTime,
     today: Day,
     request: &FastForward,
 ) -> Result<bool, SettleError> {
     match ledger.fast_forward(&request.account, request.current, today)? {
         Some(draft) => {
-            hand_over(ledger, outbox, canon, signer, now, &draft)?;
+            hand_over(ledger, outbox, issuer, now, &draft)?;
             Ok(true)
         }
         None => Ok(false),

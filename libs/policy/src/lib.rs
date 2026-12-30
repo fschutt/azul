@@ -15,8 +15,9 @@
 //! | `PolicyPatch`, `apply` | what `policy_set` carries, and putting it on a policy | [`patch`] |
 //! | `Tighter`, `check_tightens`, `clamp`, `Loosened` | "groups may only tighten": the order of each field | [`tighten`] |
 //! | `effective`, `next_epoch` | the policy of a group down a tree; the epoch of a change | [`effective`](mod@effective) |
+//! | `Policy::outside`, `PolicyPatch::outside`, `min_client_fits`, `OutsideEnds` | where each rule ends, so that no rule locks everybody out | [`ends`] |
 //! | `QuorumClass`, `required_people`, `Signatory`, `distinct_people`, `quorum_met` | the quorum counts distinct people | [`quorum`] |
-//! | `LinkPolicy`, `AudienceSet`, `LINK_OPTION_NAMES` | the `link_policy` row and the link options | [`link_policy`] |
+//! | `LinkPolicy`, `LinkMakers`, `AudienceSet`, `LINK_OPTION_NAMES` | the `link_policy` row and the link options | [`link_policy`] |
 //!
 //! ```
 //! use azlin_policy::{quorum_met, required_people, AccountKind, Policy, QuorumClass, Signatory};
@@ -96,54 +97,55 @@ macro_rules! words {
 
 /// THE TABLE of the leaves of the policy. One row for each leaf: the variant of [`Field`], its name
 /// (its path in `Policy`), its path in `Policy` (and so in `PolicyPatch`, whose structures have the
-/// same shape), and the rule of `tighten.rs` that orders its values by tightness. The patch
-/// (`apply`, `sets`), the tightening check, the clamp and `Field` itself are all written from this
-/// table, so the three of them can never disagree about which leaves there are, and a leaf's order
-/// of tightness is changed here and nowhere else. (A new leaf also needs its field in `Policy` and
-/// `PolicyPatch`, its default and its text for a refusal: the compiler and the per-field tests ask
-/// for each.) The callback macro gets the rows as `(Variant, "name", path.to.field, Rule)`.
+/// same shape), the rule of `tighten.rs` that orders its values by tightness, and the end of `ends.rs`
+/// beyond which no value is accepted. The patch (`apply`, `sets`), the tightening check, the clamp, the
+/// check of the ends and `Field` itself are all written from this table, so they can never disagree about
+/// which leaves there are, and the order or the end of a leaf is changed here and nowhere else. (A new
+/// leaf also needs its field in `Policy` and `PolicyPatch`, its default and its text for a refusal: the
+/// compiler and the per-field tests ask for each.) The callback macro gets the rows as `(Variant, "name", path.to.field, Rule, End)`.
 ///
 /// If the owner answers the question of drift row X-DELTA-W1S17B-1 (the order of tightness) in
-/// another way, the last column is all that changes.
+/// another way, the column of the rules is all that changes.
 macro_rules! policy_fields {
     ($callback:ident) => {
         $callback! {
-            (CredentialTtl, "credential_ttl", credential_ttl, SmallerIsTighter),
-            (DeviceApproval, "device_approval", device_approval, HigherRankIsTighter),
-            (MaxDevicesPerMember, "max_devices_per_member", max_devices_per_member, SmallerIsTighter),
-            (ManagedDefault, "managed_default", managed_default, SameAsParent),
-            (SsoRequired, "sso_required", sso_required, OnIsTighter),
-            (SsoMaxAge, "sso_max_age", sso_max_age, SmallerLimitIsTighter),
-            (EnrollHold, "enroll_hold", enroll_hold, LargerIsTighter),
-            (PasskeyRecovery, "passkey_recovery", passkey_recovery, OffIsTighter),
-            (EscrowOpenWait, "escrow_open_wait", escrow_open_wait, LargerIsTighter),
-            (AuditLevel, "audit_level", audit_level, HigherRankIsTighter),
-            (AdminQuorum, "admin_quorum", admin_quorum, LargerIsTighter),
-            (LinkAudiences, "link_policy.audiences", link_policy.audiences, SubsetIsTighter),
-            (LinkMaxExpiry, "link_policy.max_expiry", link_policy.max_expiry, SmallerLimitIsTighter),
-            (LinkPasswordForAnyone, "link_policy.password_for_anyone", link_policy.password_for_anyone, OnIsTighter),
-            (LinkForcePreviewOnly, "link_policy.force_preview_only", link_policy.force_preview_only, OnIsTighter),
-            (LinkForceWatermark, "link_policy.force_watermark", link_policy.force_watermark, OnIsTighter),
-            (LinkForceAppOnly, "link_policy.force_app_only", link_policy.force_app_only, OnIsTighter),
-            (LinkUploads, "link_policy.uploads", link_policy.uploads, OffIsTighter),
-            (LinkEdit, "link_policy.edit", link_policy.edit, OffIsTighter),
-            (LinkComments, "link_policy.comments", link_policy.comments, OffIsTighter),
-            (LinkOpenLogs, "link_policy.open_logs", link_policy.open_logs, OffIsTighter),
-            (LinkSlugs, "link_policy.slugs", link_policy.slugs, OffIsTighter),
-            (RequestAllowed, "request_policy.allowed", request_policy.allowed, OffIsTighter),
-            (RequestMaxExpiry, "request_policy.max_expiry", request_policy.max_expiry, SmallerLimitIsTighter),
-            (RequestMaxFiles, "request_policy.max_files", request_policy.max_files, SmallerIsTighter),
-            (RequestMaxBytes, "request_policy.max_bytes", request_policy.max_bytes, SmallerIsTighter),
-            (BrowserDevices, "browser_devices", browser_devices, OffIsTighter),
-            (ExternalSharing, "external_sharing", external_sharing, HigherRankIsTighter),
-            (Updates, "updates", updates, SameAsParent),
-            (Padding, "padding", padding, SameAsParent),
+            (CredentialTtl, "credential_ttl", credential_ttl, SmallerIsTighter, CREDENTIAL_TTL),
+            (DeviceApproval, "device_approval", device_approval, HigherRankIsTighter, Open),
+            (MaxDevicesPerMember, "max_devices_per_member", max_devices_per_member, SmallerIsTighter, MAX_DEVICES),
+            (ManagedDefault, "managed_default", managed_default, SameAsParent, Open),
+            (SsoRequired, "sso_required", sso_required, OnIsTighter, Open),
+            (SsoMaxAge, "sso_max_age", sso_max_age, SmallerLimitIsTighter, SSO_MAX_AGE),
+            (EscrowOpenWait, "escrow_open_wait", escrow_open_wait, LargerIsTighter, ESCROW_OPEN_WAIT),
+            (AuditLevel, "audit_level", audit_level, HigherRankIsTighter, Open),
+            (AdminQuorum, "admin_quorum", admin_quorum, LargerIsTighter, ADMIN_QUORUM),
+            (LinkMakers, "link_policy.makers", link_policy.makers, HigherRankIsTighter, Open),
+            (LinkAudiences, "link_policy.audiences", link_policy.audiences, SubsetIsTighter, Open),
+            (LinkMaxExpiry, "link_policy.max_expiry", link_policy.max_expiry, SmallerLimitIsTighter, MAX_EXPIRY),
+            (LinkPasswordForAnyone, "link_policy.password_for_anyone", link_policy.password_for_anyone, OnIsTighter, Open),
+            (LinkForcePreviewOnly, "link_policy.force_preview_only", link_policy.force_preview_only, OnIsTighter, Open),
+            (LinkForceWatermark, "link_policy.force_watermark", link_policy.force_watermark, OnIsTighter, Open),
+            (LinkForceAppOnly, "link_policy.force_app_only", link_policy.force_app_only, OnIsTighter, Open),
+            (LinkUploads, "link_policy.uploads", link_policy.uploads, OffIsTighter, Open),
+            (LinkEdit, "link_policy.edit", link_policy.edit, OffIsTighter, Open),
+            (LinkComments, "link_policy.comments", link_policy.comments, OffIsTighter, Open),
+            (LinkOpenLogs, "link_policy.open_logs", link_policy.open_logs, OffIsTighter, Open),
+            (LinkSlugs, "link_policy.slugs", link_policy.slugs, OffIsTighter, Open),
+            (RequestAllowed, "request_policy.allowed", request_policy.allowed, OffIsTighter, Open),
+            (RequestMaxExpiry, "request_policy.max_expiry", request_policy.max_expiry, SmallerLimitIsTighter, MAX_EXPIRY),
+            (RequestMaxFiles, "request_policy.max_files", request_policy.max_files, SmallerIsTighter, MAX_FILES),
+            (RequestMaxBytes, "request_policy.max_bytes", request_policy.max_bytes, SmallerIsTighter, MAX_BYTES),
+            (BrowserDevices, "browser_devices", browser_devices, OffIsTighter, Open),
+            (ExternalSharing, "external_sharing", external_sharing, HigherRankIsTighter, Open),
+            (Updates, "updates", updates, SameAsParent, Open),
+            (Padding, "padding", padding, SameAsParent, Open),
+            (MinClient, "min_client", min_client, LargerIsTighter, Open),
         }
     };
 }
 
 pub mod defaults;
 pub mod effective;
+pub mod ends;
 pub mod fields;
 pub mod kind;
 pub mod link_policy;
@@ -151,13 +153,15 @@ pub mod patch;
 pub mod quorum;
 pub mod tighten;
 
+pub use azlin_regbase::ClientVersion;
 pub use effective::{effective, next_epoch, EpochExhausted};
+pub use ends::{min_client_fits, MinClientAbove, OutsideEnds};
 pub use fields::{
     AdminQuorum, AuditLevel, DeviceApproval, ExternalSharing, Field, ManagedDefault, PaddingPolicy,
-    Policy, QuorumOutOfRange, RequestPolicy, UpdatePolicy, MAX_ADMIN_QUORUM,
+    Policy, QuorumOutOfRange, RequestPolicy, UpdatePolicy, ANY_CLIENT, MAX_ADMIN_QUORUM,
 };
 pub use kind::{AccountKind, MemberKind, PolicyEpoch};
-pub use link_policy::{AudienceClass, AudienceSet, LinkPolicy, LINK_OPTION_NAMES};
+pub use link_policy::{AudienceClass, AudienceSet, LinkMakers, LinkPolicy, LINK_OPTION_NAMES};
 pub use patch::{apply, LinkPolicyPatch, PolicyPatch, RequestPolicyPatch};
 pub use quorum::{
     distinct_people, quorum_met, required_people, QuorumClass, QuorumShort, Signatory,

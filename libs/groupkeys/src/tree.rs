@@ -1,97 +1,140 @@
-//! The public state of the key tree, and the secrets one holder has opened from it.
+//! The public state of the keys, and the secrets that one person has opened from it.
 //!
-//! [`KeyTree`] is public data: the current key of each group (epoch and public half) and every
-//! wrap. It is what the registry stores. [`KeyRing`] is what one member has opened: the secrets of
-//! the group keys that member reaches. It is never stored here and never sent.
+//! [`KeyTree`] is public data from two places. **Which key a group has comes from the team log**, from the
+//! signed entries `group_rekey`. The wraps come from the server. A wrap of a key that the log does not name is
+//! refused, so a server cannot give a group a key of its own.
+//!
+//! [`KeyRing`] is what one person has opened: the secrets of the group keys that she reaches. It is never
+//! stored here and never sent.
 
 use core::fmt;
 use std::collections::BTreeMap;
 
+use azlin_keys::strong::StrongError;
+use azlin_keys::{DeviceId, Epoch, GroupId, KeyId};
 use azul_crypto::kem::{KemPublic, KemSecret};
 use azul_crypto::Policy;
 
 use crate::error::TreeError;
-use crate::ids::{Epoch, GroupId, MemberId};
 use crate::limits::{cap, TreeLimits};
-use crate::wrap::{open_wrap, Slot, Wrap, WrapTo};
+use crate::wrap::{open_wrap, Slot, Wrap};
 
-/// The current key of a group: its epoch and the public half.
+/// A key of a group as the team log names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyRecord {
     /// The group.
     pub group: GroupId,
-    /// The epoch of the current key.
+    /// The number of the key: 1 for the first one, one more for each `group_rekey`.
     pub epoch: Epoch,
-    /// The public half of the key.
+    /// The public half.
     pub public: KemPublic,
 }
 
-/// The current keys and the wraps of all groups of one account.
+/// The keys that the log names and the wraps of the server, for all groups of one account.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeyTree {
-    pub(crate) current: BTreeMap<GroupId, KeyRecord>,
+    pub(crate) named: BTreeMap<(GroupId, Epoch), KeyRecord>,
     pub(crate) wraps: BTreeMap<Slot, Wrap>,
 }
 
-fn slot_start(group: GroupId, epoch: Epoch) -> Slot {
-    (group, epoch, WrapTo::Member(MemberId([0; 16])))
+/// Why a stored wrap is not taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhyRefused {
+    /// The log names no key of this group with this number.
+    NotNamed,
+    /// The envelope is for another key of a group, or for another receiver.
+    OtherPlace,
+    /// There is one at this place already.
+    Twice,
 }
 
-fn slot_end(group: GroupId, epoch: Epoch) -> Slot {
-    (group, epoch, WrapTo::Group(GroupId([255; 16]), Epoch::LAST))
+/// A stored wrap that is not taken. It counts as missing, so the next run makes a good one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// Its place.
+    pub slot: Slot,
+    /// Why.
+    pub why: WhyRefused,
+}
+
+/// What [`KeyTree::read`] gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadTree {
+    /// The tree.
+    pub tree: KeyTree,
+    /// The wraps that are not in it.
+    pub refused: Vec<Refused>,
 }
 
 impl KeyTree {
-    /// A tree without groups.
+    /// A tree without keys.
     #[must_use]
     pub fn new() -> KeyTree {
         KeyTree::default()
     }
 
-    /// The tree of these stored rows: the current key of each group and all wraps.
+    /// The tree of all keys that the log names, old ones too, and of the wraps that the server has. One bad
+    /// wrap does not make the others unreadable.
     ///
     /// # Errors
     ///
-    /// `BadRecord` for two keys of one group, two wraps in one slot, or a wrap of an epoch that
-    /// is newer than the group's current one. `TooMany` over the caps.
-    pub fn from_parts(
-        keys: Vec<KeyRecord>,
-        wraps: Vec<Wrap>,
+    /// `NamedTwice`; `TooMany` over the caps.
+    pub fn read(
+        named: Vec<KeyRecord>,
+        stored: Vec<Wrap>,
         limits: &TreeLimits,
-    ) -> Result<KeyTree, TreeError> {
-        cap("groups", keys.len(), limits.max_groups)?;
-        cap("wraps", wraps.len(), limits.max_wraps)?;
+    ) -> Result<ReadTree, TreeError> {
+        cap("keys", named.len(), limits.max_keys)?;
+        cap("wraps", stored.len(), limits.max_wraps)?;
         let mut tree = KeyTree::new();
-        for key in keys {
-            if tree.current.insert(key.group, key).is_some() {
-                return Err(TreeError::BadRecord("key-duplicate"));
+        for key in named {
+            let group = key.group;
+            if tree.named.insert((group, key.epoch), key).is_some() {
+                return Err(TreeError::NamedTwice(group));
             }
         }
-        for wrap in wraps {
-            if let Some(key) = tree.current.get(&wrap.group) {
-                if wrap.epoch > key.epoch {
-                    return Err(TreeError::BadRecord("wrap-from-the-future"));
-                }
-            }
-            if tree.wraps.insert(wrap.slot(), wrap).is_some() {
-                return Err(TreeError::BadRecord("wrap-duplicate"));
-            }
+        let mut refused = Vec::new();
+        for wrap in stored {
+            let slot = wrap.slot();
+            let why = if !tree.named.contains_key(&(wrap.group, wrap.epoch)) {
+                WhyRefused::NotNamed
+            } else if !wrap.fits_its_place() {
+                WhyRefused::OtherPlace
+            } else if tree.wraps.contains_key(&slot) {
+                WhyRefused::Twice
+            } else {
+                tree.wraps.insert(slot, wrap);
+                continue;
+            };
+            refused.push(Refused { slot, why });
         }
-        Ok(tree)
+        Ok(ReadTree { tree, refused })
     }
 
-    /// The current key of a group.
+    /// The newest key of a group. To an older one nobody seals anything.
     #[must_use]
     pub fn current(&self, group: &GroupId) -> Option<&KeyRecord> {
-        self.current.get(group)
+        self.keys_of(*group).next_back()
     }
 
-    /// The current keys, in the order of the group ids.
+    /// The key of a group with this number.
+    #[must_use]
+    pub fn key(&self, group: &GroupId, epoch: Epoch) -> Option<&KeyRecord> {
+        self.named.get(&(*group, epoch))
+    }
+
+    /// The keys of one group, the oldest first.
+    pub fn keys_of(&self, group: GroupId) -> impl DoubleEndedIterator<Item = &KeyRecord> {
+        let all = (group, Epoch::FIRST)..=(group, LAST);
+        self.named.range(all).map(|(_, key)| key)
+    }
+
+    /// All keys, in the order of the groups and the numbers.
     pub fn keys(&self) -> impl Iterator<Item = &KeyRecord> {
-        self.current.values()
+        self.named.values()
     }
 
-    /// All wraps, in the order of their slots.
+    /// All wraps, in the order of their places.
     pub fn wraps(&self) -> impl Iterator<Item = &Wrap> {
         self.wraps.values()
     }
@@ -102,15 +145,21 @@ impl KeyTree {
         self.wraps.len()
     }
 
-    /// The wraps of the key of a group at one epoch.
+    /// The wraps of one key of a group.
     pub fn wraps_at(&self, group: GroupId, epoch: Epoch) -> impl Iterator<Item = &Wrap> {
-        self.wraps
-            .range(slot_start(group, epoch)..=slot_end(group, epoch))
-            .map(|(_, w)| w)
+        let first = (group, epoch, KeyId::from_bytes([0; KeyId::LEN]));
+        let last = (group, epoch, KeyId::from_bytes([255; KeyId::LEN]));
+        self.wraps.range(first..=last).map(|(_, wrap)| wrap)
     }
 }
 
-/// The secrets one member has opened.
+/// The largest number that a key can have.
+const LAST: Epoch = match Epoch::new(u32::MAX) {
+    Some(last) => last,
+    None => Epoch::FIRST,
+};
+
+/// The secrets that one person has opened.
 #[derive(Default)]
 pub struct KeyRing {
     keys: BTreeMap<(GroupId, Epoch), KemSecret>,
@@ -129,7 +178,7 @@ impl KeyRing {
         KeyRing::default()
     }
 
-    /// The secret of a group key epoch.
+    /// The secret of a key of a group.
     #[must_use]
     pub fn get(&self, group: &GroupId, epoch: Epoch) -> Option<&KemSecret> {
         self.keys.get(&(*group, epoch))
@@ -141,8 +190,7 @@ impl KeyRing {
         self.keys.contains_key(&(*group, epoch))
     }
 
-    /// Adds a key. A key of the same group and epoch is replaced.
-    pub fn insert(&mut self, group: GroupId, epoch: Epoch, key: KemSecret) {
+    pub(crate) fn insert(&mut self, group: GroupId, epoch: Epoch, key: KemSecret) {
         self.keys.insert((group, epoch), key);
     }
 
@@ -158,107 +206,94 @@ impl KeyRing {
         self.keys.is_empty()
     }
 
-    /// The epochs of a group the ring holds, oldest first.
-    #[must_use]
-    pub fn epochs_of(&self, group: &GroupId) -> Vec<Epoch> {
-        self.keys
-            .range((*group, Epoch::FIRST)..=(*group, Epoch::LAST))
-            .map(|((_, e), _)| *e)
-            .collect()
-    }
-
-    /// The groups the ring holds a key of, in the order of the ids.
-    #[must_use]
-    pub fn groups(&self) -> Vec<GroupId> {
-        let mut out: Vec<GroupId> = self.keys.keys().map(|(g, _)| *g).collect();
-        out.dedup();
-        out
+    /// The group and the number of every key in the ring, in order.
+    pub fn held(&self) -> impl Iterator<Item = (GroupId, Epoch)> + '_ {
+        self.keys.keys().copied()
     }
 }
 
-/// A wrap that could not be opened, and why.
+/// A wrap that is for somebody's key and does not open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failed {
-    /// The slot of the wrap.
+    /// The place of the wrap.
     pub slot: Slot,
-    /// The code of the error ([`TreeError::code`], or the crypto crate's code).
-    pub code: &'static str,
+    /// The device that made it, as the envelope says.
+    pub made_by: DeviceId,
+    /// Why it does not open.
+    pub why: StrongError,
 }
 
 /// What [`unlock`] opened.
 #[derive(Debug)]
 pub struct Unlocked {
-    /// The keys the member reaches.
+    /// The keys that the person reaches.
     pub ring: KeyRing,
-    /// The wraps that were for the member's path and did not open. A wrap that fails does not stop
-    /// the others.
+    /// The wraps on her way that did not open. One that fails does not stop the others.
     pub failed: Vec<Failed>,
 }
 
-/// Opens everything one member reaches: first the wraps for the member, then, again and again,
-/// the wraps for the child groups whose keys are open. A member of a child group so reaches the
-/// parent. The old epochs that the tree still holds wraps of are opened too.
+/// Opens everything that one person reaches: first the wraps for her own keys, then, again and again, the
+/// wraps for the keys that came out. So a member of a group reaches the groups above it.
 ///
-/// The walk is at most `max_depth + 2` rounds. A wrap that does not open is listed in `failed`.
-/// It never makes the call fail.
-#[must_use]
-pub fn unlock(
-    tree: &KeyTree,
-    member: &MemberId,
-    secret: &KemSecret,
-    policy: &Policy,
-    limits: &TreeLimits,
-) -> Unlocked {
-    let mut ring = KeyRing::new();
-    let mut failed: Vec<Failed> = Vec::new();
-    for wrap in tree
-        .wraps
-        .values()
-        .filter(|w| w.to == WrapTo::Member(*member))
-    {
-        match open_wrap(policy, wrap, secret) {
-            Ok(key) => ring.insert(wrap.group, wrap.epoch, key),
-            Err(e) => failed.push(Failed {
-                slot: wrap.slot(),
-                code: code_of(&e),
-            }),
-        }
+/// `mine` are all her keys, the newest and the older ones. *Reason:* her key changed yesterday, and nobody has
+/// wrapped the key of "sales" to the new one yet.
+///
+/// Whether she has the newest key of a group says [`KeyTree::current`] together with [`KeyRing::has`]. A
+/// server that hides the newest wrap can only make it missing, never make an older key the newest one.
+///
+/// # Errors
+///
+/// `Keys`: one of `mine` is no key.
+pub fn unlock(tree: &KeyTree, mine: &[&KemSecret], policy: &Policy) -> Result<Unlocked, TreeError> {
+    let mut by_receiver: BTreeMap<KeyId, Vec<&Wrap>> = BTreeMap::new();
+    for wrap in tree.wraps() {
+        by_receiver.entry(wrap.to).or_default().push(wrap);
     }
-    for _ in 0..limits.max_depth + 2 {
-        let mut opened = Vec::new();
-        for wrap in tree.wraps.values() {
-            let WrapTo::Group(child, child_epoch) = wrap.to else {
+    let mut ring = KeyRing::new();
+    let mut failed = Vec::new();
+    let mut open_with = |id: &KeyId, secret: &KemSecret, ring: &KeyRing| {
+        let mut opened: BTreeMap<(GroupId, Epoch), KemSecret> = BTreeMap::new();
+        for wrap in by_receiver.get(id).into_iter().flatten() {
+            let place = (wrap.group, wrap.epoch);
+            let Some(named) = tree.named.get(&place) else {
                 continue;
             };
-            if ring.has(&wrap.group, wrap.epoch) || failed.iter().any(|f| f.slot == wrap.slot()) {
+            if ring.has(&wrap.group, wrap.epoch) || opened.contains_key(&place) {
                 continue;
             }
-            let Some(child_key) = ring.get(&child, child_epoch) else {
-                continue;
-            };
-            match open_wrap(policy, wrap, child_key) {
-                Ok(key) => opened.push((wrap.group, wrap.epoch, key)),
-                Err(e) => failed.push(Failed {
+            match open_wrap(policy, wrap, &named.public, secret) {
+                Ok(key) => {
+                    opened.insert(place, key);
+                }
+                Err(why) => failed.push(Failed {
                     slot: wrap.slot(),
-                    code: code_of(&e),
+                    made_by: *wrap.envelope.signer(),
+                    why,
                 }),
             }
         }
-        if opened.is_empty() {
-            break;
-        }
-        for (group, epoch, key) in opened {
+        opened
+    };
+    let mut fresh = Vec::new();
+    for secret in mine {
+        let id = KeyId::of_kem(&secret.public()?);
+        for ((group, epoch), key) in open_with(&id, secret, &ring) {
             ring.insert(group, epoch, key);
+            fresh.push((group, epoch));
         }
     }
-    Unlocked { ring, failed }
-}
-
-fn code_of(e: &TreeError) -> &'static str {
-    match e {
-        TreeError::Crypto(c) => c.code(),
-        other => other.code(),
+    // Every key gets into the ring once, so this ends.
+    while let Some((group, epoch)) = fresh.pop() {
+        let (Some(named), Some(secret)) = (tree.key(&group, epoch), ring.get(&group, epoch)) else {
+            continue;
+        };
+        let opened = open_with(&KeyId::of_kem(&named.public), secret, &ring);
+        for ((group, epoch), key) in opened {
+            ring.insert(group, epoch, key);
+            fresh.push((group, epoch));
+        }
     }
+    Ok(Unlocked { ring, failed })
 }
 
 #[cfg(test)]

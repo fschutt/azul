@@ -984,6 +984,9 @@ enum SessionRemote {
     },
 }
 
+/// Gives the newest restore announcement that this device has heard of ([`SyncSession::with_restores`]).
+pub type RestoresOf = Arc<dyn Fn() -> Option<super::RestoreNotice> + Send + Sync>;
+
 /// A folder here paired with a drive's folder.
 pub struct SyncSession {
     setup: SyncSetup,
@@ -1001,6 +1004,8 @@ pub struct SyncSession {
     file_settle: Duration,
     /// The drive's newest restore announcement ([`SyncSession::with_restore`]).
     restore: Option<super::RestoreNotice>,
+    /// Asks for it ([`SyncSession::with_restores`]).
+    restores: Option<RestoresOf>,
     /// The names of the user's own devices, this one and the account's others ([`super::SyncOptions::own_devices`]).
     own_devices: Vec<String>,
     /// Hears every named point of a pass (`after-scan`, `before-trash`, ...): an app's test
@@ -1061,6 +1066,7 @@ impl SyncSession {
             settle: Duration::ZERO,
             file_settle: Duration::ZERO,
             restore: None,
+            restores: None,
             own_devices: vec![device.to_string()],
             points: None,
             clock_offset: 0.0,
@@ -1116,6 +1122,15 @@ impl SyncSession {
     #[must_use]
     pub fn with_restore(mut self, notice: Option<super::RestoreNotice>) -> SyncSession {
         self.restore = notice;
+        self
+    }
+
+    /// Asks `restores` for the newest restore announcement around each read of the drive's list, for a drive that hears
+    /// of a restore only when it looks at its storage (the drive of a space). It takes the place of
+    /// [`SyncSession::with_restore`] and must not wait for the network.
+    #[must_use]
+    pub fn with_restores(mut self, restores: RestoresOf) -> SyncSession {
+        self.restores = Some(restores);
         self
     }
 
@@ -1232,8 +1247,16 @@ impl SyncSession {
         opts.file_settle = self.file_settle;
         // The harness's wrong clock reaches the expiries too.
         opts.clock_offset = self.clock_offset as i64;
-        opts.restore.clone_from(&self.restore);
+        opts.restore = match &self.restores {
+            Some(ask) => ask(),
+            None => self.restore.clone(),
+        };
         Ok(opts)
+    }
+
+    fn asks_for_restores(&self) -> Option<&(dyn Fn() -> Option<super::RestoreNotice> + Sync)> {
+        let ask = self.restores.as_deref()?;
+        Some(ask)
     }
 
     fn root(&self) -> LocalRoot {
@@ -1302,6 +1325,7 @@ impl SyncSession {
             cancel: Some(cancel),
             transfer_limit: self.transfer_limit,
             backup: self.setup.backup,
+            restores: self.asks_for_restores(),
             ..RunHooks::default()
         };
         sync_to(self.target(), &root, &self.index_path(), &opts, &hooks)
@@ -1491,6 +1515,7 @@ impl SyncSession {
                     transfer_limit: self.transfer_limit,
                     observer: None,
                     backup: self.setup.backup,
+                    restores: self.asks_for_restores(),
                 };
                 // The engine recovers the journal first and publishes the problem list after,
                 // failed pass or not; the run's own result is what the session goes on with.

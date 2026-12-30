@@ -8,10 +8,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
+use std::sync::OnceLock;
 
 use azlin_keys::{DirectoryError, StrongKey};
 use azlin_policy::Policy;
-use azlin_regbase::{EntryRead, Kept, PasskeyDocument, PasskeyId, PasskeySignature, ReadList};
+use azlin_regbase::{
+    EntryRead, Kept, PasskeyDocument, PasskeyId, PasskeySignature, ReadList, SignerPublic,
+};
 use azlin_seams::{
     AccountId, AccountKind, AccountRole, ByteCount, ChainSeq, DeviceDirectory, DeviceId, Epoch,
     FakeScheme, GroupId, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, Secret, SigAlg,
@@ -20,9 +23,11 @@ use azlin_seams::{
 use azlin_spaces::{
     admit, apply, verify_entry, AccountView, Actor, Admitted, Cosig, EntryText, Fits, GrantRole,
     GrantTo, Grantee, GuestSays, HistoryDays, HistoryMode, PasskeyProof, Payer, PersonSays, Place,
-    Read, RekeyReason, RequestId, SignerFacts, SpaceEffects, SpaceEntry, SpaceKind, SpaceOp,
-    SpaceProposal, SpaceRefusal, SpaceRole, SpaceState, StampsBy, Standing, TakenOut, UpTo, Why,
+    Read, RekeyReason, RequestId, SignerFacts, SignerThen, SpaceEffects, SpaceEntry, SpaceKind,
+    SpaceOp, SpaceProposal, SpaceRefusal, SpaceRole, SpaceState, StampsBy, Standing, TakenOut,
+    UpTo, Why,
 };
+use azlin_teamlog::{account_number, AccountRandom};
 use azul_crypto::registry::SUITE_STRONG_1024;
 
 // ---------------------------------------------------------------------------------------------
@@ -37,9 +42,26 @@ pub fn space(n: u8) -> SpaceId {
     SpaceId::from_bytes([n; 16])
 }
 
-/// The account of the spaces under test.
+/// The key with which the first device of every test account signs: 2,624 times the byte 1.
+pub fn first_signer() -> SignerPublic {
+    SignerPublic::new(SUITE_STRONG_1024, &[1; 2_624]).expect("the length of the suite")
+}
+
+/// The random bytes in the first entry of the account `n`.
+pub fn account_random(n: u8) -> AccountRandom {
+    AccountRandom::from_bytes([n; 16])
+}
+
+/// The account `n`; the spaces under test belong to the account 1. The number of an account is a hash over the
+/// key of its first device and some random bytes, so a test cannot choose it.
 pub fn account(n: u8) -> AccountId {
-    AccountId::from_bytes([n; 16])
+    // Some tests ask for it a million times.
+    static NUMBERS: OnceLock<Vec<AccountId>> = OnceLock::new();
+    let numbers = NUMBERS.get_or_init(|| {
+        let of = |n| account_number(&first_signer(), &account_random(n));
+        (0..=u8::MAX).map(of).collect()
+    });
+    numbers[usize::from(n)]
 }
 
 /// The member `n` of the account 1.
@@ -341,10 +363,17 @@ pub struct FakeAccount {
     pub guests: Read<FakeLog>,
     /// Everybody who was taken out of the account 2.
     pub guests_out: Vec<TakenOut>,
+    /// Those of them who came back.
+    pub guests_back: BTreeSet<Grantee>,
+    /// The file with the team log cannot be read.
+    pub log_is_damaged: bool,
     /// What the passkeys of the signer say.
     pub person: PersonSays,
     pub history: Read<HistoryDays>,
     pub stamps_by: StampsBy,
+    /// The time of each entry of the team log, for the tests in which one comes while another entry waits. An
+    /// entry that is not here is older than everything that a test asks about.
+    pub written: BTreeMap<ChainSeq, Stamp>,
 }
 
 impl FakeAccount {
@@ -364,10 +393,13 @@ impl FakeAccount {
             in_group_since: BTreeMap::new(),
             guests: Read::Known(FakeLog::first()),
             guests_out: Vec::new(),
+            guests_back: BTreeSet::new(),
+            log_is_damaged: false,
             // Whoever signs in these tests says yes with a finger, unless a test says something else.
             person: PersonSays::Yes,
             history: Read::Known(HistoryDays::LEAST),
             stamps_by: StampsBy::Leader,
+            written: BTreeMap::new(),
         };
         for n in 1..=12u8 {
             account_view.add_person(n, role_of(n), MemberKind::Person);
@@ -428,6 +460,11 @@ impl FakeAccount {
         });
     }
 
+    /// The entry `place` of the team log has this time.
+    pub fn is_from(&mut self, place: u64, time: Stamp) {
+        self.written.insert(seq(place), time);
+    }
+
     /// The external member `n` leaves his own account with the entry `place` of its log.
     pub fn guest_leaves(&mut self, n: u8, place: u64) {
         if let Read::Known(log) = &mut self.guests {
@@ -474,10 +511,6 @@ impl AccountView for FakeAccount {
         &self.policy
     }
 
-    fn kind(&self) -> AccountKind {
-        self.kind
-    }
-
     fn members_may_create(&self, kind: SpaceKind) -> bool {
         self.creators.contains(&kind)
     }
@@ -513,12 +546,52 @@ impl AccountView for FakeAccount {
     }
 
     fn fits(&self, of: AccountId, place: &Place) -> Fits {
+        if self.log_is_damaged {
+            return Fits::NotKnown;
+        }
         if of == self.id {
             return place.fits(&self.log);
         }
         match &self.guests {
             Read::Known(log) if of == account(2) => place.fits(log),
             Read::Known(_) | Read::NotThere | Read::NotKnown(_) => Fits::NotReadYet,
+        }
+    }
+
+    fn last_common(&self, of: AccountId, place: &Place) -> Read<ChainSeq> {
+        let kept = match &self.guests {
+            _ if of == self.id => self.log.kept_since(place.restores),
+            Read::Known(log) if of == account(2) => log.kept_since(place.restores),
+            Read::Known(_) | Read::NotThere | Read::NotKnown(_) => Kept::NotKnown,
+        };
+        match kept {
+            Kept::UpTo(last) => Read::Known(last.min(place.seq)),
+            Kept::Nothing => Read::NotThere,
+            Kept::NotKnown => Read::NotKnown(Why::NoAnswer),
+        }
+    }
+
+    fn taken_out_until(&self, place: ChainSeq, time: Stamp) -> Read<Vec<TakenOut>> {
+        if self.log_is_damaged {
+            return Read::NotKnown(Why::NoAnswer);
+        }
+        let is_later = |out: &TakenOut| self.written.get(&out.at).is_some_and(|at| *at >= time);
+        let after = self.taken_out.iter().filter(|out| out.at > place);
+        Read::Known(after.filter(|out| !is_later(out)).cloned().collect())
+    }
+
+    /// The people as they are now. A test that wants to know about an earlier time asks before it changes them.
+    fn signer_at(&self, device_id: DeviceId, _time: Stamp) -> Read<SignerThen> {
+        if self.log_is_damaged {
+            return Read::NotKnown(Why::NoAnswer);
+        }
+        match self.facts_of(device_id) {
+            Some(facts) => Read::Known(SignerThen {
+                facts,
+                groups: self.groups_of(facts.member),
+                external_sharing: self.policy.external_sharing,
+            }),
+            None => Read::NotThere,
         }
     }
 
@@ -556,19 +629,21 @@ impl AccountView for FakeAccount {
     }
 
     fn guest(&self, of: AccountId, member_id: MemberId) -> Read<GuestSays> {
-        let is_ours = (1..=9).any(|n| ext_member(n) == member_id);
+        // Everybody who is not in the account of the spaces belongs to that one.
+        let is_there = !self.people.contains_key(&member_id);
         self.guests.as_ref().and_then(|log| {
             if of != account(2) {
                 return Read::NotKnown(Why::NoAnswer);
             }
-            if !is_ours {
+            if !is_there {
                 return Read::NotThere;
             }
             let grantee = Grantee::External {
                 account: of,
                 member: member_id,
             };
-            let is_out = self.guests_out.iter().any(|out| out.had.contains(&grantee));
+            let is_out = !self.guests_back.contains(&grantee)
+                && self.guests_out.iter().any(|out| out.had.contains(&grantee));
             Read::Known(GuestSays {
                 first_entry: log.hash_at(seq(0)),
                 standing: if is_out {

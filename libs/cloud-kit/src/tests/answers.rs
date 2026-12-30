@@ -20,7 +20,7 @@ use azul_storage::{
 };
 
 use super::{
-    bundle, fake_s3::FakeS3, grant_key, header, json, keyring_holding, Fake, Shared, S3, TOKEN,
+    bundle, fake_s3::FakeS3, grant_key, header, json, keyring_holding, quoted, Fake, Shared, S3, TOKEN,
 };
 use crate::{
     bucket::Bucket,
@@ -179,7 +179,7 @@ fn a_rate_limited_checkout_is_asked_again_with_the_same_order() {
     let transport = Shared(fake.clone());
     let (server, pauses) = recording(&transport);
     let started = server
-        .checkout("100GB", 12, "sepa", &claim, CheckoutFor::NewDrive)
+        .checkout(&quoted("100GB", 12), "sepa", &claim, CheckoutFor::NewDrive)
         .expect("asked again after the pause");
     assert_eq!(started.checkout_id, "ck_1");
     let calls = fake.calls();
@@ -319,7 +319,7 @@ fn a_rate_limited_answer_says_when_it_is_asked_again() {
         .with_retry_pause(Duration::ZERO);
     let claim = ClaimKey::generate().unwrap();
     let error = server
-        .checkout("100GB", 12, "sepa", &claim, CheckoutFor::NewDrive)
+        .checkout(&quoted("100GB", 12), "sepa", &claim, CheckoutFor::NewDrive)
         .expect_err("still limited");
     let user = UserError::from_token_error(&error).expect("an error the user sees");
     assert_eq!(user.class(), Class::Retry, "it passes by itself");
@@ -360,7 +360,7 @@ fn a_checkout_whose_answer_was_lost_is_asked_again_under_the_same_key() {
         .unwrap()
         .with_retry_pause(Duration::ZERO);
     let started = server
-        .checkout("100GB", 12, "sepa", &claim, CheckoutFor::NewDrive)
+        .checkout(&quoted("100GB", 12), "sepa", &claim, CheckoutFor::NewDrive)
         .expect("the lost answer, asked for again");
     assert_eq!(started.checkout_id, "ck_1");
     let calls = fake.calls();
@@ -418,7 +418,7 @@ fn a_key_reused_for_another_request_is_a_bug_and_never_asked_again() {
         .with_retry_pause(Duration::ZERO);
     let claim = ClaimKey::generate().unwrap();
     let error = server
-        .checkout("100GB", 12, "sepa", &claim, CheckoutFor::NewDrive)
+        .checkout(&quoted("100GB", 12), "sepa", &claim, CheckoutFor::NewDrive)
         .expect_err("refused");
     assert_eq!(fake.calls().len(), 1, "never asked again");
     assert!(crate::outbox::is_final_error(&error), "the call is closed: {error:?}");
@@ -548,7 +548,7 @@ fn the_outbox_keeps_one_key_per_checkout_attempt_across_its_calls() {
     let claim = ClaimKey::generate().unwrap();
     assert!(
         server
-            .checkout("100GB", 12, "sepa", &claim, CheckoutFor::NewDrive)
+            .checkout(&quoted("100GB", 12), "sepa", &claim, CheckoutFor::NewDrive)
             .is_err(),
         "one try, no answer"
     );
@@ -559,11 +559,11 @@ fn the_outbox_keeps_one_key_per_checkout_attempt_across_its_calls() {
         "the attempt stays open"
     );
     server
-        .checkout("100GB", 12, "sepa", &claim, CheckoutFor::NewDrive)
+        .checkout(&quoted("100GB", 12), "sepa", &claim, CheckoutFor::NewDrive)
         .expect("asked again");
     let other = ClaimKey::generate().unwrap();
     server
-        .checkout("100GB", 12, "sepa", &other, CheckoutFor::NewDrive)
+        .checkout(&quoted("100GB", 12), "sepa", &other, CheckoutFor::NewDrive)
         .expect("another order");
     let keys: Vec<String> = fake.calls().iter().map(key_of).collect();
     assert_eq!(keys.len(), 3);

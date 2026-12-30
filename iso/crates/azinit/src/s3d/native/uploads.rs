@@ -14,15 +14,15 @@ use std::sync::{Arc, Mutex as Lock, MutexGuard};
 use std::time::Duration;
 
 use azlin_content::{PackId, PackName};
-use azlin_regbase::SpaceId;
+use azlin_regbase::{LeaderTime, SpaceId};
 use azlin_wire::ids::{ObjectName, UploadId};
-use azlin_wire::verbs::{ObjectClass, PackCommitAnswer};
+use azlin_wire::verbs::ObjectClass;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
+use super::allowed::Who;
 use super::counts::{Counted, Counts};
 use super::names::Place;
-use super::session::Who;
 use crate::s3d::placed::BodyWritten;
 
 /// One upload.
@@ -68,40 +68,29 @@ impl Open {
     }
 }
 
-/// What a commit asks for. It is made once: when its answer gets lost, the same is asked again. The group then
-/// says what it said the first time, and it does not judge the condition against the object that the first try
-/// has put there.
+/// What a commit asks for. It is made once: when its answer gets lost, the same is asked again, and the group says what it
+/// said the first time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Once {
     pub name: ObjectName,
     pub place: Place,
-    pub only_if: OnlyIf,
-}
-
-/// What has to be there for a commit to count, as the metadata group compares it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OnlyIf {
-    Always,
-    /// Nothing has this name.
-    Nothing,
-    /// The object with this mark is there.
-    Mark(String),
 }
 
 /// It has its name.
 #[derive(Debug, Clone)]
 pub struct Done {
     pub name: ObjectName,
-    pub answer: PackCommitAnswer,
+    /// When it got it.
+    pub time: LeaderTime,
     at: Instant,
 }
 
 impl Done {
     #[must_use]
-    pub fn now(name: ObjectName, answer: PackCommitAnswer) -> Done {
+    pub fn now(name: ObjectName, time: LeaderTime) -> Done {
         Done {
             name,
-            answer,
+            time,
             at: Instant::now(),
         }
     }

@@ -100,6 +100,38 @@ pub enum Behind {
     LongQuiet,
 }
 
+impl Behind {
+    /// The best that one of these quiet disks lets us hope for.
+    fn one_of<'a>(
+        quiet: impl Iterator<Item = &'a Quiet>,
+        written_at: UnixSecs<NodeClock>,
+        now: UnixSecs<NodeClock>,
+    ) -> Behind {
+        let mut found = Behind::Nobody;
+        for quiet in quiet {
+            match quiet {
+                Quiet::Planned => return Behind::Quiet,
+                Quiet::Since(at) if *at < written_at => {}
+                Quiet::Since(at) if now.minus(SERVER_OUT_SECS) < *at => {
+                    return Behind::Quiet;
+                }
+                Quiet::Since(_) => found = Behind::LongQuiet,
+            }
+        }
+        found
+    }
+}
+
+/// What it means when a disk gives no answer about a chunk that is short of shards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owes {
+    /// It serves, so nobody can say that the chunk is lost.
+    AnAnswer,
+    /// The operator took it out of the map, or it has never had data. If it is in its server it may have something, but
+    /// nobody waits for it.
+    Nothing,
+}
+
 /// Whether `set` has disk `d` of `map`: the disk, its server or its datacenter.
 fn within(set: &OutSet, map: &ClusterMap, d: &Disk) -> bool {
     set.disks.contains(&d.id)
@@ -296,18 +328,32 @@ impl View {
             let placed = layout.get(pg as usize)?.as_ref()?;
             self.quiet.get(placed.disks.get(pos)?)
         });
-        let mut found = Behind::Nobody;
-        for quiet in seats {
-            match quiet {
-                Quiet::Planned => return Behind::Quiet,
-                Quiet::Since(at) if *at < written_at => {}
-                Quiet::Since(at) if now.minus(SERVER_OUT_SECS) < *at => {
-                    return Behind::Quiet;
+        Behind::one_of(seats, written_at, now)
+    }
+
+    /// Whether any disk that cannot be asked now may have a shard of a chunk that was written at `written_at`. Not only
+    /// the homes: a writer that found no room, or a substitute of a substitute, may have put one anywhere.
+    pub fn behind_anybody(
+        &self,
+        written_at: UnixSecs<NodeClock>,
+        now: UnixSecs<NodeClock>,
+    ) -> Behind {
+        Behind::one_of(self.quiet.values(), written_at, now)
+    }
+
+    /// Every disk of the map that is not in `asked`, for the question about a chunk that those have too little of.
+    pub fn others(&self, asked: &[DiskId]) -> Vec<(DiskId, Owes)> {
+        let quiet: BTreeSet<ServerId> = self.quiet.keys().filter_map(|d| self.owner(*d)).collect();
+        let others = self.map.disks.iter().filter(|d| !asked.contains(&d.id));
+        others
+            .filter_map(|d| match d.state {
+                DiskState::New | DiskState::BurnIn | DiskState::Out => {
+                    (!quiet.contains(&d.server)).then_some((d.id, Owes::Nothing))
                 }
-                Quiet::Since(_) => found = Behind::LongQuiet,
-            }
-        }
-        found
+                DiskState::In | DiskState::Draining if self.away.contains(&d.id) => None,
+                DiskState::In | DiskState::Draining => Some((d.id, Owes::AnAnswer)),
+            })
+            .collect()
     }
 
     /// The disks that may hold shards of `pg` and can be reached: its homes, the disks of the

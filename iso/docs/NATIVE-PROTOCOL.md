@@ -61,7 +61,7 @@ The only verb table. A verb's number is its range (the high byte) and its positi
 plan's table, counted from 1: 0 is never a verb, so an all-zero frame is no verb (X-DELTA-W1S5-1). A number
 that is not in the table, the reserved range `0x06` included, is answered `unsupported_verb`.
 
-The numbers `0x0007` and `0x0404` had a verb once and get none again: an old program that still sends one is refused, and never
+The numbers `0x0007`, `0x0009` and `0x0404` had a verb once and get none again: an old program that still sends one is refused, and never
 understood as something else.
 
 | Number | Verb | Range |
@@ -73,7 +73,6 @@ understood as something else.
 | `0x0005` | `session_refresh` | `0x00` session |
 | `0x0006` | `watch` | `0x00` session |
 | `0x0008` | `device_enroll_begin` | `0x00` session |
-| `0x0009` | `device_enroll_finish` | `0x00` session |
 | `0x000a` | `device_remove` | `0x00` session |
 | `0x000b` | `member_assert` | `0x00` session |
 | `0x000c` | `push_register` | `0x00` session |
@@ -99,6 +98,7 @@ understood as something else.
 | `0x020a` | `retention_set` | `0x02` space |
 | `0x020b` | `space_chain_get` | `0x02` space |
 | `0x020c` | `space_history_set` | `0x02` space |
+| `0x020d` | `keys_add` | `0x02` space |
 | `0x0301` | `link_create` | `0x03` sharing |
 | `0x0302` | `link_update` | `0x03` sharing |
 | `0x0303` | `link_revoke` | `0x03` sharing |
@@ -223,6 +223,7 @@ taken once. In some rows, such as `azlin-receipt-v1`, a line end or nothing stan
 | `azlin-pack-receipt-v1` | a server says which parts of an object are on its disks, in the answer to `pack_commit` | proposed (X-DELTA-W1S5-9) |
 | `azlin-restore-record-v1` | the record of a restore: its number, the time and the root over its rows (2.17), signed by the operator with the map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-meta-skip-v1` | every voter passes over one entry of the metadata group that none of them can apply (2.4), signed by the operator with the map key | proposed (X-DELTA-W1S5-9) |
+| `azlin-endpoints-v1` | where a server finds the databases of the operator, and with which token (4.1, 4.2), signed by the operator with the map key | proposed (X-DELTA-W1S5-9) |
 | `azlin-promote-order-v2` | the order that makes another region the home of a space, `space_promote` (2.10) | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-kit-people-v1` | space-kit: a change of who may use a space | proposed (X-DELTA-W1S5-9) |
 | `azlin-space-kit-log-v1` | space-kit: a line of a log | proposed (X-DELTA-W1S5-9) |

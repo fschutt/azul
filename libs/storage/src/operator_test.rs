@@ -7,11 +7,11 @@ fn hosts(names: &[&str]) -> Vec<String> {
 }
 
 fn operator(server: &str, names: &[&str]) -> Result<OperatorTrust, String> {
-    OperatorTrust::new(ID, "Nordlicht", server, &hosts(names), false, Vec::new())
+    OperatorTrust::new(ID, "Nordlicht", server, &hosts(names), false, None)
 }
 
 fn test_cluster(server: &str) -> Result<OperatorTrust, String> {
-    OperatorTrust::new(ID, "Test cluster", server, &[], true, Vec::new())
+    OperatorTrust::new(ID, "Test cluster", server, &[], true, None)
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn a_card_of_an_operator_names_neither_this_computer_nor_azlin_nor_an_address() 
         "https://token.nordlicht.example",
         &many,
         false,
-        Vec::new()
+        None
     )
     .is_err());
 }
@@ -132,7 +132,7 @@ fn a_test_cluster_is_this_computer_and_nothing_else() {
         "http://127.0.0.1:8081",
         &hosts(&["a.example.com"]),
         true,
-        Vec::new()
+        None
     )
     .is_err());
 }
@@ -153,7 +153,7 @@ fn an_id_is_64_lower_case_hex_digits() {
                 "https://token.nordlicht.example",
                 &[],
                 false,
-                Vec::new()
+                None
             )
             .is_err(),
             "{id:?}"
@@ -165,11 +165,11 @@ fn an_id_is_64_lower_case_hex_digits() {
 fn an_address_of_a_node_list_stands_in_for_a_host_of_the_card_and_never_for_this_computer() {
     let id = "a".repeat(64);
     let hosts = [String::from(".s3.nord.example")];
-    let nord = OperatorTrust::new(&id, "Nord", "https://token.nord.example", &hosts, false, Vec::new()).unwrap();
+    let nord = OperatorTrust::new(&id, "Nord", "https://token.nord.example", &hosts, false, None).unwrap();
     assert!(nord.takes_addresses_for("b1.s3.nord.example") && nord.takes_addresses_for("token.nord.example"));
     for host in ["localhost", "127.0.0.1", "evil.example", "token.azlin.io", "", "token.nord.example/x@evil.example"] {
         assert!(!nord.takes_addresses_for(host), "{host}");
     }
-    let test = OperatorTrust::new(&id, "Test", "http://localhost:8081", &[], true, Vec::new()).unwrap();
+    let test = OperatorTrust::new(&id, "Test", "http://localhost:8081", &[], true, None).unwrap();
     assert!(!test.takes_addresses_for("localhost") && !test.takes_addresses_for("127.0.0.1"));
 }

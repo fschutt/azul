@@ -10,6 +10,7 @@ use azlin_proto::s3req::{self, S3Client};
 use futures::StreamExt;
 use serde_json::{json, Value};
 
+use super::purchase::with_price;
 use super::{header, send, Suite, Target};
 use azinit::util::md5_hex;
 
@@ -953,6 +954,8 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             Ok::<(u16, Value), String>((st, v))
         }
     };
+    // an order with the price that its buyer reads
+    let priced = |order: Value| with_price(&http, &token_url, order);
     let signup = Arc::new(std::sync::Mutex::new(Value::Null));
 
     s.run_text("GET /v1/tiers lists the ladder", || async {
@@ -1280,10 +1283,11 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             let (secret, claim_key) = claim_pair();
             let (st, ck) = post(
                 "/v1/checkout".into(),
-                json!({
+                priced(json!({
                     "tier": "1TB", "method": "card", "months": 3, "vat_country": "DE",
                     "claim_key": claim_key,
-                }),
+                }))
+                .await?,
                 None,
             )
             .await?;
@@ -1333,7 +1337,10 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             let (_, claim2) = claim_pair();
             let (_, ck2) = post(
                 "/v1/checkout".into(),
-                json!({"tier": "100GB", "method": "card", "months": 1, "claim_key": claim2}),
+                priced(
+                    json!({"tier": "100GB", "method": "card", "months": 1, "claim_key": claim2}),
+                )
+                .await?,
                 None,
             )
             .await?;
@@ -1348,10 +1355,11 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             let (_, claim3) = claim_pair();
             let (_, ck3) = post(
                 "/v1/checkout".into(),
-                json!({
+                priced(json!({
                     "tier": "100GB", "method": "bank_transfer", "months": 12,
                     "claim_key": claim3,
-                }),
+                }))
+                .await?,
                 None,
             )
             .await?;
@@ -1404,7 +1412,8 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
 
     s.run_text("blind period tokens: issue with the sealed issue key one month at a time, redeem once each, no timestamps", || async {
         let (secret, claim_key) = claim_pair();
-        let (_, ck) = post("/v1/checkout".into(), json!({"tier": "100GB", "method": "sepa", "months": 3, "claim_key": claim_key}), None).await?;
+        let order = priced(json!({"tier": "100GB", "method": "sepa", "months": 3, "claim_key": claim_key})).await?;
+        let (_, ck) = post("/v1/checkout".into(), order, None).await?;
         let id = ck["checkout_id"].as_str().unwrap_or("").to_string();
         let (st, p) = post(format!("/v1/checkout/{id}/pay"), json!({"iban": "DE89 3704 0044 0532 0130 00"}), None).await?;
         expect(st == 200 && p["status"] == "approved", format!("iban {st} {p}"))?;

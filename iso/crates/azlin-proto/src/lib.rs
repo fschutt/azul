@@ -62,6 +62,7 @@ pub mod image;
 pub mod ingest;
 pub mod interfaces;
 pub mod inventory;
+pub mod iso_start;
 pub mod kernel_needs;
 pub mod keys;
 pub mod ladder;

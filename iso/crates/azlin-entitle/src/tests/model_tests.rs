@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use azlin_proto::units::Days;
 
 use super::*;
-use crate::{daily_pass, Effect, EntState, LedgerError, PageToken};
+use crate::{daily_pass, Effect, LedgerError, PageToken};
 
 #[derive(Default)]
 struct Acct {
@@ -58,6 +58,7 @@ impl Model {
                 account,
                 tier,
                 days,
+                rest: _,
                 source,
             } => {
                 let m = self.accounts.entry(*account).or_default();
@@ -176,7 +177,7 @@ fn compare(l: &Ledger<'_, MemStore, PlanTable>, m: &Model, seed: u64, step: usiz
         );
         if acct.version > 0 {
             assert_eq!(
-                state.registry_state() == EntState::Lapsed,
+                state.registry_state() == EntitlementState::Lapsed,
                 acct.lapsed,
                 "{what}: state"
             );
@@ -252,9 +253,10 @@ fn stream(seed: u64) {
                     account: acct(account),
                     tier: tier(plan_tier),
                     days: Days::new(rng.between(1, 60)),
+                    rest: Rest::DayForDay,
                     source: Source {
                         id: chain,
-                        kind: SourceKind::Token,
+                        kind: SourceKind::Operator,
                     },
                 }),
             71..=82 => Some(change(a, plan_tier, id)),

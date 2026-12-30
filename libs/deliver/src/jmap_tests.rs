@@ -2,14 +2,16 @@
 
 use std::fs;
 
-use azlin_drop::{DropPublicRecord, DropSecret, Seeded};
-use serde_json::json;
+use azlin_drop::Seeded;
 
 use crate::{
     engine::{Engine, Paths},
     fake_jmap::{serve, Stand, Where},
     jmap::{HttpConnect, HttpJmap, Jmap, JmapConnect, JmapError, When},
+    letter,
     rules::{Backlog, MailboxRule, Rules},
+    spool::Spool,
+    test_storage::{Storage, ALL},
     testdir::TestDir,
     time::FixedClock,
 };
@@ -237,12 +239,8 @@ fn the_engine_runs_end_to_end_over_the_http_client() {
     }]);
     rules.jmap = base;
     fs::write(&paths.rules, rules.to_json()).unwrap();
-    let (secret, public) = DropSecret::generate(&mut Seeded::new(b"drive")).unwrap();
-    fs::write(
-        &paths.drop_file,
-        json!({ "version": 1, "drop": DropPublicRecord::of(&public) }).to_string(),
-    )
-    .unwrap();
+    let storage = Storage::new(1);
+    fs::write(&paths.drop_file, storage.dropped.to_json()).unwrap();
     let clock = FixedClock::new(1_765_400_000);
     let mut engine = Engine::new(
         paths.clone(),
@@ -254,24 +252,15 @@ fn the_engine_runs_end_to_end_over_the_http_client() {
     engine.set_free(Box::new(|_| Some(u64::MAX)));
     let report = engine.pass();
     assert_eq!((report.noticed, report.sealed), (3, 3), "{report:?}");
-    // The drive's side: every sealed file is opened with the secret and the ack is written.
-    for entry in fs::read_dir(&paths.spool).unwrap().flatten() {
-        let file_name = entry.file_name().to_string_lossy().to_string();
-        let Some(name) = azlin_drop::handover::name_of_sealed(&file_name) else {
-            continue;
-        };
-        let bytes = fs::read(entry.path()).unwrap();
-        let plain =
-            azlin_drop::open(&secret, &[5], format!("drop:{name}").as_bytes(), &bytes).unwrap();
-        let (_, message) = azlin_drop::plain::decode(&plain).unwrap();
+    // The other side: the storage takes every sealed file, and a device can open it.
+    let spool = Spool::open(&paths.spool).unwrap();
+    let sender = letter::sender(&paths.state, &mut Seeded::new(b"is there already")).unwrap();
+    let names = spool.waiting();
+    for name in &names {
+        let (_, message) = storage.read_mail(&spool, &names, name);
         assert!(message.starts_with(b"Subject: "));
-        let ack = azlin_drop::Ack {
-            object: azlin_drop::handover::object_key(name).unwrap(),
-            size: bytes.len() as u64,
-            sha256: azlin_drop::handover::sha256_hex(&bytes),
-            at: 1,
-        };
-        fs::write(paths.spool.join(format!("{name}.ack")), ack.to_json()).unwrap();
+        let paper = storage.take_in(&spool, name, sender.public(), &ALL);
+        spool.write_ack(name, &paper).unwrap();
     }
     let report = engine.pass();
     assert_eq!((report.verified, report.deleted), (3, 3), "{report:?}");
