@@ -146,7 +146,7 @@ fn strings(items: &[&str]) -> Vec<String> {
 
 #[test]
 fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_name() {
-    assert_eq!(Verb::ALL.len(), 57);
+    assert_eq!(Verb::ALL.len(), 58);
     let mut per_range: Vec<(u8, u16)> = Vec::new();
     for v in Verb::ALL {
         assert_eq!(Verb::from_number(v.number()), Some(*v), "{}", v.name());

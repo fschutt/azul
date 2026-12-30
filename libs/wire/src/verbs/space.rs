@@ -347,17 +347,17 @@ header! {
     /// [`SignedRestore`], and the devices take the new head only with it. The files of today are not lost, their heads stay in the history.
     ///
     /// Example: the files of a space are to be again what they were on Thursday, with the head 4. `azctl` reads the entry that this head names out of
-    /// `head_list`, makes a restore of this space ([`RestoreOf::Space`]) with the next number and the one row "the log of this space ends with that
-    /// entry", and signs it with the key that signs the map.
+    /// `head_list`, makes a restore of this space ([`RestoreOf::Space`]) with a new number and the one row "the log of this space ends with that
+    /// entry", and signs it with the key that signs the map. The new number is the time in seconds, or one more than the last one when that is higher.
     ///
     /// The node takes only signatures of keys that sign the map now, anything else is `bad_request`. Then it looks whether it has the record:
     ///
     /// - It has it, and it says the same ([`SignedRestore::says_the_same`]). Nothing moves. The node keeps the signatures that it does not have yet;
     ///   when there are [`crate::limits::RESTORE_SIGNERS_MOST`] already, those of keys that count no longer make room. The answer is that of the first
     ///   time, so `azctl` simply asks again when an answer was lost.
-    /// - It has another one with this number, or the number is not the next one of all restores of the storage: `conflict` with
-    ///   [`crate::refuse::Lost::Restore`]. So nobody can use an old record a second time.
-    /// - The number is the next one. Before anything changes, the head that is there is `now` (otherwise `conflict` with
+    /// - It has another one with this number, or a restore with a higher number is there: `conflict` with [`crate::refuse::Lost::Restore`]. So nobody can
+    ///   use an old record a second time. There may be gaps between the numbers.
+    /// - The number is above all others. Before anything changes, the head that is there is `now` (otherwise `conflict` with
     ///   [`crate::refuse::Lost::Head`]), the head `from` is still kept (otherwise `not_found` with [`crate::refuse::Missing::Head`]), and the row is
     ///   the entry that this head names (otherwise `bad_request`). For [`Restoring::SignAgain`] there is nothing to do with a new record: it is
     ///   `not_found` with [`crate::refuse::Missing::Restore`].

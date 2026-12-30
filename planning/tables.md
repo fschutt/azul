@@ -217,7 +217,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 
 | Range | Verbs |
 |---|---|
-| 0x00 session | `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`, `device_remove`, `member_assert`, `push_register` |
+| 0x00 session | `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`, `device_remove`, `member_assert`, `push_register`, `node_order` |
 | 0x01 data | `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get` (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel` (D30), `object_list`, `object_restore` |
 | 0x02 space | `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`, `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add`, `space_list` |
 | 0x03 sharing | `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`, `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list` |
@@ -240,6 +240,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `device_remove` | `Signed` | - |
 | `member_assert` | `Own` | - |
 | `push_register` | `Own` | - |
+| `node_order` | `Service` | anybody with an order that the operator signed; its file is read only after the signature was checked |
 | `pack_put` | `Change` | - |
 | `shard_put` | `OwnUpload` | - |
 | `shard_forward` | `OwnUpload` | - |
@@ -401,6 +402,8 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | MissingWraps | `space_key_get` body | 1 wraps: 0 to 1000 times [{1 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names / 7 Recovery / 8 RequestAddress); 2 recipient: 32 bytes}] | 38005 |
 | NewHead | `head_set` body | 1 entry: 1 to 4096 bytes; 2 needs: 0 to 1025 times [{1 name: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 2 hash: 32 bytes}]; 3 freed: 0 to 1025 times [{1 name: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 2 hash: 32 bytes}] | 416159 |
 | NewWraps | `keys_add` body | 1 keys: 1 to 1000 times [{1 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names / 7 Recovery / 8 RequestAddress); 2 epoch: 1 to 4294967295; 3 recipient: 32 bytes; 4 of: (1 Member: member 16 bytes / 2 Group: group 16 bytes / 3 Space: space 16 bytes / 4 Names); 5 envelope: 1 to 10240 bytes}] | 10308005 |
+| NodeOrder | `node_order` question | 1 desk: (1 Store / 2 Machine); 2 what: (1 WhoAreYou / 2 CarryOut: order 1 to 65536, file 0 to 3145728) | 16 |
+| NodeOrderAnswer | `node_order` answer | 1 salt: 32 bytes; 2 says: (1 Salt / 2 Answer) | 38 |
 | NotFound | `not_found` refusal | 1 what: (1 Space / 2 Object / 3 Upload / 4 Link / 5 Request / 6 Person / 7 Group / 8 Log / 9 Restore / 10 Head) | 3 |
 | NotReady | `not_ready` refusal | 1 wait: 1 to 3600000 | 7 |
 | NotSealed | `not_sealed` refusal | 1 why: (1 BadMagic / 2 OtherVersion / 3 BadClass / 4 Sizes / 5 NotRandom / 6 TooShort) | 3 |
@@ -454,7 +457,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | RestoreAsOf | `restore_as_of` question | 1 space: 16 bytes; 2 what: (1 SetBack: now number from 1, hash 48 bytes, from number from 1, without_the_gone (1 Off / 2 On) / 2 SignAgain) | 91 |
 | RestoreAsOfAnswer | `restore_as_of` answer | 1 outcome: (1 SetBack: again (1 Now / 2 Already), number number from 1, hash 48 bytes, time 0 to 253402300799 / 2 Signed: again (1 Now / 2 Already) / 3 Missing: count number) | 73 |
 | RetentionSet | `retention_set` question | 1 space: 16 bytes | 19 |
-| RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node / 4 TooFew / 5 NoRoomWhileAway) | 9 |
+| RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node / 4 TooFew / 5 NoRoomWhileAway / 6 Time) | 9 |
 | Returns | `object_restore` body | 1 outcomes: 1 to 1000 times [(1 There / 2 Erased / 3 NotThere / 4 NotKnown: why (1 Refused / 2 TooLong / 3 Unreadable / 4 Failed / 5 NoAnswer))] | 3005 |
 | Revoked | `revoked` refusal | 1 what: (1 Credential / 2 Device / 3 Member / 4 Account); 2 proof: (1 Follows / 2 NotHere) | 5 |
 | RightProof | `forbidden` body, `space_key_get` body | 1 team: 0 to 32 times [{1 entry: 1 to 65536 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 by: (1 Device: device 16 bytes / 2 Recovery: member 16 bytes, way (1 Code / 2 Contacts)); 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 passkey: 1 to 1023 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]; 5 names: (1 Unset / 2 Is: value 1 to 4096 bytes)}]; 2 space: 0 to 32 times [{1 entry: 1 to 16384 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 by: (1 Device: device 16 bytes / 2 Recovery: member 16 bytes, way (1 Code / 2 Contacts)); 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 passkey: 1 to 1023 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]}]; 3 team_head: {1 account: 16 bytes; 2 place: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}; 3 state: 48 bytes; 4 signed: 0 to 253402300799; 5 signer: 48 bytes; 6 signatures: 1 to 7168 bytes}; 4 space_head: (1 Unset / 2 Is: value {1 account: 16 bytes; 2 space: 16 bytes; 3 place: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}; 4 log: (1 Never: next number from 1, restores number / 2 At: entry {1 number: number from 1; 2 hash: 48 bytes}, restores number); 5 signed: 0 to 253402300799; 6 signer: 48 bytes; 7 signatures: 1 to 7168 bytes}) | 46261780 |

@@ -24,8 +24,8 @@ deny() { # LOCK FOLDER ARGUMENT..: cargo-deny in FOLDER, with the deny.toml that
   (cd "$folder" && cargo deny --color never "$@" check advisories) || failed+=("cargo-deny $lock")
 }
 for lock in $locks; do deny "$lock" . --manifest-path "${lock%Cargo.lock}Cargo.toml"; done
-# without --manifest-path: with it cargo-deny does not look above iso/fuzz, which has no deny.toml of its own
-for folder in iso iso/azworker/token iso/azworker/watcher iso/fuzz; do deny "$folder/Cargo.lock" "$folder"; done
+# without --manifest-path: with it cargo-deny does not look above iso/fuzz and iso/crates/azlin-pay-service, which have no deny.toml of their own
+for folder in iso iso/azworker/token iso/azworker/watcher iso/crates/azlin-pay-service iso/fuzz; do deny "$folder/Cargo.lock" "$folder"; done
 
 echo "== advisories that RustSec does not have"
 python3 scripts/supply-chain/osv_guard.py || failed+=("osv_guard.py")

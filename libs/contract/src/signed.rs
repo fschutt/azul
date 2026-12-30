@@ -161,7 +161,7 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
     ),
     proposed(
         "azlin-account-order-v1",
-        "an order of the operator about an account: it is locked, its links are off, or its files are archived (4.1), signed with the map key",
+        "an order of the operator about an account: it is locked, its links are off, its files are archived, or it came back with a restore and is erased again (4.1), signed with the map key",
     ),
     proposed(
         "azlin-space-entry-v1",

@@ -148,3 +148,7 @@ pub(super) async fn lock_get<S: Store>(
     let lock = found.await?.map_or(Read::NotThere, Read::Known);
     Reply::header(LockGetAnswer { lock: lock.into() })
 }
+
+#[cfg(test)]
+#[path = "retention_test.rs"]
+mod tests;

@@ -27,6 +27,7 @@ use azlin_registry::store::PageLimit;
 use azlin_timeguard::{MassKind, MassPermit, SteadyTime};
 
 use super::issue::Leads;
+use crate::s3d::{Node, NodeError};
 
 /// The most steps in one look. These are 32,000 rows, and a look comes once a minute.
 const STEPS_MOST: usize = 64;
@@ -36,7 +37,7 @@ const STEPS_MOST: usize = 64;
 pub enum Permit {
     /// The clocks fit the signed time. It is good for some minutes.
     Given(Arc<MassPermit>),
-    /// The time is not certain. The status of this server says why, and for how long that has been so.
+    /// The time is not certain, and then the status of this server says why and since when. Or another server leads now.
     Waits,
 }
 
@@ -47,6 +48,22 @@ pub trait AsksClocks: Sync {
 
     /// The clock by which a permit ends.
     fn steady(&self) -> SteadyTime;
+}
+
+impl AsksClocks for Node {
+    async fn permit(&self, kind: MassKind, up_to: LeaderTime) -> Permit {
+        match self.raft.permit(kind, up_to).await {
+            Ok(permit) => Permit::Given(permit),
+            Err(why) => {
+                log::debug!(target: "azlin::registry", "the deletion of accounts waits: {why}");
+                Permit::Waits
+            }
+        }
+    }
+
+    fn steady(&self) -> SteadyTime {
+        self.raft.time().steady()
+    }
 }
 
 /// Does the steps that are due, and gives one line for each account that does not go on.
@@ -122,10 +139,15 @@ pub async fn go_on(leader: &impl Leads, clocks: &impl AsksClocks) -> Vec<String>
                     rest.insert(account);
                     faults.push(stays(&account, &format!("{other:?}")));
                 }
-                // Another server leads now, or most of them are away.
-                Err(why) => {
+                // Another server leads now, or most of them are away. That holds for the other accounts too.
+                Err(why @ (NodeError::Unavailable(_) | NodeError::MaybeApplied(_))) => {
                     log::warn!(target: "azlin::registry", "a step of a deletion was not logged: {why}");
                     return faults;
+                }
+                // Example: a row of this account is damaged, so no server can apply the step, and it is not logged.
+                Err(why) => {
+                    rest.insert(account);
+                    faults.push(stays(&account, &why.to_string()));
                 }
             }
         }
