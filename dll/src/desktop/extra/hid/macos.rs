@@ -197,12 +197,25 @@ unsafe fn release(k: &IoKit, obj: CFTypeRef) { unsafe {
     }
 }}
 
+/// `obj`, kept until it is released; `None` if the system gives no `CFRetain`.
+unsafe fn retain(k: &IoKit, obj: CFTypeRef) -> Option<CFTypeRef> {
+    unsafe {
+        let f =
+            k.cf.get::<unsafe extern "C" fn(CFTypeRef) -> CFTypeRef>(b"CFRetain\0")
+                .ok()?;
+        Some(f(obj))
+    }
+}
+
 // Manager and device cache
 
 /// Resident `IOHIDManagerRef` scheduled on the main run loop (stored behind a `Mutex` for `Sync`; only accessed on the main thread).
 static MANAGER: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
 
 /// Cached `HidDevice` metadata keyed by `IOHIDDeviceRef` to avoid per-report CF property lookups.
+///
+/// Each reference is retained: a device that is pulled out stays an object, and the system answers a question about it with an error.
+/// Without that its address was handed to the system after the memory was freed.
 static DEVICE_BY_REF: std::sync::Mutex<Vec<(usize, HidDevice)>> = std::sync::Mutex::new(Vec::new());
 
 /// `IOHIDReportCallback` running on the main run loop and forwarding reports to the `HidChannel` context.
@@ -354,7 +367,10 @@ pub fn enumerate(channel: &std::sync::Arc<azul_layout::managers::hid::HidChannel
                             serial: serial.into(),
                             instance,
                         };
-                        by_ref.push((dref as usize, dev.clone()));
+                        // A device that cannot be kept is listed, but not asked by its address.
+                        if let Some(kept) = retain(k, dref) {
+                            by_ref.push((kept as usize, dev.clone()));
+                        }
                         devices.push(dev);
                     }
                 }
@@ -365,7 +381,9 @@ pub fn enumerate(channel: &std::sync::Arc<azul_layout::managers::hid::HidChannel
             let mut map = DEVICE_BY_REF
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *map = by_ref;
+            for (old, _) in core::mem::replace(&mut *map, by_ref) {
+                release(k, old as CFTypeRef);
+            }
         }
         channel.set_devices(devices);
 
