@@ -56,10 +56,9 @@ pub fn space_head() -> Signed<SpaceHead> {
     })
 }
 
-/// There is no entry, and the next one gets the number 7.
+/// There is no entry.
 pub fn empty_space() -> Signed<SpaceHead> {
     head_of_the_space(SpaceLog::Never {
-        next: NonZeroU64::new(7).unwrap(),
         restores: RestoreEpoch::new(1),
     })
 }

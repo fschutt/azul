@@ -402,7 +402,6 @@ fn the_head_of_a_space_names_the_end_of_its_list_and_of_its_files() {
     assert_eq!((head.account, head.space), (account(), SPACE));
     assert_eq!((head.place.seq, head.place.hash), (end.seq, end.hash));
     let empty = SpaceLog::Never {
-        next: HeadNumber::FIRST.non_zero(),
         restores: RestoreEpoch::ZERO,
     };
     assert_eq!(head.log, empty);
