@@ -139,10 +139,11 @@ pub const GUESTS_MOST: u32 = 1024;
 /// The entries in a proof that somebody belongs to an account, or that a right has ended, and the bytes of the whole proof.
 pub const PROOF_ENTRIES_MOST: u32 = 32;
 pub const PROOF_MOST: u64 = 256 * KIB as u64;
-/// The rows of the tree over an account that one answer shows: the one that was asked for, or its two neighbours.
-pub const PROOF_ROWS_MOST: u32 = 4;
-/// The bytes of one such row.
-pub const TEAM_STATE_ROW_MOST: u32 = 16 * KIB;
+/// The rows of the tree over an account that one answer shows: a member, his membership, and each group on the way up, of which there are at most 17.
+/// Example: Anna is in "Berlin", that is in "Germany", that is in "sales", and sales has the role in the space: five rows.
+pub const PROOF_ROWS_MOST: u32 = 19;
+/// The bytes of one such row. The longest one that is made today has less than 1 KiB.
+pub const TEAM_STATE_ROW_MOST: u32 = 2 * KIB;
 /// The hashes on the way from one device's number to the root of the signed time: a million may ask at once.
 pub const TIME_PATH_MOST: u32 = azlin_chain::TIME_PATH_MOST as u32;
 /// The other signers of one entry, and its passkeys.
