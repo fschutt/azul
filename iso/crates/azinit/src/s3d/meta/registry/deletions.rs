@@ -27,6 +27,7 @@ use azlin_registry::store::PageLimit;
 use azlin_timeguard::{MassKind, MassPermit, SteadyTime};
 
 use super::issue::Leads;
+use crate::s3d::NodeError;
 
 /// The most steps in one look. These are 32,000 rows, and a look comes once a minute.
 const STEPS_MOST: usize = 64;
@@ -122,10 +123,15 @@ pub async fn go_on(leader: &impl Leads, clocks: &impl AsksClocks) -> Vec<String>
                     rest.insert(account);
                     faults.push(stays(&account, &format!("{other:?}")));
                 }
-                // Another server leads now, or most of them are away.
-                Err(why) => {
+                // Another server leads now, or most of them are away. That holds for the other accounts too.
+                Err(why @ (NodeError::Unavailable(_) | NodeError::MaybeApplied(_))) => {
                     log::warn!(target: "azlin::registry", "a step of a deletion was not logged: {why}");
                     return faults;
+                }
+                // Example: a row of this account is damaged, so no server can apply the step, and it is not logged.
+                Err(why) => {
+                    rest.insert(account);
+                    faults.push(stays(&account, &why.to_string()));
                 }
             }
         }

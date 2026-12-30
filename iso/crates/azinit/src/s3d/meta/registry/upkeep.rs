@@ -512,8 +512,13 @@ pub async fn do_what_is_due(leader: &impl Leads) -> Vec<String> {
                 break;
             }
             // another server leads now, or most of them are away: the next look tries again
-            Err(why) => {
+            Err(why @ (NodeError::Unavailable(_) | NodeError::MaybeApplied(_))) => {
                 log::warn!(target: "azlin::registry", "what is due in the registry was not logged: {why}");
+                break;
+            }
+            // The next look would come to the same end. Example: a row is damaged, so no server can apply this entry.
+            Err(why) => {
+                faults.push(format!("what is due in the registry is not done: {why}"));
                 break;
             }
         }
