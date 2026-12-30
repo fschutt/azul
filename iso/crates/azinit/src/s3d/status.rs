@@ -3610,6 +3610,7 @@ fn node_conditions(node: &Node) -> azlin_proto::alerts::NodeConditions {
         control_at: (fetched > 0).then(|| fetched.saturating_sub(extra)),
         dc_away_since: node.maps.dc_away_since(),
         dc_down_ago: node.maps.dc_down_ago(),
+        memory_unread_since: node.pressure.unread_since().map(UnixSecs::get),
     }
 }
 

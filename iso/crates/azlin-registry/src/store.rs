@@ -34,7 +34,9 @@ use azlin_seams::{ByteCount, ChainSeq, Hash48};
 
 use crate::cluster_rows::TakenMap;
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
-use crate::erase_rows::{check_taken, page_over, EraseDrop, EraseRow, EraseRowKey, TakeOut, Taken};
+use crate::erase_rows::{
+    check_taken, page_over, EraseDrop, EraseRow, EraseRowKey, Owner, TakeOut, Taken,
+};
 use crate::error::StoreError;
 use crate::rows::{
     AccountRow, DeviceRow, DeviceState, GroupMemberRow, GroupPolicyRow, GroupRow, InvitationRow,
@@ -42,7 +44,7 @@ use crate::rows::{
     VOTERS_MAX,
 };
 use crate::share_rows::{RequestPart, ShareRowKey, ShareRowOf, SharedId};
-use crate::space_rows::{Droppable, SpacePart, SpaceRowKey, SpaceRowOf};
+use crate::space_rows::{Droppable, SpaceRowKey, SpaceRowOf};
 use crate::sync_rows::{
     ObjectAt, ObjectChange, ObjectFact, SyncOver, SyncRow, SyncRowKey, SyncTable,
 };
@@ -268,8 +270,8 @@ macro_rules! registry_read_methods {
             fn space_row(&self, account: &AccountId, key: &$crate::space_rows::SpaceRowKey) -> Option<$crate::space_rows::SpaceRowOf>;
             /// The rows about the spaces of an account from the key `from` on, that one included.
             fn space_rows_page(&self, account: &AccountId, from: &$crate::space_rows::SpaceRowKey, limit: EntriesLimit) -> Vec<$crate::space_rows::SpaceRowOf>;
-            /// The account that has the space with this number, or `None` when there is no such space.
-            fn space_owner(&self, space: &$crate::base::SpaceId) -> Option<AccountId>;
+            /// Who has the space with this number, or `None` when nobody ever made one.
+            fn space_owner(&self, space: &$crate::base::SpaceId) -> Option<$crate::erase_rows::Owner>;
             /// One row beside the team log of an account: a wrapped key, a note, a way back.
             fn team_row(&self, account: &AccountId, key: &$crate::team_rows::TeamRowKey) -> Option<$crate::team_rows::TeamRowOf>;
             /// The rows beside the team log of an account from the key `from` on, that one included.
@@ -278,8 +280,8 @@ macro_rules! registry_read_methods {
             fn share_row(&self, account: &AccountId, key: &$crate::share_rows::ShareRowKey) -> Option<$crate::share_rows::ShareRowOf>;
             /// The rows about the links and the file requests of an account from there on, in the order of their keys.
             fn share_rows_page(&self, account: &AccountId, from: core::ops::Bound<&$crate::share_rows::ShareRowKey>, limit: EntriesLimit) -> Vec<$crate::share_rows::ShareRowOf>;
-            /// The account that has a link, a readable name or a file request, or had it first. `None` when nobody ever had it.
-            fn share_owner(&self, id: &$crate::share_rows::SharedId) -> Option<AccountId>;
+            /// Who has a link, a readable name or a file request, or had it first. `None` when nobody ever had it.
+            fn share_owner(&self, id: &$crate::share_rows::SharedId) -> Option<$crate::erase_rows::Owner>;
             /// One row about the files and logs of an account.
             fn sync_row(&self, account: &AccountId, key: &$crate::sync_rows::SyncRowKey) -> Option<$crate::sync_rows::SyncRow>;
             /// The rows about the files and logs of an account from the key `from` on, that one included.
@@ -603,9 +605,15 @@ fn share_rows_from<'a, V>(
 }
 
 /// The link, the name or the request that an account has from this row on.
-fn begins_share(row: &ShareRowOf) -> Option<(SharedId, AccountId)> {
+fn begins_share(row: &ShareRowOf) -> Option<(SharedId, Owner)> {
     let key = row.key();
-    key.begins().then(|| (key.id(), row.account))
+    key.begins()
+        .then(|| (key.id(), Owner::Account(row.account)))
+}
+
+/// The link, the name or the request that belongs to nobody when the row with this key goes.
+fn ends_share(key: &ShareRowKey) -> Option<(SharedId, Owner)> {
+    key.begins().then(|| (key.id(), Owner::Nobody))
 }
 
 /// The key of the row that [`Change::DropShareRow`] takes away.
@@ -614,15 +622,14 @@ const fn here(request: RequestId, drop: DropId) -> ShareRowKey {
 }
 
 /// The space that begins with this row, and its account.
-fn begins_space(row: &SpaceRowOf) -> Option<(SpaceId, AccountId)> {
-    match row.key() {
-        SpaceRowKey::Of(space, SpacePart::Now) => Some((space, row.account)),
-        SpaceRowKey::Of(
-            _,
-            SpacePart::Grant(_) | SpacePart::Key { .. } | SpacePart::Took(_) | SpacePart::Moved(_),
-        )
-        | SpaceRowKey::Root => None,
-    }
+fn begins_space(row: &SpaceRowOf) -> Option<(SpaceId, Owner)> {
+    let space = row.key().begins()?;
+    Some((space, Owner::Account(row.account)))
+}
+
+/// The space that belongs to nobody when the row with this key goes.
+fn ends_space(key: &SpaceRowKey) -> Option<(SpaceId, Owner)> {
+    key.begins().map(|space| (space, Owner::Nobody))
 }
 
 // ---- MemRegistry -----------------------------------------------------------------------------------
@@ -690,8 +697,8 @@ pub struct MemRegistry {
     log_marks: BTreeMap<(AccountId, LogOf), LogMark>,
     space_rows: BTreeMap<(AccountId, SpaceRowKey), SpaceRowOf>,
     share_rows: BTreeMap<AccountId, BTreeMap<ShareRowKey, ShareRowOf>>,
-    space_owners: BTreeMap<SpaceId, AccountId>,
-    share_owners: BTreeMap<SharedId, AccountId>,
+    space_owners: BTreeMap<SpaceId, Owner>,
+    share_owners: BTreeMap<SharedId, Owner>,
     team_rows: BTreeMap<(AccountId, TeamRowKey), TeamRowOf>,
     sync: SyncTable,
     erase: BTreeMap<EraseRowKey, EraseRow>,
@@ -778,7 +785,7 @@ impl MemRegistry {
     /// Checks that each row of a space in `changes` belongs to the account that has the space. A space that begins with one of these changes
     /// counts for the rows behind it.
     fn validate_spaces(&self, changes: &[Change]) -> Result<(), StoreError> {
-        let mut begun: BTreeMap<SpaceId, AccountId> = BTreeMap::new();
+        let mut begun: BTreeMap<SpaceId, Owner> = BTreeMap::new();
         for change in changes {
             let Change::PutSpaceRow(row) = change else {
                 continue;
@@ -788,9 +795,9 @@ impl MemRegistry {
             };
             let owner = begun.get(&space).or_else(|| self.space_owners.get(&space));
             match (owner, begins_space(row)) {
-                (Some(owner), _) if *owner == row.account => {}
-                (None, Some((space, account))) => {
-                    begun.insert(space, account);
+                (Some(owner), _) if owner.is(&row.account) => {}
+                (None, Some((space, owner))) => {
+                    begun.insert(space, owner);
                 }
                 (Some(_), _) | (None, None) => return Err(StoreError::NotItsSpace),
             }
@@ -801,7 +808,7 @@ impl MemRegistry {
     /// Checks that each row of a link or a request in `changes` belongs to the account that has it. One that begins with one of these changes
     /// counts for the rows behind it.
     fn validate_shares(&self, changes: &[Change]) -> Result<(), StoreError> {
-        let mut begun: BTreeMap<SharedId, AccountId> = BTreeMap::new();
+        let mut begun: BTreeMap<SharedId, Owner> = BTreeMap::new();
         for change in changes {
             let Change::PutShareRow(row) = change else {
                 continue;
@@ -809,9 +816,9 @@ impl MemRegistry {
             let key = row.key();
             let id = key.id();
             match begun.get(&id).or_else(|| self.share_owners.get(&id)) {
-                Some(owner) if *owner == row.account => {}
+                Some(owner) if owner.is(&row.account) => {}
                 None if key.begins() => {
-                    begun.insert(id, row.account);
+                    begun.insert(id, Owner::Account(row.account));
                 }
                 Some(_) | None => return Err(StoreError::NotItsShare),
             }
@@ -888,11 +895,13 @@ impl MemRegistry {
             }
             Taken::SpaceRow(key) => {
                 self.space_rows.remove(&(account, *key));
+                self.space_owners.extend(ends_space(key));
             }
             Taken::ShareRow(key) => {
                 if let Some(rows) = self.share_rows.get_mut(&account) {
                     rows.remove(key);
                 }
+                self.share_owners.extend(ends_share(key));
             }
             Taken::Entries { space, through } => {
                 take_list(&mut self.entries, account, *space, *through);
@@ -1402,7 +1411,7 @@ impl RegistryRead for MemRegistry {
             .collect())
     }
 
-    fn space_owner(&self, space: &SpaceId) -> Result<Option<AccountId>, StoreError> {
+    fn space_owner(&self, space: &SpaceId) -> Result<Option<Owner>, StoreError> {
         Ok(self.space_owners.get(space).copied())
     }
 
@@ -1450,7 +1459,7 @@ impl RegistryRead for MemRegistry {
             .collect())
     }
 
-    fn share_owner(&self, id: &SharedId) -> Result<Option<AccountId>, StoreError> {
+    fn share_owner(&self, id: &SharedId) -> Result<Option<Owner>, StoreError> {
         Ok(self.share_owners.get(id).copied())
     }
 
@@ -1684,8 +1693,8 @@ pub struct Overlay<'a, R: RegistryRead> {
     log_marks: BTreeMap<(AccountId, LogOf), Option<LogMark>>,
     space_rows: BTreeMap<(AccountId, SpaceRowKey), Option<SpaceRowOf>>,
     share_rows: BTreeMap<AccountId, BTreeMap<ShareRowKey, Option<ShareRowOf>>>,
-    space_owners: BTreeMap<SpaceId, AccountId>,
-    share_owners: BTreeMap<SharedId, AccountId>,
+    space_owners: BTreeMap<SpaceId, Owner>,
+    share_owners: BTreeMap<SharedId, Owner>,
     team_rows: BTreeMap<(AccountId, TeamRowKey), Option<TeamRowOf>>,
     sync: SyncOver,
     erase: BTreeMap<EraseRowKey, Option<EraseRow>>,
@@ -1747,12 +1756,14 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             }
             Taken::SpaceRow(key) => {
                 self.space_rows.insert((account, *key), None);
+                self.space_owners.extend(ends_space(key));
             }
             Taken::ShareRow(key) => {
                 self.share_rows
                     .entry(account)
                     .or_default()
                     .insert(key.clone(), None);
+                self.share_owners.extend(ends_share(key));
             }
             Taken::Entries { space, through } => {
                 take_list(&mut self.entries, account, *space, *through);
@@ -2460,7 +2471,7 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         Ok(out)
     }
 
-    fn space_owner(&self, space: &SpaceId) -> Result<Option<AccountId>, StoreError> {
+    fn space_owner(&self, space: &SpaceId) -> Result<Option<Owner>, StoreError> {
         match self.space_owners.get(space) {
             Some(account) => Ok(Some(*account)),
             None => self.base.space_owner(space),
@@ -2574,7 +2585,7 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         Ok(out)
     }
 
-    fn share_owner(&self, id: &SharedId) -> Result<Option<AccountId>, StoreError> {
+    fn share_owner(&self, id: &SharedId) -> Result<Option<Owner>, StoreError> {
         match self.share_owners.get(id) {
             Some(account) => Ok(Some(*account)),
             None => self.base.share_owner(id),

@@ -13,8 +13,9 @@ use std::ops::Bound;
 use azlin_regbase::{AccountId, SpaceId};
 use azlin_registry::canon::{to_vec, Canon};
 use azlin_registry::entries::EntriesLimit;
+use azlin_registry::erase_rows::Owner;
 use azlin_registry::share_rows::{LinkPart, RequestPart, ShareRowKey, ShareRowOf, SharedId};
-use azlin_registry::space_rows::{SpacePart, SpaceRowKey, SpaceRowOf};
+use azlin_registry::space_rows::{SpaceRowKey, SpaceRowOf};
 use azlin_registry::team_rows::{TeamRowKey, TeamRowOf};
 use azlin_registry::StoreError;
 use azlin_seams::ByteCount;
@@ -82,18 +83,6 @@ part!(SpaceRowOf, SpaceRowKey, "reg_space_row");
 part!(ShareRowOf, ShareRowKey, "reg_share_row");
 part!(TeamRowOf, TeamRowKey, "reg_team_row");
 
-/// Whether a space begins with the row of this key. Its other rows come behind it.
-const fn begins(key: &SpaceRowKey) -> bool {
-    match key {
-        SpaceRowKey::Of(_, SpacePart::Now) => true,
-        SpaceRowKey::Of(
-            _,
-            SpacePart::Grant(_) | SpacePart::Key { .. } | SpacePart::Took(_) | SpacePart::Moved(_),
-        )
-        | SpaceRowKey::Root => false,
-    }
-}
-
 /// The bytes of a link, a readable name or a request in the table that says whose it is: those of the key of its first
 /// row.
 fn share_id(id: &SharedId) -> Vec<u8> {
@@ -110,22 +99,25 @@ struct Owners {
     table: &'static str,
     ask: &'static str,
     add: &'static str,
+    end: &'static str,
 }
 
 const SPACES: Owners = Owners {
     table: "reg_space_owner",
     ask: "select account from reg_space_owner where id = ?1",
     add: "insert into reg_space_owner(id, account) values(?1, ?2)",
+    end: "update reg_space_owner set account = ?2 where id = ?1",
 };
 
 const SHARES: Owners = Owners {
     table: "reg_share_owner",
     ask: "select account from reg_share_owner where id = ?1",
     add: "insert into reg_share_owner(id, account) values(?1, ?2)",
+    end: "update reg_share_owner set account = ?2 where id = ?1",
 };
 
 impl SqlRegistry<'_> {
-    fn owner(&self, owners: Owners, id: &[u8]) -> Result<Option<AccountId>, StoreError> {
+    fn owner(&self, owners: Owners, id: &[u8]) -> Result<Option<Owner>, StoreError> {
         let answer = self
             .conn
             .prepare_cached(owners.ask)
@@ -146,9 +138,10 @@ impl SqlRegistry<'_> {
         begins: bool,
     ) -> Result<bool, StoreError> {
         match self.owner(owners, id)? {
-            Some(owner) => Ok(owner == *account),
+            Some(owner) => Ok(owner.is(account)),
             None if begins => {
-                self.run(owners.add, params![id, to_vec(account)])?;
+                let owner = to_vec(&Owner::Account(*account));
+                self.run(owners.add, params![id, owner])?;
                 Ok(true)
             }
             None => Ok(false),
@@ -158,7 +151,8 @@ impl SqlRegistry<'_> {
     pub(super) fn put_space_row(&self, row: &SpaceRowOf) -> Result<(), StoreError> {
         let key = row.key();
         if let Some(space) = key.space() {
-            if !self.has(&row.account, SPACES, &to_vec(&space), begins(&key))? {
+            let begins = key.begins().is_some();
+            if !self.has(&row.account, SPACES, &to_vec(&space), begins)? {
                 return Err(StoreError::NotItsSpace);
             }
         }
@@ -175,6 +169,18 @@ impl SqlRegistry<'_> {
 
     pub(super) fn put_part<P: Part>(&self, row: &P) -> Result<(), StoreError> {
         self.run(P::PUT, params![row.id(), to_vec(row)])
+    }
+
+    /// The space belongs to nobody from now on, and its number is never given out again.
+    pub(super) fn nobody_has_space(&self, space: &SpaceId) -> Result<(), StoreError> {
+        let nobody = to_vec(&Owner::Nobody);
+        self.run(SPACES.end, params![to_vec(space), nobody])
+    }
+
+    /// The same for a link, a readable name or a request.
+    pub(super) fn nobody_has_share(&self, id: &SharedId) -> Result<(), StoreError> {
+        let nobody = to_vec(&Owner::Nobody);
+        self.run(SHARES.end, params![share_id(id), nobody])
     }
 
     /// Takes a row away. Whose the space, the link or the request is stays written down.
@@ -213,11 +219,11 @@ impl SqlRegistry<'_> {
         })
     }
 
-    pub(super) fn owner_of_space(&self, space: &SpaceId) -> Result<Option<AccountId>, StoreError> {
+    pub(super) fn owner_of_space(&self, space: &SpaceId) -> Result<Option<Owner>, StoreError> {
         self.owner(SPACES, &to_vec(space))
     }
 
-    pub(super) fn owner_of_share(&self, id: &SharedId) -> Result<Option<AccountId>, StoreError> {
+    pub(super) fn owner_of_share(&self, id: &SharedId) -> Result<Option<Owner>, StoreError> {
         self.owner(SHARES, &share_id(id))
     }
 

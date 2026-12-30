@@ -1093,7 +1093,7 @@ impl Engine {
         } else if folders.is_incoming(&info.mailbox_ids) {
             Folder::Inbox
         } else {
-            folders.place_of(&info.mailbox_ids).map_or(Folder::Inbox, Folder::Other)
+            folders.place_of(&info.mailbox_ids).map_or(Folder::Inbox, |name| Folder::Other(name.to_owned()))
         };
         let received = LeaderTime::from_secs(info.received_at);
         let mail = Mail::new(received, folder, &info.keywords, Some(&rule.address));

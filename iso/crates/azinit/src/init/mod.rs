@@ -12,9 +12,9 @@
 //!    looked at, the clock set and, in a release build, the firewall on - then s3d supervised, until
 //!    a power button, a signal or a kexec request ends the run.
 //!
-//! s3d and logship hold none of init's rights: each has a user of its own, gets its part of node.toml on
-//! standard input, and closes its locks before it reads the first byte from outside ([`supervisor`],
-//! [`locks`]). init does the few things that need root: it mounts, opens the sockets of the system's
+//! The programs it starts hold none of init's rights: each has a user of its own, gets its part of node.toml
+//! on standard input, and closes its locks before it reads the first byte from outside ([`children`],
+//! [`supervisor`], [`locks`]). init does the few things that need root: it mounts, opens the sockets of the system's
 //! ports, writes the ESP and loads a new kernel.
 //!
 //! init must never panic, because the kernel panics when PID 1 dies. So every step returns a
@@ -36,7 +36,9 @@
 )]
 
 pub mod beneath;
+pub mod between_programs;
 pub mod census;
+pub mod children;
 pub mod config;
 pub mod config_source;
 pub mod consoles;
@@ -44,6 +46,7 @@ pub mod data_disk;
 pub mod disk_program;
 pub mod disk_reconcile;
 pub mod disks;
+pub mod door;
 pub mod firewall;
 pub mod format;
 pub mod health;
@@ -790,21 +793,20 @@ fn disks_are_ready() {
 /// Starts s3d: supervised from now on, with its liveness judge and its health probe. The main loop
 /// calls it when [`start::may_start_s3d`] says so.
 fn start_s3d(
+    children: &mut children::Children,
     n: &NodeToml,
     data_dirs: &[String],
     tx: &mpsc::Sender<Request>,
     hold_wd: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> supervisor::Supervisor {
-    let mut s = supervisor::Supervisor::s3d(NODE_TOML, data_dirs);
-    s.start();
+) {
+    let started = children.start_store(data_dirs).started.clone();
     // s3d's admin port speaks TLS with the node's identity key: the one probe loop pins it
     let probe = health::Probe::of(n);
     // A hung s3d is killed; one stuck in the kernel resets the machine. The judge reads what
     // the probe loop saw, so "serving" and "hung" are one answer (X-AR4-1).
-    liveness::thread(s.started.clone(), tx.clone(), hold_wd.clone());
+    liveness::thread(started, tx.clone(), hold_wd.clone());
     status::set_phase(status::S3D_STARTED);
     health::start(probe);
-    s
 }
 
 /// PID 1's entry point. `--run=<n>` in `args` means init re-executed itself after a panic.
@@ -860,13 +862,13 @@ pub fn main(args: &[String]) {
     // a server that was started from the ISO is no node: it takes the orders that set it up, or starts its disk
     if installer::started_from() == installer::StartedFrom::Iso {
         let power = installer::run(&rx);
-        shutdown(power, None, None, &[], wd);
+        shutdown(power, children::Children::new(NODE_TOML), &[], wd);
     }
 
     let cfg = match await_config(&rx) {
         Ok(cfg) => cfg,
         // asked to go down while there was no node.toml: nothing runs but init
-        Err(power) => shutdown(power, None, None, &[], wd),
+        Err(power) => shutdown(power, children::Children::new(NODE_TOML), &[], wd),
     };
     let node = cfg.node.as_ref();
     match node {
@@ -953,11 +955,9 @@ pub fn main(args: &[String]) {
     }
     // logship starts before SNTP and the disks, so the logs ship as soon as the network and the
     // token allow.
-    let mut logship: Option<supervisor::Supervisor> = None;
+    let mut children = children::Children::new(NODE_TOML);
     if have_text {
-        let mut l = supervisor::Supervisor::logship(NODE_TOML);
-        l.start();
-        logship = Some(l);
+        children.start_logs();
     }
 
     // node.toml's `ntp`, else the defaults; `["off"]`: none (a VM keeps its host's clock), in a
@@ -994,7 +994,6 @@ pub fn main(args: &[String]) {
     // s3d starts in the main loop, when its gate opens (`start`): the loop reaps, restarts logship,
     // retries the firewall and answers the power button while s3d waits for the clock or the
     // firewall, instead of the boot standing still for them (REVIEW28 X-AR4-30, B7-8)
-    let mut s3d: Option<supervisor::Supervisor> = None;
     let mut gate_said = reconcile::Once::default();
     if node.is_none() {
         initlog!("ready: s3d not started (no node.toml that parses)");
@@ -1025,9 +1024,8 @@ pub fn main(args: &[String]) {
             );
         }
         let now = std::time::Instant::now();
-        let timeout = [s3d.as_ref(), logship.as_ref()]
-            .into_iter()
-            .flatten()
+        let timeout = children
+            .all()
             .filter_map(supervisor::Supervisor::next_due)
             // a pass of the disk reconcilers is only waited for when the worker could take it
             .chain(if jobs.idle() {
@@ -1046,17 +1044,13 @@ pub fn main(args: &[String]) {
             timeout.min(Duration::from_millis(500))
         };
         // a child closes its locks within milliseconds, and serves when init has looked at it
-        let timeout = if [s3d.as_ref(), logship.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(supervisor::Supervisor::is_locking)
-        {
+        let timeout = if children.all().any(supervisor::Supervisor::is_locking) {
             Duration::ZERO
         } else {
             timeout
         };
         // the gate of s3d's start is asked four times a second
-        let timeout = if s3d.is_none() && node.is_some() {
+        let timeout = if children.store().is_none() && node.is_some() {
             timeout.min(Duration::from_millis(250))
         } else {
             timeout
@@ -1064,16 +1058,17 @@ pub fn main(args: &[String]) {
         match rx.recv_timeout(timeout.max(Duration::from_millis(100))) {
             Ok(Request::Power(p)) => break p,
             Ok(Request::KillHung) => {
-                if let Some(s) = s3d.as_mut() {
+                if let Some(s) = children.store_mut() {
                     s.kill_hung();
                 }
             }
             Ok(Request::Child) | Err(mpsc::RecvTimeoutError::Timeout) => {
                 // a child that says its locks are closed gets its sockets; before the reaping, so that
                 // no other process can have its number yet
-                for s in [s3d.as_mut(), logship.as_mut()].into_iter().flatten() {
+                for s in children.all_mut() {
                     s.look();
                 }
+                health::set_door(children.door());
                 // the answer of the job on the disk worker, if it is there
                 match jobs.poll() {
                     Some(Reply::Handoff(version, Ok(()))) => {
@@ -1107,10 +1102,10 @@ pub fn main(args: &[String]) {
                     // a rollback that stays is asked for again after
                     // `contract::exit::ROLLBACK_RECHECK` (counted from the ask: `upgrade` holds
                     // when it was made)
-                    // node.toml is another one: logship's part of it may be too
+                    // node.toml is another one: a child's part of it may be too
                     Some(Reply::Changes) => {
-                        if let Some(l) = logship.as_mut() {
-                            l.renew();
+                        for s in children.all_mut() {
+                            s.renew();
                         }
                     }
                     Some(
@@ -1134,13 +1129,13 @@ pub fn main(args: &[String]) {
                     disks_are_ready();
                 }
                 // the data disks mounted now, whichever job mounted them
-                follow_mounts(&mut data_dirs, s3d.as_mut());
+                follow_mounts(&mut data_dirs, children.store_mut());
                 // The firewall's peers from s3d, and retries of the firewall and the VLAN.
                 extras.tick();
                 formats.tick();
                 // s3d starts when the clock is set (or its window is over) and, in a release build,
                 // the firewall's ruleset is in the kernel (or the minimal table is)
-                if let (None, Some(n)) = (&s3d, node) {
+                if let (None, Some(n)) = (children.store(), node) {
                     match start::may_start_s3d(
                         extras.firewall.start_verdict(),
                         disks_ready,
@@ -1158,14 +1153,14 @@ pub fn main(args: &[String]) {
                             for note in notes {
                                 initwarn!("{note}");
                             }
-                            s3d = Some(start_s3d(n, &data_dirs, &tx, &hold_wd));
+                            start_s3d(&mut children, n, &data_dirs, &tx, &hold_wd);
                             initlog!("ready: {} data dir(s), s3d supervised", data_dirs.len());
                         }
                     }
                 }
                 // Every exited child is reaped here: ours, and the orphans the kernel gives init.
                 for (pid, status) in sys::reap() {
-                    for s in [s3d.as_mut(), logship.as_mut()].into_iter().flatten() {
+                    for s in children.all_mut() {
                         s.on_child_exit(pid, status);
                     }
                     if let Some(ended) = formats.exited(pid) {
@@ -1177,7 +1172,7 @@ pub fn main(args: &[String]) {
                 // so does a pending release that has not served for its soak by its deadline,
                 // whatever s3d exits with - or does not exit (X-DELTA-NODE-INIT-5)
                 let rollback_due = upgrade.rollback_due(
-                    s3d.as_ref().map(|s| &s.crashes),
+                    children.crashes(),
                     azlin_proto::units::Secs::new(liveness::mono()),
                     azlin_proto::units::Secs::new(sys::boottime_us() / 1_000_000),
                     health::healthy_for().map(azlin_proto::units::Secs::from_duration),
@@ -1206,41 +1201,34 @@ pub fn main(args: &[String]) {
                         jobs.reconcile(disk_recs.clone());
                     }
                 }
-                for s in [s3d.as_mut(), logship.as_mut()].into_iter().flatten() {
-                    if s.due() {
-                        s.start();
-                    }
-                }
+                children.start_due();
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break Power::Off,
         }
     };
-    shutdown(power, s3d, logship, &data_dirs, wd);
+    shutdown(power, children, &data_dirs, wd);
 }
 
-/// The way down: s3d drained, logship's last lines out, the ring off the disks, a bounded sync, the
+/// The way down: the store and the programs beside it drained, logship's last lines out, the ring off the disks, a bounded sync, the
 /// unmounts, the watchdog finished as `power` needs, then the reboot call. Never returns.
 fn shutdown(
     power: Power,
-    mut s3d: Option<supervisor::Supervisor>,
-    mut logship: Option<supervisor::Supervisor>,
+    mut children: children::Children,
     data_dirs: &[String],
     wd: Option<watchdog::Handle>,
 ) -> ! {
     initlog!("shutdown requested: {power:?}");
     status::set_phase(status::STOPPING);
-    // The drain (40 s), the last lines, the sync and the unmounts all have time limits. A
-    // shutdown that hangs past this is reset by the watchdog.
-    watchdog::shutting_down(Duration::from_secs(150));
-    if let Some(s) = s3d.as_mut() {
-        s.stop(Duration::from_secs(40));
-    }
+    // The drain (40 s, and a few for the programs beside the store), the last lines, the sync and the
+    // unmounts all have time limits. A shutdown that hangs past this is reset by the watchdog.
+    watchdog::shutting_down(Duration::from_secs(180));
+    children.stop_work();
     ring::sync();
-    if let Some(l) = logship.as_mut() {
+    if children.logs().is_some() {
         if !ring::wait_shipped(ring::counters().0, Duration::from_secs(10)) {
             initwarn!("shutdown: logship did not confirm the last lines within 10 s");
         }
-        l.stop(Duration::from_secs(5));
+        children.stop_logs(Duration::from_secs(5));
     }
     // a job of the disk worker that still runs (a mount, a flush of the ESP) is waited for a
     // moment, so the unmounts below do not run beside it

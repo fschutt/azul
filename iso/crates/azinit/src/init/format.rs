@@ -648,7 +648,7 @@ mod tests {
             name: name.into(),
             whole: true,
             seen: super::super::census::Seen::Read {
-                xfs: xfs.map(String::from),
+                xfs: xfs.map(super::super::census::Xfs::labelled),
                 fat: None,
                 blank: Some(blank),
             },

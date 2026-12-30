@@ -22,7 +22,7 @@ use crate::space_rows::{
 };
 use crate::store::{Overlay, RegistryStore};
 use crate::testkit::{FaultyRead, Fixture};
-use crate::{Change, MemRegistry, RegistryRead, StoreError};
+use crate::{Change, MemRegistry, Owner, RegistryRead, StoreError};
 
 const ANNA: AccountId = AccountId::from_bytes([1; 16]);
 const MALLORY: AccountId = AccountId::from_bytes([2; 16]);
@@ -269,7 +269,7 @@ fn a_space_of_another_account_cannot_be_taken_over() {
         assert_eq!(reg.space_owner(&TAXES), Ok(None));
     }
     assert_eq!(read(&reg, ANNA), before);
-    assert_eq!(reg.space_owner(&PHOTOS), Ok(Some(ANNA)));
+    assert_eq!(reg.space_owner(&PHOTOS), Ok(Some(Owner::Account(ANNA))));
 }
 
 /// Two accounts begin a space with one number in the same commit.
@@ -332,7 +332,10 @@ fn the_dry_run_reads_the_rows_of_after_the_commit() {
 
     assert_eq!(read(&overlay, ANNA), read(&after, ANNA));
     assert_eq!(read(&overlay, MALLORY), read(&after, MALLORY));
-    assert_eq!(overlay.space_owner(&TAXES_TWO), Ok(Some(ANNA)));
+    assert_eq!(
+        overlay.space_owner(&TAXES_TWO),
+        Ok(Some(Owner::Account(ANNA)))
+    );
     let gone = SpacePart::Key {
         to: KeyFor::Somebody(member(3)),
         place: place(1, WrapKind::SpaceKey, 3),

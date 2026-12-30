@@ -305,5 +305,11 @@ impl Reply for SyncReply {
 #[path = "sync/history_test.rs"]
 mod history_test;
 #[cfg(test)]
+#[path = "sync/orders_test.rs"]
+mod orders_test;
+#[cfg(test)]
+#[path = "sync/records_test.rs"]
+mod records_test;
+#[cfg(test)]
 #[path = "sync/rights_test.rs"]
 mod rights_test;

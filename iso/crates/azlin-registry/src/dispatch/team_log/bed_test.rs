@@ -11,9 +11,9 @@ use azlin_keys::strong::{sign_of, Ctx, KeyBundle, StrongKeys, Target, STRONG_SUI
 use azlin_keys::{strong, Epoch, KeyId, Span, UnixTime};
 use azlin_policy::Policy;
 use azlin_regbase::{
-    document_verifier, AccountId, AnchorSet, CosignedBy, Cosigner, DayStart, DeviceId, DocumentKey,
-    EntitlementState, Features, LeaderTime, MemberId, RegionSet, SealPublic, SignatureSet,
-    SignedBytes, StrongColumns, UserGroupId, Way,
+    document_verifier, AccountId, AnchorSet, ClientVersion, CosignedBy, Cosigner, DayStart,
+    DeviceId, DocumentKey, EntitlementState, Features, LeaderTime, MemberId, RegionSet, SealPublic,
+    SignatureSet, SignedBytes, StrongColumns, UserGroupId, Way,
 };
 use azlin_seams::{
     AccountKind, ByteCount, ChainSeq, Hash48, MemberKind, RestoreEpoch, SetVerifier,
@@ -28,7 +28,7 @@ use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
 use azlin_wire::verbs::{KeyOf, TeamChange, TeamEntry, WrapAdded, WrapKind, WrappedKey};
 use azul_crypto::policy::Policy as SealingRules;
 
-use super::door::{look_at, AtTheDoor};
+use super::door::{look_at, Stays};
 use super::due::{settle_due, TeamsSettled};
 use super::later;
 use super::new_account::lies_under;
@@ -164,6 +164,9 @@ impl TeamStates for Forgets {
     fn keep(&self, _: &LogMark, _: Arc<TeamState>) {}
 }
 
+/// The version of the program with which everybody works.
+pub const PROGRAM: ClientVersion = ClientVersion::new(2, 1, 0);
+
 /// The secret in the link that the operator has sent to somebody.
 pub const LINK: Voucher = Voucher::from_bytes([0x4c; 32]);
 
@@ -222,6 +225,8 @@ pub struct Bed {
     pub fx: Fixture,
     pub account: AccountId,
     pub end: End,
+    /// The newest restore of the storage that the devices know, and that their entries name.
+    pub restores: RestoreEpoch,
     teams: Box<dyn TeamStates>,
     keys: BTreeMap<u8, Keys>,
     signatures: SetVerifier,
@@ -260,6 +265,7 @@ impl Bed {
             fx,
             account,
             end: None,
+            restores: RestoreEpoch::ZERO,
             teams,
             keys,
             signatures: document_verifier(),
@@ -646,7 +652,7 @@ impl Bed {
             seq,
             prev,
             at: at(signed),
-            epoch: RestoreEpoch::ZERO,
+            epoch: self.restores,
             signer: signer(says.by),
             op: says.op.clone(),
         });
@@ -686,9 +692,13 @@ impl Bed {
     }
 
     /// What the server says to which somebody sends this change, before the group hears of it.
-    pub fn at_the_door(&self, by: AddsAs, change: TeamChange, now: u64) -> AtTheDoor {
-        let looked = look_at(&self.fx.reg, &*self.teams, &self.sent(by, change), at(now));
-        looked.expect("the store answers")
+    pub fn at_the_door(&self, by: AddsAs, change: TeamChange, now: u64) -> Result<(), Stays> {
+        let sent = self.sent(by, change);
+        let looked = self.at(now, |entry| {
+            look_at(&self.fx.reg, entry.checks, &sent, PROGRAM, entry.ctx.now)
+        });
+        let signatures = looked.expect("the store answers")?;
+        signatures.hold(&sent).map_err(Stays::Unsound)
     }
 
     /// The team as this server knows it.

@@ -183,6 +183,10 @@ create table if not exists database_lists (  -- where a server finds the databas
   body text not null,                   -- JSON; each token in it is sealed to this one server
   made_at integer not null,
   primary key (server, number));
+create table if not exists key_ends (   -- the operator's word that a payments key or a key of a metadata group has ended (azlin-keycert): the leader of the group brings it to the servers that vote
+  key text primary key,                 -- the name of the key, 96 hex digits
+  text text not null,                   -- azlin-key-revoke-v1: whose key, since when, and the signature of a map key over both; nothing beside it counts
+  made_at integer not null);
 -- RCONTROL17 RC11: an index for every query that runs often (Turso bills the rows a query reads).
 -- `schema apply` creates them after the tables and their newer columns (hrana::apply_schema).
 create index if not exists buckets_block on buckets(block_id);                 -- every node's poll
