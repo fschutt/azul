@@ -3458,6 +3458,16 @@ pub(crate) fn load_preview(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
 
 // ==== Share ====
 
+/// The words on the button for [`Action::Share`] on the open drive: on an encrypted drive it opens a dialog (`links`), on every
+/// other drive the link is in the clipboard at once.
+pub(crate) fn share_words(s: &DriveState) -> &'static str {
+    if s.current_drive().is_some_and(|at| crate::names_from_drive_index(&s.slots[at])) {
+        "azdrive-sheet-share"
+    } else {
+        "azdrive-ribbon-copy-link"
+    }
+}
+
 /// Share > Copy link: on a cloud drive a link to each selected file that anyone holding it can
 /// download for seven days - an S3 presigned URL, signed here with the drive's keys (nothing is
 /// sent); a folder has no such link, its address goes along. On a drive on this computer, the

@@ -148,16 +148,6 @@ pub(crate) fn offered(slot: &crate::Slot) -> bool {
     crate::names_from_drive_index(slot)
 }
 
-/// The words on the button for [`actions::Action::Share`] on the open drive: here it opens a dialog, on every other
-/// drive the link is in the clipboard at once.
-pub(crate) fn share_words(s: &DriveState) -> &'static str {
-    if s.current_drive().is_some_and(|at| offered(&s.slots[at])) {
-        "azdrive-sheet-share"
-    } else {
-        "azdrive-ribbon-copy-link"
-    }
-}
-
 /// Share, on an encrypted drive: the form for the selected items.
 pub(crate) fn open_form(s: &mut DriveState) {
     let Some(drive_id) = s.current_drive_id() else { return };
