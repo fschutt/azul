@@ -35,6 +35,10 @@ kit-copy-no-answer = das System hat nicht geantwortet
 kit-received-no-mark = Als { $name } gespeichert. Dieser Datenträger kann empfangene Dateien nicht kennzeichnen. Ihr Computer fragt deshalb nicht nach, bevor er sie ausführt.
 kit-dialog-failed = Der Dialog ist nicht erschienen: { $why }
 kit-place-without-path = Dieser Ort hat keinen Pfad auf diesem Computer.
+kit-clip-refused = Nicht kopiert: Die Zwischenablage hat es nicht angenommen. Versuchen Sie es noch einmal.
+kit-clip-cannot = Nicht kopiert: Das passt nicht in die Zwischenablage.
+kit-clip-unmarked = Kopiert, aber der Verlauf der Zwischenablage auf diesem Gerät kann es behalten.
+kit-clip-not-known = Dieses Gerät meldet nicht, ob es kopiert wurde. Fügen Sie es zur Probe ein.
 kit-share-failed = Die Datei wurde unter { $path } gespeichert, konnte aber nicht geteilt werden: { $why }
 kit-open-failed = { $name } ließ sich nicht öffnen: { $why }
 
