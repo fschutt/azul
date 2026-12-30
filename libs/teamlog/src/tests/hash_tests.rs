@@ -781,6 +781,9 @@ fn cases() -> Vec<Case> {
             member_mut(s, 2).out_from = Some(ChainSeq::new(900))
         }),
         case("member.out_at", |s| member_mut(s, 2).out_at = Some(at(1))),
+        case("member.locked_at", |s| {
+            member_mut(s, 2).locked_at = Some(at(1))
+        }),
         // ---- WaySet (m2: the first set, with a paper) ---------------------------------------------
         case("ways.number", |s| {
             ways_mut(s).number = Epoch::new(2).expect("epoch 2")
@@ -1022,7 +1025,7 @@ fn state_hash_changes_with_every_registry_field() {
 /// The number of fields of the structures the hash covers: `TeamState`, `Member`, `Device`, `Group`, `Delegation`,
 /// `EntitlementFacts`, `PendingOpen`, `Invite`, `AppSpec`, `WaySet`, `WayKeys`, `RefusedKey` and `Waiting`. The
 /// policy's 30 leaves have their own test.
-const FIELD_COUNT: usize = 20 + 23 + 11 + 4 + 6 + 5 + 6 + 2 + 2 + 4 + 2 + 5 + 6;
+const FIELD_COUNT: usize = 20 + 24 + 11 + 4 + 6 + 5 + 6 + 2 + 2 + 4 + 2 + 5 + 6;
 
 // The functions below name EVERY field of one structure the hash covers, with no `..`: a field that is
 // added to a structure makes its function stop compiling, so it cannot be added without the author
@@ -1082,6 +1085,7 @@ fn fields_of_member(value: &Member) {
         removed_at: _,
         out_from: _,
         out_at: _,
+        locked_at: _,
         log_seq: _,
     } = value;
 }

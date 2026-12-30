@@ -61,7 +61,7 @@ pub(crate) fn dkeys(n: u8) -> PublicKeys {
 /// The domain that the passkeys of the tests are made for.
 pub(crate) const PASSKEYS_OF: &str = "azlin.io";
 /// The program that asks them.
-pub(crate) const ASKS: &str = "https://app.azlin.io";
+pub(crate) const ASKS: &str = "https://workspace.azlin.io";
 
 /// What the check trusts from outside the log: the payments key, and our passkeys.
 pub(crate) fn trusted() -> TrustedKeys {
@@ -70,10 +70,7 @@ pub(crate) fn trusted() -> TrustedKeys {
 
 /// For whom the passkeys of the tests are made.
 pub(crate) fn party() -> PasskeyParty {
-    PasskeyParty {
-        name: PASSKEYS_OF.to_string(),
-        origins: vec![ASKS.to_string()],
-    }
+    PasskeyParty::of_our_apps()
 }
 
 /// A signature of `preimage` by the key number `n`.
