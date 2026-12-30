@@ -15,19 +15,19 @@
 //! | the key of the names | somebody has come into the account, and sees numbers in place of names until then |
 //! | the key of a space | the same as for a group |
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use azlin_chain::Restores;
 use azlin_client::{
-    enroll::{NewWays, NoEntry, Renewed},
+    enroll::{NewWays, NoEntry, NoPersonKey, Renewed},
     new_keys::{
         keep_groups, keep_space, names::keep_names, JustRead, NoNewKey, NotKept, ReadSoFar, Round,
         TeamJustRead,
     },
 };
-use azlin_seams::{OsEntropy, SpaceId};
+use azlin_seams::{DeviceId, MemberId, OsEntropy, SpaceId, Stamp};
 use azlin_space_log::UpTo;
-use azlin_teamlog::MemberKeyNow;
+use azlin_teamlog::{MemberKeyNow, TeamState};
 use azul_storage::runtime::block_on;
 
 use super::{
@@ -45,6 +45,10 @@ pub enum KeysNow {
     /// The servers sign no time now, or the lists that they show end long ago. Somebody can have been taken out since then, so this computer makes no
     /// key and gives none to anybody. Files are saved all the same, with the keys that are there. The program says it and asks again later.
     NoSignedTime,
+    /// This computer does not have the key of the person, and no other device of hers is left that could give it: a colleague has let this one in. The
+    /// key is on her paper. The program asks her for it, and only when she has no paper either, for a new beginning
+    /// (`azlin_client::enroll::Renewed::anew`). That one closes what nobody but her could open, so no computer does it by itself.
+    NobodyHasHerKey,
 }
 
 /// Whether a file may be sealed with the newest key of a space without a second thought.
@@ -76,10 +80,18 @@ impl ThisDevice {
     ///
     /// A key could not be made or given to somebody. The next call begins again with what the log says then.
     pub fn keep_keys(&self) -> Result<KeysNow, Fault> {
-        or_no_time(
-            self.keeps_all().map(|()| KeysNow::Good),
-            KeysNow::NoSignedTime,
-        )
+        let done = match self.keeps_all() {
+            Err(Fault::NoPersonKey(NoPersonKey::NotGiven)) if !self.has_another_device()? => {
+                Ok(KeysNow::NobodyHasHerKey)
+            }
+            done => done.map(|()| KeysNow::Good),
+        };
+        or_no_time(done, KeysNow::NoSignedTime)
+    }
+
+    fn has_another_device(&self) -> Result<bool, Fault> {
+        let now = self.now()?;
+        has_another(&self.team()?.at(now), self.id(), now)
     }
 
     fn keeps_all(&self) -> Result<(), Fault> {
@@ -93,7 +105,8 @@ impl ThisDevice {
             let round = block_on(keep_groups(self.client(), &lists, &opens, &mut ent))?;
             match round {
                 Ok(Round::Done) => {
-                    let given = keep_names(self.client(), &lists, &self.names()?, &mut ent);
+                    let names = self.names()?;
+                    let given = keep_names(self.client(), &lists, &names, &mut ent);
                     return Ok(block_on(given)??);
                 }
                 Ok(Round::ReadAgain) => {}
@@ -105,16 +118,20 @@ impl ThisDevice {
         Err(Fault::TooManyTries)
     }
 
-    /// The next key of this person, when somebody who is out has the one of today.
+    /// The next key of this person, when somebody who is out has the one of today. Two devices of hers can see that at the same moment. The one that is
+    /// slower looks again, and makes none.
     fn keeps_own_key(&self) -> Result<(), Fault> {
-        let team = self.team()?.at(self.now()?);
-        match team.member_key_now(&self.member(&team)?) {
-            MemberKeyNow::Good { .. } | MemberKeyNow::NobodyThere => Ok(()),
-            MemberKeyNow::Due(_) => self.changes(Sends::New, |inside, _team| {
-                let next = Renewed::make(inside, NewWays::AsBefore, &mut OsEntropy)?;
-                Ok(next.change().clone())
-            }),
-        }
+        self.changes_by(Sends::New, |team| {
+            let now = self.now()?;
+            let log = team.at(now);
+            if !own_key_is_due(&log, &self.member(&log)?) {
+                return Ok(None);
+            }
+            let (person, stored) = (self.person(team, now)?, BTreeSet::new());
+            let inside = self.inside(team, &person, &stored, now)?;
+            let next = Renewed::make(&inside, NewWays::AsBefore, &mut OsEntropy)?;
+            Ok(Some(next.change().clone()))
+        })
     }
 
     /// Makes the next key of a space when one is due, and gives the newest one to whoever is in the space and does not have it.
@@ -171,6 +188,22 @@ impl ThisDevice {
         }
         Err(Fault::TooManyTries)
     }
+}
+
+/// Whether somebody who is out has the key of this person.
+fn own_key_is_due(log: &TeamState, member: &MemberId) -> bool {
+    match log.member_key_now(member) {
+        MemberKeyNow::Due(_) => true,
+        MemberKeyNow::Good { .. } | MemberKeyNow::NobodyThere => false,
+    }
+}
+
+/// Whether another device of the same person is in the account, so that it can give her key to this one.
+fn has_another(log: &TeamState, me: DeviceId, now: Stamp) -> Result<bool, Fault> {
+    let mine = log.device(&me).map(|device| device.member);
+    let member = mine.ok_or(Fault::NoPersonKey(NoPersonKey::Log(NoEntry::NotIn)))?;
+    let mut hers = log.devices_of(&member);
+    Ok(hers.any(|other| other.id != me && other.state.is_active_at(now)))
 }
 
 /// Without this, Anna could save nothing for hours: a program calls the functions of this file before it writes, and it stops at a [`Fault`].
