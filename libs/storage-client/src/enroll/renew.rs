@@ -153,11 +153,12 @@ pub fn new_ways(
     change_of(signed.entries, envelopes, &person, Setting::Unset)
 }
 
-/// The order with these ways. Its number is above every set that the log has for the person, those that wait too.
+/// The order with these ways. Its number follows the one of the set that counts. One that waits does not matter: this set
+/// takes its place, or the rules of the log refuse this one.
 fn set_of(log: &TeamState, member: &MemberId, ways: &[WayPublic]) -> Result<Op, NoEntry> {
-    let sets = log.ways_of(member);
-    let number = match sets.iter().map(|set| set.number).max() {
-        Some(newest) => newest.next().ok_or(NoEntry::Full)?,
+    let counts = log.member(member).ok_or(NoEntry::NotIn)?.recovery.as_ref();
+    let number = match counts {
+        Some(set) => set.number.next().ok_or(NoEntry::Full)?,
         None => Epoch::FIRST,
     };
     // Two papers in one set, or one key for two ways, would leave the person with a way that opens nothing.
