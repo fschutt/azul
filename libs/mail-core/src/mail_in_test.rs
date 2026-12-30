@@ -5,8 +5,8 @@ use std::{
 
 use azlin_regbase::{new_key_suite, sign_sender, DocumentKey, RequestId};
 use azlin_requests::{seal, Rest, Sending, PIECE_MOST};
-use azlin_seams::{ByteCount, Entropy, EntropyError};
-use azlin_spaces::FileRequest;
+use azlin_seams::{AccountId, ByteCount, Entropy, EntropyError, MemberId};
+use azlin_spaces::{Actor, FileRequest};
 use azul_crypto::{kem::kem_keygen_from_seed, Rng, RngError};
 use azul_storage::{testing::TempDir, LocalDrive};
 
@@ -71,6 +71,11 @@ fn request() -> RequestRow {
             most_bytes: ByteCount::new(1 << 40),
         },
         made_at: LeaderTime::from_secs(1),
+        by: Actor {
+            account: AccountId::from_bytes([1; 16]),
+            member: MemberId::from_bytes([1; 16]),
+        },
+        set_at: LeaderTime::from_secs(1),
         ended_at: None,
     }
 }
