@@ -49,7 +49,6 @@
 2 dll/src/web/symbol_table.rs
 1 dll/src/web/transpiler_remill.rs
 1 doc/aztest/src/main.rs
-1 doc/src/codegen/v2/lang_ada/mod.rs
 1 doc/src/docgen/app_copy.rs
 1 doc/src/main.rs
 1 doc/src/reftest/apply_midlevel.rs
