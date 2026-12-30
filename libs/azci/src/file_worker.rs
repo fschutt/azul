@@ -397,6 +397,8 @@ impl Worker {
         let done = (|| {
             let folders: std::collections::BTreeSet<&str> = files.iter().filter_map(|file| file.to.split_once('/')).map(|(folder, _)| folder).collect();
             std::fs::create_dir_all(to).map_err(|e| crate::fsio::io_error(to, &e))?;
+            // the person may name a link to a folder; below it no link is followed
+            let to = &to.canonicalize().map_err(|e| crate::fsio::io_error(to, &e))?;
             for folder in &folders {
                 // refuses a link of that name
                 step_place::make_below(to, folder, Whose::Person)?;

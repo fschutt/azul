@@ -93,5 +93,10 @@ fn a_file_is_handed_over_only_as_the_list_of_the_run_knows_it() {
         let (placed, done) = Worker::locked().hand_over(&from, &to, &[row("a.txt", "build/app/home/key", digest("work/out/a.txt"))]);
         assert!(placed.is_empty() && done.is_err(), "{done:?}");
         assert_eq!(fs::read_to_string(bed.join("home/key")).unwrap(), "of the person");
+        // the folder that the person names can be a link of his own
+        std::os::unix::fs::symlink("project", bed.join("link")).unwrap();
+        let through = Handed { to: "web/b.txt".to_string(), ..good };
+        assert_eq!(Worker::locked().hand_over(&from, &bed.join("link"), &[through]), (vec!["web/b.txt".to_string()], Ok(())));
+        assert_eq!(fs::read_to_string(to.join("web/b.txt")).unwrap(), "b");
     }
 }
