@@ -301,6 +301,34 @@ fn a_new_device_refuses_a_list_that_is_older_than_its_invitation() {
     assert!(theirs.members().unwrap().iter().all(|member| member.name != "bob"));
 }
 
+/// A newer list never gives way to an older one. Bob is taken out, and then whoever keeps the folder takes away the entries that say so. The computer that has
+/// read them does not have Bob in the list again, and puts the entries back.
+#[test]
+fn a_list_that_got_shorter_lets_nobody_in_again() {
+    let dir = folder();
+    let owner_pc = Computer::new(dir.path(), "owner");
+    let owner = owner_pc.connect().unwrap();
+    let bob = member(&dir, &owner, "bob");
+    let space = owner.space("books", true).unwrap();
+    space.grant("bob", Role::Editor).unwrap();
+    bob.space("books", false).unwrap().drive().unwrap();
+    let list = dir.path().join("s").join(hex_id(&space)).join("c");
+    let entries = || std::fs::read_dir(&list).unwrap().map(|entry| entry.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>();
+    let older = entries();
+    space.revoke("bob").unwrap();
+    let newer = entries();
+    assert!(newer.len() > older.len());
+    for name in newer.difference(&older) {
+        std::fs::remove_file(list.join(name)).unwrap();
+    }
+
+    let again = owner_pc.connect().unwrap().space("books", false).unwrap();
+    assert!(again.members().unwrap().iter().all(|member| member.name != "bob"));
+    again.drive().unwrap().put("a.txt", b"a").unwrap();
+    assert!(entries().is_superset(&newer), "the entries are there again");
+    assert!(bob.space("books", false).and_then(|space| space.drive()).and_then(|drive| drive.get("a.txt")).is_err());
+}
+
 #[test]
 fn a_folder_that_no_entry_names_is_no_space_and_a_chain_cannot_be_exchanged() {
     let dir = folder();

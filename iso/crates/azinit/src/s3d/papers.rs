@@ -702,6 +702,15 @@ fn others(map: &MapState, me: ServerId) -> Vec<u64> {
     members.filter(|id| *id != me).map(u64::from).collect()
 }
 
+/// Waits until the program that asks the databases has forgotten the list in use, because init has started it anew. A client that asks one
+/// database only has no list to forget.
+async fn lost(node: &Node) {
+    match node.control.client().and_then(|client| client.http().way()) {
+        Some(way) => way.lost_its_list().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Asks others for papers for as long as the server runs, and the control database for the own list.
 pub async fn papers_loop(node: Arc<Node>) {
     let (Some(papers), Some(map)) = (&node.papers, node.control.map()) else {
@@ -716,7 +725,15 @@ pub async fn papers_loop(node: Arc<Node>) {
     }
     let (mut turn, mut round) = (0usize, 0u32);
     loop {
-        tokio::time::sleep(ASK_EVERY).await;
+        tokio::select! {
+            () = tokio::time::sleep(ASK_EVERY) => {}
+            () = lost(&node) => {
+                if let Some(client) = node.control.client() {
+                    enter_again(papers, map, unseal, client).await.tell();
+                }
+                continue;
+            }
+        }
         let others = others(map, papers.me);
         let asked = others.iter().cycle().skip(turn);
         for server in asked.take(ASKED_AT_ONCE.min(others.len())) {

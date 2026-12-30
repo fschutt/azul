@@ -112,7 +112,7 @@ fn the_supervisor_counts_the_exit_it_reaps_by_its_class() {
     use crate::init::supervisor::Supervisor;
     use rustix::process::{waitpid, Pid, WaitOptions};
     for (code, counted) in [(0, 0), (1, 1), (70, 1), (75, 0), (78, 0)] {
-        let mut s = Supervisor::s3d("/run/azlin/node.toml", &[]);
+        let mut s = Supervisor::s3d("/run/azlin/node.toml", &[], &Default::default());
         let child = Command::new("sh")
             .args(["-c", &format!("exit {code}")])
             .spawn()

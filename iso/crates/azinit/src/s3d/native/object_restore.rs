@@ -138,7 +138,10 @@ pub(super) async fn restore_as_of<S: Store>(
     }
     let space = ask.space;
     let account = allowed.look(move |rows| rows.space_owner(&space)).await?;
-    let account = account.ok_or(Refused::from(NoSync::NoSpace))?;
+    // One of an erased account is no space any more.
+    let account = account
+        .and_then(azlin_registry::erase_rows::Owner::account)
+        .ok_or(Refused::from(NoSync::NoSpace))?;
     let order = SyncCmd::RestoreAsOf(SetBack {
         account,
         ask,

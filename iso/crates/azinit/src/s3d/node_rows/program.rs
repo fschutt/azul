@@ -33,14 +33,28 @@ const AT_ONCE: usize = 16;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum Question {
-    /// Send these statements.
-    Rows { call: Call, steps: Vec<Step> },
+    /// Send these statements. `uses`: the databases that this program has been told to ask.
+    Rows {
+        call: Call,
+        steps: Vec<Step>,
+        uses: Uses,
+    },
     /// Take another token.
     Token(Offer),
     /// When does the token in use end?
     TokenEnds,
     /// Ask the databases of this list from now on.
     Places(Box<Change>),
+}
+
+/// Which databases are asked. A later list counts more than an earlier one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Uses {
+    /// The one address in node.toml.
+    NodeToml,
+    /// Those of the signed list with this number.
+    List(u64),
 }
 
 /// Another token for the database.
@@ -97,6 +111,9 @@ pub enum Answer {
     NoAnswer(String),
     /// Nothing was sent.
     Refused(String),
+    /// Nothing was sent: this program asks the databases of an older list than the store thinks. init has started it anew, and it only
+    /// knows the address in node.toml, where the rows of last year may lie.
+    OlderList(Uses),
     Token(Taken),
     TokenEnds(Option<i64>),
     Places(Changed),
@@ -109,6 +126,7 @@ enum Head {
     Said { status: u16 },
     NoAnswer(String),
     Refused(String),
+    OlderList(Uses),
     Token(Taken),
     TokenEnds(Option<i64>),
     Places(Changed),
@@ -124,14 +142,29 @@ enum Asks<H> {
     /// One address, with the token of node.toml, which the token server renews.
     One(Client<H>),
     /// The databases of the newest list that the operator signed, each with a token of its own.
-    Listed(Arc<Listed<H>>),
+    Listed {
+        number: u64,
+        databases: Arc<Listed<H>>,
+    },
+}
+
+impl<H> Asks<H> {
+    const fn uses(&self) -> Uses {
+        match self {
+            Asks::One(_) => Uses::NodeToml,
+            Asks::Listed { number, .. } => Uses::List(*number),
+        }
+    }
 }
 
 impl<H> Clone for Asks<H> {
     fn clone(&self) -> Self {
         match self {
             Asks::One(client) => Asks::One(client.clone()),
-            Asks::Listed(databases) => Asks::Listed(Arc::clone(databases)),
+            Asks::Listed { number, databases } => Asks::Listed {
+                number: *number,
+                databases: Arc::clone(databases),
+            },
         }
     }
 }
@@ -177,7 +210,10 @@ impl<H: HttpPost + Clone> Program<H> {
         };
         match places.find(self.node_id, change).await {
             Ok(found) => {
-                let listed = Asks::Listed(Arc::new(found.databases));
+                let listed = Asks::Listed {
+                    number: found.number,
+                    databases: Arc::new(found.databases),
+                };
                 *self.asks.write().unwrap_or_else(|p| p.into_inner()) = listed;
                 Changed::Now {
                     number: found.number,
@@ -187,7 +223,12 @@ impl<H: HttpPost + Clone> Program<H> {
         }
     }
 
-    async fn rows(&self, call: Call, steps: &[Step]) -> Answer {
+    async fn rows(&self, call: Call, steps: &[Step], uses: Uses) -> Answer {
+        let asks = self.asks();
+        // A store that has just started asks with the address of node.toml, and this program may know a list already. That one is right.
+        if asks.uses() < uses {
+            return Answer::OlderList(asks.uses());
+        }
         let stmts: Result<Vec<Stmt>, Refused> = steps
             .iter()
             .map(|step| step.stmt(&self.texts, self.node_id, self.tests))
@@ -196,9 +237,9 @@ impl<H: HttpPost + Clone> Program<H> {
             Ok(stmts) => stmts,
             Err(why) => return Answer::Refused(why.to_string()),
         };
-        let client = match self.asks() {
+        let client = match asks {
             Asks::One(client) => client,
-            Asks::Listed(databases) => {
+            Asks::Listed { databases, .. } => {
                 let about = stmts.iter().flat_map(|stmt| databases_of(&stmt.sql));
                 match databases.client(&about.collect()) {
                     Ok(client) => client,
@@ -225,7 +266,7 @@ impl<H: HttpPost + Clone> Program<H> {
     async fn token(&self, offer: Offer) -> Taken {
         let client = match self.asks() {
             Asks::One(client) => client,
-            Asks::Listed(_) => {
+            Asks::Listed { .. } => {
                 return Taken::Kept(
                     "the tokens come with the list that the operator signs".to_string(),
                 )
@@ -265,12 +306,12 @@ impl<H: HttpPost + Clone> Answers for Program<H> {
     fn answer(&self, question: Question) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>> {
         Box::pin(async move {
             match question {
-                Question::Rows { call, steps } => self.rows(call, &steps).await,
+                Question::Rows { call, steps, uses } => self.rows(call, &steps, uses).await,
                 Question::Token(offer) => Answer::Token(self.token(offer).await),
                 Question::TokenEnds => {
                     let ends = match self.asks() {
                         Asks::One(client) => client.token().as_deref().and_then(jwt_exp),
-                        Asks::Listed(databases) => databases.end(),
+                        Asks::Listed { databases, .. } => databases.end(),
                     };
                     Answer::TokenEnds(ends)
                 }
@@ -289,6 +330,7 @@ async fn say(to: &mut (impl AsyncWrite + Unpin), answer: Answer) -> io::Result<(
         Answer::Said { status, body } => (Head::Said { status }, Some(body)),
         Answer::NoAnswer(why) => (Head::NoAnswer(why), None),
         Answer::Refused(why) => (Head::Refused(why), None),
+        Answer::OlderList(uses) => (Head::OlderList(uses), None),
         Answer::Token(taken) => (Head::Token(taken), None),
         Answer::TokenEnds(ends) => (Head::TokenEnds(ends), None),
         Answer::Places(changed) => (Head::Places(changed), None),
@@ -313,6 +355,7 @@ pub(super) async fn hear(from: &mut (impl AsyncRead + Unpin), most: usize) -> io
         },
         Head::NoAnswer(why) => Answer::NoAnswer(why),
         Head::Refused(why) => Answer::Refused(why),
+        Head::OlderList(uses) => Answer::OlderList(uses),
         Head::Token(taken) => Answer::Token(taken),
         Head::TokenEnds(ends) => Answer::TokenEnds(ends),
         Head::Places(changed) => Answer::Places(changed),

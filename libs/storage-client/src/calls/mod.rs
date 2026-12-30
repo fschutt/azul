@@ -39,7 +39,7 @@ mod prices;
 mod spaces;
 mod team;
 
-pub use devices::{Assertion, Renewal};
+pub use devices::{Assertion, Renewal, Renewed};
 pub use drops::Handed;
 pub use keys::LeftNote;
 pub use links::{Beside, LinkPage};

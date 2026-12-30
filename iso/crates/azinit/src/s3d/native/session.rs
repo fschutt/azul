@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use azlin_creds::{Holder, VerifiedCredential};
 use azlin_known::Read;
-use azlin_regbase::{Exporter, Features, Place};
+use azlin_regbase::{ClientVersion, Exporter, Features, Place};
 use azlin_wire::ids::MapMark;
 use azlin_wire::limits::HELLO_BODY_MOST;
 use azlin_wire::values::{Setting, Told};
@@ -55,6 +55,8 @@ impl Holds {
 /// What the node remembers of one connection.
 pub struct Guest {
     link: Link,
+    /// The version of the program at the other end, as it said it in `hello`.
+    client: Mutex<Option<ClientVersion>>,
     session: Mutex<Option<Arc<Session>>>,
 }
 
@@ -63,8 +65,15 @@ impl Guest {
     pub fn new(link: Link) -> Guest {
         Guest {
             link,
+            client: Mutex::new(None),
             session: Mutex::new(None),
         }
+    }
+
+    /// The version of the program at the other end. `None`: it has not said `hello`.
+    #[must_use]
+    pub fn client(&self) -> Option<ClientVersion> {
+        *held(&self.client)
     }
 
     /// What only the two ends of this connection know. A proof that is made for it holds nowhere else.
@@ -76,15 +85,13 @@ impl Guest {
     /// `None`: nobody has shown a credential yet.
     #[must_use]
     pub fn session(&self) -> Option<Arc<Session>> {
-        self.held().clone()
+        held(&self.session).clone()
     }
+}
 
-    /// The value is replaced as a whole, so it still holds when somebody panicked beside it.
-    fn held(&self) -> MutexGuard<'_, Option<Arc<Session>>> {
-        self.session
-            .lock()
-            .unwrap_or_else(|broken| broken.into_inner())
-    }
+/// The value is replaced as a whole, so it still holds when somebody panicked beside it.
+fn held<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
 impl<S: Store> Inner<S> {
@@ -112,6 +119,7 @@ impl<S: Store> Inner<S> {
             Caller::Stranger if guest.session().is_some() => return Err(Refused::SecondCaller),
             Caller::Stranger => Setting::Unset,
         };
+        *held(&guest.client) = Some(ask.client);
         Reply::header(HelloAnswer {
             // this node has none beyond the protocol itself
             features: Features::empty(),
@@ -149,7 +157,7 @@ impl<S: Store> Inner<S> {
     ) -> Result<(), Refused> {
         let known = Known::of(credential);
         let holds = Holds::of(credential);
-        let mut session = guest.held();
+        let mut session = held(&guest.session);
         let place = match (session.as_ref(), holds) {
             (Some(before), holds) if before.known.who == known.who => {
                 match (&before.place, holds) {

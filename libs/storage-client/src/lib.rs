@@ -69,6 +69,7 @@
 //! | `restored` | the signed notice that the storage was set back to a copy |
 //! | [`enroll`] | opening an account, letting a device in and taking one out |
 //! | [`signed_in`] | who is in the team, who may do what in a space, and the keys that open it |
+//! | [`new_keys`] | the next key of a space when one is due, and the newest one for people who do not have it yet |
 //! | `testkit` | with the feature `testkit`: a storage made up for the tests of a program |
 //! | `disk`, `tasks`, `turns` | small files, the tasks of this client, one after the other |
 
@@ -92,6 +93,7 @@ mod journal;
 mod link;
 mod memory;
 mod never;
+pub mod new_keys;
 mod node;
 mod nodes;
 mod objects;
@@ -106,7 +108,7 @@ pub mod signed_in;
 mod signs;
 mod stored;
 mod tasks;
-#[cfg(feature = "testkit")]
+#[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 mod tls;
 mod turns;
@@ -126,7 +128,7 @@ pub use azlin_wire::{
 };
 pub use calls::{
     AddsToSpace, Assertion, Beside, Handed, LeftNote, LinkPage, LogPart, OlderHeads, Prices,
-    Renewal, SpaceEnds, SpacePart, TeamPart, WhoIsThere,
+    Renewal, Renewed, SpaceEnds, SpacePart, TeamPart, WhoIsThere,
 };
 pub use changes::{Changes, Differing, Places, Reads, Told};
 pub use client::{Client, NoStart};

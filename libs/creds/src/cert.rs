@@ -227,9 +227,12 @@ impl Certificate {
         if azlin_seams::mutant!("creds_cert_window_unchecked") {
             return true;
         }
-        self.not_before <= issued
-            && issued < self.not_after
-            && window_holds(self.not_before, Some(self.not_after), now)
+        self.covers_issue(issued) && window_holds(self.not_before, Some(self.not_after), now)
+    }
+
+    /// Whether the key of this certificate signed at `issued`, going by its window alone.
+    pub(crate) fn covers_issue(&self, issued: LeaderTime) -> bool {
+        self.not_before <= issued && issued < self.not_after
     }
 
     /// The identity key the certificate names, from the anchors: it must be an identity key of THIS

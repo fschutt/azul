@@ -301,7 +301,7 @@ fn ends_of(
         SpaceEnds::Signed(ends) => {
             let told = ends.told();
             let is_ours = told.space == lists.who.list().space();
-            if is_ours && was_just_now(told.at, lists.who.now()) {
+            if is_ours && was_just_now(told.at, lists.now) {
                 Ok(Setting::Is(ends.clone()))
             } else {
                 Err(NoNewKey::EndsOld)
@@ -360,7 +360,7 @@ fn sealed(
         newest: NamedSpaceKey::of(key),
         receivers,
     };
-    let policy = Policy::strongest().at(lists.who.now().as_secs());
+    let policy = Policy::strongest().at(lists.now.as_secs());
     let stored = BTreeSet::new();
     let made = make_missing(&policy, &now, key, older, &stored, &signer, ent)?;
     let space = *key.space();

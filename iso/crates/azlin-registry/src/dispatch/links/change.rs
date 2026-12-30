@@ -196,7 +196,9 @@ fn actor(
             entry.ctx.now,
         )
     };
-    let (reads, write, manage) = (has(Right::Read)?, has(Right::Change)?, has(Right::Manage)?);
+    let (reads, write) = (has(Right::Read)?, has(Right::Change)?);
+    let (teams, now) = (entry.checks.teams, entry.ctx.now);
+    let manage = look::may_change(view, teams, by, &row.link(), now)?;
     if !(reads || write || manage) {
         return Err(NoLink::NoSuchLink.into());
     }

@@ -21,6 +21,8 @@ path = "src/lib.rs"
 testkit = ["azlin-cluster-map/fixtures"]
 
 [dependencies]
+# Whether a new credential is one of this storage, before a device keeps it.
+azlin-session = { path = "../session" }
 # The form of the small files that this device keeps: the journal of an upload and the newest state seen.
 azlin-cbor = { path = "../cbor" }
 # A signed restore, the one exception of the head guard.
@@ -33,6 +35,8 @@ azlin-creds = { path = "../creds" }
 azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
 # Opening an account, letting a device in and taking one out.
 azlin-enroll = { path = "../enroll" }
+# The keys of the groups in a team.
+azlin-groupkeys = { path = "../groupkeys" }
 azlin-keys = { path = "../keys", default-features = false }
 azlin-known = { path = "../known" }
 # The server proves its key for this one connection.
