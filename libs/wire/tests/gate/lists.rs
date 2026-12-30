@@ -242,15 +242,30 @@ fn what_is_no_list_has_no_later_part() {
 fn each_wrap_that_was_added_has_one_outcome() {
     let asked = NewWraps {
         keys: list(wraps()[..2].to_vec()),
+        damaged: list(vec![wraps()[2].at()]),
     };
     let answer = |outcomes: Vec<WrapAdded>| WrapsAdded {
         outcomes: List::new(outcomes).unwrap(),
+        damaged: list(vec![CalledDamaged::Noted]),
     };
     let both = answer(vec![WrapAdded::Stored, WrapAdded::KeyDue]);
     let pairs = both.pairs(&asked).unwrap();
     assert_eq!(pairs[1], (&asked.keys.as_slice()[1], &WrapAdded::KeyDue));
     assert_eq!(
         answer(vec![WrapAdded::Stored]).pairs(&asked),
+        Err(Bad::NotAllowed { field: "outcomes" })
+    );
+    let bad_one = &asked.damaged.as_slice()[0];
+    assert_eq!(
+        both.damaged_pairs(&asked),
+        Ok(vec![(bad_one, &CalledDamaged::Noted)])
+    );
+    let says_nothing = WrapsAdded {
+        damaged: list(vec![]),
+        ..both.clone()
+    };
+    assert_eq!(
+        says_nothing.damaged_pairs(&asked),
         Err(Bad::NotAllowed { field: "outcomes" })
     );
 }
