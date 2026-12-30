@@ -4246,10 +4246,45 @@ of band (through another channel; exists: `azlin-contact:`).
   2. **He is still there**: his row and its path to the root in the signed head of that team log (5.9). "Not there" is
      proven by the two neighbours in the order. A row that is not shown is "not known".
 
-  The other side learns keys and numbers of the people who write in the space, and no names and no list. That he was let
-  in by the right people is proven. That he is still there today is the word of the metadata group, at most 10 minutes
+  The other side learns keys and numbers of the people who write in the space, and no names and no list. An invitation
+  also names the groups in it, by their numbers. That he was let in by the right people is proven. That he is still there today is the word of the metadata group, at most 10 minutes
   old. The grant also names how far the guest's own team log had come, and a new key names that place for each account
   of a guest.
+- **What a row says** (libs/teamlog, `rows`; checked by libs/guest-proof). The rows stand in the order of a hash over
+  their kind and number. The two neighbours of a missing row come closed, as two hashes each, so whoever asks for a
+  stranger does not learn the numbers of two other people.
+  - A row names the place of the team log from which somebody has his role, and the place from which he is out. So what
+    Bob wrote until he left still counts on a phone that Carol buys a year later.
+  - That somebody belongs to his account now is known only under the newest signed head that the device has seen. Under
+    an older head a row only proves that he was out.
+  - The rows of the people who let him in come along, so an administrator who has left brings nobody in with his old
+    key.
+  - Rows show that somebody is in a group. That he is in no further group they cannot show, so where it matters the
+    answer stays "not known", and the entry waits. Example: Anna writes in her own name, and the group "leads" manages
+    the conversation. What she writes counts at once. When she makes somebody an administrator of the conversation, a
+    guest's device first asks whether she was in "leads".
+- **About whom one may ask.** A member may ask about everybody in his own account. Over a space one may ask about the
+  people whose signature can stand in it: who has a right there or had one, himself or through a group, and those who
+  are or were owner or administrator of the space's account. About a group one may ask only when it has or had a right
+  in the space. For everybody else the answer is the same as for a number that nobody has.
+- **When a guest is out.** Each question of a guest is decided by both logs as they stand at that moment: the member list
+  of the space, and the team log of his own account. So a guest who was taken out of either is refused at his next
+  question, also on a connection that has been open since the morning. When he comes back with his old key, or with a
+  grant that names an old place of his account's log, his account's newest entry decides, and he stays out.
+- **What the word of the metadata group covers.** The entries prove who let somebody in and which role he was given. The
+  signed head says what holds now: who is still there, who is in which group, and until when a device waits. Every
+  member computes the same root from the entries, so a wrong one is found inside the account (5.9). How many signatures
+  an order needed is checked by the metadata group and by the members, who know the policy of that time; an outsider
+  sees that an entry was signed by somebody whose role allows it.
+  - A device never takes a head with a lower place than one that something signed has named: an entry of the space, the
+    grant, the table of a new key.
+  - A head gets a time that is not before the newest entry under it, also when the clock of the server that signs it is
+    a little behind.
+  - A head signed by a key that the device does not know is no lie. It asks for the newest signed map first (2.11),
+    and takes nothing until the key stands there.
+- **Limits of `member_get`.** An answer holds the way back over about nine administrators who let in one another in a row.
+  A longer one is refused with that reason, and never shortened. The two accounts have to be kept by the same metadata
+  group; a grant for an account of another group is refused as "not known".
 - **What stays open for guests**: a guest writes with the devices of his own account, and only that account's team log
   says which devices it has. When the guest's account removes a device, entries that this device signs under an older
   place of that team log still count in the space. That ends when another entry of the same account names a newer place,
