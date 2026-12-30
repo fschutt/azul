@@ -29,6 +29,7 @@ use azul_storage::{runtime::block_on, DriveError};
 use super::{
     fault::Fault,
     folder::{client_folder, here, started, Account, AccountFolder, Here, Starts},
+    join::has_waited,
     reads::SpaceReads,
     voice::{renew, Renews, Voice},
 };
@@ -123,12 +124,13 @@ impl ThisDevice {
     /// [`Fault::NoAccount`], [`Fault::HalfOpened`], [`Fault::InUse`], [`Fault::SignedOut`], or no server answers and the last credential has
     /// run out.
     pub fn open(folder: &AccountFolder, starts: &Starts) -> Result<ThisDevice, Fault> {
-        let account = match here(folder)? {
+        let address = match here(folder)? {
             Here::Nobody => return Err(Fault::NoAccount),
             Here::Opening(_) | Here::Coming(_) | Here::Back(_) => return Err(Fault::HalfOpened),
-            Here::In(account) => account,
+            Here::LetIn(address) => return has_waited(folder, &address, starts),
+            Here::In(account) => account.address,
         };
-        let device = ThisDevice::start(folder, &account, starts)?;
+        let device = ThisDevice::start(folder, &address, starts)?;
         match device.ready() {
             Ok(()) => Ok(device),
             Err(why) => {
@@ -142,17 +144,14 @@ impl ThisDevice {
     /// Starts the client of the account of this folder, and signs in later.
     pub(super) fn start(
         folder: &AccountFolder,
-        account: &Account,
+        address: &AccountAddress,
         starts: &Starts,
     ) -> Result<ThisDevice, Fault> {
-        let own = folder.own_device(&account.address)?;
-        let settings = starts(
-            client_folder(folder),
-            Way::by_text(&account.address.storage),
-        );
+        let own = folder.own_device(address)?;
+        let settings = starts(client_folder(folder), Way::by_text(&address.storage));
         let version = settings.version;
         let client = started(folder, settings)?;
-        let device = ThisDevice::of(folder, account.address, Arc::clone(&client), version, own);
+        let device = ThisDevice::of(folder, *address, Arc::clone(&client), version, own);
         if device.is_err() {
             // So that the folder is free again.
             // drop: without a runtime there is no client that could be running
@@ -215,7 +214,7 @@ impl ThisDevice {
     pub fn spaces(&self) -> Result<Vec<SpaceId>, Fault> {
         match here(&self.0.folder)? {
             Here::In(Account { spaces, .. }) => Ok(spaces),
-            Here::Nobody | Here::Opening(_) | Here::Coming(_) | Here::Back(_) => {
+            Here::Nobody | Here::Opening(_) | Here::Coming(_) | Here::LetIn(_) | Here::Back(_) => {
                 Err(Fault::NoAccount)
             }
         }
@@ -352,6 +351,11 @@ impl ThisDevice {
     fn lists(&self) -> MutexGuard<'_, Lists> {
         // The lists are changed only when a whole one was read and checked, so they are good after a panic too.
         self.0.lists.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The lists and the keys of a space as they were read last. It asks nobody.
+    pub(super) fn space_as_read(&self, space: SpaceId) -> Option<Arc<SpaceSeen>> {
+        self.lists().spaces.get(&space).cloned()
     }
 
     /// The team log as far as it was read. It asks nobody.

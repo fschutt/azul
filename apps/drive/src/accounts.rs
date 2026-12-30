@@ -416,7 +416,7 @@ impl Accounts {
         let folders = self.folders().ok()?;
         folders.iter().find_map(|(_, state)| match here(&AccountFolder::of(state).with_keys(Arc::clone(keys))) {
             Ok(Here::In(found)) if found.address.storage.root() == storage.root() => Some(found.address.account.to_string()),
-            Ok(Here::In(_) | Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::Nobody) | Err(_) => None,
+            Ok(Here::In(_) | Here::Opening(_) | Here::Coming(_) | Here::LetIn(_) | Here::Back(_) | Here::Nobody) | Err(_) => None,
         })
     }
 

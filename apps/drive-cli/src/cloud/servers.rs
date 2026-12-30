@@ -21,7 +21,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use azcloud_kit::{
     devices::{
         connect, here, sign_out, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, EntryNames, Fault, Here, Joining,
-        MadeWays, Name, NewWay, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, SignedOut, StillHas, StillOnTheWay, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
+        MadeWays, Name, NewKey, NewWay, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, SignedOut, StillHas, StillOnTheWay, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
     },
     settings::Settings,
     space::SpaceDrive,
@@ -63,7 +63,7 @@ pub(super) fn takes(command: &str, settings: &Settings, args: &Args) -> Result<b
     }
     Ok(match here(&folder_of(settings, args)?)? {
         Here::Nobody => false,
-        Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::In(_) => true,
+        Here::Opening(_) | Here::Coming(_) | Here::LetIn(_) | Here::Back(_) | Here::In(_) => true,
     })
 }
 
@@ -231,6 +231,8 @@ fn join(settings: &Settings, args: &Args) -> Result<Output> {
     let folder = folder_of(settings, args)?;
     match here(&folder)? {
         Here::Nobody => {}
+        // It has shown its code already, and somebody has let it in.
+        Here::LetIn(_) => return has_come(ThisDevice::open(&folder, &starts)),
         Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::In(_) => return Err(Fault::HasAccount.into()),
     }
     let joining = Joining::begin()?;
@@ -255,7 +257,21 @@ fn join(settings: &Settings, args: &Args) -> Result<Output> {
         AzlinText::Person(_) => bail!("this line invites a person, and not one more computer of somebody who is in the account"),
         AzlinText::Storage(_) | AzlinText::Invited(_) | AzlinText::App(_) => bail!("this line names no account: take the one that `azdrive cloud invite` gives"),
     };
-    let device = comes_in(&joining, &folder, &address)?;
+    has_come(comes_in(&joining, &folder, &address))
+}
+
+/// A computer that has to wait has done its part: the next `azdrive cloud join` goes on with the same keys.
+fn has_come(came: Result<ThisDevice, Fault>) -> Result<Output> {
+    let device = match came {
+        Ok(device) => device,
+        Err(Fault::Waits { until }) => {
+            let until = until.map(|until| azul_storage::time::iso8601(until.as_secs()));
+            let when = until.as_deref().unwrap_or("the end of its wait");
+            let text = format!("this computer is let in. It counts from {when} on: run azdrive cloud join again then.\n");
+            return Ok((json!({"ok": true, "waits_until": until}), text));
+        }
+        Err(why) => return Err(why.into()),
+    };
     let value = json!({
         "ok": true,
         "account": device.account().to_string(),
@@ -266,12 +282,9 @@ fn join(settings: &Settings, args: &Args) -> Result<Output> {
     Ok((value, text))
 }
 
-fn comes_in(joining: &Joining, folder: &AccountFolder, address: &AccountAddress) -> Result<ThisDevice> {
+fn comes_in(joining: &Joining, folder: &AccountFolder, address: &AccountAddress) -> Result<ThisDevice, Fault> {
     let client = connect(folder, &address.storage, &starts)?;
-    joining.hears(folder, address, Arc::clone(&client), this_program::version()).map_err(|why| {
-        stop(&client);
-        why.into()
-    })
+    joining.hears(folder, address, Arc::clone(&client), this_program::version()).inspect_err(|_| stop(&client))
 }
 
 fn stop(client: &azlin_client::Client) {
@@ -391,6 +404,10 @@ fn leaves(settings: &Settings, args: &Args) -> Result<Output> {
     let on_the_way = if args.on("--leave-uploads") { StillOnTheWay::LeaveBehind } else { StillOnTheWay::Wait };
     let out = match sign_out(&folder, &starts, on_the_way)? {
         SignedOut::Done(out) => out,
+        SignedOut::StillWaited => {
+            let text = "this computer was let in and still had to wait. Its keys are deleted. Take it out of the list on your other computer, too.\n";
+            return Ok((json!({"ok": true, "out_since": Value::Null}), String::from(text)));
+        }
         SignedOut::StillSends { uploads } => bail!(
             "{uploads} uploads of this computer are not in the storage yet. Nothing was done. Try it again later, or with --leave-uploads: then your \
              other devices never get them"
@@ -529,9 +546,13 @@ fn lockdown(device: &ThisDevice, args: &Args) -> Result<Output> {
         bail!("azdrive cloud lockdown --yes takes every other device out of the account. Nothing was done");
     }
     let gone = device.take_out(Whom::AllOthers)?;
-    let ids: Vec<String> = gone.iter().map(ToString::to_string).collect();
-    let text = format!("{} devices are out. Each of them has to be let in again\n", ids.len());
-    Ok((json!({"ok": true, "taken_out": ids}), text))
+    let ids: Vec<String> = gone.devices.iter().map(ToString::to_string).collect();
+    let (new_key, later) = match gone.key {
+        NewKey::Made => (true, ""),
+        NewKey::Later => (false, ". Your new key comes as soon as the servers know the time"),
+    };
+    let text = format!("{} devices are out. Each of them has to be let in again{later}\n", ids.len());
+    Ok((json!({"ok": true, "taken_out": ids, "new_key": new_key}), text))
 }
 
 fn refresh(device: &ThisDevice) -> Result<Output> {
@@ -545,6 +566,7 @@ fn status(settings: &Settings, args: &Args) -> Result<Output> {
         Here::In(account) => account,
         Here::Opening(_) => return Err(Fault::HalfOpened.into()),
         Here::Coming(_) => bail!("this computer was invited, and whoever invited it has not let it in yet"),
+        Here::LetIn(_) => bail!("this computer was let in and has to wait. azdrive cloud join says until when, and goes on when the wait is over"),
         Here::Back(_) => bail!("this computer came with the paper or two cards and waits. Run the same azdrive cloud recover again when the wait is over"),
         Here::Nobody => return Err(Fault::NoAccount.into()),
     };
