@@ -412,6 +412,35 @@ pub struct Report {
     pub seconds: u64,
 }
 
+/// How a pull ended, for a script that calls it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// Entries were copied or were here already, or the host has none that was asked for.
+    Done,
+    /// The host has entries that were asked for, and this folder has none of them: each was refused, or the pull stopped before the first.
+    CameEmpty,
+}
+
+impl End {
+    pub fn code(self) -> u8 {
+        match self {
+            End::Done => 0,
+            End::CameEmpty => 1,
+        }
+    }
+}
+
+impl Report {
+    pub fn end(&self) -> End {
+        let wanted = self.refused + self.failed + self.missing > 0 || self.stopped.is_some();
+        if self.fetched + self.here == 0 && wanted {
+            End::CameEmpty
+        } else {
+            End::Done
+        }
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     next: AtomicUsize,
@@ -637,6 +666,9 @@ pub fn summary_lines(report: &Report, settings: &Settings, folder_bytes: u64, fr
     if let Some(why) = &report.stopped {
         lines.push(format!("pull: stopped after {} new entries: {why}", report.fetched));
     }
+    if report.end() == End::CameEmpty && report.refused > 0 {
+        lines.push(format!("pull: nothing was copied: {} entries were refused, a build on this machine refuses them too and compiles these crates itself", report.refused));
+    }
     lines
 }
 
@@ -850,7 +882,7 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
         crate::say(&toolchain_line(&rust, dir));
     }
     crate::say(&format!("pull: {} requests to the shared cache", requests.load(Ordering::Relaxed)));
-    let Some(needs) = needs else { return Ok(0) };
+    let Some(needs) = needs else { return Ok(report.end().code()) };
     let bring = |names: &[String]| -> Result<usize, String> {
         let store = crate::job::Store::open_default()?;
         crate::tool_use::fetch_for_job(&store, names, &mut crate::secrets::Wanted::default()).map(|tools| tools.len())
@@ -859,7 +891,7 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
     for line in tools.line().iter().chain(needs.steps.iter()) {
         crate::say(line);
     }
-    Ok(tools.code())
+    Ok(tools.code().max(report.end().code()))
 }
 
 #[cfg(test)]

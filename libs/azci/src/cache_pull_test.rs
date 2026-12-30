@@ -647,6 +647,19 @@ impl Sender for Late {
 }
 
 #[test]
+fn a_pull_that_copies_nothing_of_what_it_was_asked_for_does_not_end_well() {
+    let stopped = Some("the disk is full".to_string());
+    for report in [Report { refused: 593, ..Report::default() }, Report { failed: 3, ..Report::default() }, Report { stopped: stopped.clone(), ..Report::default() }] {
+        assert_eq!((report.end(), report.end().code()), (End::CameEmpty, 1), "{report:?}");
+    }
+    for report in [Report::default(), Report { other_host: 7, ..Report::default() }, Report { fetched: 1, refused: 592, ..Report::default() }, Report { here: 4, stopped, ..Report::default() }] {
+        assert_eq!((report.end(), report.end().code()), (End::Done, 0), "{report:?}");
+    }
+    let lines = summary_lines(&Report { refused: 593, ..Report::default() }, &settings(), 0, None);
+    assert!(lines.last().is_some_and(|line| line.contains("nothing was copied: 593 entries were refused")), "{lines:?}");
+}
+
+#[test]
 fn one_late_answer_does_not_end_a_pull() {
     let asked = |silent: usize| {
         let requests = Arc::new(AtomicU64::new(0));
