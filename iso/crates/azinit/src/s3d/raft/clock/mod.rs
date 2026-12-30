@@ -5,9 +5,11 @@
 //!
 //! 1. **The signed time servers.** Every server asks them when it starts, then every half hour, and once more before each mass deletion
 //!    ([`ask`]). Between two rounds the steady clock carries their time on, so a clock that somebody sets wrong is noticed at once.
-//! 2. **The clocks of the voters.** A follower says with each answer to the leader what its clock shows, or that it does not trust it
+//! 2. **The clocks of the voters.** A follower says with each answer to the leader what its clock shows, or that it is wrong
 //!    ([`ClockWord`]). The leader keeps the last word of each.
-//! 3. **The gate.** The leader logs an entry that deletes many things only when all of them fit ([`TimeKeeper::permit`]). It is asked where
+//! 3. **The time of each entry.** The leader makes it from its own clock, the steady clock and those of the voters ([`stamps`]). A wait
+//!    ends by this time and by no other clock.
+//! 4. **The gate.** The leader logs an entry that deletes many things only when all of them fit ([`TimeKeeper::permit`]). It is asked where
 //!    every entry goes through, so no code that wants to delete can forget it ([`gate`]).
 //!
 //! While the time is not certain, these deletions wait and everything else goes on: uploads, downloads, and also a file that its owner
@@ -23,13 +25,14 @@
 pub mod ask;
 pub mod gate;
 pub mod servers;
+pub mod stamps;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
 use azlin_proto::time_doc::{
-    ClockDoubt, ClockState, Deletions, ServerAnswer, TimeCheck, TimeServer,
+    ClockDoubt, ClockSaid, ClockState, Deletions, OtherClock, ServerAnswer, TimeCheck, TimeServer,
 };
 use azlin_proto::units::{Millis, Secs};
 use azlin_regbase::{LeaderTime, VoterId};
@@ -45,6 +48,8 @@ use azlin_timeguard::{
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
+use self::stamps::Office;
+
 /// The time between two rounds of questions while the time is certain.
 const EVERY: Duration = Duration::from_secs(1_800);
 
@@ -56,6 +61,18 @@ const AGAIN_MAX: Duration = Duration::from_secs(600);
 
 /// A round that ended so short a time ago is good for the next deletion as well: two purges in a row ask once.
 const JUST_NOW: Millis = Millis::new(30_000);
+
+/// So far the time in an entry may be ahead of the clock of a server that takes it into its log. A device goes by the same ten minutes.
+const AHEAD_MOST: Millis = Millis::new(600_000);
+
+/// Whether a time lies in the future.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ahead {
+    /// It has come, or it comes within ten minutes.
+    No,
+    /// It lies so far in the future.
+    By(Millis),
+}
 
 /// The two clocks of a server, read in the same moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,23 +95,23 @@ pub struct ServerClocks;
 
 impl Clocks for ServerClocks {
     fn moment(&self) -> Moment {
-        let steady = steady();
-        // `[dev] clock_offset_secs` moves the clock of this program for a test, so it has to move this reading as well
-        let ahead = crate::util::clock_offset().saturating_mul(1000);
+        let passed = u64::try_from(crate::util::clock_offset()).unwrap_or(0);
         Moment {
-            wall: WallTime::from_millis(Millis::new(
-                machine_millis().get().saturating_add_signed(ahead),
-            )),
-            steady,
+            wall: WallTime::from_millis(program_millis()),
+            // for a test that moves the clock of this program ahead, so much time has passed
+            steady: steady().later(Millis::new(passed.saturating_mul(1000))),
         }
     }
 }
 
-/// Milliseconds since 1970 by the clock of the machine, without the offset of a test.
-fn machine_millis() -> Millis {
-    std::time::SystemTime::now()
+/// Milliseconds since 1970 by the clock of this program: the one of the machine, and what a test has added to it
+/// ([`crate::util::clock_offset`]).
+fn program_millis() -> Millis {
+    let machine = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(Millis::ZERO, Millis::from_duration)
+        .map_or(Millis::ZERO, Millis::from_duration);
+    let added = crate::util::clock_offset().saturating_mul(1000);
+    Millis::new(machine.get().saturating_add_signed(added))
 }
 
 /// The clock that goes on while the machine sleeps, and that nobody can set.
@@ -114,17 +131,31 @@ fn steady() -> SteadyTime {
 /// What a server says about its clock in its answer to the leader, twice a second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClockWord {
-    /// Milliseconds since 1970. The server has compared its clock with the signed time.
+    /// Milliseconds since 1970. They fit the signed time.
     Shows(Millis),
-    /// It does not trust its clock. It then counts for no time at all.
-    NotTrusted,
+    /// Milliseconds since 1970, and the server has no signed time to compare them with. Files are still saved by such a clock, and no wait
+    /// ends by it.
+    NotCompared(Millis),
+    /// The clock is wrong. It then counts for no time at all.
+    Wrong,
 }
 
 impl From<ClockWord> for VoterSays {
     fn from(word: ClockWord) -> VoterSays {
         match word {
             ClockWord::Shows(millis) => VoterSays::Clock(WallTime::from_millis(millis)),
-            ClockWord::NotTrusted => VoterSays::NoTrustedClock,
+            ClockWord::NotCompared(millis) => VoterSays::NotCompared(WallTime::from_millis(millis)),
+            ClockWord::Wrong => VoterSays::NoTrustedClock,
+        }
+    }
+}
+
+impl From<VoterSays> for ClockWord {
+    fn from(says: VoterSays) -> ClockWord {
+        match says {
+            VoterSays::Clock(wall) => ClockWord::Shows(millis_of(wall)),
+            VoterSays::NotCompared(wall) => ClockWord::NotCompared(millis_of(wall)),
+            VoterSays::NoTrustedClock => ClockWord::Wrong,
         }
     }
 }
@@ -205,9 +236,12 @@ pub enum Doubt {
     /// There is nobody to ask.
     #[error("{0}")]
     NoServers(NoServers),
-    /// The clock was compared, or could not be.
+    /// There is no signed time to compare the clock with. It can be right.
     #[error("{0}")]
-    Clock(UntrustedWhy),
+    NotCompared(UntrustedWhy),
+    /// It is wrong, or the time servers contradict each other.
+    #[error("{0}")]
+    Wrong(UntrustedWhy),
 }
 
 impl Doubt {
@@ -216,14 +250,17 @@ impl Doubt {
         match self {
             Doubt::NoServers(NoServers::NotNamed) => ClockDoubt::NoServers,
             Doubt::NoServers(NoServers::NotReadable(_)) => ClockDoubt::ServersNotReadable,
-            Doubt::Clock(UntrustedWhy::NoTime(why)) => match why {
-                NoTime::NotAsked => ClockDoubt::NotAsked,
-                NoTime::TooFewOperators { .. } => ClockDoubt::TooFewAnswers,
-                NoTime::SourcesDisagree | NoTime::TooManyReadings => ClockDoubt::AnswersDisagree,
+            Doubt::NotCompared(why) | Doubt::Wrong(why) => match why {
+                UntrustedWhy::NoTime(NoTime::NotAsked) | UntrustedWhy::NotTheSameClock => {
+                    ClockDoubt::NotAsked
+                }
+                UntrustedWhy::NoTime(NoTime::TooFewOperators { .. }) => ClockDoubt::TooFewAnswers,
+                UntrustedWhy::NoTime(NoTime::SourcesDisagree | NoTime::TooManyReadings) => {
+                    ClockDoubt::AnswersDisagree
+                }
+                UntrustedWhy::CheckIsOld => ClockDoubt::AnswersTooOld,
+                UntrustedWhy::TooFarOff(_) => ClockDoubt::TooFarOff,
             },
-            Doubt::Clock(UntrustedWhy::CheckIsOld) => ClockDoubt::AnswersTooOld,
-            Doubt::Clock(UntrustedWhy::TooFarOff(_)) => ClockDoubt::TooFarOff,
-            Doubt::Clock(UntrustedWhy::NotTheSameClock) => ClockDoubt::NotAsked,
         }
     }
 }
@@ -293,6 +330,11 @@ struct Known {
     first: LastCheck,
     said: Vec<TimeServer>,
     peers: BTreeMap<VoterId, Heard>,
+    /// Whether this server makes the times of the entries.
+    office: Office,
+    /// The latest time on which the group agreed while this server led it.
+    agreed: LeaderTime,
+    clock_of: ClockOf,
     /// The permits that were given. Each is good for some minutes.
     permits: Vec<Arc<MassPermit>>,
     /// Whether the clock was certain at the last look, and since when that is so.
@@ -304,7 +346,29 @@ struct Known {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Certainty {
     Certain,
-    NotCertain,
+    NotCompared,
+    Wrong,
+}
+
+impl Certainty {
+    const fn of(says: &TimeSays) -> Certainty {
+        match says {
+            TimeSays::Certain(_) => Certainty::Certain,
+            TimeSays::NotCertain(Doubt::NoServers(_) | Doubt::NotCompared(_)) => {
+                Certainty::NotCompared
+            }
+            TimeSays::NotCertain(Doubt::Wrong(_)) => Certainty::Wrong,
+        }
+    }
+}
+
+/// Who moves the time of day in this program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClockOf {
+    /// The machine.
+    Machine,
+    /// A test has moved it ([`TimeKeeper::moved_by_a_test`]). Only a build for developers lets it.
+    Test,
 }
 
 /// Keeps what this server knows about the time.
@@ -335,8 +399,11 @@ impl TimeKeeper {
                 first: LastCheck::Never,
                 said: Vec::new(),
                 peers: BTreeMap::new(),
+                office: Office::NotTaken,
+                agreed: LeaderTime::from_secs(0),
+                clock_of: ClockOf::Machine,
                 permits: Vec::new(),
-                clock: (Certainty::NotCertain, now),
+                clock: (Certainty::NotCompared, now),
                 told: (Told::NoneDue, now),
             }),
             rounds: RwLock::new(None),
@@ -372,20 +439,22 @@ impl TimeKeeper {
         self.clocks.moment().steady
     }
 
+    fn health(&self, known: &Known, moment: Moment) -> ClockHealth {
+        let rules = self.rules.sources();
+        known.check.health(moment.wall, moment.steady, rules)
+    }
+
     fn says(&self, known: &Known, moment: Moment) -> TimeSays {
-        let health = known
-            .check
-            .health(moment.wall, moment.steady, self.rules.sources());
-        match (health, &known.whom) {
+        match (self.health(known, moment), &known.whom) {
             (ClockHealth::Trusted(offset), _) => TimeSays::Certain(offset),
             // the settings are the reason that nobody answered
-            (
-                ClockHealth::Untrusted(UntrustedWhy::NoTime(_) | UntrustedWhy::CheckIsOld),
-                Whom::Nobody(why),
-            ) => TimeSays::NotCertain(Doubt::NoServers(why.clone())),
-            (ClockHealth::Untrusted(why), Whom::Nobody(_) | Whom::Listed | Whom::NotLooked) => {
-                TimeSays::NotCertain(Doubt::Clock(why))
+            (ClockHealth::NotCompared(_), Whom::Nobody(why)) => {
+                TimeSays::NotCertain(Doubt::NoServers(why.clone()))
             }
+            (ClockHealth::NotCompared(why), Whom::Listed | Whom::NotLooked) => {
+                TimeSays::NotCertain(Doubt::NotCompared(why))
+            }
+            (ClockHealth::Untrusted(why), _) => TimeSays::NotCertain(Doubt::Wrong(why)),
         }
     }
 
@@ -393,9 +462,23 @@ impl TimeKeeper {
     #[must_use]
     pub fn word(&self) -> ClockWord {
         let moment = self.clocks.moment();
+        self.look(moment);
+        let health = self.health(&self.known(), moment);
+        ClockWord::from(VoterSays::of(moment.wall, health))
+    }
+
+    /// Whether `time`, which stands in an entry of the leader, has not come yet by the clock of this server. A server that does not know
+    /// what time it is says no.
+    #[must_use]
+    pub fn is_ahead(&self, time: LeaderTime) -> Ahead {
+        let moment = self.clocks.moment();
         match self.look(moment) {
-            TimeSays::Certain(_) => ClockWord::Shows(millis_of(moment.wall)),
-            TimeSays::NotCertain(_) => ClockWord::NotTrusted,
+            TimeSays::Certain(_) => {}
+            TimeSays::NotCertain(_) => return Ahead::No,
+        }
+        match WallTime::from_leader(time).seen_from(moment.wall) {
+            Offset::Ahead(by) if by > AHEAD_MOST => Ahead::By(by),
+            Offset::Ahead(_) | Offset::Behind(_) => Ahead::No,
         }
     }
 
@@ -496,19 +579,11 @@ impl TimeKeeper {
         if let Whom::Nobody(why) = &known.whom {
             return Err(Waits::NoServers(why.clone()));
         }
-        let mine = match self.says(known, moment) {
-            TimeSays::Certain(_) => VoterSays::Clock(moment.wall),
-            TimeSays::NotCertain(_) => VoterSays::NoTrustedClock,
-        };
         let mut permit = Err(Waits::Voters(VotersFault::Nobody));
-        for set in voters {
-            let ids: Vec<VoterId> = set.iter().copied().map(VoterId::new).collect();
-            let mut clocks = VoterClocks::new(&ids).map_err(Waits::Voters)?;
-            for (voter, heard) in &known.peers {
-                let _: Noted = clocks.note(*voter, heard.says, heard.at);
-            }
-            // a leader that is no voter any more leads until its last entry counts: then only the others are asked
-            let _: Noted = clocks.note(self.me, mine, moment.steady);
+        for clocks in self
+            .clocks_of(known, voters, moment)
+            .map_err(Waits::Voters)?
+        {
             let answer = mass_deletion_gate(
                 &MassAsk {
                     kind,
@@ -525,6 +600,27 @@ impl TimeKeeper {
             permit = Ok(Arc::new(answer.says.map_err(Waits::Clocks)?));
         }
         permit
+    }
+
+    /// What each set of voters shows, with the clock of this server among them.
+    fn clocks_of(
+        &self,
+        known: &Known,
+        voters: &[BTreeSet<u64>],
+        moment: Moment,
+    ) -> Result<Vec<VoterClocks>, VotersFault> {
+        let mine = VoterSays::of(moment.wall, self.health(known, moment));
+        let one_set = |set: &BTreeSet<u64>| {
+            let ids: Vec<VoterId> = set.iter().copied().map(VoterId::new).collect();
+            let mut clocks = VoterClocks::new(&ids)?;
+            for (voter, heard) in &known.peers {
+                let _: Noted = clocks.note(*voter, heard.says, heard.at);
+            }
+            // a leader that is no voter any more leads until its last entry counts: then only the others are asked
+            let _: Noted = clocks.note(self.me, mine, moment.steady);
+            Ok(clocks)
+        };
+        voters.iter().map(one_set).collect()
     }
 
     /// Makes a round of questions and keeps what it brought. Whoever calls it holds [`TimeKeeper::asking`].
@@ -575,10 +671,7 @@ impl TimeKeeper {
     fn look(&self, moment: Moment) -> TimeSays {
         let mut known = self.known();
         let says = self.says(&known, moment);
-        let certainty = match says {
-            TimeSays::Certain(_) => Certainty::Certain,
-            TimeSays::NotCertain(_) => Certainty::NotCertain,
-        };
+        let certainty = Certainty::of(&says);
         let changed = known.clock.0 != certainty;
         if changed {
             known.clock = (certainty, moment.steady);
@@ -589,12 +682,37 @@ impl TimeKeeper {
                 TimeSays::Certain(_) => {
                     log::info!(target: "azlin::time", "the clock of this server fits the signed time");
                 }
-                TimeSays::NotCertain(why) => {
-                    log::error!(target: "azlin::time", "this server deletes nothing by its clock any more: {why}");
+                TimeSays::NotCertain(why @ Doubt::Wrong(_)) => {
+                    log::error!(target: "azlin::time", "the clock of server {} is wrong, and it is used for no decision: {why}", self.me);
+                }
+                TimeSays::NotCertain(why @ (Doubt::NoServers(_) | Doubt::NotCompared(_))) => {
+                    log::warn!(target: "azlin::time", "server {} cannot compare its clock with the signed time, so what goes by time waits: {why}", self.me);
                 }
             }
         }
         says
+    }
+
+    /// A test has moved the clock of this program (`clock_offset` of the fault door), so that days go by in a moment. What this server knew
+    /// about the time before does not count, and it asks anew.
+    ///
+    /// Only a build for developers has that door. There the machine itself is the time server ([`servers::OwnMachine`]), and its clock moves
+    /// along.
+    pub async fn moved_by_a_test(&self) {
+        let _one_at_a_time = self.asking.lock().await;
+        {
+            let mut known = self.known();
+            known.clock_of = ClockOf::Test;
+            known.last_round = SourceCheck::not_asked();
+            known.check = SourceCheck::not_asked();
+            known.first = LastCheck::Never;
+            known.permits.clear();
+            known.peers.clear();
+            known.office = Office::NotTaken;
+            known.agreed = LeaderTime::from_secs(0);
+        }
+        self.ask().await;
+        self.keep_first();
     }
 
     /// The part of the status document about the time.
@@ -628,11 +746,39 @@ impl TimeKeeper {
             },
             deletions_for: passed(known.told.1),
             asked: known.said.clone(),
+            entries: known.office.status(),
+            others: known.others(self.me, moment),
         }
     }
 }
 
 impl Known {
+    /// What the other voters last said about their clocks, held against the one of this server.
+    fn others(&self, me: VoterId, moment: Moment) -> Vec<OtherClock> {
+        let one = |(voter, heard): (&VoterId, &Heard)| {
+            let since = match moment.steady.since(heard.at) {
+                Elapsed::Passed(span) => span,
+                Elapsed::NotTheSameClock => Millis::ZERO,
+            };
+            let ahead = |wall: WallTime| signed(wall.later(since).seen_from(moment.wall));
+            OtherClock {
+                server: voter.get(),
+                said: match heard.says {
+                    VoterSays::Clock(wall) => ClockSaid::Fits {
+                        ahead_of_mine_ms: ahead(wall),
+                    },
+                    VoterSays::NotCompared(wall) => ClockSaid::NotCompared {
+                        ahead_of_mine_ms: ahead(wall),
+                    },
+                    VoterSays::NoTrustedClock => ClockSaid::Wrong,
+                },
+                ago: since.whole_secs(),
+            }
+        };
+        let others = self.peers.iter().filter(|(voter, _)| **voter != me);
+        others.map(one).collect()
+    }
+
     /// Keeps what a deletion was told, and since when it is told the same.
     fn told_now(&mut self, told: Told, at: SteadyTime) {
         let same = matches!(

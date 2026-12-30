@@ -20,7 +20,7 @@ use azlin_client::{
 use azlin_known::{Read, Why};
 use azlin_regbase::DocumentKey;
 use azlin_seams::{AccountId, OsEntropy, RestoreEpoch, SpaceId, UnixTime};
-use azlin_space_log::{Body, EntryName, EntryRef, FilesRoot, Kind, Members, Unknown, Versions};
+use azlin_space_log::{Body, EntryName, EntryRef, FilesRoot, Kind, Members, Unknown, UpTo, Versions};
 use azlin_wire::ids::{ObjectName, RepositoryName};
 use azul_storage::{
     crypto::DriveKey,
@@ -986,6 +986,18 @@ impl SpaceLog {
         turn.tried = None;
         turn.looked = None;
         Ok(())
+    }
+
+    /// Looks at the head, and says how far this device has read and checked the log of the space.
+    ///
+    /// # Errors
+    ///
+    /// As [`SpaceLog::version`].
+    pub(super) fn read_up_to(&self) -> Result<UpTo, DriveError> {
+        let mut turn = self.turn();
+        self.look(&mut turn)?;
+        let newest = shown(&turn)?.base.entry();
+        Ok(newest.map_or(UpTo::Nothing, |entry| UpTo::Entry(entry.entry().point)))
     }
 
     // ---- small things ----

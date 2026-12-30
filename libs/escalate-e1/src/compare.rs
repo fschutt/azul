@@ -34,7 +34,7 @@ use azlin_regbase::{
 use azlin_seams::sim::{minimize, Rng};
 use azlin_seams::{
     signing_input, AccountId, AccountKind, AccountRole, ByteCount, ChainSeq, DeviceId, FakeSets,
-    GroupId, Hash48, MemberId, MemberKind, RestoreEpoch, Stamp,
+    GroupId, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, Stamp,
 };
 use azlin_teamlog::{
     account_number, admit, apply, entry_hash, invite_hash, replay, settle, verify_signatures,
@@ -81,6 +81,8 @@ pub fn class_of(r: &Refusal) -> Class {
         Refusal::SignedAhead { .. } => Class::Chain,
         // the leader's stamp lies after the signed head of the log
         Refusal::StampedAhead { .. } => Class::Chain,
+        // the leader's stamp lies before a signed head that does not cover the entry
+        Refusal::StampedBeforeHead(_) => Class::Chain,
         Refusal::BadSignature => Class::Signature,
         // the answer of a passkey that does not hold refuses the whole entry, as a signature does
         Refusal::Passkey(_) => Class::Signature,
@@ -315,6 +317,8 @@ fn to_op(op: &MOp, kind: AcctKind, account: u16) -> Result<Option<Op>, String> {
             device_keys: dev_keys(*device)?,
             random: random_of(account),
             policy: Policy::defaults(account_kind(kind)),
+            // No story is about names.
+            names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
         },
         MOp::DeviceAdd { member, device } => Op::DeviceAdd {
             member: mid(*member),
@@ -723,6 +727,7 @@ impl Rig {
             cosigs,
             passkeys,
             preimage,
+            names: None,
             sealed: None,
         };
         // The signed bytes say what the typed fields say, as a decoder of the real codec would read them.
@@ -736,6 +741,7 @@ impl Rig {
                 epoch: raw.epoch,
                 signer: raw.signer,
                 op: raw.op.clone(),
+                names: raw.names,
             },
         );
         Ok(Some(raw))

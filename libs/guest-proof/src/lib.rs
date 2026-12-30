@@ -33,12 +33,21 @@
 //! sees no name: they are sealed beside the entry, and the answer leaves them out. That somebody is not there is
 //! shown by two rows of others, and these come closed, as two hashes each.
 //!
+//! ## The third proof: a right has ended
+//!
+//! A server tells Anna's laptop that it is out, and to delete everything on its disk. The laptop does nothing of that
+//! kind on the word of a server. It asks for the signed entry with which Carl took it out, and for the ones that show that
+//! Carl may do so ([`Reader`]). The same entries show who opened a file request, to somebody who may send files to it and
+//! read nothing. What such a proof cannot show stands in `right.rs`.
+//!
 //! ## The parts
 //!
 //! - [`Account`]: what a device knows of one other account. It takes answers and says who stood how at which
 //!   place, for `azlin_spaces::Writers`.
 //! - [`show`]: the answer, made out of the state of a team and its entries. For the node.
 //! - [`compare`]: whether a signed head has the root of the team as a member has read it.
+//! - [`Reader`]: whether a right ended, and who opened a file request. For the device.
+//! - [`show_out`], [`show_out_of_a_space`], [`show_request`]: the entries for it. For the node.
 #![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
@@ -55,11 +64,16 @@
 #![warn(missing_docs)]
 
 mod account;
+mod by_orders;
 mod entries;
 mod line;
 mod own;
 mod refuse;
+mod right;
+mod right_show;
+mod right_space;
 mod show;
+mod show_groups;
 mod take;
 #[cfg(feature = "testkit")]
 #[allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
@@ -68,5 +82,8 @@ pub mod testkit;
 pub use account::Account;
 pub use own::{compare, OwnRoot};
 pub use refuse::{NoProof, SignedLie, WhoIsWrong};
+pub use right::{Disk, Heads, Me, OrderedBy, Out, OwnList, OwnLog, Reader, What};
+pub use right_show::{is_out, show_out, show_out_of_a_space, show_request, RightEntries, RowSays};
+pub use right_space::{MadeBy, OutOfSpace};
 pub use show::{show, NotShown, LOOK_BACK_MOST};
 pub use take::{Head, Keys};

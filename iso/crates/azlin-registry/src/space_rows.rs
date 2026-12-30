@@ -12,7 +12,7 @@
 //! | [`SpaceFact::Root`] | - | which space is the root of the account |
 //! | [`SpaceFact::Now`] | space | what the space is now: its kind, its newest key, the newest entry of its list |
 //! | [`SpaceFact::Grant`] | space, who | what somebody may do in it |
-//! | [`SpaceFact::Key`] | space, for whom, which key | a wrapped key. The registry cannot open it |
+//! | [`SpaceFact::Key`] | space, for whom, which key | a wrapped key, and whether somebody says that it does not open ([`Called`]). The registry cannot open it |
 //! | [`SpaceFact::Took`] | space, number of the entry | how the entry was judged when it came |
 //! | [`SpaceFact::Moved`] | space, number of the head | who moved the head of the space there |
 //!
@@ -24,7 +24,7 @@ use std::str::FromStr;
 use azlin_chain::{ChainId, Head};
 use azlin_keys::{ChainSeq, Epoch, KeyId};
 use azlin_regbase::{AccountId, DeviceId, LeaderTime, MemberId, RequestId, SignerId, SpaceId};
-use azlin_seams::{ByteCount, GroupId, Hash32, Hash48};
+use azlin_seams::{ByteCount, GroupId, Hash32, Hash48, Hash48Writer};
 use azlin_space_log::{Author, EntryNumber, Home, LogPoint};
 use azlin_spaces::{
     Actor, Grant, GrantRole, Grantee, HistoryDays, Judged, LockDays, LockRule, ShareId, Source,
@@ -36,6 +36,7 @@ use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::columns::{Column, ColumnKind, TimeKind};
+use crate::damaged::Called;
 use crate::entries::EntriesLimit;
 use crate::error::{CanonError, StoreError};
 use crate::store::RegistryRead;
@@ -148,6 +149,8 @@ pub struct KeyRow {
     /// An older key is sealed to it, and nothing on the outside of a sealed key says so. Example: key 3 lies there twice, once with 4 here and once
     /// with 9. Whoever has key 9 opens the second one, also when the first one is rubbish.
     pub newest: Epoch,
+    /// Whether somebody for whom it is says that it does not open.
+    pub called: Called,
     pub key: WrappedKey,
 }
 
@@ -556,6 +559,7 @@ fn put_key(w: &mut Writer, row: &KeyRow) {
     row.to.put(w);
     row.key.place().put(w);
     row.newest.put(w);
+    row.called.put(w);
     w.blob(row.key.envelope.as_bytes());
 }
 
@@ -567,11 +571,13 @@ fn get_key(r: &mut Reader<'_>, space: SpaceId) -> Result<KeyRow, CanonError> {
         recipient,
     } = WrapPlace::get(r)?;
     let newest = <Epoch as Canon>::get(r)?;
+    let called = Called::get(r)?;
     let most = usize::try_from(ENVELOPE_MOST).map_err(|_| CanonError::BadValue("Envelope"))?;
     let envelope = r.blob(most)?.to_vec();
     Ok(KeyRow {
         to,
         newest,
+        called,
         key: WrappedKey {
             kind,
             epoch,
@@ -804,16 +810,15 @@ where
 pub fn space_rows_digest<R: RegistryRead + ?Sized>(
     r: &R,
     account: &AccountId,
-) -> Result<Option<[u8; 32]>, StoreError> {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(SPACE_ROWS_DOMAIN.as_bytes());
+) -> Result<Option<Hash48>, StoreError> {
+    let mut hash = Hash48Writer::new(SPACE_ROWS_DOMAIN);
     let mut any = false;
     each_space_row(r, account, SpaceRowKey::Root, |row| {
         any = true;
         let mut w = Writer::new();
         row.put(&mut w);
-        hasher.update(w.as_bytes());
+        hash.part(w.as_bytes());
         Ok::<Further, StoreError>(Further::Yes)
     })?;
-    Ok(any.then(|| *hasher.finalize().as_bytes()))
+    Ok(any.then(|| hash.finish()))
 }

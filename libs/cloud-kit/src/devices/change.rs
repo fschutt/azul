@@ -8,10 +8,11 @@ use std::{collections::BTreeSet, time::Duration};
 
 use azlin_client::{
     enroll::{
-        missing_wraps, shown, DeviceNote, Inside, NoEntry, NoPersonKey, Shown, SpaceNote, TakeOut,
-        Vouched, Whom,
+        missing_wraps, shown, DeviceNote, NoEntry, NoPersonKey, Shown, SpaceNote, TakeOut, Vouched,
+        Whom, WithKey,
     },
     first::AccountAddress,
+    new_keys::names::Names,
     signed_in::TeamLog,
     Client, NotDone,
 };
@@ -25,6 +26,7 @@ use azul_storage::runtime::block_on;
 
 use super::{
     fault::Fault,
+    names::Called,
     this_device::{HowNew, ThisDevice},
 };
 
@@ -37,9 +39,10 @@ pub(super) const LOOKS: usize = 10;
 pub(super) const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
 /// One device of the person, as the signed log has it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     pub device: DeviceId,
+    pub called: Called,
     /// Whether it is this one.
     pub is_this: bool,
     /// When it came in.
@@ -72,6 +75,12 @@ impl ThisDevice {
         }
         let seen = self.voice().seen().clone();
         let days = |device: &DeviceId| seen.iter().find(|seen| seen.device == *device);
+        let names = match self.names() {
+            Ok(names) => names,
+            Err(alarm) if alarm.is_alarm() => return Err(alarm),
+            // The list is good without the names.
+            Err(_no_names_now) => Names::default(),
+        };
         let now = self.now()?;
         let log = self.team()?.at(now);
         let member = self.member(&log)?;
@@ -80,6 +89,7 @@ impl ThisDevice {
             .filter(|device| device.revoked_at.is_none())
             .map(|device| Listed {
                 device: device.id,
+                called: Called::by(names.device(&device.id), &device.id),
                 is_this: device.id == self.id(),
                 since: device.added_at,
                 waits_until: device.hold.filter(|_| !device.state.is_active_at(now)),
@@ -160,11 +170,11 @@ impl ThisDevice {
         person: &'a [KeyBundle],
         stored: &'a BTreeSet<azlin_keys::strong::person::WrapName>,
         now: Stamp,
-    ) -> Result<Inside<'a>, Fault> {
+    ) -> Result<WithKey<'a>, Fault> {
         let newest = person
             .first()
             .ok_or(Fault::NoPersonKey(NoPersonKey::NotGiven))?;
-        Ok(Inside::of(team, self.own(), newest, stored, now)?)
+        Ok(WithKey::of(team, self.own(), newest, stored, now)?)
     }
 
     /// What this computer has seen of the storage.
@@ -195,25 +205,44 @@ impl ThisDevice {
     pub(super) fn changes(
         &self,
         sends: Sends,
-        make: impl Fn(&Inside<'_>, &TeamLog) -> Result<TeamChange, Fault>,
+        make: impl Fn(&WithKey<'_>, &TeamLog) -> Result<TeamChange, Fault>,
     ) -> Result<(), Fault> {
+        self.changes_with(sends, |team, now| self.person(team, now), make)
+    }
+
+    /// The same for a computer that has no envelope with the key of the person yet. `person` says how it gets the key.
+    pub(super) fn changes_with(
+        &self,
+        sends: Sends,
+        person: impl Fn(&TeamLog, Stamp) -> Result<Vec<KeyBundle>, Fault>,
+        make: impl Fn(&WithKey<'_>, &TeamLog) -> Result<TeamChange, Fault>,
+    ) -> Result<(), Fault> {
+        // Every entry that went out. The answer to one can be lost, and the server that is read next can be behind the one that has it.
+        let mut sent = Vec::with_capacity(TRIES);
+        let is_in = |team: &TeamLog, sent: &[Hash48]| sent.iter().any(|entry| team.has(entry));
+        let mut last = Fault::TooManyTries;
         for _ in 0..TRIES {
             let team = self.team()?;
+            if is_in(&team, &sent) {
+                return Ok(());
+            }
             let now = self.now()?;
-            let (person, stored) = (self.person(&team, now)?, BTreeSet::new());
+            let (person, stored) = (person(&team, now)?, BTreeSet::new());
             let change = make(&self.inside(&team, &person, &stored, now)?, &team)?;
             let mine = last_of(&change).ok_or(Fault::NotConfirmed)?;
+            sent.push(mine);
             match self.send(sends, &change) {
                 Ok(added) => return self.reads_back(&mine, &added),
-                Err(Fault::NoAnswer(why)) if may_be_there(&why) => {
-                    if self.team()?.has(&mine) {
-                        return Ok(());
-                    }
-                }
+                // Nobody knows whether this one is in, so nobody says that nothing was changed.
+                Err(Fault::NoAnswer(why @ NotDone::Unknown(_))) => last = Fault::NoAnswer(why),
+                Err(Fault::NoAnswer(why)) if may_be_there(&why) => {}
                 Err(why) => return Err(why),
             }
         }
-        Err(Fault::TooManyTries)
+        if is_in(&self.team()?, &sent) {
+            return Ok(());
+        }
+        Err(last)
     }
 
     fn send(&self, sends: Sends, change: &TeamChange) -> Result<EntryAdded, Fault> {

@@ -166,10 +166,8 @@ async fn a_socket_without_the_mark_does_not_stop_the_thread() {
     let mut byte = [0u8; 1];
     let waits = tokio::time::timeout(std::time::Duration::from_millis(50), wire.read(&mut byte));
     assert!(waits.await.is_err(), "the read ended without a byte");
-    let filled = tokio::time::timeout(
-        std::time::Duration::from_millis(200),
-        wire.write_all(&vec![0u8; 8 << 20]),
-    );
+    let much = vec![0u8; 8 << 20];
+    let filled = tokio::time::timeout(std::time::Duration::from_millis(200), wire.write_all(&much));
     assert!(filled.await.is_err(), "nobody read, and all was written");
     drop(ours);
 }

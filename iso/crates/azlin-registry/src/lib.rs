@@ -26,9 +26,11 @@
 //! | [`erase_rows`] | `EraseRow`: the journal of deletions, how far each one is, and the spaces that have to stay |
 //! | [`entries`] | `EntryRow`: the entries of the team log and of the member lists, as they were signed |
 //! | [`space_rows`] | `SpaceRowOf`: what a space is now, who may do what in it, and its wrapped keys |
+//! | [`damaged`] | `Called`: what stands beside a wrapped key that does not open, and what can take its place |
 //! | [`team_rows`] | `TeamRowOf`: the wrapped keys of persons and groups, the notes for new devices, the ways back |
 //! | [`share_rows`] | `ShareRowOf`: the links and the file requests of an account, and the files that came in |
 //! | [`said`] | `Said`: a question of azlin/1 with its bytes, for a row and for an order |
+//! | [`own_spaces`] | the spaces in which somebody has a role now, those of other accounts too |
 //! | [`cluster_rows`] | the root key whose maps the group takes, and `TakenMap`, the newest of them |
 //! | [`sync_rows`] | `SyncRow`: the heads and logs of a space, what needs an object, what was deleted, locks and holds |
 //! | [`restore`] | the whole storage comes back from a copy: the table that the operator signs, and the rows after it |
@@ -67,7 +69,9 @@ pub mod rows;
 #[macro_use]
 pub mod store;
 pub mod apply;
+mod as_guest;
 pub mod cluster_rows;
+pub mod damaged;
 pub mod digest;
 pub mod dump;
 pub mod entries;
@@ -75,6 +79,7 @@ pub mod erase;
 pub mod erase_rows;
 pub mod events;
 pub mod groups;
+pub mod own_spaces;
 pub mod said;
 pub mod share_rows;
 pub mod space_rows;
@@ -97,11 +102,12 @@ mod tests;
 
 pub use azlin_regbase as base;
 
-pub use apply::{refusal_defects, Applied, ApplyCtx, Class, Code, Refusal};
+pub use apply::{refusal_defects, Applied, ApplyCtx, Class, Code, Refusal, Sure, TimeNotAgreed};
 pub use cluster_rows::{RevokedKeys, TakenMap};
 pub use columns::{Column, ColumnKind, TimeKind, REGISTRY_COLUMNS};
+pub use damaged::Called;
 pub use digest::{account_digest, registry_digest};
-pub use dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC_GROUPS};
+pub use dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC};
 pub use entries::{
     each_entry, entries_digest, EntriesLimit, EntryKey, EntryRow, LogMark, LogOf,
     ENTRIES_PAGE_MOST, ENTRY_COLUMNS, ENTRY_LENGTH_MOST, MARK_COLUMNS,
@@ -117,7 +123,7 @@ pub use events::{
 pub use groups::{day_not_before, group_changes, GroupWrite};
 pub use policy::{AccountPolicy, PolicyCore, PolicyRest};
 pub use rows::{
-    AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, GroupKind,
+    AccountDoor, AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, GroupKind,
     GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, InvitationRow,
     KeyEpochRow, LastGiven, LogLine, LostCredential, MemberRow, MemberState, RevocationRow,
     RevocationSubject, RevokeReason, VoterSet,

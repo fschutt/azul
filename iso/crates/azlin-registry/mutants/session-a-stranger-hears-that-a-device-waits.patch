@@ -1,0 +1,14 @@
+# row: session-a-stranger-hears-that-a-device-waits
+# why: the state of a device is said before its signature is checked: a stranger learns that it is there and waits
+# killers: azlin-registry:s9b_02_a_stranger_hears_the_same_for_everything
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -279,6 +279,7 @@
+         return Err(RefreshRefusal::Unauthorized.into());
+     }
+     // the signature before anything about the device's state: a stranger learns nothing
++    check_device(&device)?;
+     device
+         .check_question(asked.named, asked.attempt, proof)
+         .map_err(|_| RefreshRefusal::Unauthorized)?;

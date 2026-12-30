@@ -4,12 +4,13 @@ use std::collections::BTreeSet;
 
 use azlin_keys::Epoch;
 use azlin_regbase::SpaceId;
-use azlin_teamlog::{NextGroupKey, Op, Which, Wipe};
-use azlin_wire::verbs::{KeyOf, WhyUnsound, WrapAdded, WrapKind, WrappedKey};
+use azlin_teamlog::{NextGroupKey, Op, Role, Which, Wipe};
+use azlin_wire::verbs::{KeyOf, MissingWrap, WhyUnsound, WrapAdded, WrapKind, WrappedKey};
 
 use super::super::bed::*;
 use super::super::AddsAs;
 use crate::digest::registry_digest;
+use crate::dispatch::spaces::give::NotGiven;
 use crate::store::RegistryRead;
 use crate::team_rows::{TeamFact, TeamKeyOf, TeamRowKey};
 
@@ -124,6 +125,104 @@ fn a_wrap_for_somebody_without_a_claim_is_not_taken() {
     );
 }
 
+/// Bob has joined, and sees numbers in the place of his colleagues until somebody seals him the key of the names. Mallory has stolen a laptop of
+/// the company and is faster: she draws a key of her own, writes other names with it, and seals it to Bob. RED when the server takes any key
+/// that says "the names of this account": it would lie in the place of the right one for good.
+#[test]
+fn the_key_of_the_names_is_the_one_of_the_first_entry() {
+    let mut bed = Bed::with_bob();
+    let wrong = bed.wrap_of_names(BOBS_LAPTOP, &bed.wrong_names_key(), BOB);
+    assert_eq!(
+        bed.brings_later(BOBS_LAPTOP, &wrong, 20),
+        unsound(WhyUnsound::Context)
+    );
+    let mut second = bed.wrap_of_names(ALICES_LAPTOP, &bed.names_key(), BOB);
+    second.epoch = Epoch::new(2).expect("a number from 1 on");
+    assert_eq!(
+        bed.brings_later(ALICES_LAPTOP, &second, 20),
+        WrapAdded::NotNewest
+    );
+    let right = bed.wrap_of_names(ALICES_LAPTOP, &bed.names_key(), BOB);
+    assert_eq!(
+        bed.brings_later(ALICES_LAPTOP, &right, 21),
+        WrapAdded::Stored
+    );
+    assert_eq!(
+        bed.brings_later(ALICES_LAPTOP, &right, 22),
+        WrapAdded::AlreadyThere
+    );
+}
+
+/// A guest sees one folder. With the key of the names he would know who else is in the company, and somebody who is in no team at all would too.
+#[test]
+fn a_guest_gets_no_names_and_brings_none() {
+    let mut bed = Bed::open();
+    let_in_a_guest(&mut bed);
+    let names = bed.names_key();
+    for (by, to) in [
+        (ALICES_LAPTOP, BOB),
+        (ALICES_LAPTOP, MALLORY),
+        (BOBS_LAPTOP, ALICE),
+        (MALLORY, ALICE),
+    ] {
+        let wrap = bed.wrap_of_names(by, &names, to);
+        let says = bed.brings_later(by, &wrap, 20);
+        assert_eq!(says, WrapAdded::NoClaim, "from {by} for {to}");
+    }
+}
+
+/// Bob comes in as a guest of the account.
+fn let_in_a_guest(bed: &mut Bed) {
+    let guest = match invitation() {
+        Op::MemberInvite {
+            member,
+            kind,
+            invite_hash,
+            groups,
+            app,
+            role: _,
+        } => Op::MemberInvite {
+            member,
+            kind,
+            role: Role::Guest,
+            invite_hash,
+            groups,
+            app,
+        },
+        other => panic!("another order: {other:?}"),
+    };
+    let invites = bed.change(vec![says(ALICES_LAPTOP, guest)], Vec::new(), 10);
+    bed.must(AddsAs::Member, invites, 10);
+    let join = bed.join(11);
+    bed.must(bed.invited(), join, 11);
+}
+
+/// Bob has joined, and nobody who has the key of the names was at a computer. Alice's laptop asks who still needs it, and brings it. Then nobody
+/// does. Whoever is in no team, or is only a guest, does not hear who works here.
+#[test]
+fn whoever_works_here_hears_who_cannot_read_the_names() {
+    let mut bed = Bed::with_bob();
+    let bobs = MissingWrap {
+        kind: WrapKind::Names,
+        recipient: bed.id_of(BOB),
+    };
+    let asks = |bed: &Bed, by, from| bed.hears_who_misses(by, from, KeyOf::Names, 20);
+    assert_eq!(asks(&bed, ALICE, ALICES_LAPTOP), Ok(vec![bobs]));
+    assert_eq!(asks(&bed, MALLORY, MALLORY), Err(NotGiven::NoRight));
+    let wrap = bed.wrap_of_names(ALICES_LAPTOP, &bed.names_key(), BOB);
+    assert_eq!(wrap.recipient, bobs.recipient);
+    assert_eq!(
+        bed.brings_later(ALICES_LAPTOP, &wrap, 20),
+        WrapAdded::Stored
+    );
+    assert_eq!(asks(&bed, ALICE, ALICES_LAPTOP), Ok(Vec::new()));
+
+    let mut bed = Bed::open();
+    let_in_a_guest(&mut bed);
+    assert_eq!(asks(&bed, ALICE, ALICES_LAPTOP), Ok(Vec::new()));
+    assert_eq!(asks(&bed, BOB, BOBS_LAPTOP), Err(NotGiven::NoRight));
+}
+
 /// Alice's phone makes her second key, and the link to the first one does not come with it. The phone brings it later, sealed to the second
 /// key and to nothing else: whoever has a device alone is not to get the old key by this way.
 #[test]
@@ -150,7 +249,8 @@ fn an_older_key_is_sealed_to_the_newest_one() {
 }
 
 /// The company makes a recovery key, and Bob agrees that it may open his files on the day on which he leaves. Both entries come from an
-/// admin, who does not have Bob's key. So Bob's laptop brings the wrap, and only from the day on which he has agreed.
+/// admin, who does not have Bob's key. So Bob's laptop brings the wrap, and only from the day on which he has agreed. Until it is there, Alice
+/// hears that it is missing: on the day on which Bob leaves it would be too late.
 #[test]
 fn the_key_for_the_company_comes_from_the_person_himself() {
     let mut bed = Bed::with_bob();
@@ -174,9 +274,23 @@ fn the_key_for_the_company_comes_from_the_person_himself() {
         along: vec![BOBS_LAPTOP],
         ..says(ALICES_LAPTOP, managed)
     };
+    let of = |who| KeyOf::Member {
+        member: member(who),
+    };
+    let alice = |bed: &Bed| bed.hears_who_misses(ALICE, ALICES_LAPTOP, of(BOB), now);
+    assert_eq!(alice(&bed), Ok(Vec::new()), "Bob has not agreed");
     let change = bed.change(vec![agrees], Vec::new(), now);
     bed.must(AddsAs::Member, change, now);
+    let for_the_company = MissingWrap {
+        kind: WrapKind::Escrow,
+        recipient: wrap.recipient,
+    };
+    assert_eq!(alice(&bed), Ok(vec![for_the_company]));
+    // Bob is no admin, so he hears nothing about Alice.
+    let bob = bed.hears_who_misses(BOB, BOBS_LAPTOP, of(ALICE), now);
+    assert_eq!(bob, Err(NotGiven::NoRight));
     assert_eq!(bed.brings_later(BOBS_LAPTOP, &wrap, now), WrapAdded::Stored);
+    assert_eq!(alice(&bed), Ok(Vec::new()));
 }
 
 /// Alice makes the key of "sales" and nobody else has it yet. Whoever is in the group brings it to the others. Alice's phone goes out and she

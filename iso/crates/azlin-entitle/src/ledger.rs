@@ -75,6 +75,12 @@ impl SourceKind {
             SourceKind::Refund | SourceKind::Chargeback | SourceKind::Operator
         )
     }
+
+    /// Whether days of this kind are a gift: when an order is ended, nobody gets money for them.
+    #[must_use]
+    pub const fn is_gift(self) -> bool {
+        matches!(self, SourceKind::Voucher | SourceKind::Operator)
+    }
 }
 
 /// An event's once-only key and kind: "the same id twice is one effect".
@@ -100,6 +106,9 @@ pub enum Rest {
     DayForDay,
     /// The days that are left are worth this many days in the new plan. Without a change of the plan they stay as they are.
     Worth(Days),
+    /// No day is left, so the period begins now, in the middle of a day. The rest of today comes on top of the days that were bought, and
+    /// it counts as a gift: whoever buys a month and gives it back on the same day has used one day of it, and not none.
+    BeginsToday,
 }
 
 /// What happens to an account's plan or period (4.1's flows).
@@ -134,6 +143,17 @@ pub enum Event {
         /// The id of the grant this undoes.
         of: EventId,
     },
+    /// The operator ended an order and its money goes back, so days that were paid for go back too. Unlike a reduction it names no
+    /// payment: nobody can see which order the tokens of an account came from (D37). It takes nothing that was a gift
+    /// ([`AccountState::paid_left`]).
+    TakenBack {
+        /// The account.
+        account: AccountId,
+        /// How many days, 1 to [`Days::MAX`].
+        days: Days,
+        /// The once-only key and the kind (a reversal or the operator). The key may not show the order.
+        source: Source,
+    },
     /// An upgrade or a downgrade: the plan changes, the period does not (N7).
     TierChanged {
         /// The account.
@@ -163,6 +183,7 @@ impl Event {
         match self {
             Event::PeriodGranted { account, .. }
             | Event::PeriodReduced { account, .. }
+            | Event::TakenBack { account, .. }
             | Event::TierChanged { account, .. }
             | Event::Invited { account, .. } => account,
         }
@@ -217,6 +238,9 @@ pub enum LedgerError {
         "the plan changes while days are left, and nobody said what they are worth in the new one"
     )]
     RestNotWeighed,
+    /// More days are to be taken back than the account has left of those that were paid for.
+    #[error("the account does not have so many paid days left")]
+    NotLeft,
     /// A reduction names its own id as the grant it undoes.
     #[error("a reduction cannot undo itself")]
     BadChain,
@@ -346,6 +370,18 @@ fn visible_change(
         || old.registry_state() != state_at(period, today)
 }
 
+/// How many of the days that are left are gifts, when `left` days count as `kept` from now on: the same part of them, rounded up.
+///
+/// Example: ten of 40 days came from a voucher. In a larger plan the 40 days are worth 9, and 3 of those are gifts.
+fn gifts_in(gifts: Days, left: Days, kept: Days) -> Days {
+    if left.get() == 0 {
+        return Days::new(0);
+    }
+    let part = u64::from(gifts.min(left).get()) * u64::from(kept.get());
+    let part = part.div_ceil(u64::from(left.get()));
+    u32::try_from(part).map_or(kept, |part| Days::new(part).min(kept))
+}
+
 /// A repeat: nothing is written; the draft that is still owed goes out again.
 fn repeat<P: PlanBook + ?Sized>(
     plans: &P,
@@ -407,21 +443,23 @@ fn decide<P: PlanBook + ?Sized>(
                 });
             }
             let changes = state.tier.as_ref().is_some_and(|had| had != tier);
-            let base = match (state.period_until, rest) {
-                (Some(end), _) if end > today && !changes => end,
-                (Some(end), Rest::DayForDay) if end > today => {
-                    if source.kind != SourceKind::Operator {
-                        return Err(LedgerError::RestNotWeighed);
-                    }
-                    end
-                }
-                (Some(end), Rest::Worth(days)) if end > today => {
-                    today.plus(*days).ok_or(LedgerError::DayOverflow)?
-                }
-                _ => today,
+            let left = state.left(today);
+            // what the days that are left count from now on, and the rest of today where the period begins
+            let (kept, on_top) = match rest {
+                Rest::BeginsToday if left.get() == 0 => (left, 1),
+                _ if left.get() == 0 || !changes => (left, 0),
+                Rest::Worth(days) => (*days, 0),
+                Rest::DayForDay if source.kind == SourceKind::Operator => (left, 0),
+                Rest::DayForDay | Rest::BeginsToday => return Err(LedgerError::RestNotWeighed),
             };
-            let end = base.plus(Days::new(net)).ok_or(LedgerError::DayOverflow)?;
+            let base = today.plus(kept).ok_or(LedgerError::DayOverflow)?;
+            let given = Days::new(net.saturating_add(on_top));
+            let end = base.plus(given).ok_or(LedgerError::DayOverflow)?;
             check_period(end, today)?;
+            let gifts = gifts_in(state.gifts, left, kept);
+            let new = if source.kind.is_gift() { net } else { 0 };
+            let new = new.saturating_add(on_top);
+            state.gifts = Days::new(gifts.get().saturating_add(new));
             state.tier = Some(tier.clone());
             state.period_until = Some(end);
             let draft = issue(plans, account, &mut state, today)?;
@@ -468,6 +506,7 @@ fn decide<P: PlanBook + ?Sized>(
             let tier = state.tier.clone();
             let draft = if state.version > 0 && visible_change(&state, tier.as_ref(), end, today) {
                 state.period_until = end;
+                state.gifts = state.gifts.min(state.left(today));
                 Some(issue(plans, account, &mut state, today)?)
             } else {
                 None
@@ -475,6 +514,30 @@ fn decide<P: PlanBook + ?Sized>(
             Ok(Decision {
                 write: Some(state),
                 draft,
+                effect: Effect::Applied,
+            })
+        }
+        Event::TakenBack { days, source, .. } => {
+            if !source.kind.is_reversal() {
+                return Err(LedgerError::WrongSourceKind);
+            }
+            check_days(*days)?;
+            let mut state = match old {
+                Some(state) if state.seen.contains(&source.id) => {
+                    return repeat(plans, account, state)
+                }
+                Some(state) if state.version > 0 => state.clone(),
+                Some(_) | None => return Err(LedgerError::UnknownAccount),
+            };
+            if *days > state.paid_left(today) {
+                return Err(LedgerError::NotLeft);
+            }
+            state.seen.insert(source.id);
+            state.period_until = state.period_until.map(|end| end.saturating_minus(*days));
+            let draft = issue(plans, account, &mut state, today)?;
+            Ok(Decision {
+                write: Some(state),
+                draft: Some(draft),
                 effect: Effect::Applied,
             })
         }
@@ -521,6 +584,7 @@ fn decide<P: PlanBook + ?Sized>(
             }
             state.tier = Some(tier.clone());
             state.period_until = *until;
+            state.gifts = state.left(today);
             let draft = issue(plans, account, &mut state, today)?;
             Ok(Decision {
                 write: Some(state),

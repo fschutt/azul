@@ -27,8 +27,9 @@ use azlin_entitle::{
     Source, SourceKind, StoreError, TierId,
 };
 use azlin_proto::args;
-use azlin_proto::hrana::{HttpPost, Row, Stmt, Tx, TxError};
-use azlin_proto::rowsig::{Msg, CAS_TRIES};
+use azlin_proto::hrana::{Client, HranaError, HttpPost, Row, Stmt, Tx, TxError};
+use azlin_proto::master::MasterKey;
+use azlin_proto::rowsig::{mac_ok, Msg, CAS_TRIES};
 use azlin_proto::units::{ByteSize, Days, UnixSecs, WorkerClock};
 use azlin_proto::voucher as voucher_code;
 use azlin_regbase::{AccountKind, Features, RegionSet};
@@ -52,7 +53,7 @@ const MOVED: &str = "the account changed meanwhile";
 
 /// The columns that [`state_of`] reads, and the seal.
 const COLUMNS: &str =
-    "account, rev, tier, period_until, version, last_issued, handed_over, seen, pending, mac";
+    "account, rev, tier, period_until, version, last_issued, handed_over, seen, pending, gifts, mac";
 
 /// What each plan gives. The name of a tier is its size (`1TB`), whichever price list sold it, so no price list is asked.
 ///
@@ -205,6 +206,7 @@ fn sealed_text(account: &AccountId, state: &AccountState) -> Result<Vec<u8>, Res
         .int(int(state.handed_over)?)
         .text(&seen_text(&state.seen))
         .text(&pending_text(&state.pending))
+        .int(i64::from(state.gifts.get()))
         .bytes())
 }
 
@@ -230,6 +232,7 @@ fn state_of(r: &Row<'_>) -> Result<(AccountId, AccountState), Response> {
         handed_over: number("handed_over")?,
         seen: seen_of(&r.str("seen")).ok_or_else(|| bad("seen"))?,
         pending: pending_of(&r.str("pending")).ok_or_else(|| bad("pending"))?,
+        gifts: Days::from_i64(r.i64("gifts")).ok_or_else(|| bad("gifts"))?,
     };
     Ok((account, state))
 }
@@ -288,24 +291,109 @@ async fn written<H: HttpPost>(
     state: &AccountState,
 ) -> Result<Stmt, Response> {
     let master = svc.current_master().await?;
-    let mac = money_seal::seal(&master, &sealed_text(account, state)?);
+    row_of(&master, account, state)
+}
+
+/// [`written`] with the seal key at hand.
+fn row_of(master: &MasterKey, account: &AccountId, state: &AccountState) -> Result<Stmt, Response> {
+    let mac = money_seal::seal(master, &sealed_text(account, state)?);
     let day = |day: Option<Day>| day.map(|day| i64::from(day.get()));
     let (rev, version) = (int(state.rev)?, int(state.version)?);
     let brought = int(state.handed_over)?;
     let tier = state.tier.as_ref().map(|tier| tier.as_str().to_string());
     let (seen, pending) = (seen_text(&state.seen), pending_text(&state.pending));
+    let gifts = i64::from(state.gifts.get());
     let name = account.to_string();
     Ok(if rev == 1 {
         Stmt::new(
-            "insert into paid_accounts(account, rev, tier, period_until, version, last_issued, handed_over, seen, pending, mac) values(?,?,?,?,?,?,?,?,?,?) on conflict(account) do nothing",
-            args![name, rev, tier, day(state.period_until), version, day(state.last_issued), brought, seen, pending, mac],
+            "insert into paid_accounts(account, rev, tier, period_until, version, last_issued, handed_over, seen, pending, gifts, mac) values(?,?,?,?,?,?,?,?,?,?,?) on conflict(account) do nothing",
+            args![name, rev, tier, day(state.period_until), version, day(state.last_issued), brought, seen, pending, gifts, mac],
         )
     } else {
         Stmt::new(
-            "update paid_accounts set rev = ?, tier = ?, period_until = ?, version = ?, last_issued = ?, handed_over = ?, seen = ?, pending = ?, mac = ? where account = ? and rev = ?",
-            args![rev, tier, day(state.period_until), version, day(state.last_issued), brought, seen, pending, mac, name, rev - 1],
+            "update paid_accounts set rev = ?, tier = ?, period_until = ?, version = ?, last_issued = ?, handed_over = ?, seen = ?, pending = ?, gifts = ?, mac = ? where account = ? and rev = ?",
+            args![rev, tier, day(state.period_until), version, day(state.last_issued), brought, seen, pending, gifts, mac, name, rev - 1],
         )
     })
+}
+
+/// Why AzCtl cannot read what an account has.
+#[derive(Debug)]
+pub(crate) enum NotRead {
+    Db(HranaError),
+    /// The row does not read, or it has no seal of ours: somebody else wrote it.
+    NotOurs,
+}
+
+/// [`read`] for AzCtl, which has the seal keys itself.
+pub(crate) async fn read_with<H: HttpPost>(
+    accounts: &Client<H>,
+    masters: &[MasterKey],
+    account: &AccountId,
+) -> Result<Option<AccountState>, NotRead> {
+    let sql = format!("select {COLUMNS} from paid_accounts where account = ?");
+    let rows = accounts
+        .query(&sql, args![account.to_string()])
+        .await
+        .map_err(NotRead::Db)?;
+    let Some(r) = rows.first() else {
+        return Ok(None);
+    };
+    let (account, state) = state_of(&r).map_err(|_| NotRead::NotOurs)?;
+    let msg = sealed_text(&account, &state).map_err(|_| NotRead::NotOurs)?;
+    if mac_ok(masters, &msg, r.opt_str("mac").as_deref()) {
+        Ok(Some(state))
+    } else {
+        Err(NotRead::NotOurs)
+    }
+}
+
+/// The statement that takes `days` off `account`, whose row is `state`: an order ended, and they go back as money. It changes no row
+/// when somebody else was faster.
+///
+/// # Errors
+///
+/// The account does not have so many days that were paid for.
+pub(crate) fn taken_back(
+    master: &MasterKey,
+    account: &AccountId,
+    state: &AccountState,
+    days: Days,
+    today: Day,
+) -> Result<Stmt, Response> {
+    let one = OneAccount {
+        account: *account,
+        state: Some(state.clone()),
+    };
+    // Only the row counts here. The paper for the storage is made when it is brought ([`owed`]), with the regions of that program.
+    let plans = Plans {
+        regions: RegionSet::empty(),
+    };
+    // The note of the end has the order's hash and is written once. An id made of the order would show here whose order it was (D37).
+    let id = <[u8; 32]>::try_from(azlin_proto::random_vec(32))
+        .map_err(|_| Response::error(500, "internal", "no random numbers"))?;
+    let mut ledger = Ledger::new(one, &plans);
+    let event = Event::TakenBack {
+        account: *account,
+        days,
+        source: Source {
+            id: EventId::from_bytes(id),
+            kind: SourceKind::Operator,
+        },
+    };
+    ledger.apply(today, event).map_err(not_applied)?;
+    match ledger.into_store().state {
+        // as in [`write`]: one more than the row that was read
+        Some(after) => row_of(
+            master,
+            account,
+            &AccountState {
+                rev: state.rev + 1,
+                ..after
+            },
+        ),
+        None => Err(try_again()),
+    }
 }
 
 /// How a change of a row ended.
@@ -429,15 +517,17 @@ async fn gift<H: HttpPost>(
         let why = "this storage is paid for without an end; keep the token for another one";
         return Err(Response::error(409, "no_end", why));
     }
-    // The first day of a period is the rest of today.
-    let first = u32::from(left == 0);
     let in_days = |days: i64| Days::from_i64(days).map_or(Days::MAX, |days| days.min(Days::MAX));
     let own = before.and_then(|state| state.tier.as_ref());
     let Some(own) = own.filter(|own| *own != bought) else {
         return Ok(Gift {
             tier: bought.clone(),
-            days: in_days(i64::from(days) + i64::from(first)),
-            rest: Rest::DayForDay,
+            days: in_days(i64::from(days)),
+            rest: if left == 0 {
+                Rest::BeginsToday
+            } else {
+                Rest::DayForDay
+            },
             credited: None,
         });
     };
@@ -446,16 +536,24 @@ async fn gift<H: HttpPost>(
         let worth = in_days(scaled(i64::from(left), old, new));
         return Ok(Gift {
             tier: bought.clone(),
-            days: in_days(i64::from(days) + i64::from(first)),
-            rest: Rest::Worth(worth),
+            days: in_days(i64::from(days)),
+            rest: if left == 0 {
+                Rest::BeginsToday
+            } else {
+                Rest::Worth(worth)
+            },
             credited: Some(worth.get()),
         });
     }
     let worth = scaled(i64::from(days), new, old).max(1);
     Ok(Gift {
         tier: own.clone(),
-        days: in_days(worth.saturating_add(i64::from(first))),
-        rest: Rest::DayForDay,
+        days: in_days(worth),
+        rest: if left == 0 {
+            Rest::BeginsToday
+        } else {
+            Rest::DayForDay
+        },
         credited: None,
     })
 }
@@ -470,6 +568,11 @@ struct Once<'a> {
     bought: TierId,
     days: u32,
     change_tier: bool,
+}
+
+/// The account that `period_tokens` names as the owner of a token. `None` for a drive of the old servers.
+pub(crate) fn account_in_note(note: &str) -> Option<AccountId> {
+    note.strip_prefix("account:")?.parse().ok()
 }
 
 /// The account that had `key`, as `period_tokens` writes it. `None`: nobody had it.

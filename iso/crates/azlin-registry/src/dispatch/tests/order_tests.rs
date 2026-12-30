@@ -226,6 +226,7 @@ fn whatever_stops_an_order_has_a_code_and_a_word() {
         Stopped::NoSuchAccount,
         Stopped::AnotherKeyIsActive,
         Stopped::Contradiction(Invariant::new("two_owners").into()),
+        Stopped::TimeNotAgreed,
     ];
     let whys = ReadOnlyWhy::ALL.into_iter().map(AccountSays::ReadOnly);
     let says = whys.chain([AccountSays::Banned, AccountSays::Closed]);

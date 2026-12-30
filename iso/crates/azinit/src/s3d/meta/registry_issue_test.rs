@@ -23,7 +23,7 @@ use azlin_registry::testkit::{
     connection, devices_out, first_entry, key_proof, keys_with, member_out, signing_key, Fixture,
 };
 use azlin_registry::{
-    AccountState, Change, DeviceRow, DeviceState, MemberRow, MemberState, RegistryStore,
+    AccountState, Change, DeviceRow, DeviceState, MemberRow, MemberState, RegistryStore, Sure,
 };
 use azlin_seams::Hash48;
 use rusqlite::{params, Connection};
@@ -128,7 +128,12 @@ fn done<R>(
 ) {
     let db = leader.sm.lock();
     let mut rows = SqlRegistry::new(&db.conn);
-    let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(1_000), leader.now());
+    let ctx = ApplyCtx::new(
+        MetaGroupId::FIRST,
+        LogIndex::new(1_000),
+        leader.now(),
+        Sure::Agreed,
+    );
     let applied = work(&rows, &ctx).unwrap();
     assert!(
         !applied.changes.is_empty(),
@@ -205,8 +210,8 @@ impl Leads for Behind<'_> {
         &self.papers
     }
 
-    fn now(&self) -> LeaderTime {
-        self.group.now()
+    fn now(&self) -> Result<LeaderTime, NodeError> {
+        Leads::now(self.group)
     }
 
     async fn look_with<T: Send + 'static>(
@@ -510,8 +515,8 @@ async fn a_key_that_was_replaced_on_the_way_is_not_used() {
             self
         }
 
-        fn now(&self) -> LeaderTime {
-            self.group.now()
+        fn now(&self) -> Result<LeaderTime, NodeError> {
+            Leads::now(self.group)
         }
 
         async fn look_with<T: Send + 'static>(
@@ -556,6 +561,22 @@ async fn a_leader_without_the_key_gives_out_nothing() {
     let asked = carol.asks_with(carol.laptop, OPEN, None);
     assert_eq!(refresh(&leader, &asked).await.unwrap(), Refreshed::NotNow);
     assert_eq!(leader.entries(), entries);
+}
+
+/// With a clock that is a year ahead a credential for some hours would be good for a year. The laptop asks again, and when the clock is right
+/// it gets one.
+#[tokio::test]
+async fn a_leader_that_does_not_know_the_time_signs_no_credential() {
+    let leader = Leader::founded().await;
+    let carol = Carol::on(&leader, 1);
+    let asked = carol.asks_with(carol.laptop, OPEN, None);
+    let entries = leader.entries();
+    leader.knows_the_time(false);
+    let said = refresh(&leader, &asked).await;
+    assert!(matches!(said, Err(NodeError::Unavailable(_))), "{said:?}");
+    assert_eq!(leader.entries(), entries, "and no entry says that he did");
+    leader.knows_the_time(true);
+    gets(&leader, &asked).await;
 }
 
 /// The day on which two computers seem to have asked with the key of `device`.

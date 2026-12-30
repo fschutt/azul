@@ -545,6 +545,7 @@ dependencies = [
  "azlin-known",
  "azlin-mesh",
  "azlin-metasafety",
+ "azlin-oprows",
  "azlin-orders",
  "azlin-pair",
  "azlin-pay-methods",
@@ -591,6 +592,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "tempfile",
+ "thiserror 2.0.21",
  "time",
  "tokio",
  "tokio-rustls",
@@ -777,6 +779,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-enroll",
  "azlin-groupkeys",
+ "azlin-guest-proof",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
@@ -914,7 +917,6 @@ dependencies = [
 name = "azlin-enroll"
 version = "0.1.0"
 dependencies = [
- "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
  "base64 0.22.1",
@@ -1113,6 +1115,7 @@ dependencies = [
 name = "azlin-oprows"
 version = "0.1.0"
 dependencies = [
+ "azlin-links",
  "azlin-proto",
  "azlin-regbase",
  "thiserror 2.0.21",
@@ -1264,6 +1267,7 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-erasure",
+ "azlin-guest-proof",
  "azlin-keys",
  "azlin-known",
  "azlin-links",

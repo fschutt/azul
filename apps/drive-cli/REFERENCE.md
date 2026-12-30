@@ -1178,22 +1178,52 @@ azdrive cloud unlock
 
 ### `azdrive cloud recover`
 
-Get the drive key with the recovery code.
+Get the drive key with the recovery code, or come back with the paper or two cards.
 
 ```text
-azdrive cloud recover --code-file FILE | -
+azdrive cloud recover --code-file FILE | - | --paper FILE | --contacts FILE [--yes] [--recovery-out FILE]
 ```
 
 This device gets the key of the drive with the recovery code. The code is read from a file, or from standard input with a dash; a code on the command line is refused.
 
+In an account on storage servers the paper brings you back when every computer of yours is lost. So do the cards of two people (azdrive cloud way-back): put the text of both into one file. The first run takes every other device of yours out and lets this computer in, and it needs --yes for that. This computer then waits, two days with the paper and two weeks with the cards, so that somebody can say no when it is not you. Run the same command again after that time. It makes a new key and a new paper, for which --recovery-out names the file. The cards go on to work.
+
 Flags:
 
 - `--code-file FILE`: the file with the recovery code
+- `--paper FILE`: the file with the text of the paper; - reads standard input
+- `--contacts FILE`: the file with the texts of two cards; - reads standard input
+- `--yes`: take every other device of yours out
+- `--recovery-out FILE`: write the new paper into this file
 
 Examples:
 
 ```bash
 azdrive cloud recover --code-file ./recovery.txt
+azdrive cloud recover --paper ./paper.txt --yes
+azdrive cloud recover --contacts ./two-cards.txt --recovery-out ./new-paper.txt
+```
+
+### `azdrive cloud way-back`
+
+Make a new paper, or cards for three people who can bring you back.
+
+```text
+azdrive cloud way-back --recovery-out FILE | --cards-out FILE [--yes]
+```
+
+Makes what brings you back when every device of yours is lost, in an account on storage servers. --recovery-out names the file for a new paper. --cards-out makes cards for three people whom you trust: for ./card.txt they are ./card.txt.1, ./card.txt.2 and ./card.txt.3. One card alone is worth nothing. Two together bring you back, and could also take over your account, so give each to another person. Print the files, then delete them. What one device alone has made counts after thirty days, because it could be a stolen one; what you had before counts until then. When something new waits already, --yes puts this in its place.
+
+Flags:
+
+- `--recovery-out FILE`: write a new paper into this file
+- `--cards-out FILE`: write three cards into files with this name and a number
+- `--yes`: also when others wait that would then never count
+
+Examples:
+
+```bash
+azdrive cloud way-back --recovery-out ./paper.txt --cards-out ./card.txt
 ```
 
 ### `azdrive cloud rotate`

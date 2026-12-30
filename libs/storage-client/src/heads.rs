@@ -464,10 +464,10 @@ impl Client {
         ours: Option<&Ours>,
     ) -> Result<Measured, NotDone> {
         let shown = &said.shown;
-        let first = match *shown {
+        let empty = match *shown {
             Shown::Nothing { restores } => {
                 let account = beside.history.account();
-                Box::pin(self.first_entry(account, beside.space, restores, said)).await?
+                Box::pin(self.never_had_one(account, beside.space, restores, said)).await?
             }
             // Only a space without a head needs it.
             Shown::Head { .. } => Err(NoWord::Contradicts),
@@ -486,18 +486,17 @@ impl Client {
             history: beside.history,
         };
         let patience = self.limits.answer;
-        Ok(Box::pin(weigh(beside, memory, shown, first, ours, patience)).await)
+        Ok(Box::pin(weigh(beside, memory, shown, empty, ours, patience)).await)
     }
 
-    /// The number of the first entry of a space that has no head by the word of a node, when the metadata
-    /// group has signed the same just now.
-    async fn first_entry(
+    /// Whether a space never had a head: a node says so, and the metadata group has signed the same just now.
+    async fn never_had_one(
         &self,
         account: AccountId,
         space: SpaceId,
         restores: RestoreEpoch,
         said: &Said,
-    ) -> Result<Result<EntryNumber, NoWord>, NotDone> {
+    ) -> Result<Result<(), NoWord>, NotDone> {
         let Some(signed) = &said.signed else {
             return Ok(Err(NoWord::NotSigned));
         };
@@ -1256,7 +1255,7 @@ async fn arrived<H: History>(
 }
 
 /// Measures what a node shows, and changes nothing: the note as it is to be from now on, and what
-/// the head is for this device. `first` is the number of the first entry, for a space without a head.
+/// the head is for this device. `empty` says whether it counts that a space has no head.
 /// `patience` is for the entries that a new device only notes.
 ///
 /// It only fetches and compares. What comes out is put together by [`no_head`] and [`Measure::result`],
@@ -1265,7 +1264,7 @@ async fn weigh<H: History>(
     beside: Beside<'_, H>,
     memory: &Memory,
     shown: &Shown,
-    first: Result<EntryNumber, NoWord>,
+    empty: Result<(), NoWord>,
     ours: Option<&Ours>,
     patience: Duration,
 ) -> Measured {
@@ -1281,8 +1280,8 @@ async fn weigh<H: History>(
     else {
         // First what this device knows by itself: a space that had a head has not become a new one.
         let weighed = weighed?;
-        let first = first.map_err(|why| Halt::Unsure(Unsure::NothingYet(why)))?;
-        return Ok(no_head(beside, memory, weighed, first, ours));
+        empty.map_err(|why| Halt::Unsure(Unsure::NothingYet(why)))?;
+        return Ok(no_head(beside, memory, weighed, ours));
     };
     // When the note and the entry are both against it, the note is the better reason: it is what
     // this device knows by itself.
@@ -1357,14 +1356,13 @@ fn no_head<H>(
     beside: Beside<'_, H>,
     memory: &Memory,
     mut weighed: Weighed,
-    first: EntryNumber,
     ours: Option<&Ours>,
 ) -> (Box<Memory>, Box<Accepted>) {
     if let Some(epoch) = lost_with_all(beside, ours) {
         weighed.open = Some(epoch);
     }
     let accepted = Accepted {
-        base: Base::empty(beside.space, first, weighed.epoch),
+        base: Base::empty(beside.space, weighed.epoch),
         theirs: None,
         open: weighed.open,
         stands: Stands::Sound(Common::Nothing),

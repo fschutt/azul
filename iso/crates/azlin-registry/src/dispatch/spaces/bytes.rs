@@ -9,6 +9,7 @@ use super::keys::KeyRefused;
 use super::sealed::Unsound;
 use super::sent::NotAnEntry;
 use super::{Added, ListSays, Message, NewKeys, Refused, Sent, SpacesCmd, SpacesReply};
+use crate::apply::TimeNotAgreed;
 use crate::canon::{Canon, Reader, Writer};
 use crate::error::CanonError;
 
@@ -108,6 +109,7 @@ impl Canon for Refused {
                 w.u8(18);
                 says.put(w);
             }
+            Refused::TimeNotAgreed(TimeNotAgreed) => w.u8(19),
         }
     }
 
@@ -134,6 +136,7 @@ impl Canon for Refused {
             16 => Refused::Key(KeyRefused::get(r)?),
             17 => Refused::Ends(Canon::get(r)?),
             18 => Refused::Account(Canon::get(r)?),
+            19 => Refused::TimeNotAgreed(TimeNotAgreed),
             _ => return Err(CanonError::BadTag("Refused")),
         })
     }

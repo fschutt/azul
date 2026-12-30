@@ -12,6 +12,7 @@
 //! questions, and each device gets the way from its question to the root.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::hash::Hash;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;

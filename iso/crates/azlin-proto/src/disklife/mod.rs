@@ -20,7 +20,7 @@ pub mod parse;
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::Seed;
+use crate::keys::HasStoreKeys;
 use crate::nodesig::{NodeReport, NodeSigned, Refused};
 use crate::placement::DiskState;
 
@@ -208,7 +208,7 @@ pub struct SignedRow {
 
 impl DiskRow {
     /// The row signed with the node's key.
-    pub fn sign(&self, seed: &Seed) -> Result<SignedRow, String> {
+    pub fn sign(&self, by: &impl HasStoreKeys) -> Result<SignedRow, String> {
         let body = serde_json::to_string(self).map_err(|e| e.to_string())?;
         let sig = NodeSigned::sign(
             DiskStateReport {
@@ -217,7 +217,7 @@ impl DiskRow {
                 updated_at: self.updated_at,
                 body: &body,
             },
-            seed,
+            by,
         )
         .sig()
         .to_string();

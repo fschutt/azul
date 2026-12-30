@@ -12,6 +12,7 @@
 //! - [`exit`]: how an s3d run ended, as init reads it (and the classes that decide whether a
 //!   release is rolled back);
 //! - [`files`]: the names under `/run/azlin` that s3d and init share;
+//! - [`orders`]: what the operator can order from a server, and what it answers;
 //! - [`requests`]: the commands s3d leaves for init, typed on both sides;
 //! - [`roles`]: the words the one binary is started with (`s3d`, `logship`, `poweroff`);
 //! - [`started`]: the settings each program gets, and what init hands it after its locks are closed.
@@ -22,6 +23,7 @@
 
 pub mod exit;
 pub mod files;
+pub mod orders;
 pub mod requests;
 pub mod roles;
 pub mod started;

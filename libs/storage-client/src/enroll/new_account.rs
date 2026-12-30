@@ -10,6 +10,7 @@ use std::{
 };
 
 use azlin_keys::strong::{
+    names::NamesKey,
     person::{make_missing, Older, Person, PersonDevice, PersonKey},
     recovery::{
         SetNumber, StandingWays, StrongCode, WayForm, WayKeys, WayOwner, WayPublic, WaySet,
@@ -17,33 +18,40 @@ use azlin_keys::strong::{
     KeyBundle, Signer as SealedBy,
 };
 use azlin_policy::Policy as Rules;
-use azlin_seams::{AccountId, AccountKind, Entropy, Epoch, MemberId, Stamp};
+use azlin_seams::{AccountId, AccountKind, Entropy, Epoch, Hash48, MemberId, Secret, Stamp};
 use azlin_teamlog::{
-    account_number, canonical_of, AccountRandom, DecodedEntry, EntryCodec, EntryDecoder, Op,
-    PublicKeys, Signer, TooLong,
+    account_number, canonical_of, names_hash, AccountRandom, DecodedEntry, EntryCodec,
+    EntryDecoder, Op, PublicKeys, Signer, TooLong,
 };
 use azlin_wire::{
     ids::Voucher,
-    values::Setting,
+    values::{SealedNames, Setting},
     verbs::{Adding, TeamChange, TeamLogAppend},
 };
 use azul_crypto::policy::Policy;
 use zeroize::Zeroizing;
 
 use super::{
-    entry::{sign_all, NoEntry, Spot},
+    entry::{sign_all, NoEntry, Order, Spot},
     own_keys::{behind_hash, public_of, read_seeds, with_hash, Kept, NoKeys, OwnDevice, SEEDS},
-    person::{change_of, strong_of, way_for_log},
+    person::{all_wrapped, change_with, strong_of, way_for_log},
 };
+use crate::new_keys::names::{names_key_for, EntryNames};
 
 /// The letters of a code, with the hyphens between its 13 groups.
 const PAPER: usize = 13 * 4 + 12;
 
+/// The bytes of the key of the names.
+const NAMES: usize = 32;
+
 /// The domain of the hash over what is kept.
 const KEPT_DOMAIN: &str = "azlin-new-account-kept-v1";
 
-/// What is kept, without the first entry at its end: the length of an entry differs.
-const BEFORE_ENTRY: usize = OwnDevice::KEPT + SEEDS + PAPER;
+/// The bytes that say how long the sealed names are.
+const LENGTH: usize = 4;
+
+/// What is kept, without the sealed names and the first entry at its end: the length of both differs.
+const BEFORE_NAMES: usize = OwnDevice::KEPT + SEEDS + PAPER + NAMES + LENGTH;
 
 /// An account that is not open yet, or of which this device does not know whether it is.
 ///
@@ -60,56 +68,90 @@ pub struct NewAccount {
     member: MemberId,
     person: KeyBundle,
     person_public: PublicKeys,
-    random: AccountRandom,
     /// The time that stands in the first entries. It is kept, because the same entries have to come out again.
     at: Stamp,
-    /// The rules of the account, for the same reason: a newer version of the program can begin with others.
-    rules: Rules,
+    /// The order of the first entry, for the same reason: a newer version of the program can begin with other rules.
+    genesis: Op,
+    /// The names in the first entry and the hash that it signs, also for this reason: the same names sealed again have other bytes.
+    sealed: (SealedNames, Hash48),
     paper: StrongCode,
+    /// The key of the names in the log. The first entry says its id.
+    names: NamesKey,
+}
+
+/// What nobody but this device knows.
+struct Drawn {
+    person: KeyBundle,
+    random: AccountRandom,
+    paper: StrongCode,
+    names: Secret<NAMES>,
 }
 
 impl NewAccount {
-    /// Draws a new account, with the usual rules for this kind of account.
+    /// Draws a new account, with the usual rules for this kind of account. `who` are the names of the person and of this device
+    /// ([`EntryNames::Person`]). They are sealed, and no server reads them.
     ///
     /// # Errors
     ///
-    /// No random numbers.
-    pub fn draw(kind: AccountKind, at: Stamp, ent: &mut dyn Entropy) -> Result<NewAccount, NoKeys> {
+    /// No random numbers, or `who` are not the names of a person.
+    pub fn draw(
+        kind: AccountKind,
+        who: &EntryNames,
+        at: Stamp,
+        ent: &mut dyn Entropy,
+    ) -> Result<NewAccount, NoEntry> {
         let first = OwnDevice::draw(ent)?;
-        let member = MemberId::generate(ent)?;
-        let person = KeyBundle::generate(ent)?;
-        let random = AccountRandom::draw(ent)?;
-        let paper = StrongCode::generate(ent)?;
-        NewAccount::of(
-            first,
-            member,
-            person,
-            random,
-            at,
-            paper,
-            Rules::defaults(kind),
-        )
+        let member = MemberId::generate(ent).map_err(NoKeys::from)?;
+        let drawn = Drawn {
+            person: KeyBundle::generate(ent).map_err(NoKeys::from)?,
+            random: AccountRandom::draw(ent).map_err(NoKeys::from)?,
+            paper: StrongCode::generate(ent).map_err(NoKeys::from)?,
+            names: Secret::generate(ent).map_err(NoKeys::from)?,
+        };
+        let rules = Rules::defaults(kind);
+        NewAccount::of(first, member, drawn, at, rules, |key, genesis| {
+            who.seal(key, genesis, ent).map_err(NoEntry::from)
+        })
     }
 
-    fn of(
+    /// `sealed` gives the names that go beside the first entry, and their hash.
+    fn of<E: From<NoKeys>>(
         first: OwnDevice,
         member: MemberId,
-        person: KeyBundle,
-        random: AccountRandom,
+        drawn: Drawn,
         at: Stamp,
-        paper: StrongCode,
         rules: Rules,
-    ) -> Result<NewAccount, NoKeys> {
+        sealed: impl FnOnce(&NamesKey, &Op) -> Result<(SealedNames, Hash48), E>,
+    ) -> Result<NewAccount, E> {
+        let Drawn {
+            person,
+            random,
+            paper,
+            names,
+        } = drawn;
+        let account = account_number(first.public().signer(), &random);
+        let names = NamesKey::of(&account, names);
+        let person_public = public_of(&person)?;
+        let genesis = Op::Genesis {
+            owner: member,
+            device: first.id(),
+            member_keys: person_public.clone(),
+            device_keys: first.public().clone(),
+            random,
+            policy: rules,
+            names_key: names.id(),
+        };
         Ok(NewAccount {
-            account: account_number(first.public().signer(), &random),
-            person_public: public_of(&person)?,
+            account,
+            sealed: sealed(&names, &genesis)?,
+            person_public,
             first,
             member,
             person,
-            random,
             at,
+            genesis,
             paper,
-            rules,
+            names,
         })
     }
 
@@ -153,8 +195,9 @@ impl NewAccount {
         }
     }
 
-    /// Everything that the first change of the log has: the first entry, the first set of ways back, and the key of the
-    /// person, sealed to this device and to the paper. The account has a way back from its first moment.
+    /// Everything that the first change of the log has: the first entry with the names, the first set of ways back, the key of
+    /// the person, sealed to this device and to the paper, and the key of the names, sealed to the person. The account has a
+    /// way back from its first moment, and each later device of the person reads the names.
     ///
     /// The bytes that are signed are the same each time, and so are their hashes: a server that has taken the change
     /// and is asked again answers "already". It takes about a second and 512 MB, because the keys of the paper are
@@ -184,7 +227,10 @@ impl NewAccount {
             Spot::first(self.account),
             (Signer::Device(self.first.id()), &self.first.signing_key()?),
             self.at,
-            vec![self.genesis(), recovery],
+            vec![
+                Order::sealed(self.genesis.clone(), self.sealed.clone()),
+                recovery.into(),
+            ],
             ent,
         )?;
         let person = self.as_person(paper)?;
@@ -204,7 +250,16 @@ impl NewAccount {
             ent,
         )
         .map_err(NoKeys::from)?;
-        change_of(entries, envelopes, &person, Setting::Unset)
+        let mut keys = all_wrapped(envelopes, &person)?;
+        // Without it nobody could ever read a name in this account, and the servers refuse the change.
+        keys.push(names_key_for(
+            &self.names,
+            &self.person_public,
+            &self.first,
+            self.at,
+            ent,
+        )?);
+        change_with(entries, keys, Setting::Unset)
     }
 
     /// The person as the log has her after the first change.
@@ -226,25 +281,14 @@ impl NewAccount {
         })
     }
 
-    /// The order of the first entry.
-    fn genesis(&self) -> Op {
-        Op::Genesis {
-            owner: self.member,
-            device: self.first.id(),
-            member_keys: self.person_public.clone(),
-            device_keys: self.first.public().clone(),
-            random: self.random,
-            policy: self.rules.clone(),
-        }
-    }
-
     /// The bytes of the first entry that are signed.
     fn first_entry(&self) -> Result<Vec<u8>, TooLong> {
         let signer = Signer::Device(self.first.id());
-        Spot::first(self.account).entry(signer, self.at, self.genesis())
+        let (_, hash) = &self.sealed;
+        Spot::first(self.account).entry(signer, self.at, self.genesis.clone(), Some(*hash))
     }
 
-    /// What the program keeps until the account is open: the secrets, and behind them the first entry as it is signed.
+    /// What the program keeps until the account is open: the secrets, and behind them the sealed names and the first entry as it is signed.
     /// Whoever has these bytes has the account: they belong into the keyring of the system or into a file that only
     /// this person reads.
     ///
@@ -253,10 +297,16 @@ impl NewAccount {
     /// The first entry is longer than an entry may be. That does not happen with rules that this program knows.
     pub fn to_secret_bytes(&self) -> Result<Zeroizing<Vec<u8>>, TooLong> {
         let entry = self.first_entry()?;
-        let mut body = Kept::with_room(BEFORE_ENTRY.saturating_add(entry.len()));
+        let sealed = self.sealed.0.as_bytes();
+        let length = u32::try_from(sealed.len()).map_err(|_| TooLong)?;
+        let room = BEFORE_NAMES.saturating_add(sealed.len());
+        let mut body = Kept::with_room(room.saturating_add(entry.len()));
         self.first.write(&mut body);
         body.put(self.person.to_plaintext().expose());
         body.put(self.paper.to_text().as_bytes());
+        body.put(self.names.secret().expose());
+        body.put(&length.to_be_bytes());
+        body.put(sealed);
         body.put(&entry);
         Ok(with_hash(KEPT_DOMAIN, &body.done()))
     }
@@ -271,9 +321,16 @@ impl NewAccount {
         let mut rest = behind_hash(KEPT_DOMAIN, kept)?;
         let first = OwnDevice::read(&mut rest)?;
         let person = read_seeds(&mut rest)?;
-        let (paper, entry) = rest.split_at_checked(PAPER).ok_or(NoKeys::Damaged)?;
+        let (paper, rest) = rest.split_at_checked(PAPER).ok_or(NoKeys::Damaged)?;
         let paper = std::str::from_utf8(paper).map_err(|_| NoKeys::Damaged)?;
         let paper = StrongCode::parse(paper)?;
+        let (names, rest) = rest.split_at_checked(NAMES).ok_or(NoKeys::Damaged)?;
+        let names = Secret::from_slice(names).ok_or(NoKeys::Damaged)?;
+        let (length, rest) = rest.split_first_chunk::<LENGTH>().ok_or(NoKeys::Damaged)?;
+        let length = usize::try_from(u32::from_be_bytes(*length)).map_err(|_| NoKeys::Damaged)?;
+        let (sealed, entry) = rest.split_at_checked(length).ok_or(NoKeys::Damaged)?;
+        let hash = names_hash(sealed);
+        let sealed = SealedNames::new(sealed.to_vec()).ok_or(NoKeys::Damaged)?;
         let text = canonical_of(entry).ok_or(NoKeys::Damaged)?;
         let DecodedEntry { at, op, .. } = EntryCodec.decode(text).map_err(|_| NoKeys::Damaged)?;
         let Op::Genesis {
@@ -285,8 +342,16 @@ impl NewAccount {
         else {
             return Err(NoKeys::Damaged);
         };
-        let new = NewAccount::of(first, owner, person, random, at, paper, policy)?;
-        // The entry names the keys and the number of the account too, and all of it has to fit the secrets.
+        let drawn = Drawn {
+            person,
+            random,
+            paper,
+            names,
+        };
+        let new = NewAccount::of(first, owner, drawn, at, policy, |_key, _genesis| {
+            Ok::<_, NoKeys>((sealed, hash))
+        })?;
+        // The entry names the keys, the number of the account and the hash of the names too, and all of it has to fit what stands before.
         match new.first_entry() {
             Ok(again) if again == entry => Ok(new),
             Ok(_) | Err(TooLong) => Err(NoKeys::Damaged),

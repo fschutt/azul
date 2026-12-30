@@ -7,10 +7,11 @@
 //! outside and keep him out.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::Limits;
+use crate::s3d::native::between::ComesFrom;
 
 /// Whether a caller has shown that he gets what is sent to his address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +55,7 @@ struct Taken {
     connections: usize,
     strangers: usize,
     /// An address without strangers has no entry, so the table stays as short as their number.
-    by_address: HashMap<IpAddr, Strangers>,
+    by_address: HashMap<ComesFrom, Strangers>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -76,19 +77,7 @@ impl Strangers {
 #[derive(Debug)]
 pub(super) struct Place {
     places: Arc<Places>,
-    stranger: Option<(IpAddr, Address)>,
-}
-
-/// Whom an address counts for: an IPv6 client by its first half, since whoever has one address there has
-/// all of them; an IPv4 address in the clothes of IPv6 as what it is.
-fn counted(address: IpAddr) -> IpAddr {
-    match address.to_canonical() {
-        IpAddr::V4(four) => IpAddr::V4(four),
-        IpAddr::V6(six) => {
-            let [a, b, c, d, ..] = six.segments();
-            IpAddr::V6(Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0))
-        }
-    }
+    stranger: Option<(ComesFrom, Address)>,
 }
 
 impl Places {
@@ -109,7 +98,7 @@ impl Places {
 
     /// Asks for a place for somebody at `from`.
     pub(super) fn enter(self: &Arc<Self>, from: IpAddr, address: Address) -> Entry {
-        let from = counted(from);
+        let from = ComesFrom::of(from);
         let mut taken = self.taken();
         if taken.connections >= self.connections {
             return Entry::Full(Full::Connections);

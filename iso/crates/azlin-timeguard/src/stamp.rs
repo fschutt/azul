@@ -4,7 +4,8 @@
 //! [`Stamper::next`] is asked once for every entry. It takes the clock of the leader and then holds four things against it:
 //!
 //! 1. **The signed time.** A clock that is more than ten seconds off is not used ([`crate::sources`]). A clock that nobody could compare is
-//!    used: somebody else's time servers must not be able to stop a cluster by being switched off.
+//!    used, or the ones of the voters when it is behind them: somebody else's time servers must not be able to stop a cluster by being
+//!    switched off.
 //! 2. **The steady clock.** Since the leader took office, the stamps cannot have run further than time itself. The limit is one line that
 //!    is drawn when the leader takes office; it is not an allowance for each entry. With an allowance of a second for each entry, a
 //!    leader who writes 500 entries in a second could let an hour go by in eight seconds.
@@ -15,13 +16,17 @@
 //! Because a group whose time stands still for long is of no use either, [`Stamper::leadership`] says after a minute that a server with a
 //! good clock should lead.
 //!
-//! Each stamp says beside the time whether more than half of the voters agree that it has passed, by clocks that fit the signed time
-//! ([`Stamp::agreed`]). The leader writes both into the entry. Files are saved in any case. A purge, the end of a hold and every wait that
-//! gives somebody a key or a right needs the yes.
+//! Each stamp says beside the time whether the group is sure of it ([`Stamp::sure`]). The leader writes both into the entry. Files are saved
+//! in any case. An entry whose time is not agreed neither begins nor ends a wait, and a purge does not go by it either.
+//!
+//! Why it does not begin one: the time stands still at 12:00 for thirty hours. In the last of them a thief asks for a new device, which
+//! takes 48 hours, and the entry says 12:00. When the time is known again it jumps by thirty hours, and only 19 are left for the owner to
+//! say no.
 //!
 //! Example: the last entry has 12:00:00. Five seconds later the clock of the leader shows 12:00:14, because somebody set it by nine
 //! seconds. The stamp is 12:00:05. The clock and the line come together again over the next hours.
 
+pub use azlin_proto::raft::Sure;
 use azlin_proto::units::Millis;
 use azlin_regbase::{LeaderTime, VoterId};
 
@@ -108,7 +113,7 @@ pub enum Held {
 /// What decided the stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How {
-    /// The clock of the leader.
+    /// The clock of the leader. When it could not be compared and is behind the clocks of more than half of the voters, it is theirs.
     Clock,
     /// The steady clock: the clock of the leader is this much further than time itself has run.
     SlowedBySteadyClock(Millis),
@@ -125,7 +130,9 @@ pub struct Stamp {
     pub time: LeaderTime,
     /// How it came about, for the status page.
     pub how: How,
-    /// Whether the voters agree that this time has passed. Without a [`Passed::Yes`] no wait ends with this entry.
+    /// Whether the group is sure of the time. It goes into the entry too.
+    pub sure: Sure,
+    /// Whether the voters agree that this time has passed, for the status page.
     pub agreed: Passed,
 }
 
@@ -213,8 +220,12 @@ pub enum Leadership {
 enum Line {
     /// The leader has not written an entry yet.
     NotDrawn,
-    /// It was at `time` when the steady clock showed `at`.
-    From { time: WallTime, at: SteadyTime },
+    /// It was at `time` when the steady clock showed `at`. `by` says which clocks it was drawn by.
+    From {
+        time: WallTime,
+        at: SteadyTime,
+        by: Whose,
+    },
 }
 
 /// Since when the time of the group stands still.
@@ -262,7 +273,10 @@ impl Stamper {
         check: &SourceCheck,
         voters: &mut VoterClocks,
     ) -> Stamp {
-        let how = match self.allowed(wall, now, check, voters) {
+        let health = check.health(wall, now, &self.rules.sources);
+        // A leader that is no longer among the voters leads until its last entry is committed. Then only the others count.
+        let _: Noted = voters.note(self.me, VoterSays::of(wall, health), now);
+        let how = match self.allowed(wall, now, health, voters) {
             Ok((time, how)) => {
                 let stamp = time.whole_secs();
                 if stamp >= self.last {
@@ -281,10 +295,31 @@ impl Stamper {
             (How::Held(why), Standing::No) => Standing::Since { at: now, why },
             (How::Held(why), Standing::Since { at, .. }) => Standing::Since { at, why },
         };
+        let agreed = time_has_passed(self.last, voters, now, &self.rules.voters);
         Stamp {
             time: self.last,
             how,
-            agreed: time_has_passed(self.last, voters, now, &self.rules.voters),
+            sure: self.sure(health, how, agreed),
+            agreed,
+        }
+    }
+
+    /// The clock of the leader fits the signed time, more than half of the voters say that the stamp has passed, and the stamp is not far behind
+    /// the clock. One that stands still while the time runs would let a wait begin too early, and so end too early.
+    fn sure(&self, health: ClockHealth, how: How, agreed: Passed) -> Sure {
+        let near = match how {
+            How::Clock => true,
+            How::SlowedBySteadyClock(by) | How::SlowedByVoters(by) => {
+                by < self.rules.stamp.tell_from
+            }
+            How::Held(_) => false,
+        };
+        match (health, agreed) {
+            (ClockHealth::Trusted(_), Passed::Yes) if near => Sure::Agreed,
+            (
+                ClockHealth::Trusted(_) | ClockHealth::NotCompared(_) | ClockHealth::Untrusted(_),
+                Passed::Yes | Passed::NotYet | Passed::Unknown { .. },
+            ) => Sure::NotAgreed,
         }
     }
 
@@ -293,20 +328,36 @@ impl Stamper {
         &mut self,
         wall: WallTime,
         now: SteadyTime,
-        check: &SourceCheck,
-        voters: &mut VoterClocks,
+        health: ClockHealth,
+        voters: &VoterClocks,
     ) -> Result<(WallTime, How), Held> {
-        let health = check.health(wall, now, &self.rules.sources);
-        // A leader that is no longer among the voters leads until its last entry is committed. Then only the others count.
-        let _: Noted = voters.note(self.me, VoterSays::of(wall, health), now);
-        match health {
+        let by = match health {
             ClockHealth::Untrusted(why) => return Err(Held::OwnClock(why)),
-            ClockHealth::Trusted(_) | ClockHealth::NotCompared(_) => {}
-        }
+            ClockHealth::Trusted(_) => Whose::Compared,
+            ClockHealth::NotCompared(_) => Whose::NotWrong,
+        };
+        let theirs = match voters.majority_clock(Whose::NotWrong, now, &self.rules.voters) {
+            MajorityClock::Reached(theirs) => theirs,
+            MajorityClock::TooFewHeard { heard, needed } => {
+                return Err(Held::TooFewVotersHeard { heard, needed });
+            }
+        };
+        // The clock that counts, and where a new line begins.
+        let (wall, start) = match by {
+            Whose::Compared => (wall, wall),
+            // Else one server that woke up with an old clock would hold the time of the group until the time servers answer again. And a
+            // clock that is ahead of the others draws no line: the others may jump as well, and then the line has to hold.
+            Whose::NotWrong => (wall.max(theirs), theirs),
+        };
 
         let line = match self.line {
             Line::NotDrawn => wall,
-            Line::From { time, at } => match now.since(at) {
+            // The clock fits the signed time now, and the line is one of clocks that nobody had compared. It may be hours behind.
+            Line::From {
+                by: Whose::NotWrong,
+                ..
+            } if by == Whose::Compared => wall,
+            Line::From { time, at, .. } => match now.since(at) {
                 Elapsed::Passed(span) => time.later(self.rules.stamp.pace(span)),
                 Elapsed::NotTheSameClock => return Err(Held::SteadyClockWentBack),
             },
@@ -315,23 +366,19 @@ impl Stamper {
             // The clock is on the line or below. From here on the line starts at the clock, so a clock that is set back is not
             // outrun by the old line.
             self.line = Line::From {
-                time: wall,
+                time: start,
                 at: now,
+                by,
             };
             (wall, How::Clock)
         } else {
             (line, How::SlowedBySteadyClock(wall.seen_from(line).size()))
         };
 
-        match voters.majority_clock(Whose::NotWrong, now, &self.rules.voters) {
-            MajorityClock::TooFewHeard { heard, needed } => {
-                Err(Held::TooFewVotersHeard { heard, needed })
-            }
-            MajorityClock::Reached(theirs) if theirs < mine => {
-                Ok((theirs, How::SlowedByVoters(mine.seen_from(theirs).size())))
-            }
-            MajorityClock::Reached(_) => Ok((mine, how)),
+        if theirs < mine {
+            return Ok((theirs, How::SlowedByVoters(mine.seen_from(theirs).size())));
         }
+        Ok((mine, how))
     }
 
     /// Whether this server should go on leading. A single voter keeps the lead whatever its clock says: there is no other.

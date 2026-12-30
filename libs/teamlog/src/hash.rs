@@ -29,7 +29,7 @@ use crate::apply::Actor;
 use crate::devices::{Device, DeviceState, PublicKeys};
 use crate::groups::{Group, Groups};
 use crate::members::{AppSpec, InRole, Invite, KeyStands, Member, WaySet};
-use crate::ops::{NextGroupKey, WayKeys};
+use crate::ops::{Names, NextGroupKey, WayKeys};
 use crate::state::{Delegation, EntitlementFacts, Life, PendingOpen, RefusedKey, TeamState};
 use crate::waiting::Waiting;
 
@@ -232,6 +232,13 @@ fn member(enc: &mut Enc, value: &Member) {
     enc.u64(log_seq.get());
 }
 
+/// The hash of the names and not the sealed names: a server can hold them back, and the state is the same.
+fn names(enc: &mut Enc, value: Option<&Names>) {
+    enc.opt(value, |enc, Names { hash, sealed: _ }| {
+        enc.raw(hash.as_bytes());
+    });
+}
+
 fn device(enc: &mut Enc, value: &Device) {
     let Device {
         id,
@@ -239,7 +246,7 @@ fn device(enc: &mut Enc, value: &Device) {
         keys: device_keys,
         state,
         enrolled_by,
-        label_sealed,
+        label,
         added_at,
         revoked_at,
         hold,
@@ -258,7 +265,7 @@ fn device(enc: &mut Enc, value: &Device) {
         DeviceState::Revoked => enc.u8(2),
     }
     enc.str(enrolled_by.word());
-    enc.opt(label_sealed.as_deref(), |enc, sealed| enc.bytes(sealed));
+    names(enc, label.as_ref());
     enc.u64(added_at.as_secs());
     enc.opt(*revoked_at, |enc, at| enc.u64(at.as_secs()));
     enc.opt(*hold, |enc, at| enc.u64(at.as_secs()));
@@ -270,12 +277,12 @@ fn group(enc: &mut Enc, value: &Group) {
     let Group {
         id,
         parent,
-        name_sealed,
+        name,
         log_seq,
     } = value;
     enc.raw(id.as_bytes());
     enc.opt(parent.as_ref(), |enc, parent| enc.raw(parent.as_bytes()));
-    enc.opt(name_sealed.as_deref(), |enc, sealed| enc.bytes(sealed));
+    names(enc, name.as_ref());
     enc.u64(log_seq.get());
 }
 
@@ -555,7 +562,7 @@ fn waiting(enc: &mut Enc, value: &Waiting) {
         helpers,
         asked_at,
         counts_from,
-        sealed,
+        names: its_names,
     } = value;
     enc.u64(place.seq.get());
     enc.raw(place.hash.as_bytes());
@@ -593,7 +600,7 @@ fn waiting(enc: &mut Enc, value: &Waiting) {
     }
     enc.u64(asked_at.as_secs());
     enc.u64(counts_from.as_secs());
-    enc.opt(sealed.as_deref(), |enc, sealed| enc.bytes(sealed));
+    names(enc, its_names.as_ref());
 }
 
 /// The facts of the group ops that sit next to the table v0: the kind, state and end of a group, the
@@ -645,7 +652,7 @@ impl TeamState {
             escrow_pub,
             escrow_holders,
             audit_pub,
-            seal_epoch,
+            names_key,
             entitlement: latest_entitlement,
             pending_opens,
             group_keys,
@@ -710,7 +717,7 @@ impl TeamState {
             enc.raw(holder.as_bytes());
         }
         enc.opt(audit_pub.as_ref(), |enc, key| enc.bytes(&key.to_bytes()));
-        enc.u32(seal_epoch.get());
+        enc.opt(names_key.as_ref(), |enc, id| enc.raw(id.as_bytes()));
         enc.opt(latest_entitlement.as_ref(), entitlement);
         enc.count(pending_opens.len());
         for value in pending_opens.values() {

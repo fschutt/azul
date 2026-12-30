@@ -15,6 +15,7 @@ macro_rules! say {
 
 pub mod abroad;
 pub mod account_invite;
+pub mod account_order;
 pub mod acme;
 pub mod alerts;
 pub mod api;
@@ -39,6 +40,7 @@ pub mod connections;
 pub mod control;
 pub mod daily;
 pub mod dbcheck;
+pub mod dbmove;
 pub mod dbsetup;
 pub mod dev;
 pub mod devenv;
@@ -689,6 +691,11 @@ pub enum Cmd {
     Backup {
         #[command(subcommand)]
         cmd: BackupCmd,
+    },
+    /// The recovery kit: one sheet in the safe that brings the cluster back when every server and every computer is gone.
+    Kit {
+        #[command(subcommand)]
+        cmd: kit::command::KitCmd,
     },
     /// Read every object of a bucket end to end and compare with recorded hashes (D49).
     Verify {
@@ -1539,9 +1546,13 @@ pub enum IncidentCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum LinkCmd {
-    /// Block a public link (and the object it maps to); nodes refuse it on their next poll.
+    /// Block a public link that was reported. The other links stay open.
     Block {
+        /// The 12 characters behind /l/ in its address.
         link_id: String,
+        /// The account it belongs to: 32 digits. Without it the link is one of a drive on the old servers.
+        #[arg(long, conflicts_with_all = ["reason", "report"])]
+        account: Option<azlin_regbase::AccountId>,
         #[arg(long, default_value = "notice (DSA Art. 16)")]
         reason: String,
         /// The content report this acts on, if any.
@@ -1550,9 +1561,12 @@ pub enum LinkCmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Lift the block(s) on a link.
+    /// Let a blocked link open again.
     Unblock {
         link_id: String,
+        /// The account it belongs to: 32 digits. Without it the link is one of a drive on the old servers.
+        #[arg(long)]
+        account: Option<azlin_regbase::AccountId>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -1939,6 +1953,8 @@ pub enum GoliveCmd {
 pub enum AccountCmd {
     /// A plan for somebody who has no account yet: a link that opens one account. A new cluster takes nobody without it.
     Invite(account_invite::InviteArgs),
+    #[command(flatten)]
+    Order(account_order::OrderCmd),
 }
 
 #[derive(Subcommand, Debug)]
@@ -1980,14 +1996,18 @@ pub enum PaymentsCmd {
         #[arg(long, default_value = "90", value_parser = days_arg)]
         days: azlin_proto::units::Days,
     },
-    /// A customer wants money back: his drive, found by its account key, with the hours and bytes it stored, and the order,
-    /// its payments, what is known of who paid and what can go back. Without a key: the orders that were ended and whose
-    /// money is not back. Changes nothing.
+    /// A customer wants money back: the order, its payments, what is known of who paid and what can go back. For a drive of the old
+    /// servers also the hours and bytes it stored. Without a month and a key: the orders that were ended and whose money is not back.
+    /// Changes nothing.
+    #[command(group = clap::ArgGroup::new("where").args(["account", "months"]))]
     Case {
-        /// The account key he sent (AzDrive, "Copy account key").
+        /// The account key he sent, for a drive on the old servers (AzDrive, "Copy account key").
         account: Option<String>,
+        /// The number of a month that his app put on his account; once for each month.
+        #[arg(long = "month", requires = "order")]
+        months: Vec<azlin_token::ending_months::MonthNumber>,
         /// The number of the order, from the receipt.
-        #[arg(long, requires = "account")]
+        #[arg(long, requires = "where")]
         order: Option<String>,
     },
     /// One event, its checkout, the checkout's other events, its mandate's reversals.
@@ -2042,7 +2062,7 @@ pub enum PaymentsCmd {
     Unsettled,
     /// Refunds a payment (`paid` event) at its provider, once per payment; the provider's webhook then
     /// books the refund as a reversal. Without `--amount` the order ends: what was not used goes back, and
-    /// the months it gave end on the drive of `--account`. A part of it (`--amount`) leaves the order running.
+    /// the months it gave end where `--month` or `--account` says. A part of it (`--amount`) leaves the order running.
     Refund {
         /// The `paid` payment event (`payments list --all`).
         id: i64,
@@ -2052,8 +2072,11 @@ pub enum PaymentsCmd {
         /// The amount, in the checkout's currency (`12.50`); default what was not used (`payments case`).
         #[arg(long)]
         amount: Option<String>,
-        /// The customer's account key: the months of the order end on his drive; `none` when nobody can say
-        /// where they are: then they count as used.
+        /// The number of a month that the customer's app put on his account; once for each month. Its days go off that account.
+        #[arg(long = "month", conflicts_with = "account")]
+        months: Vec<azlin_token::ending_months::MonthNumber>,
+        /// The account key of a drive on the old servers: the months of the order end there; `none` when nobody can say where
+        /// they are: then they count as used.
         #[arg(long)]
         account: Option<String>,
         /// Ask again for a refund whose answer was lost (its request is on record): the provider
@@ -2247,8 +2270,11 @@ pub enum CashCmd {
         /// The cents that go back; default what was not used (`payments case`).
         #[arg(long)]
         amount: Option<i64>,
-        /// The customer's account key: the months of the order end on his drive; `none` when nobody can say
-        /// where they are: then they count as used.
+        /// The number of a month that the customer's app put on his account; once for each month. Its days go off that account.
+        #[arg(long = "month", conflicts_with = "account")]
+        months: Vec<azlin_token::ending_months::MonthNumber>,
+        /// The account key of a drive on the old servers: the months of the order end there; `none` when nobody can say where
+        /// they are: then they count as used.
         #[arg(long)]
         account: Option<String>,
         /// Show the plan; post nothing.
@@ -2681,6 +2707,25 @@ pub enum DbCmd {
     CheckScope,
     /// Make the databases the environment lacks, apply each its schema, check every token and probe the group: ONE verdict line and the GROUP-REVOKE line.
     Setup,
+    /// The tokens that open the databases.
+    Token {
+        #[command(subcommand)]
+        cmd: DbTokenCmd,
+    },
+    /// Give a database an address of its own. The rows are copied first, and the old tables go when every server has said that it uses the new address. Run it again until it is done.
+    Move {
+        #[command(flatten)]
+        args: dbmove::MoveDatabase,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DbTokenCmd {
+    /// New tokens of the databases for every server, sealed to it, in a list that the map key signs. With --stolen the old tokens end at once, those of azctl, the payments service and the watcher too.
+    Rotate {
+        #[command(flatten)]
+        args: dbmove::RotateTokens,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -4866,6 +4911,30 @@ async fn run(
             if !outcome.check.good() {
                 return Ok(1);
             }
+        }
+        Cmd::Db {
+            cmd: DbCmd::Token {
+                cmd: DbTokenCmd::Rotate { args },
+            },
+        } => {
+            let e = env_of(&cfg, &env)?;
+            // not `ctl_for`, which asks the database first: after `--stolen` azctl's own token may have ended in a run that was cut off
+            let ctl = Ctl::connect(&cfg, &e)?;
+            let mut cfg = cfg.clone();
+            let (cluster, renew) = (&args.cluster, args.renew());
+            let a =
+                dbmove::rotate_tokens(&mut cfg, &ctl, cluster, renew, yes, args.dry_run).await?;
+            out::emit(&a, |a| action_text(a, dbmove::done_text))?;
+        }
+        Cmd::Db {
+            cmd: DbCmd::Move { args },
+        } => {
+            let e = env_of(&cfg, &env)?;
+            let ctl = ctl_for(&cfg, &e).await?;
+            let mut cfg = cfg.clone();
+            let (cluster, db) = (&args.cluster, args.database);
+            let a = dbmove::move_database(&mut cfg, &ctl, cluster, db, yes, args.dry_run).await?;
+            out::emit(&a, |a| action_text(a, dbmove::done_text))?;
         }
         Cmd::Block { cmd } => {
             let e = env_of(&cfg, &env)?;
@@ -7604,6 +7673,28 @@ async fn run(
             match cmd {
                 LinkCmd::Block {
                     link_id,
+                    account: Some(account),
+                    dry_run,
+                    ..
+                } => {
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
+                    let does = account_order::about_link(&link_id, account_order::LinkIs::Blocked)?;
+                    let a = account_order::give(&ctl, &e, account, does, yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, account_order::text))?;
+                }
+                LinkCmd::Unblock {
+                    link_id,
+                    account: Some(account),
+                    dry_run,
+                } => {
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
+                    let does = account_order::about_link(&link_id, account_order::LinkIs::Open)?;
+                    let a = account_order::give(&ctl, &e, account, does, yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, account_order::text))?;
+                }
+                LinkCmd::Block {
+                    link_id,
+                    account: None,
                     reason,
                     report,
                     dry_run,
@@ -7624,7 +7715,11 @@ async fn run(
                         })
                     })?;
                 }
-                LinkCmd::Unblock { link_id, dry_run } => {
+                LinkCmd::Unblock {
+                    link_id,
+                    account: None,
+                    dry_run,
+                } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = incident::link_unblock(&ctl, &link_id, dry_run).await?;
                     out::emit(&a, |a| {
@@ -7857,6 +7952,30 @@ async fn run(
                     })?;
                 }
             }
+        }
+        Cmd::Kit {
+            cmd: kit::command::KitCmd::Make { args },
+        } => {
+            let e = env_of(&cfg, &env)?;
+            kit::command::make_sheet(&cfg, &e, args).await?;
+        }
+        Cmd::Kit {
+            cmd: kit::command::KitCmd::Check,
+        } => {
+            let e = env_of(&cfg, &env)?;
+            let ctl = ctl_for(&cfg, &e).await?;
+            let found = kit::command::check_sheet(&cfg, &ctl).await?;
+            out::emit(&found, kit::command::checked_text)?;
+            return Ok(finding(found.fits()));
+        }
+        Cmd::Kit {
+            cmd: kit::command::KitCmd::Restore { args },
+        } => {
+            let e = env_of(&cfg, &env)?;
+            // the database is new and empty, so it has no tables that could be asked for their version
+            let ctl = ctl_for_apply(&cfg, &e).await?;
+            let a = kit::command::restore(&ctl, &args, admitted.op(), yes).await?;
+            out::emit(&a, |a| action_text(a, kit::command::restored_text))?;
         }
         Cmd::Overflow { cmd } => {
             let e = env_of(&cfg, &env)?;
@@ -9398,6 +9517,11 @@ async fn run(
                     let invited = account_invite::invite(&ctl, &e, &args).await?;
                     out::emit(&invited, account_invite::text)?;
                 }
+                AccountCmd::Order(cmd) => {
+                    live_guard_unless(&cfg, cmd.dry_run(), &e, yes).await?;
+                    let a = account_order::order(&ctl, &e, &cmd, yes).await?;
+                    out::emit(&a, |a| action_text(a, account_order::text))?;
+                }
             }
         }
         // no environment and no control database: a computer that has neither runs this
@@ -9433,14 +9557,18 @@ async fn run(
                     let d = payments::list_doc(&ctl, all, kind.as_deref(), days).await?;
                     out::emit(&d, payments::list_text)?;
                 }
-                PaymentsCmd::Case { account, order } => match account {
-                    Some(key) => {
-                        let d = case::doc(&ctl, &key, order.as_deref()).await?;
-                        out::emit(&d, case::text)?;
-                    }
-                    None => {
+                PaymentsCmd::Case {
+                    account,
+                    months,
+                    order,
+                } => match case::Said::of(account.as_deref(), &months) {
+                    case::Said::Nothing => {
                         let d = case::open_doc(&ctl).await?;
                         out::emit(&d, case::open_text)?;
+                    }
+                    said @ (case::Said::Nobody | case::Said::Key(_) | case::Said::Months(_)) => {
+                        let d = case::doc(&ctl, said, order.as_deref()).await?;
+                        out::emit(&d, case::text)?;
                     }
                 },
                 PaymentsCmd::Show { id } => {
@@ -9495,6 +9623,7 @@ async fn run(
                     id,
                     payment,
                     amount,
+                    months,
                     account,
                     retry,
                     dry_run,
@@ -9507,7 +9636,7 @@ async fn run(
                         id,
                         payment.as_deref(),
                         amount.as_deref(),
-                        account.as_deref(),
+                        case::Said::of(account.as_deref(), &months),
                         retry,
                         yes,
                         dry_run,
@@ -9561,10 +9690,11 @@ async fn run(
                     CashCmd::Refund {
                         code,
                         amount,
+                        months,
                         account,
                         dry_run,
                     } => {
-                        let at = account.as_deref();
+                        let at = case::Said::of(account.as_deref(), &months);
                         let a =
                             cash::refund(&ctl, &cfg, &e, &code, amount, at, yes, dry_run).await?;
                         out::emit(&a, |a| action_text(a, out::done_line))?;

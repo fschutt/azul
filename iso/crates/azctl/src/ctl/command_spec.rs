@@ -195,6 +195,7 @@ const fn money(path: &'static str) -> CommandSpec {
 }
 
 const CMD: Flight = Flight::Command;
+const ACCOUNT: Flight = Flight::Target("account");
 const ALERTS: Flight = Flight::Target("alerts");
 const APPROVERS: Flight = Flight::Target("approvers");
 const AUTHORITY: Flight = Flight::Target("authority");
@@ -234,6 +235,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("schema apply").on(ENV).asks(),
     read("db check-scope"),
     change("db setup").on(ENV),
+    change("db token rotate").on(ENV).plan(),
+    destructive("db move").on(ENV).plan(),
     change("block create").on(BLOCK),
     read("block list"),
     read("block placement"),
@@ -401,6 +404,17 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("reports add").on(REPORT),
     change("reports decide").on(REPORT).plan(),
     change("account invite"),
+    destructive("account lock").on(ACCOUNT).plan(),
+    change("account unlock").on(ACCOUNT).plan(),
+    destructive("account ban").on(ACCOUNT).plan(),
+    change("account unban").on(ACCOUNT).plan(),
+    destructive("account close").on(ACCOUNT).plan(),
+    change("account reopen").on(ACCOUNT).plan(),
+    destructive("account links-off").on(ACCOUNT).plan(),
+    change("account links-on").on(ACCOUNT).plan(),
+    destructive("account archive").on(ACCOUNT).plan(),
+    change("account unarchive").on(ACCOUNT).plan(),
+    destructive("account erase-again").on(ACCOUNT).plan(),
     change("pay deliver").arm(),
     change("pay sign-again").arm(),
     read("payments list"),
@@ -608,6 +622,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     // to take a row before, and a restored trail would write over one (X-DELTA-OPS-CMD-7)
     destructive("backup restore")
         .on(BACKUP)
+        .lease("restore")
+        .if_set_up()
+        .asks(),
+    change("kit make").on(SECRETS),
+    read("kit check"),
+    // as `backup restore`: the database is empty when it begins, and has the trail of the old one when it ends
+    destructive("kit restore")
+        .on(BACKUP)
+        .plan()
         .lease("restore")
         .if_set_up()
         .asks(),
@@ -1095,7 +1118,9 @@ fn lease_target(
         "meta skip" | "meta retry" => Some(super::meta::lease_target(&arg("cluster")?)),
         // one restore of the control database at a time (X-AR1-7): a database that has tables has a
         // `leases` table, and two restores over one `--force` would interleave their pages
-        "backup restore" => Some(super::backup::RESTORE_LEASE_TARGET.to_string()),
+        "backup restore" | "kit restore" => {
+            Some(super::backup::RESTORE_LEASE_TARGET.to_string())
+        }
         // `rollback` takes the lease over after its confirmation, through its row ([`LeaseMode`])
         _ if spec.lease_mode == LeaseMode::TakesOverAfterConfirm => None,
         // a leased row that no rule keys is refused, never run without its lease: a new row with

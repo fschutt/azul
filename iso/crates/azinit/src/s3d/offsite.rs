@@ -64,6 +64,7 @@ use serde_json::json;
 
 mod client;
 mod dav;
+pub mod journal;
 mod layout;
 mod orders;
 pub mod program;
@@ -80,6 +81,7 @@ use super::meta::db::{ChunkUse, PurgeRow, VersionCursor, VersionRow};
 use super::meta::sm::VerifiedSnapshot;
 use super::placed::BodyWritten;
 use super::placed::Trash;
+use super::raft::clock::TimeSays;
 use super::{Node, NodeError};
 use crate::util::durable::Volatile;
 use crate::util::now;
@@ -643,6 +645,9 @@ pub struct CopyState {
     /// Where the audit of the copy stands ([`audit`]).
     #[serde(default)]
     pub audit: audit::AuditState,
+    /// The last day of which every line about an erased account or a removed device lies beside the copies ([`journal`]), counted from 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_through: Option<u64>,
     /// The version the target refused in the rounds before, and in how many in a row (R17): at
     /// [`TARGET_TRIES`] it is set aside, so the versions after it are copied.
     #[serde(default)]
@@ -1000,7 +1005,13 @@ impl Source for Node {
     }
 
     async fn clock_untrusted(&self) -> bool {
-        super::netops::time_sync_failed_since(super::netops::status().as_ref()).is_some()
+        match self.raft.time().now() {
+            // it cannot be compared with the signed time, or it does not fit it
+            TimeSays::NotCertain(_) => true,
+            TimeSays::Certain(_) => {
+                super::netops::time_sync_failed_since(super::netops::status().as_ref()).is_some()
+            }
+        }
     }
 
     async fn purges_waiting(&self, seq: i64) -> Result<u64, String> {
@@ -1780,6 +1791,10 @@ pub struct Offsite {
     /// The program that has the login of the target ([`program`]). None: this process has it itself,
     /// on a server of the local test cluster.
     program: Option<Arc<dyn super::node_rows::talk::Opens>>,
+    /// One restore of the whole storage is prepared at a time ([`super::restore`]).
+    pub begins: tokio::sync::Mutex<()>,
+    /// Which lines about erased accounts and removed devices lie in the copy already ([`journal`]).
+    pub journal: journal::Told,
 }
 
 /// The running or last restore's state on this server, in its state home: a restart in the middle
@@ -2009,15 +2024,30 @@ pub fn http_client(
     crate::util::http::try_build_client_trusting(Duration::from_secs(60), dns, &policy)
 }
 
+/// A client for the target of `cfg`. When a program beside the store has the login, every order goes there, and `http` is not asked.
+fn client_through(
+    cfg: &OffsiteToml,
+    program: Option<&Arc<dyn super::node_rows::talk::Opens>>,
+    http: impl FnOnce() -> Result<reqwest::Client, String>,
+) -> Result<DavClient, String> {
+    match program {
+        Some(opens) => DavClient::beside(cfg, opens.clone()),
+        None => DavClient::new(cfg, http()?),
+    }
+}
+
+/// The node's client for `[offsite]`, or why there is none.
+fn make_client(node: &Node) -> Result<DavClient, String> {
+    let cfg = &node.cfg.offsite;
+    client_through(cfg, node.offsite.program.as_ref(), || {
+        http_client(cfg, Some(&node.dns))
+    })
+}
+
 /// The node's client for `[offsite]`, when one is configured.
 pub fn client(node: &Node) -> Option<DavClient> {
-    let cfg = &node.cfg.offsite;
-    cfg.url.as_ref()?;
-    let made = match &node.offsite.program {
-        Some(opens) => DavClient::beside(cfg, opens.clone()),
-        None => http_client(cfg, Some(&node.dns)).and_then(|http| DavClient::new(cfg, http)),
-    };
-    match made {
+    node.cfg.offsite.url.as_ref()?;
+    match make_client(node) {
         Ok(c) => Some(c),
         Err(e) => {
             crate::event!(log::Level::Error, "offsite_error", "{e}");
@@ -2286,8 +2316,7 @@ pub async fn copier_loop(node: Arc<Node>) {
     // a target that cannot be used (its URL carries credentials, or they would go over plain
     // http) fails every round as a target that does not answer does: the status, the check and
     // the lag alert show it
-    let dav = http_client(&node.cfg.offsite, Some(&node.dns))
-        .and_then(|http| DavClient::new(&node.cfg.offsite, http));
+    let dav = make_client(&node);
     let mut st: Option<CopyState> = None;
     // this group's directory in the copy, opened with `st`
     let mut group_dav: Option<DavClient> = None;
@@ -2357,6 +2386,9 @@ pub async fn copier_loop(node: Arc<Node>) {
         // `keep`: the state holds a real cursor, so the next round goes on from it
         let (state, outcome, keep) = match loaded {
             Ok((mut state, gdav)) => {
+                // first the few lines that say who is out: a backlog of files can take days
+                let lines =
+                    journal::round(&node, &gdav, state.journal_through, UnixSecs::new(t)).await;
                 let r = match step(&*node, &gdav, &mut state, since, t).await {
                     // the audit works between rounds, never while a backlog waits
                     Ok(done) if !done.more => {
@@ -2368,6 +2400,16 @@ pub async fn copier_loop(node: Arc<Node>) {
                     other => other.map(|done| done.more),
                 };
                 group_dav = Some(gdav);
+                let r = match lines {
+                    Ok(through) => {
+                        state.journal_through = through;
+                        r
+                    }
+                    Err(why) => {
+                        state.last_error.get_or_insert_with(|| why.clone());
+                        r.and(Err(why))
+                    }
+                };
                 (state, r, true)
             }
             Err(e) => {
@@ -2998,6 +3040,24 @@ async fn newest_good_snapshot(
     local: &std::path::Path,
 ) -> Result<Option<u64>, String> {
     Ok(pick_snapshot(dav, local).await?.index)
+}
+
+/// Fetches the snapshot with this index into `to`, opened.
+///
+/// # Errors
+/// It did not come, or it is damaged.
+///
+/// Caller: the server that begins a storage which comes back ([`super::restore`]).
+pub(crate) async fn fetch_snapshot(
+    dav: &DavClient,
+    index: u64,
+    to: &std::path::Path,
+) -> Result<Option<UnixSecs>, String> {
+    let at = snapshot_path(index);
+    match good_snapshot(dav, &at, to).await? {
+        SnapCheck::Good { taken_at } => Ok(taken_at),
+        SnapCheck::Bad(why) => Err(format!("snapshot {at}: {why}")),
+    }
 }
 
 /// Whether the snapshot at `at` checks; downloaded (and opened) to `local` when it does. `Bad`
@@ -4388,7 +4448,7 @@ async fn restore_charge(node: &Node, s: &Sidecar) -> Option<String> {
 
 #[cfg(test)]
 #[path = "offsite_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "review27/offsite.rs"]

@@ -1,7 +1,7 @@
 //! A server that leads the metadata group: its state machine, its folder, the signed map, and the real keys of the group. Every order goes
 //! through the state machine as an entry of the log. What it has not is the other servers and the wire between them.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use azlin_proto::keys::Seed;
@@ -9,8 +9,9 @@ use azlin_proto::placement::fixture::{dc, first, map_key, map_key_of, root, vouc
 use azlin_proto::placement::map::{GroupKey, PaymentsKey, Rule};
 use azlin_proto::placement::sign::PublicKeys;
 use azlin_proto::placement::{ClusterMap, ServerId};
-use azlin_proto::raft::RaftResponse;
+use azlin_proto::raft::{RaftRequest, RaftResponse, Sure};
 use azlin_regbase::{LeaderTime, MetaGroupId};
+use azlin_registry::check::Whether;
 use azlin_registry::dispatch::{Answer, Checks, Command};
 use azlin_registry::keys::{KeyCmd, KeyOutcome, KeyRows};
 use azlin_registry::{Change, RegistryRead, RegistryStore, StoreError};
@@ -21,7 +22,8 @@ use tempfile::TempDir;
 use super::issue::{Leads, Signs};
 use super::look::look_with;
 use super::map::{Bringer, Brought};
-use super::{order, SqlRegistry};
+use super::visitors::Opens;
+use super::{order, right, SqlRegistry};
 use crate::s3d::keyholder::bed::{clock_of, server_of};
 use crate::s3d::keyholder::{Before, Keys, Pins, Step};
 use crate::s3d::map::MapState;
@@ -47,6 +49,8 @@ pub(crate) struct Leader {
     log: AtomicU64,
     /// What the clock of the server shows, also to the keys.
     now: Arc<AtomicU64>,
+    /// Whether the server can say that this is the time.
+    knows_the_time: AtomicBool,
 }
 
 impl Leads for Leader {
@@ -54,8 +58,12 @@ impl Leads for Leader {
         &self.keys
     }
 
-    fn now(&self) -> LeaderTime {
-        LeaderTime::from_secs(self.now.load(Ordering::SeqCst))
+    fn now(&self) -> Result<LeaderTime, NodeError> {
+        if self.knows_the_time.load(Ordering::SeqCst) {
+            Ok(self.now())
+        } else {
+            Err(NodeError::Unavailable("the clock is wrong".into()))
+        }
     }
 
     async fn look_with<T: Send + 'static>(
@@ -67,8 +75,22 @@ impl Leads for Leader {
     }
 
     async fn log(&self, order: &Command) -> Result<Answer, NodeError> {
-        let mut entry = order::request_of_the_leader(order);
-        entry.stamp(i64::try_from(self.now.load(Ordering::SeqCst)).unwrap());
+        self.applies(order::request_of_the_leader(order)).await
+    }
+}
+
+impl Opens for Leader {
+    async fn log_for(&self, whether: &Whether, order: &Command) -> Result<Answer, NodeError> {
+        self.applies(right::asked(whether, order::request(order)))
+            .await
+    }
+}
+
+impl Leader {
+    /// The next entry of the log, with the time of now.
+    async fn applies(&self, mut entry: RaftRequest) -> Result<Answer, NodeError> {
+        let now = i64::try_from(self.now.load(Ordering::SeqCst)).unwrap();
+        entry.stamp(now, Sure::Agreed);
         let index = self.log.fetch_add(1, Ordering::SeqCst) + 1;
         let entry = openraft::Entry {
             log_id: LogId::new(CommittedLeaderId::new(1, u64::from(ME)), index),
@@ -124,6 +146,7 @@ impl Leader {
             keys,
             log: AtomicU64::new(0),
             now,
+            knows_the_time: AtomicBool::new(true),
         }
     }
 
@@ -173,6 +196,16 @@ impl Leader {
         SqlRegistry::new(&self.sm.lock().conn)
             .commit(changes)
             .unwrap();
+    }
+
+    /// What the clock shows, for the test itself.
+    pub(crate) fn now(&self) -> LeaderTime {
+        LeaderTime::from_secs(self.now.load(Ordering::SeqCst))
+    }
+
+    /// From now on the server cannot say whether its clock is right (`false`), or it can again.
+    pub(crate) fn knows_the_time(&self, knows: bool) {
+        self.knows_the_time.store(knows, Ordering::SeqCst);
     }
 
     pub(crate) fn days_later(&self, days: u64) {

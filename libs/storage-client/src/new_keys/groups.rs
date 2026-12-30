@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_groupkeys::{
     default_suite, reconcile, unlock, Inputs, KeyRecord, KeyRing, KeyTree, MemberKey, Shape,
-    Stands, TreeError, TreeLimits, Wrap,
+    Stands, TreeError, TreeLimits, Unlocked, Wrap,
 };
 use azlin_keys::strong::{hierarchy::wrap_group_key, Signer, StrongEnvelope};
 use azlin_regbase::SealPublic;
@@ -17,8 +17,8 @@ use azlin_wire::{
     limits::ENVELOPES_MOST,
     values::{Envelope, List, Setting},
     verbs::{
-        Adding, KeyOf, KeysOf, MissingWrap, NewWraps, TeamChange, TeamLogAppend, WrapKind,
-        WrappedKey,
+        Adding, KeyOf, KeysOf, MissingWrap, NewWraps, TeamChange, TeamLogAppend, WrapAt, WrapKind,
+        WrapPlace, WrappedKey,
     },
 };
 use azul_crypto::{
@@ -26,7 +26,7 @@ use azul_crypto::{
     policy::Policy,
 };
 
-use super::{lists::TeamJustRead, space::in_parts, NoNewKey, Outcome};
+use super::{lists::TeamJustRead, space::in_parts, Damaged, NoNewKey, Outcome};
 use crate::{
     enroll::{NoEntry, NoKeys, NoPersonKey, Signed},
     fault::Lost,
@@ -60,8 +60,8 @@ pub async fn read_groups(
             Err(why) => return Err(why.into()),
         }
     }
-    let ring = open_groups(&team, &person.own_secrets(), &wraps, now);
-    let ring = ring.map_err(|why| {
+    let opened = open_groups(&team, &person.own_secrets(), &wraps, now);
+    let Unlocked { ring, failed } = opened.map_err(|why| {
         if let TreeError::Keys(why) = why {
             NotRead::Person(NoPersonKey::NotYours(why))
         } else {
@@ -69,20 +69,32 @@ pub async fn read_groups(
             NotRead::Asked(NotDone::NoAnswer(Lost::Odd))
         }
     })?;
-    Ok(person.with_groups(ring))
+    let ids = person.own_ids();
+    let damaged = failed.iter().filter_map(|failed| {
+        let (group, epoch, to) = failed.slot;
+        let place = WrapPlace {
+            epoch,
+            kind: WrapKind::GroupKey,
+            recipient: to,
+        };
+        let of = KeyOf::Group { group };
+        Damaged::new(WrapAt { of, place }, failed.made_by, &failed.why, &ids)
+    });
+    let damaged = damaged.collect();
+    Ok(person.with_groups(ring, damaged))
 }
 
 /// Opens every key of a group that somebody with the keys `mine` reaches: those of her own groups, and with them those of
 /// the groups above.
 ///
-/// Which key is the right one says the log. An envelope with another key inside is passed over, and so is one that is
-/// none.
+/// Which key is the right one says the log. An envelope with another key inside is no key, and stands in what failed. One
+/// that is none is passed over.
 pub(super) fn open_groups(
     team: &TeamState,
     mine: &[&KemSecret],
     wraps: &[WrappedKey],
     now: Stamp,
-) -> Result<KeyRing, TreeError> {
+) -> Result<Unlocked, TreeError> {
     let policy = Policy::strongest().at(now.as_secs());
     let mut groups = BTreeSet::new();
     let mut stored = Vec::new();
@@ -105,7 +117,7 @@ pub(super) fn open_groups(
         all.map(move |named| record(group, &named.key))
     });
     let tree = KeyTree::read(named.collect(), stored, &TreeLimits::default())?.tree;
-    Ok(unlock(&tree, mine, &policy)?.ring)
+    unlock(&tree, mine, &policy)
 }
 
 /// A key as the log names it, in the form in which `azlin_groupkeys` has it.

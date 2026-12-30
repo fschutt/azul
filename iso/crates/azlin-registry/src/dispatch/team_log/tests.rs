@@ -974,6 +974,55 @@ fn left_out(bed: &Bed, of: u8, kind: WrapKind, epoch: u32, to: u8) -> NotAdded {
     }
 }
 
+/// Alice's app has a fault: it opens the account and keeps the key of the names for itself, or sends another one than the first entry says.
+/// The account has one such key for life. When the laptop is gone, no name of a colleague could ever be read again, so the change is refused
+/// while the laptop is still there.
+#[test]
+fn an_account_begins_with_the_key_of_its_names() {
+    let mut bed = Bed::empty();
+    let right = bed.first_change(0);
+    let of_a_person = |key: &&WrappedKey| key.of != KeyOf::Names;
+    let keys: Vec<WrappedKey> = right
+        .keys
+        .as_slice()
+        .iter()
+        .filter(of_a_person)
+        .cloned()
+        .collect();
+    assert_eq!(keys.len() + 1, right.keys.as_slice().len());
+    let with = |keys: Vec<WrappedKey>| TeamChange {
+        keys: List::new(keys).expect("a short list"),
+        ..right.clone()
+    };
+    let place = WrapPlace {
+        epoch: Epoch::FIRST,
+        kind: WrapKind::Names,
+        recipient: bed.id_of(ALICE),
+    };
+    let before = digest(&bed);
+    assert_eq!(
+        bed.refused(bed.first(), with(keys.clone()), 0),
+        NotAdded::LeftOut {
+            member: member(ALICE),
+            place
+        }
+    );
+    let mut wrong = keys;
+    wrong.push(bed.wrap_of_names(ALICES_LAPTOP, &bed.wrong_names_key(), ALICE));
+    assert_eq!(
+        bed.refused(bed.first(), with(wrong), 0),
+        NotAdded::Key(KeyRefused::SaysAnother)
+    );
+    assert_eq!(digest(&bed), before);
+    bed.must(bed.first(), right, 0);
+    let of = TeamKeyOf::Names;
+    let row = bed
+        .fx
+        .reg
+        .team_row(&bed.account, &TeamRowKey::Key { of, place });
+    assert!(row.expect("the store answers").is_some());
+}
+
 /// Bob has agreed that the company may open his files on the day on which he leaves. His app makes a new key and forgets the wrap for the
 /// company. Nobody would hear of it before he is gone, so the change is refused.
 #[test]
@@ -1252,6 +1301,7 @@ fn refusals() -> Vec<NotAdded> {
         },
         NotAdded::Together(Apart::LockWithoutNewKey),
         NotAdded::Rules(RuleSays::RoleTooNew),
+        NotAdded::TimeNotAgreed,
     ]
 }
 

@@ -27,7 +27,8 @@ use super::uploads::{Keep, Uploads};
 // with a name of its own: `log` is also the crate that writes the log of this server
 use super::log as space_logs;
 use super::{
-    guests, heads, object_restore, objects, packs, pay, refresh, retention, spaces, team_log, watch,
+    guests, heads, object_restore, objects, packs, pay, refresh, retention, space_list, spaces,
+    team_log, watch,
 };
 use crate::s3d::placed::BodyWritten;
 
@@ -321,6 +322,9 @@ impl<S: Store> Inner<S> {
             Question::PushRegister(ask) => {
                 watch::push_register(self.enter(guest, &ask).await?, ask, body).await
             }
+            Question::SpaceList(ask) => {
+                space_list::space_list(self.enter(guest, &ask).await?, ask).await
+            }
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
             Question::DeviceEnrollBegin(_)
             | Question::ShardPut(_)
@@ -334,7 +338,7 @@ impl<S: Store> Inner<S> {
             | Question::LinkLogin(_)
             | Question::RequestUpload(_)
             | Question::InboxList(_)
-            | Question::SpaceList(_)
+            | Question::NodeOrder(_)
             | Question::ReplicateStream(_)
             | Question::ReplicaStatus(_)
             | Question::SpacePromote(_) => Err(Refused::NotBuilt),

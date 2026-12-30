@@ -35,6 +35,8 @@ use azlin_proto::restore_status::{self as rs, Request, RestoreRan};
 use futures::StreamExt;
 
 use super::map::MayDelete;
+use super::native::given_up;
+use super::native::names::Bucket;
 use super::placed::Trash;
 use super::store::shard::order_refused;
 use super::{datapath, Node, NodeError};
@@ -837,6 +839,10 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
     let t = now();
     let trash = node.maps.trash();
     let cancelled_before = trash.over_before(t, CANCELLED_BUCKET_SECS);
+    let given_up = node.sm.read(given_up::buckets).await;
+    let given_up = given_up.map_err(|why| {
+        NodeError::Internal(format!("looking for the objects that were given up: {why}"))
+    })?;
     let inputs = RetentionInputs {
         t,
         control_age: control_age(node),
@@ -853,6 +859,7 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
             .iter()
             .map(|b| (b.name.clone(), purge_window(b.retention_days.to_i64())))
             .collect(),
+        given_up,
         cancelled: st
             .snap
             .buckets
@@ -884,6 +891,8 @@ pub struct RetentionInputs {
     /// Each bucket's window ([`purge_window`] of its retention days): none where that makes no
     /// span, and the tick keeps every deleted version of such a bucket.
     pub buckets: Vec<(String, Option<azlin_proto::units::Secs>)>,
+    /// The accounts of azlin/1 with objects that were given up. No window counts for them, see [`given_up`].
+    pub given_up: Vec<Bucket>,
     pub cancelled: Vec<String>,
     pub dev_window: Option<azlin_proto::units::Secs>,
     pub init_status: Option<azlin_proto::admin_doc::NetStatus>,
@@ -906,8 +915,10 @@ where
 {
     let t = i.t;
     let time_sync_failed = super::netops::time_sync_failed_since(i.init_status.as_ref()).is_some();
-    let Some(RetentionCutoffs { purge, no_window }) =
-        retention_cutoffs(t, &i.buckets, i.dev_window, &i.trash, time_sync_failed)
+    let Some(RetentionCutoffs {
+        mut purge,
+        no_window,
+    }) = retention_cutoffs(t, &i.buckets, i.dev_window, &i.trash, time_sync_failed)
     else {
         crate::event!(
             log::Level::Warn,
@@ -950,6 +961,8 @@ where
             }
         );
     }
+    let given_up = i.given_up.iter();
+    purge.extend(given_up.map(|bucket| (bucket.as_str().to_string(), given_up::BEFORE)));
     let uploads_before = i.trash.over_before(t, UPLOAD_EXPIRY_SECS);
     let r = if i.paged {
         let (mut objects, mut bytes) = (0u64, 0u64);
@@ -1440,7 +1453,7 @@ pub async fn restore_requests(node: &Node, plan: RestorePlan<'_>) {
                 speaks: node.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await,
                 t,
                 page_keys: RESTORE_PAGE_KEYS,
-                signer: Some((&node.cfg.seed, node.node_id)),
+                signer: Some((node.store_keys.clone(), node.node_id)),
             }
         },
         |page, rid| node.propose_with_id(page, rid),
@@ -1584,8 +1597,8 @@ pub struct RestoreRound<'a> {
     pub t: i64,
     /// Keys per page ([`RESTORE_PAGE_KEYS`]).
     pub page_keys: u32,
-    /// The node's identity seed and id: a report is signed with them; none, no report is written (a test of the decisions alone).
-    pub signer: Option<(&'a azlin_proto::keys::Seed, u64)>,
+    /// The key of the node and its id: a report is signed with them; none, no report is written (a test of the decisions alone).
+    pub signer: Option<(azlin_proto::keys::StoreKeys, u64)>,
 }
 
 /// The furthest VERIFIED latch of `request` among the rows its page entry carries: a terminal row the leader's `Trust` accepts for this
@@ -1642,14 +1655,14 @@ async fn write_report<S, G>(
     S: FnMut(&'static str, Vec<azlin_proto::hrana::Value>, String) -> G,
     G: std::future::Future<Output = ()>,
 {
-    let Some((seed, node_id)) = round.signer else {
+    let Some((keys, node_id)) = &round.signer else {
         return;
     };
     let done_at = status
         .terminal()
         .then_some(azlin_proto::units::UnixSecs::<azlin_proto::units::NodeClock>::new(round.t));
     let report = RestoreReport {
-        node_id,
+        node_id: *node_id,
         request_id: request.id.clone(),
         digest: rl::request_digest(request),
         status,
@@ -1657,10 +1670,10 @@ async fn write_report<S, G>(
         objects,
         error: error.map(cut_error),
     };
-    let sig = azlin_proto::nodesig::NodeSigned::sign(report.clone(), seed)
+    let sig = azlin_proto::nodesig::NodeSigned::sign(report.clone(), keys)
         .sig()
         .to_string();
-    let node = i64::try_from(node_id).unwrap_or(-1);
+    let node = i64::try_from(*node_id).unwrap_or(-1);
     let id = request.id.clone();
     if status.terminal() {
         let values = azlin_proto::args![
@@ -2310,6 +2323,7 @@ mod tests {
             },
             flag: DELETE_FLAG_SECS.to_i64(),
             buckets: vec![("b".into(), purge_window(30))],
+            given_up: vec![],
             cancelled: vec!["gone".into()],
             dev_window: None,
             init_status: None,
@@ -2424,6 +2438,7 @@ mod tests {
                 trash: Trash::always(),
                 flag: DELETE_FLAG_SECS.to_i64(),
                 buckets: vec![("b".into(), purge_window(30)), ("kept".into(), None)],
+                given_up: vec![],
                 cancelled: vec![],
                 dev_window: None,
                 init_status: None,
@@ -2502,6 +2517,7 @@ mod tests {
             buckets: (0..NO_WINDOW_NAMED + 2)
                 .map(|n| (format!("lost{n}"), None))
                 .collect(),
+            given_up: vec![],
             cancelled: vec![],
             dev_window: None,
             init_status: None,
@@ -2606,6 +2622,7 @@ mod tests {
                 ("b".into(), purge_window(30)),
                 ("gone".into(), purge_window(30)),
             ],
+            given_up: vec![],
             cancelled: vec!["gone".into()],
             dev_window: None,
             init_status: Some(NetStatus {
@@ -2751,6 +2768,7 @@ mod tests {
             trash: Trash::always(),
             flag: DELETE_FLAG_SECS.to_i64(),
             buckets: vec![("gone".into(), purge_window(30))],
+            given_up: vec![],
             cancelled: vec!["gone".into()],
             dev_window: None,
             init_status: None,

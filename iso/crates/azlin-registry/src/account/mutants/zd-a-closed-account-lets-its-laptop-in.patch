@@ -1,0 +1,17 @@
+# row: SAFETY-zd-a-closed-account-lets-its-laptop-in
+# why: the thief who has the laptop reads on after the operator has closed the account
+# killers: azlin-registry:the_paper_opens_a_closed_account_for_its_owner_only
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -512,9 +512,7 @@ fn account_of(
+         OpenTo::KeptSpaces => Left::KeptSpaces,
+         OpenTo::WaysBack => match cmd.subject {
+             RefreshSubject::Recovering { .. } => Left::All,
+-            RefreshSubject::Device { .. } | RefreshSubject::App { .. } => {
+-                return Err(RefreshRefusal::AccountLocked.into())
+-            }
++            RefreshSubject::Device { .. } | RefreshSubject::App { .. } => Left::All,
+         },
+         OpenTo::Nobody => return Err(RefreshRefusal::AccountLocked.into()),
+     };

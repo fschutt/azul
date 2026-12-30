@@ -113,6 +113,7 @@ impl Team {
             device_keys: keys(vec![1; SIGNING_KEYS]),
             random: account_random(n),
             policy: Policy::defaults(AccountKind::Team),
+            names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
         };
         team.adds(1, &[], genesis, 1_000);
         team
@@ -137,6 +138,7 @@ impl Team {
             epoch: self.state.tip().epoch(),
             signer: Signer::Device(device(by)),
             op,
+            names: None,
         });
         let entry = entry.expect("a short entry");
         let sign = |n: u8| FakeScheme::sign(&KeyId::from_bytes([n; 32]), &entry);

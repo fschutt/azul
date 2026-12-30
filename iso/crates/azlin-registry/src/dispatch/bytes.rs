@@ -271,6 +271,7 @@ variants_in_bytes! { Stopped {
     2 => Account(says),
     3 => AnotherKeyIsActive,
     4 => Contradiction(broken),
+    5 => TimeNotAgreed,
 } }
 
 variants_in_bytes! { AccountSays {

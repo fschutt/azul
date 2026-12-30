@@ -13,6 +13,8 @@
 use azul_crypto::hash::sha384_parts;
 use azul_crypto::kem::KemPublic;
 use azul_crypto::policy::Policy;
+use azul_crypto::registry;
+use azul_crypto::seal;
 use azul_crypto::sig::VerifyKeys;
 use azul_crypto::{KeyId as AzxKeyId, SuiteId};
 
@@ -67,17 +69,6 @@ pub struct Expected<'a> {
     pub keys: &'a VerifyKeys,
 }
 
-/// Who sealed a key that no signed entry names.
-///
-/// Caller: [`open_request_key`](super::request::open_request_key), [`open_names_key`](super::names::open_names_key).
-#[derive(Clone, Copy, Debug)]
-pub struct SealedBy<'a> {
-    /// A device of an active person of the account.
-    pub device: &'a DeviceId,
-    /// Its public keys, from the log of its team and never from the message that brought the envelope.
-    pub keys: &'a VerifyKeys,
-}
-
 impl StrongEnvelope {
     /// Checks everything that can be checked without a secret.
     ///
@@ -85,7 +76,8 @@ impl StrongEnvelope {
     ///
     /// `CtxMismatch`: it holds another key than the one named. `OtherSigner`: another device signed it.
     /// `OtherRecipient`: it is wrapped to another key. `Unverified`: a byte was changed, or the policy does
-    /// not take the signature. `Crypto`: the head of the envelope is none.
+    /// not take the signature. `Crypto`: the head of the envelope is none, or it names a suite that nobody opens. A
+    /// receiver could not say about such an envelope that it is damaged: his program would take it for a newer one.
     ///
     /// Caller: SPACES-APPLY, TEAMLOG-APPLY.
     pub fn check(&self, policy: &Policy, expected: &Expected<'_>) -> Result<(), StrongError> {
@@ -95,9 +87,11 @@ impl StrongEnvelope {
         if self.signer != *expected.signer {
             return Err(StrongError::OtherSigner);
         }
-        if !expected.to.begins_with(&self.rcpt()?) {
+        let head = seal::peek(&self.sealed)?;
+        if !expected.to.begins_with(&head.key_id) {
             return Err(StrongError::OtherRecipient);
         }
+        policy.admit_consume(registry::suite(head.suite)?, None)?;
         verify_with(policy, self, expected.keys)
     }
 }

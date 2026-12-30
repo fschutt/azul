@@ -15,7 +15,8 @@
 //! 1. the chain: the account, the position, `prev`, the leader's stamp, the restore epoch (below the
 //!    floor: `Refusal::Chain`; above it: `Refusal::EpochNotAnnounced`, only an announced restore moves
 //!    the floor); the first entry is a genesis and nothing but the first entry is; and the time that the
-//!    signer gave does not lie ahead of the stamp (`Refusal::SignedAhead`);
+//!    signer gave does not lie ahead of the stamp (`Refusal::SignedAhead`), except for an order that only
+//!    takes away: there it is asked last, and only when the order waits;
 //! 2. the signer: its device exists and is Active (or Pending with its hold over) and its member is
 //!    Active (`SignerUnknown`, `SignerNotActive`, `MemberNotActive`); a delegate key has a live
 //!    delegation that names the op (`DelegationDoesNotCover`, `DelegationExpired`); the payments key
@@ -34,15 +35,15 @@
 
 use std::collections::BTreeSet;
 
-use azlin_chain::{ChainRefusal, Placement, RefusalClass};
+use azlin_chain::{ChainRefusal, Placement, RefusalClass, StampedBeforeHead};
 use azlin_policy::{
     apply as apply_patch, check_tightens, effective, next_epoch, quorum_met, AdminQuorum, Loosened,
     PolicyPatch, QuorumClass, Signatory,
 };
 use azlin_regbase::{CosignedBy, SignerId, SignerPublic, Way};
 use azlin_seams::{
-    mutant, AccountId, ByteCount, ChainSeq, DeviceId, GroupId, MemberId, MemberKind, RestoreEpoch,
-    Span, Stamp,
+    mutant, AccountId, ByteCount, ChainSeq, DeviceId, GroupId, Hash48, MemberId, MemberKind,
+    RestoreEpoch, Span, Stamp,
 };
 
 use crate::account::account_number;
@@ -56,15 +57,15 @@ use crate::devices::{Device, DeviceState};
 use crate::invite::{check_join, JoinArgs};
 use crate::members::{Member, MemberState};
 use crate::ops::{
-    AppName, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState, Op, OpName,
-    PolicyScope, UnknownOp, Wipe, APP_BODY_MAX,
+    names_hash, AppName, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState, Op,
+    OpName, PolicyScope, UnknownOp, Wipe, APP_BODY_MAX,
 };
 use crate::order::{
     counts_in_the_order, counts_in_the_order_from, has_the_role_above, since_when, whom_it_is_about,
 };
 use crate::passkeys::PasskeyRefusal;
 use crate::proposal::{Proposal, RawEntry, VerifiedSigner};
-use crate::roles::{at_most, is_admin_class, needs_scope, Role};
+use crate::roles::{at_most, is_admin_class, needs_scope, outranks, Role};
 use crate::settle::settled_to;
 use crate::state::{
     Delegation, Life, TeamState, MAX_DELEGATIONS, MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS,
@@ -124,6 +125,11 @@ pub const MUTANT_IDS: [&str; 12] = [
 /// a hacked server could end a hold of 48 hours at once. The signer wrote down the true time, so a device
 /// that reads the entry notices it. An earlier time is always right: an entry that was signed without a
 /// network arrives later.
+///
+/// An order that only takes away and counts at once is taken with any later time. Example: at eleven the servers lose
+/// the time, and from then on every stamp is 11:59:59. A thief's phone waits until noon. At three Anna presses "Stop",
+/// and her laptop writes down 15:00. With the ten minutes nobody could stop the phone. When the order waits, like the
+/// removal of an owner, the ten minutes hold: with an old stamp he would be out before he can say no.
 ///
 /// Implements planning/architecture.md section 5.9 and section 7.5.
 ///
@@ -264,6 +270,10 @@ pub enum Refusal {
         /// The time of the head.
         head: Stamp,
     },
+    /// An entry is older than a signed head that this device has seen, and that head does not cover it. Only a device
+    /// that reads the log says it. An alarm.
+    #[error("{0}")]
+    StampedBeforeHead(StampedBeforeHead),
     /// A signature of the entry does not verify, or the entry is not what was signed: its preimage is
     /// not a team-log entry's bytes, or a typed field (the account, the position, the claimed time, the
     /// restore epoch, the signer, the op) differs from what the signed bytes say (X-DELTA-W1S47A-1).
@@ -387,7 +397,9 @@ impl Refusal {
     pub fn class(&self) -> RefusalClass {
         match self {
             Refusal::Chain(why) => why.class(),
-            Refusal::EpochNotAnnounced { .. } | Refusal::StampedAhead { .. } => RefusalClass::Alarm,
+            Refusal::EpochNotAnnounced { .. }
+            | Refusal::StampedAhead { .. }
+            | Refusal::StampedBeforeHead(_) => RefusalClass::Alarm,
             Refusal::BadSignature => RefusalClass::Refetch,
             Refusal::SignedAhead { .. }
             | Refusal::SignerUnknown
@@ -449,7 +461,7 @@ struct Ctx<'a> {
     /// The place of the entry.
     seq: ChainSeq,
     op: &'a Op,
-    sealed: Option<&'a [u8]>,
+    names: Option<Hash48>,
     /// Whose signatures hold, beside the signer's.
     cosigners: &'a [CosignedBy],
     /// Who used a passkey for the entry.
@@ -955,6 +967,61 @@ fn check_first_entry(state: &TeamState, e: &RawEntry) -> Result<(), Refusal> {
     }
 }
 
+/// Whether an order only takes away. Such an order may come with any later time of its signer, as long as it counts at
+/// once ([`MAX_AHEAD`]).
+///
+/// Implements planning/architecture.md section 7.5.
+fn what_it_does(state: &TeamState, op: &Op) -> Gives {
+    let takes = match op {
+        Op::Stop { .. }
+        | Op::DeviceRefuse { .. }
+        | Op::DeviceRemove { .. }
+        | Op::MemberSuspend { .. }
+        | Op::MemberRemove { .. } => true,
+        Op::GroupMember { present, .. } => !*present,
+        Op::MemberRole {
+            member,
+            role,
+            admin_scope,
+        } => state.member(member).is_some_and(|there| {
+            // An admin of the group "Sales" who becomes the helpdesk of "Finance" gets something there.
+            let nowhere_new = !needs_scope(*role)
+                || is_admin_class(there.role)
+                || there.admin_scope == *admin_scope;
+            outranks(there.role, *role) && nowhere_new
+        }),
+        Op::Genesis { .. }
+        | Op::DeviceAdd { .. }
+        | Op::MemberInvite { .. }
+        | Op::MemberJoin { .. }
+        | Op::MemberManaged { .. }
+        | Op::GroupCreate { .. }
+        | Op::GroupMove { .. }
+        | Op::PolicySet { .. }
+        | Op::EscrowSet { .. }
+        | Op::AuditKeySet { .. }
+        | Op::AdminQuorumSet { .. }
+        | Op::EscrowOpen { .. }
+        | Op::Delegate { .. }
+        | Op::Entitlement { .. }
+        | Op::App { .. }
+        | Op::GroupKind { .. }
+        | Op::GroupRename { .. }
+        | Op::GroupState { .. }
+        | Op::GroupRole { .. }
+        | Op::MemberRekey { .. }
+        | Op::GroupRekey { .. }
+        | Op::PasskeysSet { .. }
+        | Op::RecoverySet { .. }
+        | Op::AccountDelete => false,
+    };
+    if takes {
+        Gives::Takes
+    } else {
+        Gives::Gives
+    }
+}
+
 /// The time that the signer gave does not lie ahead of the leader's stamp ([`MAX_AHEAD`]).
 fn check_signed_time(signed: Stamp, now: Stamp) -> Result<(), Refusal> {
     match now.checked_add(MAX_AHEAD) {
@@ -1166,7 +1233,10 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
     };
     check_chain(state, &meta, now)?;
     check_first_entry(state, e)?;
-    check_signed_time(e.at, now)?;
+    match what_it_does(state, &e.op) {
+        Gives::Gives => check_signed_time(e.at, now)?,
+        Gives::Takes => {}
+    }
     match state.life() {
         Life::Open => {}
         Life::Deleted { .. } => return Err(Refusal::AccountDeleted),
@@ -1178,24 +1248,29 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
         account: e.account,
         seq: e.seq,
         op: &e.op,
-        sealed: e.sealed.as_deref(),
+        names: e.names,
         cosigners: p.cosigners(),
         persons: p.persons(),
         who,
     };
     let counted = authorize(&c)?;
+    if c.names.is_some() && c.op.names_about().is_none() {
+        return Err(args("an order that names nobody has no names"));
+    }
     seal_keys::can_be_sealed_to(c.op)?;
     let when = person::when(&c, &counted)?;
+    match when {
+        When::From(_) => check_signed_time(e.at, now)?,
+        When::AtOnce => {}
+    }
     let helpers = person::helpers(&c, &counted);
-    Ok(Admitted::new(
-        meta,
-        now,
-        c.actor(),
-        counted,
-        e.op.clone(),
-        e.sealed.clone(),
+    Ok(
+        Admitted::new(meta, now, c.actor(), counted, e.op.clone(), e.names_here()).counting(
+            when,
+            helpers,
+            person::seen(&c),
+        ),
     )
-    .counting(when, helpers, person::seen(&c)))
 }
 
 /// Whether an order whose wait is over is still allowed. Its signers are judged again, and by the rules of
@@ -1221,7 +1296,7 @@ pub(crate) fn still_allowed(
         account: state.account(),
         seq: waiting.place.seq,
         op: &waiting.order,
-        sealed: waiting.sealed.as_deref(),
+        names: waiting.names.as_ref().map(|names| names.hash),
         cosigners: &waiting.helpers,
         persons: &persons,
         who,
@@ -1594,7 +1669,7 @@ fn member_managed(c: &Ctx<'_>, member: &MemberId, managed: bool) -> Result<Vec<M
 }
 
 /// `group_create` | admin; group_admin under a group of its subtree [plan 'admin or group admin in
-/// scope'] | parent exists; names are `sealed` | none.
+/// scope'] | parent exists; the entry signs the hash of the name | none.
 fn group_create(
     c: &Ctx<'_>,
     group: &GroupId,
@@ -1779,7 +1854,7 @@ fn group_kind(c: &Ctx<'_>, group: &GroupId, kind: GroupKind) -> Result<Vec<Membe
 }
 
 /// `group_rename` | admin; group_admin for a group of its subtree; an admin or an owner of the group or of
-/// one above it [plan] | the new name is the entry's `sealed` field and is there; the everyone group is
+/// one above it [plan] | the entry signs the hash of a new name; the everyone group is
 /// never renamed | none.
 fn group_rename(c: &Ctx<'_>, group: &GroupId) -> Result<Vec<MemberId>, Refusal> {
     let g = gate(c, row(OpName::GroupRename), None)?;
@@ -1790,8 +1865,8 @@ fn group_rename(c: &Ctx<'_>, group: &GroupId) -> Result<Vec<MemberId>, Refusal> 
     if c.state.groups().kind_of(group) == GroupKind::Everyone {
         return Err(args("the everyone group is never renamed"));
     }
-    if !c.sealed.is_some_and(|name| !name.is_empty()) {
-        return Err(args("a rename carries the new name sealed"));
+    if c.names.is_none_or(|name| name == names_hash(&[])) {
+        return Err(args("a rename signs a new name"));
     }
     Ok(Vec::new())
 }

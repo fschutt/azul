@@ -1,5 +1,3 @@
-use core::num::NonZeroU64;
-
 use azlin_chain::{Document, SpaceLog};
 use azlin_keys::ChainSeq;
 use azlin_regbase::{document_verifier, AccountId, Place, SignatureSet, SignerPublic, SpaceId};
@@ -35,7 +33,6 @@ fn space_head() -> SpaceHead {
         space: SPACE,
         place: place(),
         log: SpaceLog::Never {
-            next: NonZeroU64::MIN,
             restores: RestoreEpoch::ZERO,
         },
         signed: at(60),

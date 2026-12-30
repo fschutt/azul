@@ -3,7 +3,7 @@
 use azlin_proto::placement::fixture::{map_key, map_key_of, root, root_of, vouched, vouched_by};
 use azlin_proto::placement::sign::Issuer;
 use azlin_regbase::AnchorsFrom;
-use azlin_registry::{Change, RegistryRead, RegistryStore, StoreError};
+use azlin_registry::{Change, RegistryStore};
 
 use super::super::checks::Follows;
 use super::super::leader_tests::{Leader, SIGNED};

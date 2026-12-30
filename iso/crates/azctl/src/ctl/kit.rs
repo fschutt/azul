@@ -9,6 +9,8 @@
 //! The rules of the sheet itself stand in [`azlin_clusterkeys::kit`]. Here is what talks to the provider of the copy and to the secrets
 //! repository. No key and no password goes into a log or into an error.
 
+pub mod command;
+
 use std::collections::BTreeSet;
 
 use azinit::s3d::offsite::{http_client, seal, shown_url, DavClient, DavError};

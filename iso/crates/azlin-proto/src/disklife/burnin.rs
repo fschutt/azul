@@ -15,7 +15,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::inventory::{BurnInRecord, BurnInResult, SmartSummary, Verdict};
-use crate::keys::Seed;
+use crate::keys::HasStoreKeys;
 use crate::placement::DiskState;
 
 use super::health::TestOutcome;
@@ -578,8 +578,8 @@ pub struct Marker {
 
 impl Marker {
     /// The marker of `record`, signed with the node's key.
-    pub fn new(record: BurnInRecord, seed: &Seed) -> Marker {
-        let sig = record.sign(seed);
+    pub fn new(record: BurnInRecord, by: &impl HasStoreKeys) -> Marker {
+        let sig = record.sign(by);
         Marker { v: 1, record, sig }
     }
 

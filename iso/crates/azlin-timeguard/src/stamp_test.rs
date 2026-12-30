@@ -50,7 +50,7 @@ fn the_stamps_follow_a_good_clock() {
     for count in (0..10_000).step_by(2) {
         let stamp = leader.at(after_noon(count), count);
         assert_eq!(both(stamp), (after_noon(count).whole_secs(), How::Clock));
-        assert_eq!(stamp.agreed, Passed::Yes);
+        assert_eq!((stamp.sure, stamp.agreed), (Sure::Agreed, Passed::Yes));
     }
 }
 
@@ -137,8 +137,8 @@ fn without_signed_time_files_are_still_saved() {
     for count in (1_000..120_000).step_by(1_000) {
         let stamp = leader.at(after_noon(count), count);
         assert_eq!(both(stamp), (after_noon(count).whole_secs(), How::Clock));
-        // No wait ends with these entries, and somebody is told.
-        assert_eq!(stamp.agreed, unknown);
+        // No wait begins or ends with these entries, and somebody is told.
+        assert_eq!((stamp.sure, stamp.agreed), (Sure::NotAgreed, unknown));
         assert_eq!(stamp.tells(&RULES), Tells::Page(Page::TimeUntrusted));
         assert_eq!(
             leader.stamper.leadership(steady(count), &leader.voters),
@@ -157,8 +157,82 @@ fn without_signed_time_files_are_still_saved() {
     leader.check = good_round(after_noon(122_000), steady(122_000));
     let stamp = leader.at(after_noon(122_000), 122_000);
     assert_eq!(both(stamp), (after_noon(122_000).whole_secs(), How::Clock));
-    assert_eq!(stamp.agreed, Passed::Yes);
+    assert_eq!((stamp.sure, stamp.agreed), (Sure::Agreed, Passed::Yes));
     assert_eq!(stamp.tells(&RULES), Tells::Fine);
+}
+
+/// The clock of a server was five hours behind when it started, and nobody could compare it. RED when the stamps stay behind after the time
+/// servers have answered: the steady clock would let them catch up by forty seconds a day.
+#[test]
+fn a_clock_that_is_set_right_is_right_at_once() {
+    let five_hours = ms(5 * HOUR.get());
+    let mut leader = Alone::after(NOON.earlier(DAY));
+    leader.check = SourceCheck::not_asked();
+    let behind = leader.at(NOON.earlier(five_hours), 0);
+    assert_eq!(
+        both(behind),
+        (NOON.earlier(five_hours).whole_secs(), How::Clock)
+    );
+    assert_eq!(behind.sure, Sure::NotAgreed);
+    leader.check = good_round(after_noon(60_000), steady(60_000));
+    let right = leader.at(after_noon(60_000), 60_000);
+    assert_eq!(both(right), (after_noon(60_000).whole_secs(), How::Clock));
+    assert_eq!(right.sure, Sure::Agreed);
+    // From here on the steady clock counts again.
+    let jumped = leader.at(after_noon(70_000), 61_000);
+    assert_eq!(jumped.time, after_noon(61_000).whole_secs());
+}
+
+/// Thirty hours without a usable clock, and then the time is known again. An entry in between has the time of the beginning. RED when it is
+/// `Agreed`: more than half of the voters say truly that this time has passed, and a wait of 48 hours that begins with it ends 30 hours early.
+#[test]
+fn no_wait_begins_while_the_time_stands_still() {
+    let clock = |count: u64| VoterSays::Clock(after_noon(count));
+    let (mut stamper, mut all, check) = with_others(&[(2, clock(0)), (3, clock(0))]);
+    assert_eq!(
+        stamper.next(NOON, steady(0), &check, &mut all).sure,
+        Sure::Agreed
+    );
+    let later = 30 * HOUR.get();
+    for number in [2, 3] {
+        assert_eq!(
+            all.note(voter(number), clock(later), steady(later)),
+            Noted::Taken
+        );
+    }
+    let check = good_round(after_noon(later), steady(later));
+    let wrong = after_noon(later).later(HOUR);
+    let stamp = stamper.next(wrong, steady(later), &check, &mut all);
+    assert_eq!(stamp.time, NOON.whole_secs());
+    assert_eq!((stamp.sure, stamp.agreed), (Sure::NotAgreed, Passed::Yes));
+    let stamp = stamper.next(after_noon(later), steady(later), &check, &mut all);
+    assert_eq!(stamp.time, after_noon(later).whole_secs());
+    assert_eq!(stamp.sure, Sure::Agreed);
+}
+
+/// A stamp that the steady clock holds back by ten seconds or more is too early for the beginning of a wait.
+#[test]
+fn a_stamp_that_is_far_behind_the_clock_is_not_agreed() {
+    for (ahead, sure) in [(9_000, Sure::Agreed), (11_000, Sure::NotAgreed)] {
+        let mut leader = Alone::after(NOON);
+        assert_eq!(leader.at(NOON, 0).sure, Sure::Agreed);
+        // The signed time says so too: the machine slept, and its steady clock did not go on.
+        leader.check = good_round(after_noon(ahead), steady(1));
+        assert_eq!(leader.at(after_noon(ahead), 1).sure, sure, "{ahead}");
+    }
+}
+
+/// The leader woke up with a clock of yesterday, and nobody can compare his clock. RED when he goes by it: the log is ahead of him then, and
+/// the time of the group stands still although the two others know it.
+#[test]
+fn without_signed_time_a_leader_that_is_behind_goes_by_the_others() {
+    let says = |time| VoterSays::NotCompared(time);
+    let (mut stamper, mut all, _) =
+        with_others(&[(2, says(NOON)), (3, says(NOON.later(ms(2_000))))]);
+    let not_asked = SourceCheck::not_asked();
+    let stamp = stamper.next(NOON.earlier(DAY), steady(0), &not_asked, &mut all);
+    assert_eq!(both(stamp), (NOON.whole_secs(), How::Clock));
+    assert_eq!(stamp.sure, Sure::NotAgreed);
 }
 
 /// Two of four operators say tomorrow. Somebody lies, and nobody can say who, so the time stands still.
@@ -301,7 +375,14 @@ fn without_signed_time_the_voters_hold_the_stamp() {
         heard: 0,
         needed: 2,
     };
-    assert_eq!(stamp.agreed, unknown);
+    assert_eq!((stamp.sure, stamp.agreed), (Sure::NotAgreed, unknown));
+
+    // A second later another clock jumps a day too. The steady clock still holds the stamp.
+    let jumped = says(NOON.later(DAY));
+    assert_eq!(all.note(voter(2), jumped, steady(1_000)), Noted::Taken);
+    let stamp = stamper.next(NOON.later(DAY), steady(1_000), &not_asked, &mut all);
+    assert_eq!(stamp.time, after_noon(1_000).whole_secs());
+    assert!(matches!(stamp.how, How::SlowedBySteadyClock(_)));
 }
 
 #[test]

@@ -39,7 +39,7 @@
 //! | `admit` and `Refusal` | [`admit`](mod@admit) | 5.9, 12 E1 |
 //! | delegations (the identity service) | [`delegate`] | 5.9, 7.3 |
 //! | invitations | [`invite`] | 5.11 |
-//! | sealed fields | [`sealed`] | 5.9, 5.17 |
+//! | the sealed names of people, devices and groups | [`sealed`] | 5.9, 5.17 |
 //! | `replay` | [`replay`](mod@replay) | 5.9, 12 E1 |
 //! | the number of an account | [`account`] | 5.9 |
 //! | the passkeys of a person | [`passkeys`] | 5.9, 7.5 |
@@ -134,10 +134,10 @@ pub use invite::{invite_hash, INVITE_HASH_DOMAIN};
 pub use member_keys::{MemberKeyNow, MemberKeyReason, NamedMemberKey, WaysNow, WaysStand};
 pub use members::{AppSpec, InRole, Invite, KeyStands, Member, MemberState, WaySet};
 pub use ops::{
-    note_hash, AppName, BadAppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind,
-    GroupRole, GroupState, InviteSecret, NextGroupKey, NextMemberKeys, Op, OpName, PolicyScope,
-    UnknownOp, WayKeys, Which, Wipe, APP_BODY_MAX, APP_NAME_MAX_LEN, MOST_PASSKEYS, MOST_WAYS,
-    NOTE_DOMAIN, SEALED_MAX,
+    names_hash, note_hash, About, AppName, BadAppName, EntitlementState, EntitlementVersion,
+    EscrowReason, GroupKind, GroupRole, GroupState, InviteSecret, Names, NextGroupKey,
+    NextMemberKeys, Op, OpName, PolicyScope, UnknownOp, WayKeys, Which, Wipe, APP_BODY_MAX,
+    APP_NAME_MAX_LEN, MOST_PASSKEYS, MOST_WAYS, NAMES_DOMAIN, NOTE_DOMAIN, SEALED_MAX,
 };
 pub use order::{
     wait_of, who_wins, Standing, Wins, AN_OWNER_CAN_SAY_NO, A_DAY, BEFORE_THE_ACCOUNT_IS_DELETED,
@@ -151,10 +151,10 @@ pub use proposal::{
     TEAM_LOG_DOMAIN,
 };
 pub use receivers::{Claim, KeysNow, NewestKey, SealsTo};
-pub use replay::{apply_stored, replay, replay_stored};
+pub use replay::{apply_stored, replay, replay_stored, Heads};
 pub use roles::{MemberKind, Role};
-pub use sealed::{open_field, seal_field, SealError, SealKey};
-pub use settle::{settle, settle_to_head, EntryAfterHead};
+pub use sealed::{open_names, seal_names, SealError, SealKey};
+pub use settle::{next_end, settle, settle_and_hold, settle_to_head, EntryAfterHead};
 pub use state::{
     Delegation, EntitlementFacts, Life, MayBeErased, PendingOpen, RefusedKey, StateView, TeamState,
     MAX_DELEGATIONS, MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS, MAX_GROUPS_PER_MEMBER,

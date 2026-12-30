@@ -42,7 +42,7 @@ pub enum AccountRefusal {
     /// The signed facts name another account than the command: `bad_request`, `wrong_account`.
     WrongAccount,
     /// The entitlement was issued on a day that has not begun (more than one day ahead of the
-    /// leader's stamp): `bad_request`, `issued_in_the_future`.
+    /// leader's stamp), or an order of the operator has such a day or such a number: `bad_request`, `issued_in_the_future`.
     IssuedInTheFuture,
     /// Two entitlements of one version that say different things: `conflict`, `entitlement_conflict`. The
     /// payments service answers it with the next version.
@@ -51,7 +51,7 @@ pub enum AccountRefusal {
     BadOperatorRow,
     /// A ban's grace is longer than the longest grace: `bad_request`, `grace_too_long`.
     GraceTooLong,
-    /// A ban's grace ends at or before the leader's stamp: `bad_request`, `ban_in_the_past`.
+    /// A ban's grace ends no later than on the day on which it was signed: `bad_request`, `ban_in_the_past`.
     BanInThePast,
     /// There is no such account: `not_found`, `no_such_account`.
     NoSuchAccount,
@@ -82,11 +82,13 @@ pub enum AccountRefusal {
     /// one with another day: `conflict`, `not_erased`. An account that was never erased goes by the order in its
     /// own team log only.
     NotErased,
+    /// The operator blocks a link, and the account has none with this id: `not_found`, `no_such_link`.
+    NoSuchLink,
 }
 
 impl AccountRefusal {
     /// Every refusal, in declaration order.
-    pub const ALL: [AccountRefusal; 18] = [
+    pub const ALL: [AccountRefusal; 19] = [
         AccountRefusal::BadEntitlement,
         AccountRefusal::KeyRevoked,
         AccountRefusal::WrongAccount,
@@ -105,6 +107,7 @@ impl AccountRefusal {
         AccountRefusal::InvitationOver,
         AccountRefusal::Erased,
         AccountRefusal::NotErased,
+        AccountRefusal::NoSuchLink,
     ];
 }
 
@@ -127,7 +130,9 @@ impl Refusal for AccountRefusal {
             | AccountRefusal::InvitationOver
             | AccountRefusal::Erased
             | AccountRefusal::NotErased => Code::Conflict,
-            AccountRefusal::NoSuchAccount | AccountRefusal::NoSuchKey => Code::NotFound,
+            AccountRefusal::NoSuchAccount
+            | AccountRefusal::NoSuchKey
+            | AccountRefusal::NoSuchLink => Code::NotFound,
         }
     }
 
@@ -151,6 +156,7 @@ impl Refusal for AccountRefusal {
             AccountRefusal::InvitationOver => "invitation_over",
             AccountRefusal::Erased => "erased",
             AccountRefusal::NotErased => "not_erased",
+            AccountRefusal::NoSuchLink => "no_such_link",
         }
     }
 

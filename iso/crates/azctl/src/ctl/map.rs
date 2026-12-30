@@ -31,8 +31,8 @@ use azlin_proto::node_toml::NATIVE_PORT;
 use azlin_proto::placement::diff::{self, Plan};
 use azlin_proto::placement::gate::{self, Evidence, Stopped};
 use azlin_proto::placement::map::{
-    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, MapError, Rule, Server, ServerId,
-    ServerState, VoterCount,
+    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, MapError, NotForTheRegistry, Rule,
+    Server, ServerId, ServerState, VoterCount,
 };
 use azlin_proto::placement::mark::{Beside, MapMark};
 use azlin_proto::placement::names::{BoxId, LinkId, MapHash};
@@ -826,7 +826,7 @@ pub struct PlanDoc {
     pub changes: Vec<String>,
     /// The moves and the survival; None when the draft cannot be placed (see `error`).
     pub plan: Option<Plan>,
-    /// Why the draft cannot be placed or checked, when it cannot.
+    /// Why the draft cannot be placed or checked, or why the metadata group would refuse it.
     pub error: Option<String>,
     /// Disks that would become `In` without a passed burn-in of their own: `map apply` refuses.
     pub gate: Vec<GateRow>,
@@ -892,7 +892,7 @@ pub fn plan_doc(
             )),
         ),
         (Ok(()), None) => match diff::plan(published, new) {
-            Ok(p) => (Some(p), None),
+            Ok(p) => (Some(p), refused_by_the_group(new)),
             Err(e) => (None, Some(e.to_string())),
         },
     };
@@ -942,6 +942,17 @@ fn refused_map(draft: &ClusterMap, why: &MapError) -> String {
         return format!("{why}: `azctl map operator NAME`");
     }
     why.to_string()
+}
+
+/// Why the metadata group would take no accounts by `new`, with the command that helps. The servers would take the same map for their
+/// files, so it is said here, before anybody signs it.
+fn refused_by_the_group(new: &ClusterMap) -> Option<String> {
+    let why = new.fits_the_registry().err()?;
+    let help = match why {
+        NotForTheRegistry::NoPaymentsKey => "`azctl map payments-key set` names one",
+        NotForTheRegistry::NoVoters => "`azctl server add` prepares one",
+    };
+    Some(format!("{why}: {help}"))
 }
 
 /// Whether two maps say the same, their epochs, hashes and times aside.
@@ -994,7 +1005,7 @@ pub fn plan_text(d: &PlanDoc) -> String {
         ));
     }
     if let Some(e) = &d.error {
-        t.push_str(&format!("cannot be placed: {e}\n"));
+        t.push_str(&format!("cannot be published: {e}\n"));
     }
     for w in &d.warnings {
         t.push_str(&format!("  warning: {w}\n"));
@@ -1275,6 +1286,9 @@ const LOCAL_OPERATOR: &str = "Local cluster";
 /// The first map of a cluster, with no server yet. It names the root key, so the map key is made before
 /// it. Who runs the cluster comes from the operator's card, when there is one; else `map operator` says
 /// it, and the plan refuses the draft until then.
+///
+/// The local cluster gets its payments key here as well. For another one `servers add` or
+/// `map payments-key set` names it: it may be the key of a payments service.
 async fn first_map(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<ClusterMap> {
     let local = Env::of(env).is_dev();
     let issuer = if local {
@@ -1290,13 +1304,18 @@ async fn first_map(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Cluste
             .await?
             .unwrap_or_default()
     };
-    Ok(ClusterMap::first(Founding {
+    let mut map = ClusterMap::first(Founding {
         cluster,
         operator: &operator,
         root: issuer.root,
         rule: Rule::ONE_SERVER,
         created_at: now(),
-    }))
+    });
+    if local {
+        let from = map.created_at;
+        super::payments_key::name_first(&mut map, env, from)?;
+    }
+    Ok(map)
 }
 
 /// The burn-in records of the draft's servers, unsealed with the inventory key (records that do
