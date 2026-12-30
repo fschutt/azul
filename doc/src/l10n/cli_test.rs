@@ -113,3 +113,22 @@ fn a_relative_site_folder_is_read_from_the_start_folder() {
     let pages = super::super::pages::read_site(&site_folder(Some(start.path()), "built"), &english).unwrap();
     assert_eq!(pages.len(), 1);
 }
+
+/// Somebody who changes a name in the site map, or the copy of an app in `api.json`, and does not write the files anew: the
+/// English page then has the new text, and the translations go by the old one.
+#[test]
+fn the_english_files_say_what_their_sources_say() {
+    let doc_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = mirrors(doc_dir.parent().unwrap()).unwrap();
+    assert!(files.len() > 10, "{} files", files.len());
+    let mut old = Vec::new();
+    for mirror in &files {
+        let written = std::fs::read_to_string(mirror.path(doc_dir)).unwrap_or_default();
+        if written == mirror.text {
+            continue;
+        }
+        let missing = mirror.text.lines().find(|line| !written.lines().any(|w| w == *line));
+        old.push(format!("{}: {}", mirror.area, missing.unwrap_or("a line too many, or another order")));
+    }
+    assert!(old.is_empty(), "run `azul-doc l10n sync-mirrors`:\n{}", old.join("\n"));
+}
