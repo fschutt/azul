@@ -366,6 +366,12 @@ impl TimeKeeper {
         self.look(self.clocks.moment())
     }
 
+    /// The clock that never jumps, by which a permit ends.
+    #[must_use]
+    pub fn steady(&self) -> SteadyTime {
+        self.clocks.moment().steady
+    }
+
     fn says(&self, known: &Known, moment: Moment) -> TimeSays {
         let health = known
             .check
