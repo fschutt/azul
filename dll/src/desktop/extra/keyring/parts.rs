@@ -59,8 +59,8 @@ impl Parts {
         };
         let field = |name: &str| said.split(';').find_map(|part| part.strip_prefix(name)?.strip_prefix('='));
         let parts = (|| {
-            let count = field("parts")?.parse().ok().filter(|count| (2..=MOST_PARTS).contains(count))?;
-            let len = field("len")?.parse().ok().filter(|len| *len <= count * CREDENTIAL_BLOB_MAX)?;
+            let count = field("parts")?.parse::<usize>().ok().filter(|count| (2..=MOST_PARTS).contains(count))?;
+            let len = field("len")?.parse::<usize>().ok().filter(|len| *len <= count * CREDENTIAL_BLOB_MAX)?;
             let version = field("version").filter(|text| !text.is_empty())?.to_string();
             Some(Self { count, len, version })
         })();
