@@ -3,7 +3,7 @@
 //! - **The signed map.** The registry gets the newest one, with the keys it checks with and the servers that vote ([`super::map`]).
 //! - **The keys of the group.** The key that signs the credentials lives for thirty days. Seven days before its end the leader makes the
 //!   next one, tries it, and lets it take over on the day. A server that has a vote since a minute ago gets its sealed copies.
-//! - **What is due.** The rows of a device that nobody confirmed end, and so does the data of an account that was closed long enough ago.
+//! - **What is due.** The rows of a device that nobody let in end after a week, and so does the data of an account that was closed long enough ago.
 //!
 //! Every look begins with the rows, so there is no place where the work could be stopped half way: a leader that dies between two steps
 //! leaves rows in which the next leader finds the step that is missing.
@@ -22,7 +22,7 @@ use std::time::Duration;
 use azlin_regbase::{LogIndex, MetaGroupId};
 use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::dispatch::tick::{tick, TickCmd, Ticked};
-use azlin_registry::dispatch::{Answer, Broken, Command};
+use azlin_registry::dispatch::{Answer, Broken, Command, Entry};
 use azlin_registry::keys::{KeyCmd, KeyOutcome, OperatorNeed, RotationPlan, RotationRules};
 use azlin_registry::store::PageLimit;
 use azlin_registry::{ApplyCtx, ApplyError, RegistryRead, StoreError};
@@ -379,7 +379,9 @@ pub async fn do_what_is_due(leader: &impl Leads) -> Vec<String> {
     let mut faults = Vec::new();
     for _ in 0..PAGES_MOST {
         let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(0), leader.now());
-        let due = leader.look(move |view| would_do(view, &ctx, &order)).await;
+        let due = leader
+            .look_with(move |view, checks| would_do(view, &Entry { ctx, checks }, &order))
+            .await;
         let due = match due {
             Ok(due) => due,
             Err(why) => return vec![format!("what is due in the registry was not read: {why}")],
@@ -406,8 +408,12 @@ pub async fn do_what_is_due(leader: &impl Leads) -> Vec<String> {
     faults
 }
 
-fn would_do(view: &dyn RegistryRead, ctx: &ApplyCtx, order: &TickCmd) -> Result<Due, StoreError> {
-    match tick(&view, ctx, order) {
+fn would_do(
+    view: &dyn RegistryRead,
+    entry: &Entry<'_>,
+    order: &TickCmd,
+) -> Result<Due, StoreError> {
+    match tick(&view, entry, order) {
         Ok(applied) => Ok(Due {
             changes: !applied.changes.is_empty(),
             contradictions: contradictions_of(&applied.reply),
@@ -424,19 +430,21 @@ fn contradictions_of(ticked: &Ticked) -> Vec<String> {
     // each part by its name: a new one does not compile until it stands here
     let Ticked {
         teams,
-        holds,
+        begins,
         revocations,
         invitations,
         accounts,
         keys,
+        sync,
     } = ticked;
     let parts = [
         ("the team logs", teams.as_ref().err()),
-        ("the new devices", holds.as_ref().err()),
+        ("the new devices", begins.as_ref().err()),
         ("the revocations", revocations.as_ref().err()),
         ("the invitations", invitations.as_ref().err()),
         ("the accounts", accounts.as_ref().err()),
         ("the keys of the group", keys.as_ref().err()),
+        ("the files and the logs", sync.as_ref().err()),
     ];
     let broken = parts
         .iter()
