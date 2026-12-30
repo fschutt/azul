@@ -27006,8 +27006,8 @@ fn serve_debug_event(
 
                 let mut map_guard = component_map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let names = super::names::check_library(&map_guard, &lib_name).and_then(|()| {
-                    let new = new_lib.components.as_ref().iter();
-                    new.map(|def| super::names::check_component(&map_guard, &lib_name, def.id.name.as_str())).collect::<Result<(), String>>()
+                    let new = new_lib.components.as_ref().iter().map(|def| def.id.name.as_str());
+                    super::names::check_components(&map_guard, &lib_name, new)
                 });
                 if let Err(e) = names {
                     drop(map_guard);
