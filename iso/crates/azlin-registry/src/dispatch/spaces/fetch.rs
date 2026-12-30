@@ -22,6 +22,7 @@ use super::keys::seals_to;
 use super::lists::list_now;
 use super::sealed::Inside;
 use crate::dispatch::sync::read::head_now;
+use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
 use crate::entries::{EntryKey, LogOf};
 use crate::error::StoreError;
@@ -422,18 +423,21 @@ pub fn space_head_of(
         return Ok(None);
     };
     let list = list_now(rows, checks.spaces, account, space)?;
-    let end = list.as_ref().and_then(|list| {
-        let head = list.chain_head()?;
-        Some(Place {
-            seq: head.seq,
-            hash: head.hash,
-            restores: list.chain().epoch(),
-        })
-    });
+    let end = list.as_ref().and_then(|list| list.chain_head());
+    let end = end.ok_or(StoreError::Corrupt("the mark of a list without an entry"))?;
+    let team = team_now(rows, checks.teams, account, now).map_err(|why| match why {
+        NoTeam::NotBegun => StoreError::Corrupt("a space of an account without a team log"),
+        NoTeam::Unreadable(why) => why,
+    })?;
     Ok(Some(SpaceHead {
         account: *account,
         space: *space,
-        place: end.ok_or(StoreError::Corrupt("the mark of a list without an entry"))?,
+        place: Place {
+            seq: end.seq,
+            hash: end.hash,
+            // The metadata is set back as a whole, so all lists have the number of the team log.
+            restores: team.tip().epoch(),
+        },
         log: files_now(rows, account, space)?,
         signed: now.max(mark.settled),
     }))
