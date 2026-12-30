@@ -10,6 +10,8 @@ use core::num::NonZeroU32;
 use azlin_regbase::{LeaderTime, RequestId, SealPublic, SignerPublic};
 use azlin_seams::{ByteCount, Stamp};
 
+use crate::state::Actor;
+
 /// A file request with everything that it allows.
 ///
 /// Example: "Inbox" takes at most 100 files and 1 GB until the end of January, and only the mail server of
@@ -56,6 +58,13 @@ pub struct RequestRow {
     pub request: FileRequest,
     /// The leader's stamp of the entry that made it. A change of the request leaves this one.
     pub made_at: Stamp,
+    /// Whoever signed the entry that set it last, so he stands behind it. It can be a guest who manages the space.
+    ///
+    /// Example: Anna's phone is stolen, and the thief makes a request with it. Then she locks all her devices but
+    /// one. A request that she set before that moment takes no files until a manager sets it again.
+    pub by: Actor,
+    /// The leader's stamp of that entry. The entry that ends the request leaves `by` and this one.
+    pub set_at: Stamp,
     /// The leader's stamp of the entry that ended it; `None` while it is open. An ended request stays in the
     /// list, so its id is never given a second time.
     pub ended_at: Option<Stamp>,
