@@ -5,7 +5,8 @@
 
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
 use azlin_regbase::{
-    AccountKind, AnchorSet, ClientVersion, CredentialNonce, SignedBytes, SignerId, TokenHash,
+    AccountId, AccountKind, AnchorSet, ClientVersion, CredentialNonce, SignedBytes, SignerId,
+    TokenHash,
 };
 use azlin_registry::account::{
     EntitlementError, EntitlementFacts, EntitlementVerifier, KeyRevocationFacts,
@@ -33,6 +34,7 @@ impl EntitlementVerifier for NoService {
     fn verify(
         &self,
         _signed: &SignedBytes,
+        _account: &AccountId,
         _anchors: &AnchorSet,
         _now: LeaderTime,
     ) -> Result<EntitlementFacts, EntitlementError> {

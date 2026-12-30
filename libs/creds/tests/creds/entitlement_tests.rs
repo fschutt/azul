@@ -4,10 +4,11 @@
 //! hole: a key staged for the future cannot sign into its window, and the verified value hands the
 //! registry the key and the day.
 
-use azlin_cbor::{encode, IntMapBuilder, Value};
+use azlin_cbor::{encode, IntMapBuilder, ShapeError, Value};
 use azlin_creds::{
-    sign_entitlement, verify_entitlement, EntitlementClaims, EntitlementError, EntitlementFor,
-    SignError, SignOrder, SignedEntitlement, Signer, WireError, ENTITLEMENT_V3, ISSUE_SKEW,
+    sign_entitlement, verify_entitlement, Canonical, CanonicalError, EntitlementClaims,
+    EntitlementError, EntitlementFor, SignError, SignOrder, SignedEntitlement, Signer, WireError,
+    ENTITLEMENT_V3, ISSUE_SKEW,
 };
 use azlin_keys::{Entropy, Secret};
 use azlin_regbase::{
@@ -84,7 +85,10 @@ fn after(day_number: u64) -> LeaderTime {
 fn s9e_09_an_entitlement_round_trips_and_verifies() {
     let a = signer(41);
     let signed = sign_entitlement(&a, claims(90), &mut ent()).expect("signs");
-    let verified = verify_entitlement(&signed, &rotated(), after(90)).expect("verifies");
+    let verified = verify_entitlement(&signed, &rotated(), after(90))
+        .expect("verifies")
+        .for_account(ACCOUNT)
+        .expect("for this account");
     let c = claims(90);
     assert_eq!(verified.whom(), c.whom);
     assert_eq!(verified.kind(), c.kind);
@@ -275,7 +279,7 @@ fn s9e_02_any_changed_entitlement_field_breaks_the_signature() {
 
 #[test]
 fn s9e_08_an_entitlements_signature_is_for_its_domain_only() {
-    use azlin_creds::{Canonical, ALL_DOMAINS};
+    use azlin_creds::ALL_DOMAINS;
     let a = signer(41);
     let signed = sign_entitlement(&a, claims(90), &mut ent()).expect("signs");
     let payload = claims(90).canonical_bytes().expect("bytes");
@@ -463,12 +467,6 @@ fn s9e_18_hostile_entitlements_are_refused_never_repaired() {
         Some(WireError::OutOfRange(7))
     );
     // An unknown state word and an unknown kind word.
-    let bad_state = |b: IntMapBuilder| b.put(40, Value::Uint(1));
-    let ok_extra = craft(words(&["audit"]), regions(&[1]), bad_state);
-    assert!(
-        SignedEntitlement::decode(&ok_extra).is_ok(),
-        "an unknown key is ignored"
-    );
     for (key, word) in [(8u64, "past_due"), (2, "enterprise")] {
         let mut payload = IntMapBuilder::new()
             .put(1, for_the_account())
@@ -494,27 +492,19 @@ fn s9e_18_hostile_entitlements_are_refused_never_repaired() {
     }
 }
 
+/// A newer payments service writes one more field, for example "not for resellers". A metadata group that does
+/// not know the field does not take the paper.
 #[test]
-fn s9e_18_an_unknown_entitlement_field_is_ignored_and_the_signature_still_verifies() {
-    let a = signer(41);
-    let c = claims(90);
-    let payload = payload_of(&c)
-        .put(
-            6,
-            Value::Array(vec![text("audit"), text("sso"), text("team")]),
-        )
-        .put(9, Value::Array(vec![Value::Uint(1), Value::Uint(3)]))
-        .put(60, text("a field of a newer payments service"))
-        .build()
-        .expect("a payload");
-    let payload_bytes = encode(&payload, &BIG).expect("the payload");
-    let bytes = signed_bytes(&a, &payload_bytes);
-    let signed = SignedEntitlement::decode(&bytes).expect("decodes");
-    assert!(verify_entitlement(&signed, &rotated(), after(95)).is_ok());
+fn s9e_18_an_entitlement_with_a_field_that_nobody_knows_is_refused() {
+    let words = || Value::Array(vec![text("audit")]);
+    let regions = || Value::Array(vec![Value::Uint(1)]);
+    assert!(SignedEntitlement::decode(&craft(words(), regions(), |b| b)).is_ok());
+    let newer = craft(words(), regions(), |b| {
+        b.put(60, text("a field of a newer payments service"))
+    });
     assert_eq!(
-        signed.encode().expect("encodes"),
-        bytes,
-        "the registry keeps the signed bytes"
+        SignedEntitlement::decode(&newer).err(),
+        Some(WireError::UnknownField(60))
     );
 }
 
@@ -686,8 +676,10 @@ fn an_entitlement_for_whoever_shows_a_secret_names_its_hash() {
     let mut c = claims(90);
     c.whom = whom;
     let signed = sign_entitlement(&signer(41), c, &mut ent()).expect("signs");
-    let verified = verify_entitlement(&signed, &rotated(), after(90)).expect("verifies");
+    let genuine = || verify_entitlement(&signed, &rotated(), after(90)).expect("verifies");
+    let verified = genuine().for_secret(&secret).expect("the secret");
     assert_eq!(verified.whom(), whom);
+    assert_eq!(verified.seats(), 25);
     let bytes = signed.encode().expect("encodes");
     let shows = |part: &[u8]| bytes.windows(part.len()).any(|window| window == part);
     let hash = azlin_seams::hash48("azlin-invitation-v1", &[[0x5E; 32].as_slice()]);
@@ -699,6 +691,83 @@ fn an_entitlement_for_whoever_shows_a_secret_names_its_hash() {
     ] {
         assert_ne!(other, whom);
     }
+    // whoever has the paper and not the secret gets no plan, and nobody gets it by naming his account
+    let guess = Secret::from_bytes([0x5F; 32]);
+    assert_eq!(
+        genuine().for_secret(&guess).err(),
+        Some(EntitlementError::ForSomebodyElse)
+    );
+    assert_eq!(
+        genuine().for_account(ACCOUNT).err(),
+        Some(EntitlementError::ForSomebodyElse)
+    );
+}
+
+/// Carl brings Anna's entitlement, which is good, for his own account.
+#[test]
+fn an_entitlement_gives_a_plan_to_nobody_but_its_account() {
+    let signed = sign_entitlement(&signer(41), claims(90), &mut ent()).expect("signs");
+    let genuine = || verify_entitlement(&signed, &rotated(), after(90)).expect("verifies");
+    assert!(genuine().for_account(ACCOUNT).is_ok());
+    let carl = azlin_regbase::AccountId::from_bytes([0xCA; 16]);
+    assert_eq!(
+        genuine().for_account(carl).err(),
+        Some(EntitlementError::ForSomebodyElse)
+    );
+    assert_eq!(
+        genuine().for_secret(&Secret::from_bytes([0x5E; 32])).err(),
+        Some(EntitlementError::ForSomebodyElse)
+    );
+}
+
+/// An invitation without a last day is neither signed nor read: a letter that somebody finds after years would
+/// still open an account. The same for one that names the hash of nothing.
+#[test]
+fn an_invitation_has_a_secret_and_a_last_day() {
+    let a = signer(41);
+    let mut endless = claims(90);
+    endless.whom = EntitlementFor::who_shows(&Secret::from_bytes([0x5E; 32]));
+    assert!(endless.canonical_bytes().is_ok(), "the control");
+    let mut of_nothing = endless.clone();
+    of_nothing.whom = EntitlementFor::FirstWhoShows(azlin_seams::Hash48::ZERO);
+    endless.period_until = None;
+    for bad in [endless, of_nothing] {
+        assert_eq!(bad.canonical_bytes(), Err(CanonicalError::Invitation));
+        assert_eq!(
+            sign_entitlement(&a, bad, &mut ent()).err(),
+            Some(EntitlementError::Malformed)
+        );
+    }
+    // an account may have a plan without an end
+    let mut without_end = claims(90);
+    without_end.period_until = None;
+    assert!(sign_entitlement(&a, without_end, &mut ent()).is_ok());
+    // and one who has the payments key and another program than ours
+    let hash = EntitlementFor::who_shows(&Secret::from_bytes([0x5E; 32]));
+    let EntitlementFor::FirstWhoShows(hash) = hash else {
+        panic!("a secret gives a hash");
+    };
+    let payload = IntMapBuilder::new()
+        .put(
+            1,
+            Value::Array(vec![Value::Uint(2), Value::Bytes(hash.as_bytes().to_vec())]),
+        )
+        .put(2, text("team"))
+        .put(3, Value::Uint(1))
+        .put(4, Value::Uint(1))
+        .put(5, Value::Uint(1))
+        .put(6, Value::Array(vec![text("team")]))
+        .put(8, text("active"))
+        .put(9, Value::Array(vec![Value::Uint(1)]))
+        .put(10, Value::Uint(90 * DAY))
+        .put(11, Value::Uint(1))
+        .build()
+        .expect("a payload");
+    let payload = encode(&payload, &BIG).expect("the payload");
+    assert_eq!(
+        SignedEntitlement::decode(&signed_bytes(&a, &payload)).err(),
+        Some(WireError::Shape(ShapeError::Missing(7)))
+    );
 }
 
 /// The first field says for whom, in one of two ways. The bare account id of the form before is not one of
@@ -718,6 +787,7 @@ fn an_entitlement_says_for_whom_in_one_of_two_ways() {
             .put(4, Value::Uint(1))
             .put(5, Value::Uint(1))
             .put(6, Value::Array(vec![text("team")]))
+            .put(7, Value::Uint(120 * DAY))
             .put(8, text("active"))
             .put(9, Value::Array(vec![Value::Uint(1)]))
             .put(10, Value::Uint(90 * DAY))
@@ -748,6 +818,7 @@ fn an_entitlement_says_for_whom_in_one_of_two_ways() {
             "an account where the hash belongs",
             list(vec![Value::Uint(2), account()]),
         ),
+        ("the hash of nothing", list(vec![Value::Uint(2), hash(0)])),
         ("a way without its value", list(vec![Value::Uint(2)])),
         ("both", list(vec![Value::Uint(1), account(), hash(0xC3)])),
         ("an empty list", list(vec![])),

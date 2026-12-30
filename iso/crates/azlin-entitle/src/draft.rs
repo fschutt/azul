@@ -7,7 +7,7 @@
 //! `Active | Lapsed` and nothing else; the registry's `read-only` and `locked` are ITS derivation from the period, never
 //! this crate's. No field names a payer (D37).
 
-use azlin_creds::{EntitlementClaims, EntitlementFor};
+use azlin_creds::{Canonical, CanonicalError, EntitlementClaims, EntitlementFor};
 use azlin_keys::Span;
 use azlin_proto::units::{ByteSize, Days};
 use azlin_regbase::{AccountKind, EntitlementState, Features, RegionSet};
@@ -157,5 +157,17 @@ impl EntitlementDraft {
             issued_at: self.issued_at.start(),
             version: self.version,
         }
+    }
+
+    /// The bytes of [`EntitlementDraft::claims`] that are signed, for a program that hands them to the one with the key.
+    /// There `EntitlementClaims::decode_payload` reads them.
+    ///
+    /// # Errors
+    ///
+    /// [`CanonicalError`]: the claims are longer than a document may be.
+    ///
+    /// Caller: `azlin_token::settle`.
+    pub fn to_sign(&self) -> Result<Vec<u8>, CanonicalError> {
+        self.claims().canonical_bytes()
     }
 }

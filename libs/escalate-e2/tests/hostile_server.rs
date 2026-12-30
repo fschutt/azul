@@ -28,6 +28,7 @@ fn read(account: &Account, log: &Log) -> Result<TeamState, (usize, Refusal)> {
         &TrustedKeys::none().with_passkeys_of(party()),
         &EntryCodec,
         &stamps,
+        account.now(),
     )
 }
 

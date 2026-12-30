@@ -4,14 +4,36 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::{
+    dedup::Trusted,
     ids::{PackClass, PackId, PackSummary},
-    index::samples_test::{chunk, entry, id, index, live, pack, space},
+    index::{
+        samples_test::{chunk, entry, id, index, live, pack, space},
+        ChunkIndex,
+    },
     units::Percent,
 };
 
 fn plan(packs: &[PackSummary], needed: &[u16]) -> Plan {
     let live = live(5, needed.iter().map(|number| chunk(*number)));
-    Plan::new(&index(5, packs), &live, &BTreeSet::new(), &Rules::default()).unwrap()
+    plan_for(&index(5, packs), &live, &knows(&[]), &Rules::default()).unwrap()
+}
+
+/// A device that has stored these packs itself.
+fn knows(packs: &[PackSummary]) -> Trusted {
+    let mut trusted = Trusted::new(space(7));
+    for pack in packs {
+        trusted.stored(pack);
+    }
+    trusted
+}
+
+fn plan_for(
+    index: &ChunkIndex,
+    live: &LiveChunks,
+    trusted: &Trusted,
+    rules: &Rules,
+) -> Result<Plan, NoCleaning> {
+    Plan::new(index, live, &BTreeSet::new(), trusted, rules)
 }
 
 fn old_packs(job: &Job) -> BTreeSet<PackId> {
@@ -39,18 +61,31 @@ fn a_pack_without_a_needed_chunk_is_taken_out_and_not_copied() {
     assert!(plan.jobs.is_empty());
 }
 
-/// Two devices have stored the same chunk at the same time. One place is enough.
+/// Two devices have stored the same chunk at the same time. One of them cleans up. It knows that its own copy is
+/// right, so that one stays, whichever of the two comes first in the index.
 #[test]
-fn of_two_copies_one_is_kept() {
-    let packs = [
-        pack(1, 1200, &[(1, 1000)]),
-        pack(2, 1200, &[(1, 1000)]),
-        pack(3, 1200, &[(2, 1000)]),
-    ];
-    let plan = plan(&packs, &[1, 2]);
-    let first = id(1).min(id(2));
-    assert_eq!(plan.emptied, BTreeSet::from([id(1).max(id(2))]));
-    assert!(plan.jobs.iter().all(|job| !old_packs(job).contains(&first)));
+fn of_two_copies_the_known_one_is_kept() {
+    let copies = [1, 2].map(|number| pack(number, 1200, &[(1, 1000)]));
+    let live = live(5, [chunk(1)]);
+    for own in [0, 1] {
+        let trusted = knows(&copies[own..=own]);
+        let plan = plan_for(&index(5, &copies), &live, &trusted, &Rules::default()).unwrap();
+        assert_eq!(plan.emptied, BTreeSet::from([copies[1 - own].id]));
+        assert!(plan.jobs.is_empty());
+    }
+}
+
+/// A third device knows neither of them. Perhaps one of the lists is false, so both stay. When little is left in
+/// their packs, they do not come into the same new one.
+#[test]
+fn of_two_copies_that_nobody_here_has_opened_none_is_dropped() {
+    let copies = [1, 2].map(|number| pack(number, 4 * MIB, &[(1, 1000)]));
+    let plan = plan(&copies, &[1]);
+    assert!(plan.emptied.is_empty());
+    assert_eq!(plan.jobs.len(), 2);
+    for job in &plan.jobs {
+        assert_eq!(job.from.len(), 1);
+    }
 }
 
 /// A small pack is mostly padding. Alone it would be copied into one of the same length, at every cleaning.
@@ -104,10 +139,9 @@ fn the_most_room_comes_first_and_the_rest_later() {
         most_new: 2,
         ..Rules::default()
     };
-    let none = BTreeSet::new();
     let index = index(5, &packs);
-    let some = Plan::new(&index, &live, &none, &rules).unwrap();
-    let all = Plan::new(&index, &live, &none, &Rules::default()).unwrap();
+    let some = plan_for(&index, &live, &knows(&[]), &rules).unwrap();
+    let all = plan_for(&index, &live, &knows(&[]), &Rules::default()).unwrap();
     assert_eq!(some.jobs.len(), 2);
     assert_eq!(some.jobs.len() + some.later, all.jobs.len());
     assert_eq!(all.later, 0);
@@ -119,7 +153,8 @@ fn a_held_pack_is_not_copied() {
     let packs = [1, 2, 3].map(|number| pack(number, MIB, &[(number, 1000)]));
     let live = live(5, [1, 2, 3].map(chunk));
     let held = BTreeSet::from([id(2)]);
-    let plan = Plan::new(&index(5, &packs), &live, &held, &Rules::default()).unwrap();
+    let index = index(5, &packs);
+    let plan = Plan::new(&index, &live, &held, &knows(&[]), &Rules::default()).unwrap();
     assert_eq!(old_packs(&plan.jobs[0]), BTreeSet::from([id(1), id(3)]));
 }
 
@@ -128,9 +163,8 @@ fn a_held_pack_is_not_copied() {
 fn a_doubt_ends_the_cleaning_before_it_begins() {
     let packs = [pack(1, MIB, &[(1, 1000)])];
     let index = index(5, &packs);
-    let none = BTreeSet::new();
     let rules = Rules::default();
-    let new = |live: &LiveChunks| Plan::new(&index, live, &none, &rules);
+    let new = |live: &LiveChunks| plan_for(&index, live, &knows(&[]), &rules);
 
     // A file has a chunk that no pack has.
     let missing = BTreeSet::from([chunk(77)]);
@@ -162,13 +196,12 @@ fn a_doubt_ends_the_cleaning_before_it_begins() {
 fn the_floor_can_be_changed() {
     let packs = [1, 2].map(|number| pack(number, MIB, &[(number, MIB / 4)]));
     let live = live(5, [1, 2].map(chunk));
-    let none = BTreeSet::new();
     for (floor, jobs) in [(25, 0), (26, 1)] {
         let rules = Rules {
             floor: Percent::new(floor).unwrap(),
             ..Rules::default()
         };
-        let plan = Plan::new(&index(5, &packs), &live, &none, &rules).unwrap();
+        let plan = plan_for(&index(5, &packs), &live, &knows(&[]), &rules).unwrap();
         assert_eq!(plan.jobs.len(), jobs, "{floor} %");
     }
 }

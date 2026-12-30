@@ -22,7 +22,6 @@ use azlin_cluster_map::{
 };
 use azlin_contract::native::Verb;
 use azlin_wire::{
-    ids::MapEpoch,
     question::Answered,
     verbs::{MapBody, MapGetAnswer},
 };
@@ -94,7 +93,7 @@ fn list_from(operator: &str, root: &RootKey, key: &MapKey, epoch: u64, seeds: &[
     let row = key.sign(&map).expect("signs");
     let signed = SignedSeeds::of(&row, &map, &fixture::vouched_by(root, key, 0));
     let said = MapGetAnswer {
-        epoch: MapEpoch::new(epoch).unwrap(),
+        map: row.mark().unwrap(),
         body: MapBody::Seeds,
     };
     let mut bytes = Answered::Done(said).start().unwrap();
