@@ -32,6 +32,7 @@ use std::{
 
 use azlin_known::Read;
 use azlin_orders::{
+    send::Processor,
     server::{
         account,
         sockets::{sockets, Protocol, Socket, Use},
@@ -57,12 +58,14 @@ use crate::{
     },
     names::DnsName,
     server::{
-        firewall, seen,
+        firewall, packages, seen,
         system::{as_nobody, as_service, Answered, Said, System},
     },
     Firewall, Seen,
 };
 
+/// The one that this program was made for. There is no release of it for another one.
+const PROCESSOR: Processor = if cfg!(target_arch = "aarch64") { Processor::Aarch64 } else { Processor::X86_64 };
 /// The service of the first settings.
 const RECOVERY: &str = "stalwart-recovery.service";
 /// The port of the administration, on the server itself.
@@ -102,9 +105,11 @@ fn look_at_machine(here: Here<'_>) -> Machine {
     });
     Machine {
         system: seen(system),
+        processor: PROCESSOR,
         memory: seen(memory),
         free: seen(disk(here.system).map(|(free, _)| free)),
         address: seen(here.system.own_address()),
+        openssh: packages::version(here.system, "openssh-server"),
     }
 }
 

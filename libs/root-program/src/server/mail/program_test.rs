@@ -284,7 +284,7 @@ fn the_machine_says_what_it_is_made_of() {
     };
     let found = machine();
     assert_eq!((found.system, found.memory, found.free), (Seen::NotKnown, Seen::NotKnown, Seen::Known(3_000_000 * 1024)));
-    assert_eq!(found.address, Seen::Known(std::net::Ipv4Addr::new(192, 0, 2, 7)));
+    assert_eq!((found.address, found.openssh), (Seen::Known(std::net::Ipv4Addr::new(192, 0, 2, 7)), Seen::Known("1:10.0p1-7".into())));
     fs::write(bed.owned.bed.at("/proc/meminfo"), "MemTotal:        2030412 kB\nMemFree:          100000 kB\n").unwrap();
     fs::create_dir_all(bed.owned.bed.at("/usr/lib")).unwrap();
     bed.owned.bed.put("/usr/lib/os-release", "NAME=\"Debian\"\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\n");

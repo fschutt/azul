@@ -335,7 +335,8 @@ pub enum Sent<D, N, E> {
 }
 
 /// A machine that a program can be made for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Processor {
     X86_64,
     Aarch64,

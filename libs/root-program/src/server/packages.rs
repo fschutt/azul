@@ -5,7 +5,10 @@
 
 use std::time::Duration;
 
+use azlin_orders::Shown;
+
 use super::system::{Answered, System};
+use crate::Seen;
 
 /// A slow server with a slow mirror. The packages are small.
 const TIME: Duration = Duration::from_secs(20 * 60);
@@ -41,6 +44,14 @@ pub fn stands(system: &dyn System, name: &str) -> Stands {
         Answered::Well(text) if text.trim() == "installed" => Stands::Installed,
         Answered::Well(_) | Answered::Badly => Stands::Missing,
         Answered::NotThere | Answered::NoAnswer => Stands::NotKnown,
+    }
+}
+
+/// The version of a package that is on the server.
+pub fn version(system: &dyn System, name: &str) -> Seen<Shown> {
+    match system.ask("dpkg-query", &["-W", "-f", "${Version}", name]) {
+        Answered::Well(text) if !text.trim().is_empty() => Seen::Known(text.trim().into()),
+        Answered::Well(_) | Answered::Badly | Answered::NotThere | Answered::NoAnswer => Seen::NotKnown,
     }
 }
 

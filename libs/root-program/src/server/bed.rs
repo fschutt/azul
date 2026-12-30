@@ -131,6 +131,7 @@ impl Server {
             "sshd" => self.sshd(words),
             "nft" => self.nft(words, input),
             "systemctl" => Server::systemctl(words),
+            "dpkg-query" if words == ["-W", "-f", "${Version}", "openssh-server"] => Answered::Well("1:10.0p1-7".to_string()),
             "dpkg-query" if debian != Updating::NoDebian && words.contains(&"nftables") => {
                 if self.missing.borrow().contains("nft") { Answered::Badly } else { Answered::Well("installed".to_string()) }
             }

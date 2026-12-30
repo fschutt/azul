@@ -16,7 +16,7 @@
 
 use std::{collections::BTreeSet, net::Ipv4Addr};
 
-use azlin_orders::{Attached, Digest, Does, Role, SecretText};
+use azlin_orders::{send::Processor, Attached, Digest, Does, Role, SecretText};
 use serde::{Deserialize, Serialize};
 
 use super::Address;
@@ -133,12 +133,15 @@ pub enum Done {
 pub struct Machine {
     /// How the system calls itself, `Debian GNU/Linux 13 (trixie)`.
     pub system: Seen<Shown>,
+    pub processor: Processor,
     /// Bytes.
     pub memory: Seen<u64>,
     /// Bytes that are free where the mail will lie.
     pub free: Seen<u64>,
     /// The address with which it talks to others. Behind a router it is one of the network there.
     pub address: Seen<Ipv4Addr>,
+    /// The version of its OpenSSH as its package calls it, `1:10.0p1-7`.
+    pub openssh: Seen<Shown>,
 }
 
 /// How the mail server stands.
