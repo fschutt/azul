@@ -54,6 +54,7 @@ pub mod locks;
 pub mod log;
 pub mod logship;
 pub mod net;
+pub mod net_cards;
 pub mod netx;
 pub mod nl;
 pub mod own_settings;
