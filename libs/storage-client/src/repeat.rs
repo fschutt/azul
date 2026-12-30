@@ -185,16 +185,21 @@ impl Attempts {
         } else {
             place_for(why)
         };
-        let Some(at) = at else {
-            return self.end(NotDone::Refused(refusal));
-        };
         let asked = wait_of(why);
+        // A server that names a time has not refused it for good, whether this client waits for that time or not.
+        let is_for_later = at.is_some() || asked.is_some();
         let after = asked.unwrap_or(SHORTEST);
-        let end = NotDone::Later {
-            why: refusal,
-            after,
+        let end = match is_for_later {
+            true => NotDone::Later {
+                why: refusal,
+                after,
+            },
+            false => NotDone::Refused(refusal),
         };
-        self.again(at, asked, end, rng)
+        match at {
+            Some(at) => self.again(at, asked, end, rng),
+            None => self.end(end),
+        }
     }
 
     fn end(&mut self, why: NotDone) -> Next {
@@ -263,6 +268,8 @@ const fn place_for(why: &Refusal) -> Option<At> {
         Refusal::RetryAfter(wait) => match wait.why {
             // This node may be the one that is cut off, and the others are still enough.
             WhyWait::TooFew => Some(At::Other),
+            // Each of them says the same, it can take hours, and a person stands before the order.
+            WhyWait::Time => None,
             WhyWait::Uploads | WhyWait::Questions | WhyWait::Node | WhyWait::NoRoomWhileAway => {
                 place_after(why.status())
             }
