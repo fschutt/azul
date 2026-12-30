@@ -20,6 +20,7 @@ own-folder | python3 scripts/test_own_folder.py && python3 sync-chaos/test_clean
 offered-apps | python3 scripts/offered.py check
 desktop-packages | python3 scripts/windows_schemas.py fetch "$RUNNER_TEMP/schemas" && python3 scripts/test_desktop_packages.py --schemas "$RUNNER_TEMP/schemas"
 job-graph | python3 scripts/ci/check_job_graph.py check && python3 scripts/test_check_job_graph.py
+regress-cases | python3 -I libs/azci-tools/regress/selftest.py "$(mktemp -d)" && python3 -I libs/azci-tools/regress/gen_tool_cases.py --check
 worker-deploys | python3 scripts/workers/test/cloudflare_test.py && python3 libs/azci-tools/worker/deploy-test.py && python3 libs/azci-cache/commands-test.py && node --test scripts/workers/test/*.test.mjs
 azproxy-action | node --test libs/azproxy/action/deploy.test.mjs
 git-in-one-place | python3 scripts/ci/git_gate.py

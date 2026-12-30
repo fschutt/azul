@@ -11,7 +11,7 @@ network = false
 
 [run]
 setup = "printf 'local x = 6 * 7\\nprint(x)\\n' > a.lua"
-command = "\"{wasmer}\" run --volume '{work}:/w' \"$AZCI_TOOL_LUAJIT_SYNTAX\" -- -bl /w/a.lua"
+command = "\"$AZCI_WASMER\" run --volume \"$AZCI_WORK:/w\" \"$AZCI_TOOL_LUAJIT_SYNTAX\" -- -bl /w/a.lua"
 timeout = 180
 
 [pass]

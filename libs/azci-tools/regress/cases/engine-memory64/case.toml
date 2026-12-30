@@ -9,7 +9,7 @@ known_gap = "Cranelift and Singlepass refuse memory64 (memory64 must be enabled)
 [run]
 command = '''
 for c in cranelift singlepass; do
-  out="$("{wasmer}" run --$c --disable-cache "{case}/memory64.wat" --invoke go 2>&1)"
+  out="$("$AZCI_WASMER" run --$c --disable-cache "$AZCI_CASE/memory64.wat" --invoke go 2>&1)"
   echo "memory64 $c: exit $? $(echo "$out" | tail -n 1 | cut -c1-120)"
   [ "$(echo "$out" | tail -n 1)" = 42 ] && echo "memory64 $c works"
 done

@@ -10,7 +10,7 @@ tools = ["openssl"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_OPENSSL\" --entrypoint openssl -- version -a"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_OPENSSL\" --entrypoint openssl -- version -a"
 timeout = 180
 
 [pass]

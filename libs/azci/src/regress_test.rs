@@ -240,8 +240,8 @@ fn a_case_runs_in_its_own_folder_with_the_values_of_the_format() {
     let body = case_toml(
         "values",
         "",
-        "echo \"wasmer=$AZCI_WASMER|{wasmer}\"; echo \"role=$AZCI_ROLE\"; echo \"bin=$AZCI_BIN|{azci}\"; echo \"case=$AZCI_CASE|{case}\"; echo \"work=$AZCI_WORK|$PWD\"; echo \"env=$FROM_ENV\"; echo HASH abc; echo MEASURE n 3; echo made > out.txt",
-        "stdout_has = [\"role=patched\", \"bin=/the/azci|/the/azci\"]\n[[pass.file]]\npath = \"out.txt\"\ncontent = \"made\"",
+        "echo \"wasmer=$AZCI_WASMER\"; echo \"role=$AZCI_ROLE\"; echo \"bin=$AZCI_BIN\"; echo \"case=$AZCI_CASE\"; echo \"work=$AZCI_WORK|$PWD\"; echo \"env=$FROM_ENV\"; echo HASH abc; echo MEASURE n 3; echo made > out.txt",
+        "stdout_has = [\"role=patched\", \"bin=/the/azci\"]\n[[pass.file]]\npath = \"out.txt\"\ncontent = \"made\"",
     )
     .replace("timeout = 30\n", "timeout = 30\nenv = { FROM_ENV = \"{work}/e\" }\n");
     add_case(&dir, "values", &body);
@@ -255,10 +255,33 @@ fn a_case_runs_in_its_own_folder_with_the_values_of_the_format() {
     assert_eq!(o.measures.get("n"), Some(&3.0));
     let folder = o.folder.clone().unwrap();
     let log = fs::read_to_string(folder.join("output.log")).unwrap();
-    assert!(log.contains(&format!("wasmer={}|{}", e.path.display(), e.path.display())), "{log}");
-    assert!(log.contains(&format!("case={0}|{0}", case.dir.display())), "{log}");
+    assert!(log.contains(&format!("wasmer={}", e.path.display())), "{log}");
+    assert!(log.contains(&format!("case={}", case.dir.display())), "{log}");
     assert!(log.contains(&format!("env={}/e", folder.display())), "{log}");
     assert!(log.lines().any(|l| l.starts_with("work=") && l.contains(&folder.display().to_string())), "{log}");
+}
+
+/// A path in the text of a script is a part of the script. So a script reads the folders from its environment, and a placeholder in it is refused.
+#[test]
+fn no_path_goes_into_the_text_of_a_script() {
+    for script in ["cat {case}/a.txt", "cd {work}", "{wasmer} run a.wasm", "{azci} check", "{tool:jq} ."] {
+        let said = parse_case(&case_toml("c", "", script, "exit = 0"), "c", Path::new("/f")).unwrap_err();
+        assert!(said.contains("command holds {") && said.contains("$AZCI_CASE"), "{script}: {said}");
+    }
+    let in_setup = case_toml("c", "", "true", "exit = 0").replace("timeout = 30\n", "timeout = 30\nsetup = \"cp {case}/a .\"\n");
+    assert!(parse_case(&in_setup, "c", Path::new("/f")).unwrap_err().contains("setup holds {case}"));
+    // other braces belong to the shell
+    for script in ["echo ${HOME}", "echo {a,b}", "f() { true; }", "echo {"] {
+        assert_eq!(parsed("", script, "exit = 0").run.command, script);
+    }
+
+    let top = scratch("odd");
+    let dir = top.join("a'; touch gone-wrong; '");
+    fs::create_dir_all(&dir).unwrap();
+    add_case(&dir, "odd", &case_toml("odd", "", "ls; cd \"$AZCI_CASE\" && ls case.toml", "stdout_has = [\"case.toml\"]\nstdout_not = [\"gone-wrong\"]"));
+    let store = Store { root: dir.join("store") };
+    let ran = run_case(&load_case(&dir, "odd").unwrap(), &engine(&dir, Role::Patched), &context(&store, &dir));
+    assert_eq!(ran.word, Word::Ok, "{} {:?}", ran.detail, ran.tail);
 }
 
 #[test]
@@ -601,7 +624,7 @@ fn every_case_of_the_folder_of_this_program_is_in_the_format() {
         assert!(!case.guards.is_empty(), "{id} guards nothing");
         // a program a case names next to it is there
         for word in case.run.command.split_whitespace().chain(case.run.setup.iter().flat_map(|s| s.split_whitespace())) {
-            if let Some(rest) = word.strip_prefix("{case}/") {
+            if let Some(rest) = word.strip_prefix("\"$AZCI_CASE\"/").or_else(|| word.strip_prefix("\"$AZCI_CASE/")) {
                 let file = rest.trim_matches(|c| c == '"' || c == '\'' || c == ';' || c == '*');
                 if !file.is_empty() && !file.contains('*') && !file.ends_with(".yml") {
                     assert!(case.dir.join(file).exists(), "{id}: {file} is not in the folder of the case");

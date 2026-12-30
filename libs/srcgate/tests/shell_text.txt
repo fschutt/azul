@@ -16,7 +16,7 @@
 1 libs/appkit/src/login_item.rs | SH043
 3 libs/azci-tools/bash-wasix/build.sh | SH057
 1 libs/azci-tools/clang/prove.sh | SH057: stays, the line is the test itself
-1 libs/azci-tools/regress/run_case.py | SH058
+1 libs/azci-tools/regress/run_case.py | SH058: stays, the shell runs the command that the case holds, and no value is put into it
 1 libs/azci/build-release.sh | SH057
 1 libs/azci/native-box-smoke.sh | SH057: stays, the line is the test itself
 1 libs/azci/native-box-tries.sh | SH057: stays, the line is the test itself

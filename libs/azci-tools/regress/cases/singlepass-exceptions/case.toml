@@ -12,10 +12,10 @@ os = ["linux"]
 tools = ["wasixcc"]
 
 [run]
-setup = 'wasix++ "{case}/hello-exceptions.cpp" -o hello-exceptions.wasm'
+setup = 'wasix++ "$AZCI_CASE/hello-exceptions.cpp" -o hello-exceptions.wasm'
 command = '''
-out="$("{wasmer}" run --cranelift hello-exceptions.wasm 2>&1)"; echo "cranelift: exit $? $(echo "$out" | tail -n 1 | cut -c1-100)"
-out="$("{wasmer}" run --singlepass hello-exceptions.wasm 2>&1)"; echo "singlepass: exit $? $(echo "$out" | tail -n 1 | cut -c1-100)"
+out="$("$AZCI_WASMER" run --cranelift hello-exceptions.wasm 2>&1)"; echo "cranelift: exit $? $(echo "$out" | tail -n 1 | cut -c1-100)"
+out="$("$AZCI_WASMER" run --singlepass hello-exceptions.wasm 2>&1)"; echo "singlepass: exit $? $(echo "$out" | tail -n 1 | cut -c1-100)"
 '''
 timeout = 180
 

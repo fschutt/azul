@@ -335,6 +335,12 @@ pub fn parse_case(text: &str, id: &str, dir: &Path) -> Result<Case, String> {
         let place = format!("{place} [run]");
         only_keys(run_table, &["setup", "command", "timeout", "env"], &place)?;
         let command = text_of(run_table, "command", &place)?.ok_or_else(|| format!("{place}: no command"))?;
+        let setup = text_of(run_table, "setup", &place)?.filter(|s| !s.trim().is_empty());
+        for (part, script) in [("command", Some(&command)), ("setup", setup.as_ref())] {
+            if let Some(found) = script.and_then(|s| placeholder_in(s)) {
+                return Err(format!("{place}: {part} holds {found}. A script reads the folders from its environment, for example \"$AZCI_CASE/a.c\""));
+            }
+        }
         let timeout_s = match number_of(run_table, "timeout", &place)? {
             None => DEFAULT_TIMEOUT_S,
             Some(t) if t >= 1.0 => (t as u64).min(LONGEST_TIMEOUT_S),
@@ -350,7 +356,7 @@ pub fn parse_case(text: &str, id: &str, dir: &Path) -> Result<Case, String> {
                 env.push((name.clone(), value.clone()));
             }
         }
-        Run { setup: text_of(run_table, "setup", &place)?.filter(|s| !s.trim().is_empty()), command, timeout_s, env }
+        Run { setup, command, timeout_s, env }
     };
 
     let pass_table = table_of(&table, "pass", &place)?.ok_or_else(|| format!("{place}: [pass] is missing"))?;
@@ -814,6 +820,18 @@ fn needs_met(case: &Case, engine: &Engine, ctx: &Context) -> Result<Vec<(String,
     Ok(tools)
 }
 
+/// The first `{work}`, `{case}`, `{wasmer}`, `{azci}` or `{tool:NAME}` in a script. They stand for a path in `[run] env` only: put into a script, a
+/// folder with the name `a"; rm b; "` would become a part of it.
+fn placeholder_in(script: &str) -> Option<&str> {
+    script.match_indices('{').find_map(|(at, _)| {
+        let rest = &script[at..];
+        let whole = &rest[..=rest.find('}')?];
+        let name = &whole[1..whole.len() - 1];
+        (["work", "case", "wasmer", "azci"].contains(&name) || name.starts_with("tool:")).then_some(whole)
+    })
+}
+
+/// A value of `[run] env` with its placeholders filled in. It becomes a variable and never the text of a script.
 fn subst(text: &str, values: &[(String, String)]) -> String {
     let mut out = text.to_string();
     for (key, value) in values {
@@ -909,7 +927,7 @@ pub fn run_case(case: &Case, engine: &Engine, ctx: &Context) -> Outcome {
         return Outcome::plain(&case.id, role, Word::Invalid, format!("{}: {e}", log.display()));
     }
     if let Some(setup) = &case.run.setup {
-        match shell(&subst(setup, &values), &folder, &env, case.run.timeout_s, &log) {
+        match shell(setup, &folder, &env, case.run.timeout_s, &log) {
             Ok(s) if s.code == 0 => {
                 let _ = fs::write(&log, b"");
             }
@@ -922,7 +940,7 @@ pub fn run_case(case: &Case, engine: &Engine, ctx: &Context) -> Outcome {
             Err(e) => return Outcome::plain(&case.id, role, Word::Invalid, e),
         }
     }
-    let ran = match shell(&subst(&case.run.command, &values), &folder, &env, case.run.timeout_s, &log) {
+    let ran = match shell(&case.run.command, &folder, &env, case.run.timeout_s, &log) {
         Ok(r) => r,
         Err(e) => return Outcome::plain(&case.id, role, Word::Invalid, e),
     };
