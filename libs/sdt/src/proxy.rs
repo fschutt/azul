@@ -22,10 +22,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azul_crypto::rng::Rng;
+use azul_crypto::rng::{OsRng, Rng};
 
 use crate::{
     error::{Result, SdtError},
+    partfile::PartFile,
     suite::KEY_BYTES,
     text::{hex, unhex},
 };
@@ -42,6 +43,8 @@ pub const MAX_FILE_BYTES: usize = 16 * 1024;
 pub const HOST_MAX: usize = 253;
 /// The most proxies this module lists.
 pub const MAX_PROXIES: usize = 256;
+/// The longest `NAME@HOST` without its `@`: a file name has 255 bytes at most, and the part file it is written to first ([`PartFile`]) has 24 more.
+const SITE_FILE_BYTES: usize = 230;
 /// The longest name of an object of a drive.
 pub const OBJECT_MAX: usize = 1024;
 /// The longest name of an instance of a proxy on its server: the user `azproxy-NAME` must fit the 32 characters of a user name.
@@ -343,8 +346,8 @@ pub fn site_id(home: &Path, name: &str, site: Option<&str>, rng: &mut dyn Rng) -
     }
     let file = match site {
         None => name.to_string(),
-        Some(host) if valid_host(host) && host.len() + name.len() < 250 => format!("{name}@{host}"),
-        Some(host) => return Err(SdtError::input("sdt-site-name", format!("{host:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), not more than {} characters with the name of the proxy", 249 - name.len()))),
+        Some(host) if valid_host(host) && host.len() + name.len() <= SITE_FILE_BYTES => format!("{name}@{host}"),
+        Some(host) => return Err(SdtError::input("sdt-site-name", format!("{host:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), not more than {} characters with the name of the proxy", SITE_FILE_BYTES - name.len()))),
     };
     site_id_in(&home.join("sites"), &file, rng)
 }
@@ -442,29 +445,9 @@ fn private_dir(dir: &Path) -> Result<()> {
 /// to it, which is renamed, so a reader sees the whole file or none. An existing file is not replaced.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
-    let io = |path: &Path, error: &std::io::Error| SdtError::io(format!("{}: {error}", path.display()));
-    let name = path.file_name().map_or_else(|| "file".to_string(), |name| name.to_string_lossy().to_string());
-    let temp = path.with_file_name(format!(".{name}.part-{}", std::process::id()));
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = (|| {
-        let mut file = options.open(&temp).map_err(|error| io(&temp, &error))?;
-        file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|error| io(&temp, &error))?;
-        drop(file);
-        if path.exists() {
-            return Err(SdtError::io(format!("{} is there already", path.display())));
-        }
-        fs::rename(&temp, path).map_err(|error| io(path, &error))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    let mut part = PartFile::create_private(path, &mut OsRng)?;
+    part.write_all(bytes).map_err(|error| SdtError::io(format!("{}: {error}", part.part_path().display())))?;
+    part.commit_new()
 }
 
 #[cfg(test)]
