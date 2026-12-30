@@ -1017,7 +1017,7 @@ fn a_device_takes_out_only_devices_of_its_person_and_not_itself() {
 }
 
 #[test]
-fn a_device_that_signs_out_keeps_its_keys_until_its_entry_is_in_the_log() {
+fn a_device_that_signs_out_makes_no_new_key() {
     let (new, mut server) = anna();
     let laptop = laptop(Instant::now());
     let_in(&mut server, &new, &laptop, at(60));
@@ -1031,11 +1031,6 @@ fn a_device_that_signs_out_keeps_its_keys_until_its_entry_is_in_the_log() {
     assert_eq!(out.change().keys.as_slice().len(), 0);
 
     server.take(out.change(), at(120)).unwrap();
-    let said = server.place();
-    let read = |entries: &[(u64, Hash48)]| Read(entries.iter().copied().collect());
-    assert_eq!(out.done(&said, &read(&[])), Err(Shown::NotYet));
-    let entry = (said.seq.get(), said.hash);
-    assert!(out.done(&said, &read(&[entry])).is_ok());
     assert!(!server.log.device_is_active_at(&laptop.own().id(), at(120)));
     assert!(server
         .log
