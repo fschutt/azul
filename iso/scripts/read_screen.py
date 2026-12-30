@@ -8,8 +8,9 @@ has no serial port to look at: it takes a picture of the screen, turns it back i
 sentences a person needs. "Not black" is not enough: a boot menu that stays for ever is not black either.
 
 Each image folder is started from its disk image and from its ISO, with every firmware its processor has (a PC:
-BIOS and UEFI; ARM64: UEFI), with and without a network. None of the machines has settings (node.toml), so
-the page must say that; without a network it must say that there is no address.
+BIOS and UEFI; ARM64: UEFI), with and without a network. None of the machines has settings, so the page must
+say that. The disk image waits for a file with them, and without a network it must say that there is no address.
+The ISO is no node: it says that AzCtl makes one for this server, and looks for no address without its settings.
 
     x86-64  disk  BIOS  std         the text screen's letters, out of the machine's memory
     x86-64  disk  UEFI  std         a picture, read with the kernel's own font
@@ -34,7 +35,9 @@ import tempfile
 import time
 
 # What is on the page of a server without settings, whatever else is there (crates/azinit/src/init/page.rs).
-ALWAYS = ["Azlin Storage", "Name: not set up yet", "Now: waiting for its settings, for", "Set this server up in AzCtl"]
+ALWAYS = ["Azlin Storage", "Name: not set up yet"]
+DISK = ["Now: waiting for its settings, for", "Set this server up in AzCtl"]
+ISO = ["Address: no address", "Now: started from an ISO without settings, for", "Make the ISO for this server in AzCtl"]
 NO_NETWORK = ["Address: no address yet, trying", "Check the network cable"]
 # QEMU's own network gives every machine this address.
 NETWORK = ["Address: 10.0.2.15"]
@@ -173,7 +176,9 @@ class Machine:
         return f"{self.processor} {self.medium} {self.firmware} {self.screen} {network}"
 
     def wanted(self):
-        return ALWAYS + (NETWORK if self.network else NO_NETWORK)
+        if self.medium == "iso":
+            return ALWAYS + ISO
+        return ALWAYS + DISK + (NETWORK if self.network else NO_NETWORK)
 
 
 def machines(processor, media):

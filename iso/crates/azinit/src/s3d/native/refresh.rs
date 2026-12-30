@@ -46,7 +46,6 @@ pub async fn session_refresh<S: Store>(
     let asked = AskedRefresh {
         shown,
         exporter: exporter.as_bytes().to_vec(),
-        restores: super::heads::RESTORES.get(),
     };
     match allowed.refresh(asked).await? {
         Refreshed::Granted(answer) => Reply::bytes(SessionRefreshAnswer {}, answer.into()),

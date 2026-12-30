@@ -3,8 +3,8 @@
 
 use azlin_contract::DriveAccess;
 use azlin_regbase::{
-    ClientVersion, DeviceId, DocumentKey, FamilyId, Generation, HardwareChip, HardwareSignature,
-    MemberKind, ProofPurpose, UsedHashes,
+    ClientVersion, DayStart, DeviceId, DocumentKey, FamilyId, Generation, HardwareChip,
+    HardwareSignature, MemberKind, ProofPurpose, UsedHashes,
 };
 
 use crate::apply::Refusal;
@@ -516,8 +516,8 @@ fn s9b_15_an_app_principal_never_rotates() {
     assert_eq!(grant.facts.family, None);
     assert_eq!(
         grant.facts.scopes,
-        Some(scopes(&[1, 2, 3])),
-        "the principal's scopes"
+        Some(scopes(b"ci\n")),
+        "the apps it signs for"
     );
     assert_eq!(grant.facts.sso, None);
     assert_eq!(grant.facts.issued_at, stamp(NOW));
@@ -532,6 +532,29 @@ fn s9b_15_an_app_principal_never_rotates() {
         digest,
         "the registry is as it was"
     );
+}
+
+/// A principal whose invitation names no end works until somebody takes it out.
+#[test]
+fn an_app_without_an_end_works_for_years() {
+    let mut fx = Fixture::personal();
+    let key = key_of(0x43);
+    let member = add_app(&mut fx, &key, None::<DayStart>, MemberState::Active, None);
+    let cmd = app_cmd(&fx, member, app_proof(&fx, member, &key, 0x73));
+    let grant = grant_of(&run(&fx.reg, &fx, at(3_000, 0), &cmd));
+    assert_eq!(grant.facts.member, member);
+}
+
+/// A row without keys belongs to somebody who was invited and has not come yet. Whatever proof is shown, it is not his.
+#[test]
+fn an_app_that_has_not_come_yet_gets_no_credential() {
+    let mut fx = Fixture::personal();
+    let key = key_of(0x44);
+    let member = add_app(&mut fx, &key, day(30), MemberState::Active, None);
+    let cmd = app_cmd(&fx, member, app_proof(&fx, member, &key, 0x74));
+    edit_member(&mut fx, member, |row| row.keys = None);
+    let applied = run(&fx.reg, &fx, NOW, &cmd);
+    assert_eq!(refusal_of(&applied), RefreshRefusal::Unauthorized);
 }
 
 /// S9B-15: the principal works through the day it expires on and is refused from the next; a suspended
@@ -698,7 +721,7 @@ fn s9b_15_who_may_refresh_as_an_app() {
         MemberKind::Person
     );
     // a person's id with a valid proof of a key the person's row holds: only the member's kind refuses it
-    edit_member(&mut fx, owner, |row| row.keys = keys_with(&key));
+    edit_member(&mut fx, owner, |row| row.keys = Some(keys_with(&key)));
     let person_proof = app_proof(&fx, owner, &key, 0x78);
     let person = run(&fx.reg, &fx, NOW, &app_cmd(&fx, owner, person_proof));
     assert_eq!(

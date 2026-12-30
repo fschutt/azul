@@ -2,19 +2,14 @@
 
 use std::fmt;
 
-use azlin_content::{pack::pack_id, PackName};
+use azlin_content::pack::pack_id;
 use azlin_seams::SpaceId;
-use azlin_wire::{ids::ObjectName, limits::NAMES_MOST};
+use azlin_wire::{
+    ids::{Named, ObjectName},
+    limits::NAMES_MOST,
+};
 
 use crate::{head::Base, stored::Stored};
-
-/// An object by its name and the hash of its bytes. A name in the repository can stand for other bytes
-/// tomorrow, and then the order to delete is not about those.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Named {
-    pub name: ObjectName,
-    pub hash: PackName,
-}
 
 /// What became of the content of the objects that go.
 #[derive(Clone, Copy, Debug)]
@@ -85,11 +80,8 @@ impl Unneeded {
                 if packs.is_empty() || packs.iter().any(|pack| pack.space() != space) {
                     return Err(StillNeeded::NotInThisSpace);
                 }
-                let goes_too = |pack: &Stored| {
-                    let id = pack.pack();
-                    let name = ObjectName::Pack { id };
-                    objects.iter().any(|object| object.name == name)
-                };
+                let goes_too =
+                    |pack: &Stored| objects.iter().any(|object| object.name == *pack.name());
                 if packs.iter().any(goes_too) {
                     return Err(StillNeeded::TheNewOne);
                 }

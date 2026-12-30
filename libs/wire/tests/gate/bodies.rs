@@ -1,7 +1,7 @@
 //! What a header says about the body behind it, and a body of many documents.
 
 use azlin_contract::native::{RequestPrefix, Verb};
-use azlin_regbase::{LeaderTime, RegionId, SpaceId};
+use azlin_regbase::{LeaderTime, SpaceId};
 use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use azlin_wire::{
     bad::Bad,
@@ -9,16 +9,19 @@ use azlin_wire::{
     frame::{frame, room, FRAME_PREFIX_BYTES},
     head::Header,
     ids::{HeadNumber, RecordNumber, TreeHash},
-    limits::{HEAD_MOST, RECORDS_BODY_MOST, REFRESH_ANSWER_MOST},
+    limits::{HEAD_MOST, LOG_ENDS_BODY_MOST, PROOF_MOST, RECORDS_BODY_MOST, REFRESH_ANSWER_MOST},
     question::{Answer, Ask, Question},
-    refuse::{Conflict, Forbidden, Lost, Refusal, WhyForbidden},
+    refuse::{
+        Conflict, Forbidden, HowEnded, LogNames, Lost, Missing, NotFound, ObjectNames, Refusal,
+        Revoked, WhatRevoked, WhyForbidden,
+    },
     values::{List, Seconds, Setting, Switch, TreeRows},
     verbs::*,
 };
 
 use crate::{
     memory::taken_by,
-    samples::{head_hash, head_now, heads::set_back, questions, space},
+    samples::{head_hash, head_now, heads::set_back, place, questions, region, space, time, NOW},
 };
 
 /// A row of two documents as it lies in a stream, and what a reader makes of it.
@@ -124,15 +127,20 @@ fn the_state_in_a_header_says_which_body_follows() {
             "{kept:?}"
         );
     }
-    for (state, body) in [
-        (Finished::Now, true),
-        (Finished::Waits, false),
-        (Finished::Stopped, false),
+    let pieces = Pieces::Home {
+        may_lose: MayLose::TwoServers,
+    };
+    for (outcome, body) in [
+        (Dropped::Now { pieces }, true),
+        (Dropped::Already { pieces }, true),
+        (Dropped::IdTaken, false),
+        (Dropped::Over, false),
+        (Dropped::NoFirst, false),
     ] {
         assert_eq!(
-            has(Answer::body(&DeviceEnrollFinishAnswer { state })),
+            has(Answer::body(&RequestUploadAnswer { outcome })),
             body,
-            "{state:?}"
+            "{outcome:?}"
         );
     }
     for (outcome, body) in [
@@ -154,6 +162,8 @@ fn the_state_in_a_header_says_which_body_follows() {
         BodyLength::UpTo(RECORDS_BODY_MOST)
     );
     assert_eq!(page(LogPage::InPacks { through }), BodyLength::None);
+    assert_eq!(page(LogPage::Ends), BodyLength::UpTo(LOG_ENDS_BODY_MOST));
+    assert_eq!(page(LogPage::NoEnds), BodyLength::None);
 }
 
 #[test]
@@ -172,12 +182,28 @@ fn a_refusal_has_the_body_that_the_client_needs_next() {
         BodyLength::None
     );
     assert_eq!(conflict(Lost::NoObject), BodyLength::None);
+    assert_eq!(conflict(Lost::Ends), BodyLength::UpTo(LogNames::MOST));
+    let not_found = |what| Refusal::from(NotFound { what }).body();
+    assert_eq!(
+        not_found(Missing::Object),
+        BodyLength::UpTo(ObjectNames::MOST)
+    );
+    assert_eq!(not_found(Missing::Space), BodyLength::None);
     let forbidden = |why| Refusal::from(Forbidden { why }).body();
     assert_eq!(
         forbidden(WhyForbidden::Refresh),
         BodyLength::UpTo(REFRESH_ANSWER_MOST)
     );
     assert_eq!(forbidden(WhyForbidden::Role), BodyLength::None);
+    // A right that has ended comes with the signed entry that ended it. Without one the device deletes nothing.
+    let how = HowEnded::ByEntry { place: place(9) };
+    assert_eq!(
+        forbidden(WhyForbidden::Ended { how }),
+        BodyLength::UpTo(PROOF_MOST)
+    );
+    let revoked = |what| Refusal::from(Revoked { what }).body();
+    assert_eq!(revoked(WhatRevoked::Device), BodyLength::UpTo(PROOF_MOST));
+    assert_eq!(revoked(WhatRevoked::Credential), BodyLength::None);
 }
 
 /// Each change of a link brings what belongs to it: options, the files of a new version, or everything for a new key.
@@ -197,6 +223,7 @@ fn each_change_of_a_link_has_its_own_body() {
     let body = |change| {
         Ask::body(&LinkUpdate {
             link: update.link,
+            seen: update.seen,
             change,
         })
     };
@@ -228,17 +255,25 @@ fn a_setting_without_a_value_is_said() {
 #[test]
 fn an_order_is_signed_with_the_head_that_it_replaces() {
     let order = |number| PromoteOrder {
-        space: space(),
-        home: RegionId::new(1),
-        to: RegionId::new(2),
         head: Expected::Head {
             number: HeadNumber::new(number).unwrap(),
             hash: head_hash(),
         },
-        by: OrderedBy::Operator,
+        ..region::order()
     };
     assert_ne!(order(6).encode().unwrap(), order(7).encode().unwrap());
-    assert!(PROMOTE_ORDER_V1.is_wellformed());
+    // Somebody who was an admin once cannot date an order back: it names the place up to which he had read the team log.
+    let earlier = PromoteOrder {
+        team: place(8),
+        ..order(6)
+    };
+    assert_ne!(order(6).encode().unwrap(), earlier.encode().unwrap());
+    let later = PromoteOrder {
+        time: time(NOW + 1),
+        ..order(6)
+    };
+    assert_ne!(order(6).encode().unwrap(), later.encode().unwrap());
+    assert!(PROMOTE_ORDER_V2.is_wellformed());
 }
 
 /// Somebody who was removed is no member again after a restore of one space: the record cannot say anything about the list of the members.
@@ -252,6 +287,7 @@ fn a_restore_of_one_space_has_the_row_of_its_log_and_no_other() {
             now: number(6),
             hash: head_hash(),
             from: number(from),
+            without_the_gone: Switch::Off,
         },
     };
     let ask = set_back_to(4);
@@ -260,7 +296,8 @@ fn a_restore_of_one_space_has_the_row_of_its_log_and_no_other() {
         ask.entry(&good),
         Ok(RestoredEntry {
             number: number(4),
-            hash
+            hash,
+            before: RestoreEpoch::new(1),
         })
     );
 

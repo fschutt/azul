@@ -132,7 +132,9 @@ impl TakenOut {
     /// says it.
     pub fn new(loss: &Loss, of: AccountId, here: AccountId) -> TakenOut {
         let member = match loss.by {
-            LostBy::Member(member) | LostBy::Device { member, .. } => Some(member),
+            LostBy::Member(member) | LostBy::Device { member, .. } | LostBy::Ways(member) => {
+                Some(member)
+            }
             LostBy::InGroups(_) | LostBy::Below(_) => None,
         };
         let had = if of == here {

@@ -61,6 +61,14 @@
         "claim_kem": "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",
         "method": "sepa",
         "months": 12,
+        "shown": {
+          "list": 1,
+          "of": "list",
+          "price": {
+            "amount": 5999,
+            "currency": "EUR"
+          }
+        },
         "tier": "1TB"
       },
       "what": "a new drive, by a payment page"
@@ -71,6 +79,14 @@
         "claim_key": "D6poTtKIZ7l/Smot7l34zpdOdrcBjj8iocTPJnhXDyA=",
         "method": "sepa",
         "months": 12,
+        "shown": {
+          "list": 1,
+          "of": "list",
+          "price": {
+            "amount": 5999,
+            "currency": "EUR"
+          }
+        },
         "tier": "1TB"
       },
       "what": "a new drive, by an app of 9 December 2026"
@@ -82,6 +98,14 @@
         "method": "card",
         "months": 12,
         "provider": "stripe",
+        "shown": {
+          "list": 1,
+          "of": "list",
+          "price": {
+            "amount": 5999,
+            "currency": "EUR"
+          }
+        },
         "surface": "page",
         "tier": "1TB",
         "vat_country": "DE",
@@ -95,6 +119,14 @@
         "claim_kem": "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",
         "method": "cash",
         "months": 12,
+        "shown": {
+          "list": 1,
+          "of": "list",
+          "price": {
+            "amount": 5999,
+            "currency": "EUR"
+          }
+        },
         "tier": "1TB",
         "vat_country": "DE",
         "withdrawal_consent": true
@@ -112,6 +144,13 @@
           "checkout_id": "ck_earlier",
           "issue_key": "ik_earlier"
         },
+        "shown": {
+          "of": "at_most",
+          "price": {
+            "amount": 5999,
+            "currency": "EUR"
+          }
+        },
         "surface": "page",
         "tier": "1TB",
         "vat_country": "DE",
@@ -127,6 +166,14 @@
         "method": "card",
         "months": 12,
         "provider": "stripe",
+        "shown": {
+          "list": 1,
+          "of": "list",
+          "price": {
+            "amount": 5999,
+            "currency": "EUR"
+          }
+        },
         "surface": "page",
         "tier": "1TB",
         "upgrade": false,

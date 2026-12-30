@@ -114,8 +114,6 @@ pub struct AskedRefresh {
     pub shown: Vec<u8>,
     /// The exporter of the connection on which it came. The proof in the body is over it.
     pub exporter: Vec<u8>,
-    /// How often the cluster was set back to an older copy, from the operator's signed records.
-    pub restores: u64,
 }
 
 /// The body can have a token in it, so it is not printed.
@@ -153,6 +151,10 @@ pub trait Leads: Sync {
 
     fn now(&self) -> LeaderTime;
 
+    /// The number of the newest restore of the cluster, from the operator's signed records. A registry that was set back
+    /// to last week does not know that it was.
+    fn restores(&self) -> RestoreEpoch;
+
     /// Reads rows from one state of the leader's copy.
     fn look<T: Send + 'static>(
         &self,
@@ -170,6 +172,11 @@ impl Leads for Node {
 
     fn now(&self) -> LeaderTime {
         LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0))
+    }
+
+    fn restores(&self) -> RestoreEpoch {
+        // no restore writes a record of itself yet
+        RestoreEpoch::ZERO
     }
 
     async fn look<T: Send + 'static>(
@@ -193,6 +200,8 @@ enum Before {
     Refused(RefreshRefusal),
     /// Two rows contradict each other.
     Contradiction(Invariant),
+    /// He may, and there is no credential for him.
+    NoPaper(NoClaims),
 }
 
 /// Asks the rows of `view` whether `cmd` would be granted at `now`. It changes nothing.
@@ -208,16 +217,22 @@ fn before(
         Err(ApplyError::Store(why)) => return Err(why),
         Err(ApplyError::Invariant(why)) => return Ok(Before::Contradiction(why)),
     };
-    match applied.reply {
+    match &applied.reply {
+        RefreshOutcome::Refused(why) if applied.changes.is_empty() => {
+            return Ok(Before::Refused(why.clone()));
+        }
         // a token that was used twice ends its session, and that has to be written
-        RefreshOutcome::Refused(why) if applied.changes.is_empty() => Ok(Before::Refused(why)),
-        RefreshOutcome::Refused(_) | RefreshOutcome::Granted(_) => {
-            let account = view.account(&cmd.account)?;
-            let words = account.iter().flat_map(|row| notices(row, now));
-            let words = words.filter_map(|notice| SmallText::new(notice.kind.as_str()).ok());
-            Ok(Before::Yes(words.collect()))
+        RefreshOutcome::Refused(_) => {}
+        RefreshOutcome::Granted(grant) => {
+            if let Err(why) = claims_of(&grant.facts) {
+                return Ok(Before::NoPaper(why));
+            }
         }
     }
+    let account = view.account(&cmd.account)?;
+    let words = account.iter().flat_map(|row| notices(row, now));
+    let words = words.filter_map(|notice| SmallText::new(notice.kind.as_str()).ok());
+    Ok(Before::Yes(words.collect()))
 }
 
 /// Gives a device, an app or somebody who comes back with his paper code a new credential, or says why not.
@@ -226,10 +241,7 @@ fn before(
 ///
 /// # Errors
 /// The database or the log did not answer. The question can be asked again.
-pub async fn refresh(
-    leader: &impl Leads,
-    asked: &AskedRefresh,
-) -> Result<Refreshed, NodeError> {
+pub async fn refresh(leader: &impl Leads, asked: &AskedRefresh) -> Result<Refreshed, NodeError> {
     // The second round is for a group that has changed its key in between: the entry says that the first one is no longer
     // active, and changed nothing.
     for _ in 0..2 {
@@ -237,12 +249,16 @@ pub async fn refresh(
             Ok(key) => key,
             Err(why) => return Ok(not_now("no credential key", &why)),
         };
-        let Prepared { cmd, pending } = prepare(asked)?;
+        let Prepared { cmd, pending } = prepare(asked, leader.restores())?;
         let (now, question) = (leader.now(), cmd.clone());
-        let words = match leader.look(move |rows| before(rows, now, &question)).await? {
+        let words = match leader
+            .look(move |rows| before(rows, now, &question))
+            .await?
+        {
             Before::Yes(words) => words,
             Before::Refused(why) => return refused(&why),
             Before::Contradiction(why) => return Ok(not_now("the rows contradict", &why)),
+            Before::NoPaper(why) => return Ok(not_now("it cannot be written", &why)),
         };
         let order = Command::Refresh(Refresh {
             cmd,
@@ -266,14 +282,15 @@ fn not_now(what: &'static str, why: &dyn std::fmt::Debug) -> Refreshed {
 }
 
 /// Draws the new token and the number of the credential, and makes the order.
-fn prepare(asked: &AskedRefresh) -> Result<Prepared, NodeError> {
+fn prepare(asked: &AskedRefresh, restores: RestoreEpoch) -> Result<Prepared, NodeError> {
     // the server in between has read the body already, so this is a fault of that server
     let broken = || NodeError::Internal("a question for a credential does not read".into());
-    let exporter: [u8; Exporter::LEN] = asked.exporter.as_slice().try_into().map_err(|_| broken())?;
+    let exporter: [u8; Exporter::LEN] =
+        asked.exporter.as_slice().try_into().map_err(|_| broken())?;
     let request = RefreshRequest {
         wire: Shown::decode(&asked.shown).map_err(|_| broken())?,
         exporter: Exporter::from_bytes(exporter),
-        restores: RestoreEpoch::new(asked.restores),
+        restores,
         // no message carries one of these two yet
         sso: None,
         attestation: None,
@@ -336,16 +353,17 @@ fn written(answer: &RefreshAnswerWire) -> Result<Vec<u8>, NodeError> {
 /// Why a grant is no credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NoClaims {
-    /// The scopes in the row of an app do not read.
-    #[error("the scopes of the app do not read")]
-    Scopes,
+    /// The row of an app names the apps for which it signs. A credential names the spaces that it reaches, and those
+    /// are not looked up yet.
+    #[error("the spaces of an app are not looked up yet")]
+    SpacesOfAnApp,
 }
 
 /// The facts of a grant as the ones of a credential. Nothing is added and nothing left out: which key signs is the only
 /// thing that the signer knows better.
 ///
 /// # Errors
-/// The row of an app has scopes that nobody can read.
+/// See [`NoClaims`].
 pub fn claims_of(facts: &GrantFacts) -> Result<GrantClaims, NoClaims> {
     let GrantFacts {
         account,
@@ -362,20 +380,16 @@ pub fn claims_of(facts: &GrantFacts) -> Result<GrantClaims, NoClaims> {
         hardware,
         place,
     } = facts;
-    let scopes = match scopes {
-        None => None,
-        Some(stored) => {
-            let read = azlin_creds::Scopes::decode(stored.as_bytes());
-            Some(read.map_err(|_| NoClaims::Scopes)?)
-        }
-    };
+    if scopes.is_some() {
+        return Err(NoClaims::SpacesOfAnApp);
+    }
     Ok(GrantClaims {
         account: *account,
         member: *member,
         device: *device,
         family: *family,
         policy_epoch: *policy_epoch,
-        scopes,
+        scopes: None,
         issued_at: *issued_at,
         expires_at: *expires_at,
         nonce: *nonce,

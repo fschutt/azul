@@ -10,7 +10,7 @@ use azlin_proto::payment_events::Late;
 use serde_json::{json, Value};
 
 use crate::drives::pending_tests::body_of;
-use crate::price_tests::{decided, priced, priced_answers, T0};
+use crate::price_tests::{at_most, decided, priced, priced_answers, shown, T0};
 use crate::providers::{form_decode, gocardless, stripe, Mode, Providers, Secrets};
 use crate::tax_settings::Trust;
 use crate::tests::{post, ready, scripted, Row, Scripted};
@@ -153,9 +153,11 @@ fn get(path: &str, query: &str) -> Request {
     }
 }
 
+/// An order of 1 TB for a year, whose buyer read the EUR 59.99 of price list 1; `fields` replace what they name.
 fn checkout(fields: Value) -> Request {
     let (_, public) = azlin_proto::claim::generate();
     let mut body = json!({"tier": "1TB", "months": 12, "claim_key": azlin_proto::b64(&public),
+                          "shown": shown(1, 5999, "EUR"),
                           "vat_country": "DE", "withdrawal_consent": true});
     if let (Some(b), Some(f)) = (body.as_object_mut(), fields.as_object()) {
         for (k, v) in f {
@@ -1286,7 +1288,8 @@ fn a_checkout_in_zloty_is_stored_and_charged_in_zloty() {
         vec![],
         vec![("checkout/sessions", 200, page_session("cs_test_pl"))],
     );
-    let fields = json!({"provider": "stripe", "method": "blik", "surface": "page", "country": "PL", "vat_country": "PL"});
+    let fields = json!({"provider": "stripe", "method": "blik", "surface": "page", "country": "PL", "vat_country": "PL",
+                        "shown": shown(1, 26_199, "PLN")});
     let r = ready(svc.handle(checkout(fields), T0));
     let body = body_of(&r);
     assert_eq!(r.status, 201, "{body}");
@@ -1336,7 +1339,8 @@ fn a_renewal_keeps_its_zloty_wherever_the_payer_is_now_and_euro_only_methods_are
         "{body}"
     );
     assert!(seen.lock().unwrap().is_empty(), "no provider asked");
-    let card = json!({"provider": "stripe", "method": "card", "surface": "page", "renews": renews});
+    let card = json!({"provider": "stripe", "method": "card", "surface": "page", "renews": renews,
+                      "shown": at_most(26_199, "PLN")});
     let r = ready(svc.handle(checkout(card), T0));
     let body = body_of(&r);
     assert_eq!(r.status, 201, "{body}");
@@ -1850,7 +1854,7 @@ fn server_dlocal(
 fn pix(payer: Value) -> Request {
     checkout(
         json!({"provider": "dlocal", "method": "pix", "surface": "browser", "country": "BR",
-                    "vat_country": "BR", "payer": payer}),
+                    "vat_country": "BR", "payer": payer, "shown": shown(1, 34_290, "BRL")}),
     )
 }
 
@@ -2147,7 +2151,8 @@ fn a_pix_through_ebanx_carries_the_payer_s_name_and_email_and_its_page_asks_the_
         "its page asks the CPF itself"
     );
     let r = ready(svc.handle(checkout(json!({"provider": "ebanx", "method": "pix", "surface": "browser", "country": "BR",
-                                              "vat_country": "BR", "payer": {"name": NAME, "email": EMAIL}})), T0));
+                                              "vat_country": "BR", "payer": {"name": NAME, "email": EMAIL},
+                                              "shown": shown(1, 34_290, "BRL")})), T0));
     let answer = body_of(&r);
     assert_eq!(r.status, 201, "{answer}");
     assert_eq!(

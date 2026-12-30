@@ -34,7 +34,7 @@ pub const ENTRIES_PAGE_MOST: usize = 32;
 const ENTRIES_DOMAIN: &str = "azlin-account-entries-v1";
 
 /// The domain of [`LogMark::run`].
-const RUN_DOMAIN: &str = "azlin-log-run-v1";
+const RUN_DOMAIN: &str = "azlin-registry-log-mark-v1";
 
 /// Which signed log of an account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

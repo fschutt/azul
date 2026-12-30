@@ -31,7 +31,7 @@ use azlin_regbase::{
     RegionSet, SealPublic, SealedBlob, SignedBytes, SignerId, SignerPublic, SmallText,
     StrongColumns, TokenHash, UsedHashes, UserGroupId, VoterId,
 };
-use azlin_seams::{hash48, ByteCount};
+use azlin_seams::{hash48, ByteCount, Hash48};
 
 use crate::apply::{Applied, ApplyCtx};
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf};
@@ -171,7 +171,8 @@ vary_id!(
     FamilyId,
     CredentialNonce,
     TokenHash,
-    SignerId
+    SignerId,
+    Hash48
 );
 
 macro_rules! vary_counter {
@@ -1154,7 +1155,8 @@ impl Fixture {
             admin_scope: None,
             managed: false,
             state,
-            keys: filler_keys(member.as_bytes()),
+            keys: Some(filler_keys(member.as_bytes())),
+            key_epoch: Epoch::FIRST,
             quota_cap: None,
             log_seq: 0,
             added_at: self.today,
@@ -1377,7 +1379,7 @@ pub fn golden_changes() -> Vec<Change> {
             rest: policy_rest(vec![0xf0, 0x0d]),
         },
         policy_epoch: PolicyEpoch::new(5),
-        genesis_hash: Some([0x71; 32]),
+        genesis_hash: Some(Hash48::from_bytes([0x71; 48])),
         audit_pub: Some(filler_seal_key(0x72)),
         escrow_pub: Some(filler_seal_key(0x73)),
         min_client: Some(ClientVersion::new(0, 3, 1)),
@@ -1390,7 +1392,8 @@ pub fn golden_changes() -> Vec<Change> {
         admin_scope: None,
         managed: true,
         state: MemberState::Active,
-        keys: repeated_keys(0x82, 0x83),
+        keys: Some(repeated_keys(0x82, 0x83)),
+        key_epoch: Epoch::FIRST.next().unwrap_or(Epoch::FIRST),
         quota_cap: Some(ByteCount::gib(50)),
         log_seq: 4,
         added_at: day(0),
@@ -1405,15 +1408,15 @@ pub fn golden_changes() -> Vec<Change> {
         admin_scope: Some(GroupId::from_bytes([0x91; 16])),
         managed: false,
         state: MemberState::Suspended,
-        keys: repeated_keys(0x84, 0x85),
+        keys: Some(repeated_keys(0x84, 0x85)),
+        key_epoch: Epoch::FIRST,
         quota_cap: None,
         log_seq: 7,
         added_at: day(1),
         removed_at: Some(day(20)),
         app: Some(AppFacts {
-            app_name: small("azmail"),
-            scopes: scopes(vec![1, 2, 3]),
-            expires_at: day(60),
+            apps: scopes(b"azmail\n".to_vec()),
+            expires_at: Some(day(60)),
             attestation_policy: Some(small("platform")),
         }),
     };
@@ -1438,7 +1441,7 @@ pub fn golden_changes() -> Vec<Change> {
     let pending_row = DeviceRow {
         device: pending,
         state: DeviceState::Pending,
-        enrolled_by: EnrolledBy::RecoveryCode,
+        enrolled_by: EnrolledBy::Code,
         hold_until: Some(UnixTime::from_secs(1_800_172_800 + 3_600)),
         evidence: None,
         label_sealed: None,
@@ -1584,7 +1587,7 @@ pub fn golden_changes() -> Vec<Change> {
 /// Checks that a registry is consistent the way fixtures are built: every account has exactly one
 /// owner and the owner is active; every member's account exists; every device belongs to a member
 /// of its account; every family belongs to a device of its account and member; a pending device
-/// that was enrolled by a recovery code has a hold; no member or device row is orphaned. `Err` says
+/// that came in with a printed code or with contacts has a hold; no member or device row is orphaned. `Err` says
 /// what is wrong.
 pub fn check_fixture_invariants(r: &impl RegistryRead) -> Result<(), String> {
     let mut after: Option<AccountId> = None;
@@ -1632,7 +1635,7 @@ fn check_account(r: &impl RegistryRead, account: &AccountRow) -> Result<(), Stri
             ));
         }
         if device.state == DeviceState::Pending
-            && device.enrolled_by == EnrolledBy::RecoveryCode
+            && matches!(device.enrolled_by, EnrolledBy::Code | EnrolledBy::Contacts)
             && device.hold_until.is_none()
         {
             return Err(format!(

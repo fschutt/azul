@@ -20,6 +20,10 @@ azlin-linkkit = { path = "../linkkit" }
 azlin-crypto = { path = "../crypto", default-features = false }
 serde_json = "1"
 
+# The module has no random source. The crate below that asks for one gets an error in its place (`no_random_bytes` in lib.rs).
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2", features = ["custom"] }
+
 [dev-dependencies]
 azlin-storage = { path = "../storage", features = ["encryption", "testing"] }
 azlin-cloud-kit = { path = "../cloud-kit", features = ["encryption"] }

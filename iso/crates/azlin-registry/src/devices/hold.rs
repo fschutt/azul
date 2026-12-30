@@ -12,6 +12,7 @@
 use azlin_regbase::{DayStart, DeviceId, LeaderTime};
 
 use crate::apply::{Applied, ApplyCtx};
+use crate::entries::LogOf;
 use crate::error::{ApplyError, StoreError};
 use crate::rows::{DeviceRow, DeviceState, RevokeReason};
 use crate::store::{Change, PageLimit, RegistryRead};
@@ -116,6 +117,17 @@ fn stale_begins(view: &impl RegistryRead, today: DayStart) -> Result<Vec<DeviceR
     Ok(found)
 }
 
+/// Whether the team log of the device's account has been settled up to the end of the hold. An account without a log has nothing that
+/// could stand against it.
+fn settled_past_the_hold(view: &impl RegistryRead, row: &DeviceRow) -> Result<bool, StoreError> {
+    let mark = view.log_mark(&row.account, &LogOf::Team)?;
+    Ok(match (mark, row.hold_until) {
+        (Some(mark), Some(until)) => until <= mark.settled,
+        (Some(_), None) => false,
+        (None, Some(_) | None) => true,
+    })
+}
+
 /// The tick's sweep of enrollments: every pending device whose `hold_until` has come (at most
 /// `limit`, the oldest hold first, ties by device id) becomes active (`hold_until` stays as history),
 /// and with what is left of the limit the begins nobody approved for longer than
@@ -123,6 +135,11 @@ fn stale_begins(view: &impl RegistryRead, today: DayStart) -> Result<Vec<DeviceR
 /// only door of a hold: this function is the one place a pending device becomes active by the
 /// clock. Activation and expiry send no event: the enrollment was announced when it was approved
 /// (a begin was never announced).
+///
+/// Whether the hold of a device in the team log ends well is decided by the log alone
+/// (`dispatch::team_log::due`). Example: Anna's new laptop was to count from Sunday on, and on Saturday
+/// she was taken out of the team. So a device whose log has not been settled up to the end of the hold
+/// stays as it is, and the log says what becomes of it.
 ///
 /// Implements planning/architecture.md section 7.5 ("The group withholds the wrap until
 /// `hold_until`"), section 4.1 (the tick) and section 1.4 rule 4 (bounded work per entry).
@@ -149,13 +166,17 @@ pub fn sweep_holds(
                 StoreError::Corrupt("the hold list names a device whose hold is not over").into(),
             );
         }
+        if !settled_past_the_hold(view, &row)? {
+            continue;
+        }
         changes.push(Change::PutDevice(DeviceRow {
             state: DeviceState::Active,
             ..row
         }));
         activated += 1;
     }
-    let mut more = due.len() >= limit.get();
+    // A page of which every device waits for its log would come again in the same way.
+    let mut more = due.len() >= limit.get() && activated > 0;
 
     let room = limit.get().saturating_sub(activated);
     let mut expired = 0usize;

@@ -16,7 +16,7 @@ use azul_storage::{
     Drive, DriveError, HttpCall, HttpReply, Method, Transport,
 };
 
-use super::{bundle, fake_s3::FakeS3, json, Fake, Shared, TOKEN};
+use super::{bundle, fake_s3::FakeS3, header, json, Fake, Shared, TOKEN};
 use crate::{
     account::{Account, AccountFile, JoinCode},
     drive::TransportFactory,

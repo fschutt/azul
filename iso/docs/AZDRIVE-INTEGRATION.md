@@ -130,6 +130,11 @@ the drive token in plaintext, and nothing it stores names the drive next to the 
    The server checks the key in full before anybody pays: the suite, the length, both public keys.
    None, both, or one that is no key: `400 {"error": "claim_key_required", "message"}`. The names are
    `azlin_contract::{CLAIM_KEM_FIELD, CLAIM_KEY_FIELD}`, used by both sides.
+
+   The order also names the price that stood on the button (`shown`, `azlin_contract::ShownPrice`): the
+   list, the amount and the currency, or for a renewal the most that it may cost. When the price is
+   another one now, the server answers `409 {"error": "price_changed", "now": {"amount", "currency"}}`
+   and makes no order; the app shows the new price and the buyer decides again.
 2. **The seal.** On approval the server builds the signup response (exactly the old `signup` field:
    `drive`, `credentials`, `failover`, `nodes`, `quota_bytes`, `read_only`, `period_until`,
    `drive_token`, `tier`, `map`) and seals its JSON bytes to the claim key. To a suite 3 key:

@@ -14,7 +14,7 @@ use azlin_regbase::{
 };
 
 use crate::{
-    AccountId, AccountState, Day, Event, EventId, Ledger, MemStore, PlanFacts, PlanTable,
+    AccountId, AccountState, Day, Event, EventId, Ledger, MemStore, PlanFacts, PlanTable, Rest,
     ServiceTime, Source, SourceKind, TierId,
 };
 
@@ -50,15 +50,17 @@ pub(super) fn secs(n: i64) -> ServiceTime {
     UnixSecs::new(n)
 }
 
-/// `PeriodGranted` of `days` days in tier `t` for account `a`, once-only id `id`, from a token.
+/// `PeriodGranted` of `days` days in tier `t` for account `a`, once-only id `id`, from the operator, who may let each day
+/// stay a day in another plan.
 pub(super) fn grant(a: u8, t: &str, days: u32, id: u64) -> Event {
     Event::PeriodGranted {
         account: acct(a),
         tier: tier(t),
         days: Days::new(days),
+        rest: Rest::DayForDay,
         source: Source {
             id: eid(id),
-            kind: SourceKind::Token,
+            kind: SourceKind::Operator,
         },
     }
 }
