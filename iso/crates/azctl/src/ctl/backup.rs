@@ -46,6 +46,10 @@ pub use azlin_proto::backup::{
 /// against an old export written over a database in use).
 pub const SETUP_TABLES: [&str; 4] = ["schema_meta", "rollout_log", "operator_keys", "leases"];
 
+/// The table whose rows stay out of a restore: where the databases lie is a fact of the environment that the rows are written into, and not
+/// of the one that the backup is of. A restore puts every table where its own azctl looks for it.
+const NOT_RESTORED: &str = "moved_databases";
+
 /// The table whose rows a restore never replaces: the audit trail is append-only, and an
 /// `insert or replace` takes no delete trigger's refusal.
 const APPEND_ONLY: &str = "rollout_log";
@@ -660,7 +664,7 @@ pub async fn existing_rows<H: HttpPost>(
     for t in e
         .tables
         .iter()
-        .filter(|t| !SETUP_TABLES.contains(&t.name.as_str()))
+        .filter(|t| !SETUP_TABLES.contains(&t.name.as_str()) && t.name != NOT_RESTORED)
     {
         let r = db
             .query(
@@ -731,7 +735,10 @@ pub async fn restore_into_with<H: HttpPost>(
     // the tables, their indexes and triggers, each made where it is not there yet
     db.apply_schema(e.schema).await?;
     let mut written = 0u64;
-    for t in load_order(e)? {
+    for t in load_order(e)?
+        .into_iter()
+        .filter(|t| t.name != NOT_RESTORED)
+    {
         let cols: Vec<String> = t.cols.iter().map(|c| quote_ident(c)).collect();
         let marks = vec!["?"; cols.len()].join(",");
         // an audit row already in the target stays as it is: a restored row of the same id is
@@ -791,7 +798,19 @@ pub fn schedule_files(
         hour < 24 && minute < 60,
         "{hour:02}:{minute:02} is not a time of day"
     );
-    let command = daily::command(azctl, &["backup", "export", "--offsite", "--dir", dir, "--env", env, "--yes"]);
+    let command = daily::command(
+        azctl,
+        &[
+            "backup",
+            "export",
+            "--offsite",
+            "--dir",
+            dir,
+            "--env",
+            env,
+            "--yes",
+        ],
+    );
     let unit = schedule_unit(env);
     let log = format!("{}/{unit}.log", log_dir.trim_end_matches('/'));
     let service = format!(

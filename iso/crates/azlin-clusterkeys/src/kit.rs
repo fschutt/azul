@@ -400,17 +400,20 @@ pub struct Typing {
 }
 
 impl Typing {
-    /// Takes one line. One that was left out may come later: the lines are put into the order of the sheet.
+    /// Takes one line. One that was left out may come later: the lines are put into the order of the sheet. A line that is typed once more
+    /// takes the place of the one before, and the first line of a sheet begins anew. So whoever has mixed two sheets gets out of it.
     ///
     /// # Errors
     /// What is wrong with this line. It was not taken, and those before it stay.
     pub fn line(&mut self, typed: &str) -> Result<Typed, KitError> {
         match kit_text::line(typed)? {
-            kit_text::Line::Head => Ok(Typed::GoesOn),
+            kit_text::Line::Empty => Ok(Typed::GoesOn),
+            kit_text::Line::Head => {
+                self.lines.clear();
+                Ok(Typed::GoesOn)
+            }
             kit_text::Line::Of(part) => {
-                if self.lines.iter().any(|(before, _)| *before == part) {
-                    return Err(KitError::Twice(part));
-                }
+                self.lines.retain(|(before, _)| *before != part);
                 self.lines.push((part, Zeroizing::new(typed.to_string())));
                 self.lines.sort_by_key(|(part, _)| *part);
                 Ok(Typed::GoesOn)
