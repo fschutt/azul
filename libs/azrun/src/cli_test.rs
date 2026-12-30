@@ -34,19 +34,19 @@ fn flags_and_switches_are_read_and_the_last_value_of_a_flag_wins() {
 #[test]
 fn serve_says_what_is_missing_before_it_starts_anything() {
     let mut out = Vec::new();
-    let error = serve(&words("--engine /x"), &mut out).unwrap_err();
+    let error = serve(&words("--engine /x"), range::Began::AsOne, &mut out).unwrap_err();
     assert!(error.contains("--home DIR is needed"), "{error}");
-    let error = serve(&words("--home relative/dir --engine /x"), &mut out).unwrap_err();
+    let error = serve(&words("--home relative/dir --engine /x"), range::Began::AsOne, &mut out).unwrap_err();
     assert!(error.contains("absolute path"), "{error}");
     let scratch = Scratch::new("cli");
     let home = scratch.path().display().to_string();
-    let error = serve(&words(&format!("--home {home}")), &mut out).unwrap_err();
+    let error = serve(&words(&format!("--home {home}")), range::Began::AsOne, &mut out).unwrap_err();
     assert!(error.contains("--engine PATH is needed"), "{error}");
-    let error = serve(&words(&format!("--home {home} --engine /nowhere/wasmer")), &mut out).unwrap_err();
+    let error = serve(&words(&format!("--home {home} --engine /nowhere/wasmer")), range::Began::AsOne, &mut out).unwrap_err();
     assert!(error.contains("is not a file"), "{error}");
-    let error = serve(&words(&format!("--home {home} --engine /nowhere --set instances=0 --no-sandbox-for-tests")), &mut out).unwrap_err();
+    let error = serve(&words(&format!("--home {home} --engine /nowhere --set instances=0 --no-sandbox-for-tests")), range::Began::AsOne, &mut out).unwrap_err();
     assert!(error.contains("instances: 0 is outside 1 to 256"), "{error}");
-    let error = serve(&words(&format!("--home {home} --set nonsense=1 --no-sandbox-for-tests")), &mut out).unwrap_err();
+    let error = serve(&words(&format!("--home {home} --set nonsense=1 --no-sandbox-for-tests")), range::Began::AsOne, &mut out).unwrap_err();
     assert!(error.contains("nonsense is no setting of azrun"), "{error}");
     assert!(out.is_empty(), "no text was printed as if the runner had started");
 }
