@@ -56,7 +56,7 @@ pub const DOMAIN: &str = "azlin-servers-1";
 /// The most servers of a list, addresses of a server, bytes of a note, and bytes of a list with its signature.
 pub const MOST_SERVERS: usize = 64;
 pub const MOST_ADDRESSES: usize = 4;
-pub const MOST_NOTE: usize = 200;
+pub const MOST_NOTE: usize = 400;
 pub const MOST_BYTES: usize = 128 * 1024;
 /// How many lists before it a list names.
 pub const MOST_BEFORE: usize = 8;
