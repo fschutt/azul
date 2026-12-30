@@ -54,7 +54,7 @@ use crate::dispatch::Entry;
 use crate::error::StoreError;
 use crate::space_rows::{KeyFor, KeyRow, SpaceFact, SpaceRowOf};
 use crate::store::{Change, RegistryRead};
-use crate::team_rows::{TeamFact, TeamRowOf};
+use crate::team_rows::{TeamFact, TeamKey, TeamRowOf};
 
 /// Sealed keys that a device brings for others.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,11 +133,7 @@ pub(super) fn add(
             KeyOf::Member { .. } | KeyOf::Group { .. } | KeyOf::Names => {
                 let added = later::one(view, &team, &account, &new.device, key, now);
                 let (outcome, row) = added.map_err(failed)?;
-                let row = row.map(|key| TeamRowOf {
-                    account,
-                    fact: TeamFact::Key(key),
-                });
-                changes.extend(row.map(Change::PutTeamRow));
+                changes.extend(row.map(|key| of_the_team(account, key)));
                 outcome
             }
         };
@@ -155,8 +151,12 @@ pub(super) fn add(
                 changes.extend(rows.into_iter().map(|row| put(space, row)));
                 said
             }
-            // The rows of the team have no place for it yet, so nobody hears that it was written down.
-            KeyOf::Member { .. } | KeyOf::Group { .. } | KeyOf::Names => CalledDamaged::NotYours,
+            KeyOf::Member { .. } | KeyOf::Group { .. } | KeyOf::Names => {
+                let said = later::damaged(view, &team, &account, &new.device, at, now);
+                let (said, row) = said.map_err(failed)?;
+                changes.extend(row.map(|key| of_the_team(account, key)));
+                said
+            }
         });
     }
     let too_many = || broken("an_answer_with_too_many_outcomes");
@@ -169,6 +169,12 @@ pub(super) fn add(
         effects: Vec::new(),
         reply: SpacesReply::Keys(WrapsAdded { outcomes, damaged }),
     })
+}
+
+/// The row of a key of a person, a group or the names.
+fn of_the_team(account: AccountId, key: TeamKey) -> Change {
+    let fact = TeamFact::Key(key);
+    Change::PutTeamRow(TeamRowOf { account, fact })
 }
 
 /// What all keys of one message are compared with.
