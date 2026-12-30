@@ -69,6 +69,38 @@ async fn who_does_not_get_in_again_says_no_yes_and_hears_that_the_server_helps_i
     assert!(matches!(inside.undo, Undo::Waits { .. }));
 }
 
+/// The yes arrives, its answer gets lost, and after that nothing comes through any more. The change stays on the server, so nobody may hear that it goes
+/// back by itself.
+#[tokio::test]
+async fn who_never_hears_what_became_of_the_yes_is_not_told_that_the_change_goes_back() {
+    let cut_off = std::iter::repeat_n(Fate::NoWayIn, 100);
+    let fates = [Fate::Arrives, Fate::AnswerLost].into_iter();
+    let server = Server::new(fates.chain(cut_off));
+    let why = change(&server, &ON).await.unwrap_err();
+    assert_eq!(out::kind_of(&why), out::UNREACHABLE);
+    let says = why.to_string();
+    assert!(!says.contains("from before back"), "{says}");
+    assert!(says.contains("then the change stays"), "{says}");
+    let inside = server.inside();
+    assert_eq!((inside.net.filter, inside.undo), (Filter::On, Undo::Quiet));
+}
+
+/// The same loss, and then azctl gets in once more and hears that the change still waits. So the lost yes had not arrived.
+#[tokio::test]
+async fn a_change_that_still_waits_had_no_yes() {
+    let first = [
+        Fate::Arrives,
+        Fate::NeverArrives,
+        Fate::Arrives,
+        Fate::NoWayIn,
+    ];
+    let cut_off = std::iter::repeat_n(Fate::NoWayIn, 100);
+    let server = Server::new(first.into_iter().chain(cut_off));
+    let why = change(&server, &ON).await.unwrap_err();
+    assert!(why.to_string().contains("from before back"), "{why}");
+    assert!(matches!(server.inside().undo, Undo::Waits { .. }));
+}
+
 #[tokio::test]
 async fn a_yes_that_comes_too_late_is_no_success() {
     let server = Server::new([Fate::Arrives, Fate::TooLate]);

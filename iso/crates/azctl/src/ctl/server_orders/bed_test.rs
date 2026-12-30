@@ -207,6 +207,7 @@ fn status(net: &NetSettings) -> NetStatus {
     };
     if let PrivateNet::Is(private) = &net.private {
         status.vswitch.state = VlanState::Up;
+        status.vswitch.made_from = Some(private.clone());
         status.vswitch.vlan_id = Some(private.vlan_id);
         status.vswitch.address = Some(private.address.clone());
         status.vswitch.mtu = Some(private.mtu);

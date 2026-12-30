@@ -610,7 +610,7 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
     for st in &steps {
         a.steps.push(match st {
             VswitchStep::Section { node, vswitch: Some(v) } => format!(
-                "{node}: a signed order: node.toml [vswitch] vlan_id {}, address {}, mtu {}; it brings up vlan{} on the uplink, azctl gets in again and says yes",
+                "{node}: a signed order: node.toml [vswitch] vlan_id {}, address {}, mtu {}; it brings up vlan{} on the card of its private network (without one: the first card), azctl gets in again and says yes",
                 v.vlan_id, v.address, v.mtu, v.vlan_id
             ),
             VswitchStep::Section { node, vswitch: None } => {
@@ -648,11 +648,19 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
         match st {
             VswitchStep::Section { node, vswitch } => {
                 let n = find_node(&nodes, node).ok_or_else(|| anyhow::anyhow!("{node}: gone"));
-                let private = vswitch.clone().map_or(PrivateNet::None, PrivateNet::Is);
+                let n = done.check(n)?;
+                let section = match vswitch {
+                    None => None,
+                    Some(section) => {
+                        let net = done.check(orders.net(n.id).await)?;
+                        Some(done.check(on_its_card(node, section, net.as_deref()))?)
+                    }
+                };
+                let private = section.clone().map_or(PrivateNet::None, PrivateNet::Is);
                 let change = NetChange::Vswitch(private);
-                done.check(orders.change_net(done.check(n)?.id, &change).await)?;
+                done.check(orders.change_net(n.id, &change).await)?;
                 done.did(format!("{node}: node.toml"));
-                done.check(copy_vswitch(node, vswitch.as_ref()))?;
+                done.check(copy_vswitch(node, section.as_ref()))?;
             }
             VswitchStep::Row { node, key, value } => {
                 done.check(ops.ctl.node_config_set(key, value).await)?;
@@ -675,6 +683,27 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
     });
     a.finish(json!({ "done": done.collect::<Vec<_>>() }));
     Ok(a)
+}
+
+/// The new section for `node`, on the card that the private network uses there now. This command has no word for the card, so it must not change it
+/// in silence. *Example:* a server has its private network on `eth1`, and the operator only gives it another address. Without this it would move to the
+/// first card.
+fn on_its_card(
+    node: &str,
+    section: &azlin_proto::node_toml::Vswitch,
+    net: Option<&azlin_proto::admin_doc::NetStatus>,
+) -> anyhow::Result<azlin_proto::node_toml::Vswitch> {
+    let net = net.ok_or_else(|| {
+        out::err(
+            out::UNREACHABLE,
+            format!("{node} has just started and does not say yet which network it has. Try again in a minute"),
+        )
+    })?;
+    let now = net.vswitch.made_from.as_ref();
+    Ok(azlin_proto::node_toml::Vswitch {
+        iface: now.and_then(|now| now.iface.clone()),
+        ..section.clone()
+    })
 }
 
 /// azctl's copy of node `name`'s node.toml (`<config dir>/nodes/<name>.toml`) with the same
@@ -980,6 +1009,7 @@ mod tests {
         NetStatus {
             vswitch: azlin_proto::admin_doc::VswitchStatus {
                 state,
+                made_from: None,
                 iface: Some("vlan4000".into()),
                 uplink: None,
                 vlan_id: Some(4000),
@@ -989,6 +1019,25 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_new_address_leaves_the_private_network_on_its_card() {
+        let section = |address: &str, iface: Option<&str>| azlin_proto::node_toml::Vswitch {
+            vlan_id: 4000,
+            address: address.to_string(),
+            mtu: 1400,
+            iface: iface.map(String::from),
+        };
+        let mut now = vlan(VlanState::Up, None);
+        now.vswitch.made_from = Some(section("10.42.0.3/24", Some("eth1")));
+        let wanted = section("10.42.0.4/24", None);
+        let to = on_its_card("n3", &wanted, Some(&now)).unwrap();
+        assert_eq!(to, section("10.42.0.4/24", Some("eth1")));
+        // a server that had none gets it on its first card, and one that does not say yet gets no order
+        let none = NetStatus::default();
+        assert_eq!(on_its_card("n3", &wanted, Some(&none)).unwrap(), wanted);
+        assert!(on_its_card("n3", &wanted, None).is_err());
     }
 
     #[test]

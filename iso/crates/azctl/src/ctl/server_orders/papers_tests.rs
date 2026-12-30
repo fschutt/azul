@@ -28,17 +28,41 @@ fn an_answer_without_papers_gives_no_server_an_empty_order() {
     }
 }
 
+fn came(map: MapCame, lists: Vec<ListCame>) -> anyhow::Result<PapersDoc> {
+    all_taken(PapersDoc {
+        server: "fra1-s2".to_string(),
+        came: PapersCame { map, lists },
+    })
+}
+
+/// The operator goes on after this command, because a token was stolen. An exit code of 0 would tell him that the old lists count nowhere any more.
+#[test]
+fn a_paper_that_was_not_taken_is_no_success() {
+    let refused = || "another map key signed it".to_string();
+    let bad = [
+        came(MapCame::Took, vec![ListCame::Refused { why: refused() }]),
+        came(MapCame::Took, vec![ListCame::TwoOfOneNumber]),
+        came(MapCame::Refused { why: refused() }, Vec::new()),
+        came(MapCame::NotWritten, vec![ListCame::Took]),
+    ];
+    for one in bad {
+        let why = one.unwrap_err();
+        assert_eq!(out::kind_of(&why), out::REFUSED);
+        assert!(why.to_string().contains("NOT"), "{why}");
+    }
+    // the server had them already, or has a newer one
+    let had = came(
+        MapCame::Older,
+        vec![ListCame::Known, ListCame::ServerIsGone],
+    );
+    assert!(text(&had.unwrap()).contains("fra1-s2 has them"));
+}
+
 #[test]
 fn a_list_that_was_not_taken_stands_out() {
     let why = "another map key signed it".to_string();
-    let doc = PapersDoc {
-        server: "fra1-s2".to_string(),
-        came: PapersCame {
-            map: MapCame::WasNotThere,
-            lists: vec![ListCame::Took, ListCame::Refused { why }],
-        },
-    };
-    let says = text(&doc);
+    let lists = vec![ListCame::Took, ListCame::Refused { why }];
+    let says = came(MapCame::WasNotThere, lists).unwrap_err().to_string();
     assert!(says.contains("list 1: new"), "{says}");
     assert!(
         says.contains("list 2: NOT taken: another map key"),
