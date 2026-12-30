@@ -10,15 +10,34 @@ use std::path::{Path, PathBuf};
 use super::{audience_for, Audience, InstallKind};
 use crate::azlin_config::Channel;
 
-/// What an app is called at the package managers.
+/// The name of a package that can stand in a line which the person copies into a terminal: with `a; reboot` in it the line would do more than it says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageName(String);
+
+impl PackageName {
+    /// `None`: a sign that is no letter, digit or one of `.+-_/`, or a `-` in front, which would be an option.
+    #[must_use]
+    pub fn checked(name: &str) -> Option<PackageName> {
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || ".+-_/".contains(c);
+        let is_good = !name.is_empty() && !name.starts_with('-') && name.chars().all(is_plain);
+        is_good.then(|| PackageName(name.to_string()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What an app is called at the package managers. A name that is not plain is missing, and then there is no command with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Packages {
     /// At Homebrew, apt, dnf, pacman and Snap: `azlin-writer`.
-    pub plain: String,
+    pub plain: Option<PackageName>,
     /// The one id of the app on every system: `io.azlin.docs`.
-    pub flatpak: String,
+    pub flatpak: Option<PackageName>,
     /// `Azlin.Docs`.
-    pub winget: String,
+    pub winget: Option<PackageName>,
 }
 
 impl Packages {
@@ -27,11 +46,18 @@ impl Packages {
     pub fn of(name: &str, id: &str) -> Packages {
         let short = name.strip_prefix("Az").unwrap_or(name);
         let slug = id.rsplit('.').next().unwrap_or_default();
-        let (first, rest) = slug.split_at(slug.len().min(1));
+        let mut letters = slug.chars();
+        let first = letters.next();
         Packages {
-            plain: format!("azlin-{}", short.to_ascii_lowercase()),
-            flatpak: id.to_string(),
-            winget: format!("Azlin.{}{rest}", first.to_ascii_uppercase()),
+            plain: PackageName::checked(&format!("azlin-{}", short.to_ascii_lowercase())),
+            flatpak: PackageName::checked(id),
+            winget: first.and_then(|first| {
+                PackageName::checked(&format!(
+                    "Azlin.{}{}",
+                    first.to_ascii_uppercase(),
+                    letters.as_str()
+                ))
+            }),
         }
     }
 }
@@ -134,13 +160,16 @@ impl Computer {
 
     /// Homebrew puts the app of a cask into the folder for apps, like one that was downloaded by hand, and keeps a folder for the cask.
     fn is_of_a_cask(&self, program: &Path, packages: &Packages) -> bool {
+        let Some(cask) = &packages.plain else {
+            return false;
+        };
         let is_an_app = program
             .components()
             .any(|part| part.as_os_str() == "Applications");
         is_an_app
             && ["opt/homebrew/Caskroom", "usr/local/Caskroom"]
                 .iter()
-                .any(|casks| self.root.join(casks).join(&packages.plain).is_dir())
+                .any(|casks| self.root.join(casks).join(cask.as_str()).is_dir())
     }
 }
 
@@ -203,29 +232,31 @@ impl Owner {
         }
     }
 
-    /// The command that brings an app its new version through its owner (empty: none to show).
+    /// The lines that bring an app its new version through its owner, for the person to copy. They are never run by us. Empty: there is none to show,
+    /// or the name of the package is not plain. This is the only place where a name gets into such a line.
     #[must_use]
     pub fn update_command(self, packages: &Packages) -> String {
-        let Packages {
-            plain,
-            flatpak,
-            winget,
-        } = packages;
-        match self {
-            Owner::Homebrew => format!("brew upgrade --cask {plain}"),
-            Owner::Apt => format!("sudo apt update && sudo apt install --only-upgrade {plain}"),
-            Owner::Dnf => format!("sudo dnf upgrade {plain}"),
+        let (lines, name): (&[&str], _) = match self {
+            Owner::Homebrew => (&["brew upgrade --cask"], &packages.plain),
+            Owner::Apt => (
+                &["sudo apt update", "sudo apt install --only-upgrade"],
+                &packages.plain,
+            ),
+            Owner::Dnf => (&["sudo dnf upgrade"], &packages.plain),
             // pacman supports no update of one package alone
-            Owner::Pacman => format!("sudo pacman -Syu {plain}"),
-            Owner::Flatpak => format!("flatpak update {flatpak}"),
-            Owner::Snap => format!("sudo snap refresh {plain}"),
-            Owner::Winget => format!("winget upgrade --id {winget} -e"),
+            Owner::Pacman => (&["sudo pacman -Syu"], &packages.plain),
+            Owner::Snap => (&["sudo snap refresh"], &packages.plain),
+            Owner::Flatpak => (&["flatpak update"], &packages.flatpak),
+            Owner::Winget => (&["winget upgrade -e --id"], &packages.winget),
             Owner::Manager
             | Owner::WindowsStore
             | Owner::System
             | Owner::Elsewhere
-            | Owner::ReadOnly => String::new(),
-        }
+            | Owner::ReadOnly => return String::new(),
+        };
+        name.as_ref()
+            .map(|name| format!("{} {}", lines.join("\n"), name.as_str()))
+            .unwrap_or_default()
     }
 
     /// The owner's name for "Update through ..."; `None` when there is no name to say.

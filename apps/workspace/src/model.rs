@@ -469,7 +469,8 @@ impl PackageManager {
         if apps.is_empty() {
             return Vec::new();
         }
-        let packages: Vec<String> = apps.iter().map(|a| a.packages().plain).collect();
+        let name = |package: Option<PackageName>| package.map(|name| name.as_str().to_string());
+        let packages: Vec<String> = apps.iter().filter_map(|a| name(a.packages().plain)).collect();
         let run = |head: &[&str], tail: Vec<String>| -> Vec<String> {
             head.iter().map(|w| (*w).to_string()).chain(tail).collect()
         };
@@ -483,20 +484,21 @@ impl PackageManager {
             PackageManager::Pacman => vec![run(&["pkexec", "pacman", "-S", "--noconfirm"], packages)],
             PackageManager::Flatpak => vec![run(
                 &["flatpak", "install", "--user", "-y", "azlin"],
-                apps.iter().map(|a| a.packages().flatpak).collect(),
+                apps.iter().filter_map(|a| name(a.packages().flatpak)).collect(),
             )],
             PackageManager::Winget => apps
                 .iter()
-                .map(|a| {
-                    run(
+                .filter_map(|a| {
+                    let package = name(a.packages().winget)?;
+                    Some(run(
                         &["winget", "install", "--id"],
                         vec![
-                            a.packages().winget,
+                            package,
                             String::from("-e"),
                             String::from("--accept-package-agreements"),
                             String::from("--accept-source-agreements"),
                         ],
-                    )
+                    ))
                 })
                 .collect(),
         }
@@ -596,7 +598,7 @@ pub fn detect_package_manager(path_var: &str, os: Os) -> Option<PackageManager> 
     })
 }
 
-pub use azul_appkit::update::owner::{Computer, Owner, Packages};
+pub use azul_appkit::update::owner::{Computer, Owner, PackageName, Packages};
 
 // ---------------------------------------------------------------------------
 // The places
@@ -2177,13 +2179,13 @@ mod model_tests {
         assert_eq!(writer().file_name(Os::Linux), "AzWriter");
         assert_eq!(writer().file_name(Os::Windows), "AzWriter.exe");
         assert_eq!(RUNTIME.file_name(Os::MacOs), "libazul.dylib");
-        assert_eq!(writer().packages().plain, "azlin-writer");
-        assert_eq!(entry("azvideocut").unwrap().packages().flatpak, "io.azlin.videocut");
-        assert_eq!(writer().packages().flatpak, "io.azlin.docs");
+        assert_eq!(writer().packages().plain, PackageName::checked("azlin-writer"));
+        assert_eq!(entry("azvideocut").unwrap().packages().flatpak, PackageName::checked("io.azlin.videocut"));
+        assert_eq!(writer().packages().flatpak, PackageName::checked("io.azlin.docs"));
         // every app of the catalog and every retired one has its files, and the runtime none
         for app in APPS.iter().chain(&RETIRED_APPS) {
-            assert!(app.packages().flatpak.starts_with("io.azlin."), "{}", app.name);
-            assert!(app.packages().winget.len() > "Azlin.".len(), "{}", app.name);
+            assert!(app.packages().flatpak.is_some_and(|id| id.as_str().starts_with("io.azlin.")), "{}", app.name);
+            assert!(app.packages().winget.is_some(), "{}", app.name);
         }
         assert_eq!(IDENTITIES.len(), APPS.len() + RETIRED_APPS.len());
         for identity in &IDENTITIES {

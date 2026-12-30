@@ -117,12 +117,13 @@ pub fn hole_of(paths: &AppPaths, back: &Release) -> Hole {
             return Hole::Known;
         }
         let issued = list.map_or(0, |list| list.issued);
-        // Marks that cannot be read: there may have been a newer list.
-        let seen = Marks::read(&paths.marks(channel)).map_or(u64::MAX, |marks| marks.issued);
-        if (is_ahead && issued > own.issued) || seen > issued.max(own.issued) {
-            return Hole::NotKnown;
+        match Marks::read(&paths.marks(channel)) {
+            // There may have been a newer list.
+            Err(_) => Hole::NotKnown,
+            Ok(seen) if seen.issued > issued.max(own.issued) => Hole::NotKnown,
+            Ok(_) if is_ahead && issued > own.issued => Hole::NotKnown,
+            Ok(_) => Hole::NoneKnown,
         }
-        Hole::NoneKnown
     });
     [Hole::Known, Hole::NotKnown]
         .into_iter()
