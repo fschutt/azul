@@ -2,7 +2,7 @@
 //! from every time server. No wait begins then and none ends, and whatever takes a right away goes on.
 
 use azlin_regbase::{LeaderTime, Place};
-use azlin_teamlog::{Op, TeamState};
+use azlin_teamlog::{InRole, Op, Role, TeamState};
 
 use super::bed::*;
 use super::state::{team_as_it_stands, team_at};
@@ -75,6 +75,66 @@ fn no_wait_begins_while_the_time_stands_still() {
     let admin = bed.change(vec![says(ALICES_LAPTOP, bob_is_admin())], Vec::new(), 40);
     bed.must(AddsAs::Member, admin, 40);
     assert_eq!(mark(&bed).due, Some(at(40 + A_DAY)));
+}
+
+/// Alice makes Bob an admin with her finger on the passkey, so no day has to go by. But for seven days he takes nobody out who was an admin before
+/// him, and these days are a wait too: when the servers know the time again, it can be a week later at once. A guest has no such days, and a role
+/// that goes takes a right away.
+#[test]
+fn nobody_becomes_admin_without_agreed_time() {
+    let mut bed = Bed::with_bob();
+    bed.alice_gets_a_passkey(20);
+    let becomes = |bed: &Bed, role, now| {
+        let order = Op::MemberRole {
+            member: member(BOB),
+            role,
+            admin_scope: None,
+        };
+        bed.change(vec![alice_says(order)], Vec::new(), now)
+    };
+    let role = |bed: &Bed, now| bed.team(now).member(&member(BOB)).map(|bob| bob.role);
+    let refused = |bed: &mut Bed, wanted, now| {
+        let before = registry_digest(&bed.fx.reg).expect("the store answers");
+        let change = becomes(bed, wanted, now);
+        let why = bed.refused(AddsAs::Member, change, now);
+        assert_eq!(why, NotAdded::TimeNotAgreed);
+        let after = registry_digest(&bed.fx.reg).expect("the store answers");
+        assert_eq!(before, after);
+    };
+
+    let now = 20 + A_DAY;
+    bed.loses_the_time(now);
+    refused(&mut bed, Role::Admin, now + 10);
+    refused(&mut bed, Role::Owner, now + 10);
+    let guest = becomes(&bed, Role::Guest, now + 20);
+    bed.must(AddsAs::Member, guest, now + 20);
+    assert_eq!(role(&bed, now + 20), Some(Role::Guest));
+
+    bed.knows_the_time();
+    let admin = becomes(&bed, Role::Admin, now + 30);
+    bed.must(AddsAs::Member, admin, now + 30);
+    assert_eq!(role(&bed, now + 30), Some(Role::Admin));
+
+    // An admin who becomes an owner begins such days against the other owners.
+    bed.loses_the_time(now + 30);
+    refused(&mut bed, Role::Owner, now + 40);
+    let down = becomes(&bed, Role::Member, now + 50);
+    bed.must(AddsAs::Member, down, now + 50);
+    assert_eq!(role(&bed, now + 50), Some(Role::Member));
+}
+
+/// The servers have just come up and do not agree how late it is, and Alice opens her account. She is its owner from the first entry on and
+/// not since some time, so no days begin that could be over at once.
+#[test]
+fn an_account_opens_without_agreed_time() {
+    let mut bed = Bed::empty();
+    bed.loses_the_time(0);
+    let first = bed.first_change(10);
+    bed.must(bed.first(), first, 10);
+    let team = bed.team(10);
+    let alice = team.member(&member(ALICE)).expect("the owner");
+    assert_eq!(alice.role, Role::Owner);
+    assert_eq!(alice.in_role, InRole::FromTheStart);
 }
 
 /// A thief has found Alice's paper and brings his phone in with it. It counts after two days. One hour before that the servers lose the time,

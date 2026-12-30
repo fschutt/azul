@@ -94,4 +94,16 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
     news("news of nothing", News::Alive);
+    news(
+        "news of a key that came",
+        News::KeyArrived {
+            at: KeysAt::Account { account: account() },
+        },
+    );
+    news(
+        "news of a key that somebody waits for",
+        News::KeyAwaited {
+            at: KeysAt::Space { space: space() },
+        },
+    );
 }
