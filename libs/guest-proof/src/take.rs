@@ -269,7 +269,7 @@ impl Account {
                 }
                 let came = seen(row, head);
                 let out = |row: &MemberRow| row.out_from.zip(row.out_at);
-                person.row = Some(newer_of(person.row, came, out)?);
+                person.row = Some(newer_of(person.row.take(), came, out)?);
             }
             Row::Device(row) => {
                 let machine = self.devices.get_mut(&row.id);
@@ -286,7 +286,7 @@ impl Account {
                 }
                 let came = seen(row, head);
                 let out = |row: &DeviceRow| row.out_from.zip(row.taken_out);
-                machine.row = Some(newer_of(machine.row, came, out)?);
+                machine.row = Some(newer_of(machine.row.take(), came, out)?);
             }
             Row::Group(row) => {
                 let held = GroupHeld {
@@ -387,8 +387,9 @@ impl Account {
         let place = head.place.seq;
         let is_nobody = |id: RowId| self.nobody.get(&id).is_some_and(|seen| seen.head == place);
         let member = |member| {
-            let person = self.members.get(member).and_then(|person| person.row);
-            person.is_some_and(|row| row.head == place)
+            let person = self.members.get(member);
+            let row = person.and_then(|person| person.row.as_ref());
+            row.is_some_and(|row| row.head == place)
         };
         let is_answered = match who {
             WhoIs::Device { device } => match self.devices.get(device) {
@@ -425,7 +426,7 @@ fn open_rows(head: &TeamHead, proof: &MemberProof) -> Result<Vec<Row>, NoRow> {
 
 fn of_a_member(row: &Row) -> Option<(MemberId, MemberRow)> {
     match row {
-        Row::Member(row) => Some((row.id, *row)),
+        Row::Member(row) => Some((row.id, row.clone())),
         Row::State(_) | Row::Device(_) | Row::Group(_) | Row::InGroup(_) => None,
     }
 }
@@ -441,7 +442,7 @@ fn seen<T>(row: T, head: &TeamHead) -> Seen<T> {
 /// Of two rows of one person or device the one that says more, when both can be true.
 ///
 /// Two answers can cross each other on their way, so the one that comes second can be the older one.
-fn newer_of<T: Copy>(
+fn newer_of<T>(
     known: Option<Seen<T>>,
     came: Seen<T>,
     out: impl Fn(&T) -> Option<(ChainSeq, Stamp)>,

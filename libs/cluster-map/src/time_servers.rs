@@ -17,16 +17,14 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
+use crate::names::HostName;
+
 /// The longest list.
 pub const MAX_SERVERS: usize = 32;
 /// A list has servers of so many operators at least: when one of three lies, the other two agree against it.
 pub const MIN_OPERATORS: usize = 3;
 /// The most characters of an operator's name.
 const OPERATOR_MAX: usize = 64;
-/// The most characters of the name of a host (RFC 1035).
-const HOST_MAX: usize = 253;
-/// The most characters of one part of it.
-const LABEL_MAX: usize = 63;
 
 /// Whom the servers ask.
 ///
@@ -137,21 +135,10 @@ fn operator_ok(name: &str) -> bool {
 }
 
 fn host_ok(host: &str) -> bool {
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return !ip.is_unspecified() && !ip.is_multicast();
+    match host.parse::<IpAddr>() {
+        Ok(ip) => !ip.is_unspecified() && !ip.is_multicast(),
+        Err(_) => HostName::parse(host).is_ok(),
     }
-    let of_a_label = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
-    let label_ok = |label: &str| {
-        (1..=LABEL_MAX).contains(&label.len())
-            && label.bytes().all(of_a_label)
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-    };
-    // the last part of a name has a letter, so `192.0.2` is a slip and no name
-    let last = host.rsplit('.').next().unwrap_or_default();
-    host.len() <= HOST_MAX
-        && host.split('.').all(label_ok)
-        && last.bytes().any(|b| b.is_ascii_lowercase())
 }
 
 impl TimeKey {

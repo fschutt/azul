@@ -69,13 +69,11 @@ pub fn check_change(state: &TeamState, entries: &[RawEntry], now: Stamp) -> Resu
         }
         match &entry.op {
             Op::Genesis { owner, .. } => needs_ways(entries, owner)?,
-            Op::MemberJoin { member, .. } => {
-                match state.member(member).map(|found| found.kind) {
-                    Some(MemberKind::Person) => needs_ways(entries, member)?,
-                    // `admit` refuses a join without an invitation.
-                    Some(MemberKind::App) | None => {}
-                }
-            }
+            Op::MemberJoin { member, .. } => match kind_of(state, entries, member) {
+                Some(MemberKind::Person) => needs_ways(entries, member)?,
+                // `admit` refuses a join without an invitation.
+                Some(MemberKind::App) | None => {}
+            },
             Op::DeviceRemove { .. } => {
                 let (before, from_here) = entries.split_at(index);
                 new_key_behind_a_lock(state, before, from_here, entry, now)?;
@@ -84,6 +82,19 @@ pub fn check_change(state: &TeamState, entries: &[RawEntry], now: Stamp) -> Resu
         }
     }
     Ok(())
+}
+
+/// Whether a person comes or a program. He is in the log as invited, or the change invites him before he joins. Example: Bob
+/// stands beside Anna in the kitchen, and her laptop sends his invitation and his first device together.
+fn kind_of(state: &TeamState, entries: &[RawEntry], who: &MemberId) -> Option<MemberKind> {
+    let invited_here = || {
+        entries.iter().find_map(|entry| match &entry.op {
+            Op::MemberInvite { member, kind, .. } if member == who => Some(*kind),
+            _ => None,
+        })
+    };
+    let known = state.member(who).map(|found| found.kind);
+    known.or_else(invited_here)
 }
 
 fn needs_ways(entries: &[RawEntry], of: &MemberId) -> Result<(), BadChange> {

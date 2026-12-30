@@ -45,7 +45,7 @@ pub enum SignFor {
         account: AccountId,
         /// The number of the account's last cut: a cut (a removed device, a changed policy) raises it.
         policy_epoch: PolicyEpoch,
-        /// The nonce a revocation of this one credential names.
+        /// The number of this one credential. The row of the device keeps the numbers of those that never reached it, and those do not count.
         nonce: CredentialNonce,
     },
     /// A member assertion.

@@ -55,7 +55,7 @@ use crate::authority::{
 use crate::delegate::{is_delegable, live_delegation};
 use crate::devices::{Device, DeviceState};
 use crate::invite::{check_join, JoinArgs};
-use crate::members::{Member, MemberState};
+use crate::members::{Member, MemberState, MOST_AWAY};
 use crate::ops::{
     names_hash, AppName, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState, Op,
     OpName, PolicyScope, UnknownOp, Wipe, APP_BODY_MAX,
@@ -319,6 +319,13 @@ pub enum Refusal {
     /// A passkey that came with the entry does not hold.
     #[error("{0}")]
     Passkey(PasskeyRefusal),
+    /// Somebody who stands higher has stopped what this way back in had begun. Until this time it signs no order but
+    /// `stop`.
+    #[error("this way back in was stopped, and until {} it signs only a stop", .until.as_secs())]
+    WayIsBarred {
+        /// From when on it signs again.
+        until: Stamp,
+    },
     /// The first entry of an account names another account than its key and its random bytes give.
     /// Somebody else may have known the number of the account before it was opened.
     #[error("the number of the account does not belong to the key of its first device")]
@@ -410,6 +417,7 @@ impl Refusal {
             | Refusal::QuorumShort { .. }
             | Refusal::AssertionMissing
             | Refusal::Passkey(_)
+            | Refusal::WayIsBarred { .. }
             | Refusal::NotItsNumber
             | Refusal::TooNewInTheRole { .. }
             | Refusal::LastDevice
@@ -994,6 +1002,7 @@ fn what_it_does(state: &TeamState, op: &Op) -> Gives {
         | Op::DeviceAdd { .. }
         | Op::MemberInvite { .. }
         | Op::MemberJoin { .. }
+        | Op::MemberResume { .. }
         | Op::MemberManaged { .. }
         | Op::GroupCreate { .. }
         | Op::GroupMove { .. }
@@ -1049,6 +1058,7 @@ fn signs_with_a_way_back(op: OpName) -> MaySign {
         | OpName::MemberJoin
         | OpName::MemberRole
         | OpName::MemberSuspend
+        | OpName::MemberResume
         | OpName::MemberRemove
         | OpName::MemberManaged
         | OpName::GroupCreate
@@ -1160,6 +1170,13 @@ fn resolve_signer<'a>(
                 return Err(Refusal::MemberNotActive {
                     state: member.state,
                 });
+            }
+            let set = member.recovery.as_ref();
+            match set.and_then(|set| set.barred_until(*way, now)) {
+                Some(until) if op.name() != OpName::Stop => {
+                    return Err(Refusal::WayIsBarred { until });
+                }
+                Some(_) | None => {}
             }
             Ok(Who::Recovery { member, way: *way })
         }
@@ -1317,6 +1334,7 @@ pub(crate) fn still_allowed(
         | Op::MemberJoin { .. }
         | Op::MemberRole { .. }
         | Op::MemberSuspend { .. }
+        | Op::MemberResume { .. }
         | Op::MemberRemove { .. }
         | Op::MemberManaged { .. }
         | Op::GroupCreate { .. }
@@ -1428,6 +1446,7 @@ fn authorize(c: &Ctx<'_>) -> Result<Vec<MemberId>, Refusal> {
         } => member_role(c, member, *role, admin_scope.as_ref()),
         Op::MemberSuspend { member } => member_suspend(c, member),
         Op::MemberRemove { member } => member_remove(c, member),
+        Op::MemberResume { member } => member_resume(c, member),
         Op::MemberManaged { member, managed } => member_managed(c, member, *managed),
         Op::GroupCreate { group, parent } => group_create(c, group, parent.as_ref()),
         Op::GroupMember {
@@ -1605,6 +1624,33 @@ fn member_suspend(c: &Ctx<'_>, member: &MemberId) -> Result<Vec<MemberId>, Refus
         ..QuorumFacts::default()
     };
     require(c, row(OpName::MemberSuspend), facts)
+}
+
+/// `member_resume` | admin, group_admin in scope; helpdesk never, no key of a service | somebody who is suspended, and
+/// for the 16th time at most; an owner only by another owner | AdminChange for an admin or owner subject.
+///
+/// Whoever is new in his role may do it: he brings back what was there, and the one who comes back begins his first 7
+/// days anew.
+fn member_resume(c: &Ctx<'_>, member: &MemberId) -> Result<Vec<MemberId>, Refusal> {
+    let g = gate(c, row(OpName::MemberResume), None)?;
+    let subject = c.subject(member)?;
+    if subject.state != MemberState::Suspended {
+        return Err(Refusal::Invalid(Invalid::WrongMemberState(subject.state)));
+    }
+    if subject.away.len() >= MOST_AWAY {
+        return Err(limit("times that one person was suspended and came back"));
+    }
+    if !reach_member(c, &g, member) {
+        return Err(c.out_of_scope());
+    }
+    if !may_touch(c, subject.role) {
+        return Err(c.no_role());
+    }
+    let facts = QuorumFacts {
+        subject_is_admin_class: is_admin_class(subject.role),
+        ..QuorumFacts::default()
+    };
+    require(c, row(OpName::MemberResume), facts)
 }
 
 /// `member_remove` | admin, group_admin in scope (helpdesk never) [v0] | not the last owner |

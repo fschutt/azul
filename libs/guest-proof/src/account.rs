@@ -499,7 +499,8 @@ impl OtherTeam for Account {
     /// brings the head of entry 40. Nobody has said since whether Carol is there, so somebody has to ask.
     fn member(&self, member: &MemberId) -> Read<Belongs> {
         let not_known = Read::NotKnown(Why::NoAnswer);
-        let Some(seen) = self.members.get(member).and_then(|person| person.row) else {
+        let person = self.members.get(member);
+        let Some(seen) = person.and_then(|person| person.row.as_ref()) else {
             let newest = self.newest.as_ref().map(|head| head.told().place.seq);
             let nobody = self.nobody.get(&RowId::Member(*member));
             let nobody = nobody.map(|seen| seen.head);
@@ -513,16 +514,16 @@ impl OtherTeam for Account {
         match (row.out_from, row.state) {
             (Some(from), _) => Read::Known(Belongs::NoMore {
                 from,
-                since: row.out_at.unwrap_or(signed),
+                since: row.out_at.unwrap_or(*signed),
             }),
-            (None, MemberState::Active) if self.is_of_now(&seen) => Read::Known(Belongs::Yes),
+            (None, MemberState::Active) if self.is_of_now(seen) => Read::Known(Belongs::Yes),
             (None, MemberState::Active) => not_known,
             // He never came, so nobody has given him a role with right.
             (None, MemberState::Invited | MemberState::Pending) => not_known,
             // `take` refuses such a row.
             (None, MemberState::Suspended | MemberState::Removed) => Read::Known(Belongs::NoMore {
-                from: head,
-                since: signed,
+                from: *head,
+                since: *signed,
             }),
         }
     }
@@ -536,7 +537,7 @@ impl OtherTeam for Account {
                 not_shown
             };
         };
-        match (person.was(at), person.row) {
+        match (person.was(at), &person.row) {
             (Was::There, Some(seen)) => person
                 .role_after(at.place, &seen.row)
                 .map_or(not_shown, Read::Known),
@@ -551,7 +552,7 @@ impl OtherTeam for Account {
         let Some(person) = self.members.get(member) else {
             return not_shown;
         };
-        let (Was::There, Some(seen)) = (person.was(at), person.row) else {
+        let (Was::There, Some(seen)) = (person.was(at), &person.row) else {
             return not_shown;
         };
         let Some(role) = person.role_after(at.place, &seen.row) else {
@@ -561,7 +562,7 @@ impl OtherTeam for Account {
         let then = MemberRow {
             role,
             state: MemberState::Active,
-            ..seen.row
+            ..seen.row.clone()
         };
         if self.shows_in_group(&then, *group, at) {
             return Read::Known(InGroup::Yes);

@@ -55,6 +55,7 @@ pub mod changes;
 pub mod end_key;
 pub mod held;
 pub mod keys;
+pub mod pay_at;
 pub mod restored;
 pub mod root;
 pub mod rotate;
@@ -71,6 +72,7 @@ pub use keys::{
     key_doc, key_init, key_init_for, key_init_with, key_rotate_with, key_rows, key_text, map_key,
     own_card, own_card_checked, own_issuer, own_trust, price_anchor, signing_key, OldKey, Root,
 };
+pub use pay_at::{pay_at_words, set_pay_at, PayAtArgs};
 pub use root::RootArgs;
 pub use rotate::{rotate, NotSignedHere};
 pub use rows::drop_rows;

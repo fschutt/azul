@@ -874,6 +874,7 @@ fn what_the_rows_show(order: &Op) -> Shows {
         | Op::MemberJoin { .. }
         | Op::MemberRole { .. }
         | Op::MemberSuspend { .. }
+        | Op::MemberResume { .. }
         | Op::MemberRemove { .. }
         | Op::MemberManaged { .. }
         | Op::MemberRekey { .. }
