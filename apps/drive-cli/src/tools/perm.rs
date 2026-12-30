@@ -1,6 +1,6 @@
 //! Files that hold a secret: read with a cap, checked for their mode, written with mode 0600 in a
 //! folder of mode 0700. On Windows a file and a folder that are made private here get an access list for this user, the system and
-//! the administrators (`azul_storage::durable`), and the access list of one that is there already is read ([`check_private`]).
+//! the administrators (`azul_storage::durable`), and the access list of one that is there already is read ([`OpenFile::check_private`]).
 //! What lies in the folder of the computer (`C:\ProgramData\azdrive`) counts for every user, and has to belong to the administrators ([`check_the_computers`]).
 
 use std::{
@@ -18,25 +18,123 @@ use azul_storage::beneath::Dir;
 use super::exit::DENIED;
 use super::exit::{Failure, CANNOT_CREATE, CONFIG, IO, REFUSED};
 
+/// A file that is open to be read. Who else can get at it is asked of the open file, and the bytes come from it too: between a question that goes by
+/// the name and the reading, somebody could put another file at this name, or take it away and bring it back.
+///
+/// Example: Bob has made the folder of the computer, with a `config` in it, and renames his folder for the moment of the question. By its name
+/// "nothing is there", which is no reason to refuse, and the reading right after it finds his file.
+#[derive(Debug)]
+pub struct OpenFile<'a> {
+    file: fs::File,
+    path: &'a Path,
+}
+
+impl<'a> OpenFile<'a> {
+    /// # Errors
+    ///
+    /// A failure (2, `file-missing`) for a file that is not there, and (74) for one that cannot be opened.
+    pub fn open(path: &'a Path) -> Result<OpenFile<'a>, Failure> {
+        match fs::File::open(path) {
+            Ok(file) => Ok(OpenFile { file, path }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Failure::new(REFUSED, "file-missing", format!("{} is not there", path.display()))),
+            Err(e) => Err(Failure::io(&path.display().to_string(), &e)),
+        }
+    }
+
+    /// Its bytes, at most `max` of them. They are read once.
+    ///
+    /// # Errors
+    ///
+    /// As [`read_open_capped`].
+    pub fn read(&self, max: u64) -> Result<Vec<u8>, Failure> {
+        read_open_capped(&self.file, self.path, max)
+    }
+
+    /// A file that holds a secret must be of this user or of root, and not readable by group or others. On Windows its access list may name only
+    /// this user, the system and the administrators.
+    ///
+    /// # Errors
+    ///
+    /// A failure (78, `file-too-open` or `other-owner`) that says what to run, and (74) for a file whose mode cannot be read.
+    pub fn check_private(&self, what: &str) -> Result<(), Failure> {
+        #[cfg(windows)]
+        return is_private_with(self.path, self.others_with(Right::ReadOrChange), what);
+        #[cfg(unix)]
+        is_private_with(self.path, self.file.metadata(), what)
+    }
+
+    /// A file that holds no secret must be of this user or of root, and not writable by group or others.
+    ///
+    /// # Errors
+    ///
+    /// As [`OpenFile::check_private`].
+    pub fn check_not_writable(&self, what: &str) -> Result<(), Failure> {
+        #[cfg(windows)]
+        return is_not_writable_with(self.path, self.others_with(Right::Change), what);
+        #[cfg(unix)]
+        is_not_writable_with(self.path, self.file.metadata(), what)
+    }
+
+    #[cfg(windows)]
+    fn others_with(&self, right: Right) -> std::io::Result<win::Others> {
+        win::others_of(win::listed_open(&self.file)?.as_ref(), right)
+    }
+
+    /// As [`check_the_computers`], for a file that is about to be read: the file itself is judged as it is open here, and each folder on the way to it
+    /// has to be there.
+    ///
+    /// # Errors
+    ///
+    /// As [`check_the_computers`], and (74) when a folder on the way was taken away meanwhile.
+    pub fn check_the_computers(&self, folder: &Path) -> Result<(), Failure> {
+        #[cfg(windows)]
+        {
+            let (folder, path) = (full(folder)?, full(self.path)?);
+            let (folder, path) = (folder.to_string_lossy(), path.to_string_lossy());
+            let Some(way) = way_down(&folder, &path) else { return Ok(()) };
+            let file = way.last().map(|last| Path::new(*last));
+            judged_way(
+                &way,
+                &|place| on_the_way_to_an_open_file(look(place)?, Some(place) == file, || win::listed_open(&self.file)),
+                &win::account_name,
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = folder;
+            Ok(())
+        }
+    }
+
+    /// Refuses a credentials file for the login of the computer when a task that runs as the system would not take it. `folder` is the folder of the
+    /// computer. The login says so at once, and not the task at night. On Unix root takes the files of every user.
+    ///
+    /// Example: Anna, an administrator, gives a file from her own folder. It is hers, so each program that she starts can change it.
+    ///
+    /// # Errors
+    ///
+    /// A failure (78, `file-too-open`) that says where the file has to be, and (74) for a list that cannot be read.
+    pub fn check_credentials_of_the_computer(&self, folder: &Path) -> Result<(), Failure> {
+        #[cfg(windows)]
+        {
+            let others = win::listed_open(&self.file).map(|listed| win::others_than_the_system(listed.as_ref(), Right::ReadOrChange));
+            judged_credentials(folder, self.path, others)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = folder;
+            Ok(())
+        }
+    }
+}
+
 /// Reads at most `max` bytes of a file.
 ///
 /// # Errors
 ///
-/// A failure (2) for a file that is not there, one that is over the cap, and one that is a folder;
-/// (74) for a read error.
+/// As [`OpenFile::open`] and [`read_open_capped`].
 pub fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, Failure> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Failure::new(
-                REFUSED,
-                "file-missing",
-                format!("{} is not there", path.display()),
-            ));
-        }
-        Err(e) => return Err(Failure::io(&path.display().to_string(), &e)),
-    };
-    read_open_capped(&file, path, max)
+    OpenFile::open(path)?.read(max)
 }
 
 /// Reads at most `max` bytes of a file that is open; `path` names it in a message.
@@ -79,16 +177,70 @@ pub(crate) enum Others {
     Write = 0o022,
 }
 
-/// Refuses a file that `others` can get at, and one that belongs to somebody else than `me`: its owner can change it, and its mode, at any time.
-/// A file that is not there is not refused here: who reads it next says so.
+/// What the system says of a file, which decides who can get at it.
 #[cfg(unix)]
-pub(crate) fn check_file(path: &Path, me: u32, others: Others, refused: impl Fn(u32) -> String) -> Result<(), Failure> {
+type Known = fs::Metadata;
+#[cfg(windows)]
+type Known = win::Others;
+
+/// [`OpenFile::check_private`] with the answer of the system for this question.
+fn is_private_with(path: &Path, known: std::io::Result<Known>, what: &str) -> Result<(), Failure> {
+    #[cfg(windows)]
+    return judged_file(path, Right::ReadOrChange, known, what).map_err(|why| for_a_task(why, win::runs_as_the_system()));
+    #[cfg(unix)]
+    check_mode(path, known, me(), Others::Read, |mode| format!("{} is readable by others (mode {mode:03o}): {what}. Change its mode with chmod 600", path.display()))
+}
+
+/// [`OpenFile::check_not_writable`] with the answer of the system for this question.
+fn is_not_writable_with(path: &Path, known: std::io::Result<Known>, what: &str) -> Result<(), Failure> {
+    #[cfg(windows)]
+    return judged_file(path, Right::Change, known, what).map_err(|why| for_a_task(why, win::runs_as_the_system()));
+    #[cfg(unix)]
+    check_mode(path, known, me(), Others::Write, |mode| format!("{} can be changed by others (mode {mode:03o}): {what}. Change its mode with chmod go-w", path.display()))
+}
+
+/// The answer of the system for a file by its name. `None` when nothing is there: it is not refused, and who reads it next says so.
+fn by_its_name(path: &Path, answer: std::io::Result<Known>) -> Option<std::io::Result<Known>> {
+    // Windows does not take a long relative path in the same way for the access list and for the file: "not found" from the first counts only when
+    // the second says so too.
+    let is_missing = || fs::metadata(path).is_err_and(|why| why.kind() == std::io::ErrorKind::NotFound);
+    match answer {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && is_missing() => None,
+        answer => Some(answer),
+    }
+}
+
+/// [`OpenFile::check_private`] for a file whose folder nobody else can change, by its name. One that is not there is not refused here.
+///
+/// # Errors
+///
+/// As [`OpenFile::check_private`].
+pub fn check_private(path: &Path, what: &str) -> Result<(), Failure> {
+    #[cfg(windows)]
+    let answer = win::others_with(path, Right::ReadOrChange);
+    #[cfg(unix)]
+    let answer = fs::metadata(path);
+    by_its_name(path, answer).map_or(Ok(()), |answer| is_private_with(path, answer, what))
+}
+
+/// [`OpenFile::check_not_writable`] for a file whose folder nobody else can change, by its name. One that is not there is not refused here.
+///
+/// # Errors
+///
+/// As [`OpenFile::check_private`].
+pub fn check_not_writable(path: &Path, what: &str) -> Result<(), Failure> {
+    #[cfg(windows)]
+    let answer = win::others_with(path, Right::Change);
+    #[cfg(unix)]
+    let answer = fs::metadata(path);
+    by_its_name(path, answer).map_or(Ok(()), |answer| is_not_writable_with(path, answer, what))
+}
+
+/// Refuses a file that `others` can get at, and one that belongs to somebody else than `me`: its owner can change it, and its mode, at any time.
+#[cfg(unix)]
+pub(crate) fn check_mode(path: &Path, meta: std::io::Result<fs::Metadata>, me: u32, others: Others, refused: impl Fn(u32) -> String) -> Result<(), Failure> {
     use std::os::unix::fs::MetadataExt;
-    let meta = match fs::metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(Failure::io(&path.display().to_string(), &e)),
-    };
+    let meta = meta.map_err(|e| Failure::io(&path.display().to_string(), &e))?;
     check_owner(path, meta.uid(), me)?;
     let mode = meta.mode() & 0o777;
     if mode & others as u32 != 0 {
@@ -98,7 +250,7 @@ pub(crate) fn check_file(path: &Path, me: u32, others: Others, refused: impl Fn(
 }
 
 /// What the access list of a file on Windows means for this program: `others` is who has `right` on it besides this user, the system and the
-/// administrators. Their owner is among them when it is somebody else. A file that is not there is not refused here.
+/// administrators. Its owner is among them when it is somebody else. A list that cannot be read is no yes, whatever the reason.
 ///
 /// Example: a key file in `C:\Users\anna` belongs to her alone. One in a folder that she made at `C:\keys` can be read by every user of the
 /// computer, because Windows hands that right on from `C:\`.
@@ -107,9 +259,6 @@ fn judged_file(path: &Path, right: Right, others: std::io::Result<win::Others>, 
     let (who, others_are_all) = match others {
         Ok(win::Others::Nobody) => return Ok(()),
         Ok(others) => (named(&others), others == win::Others::Everybody),
-        // The question for the list and the reading of the file do not take a long relative path in the same way: "not found" from the first
-        // counts only when the second says so too.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && is_missing(path) => return Ok(()),
         Err(e) => return Err(Failure::io(&path.display().to_string(), &e)),
     };
     let path = path.display();
@@ -118,12 +267,6 @@ fn judged_file(path: &Path, right: Right, others: std::io::Result<win::Others>, 
         Right::Change | Right::TakeAway | Right::AddOrTakeAway => "open to changes by others",
     };
     Err(Failure::config("file-too-open", format!("{path} is {can} ({who}): {what}. {}", way_out(others_are_all, &path.to_string(), ""))))
-}
-
-/// Whether the file system says that nothing is at `path`.
-#[cfg(any(windows, test))]
-fn is_missing(path: &Path) -> bool {
-    fs::metadata(path).is_err_and(|why| why.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// What a person can do about it. `inside` is what `icacls` needs for a folder, so that the files in it get the same list. The system keeps its
@@ -173,6 +316,7 @@ fn for_a_task(mut failure: Failure, runs_as_the_system: bool) -> Failure {
 
 /// What is at a place in the folder of the computer.
 #[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
 enum Found {
     Nothing,
     /// A link leads out of the folder, to a place that nobody has judged.
@@ -181,6 +325,20 @@ enum Found {
     Folder(Option<win::Listed>),
     /// As above, for a file.
     File(Option<win::Listed>),
+}
+
+/// What counts for a place on the way to a file that is open already. `found` is what is there by its name now, and `of_the_file` is the access list of
+/// the open file.
+#[cfg(any(windows, test))]
+fn on_the_way_to_an_open_file(found: Found, is_the_file: bool, of_the_file: impl FnOnce() -> std::io::Result<Option<win::Listed>>) -> std::io::Result<Found> {
+    match found {
+        // The file was opened through this place. Whoever took it away can bring it back.
+        Found::Nothing => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "it was taken away while a file in it was read")),
+        Found::Link => Ok(Found::Link),
+        Found::Folder(_) | Found::File(_) if is_the_file => of_the_file().map(Found::File),
+        Found::Folder(listed) => Ok(Found::Folder(listed)),
+        Found::File(listed) => Ok(Found::File(listed)),
+    }
 }
 
 /// The places from `folder` down to `path`, each with the one above it in front of it. `None` when `path` does not lie in `folder`.
@@ -200,16 +358,18 @@ fn way_down<'a>(folder: &str, path: &'a str) -> Option<Vec<&'a str>> {
 /// before a name in it is looked at, so nobody can exchange what comes after it. It does not matter who runs the program.
 ///
 /// Example: Bob has made `C:\ProgramData\azdrive` with a `config` that names his own drive. The backup of Anna, who has no login yet, and the one of
-/// a task of the system both stop here.
+/// a task of the system both stop here. They do not go on without that file: the administrator may have asked in it for backups that are sealed.
 #[cfg(any(windows, test))]
 fn judged_way(way: &[&str], look: &dyn Fn(&Path) -> std::io::Result<Found>, name_of: &dyn Fn(&str) -> Option<String>) -> Result<(), Failure> {
     let folder = way.first().copied().unwrap_or_default();
+    let wanted = way.last().copied().unwrap_or_default();
     let refused = |code: &str, what: String| {
         Failure::config(
             code,
             format!(
-                "{what}. Only the system and the administrators may change what lies in {folder}, because it counts for every user of this computer. \
-Look at what is in there, rename the folder, and run azdrive login --system as an administrator, which makes a new one"
+                "{what}. {wanted} is not used: only the system and the administrators may change what lies in {folder}, because it counts for every \
+user of this computer. An administrator has to look at what is in there and remove or rename {folder}. azdrive login --system, run as an \
+administrator, makes a new one"
             ),
         )
     };
@@ -254,7 +414,8 @@ fn need_an_administrator(place: &Path) -> Failure {
 }
 
 /// Refuses `path`, a file or a folder, when it lies in `folder`, the folder of the computer, and somebody who is no administrator can change it or a
-/// folder on the way to it. What lies somewhere else is not judged here, and what is not there is not refused.
+/// folder on the way to it. What lies somewhere else is not judged here, and what is not there is not refused: for a file that is read next this is no
+/// answer ([`OpenFile::check_the_computers`]).
 ///
 /// On Unix nothing is to be asked: root alone can make `/etc/azdrive`.
 ///
@@ -265,7 +426,6 @@ fn need_an_administrator(place: &Path) -> Failure {
 pub fn check_the_computers(folder: &Path, path: &Path) -> Result<(), Failure> {
     #[cfg(windows)]
     {
-        let full = |path: &Path| std::path::absolute(path).map_err(|e| Failure::io(&path.display().to_string(), &e));
         let (folder, path) = (full(folder)?, full(path)?);
         match way_down(&folder.to_string_lossy(), &path.to_string_lossy()) {
             Some(way) => judged_way(&way, &look, &win::account_name),
@@ -277,6 +437,11 @@ pub fn check_the_computers(folder: &Path, path: &Path) -> Result<(), Failure> {
         let _ = (folder, path);
         Ok(())
     }
+}
+
+#[cfg(windows)]
+fn full(path: &Path) -> Result<std::path::PathBuf, Failure> {
+    std::path::absolute(path).map_err(|e| Failure::io(&path.display().to_string(), &e))
 }
 
 #[cfg(windows)]
@@ -294,32 +459,11 @@ fn look(place: &Path) -> std::io::Result<Found> {
     Ok(if meta.is_dir() { Found::Folder(listed) } else { Found::File(listed) })
 }
 
-/// Refuses a credentials file for the login of the computer when a task that runs as the system would not take it. `folder` is the folder of the
-/// computer. The login says so at once, and not the task at night. On Unix root takes the files of every user.
-///
-/// Example: Anna, an administrator, gives a file from her own folder. It is hers, so each program that she starts can change it.
-///
-/// # Errors
-///
-/// A failure (78, `file-too-open`) that says where the file has to be, and (74) for a list that cannot be read.
-pub fn check_credentials_of_the_computer(folder: &Path, file: &Path) -> Result<(), Failure> {
-    #[cfg(windows)]
-    {
-        judged_credentials(folder, file, win::others_than_the_system(file, Right::ReadOrChange))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (folder, file);
-        Ok(())
-    }
-}
-
 #[cfg(any(windows, test))]
 fn judged_credentials(folder: &Path, file: &Path, others: std::io::Result<win::Others>) -> Result<(), Failure> {
     let who = match others {
         Ok(win::Others::Nobody) => return Ok(()),
         Ok(others) => named(&others),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && is_missing(file) => return Ok(()),
         Err(e) => return Err(Failure::io(&file.display().to_string(), &e)),
     };
     let (file, folder) = (file.display(), folder.display());
@@ -371,33 +515,6 @@ pub(crate) fn check_owner(path: &Path, owner: u32, me: u32) -> Result<(), Failur
         "other-owner",
         format!("{} belongs to another user (number {owner}), who can change it at any time. Take a place of your own, or change its owner with chown", path.display()),
     ))
-}
-
-/// A file that holds a secret must be of this user or of root, and not readable by group or others. On Windows its access list may name only
-/// this user, the system and the administrators.
-///
-/// # Errors
-///
-/// A failure (78, `file-too-open` or `other-owner`) that says what to run, and (74) for a file whose mode cannot be read.
-pub fn check_private(path: &Path, what: &str) -> Result<(), Failure> {
-    #[cfg(windows)]
-    return judged_file(path, Right::ReadOrChange, win::others_with(path, Right::ReadOrChange), what)
-        .map_err(|why| for_a_task(why, win::runs_as_the_system()));
-    #[cfg(unix)]
-    check_file(path, me(), Others::Read, |mode| format!("{} is readable by others (mode {mode:03o}): {what}. Change its mode with chmod 600", path.display()))
-}
-
-/// A file that holds no secret must be of this user or of root, and not writable by group or others.
-///
-/// # Errors
-///
-/// As [`check_private`].
-pub fn check_not_writable(path: &Path, what: &str) -> Result<(), Failure> {
-    #[cfg(windows)]
-    return judged_file(path, Right::Change, win::others_with(path, Right::Change), what)
-        .map_err(|why| for_a_task(why, win::runs_as_the_system()));
-    #[cfg(unix)]
-    check_file(path, me(), Others::Write, |mode| format!("{} can be changed by others (mode {mode:03o}): {what}. Change its mode with chmod go-w", path.display()))
 }
 
 /// Makes the folder (and its parents) with mode 0700 where it is new. A folder that is there is checked and not changed: it must not
@@ -574,17 +691,21 @@ fn open_new(path: &Path, mode: u32) -> std::io::Result<fs::File> {
 
 #[cfg(not(unix))]
 fn open_new(path: &Path, mode: u32) -> std::io::Result<fs::File> {
-    // In the folder of the computer each file belongs to the administrators, and not to the one of them who made it.
-    #[cfg(windows)]
-    let is_closed = is_private(mode) || win::lies_in_a_folder_of_the_computer(path);
-    #[cfg(not(windows))]
-    let is_closed = is_private(mode);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
-    if is_closed {
+    if is_private(mode) {
         return azul_storage::durable::open_private(path, &options);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    // In a folder of the computer each file belongs to the administrators, and not to the one of them who made it. Who may read it is what the folder
+    // says: the numbers for a monitoring program are of no use to it when its user cannot read them.
+    #[cfg(windows)]
+    if let Err(why) = win::give_to_the_computer(path) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(why);
+    }
+    Ok(file)
 }
 
 /// Whether a file or a folder of this mode is for its owner alone.

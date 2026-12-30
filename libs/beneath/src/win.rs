@@ -474,13 +474,18 @@ pub fn of_the_computer(listed: Option<&Listed>, right: Right) -> Result<(), NotT
     }
 }
 
+/// Who besides the system and the administrators has `right`, whoever runs this program. `None` stands for a disk that keeps no access lists.
+#[must_use]
+pub fn others_than_the_system(listed: Option<&Listed>, right: Right) -> Others {
+    listed.map_or(Others::Everybody, |listed| listed.others(SYSTEM, right))
+}
+
 // ---- The calls: Windows only ----
 
 #[cfg(windows)]
 pub use sys::{
-    account_name, file_system_name, final_path, free_space, fstat, lies_in_a_folder_of_the_computer, listed, lstat,
-    make_dir_of_the_computer, make_private, open_dir, others_than_the_system, others_with, rename, resolved,
-    runs_as_the_system, stat,
+    account_name, file_system_name, final_path, free_space, fstat, give_to_the_computer, lies_in_a_folder_of_the_computer, listed,
+    listed_open, lstat, make_dir_of_the_computer, make_private, open_dir, others_of, others_with, rename, resolved, runs_as_the_system, stat,
 };
 
 #[cfg(windows)]
@@ -505,7 +510,7 @@ mod sys {
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
-                GetNamedSecurityInfoW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+                GetNamedSecurityInfoW, GetSecurityInfo, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
             },
             GetAce, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation, LookupAccountSidW,
             TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE,
@@ -515,7 +520,7 @@ mod sys {
         Storage::FileSystem::{
             CreateDirectoryW, FileAttributeTagInfo, FileBasicInfo, FileIdInfo, GetDiskFreeSpaceExW,
             GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-            GetVolumeInformationW, GetVolumePathNameW, MoveFileExW, BY_HANDLE_FILE_INFORMATION,
+            GetVolumeInformationByHandleW, GetVolumeInformationW, GetVolumePathNameW, MoveFileExW, BY_HANDLE_FILE_INFORMATION,
             FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
             FILE_SHARE_READ, FILE_SHARE_WRITE, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
@@ -876,22 +881,72 @@ mod sys {
             return Ok(None);
         }
         let target = wide(path)?;
-        let mut owner: PSID = std::ptr::null_mut();
-        let mut dacl: *mut ACL = std::ptr::null_mut();
-        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: a NUL-terminated wide path, and out-pointers that live across the call. `owner` and `dacl` point into `descriptor`, freed below.
-        let code = unsafe {
+        // SAFETY: a NUL-terminated wide path, and out-pointers that live across the call.
+        listed_by(|owner, dacl, descriptor| unsafe {
             GetNamedSecurityInfoW(
                 target.as_ptr(),
                 SE_FILE_OBJECT,
                 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                &mut owner,
+                owner,
                 std::ptr::null_mut(),
-                &mut dacl,
+                dacl,
                 std::ptr::null_mut(),
-                &mut descriptor,
+                descriptor,
+            )
+        })
+        .map(Some)
+    }
+
+    /// As [`listed`], for a file that is open for reading: the answer is about the file that is read, whatever is at its name by now.
+    ///
+    /// # Errors
+    ///
+    /// As [`listed`].
+    pub fn listed_open(file: &File) -> io::Result<Option<Listed>> {
+        let handle = file.as_raw_handle();
+        let mut flags = 0u32;
+        // SAFETY: the handle is open for the call, and the flags live across it. The other out-pointers are null, which it allows.
+        let known = unsafe {
+            GetVolumeInformationByHandleW(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut flags,
+                std::ptr::null_mut(),
+                0,
             )
         };
+        if known == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if flags & FILE_PERSISTENT_ACLS == 0 {
+            return Ok(None);
+        }
+        // SAFETY: the handle is open for the call and has the right to read the list, as every handle for reading; the out-pointers live across it.
+        listed_by(|owner, dacl, descriptor| unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                owner,
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null_mut(),
+                descriptor,
+            )
+        })
+        .map(Some)
+    }
+
+    /// The owner and the access list that `ask` gets from the system. It answers with the number of an error, 0 for none, and fills a pointer to the
+    /// owner, one to the list and one to the descriptor that both stand in.
+    fn listed_by(ask: impl FnOnce(&mut PSID, &mut *mut ACL, &mut PSECURITY_DESCRIPTOR) -> u32) -> io::Result<Listed> {
+        let mut owner: PSID = std::ptr::null_mut();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let code = ask(&mut owner, &mut dacl, &mut descriptor);
         if code != 0 {
             return Err(i32::try_from(code).map_or_else(|_| io::Error::other("the access list was not given"), io::Error::from_raw_os_error));
         }
@@ -908,9 +963,9 @@ mod sys {
                 // SAFETY: as above.
                 Some(unsafe { grants_of(dacl) }?)
             };
-            Ok(Some(Listed { owner, grants }))
+            Ok(Listed { owner, grants })
         })();
-        // SAFETY: the descriptor `GetNamedSecurityInfoW` allocated, freed once.
+        // SAFETY: the descriptor that the system allocated for this answer, freed once.
         unsafe { LocalFree(descriptor) };
         answer
     }
@@ -923,19 +978,19 @@ mod sys {
     ///
     /// As [`listed`].
     pub fn others_with(path: &Path, right: Right) -> io::Result<Others> {
-        match listed(path)? {
-            None => Ok(Others::Everybody),
-            Some(listed) => Ok(listed.others(&user_sid()?, right)),
-        }
+        others_of(listed(path)?.as_ref(), right)
     }
 
-    /// Who besides the system and the administrators has `right`, whoever runs this program.
+    /// [`others_with`] for something whose access list was read already ([`listed_open`]).
     ///
     /// # Errors
     ///
-    /// As [`listed`].
-    pub fn others_than_the_system(path: &Path, right: Right) -> io::Result<Others> {
-        Ok(listed(path)?.map_or(Others::Everybody, |listed| listed.others(SYSTEM, right)))
+    /// The user who runs this program cannot be asked for.
+    pub fn others_of(listed: Option<&Listed>, right: Right) -> io::Result<Others> {
+        match listed {
+            None => Ok(Others::Everybody),
+            Some(listed) => Ok(listed.others(&user_sid()?, right)),
+        }
     }
 
     /// The name of an account as Windows shows it (`DESKTOP-7\bob`), for a message. `None` when this computer knows no name for it, as for a user who
@@ -1049,6 +1104,23 @@ mod sys {
         })
     }
 
+    /// Gives the file at `path`, which this program has just made, to the administrators when it lies in a folder of the computer
+    /// ([`lies_in_a_folder_of_the_computer`]). It keeps the access list that it has from this folder: whoever may read the folder may read the file.
+    /// Somewhere else nothing changes.
+    ///
+    /// Example: Anna, an administrator, writes the numbers for a monitoring program, which has a user of its own that may read the folder and change
+    /// nothing in it. That user can go on reading, and no program that Anna starts later without the right of an administrator can change the file.
+    ///
+    /// # Errors
+    ///
+    /// Windows refuses the new owner.
+    pub fn give_to_the_computer(path: &Path) -> io::Result<()> {
+        if !lies_in_a_folder_of_the_computer(path) {
+            return Ok(());
+        }
+        with_descriptor(&computers_sddl(false), |descriptor| give(path, descriptor, OWNER_SECURITY_INFORMATION)).map(|_| ())
+    }
+
     /// Whether the administrators alone can put something into the folder above `path`. When its list cannot be read the answer is no: what is made
     /// there is then private to this user, and whoever wants it to be the computer's asks before it is read ([`of_the_computer`]).
     #[must_use]
@@ -1102,7 +1174,7 @@ mod sys {
         result
     }
 
-    /// Puts the access list of `descriptor` on the file or folder at `path`, and its owner when `what` asks for it.
+    /// Puts the access list and the owner of `descriptor` on the file or folder at `path`, each of them when `what` asks for it.
     fn give(path: &Path, descriptor: PSECURITY_DESCRIPTOR, what: u32) -> io::Result<Private> {
         let target = wide(path)?;
         let (mut present, mut defaulted) = (0i32, 0i32);
