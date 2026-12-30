@@ -190,8 +190,8 @@ pub enum OpName {
 }
 
 impl OpName {
-    /// The 20 ops of the table v0, in the order of the table.
-    pub const ALL: [OpName; 20] = [
+    /// Every op, each once, in the order of the authority table.
+    pub const ALL: [OpName; 31] = [
         OpName::Genesis,
         OpName::DeviceAdd,
         OpName::DeviceRemove,
@@ -212,20 +212,10 @@ impl OpName {
         OpName::Delegate,
         OpName::Entitlement,
         OpName::App,
-    ];
-
-    /// The four group ops that sit next to the table v0 (they change no old op): in the order of the
-    /// plan's list of the group ops.
-    pub const GROUPS_NEXT_TO_V0: [OpName; 4] = [
         OpName::GroupKind,
         OpName::GroupRename,
         OpName::GroupState,
         OpName::GroupRole,
-    ];
-
-    /// The orders about devices, passkeys, ways back and keys, and the two that go with an order that
-    /// waits.
-    pub const LATER: [OpName; 7] = [
         OpName::DeviceRefuse,
         OpName::MemberRekey,
         OpName::GroupRekey,
@@ -234,14 +224,6 @@ impl OpName {
         OpName::Stop,
         OpName::AccountDelete,
     ];
-
-    /// Every op, each once.
-    pub fn every() -> impl Iterator<Item = OpName> {
-        OpName::ALL
-            .into_iter()
-            .chain(OpName::GROUPS_NEXT_TO_V0)
-            .chain(OpName::LATER)
-    }
 
     /// The word of the op on the wire (`app` for every app op).
     pub const fn as_str(self) -> &'static str {
@@ -298,7 +280,8 @@ impl OpName {
                 Err(_) => Err(UnknownOp),
             };
         }
-        OpName::every()
+        OpName::ALL
+            .into_iter()
             .find(|op| *op != OpName::App && op.as_str() == text)
             .ok_or(UnknownOp)
     }

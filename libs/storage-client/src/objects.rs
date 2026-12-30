@@ -7,6 +7,7 @@ use azlin_content::{
     PackId,
 };
 use azlin_seams::SpaceId;
+use azlin_sync_node::{Order, SignedRecord, What};
 use azlin_wire::{
     claimed::Claimed,
     head::Header,
@@ -16,17 +17,18 @@ use azlin_wire::{
     values::{Count, ReadBytes, ReadLength},
     verbs::{
         After, Deleted, Deletions, HowMuch, Listed, ObjectDelete, ObjectGet, ObjectList,
-        ObjectRestore, Objects, PingAnswer, Record, Rest, Returned, Returns, Wanted, WhichObjects,
+        ObjectRestore, Objects, PingAnswer, Rest, Returned, Returns, Wanted, WhichObjects,
     },
 };
 use bytes::Bytes;
 
 use crate::{
+    calls::signed,
     client::{unwritable, Client, Unanswered},
     fault::{Lost, NoLink, NotDone},
     nodes::Whom,
     signs::ping,
-    unneeded::Unneeded,
+    unneeded::DeleteOrder,
 };
 
 /// How many pages of a list are read. A storage with as many packs has some 400 TB in one space, so a
@@ -280,10 +282,10 @@ impl Client {
     }
 
     /// Hides objects that nobody needs any more, and the storage deletes them when their time is over. Says for each one what it has done
-    /// with it, in the order of [`Unneeded::objects`].
+    /// with it, in the order of [`Unneeded::objects`]. The signed order goes into the log of orders, so everybody can see later who deleted
+    /// what.
     ///
-    /// `order` is the signed record of the log of orders: it names the same objects with the same hashes, in the order of their names. So
-    /// everybody can see later who deleted what.
+    /// [`Unneeded::objects`]: crate::Unneeded::objects
     ///
     /// # Errors
     ///
@@ -291,11 +293,10 @@ impl Client {
     /// call again says which.
     pub async fn delete(
         &self,
-        unneeded: &Unneeded,
-        order: &Record,
+        order: &DeleteOrder,
     ) -> Result<Claimed<Vec<(Named, Deleted)>>, NotDone> {
-        let (space, objects) = (unneeded.space(), unneeded.objects());
-        let body = Bytes::from(order.encode().map_err(|_| unwritable())?);
+        let (space, objects) = (order.unneeded().space(), order.unneeded().objects());
+        let body = signed(order.record())?;
         self.until_stopped(Box::pin(async {
             // The note of an upload goes first. Otherwise it would say of a pack that it is in the
             // storage, after this device itself has deleted it.
@@ -319,18 +320,21 @@ impl Client {
         .await
     }
 
-    /// Brings hidden objects back. `order` is the signed record that names them, in the order of their names, and `objects` are the same.
+    /// Brings hidden objects back. The signed order names them ([`Order::Back`]). Says for each one what became of it.
     ///
     /// # Errors
     ///
-    /// The storage could not be asked. After [`NotDone::Unknown`] some of them may be back; the same call again says which.
+    /// The storage could not be asked, or the record is another order. After [`NotDone::Unknown`] some of them may be back; the same call
+    /// again says which.
     pub async fn restore(
         &self,
-        space: SpaceId,
-        objects: &[Named],
-        order: &Record,
+        order: &SignedRecord,
     ) -> Result<Claimed<Vec<(Named, Returned)>>, NotDone> {
-        let body = Bytes::from(order.encode().map_err(|_| unwritable())?);
+        let What::Order(Order::Back { names: objects }) = &order.text().what else {
+            return Err(unwritable());
+        };
+        let space = order.text().space;
+        let body = signed(order)?;
         self.until_stopped(Box::pin(async {
             let make = |_| Ok(ObjectRestore { space });
             let answer = self.ask(make, body, Returns::MOST, Whom::Leader).await;

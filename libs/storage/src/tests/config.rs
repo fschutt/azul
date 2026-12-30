@@ -52,6 +52,28 @@ fn the_drives_file_round_trips_without_any_secret() {
     assert_eq!(back.get("d1"), Some(&s3_entry("d1")));
 }
 
+/// The file names the account and the space. No address and no key is in it, so whoever changes it leads the app to no other server.
+#[test]
+fn a_space_in_the_drives_file_names_no_server_and_no_key() {
+    let entry = DriveEntry {
+        id: "space-81ab".to_string(),
+        name: "Files".to_string(),
+        location: DriveLocation::Space {
+            account: "6f0c".to_string(),
+            space: "81ab".to_string(),
+        },
+    };
+    let json = serde_json::to_string(&entry.location).unwrap();
+    assert_eq!(json, r#"{"kind":"space","account":"6f0c","space":"81ab"}"#);
+    assert_eq!(serde_json::from_str::<DriveLocation>(&json).unwrap(), entry.location);
+    assert_eq!(entry.space(), Some(("6f0c", "81ab")));
+    assert!(entry.needs_keyring() && entry.azlin().is_none() && entry.s3_config().is_none());
+    // Only a program that is signed in opens it.
+    let refused = entry.open_with_secret(None, Box::new(NoNetwork));
+    assert!(matches!(refused, Err(DriveError::Unsupported(_))));
+    assert!(s3_entry("d1").space().is_none());
+}
+
 #[test]
 fn adding_a_drive_with_a_known_id_replaces_it_and_remove_forgets_it() {
     let mut file = DrivesFile::empty();

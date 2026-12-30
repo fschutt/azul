@@ -200,7 +200,7 @@ pub(crate) fn beside(ws: &Ws) -> Beside {
         Sheet::None | Sheet::Text { .. } | Sheet::Check { .. } | Sheet::Question(_) => Beside::Closes,
         Sheet::Groups(sheet) => match sheet {
             GroupSheet::Detail { .. } | GroupSheet::Person { .. } | GroupSheet::Rules { edit: false, .. } | GroupSheet::Delete { .. } | GroupSheet::Log => Beside::Closes,
-            GroupSheet::Add { .. } | GroupSheet::New { .. } | GroupSheet::Move { .. } | GroupSheet::Rules { edit: true, .. } | GroupSheet::Offboard { .. } | GroupSheet::Import => Beside::Stays,
+            GroupSheet::Add { .. } | GroupSheet::New { .. } | GroupSheet::Move { .. } | GroupSheet::Rules { edit: true, .. } | GroupSheet::Offboard { .. } | GroupSheet::HandOver | GroupSheet::Import => Beside::Stays,
             GroupSheet::Access { .. } | GroupSheet::Change | GroupSheet::Owner { .. } | GroupSheet::Lost { .. } | GroupSheet::Places { .. } => Beside::Stays,
         },
         Sheet::Pages(sheet) => match sheet {

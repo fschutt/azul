@@ -76,15 +76,18 @@ fn a_group_inherits_what_it_does_not_set() {
     let before = effective(&account, &[&group]);
     assert_eq!(before.credential_ttl, Span::minutes(30));
     assert!(!before.link_policy.uploads);
-    assert_eq!(before.enroll_hold, account.enroll_hold, "inherited");
+    assert_eq!(
+        before.escrow_open_wait, account.escrow_open_wait,
+        "inherited"
+    );
 
     // The account changes a field the group does not set: the group follows, up or down.
     let mut change = PolicyPatch::none();
-    change.enroll_hold = Some(Span::hours(96));
+    change.escrow_open_wait = Some(Span::hours(96));
     change.max_devices_per_member = Some(3);
     account = apply(&account, &change);
     let after = effective(&account, &[&group]);
-    assert_eq!(after.enroll_hold, Span::hours(96));
+    assert_eq!(after.escrow_open_wait, Span::hours(96));
     assert_eq!(after.max_devices_per_member, 3);
     // What the group set stays.
     assert_eq!(after.credential_ttl, Span::minutes(30));

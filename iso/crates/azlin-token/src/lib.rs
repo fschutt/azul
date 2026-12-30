@@ -53,6 +53,8 @@ pub mod latch;
 pub mod limits;
 pub mod links;
 pub mod money_seal;
+pub mod money_tick;
+pub mod paid;
 pub mod payments;
 pub mod policy;
 pub mod pool;
@@ -77,7 +79,7 @@ use azlin_proto::units::{UnixSecs, WorkerClock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// Every table of the set: the five schema files in one script (`azlin_proto::schema::all()`), the schema of the ONE
+/// Every table of the set: all schema files in one script (`azlin_proto::schema::all()`), the schema of the ONE
 /// physical database that holds all of it until the physical split (ARCH29 9.12.4).
 pub const SCHEMA_SQL: &str = azlin_proto::schema::all();
 
@@ -517,38 +519,8 @@ pub fn retention_at(
     ];
     // the restore requests, in batches
     out.extend(restore_drops(stamp, at_delete));
+    out.extend(money_tick::kept_money(stamp));
     out.extend([
-        // checkouts that moved no money (RC9): their evidence, attempts and objects while the
-        // checkout still names them, then the checkout
-        Stmt::new(
-            format!("delete from tax_evidence where checkout_id in (select id from checkouts where {UNPAID})"),
-            args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
-        ),
-        Stmt::new(
-            format!("delete from provider_objects where checkout_id in (select id from checkouts where {UNPAID})"),
-            args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
-        ),
-        Stmt::new(
-            format!("delete from payment_events where kind = 'declined' and checkout_id in (select id from checkouts where {UNPAID})"),
-            args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
-        ),
-        Stmt::new(
-            format!("delete from checkouts where {UNPAID}"),
-            args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
-        ),
-        // a failed attempt moved no money: not the books
-        Stmt::new(
-            "delete from payment_events where kind = 'declined' and at < ?",
-            args![now - kept::UNPAID_CHECKOUTS_SECS.to_i64()],
-        ),
-        // what lets a late reversal find a paid checkout, once none can come
-        Stmt::new(format!("delete from provider_objects where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS.to_i64()]),
-        Stmt::new(format!("delete from refund_requests where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS.to_i64()]),
-        // a grant's kept answer: a lost answer is asked for again within minutes, not months
-        Stmt::new(
-            "delete from idempotent_answers where day < ?",
-            args![now.div_euclid(86_400) - crate::idempotent::ANSWERS_KEPT_DAYS.to_i64()],
-        ),
         // by the control database's receipt of the row, not the node's own stamp: a node whose clock
         // is far ahead kept its rows for ever and one far behind lost them at once
         // (X-DELTA-SCHEMA-MONEY2-22)
@@ -2062,12 +2034,12 @@ impl<H: HttpPost> Service<H> {
     }
 
     pub async fn ensure_schema(&self) -> Result<(), String> {
-        // each database its own file (the tables of its own and the common ones, `azlin_proto::schema::sql`)
+        // each database what lies at its address: its own tables and the common ones, and for `ctl` those of the four databases
+        // beside it as well
         for h in self.dbs.all() {
-            let Some(sql) = azlin_proto::schema::sql(h.db()) else {
-                continue;
-            };
-            h.apply_schema(sql).await.map_err(|e| e.to_string())?;
+            h.apply_schema(azlin_proto::schema::at_address(h.db()))
+                .await
+                .map_err(|e| e.to_string())?;
         }
         // the plaintext handoff from before CLAIM CONTRACT v1 goes (payments::migrate_handoff)
         if payments::migrate_handoff(&self.dbs.biz)
@@ -2170,36 +2142,12 @@ impl<H: HttpPost> Service<H> {
         if let Err(e) = archive::lock_lapsed(self, now).await {
             fail(format!("expiry: {}", error_code(&e)));
         }
-        // PRICES §26: the payment events into the journal, at most a tick behind; a run that
-        // fails, or events that stay behind, reach the watcher (REVIEW28 T2-4)
-        match self.tax_trust(now).await {
-            Ok(trust) => {
-                for what in tax::tick(&self.dbs.biz, &trust, now).await {
-                    fail(what);
-                }
-            }
-            Err(e) => fail(format!("the tax journal: {}", error_code(&e))),
-        }
-        // the money states that raise no page of their own (MONEY2-5); the rows a page counted are
-        // noted as paged only once its event is written, below (MONEY3-8)
-        let mut noted: Vec<azlin_proto::hrana::Stmt> = Vec::new();
-        for page in payments::money_problems(self, azlin_proto::units::UnixSecs::new(now)).await {
-            fail(page.what);
-            noted.extend(page.noted);
-        }
-        // before the look: what an earlier token master proved is proven by the one in use
-        if let Err(e) = claim_key::prove_again(self, azlin_proto::units::UnixSecs::new(now)).await {
-            fail(format!("the waiting orders: {}", error_code(&e)));
-        }
-        if let Some(what) = claim_key::problem(self, azlin_proto::units::UnixSecs::new(now)).await {
-            fail(what);
-        }
-        payments::purge_handoffs(self, now).await;
-        // plans of ended orders that still run at their provider
-        for what in ending::finish(self, UnixSecs::new(now)).await {
-            fail(what);
-        }
-        blind::purge_issues(self, now).await;
+        // the books, and the money that is not where it should be: the rows that a page counted are noted as told only once its
+        // event is written, below (MONEY3-8)
+        let money_tick::Found {
+            problems: about_money,
+            noted,
+        } = self.look_at_the_money(UnixSecs::new(now)).await;
         pool::ensure_pools(self, now).await;
         // its own events (node id 0, e.g. a pending recovery lockdown) after 30 days: no node's
         // compaction takes them (AZLINSEC17 F18)
@@ -2264,14 +2212,9 @@ impl<H: HttpPost> Service<H> {
         problems.extend(self.schema_problems(now).await);
         // the nodes' certificates, one ACME step per order and tick
         problems.extend(renew::renew(self, now).await);
-        // pending provider checkouts read back hourly: a lost webhook only delays a drive
-        for p in providers::routes::reconcile(self, now).await {
-            problems.push(Problem::new(EVENT_TICK, p));
-        }
-        // the credits, behind everything the drives need: they may wait for a payment provider
-        for what in credits_tick::run(self, azlin_proto::units::UnixSecs::new(now)).await {
-            problems.push(Problem::new(EVENT_TICK, what));
-        }
+        problems.extend(about_money);
+        // what waits for a provider comes behind everything the drives need
+        problems.extend(self.ask_the_providers(UnixSecs::new(now)).await);
         self.record_noted(&problems, &noted, azlin_proto::units::UnixSecs::new(now))
             .await;
         // the token server's own heartbeat: the watcher alerts when the upkeep stops and before

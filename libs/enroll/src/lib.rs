@@ -129,7 +129,7 @@ pub use evidence::{
     SSO_FRESH,
 };
 pub use hold::{
-    hold_for, hold_length, life_after, HoldKind, EXPIRES_AFTER_HOLD, OFFBOARDING_QUORUM_MIN,
+    hold_for, hold_length, life_after, HoldKind, ENROLL_HOLD, EXPIRES_AFTER_HOLD, OFFBOARDING_QUORUM_MIN,
     OWN_DEVICE_LIFE,
 };
 pub use limits::{
@@ -160,7 +160,7 @@ pub use request::{
 ///
 /// | id | what the guard turns off | killer |
 /// |---|---|---|
-/// | `enroll_hold_skipped_on_recovery` | the hold of the recovery paths (`hold_for`) | `hold_withholds_release_before_hold_until_recovery_code` and its five siblings |
+/// | `enroll_hold_skipped_on_recovery` | the hold of the recovery paths (`hold_for`) | `hold_withholds_release_before_hold_until_recovery_code` and its four siblings |
 /// | `enroll_cancel_by_helpdesk` | "helpdesk cannot cancel" | `helpdesk_cannot_cancel_or_approve_alone` |
 /// | `enroll_sso_subject_unchecked` | "the approver checks the SSO attestation's subject" | `sso_subject_must_match_the_person` |
 /// | `enroll_agent_counts_as_person` | "the key agent's share never stands in for a person" | `key_agent_share_never_stands_in_for_a_person` |

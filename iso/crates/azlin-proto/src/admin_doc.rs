@@ -1327,6 +1327,9 @@ pub struct NetStatus {
     /// The upgrade this boot is in; a status from before the field reads as no upgrade.
     #[serde(default)]
     pub upgrade: UpgradeStatus,
+    /// What this server was switched on from.
+    #[serde(default)]
+    pub started_by: StartedBy,
     /// When init wrote it, unix seconds.
     #[serde(default)]
     pub at: Option<UnixSecs>,
@@ -1414,6 +1417,18 @@ pub struct UpgradeStatus {
     /// before it cannot read while this is set.
     #[serde(default)]
     pub pending: bool,
+}
+
+/// What a server was switched on from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartedBy {
+    /// Its own disk.
+    #[default]
+    Disk,
+    /// The ISO that set it up, which then started the release on the disk: the ISO is still in the drive,
+    /// and somebody has to take it out.
+    Iso,
 }
 
 /// init's clock.

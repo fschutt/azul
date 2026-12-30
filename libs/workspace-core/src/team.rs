@@ -13,7 +13,7 @@
 //!
 //! | entry | who |
 //! |---|---|
-//! | a person | an administrator or an owner; nobody gives or takes a role above the own one; the last owner stays; a person adds the own account |
+//! | a person | an administrator or an owner; nobody gives or takes a role above the own one; the last owner stays; an owner is taken out, or gets a lower role, 48 hours after another owner asked for it ([`crate::leaving`]); a person adds the own account |
 //! | a group, a membership | an administrator or an owner; whoever is an admin or an owner of the group or of one above it, as [`Workspace::can`] says; within the limits that the window has |
 //! | everything else | an administrator or an owner |
 //!
@@ -45,6 +45,7 @@ use crate::{
     dns_records::{DkimKey, DmarcPolicy},
     group_policy::Policy,
     groups::{day_of, Group, GroupAction, GroupCtx, GroupKind, GroupRole, Groups, Membership, EVERYONE_ID},
+    leaving::OWNER_WAIT_SECS,
     limits::Limits,
     networks::Network,
     pages::{Page, PageMode},
@@ -249,6 +250,19 @@ struct SharedPerson {
     account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     member: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    leaves_at: Option<u64>,
+}
+
+impl SharedPerson {
+    fn is_owner(&self) -> bool {
+        self.role == Role::Owner
+    }
+
+    /// Whether this is an owner whom somebody came in as, and somebody could say no.
+    fn is_owner_who_is_in(&self) -> bool {
+        self.is_owner() && self.member.is_some()
+    }
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -322,6 +336,7 @@ pub fn shared(workspace: &Workspace) -> BTreeMap<Key, Value> {
             // it is his to say, and only a member says something
             account: person.member.as_ref().and(person.account.clone()),
             member: person.member.clone(),
+            leaves_at: person.leaves_at.filter(|_| person.role == Role::Owner && person.member.is_some()),
         };
         put(Kind::Person, person.id.clone(), value_of(&shared));
     }
@@ -550,6 +565,10 @@ fn meet_fields(kind: Kind, base: &Fields, mine: &Fields, theirs: &Fields, whose:
         }
         is_lost = true;
     }
+    // Nobody waits for somebody to go who is no owner any more.
+    if kind == Kind::Person && out.get("role").and_then(read::<Role>) != Some(Role::Owner) {
+        drop(out.remove("leaves_at"));
+    }
     (out, is_lost)
 }
 
@@ -627,6 +646,14 @@ impl Team {
     #[must_use]
     pub fn expects(&self, person: &str) -> bool {
         self.expected_role(person).is_some()
+    }
+
+    /// The owners whom somebody asked to go ([`crate::leaving`]): the person, the member who asked, and from when on it can be done.
+    #[must_use]
+    pub fn asked_to_leave(&self) -> Vec<(String, String, u64)> {
+        let people = self.entries.range((Kind::Person, String::new())..(Kind::GroupRules, String::new()));
+        let asked = people.filter_map(|((_, id), held)| Some((id, held, read::<SharedPerson>(&held.value)?.leaves_at?)));
+        asked.map(|(id, held, at)| (id.clone(), held.said_by.get("leaves_at").unwrap_or(&held.by).clone(), at)).collect()
     }
 
     /// The role of somebody whom the list has and who did not come in yet: what they get when they do.
@@ -734,6 +761,7 @@ impl Team {
                 return Err(why);
             }
             self.keep_account(said.member, &mut change);
+            self.count_the_wait(said, &mut change);
             let key = (change.kind, change.id);
             let before = match change.value {
                 Some(value) => {
@@ -768,13 +796,32 @@ impl Team {
         change.value = Some(value_of(&person));
     }
 
+    /// From when on an owner can be taken out follows from the time of the line that asked for it first: the entry cannot say an earlier one.
+    fn count_the_wait(&self, said: &Said<'_>, change: &mut Change) {
+        if change.kind != Kind::Person {
+            return;
+        }
+        let Some(mut person) = change.value.as_ref().and_then(read::<SharedPerson>).filter(|person| person.leaves_at.is_some()) else { return };
+        let before = self.entry(Kind::Person, &change.id).and_then(|held| read::<SharedPerson>(&held.value)).and_then(|before| before.leaves_at);
+        person.leaves_at = before.or_else(|| Some(self.time_for(said).saturating_add(OWNER_WAIT_SECS)));
+        change.value = Some(value_of(&person));
+    }
+
+    /// Whether `member` has to wait at the time `now` before the owner `person` is taken out or gets a lower role.
+    #[must_use]
+    pub fn has_to_wait(&self, person: &str, member: &str, now: u64) -> bool {
+        let one = self.entry(Kind::Person, person).and_then(|held| read::<SharedPerson>(&held.value));
+        let one = one.filter(|one| one.is_owner_who_is_in() && one.member.as_deref() != Some(member));
+        one.is_some_and(|one| one.leaves_at.is_none_or(|at| at > now.max(self.said_at)))
+    }
+
     /// Whether the member who signed the line may make this change now.
     fn judge(&self, said: &Said<'_>, change: &Change) -> Result<(), Words> {
         let no = || Words::new("azworkspace-not-allowed");
         let (person, role) = self.person_of(said.member).ok_or_else(|| Words::new("azworkspace-team-nobody"))?;
         let before = self.entry(change.kind, &change.id).map(|held| &held.value);
         match change.kind {
-            Kind::Person => self.judge_person(said.member, &person, role, change, before),
+            Kind::Person => self.judge_person(said, &person, role, change, before),
             Kind::Group | Kind::Membership => self.judge_group(said, &person, role, change, before),
             kind => {
                 let is_one = match (kind, &change.value) {
@@ -800,7 +847,8 @@ impl Team {
         }
     }
 
-    fn judge_person(&self, writer: &str, own: &str, role: Role, change: &Change, before: Option<&Value>) -> Result<(), Words> {
+    fn judge_person(&self, said: &Said<'_>, own: &str, role: Role, change: &Change, before: Option<&Value>) -> Result<(), Words> {
+        let writer = said.member;
         let no = || Words::new("azworkspace-not-allowed");
         let unreadable = || Words::new("azworkspace-team-line-unreadable");
         let before: Option<SharedPerson> = before.and_then(read);
@@ -845,6 +893,17 @@ impl Team {
         let owners = self.people().filter(|(_, person)| person.role == Role::Owner).count();
         if had == Some(Role::Owner) && gets != Some(Role::Owner) && owners <= 1 {
             return Err(Words::new("azworkspace-model-last-owner"));
+        }
+        // Whom somebody wants out is said of an owner who is in, and by an owner.
+        let (was_asked, is_asked) = (before.as_ref().is_some_and(|person| person.leaves_at.is_some()), after.as_ref().is_some_and(|person| person.leaves_at.is_some()));
+        if is_asked && !after.as_ref().is_some_and(SharedPerson::is_owner_who_is_in) {
+            return Err(unreadable());
+        }
+        if was_asked != is_asked && role < Role::Owner {
+            return Err(no());
+        }
+        if gets != Some(Role::Owner) && self.has_to_wait(&change.id, writer, said.at) {
+            return Err(Words::new("azworkspace-owner-waits"));
         }
         let member = after.as_ref().and_then(|person| person.member.clone());
         let was = before.as_ref().and_then(|person| person.member.clone());
@@ -931,8 +990,13 @@ impl Team {
         asked.into_iter().try_for_each(|(action, target)| workspace.can(&c, action, target.as_deref()))
     }
 
+    /// The time of a line: its own, and never before the one that the newest line of an administrator or an owner says.
+    fn time_for(&self, said: &Said<'_>) -> u64 {
+        said.at.max(self.said_at)
+    }
+
     fn day_for(&self, said: &Said<'_>) -> u32 {
-        day_of(said.at.max(self.said_at))
+        day_of(self.time_for(said))
     }
 
     fn parent_of(&self, group: &str) -> Option<&str> {
@@ -1009,7 +1073,7 @@ impl Team {
     fn person(&self, id: &str) -> Option<Person> {
         let shared: SharedPerson = read(&self.entry(Kind::Person, id)?.value)?;
         let mail = shared.mail.map(|mail| PersonMail { local_part: mail.local_part, domain: mail.domain, mailbox: if mail.is_made { Mailbox::Yes } else { Mailbox::No } });
-        Some(Person { id: id.to_string(), name: shared.name, role: shared.role, mail, account: shared.account, member: shared.member })
+        Some(Person { id: id.to_string(), name: shared.name, role: shared.role, mail, account: shared.account, member: shared.member, leaves_at: shared.leaves_at })
     }
 
     fn of_kind<T: DeserializeOwned>(&self, kind: Kind) -> Vec<(String, T)> {
@@ -1125,7 +1189,7 @@ pub fn has_nothing(workspace: &Workspace) -> bool {
 
 /// The workspace belongs to this computer alone again, or is shared for the first time: nobody in it is a member of a space.
 pub fn nobody_is_in(workspace: &mut Workspace) {
-    workspace.people.iter_mut().for_each(|person| person.member = None);
+    workspace.people.iter_mut().for_each(|person| (person.member, person.leaves_at) = (None, None));
 }
 
 /// The numbers of the things that this computer makes from now on (`srv-7`), away from those of the other computers: `random` of each is another one.

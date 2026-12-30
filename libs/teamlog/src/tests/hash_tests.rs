@@ -6,20 +6,24 @@
 use azlin_chain::{ChainId, Head, Tip};
 use azlin_policy::{
     apply as apply_patch, AdminQuorum, AudienceSet, AuditLevel, DeviceApproval, ExternalSharing,
-    Field, LinkPolicyPatch, ManagedDefault, PaddingPolicy, PolicyPatch, RequestPolicyPatch,
-    UpdatePolicy,
+    Field, LinkMakers, LinkPolicyPatch, ManagedDefault, PaddingPolicy, PolicyPatch,
+    RequestPolicyPatch, UpdatePolicy,
 };
+use azlin_regbase::ClientVersion;
 use azlin_seams::{
-    AccountId, AccountKind, ByteCount, ChainSeq, Epoch, PolicyEpoch, RestoreEpoch, Span,
+    AccountId, AccountKind, ByteCount, ChainSeq, Epoch, Hash48, PolicyEpoch, RestoreEpoch, Span,
 };
 
 use super::kit::{account, at, by, device, group, hash, keys, member, rich_business, secret_hash};
 use crate::apply::{apply, Admitted, EntryMeta};
+use crate::codec::{entry_bytes, EntryCodec};
+use crate::decode::{canonical_of, DecodedEntry, EntryDecoder, NotAnEntry};
 use crate::devices::{Device, DeviceState, EnrolledBy, PublicKeys};
 use crate::groups::Group;
 use crate::hash::{entry_hash, policy_patch_bytes, ENTRY_HASH_DOMAIN, STATE_HASH_DOMAIN};
 use crate::members::{AppSpec, Invite, Member, MemberState};
-use crate::ops::{EntitlementState, EntitlementVersion, EscrowReason, Op, OpName};
+use crate::ops::{EntitlementState, EntitlementVersion, EscrowReason, Op, OpName, PolicyScope};
+use crate::proposal::Signer;
 use crate::roles::Role;
 use crate::state::{Delegation, EntitlementFacts, PendingOpen, TeamState};
 
@@ -222,7 +226,7 @@ fn patch_for(field: Field) -> PolicyPatch {
     let request = RequestPolicyPatch::default();
     match field {
         Field::CredentialTtl => PolicyPatch {
-            credential_ttl: Some(Span::minutes(5)),
+            credential_ttl: Some(Span::minutes(15)),
             ..none
         },
         Field::DeviceApproval => PolicyPatch {
@@ -245,16 +249,8 @@ fn patch_for(field: Field) -> PolicyPatch {
             sso_max_age: Some(Some(Span::hours(1))),
             ..none
         },
-        Field::EnrollHold => PolicyPatch {
-            enroll_hold: Some(Span::hours(24)),
-            ..none
-        },
-        Field::PasskeyRecovery => PolicyPatch {
-            passkey_recovery: Some(true),
-            ..none
-        },
         Field::EscrowOpenWait => PolicyPatch {
-            escrow_open_wait: Some(Span::hours(1)),
+            escrow_open_wait: Some(Span::hours(24)),
             ..none
         },
         Field::AuditLevel => PolicyPatch {
@@ -263,6 +259,13 @@ fn patch_for(field: Field) -> PolicyPatch {
         },
         Field::AdminQuorum => PolicyPatch {
             admin_quorum: Some(AdminQuorum::new(3).expect("a quorum of three")),
+            ..none
+        },
+        Field::LinkMakers => PolicyPatch {
+            link_policy: LinkPolicyPatch {
+                makers: Some(LinkMakers::Managers),
+                ..link
+            },
             ..none
         },
         Field::LinkAudiences => PolicyPatch {
@@ -365,7 +368,7 @@ fn patch_for(field: Field) -> PolicyPatch {
         },
         Field::RequestMaxBytes => PolicyPatch {
             request_policy: RequestPolicyPatch {
-                max_bytes: Some(ByteCount::kib(1)),
+                max_bytes: Some(ByteCount::mib(1)),
                 ..request
             },
             ..none
@@ -386,6 +389,10 @@ fn patch_for(field: Field) -> PolicyPatch {
             padding: Some(PaddingPolicy::Full),
             ..none
         },
+        Field::MinClient => PolicyPatch {
+            min_client: Some(ClientVersion::new(2, 1, 0)),
+            ..none
+        },
     }
 }
 
@@ -400,6 +407,11 @@ fn state_hash_changes_with_every_policy_field() {
             patch.sets(),
             vec![*field],
             "{field}: the patch sets that leaf only"
+        );
+        assert_eq!(
+            patch.outside(),
+            vec![],
+            "{field}: a value that the rule may have"
         );
         let mut changed = state.clone();
         changed.policy = apply_patch(&state.policy, &patch);
@@ -997,4 +1009,65 @@ fn the_bytes_of_a_patch_are_the_same_for_the_same_patch_and_differ_for_every_fie
     }
     // a patch of the registry's row is small
     assert!(seen.iter().all(|bytes| bytes.len() < 1024));
+}
+
+/// What a device reads out of the signed bytes of a `policy_set` with this change.
+fn read_back(patch: PolicyPatch) -> Result<Op, NotAnEntry> {
+    let entry = DecodedEntry {
+        account: account(),
+        seq: ChainSeq::new(1),
+        prev: Hash48::ZERO,
+        at: at(10),
+        epoch: RestoreEpoch::ZERO,
+        signer: Signer::Device(device(1)),
+        op: Op::PolicySet {
+            scope: PolicyScope::Account,
+            patch,
+        },
+    };
+    let bytes = entry_bytes(&entry).expect("a short entry");
+    let canonical = canonical_of(&bytes).expect("the bytes of an entry");
+    EntryCodec.decode(canonical).map(|entry| entry.op)
+}
+
+/// Each rule comes back as it was signed, and a value beyond its ends makes the bytes no entry. *Example:*
+/// "a credential lives for one second" would count at once, and nobody could sign in and take it back.
+#[test]
+fn a_rule_beyond_its_ends_is_no_entry() {
+    for field in Field::ALL.iter().copied() {
+        let patch = patch_for(field);
+        assert_eq!(
+            read_back(patch.clone()),
+            Ok(Op::PolicySet {
+                scope: PolicyScope::Account,
+                patch
+            }),
+            "{field}"
+        );
+    }
+    let none = PolicyPatch::none();
+    for beyond in [
+        PolicyPatch {
+            credential_ttl: Some(Span::secs(1)),
+            ..none.clone()
+        },
+        PolicyPatch {
+            max_devices_per_member: Some(0),
+            ..none.clone()
+        },
+        PolicyPatch {
+            escrow_open_wait: Some(Span::days(3_650)),
+            ..none.clone()
+        },
+        PolicyPatch {
+            request_policy: RequestPolicyPatch {
+                max_files: Some(0),
+                ..RequestPolicyPatch::default()
+            },
+            ..none
+        },
+    ] {
+        assert_eq!(beyond.outside().len(), 1);
+        assert_eq!(read_back(beyond.clone()), Err(NotAnEntry), "{beyond:?}");
+    }
 }

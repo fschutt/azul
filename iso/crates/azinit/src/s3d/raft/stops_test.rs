@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use azlin_metasafety::guard::Taken;
-use azlin_metasafety::{EntryHash, SignedSkip, SkipPlace, SkipRecord};
+use azlin_metasafety::guard::{Retry, Taken};
+use azlin_metasafety::{EntryHash, SignedSkip, SkipPlace, SkipRecord, Stuck};
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::sign::{key_trust, MapTrust};
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
@@ -11,7 +11,7 @@ use azlin_regbase::{DayStart, LeaderTime, LogIndex, MetaGroupId, SmallText};
 use openraft::{CommittedLeaderId, EntryPayload, LogId};
 
 use super::super::trial::last_applied;
-use super::{files, hash_of, Entry, Halt, Stops};
+use super::{files, hash_of, passed_over, Entry, Halt, Stops};
 use crate::s3d::meta::db::{MetaDb, MetaError};
 use crate::util::panics::guard_sync;
 
@@ -60,7 +60,7 @@ fn applies(db: &MetaDb, entry: &Entry) -> Result<RaftResponse, MetaError> {
         panic!("a request");
     };
     let tx = db.conn.unchecked_transaction()?;
-    let answer = MetaDb::apply_logged(&tx, entry.log_id.index, None, request)?;
+    let answer = MetaDb::apply_logged(&tx, entry.log_id.index, None, request, &db.checker)?;
     tx.execute(
         "insert or replace into sm_meta(key, value) values('last_applied', ?1)",
         [postcard::to_allocvec(&Some(entry.log_id)).unwrap()],
@@ -98,6 +98,14 @@ fn word_for(index: u64, entry: EntryHash) -> SignedSkip {
         signature: key.sign_skip(&record).unwrap(),
         key: key.public().map_key_id(),
         record,
+    }
+}
+
+/// The name of an entry.
+fn at(entry: &Entry) -> Stuck {
+    Stuck {
+        index: LogIndex::new(entry.log_id.index),
+        entry: hash_of(entry).unwrap(),
     }
 }
 
@@ -171,8 +179,7 @@ fn the_operators_word_passes_an_entry_over() {
     assert_eq!(stops.stuck(), None);
     assert_eq!(last_applied(&db).unwrap(), 1);
     assert!(db.object("b", "file-1", false).unwrap().is_none());
-    let row = db.meta_get("passed_over 1").unwrap();
-    assert_eq!(row, Some(hash.to_string().into_bytes()));
+    assert_eq!(passed_over(&db.conn, 16).unwrap(), [at(&entry(1))]);
 
     assert!(stops.apply(&db, &entry(2), applies).is_ok());
     let stops = open(dir.path(), &db);
@@ -238,4 +245,76 @@ fn a_sound_log_leaves_no_note() {
     stops.snapshot(8).unwrap();
     assert!(stops.apply(&db, &entry(9), applies).is_ok());
     assert!(!note.exists());
+}
+
+/// The disk under meta.db was the fault, and it is a new one now. The operator says "try it again", and the entry applies.
+#[test]
+fn an_entry_is_tried_again_when_the_operator_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = MetaDb::open_memory().unwrap();
+    for _ in 0..3 {
+        dies(&open(dir.path(), &db), &db, &entry(1));
+    }
+    let stops = open(dir.path(), &db);
+    let none = LogIndex::new(0);
+    // the word names another entry than the one that stopped this server
+    let other = stops.retry(at(&entry(2))).unwrap();
+    assert_eq!(other, Retry::NotStuck { applied: none });
+    left_alone(&stops, &db, &entry(1));
+
+    assert_eq!(stops.retry(at(&entry(1))).unwrap(), Retry::TriesAgain);
+    assert_eq!(stops.stand().stuck, None);
+    // and that lasts over a restart
+    let stops = open(dir.path(), &db);
+    assert!(stops.apply(&db, &entry(1), applies).is_ok());
+    assert_eq!(last_applied(&db).unwrap(), 1);
+}
+
+/// The other servers have the word that entry 1 is passed over. If this one applied it, its state would be another one than theirs.
+#[test]
+fn an_entry_that_is_to_be_passed_over_is_not_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = MetaDb::open_memory().unwrap();
+    for _ in 0..3 {
+        dies(&open(dir.path(), &db), &db, &entry(1));
+    }
+    let stops = open(dir.path(), &db);
+    let word = word_for(1, hash_of(&entry(1)).unwrap());
+    stops.take_skip(word, &trust(), NOW).unwrap();
+    assert_eq!(stops.stand().waiting, [at(&entry(1))]);
+    assert_eq!(stops.retry(at(&entry(1))).unwrap(), Retry::SkipWaits);
+    let answer = stops.apply(&db, &entry(1), |_, _| panic!("it was tried again"));
+    assert!(matches!(answer, Ok(RaftResponse::Error(_))), "{answer:?}");
+    assert!(stops.stand().waiting.is_empty());
+}
+
+/// A purge of a drive with a million files applies for seconds. The status page answers meanwhile.
+#[test]
+fn the_status_does_not_wait_for_an_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = MetaDb::open_memory().unwrap();
+    let stops = open(dir.path(), &db);
+    let answer = stops.apply(&db, &entry(1), |db, entry| {
+        let other = std::thread::scope(|threads| threads.spawn(|| stops.stand()).join());
+        assert_eq!(other.unwrap().applied.get(), 0);
+        applies(db, entry)
+    });
+    assert!(answer.is_ok());
+    assert_eq!(stops.stand().applied.get(), 1);
+}
+
+/// Entry 10 comes after entry 9, although its name sorts before. A row that does not read is not left out in silence.
+#[test]
+fn the_entries_that_were_passed_over_are_named_newest_first() {
+    let db = MetaDb::open_memory().unwrap();
+    for index in [9, 10, 2] {
+        let hash = at(&entry(index)).entry.to_string();
+        let name = format!("passed_over {index}");
+        db.meta_set(&name, hash.as_bytes()).unwrap();
+    }
+    let names = |most| passed_over(&db.conn, most).unwrap();
+    assert_eq!(names(16), [at(&entry(10)), at(&entry(9)), at(&entry(2))]);
+    assert_eq!(names(1), [at(&entry(10))]);
+    db.meta_set("passed_over 11", b"no hash").unwrap();
+    assert!(passed_over(&db.conn, 1).is_err());
 }
