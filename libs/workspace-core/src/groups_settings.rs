@@ -243,17 +243,13 @@ pub enum SignedAgain {
 /// As [`publish_groups`], and the words of the store.
 pub fn sign_again(ws: &Workspace, folder: &Path, store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng) -> Outcome<SignedAgain> {
     let Some(signed) = signed_file(folder)? else { return Ok(SignedAgain::Not) };
-    let ours = groups_doc(ws);
-    for old in keys_before(store)? {
-        // the public key beside the file is not asked: it is the new one already when the last try broke off between the two files
-        match open_groups(&signed, policy, &old.verify_keys()) {
-            Ok(doc) if doc == ours => return publish_groups(ws, folder, store, policy, rng).map(SignedAgain::Yes),
-            Ok(_) => return Ok(SignedAgain::Not),
-            // not the signature of this key
-            Err(_) => {}
-        }
+    // The public key beside the file is not asked: it is the new one already when the last try broke off between the two files. An error is the signature of
+    // another key.
+    let said = keys_before(store)?.iter().find_map(|old| open_groups(&signed, policy, &old.verify_keys()).ok());
+    match said {
+        Some(doc) if doc == groups_doc(ws) => publish_groups(ws, folder, store, policy, rng).map(SignedAgain::Yes),
+        Some(_) | None => Ok(SignedAgain::Not),
     }
-    Ok(SignedAgain::Not)
 }
 
 /// [`sign_again`] under the default policy and with the random source of the system: what the window calls.
