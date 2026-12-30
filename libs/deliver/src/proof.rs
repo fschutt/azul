@@ -4,7 +4,7 @@
 //! and writes into the same folder: whoever takes it over can write any file there. What it brings is a paper with the signed
 //! map of the storage and the receipts that the servers of the storage have signed. The client of the storage reads it, and
 //! a piece counts only when enough different servers of that map have signed for this name and these bytes. That needs no
-//! network.
+//! network. Only that check makes a [`Stored`], and only with one the journal says that a mail is stored.
 //!
 //! An example. The program that uploads is taken over. It throws a sealed mail away and says that it is stored. It has no
 //! receipts for the hash that stands in the journal here, so the mail stays on the server.
@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azlin_client::{Anchors, NoMap, TooFewReceipts};
+use azlin_client::{Anchors, Named, NoMap, NotProved, Stored};
 use azlin_cluster_map::{names::MapHash, open::Seen};
 use azlin_content::PackName;
 use azlin_drop::handover::sha256_hex;
@@ -59,76 +59,6 @@ impl Place {
 
 fn text_of(anchors: &Anchors) -> String {
     format!("{}\n{}", anchors.root, anchors.cluster.as_deref().unwrap_or_default())
-}
-
-/// Enough different servers have signed that they hold the piece `drop` with the bytes of `hash`.
-///
-/// Only the check of a paper makes one, and only with one the journal says that a mail is stored.
-///
-/// ```compile_fail,E0451
-/// // Nobody writes it by hand.
-/// fn by_hand(drop: azlin_regbase::DropId, hash: azlin_content::PackName) -> azlin_deliver::proof::Held {
-///     azlin_deliver::proof::Held { drop, hash }
-/// }
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Held {
-    drop: DropId,
-    hash: PackName,
-}
-
-impl Held {
-    #[must_use]
-    pub const fn drop_id(&self) -> DropId {
-        self.drop
-    }
-
-    #[must_use]
-    pub const fn hash(&self) -> PackName {
-        self.hash
-    }
-
-    /// For the tests of this crate, whose storage is made up.
-    #[cfg(test)]
-    pub(crate) const fn of_a_test(drop: DropId, hash: PackName) -> Held {
-        Held { drop, hash }
-    }
-}
-
-/// Why a paper does not prove that a piece is stored.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NotProved {
-    /// It is cut, or something else than a paper.
-    Unreadable,
-    /// Its map of the storage does not count.
-    Map(NoMap),
-    /// Not enough different servers have signed.
-    TooFew(TooFewReceipts),
-    /// They have signed for another space, another name or other bytes.
-    OtherObject,
-    /// This program cannot check a paper. It copies mails and deletes none.
-    NoCheck,
-}
-
-/// The one check of a paper: the map, the signatures of the servers, and how many are enough.
-pub trait Papers {
-    /// Reads `paper` for the piece `drop` with the bytes of `hash` in `place`. `seen` is the newest map that was seen before;
-    /// the answer has the one that is the newest now.
-    ///
-    /// # Errors
-    ///
-    /// [`NotProved`].
-    fn read(&self, paper: &[u8], place: &Place, seen: &Seen, piece: (DropId, PackName)) -> Result<(Held, Seen), NotProved>;
-}
-
-/// The check of a program that has none: nothing is proved, so no mail is deleted.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NoPapers;
-
-impl Papers for NoPapers {
-    fn read(&self, _paper: &[u8], _place: &Place, _seen: &Seen, _piece: (DropId, PackName)) -> Result<(Held, Seen), NotProved> {
-        Err(NotProved::NoCheck)
-    }
 }
 
 /// The newest map as the file keeps it.
@@ -192,18 +122,22 @@ impl NewestMap {
         Ok(NewestMap { path, storage, seen })
     }
 
-    /// Whether `paper` proves that the storage holds the piece. A newer map in it is written down before the answer is given.
+    /// Whether `paper` proves that the storage holds the piece `drop` with the bytes of `hash`. A newer map in it is written down before the answer is given.
     ///
     /// # Errors
     ///
     /// It proves nothing, or the newer map could not be written down.
-    pub fn held(&mut self, papers: &dyn Papers, place: &Place, piece: (DropId, PackName), paper: &[u8]) -> Result<Held, Unproved> {
-        let (held, seen) = papers.read(paper, place, &self.seen, piece).map_err(Unproved::Paper)?;
+    pub fn stored(&mut self, place: &Place, (drop, hash): (DropId, PackName), paper: &[u8]) -> Result<Stored, Unproved> {
+        let object = Named {
+            name: place.object(drop),
+            hash,
+        };
+        let (stored, seen) = Stored::from_paper(paper, &place.anchors, &self.seen, place.space, &object).map_err(Unproved::Paper)?;
         if seen != self.seen {
             self.write(seen).map_err(Unproved::Map)?;
             self.seen = seen;
         }
-        Ok(held)
+        Ok(stored)
     }
 
     fn write(&self, seen: Seen) -> Result<(), MapLost> {
@@ -258,7 +192,6 @@ impl Unproved {
             Unproved::Paper(NotProved::Unreadable | NotProved::Map(NoMap::Unreadable { .. })) => "ack-bad",
             Unproved::Paper(NotProved::OtherObject) => "ack-mismatch",
             Unproved::Paper(NotProved::TooFew(_)) => "ack-too-few",
-            Unproved::Paper(NotProved::NoCheck) => "ack-unchecked",
             Unproved::Paper(NotProved::Map(NoMap::NotSigned | NoMap::OtherCluster { .. })) => "map-not-signed",
             Unproved::Paper(NotProved::Map(NoMap::Older { .. } | NoMap::ReplacedKey { .. })) => "map-old",
             Unproved::Paper(NotProved::Map(NoMap::Fork { .. })) => "map-two-with-one-number",
@@ -281,9 +214,7 @@ impl Unproved {
                 | NoMap::ReplacedKey { .. }
                 | NoMap::Unreadable { .. },
             )) => Next::AnotherPaper,
-            Unproved::Paper(NotProved::NoCheck | NotProved::Map(NoMap::NewerThanThisProgram { .. })) | Unproved::Map(_) => {
-                Next::Wait
-            }
+            Unproved::Paper(NotProved::Map(NoMap::NewerThanThisProgram { .. })) | Unproved::Map(_) => Next::Wait,
         }
     }
 }

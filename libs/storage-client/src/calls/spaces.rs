@@ -25,7 +25,7 @@ use crate::{
 const ENTRIES: u64 = 128;
 
 /// A question that adds an entry to the chain of a space. They all have a [`SpaceChange`] as their body.
-pub trait AddsToSpace: Ask<Answer = EntryAdded> + Clone + Send + Sync {}
+pub trait AddsToSpace: Ask<Answer = EntryAdded> + Clone + Send + Sync + 'static {}
 
 impl AddsToSpace for SpaceCreate {}
 impl AddsToSpace for SpaceKeyRotate {}

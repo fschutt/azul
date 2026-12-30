@@ -55,6 +55,13 @@ azlin-regbase = { path = "../regbase", optional = true }
 azlin-seams = { path = "../seams", features = ["os-rng"], optional = true }
 azlin-space-log = { path = "../space-log", optional = true }
 azlin-wire = { path = "../wire", optional = true }
+azlin-keys = { path = "../keys", default-features = false, optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"], optional = true }
+azlin-enroll = { path = "../enroll", optional = true }
+azlin-creds = { path = "../creds", optional = true }
+azlin-spaces = { path = "../spaces", optional = true }
+azlin-teamlog = { path = "../teamlog", optional = true }
+azlin-session = { path = "../session", optional = true }
 # The link to a page that opens files of an encrypted drive in a browser (page_links.rs, feature `encryption`).
 azlin-linkkit = { path = "../linkkit", optional = true }
 # The sync's name policy compares names in NFC, as macOS stores them decomposed and other systems
@@ -137,6 +144,13 @@ space = [
     "dep:azlin-seams",
     "dep:azlin-space-log",
     "dep:azlin-wire",
+    "dep:azlin-keys",
+    "dep:tokio",
+    "dep:azlin-enroll",
+    "dep:azlin-creds",
+    "dep:azlin-spaces",
+    "dep:azlin-teamlog",
+    "dep:azlin-session",
 ]
 # The sync's base as a SQLite state database (sync/base.rs): a `.db` local index. turso, the
 # pure-Rust SQLite azul's `Db` and azlin-storage's index cache run on (turso-azul 0.7.4, default

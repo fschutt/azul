@@ -130,8 +130,6 @@ fn every_op_prints_as_the_rust_that_builds_it() {
         max_devices: Some(5),
         managed_default: Some(true),
         sso_required: Some(false),
-        enroll_hold: Some(Span::secs(120)),
-        passkey_recovery: Some(true),
         escrow_open_wait: Some(Span::secs(180)),
         audit_level: Some(2),
         admin_quorum: Some(3),
@@ -244,7 +242,7 @@ fn every_op_prints_as_the_rust_that_builds_it() {
                 scope: PScope::Account,
                 patch: every_field,
             },
-            "MOp::PolicySet { scope: PScope::Account, patch: MPatch { credential_ttl: Some(Span::secs(60)), device_approval: Some(DevApproval::SelfOrQuorum), max_devices: Some(5), managed_default: Some(true), sso_required: Some(false), enroll_hold: Some(Span::secs(120)), passkey_recovery: Some(true), escrow_open_wait: Some(Span::secs(180)), audit_level: Some(2), admin_quorum: Some(3), browser_devices: Some(false), external_sharing: Some(ExtSharing::Allowed), updates: Some(1), padding: Some(4), ..MPatch::default() } }",
+            "MOp::PolicySet { scope: PScope::Account, patch: MPatch { credential_ttl: Some(Span::secs(60)), device_approval: Some(DevApproval::SelfOrQuorum), max_devices: Some(5), managed_default: Some(true), sso_required: Some(false), escrow_open_wait: Some(Span::secs(180)), audit_level: Some(2), admin_quorum: Some(3), browser_devices: Some(false), external_sharing: Some(ExtSharing::Allowed), updates: Some(1), padding: Some(4), ..MPatch::default() } }",
         ),
         (
             MOp::PolicySet {

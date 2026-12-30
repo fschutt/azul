@@ -6,9 +6,10 @@
 use azlin_chain::{ChainId, Head, Tip};
 use azlin_policy::{
     apply as apply_patch, AdminQuorum, AudienceSet, AuditLevel, DeviceApproval, ExternalSharing,
-    Field, LinkPolicyPatch, ManagedDefault, PaddingPolicy, PolicyPatch, RequestPolicyPatch,
-    UpdatePolicy,
+    Field, LinkMakers, LinkPolicyPatch, ManagedDefault, PaddingPolicy, PolicyPatch,
+    RequestPolicyPatch, UpdatePolicy,
 };
+use azlin_regbase::ClientVersion;
 use azlin_seams::{
     AccountId, AccountKind, ByteCount, ChainSeq, Epoch, PolicyEpoch, RestoreEpoch, Span,
 };
@@ -222,7 +223,7 @@ fn patch_for(field: Field) -> PolicyPatch {
     let request = RequestPolicyPatch::default();
     match field {
         Field::CredentialTtl => PolicyPatch {
-            credential_ttl: Some(Span::minutes(5)),
+            credential_ttl: Some(Span::minutes(15)),
             ..none
         },
         Field::DeviceApproval => PolicyPatch {
@@ -245,16 +246,8 @@ fn patch_for(field: Field) -> PolicyPatch {
             sso_max_age: Some(Some(Span::hours(1))),
             ..none
         },
-        Field::EnrollHold => PolicyPatch {
-            enroll_hold: Some(Span::hours(24)),
-            ..none
-        },
-        Field::PasskeyRecovery => PolicyPatch {
-            passkey_recovery: Some(true),
-            ..none
-        },
         Field::EscrowOpenWait => PolicyPatch {
-            escrow_open_wait: Some(Span::hours(1)),
+            escrow_open_wait: Some(Span::hours(24)),
             ..none
         },
         Field::AuditLevel => PolicyPatch {
@@ -263,6 +256,13 @@ fn patch_for(field: Field) -> PolicyPatch {
         },
         Field::AdminQuorum => PolicyPatch {
             admin_quorum: Some(AdminQuorum::new(3).expect("a quorum of three")),
+            ..none
+        },
+        Field::LinkMakers => PolicyPatch {
+            link_policy: LinkPolicyPatch {
+                makers: Some(LinkMakers::Managers),
+                ..link
+            },
             ..none
         },
         Field::LinkAudiences => PolicyPatch {
@@ -365,7 +365,7 @@ fn patch_for(field: Field) -> PolicyPatch {
         },
         Field::RequestMaxBytes => PolicyPatch {
             request_policy: RequestPolicyPatch {
-                max_bytes: Some(ByteCount::kib(1)),
+                max_bytes: Some(ByteCount::mib(1)),
                 ..request
             },
             ..none
@@ -386,6 +386,10 @@ fn patch_for(field: Field) -> PolicyPatch {
             padding: Some(PaddingPolicy::Full),
             ..none
         },
+        Field::MinClient => PolicyPatch {
+            min_client: Some(ClientVersion::new(2, 1, 0)),
+            ..none
+        },
     }
 }
 
@@ -400,6 +404,11 @@ fn state_hash_changes_with_every_policy_field() {
             patch.sets(),
             vec![*field],
             "{field}: the patch sets that leaf only"
+        );
+        assert_eq!(
+            patch.outside(),
+            vec![],
+            "{field}: a value that the rule may have"
         );
         let mut changed = state.clone();
         changed.policy = apply_patch(&state.policy, &patch);

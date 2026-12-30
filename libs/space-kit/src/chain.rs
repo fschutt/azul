@@ -52,6 +52,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     documents::{KeyName, Right, DOCUMENT_LINKS_MAX},
+    guest_lists::{not_shown, Hidden, Source},
     keys::{id16, policy, PublicKeys, SecretKeys},
     names::{Carried, NameRule},
     people::{Device, People, PeopleOp, Rank},
@@ -234,6 +235,8 @@ pub(crate) struct Done {
 /// A space's chain, checked, and what it says now.
 #[derive(Clone, Debug)]
 pub(crate) struct Chain {
+    /// Where it is read. From a desk it has only some of the entries.
+    source: Source,
     pub(crate) space: SpaceId,
     pub(crate) next: u64,
     pub(crate) head: Hash48,
@@ -274,6 +277,8 @@ pub(crate) struct Chain {
     pub(crate) name_rule: NameRule,
     pub(crate) carried: Carried,
     pub(crate) done: Vec<Done>,
+    /// The places whose entries a desk does not show, each with how many entries of the people log the last entry up to there names.
+    hidden: Vec<(u64, u64)>,
     /// The files that were noted and are not in the space yet, by where they lie. A file may have several notes:
     /// two links end, or a link and the role of its maker. One that lets it in is enough.
     arrived: BTreeMap<String, Vec<Noted>>,
@@ -574,6 +579,7 @@ impl Chain {
 
     fn empty(space: SpaceId, account: AccountId) -> Chain {
         Chain {
+            source: Source::Drive,
             space,
             next: 0,
             head: Hash48::ZERO,
@@ -598,6 +604,7 @@ impl Chain {
             name_rule: NameRule::Unsaid,
             carried: Carried::Unsaid,
             done: Vec::new(),
+            hidden: Vec::new(),
             arrived: BTreeMap::new(),
             notes: 0,
             taken_in: BTreeSet::new(),
@@ -635,6 +642,13 @@ impl Chain {
             people.kept.take_over(&chain.kept)?;
             chain.kept = people.kept.clone();
         }
+        Ok((chain.next > 0 && chain.first == *first).then_some(chain))
+    }
+
+    /// The chain as the desk of another device shows it to a guest, and `people` as well.
+    pub(crate) fn load_shown(desk: &dyn Drive, people: &mut People, space: SpaceId, first: &Hash48) -> Result<Option<Chain>> {
+        let mut chain = Chain { source: Source::Desk, ..Chain::empty(space, people.account) };
+        chain.refresh(desk, people)?;
         Ok((chain.next > 0 && chain.first == *first).then_some(chain))
     }
 
@@ -875,8 +889,39 @@ impl Chain {
         Ok(grew)
     }
 
+    /// Takes the next place as the desk of another device shows it: an entry that holds, or that one is hidden there.
+    fn take_shown(&mut self, desk: &dyn Drive, people: &mut People, bytes: &[u8]) -> Result<Step> {
+        let key = self.key(self.next);
+        let hidden = Hidden::decode(bytes);
+        let named = hidden.map(|hidden| hidden.people).or_else(|| parse_entry(&key, bytes).ok().map(|(_, _, body)| body.people));
+        let Some(named) = named.filter(|named| *named < places::NUMBER_MAX) else { return Err(not_shown(&key)) };
+        if named > people.next {
+            people.refresh(desk)?;
+        }
+        if named > people.next {
+            return Err(not_shown(&key));
+        }
+        if let Some(hidden) = hidden {
+            self.head = hidden.hash;
+            self.hashes.push(self.head);
+            self.last_people = self.last_people.max(named);
+            self.hidden.push((self.next, self.last_people));
+            self.next += 1;
+            return Ok(Step::Held);
+        }
+        match self.take(people, bytes) {
+            Ok(None) => Ok(Step::Held),
+            Err(e) if of_the_drive(&e) || is_newer(&e) => Err(e),
+            Ok(Some(_)) | Err(_) => Err(not_shown(&key)),
+        }
+    }
+
     /// Judges the bytes of the next place, and applies them when they hold.
     fn judge(&mut self, drive: &dyn Drive, people: &mut People, bytes: &[u8]) -> Result<Step> {
+        match self.source {
+            Source::Drive => {}
+            Source::Desk => return self.take_shown(drive, people, bytes),
+        }
         let key = Chain::key_of(&self.space, self.next);
         let Some(body) = parse_entry(&key, bytes).ok().map(|(_, _, body)| body).filter(|body| self.is_here(body)) else { return Ok(Step::Passed) };
         if body.people > people.next {
@@ -1409,6 +1454,12 @@ impl Chain {
     /// The entries that hold among the first `len` places.
     pub(crate) fn done_before(&self, len: u64) -> &[Done] {
         self.done.get(..self.done.partition_point(|done| done.seq < len)).unwrap_or(&[])
+    }
+
+    /// How many entries of the people log the last entry names that holds among the first `len` places. `None`: none of them holds.
+    pub(crate) fn people_named_before(&self, len: u64) -> Option<u64> {
+        let hidden = self.hidden.get(..self.hidden.partition_point(|(seq, _)| *seq < len)).and_then(<[_]>::last).map(|(_, people)| *people);
+        self.done_before(len).last().map(|done| done.people).max(hidden)
     }
 
     /// What the signed entry of the newest epoch says of its key.

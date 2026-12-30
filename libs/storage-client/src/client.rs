@@ -10,7 +10,6 @@ use std::{
 
 use azlin_cluster_map::open::Refused as NoMap;
 use azlin_content::PackId;
-use azlin_known::{Read, Why};
 use azlin_regbase::Exporter;
 use azlin_seams::SpaceId;
 use azlin_wire::{
@@ -30,7 +29,7 @@ use tokio::{
 use crate::{
     account::{Account, NoCredential},
     chart::{nodes_of, Chart, NotKept},
-    clock::{self, Clock},
+    clock::Clock,
     disk::{Folder, Name, Trouble},
     fault::{Lost, NoLink, NotDone},
     link::{Broke, Reply, Sending},
@@ -185,20 +184,11 @@ impl Client {
             .blocking(move || {
                 let folder = Folder::open(&path)?;
                 let map = folder.read(Name::Map);
-                let time = match folder.read(Name::Time) {
-                    Read::Known(bytes) => match clock::from_kept(&bytes) {
-                        Some(time) => Some(time),
-                        None => return Err(Trouble::NotReadable(Why::Unreadable)),
-                    },
-                    Read::NotThere => None,
-                    // Without it this device would believe an earlier time.
-                    Read::NotKnown(why) => return Err(Trouble::NotReadable(why)),
-                };
-                Ok::<_, Trouble>((folder, map, time))
+                Ok::<_, Trouble>((folder, map))
             })
             .await;
         // The set of tasks is new, so nobody has stopped it.
-        let (folder, map, time) = opened
+        let (folder, map) = opened
             .map_err(|_| NoStart::NoRuntime)?
             .map_err(NoStart::Folder)?;
         let pool = Pool::new(&settings, Arc::clone(&tasks)).map_err(NoStart::Tls)?;
@@ -220,7 +210,7 @@ impl Client {
             pool,
             nodes,
             chart,
-            clock: Clock::new(time),
+            clock: Clock::new(),
             folder: Mutex::new(Some(Arc::new(folder))),
             watcher: settings.uploads,
             slots: Semaphore::new(settings.limits.uploads as usize),
@@ -299,7 +289,7 @@ impl Client {
         whom: Whom,
     ) -> Result<Answer<Q::Answer>, Unanswered>
     where
-        Q: Ask + Send + Sync,
+        Q: Ask + Send + Sync + 'static,
         Q::Answer: Send,
     {
         let mut attempts = Attempts::new(&self.limits);
@@ -317,10 +307,10 @@ impl Client {
         whom: Whom,
     ) -> Result<Answer<Q::Answer>, Unanswered>
     where
-        Q: Ask + Send + Sync,
+        Q: Ask + Send + Sync + 'static,
         Q::Answer: Send,
     {
-        let asked = Box::pin(self.asking(attempts, make, body, length, whom)).await;
+        let asked = Box::pin(self.ask_in_rounds(attempts, make, body, length, whom)).await;
         asked.map_err(|why| match why {
             // Between two attempts something else can fail, for example the way to a newer map. That
             // says nothing about an attempt that got lost before.
@@ -329,7 +319,7 @@ impl Client {
         })
     }
 
-    async fn asking<Q>(
+    async fn ask_in_rounds<Q>(
         &self,
         attempts: &mut Attempts,
         make: impl Fn(Option<MapMark>) -> Result<Q, NotDone> + Send + Sync,
@@ -338,7 +328,7 @@ impl Client {
         whom: Whom,
     ) -> Result<Answer<Q::Answer>, Unanswered>
     where
-        Q: Ask + Send + Sync,
+        Q: Ask + Send + Sync + 'static,
         Q::Answer: Send,
     {
         self.bring_map().await?;
@@ -391,7 +381,7 @@ impl Client {
 
     /// Asks one node after the other until one has answered, or until something else has to happen
     /// first.
-    async fn round<Q: Ask + Send + Sync>(
+    async fn round<Q: Ask + Send + Sync + 'static>(
         &self,
         attempts: &mut Attempts,
         asks: &Asks<Q>,

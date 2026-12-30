@@ -186,8 +186,7 @@ impl OpenerKind {
 
 /// The gate that policy and facts put before a path: what must hold at `open`.
 ///
-/// Implements planning/architecture.md section 5.10 (`device_approval`, `passkey_recovery`),
-/// section 5.5 (the passkey wrap is on for personal and family, off for business) and section
+/// Implements planning/architecture.md section 5.10 (`device_approval`) and section
 /// 7.6 (private members and family members are never escrowed).
 ///
 /// Caller: `PathRule::policy_gate`, `open`. Seam: S47b (the matrix varies the policy by gate).
@@ -197,8 +196,9 @@ pub enum PolicyGate {
     Always,
     /// `device_approval` must be "self or quorum".
     DeviceApprovalAllowsQuorum,
-    /// `passkey_recovery` must be on.
-    PasskeyRecoveryOn,
+    /// Never open. A passkey that is synced to a phone opens with the phone's PIN, so it is no way back into an
+    /// account.
+    Never,
     /// The member must be managed and the account must have an escrow.
     ManagedMemberWithEscrow,
 }
@@ -227,7 +227,7 @@ pub enum WrapKind {
 
 /// One row of the table of paths: what a path waits and needs.
 ///
-/// Implements planning/architecture.md section 7.5 (the table), section 5.10 (`enroll_hold_s`,
+/// Implements planning/architecture.md section 7.5 (the table), section 5.10 (
 /// `escrow_open_wait_s`) and section 12 E2.
 ///
 /// Caller: `Path::rule`, `open`, `add_evidence`, `release`. Seam: S47b (generates its matrix from
@@ -282,7 +282,7 @@ const PASSKEY_WRAP: PathRule = PathRule {
     hold: HoldKind::EnrollHold,
     evidence: &[EvidenceKind::PasskeyAssertion],
     openers: &[OpenerKind::Person],
-    policy_gate: PolicyGate::PasskeyRecoveryOn,
+    policy_gate: PolicyGate::Never,
     wrap: WrapKind::Passkey,
 };
 
