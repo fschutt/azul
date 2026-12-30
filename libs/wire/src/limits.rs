@@ -63,7 +63,7 @@ pub const TIME_MOST: u64 = 253_402_300_799;
 pub const OTHERS_MOST: u32 = 8;
 
 /// The most bytes of the answer to `price_list`: the signed prices of an operator, and the rows of the keys that signed them.
-pub const PRICES_MOST: u64 = MIB;
+pub const PRICES_MOST: u64 = azlin_cluster_map::prices::MAX_SIGNED_PRICES as u64;
 /// The most bytes of a signed document of `azlin_creds`: an entitlement, a member assertion, an attestation of a sign-on service.
 pub const DOCUMENT_MOST: u32 = 24 * KIB;
 

@@ -1301,6 +1301,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
         "hash: the rows of an account that moves to another group",
     ),
     (
+        "azlin-account-space-rows-v1",
+        "hash: the rows of the spaces of an account",
+    ),
+    (
         "azlin-account-move-part-v1",
         "hash: a part of the rows of an account that moves",
     ),
