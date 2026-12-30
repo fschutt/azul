@@ -164,7 +164,8 @@ pub(super) async fn object_verify<S: Store>(
 ) -> Result<Reply<S>, Refused> {
     allowed.lets_read()?;
     let ObjectVerifyBody { names } = reply::read(body, ObjectVerifyBody::MOST).await?;
-    let end = End::after(allowed.rules().answer);
+    // half of the time: the whole answer has to be out before the client gives up
+    let end = End::after(allowed.rules().answer / 2);
     let healths = stream::iter(names.as_slice())
         .map(|name| end.or(NO_ANSWER, health(&allowed, name)))
         .buffered(AT_A_TIME)
