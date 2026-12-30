@@ -21,17 +21,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use azlin_proto::contract4::native::Right;
+use azlin_known::{Read, Why};
 use azlin_proto::raft::{RaftRequest, RaftResponse};
-use azlin_regbase::{LeaderTime, LogIndex, SealedBlob, SpaceId};
+use azlin_regbase::{Exporter, LeaderTime, LogIndex, SealedBlob, SpaceId};
 use azlin_registry::dispatch::watch::{NoReach, WatchCmd, WatchReply, Way};
-use azlin_registry::dispatch::{Answer, Command, Stopped};
+use azlin_registry::dispatch::{Answer, Command};
 use azlin_wire::bad::{Bad, NotWritten};
 use azlin_wire::body::Body as _;
 use azlin_wire::frame::{frame, room, FRAME_PREFIX_BYTES};
 use azlin_wire::ids::ObjectName;
 use azlin_wire::limits::PUSH_TOKEN_MOST;
 use azlin_wire::question::Answered;
+use azlin_wire::refuse::WhatRevoked;
 use azlin_wire::values::{List, Seconds};
 use azlin_wire::verbs::{
     Ended, News, Position, PushRegister, PushRegisterAnswer, Reach, SpaceRange, Watch, WatchAnswer,
@@ -41,13 +42,13 @@ use bytes::Bytes;
 use futures::StreamExt;
 use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
 
-use super::allowed::news::{Hears, InSpace};
+use super::allowed::news::{is_for_others, Hears, InSpace};
 use super::allowed::orders::Order;
-use super::allowed::{may, About, Allowed, Asked};
+use super::allowed::{may, About, Allowed, Asked, Right, Who};
 use super::answer::Refused;
-use super::between::{After, Body, ExporterValue, Out, Start};
+use super::between::{After, Body, Out, Start};
 use super::reply::{ours, tell, whole, Reply};
-use super::session::{Guest, Who};
+use super::session::Guest;
 use super::store::Store;
 use super::verbs::Inner;
 use crate::s3d::feed::compare::{differ, Own};
@@ -117,7 +118,7 @@ pub(super) async fn answer<S: Store>(
 struct Talk<S: Store> {
     allowed: Allowed<S, may::Own>,
     who: Who,
-    connection: ExporterValue,
+    connection: Exporter,
     ear: Ear,
     /// Before this moment nothing is compared.
     compares_from: Instant,
@@ -141,7 +142,7 @@ impl<S: Store> Talk<S> {
         let talk = Talk {
             allowed,
             who,
-            connection: *guest.exporter(),
+            connection: guest.exporter(),
             ear,
             compares_from: Instant::now(),
         };
@@ -247,9 +248,9 @@ impl<S: Store> Talk<S> {
         };
         let now = self.allowed.free().now();
         let mut left = items.into_iter();
-        let mut next = left.find(|item| !is_needless(&item.news, &self.who, now));
+        let mut next = left.find(|item| !is_needless(item, &self.who, now));
         while let Some(item) = next {
-            next = left.find(|item| !is_needless(&item.news, &self.who, now));
+            next = left.find(|item| !is_needless(item, &self.who, now));
             // it is asked right before the piece goes out: a slow device can take a minute for the piece before it
             match self.allowed.hears(&item).await {
                 Ok(Hears::Yes) => {}
@@ -329,29 +330,30 @@ impl<S: Store> Talk<S> {
 
     /// What a device hears when its watch cannot go on.
     async fn refused(&self, why: Refused, out: &mut impl Out) -> Ends {
-        match why {
+        let what = match (why, self.who.device) {
             // the last thing that it hears here: ask for the proof
-            Refused::Ended => {
+            (Refused::Revoked(WhatRevoked::Member | WhatRevoked::Account, _), _)
+            | (Refused::Ended(_) | Refused::Revoked(WhatRevoked::Device, _), None) => {
                 let member = self.who.member;
-                let what = match self.who.device {
-                    Some(device) => Ended::Device { device },
-                    None => Ended::Member { member },
-                };
-                match self.ear.place() {
-                    Ok(at) => match self.say(at, News::Revoked { what }, out).await {
-                        Ok(()) => Ends::Whole,
-                        Err(ends) => ends,
-                    },
-                    Err(let_go) => let_go.into(),
-                }
+                Ended::Member { member }
+            }
+            (Refused::Ended(_) | Refused::Revoked(WhatRevoked::Device, _), Some(device)) => {
+                Ended::Device { device }
             }
             // it renews its credential and comes again
-            Refused::Expired => Ends::Whole,
-            why => {
-                log::info!(target: "azlin::native", "azlin/1: a watch ends here, and the device goes to another server: {why:?}");
-                Ends::Cut
+            (Refused::Expired | Refused::Revoked(WhatRevoked::Credential, _), _) => {
+                return Ends::Whole;
             }
-        }
+            (why, _) => {
+                log::info!(target: "azlin::native", "azlin/1: a watch ends here, and the device goes to another server: {why:?}");
+                return Ends::Cut;
+            }
+        };
+        let said = match self.ear.place() {
+            Ok(at) => self.say(at, News::Revoked { what }, out).await,
+            Err(let_go) => Err(let_go.into()),
+        };
+        said.map_or_else(|ends| ends, |()| Ends::Whole)
     }
 
     async fn compare(&mut self, ranges: &[SpaceRange], out: &mut impl Out) -> Result<(), Ends> {
@@ -361,7 +363,7 @@ impl<S: Store> Talk<S> {
         }
         let began = Instant::now();
         let own = self.own_list().await?;
-        let Some(spans) = List::new(differ(&self.connection, ranges, &own)) else {
+        let Some(spans) = List::new(differ(self.connection.as_bytes(), ranges, &own)) else {
             // there are never more parts in the answer than in the question
             return Err(Ends::Cut);
         };
@@ -418,10 +420,15 @@ const fn rank(news: &News) -> u8 {
     }
 }
 
-/// An address that has run out, or the one of the device itself.
-fn is_needless(news: &News, who: &Who, now: LeaderTime) -> bool {
-    match news {
-        News::PeerOnline { address } => address.until <= now || who.device == Some(address.device),
+/// Something for certain other people, an address that has run out, or the one of the device itself.
+fn is_needless(item: &Item, who: &Who, now: LeaderTime) -> bool {
+    if is_for_others(item.whom, who) {
+        return true;
+    }
+    match &item.news {
+        News::PeerOnline { address } => {
+            address.until() <= now || who.device == Some(address.device())
+        }
         News::HeadChanged { .. }
         | News::TeamLog { .. }
         | News::SpaceLog { .. }
@@ -531,13 +538,16 @@ impl Order<may::Own> for Says {
         match order::answer(said)? {
             Answer::Watch(WatchReply::Kept) => Ok(()),
             Answer::Watch(WatchReply::Refused(why)) => Err(match why {
-                NoReach::NoDevice | NoReach::Revoked => Refused::Ended,
-                NoReach::NotActive => Refused::OutOfScope,
+                // the leader knows it already, and this server hears of it, and of the reason, in a moment
+                NoReach::Revoked => {
+                    Refused::Revoked(WhatRevoked::Device, Read::NotKnown(Why::NoAnswer))
+                }
+                NoReach::NoDevice | NoReach::NotActive => Refused::OutOfScope,
                 NoReach::OfAnother | NoReach::NotSigned | NoReach::Over | NoReach::TooLong => {
                     Refused::Bad(Bad::NotAllowed { field: "address" })
                 }
             }),
-            Answer::Stopped(Stopped::Account(_) | Stopped::NoSuchAccount) => Err(Refused::Shut),
+            Answer::Stopped(why) => Err(why.into()),
             other => Err(order::another(&other)),
         }
     }

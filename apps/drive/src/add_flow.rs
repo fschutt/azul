@@ -76,6 +76,8 @@ use crate::{
     sign_in::{self, PendingSignIn},
     spawn, with_state, DriveState, KeyringCall, KeyringOp, Popup, Slot,
 };
+#[cfg(feature = "encryption")]
+use crate::storage_page::{StorageDone, StorageEvent};
 
 /// What a button or a tile of the dialog asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,6 +137,9 @@ pub(crate) enum AddEvent {
     PayCash,
     /// The page "Storage operators".
     OperatorsPage,
+    /// "Other storage".
+    #[cfg(feature = "encryption")]
+    StoragePage,
     /// "New drive" at the storage operator with this id.
     BuyAt(String),
 }
@@ -276,6 +281,63 @@ pub(crate) fn operators(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveStat
     if let Some(work) = d.operators.on(event, &drives) {
         d.operators.serial = serial;
         spawn(info, app, s, Job::Operators { serial, work });
+    }
+}
+
+// ==== Other storage ====
+
+/// What a button of the page "Other storage" does.
+#[cfg(feature = "encryption")]
+pub(crate) fn storage(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, event: StorageEvent) {
+    s.popups_opened += 1;
+    let serial = s.popups_opened;
+    let known = s.settings.storages.clone();
+    let Some(d) = dialog(s) else {
+        return;
+    };
+    let Some(work) = d.storage.on(event, &known) else {
+        return;
+    };
+    d.storage.serial = serial;
+    let talk = d.storage.talk();
+    spawn(info, app, s, Job::Storage { serial, work, talk });
+}
+
+/// A step of the page is done. The drives of an account that this computer came into join the list, whether the page is still open or not.
+#[cfg(feature = "encryption")]
+pub(crate) fn storage_done(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, serial: u64, done: StorageDone) {
+    let (drives, name, accepted) = match dialog(s) {
+        // An answer that is not the newest one's still counts for the picker: it knows which question it belongs to.
+        Some(d) if d.storage.serial == serial || matches!(done, StorageDone::Picked { .. } | StorageDone::In(_)) => {
+            let drives = d.storage.done(done);
+            (drives, d.storage.drive_name().to_string(), d.storage.accepted())
+        }
+        Some(_) => return,
+        None => match done {
+            StorageDone::In(drives) => (Some(drives), crate::add_drive::DEFAULT_CLOUD_NAME.to_string(), None),
+            StorageDone::Failed(why) => {
+                s.error(why);
+                return;
+            }
+            StorageDone::Picked { .. } | StorageDone::Paper(_) | StorageDone::Shown(_) | StorageDone::ShownAnew(_) => return,
+        },
+    };
+    if let Some((fingerprint, operator)) = accepted {
+        if s.settings.storages.insert(fingerprint, operator.clone()).as_deref() != Some(operator.as_str()) {
+            crate::save_settings(info, app, s);
+        }
+    }
+    let Some(drives) = drives else {
+        return;
+    };
+    let from_dialog = dialog(s).is_some();
+    for (at, entry) in drives.entries(&name).into_iter().enumerate() {
+        let saved = save_entry(s.drives_file.as_deref(), &entry);
+        // The first one closes the dialog and opens; the others join the list.
+        add_slot(info, app, s, entry, None, from_dialog && at == 0, false);
+        if let Err(problem) = saved {
+            s.error(Phrase::new("azdrive-add-unsaved").arg("problem", problem));
+        }
     }
 }
 
@@ -530,6 +592,8 @@ pub(crate) fn event(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, e
             d.choose_operators();
             operators(info, app, s, OperatorEvent::Open);
         }
+        #[cfg(feature = "encryption")]
+        AddEvent::StoragePage => d.choose_storage(),
         AddEvent::BuyAt(id) => {
             let row = d.operators.rows.iter().find(|row| row.id == id).cloned();
             let Some(row) = row.filter(|row| !d.busy() && !d.operators.busy && !row.address.is_empty()) else {

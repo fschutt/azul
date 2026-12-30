@@ -5,7 +5,15 @@
 //! (sqlx's connection tasks). One runtime for the process: a connection pool belongs to the
 //! runtime that made it.
 
-use std::{future::Future, sync::OnceLock};
+use std::{
+    future::Future,
+    pin::pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
+    time::Duration,
+};
 
 use crate::DriveError;
 
@@ -33,3 +41,27 @@ pub fn shared() -> Result<&'static tokio::runtime::Runtime, DriveError> {
 pub fn block_on<F: Future>(future: F) -> Result<F::Output, DriveError> {
     Ok(shared()?.block_on(future))
 }
+
+/// How long a future that nobody waits for any more may go on.
+const STOP_LOOK: Duration = Duration::from_millis(100);
+
+/// The same, and the future is dropped soon after somebody has set `stop`: `None` then.
+///
+/// Example: a window asks a server that does not answer, and the person presses Back.
+pub fn block_on_until<F: Future>(future: F, stop: &AtomicBool) -> Result<Option<F::Output>, DriveError> {
+    block_on(async {
+        let mut future = pin!(future);
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                return None;
+            }
+            if let Ok(done) = tokio::time::timeout(STOP_LOOK, future.as_mut()).await {
+                return Some(done);
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+#[path = "tests/runtime.rs"]
+mod tests;
