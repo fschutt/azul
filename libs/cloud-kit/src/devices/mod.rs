@@ -58,7 +58,7 @@ pub use fault::Fault;
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
 pub use join::{Joining, Shown};
 pub use link_visit::{Does, LinkVisit, NoFile};
-pub use links::{LinkFault, MadeLink, MyLinks, Share, SpaceLinks};
+pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
 pub use mail_server::{MailServer, RequestIs};
 pub use requests::{Came, SpaceRequests};
 pub use send_back::NotSent;
