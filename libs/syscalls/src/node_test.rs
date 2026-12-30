@@ -147,7 +147,7 @@ fn a_choice_behind_a_pointer_is_counted() {
     for node in Node::ALL {
         let wanted: &[&str] = match node {
             Node::Store | Node::Door => &["recvmmsg", "recvmsg", "sendmsg"],
-            Node::Logs | Node::Keys | Node::Rows | Node::Copy | Node::Installer => &["recvmsg", "sendmsg"],
+            Node::Logs | Node::Keys | Node::Rows | Node::Copy | Node::Installer | Node::Disks => &["recvmsg", "sendmsg"],
         };
         assert_eq!(of(node), wanted, "{node:?}");
     }
@@ -328,7 +328,7 @@ fn a_program_that_opens_nothing_opens_nothing() {
             Node::Store | Node::Logs => (true, true),
             // they get no folder where they could write either (`locks.rs` of azinit). `openat` itself does not tell the two apart
             Node::Rows | Node::Copy => (true, false),
-            Node::Door | Node::Keys | Node::Installer => (false, false),
+            Node::Door | Node::Keys | Node::Installer | Node::Disks => (false, false),
         };
         for (name, arguments) in reads {
             if may_read { bed.is_open(name, arguments) } else { bed.is_closed(name, arguments) }
@@ -358,7 +358,32 @@ fn a_program_asks_only_its_own_things_of_a_socket() {
         assert_eq!(bed.ask("setsockopt", &[3, 1, 20]) == Some(OPEN), bed.node == Node::Installer, "{:?}", bed.node);
         // UDP_GRO, for QUIC
         assert_eq!(bed.ask("setsockopt", &[3, 17, 104]) == Some(OPEN), door || bed.node == Node::Store, "{:?}", bed.node);
-        assert_eq!(open(bed.node).contains_key("setsockopt"), bed.node != Node::Keys, "the keys have no socket to set");
+        assert_eq!(open(bed.node).contains_key("setsockopt"), !matches!(bed.node, Node::Keys | Node::Disks), "{:?} has no socket to set", bed.node);
+    }
+}
+
+/// init keeps the ends of the lines of the door and gives them to the next door. One that was taken over could end them for good with one call.
+#[test]
+fn the_door_cannot_shut_a_line_for_the_next_one() {
+    for bed in Bed::all() {
+        let may = !matches!(bed.node, Node::Door | Node::Disks);
+        for how in 0..3 {
+            assert_eq!(bed.ask("shutdown", &[3, how]) == Some(OPEN), may, "{:?}", bed.node);
+        }
+    }
+}
+
+/// SG_IO can overwrite a disk and its firmware. The one program that has it does nothing else with a device: it is asked neither for the size of the disk nor to empty it.
+#[test]
+fn one_program_speaks_to_the_disk_itself() {
+    for bed in Bed::all() {
+        assert_eq!(bed.ask("ioctl", &[0, 0x2285]) == Some(OPEN), bed.node == Node::Disks, "{:?}", bed.node);
+        // BLKRRPART, BLKFLSBUF, BLKDISCARD, SG_SCSI_RESET, and the terminal
+        if bed.node == Node::Disks {
+            for other in [0x125F, 0x1261, 0x1277, 0x2284, 0x5401] {
+                bed.is_closed("ioctl", &[0, other]);
+            }
+        }
     }
 }
 
@@ -375,7 +400,7 @@ fn every_program_but_the_store_has_less() {
         ] {
             match bed.node {
                 Node::Store => bed.is_open(name, &arguments),
-                Node::Logs | Node::Door | Node::Keys | Node::Rows | Node::Copy | Node::Installer => bed.is_closed(name, &arguments),
+                Node::Logs | Node::Door | Node::Keys | Node::Rows | Node::Copy | Node::Installer | Node::Disks => bed.is_closed(name, &arguments),
             }
         }
         // room is taken for a file; nothing is cut out of it, and nothing is moved
@@ -391,7 +416,8 @@ fn a_refusal_names_its_error_and_is_said_unless_it_is_a_habit() {
             ("ptrace", vec![], TRAP | 38),
             ("mprotect", vec![0, 4096, 7], TRAP | 13),
             ("socket", vec![17, 3, 0], TRAP | 97),
-            ("ioctl", vec![3, 0x2285], TRAP | 25),
+            // TIOCSTI: it types into a terminal
+            ("ioctl", vec![3, 0x5412], TRAP | 25),
             ("setsockopt", vec![3, 1, 26], TRAP | 92),
             ("fcntl", vec![3, 1024], TRAP | 22),
             ("sendto", vec![3, 0, 1, 1], TRAP | 1),

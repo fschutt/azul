@@ -15,6 +15,8 @@
 //! - a LOWER version is `Stale { current }`; the SAME version with the SAME claims is a repeat that
 //!   changes nothing; the same version with other claims is `Conflict(entitlement_conflict)`;
 //! - a put that would make the kind of the account smaller is `Conflict(kind_goes_down)`;
+//! - when the key that signed the paper in the row was stolen before that day, the row still keeps its
+//!   plan, but neither the version nor the kind of that paper holds anything back (`HeldPaper`);
 //! - a put that does not verify, names another account than the command, or was issued on a day that
 //!   has not begun changes nothing.
 //!
@@ -62,7 +64,7 @@ use super::refusal::{
     refused, stale, unchanged, AccountOutcome, AccountRefusal, AccountReply, AccountWrite,
 };
 use crate::apply::{Applied, ApplyCtx};
-use crate::error::ApplyError;
+use crate::error::{ApplyError, StoreError};
 use crate::policy::AccountPolicy;
 use crate::rows::{AccountRow, AccountState, Holds, InvitationRow, LogActor};
 use crate::store::{Change, RegistryRead};
@@ -107,7 +109,7 @@ pub struct EntitlementFacts {
 
 /// Why an entitlement gives this account no plan: the verifier's answer, which the apply turns into one
 /// refusal (`NotYetIssued` is `issued_in_the_future`, `KeyRevoked` is `key_revoked`, `ForSomebodyElse` is
-/// `wrong_account`, every other is `bad_entitlement`).
+/// `wrong_account`, `Over` is `invitation_over`, every other is `bad_entitlement`).
 ///
 /// Seam: constructed by the S9i glue from azlin-creds' `EntitlementError`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -135,6 +137,9 @@ pub enum EntitlementError {
     /// shows its secret.
     #[error("the entitlement is for somebody else")]
     ForSomebodyElse,
+    /// It is an invitation, and its last day is over.
+    #[error("the last day of the invitation is over")]
+    Over,
 }
 
 /// The seam that verifies a signed entitlement: it decodes the bytes and checks the payments key's
@@ -304,6 +309,7 @@ pub(super) fn begun(
         EntitlementError::NotYetIssued => AccountRefusal::IssuedInTheFuture,
         EntitlementError::KeyRevoked => AccountRefusal::KeyRevoked,
         EntitlementError::ForSomebodyElse => AccountRefusal::WrongAccount,
+        EntitlementError::Over => AccountRefusal::InvitationOver,
         EntitlementError::Malformed
         | EntitlementError::UnknownKey
         | EntitlementError::KeyWindow
@@ -437,6 +443,45 @@ pub(super) fn same_claims(one: &SignedBytes, other: &SignedBytes) -> bool {
     }
 }
 
+/// Whether the paper in the row still holds an older version or a smaller kind back.
+enum HeldPaper {
+    /// Yes.
+    Counts,
+    /// No: it was signed after its key had been stolen.
+    Over,
+}
+
+/// What the paper in the row is worth now.
+///
+/// *Example:* somebody steals the payments key and signs a plan for Anna with the highest version that a
+/// number can say. The operator revokes the key. If that version still counted, no honest paper could ever be
+/// newer, and Anna would keep the plan of the thief for good.
+///
+/// The list beside the newest map is asked too: a key that was revoked and is in no map any more is still a
+/// stolen one.
+fn held_paper(view: &impl RegistryRead, row: &AccountRow) -> Result<HeldPaper, StoreError> {
+    // A paper was checked before it came into the row. If one cannot be read, its version counts: that is
+    // the stricter answer.
+    let held = row.entitlement.as_ref();
+    let Some(Ok(held)) = held.map(|held| SignedEntitlement::decode(held.as_bytes())) else {
+        return Ok(HeldPaper::Counts);
+    };
+    let anchors = view.anchors()?;
+    let taken = view.taken_map()?;
+    let windows = anchors.payments.iter();
+    let mut stolen = windows
+        .filter(|window| window.id() == *held.key())
+        .filter_map(|window| window.revoked_from)
+        .chain(taken.and_then(|taken| taken.revoked.since(held.key())));
+    Ok(
+        if stolen.any(|from| DayStart::of(from) <= held.claims().issued_at) {
+            HeldPaper::Over
+        } else {
+            HeldPaper::Counts
+        },
+    )
+}
+
 /// An entitlement for an account that exists: the versions decide.
 fn update<D: PolicyDefaults + ?Sized>(
     view: &impl RegistryRead,
@@ -446,22 +491,27 @@ fn update<D: PolicyDefaults + ?Sized>(
     facts: &EntitlementFacts,
     row: &AccountRow,
 ) -> Result<Applied<AccountOutcome>, ApplyError> {
-    let current = row.entitlement_version;
-    if facts.version < current {
-        return Ok(stale(current));
-    }
-    if facts.version == current {
-        match &row.entitlement {
-            Some(held) if same_claims(held, &cmd.signed) => return Ok(unchanged(row)),
-            Some(_) => return Ok(refused(AccountRefusal::EntitlementConflict)),
-            // an account with no entitlement yet (made by another unit) takes its first one
-            None => {}
+    let paper = held_paper(view, row)?;
+    if let HeldPaper::Counts = paper {
+        let current = row.entitlement_version;
+        if facts.version < current {
+            return Ok(stale(current));
+        }
+        if facts.version == current {
+            match &row.entitlement {
+                Some(held) if same_claims(held, &cmd.signed) => return Ok(unchanged(row)),
+                Some(_) => return Ok(refused(AccountRefusal::EntitlementConflict)),
+                // an account with no entitlement yet (made by another unit) takes its first one
+                None => {}
+            }
         }
     }
     let mut edited = row.clone();
-    match kind_move(row.kind, facts.kind) {
-        KindMove::Down => return Ok(refused(AccountRefusal::KindGoesDown)),
-        KindMove::Up => {
+    match (kind_move(row.kind, facts.kind), paper) {
+        (KindMove::Down, HeldPaper::Counts) => {
+            return Ok(refused(AccountRefusal::KindGoesDown));
+        }
+        (KindMove::Up, HeldPaper::Counts | HeldPaper::Over) | (KindMove::Down, HeldPaper::Over) => {
             edited.kind = facts.kind;
             // an admin who never set the policy (epoch 0) gets the defaults of the new kind; the
             // epoch stays, so no credential is invalidated by a plan change (X-DELTA-W1S9D-17)
@@ -469,7 +519,7 @@ fn update<D: PolicyDefaults + ?Sized>(
                 edited.policy = defaults.policy_for(facts.kind);
             }
         }
-        KindMove::Same => {}
+        (KindMove::Same, HeldPaper::Counts | HeldPaper::Over) => {}
     }
     write_plan(&mut edited, facts, &cmd.signed);
     // a smaller plan stops the files here, in the step in which it begins to count

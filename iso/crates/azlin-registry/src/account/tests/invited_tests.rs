@@ -143,7 +143,7 @@ fn whoever_shows_the_secret_first_gets_the_plan_of_the_paper() {
 
 /// The operator heard no answer and brings it again. Somebody has used it by then, and it does not open a second time.
 #[test]
-fn the_same_paper_again_changes_nothing_also_when_it_was_used() {
+fn a_used_invitation_that_is_brought_again_stays_used() {
     let mut world = World::default();
     let paper = world.signs("a team", 1, team());
     assert_eq!(world.put(&paper, at(0, 0)), InvitationOutcome::Open);
@@ -189,7 +189,8 @@ fn a_second_paper_for_the_same_secret_is_refused_while_the_first_one_counts() {
         .registry
         .commit(&[Change::PutInvitation(used)])
         .unwrap();
-    assert_eq!(world.put(&second, at(1, 0)), conflict);
+    let gone = InvitationOutcome::Refused(AccountRefusal::InvitationUsed);
+    assert_eq!(world.put(&second, at(1, 0)), gone);
 }
 
 #[test]

@@ -57,7 +57,7 @@ impl MemberKeys {
     }
 
     fn of(&self, member: &MemberId) -> &[NamedMemberKey] {
-        self.0.get(member).map(Vec::as_slice).unwrap_or_default()
+        self.0.get(member).map_or(&[], Vec::as_slice)
     }
 }
 

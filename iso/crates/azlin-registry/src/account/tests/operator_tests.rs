@@ -88,33 +88,31 @@ fn s9d_10_a_ban_with_a_grace() {
 }
 
 /// S9D-10: the end of a ban must lie after the leader's stamp and within the longest grace of the
-/// start of today; a refused row changes nothing and keeps its sequence number.
+/// start of today; of a refused row the account keeps the sequence number and nothing else.
 #[test]
 fn s9d_10_a_ban_that_is_in_the_past_or_too_long_is_refused() {
     let account = account_id(1);
     let mut world = world_with(account);
-    let before = registry_digest(&world.reg).unwrap();
     let today = 10;
     let now = at(today, 3_600);
     assert_eq!(MAX_BAN_GRACE.as_secs(), 30 * 86_400);
-    for (until, expected) in [
-        (day(9), refusal(AccountRefusal::BanInThePast)),
+    for (n, until, expected) in [
+        (1, day(9), refusal(AccountRefusal::BanInThePast)),
         // today's start is behind the stamp: the grace would be over before it began
-        (day(10), refusal(AccountRefusal::BanInThePast)),
-        (day(41), refusal(AccountRefusal::GraceTooLong)),
-        (day(1_000), refusal(AccountRefusal::GraceTooLong)),
+        (2, day(10), refusal(AccountRefusal::BanInThePast)),
+        (3, day(41), refusal(AccountRefusal::GraceTooLong)),
+        (4, day(1_000), refusal(AccountRefusal::GraceTooLong)),
     ] {
         let applied = world.op_applied(
             "ban",
-            op_facts(account, OperatorAction::Ban { until }, 1),
+            op_facts(account, OperatorAction::Ban { until }, n),
             now,
         );
         assert_eq!(applied.reply, expected, "until {until:?}");
-        assert!(applied.changes.is_empty());
+        assert_eq!(world.account(&account).operator_seq, n);
     }
-    assert_eq!(registry_digest(&world.reg).unwrap(), before);
     // the first day after today and the last day of the grace are fine
-    for (n, until) in [(1, day(11)), (2, day(40))] {
+    for (n, until) in [(5, day(11)), (6, day(40))] {
         let outcome = world.op(
             "ban",
             op_facts(account, OperatorAction::Ban { until }, n),
@@ -160,12 +158,7 @@ fn s9d_10_a_second_ban() {
             Holds::empty()
         )
     );
-    assert!(repeat.changes.is_empty());
-    assert_eq!(
-        world.account(&account).operator_seq,
-        2,
-        "a repeat stores no sequence number"
-    );
+    assert_eq!(world.account(&account).operator_seq, 3);
     // the grace is over: locked; a new ban changes nothing
     world.sweep(at(26, 0), 20);
     assert_eq!(world.account(&account).state, AccountState::Locked);
@@ -177,7 +170,7 @@ fn s9d_10_a_second_ban() {
     assert!(
         matches!(again.reply, AccountOutcome::Done(reply) if reply.write == AccountWrite::Unchanged)
     );
-    assert!(again.changes.is_empty());
+    assert_eq!(world.account(&account).operator_seq, 4);
     assert_eq!(world.account(&account).ban_until, Some(day(25)));
     assert_eq!(world.account(&account).state, AccountState::Locked);
 }
@@ -238,7 +231,6 @@ fn s9d_11_unban() {
 fn s9d_11_unban_without_a_ban_and_in_the_grace() {
     let account = account_id(1);
     let mut world = world_with(account);
-    let before = registry_digest(&world.reg).unwrap();
     let nothing = world.op_applied(
         "unban",
         op_facts(account, OperatorAction::Unban, 1),
@@ -253,8 +245,7 @@ fn s9d_11_unban_without_a_ban_and_in_the_grace() {
             Holds::empty()
         )
     );
-    assert!(nothing.changes.is_empty());
-    assert_eq!(registry_digest(&world.reg).unwrap(), before);
+    assert_eq!(world.account(&account).operator_seq, 1);
 
     world.op("lock", op_facts(account, OperatorAction::Lock, 2), at(2, 0));
     world.op(
@@ -414,7 +405,7 @@ fn s9d_13_lock_and_unlock() {
         world.lines(&account),
         vec![(LogAction::OperatorHold, "set".to_string())]
     );
-    // a repeat: nothing, not even the number
+    // a repeat leaves its number, and no line in the log
     let repeat = world.op_applied(
         "lock again",
         op_facts(account, OperatorAction::Lock, 2),
@@ -423,8 +414,7 @@ fn s9d_13_lock_and_unlock() {
     assert!(
         matches!(repeat.reply, AccountOutcome::Done(reply) if reply.write == AccountWrite::Unchanged)
     );
-    assert!(repeat.changes.is_empty());
-    assert_eq!(world.account(&account).operator_seq, 1);
+    assert_eq!(world.account(&account).operator_seq, 2);
 
     let unlocked = world.op_applied(
         "unlock",
@@ -452,7 +442,9 @@ fn s9d_13_lock_and_unlock() {
         op_facts(account, OperatorAction::Unlock, 4),
         at(4, 0),
     );
-    assert!(again.changes.is_empty());
+    assert!(
+        matches!(again.reply, AccountOutcome::Done(reply) if reply.write == AccountWrite::Unchanged)
+    );
 }
 
 /// S9D-13: the lock and the unlock leave the lapse's holds alone: on a read-only account the `Unpaid`
@@ -522,13 +514,13 @@ fn s9d_13_lock_and_unlock_leave_the_other_holds_alone() {
         at(1, 0),
     );
     world.sweep(at(10, 0), 20);
-    let locked = world.account(&account);
-    let nothing = world.op_applied(
+    let mut locked = world.account(&account);
+    world.op(
         "unlock",
         op_facts(account, OperatorAction::Unlock, 2),
         at(11, 0),
     );
-    assert!(nothing.changes.is_empty());
+    locked.operator_seq = 2;
     assert_eq!(world.account(&account), locked);
 }
 
@@ -548,12 +540,13 @@ fn s9d_14_links_disabled() {
     expected.operator_seq = 1;
     assert_eq!(world.account(&account), expected);
     // the same value again is a repeat
-    let repeat = world.op_applied(
+    world.op(
         "off again",
         op_facts(account, OperatorAction::LinksDisabled(true), 2),
         at(2, 0),
     );
-    assert!(repeat.changes.is_empty());
+    expected.operator_seq = 2;
+    assert_eq!(world.account(&account), expected);
     world.op(
         "on",
         op_facts(account, OperatorAction::LinksDisabled(false), 3),
@@ -577,7 +570,7 @@ fn s9d_14_links_disabled() {
 fn s9d_14_archive_marks() {
     let account = account_id(1);
 
-    // from a writable and a read-only account: a conflict, no change
+    // from a writable and a read-only account: a conflict
     let mut world = world_with(account);
     let before = registry_digest(&world.reg).unwrap();
     let refused = world.op_applied(
@@ -586,11 +579,10 @@ fn s9d_14_archive_marks() {
         at(1, 0),
     );
     assert_eq!(refused.reply, refusal(AccountRefusal::NotLocked));
-    assert!(refused.changes.is_empty());
     world.sweep(at(120, 0), 20);
     let refused = world.op_applied(
-        "mark",
-        op_facts(account, OperatorAction::ArchiveMark, 1),
+        "mark again",
+        op_facts(account, OperatorAction::ArchiveMark, 2),
         at(121, 0),
     );
     assert_eq!(refused.reply, refusal(AccountRefusal::NotLocked));
@@ -630,7 +622,15 @@ fn s9d_14_archive_marks() {
         op_facts(account, OperatorAction::ArchiveMark, 2),
         at(301, 0),
     );
-    assert!(repeat.changes.is_empty());
+    assert_eq!(
+        repeat.reply,
+        done(
+            account,
+            AccountWrite::Unchanged,
+            AccountState::Archived,
+            holds_of(&[ReadOnlyWhy::Archived])
+        )
+    );
 
     // release: still lapsed, the account is locked again
     let released = world.op(
@@ -653,7 +653,26 @@ fn s9d_14_archive_marks() {
         op_facts(account, OperatorAction::ArchiveRelease, 4),
         at(303, 0),
     );
-    assert!(again.changes.is_empty());
+    assert!(
+        matches!(again.reply, AccountOutcome::Done(reply) if reply.write == AccountWrite::Unchanged)
+    );
+}
+
+/// The operator marks an account as archived, and the mark is refused because somebody pays for the
+/// account. A year later nobody pays, and the account is locked. Whoever kept the signed row sends it again.
+#[test]
+fn a_refused_row_does_not_come_back_a_year_later() {
+    let account = account_id(1);
+    let mut world = world_with(account);
+    let archive = op_facts(account, OperatorAction::ArchiveMark, 7);
+    let refused = world.op("mark", archive, at(1, 0));
+    assert_eq!(refused, refusal(AccountRefusal::NotLocked));
+    world.sweep(at(300, 0), 20);
+    let locked = world.account(&account);
+    assert_eq!(locked.state, AccountState::Locked);
+    let again = world.op_signed(signed("mark"), at(300, 0));
+    assert_eq!(again.reply, AccountOutcome::Stale { current: 7 });
+    assert_eq!(world.account(&account), locked);
 }
 
 /// S9D-14: a release after a payment hands the account back as writable; a mark on an account locked by a

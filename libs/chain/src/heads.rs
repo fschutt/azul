@@ -28,7 +28,7 @@ use crate::text;
 /// Implements planning/architecture.md section 5.9 (a device wraps a key only after it holds a head that the
 /// metadata group signed at most 10 minutes before).
 ///
-/// Caller: `Signed`, `DocumentVerifier::verify_team_head`; the answers of `team_log_get` and `member_get`.
+/// Caller: `Signed`; the answers of `team_log_get` and `member_get`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TeamHead {
     /// The account that the log belongs to.
@@ -50,7 +50,7 @@ pub struct TeamHead {
 ///
 /// Implements planning/architecture.md section 5.9 and section 5.13 (a head never goes backwards).
 ///
-/// Caller: `Signed`, `DocumentVerifier::verify_space_head`; the answers of `space_chain_get` and `head_get`.
+/// Caller: `Signed`; the answers of `space_chain_get` and `head_get`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SpaceHead {
     /// The account that the space belongs to.
@@ -342,14 +342,13 @@ impl Signed<TeamHead> {
     pub fn check(
         &self,
         account: AccountId,
-        by: &dyn DocumentVerifier,
+        by: DocumentVerifier<'_>,
     ) -> Result<Proven<'_, TeamHead>, DocumentRefusal> {
         let says = self.told();
         if says.account != account {
             return Err(DocumentRefusal::OtherList);
         }
-        by.verify_team_head(self)
-            .map_err(DocumentRefusal::BadSignature)?;
+        by.of_account(&account, self)?;
         Ok(Proven::of(says))
     }
 }
@@ -365,14 +364,13 @@ impl Signed<SpaceHead> {
         &self,
         account: AccountId,
         space: SpaceId,
-        by: &dyn DocumentVerifier,
+        by: DocumentVerifier<'_>,
     ) -> Result<Proven<'_, SpaceHead>, DocumentRefusal> {
         let says = self.told();
         if says.account != account || says.space != space {
             return Err(DocumentRefusal::OtherList);
         }
-        by.verify_space_head(self)
-            .map_err(DocumentRefusal::BadSignature)?;
+        by.of_account(&account, self)?;
         Ok(Proven::of(says))
     }
 }

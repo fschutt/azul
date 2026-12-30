@@ -10,7 +10,7 @@ use crate::devices::{
 };
 use crate::entries::{LogMark, LogOf};
 use crate::rows::{DeviceRow, DeviceState, RevocationSubject, RevokeReason};
-use crate::store::{Change, PageLimit, RegistryRead};
+use crate::store::{Change, MemRegistry, PageLimit, RegistryRead};
 use crate::testkit::Fixture;
 use azlin_regbase::{AccountKind, AccountRole};
 use azlin_seams::Hash48;
@@ -93,6 +93,16 @@ fn a_hold_that_the_log_has_not_settled_does_not_end_by_the_clock() {
         })
     };
     let (before, after) = (mark(NOW), mark(over));
+    // an account whose log has no mark at all: nobody has looked at the log yet
+    let mut unmarked = World::business();
+    let phone = unmarked.f.pending_device(w.account, w.alice, at(NOW + 5));
+    let mut without = MemRegistry::new();
+    let rows = [unmarked.device(phone)].map(Change::PutDevice);
+    without.seed(&rows);
+    unmarked.f.reg = without;
+    let swept = unmarked.sweep(over, 50);
+    assert_eq!((swept.reply.activated, swept.changes), (0, Vec::new()));
+
     w.f.reg.seed(&[before]);
     let swept = w.sweep(over, 50);
     assert_eq!((swept.reply.activated, swept.reply.more), (0, false));

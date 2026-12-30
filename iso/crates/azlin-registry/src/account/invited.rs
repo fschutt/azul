@@ -71,8 +71,11 @@ pub fn apply_invitation<V: EntitlementVerifier + ?Sized>(
         if same_claims(&held.signed, &cmd.signed) {
             return Ok(Applied::nothing(InvitationOutcome::Already));
         }
+        if held.used_by.is_some() {
+            return no(AccountRefusal::InvitationUsed);
+        }
         // One whose key was revoked opens nothing any more, so a new one may take its place.
-        if held.used_by.is_some() || checked(&held.signed).is_ok() {
+        if checked(&held.signed).is_ok() {
             return no(AccountRefusal::EntitlementConflict);
         }
     }

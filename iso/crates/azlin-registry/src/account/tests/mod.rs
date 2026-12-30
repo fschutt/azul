@@ -12,6 +12,7 @@
 //! | `invited_tests` | a plan for the first who shows a secret |
 //! | `keyrev_tests` | S9D-23 (the operator's key revocation row; coordinator, 2026-11-14) |
 //! | `delete_tests` | S9D-15 |
+//! | `stolen_key_tests` | what a plan is worth that was signed with a stolen key |
 //! | `robust_tests` | S9D-19 (determinism and purity), S9D-20 (a failed read), S9D-21 (the refusals), S9D-22 (events) |
 //! | `support` | the doubles of the four seams, the world that commits what an apply returns, the builders |
 //!
@@ -27,4 +28,5 @@ mod lifecycle_tests;
 mod notices_tests;
 mod operator_tests;
 mod robust_tests;
+mod stolen_key_tests;
 mod support;

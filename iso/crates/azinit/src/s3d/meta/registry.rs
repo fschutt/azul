@@ -34,8 +34,8 @@ use azlin_registry::sync_rows::{ObjectAt, ObjectFact, SyncRow, SyncRowKey};
 use azlin_registry::team_rows::{TeamRowKey, TeamRowOf};
 use azlin_registry::{
     anchors_fit, AccountRow, Change, DeviceRow, DeviceState, GroupMemberKey, GroupMemberRow,
-    GroupPolicyRow, GroupRow, InvitationRow, KeyEpochRow, LogLine, LogSeq, MemberRow, PageLimit, RegistryRead,
-    RegistryStore, RevocationRow, RevocationSubject, StoreError, TakenMap, VoterSet,
+    GroupPolicyRow, GroupRow, InvitationRow, KeyEpochRow, LogLine, LogSeq, MemberRow, PageLimit,
+    RegistryRead, RegistryStore, RevocationRow, RevocationSubject, StoreError, TakenMap, VoterSet,
     GROUPS_OF_MEMBER_MAX,
 };
 use azlin_seams::{ByteCount, Hash48};
