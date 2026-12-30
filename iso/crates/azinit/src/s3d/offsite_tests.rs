@@ -1682,11 +1682,11 @@ async fn snapshots_and_purged_versions_stay_in_the_copy_during_a_dispute() {
     assert!(!copied().await);
 }
 
-/// The daily export has older ones beside it that are past their days. RED when they go during a dispute, also in the middle of
-/// it: the question comes before each one. iso/mutants/S1112-exports.patch takes it out.
+/// The daily export has older ones beside it that are past their days. RED when they go during a dispute, or right after it: the
+/// question comes before each one, also when the dispute begins or ends in between. iso/mutants/S1112-exports.patch takes it out.
 #[tokio::test]
 async fn old_exports_stay_in_the_copy_during_a_dispute() {
-    use crate::s3d::store::shard::{a_dispute, AskDelete};
+    use crate::s3d::store::shard::a_dispute;
     use crate::s3d::turso_export::{plan_of, prune_old};
     let (url, _dav) = dav_server().await;
     let c = client(&url);
@@ -1709,24 +1709,27 @@ async fn old_exports_stay_in_the_copy_during_a_dispute() {
         let listed = c.list(azlin_proto::backup::OFFSITE_DIR).await.unwrap();
         listed.iter().filter(|n| n.ends_with(".azlb")).count()
     };
-    let no = AskDelete::of(|| MayDelete::No(a_dispute()));
-    assert_eq!(prune_old(&c, &plan, now, None, &no).await, [""; 0]);
+    let open = || Trash {
+        may_delete: MayDelete::No(a_dispute()),
+        anew_from: None,
+    };
+    let settled = |at: i64| Trash {
+        may_delete: MayDelete::Yes,
+        anew_from: Some(at),
+    };
+    assert_eq!(prune_old(&c, &plan, now, open).await, [""; 0]);
     assert_eq!(there().await, 4);
     // the dispute comes up after the first one is gone
     let asked = std::sync::atomic::AtomicU32::new(0);
-    let once =
-        AskDelete::of(
-            move || match asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
-                0 => MayDelete::Yes,
-                _ => MayDelete::No(a_dispute()),
-            },
-        );
-    assert_eq!(prune_old(&c, &plan, now, None, &once).await.len(), 1);
+    let once = || match asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+        0 => Trash::always(),
+        _ => open(),
+    };
+    assert_eq!(prune_old(&c, &plan, now, once).await.len(), 1);
     assert_eq!(there().await, 3);
     // settled today: the older ones get their days again
-    let yes = AskDelete::always();
-    assert_eq!(prune_old(&c, &plan, now, Some(now), &yes).await, [""; 0]);
-    let gone = prune_old(&c, &plan, now, Some(now - 86_400), &yes).await;
+    assert_eq!(prune_old(&c, &plan, now, || settled(now)).await, [""; 0]);
+    let gone = prune_old(&c, &plan, now, || settled(now - 86_400)).await;
     assert_eq!(gone.len(), 2);
     assert_eq!(there().await, 1);
 }

@@ -51,8 +51,7 @@ use ed25519_dalek::SigningKey;
 
 use super::map::MayDelete;
 use super::offsite::{self, DavClient};
-use super::placed::counts_anew;
-use super::store::shard::AskDelete;
+use super::placed::{counts_anew, Trash};
 use super::Node;
 use crate::util::now;
 
@@ -285,28 +284,29 @@ pub async fn export_to<H: HttpPost>(
 }
 
 /// Deletes the exports that `plan` no longer keeps at `now` from the copy, and gives their names. An export that is
-/// there counts even when the old ones could not go: the next one tries again. `ask` is asked before each of them. While two
-/// maps are in dispute they stay, since one of them can be what shows which map came first. After it they get their days again,
-/// from `anew_from` on ([`super::map::MapState::anew_from`]).
+/// there counts even when the old ones could not go: the next one tries again. While two
+/// maps are in dispute they stay, since one of them can be what shows which map came first. After it they get their days again.
+/// `trash` ([`super::placed::MapCache::trash`]) is asked before each of them for both together: a dispute can end while this runs.
 pub async fn prune_old(
     dav: &DavClient,
     plan: &Plan,
     now: i64,
-    anew_from: Option<i64>,
-    ask: &AskDelete,
+    trash: impl Fn() -> Trash + Send + Sync,
 ) -> Vec<String> {
     let mut pruned = Vec::new();
     match dav.list(OFFSITE_DIR).await {
         Ok(names) => {
             // and what an earlier day's export left unfinished (DURABLE27 round 2)
             let stale = backup::stale_parts(&plan.env, &names, now);
-            let expired = if counts_anew(anew_from, now, plan.keep.secs().to_i64()) {
-                Vec::new()
-            } else {
-                backup::expired(&plan.env, &names, now, plan.keep)
-            };
+            let expired = backup::expired(&plan.env, &names, now, plan.keep);
             for n in expired.into_iter().chain(stale) {
-                match ask.now() {
+                let trash = trash();
+                match trash.may_delete {
+                    MayDelete::Yes
+                        if counts_anew(trash.anew_from, now, plan.keep.secs().to_i64()) =>
+                    {
+                        break;
+                    }
                     MayDelete::Yes => {}
                     MayDelete::No(dispute) => {
                         log::warn!(target: "azlin::backup_export", "the old exports stay: {dispute}");
@@ -422,10 +422,7 @@ async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
     let http = offsite::http_client(&node.cfg.offsite, Some(&node.dns))?;
     let dav = DavClient::new(&node.cfg.offsite, http)?;
     let mut done = export_to(&db, &dav, &plan, &node.cfg.seed.identity(), at).await?;
-    let maps = node.maps.clone();
-    let anew_from = maps.trash().anew_from;
-    let ask = AskDelete::of(move || maps.may_delete());
-    done.pruned = prune_old(&dav, &plan, at, anew_from, &ask).await;
+    done.pruned = prune_old(&dav, &plan, at, || node.maps.trash()).await;
     Ok(done)
 }
 
