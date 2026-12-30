@@ -791,6 +791,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-escalate-e2"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-keys",
+ "azlin-policy",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-teamlog",
+ "base64 0.22.1",
+]
+
+[[package]]
+name = "azlin-escalate-e34"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-cluster-map",
+ "azlin-crypto",
+ "azlin-escalate-e2",
+ "azlin-idtoken",
+ "azlin-seams",
+ "base64 0.22.1",
+ "serde_json",
+]
+
+[[package]]
 name = "azlin-fairshare"
 version = "0.1.0"
 dependencies = [
@@ -845,6 +872,19 @@ dependencies = [
 [[package]]
 name = "azlin-idp-groups"
 version = "0.1.0"
+
+[[package]]
+name = "azlin-idtoken"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-seams",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "azlin-keycert"
@@ -1121,6 +1161,8 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-erasure",
+ "azlin-escalate-e2",
+ "azlin-escalate-e34",
  "azlin-guest-proof",
  "azlin-keys",
  "azlin-known",
@@ -1136,6 +1178,7 @@ dependencies = [
  "azlin-spaces",
  "azlin-sync-node",
  "azlin-teamlog",
+ "azlin-timeguard",
  "azlin-wire",
  "blake3",
  "subtle",

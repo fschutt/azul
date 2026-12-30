@@ -73,7 +73,7 @@ impl<'a> JustRead<'a> {
 }
 
 /// Whether the servers signed this at most ten minutes ago. More than ten minutes ahead is a clock that is wrong.
-pub(super) fn was_just_now(signed: Stamp, now: Stamp) -> bool {
+pub(crate) fn was_just_now(signed: Stamp, now: Stamp) -> bool {
     let is_close = |by: Option<Span>| by.is_none_or(|by| by <= HEAD_AGE_MOST);
     is_close(now.elapsed_since(signed)) && is_close(signed.elapsed_since(now))
 }
