@@ -15,9 +15,13 @@
 //! which the metadata group signed, names that key by its [`SignerId`] (azlin-creds'
 //! `verify_credential`). The checks are PURE: signature verifications and nothing else.
 //!
-//! The message is `signing_input(domain, account || subject || exporter)` with one domain per purpose,
-//! so a proof made for one purpose is no proof for another. The domain is NUL-free ASCII and the
-//! preimage is `domain || 0x00 || bytes`: two purposes never give equal preimages.
+//! The message is `signing_input(domain, account || subject || exporter)`. Each purpose has a domain of its
+//! own, so a proof made for one is no proof for another, with one exception: a person who comes back into
+//! her account signs `azlin-recovery-v1` both for `hello` ([`HelloFrom::Recovery`]) and for the refresh of
+//! that short credential ([`ProofPurpose::Recovery`]). It is the same key, the same person and the same
+//! connection, and both answers are the same right, so nobody gains anything by using one for the other.
+//! The domain is NUL-free ASCII and the preimage is `domain || 0x00 || bytes`: two domains never give equal
+//! preimages.
 //!
 //! A proof is a [`SignatureSet`]: every algorithm of the suite signs (Ed25519 and ML-DSA-87 for the
 //! suite of today) and every one must verify. A device whose row names a hardware key signs the same

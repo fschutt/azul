@@ -8,8 +8,8 @@
 use azlin_cbor::{encode, IntMapBuilder, Value};
 use azlin_creds::{
     sign_entitlement, verify_assertion_bytes, verify_entitlement, Assertion, AssertionClaims,
-    Canonical, EntitlementClaims, EntitlementFor, ShownTo, SignedEntitlement, Signer, VerifyRules,
-    ENTITLEMENT_V3, MEMBER_ASSERT_V2, SHOWN_V1,
+    Canonical, End, EntitlementClaims, EntitlementFor, ShownTo, SignedEntitlement, Signer,
+    VerifyRules, ENTITLEMENT_V3, MEMBER_ASSERT_V2, SHOWN_V1,
 };
 use azlin_keys::{Secret, Span};
 use azlin_regbase::{
@@ -108,7 +108,14 @@ fn text_of_the_holder(paper: &Assertion, to: &ShownTo) -> Vec<u8> {
     let bytes = |bytes: &[u8]| Value::Bytes(bytes.to_vec());
     let text = |text: &SmallText| Value::Text(text.as_str().to_string());
     let to = Value::Array(match to {
-        ShownTo::Connection { exporter } => vec![Value::Uint(1), bytes(exporter.as_bytes())],
+        ShownTo::Connection { exporter, by } => vec![
+            Value::Uint(1),
+            bytes(exporter.as_bytes()),
+            Value::Uint(match by {
+                End::Caller => 1,
+                End::Answerer => 2,
+            }),
+        ],
         ShownTo::Room { room, key } => vec![Value::Uint(2), text(room), bytes(key.as_bytes())],
         ShownTo::Service { name, challenge } => {
             vec![Value::Uint(3), text(name), bytes(challenge.as_bytes())]
