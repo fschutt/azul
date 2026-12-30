@@ -16,6 +16,7 @@ use super::pieces::{ChunkId, Lies, Stand};
 use super::plan::Kill;
 use super::relay::Passed;
 use super::verdict::{Found, MayWait, Outcome, Shown, Thing, Up};
+use super::ReadKind;
 
 /// One thing that happened.
 #[derive(Debug, Serialize)]
@@ -146,7 +147,7 @@ pub enum Seen {
     CommitNotSeen,
 }
 
-/// The times of the reads of which there were enough pieces.
+/// The times of the reads that had an answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Times {
     /// The first read of a client, with its first connection, while all nodes run.
@@ -158,18 +159,21 @@ pub struct Times {
     /// Every other read while all nodes run.
     pub with_all: Vec<Millis>,
     pub with_one_away: Vec<Millis>,
+    /// The reads of something that the nodes that run may not have.
+    pub may_wait: Vec<Millis>,
     /// How long it took until every other node had noticed that one was killed.
     pub noticed: Vec<Millis>,
 }
 
 impl Times {
-    pub fn add(&mut self, up: Up, first: bool, all_ways: bool, took: Duration) {
-        let list = match (first, all_ways, up) {
-            (true, false, _) => &mut self.first_with_one_way,
-            (true, true, Up::All) => &mut self.first_with_all,
-            (true, true, Up::AllButOne) => &mut self.first_with_one_away,
-            (false, _, Up::All) => &mut self.with_all,
-            (false, _, Up::AllButOne) => &mut self.with_one_away,
+    pub fn add(&mut self, up: Up, kind: ReadKind, all_ways: bool, took: Duration) {
+        let list = match (kind, all_ways, up) {
+            (ReadKind::MayWait, _, _) => &mut self.may_wait,
+            (ReadKind::First, false, _) => &mut self.first_with_one_way,
+            (ReadKind::First, true, Up::All) => &mut self.first_with_all,
+            (ReadKind::First, true, Up::AllButOne) => &mut self.first_with_one_away,
+            (ReadKind::Later, _, Up::All) => &mut self.with_all,
+            (ReadKind::Later, _, Up::AllButOne) => &mut self.with_one_away,
         };
         list.push(Millis::from_duration(took));
     }
@@ -181,6 +185,7 @@ impl Times {
         self.first_with_one_way.extend(more.first_with_one_way);
         self.with_all.extend(more.with_all);
         self.with_one_away.extend(more.with_one_away);
+        self.may_wait.extend(more.may_wait);
         self.noticed.extend(more.noticed);
     }
 }
@@ -194,6 +199,7 @@ impl std::fmt::Display for Times {
             ("first read, all servers", &self.first_with_all),
             ("first read, one away", &self.first_with_one_away),
             ("first read, one way", &self.first_with_one_way),
+            ("may wait", &self.may_wait),
             ("a dead server noticed", &self.noticed),
         ];
         let mut between = "";

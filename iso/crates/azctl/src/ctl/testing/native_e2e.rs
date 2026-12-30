@@ -226,7 +226,7 @@ pub struct Looked {
     pub entry_waits: bool,
     /// What it found for each pack, in the order in which they were asked for.
     pub packs: Vec<Outcome>,
-    /// How long the reads took of which there were enough pieces.
+    /// How long the reads took that had an answer.
     pub times: Times,
 }
 
@@ -446,13 +446,10 @@ impl Bench<'_> {
                     pack.is_some_and(|(pack, ..)| ledger.has_the_pack(*pack, up))
                 }
             };
-            if !enough {
-                continue;
-            }
-            // with it goes the first connection
-            let first = read.number == 0;
-            times.add(up, first, all_ways, read.took);
-            at_once(first, all_ways, read.took).map_err(|why| wrong(format!("{name}: {why}")))?;
+            let kind = ReadKind::of(read.number, enough);
+            times.add(up, kind, all_ways, read.took);
+            let judged = in_time(kind, orders.patience_secs.to_duration(), read.took);
+            judged.map_err(|why| wrong(format!("{name}: {why}")))?;
         }
         Ok(Looked {
             head: is,
@@ -710,9 +707,8 @@ fn reads(told: &[Told]) -> Vec<ReadOf<'_>> {
     for told in told {
         match told {
             Told::HeadIs { .. } => what = Some(None),
-            Told::Read { id } => what = Some(Some(id.as_str())),
-            // that there is no such pack is an answer without any piece
-            Told::NotThere { .. } => number += 1,
+            // that there is no such pack is an answer like the bytes
+            Told::Read { id } | Told::NotThere { id } => what = Some(Some(id.as_str())),
             Told::HeadUnread { .. } | Told::HeadNotNow { .. } | Told::NotNow { .. } => number += 1,
             Told::Took { after_ms } => {
                 if let Some(what) = what.take() {
@@ -735,21 +731,46 @@ fn reads(told: &[Told]) -> Vec<ReadOf<'_>> {
     reads
 }
 
+/// By which limit of time a read is judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadKind {
+    /// The first one of a new client: with it goes the first connection.
+    First,
+    Later,
+    /// The nodes that run have fewer than four pieces, or do not know the commit. The answer may come late.
+    MayWait,
+}
+
+impl ReadKind {
+    /// `number` counts the reads of one client from 0; `enough`: the nodes that run have enough pieces.
+    fn of(number: usize, enough: bool) -> ReadKind {
+        match (enough, number) {
+            (false, _) => ReadKind::MayWait,
+            (true, 0) => ReadKind::First,
+            (true, _) => ReadKind::Later,
+        }
+    }
+
+    /// The longest time until the answer. Every kind has one.
+    fn limit(self, patience: Duration) -> Duration {
+        match self {
+            ReadKind::First => FIRST_AT_ONCE,
+            ReadKind::Later => AT_ONCE,
+            // the last try begins within the patience of the client
+            ReadKind::MayWait => patience.saturating_add(FIRST_AT_ONCE),
+        }
+    }
+}
+
 /// # Errors
-/// The read took longer than [`AT_ONCE`], or [`FIRST_AT_ONCE`] when it is the first of its client. The first one
-/// of a reader that the test lets reach only one node is not judged: such a reader knows the others at ports
-/// behind which nobody is, and has to find that out first.
-fn at_once(first: bool, all_ways: bool, took: Duration) -> Result<(), String> {
-    let (what, limit) = if first {
-        ("the first read", FIRST_AT_ONCE)
-    } else {
-        ("a read", AT_ONCE)
-    };
-    if took <= limit || (first && !all_ways) {
+/// The answer to a read came later than [`ReadKind::limit`] allows.
+fn in_time(kind: ReadKind, patience: Duration, took: Duration) -> Result<(), String> {
+    let limit = kind.limit(patience);
+    if took <= limit {
         return Ok(());
     }
     Err(format!(
-        "SLOW: {what} took {} ms and not at most {} s, although enough pieces are there ({})",
+        "SLOW: a read ({kind:?}) took {} ms and not at most {} s ({})",
         took.as_millis(),
         limit.as_secs(),
         round::busy()

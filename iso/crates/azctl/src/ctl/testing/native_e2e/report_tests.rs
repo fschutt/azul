@@ -16,10 +16,15 @@ fn the_load_is_high_above_twice_the_cores() {
 fn the_middle_and_the_slowest_read_are_said_for_each_kind() {
     let mut times = Times::default();
     for ms in [30, 10, 5_600] {
-        times.add(Up::AllButOne, true, true, Duration::from_millis(ms));
+        times.add(
+            Up::AllButOne,
+            ReadKind::First,
+            true,
+            Duration::from_millis(ms),
+        );
     }
     assert_eq!(times.to_string(), "first read, one away 30/5600 ms (3)");
-    times.add(Up::All, false, true, Duration::from_millis(17));
+    times.add(Up::All, ReadKind::Later, true, Duration::from_millis(17));
     assert_eq!(
         times.to_string(),
         "all servers 17/17 ms (1); first read, one away 30/5600 ms (3)"

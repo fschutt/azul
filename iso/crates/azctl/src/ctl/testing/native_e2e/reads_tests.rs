@@ -32,17 +32,23 @@ fn each_answer_has_its_own_time_and_a_read_without_an_answer_has_none() {
         .iter()
         .map(|read| (read.number, read.what, read.took.as_millis()))
         .collect();
-    assert_eq!(seen, [(1, Some("a"), 40), (3, Some("c"), 50)]);
+    let expected = [(1, Some("a"), 40), (2, Some("b"), 900), (3, Some("c"), 50)];
+    assert_eq!(seen, expected);
 }
 
+/// The limit does not ask how many nodes the client may reach: one that runs is enough for an answer.
 #[test]
-fn a_read_with_enough_pieces_is_in_time_or_it_is_an_error() {
-    for (first, limit) in [(false, AT_ONCE), (true, FIRST_AT_ONCE)] {
-        assert!(at_once(first, true, limit).is_ok());
-        assert!(at_once(first, true, limit + Duration::from_millis(1)).is_err());
+fn every_kind_of_read_has_a_limit() {
+    let patience = Duration::from_secs(30);
+    let limits = [
+        (ReadKind::of(0, true), FIRST_AT_ONCE),
+        (ReadKind::of(1, true), AT_ONCE),
+        (ReadKind::of(0, false), patience + FIRST_AT_ONCE),
+        (ReadKind::of(1, false), patience + FIRST_AT_ONCE),
+    ];
+    for (kind, limit) in limits {
+        assert!(in_time(kind, patience, limit).is_ok(), "{kind:?}");
+        let late = limit + Duration::from_millis(1);
+        assert!(in_time(kind, patience, late).is_err(), "{kind:?}");
     }
-    let slow = FIRST_AT_ONCE + Duration::from_millis(1);
-    // only the first read of a reader that finds two of three ports dead is let off
-    assert!(at_once(true, false, slow).is_ok());
-    assert!(at_once(false, false, slow).is_err());
 }
