@@ -146,6 +146,11 @@ fn text_of(bytes: &[u8]) -> Result<String, String> {
     std::str::from_utf8(bytes).map(str::to_string).map_err(|_| "it is not text".to_string())
 }
 
+/// The time that the server with the name `id` has used up in `spent`.
+fn spent_by(spent: &[(&str, Duration)], id: &str) -> Duration {
+    spent.iter().filter(|(have, _)| *have == id).map(|(_, time)| *time).sum()
+}
+
 fn over(peer: &dyn Partner, rest: &str) -> String {
     format!("{} took over {} seconds: {rest}", peer.name(), LOOK_TIME.as_secs())
 }
@@ -334,7 +339,7 @@ impl Takes<'_> {
                 continue;
             }
             let peer = told.peer.id();
-            if spent.iter().filter(|(id, _)| *id == peer).map(|(_, time)| *time).sum::<Duration>() > LOOK_TIME {
+            if spent_by(&spent, peer) > LOOK_TIME {
                 lines.push(format!("{host}: {}, or for another server", over(told.peer, "this site waits for the next look")));
                 continue;
             }
@@ -365,7 +370,7 @@ impl Takes<'_> {
             Ok(file) => file,
             Err(why) => return (Came::Nothing, format!("{host}: version {version} of {} did not come: {why}", peer.name())),
         };
-        let taken = self.take(site, &file, publisher, now);
+        let taken = self.take(site, &file, version, publisher, now);
         // drop: what stays is taken away with the uploads that did not end
         let _ = fs::remove_file(&file);
         match taken {
@@ -412,15 +417,20 @@ impl Takes<'_> {
         Ok(to)
     }
 
-    /// Takes a signed file into the site as a push is taken, when the site is still the one that the file was asked for.
-    fn take(&self, site: &Store, file: &Path, publisher: [u8; 32], now: u64) -> Result<String, Failure> {
+    /// Takes a signed file into the site as a push is taken, when the site is still the one that the file was asked for, and the file is the version that was named.
+    fn take(&self, site: &Store, file: &Path, named: u64, publisher: [u8; 32], now: u64) -> Result<String, Failure> {
         if !site.root().is_dir() {
             return Err(Failure::new(exit::REFUSED, "site-gone", "the site was taken away while the file was on its way"));
+        }
+        let said = crate::push::version_in(file, self.limits);
+        // Else a server could name a high number, give an old version, and do that again at every look.
+        if let Some((other, _)) = said.filter(|(version, _)| *version != named) {
+            return Err(Failure::new(exit::REFUSED, "other-version", format!("it is version {other}")));
         }
         // In the mode auto a version is live as soon as it is taken, and a server that a stranger took over still has the one that went.
         let gone = site.site_name().and_then(|host| released::held(self.store.root(), &host)).filter(|release| release.percent == 0).map(|release| release.new);
         let auto = || crate::plan::Plan::load(site).is_ok_and(|plan| plan.mode == crate::plan::Mode::Auto);
-        if gone.is_some() && auto() && crate::push::root_of(file, self.limits) == gone {
+        if gone.is_some() && auto() && said.map(|(_, root)| root) == gone {
             return Err(Failure::new(exit::REFUSED, "taken-back", "the owner took this version back"));
         }
         crate::push::accept_from_peer(site, self.limits, now, file, publisher).map(|accepted| crate::push::describe(&accepted))
@@ -436,12 +446,18 @@ impl Takes<'_> {
         }
         offers.sort_by(|left, right| right.1.cmp(&left.1));
         let mut done: Vec<&str> = Vec::new();
-        let since = Instant::now();
+        let mut asked: Vec<(&str, &str)> = Vec::new();
+        // Each server has its own time: one that names a certificate that ends late and is slow holds up nobody but itself.
+        let mut spent: Vec<(&str, Duration)> = Vec::new();
         for (host, _, peer) in offers {
-            if done.contains(&host) || since.elapsed() > LOOK_TIME {
+            if done.contains(&host) || asked.contains(&(host, peer.id())) || spent_by(&spent, peer.id()) > LOOK_TIME {
                 continue;
             }
-            let Ok(bytes) = peer.ask(&format!("certificate {host}"), certshare::most_bytes(self.limits), PEER_TIME) else { continue };
+            asked.push((host, peer.id()));
+            let since = Instant::now();
+            let answer = peer.ask(&format!("certificate {host}"), certshare::most_bytes(self.limits), PEER_TIME);
+            spent.push((peer.id(), since.elapsed()));
+            let Ok(bytes) = answer else { continue };
             match certshare::take(self.store, host, self.network, &bytes, self.limits, now) {
                 Ok(shared) => {
                     done.push(host);

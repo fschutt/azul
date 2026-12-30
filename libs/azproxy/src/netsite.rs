@@ -20,7 +20,7 @@
 //!   the owner gave to ONE server stays there. A server that a stranger took over can hold a text back, and never make one.
 //! * A server takes a text of a network whose signed list it holds and which it is a member of ([`accept`]). It keeps the one that was issued
 //!   last (`<state>/network-sites/NETWORK/HOST.txt`), also the word that the site is gone: a server that was off must not bring it back.
-//! * A server is in one network. The texts of the one that it was in before stay beside the new ones, and a site goes away only when no text puts it here any more.
+//! * A server is in one network. The texts of the one that it was in before stay beside the new ones: they keep a site here of which the new network says nothing.
 //! * A text or a mark that cannot be read is not the same as none: nothing is made and nothing is taken away then, and the log says it.
 //! * The text does not end after `record-days`, as an order does: a server that joins in two years has to know what the network serves.
 //! * `closed yes`: only some visitors may see the site. The settings that say who name their servers, so a new server gets them from the
@@ -296,8 +296,19 @@ pub fn hosts(root: &Path) -> Result<Vec<String>, Failure> {
     Ok(hosts)
 }
 
-/// The texts of `host` in all networks of the server, the one that was issued last first. An error when one of them is not known: what the others
-/// say is not the whole then.
+/// The texts that say whether `host` is on this server, the one that was issued last first. When the network that the server is in says something about the site, that
+/// alone counts: a site that is taken away there goes, also when the server was in another network before that has it still. Else the ones of the networks before
+/// count, so that no site goes away by a move. An error when one of them is not known: what the others say is not the whole then.
+fn that_count(root: &Path, host: &str) -> Result<Vec<NetworkSite>, Failure> {
+    if let serverlist::Joined::In(network) = serverlist::joined(root)? {
+        if let Some(text) = held(root, &network, host)? {
+            return Ok(vec![text]);
+        }
+    }
+    held_everywhere(root, host)
+}
+
+/// The texts of `host` in all networks that this server was in, the one that was issued last first.
 fn held_everywhere(root: &Path, host: &str) -> Result<Vec<NetworkSite>, Failure> {
     let mut texts: Vec<NetworkSite> = Vec::new();
     for network in networks(root)? {
@@ -479,7 +490,7 @@ pub fn waits_for_first(site: &Store) -> bool {
 ///
 /// The refusal of [`crate::store::room_for`]; an IO failure (74), also for a text or a mark that cannot be read: nothing was changed then.
 pub fn settle(store: &Store, limits: &Limits, host: &str, now: u64) -> Result<Option<String>, Failure> {
-    let mut texts = held_everywhere(store.root(), host)?;
+    let mut texts = that_count(store.root(), host)?;
     if texts.iter().any(|text| !text.gone) {
         // One that could not be read when the owner took the site away from this server lies there still.
         let take = marks(store.root(), host)?.take;

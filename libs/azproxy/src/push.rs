@@ -86,11 +86,11 @@ pub fn accept_from_peer(store: &Store, limits: &Limits, now: u64, file: &Path, p
     take_in(store, limits, now, file, Some(publisher), Put::AsSet)
 }
 
-/// The root of the version in a signed file; `None` for one that does not open.
-pub(crate) fn root_of(file: &Path, limits: &Limits) -> Option<[u8; 32]> {
+/// The number and the root of the version in a signed file; `None` for one that does not open.
+pub(crate) fn version_in(file: &Path, limits: &Limits) -> Option<(u64, [u8; 32])> {
     let source = azlin_sdt::FileSource::open(file).ok()?;
     let options = azlin_sdt::sdtfile::OpenOptions { limits: limits.sdt.clone(), program_version: env!("CARGO_PKG_VERSION").to_string(), publisher: None };
-    azlin_sdt::sdtfile::open(&source, &options).ok().map(|file| file.build_id)
+    azlin_sdt::sdtfile::open(&source, &options).ok().and_then(|file| Some((file.meta.generated.as_ref()?.version, file.build_id)))
 }
 
 fn take_in(store: &Store, limits: &Limits, now: u64, file: &Path, publisher: Option<[u8; 32]>, put: Put) -> Result<Accepted, Failure> {
