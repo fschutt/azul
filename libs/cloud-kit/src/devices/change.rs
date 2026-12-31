@@ -11,7 +11,6 @@ use azlin_client::{
         lock_without_new_key, missing_wraps, shown, DeviceNote, Inside, NoEntry, NoPersonKey,
         Shown, SpaceNote, TakeOut, Vouched, Whom, WithKey,
     },
-    first::AccountAddress,
     new_keys::names::Names,
     signed_in::{Remembered, TeamLog},
     Client, NotDone,
@@ -27,7 +26,9 @@ use azul_storage::runtime::block_on;
 use super::{
     fault::Fault,
     names::Called,
+    people::Decided,
     this_device::{HowNew, ThisDevice},
+    with_passkey::AccountOrder,
 };
 
 /// How often a change is made anew when others are faster.
@@ -127,7 +128,10 @@ impl ThisDevice {
     }
 
     /// Lets a new computer into the account of the person. Its code was read, and the person has said that both screens show the same words.
-    /// The answer is the line that the new computer has to get.
+    /// When the answer is not [`Decided::NotSent`], the new computer has to get the line of the account ([`ThisDevice::address`]).
+    ///
+    /// Somebody who has set up a passkey lets a computer in only with it. This function asks for none, so a program with a window calls
+    /// [`ThisDevice::orders`] with [`AccountOrder::LetIn`].
     ///
     /// The code can have the name of the new computer with it ([`Vouched::called`]), for example "Anna's phone". It cannot be changed later.
     ///
@@ -137,12 +141,8 @@ impl ThisDevice {
     /// # Errors
     ///
     /// The change was not made, or it cannot be found in the log ([`Fault::NotConfirmed`]).
-    pub fn let_in(&self, code: &Vouched) -> Result<AccountAddress, Fault> {
-        self.changes(Sends::New, |inside, team| {
-            let note = self.note(team)?;
-            Ok(code.let_in(inside, &note, &mut OsEntropy)?)
-        })?;
-        Ok(*self.address())
+    pub fn let_in(&self, code: &Vouched) -> Result<Decided, Fault> {
+        self.unconfirmed(&AccountOrder::LetIn(code.clone()))
     }
 
     /// Takes devices of the person out, and gives her a new key that they do not get. The answer names the ones that are out now.

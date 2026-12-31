@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_chain::{ChainId, Head, RestoreRefusal, Tip, VerifiedRestore};
+use azlin_chain::{list_times, ChainId, Head, RestoreRefusal, Tip, VerifiedRestore};
 use azlin_policy::{effective, Policy, PolicyPatch};
 use azlin_regbase::{Place, SealPublic, SignerId, SignerPublic};
 use azlin_seams::{
@@ -370,7 +370,8 @@ impl TeamState {
             },
             stamp,
             epoch,
-        );
+        )
+        .with_times(list_times(None, ChainSeq::MIN, &genesis_hash, stamp));
         let members = state.members.values().cloned().map(RegistryDelta::Member);
         let devices = state.devices.values().cloned().map(RegistryDelta::Device);
         let rules = RegistryDelta::AccountPolicy {

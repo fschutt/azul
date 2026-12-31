@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use azlin_keys::Epoch;
 use azlin_proto::contract4::native::Status;
-use azlin_regbase::{DeviceId, MemberId, PeerAddress, PeerId, PolicyEpoch, SmallText};
+use azlin_regbase::{DeviceId, MemberId, PeerAddress, PeerId, PolicyEpoch, SmallText, UserGroupId};
 use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::check::AccountSays;
 use azlin_registry::dispatch::{Command, Stopped};
@@ -683,6 +683,26 @@ async fn a_device_that_may_not_give_the_key_hears_nothing_of_whoever_waits() {
     has_all(&heard, &[News::KeyAwaited { at }, head(S1, 1)]);
     let heard = phone.up_to(last).await;
     has_all(&heard, &[head(S1, 1)]);
+}
+
+/// A group gets another key, and the phone belongs to somebody who is not in it. It hears of the rules of the account, which hold for everybody, and
+/// nothing of the group.
+#[tokio::test(start_paused = true)]
+async fn whoever_is_not_in_a_group_hears_nothing_of_its_keys() {
+    let bed = node().await;
+    let group = group(&bed);
+    let phone = Phone::new(&bed, 1).await;
+    let mut line = phone.watches(&bed, None, &LIVE).await;
+    let key = EventSubject::GroupKey {
+        group: UserGroupId::from_bytes([4; 16]),
+        epoch: Epoch::new(2).unwrap(),
+    };
+    group.says(ALICE, EventKind::KeyEpoch, key, EVERYBODY);
+    let epoch = PolicyEpoch::new(4);
+    let rules = EventSubject::Policy(epoch);
+    let last = group.says(ALICE, EventKind::PolicyChanged, rules, EVERYBODY);
+    let heard = line.up_to(last).await;
+    has_all(&heard, &[News::PolicyChanged { epoch }]);
 }
 
 /// Bob's laptop sleeps while somebody seals him the key that he missed. RED when it has to ask by itself to find the key.

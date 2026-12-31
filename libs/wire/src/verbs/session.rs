@@ -1,16 +1,19 @@
-//! The session: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`.
+//! The session: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`. And `restore_get`, for somebody who has no space yet.
 
 use azlin_chain::{TimeAnswer, TimeQuestion};
 use azlin_contract::native::{LimitId, LimitValue, Right, Verb};
 use azlin_regbase::{ClientVersion, Features, LeaderTime, LogIndex, SmallText};
+use azlin_seams::RestoreEpoch;
 
 use crate::{
+    bad::Bad,
     body::BodyLength,
     head::Header,
     ids::{HardwareSignature, MapMark, NodeId, Place, PricesNumber},
     limits::{HELLO_BODY_MOST, MAP_MOST, PRICES_MOST, REFRESH_ANSWER_MOST, REFRESH_BODY_MOST},
     question::{Answer, Ask},
     values::{Amount, CredentialBytes, PublicKey, Setting, Signatures, Told, Uptime},
+    verbs::data::{RestoreOf, SignedRestore, Survived},
 };
 
 // ---- hello ----
@@ -389,3 +392,97 @@ const _: () = assert!(
     HelloBody::MOST <= HELLO_BODY_MOST,
     "the parts of the body of `hello` do not fit into its limit"
 );
+
+// ---- restore_get ----
+
+header! {
+    /// Reads the signed record of a restore of the whole storage, without naming a space.
+    ///
+    /// Example: the storage was set back to a copy in March. Each new entry has to carry the number of that restore, and a device believes a number only with
+    /// the record that the operator signed. Whoever opens an account in April has no space yet in which `object_get` could show it, and neither has somebody
+    /// who comes back with the printed code.
+    RestoreGet {
+        /// `Unset` asks for the newest one. A number is one that the device has seen, for example in the signed head of a team log.
+        1 must number: Setting<RestoreEpoch>,
+    }
+}
+
+words! {
+    /// Whether there is such a restore.
+    ///
+    /// A server that has not read as far as the others, or that cannot read its rows, says neither of the two but `retry_after`: a device that takes "there is
+    /// none" for the truth writes an entry that is refused.
+    RestoreFound {
+        /// The body is a [`SignedRestore`].
+        1 Here,
+        /// The whole storage was never set back, or not with this number. It is the same answer for a number that belongs to the restore of one space: the
+        /// record of that one names the space.
+        2 NotThere,
+    }
+}
+
+header! {
+    RestoreGetAnswer {
+        1 must found: RestoreFound,
+    }
+}
+
+impl RestoreGet {
+    /// Whether this record belongs to the question. It says nothing about the signatures and the proofs, `azlin_chain::verify_record` looks at them.
+    ///
+    /// The record shows at most one row, the one of the team log of whoever asks, and none to a stranger. Whether it is the row of his own account the
+    /// device compares itself.
+    ///
+    /// # Errors
+    ///
+    /// The record is about one space, it has another number than the question, or it shows a row that nobody asked for.
+    pub fn check_record(&self, record: &SignedRestore) -> Result<(), Bad> {
+        match record.of {
+            RestoreOf::Storage => {}
+            RestoreOf::Space { .. } => return Err(Bad::NotAllowed { field: "of" }),
+        }
+        match self.number {
+            Setting::Is(asked) if asked != record.number => {
+                return Err(Bad::NotAllowed { field: "number" })
+            }
+            Setting::Is(_) | Setting::Unset => {}
+        }
+        match record.shown.as_slice() {
+            [] => Ok(()),
+            [one] => match one.row {
+                Survived::TeamLog { .. } => Ok(()),
+                Survived::SpaceChain { .. }
+                | Survived::SpaceLog { .. }
+                | Survived::EmptyLog { .. } => Err(Bad::NotAllowed { field: "shown" }),
+            },
+            _ => Err(Bad::NotAllowed { field: "shown" }),
+        }
+    }
+}
+
+impl Ask for RestoreGet {
+    const VERB: Verb = Verb::RestoreGet;
+    type Answer = RestoreGetAnswer;
+
+    /// Nothing in the record is secret: that there was a restore stands in every signed head.
+    fn right(&self) -> Right {
+        Right::Anybody
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        if self.number == Setting::Is(RestoreEpoch::ZERO) {
+            // 0 says that there was no restore, so it has no record
+            return Err(Bad::NotAllowed { field: "number" });
+        }
+        Ok(())
+    }
+}
+
+impl Answer for RestoreGetAnswer {
+    fn body(&self) -> BodyLength {
+        match self.found {
+            RestoreFound::Here => BodyLength::UpTo(SignedRestore::MOST),
+            RestoreFound::NotThere => BodyLength::None,
+        }
+    }
+}

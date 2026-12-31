@@ -12,7 +12,7 @@ use azlin_client::{
     AddsToSpace,
 };
 use azlin_regbase::Place;
-use azlin_seams::{Entropy, OsEntropy, SpaceId, Stamp};
+use azlin_seams::{Entropy, Hash48, OsEntropy, SpaceId, Stamp};
 use azlin_spaces::{write_entry, EntryText, SpaceOp, SpaceRefusal, SPACE_CHAIN_DOMAIN};
 use azlin_wire::{
     values::{List as Row, Setting, Signatures, SpaceEntryBytes},
@@ -181,7 +181,10 @@ impl ThisDevice {
             let sent =
                 self.asked(|| Ok(block_on(self.client().change_space(ask.clone(), &change))??));
             match sent {
-                Ok(added) => return self.stands_in(space, &after, &added.to_check()),
+                Ok(added) => {
+                    let mine = after.place().ok_or(Fault::NotConfirmed)?.hash;
+                    return self.stands_in(space, &mine, &added.to_check());
+                }
                 Err(Fault::NoAnswer(why)) if may_be_there(&why) => {}
                 Err(why) => return Err(why.into()),
             }
@@ -198,14 +201,13 @@ impl ThisDevice {
         Ok((team, list))
     }
 
-    /// Waits until the last entry of `after` stands in the list.
-    fn stands_in(
+    /// Waits until the entry with the hash `mine` stands in the list.
+    pub(super) fn stands_in(
         &self,
         space: SpaceId,
-        after: &MemberList,
+        mine: &Hash48,
         added: &EntryAdded,
     ) -> Result<(), NotChanged> {
-        let mine = after.place().ok_or(Fault::NotConfirmed)?;
         for look in 1..=LOOKS {
             let (_, list) = self.lists_now(space)?;
             let said = Place {
@@ -213,7 +215,7 @@ impl ThisDevice {
                 hash: added.hash,
                 restores: list.place().ok_or(Fault::NotConfirmed)?.restores,
             };
-            match shown(&mine.hash, &said, &list) {
+            match shown(mine, &said, &list) {
                 Shown::InTheLog => return Ok(()),
                 Shown::NotThere => return Err(Fault::NotConfirmed.into()),
                 Shown::NotYet if look < LOOKS => std::thread::sleep(LOOK_AGAIN),
