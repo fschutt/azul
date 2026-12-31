@@ -283,7 +283,8 @@ fn the_log_of_before_the_sharing_is_not_shared() {
     let mut anna = anna(&at_anna, &folder);
     look(&mut anna);
     assert_eq!(anna.team.file.as_ref().unwrap().access_shared, 1);
-    let log = anna.team.service.clone().unwrap().space(team::SPACE, false).unwrap().log(azworkspace_core::access::shared::LOG).unwrap();
+    let space = anna.team.service.as_ref().and_then(Connection::own_drive).cloned().unwrap().space(team::SPACE, false).unwrap();
+    let log = space.log(azworkspace_core::access::shared::LOG).unwrap();
     assert_eq!(log.end().unwrap(), 0);
 }
 
@@ -304,7 +305,7 @@ fn a_member_gives_himself_nothing() {
     let mut value = file.state.entry(Kind::Person, &him).unwrap().value.clone();
     value["role"] = "Owner".into();
     let change = Change { kind: Kind::Person, id: him.clone(), value: Some(value) };
-    let space = ben.team.service.clone().unwrap().space(team::SPACE, false).unwrap();
+    let space = ben.team.service.as_ref().and_then(Connection::own_drive).cloned().unwrap().space(team::SPACE, false).unwrap();
     for line in team::lines(&[change]).unwrap() {
         space.log(team::LOG).unwrap().append(&line).unwrap();
     }
@@ -641,17 +642,17 @@ fn holds_up(who: &Service, folder: &TempDir, anna: &mut Ws) {
 
 /// Dora is in the account and has a role in the space, and nobody wrote her into the list.
 fn dora(desk: &Desk, anna: &Ws, role: azlin_space_kit::Role) -> (Service, Arrival) {
-    let service = anna.team.service.clone().unwrap();
+    let service = anna.team.service.as_ref().and_then(Connection::own_drive).cloned().unwrap();
     let code = service.invite_member("person-90").unwrap();
     let place = anna.team.file.as_ref().unwrap().place.clone();
-    let job = Job { call: Call::Join { code, account: "dora-key".to_string() }, place, file: None, send: Vec::new(), service: None, keyring: desk.keys.clone(), dir: desk.dir.path().to_path_buf(), drives: None, now: 1, shows_log: false };
+    let job = Job { call: Call::Join { code, account: "dora-key".to_string() }, place, file: None, send: Vec::new(), service: None, azlin: None, keyring: desk.keys.clone(), dir: desk.dir.path().to_path_buf(), drives: None, now: 1, shows_log: false };
     let found = crate::ws_team_work::run(job).result.unwrap();
     let her = Arrival { person: "person-90".to_string(), member: found.file.member.clone() };
     if role == azlin_space_kit::Role::Manager {
         service.set_rank(&her.member, azlin_space_kit::Rank::Administrator).unwrap();
     }
     service.space(team::SPACE, false).unwrap().grant(&her.member, role).unwrap();
-    (found.service.clone(), her)
+    (found.service.own_drive().cloned().unwrap(), her)
 }
 
 /// She stops the list, and Anna can take her out all the same.
@@ -666,7 +667,7 @@ fn a_stranger_who_makes_the_list_unreadable_is_taken_out() {
     act(&mut anna, TeamAct::TakeOut(her.member));
     look(&mut anna);
     assert_eq!((&anna.team.door, anna.team.strangers.len(), anna.workspace.name.as_str()), (&Door::Open, 0, "Hers"));
-    assert_eq!(anna.team.service.clone().unwrap().members().unwrap().len(), 1);
+    assert_eq!(anna.team.service.as_ref().and_then(Connection::own_drive).cloned().unwrap().members().unwrap().len(), 1);
 }
 
 /// Ben does it. Taking him out does not need the list.
@@ -675,14 +676,14 @@ fn whoever_makes_the_list_unreadable_is_taken_out() {
     let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
     let mut anna = anna(&at_anna, &folder);
     let ben = ben(&at_ben, &folder, &mut anna);
-    holds_up(ben.team.service.as_ref().unwrap(), &folder, &mut anna);
+    holds_up(&ben.team.service.as_ref().and_then(Connection::own_drive).cloned().unwrap(), &folder, &mut anna);
     assert!(matches!(&anna.team.door, Door::Damaged { by: Some(one), .. } if one.person == id(&anna, "ben")), "{:?}", anna.team.door);
     assert!(anna.team.door.may_stay_shut() && anna.team.strangers.is_empty(), "she can share hers anew, and he is a person of the list");
     anna.workspace.remove_person("ben@example.org").unwrap();
     look(&mut anna);
     look(&mut anna);
     assert_eq!((anna.workspace.people.len(), anna.workspace.name.as_str()), (1, "Hers"));
-    assert_eq!(anna.team.service.clone().unwrap().members().unwrap().len(), 1);
+    assert_eq!(anna.team.service.as_ref().and_then(Connection::own_drive).cloned().unwrap().members().unwrap().len(), 1);
     // and a computer that has read nothing yet reads all of it
     std::fs::remove_dir_all(at_anna.dir.path().join("space")).unwrap();
     anna.team.service = None;
@@ -697,7 +698,7 @@ fn an_owner_who_was_put_out_does_not_lose_her_workspace() {
     let mut anna = anna(&at_anna, &folder);
     let ben = ben_the_administrator(&at_ben, &folder, &mut anna);
     let her = anna.team.file.as_ref().unwrap().member.clone();
-    ben.team.service.clone().unwrap().space(team::SPACE, false).unwrap().revoke(&her).unwrap();
+    ben.team.service.as_ref().and_then(Connection::own_drive).cloned().unwrap().space(team::SPACE, false).unwrap().revoke(&her).unwrap();
     act(&mut anna, TeamAct::StartAnew);
     assert!(anna.team.file.is_some(), "only a list that cannot be opened is given up");
     act(&mut anna, TeamAct::Look);
@@ -708,7 +709,7 @@ fn an_owner_who_was_put_out_does_not_lose_her_workspace() {
     anna.workspace.remove_person(&him).unwrap();
     act(&mut anna, TeamAct::Look);
     assert_eq!(anna.team.door, Door::OnlyKeyOf(him));
-    assert_eq!(anna.team.service.clone().unwrap().members().unwrap().len(), 2);
+    assert_eq!(anna.team.service.as_ref().and_then(Connection::own_drive).cloned().unwrap().members().unwrap().len(), 2);
     // So she shares what she has in another place, and it is there after a restart, too. A look that ran meanwhile brings the old list not back.
     let mut out = Vec::new();
     super::look(&mut anna, Call::Look, &mut out);
@@ -746,11 +747,11 @@ fn an_administrator_does_not_put_the_owner_out() {
     let mut carla = joins(&at_carla, &folder, &mut anna, &her);
     let ben = ben_the_administrator(&at_ben, &folder, &mut anna);
     let her = anna.team.file.as_ref().unwrap().member.clone();
-    ben.team.service.clone().unwrap().space(team::SPACE, false).unwrap().revoke(&her).unwrap();
+    ben.team.service.as_ref().and_then(Connection::own_drive).cloned().unwrap().space(team::SPACE, false).unwrap().revoke(&her).unwrap();
     anna.workspace.remove_person("ben@example.org").unwrap();
     act(&mut anna, TeamAct::Look);
     assert_eq!(anna.team.door, Door::NoKeyYet);
-    assert_eq!(anna.team.service.clone().unwrap().members().unwrap().len(), 2, "he is out");
+    assert_eq!(anna.team.service.as_ref().and_then(Connection::own_drive).cloned().unwrap().members().unwrap().len(), 2, "he is out");
     act(&mut carla, TeamAct::Look);
     act(&mut anna, TeamAct::Look);
     assert_eq!(anna.team.door, Door::Open);
@@ -780,7 +781,7 @@ fn a_stranger_does_not_put_the_owner_out() {
     assert_eq!((&anna.team.door, &anna.team.strangers), (&Door::ClosedToOwner, &vec![her.clone()]));
     act(&mut anna, TeamAct::TakeOut(her.member));
     assert_eq!((&anna.team.door, anna.team.strangers.len()), (&Door::NoKeyYet, 0), "{:?}", anna.team.problem);
-    assert_eq!(anna.team.service.clone().unwrap().members().unwrap().len(), 2, "she is out");
+    assert_eq!(anna.team.service.as_ref().and_then(Connection::own_drive).cloned().unwrap().members().unwrap().len(), 2, "she is out");
     act(&mut carla, TeamAct::Look);
     act(&mut anna, TeamAct::Look);
     assert_eq!(anna.team.door, Door::Open);
@@ -980,7 +981,7 @@ fn a_list_that_is_not_whole_takes_nobody_out() {
     (2..=last).for_each(|number| std::fs::remove_file(line_in(&log, number)).unwrap());
     let mut ws = comes_with(&laptop, &message(&anna));
     assert_eq!((ws.actor_role(), ws.workspace.people.len()), (Some(Role::Owner), 1));
-    let count = |ws: &Ws| ws.team.service.clone().unwrap().members().unwrap().len();
+    let count = |ws: &Ws| ws.team.service.as_ref().and_then(Connection::own_drive).cloned().unwrap().members().unwrap().len();
     assert_eq!((count(&ws), ws.team.strangers.clone()), (2, vec![Arrival { person: id(&anna, "ben"), member: his.clone() }]));
     look(&mut ws);
     assert_eq!(count(&ws), 2);

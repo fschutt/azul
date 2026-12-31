@@ -20,7 +20,7 @@ impl Computer {
     }
 
     fn job(&self, place: &TempDir, call: Call, file: Option<TeamFile>, send: Vec<Change>, now: u64) -> Job {
-        Job { call, place: Place::Folder(place.path().display().to_string()), file, send, service: None, keyring: self.keys.clone(), dir: self.dir.path().to_path_buf(), drives: None, now, shows_log: false }
+        Job { call, place: Place::Folder(place.path().display().to_string()), file, send, service: None, azlin: None, keyring: self.keys.clone(), dir: self.dir.path().to_path_buf(), drives: None, now, shows_log: false }
     }
 }
 
@@ -80,7 +80,7 @@ fn the_links_of_a_computer_go_on_when_it_is_replaced_and_end_when_it_is_lost() {
         let (_, found) = shared(&here, &place);
         let code = work(&here.job(&place, Call::AddComputer, Some(found.file.clone()), Vec::new(), 1_001)).unwrap().code.unwrap().code;
         let there = work(&second.job(&place, Call::Join { code, account: "anna-key".to_string() }, None, Vec::new(), 1_002)).unwrap();
-        let space = there.service.space("orders", true).unwrap();
+        let space = there.service.own_drive().unwrap().space("orders", true).unwrap();
         space.drive().unwrap().put("in/form.txt", b"form").unwrap();
         let link = space.create_link("in/", &LinkSettings { write: true, ..LinkSettings::default() }).unwrap();
         let send = |name: &str| {
@@ -98,7 +98,7 @@ fn the_links_of_a_computer_go_on_when_it_is_replaced_and_end_when_it_is_lost() {
         assert_eq!(old.file.standing, Standing::Out, "{leaves:?}");
 
         let goes_on = send("after.txt").is_ok();
-        let has = after.service.space("orders", false).unwrap().drive().unwrap().get("in/after.txt").is_ok();
+        let has = after.service.own_drive().unwrap().space("orders", false).unwrap().drive().unwrap().get("in/after.txt").is_ok();
         let expected = match leaves {
             Leaves::Replaced => true,
             Leaves::Lost => false,
@@ -107,7 +107,7 @@ fn the_links_of_a_computer_go_on_when_it_is_replaced_and_end_when_it_is_lost() {
 
         // What came before stays. Whoever has a stolen computer can send files over its links and date them back, so there an owner decides about the
         // file: it waits, with the link it came through, and is whole when it is taken in.
-        let orders = after.service.space("orders", false).unwrap();
+        let orders = after.service.own_drive().unwrap().space("orders", false).unwrap();
         let waiting = orders.held_files().unwrap();
         let named: Vec<_> = waiting.iter().map(|file| (file.path.as_str(), file.link.as_deref())).collect();
         match leaves {
