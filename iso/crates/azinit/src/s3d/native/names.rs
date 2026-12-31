@@ -19,12 +19,18 @@ use azlin_wire::verbs::ObjectClass;
 
 /// The bucket of an account.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Bucket(String);
+pub struct Bucket {
+    account: AccountId,
+    name: String,
+}
 
 impl Bucket {
     #[must_use]
     pub fn of(account: &AccountId) -> Bucket {
-        Bucket(account.to_string())
+        Bucket {
+            account: *account,
+            name: account.to_string(),
+        }
     }
 
     /// The bucket with this name. `None`: it is not one of an account.
@@ -36,7 +42,12 @@ impl Bucket {
 
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.name
+    }
+
+    #[must_use]
+    pub const fn account(&self) -> &AccountId {
+        &self.account
     }
 }
 

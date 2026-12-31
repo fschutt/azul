@@ -4,7 +4,6 @@
 use std::ops::RangeInclusive;
 
 use azlin_proto::contract4::native::Status;
-use azlin_proto::units::ByteSize;
 use azlin_regbase::LeaderTime;
 use azlin_registry::dispatch::sync::refused::HeadIs;
 use azlin_registry::dispatch::sync::NoSync;
@@ -12,7 +11,7 @@ use azlin_registry::sync_rows::{
     HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads as Kept, SpaceSync, SyncFact, SyncRow,
 };
 use azlin_registry::Change;
-use azlin_seams::{Epoch, RestoreEpoch};
+use azlin_seams::{ByteCount, Epoch, RestoreEpoch};
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::{Again, HeadHash, HeadNumber};
 use azlin_wire::refuse::{Conflict, Forbidden, Lost, Refusal, WhyForbidden, WhyWait};
@@ -259,8 +258,7 @@ fn the_entry_that_is_the_least_safe_counts() {
 async fn a_full_account_takes_a_head_and_no_file() {
     let bed = Bed::new();
     let (laptop, bytes) = (bed.laptop().await, pack(1_000));
-    bed.desk
-        .change(&ALICE, |row| row.quota_bytes = ByteSize::new(1));
+    bed.desk.change(&ALICE, |row| row.quota = ByteCount::new(1));
     let got = bed.ask(&laptop, bed.put(HERS, &bytes), &bytes).await;
     assert_eq!(got.status(), Status::QuotaExceeded);
     bed.desk.will_say(taken(1));

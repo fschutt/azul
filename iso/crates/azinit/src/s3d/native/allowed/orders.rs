@@ -151,7 +151,8 @@ impl<S: Store, R: Gives> Allowed<S, R> {
     /// The right has ended, the group refused the order, or it cannot take it now.
     pub async fn order<O: Order<R>>(&self, order: O) -> Result<O::Done, Refused> {
         let said = self.in_time(order.request()?).await;
-        O::done(said.map_err(|why| why.told(O::DOING))?)
+        let done = O::done(said.map_err(|why| why.told(O::DOING))?);
+        done.map_err(|why| self.whose.hears(why))
     }
 }
 
@@ -163,6 +164,7 @@ impl<S: Store, R: TakesEntries> Allowed<S, R> {
     pub async fn take<E: Entry>(&self, entry: E) -> Result<E::Taken, Refused> {
         entry.is_what_was_asked(self.verb, self.about())?;
         let said = self.in_time(entry.request()?).await;
-        E::taken(said.map_err(|why| why.told(E::DOING))?)
+        let taken = E::taken(said.map_err(|why| why.told(E::DOING))?);
+        taken.map_err(|why| self.whose.hears(why))
     }
 }

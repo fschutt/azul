@@ -50,6 +50,7 @@ fn space(entries: u64, seconds: u64) -> SpaceHead {
         account: ACCOUNT,
         space: SPACE,
         place: place(entries),
+        times: Hash48::from_bytes([5; 48]),
         log: SpaceLog::Never {
             restores: RestoreEpoch::ZERO,
         },
@@ -62,6 +63,7 @@ fn team(entries: u64, seconds: u64) -> TeamHead {
         account: ACCOUNT,
         place: place(entries),
         state: Hash48::from_bytes([6; 48]),
+        times: Hash48::from_bytes([5; 48]),
         signed: at(seconds),
     }
 }

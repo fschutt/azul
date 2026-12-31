@@ -2,8 +2,8 @@
 //! client that needs no socket.
 //!
 //! The metadata group is the real one, `meta.db` with its rules, and the shards lie on twelve folders. What the
-//! tests put in its place is everything around them: the rows of the control database, the clock, and the moment
-//! at which something fails.
+//! tests put in its place is everything around them: the other servers, the clock, and the moment at which something
+//! fails. The rows of the accounts are those of the group. The control database has none for them, as on a real server.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -24,16 +24,18 @@ use azlin_guest_proof::testkit::Servers;
 use azlin_keys::{ChainSeq, Entropy, EntropyError};
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Status;
-use azlin_proto::control::{Bucket as Row, ControlSnapshot, ReadOnlyWhy};
+use azlin_proto::control::{ControlSnapshot, ReadOnlyWhy};
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, Sure};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{
-    sign_hello_proof, AccountId, AnchorSet, AnchorsFrom, ClientVersion, CredentialNonce, DeviceId,
-    DocumentKey, Exporter, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MapEpoch, MapHash,
-    MapMark, MemberId, MetaGroupId, Place as PlaceInLog, PolicyEpoch, SignerId, SpaceId,
+    sign_hello_proof, AccountId, AccountKind, AnchorSet, AnchorsFrom, ClientVersion,
+    CredentialNonce, DeviceId, DocumentKey, Exporter, Features, HelloFrom, KeyEpoch, KeyWindow,
+    LeaderTime, MapEpoch, MapHash, MapMark, MemberId, MetaGroupId, Place as PlaceInLog,
+    PolicyEpoch, SignerId, SpaceId,
 };
+use azlin_registry::account::note;
 use azlin_registry::canon::from_slice;
 use azlin_registry::check::{identity_keys_now, Places, SignedWith};
 use azlin_registry::dispatch::sync::{SyncCmd, SyncReply};
@@ -41,10 +43,11 @@ use azlin_registry::dispatch::{Answer as Reply, Checks, Command};
 use azlin_registry::keys::{credential_key_standing, EpochPin, KeyPins, KeyStanding, Pinned};
 use azlin_registry::restore::coming::{all_back, ComesBack};
 use azlin_registry::restore::Plan;
-use azlin_registry::rows::{KeyKind, KeyState};
+use azlin_registry::rows::{AccountRow, AccountState, KeyKind, KeyState};
 use azlin_registry::sync_rows::{FilesBack, ObjectAt, RestoreRow, SyncFact, SyncRow};
-use azlin_registry::{Change, KeyEpochRow, MemRegistry, RegistryRead, StoreError};
-use azlin_seams::{Epoch, Hash48, RestoreEpoch};
+use azlin_registry::testkit::Fixture;
+use azlin_registry::{Change, KeyEpochRow, MemRegistry, RegistryRead, RegistryStore, StoreError};
+use azlin_seams::{ByteCount, Epoch, Hash48, RestoreEpoch};
 use azlin_wire::body::BodyLength;
 use azlin_wire::head::Header;
 use azlin_wire::ids::{Named, NodeId, ObjectName, RepositoryName, UploadId};
@@ -63,7 +66,7 @@ use bytes::Bytes;
 use futures::Stream;
 use tokio::sync::{mpsc, oneshot, Notify};
 
-use super::account::{Account, Around, Home, Move};
+use super::account::Account;
 use super::allowed::{About, Asker, By, May, Reach, Right, Said, Seen, Whether, Yes};
 use super::answer::Ended;
 use super::between::{
@@ -81,11 +84,12 @@ use super::session::Guest;
 use super::settings;
 use super::store::{Moves, Standing, Store, TooFast, Way};
 use super::verbs::{Rules, Verbs};
-use crate::s3d::control::Looked;
 use crate::s3d::feed::test_source::Memory;
 use crate::s3d::feed::{Feed, Room};
 use crate::s3d::ingest::tests::{stage0, Stage0};
 use crate::s3d::map::Signed;
+use crate::s3d::meta::db::MetaDb;
+use crate::s3d::meta::registry::account::in_the_state;
 use crate::s3d::meta::registry::checks::Checker;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
@@ -96,7 +100,7 @@ use crate::s3d::placed::tests::MemMeta;
 use crate::s3d::placed::{write_session, BodyWritten};
 use crate::s3d::store::faults::DiskFault;
 use crate::s3d::stored::{Stored, Wanted};
-use crate::s3d::{ingest, seal_entry, used_in, LeaderView, NodeError};
+use crate::s3d::{ingest, seal_entry, LeaderView, NodeError};
 
 /// The time at which every test begins.
 pub(crate) const NOW: u64 = 1_800_000_000;
@@ -121,6 +125,8 @@ pub(crate) enum Fault {
     NoRows,
     /// The rows about the keys of the group cannot be read, until the test ends it.
     NoKeyRows,
+    /// Whether somebody may, and the accounts, cannot be read, until the test ends it.
+    NoAccounts,
     /// The next entry of this kind does not get there, and nobody hears of it.
     LostBefore(&'static str),
     /// The next entry of this kind counts, and its answer gets lost.
@@ -132,14 +138,14 @@ pub(crate) enum Fault {
     /// The group has no leader until the test ends it: no entry is logged and no row is read.
     NoLeader,
     /// The group takes entries of this kind and says nothing, until the test ends it. Then it does what they ask.
-    /// [`ROW`] is a question for a row, of an object or of the registry. [`CONTROL`] is one for the control database.
+    /// [`ROW`] is a question for a row, of an object or of the registry. [`READS_ON`] is one for how far the leader has read.
     Silent(&'static str),
 }
 
 /// The name for [`Fault::Silent`] of a question for a row.
 pub(crate) const ROW: &str = "row";
-/// The name for [`Fault::Silent`] of a look into the control database.
-pub(crate) const CONTROL: &str = "control";
+/// The name for [`Fault::Silent`] of a question for how far the leader has read.
+pub(crate) const READS_ON: &str = "reads on";
 /// The name for [`Fault::Silent`] of a question for a new credential, before the leader has it.
 pub(crate) const REFRESH: &str = "refresh";
 
@@ -187,15 +193,8 @@ pub(crate) fn numbers_from(number: u32) -> Pinned {
 pub(crate) struct World {
     pub(crate) now: u64,
     pub(crate) standing: Standing,
-    pub(crate) accounts: HashMap<String, Row>,
-    /// What an account held when it became read-only.
-    pub(crate) frozen: HashMap<String, u64>,
-    /// Accounts that the control database has and this node has not heard of yet.
-    pub(crate) late: Vec<Row>,
-    /// Whether the node has heard from the control database at all.
-    pub(crate) heard: bool,
-    /// Whether the control database answers when the node asks it once more.
-    pub(crate) looks: Looked,
+    /// Accounts that the leader has and this node has not read of yet. It has them after it has caught up.
+    pub(crate) unread: HashSet<AccountId>,
     pub(crate) map: Option<MapMark>,
     pub(crate) fault: Option<Fault>,
     /// Out of whose share each question came that had a right.
@@ -265,26 +264,17 @@ pub(crate) struct Desk {
     speaks: Notify,
 }
 
-pub(crate) fn row(account: &AccountId) -> Row {
-    Row {
-        name: account.to_string(),
-        block_id: 1,
-        quota_bytes: ByteSize::gib(1),
-        read_only: false,
-        canary: false,
-        created_at: 0,
-        deleted_at: None,
-        retention_days: azlin_proto::units::Days::new(14),
-        lockdown_until: None,
-        ban_until: None,
-        read_only_reason: Default::default(),
+/// An account that is paid for 1 GiB.
+pub(crate) fn row(account: &AccountId) -> AccountRow {
+    AccountRow {
+        quota: ByteCount::gib(1),
+        ..Fixture::new().account_row(*account, AccountKind::Personal)
     }
 }
 
 impl Desk {
     fn over(group: Arc<MemMeta>) -> Desk {
-        let accounts = [ALICE, BOB].map(|account| (account.to_string(), row(&account)));
-        Desk {
+        let desk = Desk {
             stage: stage0(),
             feed: Feed::new(Arc::new(Memory(Arc::clone(&group))), Room::STANDARD),
             fair: {
@@ -298,11 +288,7 @@ impl Desk {
             around: Mutex::new(World {
                 now: NOW,
                 standing: Standing::Works,
-                accounts: HashMap::from(accounts),
-                frozen: HashMap::new(),
-                late: Vec::new(),
-                heard: true,
-                looks: Looked::Answered,
+                unread: HashSet::new(),
                 map: Some(map_number(3)),
                 fault: None,
                 seats: Vec::new(),
@@ -335,7 +321,11 @@ impl Desk {
             }),
             silent: Notify::new(),
             speaks: Notify::new(),
+        };
+        for account in [ALICE, BOB] {
+            desk.has(row(&account));
         }
+        desk
     }
 
     /// Waits as long as the group stays silent about `kind`.
@@ -372,33 +362,55 @@ impl Desk {
         self.around.lock().unwrap()
     }
 
-    pub(crate) fn change(&self, account: &AccountId, change: impl FnOnce(&mut Row)) {
-        let mut around = self.around();
-        change(around.accounts.get_mut(&account.to_string()).unwrap());
+    /// The metadata group has this account from now on.
+    pub(crate) fn has(&self, row: AccountRow) {
+        self.group.with_db(|db| {
+            let mut rows = SqlRegistry::new(&db.conn);
+            rows.commit(&[Change::PutAccount(row)]).unwrap();
+        });
     }
 
-    /// The rows of the control database, as the leader has them.
-    fn rows(&self) -> ControlSnapshot {
-        ControlSnapshot {
-            buckets: self.around().accounts.values().cloned().collect(),
-            ..ControlSnapshot::default()
-        }
+    pub(crate) fn change(&self, account: &AccountId, change: impl FnOnce(&mut AccountRow)) {
+        let read = |db: &MetaDb| SqlRegistry::new(&db.conn).account(account).unwrap();
+        let mut row = self.group.with_db(read).unwrap();
+        change(&mut row);
+        self.has(row);
+    }
+
+    /// The account, as the group has it.
+    fn account_now(&self, account: &AccountId) -> Option<Account> {
+        let now = LeaderTime::from_secs(self.around().now);
+        let read = self.group.with_db(|db| in_the_state(db, account, now));
+        read.unwrap()
     }
 
     pub(crate) fn holds(&self, account: &AccountId) -> Used {
-        let (rows, bucket) = (self.rows(), account.to_string());
-        let used = self.group.with_db(|db| used_in(db, &rows, &bucket));
-        used.unwrap()
+        self.account_now(account).unwrap().used()
     }
 
-    /// The account is unpaid from now on, and the leader has written down what it holds.
+    /// The account is unpaid from now on, and its row says what it held at that moment.
     pub(crate) fn freeze(&self, account: &AccountId) {
-        let held = self.holds(account).own;
-        self.around().frozen.insert(account.to_string(), held);
+        let stored = |db: &MetaDb| SqlRegistry::new(&db.conn).stored(account).unwrap();
+        let stored = self.group.with_db(stored);
         self.change(account, |row| {
-            row.read_only = true;
-            row.read_only_reason = ReadOnlyWhy::Unpaid;
+            row.state = AccountState::ReadOnly;
+            row.holds = row.holds.with(ReadOnlyWhy::Unpaid).unwrap();
+            *row = note(row.clone(), stored);
         });
+    }
+
+    /// What this node has read about an account.
+    fn read_account<T>(&self, account: &AccountId, of: impl FnOnce(&Desk) -> Option<T>) -> Read<T> {
+        {
+            let around = self.around();
+            if around.fault == Some(Fault::NoAccounts) {
+                return Read::NotKnown(Why::Unreadable);
+            }
+            if around.unread.contains(account) {
+                return Read::NotThere;
+            }
+        }
+        of(self).map_or(Read::NotThere, Read::Known)
     }
 
     /// From now on every disk of the node fails when it is read.
@@ -465,6 +477,7 @@ impl Desk {
                 | Fault::NoLeaderFor(_)
                 | Fault::LostAfterThenNoLeader(_)
                 | Fault::NoKeyRows
+                | Fault::NoAccounts
                 | Fault::Silent(_),
             )
             | None => Ok(()),
@@ -562,7 +575,8 @@ impl Desk {
 
     /// The entry as the leader logs it, when another node of the group proposed it.
     fn sealed(&self, request: RaftRequest) -> Result<RaftRequest, NodeError> {
-        let (rows, frozen_bytes) = (self.rows(), self.around().frozen.clone());
+        // the control database has no row for an account of this protocol
+        let (rows, frozen_bytes) = (ControlSnapshot::default(), HashMap::new());
         let now = self.around().now as i64;
         let sealed = self.group.with_db(|db| {
             let leader = LeaderView {
@@ -714,37 +728,13 @@ impl Store for Arc<Desk> {
     type Seat = ();
     type Turn = Turn;
 
-    fn account(&self, bucket: &Bucket) -> Read<Account> {
-        let around = Desk::around(self);
-        if !around.heard {
-            return Read::NotKnown(Why::NoAnswer);
-        }
-        match around.accounts.get(bucket.as_str()) {
-            None => Read::NotThere,
-            Some(row) => {
-                let held = around.frozen.get(bucket.as_str()).copied();
-                let beside = Around {
-                    home: Home::Here,
-                    moves: Move::No,
-                    frozen_at: held.map(ByteSize::new),
-                };
-                Read::Known(Account::of(row, beside, LeaderTime::from_secs(around.now)))
-            }
-        }
+    async fn account(&self, account: &AccountId) -> Read<Account> {
+        self.read_account(account, |desk| desk.account_now(account))
     }
 
-    async fn look_again(&self) -> Looked {
-        self.silence(CONTROL).await;
-        let mut around = Desk::around(self);
-        match around.looks {
-            Looked::NoAnswer => {}
-            Looked::Answered => {
-                for row in std::mem::take(&mut around.late) {
-                    around.accounts.insert(row.name.clone(), row);
-                }
-            }
-        }
-        around.looks
+    async fn group_of(&self, account: &AccountId) -> Read<MetaGroupId> {
+        let read = |db: &MetaDb| SqlRegistry::new(&db.conn).account(account).unwrap();
+        self.read_account(account, |desk| Some(desk.group.with_db(read)?.meta_group))
     }
 
     fn standing(&self) -> Standing {
@@ -759,6 +749,32 @@ impl Store for Arc<Desk> {
             }
         }
         Read::Known(around.may(whether))
+    }
+
+    async fn enters(&self, whether: &Whether) -> Read<(May, Option<Account>)> {
+        let may = match self.may(whether).await {
+            Read::Known(may) => may,
+            Read::NotThere => return Read::NotThere,
+            Read::NotKnown(why) => return Read::NotKnown(why),
+        };
+        let owner = match &may {
+            May::Yes(yes) => yes.owner,
+            May::Never
+            | May::Smaller
+            | May::Ended
+            | May::Behind
+            | May::Expired
+            | May::Revoked(_) => None,
+        };
+        let account = match owner {
+            None => None,
+            Some(owner) => match self.account(&owner).await {
+                Read::Known(account) => Some(account),
+                Read::NotThere => None,
+                Read::NotKnown(why) => return Read::NotKnown(why),
+            },
+        };
+        Read::Known((may, account))
     }
 
     async fn identity_keys(&self) -> Read<AnchorSet> {
@@ -801,8 +817,10 @@ impl Store for Arc<Desk> {
     }
 
     async fn catch_up(&self) -> Result<(), NodeError> {
+        self.silence(READS_ON).await;
         self.unread()?;
         let mut around = Desk::around(self);
+        around.unread.clear();
         around.rights = around.rights_of_the_leader.clone();
         let late = std::mem::take(&mut around.late_keys);
         around.keys.seed(&late);
@@ -920,11 +938,6 @@ impl Store for Arc<Desk> {
         let mut around = Desk::around(self);
         around.turns = around.turns.checked_sub(1)?;
         Some(Turn(Arc::clone(self)))
-    }
-
-    async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {
-        self.unread()?;
-        Ok(self.holds(&bucket.as_str().parse().unwrap()))
     }
 
     async fn row_for(&self, whether: &Whether, place: &Place) -> Result<RowSays, NodeError> {
