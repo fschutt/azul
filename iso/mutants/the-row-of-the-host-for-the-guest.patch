@@ -1,0 +1,15 @@
+# row: S0981
+# why: somebody who asks for the row of a guest's account in a space gets the one of the host
+# killers: azinit:s3d::native::restores::tests::a_guest_and_her_host_get_the_row_of_each_other
+# replay: iso/scripts/mutants.sh --patch iso/mutants/the-row-of-the-host-for-the-guest.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/restores.rs
++++ b/iso/crates/azinit/src/s3d/native/restores.rs
+@@ -129,7 +129,7 @@
+     let Some(record) = of_the_storage(rows, number)? else {
+         return Ok(InSpace::NoRestore);
+     };
+-    let row = match team_in_space(rows, owner, space, account, record.number)? {
++    let row = match team_in_space(rows, owner, space, owner, record.number)? {
+         TeamInSpace::Row(row) => Some(*row),
+         TeamInSpace::NoRow => None,
+         TeamInSpace::NotNamed => return Ok(InSpace::NotNamed),

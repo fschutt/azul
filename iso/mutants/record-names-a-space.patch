@@ -4,12 +4,12 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/record-names-a-space.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/native/restores.rs
 +++ b/iso/crates/azinit/src/s3d/native/restores.rs
-@@ -78,7 +78,7 @@
-     };
-     match record.of {
-         RestoreOf::Storage => {}
--        RestoreOf::Space { .. } => return Ok(None),
-+        RestoreOf::Space { .. } => {}
-     }
-     let row = match whose_log(rows, teams, asker, now)? {
-         Some(account) => of_the_team(rows, &account, record.number)?,
+@@ -156,7 +156,7 @@
+     Ok(record.filter(|record| match record.of {
+         RestoreOf::Storage => true,
+         // it names the space
+-        RestoreOf::Space { .. } => false,
++        RestoreOf::Space { .. } => true,
+     }))
+ }
+ 

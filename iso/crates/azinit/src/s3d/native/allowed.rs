@@ -89,7 +89,7 @@ use super::names::Bucket;
 use super::on_disks::OnDisks;
 use super::operator::Desks;
 use super::pay::Prices;
-use super::restores::record_for;
+use super::restores::{record_for, record_in_space, InSpace};
 use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast};
 use super::told::Told;
@@ -877,6 +877,23 @@ impl<S: Store> Allowed<S, may::Anybody> {
     ) -> Result<Option<SignedRestore>, Refused> {
         let (asker, now) = (self.whether.asker.clone(), self.free().now());
         self.look_with(move |rows, checks| record_for(rows, checks.teams, &asker, number, now))
+            .await
+    }
+}
+
+impl<S: Store> Allowed<S, may::Read> {
+    /// The signed record of a restore of the whole storage, with the row of an account that the member list of the space names
+    /// ([`record_in_space`]).
+    ///
+    /// # Errors
+    /// The rows cannot be read now.
+    pub(super) async fn restore_in_space(
+        &self,
+        account: AccountId,
+        number: Setting<RestoreEpoch>,
+    ) -> Result<InSpace, Refused> {
+        let (owner, space) = (self.held.owner, self.held.space);
+        self.look(move |rows| record_in_space(rows, &owner, &space, &account, number))
             .await
     }
 }

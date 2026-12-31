@@ -189,7 +189,9 @@ impl<S: Store> Inner<S> {
             Question::MapGet(ask) => self.map_get(guest, ask),
             Question::RestoreGet(ask) => match ask.of {
                 WhoseRow::Own => restores::restore_get(self.enter(guest, &ask).await?, ask).await,
-                WhoseRow::InSpace { .. } => Err(Refused::NotBuilt),
+                WhoseRow::InSpace { .. } => {
+                    restores::restore_get_in_space(self.enter(guest, &ask).await?, ask).await
+                }
             },
             Question::PackPut(ask) => {
                 packs::pack_put(self.enter(guest, &ask).await?, ask, body).await
