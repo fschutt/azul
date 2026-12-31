@@ -31,7 +31,7 @@ use crate::effects::RegistryDelta;
 use crate::members::{AppSpec, MemberState};
 use crate::ops::{
     AppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState,
-    InviteSecret, NextGroupKey, Op, OpName, PolicyScope, Which, Wipe,
+    InviteSecret, NameOf, NextGroupKey, Op, OpName, PolicyScope, Which, Wipe,
 };
 use crate::proposal::{RawEntry, Signer};
 use crate::replay::{replay, replay_stored};
@@ -384,8 +384,20 @@ fn random_entry(rng: &mut Rng, kit: &SignedKit) -> RawEntry {
         },
         30 => {
             sealed = chance(rng, 5, 6).then(|| vec![7; 9]);
-            Op::GroupRename {
-                group: group(any_of(rng, &groups, 80)),
+            match below(rng, 3) {
+                0 => Op::GroupRename {
+                    group: group(any_of(rng, &groups, 80)),
+                },
+                1 => Op::Rename {
+                    who: NameOf::Member {
+                        member: member(any_of(rng, &members, 160)),
+                    },
+                },
+                _ => Op::Rename {
+                    who: NameOf::Device {
+                        device: device(any_of(rng, &devices, 150)),
+                    },
+                },
             }
         }
         31 => Op::GroupRole {

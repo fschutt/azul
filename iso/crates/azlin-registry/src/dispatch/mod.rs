@@ -127,6 +127,9 @@ impl core::fmt::Debug for Checks<'_> {
 pub enum AccountNeeds {
     /// The account takes writes. For whatever adds bytes or rows: a file, a link, a new member.
     Writes,
+    /// The account takes heads and entries of a log, but maybe no files. On an encrypted drive somebody deletes a file with these.
+    /// So whoever has not paid still writes them, and makes room.
+    Commits,
     /// The owner may delete. For whatever makes files go. While the account is being closed
     /// or its recovery code was used, he may not.
     Deletes,
@@ -261,6 +264,7 @@ fn account_takes(
 ) -> Result<(), Halt> {
     let op = match needs {
         AccountNeeds::Writes => BucketOp::Write,
+        AccountNeeds::Commits => BucketOp::IndexCommit,
         AccountNeeds::Deletes => BucketOp::Delete,
         AccountNeeds::Open => BucketOp::Read,
         AccountNeeds::LooksItself => return Ok(()),

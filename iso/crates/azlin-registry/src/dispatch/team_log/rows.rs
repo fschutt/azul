@@ -261,6 +261,7 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
             }),
             RegistryDelta::Member(member) => self.member(member),
             RegistryDelta::Device(device) => self.device(device, state, done),
+            RegistryDelta::DeviceName { device, name } => self.device_name(device, name),
             RegistryDelta::Group(group) => self.group(&GroupWrite::Group {
                 account,
                 group: group.id,
@@ -650,6 +651,19 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
         })
     }
 
+    /// A device is called something else. It came in with an older entry, and its row goes on naming that one.
+    fn device_name(&mut self, device: &DeviceId, name: &log::Names) -> Result<(), NotTaken> {
+        let row = self
+            .seen
+            .device(device)?
+            .ok_or(broken("renamed_device_without_row"))?;
+        self.put(Change::PutDevice(DeviceRow {
+            label_sealed: sealed(Some(name))?,
+            ..row
+        }));
+        Ok(())
+    }
+
     /// Takes a device out: its row, its credentials, and the note that it has not read yet.
     fn revoke(
         &mut self,
@@ -1006,6 +1020,7 @@ fn what_the_rows_show(order: &Op) -> Shows {
         | Op::GroupMove { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::GroupRekey { .. }

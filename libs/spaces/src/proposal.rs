@@ -164,7 +164,7 @@ pub struct SpaceEntry {
     pub sig: Vec<u8>,
     /// Further signatures over the same text (the admin quorum).
     pub cosigs: Vec<Cosig>,
-    /// The passkeys of the signer that say yes to it. Each signs `hash`.
+    /// The passkeys of those who signed it that say yes to it. Each signs `hash`.
     pub passkeys: Vec<PasskeyProof>,
 }
 

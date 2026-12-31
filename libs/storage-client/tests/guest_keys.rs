@@ -30,8 +30,8 @@ use azlin_known::Read;
 use azlin_seams::{sim::Rng, AccountKind, ChainSeq, Entropy, Epoch, KeyId, MemberId, Span, Stamp};
 use azlin_space_log::UpTo;
 use azlin_spaces::{
-    write_entry, DueReason, EntryText, GrantRole, GrantTo, Payer, SpaceKind, SpaceOp, TableName,
-    SPACE_CHAIN_DOMAIN,
+    write_entry, DueReason, EntryText, GrantRole, GrantTo, HistoryMode, Payer, SpaceKind, SpaceOp,
+    TableName, SPACE_CHAIN_DOMAIN,
 };
 use azlin_teamlog::{Role, TrustedKeys};
 use azlin_wire::{
@@ -185,6 +185,17 @@ impl Plans {
 
     /// Anna shares the space with this guest.
     fn lets_in(&mut self, to: GrantTo, time: Stamp) {
+        let grant = SpaceOp::Grant {
+            to,
+            role: GrantRole::Editor,
+            cap_bytes: None,
+            payer: Payer::Owner,
+        };
+        self.orders(grant, time);
+    }
+
+    /// Anna's phone signs this order, and the servers take it.
+    fn orders(&mut self, op: SpaceOp, time: Stamp) {
         let place = self.list(time).place().unwrap();
         let text = EntryText {
             space: SPACE,
@@ -193,12 +204,7 @@ impl Plans {
             epoch: place.restores,
             signer: self.anna.phone().id(),
             team: self.anna.log(time).place().unwrap(),
-            op: SpaceOp::Grant {
-                to,
-                role: GrantRole::Editor,
-                cap_bytes: None,
-                payer: Payer::Owner,
-            },
+            op,
         };
         let written = write_entry(&text).unwrap();
         let key = self.anna.phone().signing_key().unwrap();
@@ -262,7 +268,7 @@ impl Plans {
 }
 
 /// Carol with an account of her own, and "Plans", which Anna shares with her.
-fn shared_with_carol() -> (Plans, Account) {
+fn shared_with_carol(history: HistoryMode) -> (Plans, Account) {
     let time = days_ago(2);
     let carol = Account::opened_by("Carol", time, 3);
     let log = carol.log(time);
@@ -273,6 +279,9 @@ fn shared_with_carol() -> (Plans, Account) {
         log: log.place().unwrap(),
     };
     let mut plans = Plans::of_anna(time);
+    if history != HistoryMode::Full {
+        plans.orders(SpaceOp::History { mode: history }, time);
+    }
     plans.lets_in(guest, time);
     (plans, carol)
 }
@@ -299,7 +308,7 @@ fn second() -> Epoch {
 async fn a_guest_opens_the_space() {
     let (storage, folder) = (Storage::start(1), Room::new("client"));
     let client = annas_client(&storage, &folder).await;
-    let (mut plans, carol) = shared_with_carol();
+    let (mut plans, carol) = shared_with_carol(HistoryMode::Full);
     assert!(plans.opens(&carol).newest().is_err());
 
     let mut list = plans.list(NOW);
@@ -329,7 +338,7 @@ async fn a_guest_opens_the_space() {
 async fn a_space_with_a_guest_gets_a_new_key() {
     let (storage, folder) = (Storage::start(1), Room::new("client"));
     let client = annas_client(&storage, &folder).await;
-    let (mut plans, carol) = shared_with_carol();
+    let (mut plans, carol) = shared_with_carol(HistoryMode::Full);
     let mut list = plans.list(NOW);
     let nobody = NotFound {
         what: Missing::Person,
@@ -367,6 +376,26 @@ async fn a_space_with_a_guest_gets_a_new_key() {
     plans.wraps.extend(given);
     let hers = plans.opens(&carol);
     assert_eq!(hers.newest().unwrap().key_id(), next.key().key_id());
+    client.stop().await;
+}
+
+/// Whoever comes into this space later does not read what is older. So key 1 is not for Carol, and her computer neither says that it is missing nor
+/// asks for it every time.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_key_that_is_not_for_a_guest_is_not_missing() {
+    let (storage, folder) = (Storage::start(1), Room::new("client"));
+    let client = annas_client(&storage, &folder).await;
+    let (mut plans, carol) = shared_with_carol(HistoryMode::Forward);
+    let mut list = plans.list(NOW);
+    carol.shows_her(&storage);
+    read_guest_keys(&client, &mut list, NOW).await.unwrap();
+    let next = plans.next_key(&list, Why::Wanted).unwrap();
+    plans.have(&next, NOW);
+
+    let hers = plans.opens(&carol);
+    assert_eq!(hers.newest().unwrap().key_id(), next.key().key_id());
+    assert!(matches!(hers.numbered(Epoch::FIRST), Read::NotThere));
+    assert_eq!(hers.missing_from(), None);
     client.stop().await;
 }
 

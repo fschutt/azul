@@ -41,8 +41,8 @@ use crate::hash::entry_hash;
 use crate::members::AppSpec;
 use crate::ops::{
     AppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState,
-    InviteSecret, NextGroupKey, NextMemberKeys, Op, OpName, PolicyScope, WayKeys, Which, Wipe,
-    MOST_PASSKEYS, MOST_WAYS,
+    InviteSecret, NameOf, NextGroupKey, NextMemberKeys, Op, OpName, PolicyScope, WayKeys, Which,
+    Wipe, MOST_PASSKEYS, MOST_WAYS,
 };
 use crate::passkeys::PasskeyKey;
 use crate::proposal::{RawEntry, Signer, PREIMAGE_MAX, TEAM_LOG_DOMAIN};
@@ -377,6 +377,7 @@ words! {
         31 AccountDelete,
         32 MemberResume,
         33 OrderCarry,
+        34 Rename,
     }
 }
 
@@ -598,6 +599,10 @@ choices! {
         1 Account,
         2 Group(id),
     }
+    NameOf {
+        1 Member { member },
+        2 Device { device },
+    }
     Which {
         1 One { device },
         2 AllBut { member, device },
@@ -637,6 +642,7 @@ choices! {
         31 AccountDelete,
         32 MemberResume { member },
         33 OrderCarry { order },
+        34 Rename { who },
     }
 }
 

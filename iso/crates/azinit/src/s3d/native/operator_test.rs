@@ -272,7 +272,7 @@ async fn a_long_order_goes_on_and_keeps_nobody_else_away() {
     heard.retain(|(order, _)| *order == StoreOrder::Snapshot);
     assert_eq!(heard.len(), 1);
     let unknown = give(number + 1, StoreOrder::HowItEnded(Ticket::new(7))).await;
-    assert!(matches!(unknown, Ended::No(StoreNo::NotThere { .. })));
+    assert_eq!(unknown, Ended::Done(StoreDone::NoSuchTicket));
 }
 
 #[test]

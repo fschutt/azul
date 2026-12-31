@@ -1719,7 +1719,7 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
                 trusted: Vec::new(),
                 newest: None,
                 refused: Vec::new(),
-                error: Some(e),
+                error: Some(format!("{e:#}")),
             },
         });
     }
