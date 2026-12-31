@@ -4590,7 +4590,7 @@ fn check_https_reachability(host: &str, found: &[std::net::IpAddr]) -> Result<cr
         headers: vec![("Host".to_string(), host.to_string())],
         body: Vec::new(),
         content_type: String::new(),
-        limits: CallLimits { timeout: RequestTimeout::Overall(Duration::from_secs(5)), answer: ExpectedBody::Any { max: 64 * 1024 } },
+        limits: CallLimits { timeout: RequestTimeout::Overall(Duration::from_secs(5)), answer: ExpectedBody::Stream { max: 64 * 1024 } },
     };
     let (status, vary_cookie, set_cookie) = match transport.send(&call) {
         Ok(reply) => {
