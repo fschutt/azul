@@ -24,6 +24,10 @@ impl Closes for Fake {
         Ok(())
     }
 
+    fn keep_paid(&self) -> std::time::Duration {
+        std::time::Duration::MAX
+    }
+
     fn key_round(&self) -> KeyRound {
         let plans = locked(&self.plans).clone().map_or(Ok(SpaceKeyNow::Good), Err);
         KeyRound {

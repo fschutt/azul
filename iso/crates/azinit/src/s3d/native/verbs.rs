@@ -13,19 +13,20 @@ use azlin_registry::dispatch::spaces::Message;
 use azlin_wire::question::Question;
 use azlin_wire::verbs::{
     Adding, Hello, LinkUpdating, LogEntryKind, LogWanted, ObjectClass, Reading, RecordsOf, Wanted,
-    WhichSpaces,
+    WhichSpaces, WhoseRow,
 };
 use futures::StreamExt;
 
 use super::allowed::{may, Free, Who};
 use super::answer::Refused;
-use super::between::{After, Behind, Body, Link, Out};
+use super::between::{After, Behind, Body, ComesFrom, Link, Out};
 use super::counts::Counts;
 use super::credential::Judge;
 use super::limit::in_time;
 use super::reply::{tell, Reply};
 use super::session::Guest;
 use super::store::Store;
+use super::told::Told;
 use super::uploads::{Keep, Uploads};
 // with a name of its own: `log` is also the crate that writes the log of this server
 use super::log as space_logs;
@@ -41,6 +42,8 @@ pub struct Rules {
     /// An older app than this can only ask for its update.
     pub smallest: ClientVersion,
     pub connections_per_device: u64,
+    /// Connections with which people of one network have opened links. A link has no device, and as many people open it as have it.
+    pub visitors_per_network: u64,
     pub uploads_per_device: u64,
     pub keep: Keep,
     /// How long a client waits for its answer after the last byte of its question. Then it hears whether nothing was
@@ -55,6 +58,8 @@ impl Rules {
         // there is no older one yet
         smallest: ClientVersion::new(0, 0, 0),
         connections_per_device: CONNECTIONS_PER_DEVICE,
+        // a school behind one address, and the pages of its people go on to the next server when it is full
+        visitors_per_network: 256,
         uploads_per_device: OPEN_UPLOAD_SESSIONS_PER_DEVICE,
         keep: Keep {
             open: Duration::from_secs(24 * 3600),
@@ -84,7 +89,9 @@ pub(super) struct Inner<S: Store> {
     pub(super) free: Free<S>,
     pub(super) judge: Judge,
     pub(super) devices: Counts<Who>,
+    pub(super) visitors: Counts<ComesFrom>,
     pub(super) uploads: Uploads,
+    pub(super) told: Told,
     pub(super) rules: Rules,
 }
 
@@ -95,7 +102,9 @@ impl<S: Store> Verbs<S> {
             free: Free::new(store),
             judge,
             devices: Counts::new(rules.connections_per_device),
+            visitors: Counts::new(rules.visitors_per_network),
             uploads: Uploads::new(rules.uploads_per_device, rules.keep),
+            told: Told::default(),
             rules,
         };
         Verbs {
@@ -178,9 +187,10 @@ impl<S: Store> Inner<S> {
             Question::Hello(_) | Question::Watch(_) => Err(Refused::SecondCaller),
             Question::Ping(ask) => self.ping(guest, ask).await,
             Question::MapGet(ask) => self.map_get(guest, ask),
-            Question::RestoreGet(ask) => {
-                restores::restore_get(self.enter(guest, &ask).await?, ask).await
-            }
+            Question::RestoreGet(ask) => match ask.of {
+                WhoseRow::Own => restores::restore_get(self.enter(guest, &ask).await?, ask).await,
+                WhoseRow::InSpace { .. } => Err(Refused::NotBuilt),
+            },
             Question::PackPut(ask) => {
                 packs::pack_put(self.enter(guest, &ask).await?, ask, body).await
             }

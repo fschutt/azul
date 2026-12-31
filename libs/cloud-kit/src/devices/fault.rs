@@ -5,8 +5,9 @@ use std::fmt;
 use azlin_chain::RestoreRefusal;
 use azlin_client::{
     enroll::{
-        BadNote, InvitationStands, NoAnswer, NoEntry, NoInvitation, NoKeys, NoLock, NoPasskey,
-        NoPersonKey, NotComing, NotLetIn, NotWelcome, NotWithdrawn, PersonStands,
+        BadNote, InvitationStands, NoAnswer, NoEntry, NoGroupOrder, NoHelp, NoInvitation, NoKeys,
+        NoLock, NoPasskey, NoPersonKey, NotComing, NotLetIn, NotOrdered, NotWelcome, NotWithdrawn,
+        PersonStands,
     },
     new_keys::{NoNewKey, NotKept},
     signed_in::{BadList, List, NoSpace, NotRead},
@@ -63,6 +64,12 @@ pub enum Fault {
     NoRestore(RestoreRefusal),
     /// The list of the passkeys of this person stays as it is.
     Passkey(NoPasskey),
+    /// This is no order that somebody here gives or signs. Example: a rule cannot have this value.
+    NoOrder(NotOrdered),
+    /// The devices of somebody else stay as they are.
+    NoHelp(NoHelp),
+    /// The groups stay as they are.
+    NoGroup(NoGroupOrder),
     /// The new computer was not let in.
     NotLetIn(NotLetIn),
     /// The computers were not taken out.
@@ -252,6 +259,9 @@ impl Fault {
             | Fault::NotOpened(_)
             | Fault::OtherKind { .. }
             | Fault::Passkey(_)
+            | Fault::NoOrder(_)
+            | Fault::NoHelp(_)
+            | Fault::NoGroup(_)
             | Fault::NotLetIn(_)
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)
@@ -318,6 +328,9 @@ impl fmt::Display for Fault {
                 "the storage says that it was set back to an older copy, and its operator has not signed that: {why}"
             ),
             Fault::Passkey(why) => why.fmt(f),
+            Fault::NoOrder(why) => why.fmt(f),
+            Fault::NoHelp(why) => why.fmt(f),
+            Fault::NoGroup(why) => why.fmt(f),
             Fault::NotLetIn(why) => why.fmt(f),
             Fault::NotTakenOut(why) => why.fmt(f),
             Fault::NoSpace(why) => why.fmt(f),
@@ -426,6 +439,47 @@ impl From<NoPasskey> for Fault {
     }
 }
 
+impl From<NotOrdered> for Fault {
+    fn from(why: NotOrdered) -> Fault {
+        match why {
+            NotOrdered::Entry(why) => why.into(),
+            why @ (NotOrdered::Outside(_)
+            | NotOrdered::TooNew(_)
+            | NotOrdered::Empty
+            | NotOrdered::NotAnOrder
+            | NotOrdered::Text(_)
+            | NotOrdered::OtherOrder
+            | NotOrdered::OtherNote
+            | NotOrdered::SignedAlready
+            | NotOrdered::EnoughSigned
+            | NotOrdered::DoesNotCount) => Fault::NoOrder(why),
+        }
+    }
+}
+
+impl From<NoHelp> for Fault {
+    fn from(why: NoHelp) -> Fault {
+        match why {
+            NoHelp::Entry(why) => why.into(),
+            why @ (NoHelp::Yourself | NoHelp::NoneThere | NoHelp::Keys) => Fault::NoHelp(why),
+        }
+    }
+}
+
+impl From<NoGroupOrder> for Fault {
+    fn from(why: NoGroupOrder) -> Fault {
+        match why {
+            NoGroupOrder::Key(NoNewKey::Team(why)) => why.into(),
+            NoGroupOrder::Key(why) => Fault::NoNewKey(why),
+            why @ (NoGroupOrder::NoKeyOfNames
+            | NoGroupOrder::Name(_)
+            | NoGroupOrder::Nobody
+            | NoGroupOrder::NoSuchGroup
+            | NoGroupOrder::Entropy(_)) => Fault::NoGroup(why),
+        }
+    }
+}
+
 impl From<BadNote> for Fault {
     fn from(why: BadNote) -> Fault {
         Fault::BadNote(why)
@@ -508,6 +562,9 @@ impl From<Fault> for DriveError {
             | Fault::OtherKind { .. }
             | Fault::NoRestore(_)
             | Fault::Passkey(_)
+            | Fault::NoOrder(_)
+            | Fault::NoHelp(_)
+            | Fault::NoGroup(_)
             | Fault::NotLetIn(_)
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)

@@ -39,7 +39,13 @@ fn given(
     let now = LeaderTime::from_secs(now);
     let record = record_for(rows, checker.checks().teams, asker, number, now).unwrap();
     if let Some(record) = &record {
-        assert_eq!(RestoreGet { number }.check_record(record), Ok(()));
+        let account = match asker {
+            Asker::Known(known) => Some(known.who.account),
+            Asker::Stranger | Asker::OtherNode => None,
+        };
+        let of = WhoseRow::Own;
+        let checked = RestoreGet { number, of }.check_record(record, account);
+        assert_eq!(checked, Ok(()));
     }
     record
 }
@@ -127,6 +133,7 @@ async fn whoever_opens_an_account_gets_the_record_first() {
     let (stranger, _) = bed.stranger();
     let newest = || RestoreGet {
         number: Setting::Unset,
+        of: WhoseRow::Own,
     };
     let got = bed.ask(&stranger, newest(), b"").await;
     assert_eq!(found(&got), RestoreFound::NotThere);
@@ -139,11 +146,12 @@ async fn whoever_opens_an_account_gets_the_record_first() {
         let got = bed.ask(guest, newest(), b"").await;
         assert_eq!(found(&got), RestoreFound::Here);
         let record = SignedRestore::decode(&got.body).unwrap();
-        assert_eq!(newest().check_record(&record), Ok(()));
+        assert_eq!(newest().check_record(&record, None), Ok(()));
         assert!(record.shown.as_slice().is_empty());
     }
     let number = Setting::Is(RestoreEpoch::new(3));
-    let got = bed.ask(&stranger, RestoreGet { number }, b"").await;
+    let of = WhoseRow::Own;
+    let got = bed.ask(&stranger, RestoreGet { number, of }, b"").await;
     assert_eq!(found(&got), RestoreFound::NotThere);
 
     for (fault, why) in [

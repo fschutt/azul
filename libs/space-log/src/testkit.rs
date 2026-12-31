@@ -44,9 +44,10 @@ use azlin_seams::{
 
 use crate::body::{Author, Before, Body, FilesRoot, Home, Pack, Position, Sealed};
 use crate::check::{named_body, Checked, NotTaken};
+use crate::codec::read_entry;
 use crate::entry::{hash_of, MakeError};
 use crate::kind::{Kind, Losses};
-use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
+use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint, Replaced};
 use crate::origins::{Line, NewTable, Origins};
 use crate::places::WhichList;
 use crate::space::{KeyChange, Members, ReadSoFar, Writer};
@@ -349,10 +350,13 @@ impl ReadSoFar for People {
 /// The log of a space in memory. It gives out what was put in, as a storage does, and counts how often somebody asks.
 pub struct Log {
     space: SpaceId,
-    objects: BTreeMap<EntryRef, Vec<u8>>,
+    /// The entries, by the name of the object.
+    objects: BTreeMap<String, Vec<u8>>,
     /// The sealed lists, tables and pages, by name.
     lists: BTreeMap<String, Vec<u8>>,
     newest: Option<EntryRef>,
+    /// The heads that the storage remembers.
+    heads: Vec<EntryRef>,
     dice: Dice,
     opened: Cell<u32>,
 }
@@ -366,6 +370,7 @@ impl Log {
             objects: BTreeMap::new(),
             lists: BTreeMap::new(),
             newest: None,
+            heads: Vec::new(),
             dice: Dice::new(u64::from(space)),
             opened: Cell::new(0),
         }
@@ -505,14 +510,12 @@ impl Log {
 
     /// The names of everything that lies in the storage.
     pub fn stored(&self) -> impl Iterator<Item = String> + '_ {
-        let entries = self.objects.keys().map(EntryRef::object);
-        entries.chain(self.lists.keys().cloned())
+        self.objects.keys().chain(self.lists.keys()).cloned()
     }
 
     /// Deletes everything whose name is not in this set.
     pub fn delete_all_but(&mut self, names: &BTreeSet<String>) {
-        self.objects
-            .retain(|entry, _| names.contains(&entry.object()));
+        self.objects.retain(|name, _| names.contains(name));
         self.lists.retain(|name, _| names.contains(name));
     }
 
@@ -528,7 +531,8 @@ impl Log {
     /// The entry was not made ([`Body::sign`]).
     pub fn add(&mut self, person: &Person, body: &Body) -> Result<EntryRef, MakeError> {
         let written = body.sign(&person.key, &mut self.dice)?;
-        self.store(written.point(), written.bytes().to_vec())
+        let bytes = written.bytes().to_vec();
+        self.store(written.point(), body.before.replaced(), bytes)
     }
 
     /// The same without a look at what stands in it, for an entry that no honest device would make.
@@ -538,11 +542,29 @@ impl Log {
     /// The key gave no signature, or the entry is too long.
     pub fn add_as_it_is(&mut self, person: &Person, body: &Body) -> Result<EntryRef, MakeError> {
         let written = body.sign_as_it_is(&person.key, &mut self.dice)?;
-        self.store(written.point(), written.bytes().to_vec())
+        let bytes = written.bytes().to_vec();
+        self.store(written.point(), body.before.replaced(), bytes)
+    }
+
+    /// The same, and the new head names the newest entry of the log as the one that it replaces, whatever the entry says. A storage takes a
+    /// head only so, and it cannot look into the entry.
+    ///
+    /// # Errors
+    ///
+    /// The key gave no signature, or the entry is too long.
+    pub fn add_behind_the_head(
+        &mut self,
+        person: &Person,
+        body: &Body,
+    ) -> Result<EntryRef, MakeError> {
+        let written = body.sign_as_it_is(&person.key, &mut self.dice)?;
+        let bytes = written.bytes().to_vec();
+        self.store(written.point(), self.head_that_goes(), bytes)
     }
 
     /// Stores these bytes as an entry with this number, and names them by their own hash. So a head can point to them, and only the check
-    /// of the entry can find what is wrong.
+    /// of the entry can find what is wrong. The head names the one that it replaces as the entry does, or the newest one when nobody can read
+    /// the entry.
     ///
     /// # Errors
     ///
@@ -553,26 +575,51 @@ impl Log {
         bytes: Vec<u8>,
     ) -> Result<EntryRef, MakeError> {
         let hash = hash_of(&bytes);
-        self.store(LogPoint { number, hash }, bytes)
+        let replaced = read_entry(&bytes).map_or_else(
+            |_| self.head_that_goes(),
+            |entry| entry.body.before.replaced(),
+        );
+        self.store(LogPoint { number, hash }, replaced, bytes)
     }
 
-    fn store(&mut self, point: LogPoint, bytes: Vec<u8>) -> Result<EntryRef, MakeError> {
+    fn head_that_goes(&self) -> Replaced {
+        self.newest.map_or(Replaced::Nothing, |entry| {
+            Replaced::Head(entry.value_hash())
+        })
+    }
+
+    fn store(
+        &mut self,
+        point: LogPoint,
+        replaced: Replaced,
+        bytes: Vec<u8>,
+    ) -> Result<EntryRef, MakeError> {
         let name = EntryName::draw(&mut self.dice).map_err(KeyFault::Entropy)?;
-        let entry = EntryRef { point, name };
-        self.objects.insert(entry, bytes);
+        let entry = EntryRef {
+            point,
+            name,
+            replaced,
+        };
+        self.objects.insert(entry.object(), bytes);
+        self.heads.push(entry);
         self.newest = Some(entry);
         Ok(entry)
+    }
+
+    /// The storage deletes its older heads. The entries stay.
+    pub fn forget_the_older_heads(&mut self) {
+        self.heads.clear();
     }
 
     /// The bytes of an entry.
     #[must_use]
     pub fn bytes(&self, entry: &EntryRef) -> Option<&[u8]> {
-        self.objects.get(entry).map(Vec::as_slice)
+        self.objects.get(&entry.object()).map(Vec::as_slice)
     }
 
     /// The storage loses this entry.
     pub fn lose(&mut self, entry: &EntryRef) {
-        self.objects.remove(entry);
+        self.objects.remove(&entry.object());
     }
 
     /// From now on this entry is the newest one, as when somebody writes on top of it at the same moment as somebody else.
@@ -590,8 +637,16 @@ impl Log {
 impl Entries for Log {
     fn opened(&self, entry: &EntryRef) -> Read<Vec<u8>> {
         self.opened.set(self.opened.get().saturating_add(1));
-        match self.objects.get(entry) {
+        match self.objects.get(&entry.object()) {
             Some(bytes) => Read::Known(bytes.clone()),
+            None => Read::NotThere,
+        }
+    }
+
+    fn replaced_by(&self, entry: &EntryRef) -> Read<EntryRef> {
+        let is_it = |head: &&EntryRef| entry.replaced == Replaced::Head(head.value_hash());
+        match self.heads.iter().find(is_it) {
+            Some(head) => Read::Known(*head),
             None => Read::NotThere,
         }
     }

@@ -552,15 +552,18 @@ impl Account {
 
     /// Whether the row came with the newest head, or with one of the same place that is at most as much older as a head
     /// may be. In between an order that waited can have counted, without an entry of its own.
+    ///
+    /// When something signed names a later place than that head, no row is of now.
     fn is_of_now<T>(&self, seen: &Seen<T>) -> bool {
-        self.newest.as_ref().is_some_and(|newest| {
-            let newest = newest.told();
-            let behind = newest
-                .signed
-                .as_secs()
-                .saturating_sub(seen.signed.as_secs());
-            newest.place.seq == seen.head && behind <= HEAD_AGE_MOST.as_secs()
-        })
+        !self.is_behind()
+            && self.newest.as_ref().is_some_and(|newest| {
+                let newest = newest.told();
+                let behind = newest
+                    .signed
+                    .as_secs()
+                    .saturating_sub(seen.signed.as_secs());
+                newest.place.seq == seen.head && behind <= HEAD_AGE_MOST.as_secs()
+            })
     }
 
     fn is_nobody(&self, id: RowId, place: ChainSeq) -> bool {
@@ -710,7 +713,8 @@ impl OtherTeam for Account {
     /// nobody has his number, is an answer only when it came with the newest head.
     ///
     /// Example: Carol's row came with the head of entry 30, and she leaves with entry 35. Then an answer about Dora
-    /// brings the head of entry 40. Nobody has said since whether Carol is there, so somebody has to ask.
+    /// brings the head of entry 40. Nobody has said since whether Carol is there, so somebody has to ask. The same holds when
+    /// the table of a new key names entry 40.
     fn member(&self, member: &MemberId) -> Read<Belongs> {
         let not_known = Read::NotKnown(Why::NoAnswer);
         let person = self.members.get(member);
@@ -718,7 +722,7 @@ impl OtherTeam for Account {
             let newest = self.newest.as_ref().map(|head| head.told().place.seq);
             let nobody = self.nobody.get(&RowId::Member(*member));
             let nobody = nobody.map(|seen| seen.head);
-            return if nobody.is_some() && nobody == newest {
+            return if nobody.is_some() && nobody == newest && !self.is_behind() {
                 Read::NotThere
             } else {
                 not_known
