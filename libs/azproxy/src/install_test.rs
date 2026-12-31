@@ -826,6 +826,99 @@ fn external_reachability_message_flags_hoster_firewall_when_open_locally() {
     assert!(blocked.contains("open locally but blocked externally"), "{blocked}");
     assert!(blocked.contains("Netcup"), "{blocked}");
     let closed = external_reachability_message("pages.example.org", 443, false, Err("connection refused")).unwrap();
-    assert!(closed.contains("not reachable externally"), "{closed}");
+    assert!(closed.contains("not open locally and not reachable externally"), "{closed}");
+    assert!(closed.contains("require sudo"), "{closed}");
     assert!(closed.contains("sudo ufw status"), "{closed}");
+}
+
+#[test]
+fn low_port_message_for_requires_sudo_when_privilege_is_none() {
+    let no_sudo = low_port_message_for(&[80, 443], 1024, "none", "azbuild@example.org", 22, "--public");
+    assert!(no_sudo.starts_with("cannot open port 80 and 443: server requires sudo\n"), "{no_sudo}");
+    assert!(no_sudo.contains("ssh -t azbuild@example.org 'sudo ~/.local/bin/azproxy install --mode system --public'"), "{no_sudo}");
+    assert!(no_sudo.contains("net.ipv4.ip_unprivileged_port_start"), "{no_sudo}");
+    let custom_port = sudo_install_command("azbuild@example.org", 2222, "");
+    assert_eq!(custom_port, "ssh -t -p 2222 azbuild@example.org 'sudo ~/.local/bin/azproxy install --mode system'");
+    let with_sudo = low_port_message_for(&[80, 443], 1024, "sudo", "azbuild@example.org", 22, "--public");
+    assert!(!with_sudo.contains("server requires sudo"), "{with_sudo}");
+    assert!(with_sudo.contains("net.ipv4.ip_unprivileged_port_start"), "{with_sudo}");
+}
+
+#[test]
+fn run_with_probe_reports_sudo_requirement_and_reachability_warnings() {
+    // User mode + PRIVILEGE=none + public ports
+    let mut user_bench = bench(vec![output(0, &PROBE_OK.replace("PRIVILEGE=sudo", "PRIVILEGE=none"), "")]);
+    user_bench.args.mode = Some(Mode::User);
+    user_bench.args.https_bind = Some("0.0.0.0".to_string());
+    let err = run_with_probe(
+        &user_bench.ssh,
+        &user_bench.home,
+        &user_bench.args,
+        None,
+        &mut |_| true,
+        &mut OsRng,
+        &mut |_| {},
+        &mut Vec::new(),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "low-port");
+    assert!(err.message.contains("cannot open port 443 and 80: server requires sudo"), "{}", err.message);
+    assert!(err.message.contains("ssh -t ") && err.message.contains("sudo ~/.local/bin/azproxy install --mode system"), "{}", err.message);
+
+    // System mode + PRIVILEGE=none + public ports
+    let mut sys_bench = bench(vec![output(0, &PROBE_OK.replace("PRIVILEGE=sudo", "PRIVILEGE=none"), "")]);
+    sys_bench.args.mode = Some(Mode::System);
+    sys_bench.args.https_bind = Some("0.0.0.0".to_string());
+    let err = run_with_probe(
+        &sys_bench.ssh,
+        &sys_bench.home,
+        &sys_bench.args,
+        None,
+        &mut |_| true,
+        &mut OsRng,
+        &mut |_| {},
+        &mut Vec::new(),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "no-sudo");
+    assert!(err.message.contains("cannot open port 443 and 80: server requires sudo"), "{}", err.message);
+    assert!(err.message.contains("ssh -t ") && err.message.contains("--mode user"), "{}", err.message);
+
+    // Reachability warnings during install via probe callback
+    let mut replies = answers("changed");
+    replies[2] = output(0, "SERVICE=active\nBIND=127.0.0.1\nPORT=8080\nHTTP=503\nHTTPS=on\nHTTPS_PORT=443\nREDIRECT=80\nLOCAL_OPEN= 443\n", "");
+    let reach_bench = bench(replies);
+    let mut notes = Vec::new();
+    let probe = |_host: &str, port: u16| {
+        if port == 443 {
+            Err("connection timed out".to_string())
+        } else {
+            Err("connection refused".to_string())
+        }
+    };
+    let installed = run_with_probe(
+        &reach_bench.ssh,
+        &reach_bench.home,
+        &reach_bench.args,
+        None,
+        &mut |_| true,
+        &mut OsRng,
+        &mut |event| {
+            if let Event::Note(note) = event {
+                notes.push(note.clone());
+            }
+        },
+        &mut Vec::new(),
+        Some(&probe),
+    )
+    .unwrap();
+    assert_eq!(installed.port, 8080);
+    assert!(notes.iter().any(|n| n.contains("port 443") && n.contains("open locally but blocked externally")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("port 80") && n.contains("not open locally") && n.contains("require sudo")), "{notes:?}");
+
+    let parsed = Output { stdout: "HTTPS=on\nHTTPS_PORT=8443\nREDIRECT=0\nLOCAL_OPEN= 8443 8080\n".to_string(), ..Output::default() };
+    assert_eq!(configured_web_ports(&parsed), vec![8443]);
+    assert_eq!(local_open_ports(&parsed), vec![8443, 8080]);
 }

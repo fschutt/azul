@@ -1191,6 +1191,8 @@ fn trust_and_apply_take_a_signed_removal_once_and_the_settings_reach_the_next_st
     let (code, out, _) = go(&env, &format!("trust {} {root_flag}", key_file.display()));
     assert_eq!((code, out.contains("from now on")), (0, true), "{out}");
     assert!(go(&env, &format!("trust {} {root_flag}", key_file.display())).1.contains("nothing changed"));
+    assert!(go(&env, &format!("trust --key-file {} {root_flag}", key_file.display())).1.contains("nothing changed"));
+    assert_eq!(go(&env, &format!("trust {} --key-file {} {root_flag}", key_file.display(), key_file.display())).0, 64);
     let (other, _) = generate_control_key(&mut OsRng).unwrap();
     let other_file = dir.path().join("other.pub");
     std::fs::write(&other_file, public_text(&other)).unwrap();
@@ -2667,4 +2669,40 @@ fn the_bare_command_shows_the_servers_there_are() {
     let (code, text, _) = go(&env, "");
     assert!(code == 0 && text.contains("web") && text.contains("example.org") && text.contains("The seven verbs:"), "{text}");
     assert!(!text.contains("azproxy install USER@HOST"), "{text}");
+}
+
+#[cfg(feature = "install")]
+#[test]
+fn deploy_reachability_warnings_skips_local_probe_when_all_open_and_distinguishes_causes() {
+    use std::cell::Cell;
+    let called = Cell::new(false);
+    let none = deploy_reachability_warnings(
+        "pages.example.org",
+        &|_, _| Ok(()),
+        &|_| {
+            called.set(true);
+            Vec::new()
+        },
+    );
+    assert!(none.is_empty() && !called.get());
+
+    let seen_ports = std::cell::RefCell::new(Vec::new());
+    let warnings = deploy_reachability_warnings(
+        "pages.example.org",
+        &|_, port| {
+            if port == 443 {
+                Err("connection timed out".to_string())
+            } else {
+                Err("connection refused".to_string())
+            }
+        },
+        &|ports| {
+            *seen_ports.borrow_mut() = ports.to_vec();
+            vec![443]
+        },
+    );
+    assert_eq!(*seen_ports.borrow(), vec![80, 443]);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].contains("port 80") && warnings[0].contains("not open locally") && warnings[0].contains("require sudo"), "{warnings:?}");
+    assert!(warnings[1].contains("port 443") && warnings[1].contains("open locally but blocked externally"), "{warnings:?}");
 }

@@ -1050,7 +1050,63 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
         }
         (false, _) => seen.end().code(),
     };
+    #[cfg(feature = "install")]
+    if scoped.value("root").is_none() && !took.is_empty() && job.env.ssh.is_none() {
+        warn_deploy_reachability(job.home, job.env, &took, err);
+    }
     Ok(opens.status(status))
+}
+
+/// Probes external TCP ports 80 and 443 on `server_host`; only invokes `local_open` if a port fails
+/// externally, and formats crisp warnings distinguishing local bind/sudo from hoster firewall blocks.
+#[cfg(feature = "install")]
+pub(crate) fn deploy_reachability_warnings(server_host: &str, probe: &dyn Fn(&str, u16) -> Result<(), String>, local_open: &dyn Fn(&[u16]) -> Vec<u16>) -> Vec<String> {
+    let mut failed = Vec::new();
+    for port in [80_u16, 443_u16] {
+        if let Err(why) = probe(server_host, port) {
+            failed.push((port, why));
+        }
+    }
+    if failed.is_empty() {
+        return Vec::new();
+    }
+    let failed_ports: Vec<u16> = failed.iter().map(|(port, _)| *port).collect();
+    let open = local_open(&failed_ports);
+    failed
+        .into_iter()
+        .filter_map(|(port, why)| crate::install::external_reachability_message(server_host, port, open.contains(&port), Err(&why)))
+        .collect()
+}
+
+/// Non-fatal post-deploy reachability check for remote servers: warns on `err` if TCP 80 or 443
+/// is not reachable externally, checking `ss -Hltn` over SSH only for closed ports to distinguish
+/// local bind/sudo failures from external host/cloud firewall blocks.
+#[cfg(feature = "install")]
+fn warn_deploy_reachability(home: &Home, env: &Env, servers: &[String], err: &mut dyn Write) {
+    let ssh = CliSsh::of(env);
+    let tcp_probe = |host: &str, port: u16| crate::install::probe_tcp_reachability(host, port, std::time::Duration::from_secs(2));
+    for name in servers {
+        let Ok(record) = home.record(name) else { continue };
+        let Ok((user, server_host)) = crate::home::split_login(&record.login) else { continue };
+        if server_host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
+            continue;
+        }
+        let target = azworkspace_core::ssh::Target {
+            host: server_host.to_string(),
+            port: record.ssh_port,
+            user: user.to_string(),
+            key_path: record.key.clone(),
+            known_hosts: home.known_hosts(),
+        };
+        let warnings = deploy_reachability_warnings(server_host, &tcp_probe, &|ports| {
+            let port_list = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(" ");
+            let script = format!("LOCAL_OPEN=''\nif command -v ss >/dev/null 2>&1; then for P in {port_list}; do if [ -n \"$(ss -Hltn \"sport = :$P\" 2>/dev/null)\" ]; then LOCAL_OPEN=\"$LOCAL_OPEN $P\"; fi; done; fi\necho \"LOCAL_OPEN=$LOCAL_OPEN\"\n");
+            crate::remote::Remote::new(&ssh, target.clone()).run(&script, 10).map(|out| crate::install::local_open_ports(&out)).unwrap_or_default()
+        });
+        for warning in warnings {
+            let _ = writeln!(err, "azproxy: warning: {warning}");
+        }
+    }
 }
 
 /// Whether visitors reach a version that its servers give them.
@@ -2476,7 +2532,21 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let label = args.ssh.clone();
     let ssh = CliSsh::of(env);
     let mut report = Vec::new();
-    let installed = crate::install::run(&ssh, &home, &args, env.exe_dir.as_deref(), &mut |key| crate::remote::ask_on_terminal(&label, key), &mut azul_crypto::rng::OsRng, &mut report, err)?;
+    let tcp_probe = |host: &str, port: u16| crate::install::probe_tcp_reachability(host, port, std::time::Duration::from_secs(2));
+    let probe: Option<&dyn Fn(&str, u16) -> Result<(), String>> = if env.ssh.is_none() { Some(&tcp_probe) } else { None };
+    let installed = crate::install::run_with_probe(
+        &ssh,
+        &home,
+        &args,
+        env.exe_dir.as_deref(),
+        &mut |key| crate::remote::ask_on_terminal(&label, key),
+        &mut azul_crypto::rng::OsRng,
+        &mut |event| {
+            let _ = writeln!(err, "{}", event.line());
+        },
+        &mut report,
+        probe,
+    )?;
     let text = String::from_utf8_lossy(&report).into_owned();
     // Only now is it known what the server is called, and so whether it is in a network already.
     // The server says it itself when another computer of yours put it into a network that this one does not know.
@@ -3210,7 +3280,12 @@ fn accept_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
 }
 
 fn trust_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
-    let file = parsed.positionals.first().ok_or_else(|| Failure::usage("trust: the file with the public control key is needed. Try: azproxy help trust"))?;
+    let file = match (parsed.value("key-file"), parsed.positionals.first()) {
+        (Some(_), Some(_)) => return Err(Failure::usage("trust: name the key file once: azproxy trust KEYFILE (or --key-file FILE)")),
+        (Some(file), None) => file,
+        (None, Some(file)) => file.as_str(),
+        (None, None) => return Err(Failure::usage("trust: the file with the public control key is needed. Try: azproxy help trust")),
+    };
     let (_, store) = resolve(parsed)?;
     let text = Store::read_text(Path::new(file))?;
     let trusted = control::trust(&store, &text, parsed.has("replace"))?;

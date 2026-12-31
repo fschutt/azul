@@ -357,6 +357,8 @@ pub struct Facts {
     pub arch: String,
     pub triple: &'static str,
     pub installed: String,
+    /// What `PRIVILEGE=` reported (`root`, `sudo`, or `none`).
+    pub privilege: String,
     /// The lowest port a user without privileges may listen on (`net.ipv4.ip_unprivileged_port_start`, 1024 when the server
     /// does not say).
     pub port_start: u16,
@@ -411,7 +413,8 @@ pub fn parse_probe(output: &Output, mode: Mode) -> Result<Facts, Failure> {
     }
     let arch = value("ARCH");
     let triple = triple_for(&arch).map_err(|_| unfit("cpu", &format!("its CPU is {arch:?}; x86_64 and aarch64 are supported")))?;
-    if mode == Mode::System && (value("PRIVILEGE") == "none" || value("PRIVILEGE").is_empty()) {
+    let privilege = value("PRIVILEGE");
+    if mode == Mode::System && (privilege == "none" || privilege.is_empty()) {
         return Err(unfit("no-sudo", "the user is not root and sudo asks for a password; use root, allow sudo without a password for this user, or install the proxy as a service of this user: --mode user"));
     }
     if mode == Mode::System && value("SYSTEMD") != "1" {
@@ -422,7 +425,7 @@ pub fn parse_probe(output: &Output, mode: Mode) -> Result<Facts, Failure> {
     }
     let port_start = value("PORT_START").parse::<u16>().unwrap_or(1024);
     let web_ports_free = value("FREE_80") == "1" && value("FREE_443") == "1";
-    Ok(Facts { arch, triple, installed: value("INSTALLED"), port_start, is_fresh: value("SETTINGS") == "0", web_ports_free })
+    Ok(Facts { arch, triple, installed: value("INSTALLED"), privilege, port_start, is_fresh: value("SETTINGS") == "0", web_ports_free })
 }
 
 /// The ports the proxy listens on after this install: `port`, and with `--https-bind` the port of HTTPS (443 when not given) and of
@@ -845,6 +848,13 @@ elif [ "$FIREWALL" = firewalld ]; then
 fi
 echo "FIREWALL=$FIREWALL"
 echo "FIREWALL_CLOSED=$CLOSED"
+LOCAL_OPEN=''
+if command -v ss >/dev/null 2>&1; then
+  for P in $CHECK_PORTS; do
+    if [ -n "$(ss -Hltn "sport = :$P" 2>/dev/null)" ]; then LOCAL_OPEN="$LOCAL_OPEN $P"; fi
+  done
+fi
+echo "LOCAL_OPEN=$LOCAL_OPEN"
 if [ "$STATE" != active ]; then
   {log_lines}
 fi
@@ -852,7 +862,36 @@ fi
     )
 }
 
-/// Explains why user mode cannot bind privileged ports below `port_start` and names the three fixes.
+/// Formats a one-line interactive SSH command for running a system-mode install with `sudo` once.
+#[must_use]
+pub fn sudo_install_command(login: &str, ssh_port: u16, extra_flags: &str) -> String {
+    let port_flag = if ssh_port == 22 { String::new() } else { format!("-p {ssh_port} ") };
+    let flags = if extra_flags.is_empty() { String::new() } else { format!(" {extra_flags}") };
+    format!("ssh -t {port_flag}{login} 'sudo ~/.local/bin/azproxy install --mode system{flags}'")
+}
+
+fn system_install_flags(args: &InstallArgs) -> String {
+    let mut parts = Vec::new();
+    if let Some(port) = args.port {
+        parts.push(format!("--port {port}"));
+    }
+    if let Some(bind) = &args.https_bind {
+        if bind == "0.0.0.0" && args.https_port.is_none() && args.redirect_port.is_none() {
+            parts.push("--public".to_string());
+        } else {
+            parts.push(format!("--https-bind {bind}"));
+            if let Some(port) = args.https_port {
+                parts.push(format!("--https-port {port}"));
+            }
+            if let Some(port) = args.redirect_port {
+                parts.push(format!("--redirect-port {port}"));
+            }
+        }
+    }
+    parts.join(" ")
+}
+
+/// Explains why user mode cannot bind privileged ports below `port_start` and names the fixes.
 #[must_use]
 pub fn low_port_message(low: &[u16], port_start: u16) -> String {
     let list = low.iter().map(u16::to_string).collect::<Vec<_>>().join(" and ");
@@ -867,6 +906,25 @@ pub fn low_port_message(low: &[u16], port_start: u16) -> String {
     )
 }
 
+/// Explains a low-port refusal with server privilege context: when `privilege` is `"none"` or empty,
+/// explicitly states `"cannot open port <ports>: server requires sudo"` and prints the one-line
+/// interactive `sudo` command to run once.
+#[must_use]
+pub fn low_port_message_for(low: &[u16], port_start: u16, privilege: &str, login: &str, ssh_port: u16, extra_flags: &str) -> String {
+    if matches!(privilege, "none" | "") {
+        let list = low.iter().map(u16::to_string).collect::<Vec<_>>().join(" and ");
+        let cmd = sudo_install_command(login, ssh_port, extra_flags);
+        format!(
+            "cannot open port {list}: server requires sudo\n\
+             Run once interactively with sudo: {cmd}\n\
+             {}",
+            low_port_message(low, port_start)
+        )
+    } else {
+        low_port_message(low, port_start)
+    }
+}
+
 /// Checks whether a port is reachable via TCP from this machine.
 #[must_use]
 pub fn probe_tcp_reachability(host: &str, port: u16, timeout: std::time::Duration) -> Result<(), String> {
@@ -875,8 +933,51 @@ pub fn probe_tcp_reachability(host: &str, port: u16, timeout: std::time::Duratio
     TcpStream::connect_timeout(&addr, timeout).map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Configured HTTPS and redirect ports reported by [`check_script`] when `HTTPS=on`.
+#[must_use]
+pub fn configured_web_ports(checked: &Output) -> Vec<u16> {
+    if pick(checked, "HTTPS").as_deref() != Some("on") {
+        return Vec::new();
+    }
+    let https_port = pick(checked, "HTTPS_PORT").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0).unwrap_or(443);
+    let redirect_port = match pick(checked, "REDIRECT") {
+        None => Some(80),
+        Some(text) => text.parse::<u16>().ok().filter(|p| *p != 0),
+    };
+    let mut ports = vec![https_port];
+    if let Some(redirect) = redirect_port.filter(|redirect| *redirect != https_port) {
+        ports.push(redirect);
+    }
+    ports
+}
+
+/// Ports reported in `LOCAL_OPEN=...` by [`check_script`] (or the deploy reachability check).
+#[must_use]
+pub fn local_open_ports(output: &Output) -> Vec<u16> {
+    pick(output, "LOCAL_OPEN").map(|text| text.split_whitespace().filter_map(|word| word.parse::<u16>().ok()).filter(|port| *port != 0).collect()).unwrap_or_default()
+}
+
+/// Probes external TCP reachability of `ports` on `host`, comparing against `local_open` reported
+/// by the server, and returns any actionable warning lines.
+#[must_use]
+pub fn reachability_warnings(host: &str, ports: &[u16], local_open: &[u16], probe: &dyn Fn(&str, u16) -> Result<(), String>) -> Vec<String> {
+    ports
+        .iter()
+        .copied()
+        .filter(|port| *port != 0)
+        .filter_map(|port| {
+            let result = probe(host, port);
+            let borrowed = match &result {
+                Ok(()) => Ok(()),
+                Err(why) => Err(why.as_str()),
+            };
+            external_reachability_message(host, port, local_open.contains(&port), borrowed)
+        })
+        .collect()
+}
+
 /// Formats an actionable external reachability diagnostic, clearly distinguishing a port that is open
-/// locally but blocked by an external/hoster firewall (such as Netcup) from a local failure.
+/// locally but blocked by an external/hoster firewall (such as Netcup) from a local bind/sudo failure.
 #[must_use]
 pub fn external_reachability_message(host: &str, port: u16, local_open: bool, external_result: Result<(), &str>) -> Option<String> {
     match external_result {
@@ -884,9 +985,16 @@ pub fn external_reachability_message(host: &str, port: u16, local_open: bool, ex
         Err(why) if local_open => Some(format!(
             "port {port} on {host} is open locally but blocked externally ({why}): check your hoster/cloud firewall (for example Netcup SCP, Hetzner, or security group rules) and local firewall (sudo ufw status; sudo nft list ruleset)"
         )),
-        Err(why) => Some(format!(
-            "port {port} on {host} is not reachable externally ({why}): verify the service is listening, then check local firewall (sudo ufw status; sudo nft list ruleset) and hoster firewall"
-        )),
+        Err(why) => {
+            let local_hint = if port < 1024 {
+                "verify the service is bound to it (low ports < 1024 require sudo / --mode system or cap_net_bind_service)"
+            } else {
+                "verify the service is listening"
+            };
+            Some(format!(
+                "port {port} on {host} is not open locally and not reachable externally ({why}): {local_hint}, then check local firewall (sudo ufw status; sudo nft list ruleset) and hoster firewall"
+            ))
+        }
     }
 }
 
@@ -984,6 +1092,17 @@ pub fn run_in_process(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, b
 /// again).
 #[allow(clippy::too_many_arguments)]
 pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Option<&Path>, ask: &mut dyn FnMut(&HostKey) -> bool, rng: &mut dyn Rng, on: &mut dyn FnMut(&Event), out: &mut dyn Write) -> Result<Installed, Failure> {
+    run_with_probe(ssh, home, args, beside, ask, rng, on, out, None)
+}
+
+/// Like [`run_with`], and when `probe` is `Some`, checks external TCP reachability of the configured
+/// HTTPS and redirect ports after step 4 and emits warning notes comparing against `LOCAL_OPEN`.
+///
+/// # Errors
+///
+/// As [`run_with`].
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_probe(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Option<&Path>, ask: &mut dyn FnMut(&HostKey) -> bool, rng: &mut dyn Rng, on: &mut dyn FnMut(&Event), out: &mut dyn Write, probe: Option<&dyn Fn(&str, u16) -> Result<(), String>>) -> Result<Installed, Failure> {
     // The name of an instance is checked first: no name of a unit, a user or a path is made from it before that.
     let instance = Instance::new(args.instance.as_deref())?;
     if instance.name().is_some() && args.port.is_none() {
@@ -1057,7 +1176,20 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     let probed = remote.run_ok(&probe_script(&stage, &instance), SCRIPT_SECONDS, "asking the server what it is")?;
     // The folder is taken away again when anything stops the install before the script that does it itself.
     let mut staged = crate::remote::Stage::new(&remote, &stage);
-    let facts = parse_probe(&probed, mode)?;
+    let facts = parse_probe(&probed, mode).map_err(|failure| {
+        if failure.code == "no-sudo" {
+            let cmd = sudo_install_command(&login, ssh_port, &system_install_flags(args));
+            let ports = low_ports(&listening_ports(port, args), 1024);
+            let lead = if ports.is_empty() {
+                String::new()
+            } else {
+                format!("cannot open port {}: server requires sudo\n", ports.iter().map(u16::to_string).collect::<Vec<_>>().join(" and "))
+            };
+            Failure::new(failure.exit, &failure.code, format!("{lead}{}\nRun once interactively with sudo: {cmd}", failure.message))
+        } else {
+            failure
+        }
+    })?;
     if let Some(shadow) = pick(&probed, "SHADOW_BIN").filter(|path| !path.is_empty()) {
         on(&Event::Note(format!("warning: {shadow} on PATH shadows {}", instance.binary().replace("$HOME", "~"))));
     }
@@ -1067,7 +1199,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     if mode == Mode::User {
         let low = low_ports(&listening_ports(port, args), facts.port_start);
         if !low.is_empty() {
-            return Err(Failure::new(exit::REFUSED, "low-port", low_port_message(&low, facts.port_start)));
+            return Err(Failure::new(exit::REFUSED, "low-port", low_port_message_for(&low, facts.port_start, &facts.privilege, &login, ssh_port, &system_install_flags(args))));
         }
         if args.https_bind.is_none() || args.redirect_port.is_none() {
             on(&Event::Note(format!("warning: user-mode install without --https-bind / --redirect-port: mesh peer TLS rides on redirect-port (default 80; unprivileged >= {} in user mode, unless already configured)", facts.port_start)));
@@ -1138,19 +1270,18 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     let wants_certificate = pick(&checked, "HTTPS").is_some_and(|word| word == "on") && pick(&checked, "CERTIFICATE").is_none_or(|word| word == "none");
     let https_on = pick(&checked, "HTTPS").is_some_and(|word| word == "on");
     let firewall = if https_on {
-        let https_port = pick(&checked, "HTTPS_PORT").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0).unwrap_or(443);
-        let redirect_port = match pick(&checked, "REDIRECT") {
-            None => Some(80),
-            Some(text) => text.parse::<u16>().ok().filter(|p| *p != 0),
-        };
-        let mut configured = vec![https_port];
-        if let Some(redirect) = redirect_port {
-            configured.push(redirect);
-        }
+        let configured = configured_web_ports(&checked);
         firewall_sentence(pick(&checked, "FIREWALL").as_deref(), pick(&checked, "FIREWALL_CLOSED").as_deref(), &configured)
     } else {
         None
     };
+    if let Some(probe) = probe {
+        let web_ports = configured_web_ports(&checked);
+        let open_local = local_open_ports(&checked);
+        for warning in reachability_warnings(host, &web_ports, &open_local, probe) {
+            on(&Event::Note(format!("warning: {warning}")));
+        }
+    }
     let next = if follows.is_some() {
         format!("azproxy status --proxy {name}")
     } else {

@@ -106,7 +106,8 @@ static ACCEPT_FLAGS: [Flag; 6] = [
     LIMIT_FLAG,
 ];
 
-static TRUST_FLAGS: [Flag; 3] = [
+static TRUST_FLAGS: [Flag; 4] = [
+    Flag { name: "key-file", value: Some("FILE"), help: "the same as naming KEYFILE after trust" },
     CONFIG_FLAG,
     ROOT_FLAG,
     Flag { name: "replace", value: None, help: "replace the owner key this proxy takes records from (without it a proxy that has one refuses another)" },
@@ -563,7 +564,7 @@ pub static COMMANDS: [Command; 49] = [
     Command {
         name: "trust",
         summary: "set the owner key a proxy takes signed records from (run on the server)",
-        usage: "trust KEYFILE [--config FILE] [--root DIR] [--replace]",
+        usage: "trust (KEYFILE | --key-file FILE) [--config FILE] [--root DIR] [--replace]",
         details: "KEYFILE is the public control key of the owner (a text file that starts with azproxy-control-public 1). The proxy keeps it in control/owner.pub and takes records signed by it, and by nothing else. A proxy that has a key refuses another one unless you give --replace: changing the owner is done on purpose, at the server.",
         flags: &TRUST_FLAGS,
         positionals: 1,
