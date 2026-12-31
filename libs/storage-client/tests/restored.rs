@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 
 use azlin_chain::{
-    ChainId, Head, LogEnd, RestoreRefusal, RestoreRow, RestoreRows, VerifiedRestore,
+    ChainId, Head, LogEnd, RestoreRefusal, RestoreRow, RestoreRows, RowName, VerifiedRestore,
 };
 use azlin_client::{Client, Found, NoMap, NoNotice, NotDone};
 use azlin_cluster_map::{
@@ -25,7 +25,7 @@ use common::{
     device::settings,
     person::ACCOUNT,
     storage::{Fate, Storage},
-    SPACE,
+    OTHER_SPACE, SPACE,
 };
 
 const BOBS_ACCOUNT: AccountId = AccountId::from_bytes([8; 16]);
@@ -131,14 +131,14 @@ async fn a_member_hears_how_far_the_own_team_log_goes() {
 }
 
 /// One server hides the last restore: it says that there was none, or shows the one before. An entry with that number would be refused, and the
-/// next attempt could end at the same server. It does not matter whether it is asked first or last.
+/// next attempt could end at the same server. It does not matter whether it is asked first or second.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_server_cannot_hide_the_newest_restore() {
     let storage = Storage::start(3);
     let laptop = of_a_stranger(&storage).await;
     announce(&storage, &[map_key(0)], 2);
     let rows = || RestoreRows::new(survived()).unwrap();
-    for honest in 0..3 {
+    for honest in 0..2 {
         for lie in [says_none(), shows(&[map_key(0)], 1, rows(), false)] {
             for _ in 0..honest {
                 storage.state().fate(Verb::RestoreGet, Fate::AsAlways);
@@ -152,19 +152,19 @@ async fn one_server_cannot_hide_the_newest_restore() {
     assert_eq!(number_of(second), Some(2));
 }
 
-/// The storage was never set back, and three servers say so. When none can say it, that is another answer: an account that begins with the number 0
+/// The storage was never set back, and two servers say so. When none can say it, that is another answer: an account that begins with the number 0
 /// after a restore is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn that_nobody_can_say_it_now_is_not_that_there_was_none() {
     let storage = Storage::start(3);
     let laptop = of_a_stranger(&storage).await;
     assert_eq!(number_of(laptop.client.newest_restore().await), None);
-    assert_eq!(storage.state().count(Verb::RestoreGet), 3);
+    assert_eq!(storage.state().count(Verb::RestoreGet), 2);
     assert_eq!(
         number_of(laptop.client.restore_of_team(first()).await),
         None
     );
-    assert_eq!(storage.state().count(Verb::RestoreGet), 6);
+    assert_eq!(storage.state().count(Verb::RestoreGet), 4);
 
     // The first server has not read its rows, and it names a time that is longer than anybody waits here.
     let later = RetryAfter {
@@ -212,10 +212,7 @@ async fn a_record_that_does_not_count_is_not_taken() {
             shows(&signs, 1, whole(), true),
         ];
         for lie in odd {
-            // The storage has one server, which is asked twice.
-            for _ in 0..2 {
-                storage.state().fate(Verb::RestoreGet, lie.clone());
-            }
+            storage.state().fate(Verb::RestoreGet, lie);
             let asked = laptop.client.restore_of_team(first()).await;
             assert!(
                 matches!(asked, Err(NoNotice::NotDone(NotDone::NoAnswer(_)))),
@@ -256,18 +253,73 @@ async fn a_map_key_that_was_replaced_announces_no_restore() {
     assert_eq!(asked.unwrap_err(), NoNotice::NotDone(NotDone::Map(older)));
 }
 
-/// A row about another account is no word about the own one.
+/// A server shows Anna's laptop the row of Bob's account in place of hers. That is no answer to her question, and the next server gives one.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_row_of_another_account_says_nothing_about_the_own_one() {
-    let storage = Storage::start(1);
+async fn the_row_of_another_account_is_no_answer() {
+    let storage = Storage::start(2);
     let laptop = of_a_member(&storage).await;
+    announce(&storage, &[map_key(0)], 1);
     let row = RestoreRow::Chain {
         head: end_of(BOBS_ACCOUNT),
         before: RestoreEpoch::ZERO,
     };
-    storage.announce_rows(&[map_key(0)], 1, vec![row]);
+    let of_bob = RestoreRows::new([row]).unwrap();
+    let lie = shows(&[map_key(0)], 1, of_bob, true);
+    storage.state().fate(Verb::RestoreGet, lie);
     let Found::Here(record) = laptop.client.restore_of_team(first()).await.unwrap() else {
         panic!("it was announced");
     };
-    assert_eq!(record.position(&ChainId::team_log(ACCOUNT)), None);
+    assert!(record.covers(&ChainId::team_log(ACCOUNT)));
+    assert_eq!(storage.state().count(Verb::RestoreGet), 2);
+}
+
+/// A record can have a thousand rows, and a server picks those that are about this device. When it leaves one out, the laptop would believe that this
+/// list is younger than the copy, and would refuse the real one from then on. RED when it goes by the word of one server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_that_one_server_leaves_out_is_shown_by_the_next() {
+    let storage = Storage::start(2);
+    let laptop = of_a_member(&storage).await;
+    let log = RestoreRow::Log {
+        space: SPACE,
+        end: LogEnd::Empty,
+        before: RestoreEpoch::ZERO,
+    };
+    let rows = || [survived(), vec![log]].concat();
+    storage.announce_rows(&[map_key(0)], 1, rows());
+    let (team, list) = (ChainId::team_log(ACCOUNT), ChainId::space(SPACE));
+
+    let without = shows(&[map_key(0)], 1, RestoreRows::new(rows()).unwrap(), false);
+    storage.state().fate(Verb::RestoreGet, without);
+    let of_team = laptop.client.restore_of_team(first()).await.unwrap();
+    assert!(matches!(of_team, Found::Here(record) if record.covers(&team)));
+
+    for left_out in [
+        RowName::Chain(team),
+        RowName::Chain(list),
+        RowName::Log(SPACE),
+    ] {
+        let rows = RestoreRows::new(rows()).unwrap();
+        let restore = Storage::signed_restore(&[map_key(0)], first(), rows);
+        let without = Fate::shows(&restore.shown(|row| *row != left_out));
+        storage.state().fate(Verb::ObjectGet, without);
+        let in_space = laptop.client.restore_record(SPACE, first()).await.unwrap();
+        let Found::Here(record) = in_space else {
+            panic!("it was announced");
+        };
+        assert_eq!(record.rows().count(), 3, "{left_out}");
+    }
+}
+
+/// Bob has made his space after the restore, so the copy had nothing of it. Two servers say so, and that is the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_from_after_the_restore_has_no_row() {
+    let storage = Storage::start(3);
+    let laptop = of_a_member(&storage).await;
+    announce(&storage, &[map_key(0)], 1);
+    let newer = laptop.client.restore_record(OTHER_SPACE, first()).await;
+    let Found::Here(record) = newer.unwrap() else {
+        panic!("it was announced");
+    };
+    assert!(!record.covers(&ChainId::space(OTHER_SPACE)));
+    assert_eq!(storage.state().count(Verb::ObjectGet), 2);
 }
