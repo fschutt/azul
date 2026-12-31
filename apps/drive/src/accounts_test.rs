@@ -26,10 +26,7 @@ impl Closes for Fake {
 
     fn key_round(&self) -> KeyRound {
         let plans = locked(&self.plans).clone().map_or(Ok(SpaceKeyNow::Good), Err);
-        KeyRound {
-            account: Ok(KeysNow::Good),
-            spaces: BTreeMap::from([(PLANS, plans)]),
-        }
+        KeyRound::of(Ok(KeysNow::Good), BTreeMap::from([(PLANS, plans)]))
     }
 }
 

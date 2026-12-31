@@ -14,17 +14,11 @@ use super::*;
 const SPACE: SpaceId = SpaceId::from_bytes([7; 16]);
 
 fn round(space: Result<SpaceKeyNow, Fault>) -> KeyRound {
-    KeyRound {
-        account: Ok(KeysNow::Good),
-        spaces: BTreeMap::from([(SPACE, space)]),
-    }
+    KeyRound::of(Ok(KeysNow::Good), BTreeMap::from([(SPACE, space)]))
 }
 
 fn no_answer() -> KeyRound {
-    KeyRound {
-        account: Err(Fault::NoAnswer(NotDone::NoMapYet)),
-        spaces: BTreeMap::new(),
-    }
+    KeyRound::of(Err(Fault::NoAnswer(NotDone::NoMapYet)), BTreeMap::new())
 }
 
 #[test]

@@ -16,7 +16,7 @@
 //! has ended, here or on another computer.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
@@ -42,6 +42,8 @@ pub struct KeyRound {
     pub account: Result<KeysNow, Fault>,
     /// The spaces of the person. One that somebody has taken her out of is not in it.
     pub spaces: BTreeMap<SpaceId, Result<SpaceKeyNow, Fault>>,
+    /// This program has taken somebody out, and these spaces went through since. `None`: all of them did, or nobody was taken out here.
+    went_through: Option<BTreeSet<SpaceId>>,
 }
 
 /// Why a program makes a round now.
@@ -74,6 +76,18 @@ pub enum KeysLeft<'a> {
 }
 
 impl KeyRound {
+    /// The answers of one round.
+    pub const fn of(
+        account: Result<KeysNow, Fault>,
+        spaces: BTreeMap<SpaceId, Result<SpaceKeyNow, Fault>>,
+    ) -> KeyRound {
+        KeyRound {
+            account,
+            spaces,
+            went_through: None,
+        }
+    }
+
     /// What the person has to hear beside the files of `space`. A fault anywhere in the account is said beside each of its spaces: she may have no
     /// window open for the one with the fault.
     #[must_use]
@@ -114,40 +128,46 @@ impl KeyRound {
     /// due, says it, and goes on saying it.
     ///
     /// The same goes for a space that the servers refuse her, while no signed entry shows that she is out of it. As a rule she is, since a time when
-    /// this program did not run, and its files say that they do not open. But when she has just pressed "Remove", a server that somebody has broken
-    /// into may refuse her "Plans", so that the stolen laptop keeps the key. Then she hears that this key was not made.
+    /// this program did not run, and its files say that they do not open. But when she has pressed "Remove", a server that somebody has broken into
+    /// may refuse her "Plans", so that the stolen laptop keeps the key. She hears that until a round has gone through for "Plans".
     pub fn since(mut self, before: Option<KeyRound>, why: WhyNow) -> KeyRound {
-        let said = |space: &SpaceId| {
-            let before = before.as_ref().and_then(|before| before.spaces.get(space));
-            matches!(before, Some(Err(_)))
+        let mut went_through = match why {
+            WhyNow::TookOut => Some(BTreeSet::new()),
+            WhyNow::Clock => before
+                .as_ref()
+                .and_then(|before| before.went_through.clone()),
         };
-        match why {
-            WhyNow::Clock => (self.spaces).retain(|space, now| !is_refused(now) || said(space)),
-            WhyNow::TookOut => {}
+        if let Some(went) = &mut went_through {
+            let good = self.spaces.iter().filter(|(_, now)| went_well(now));
+            went.extend(good.map(|(space, _)| *space));
+        }
+        self.spaces.retain(|space, now| {
+            let waits_for_it = |went: &BTreeSet<SpaceId>| !went.contains(space);
+            !is_refused(now) || went_through.as_ref().is_some_and(waits_for_it)
+        });
+        if self.account == Ok(KeysNow::Good) && self.spaces.values().all(went_well) {
+            went_through = None;
         }
         let heard_nothing = self.account != Ok(KeysNow::NobodyHasHerKey)
             && self.faults().next().is_some()
             && self.faults().all(passes);
-        match (why, before) {
+        let holds = match (why, before) {
             (WhyNow::Clock, Some(before)) if heard_nothing => before,
-            (WhyNow::Clock, None) if heard_nothing => KeyRound {
-                account: Ok(KeysNow::Good),
-                spaces: BTreeMap::new(),
-            },
+            (WhyNow::Clock, None) if heard_nothing => {
+                KeyRound::of(Ok(KeysNow::Good), BTreeMap::new())
+            }
             (WhyNow::Clock | WhyNow::TookOut, Some(_) | None) => self,
+        };
+        KeyRound {
+            went_through,
+            ..holds
         }
     }
 
     /// Whether the next round comes sooner than usual.
     fn is_done(&self) -> bool {
-        let good = |now: &Result<SpaceKeyNow, Fault>| match now {
-            Ok(SpaceKeyNow::Good | SpaceKeyNow::OthersHaveIt | SpaceKeyNow::OfAnotherAccount) => {
-                true
-            }
-            // The servers do not think better of it in the next five minutes.
-            Err(_) => is_refused(now),
-            Ok(SpaceKeyNow::NoSignedTime) => false,
-        };
+        // The servers do not think better of a refusal in the next five minutes.
+        let good = |now| went_well(now) || is_refused(now);
         match self.account {
             Ok(KeysNow::Good) => self.spaces.values().all(good),
             // It waits for a person.
@@ -160,6 +180,14 @@ impl KeyRound {
 /// Whether the servers have said no, and will say it again.
 fn is_refusal(why: &NotDone) -> bool {
     matches!(why, NotDone::Refused(_)) && why.is_final()
+}
+
+/// Whether nothing is left for this computer to do in a space.
+fn went_well(now: &Result<SpaceKeyNow, Fault>) -> bool {
+    match now {
+        Ok(SpaceKeyNow::Good | SpaceKeyNow::OthersHaveIt | SpaceKeyNow::OfAnotherAccount) => true,
+        Ok(SpaceKeyNow::NoSignedTime) | Err(_) => false,
+    }
 }
 
 fn is_refused(now: &Result<SpaceKeyNow, Fault>) -> bool {
@@ -234,7 +262,7 @@ impl ThisDevice {
         let mut account = self.ready().and_then(|()| self.keep_keys());
         let mut spaces = BTreeMap::new();
         if goes_for_all(&account) {
-            return KeyRound { account, spaces };
+            return KeyRound::of(account, spaces);
         }
         // Another computer of hers can have made a space of which this one has not heard.
         let known = self.look_for_spaces().or_else(|why| {
@@ -246,12 +274,7 @@ impl ThisDevice {
         });
         let known = match known {
             Ok(known) => known,
-            Err(why) => {
-                return KeyRound {
-                    account: Err(why),
-                    spaces,
-                }
-            }
+            Err(why) => return KeyRound::of(Err(why), spaces),
         };
         for space in known {
             // `None`: she is out of it.
@@ -259,7 +282,7 @@ impl ThisDevice {
                 spaces.insert(space, now);
             }
         }
-        KeyRound { account, spaces }
+        KeyRound::of(account, spaces)
     }
 
     fn space_round(&self, space: SpaceId, device_name: &str) -> Result<Option<SpaceKeyNow>, Fault> {
