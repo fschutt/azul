@@ -1400,6 +1400,7 @@ dependencies = [
  "azlin-linkkit",
  "azlin-merkle",
  "azlin-mesh",
+ "azlin-policy",
  "azlin-regbase",
  "azlin-requests",
  "azlin-run-program",

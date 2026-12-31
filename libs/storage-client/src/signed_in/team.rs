@@ -300,7 +300,7 @@ impl TeamLog {
     ///
     /// See [`BadList`].
     pub fn check_end(&self, head: &Place, known: Option<&Place>) -> Result<(), BadList> {
-        check_end(self, self.place(), head, known)
+        check_end(self, (self.place(), &self.history), head, known)
     }
 
     /// Whether the entries up to the newest one of this head have the times that it names. Ask it for the head that this
@@ -398,10 +398,10 @@ impl TeamLog {
     }
 }
 
-/// [`TeamLog::check_end`], for both lists.
+/// [`TeamLog::check_end`], for both lists. `last` is the last entry that was read, and `history` what the list was read by.
 pub(super) fn check_end(
     list: &impl ReadList,
-    last: Option<Place>,
+    (last, history): (Option<Place>, &History),
     head: &Place,
     known: Option<&Place>,
 ) -> Result<(), BadList> {
@@ -433,6 +433,7 @@ pub(super) fn check_end(
     let Some(last) = last else {
         return Err(BadList::LeavesOut { head: head.seq });
     };
+    history.reaches_the_cut(&last)?;
     match last.beside(head) {
         Beside::Same => Ok(()),
         Beside::OtherHash => Err(BadList::TwoHistories { at: head.seq }),

@@ -21,52 +21,31 @@
 //! `azdrive` and our apps on Linux cannot ask for a passkey. They have the first and the last of these steps, and they say what happens then:
 //! the order counts later, or it has to be given on another device.
 
-use std::collections::BTreeSet;
+use std::{cell::RefCell, collections::BTreeSet};
 
 use azlin_client::{
     enroll::{
-        ask_again_after, delete_account, remove_member, resume_member, set_role, suspend_member,
-        AdminOrder, AskAgain, GivenRole, Inside, Needs, NewPasskey, NoEntry, Passkey,
-        PasskeyAnswer, PasskeyQuestion, Passkeys, ToAsk, ToSend, Vouched, WithKey,
+        ask_again_after, AdminOrder, AskAgain, Inside, Needs, NewPasskey, NoEntry, PasskeyAnswer,
+        PasskeyQuestion, Passkeys, ToAsk, WithKey,
     },
     signed_in::{
         orders::NoOrder, RightChange, RightStands, RightToConfirm, SharedAs, SharedWith, TeamLog,
     },
     NotDone,
 };
-use azlin_regbase::PasskeyId;
-use azlin_seams::{DeviceId, GroupId, Hash48, MemberId, OsEntropy, SpaceId, Stamp};
-use azlin_spaces::{GrantRole, SpaceOp};
-use azlin_teamlog::{Op, PasskeyRefusal, Refusal, Role, TeamState, Waiting};
-use azlin_wire::verbs::{GrantSet, TeamChange};
+use azlin_seams::{Hash48, OsEntropy, SpaceId, Stamp};
+use azlin_teamlog::{PasskeyRefusal, Refusal};
+use azlin_wire::verbs::GrantSet;
 use azul_storage::runtime::block_on;
 
 use super::{
-    change::{may_be_there, Sends, TRIES},
+    account_order::{About, AccountOrder},
+    change::{may_be_there, TRIES},
     fault::Fault,
-    people::{just_read, not_changed, not_ordered, right_of, Decided},
+    people::{just_read, not_changed, right_of, Decided},
     space_change::{Behind, NotChanged},
     this_device::{HowNew, ThisDevice},
 };
-
-/// An order about the account that can ask for a passkey.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AccountOrder {
-    RemovePerson(MemberId),
-    SuspendPerson(MemberId),
-    /// Somebody who was suspended goes on with everything that he had.
-    ResumePerson(MemberId),
-    Role {
-        member: MemberId,
-        role: GivenRole,
-    },
-    /// Another computer of this person comes in. She has compared the six words.
-    LetIn(Vouched),
-    AddPasskey(Passkey),
-    TakePasskeyOut(PasskeyId),
-    /// The account goes with everything in it, two weeks later.
-    DeleteAccount,
-}
 
 /// What came of the first step.
 #[derive(Clone, Debug)]
@@ -99,37 +78,6 @@ enum Signed {
     },
 }
 
-/// What the signed entry says, for the line beside the question.
-///
-/// It is read out of the entry and not out of what the button wanted. So the person confirms what the servers will do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum About {
-    RemovesPerson(MemberId),
-    SuspendsPerson(MemberId),
-    ResumesPerson(MemberId),
-    Role {
-        member: MemberId,
-        role: Role,
-        /// The group for whose people an admin of a group or a helpdesk is there.
-        of: Option<GroupId>,
-    },
-    LetsIn {
-        device: DeviceId,
-        of: MemberId,
-    },
-    /// The passkeys of a person. `after` is how many she has then.
-    Passkeys {
-        of: MemberId,
-        after: usize,
-    },
-    DeletesAccount,
-    Shares {
-        space: SpaceId,
-        with: SharedWith,
-        role: SharedAs,
-    },
-}
-
 /// What came of the answer of the system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answered {
@@ -149,104 +97,14 @@ impl Confirming {
     }
 
     #[must_use]
-    pub const fn about(&self) -> About {
-        self.about
+    pub const fn about(&self) -> &About {
+        &self.about
     }
 
     /// From when on the order counts without a passkey, when it is sent now. `None`: the servers do not take it without one.
     #[must_use]
     pub const fn waits_until(&self) -> Option<Stamp> {
         self.waits_until
-    }
-}
-
-impl AccountOrder {
-    fn signs(
-        &self,
-        device: &ThisDevice,
-        inside: &WithKey<'_>,
-        team: &TeamLog,
-    ) -> Result<AdminOrder, Fault> {
-        let ent = &mut OsEntropy;
-        Ok(match self {
-            AccountOrder::RemovePerson(member) => remove_member(member, inside, ent)?,
-            AccountOrder::SuspendPerson(member) => suspend_member(member, inside, ent)?,
-            AccountOrder::ResumePerson(member) => resume_member(member, inside, ent)?,
-            AccountOrder::Role { member, role } => set_role(member, *role, inside, ent)?,
-            AccountOrder::LetIn(code) => code.order(inside, &device.note(team)?, ent)?,
-            AccountOrder::AddPasskey(new) => new.add(inside, ent)?,
-            AccountOrder::TakePasskeyOut(id) => Passkey::take_out(id, inside, ent)?,
-            AccountOrder::DeleteAccount => delete_account(inside, ent)?,
-        })
-    }
-
-    /// The change for the servers. A new computer that counts at once gets the key of the person with it. `None`: the order is in the log already.
-    fn change(
-        &self,
-        order: &AdminOrder,
-        inside: &WithKey<'_>,
-    ) -> Result<Option<TeamChange>, Fault> {
-        let to_send = match self {
-            AccountOrder::LetIn(_) => order.to_send_with_her_key(inside, &mut OsEntropy),
-            AccountOrder::RemovePerson(_)
-            | AccountOrder::SuspendPerson(_)
-            | AccountOrder::ResumePerson(_)
-            | AccountOrder::Role { .. }
-            | AccountOrder::AddPasskey(_)
-            | AccountOrder::TakePasskeyOut(_)
-            | AccountOrder::DeleteAccount => order.to_send(inside, &mut OsEntropy),
-        };
-        Ok(match to_send.map_err(not_ordered)? {
-            ToSend::Change(change) => Some(change),
-            ToSend::InTheLog { .. } => None,
-        })
-    }
-}
-
-impl About {
-    /// `None`: no order here makes such an entry.
-    fn of(op: &Op) -> Option<About> {
-        if let Op::MemberRemove { member } = op {
-            return Some(About::RemovesPerson(*member));
-        }
-        if let Op::MemberSuspend { member } = op {
-            return Some(About::SuspendsPerson(*member));
-        }
-        if let Op::MemberResume { member } = op {
-            return Some(About::ResumesPerson(*member));
-        }
-        if let Op::MemberRole {
-            member,
-            role,
-            admin_scope,
-        } = op
-        {
-            let (member, role, of) = (*member, *role, *admin_scope);
-            return Some(About::Role { member, role, of });
-        }
-        if let Op::DeviceAdd { member, device, .. } = op {
-            let (device, of) = (*device, *member);
-            return Some(About::LetsIn { device, of });
-        }
-        if let Op::PasskeysSet { member, passkeys } = op {
-            let (of, after) = (*member, passkeys.len());
-            return Some(About::Passkeys { of, after });
-        }
-        matches!(op, Op::AccountDelete).then_some(About::DeletesAccount)
-    }
-
-    fn of_space(space: SpaceId, op: &SpaceOp) -> Option<About> {
-        let SpaceOp::Grant { to, role, .. } = op else {
-            return None;
-        };
-        let role = match role {
-            GrantRole::Manager => SharedAs::Manager,
-            GrantRole::Editor => SharedAs::Editor,
-            GrantRole::Viewer => SharedAs::Viewer,
-            GrantRole::Uploader { .. } => return None,
-        };
-        let with = SharedWith::of(to.grantee())?;
-        Some(About::Shares { space, with, role })
     }
 }
 
@@ -328,10 +186,10 @@ impl ThisDevice {
     ) -> Result<Answered, NotChanged> {
         match &confirming.signed {
             Signed::Account { wants, order } => {
-                let sent = self.changes_by(Sends::New, |team| {
+                let sent = self.changes_by(wants.sends(), |team| {
                     self.behind(team, |inside| {
                         let order = order.answered(inside, answer.clone());
-                        wants.change(&order.map_err(not_ordered)?, inside)
+                        wants.change(&order?, inside)
                     })
                 });
                 match sent {
@@ -400,25 +258,31 @@ impl ThisDevice {
     /// Sends an order without a passkey when nothing is missing, and reads in the log what became of it.
     pub(super) fn unconfirmed(&self, wants: &AccountOrder) -> Result<Decided, Fault> {
         let team = self.team()?;
-        let (needs, order) = self.behind(&team, |inside| {
-            let order = wants.signs(self, inside, &team)?;
-            Ok((order.needs(inside)?, order))
+        let needs = self.behind(&team, |inside| {
+            Ok(wants.signs(self, inside, &team)?.needs(inside)?)
         })?;
         match needs {
             Needs::People { .. } | Needs::Passkeys => return Ok(Decided::NotSent(needs)),
             Needs::Time { .. } | Needs::OnlySending | Needs::InTheLog { .. } => {}
         }
-        self.changes_by(Sends::New, |team| {
+        // Each try signs anew, and a new computer gets another sealed note each time. So the orders are found by their hashes and not by what they
+        // say.
+        let signed = RefCell::new(Vec::new());
+        self.changes_by(wants.sends(), |team| {
             self.behind(team, |inside| {
-                wants.change(&wants.signs(self, inside, team)?, inside)
+                let order = wants.signs(self, inside, team)?;
+                signed.borrow_mut().push(order.hash());
+                wants.change(&order, inside)
             })
         })?;
-        let log = self.team()?.at(self.now()?);
-        Ok(became(&log, |waiting| waiting.order == *order.order()))
+        let (team, now) = (self.team()?, self.now()?);
+        let signed = signed.into_inner();
+        let stands = signed.iter().find_map(|order| became_of(&team, order, now));
+        stands.ok_or(Fault::NotConfirmed)
     }
 
     /// This computer behind the end of the log, with the key of its person and with the names.
-    fn behind<T>(
+    pub(super) fn behind<T>(
         &self,
         team: &TeamLog,
         does: impl FnOnce(&WithKey<'_>) -> Result<T, Fault>,
@@ -498,16 +362,11 @@ impl ThisDevice {
 /// An older order for the same thing can still wait, without a passkey. So the very entry is looked for in which this one stands.
 fn became_of(team: &TeamLog, order: &Hash48, now: Stamp) -> Option<Decided> {
     let entry = team.entry_with(order)?;
-    let its_own = |waiting: &Waiting| waiting.place.hash == entry;
-    Some(became(&team.at(now), its_own))
-}
-
-/// What the log says about an order that is in it. `is` finds it among those that wait.
-fn became(log: &TeamState, is: impl Fn(&Waiting) -> bool) -> Decided {
-    let waiting = log.waiting().find(|waiting| is(waiting));
-    waiting.map_or(Decided::Counts, |waiting| Decided::Waits {
+    let log = team.at(now);
+    let waiting = log.waiting().find(|waiting| waiting.place.hash == entry);
+    Some(waiting.map_or(Decided::Counts, |waiting| Decided::Waits {
         until: waiting.counts_from,
-    })
+    }))
 }
 
 /// The question about this order. `None`: it goes out without one.
@@ -516,7 +375,7 @@ fn asks(
     order: AdminOrder,
     inside: &Inside<'_>,
 ) -> Result<Option<Confirming>, Fault> {
-    let question = match order.to_ask(inside).map_err(not_ordered)? {
+    let question = match order.to_ask(inside)? {
         ToAsk::Her(question) => question,
         ToAsk::SheHasNone | ToAsk::Nobody => return Ok(None),
     };

@@ -52,13 +52,14 @@ struct Inner {
     client: Arc<Client>,
     voice: Arc<Voice>,
     own: OwnDevice,
+    version: ClientVersion,
     /// Held while the lists are read, so two parts of a program do not ask for the same thing at once.
     lists: Mutex<Lists>,
     drives: Mutex<OpenDrives>,
 }
 
 /// The drives that somebody uses now, each by its space and its folder.
-type OpenDrives = BTreeMap<(SpaceId, PathBuf), WeakDrive>;
+type OpenDrives = BTreeMap<(SpaceId, PathBuf), Arc<Mutex<Option<WeakDrive>>>>;
 
 struct Lists {
     team: TeamLog,
@@ -182,6 +183,7 @@ impl ThisDevice {
             client,
             voice,
             own,
+            version,
             lists: Mutex::new(Lists {
                 team: TeamLog::new(account, trusted),
                 spaces: BTreeMap::new(),
@@ -210,6 +212,11 @@ impl ThisDevice {
     #[must_use]
     pub fn id(&self) -> DeviceId {
         self.0.own.id()
+    }
+
+    /// The version of this program.
+    pub(super) fn version(&self) -> ClientVersion {
+        self.0.version
     }
 
     /// The spaces whose drive this computer can open, the first one of the account first.
@@ -276,14 +283,17 @@ impl ThisDevice {
         let Some(folder) = folder else {
             return self.new_drive(space, device_name, None);
         };
-        let place = (space, folder.clone());
-        // Held while it opens, so no other thread opens it too. An entry is written in one step, so all are good after a panic.
-        let mut open = (self.0.drives.lock()).unwrap_or_else(PoisonError::into_inner);
-        if let Some(drive) = open.get(&place).and_then(WeakDrive::upgrade) {
+        // Each entry is written in one step, so all are good after a panic.
+        let mut drives = (self.0.drives.lock()).unwrap_or_else(PoisonError::into_inner);
+        let place = Arc::clone(drives.entry((space, folder.clone())).or_default());
+        drop(drives);
+        // Held while this one opens, so no other thread opens it too. The other drives do not wait for it: a server can take a minute to answer.
+        let mut open = place.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(drive) = open.as_ref().and_then(WeakDrive::upgrade) {
             return Ok(drive);
         }
         let drive = self.new_drive(space, device_name, Some(folder))?;
-        open.insert(place, drive.weak());
+        *open = Some(drive.weak());
         Ok(drive)
     }
 

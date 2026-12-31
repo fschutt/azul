@@ -586,3 +586,42 @@ fn a_guest_asks_what_became_of_an_order_that_waited() {
         assert_eq!(carol.role(&world, mallory), role);
     }
 }
+
+/// The storage was set back while Anna's program runs. It has asked about Carol before, and the servers show her company with
+/// heads that name the restore from then on. RED when the head of yesterday keeps the new ones out until the program is started
+/// again, and when a head from before the restore still counts.
+#[test]
+fn after_a_restore_the_other_companies_are_shown_anew() {
+    let world = World::new();
+    let mut anna = Reader::anna(&world);
+    anna.reads(&world).expect("a right list");
+    let restore = RestoreEpoch::new(1);
+    let theirs = world.theirs.account();
+    let who = WhoIs::Device {
+        device: device(CAROL),
+    };
+    let (before, proof) = world.theirs.answers(&world.servers, &who);
+    let after = world.servers.sign(TeamHead {
+        place: Place {
+            restores: restore,
+            ..before.told().place
+        },
+        ..*before.told()
+    });
+    let shows = |others: &mut Others, head: &Signed<TeamHead>| {
+        let running = Running::since_the_start(Span::ZERO);
+        let now = (world.servers.time(world.now()), running);
+        others.take(&who, head, &proof, now, world.servers.documents())
+    };
+
+    let (_, others) = anna.list.with_others();
+    shows(others, &before).expect("a right answer");
+    let not_read = shows(others, &after).expect_err("a restore that nobody has read about");
+    assert_eq!(not_read.who_is_wrong(), WhoIsWrong::AskAgain);
+
+    let mut others = others.by(Arc::default(), restore);
+    assert_eq!(others.signed(theirs), None);
+    shows(&mut others, &before).expect_err("a head from before the restore");
+    shows(&mut others, &after).expect("a right answer");
+    assert_eq!(others.signed(theirs), Some(world.now()));
+}
