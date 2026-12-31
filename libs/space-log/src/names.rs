@@ -80,6 +80,19 @@ impl EntryName {
         ent.fill(&mut bytes)?;
         Ok(EntryName(bytes))
     }
+
+    /// The name of the entry with this number in the storage ([`EntryRef::object`]).
+    #[must_use]
+    pub fn object(&self, number: EntryNumber) -> String {
+        format!("log/{:016x}-{self}", number.get())
+    }
+
+    /// The name of the sealed list of its files ([`EntryRef::rows_object`]). A device asks this before the entry is there: the seal of the
+    /// list is bound to the name, and the entry names the sum of the sealed list.
+    #[must_use]
+    pub fn rows_object(&self, number: EntryNumber) -> String {
+        format!("{}.rows", self.object(number))
+    }
 }
 
 impl fmt::Display for EntryName {
@@ -192,14 +205,14 @@ impl EntryRef {
     /// `log/00000000000000a7-3f9c0b5e8d1246aa90b1c2d3e4f50617`. The number has 16 digits, so a list by name is in the order of the numbers.
     #[must_use]
     pub fn object(&self) -> String {
-        format!("log/{:016x}-{}", self.point.number.get(), self.name)
+        self.name.object(self.point.number)
     }
 
     /// The name of the sealed list of the files that this entry touched ([`crate::RowList`]). It lies beside the entry, so a device that lost
     /// a race deletes both.
     #[must_use]
     pub fn rows_object(&self) -> String {
-        format!("{}.rows", self.object())
+        self.name.rows_object(self.point.number)
     }
 
     /// The name of the sealed table of a compaction or a checkpoint ([`crate::origins`]).

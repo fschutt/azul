@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use super::{TempDir, Unplugged};
+use super::{touched::Heard, TempDir, Unplugged};
 use crate::{
     crypto::DriveKey,
     encrypted::{
@@ -281,6 +281,46 @@ fn the_provider_opens_a_drives_index_and_keeps_this_devices_copy_and_id() {
     assert_eq!(names.len(), 1, "{names:?}");
     assert_eq!(names[0].len(), 32);
     assert!(names[0].bytes().all(|b| b.is_ascii_hexdigit()));
+}
+
+/// The phone has read nothing but the names, and gives a folder another name. It says each file twice, once for each path, and the pointer is the
+/// same: so whoever signs the change can see that no file is gone.
+#[test]
+fn a_lazy_copy_says_every_file_of_a_folder_that_gets_another_name() {
+    let key = DriveKey::generate().unwrap();
+    let bucket: Arc<dyn Drive> = Arc::new(MemoryBucket::new());
+    let laptop = MetaIndexProvider::new(IndexProfile::in_memory("Laptop"));
+    let index = laptop.open_index("drive-1", Arc::clone(&bucket), &key).unwrap();
+    let laptop = EncryptedDrive::new(Arc::clone(&bucket), key.clone(), index);
+    for path in ["a.txt", "old/b.txt", "old/deep/c.txt"] {
+        laptop.put(path, path.as_bytes()).unwrap();
+    }
+    let heard = Arc::new(Heard::default());
+    let phone = MetaIndexProvider::new(IndexProfile {
+        lazy: true,
+        ..IndexProfile::in_memory("Phone")
+    });
+    let phone = phone.telling(Arc::<Heard>::clone(&heard));
+    let index = phone.open_index("drive-1", Arc::clone(&bucket), &key).unwrap();
+    let phone = EncryptedDrive::new(Arc::clone(&bucket), key, index);
+    phone.rename("old/", "new/").unwrap();
+
+    let said = heard.all().pop().expect("the index has said the change");
+    assert_eq!(said.there_were, 3);
+    let sides: Vec<(&str, bool, bool)> =
+        said.files.iter().map(|file| (file.path.as_str(), file.was.is_some(), file.now.is_some())).collect();
+    let (new, gone) = ((false, true), (true, false));
+    assert_eq!(
+        sides,
+        [
+            ("new/b.txt", new.0, new.1),
+            ("new/deep/c.txt", new.0, new.1),
+            ("old/b.txt", gone.0, gone.1),
+            ("old/deep/c.txt", gone.0, gone.1),
+        ]
+    );
+    assert_eq!(said.files[0].now, said.files[2].was);
+    assert_eq!(said.files[1].now, said.files[3].was);
 }
 
 #[test]

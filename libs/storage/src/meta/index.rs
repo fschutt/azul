@@ -42,6 +42,7 @@ use super::{
     seal::{KeyWindow, Sealer},
     shadow::{DeleteHold, Footing, Ledger, Round, ANALYSIS_RULES, UNVERIFIED},
     shard::{self, SHARD_PREFIX},
+    touched::HearsFiles,
     tree::{apply, entry_at, folder_at, Change},
     wal::{
         reseal, seal_json, Came, Maintained, Maintenance, MetaStore, Packs, Publish, RefUpdate, DEFAULT_ATTEMPTS,
@@ -258,7 +259,7 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
         let (mut goes_on, mut apart) = (None, false);
         let signature = self.signature();
         let said = self.message("Drive change");
-        let local = &mut self.local;
+        let (local, told) = (&mut self.local, &mut self.told);
         let mut outcome: Option<(ObjectId, Vec<ObjectId>, Vec<DataId>)> = None;
         let mut said_of_chunks = Chunks::Written(String::new());
         let (began, watch) = (crate::time::now_unix(), crate::time::Stopwatch::start());
@@ -394,6 +395,9 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             let mut writer = PackWriter::new();
             for id in &new_objects {
                 writer.add_from(&local.objects, id)?;
+            }
+            if let Some(told) = told.as_mut() {
+                told.tell(local, packs, remote.as_ref(), &commit)?;
             }
             held.sort();
             held.dedup();
@@ -1006,6 +1010,8 @@ pub struct MetaIndexProvider {
     restore: RestoreSource,
     /// How the reclaimer of the drives it maintains runs.
     reclaim: ReclaimOptions,
+    /// Whoever signs the changes of the drives that it opens.
+    hears: Option<Arc<dyn HearsFiles>>,
     /// What the reclaimer round at the end of the last [`MetaIndexProvider::maintain`] came to.
     last_reclaim: Mutex<Option<Result<ReclaimReport, String>>>,
     /// When this process last ran a reclaimer round of each drive (seconds since 1970; the key of
@@ -1028,9 +1034,17 @@ impl MetaIndexProvider {
             new_files: profile.new_files,
             restore: profile.restore,
             reclaim: profile.reclaim,
+            hears: None,
             last_reclaim: Mutex::new(None),
             rounds_at: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// The drives that it opens say before each change which files that change touches ([`HearsFiles`]).
+    #[must_use]
+    pub fn telling(mut self, hears: Arc<dyn HearsFiles>) -> Self {
+        self.hears = Some(hears);
+        self
     }
 
     /// What the reclaimer round at the end of the last [`MetaIndexProvider::maintain`] came to:
@@ -1535,7 +1549,11 @@ impl MetaIndexProvider {
 
     /// The index over `repo`. The pack upkeep of a drive that keeps history deletes nothing, so it asks for
     /// what the head names and not for the history.
-    fn index_of<B: Bucket, S: Sealer>(repo: MetaRepo<B, S>) -> MetaIndex<B, S> {
+    fn index_of<B: Bucket, S: Sealer>(&self, repo: MetaRepo<B, S>) -> MetaIndex<B, S> {
+        let repo = match &self.hears {
+            Some(hears) => repo.telling(Arc::clone(hears)),
+            None => repo,
+        };
         MetaIndex::new(repo).with_history_budget(None)
     }
 
@@ -1915,7 +1933,7 @@ impl IndexProvider for MetaIndexProvider {
             &self.device_name,
             &options,
         )?;
-        Ok(Arc::new(MetaIndexProvider::index_of(repo)))
+        Ok(Arc::new(self.index_of(repo)))
     }
 
     /// This device's copy, sealed before the rotation under `previous`, opens through the
@@ -1938,7 +1956,7 @@ impl IndexProvider for MetaIndexProvider {
             &self.device_name,
             &options,
         )?;
-        Ok(Arc::new(MetaIndexProvider::index_of(repo)))
+        Ok(Arc::new(self.index_of(repo)))
     }
 
     /// The repository re-sealed under `new` ([`reseal`]: crash-safe, run again after a stop

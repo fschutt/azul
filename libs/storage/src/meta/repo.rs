@@ -48,6 +48,7 @@ use super::{
     pack::{PackIndex, PackWriter},
     seal::Sealer,
     shard,
+    touched::{HearsFiles, Teller},
     tree::{apply, entry_at, segments, Change},
     wal::{
         seal_json, MetaStore, PackRef, Packs, Publish, Published, RefUpdate, RepoState, StoreSnapshot, DEFAULT_ATTEMPTS,
@@ -755,6 +756,8 @@ pub struct MetaRepo<B: Bucket, S: Sealer> {
     /// The newest restore of the drive this copy took ([`RestoreNotice::epoch`]); a copy made
     /// after a restore starts at its epoch ([`baseline`]).
     epoch: u64,
+    /// Whoever hears which files a change touches.
+    pub(super) told: Option<Teller>,
     /// A test's program from before the list of what leaves: its commits have no mark and it asks nothing.
     #[cfg(test)]
     pub(crate) older_program: bool,
@@ -792,9 +795,17 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             offline: false,
             restore: options.restore.clone(),
             epoch: 0,
+            told: None,
             #[cfg(test)]
             older_program: false,
         }
+    }
+
+    /// From now on `hears` hears before each change which files it touches ([`HearsFiles`]).
+    #[must_use]
+    pub fn telling(mut self, hears: Arc<dyn HearsFiles>) -> Self {
+        self.told = Some(Teller::new(hears));
+        self
     }
 
     /// Creates the drive index in `bucket`. `device_id` names this device in
@@ -1154,7 +1165,7 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
         let asks = true;
         #[cfg(feature = "encryption")]
         let mut asked = None;
-        let local = &mut self.local;
+        let (local, told) = (&mut self.local, &mut self.told);
         let mut outcome: Option<(ObjectId, Vec<Resolved>, Vec<ObjectId>)> = None;
         let result = self.store.publish_with(|state, packs| {
             local.refresh(state, packs)?;
@@ -1215,6 +1226,9 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             let mut writer = PackWriter::new();
             for id in &new_objects {
                 writer.add_from(&local.objects, id)?;
+            }
+            if let Some(told) = told.as_mut() {
+                told.tell(local, packs, remote.as_ref(), &head)?;
             }
             outcome = Some((head, conflicts, new_objects));
             Ok(Some(Publish {

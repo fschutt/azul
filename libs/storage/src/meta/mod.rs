@@ -74,6 +74,7 @@
 //!   on disk and read lazily ([`RepoOptions`]).
 //! - `index`, `pointer` (feature `encryption`): the encrypted drive's `NameIndex` over the
 //!   repository (`MetaIndex`, `open_encrypted_drive`) and its pointer files.
+//! - [`touched`]: which files the next change touches, for whoever signs it.
 //! - `cache` (feature `index-cache`): the local SQLite query cache (search, largest,
 //!   recent, totals), rebuilt from the tree.
 //! - `join` (feature `encryption`): two states that were written without knowledge of each other become one.
@@ -127,6 +128,7 @@ pub mod seal;
 #[cfg(feature = "encryption")]
 pub mod shadow;
 pub mod shard;
+pub mod touched;
 pub mod tree;
 pub mod wal;
 
@@ -156,6 +158,7 @@ pub use retention::{Retention, RETENTION};
 #[cfg(feature = "encryption")]
 pub use seal::KeyWindow;
 pub use seal::{SealError, Sealer, TestSealer};
+pub use touched::{FilesOfChange, HearsFiles, TouchedFile};
 pub use tree::Change;
 pub use wal::{
     reseal, LeaseGuard, LogEntry, Maintained, Maintenance, Manifest, MetaStore, PackRef, Packs,
