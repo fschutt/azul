@@ -24,7 +24,7 @@ use azlin_space_log::{
 use azlin_spaces::{
     access, admit, settle, Due, DueReason, GrantRole, GrantTo, Grantee, HistoryMode, Obligation,
     Payer, PersonSays, Principal, RekeyReason, RoleThen, SpaceKind, SpaceOp, SpaceRefusal,
-    SpaceRole, SpaceState, TakenOut, Writers,
+    SpaceRole, SpaceState, TakenOut, ToAsk, Writers,
 };
 use azlin_teamlog::{
     entry_bytes, read_entry, DecodedEntry, DeviceState, EntryCodec, GroupKind, GroupRole,
@@ -500,6 +500,64 @@ fn a_guest_is_looked_up_in_the_log_of_his_own_account() {
     // later one, and nobody could write any more.
     let made_up = places(1, 1_000_000);
     assert_eq!(writers.writer(&guest(with_device), &made_up), unread);
+}
+
+/// Eve may write in the space. Her program signs an entry as somebody of an account that does not exist, and no server can show
+/// that account. RED when a device waits for it: then nobody comes past her entry any more.
+#[test]
+fn somebody_whom_nobody_let_in_is_refused_without_his_log() {
+    let mut w = World::created(AccountKind::Team, SpaceKind::Shared, HistoryMode::Full);
+    let team = Team::new(1);
+    let of = |home: u8, n: u8| Author {
+        home: Home::Elsewhere {
+            account: account(home),
+            log: named(1_000_000),
+        },
+        ..author(n)
+    };
+    let carol = of(2, GUEST);
+    let lets_in = |role| {
+        let grantee = Grantee::External {
+            account: account(2),
+            member: member(GUEST),
+        };
+        grant_op(grantee, role)
+    };
+    let (no, unread) = (Read::Known(Writer::MayNot), Read::NotKnown(Why::NoAnswer));
+    assert_eq!(answer(&w.state, &team, &carol, places(0, 0)), no);
+
+    // Without a passkey the order waits. It can still let her in, so her account has to be asked.
+    w.account.person = PersonSays::No;
+    w.do_by(1, lets_in(SpaceRole::Editor));
+    assert_eq!(answer(&w.state, &team, &carol, places(1, 0)), unread);
+    w.account.person = PersonSays::Yes;
+    w.do_by(1, lets_in(SpaceRole::Editor));
+    let teams = [&team.state];
+    let lists = Writers::new(&w.state, &teams, &team.restores, w.now());
+    let his_device = ToAsk::Device {
+        account: account(2),
+        device: carol.device,
+    };
+    let guest = Read::Known(RoleThen {
+        role: None,
+        rank: Role::Guest,
+    });
+    assert_eq!(lists.writer(&carol, &places(2, 0)), unread);
+    assert_eq!(lists.to_ask(&carol, &places(2, 0)), [his_device]);
+    // The first place is from before she was let in. The others belong to nobody: a colleague of hers, and an account
+    // that nobody knows.
+    for (who, list) in [(carol, 0), (of(2, GUEST + 1), 2), (of(3, GUEST), 2)] {
+        let at = places(list, 0);
+        assert_eq!(lists.writer(&who, &at), no, "{who:?}");
+        assert_eq!(lists.to_ask(&who, &at), [], "{who:?}");
+        assert_eq!(lists.standing(&who, &at), guest, "{who:?}");
+    }
+    let since = w.state.chain().entries()[0].at;
+    let still = lists.still(&of(3, GUEST));
+    assert_eq!(still, Read::Known(MayWrite::NoMore { since }));
+    // How far the list goes has to be known first.
+    let later = places(3, 0);
+    assert_eq!(lists.writer(&of(3, GUEST), &later), unread);
 }
 
 #[test]
@@ -1915,10 +1973,15 @@ fn a_guest_has_the_role_of_his_grant_and_no_rank() {
     let editor = was(Some(SpaceRole::Editor), Role::Guest);
     let place = places(1, 0);
     assert_eq!(writers.standing(&guest(2, home.place()), &place), editor);
-    // Nobody of the team is a guest, and an account whose log is missing says neither yes nor no.
+    // Nobody of the team is a guest, and nobody has let in somebody of account 3.
     assert_eq!(writers.standing(&guest(1, 0), &place), Read::NotThere);
+    let nobody = was(None, Role::Guest);
+    assert_eq!(writers.standing(&guest(3, 0), &place), nobody);
+    // Without the log of his account nobody can say whether the device was his.
+    let teams = [&team.state];
+    let writers = Writers::new(&w.state, &teams, &team.restores, LATER);
     let unread = Read::NotKnown(Why::NoAnswer);
-    assert_eq!(writers.standing(&guest(3, 0), &place), unread);
+    assert_eq!(writers.standing(&guest(2, 0), &place), unread);
 }
 
 /// The answer rises once, at the end of the wait.

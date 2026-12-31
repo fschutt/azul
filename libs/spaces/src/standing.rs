@@ -35,10 +35,22 @@ pub struct RoleThen {
     pub rank: AccountRole,
 }
 
+impl RoleThen {
+    /// Somebody of another account whom the member list has not let in.
+    pub(crate) const fn of_a_stranger() -> RoleThen {
+        RoleThen {
+            role: None,
+            rank: AccountRole::Guest,
+        }
+    }
+}
+
 impl Writers<'_> {
     /// What an author was in the space and in the account, at the two places that his entry names.
     ///
     /// It does not say whether the entry counts. Ask `writer` first: that one also knows the hold of a new device.
+    /// Somebody of another account whom the member list has not let in is a guest without a role, and nobody looks
+    /// further.
     ///
     /// - [`Read::NotThere`]: he had not joined at that moment, or he was suspended or taken out, or the device was
     ///   not his. An order of his has no weight then.
@@ -73,6 +85,9 @@ impl Writers<'_> {
             .and_then(|team_log| self.team_at(here, team_log))
             .and_then(|_| self.entry_at(list))
             .and_then(|entry| {
+                if self.is_a_stranger(author, list) {
+                    return Read::Known(RoleThen::of_a_stranger());
+                }
                 let own = self.today(account, &own);
                 let place = own.and_then(|own| self.looked_up_at(account, own, list));
                 place.and_then(|place| self.standing_by_the_log(account, place, author, entry))

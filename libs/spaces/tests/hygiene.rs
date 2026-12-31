@@ -843,6 +843,10 @@ const MUTANTS: &[(&str, &str)] = &[
     ),
     ("spaces_stop_by_anybody", "who_may_stop_an_order_that_waits"),
     (
+        "spaces_stranger_is_waited_for",
+        "somebody_whom_nobody_let_in_is_refused_without_his_log",
+    ),
+    (
         "spaces_table_unchecked",
         "the_table_beside_a_key_is_the_one_that_it_names",
     ),

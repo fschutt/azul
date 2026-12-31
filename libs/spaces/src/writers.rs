@@ -73,7 +73,9 @@
 //! ## What was not read
 //!
 //! A place that these copies have not come to gives "not known" and never "no". The same goes for the log
-//! of another account, when a guest wrote the entry and this device does not have it.
+//! of another account, when a guest wrote the entry and this device does not have it. Whether he is a guest at all
+//! stands in the member list. Somebody of another account whom no entry of it has let in may not write, and his
+//! account is not asked.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -383,6 +385,32 @@ impl<'a> Writers<'a> {
     pub(crate) fn is_settled(&self) -> bool {
         let mut waiting = self.space.waiting.values();
         waiting.all(|waiting| waiting.counts_from > self.now)
+    }
+
+    /// Whether the author comes from another account and no entry of the member list up to `place` gives him a role.
+    /// Then he was no guest there, and the list itself says so. Nobody has to ask his account.
+    ///
+    /// Example: Eve may write in the folder. Her program signs an entry as somebody of an account that does not
+    /// exist. No server can show that account. A device that waited until one does would never go past the entry,
+    /// and nobody could write any more.
+    pub(crate) fn is_a_stranger(&self, author: &Author, place: ChainSeq) -> bool {
+        let account = match author.home {
+            Home::Here => return false,
+            Home::Elsewhere { account, .. } => account,
+        };
+        let guest = Grantee::External {
+            account,
+            member: author.member,
+        };
+        let roles = self.roles.get(&guest).into_iter().flatten();
+        let mut roles = roles.filter(|role| role.entry <= place);
+        let mut waiting = self.space.waiting.range(..=place);
+        let is_his = |entry: &EntryRecord| {
+            new_role(&entry.op).is_some_and(|(to, role)| to == guest && role.is_some())
+        };
+        let was_let_in = roles.any(|role| role.role.is_some())
+            || waiting.any(|(entry, _)| self.space.chain.get(*entry).is_some_and(is_his));
+        !was_let_in && !mutant!("spaces_stranger_is_waited_for")
     }
 
     /// Until when a grant waits that will let this member write, when it stands in the list at or before
@@ -1060,6 +1088,9 @@ impl Members for Writers<'_> {
             .and_then(|team_log| self.team_at(here, team_log))
             .and_then(|_| self.entry_at(list))
             .and_then(|entry| {
+                if self.is_a_stranger(author, list) {
+                    return Read::Known(Writer::MayNot);
+                }
                 self.today(account, &named)
                     .and_then(|own| self.looked_up_at(account, own, list))
                     .and_then(|place| self.by_the_log(account, place, author, at, entry))
