@@ -38,6 +38,9 @@ pub struct Catalogue {
     /// Where the list came from, for the first line of a report.
     pub source: String,
     entries: BTreeMap<String, Entry>,
+    /// Extra `command -> tool_name` mappings loaded from `tools.json`'s `commands` arrays
+    /// so new manifest entries work even before `PROVIDES` is updated.
+    provided: BTreeMap<String, String>,
 }
 
 /// The tools a program of a script comes from: a tool provides the programs that it installs. A program that several tools install
@@ -237,7 +240,11 @@ impl Catalogue {
         if named.is_some_and(|entry| entry.state == State::Built) {
             return named;
         }
-        let provides = PROVIDES.iter().find(|(_, programs)| programs.contains(&program)).and_then(|(tool, _)| self.entries.get(*tool));
+        let provides = PROVIDES
+            .iter()
+            .find(|(_, programs)| programs.contains(&program))
+            .and_then(|(tool, _)| self.entries.get(*tool))
+            .or_else(|| self.provided.get(program).and_then(|tool| self.entries.get(tool.as_str())));
         // a row can say why there is no `flex` while `wasix-flex` brings the program
         provides.filter(|tool| named.is_none() || tool.state == State::Built).or(named).or_else(|| self.entries.get("bash").filter(|_| program == "sh"))
     }
@@ -279,7 +286,7 @@ impl Catalogue {
         let tools = json["tools"]
             .as_array()
             .ok_or_else(|| format!("{source}: no list of tools"))?;
-        let mut out = Catalogue { source: source.to_string(), entries: BTreeMap::new() };
+        let mut out = Catalogue { source: source.to_string(), entries: BTreeMap::new(), provided: BTreeMap::new() };
         for tool in tools.iter().take(MOST_TOOLS) {
             let Some(names) = tool["name"].as_str() else { continue };
             let version = tool["version"].as_str().unwrap_or("").to_string();
@@ -296,8 +303,17 @@ impl Catalogue {
                 .flatten()
                 .filter_map(|p| p["why"].as_str().map(str::to_string))
                 .collect();
+            let commands: Vec<String> = tool["commands"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c.as_str().map(str::to_string))
+                .collect();
             // one entry may name several tools: "gdb, lldb"
             for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                for cmd in &commands {
+                    out.provided.entry(cmd.clone()).or_insert_with(|| name.to_string());
+                }
                 out.put(Entry {
                     name: name.to_string(),
                     version: version.clone(),
@@ -311,7 +327,7 @@ impl Catalogue {
 
     /// From the rows of a tool store. A name stands once, with the newest version listed.
     pub fn from_store(tools: &[Tool], source: &str) -> Catalogue {
-        let mut out = Catalogue { source: source.to_string(), entries: BTreeMap::new() };
+        let mut out = Catalogue { source: source.to_string(), entries: BTreeMap::new(), provided: BTreeMap::new() };
         for tool in tools {
             let patches = match &tool.provenance {
                 Provenance::Patched(patches) => patches.iter().map(|p| p.why.clone()).collect(),
@@ -355,6 +371,9 @@ impl Catalogue {
         }
         for (_, entry) in other.entries {
             self.put(entry);
+        }
+        for (cmd, tool) in other.provided {
+            self.provided.insert(cmd, tool);
         }
     }
 }
