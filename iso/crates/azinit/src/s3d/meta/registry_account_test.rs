@@ -160,8 +160,8 @@ async fn deleted_files_count_beyond_the_plan() {
     }
 }
 
-/// Whoever may comes in together with the account that he asks about. RED when only the right is looked up: a question about a closed
-/// account would then go on, because the registry says yes to its people.
+/// Whoever may comes in together with the account that he asks about, and in a closed account the registry itself says that the time of its people
+/// is over. A guest still gets a yes there: what he hears is in objects_test.rs.
 #[tokio::test]
 async fn whoever_comes_in_comes_with_the_account() {
     let anna = opened_by(ANNA);
@@ -177,9 +177,8 @@ async fn whoever_comes_in_comes_with_the_account() {
     let yesterday = LeaderTime::from_secs(NOW - 86_400);
     server.changes(&id, |row| row.ban_until = Some(DayStart::of(yesterday)));
     let (may, account) = server.lets_in(&anna).await.unwrap();
-    if let May::Yes(_) = may {
-        assert_eq!(account.unwrap().may_read(), Err(Refused::Shut));
-    }
+    assert!(matches!(may, May::Expired), "{may:?}");
+    assert_eq!(account, None);
     assert_eq!(
         server.knows(id).await.unwrap().unwrap().may_read(),
         Err(Refused::Shut)
