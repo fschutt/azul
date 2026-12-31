@@ -1,0 +1,15 @@
+# row: S0985
+# why: nobody counts the connections that came with a link
+# killers: azinit:s3d::native::session::tests::the_people_of_one_network_have_so_many_connections_with_links
+# replay: iso/scripts/mutants.sh --patch iso/mutants/visitors-without-a-number.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/verbs.rs
++++ b/iso/crates/azinit/src/s3d/native/verbs.rs
+@@ -102,7 +102,7 @@
+             free: Free::new(store),
+             judge,
+             devices: Counts::new(rules.connections_per_device),
+-            visitors: Counts::new(rules.visitors_per_network),
++            visitors: Counts::new(rules.visitors_per_network.max(u64::MAX)),
+             uploads: Uploads::new(rules.uploads_per_device, rules.keep),
+             told: Told::default(),
+             rules,
