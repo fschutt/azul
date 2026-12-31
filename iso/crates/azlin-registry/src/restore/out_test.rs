@@ -448,6 +448,43 @@ fn a_set_that_somebody_ordered_who_is_out_opens_nothing() {
     assert_eq!(bed.refused(AddsAs::Recovering, comes, counts + 10), IS_OUT);
 }
 
+/// A program on the phone orders a paper for a stranger, and that waits for 30 days. Alice makes a new code with her laptop and her old one, which
+/// ends that order, and she keeps the phone. The copy is from before: there the order waits on, and it has the number of her new code. RED when
+/// the paper of the stranger opens her account a month later.
+#[test]
+fn another_set_with_the_number_of_the_line_opens_nothing() {
+    let mut bed = with_a_phone();
+    let order = says(ALICES_PHONE, bed.ways_numbered(2, ALICE, MALLORY));
+    let for_it = bed.wrap(ALICES_PHONE, ALICE, WrapKind::Recovery, 1, MALLORY);
+    let change = bed.change(vec![order], vec![for_it], 100);
+    bed.must(AddsAs::Member, change, 100);
+    let noon = copy(&bed);
+    let hers = bed.alice_prints_another_paper(&[ALICES_PAPER], 200);
+    bed.must(AddsAs::Member, hers, 200);
+    regular_work(&mut bed, 200 + 2 * A_DAY);
+    let beside = journal(&bed);
+    burns(&mut bed, noon, &beside);
+    regular_work(&mut bed, 100 + 30 * A_DAY);
+    assert!(!has_a_paper(&bed));
+    // the line stays as it was, with its day
+    assert_eq!(journal(&bed), beside);
+}
+
+/// The order for her new code waited in the copy, and it counted before the servers burnt. It is the set of the line, so she comes in with it.
+#[test]
+fn the_set_of_the_line_opens_when_it_counts_in_the_copy() {
+    let mut bed = with_a_phone();
+    let hers = bed.alice_prints_another_paper(&[ALICES_PAPER], 200);
+    bed.must(AddsAs::Member, hers, 200);
+    let noon = copy(&bed);
+    regular_work(&mut bed, 200 + 2 * A_DAY);
+    let beside = journal(&bed);
+    burns(&mut bed, noon, &beside);
+    assert!(!has_a_paper(&bed));
+    regular_work(&mut bed, BACK + 10);
+    assert!(has_a_paper(&bed));
+}
+
 /// A program could suspend people. Its key was taken out after the copy.
 #[test]
 fn a_program_that_was_taken_out_signs_nothing() {
