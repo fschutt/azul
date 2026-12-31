@@ -8,7 +8,7 @@ use azlin_seams::{hash48, Entropy, Hash48};
 
 use crate::body::{Body, Flaw};
 use crate::codec;
-use crate::names::{EntryName, EntryRef, LogPoint};
+use crate::names::{EntryName, EntryRef, LogPoint, Replaced};
 
 /// The signature domain of an entry. Nothing else is signed under it, so a signature of another document never fits an entry.
 pub const ENTRY_V2: Domain = Domain::new("azlin-space-entry-v2");
@@ -55,6 +55,7 @@ pub enum MakeError {
 pub struct Written {
     bytes: Vec<u8>,
     point: LogPoint,
+    replaced: Replaced,
 }
 
 impl Written {
@@ -77,6 +78,7 @@ impl Written {
         EntryRef {
             point: self.point,
             name,
+            replaced: self.replaced,
         }
     }
 }
@@ -112,6 +114,10 @@ impl Body {
             number: self.number,
             hash: hash_of(&bytes),
         };
-        Ok(Written { bytes, point })
+        Ok(Written {
+            bytes,
+            point,
+            replaced: self.before.replaced(),
+        })
     }
 }

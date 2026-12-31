@@ -12,7 +12,7 @@ use crate::body::Kind;
 use crate::check::Checked;
 use crate::guests::GuestPlaces;
 use crate::history::History;
-use crate::links::{all_aside, named_by, read_named, Link, OnTheWay};
+use crate::links::{all_aside, named_by, one_more, read_named, Link, OnTheWay};
 use crate::names::{EntryRef, LogPoint};
 use crate::space::Space;
 use crate::walk::{Remembered, Step, MOST_OPENED};
@@ -89,8 +89,8 @@ impl<'a> LookBack<'a> {
         } else {
             for (earlier, link) in named_by(&entry, &self.space, links) {
                 let open = self.open.entry(earlier.point);
-                let (_, links) = open.or_insert_with(|| (earlier, Vec::new()));
-                links.push(link);
+                let (earlier, links) = open.or_insert_with(|| (earlier, Vec::new()));
+                one_more(earlier, links, link);
             }
         }
         if all_aside(links) {

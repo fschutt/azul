@@ -43,8 +43,10 @@ use azlin_seams::{DeviceId, Hash48};
 use crate::body::{Kind, Sealed};
 use crate::check::{check_named, counts_in_no_history, Ahead, Checked, NotTaken, Refusal, Unknown};
 use crate::codec;
-use crate::links::{all_aside, each_before, named_by, only_as_a_state, read_named, Link, OnTheWay};
-use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
+use crate::links::{
+    all_aside, each_before, named_by, one_more, only_as_a_state, read_named, Link, OnTheWay,
+};
+use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint, Replaced};
 use crate::space::Space;
 use crate::versions::{opened, FileVersion, ListFault, Lists, RowList, VersionId, MOST_VERSIONS};
 use crate::walk::{to_the_end, GoesOn, Walk, MOST_OPENED};
@@ -317,6 +319,7 @@ impl Origins {
                     hash: Hash48::ZERO,
                 },
                 name: EntryName::from_bytes([0; EntryName::LEN]),
+                replaced: Replaced::Nothing,
             },
         };
         let lines = self.lines.range(from..);
@@ -608,8 +611,8 @@ impl Wanted {
     fn extend(&mut self, earlier: impl IntoIterator<Item = (EntryRef, Link)>) {
         for (entry, link) in earlier {
             let known = self.0.entry(entry.point);
-            let (_, links) = known.or_insert_with(|| (entry, Vec::new()));
-            links.push(link);
+            let (entry, links) = known.or_insert_with(|| (entry, Vec::new()));
+            one_more(entry, links, link);
         }
     }
 

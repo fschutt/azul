@@ -38,7 +38,7 @@ use crate::cuts::Cuts;
 use crate::guests::GuestPlaces;
 use crate::history::{History, KEPT_IN_A_ROW};
 use crate::links::{
-    ahead, all_aside, named_by, only_as_a_state, read_named_as, LeftOut, Link, OnTheWay,
+    ahead, all_aside, named_by, one_more, only_as_a_state, read_named_as, LeftOut, Link, OnTheWay,
 };
 use crate::names::{EntryRef, LogPoint};
 use crate::space::{Place, Space};
@@ -637,11 +637,15 @@ impl<'a> Parting<'a> {
     /// The same for the storage's side. `link`: what the later entry says about this one.
     fn want_theirs(&mut self, entry: EntryRef, link: Option<Link>) {
         let wanted = self.wanted(entry);
+        let mut name = if wanted.theirs { wanted.entry } else { entry };
+        if let Some(link) = link {
+            one_more(&mut name, &mut wanted.links, link);
+        }
+        // The own name of this device is as good.
         if wanted.ours != HadIt::Yes {
-            wanted.entry = entry;
+            wanted.entry = name;
         }
         wanted.theirs = true;
-        wanted.links.extend(link);
     }
 
     fn wanted(&mut self, entry: EntryRef) -> &mut Wanted {
