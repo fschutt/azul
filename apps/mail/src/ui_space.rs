@@ -13,7 +13,8 @@ use azul::{
     widgets::{ButtonType, OnTextInputReturn, Segmented, SegmentedState, TextInputState, TextInputValid},
 };
 use azul_appkit::{
-    l10n::{self, t, t_args, Arg},
+    l10n::{self, t, t_args, t_phrase, Arg},
+    phrase::Phrase,
     qr::QrCode,
     ui::qr_dom,
 };
@@ -59,7 +60,7 @@ pub(crate) enum NotBegun {
     StillSends(usize),
     /// The storage says that the account of this device is closed ([`IfClosed::Ask`]).
     Closed,
-    Other(String),
+    Other(Phrase),
 }
 
 /// Why the line did not bring this device into the account.
@@ -70,7 +71,7 @@ pub(crate) enum NotConnected {
     NotTheLine,
     /// The other computer has not let this one in.
     NotLetIn,
-    Other(String),
+    Other(Phrase),
 }
 
 /// How far this device has come.
@@ -151,7 +152,7 @@ impl Page {
             Ok(Begun::Shown(coming)) => Way::Shown(coming),
             Err(NotBegun::Closed) => Way::Closed,
             Err(NotBegun::StillSends(files)) => return Err(t_args("azmail-space-still-sends", &[("count", Arg::from(files))])),
-            Err(NotBegun::Other(why)) => return Err(t_args("azmail-space-not-connected", &[("why", Arg::from(why))])),
+            Err(NotBegun::Other(why)) => return Err(t_phrase(&why)),
         };
         Ok(())
     }
@@ -168,7 +169,7 @@ impl Page {
             }
             Err(NotConnected::NotTheLine) => Err(t("azmail-space-no-line")),
             Err(NotConnected::NotLetIn) => Err(t("azmail-space-not-let-in")),
-            Err(NotConnected::Other(why)) => Err(t_args("azmail-space-not-connected", &[("why", Arg::from(why))])),
+            Err(NotConnected::Other(why)) => Err(t_phrase(&why)),
         }
     }
 }
@@ -216,9 +217,13 @@ fn stand(counts: Counts) -> String {
         Counts::From(None) => return t("azmail-space-counts-later"),
         Counts::From(Some(when)) => when,
     };
+    t_args("azmail-space-counts-from", &[("when", Arg::from(day_of(when)))])
+}
+
+/// The day and the time here, of a time in seconds since 1970. Empty for one that no calendar has.
+pub(crate) fn day_of(when: u64) -> String {
     let when = i64::try_from(when).ok().and_then(|when| chrono::DateTime::from_timestamp(when, 0));
-    let when = when.map(|when| header_date_in(&when.to_rfc3339(), &chrono::Local)).unwrap_or_default();
-    t_args("azmail-space-counts-from", &[("when", Arg::from(when))])
+    when.map(|when| header_date_in(&when.to_rfc3339(), &chrono::Local)).unwrap_or_default()
 }
 
 /// The choice between a drive token and an account, above the fields of each.

@@ -3,6 +3,7 @@
 
 use std::{path::Path, sync::Arc};
 
+use azul_appkit::phrase::Phrase;
 use azul_storage::{keyring::KeyringStore, Drive, DriveError};
 
 use crate::{
@@ -60,7 +61,7 @@ pub(crate) enum Begun {
 }
 
 pub(crate) fn begin(_mailboxes: &Mailboxes, _place: &Place, _if_closed: IfClosed) -> Result<Begun, NotBegun> {
-    Err(NotBegun::Other(String::from(NO_ENCRYPTION)))
+    Err(NotBegun::Other(Phrase::new("azmail-space-not-connected").arg("why", NO_ENCRYPTION)))
 }
 
 pub(crate) fn hears(_mailboxes: &Mailboxes, _account_id: &str, coming: &Coming, _line: &str) -> Result<Counts, NotConnected> {

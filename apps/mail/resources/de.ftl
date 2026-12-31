@@ -378,12 +378,20 @@ azmail-space-not-connected = Dieses Gerät ist nicht in das Konto gekommen: { $w
 azmail-space-closed = Der Speicher meldet, dass dieses Konto geschlossen ist. Wenn Sie es von diesem Gerät entfernen und es wieder geöffnet wird, muss ein anderer Computer dieses Gerät neu hinzufügen.
 azmail-space-remove = Von diesem Gerät entfernen
 azmail-space-connect-first = Verbinden Sie zuerst dieses Gerät.
+azmail-space-offline = Der Speicher antwortet nicht.
+azmail-space-in-use = Ein anderes AzMail hat dieses Konto geöffnet. Schließen Sie es zuerst.
+azmail-space-signed-out = Dieses Gerät ist vom Konto abgemeldet. Verbinden Sie es erneut.
+azmail-space-no-files = Dieses Gerät weiß noch nicht, wo die Dateien des Kontos liegen. Öffnen Sie das Konto auf einem anderen Ihrer Computer, oder versuchen Sie es später noch einmal.
+azmail-space-is-closed = Der Speicher sagt, dass dieses Konto geschlossen ist.
+azmail-space-update = AzMail ist für dieses Konto zu alt. Aktualisieren Sie es.
+azmail-space-company = Melden Sie sich zuerst bei Ihrem Unternehmen an.
+azmail-space-alarm = Der Speicher sagt etwas, das nicht stimmen kann: { $why }. Fragen Sie den Betreiber des Speichers.
+azmail-space-not-open = Das Konto konnte nicht geöffnet werden: { $why }.
 azmail-space-summary = Ihr Azlin-Konto
 azmail-space-still-sends = { $count ->
     [one] 1 Datei dieses Geräts ist noch auf dem Weg zum Server. Senden und empfangen Sie zuerst.
    *[other] { $count } Dateien dieses Geräts sind noch auf dem Weg zum Server. Senden und empfangen Sie zuerst.
 }
-azmail-keys-alarm = Der Speicher sagt etwas, das nicht stimmen kann: { $why }. Fragen Sie den Betreiber des Speichers.
 azmail-keys-hers = Dieser Computer hat Ihren Schlüssel nicht, und kein anderer Ihrer Computer kann ihn weitergeben. Er steht auf Ihrem Papier.
 azmail-keys-failed = Die Schlüssel dieses Kontos konnten nicht erneuert werden: { $why }. Wer entfernt wurde, kann bis dahin noch den Schlüssel für neue E-Mails haben. AzMail versucht es erneut.
 azmail-keys-no-time = Der Speicher kennt die Uhrzeit gerade nicht. Die Schlüssel dieses Kontos werden später erneuert.

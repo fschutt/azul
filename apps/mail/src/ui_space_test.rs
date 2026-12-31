@@ -57,7 +57,7 @@ fn a_device_in_the_account_belongs_to_one_address() {
     assert!(!page(&s).is_in("ben@example.org"), "another address in the form is another account");
 
     // An answer about an account that is not on the page any more changes the page in no way.
-    begun(&mut s, "ben@example.org", Err(NotBegun::Other(String::from("no network"))));
+    begun(&mut s, "ben@example.org", Err(NotBegun::Other(Phrase::new("azmail-space-offline"))));
     assert!(page(&s).is_in(&ada()));
     assert_eq!(error(&s), "");
 }
@@ -120,7 +120,7 @@ fn the_page_says_why_a_line_did_not_do() {
         (NotConnected::NotTheLine, t("azmail-space-no-line")),
         (NotConnected::NotLetIn, t("azmail-space-not-let-in")),
         (
-            NotConnected::Other(String::from("the disk is full")),
+            NotConnected::Other(Phrase::new("azmail-space-not-connected").arg("why", "the disk is full")),
             t_args("azmail-space-not-connected", &[("why", Arg::from("the disk is full"))]),
         ),
     ] {

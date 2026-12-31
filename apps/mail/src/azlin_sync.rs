@@ -1826,7 +1826,7 @@ fn keys_sentence(say: &azmail_core::account_keys::KeysSay) -> String {
     use azmail_core::account_keys::KeysSay;
     use azul_appkit::l10n::{t, t_args, Arg};
     match say {
-        KeysSay::Alarm(why) => t_args("azmail-keys-alarm", &[("why", Arg::from(why.as_str()))]),
+        KeysSay::Alarm(why) => t_args("azmail-space-alarm", &[("why", Arg::from(why.as_str()))]),
         KeysSay::HerKey => t("azmail-keys-hers"),
         KeysSay::Failed(why) => t_args("azmail-keys-failed", &[("why", Arg::from(why.as_str()))]),
         KeysSay::NoSignedTime => t("azmail-keys-no-time"),

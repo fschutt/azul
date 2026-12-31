@@ -145,6 +145,15 @@ impl Mailbox {
         &self.mail
     }
 
+    /// Whether the servers still take this program. It asks one of them only when it is time for the next credential.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::SignedOut`]: the program was taken out of the account. Or the credential has run out, and none of them gives a new one.
+    pub fn ready(&self) -> Result<(), Fault> {
+        self.device.0.ready()
+    }
+
     /// Takes in the new mails ([`SpaceMail::receive`]). A program that runs all day calls this before each round of its work: it also asks for
     /// the next credential of this device in time.
     ///

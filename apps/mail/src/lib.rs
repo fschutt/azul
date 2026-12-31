@@ -159,6 +159,8 @@ mod space_mail;
 #[cfg(not(feature = "encryption"))]
 #[path = "space_mail_absent.rs"]
 mod space_mail;
+#[cfg(feature = "encryption")]
+mod space_words;
 mod ui_account;
 mod ui_ask;
 mod ui_backstage;
@@ -2865,14 +2867,15 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
         SyncEvent::Finished(Err(e), _) => {
             println!("AZMAIL_SYNC_FAILED {e}");
             eprintln!("[azmail] sync failed: {e}");
-            if matches!(e, SyncError::Auth(_)) {
-                // A wrong password in memory (or the keyring) would fail again: ask for it.
-                s.secrets.remove(&account);
-                ui_account::open_settings_with_error(
-                    s,
-                    &account,
-                    t_args("azmail-sign-in-failed", &[("why", Arg::from(sync_error_text(&e)))]),
-                );
+            match &e {
+                SyncError::Auth(_) => {
+                    // A wrong password in memory (or the keyring) would fail again: ask for it.
+                    s.secrets.remove(&account);
+                    let why = t_args("azmail-sign-in-failed", &[("why", Arg::from(sync_error_text(&e)))]);
+                    ui_account::open_settings_with_error(s, &account, why);
+                }
+                SyncError::NotInAccount(_) => ui_account::open_settings_with_error(s, &account, sync_error_text(&e)),
+                SyncError::Connect(_) | SyncError::Protocol(_) | SyncError::Storage(_) | SyncError::Stopped | SyncError::Refused(_) => {}
             }
             // An Azlin drive whose host does not answer says so plainly (the host is public: no startup ping,
             // the connect says it).
@@ -2975,7 +2978,7 @@ pub(crate) fn sync_error_text(e: &SyncError) -> String {
         SyncError::Protocol(detail) => said("azmail-sync-protocol", detail),
         SyncError::Storage(detail) => said("azmail-sync-storage", detail),
         SyncError::Stopped => t("azmail-sync-stopped"),
-        SyncError::Refused(phrase) => azul_appkit::l10n::t_phrase(phrase),
+        SyncError::Refused(phrase) | SyncError::NotInAccount(phrase) => azul_appkit::l10n::t_phrase(phrase),
     }
 }
 
