@@ -7,7 +7,7 @@ use azlin_proto::contract4::native::Status;
 use azlin_regbase::{AccountKind, LeaderTime, MemberId, RecordPlace, SignerId, SpaceId};
 use azlin_registry::check::May;
 use azlin_registry::dispatch::sync::records::bytes_of;
-use azlin_registry::sync_rows::{LogEndRow, RecordRow, SyncFact, SyncRow};
+use azlin_registry::sync_rows::{EndsRow, LogEndRow, RecordRow, SyncFact, SyncRow};
 use azlin_registry::testkit::Fixture;
 use azlin_registry::{AccountRow, AccountState, Change};
 use azlin_seams::{Epoch, Hash48, Stamp};
@@ -229,7 +229,7 @@ fn records_from(of: RecordsOf, from: u64) -> LogGet {
 }
 
 /// Everything that somebody can ask about the logs of the space.
-fn questions() -> [LogGet; 5] {
+fn questions() -> [LogGet; 6] {
     let about = |what| LogGet { space: HERS, what };
     let key_epoch = Epoch::new(1).unwrap();
     [
@@ -238,6 +238,7 @@ fn questions() -> [LogGet; 5] {
         records_from(RecordsOf::Orders, 1),
         about(LogWanted::Ends),
         about(LogWanted::SignedEnds { key_epoch }),
+        about(LogWanted::GuestsOfKey { key_epoch }),
     ]
 }
 
@@ -310,6 +311,57 @@ async fn the_ends_of_all_logs_come_with_a_signature() {
         }],
     };
     assert_eq!(*table.told(), right);
+}
+
+/// The entry of a key names the hashes of its tables, so each one comes back byte for byte. RED when a key gives the table of another one, or when "there is none"
+/// is said about the wrong one of the two.
+#[tokio::test]
+async fn the_tables_of_a_key_come_back_as_they_were_sent() {
+    let bed = Bed::new();
+    let laptop = bed.laptop().await;
+    has_read(&bed, AccountState::Writable);
+    let key = |number| Epoch::new(number).unwrap();
+    let row = |number, ends: Option<&[u8]>, guests: Option<&[u8]>| {
+        let row = EndsRow {
+            key_epoch: key(number),
+            ends: ends.map(<[u8]>::to_vec),
+            guests: guests.map(<[u8]>::to_vec),
+        };
+        Change::PutSyncRow(SyncRow {
+            account: ALICE,
+            fact: SyncFact::Ends(HERS, row),
+        })
+    };
+    let rows = [
+        row(2, Some(b"ends of key 2"), Some(b"guests of key 2")),
+        row(3, Some(b"ends of key 3"), None),
+        row(4, None, Some(b"guests of key 4")),
+    ];
+    bed.desk.around().registry.seed(&rows);
+    let none = (LogPage::NoEnds, LogPage::NoGuests);
+    let both = (LogPage::Ends, LogPage::Guests);
+    let keys: [(u32, _, &[u8], &[u8]); 4] = [
+        (1, none, b"", b""),
+        (2, both, b"ends of key 2", b"guests of key 2"),
+        (3, (both.0, none.1), b"ends of key 3", b""),
+        (4, (none.0, both.1), b"", b"guests of key 4"),
+    ];
+    for (number, (ends, guests), bytes_of_ends, bytes_of_guests) in keys {
+        let key_epoch = key(number);
+        let asked = [
+            (LogWanted::SignedEnds { key_epoch }, ends, bytes_of_ends),
+            (
+                LogWanted::GuestsOfKey { key_epoch },
+                guests,
+                bytes_of_guests,
+            ),
+        ];
+        for (what, page, body) in asked {
+            let got = bed.ask(&laptop, LogGet { space: HERS, what }, b"").await;
+            assert_eq!(got.done::<LogGetAnswer>().page, page, "key {number}");
+            assert_eq!(got.body, body, "key {number}");
+        }
+    }
 }
 
 /// Her credential is good for another hour. RED when somebody who was taken out a second ago still reads one message, or how far a log goes.

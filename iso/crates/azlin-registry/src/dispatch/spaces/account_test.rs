@@ -5,15 +5,16 @@ use azlin_spaces::Grantee;
 use azlin_teamlog::{Op, Which, Wipe};
 
 use super::super::bed::{account as bed_account, *};
+use super::super::lists::NoMemory;
 use super::*;
 use crate::testkit::FaultyRead;
 
 /// Asks one thing of the account of Alice, as it is at this time.
 fn asks<T>(bed: &Bed, now: u64, ask: impl Fn(&Account<'_, crate::store::MemRegistry>) -> T) -> T {
     let team = bed.team();
-    let party = crate::dispatch::tests::support::CHECKS.passkeys;
+    let checks = checks(bed.teams, &NoMemory);
     let policy = Policy::defaults(AccountKind::Team);
-    let account = Account::new(&bed.reg, &team, party, policy, RootSpace::NotYet, at(now));
+    let account = Account::new(&bed.reg, &checks, &team, policy, RootSpace::NotYet, at(now));
     ask(&account.expect("the log has entries"))
 }
 
@@ -163,10 +164,17 @@ fn whoever_signed_is_looked_up_at_the_time_that_counts() {
 fn a_failed_read_is_kept_beside_the_answer() {
     let bed = Bed::before();
     let team = bed.team();
-    let party = crate::dispatch::tests::support::CHECKS.passkeys;
+    let checks = checks(bed.teams, &NoMemory);
     let rows = FaultyRead::new(&bed.reg, 1);
     let policy = Policy::defaults(AccountKind::Team);
-    let account = Account::new(&rows, &team, party, policy, RootSpace::NotYet, at(bed.now));
+    let account = Account::new(
+        &rows,
+        &checks,
+        &team,
+        policy,
+        RootSpace::NotYet,
+        at(bed.now),
+    );
     let account = account.expect("the log has entries");
     let newest = bed.team_place();
     assert_eq!(account.fits(bed_account(), &newest), Fits::NotKnown);

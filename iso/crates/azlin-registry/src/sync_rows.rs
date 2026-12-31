@@ -19,7 +19,7 @@
 //! | [`SyncFact::Hold`] | space, number of the order | a legal hold |
 //! | [`SyncFact::Waits`] | space, number of the order | an order that counts after 48 hours |
 //! | [`SyncFact::Restore`] | space, number of the restore | what the operator signed when he set the space back |
-//! | [`SyncFact::Ends`] | space, number of the key | how far each log went when the key was made |
+//! | [`SyncFact::Ends`] | space, number of the key | how far each log went when the key was made, and how far its author had read the logs of the guests' accounts |
 //! | [`SyncFact::SetsBack`] | space | how far the servers are with setting the files back |
 //! | [`SyncFact::OfTeam`] | number of the restore | what the operator signed when the team log of the account was set back |
 //!
@@ -49,7 +49,7 @@ use azlin_sync_node::{
 use azlin_wire::head::Header;
 use azlin_wire::ids::{HeadHash, HeadNumber};
 use azlin_wire::limits::{LOG_ENDS_BODY_MOST, RESTORE_MOST, TIME_MOST};
-use azlin_wire::verbs::Record;
+use azlin_wire::verbs::{GuestPlaces, Record};
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::columns::{Column, ColumnKind, TimeKind};
@@ -668,12 +668,14 @@ pub struct SignedRow {
     pub document: Vec<u8>,
 }
 
-/// How far each log of the space went when a key was made.
+/// The tables that a device sent beside the entry of a new key, byte for byte: the entry names their hashes. A key without a table has no such row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndsRow {
     pub key_epoch: Epoch,
-    /// The table as the device sent it beside the entry of the new key.
-    pub table: Vec<u8>,
+    /// How far each log of the space went. `None`: none of them got a record since the key before.
+    pub ends: Option<Vec<u8>>,
+    /// How far whoever made the key had read the team log of each guest's account. `None`: there was no guest.
+    pub guests: Option<Vec<u8>>,
 }
 
 /// What a row says.
@@ -860,6 +862,27 @@ impl ObjectChange {
 
 fn get_record_number(r: &mut Reader<'_>) -> Result<RecordNumber, CanonError> {
     RecordNumber::new(r.u64()?).ok_or(CanonError::BadValue("RecordNumber"))
+}
+
+fn put_table(w: &mut Writer, table: Option<&[u8]>) {
+    match table {
+        None => w.u8(0),
+        Some(table) => {
+            w.u8(1);
+            w.blob(table);
+        }
+    }
+}
+
+fn get_table(r: &mut Reader<'_>, most: u64) -> Result<Option<Vec<u8>>, CanonError> {
+    match r.u8()? {
+        0 => Ok(None),
+        1 => {
+            let most = usize::try_from(most).unwrap_or(usize::MAX);
+            Ok(Some(r.blob(most)?.to_vec()))
+        }
+        _ => Err(CanonError::BadTag("a table of a key")),
+    }
 }
 
 fn get_number_or_none(r: &mut Reader<'_>) -> Result<Option<RecordNumber>, CanonError> {
@@ -1740,7 +1763,8 @@ impl Canon for SyncFact {
             }),
             SyncFact::Ends(space, row) => of(12, space, &|w| {
                 row.key_epoch.put(w);
-                w.blob(&row.table);
+                put_table(w, row.ends.as_deref());
+                put_table(w, row.guests.as_deref());
             }),
             SyncFact::SetsBack(space, row) => of(17, space, &|w| row.put(w)),
         }
@@ -1794,13 +1818,17 @@ impl Canon for SyncFact {
                     },
                 },
             )),
-            12 => Ok(SyncFact::Ends(
-                space,
-                EndsRow {
+            12 => {
+                let row = EndsRow {
                     key_epoch: <Epoch as Canon>::get(r)?,
-                    table: r.blob(LOG_ENDS_BODY_MOST as usize)?.to_vec(),
-                },
-            )),
+                    ends: get_table(r, LOG_ENDS_BODY_MOST)?,
+                    guests: get_table(r, GuestPlaces::MOST)?,
+                };
+                if row.ends.is_none() && row.guests.is_none() {
+                    return Err(CanonError::BadValue("EndsRow"));
+                }
+                Ok(SyncFact::Ends(space, row))
+            }
             17 => Ok(SyncFact::SetsBack(space, SetsBackRow::get(r)?)),
             _ => Err(CanonError::BadTag("SyncFact")),
         }

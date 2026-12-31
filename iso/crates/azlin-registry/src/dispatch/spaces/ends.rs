@@ -13,6 +13,7 @@ use azlin_chain::{
     CredentialKey, DocumentRefusal, DocumentVerifier, GroupsOfMap, Home, NotByTheGroup, Signed,
     SignedEnds, HEAD_AGE_MOST,
 };
+use azlin_known::Read;
 use azlin_regbase::{AccountId, LeaderTime, LogName, MemberId, MetaGroupId, RecordPlace, SpaceId};
 use azlin_seams::{Epoch, SignatureVerifier};
 use azlin_spaces::{check_tables, union, Caps, Grantee, SpaceOp, SpaceState};
@@ -24,18 +25,20 @@ use azlin_wire::refuse::LogNames;
 use azlin_wire::values::{List, Setting};
 use azlin_wire::verbs::SpaceChange;
 
+use super::guest_places;
 use super::refused::{by_the_rules, ListSays, Refused};
 use super::take::{broken, failed, Stop};
 use crate::apply::TimeNotAgreed;
 use crate::check::Places;
+use crate::dispatch::guests::OtherAccounts;
 use crate::dispatch::sync::read;
 use crate::error::StoreError;
 use crate::rows::{KeyEpochRow, KeyKind, KeyState};
 use crate::store::{Change, RegistryRead};
-use crate::sync_rows::{SyncFact, SyncPart, SyncRowKey};
+use crate::sync_rows::{EndsRow, SyncFact, SyncPart, SyncRowKey};
 
 /// What the check of the tables goes by.
-pub(super) struct Now<'a> {
+pub(super) struct Now<'a, R: ?Sized> {
     /// The list with the change in it. Whoever may not write by it loses his right with this key.
     pub list: &'a SpaceState,
     pub team: &'a TeamState,
@@ -43,13 +46,15 @@ pub(super) struct Now<'a> {
     pub now: LeaderTime,
     /// The metadata group that takes the entry.
     pub group: MetaGroupId,
+    /// The accounts of the guests.
+    pub guests: &'a OtherAccounts<'a, R>,
     pub signatures: &'a dyn SignatureVerifier,
 }
 
-/// The tables that come with a change are the ones that its entry names, and they are right. Returns the row that keeps the table of the ends.
-pub(super) fn check(
-    view: &impl RegistryRead,
-    by: &Now<'_>,
+/// The tables that come with a change are the ones that its entry names, and they are right. Returns the row that keeps them.
+pub(super) fn check<R: RegistryRead>(
+    view: &R,
+    by: &Now<'_, R>,
     op: &SpaceOp,
     change: &SpaceChange,
 ) -> Result<Option<Change>, Stop> {
@@ -60,11 +65,12 @@ pub(super) fn check(
         }
         Setting::Unset => (None, None),
     };
-    // The places of the guests come with the first guest, and nobody of another account is let in yet.
-    if let Setting::Is(_) = &change.guests {
-        return Err(Refused::TablesNotTaken.into());
-    }
-    check_tables(op, bytes.as_deref(), None).map_err(|why| by_the_rules(&why, by.places))?;
+    let guests = match &change.guests {
+        Setting::Is(guests) => Some(Body::write(guests).map_err(|_| no_entry())?),
+        Setting::Unset => None,
+    };
+    check_tables(op, bytes.as_deref(), guests.as_deref())
+        .map_err(|why| by_the_rules(&why, by.places))?;
     match op {
         SpaceOp::Rekey { epoch, .. } => {
             let wrong = match table {
@@ -74,8 +80,16 @@ pub(super) fn check(
             if !wrong.is_empty() {
                 return Err(Refused::Ends(first_of(wrong)?).into());
             }
+            if let Setting::Is(places) = &change.guests {
+                guest_places::check(by, places)?;
+            }
             let (account, space) = (by.list.account(), by.list.id());
-            Ok(bytes.map(|bytes| read::keep_ends(account, space, *epoch, bytes)))
+            let row = EndsRow {
+                key_epoch: *epoch,
+                ends: bytes,
+                guests,
+            };
+            Ok(read::keep_tables(account, space, row))
         }
         SpaceOp::LogEndAdd { epoch, log, end } => {
             if may_be_added(view, by.list, *epoch, *log, end)? {
@@ -95,7 +109,7 @@ pub(super) fn check(
     }
 }
 
-fn no_entry() -> Stop {
+pub(super) fn no_entry() -> Stop {
     Refused::List(ListSays::NoEntry).into()
 }
 
@@ -118,9 +132,9 @@ enum Comes {
 /// The device that brings the entry has the table from a server, and it could have written it itself. The entry stands for ever, and every device looks
 /// for the signature of the group later. Without it the devices know for none of the logs where it ended, and `log_end_add` adds no end where a table
 /// has one. So a table that the group has not signed does not get in.
-fn comes(
-    view: &impl RegistryRead,
-    by: &Now<'_>,
+fn comes<R: RegistryRead>(
+    view: &R,
+    by: &Now<'_, R>,
     table: &Signed<SignedEnds>,
 ) -> Result<Comes, Stop> {
     let at = table.told().at;
@@ -206,9 +220,9 @@ impl GroupsOfMap for OwnKeys {
 }
 
 /// The logs that this table does not have as they are. When the device has to ask for a new one anyway, these are all of its logs.
-fn not_right(
-    view: &impl RegistryRead,
-    by: &Now<'_>,
+fn not_right<R: RegistryRead>(
+    view: &R,
+    by: &Now<'_, R>,
     signed: &Signed<SignedEnds>,
 ) -> Result<BTreeSet<LogName>, Stop> {
     let table = signed.told();
@@ -233,7 +247,10 @@ fn not_right(
     };
     let others = read::not_in_the_table(view, &account, &space, table, &loses);
     wrong.extend(others.map_err(failed)?);
-    Ok(wrong)
+    match by.guests.failure() {
+        Some(why) => Err(failed(why)),
+        None => Ok(wrong),
+    }
 }
 
 /// The logs that got a record since the last table. An entry without a table says that there is none, and then the last one still counts.
@@ -308,15 +325,15 @@ fn may_be_added(
 }
 
 /// Who may write in the space with the new key.
-struct Writers<'a> {
-    by: &'a Now<'a>,
+struct Writers<'a, R: ?Sized> {
+    by: &'a Now<'a, R>,
     then: Then<'a>,
     /// What each writer of the logs may do. One conversation has few writers and many records.
     may: std::cell::RefCell<BTreeMap<MemberId, bool>>,
 }
 
-impl<'a> Writers<'a> {
-    fn of(by: &'a Now<'a>) -> Result<Writers<'a>, Stop> {
+impl<'a, R: RegistryRead + ?Sized> Writers<'a, R> {
+    fn of(by: &'a Now<'a, R>) -> Result<Writers<'a, R>, Stop> {
         let newest = by.team.head().ok_or(Refused::NoTeam)?.seq;
         let then = by.team.at_place(newest);
         Ok(Writers {
@@ -334,11 +351,29 @@ impl<'a> Writers<'a> {
                     device.member == author.member && device.state.is_active_at(self.by.now)
                 }) && self.person_may(author.member)
             }
-            Home::Elsewhere { account, .. } => self.has(&[Grantee::External {
-                account,
-                member: author.member,
-            }]),
+            Home::Elsewhere { account, .. } => {
+                let member = author.member;
+                self.has(&[Grantee::External { account, member }]) && self.is_there(account, author)
+            }
         }
+    }
+
+    /// Whether the log of a guest's own company still has him and his device. What cannot be read here says nothing against him: [`not_right`] asks for the
+    /// failure of the store behind it.
+    fn is_there(&self, account: AccountId, author: &DeviceAuthor) -> bool {
+        let Read::Known(team) = self.by.guests.team(account) else {
+            return true;
+        };
+        let newest = team.head().map(|newest| team.at_place(newest.seq));
+        let is_active = match newest {
+            Some(Ok(then)) => then.is_active(&author.member, self.by.now),
+            Some(Err(_)) | None => return true,
+        };
+        let device = team.device(&author.device);
+        is_active
+            && device.is_some_and(|device| {
+                device.member == author.member && device.state.is_active_at(self.by.now)
+            })
     }
 
     fn person_may(&self, member: MemberId) -> bool {

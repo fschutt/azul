@@ -50,7 +50,7 @@ pub fn end_waits(
     })?;
     // The end of a wait is judged by the rules of that moment, which the view looks up itself.
     let policy = team.policy().clone();
-    let people = Account::new(view, &team, checks.passkeys, policy, RootSpace::There, now)
+    let people = Account::new(view, checks, &team, policy, RootSpace::There, now)
         .map_err(|_| Invariant::new("space_without_a_team_log"))?;
     let mut state = SpaceState::clone(&list);
     let effects = settle(&mut state, &people, now).map_err(|_| match people.failure() {

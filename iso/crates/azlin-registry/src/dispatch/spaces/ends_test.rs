@@ -381,8 +381,13 @@ fn an_end_is_added_only_where_the_table_has_none() {
 fn a_table_that_cannot_be_read_is_no_missing_one() {
     let mut bed = three_writers();
     writes(&mut bed, BOB, CHAT, 1);
-    let broken = read::keep_ends(account(), SPACE, epoch(1), vec![1, 2, 3]);
-    bed.commits(&[broken]);
+    let row = EndsRow {
+        key_epoch: epoch(1),
+        ends: Some(vec![1, 2, 3]),
+        guests: None,
+    };
+    let broken = read::keep_tables(account(), SPACE, row);
+    bed.commits(&[broken.expect("a row with a table")]);
     let said = gone_on(&bed.reg, &bed.list(), epoch(2));
     assert!(matches!(said, Err(StoreError::Corrupt(_))), "{said:?}");
 }

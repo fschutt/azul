@@ -11,14 +11,14 @@ use azlin_space_log::EntryRef;
 use azlin_spaces::{
     chain_visible_to, EpochChainView, Grant, GrantRole, Grantee, Source, SpaceRole, SpaceState,
 };
-use azlin_teamlog::{KeysNow, NewestKey, TeamState};
+use azlin_teamlog::TeamState;
 use azlin_wire::head::Header;
 use azlin_wire::verbs::{
     HeadNow, MissingWrap, Rest, SpaceRow as ListedEntry, WrapKind, WrapPlace, WrappedKey,
 };
 
-use super::keys::seals_to;
 use super::lists::list_now;
+use super::receivers::{Receivers, Sealing};
 use super::sealed::{before, Inside, Opens};
 use super::writes::next_end;
 use crate::apply::settles_to;
@@ -58,29 +58,40 @@ pub struct MayFetch {
     older: Vec<EpochChainView>,
 }
 
+/// `own` is the team of the account to which whoever asks belongs. A guest has no right through a group of his own company, so for him only his own name
+/// counts.
+///
 /// # Errors
 ///
 /// See [`NoRight`]. It does not say which of the two it is, so nobody learns which spaces there are.
 pub fn may_fetch(
     by: &Reader,
     list: &SpaceState,
-    team: &TeamState,
+    own: &TeamState,
     now: LeaderTime,
 ) -> Result<MayFetch, NoRight> {
-    if by.account != list.account() || by.account != team.account() {
+    if by.account != own.account() {
         return Err(NoRight);
     }
-    let newest = team.head().ok_or(NoRight)?.seq;
-    let then = team.at_place(newest).map_err(|_| NoRight)?;
+    let newest = own.head().ok_or(NoRight)?.seq;
+    let then = own.at_place(newest).map_err(|_| NoRight)?;
     // A credential counts for hours, and a removal at once.
     if !then.is_active(&by.member, now) {
         return Err(NoRight);
     }
-    let groups = then.groups_of(&by.member, now).into_iter();
-    let names = groups
-        .map(Grantee::Group)
-        .chain([Grantee::Member(by.member)]);
+    let names = if by.account == list.account() {
+        let groups = then.groups_of(&by.member, now).into_iter();
+        let mut names: Vec<Grantee> = groups.map(Grantee::Group).collect();
+        names.push(Grantee::Member(by.member));
+        names
+    } else {
+        vec![Grantee::External {
+            account: by.account,
+            member: by.member,
+        }]
+    };
     let rights: Vec<&Grant> = names
+        .into_iter()
         .filter_map(|name| list.grant(&name))
         .filter(|grant| grant.is_active())
         .collect();
@@ -319,6 +330,8 @@ impl Bringer<'_> {
 /// Everybody who should have the newest key of a space and has no wrap of it, or one that does not open. They come in the order of [`MissingWrap`],
 /// from the one behind `after` on. Whoever has no good public key at the moment is not among them: nobody could seal to them.
 ///
+/// `receivers` are those of [`who_should_have`].
+///
 /// `asks` is the device that wants to seal it for them. A wrap that does not open is only named to a device that may bring the next one: else it would
 /// do so again and again. `None`: whoever asks has no device, so they bring none at all.
 ///
@@ -328,7 +341,7 @@ impl Bringer<'_> {
 pub(super) fn missing(
     rows: &(impl RegistryRead + ?Sized),
     list: &SpaceState,
-    now: &KeysNow<'_>,
+    receivers: &Receivers<'_>,
     asks: Option<&Bringer<'_>>,
     after: Option<&MissingWrap>,
     most: usize,
@@ -336,28 +349,46 @@ pub(super) fn missing(
     let Some(newest) = list.key_epoch() else {
         return Ok((Vec::new(), Rest::End));
     };
-    let mut should: BTreeMap<MissingWrap, (Grantee, WrapPlace)> = BTreeMap::new();
+    // Two of them can have the same public key: a guest's company writes into its log what it wants, also the key of Bob. So all of them are looked at, and
+    // the wrap of the guest does not hide that Bob has none.
+    let mut should: BTreeMap<MissingWrap, (WrapPlace, Vec<Grantee>)> = BTreeMap::new();
     for grant in who_should_have(list, newest) {
-        if let Some(NewestKey::Good { id }) = seals_to(&grant.grantee).map(|to| now.of(to)) {
-            let place = Inside::Key(newest).place(id);
-            let wrap = MissingWrap {
-                kind: place.kind,
-                recipient: place.recipient,
-            };
-            should.insert(wrap, (grant.grantee, place));
-        }
+        let id = match receivers.sealing(&grant.grantee) {
+            Sealing::To(id) => id,
+            Sealing::Due { .. }
+            | Sealing::Nobody { .. }
+            | Sealing::NotHere
+            | Sealing::InTheLink => continue,
+        };
+        let place = Inside::Key(newest).place(id);
+        let wrap = MissingWrap {
+            kind: place.kind,
+            recipient: place.recipient,
+        };
+        let (_, whose) = should.entry(wrap).or_insert_with(|| (place, Vec::new()));
+        whose.push(grant.grantee);
     }
+    let is_missing = |to: Grantee, place: WrapPlace| -> Result<bool, StoreError> {
+        let Some(lies) = wrap_at(rows, list, to, place)? else {
+            return Ok(true);
+        };
+        Ok(match asks.map(|asks| asks.room_beside(&to, &lies)) {
+            // Somebody calls it damaged. It is given out, and counts as missing.
+            Some(Room::Open(_)) => true,
+            Some(Room::Taken) | None => false,
+        })
+    };
     let mut wraps = Vec::new();
-    for (wrap, (to, place)) in should {
+    for (wrap, (place, whose)) in should {
         if after.is_some_and(|after| wrap <= *after) {
             continue;
         }
-        if let Some(lies) = wrap_at(rows, list, to, place)? {
-            match asks.map(|asks| asks.room_beside(&to, &lies)) {
-                // Somebody calls it damaged. It is given out, and counts as missing.
-                Some(Room::Open(_)) => {}
-                Some(Room::Taken) | None => continue,
-            }
+        let mut misses_one = false;
+        for to in whose {
+            misses_one = misses_one || is_missing(to, place)?;
+        }
+        if !misses_one {
+            continue;
         }
         if wraps.len() >= most.max(1) {
             return Ok((wraps, Rest::More));

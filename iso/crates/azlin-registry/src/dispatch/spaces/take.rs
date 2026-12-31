@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
+use azlin_known::Read;
 use azlin_regbase::{AccountId, AccountKind, Again, Place, SpaceId};
 use azlin_seams::ChainSeq;
 use azlin_spaces::{
-    admit, apply, verify_entry, AccountView as _, Grantee, SpaceEntry, SpaceKind, SpaceOp,
-    SpaceOpName, SpaceRefusal, SpaceState,
+    admit, apply, verify_entry, AccountView as _, SpaceEntry, SpaceKind, SpaceOp, SpaceOpName,
+    SpaceRefusal, SpaceState,
 };
 use azlin_teamlog::TeamState;
 use azlin_wire::body::Body as _;
@@ -16,12 +17,14 @@ use super::account::{Account, RootSpace};
 use super::ends;
 use super::heads::{self, NotEnough};
 use super::keys::{self, KeyRefused};
+use super::receivers::Receivers;
 use super::refused::{by_the_rules, Refused};
 use super::sent::{self, NotAnEntry};
 use super::writes::{self, next_due, next_end};
 use super::{lists, message_of, Added, Message, Sent, SpacesReply};
 use crate::apply::{settles_to, Applied};
 use crate::check::Places;
+use crate::dispatch::guests::OtherAccounts;
 use crate::dispatch::sync::shares::one_more_space;
 use crate::dispatch::team_log::{policy_of, team_now, NoTeam};
 use crate::dispatch::{account_takes, Entry, Halt, Stopped};
@@ -108,7 +111,6 @@ pub(super) fn take(
         return Ok(Applied::nothing(SpacesReply::Added(added)));
     }
     account_takes(view, &account, sent.message.needs_when_new(), now)?;
-    from_this_account(&signed.text.op)?;
     if let SpaceOp::Create { kind, .. } = &signed.text.op {
         may_begin(view, &account, &space, *kind)?;
     }
@@ -128,8 +130,8 @@ pub(super) fn take(
         // Nobody knows the signer, so the entry is refused before a rule asks for his policy.
         None => team.policy().clone(),
     };
-    let people = Account::new(view, &team, checks.passkeys, policy, root, now)
-        .map_err(|_| Refused::NoTeam)?;
+    let people = Account::new(view, checks, &team, policy, root, now);
+    let people = people.map_err(|_| Refused::NoTeam)?;
     let places = Places {
         team: newest_place_of(&team),
         space: list.chain_head().map(|head| Place {
@@ -144,9 +146,16 @@ pub(super) fn take(
         return Err(Refused::ReadOn(places).into());
     }
     // A rule that hears "not known" refuses. When the store was the reason, it is no refusal: another server may have read the row.
-    let refused = |why: SpaceRefusal| match people.failure() {
-        Some(why) => failed(why),
-        None => Stop::Refused(by_the_rules(&why, places)),
+    let refused = |why: SpaceRefusal| {
+        let says = if is_elsewhere(&why, people.others()) {
+            Refused::OtherAccount
+        } else {
+            by_the_rules(&why, places)
+        };
+        match people.failure() {
+            Some(why) => failed(why),
+            None => Stop::Refused(says),
+        }
     };
     let proposal = verify_entry(&signed, &people, checks.signatures, now).map_err(refused)?;
     let who = people.signer_facts(signer);
@@ -169,17 +178,17 @@ pub(super) fn take(
         places,
         now,
         group: entry.ctx.group,
+        guests: people.others(),
         signatures: checks.signatures,
     };
     let table = ends::check(view, &by, &signed.text.op, &sent.change)?;
-    let team_keys = team
-        .keys_now(now)
-        .map_err(|_| broken("team_not_read_so_far"))?;
+    let whom = effects.wraps.iter().map(|need| need.to);
+    let receivers = Receivers::of(whom, &team, people.others(), now).map_err(failed)?;
     let newest = state
         .key_epoch()
         .ok_or_else(|| broken("space_without_a_key"))?;
     let keys = sent.change.keys.as_slice();
-    let keys = keys::check(&state, &signer, keys, &effects, newest, &team, &team_keys);
+    let keys = keys::check(&state, &signer, keys, &effects, newest, &receivers);
     let keys = keys.map_err(|why| match why {
         // The laptop made the key at 23:59, and Bob's time in the group ended at midnight. No entry says so, and it could not know it.
         KeyRefused::NotAnyMore(_) => Refused::ReadOn(places),
@@ -191,8 +200,7 @@ pub(super) fn take(
         KeyRefused::NotThere { .. }
         | KeyRefused::NotNeeded { .. }
         | KeyRefused::OfSomethingElse { .. }
-        | KeyRefused::NobodyOpens { .. }
-        | KeyRefused::NoPublicKey(_) => Refused::ReadOn(places),
+        | KeyRefused::NobodyOpens { .. } => Refused::ReadOn(places),
     })?;
 
     let whole = sent.change.entry.encode();
@@ -322,24 +330,18 @@ fn stands_there(entry: &SpaceEntry, list: &SpaceState) -> Result<Option<Added>, 
     })
 }
 
-/// Nobody of another account is let in as long as the group cannot see when he leaves that account. The list itself would allow it, so it is asked
-/// before the list.
-fn from_this_account(op: &SpaceOp) -> Result<(), Refused> {
-    match op {
-        SpaceOp::Grant { to, .. } => match to.grantee() {
-            Grantee::External { .. } => Err(Refused::OtherAccount),
-            Grantee::Member(_) | Grantee::Group(_) | Grantee::Capability(_) => Ok(()),
-        },
-        // A right that somebody has can always be taken back.
-        SpaceOp::Create { .. }
-        | SpaceOp::Revoke { .. }
-        | SpaceOp::Rekey { .. }
-        | SpaceOp::History { .. }
-        | SpaceOp::Keep(_)
-        | SpaceOp::RequestSet(_)
-        | SpaceOp::RequestEnd { .. }
-        | SpaceOp::LogEndAdd { .. }
-        | SpaceOp::Stop { .. } => Ok(()),
+/// Whether a grant is refused because the log of the guest's company is not here at all. The other reason is a place that this server has not read yet, and
+/// that one is over in a moment.
+fn is_elsewhere(
+    why: &SpaceRefusal,
+    guests: &OtherAccounts<'_, impl RegistryRead + ?Sized>,
+) -> bool {
+    let SpaceRefusal::GuestLogNotRead { account } = why else {
+        return false;
+    };
+    match guests.team(*account) {
+        Read::Known(_) => false,
+        Read::NotThere | Read::NotKnown(_) => true,
     }
 }
 

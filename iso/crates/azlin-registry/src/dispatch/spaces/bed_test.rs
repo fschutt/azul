@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use azlin_guest_proof::testkit::Company;
 use azlin_keys::strong::space::{NamedSpaceKey, WrapName};
 use azlin_keys::strong::{Ctx, StrongEnvelope};
 use azlin_policy::Policy;
@@ -33,8 +34,8 @@ use azlin_wire::ids::Cosigner;
 use azlin_wire::refuse::LogNames;
 use azlin_wire::values::{Envelope, List, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes};
 use azlin_wire::verbs::{
-    CalledDamaged, KeyOf, NewWraps, SpaceChange, SpaceEntry, TeamEntry, WhyUnsound, WrapAdded,
-    WrapAt, WrapKind, WrapPlace, WrappedKey, WrapsAdded,
+    CalledDamaged, KeyOf, MissingWrap, NewWraps, Rest, SpaceChange, SpaceEntry, TeamEntry,
+    WhyUnsound, WrapAdded, WrapAt, WrapKind, WrapPlace, WrappedKey, WrapsAdded,
 };
 use azul_crypto::header::{Header, Kind as HeaderKind};
 use azul_crypto::kem::kem_keygen_from_seed;
@@ -42,22 +43,24 @@ use azul_crypto::policy::Policy as Strength;
 use azul_crypto::sig::SigSet;
 use azul_crypto::KeyId as SealedTo;
 
-use super::fetch::{may_fetch, MayFetch, NoRight, Reader};
+use super::fetch::{may_fetch, missing, who_should_have, Bringer, MayFetch, NoRight, Reader};
 use super::keys::KeyRefused;
 use super::lists::{list_now, NoMemory, RecentSpaces, SpaceStates};
+use super::receivers::Receivers;
 use super::sealed::Unsound;
 use super::sent::NotAnEntry;
 use super::waits::end_waits;
 use super::{Added, ListSays, Message, NewKeys, Refused, Sent, SpacesCmd, SpacesReply};
 use crate::apply::{Applied, ApplyCtx, Sure, TimeNotAgreed};
-use crate::check::{AccountSays, Places};
+use crate::check::{AccountSays, Places, Who};
+use crate::dispatch::guests::OtherAccounts;
 use crate::dispatch::sync::refused::HeadIs;
 use crate::dispatch::sync::shares::SpacesFull;
 use crate::dispatch::team_log::{team_now, RecentTeams};
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::{Answer, Checks, Command, Entry};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf};
-use crate::error::ApplyError;
+use crate::error::{ApplyError, StoreError};
 use crate::rows::{DeviceState, MemberState};
 use crate::space_rows::{KeyFor, Moved, SpaceFact, SpaceRowKey, SpaceRowOf};
 use crate::store::{Change, MemRegistry, RegistryRead, RegistryStore};
@@ -71,6 +74,10 @@ pub const CAROL: u8 = 3;
 pub const DAVE: u8 = 4;
 /// The group of Bob and Carol.
 pub const SALES: u8 = 9;
+/// Works for another company, and is a guest in some of the tests.
+pub const DORA: u8 = 7;
+/// A colleague of hers with no right in the space.
+pub const FRED: u8 = 8;
 
 pub const SPACE: SpaceId = SpaceId::from_bytes([0x51; 16]);
 pub const OTHER_SPACE: SpaceId = SpaceId::from_bytes([0x52; 16]);
@@ -288,7 +295,47 @@ pub fn create_a(kind: SpaceKind, history: HistoryMode) -> SpaceOp {
     }
 }
 
-/// `grantee` as the entry names him. A guest names more, and has a test of his own.
+/// The company of Dora and Fred.
+pub fn doras() -> Company {
+    let mut company = Company::new(2);
+    for n in [DORA, FRED] {
+        company.lets_in(ALICE, n, Role::Member, &[]);
+    }
+    company
+}
+
+/// Alice's space, with Dora as an editor in it. She has no wrap yet.
+pub fn with_dora(theirs: &Company) -> Bed {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.reads(theirs, &[DORA, FRED]);
+    bed.lets_a_guest_in(theirs, DORA, GrantRole::Editor);
+    bed
+}
+
+/// Somebody of another company, as the list names him.
+pub fn guest(of: &Company, n: u8) -> Grantee {
+    Grantee::External {
+        account: of.account(),
+        member: member(n),
+    }
+}
+
+/// The order that lets a guest in. Whoever signs it has read the whole log of his company.
+pub fn invites(of: &Company, n: u8, role: GrantRole) -> SpaceOp {
+    SpaceOp::Grant {
+        to: GrantTo::Guest {
+            account: of.account(),
+            member: member(n),
+            first_entry: of.first_entry(),
+            log: of.place(),
+        },
+        role,
+        cap_bytes: None,
+        payer: Payer::Owner,
+    }
+}
+
+/// `grantee` as the entry names him. A guest is let in with [`invites`]: his entry names the log of his company.
 pub fn grant(grantee: Grantee, role: GrantRole) -> SpaceOp {
     let to = match grantee {
         Grantee::Member(member) => GrantTo::Member(member),
@@ -432,7 +479,6 @@ pub fn every_refusal() -> Vec<Refused> {
         no_link(1, 2),
         KeyRefused::NotNeeded { epoch: epoch(3) },
         KeyRefused::OfSomethingElse { epoch: epoch(4) },
-        KeyRefused::NoPublicKey(team_of(SALES)),
         KeyRefused::NotAnyMore(person(DAVE)),
         KeyRefused::NobodyOpens { epoch: epoch(6) },
         KeyRefused::Envelope(Unsound {
@@ -470,7 +516,6 @@ pub fn every_refusal() -> Vec<Refused> {
         Refused::SpacesFull(SpacesFull::OfOne),
         Refused::SpacesFull(SpacesFull::OfAll),
         Refused::NoTeam,
-        Refused::TablesNotTaken,
         Refused::Ends(LogNames {
             logs: List::new(vec![LogName::from_bytes([1; 16])]).expect("one log"),
         }),
@@ -670,6 +715,47 @@ impl Bed {
         self.team_adds(ALICE, &[], op);
     }
 
+    /// This server reads the log of another company up to now. `there` have an account and a laptop in it by the rows beside the log.
+    pub fn reads(&mut self, company: &Company, there: &[u8]) {
+        let account = company.account();
+        let fixture = Fixture::new();
+        let row = fixture.account_row(account, AccountKind::Team);
+        let mut changes = vec![Change::PutAccount(row)];
+        let mut mark = None;
+        for (sent, entry) in company.log() {
+            let row = EntryRow {
+                account,
+                key: EntryKey {
+                    log: LogOf::Team,
+                    seq: entry.seq,
+                },
+                time: entry.at,
+                hash: entry.hash,
+                entry: sent.encode().expect("a short entry"),
+            };
+            mark = Some(LogMark::after(mark.as_ref(), &row, None));
+            changes.push(Change::AddEntry(row));
+        }
+        changes.push(Change::PutLogMark(LogMark {
+            settled: company.now(),
+            ..mark.expect("a first entry")
+        }));
+        for n in there {
+            let (id, laptop) = (member(*n), device(*n));
+            let person = fixture.member_row(account, id, AccountRole::Member, MemberState::Active);
+            let laptop = fixture.device_row(account, id, laptop, DeviceState::Active);
+            changes.extend([Change::PutMember(person), Change::PutDevice(laptop)]);
+        }
+        self.reg.seed(&changes);
+    }
+
+    /// Alice lets a guest in. No passkey signed it, so it counts a day later, and he has no wrap yet.
+    pub fn lets_a_guest_in(&mut self, of: &Company, n: u8, role: GrantRole) {
+        self.does(ALICE, invites(of, n, role), Vec::new());
+        self.now += A_DAY;
+        self.does_the_regular_work();
+    }
+
     pub fn leaves(&mut self, n: u8) {
         self.team_adds(ALICE, &[], Op::MemberRemove { member: member(n) });
     }
@@ -736,6 +822,21 @@ impl Bed {
             member: member(n),
         };
         may_fetch(&reader, &self.list(), &self.team(), at(self.now))
+    }
+
+    /// Who should have the newest key and misses it. `None`: whoever asks has no device.
+    pub(super) fn who_misses(
+        &self,
+        asks: Option<&Bringer<'_>>,
+        after: Option<&MissingWrap>,
+        most: usize,
+    ) -> Result<(Vec<MissingWrap>, Rest), StoreError> {
+        let (list, team, now) = (self.list(), self.team(), at(self.now));
+        let newest = list.key_epoch().expect("a first key");
+        let whom = who_should_have(&list, newest).map(|grant| grant.grantee);
+        let guests = OtherAccounts::new(&self.reg, self.teams, account(), now);
+        let receivers = Receivers::of(whom, &team, &guests, now)?;
+        missing(&self.reg, &list, &receivers, asks, after, most)
     }
 
     /// The next entry of the list, signed by the laptop of `by`, which has read the whole team log.
@@ -901,10 +1002,20 @@ impl Bed {
         keys: Vec<WrappedKey>,
         damaged: Vec<WrapAt>,
     ) -> WrapsAdded {
-        let new = NewKeys {
+        let who = Who {
             account: account(),
             member: member(by),
-            device: device(with),
+            device: Some(device(with)),
+        };
+        self.says(&who, keys, damaged)
+    }
+
+    /// The same from somebody of any account.
+    pub fn says(&mut self, who: &Who, keys: Vec<WrappedKey>, damaged: Vec<WrapAt>) -> WrapsAdded {
+        let new = NewKeys {
+            account: who.account,
+            member: who.member,
+            device: who.device.expect("somebody with a device"),
             keys: NewWraps {
                 keys: List::new(keys).expect("a few keys"),
                 damaged: List::new(damaged).expect("a few places"),

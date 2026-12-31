@@ -88,7 +88,6 @@ impl Canon for Refused {
             Refused::OtherAccount => w.u8(9),
             Refused::NotAFamily => w.u8(10),
             Refused::NoTeam => w.u8(11),
-            Refused::TablesNotTaken => w.u8(12),
             Refused::List(says) => {
                 w.u8(13);
                 says.put(w);
@@ -132,7 +131,6 @@ impl Canon for Refused {
             9 => Refused::OtherAccount,
             10 => Refused::NotAFamily,
             11 => Refused::NoTeam,
-            12 => Refused::TablesNotTaken,
             13 => Refused::List(ListSays::get(r)?),
             14 => Refused::NamesOldFiles(Canon::get(r)?),
             15 => Refused::WriterNotKnown,
@@ -165,7 +163,6 @@ variants_in_bytes! { KeyRefused {
     1 => NotThere { space, to, place },
     2 => NotNeeded { epoch },
     3 => OfSomethingElse { epoch },
-    4 => NoPublicKey(to),
     5 => NotAnyMore(to),
     6 => Envelope(why),
     7 => NobodyOpens { epoch },

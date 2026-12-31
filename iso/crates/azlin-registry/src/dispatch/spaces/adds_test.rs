@@ -7,7 +7,7 @@ use azlin_teamlog::{NextMemberKeys, Op, Which, Wipe};
 use azlin_wire::verbs::{Rest, WhyUnsound, WrapAt};
 
 use super::super::bed::*;
-use super::super::fetch::{missing, Bringer};
+use super::super::fetch::Bringer;
 use super::super::{NoMemory, SpacesCmd};
 use super::*;
 use crate::apply::Applied;
@@ -48,10 +48,8 @@ fn told_to(bed: &Bed, by: u8, with: u8) -> Vec<(WrapKind, KeyId)> {
 }
 
 fn named(bed: &Bed, asks: Option<&Bringer<'_>>) -> Vec<(WrapKind, KeyId)> {
-    let team = bed.team();
-    let keys = team.keys_now(at(bed.now)).expect("the whole log");
-    let (wraps, rest) =
-        missing(&bed.reg, &bed.list(), &keys, asks, None, 100).expect("a registry that answers");
+    let said = bed.who_misses(asks, None, 100);
+    let (wraps, rest) = said.expect("a registry that answers");
     assert_eq!(rest, Rest::End);
     wraps
         .iter()

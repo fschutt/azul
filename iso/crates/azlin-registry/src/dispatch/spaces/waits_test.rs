@@ -7,7 +7,7 @@ use azlin_wire::refuse::{Refusal as WireRefusal, WhyWait};
 use azlin_wire::verbs::{MissingWrap, Rest, WrapKind};
 
 use super::super::bed::*;
-use super::super::fetch::{missing, space_head_of, NoRight};
+use super::super::fetch::{space_head_of, NoRight};
 use super::super::lists::NoMemory;
 use super::super::Refused;
 use super::*;
@@ -73,13 +73,11 @@ fn an_order_that_waited_counts_when_its_time_has_come() {
     assert_eq!(how_it_ended(&bed), Some(WaitEnd::Counts));
     assert!(bed.may_fetch(CAROL).is_ok());
 
-    let team = bed.team();
-    let keys = team.keys_now(at(bed.now)).expect("the whole log");
     let hers = MissingWrap {
         kind: WrapKind::SpaceKey,
         recipient: bed.key_of(&person(CAROL)).expect("her key"),
     };
-    let who = missing(&bed.reg, &bed.list(), &keys, None, None, 10);
+    let who = bed.who_misses(None, None, 10);
     assert_eq!(who, Ok((vec![hers], Rest::End)));
 
     // It ended once. The next round has nothing to do, and a server without a memory reads the same list.
