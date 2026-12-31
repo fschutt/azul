@@ -35,7 +35,8 @@ use super::{
 /// The pause between two questions to a member that answers.
 const ASK_EVERY: Duration = Duration::from_secs(5);
 /// How long a start waits for the first answers. A member that answers later takes jobs from then on.
-const FIRST_ANSWERS: Duration = Duration::from_secs(6);
+/// Must exceed `CONNECT_TIMEOUT` so unreachable peers report the real timeout instead of the initial placeholder.
+const FIRST_ANSWERS: Duration = super::limits::CONNECT_TIMEOUT.saturating_add(Duration::from_secs(1));
 /// The most bytes of the list of files.
 const MOST_INDEX_BYTES: usize = 128 << 20;
 
