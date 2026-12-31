@@ -137,11 +137,13 @@ pub fn show_out<E>(
     let mut open = vec![Need::Device(me.device)];
     open.extend(who_signed(&entry));
     let role = team.member(&me.member).map(|member| member.role);
-    let mut cosigners = Vec::new();
+    let mut cosigners = answer.of_a_carried(&sent, &entry, &mut open)?;
     if end == Some(Ended::Account) || role.is_some_and(is_admin_class) {
         for (device, cosigner) in beside(team, &sent) {
             open.push(Need::Device(device));
-            cosigners.push(cosigner);
+            if cosigners.iter().all(|other| other.by != cosigner.by) {
+                cosigners.push(cosigner);
+            }
         }
     }
     let sent = TeamEntry {
@@ -355,7 +357,7 @@ impl<E> Answer<'_, E> {
                 break;
             };
             let (sent, entry) = self.entry(place)?;
-            let stops_it = matches!(&entry.op, Op::Stop { entry: stopped }
+            let stops_it = matches!(entry.op.order_in_it(), Op::Stop { entry: stopped }
                 if stopped.seq == order.seq && stopped.hash == order.hash);
             if stops_it {
                 return Ok(Some((sent, entry)));

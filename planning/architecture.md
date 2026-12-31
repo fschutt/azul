@@ -4309,6 +4309,12 @@ of band (through another channel; exists: `azlin-contact:`).
   2. **He is still there**: his row and its path to the root in the signed head of that team log (5.9). "Not there" is
      proven by the two neighbours in the order. A row that is not shown is "not known".
 
+  An order that two people have signed can come in an entry of a third device (`order_carry`). The proof then has the
+  signature of that device under the entry, and those of whoever gave the order and of whoever put it in. Example: Anna
+  has signed that Carol becomes an administrator, and then she gives it up. Whoever has kept the text cannot put it in
+  without her device or that of a second administrator who signed it. An order counts once, and for a day. Whether
+  something about its signers had changed in between is asked by the servers and by everybody who reads the whole log.
+
   The other side learns keys and numbers of the people who write in the space, and no names and no list. An invitation
   also names the groups in it, by their numbers. That he was let in by the right people is proven. That he is still
   there today is the word of the metadata group, at most 10 minutes old. The grant also names how far the guest's own
