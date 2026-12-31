@@ -18,6 +18,7 @@ use azlin_wire::head::Header as _;
 use azlin_wire::values::{List, Setting};
 use azlin_wire::verbs::{
     RestoreFound, RestoreGet, RestoreGetAnswer, RestoreOf, RestoredRow, SignedRestore, Survived,
+    WhoseRow,
 };
 
 use super::allowed::{About, Allowed, Asked, Asker, May, Right, Whether};
@@ -27,7 +28,10 @@ use super::store::Store;
 
 impl Asked for RestoreGet {
     fn about(&self) -> About {
-        About::Account
+        match self.of {
+            WhoseRow::Own => About::Account,
+            WhoseRow::InSpace { space, .. } => About::Space(space),
+        }
     }
 }
 
