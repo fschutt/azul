@@ -8,6 +8,9 @@
 //! | every other one | it is sealed, and deleted when it is in the closed file on the disk |
 //! | it cannot be sealed, or it changes while it is read | it stays, and is counted |
 //!
+//! The sync writes a file down as sent only when enough servers have signed that they hold it (`azlin_client::Stored`) and the drive names it. One
+//! that it has fetched was read out of the storage. Both count only as long as the bytes here are still the same.
+//!
 //! What the sync knew of the folder is taken away from it before the first file goes. Example: Anna gets her laptop back and shows the same folder
 //! again. If the sync still knew the 400 files that were in it, it would think that she has deleted all of them, and delete them on her drive and on
 //! her phone too. A folder that somebody shows again while it is erased is left alone from then on: it has a new marker.
