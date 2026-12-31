@@ -248,6 +248,7 @@ fn json_of(shown: &Shown) -> Value {
             "watermark": files.watermark == Switch::On,
             // To put files there, or to write a comment, he needs the app.
             "app": matches!(files.request, SendBack::To(_)) || files.comments.is_some(),
+            "takes": matches!(files.request, SendBack::To(_)),
             // The link takes files, and the key to which they are sealed does not come from whoever made the link.
             "broken": files.request == SendBack::Broken,
             "files": rows(&files.list),

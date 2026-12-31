@@ -12,7 +12,7 @@ use azlin_merkle::LeafIndex;
 use azlin_regbase::{
     CredentialNonce, DocumentKey, KeyEpoch, MemberId, MetaGroupId, Place, PolicyEpoch, SignerId,
 };
-use azlin_seams::{hash48, ChainSeq, RestoreEpoch, SpaceId, Span, Stamp};
+use azlin_seams::{hash48, AccountId, ChainSeq, RestoreEpoch, SpaceId, Span, Stamp};
 use azlin_wire::values::CertificateBytes;
 
 use super::person::{Random, ACCOUNT, DEVICE};
@@ -114,8 +114,12 @@ impl Group {
 
     /// A credential for the device of the test, whose key has this name. Two of them are never the same.
     pub fn credential(&self, key: SignerId) -> Vec<u8> {
+        self.credential_of(ACCOUNT, key)
+    }
+
+    pub fn credential_of(&self, account: AccountId, key: SignerId) -> Vec<u8> {
         let claims = CredentialClaims {
-            account: ACCOUNT,
+            account,
             member: MemberId::from_bytes([3; 16]),
             device: Some(DEVICE),
             policy_epoch: PolicyEpoch::new(1),

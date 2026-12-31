@@ -70,6 +70,30 @@ impl From<NotSealed> for NoLink {
     }
 }
 
+/// Whether a new link of this kind can show no file. Somebody asks for files with a live folder that others can send to: "Send me the photos" has
+/// nothing to show on its first day.
+#[must_use]
+pub const fn may_begin_empty(kind: LinkKind, takes_files: bool) -> bool {
+    takes_files && can_get_empty(kind)
+}
+
+/// Whether a link of this kind can show no file any more. The last file of a live folder was removed.
+const fn can_get_empty(kind: LinkKind) -> bool {
+    match kind {
+        LinkKind::FolderLive => true,
+        LinkKind::File | LinkKind::Selection | LinkKind::FolderSnapshot | LinkKind::Version => {
+            false
+        }
+    }
+}
+
+fn shows_enough(files: &SharedList, may_be_empty: bool) -> Result<(), NoLink> {
+    if files.files.is_empty() && !may_be_empty {
+        return Err(NoLink::List(NotMade::Empty));
+    }
+    Ok(())
+}
+
 /// The options of a link for `audience` with everything else off: no end, no limit, files can be saved.
 #[must_use]
 pub fn plain(audience: Audience) -> LinkOptions {
@@ -231,6 +255,7 @@ impl NewLink {
         key: &SealKey,
         entropy: &mut dyn Entropy,
     ) -> Result<(LinkCreate, LinkParts), NoLink> {
+        shows_enough(files, may_begin_empty(wish.kind, wish.request.is_some()))?;
         let mut options = wish.options.clone();
         options.title = self.own.title(wish.title, entropy)?;
         options.message = self.own.message(wish.message, entropy)?;
@@ -263,6 +288,8 @@ impl NewLink {
         key: &SealKey,
         entropy: &mut dyn Entropy,
     ) -> Result<(LinkUpdating, LinkParts), NoLink> {
+        // It has to work for a folder that got empty too. Otherwise its old address would stay open for somebody who was taken out of the space.
+        shows_enough(files, can_get_empty(wish.kind))?;
         let change = LinkUpdating::Rotate {
             to: self.id,
             kind: wish.kind,
@@ -395,7 +422,7 @@ pub fn changes(mut changes: Vec<LinkChange>) -> Option<LinkChanges> {
     changes.check().is_ok().then_some(changes)
 }
 
-/// The change for a live folder that has other files now, and its body. `stored` is the pack with the new list that
+/// The change for a live folder that has other files now, or none any more, and its body. `stored` is the pack with the new list that
 /// [`Own::seal_list`] made.
 ///
 /// # Errors

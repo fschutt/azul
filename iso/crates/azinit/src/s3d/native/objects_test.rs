@@ -311,6 +311,48 @@ async fn an_order_that_nobody_may_give_or_read_goes_nowhere() {
     assert!(bed.desk.sync_orders().is_empty());
 }
 
+/// Papers that a customer sent to a request of the space. RED when a program that only reads the space gets them, or hears whether they are there.
+#[tokio::test]
+async fn a_reader_gets_no_file_that_lies_in_a_request() {
+    let bed = Bed::new();
+    let reader = bed.authority.app(ALICE, &[(HERS, AppPerms::READ)]);
+    let (reader, alice) = (bed.guest(&reader).await, bed.alice().await);
+    let papers = ObjectName::Drop {
+        request: azlin_regbase::RequestId::from_bytes([1; 16]),
+        drop: azlin_regbase::DropId::from_bytes([2; 16]),
+    };
+    let of_requests = ObjectList {
+        space: HERS,
+        class: ObjectClass::Drop,
+        which: WhichObjects::There,
+        after: After::Start,
+        most: Count::new(10).unwrap(),
+    };
+    let why = WhyForbidden::Role;
+    let no: Refusal = Forbidden { why }.into();
+    for much in [
+        HowMuch::ToTheEnd,
+        HowMuch::Bytes {
+            count: ReadLength::new(1).unwrap(),
+        },
+    ] {
+        let got = bed.ask(&reader, get(&papers, 0, much), b"").await;
+        assert_eq!(got.refused(), no, "{much:?}");
+        let got = bed.ask(&alice, get(&papers, 0, much), b"").await;
+        assert_eq!(got.status(), Status::NotFound, "{much:?}");
+    }
+    let got = bed.ask(&reader, of_requests.clone(), b"").await;
+    assert_eq!(got.refused(), no);
+    let got = bed.ask(&alice, of_requests, b"").await;
+    assert_eq!(got.done::<ObjectListAnswer>().rest, Rest::End);
+
+    // the files of the space he reads as before
+    let (name, _) = bed.store(&alice, HERS, &pack(1_000)).await;
+    assert_eq!(bed.read(&reader, &name).await.status(), Status::Ok);
+    let (files, _) = list(&bed, &reader, ObjectClass::Pack, After::Start, 10).await;
+    assert_eq!(files.len(), 1);
+}
+
 /// RED when a list leaves something out where one part ends and the next one begins, or when it has something that
 /// is no pack.
 #[tokio::test]

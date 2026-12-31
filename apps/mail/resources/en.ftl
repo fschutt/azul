@@ -363,7 +363,7 @@ azmail-space-way-token = Drive token
 azmail-space-way-account = Azlin account
 azmail-space-connect = Connect this device
 azmail-space-connect-again = Connect again
-azmail-space-connecting = Please wait…
+azmail-space-connecting = Connecting…
 azmail-space-connected = This device is in the account.
 azmail-space-counts-from = This device was let in. It counts from { $when }.
 azmail-space-counts-later = This device was let in and has to wait until it counts.
@@ -383,6 +383,11 @@ azmail-space-still-sends = { $count ->
     [one] 1 file of this device is still on its way to the server. Send and receive first.
    *[other] { $count } files of this device are still on their way to the server. Send and receive first.
 }
+azmail-keys-alarm = The storage showed something that cannot be right: { $why }. AzMail does not go by it.
+azmail-keys-hers = No device of yours has the key of your account. You can find it with your paper on a computer that is in the account: azdrive cloud new-key --paper FILE --yes
+azmail-keys-failed = The keys of the account could not be brought up to date: { $why }. AzMail tries again.
+azmail-keys-no-time = The storage does not say what time it is, so nobody can make new keys. AzMail tries again.
+azmail-keys-manager = Somebody who was taken out still has the key of this drive. It changes when a computer of somebody who manages the drive is on.
 azmail-space-false-key = { $count ->
     [one] 1 new mail is sealed with a key that is not from your account. Somebody may be reading your new mails. Check the mail server.
    *[other] { $count } new mails are sealed with a key that is not from your account. Somebody may be reading your new mails. Check the mail server.

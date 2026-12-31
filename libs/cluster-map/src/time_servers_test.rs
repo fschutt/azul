@@ -44,21 +44,28 @@ fn nobody_has_two_voices() {
 }
 
 /// RED when a host counts that a server cannot ask: one with a port (the question would go out at another one and never arrive), a web
-/// address, half an address.
+/// address, half an address. And one that is longer than the text in which a server keeps the host with its port: every server would refuse
+/// the whole list.
 #[test]
 fn a_host_is_a_name_or_an_address_without_a_port() {
-    let label = "a".repeat(63);
-    let of_253 = format!("{label}.{label}.{label}.{}", &label[2..]);
-    for host in ["time.example.com", "192.0.2.7", "::1", "a-1.b", &of_253] {
+    let of_59 = format!("{}.example.com", "a".repeat(47));
+    assert_eq!(format!("{of_59}:5319").len(), 64);
+    let mapped = "::ffff:255.255.255.255";
+    for host in [
+        "time.example.com",
+        "192.0.2.7",
+        "::1",
+        mapped,
+        "a-1.b",
+        &of_59,
+    ] {
         assert_eq!(
             after(|servers| servers[1].host = host.into()),
             Ok(()),
             "{host}"
         );
     }
-    let label_of_64 = format!("{label}a.example");
-    let of_254 = format!("a{of_253}").replacen("aaaa", "aa.a", 1);
-    assert_eq!(of_254.len(), 254, "setup: only its length is wrong");
+    let of_60 = format!("a{of_59}");
     for host in [
         "",
         "time.example.com:5319",
@@ -77,8 +84,7 @@ fn a_host_is_a_name_or_an_address_without_a_port() {
         "0.0.0.0",
         "::",
         "224.0.0.1",
-        label_of_64.as_str(),
-        of_254.as_str(),
+        of_60.as_str(),
     ] {
         let refused = after(|servers| servers[1].host = host.into());
         assert_eq!(refused, Err(ListFault::Host(host.into())));

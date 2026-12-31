@@ -309,6 +309,7 @@ fn groups_in(op: &Op) -> Vec<GroupId> {
         | Op::MemberManaged { .. }
         | Op::MemberRekey { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupRekey { .. }
         | Op::PolicySet { .. }
         | Op::EscrowSet { .. }
