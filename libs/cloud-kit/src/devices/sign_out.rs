@@ -144,7 +144,13 @@ fn goes(
         Ok(Sent::Yes) | Err(Fault::SignedOut(_)) => {}
         Err(why) => return Err(why),
     }
-    device.is_shown_out(account.member).map(SignedOut::Done)
+    let out = device.is_shown_out(account.member)?;
+    if ends_for_good(out.what) {
+        Ok(SignedOut::Done(out))
+    } else {
+        // She can be let in again, and this computer with her. So it keeps its keys.
+        Err(Fault::SignedOut(Ended::TakenOut))
+    }
 }
 
 impl ThisDevice {
@@ -184,8 +190,13 @@ impl ThisDevice {
         Ok(open)
     }
 
-    /// Asks until a server shows the signed entry that takes this computer out. The one that is asked first can be behind.
-    fn is_shown_out(&self, member: MemberId) -> Result<Out, Fault> {
+    /// Asks until a server shows the signed entry that takes this computer out, or that locks its person out. The server that is asked first can be
+    /// behind.
+    ///
+    /// # Errors
+    ///
+    /// No server answers, or what they show is no proof ([`Fault::NotConfirmed`]). Then nothing here is changed.
+    pub(super) fn is_shown_out(&self, member: MemberId) -> Result<Out, Fault> {
         let me = Me {
             device: self.id(),
             member,
@@ -197,9 +208,7 @@ impl ThisDevice {
                 Err(why) => return Err(why),
             }
             match block_on(self.client().was_taken_out(me, &read))? {
-                Ok(out) if ends_for_good(out.what) => return Ok(out),
-                // She can be let in again, and this computer with her. So it keeps its keys.
-                Ok(_locked_out) => return Err(Fault::SignedOut(Ended::TakenOut)),
+                Ok(out) => return Ok(out),
                 Err(NotShown::OnlyAWord) if look < LOOKS => std::thread::sleep(LOOK_AGAIN),
                 Err(NotShown::Asked(why)) => return Err(Fault::NoAnswer(why)),
                 Err(NotShown::OnlyAWord | NotShown::Entries(_) | NotShown::OwnList(_)) => {
