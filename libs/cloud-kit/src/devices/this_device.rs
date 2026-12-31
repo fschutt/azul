@@ -376,14 +376,19 @@ impl ThisDevice {
 
     /// The keys of the person of this computer, the newest first.
     pub(super) fn person(&self, team: &TeamLog, now: Stamp) -> Result<Vec<KeyBundle>, Fault> {
-        self.asked(|| {
+        let keys = self.asked(|| {
             Ok(block_on(read_person(
                 &self.0.client,
                 team,
                 &self.0.own,
                 now,
             ))??)
-        })
+        })?;
+        if let Some(newest) = keys.first() {
+            // drop: the next reading writes it, and without it a computer that is taken out keeps what it could not send
+            drop(self.0.folder.keeps_person_key(newest));
+        }
+        Ok(keys)
     }
 
     /// What this person opens keys with: her own keys and those of her groups. Somebody can be in a space only by a group, and then the key of the
