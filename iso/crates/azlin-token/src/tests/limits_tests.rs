@@ -39,19 +39,13 @@ fn the_routes_that_spend_or_grant_are_limited_and_reads_and_webhooks_are_not() {
         ("/v1/checkout", Class::Strict),
         ("/v1/checkout/ck_1/pay", Class::Strict),
         ("/v1/checkout/ck_1/surface", Class::Strict),
-        ("/v1/vouchers/redeem", Class::Strict),
-        ("/v1/drives", Class::Strict),
-        ("/v1/recovery/lookup", Class::Strict),
-        ("/v1/drives/d_x/claim", Class::Strict),
-        ("/v1/drives/d_x/lockdown", Class::Strict),
-        ("/v1/drives/d_x/close", Class::Strict),
-        ("/v1/drives/d_x/close/cancel", Class::Strict),
-        ("/v1/drives/d_x/archive/proof", Class::Strict),
-        ("/v1/drives/d_x/credentials", Class::Grant),
-        ("/v1/drives/d_x/shares/s_1/credentials", Class::Grant),
+        ("/v1/checkout/ck_1/cancel", Class::Strict),
+        ("/v1/checkout/ck_1/abandon", Class::Strict),
+        ("/v1/checkout/ck_1/action", Class::Strict),
+        ("/v1/credits/topup", Class::Strict),
+        ("/v1/credits/redeem", Class::Strict),
+        ("/v1/credits/auto", Class::Grant),
         ("/v1/tokens/issue", Class::Grant),
-        ("/v1/drives/d_x/redeem", Class::Grant),
-        ("/v1/drives/d_x/diagnostics", Class::Grant),
     ];
     for (path, class) in limited {
         assert_eq!(
@@ -60,11 +54,7 @@ fn the_routes_that_spend_or_grant_are_limited_and_reads_and_webhooks_are_not() {
             "{path}"
         );
     }
-    for path in [
-        "/v1/webhook/stripe",
-        "/v1/webhook/provider",
-        "/v1/drives/d_x/members",
-    ] {
+    for path in ["/v1/webhook/stripe", "/v1/webhook/provider"] {
         assert_eq!(of("POST", &seg(path)), None, "{path}");
     }
     assert_eq!(of("GET", &seg("/v1/checkout/ck_1")), None, "the app's poll");
@@ -96,8 +86,8 @@ fn the_checkouts_of_one_address_are_limited_and_another_address_is_not() {
         "{:?}",
         r.headers
     );
-    // its own window: the vouchers of the same address still pass
-    let r = ready(svc.handle(from("203.0.113.9", "/v1/vouchers/redeem"), T));
+    // its own window: the codes of the same address still pass
+    let r = ready(svc.handle(from("203.0.113.9", "/v1/credits/redeem"), T));
     assert_ne!(r.status, 429);
     let r = ready(svc.handle(from("198.51.100.4", "/v1/checkout"), T));
     assert_ne!(r.status, 429, "another address");
@@ -137,10 +127,10 @@ fn a_client_stepping_through_its_ipv6_64_is_one_client() {
     let n = Class::Strict.per_window();
     for i in 0..n {
         let ip = format!("2001:db8:7:7::{:x}", i + 1);
-        let r = ready(svc.handle(from(&ip, "/v1/vouchers/redeem"), T));
+        let r = ready(svc.handle(from(&ip, "/v1/checkout"), T));
         assert_ne!(r.status, 429, "{ip}");
     }
-    let r = ready(svc.handle(from("2001:db8:7:7:abcd::1", "/v1/vouchers/redeem"), T));
+    let r = ready(svc.handle(from("2001:db8:7:7:abcd::1", "/v1/checkout"), T));
     assert_eq!(r.status, 429, "the same /64");
 }
 
@@ -171,17 +161,6 @@ fn t1_2_the_keys_route_is_limited_per_client() {
     );
     let r = ready(svc.handle(keys("198.51.100.4"), T));
     assert_ne!(r.status, 429, "another address");
-}
-
-#[test]
-fn the_credentials_have_a_wider_window_of_their_own() {
-    let (svc, _) = scripted(vec![]);
-    for _ in 0..Class::Grant.per_window() {
-        let r = ready(svc.handle(from("203.0.113.5", "/v1/drives/d_x/credentials"), T));
-        assert_ne!(r.status, 429);
-    }
-    let r = ready(svc.handle(from("203.0.113.5", "/v1/drives/d_x/credentials"), T));
-    assert_eq!(r.status, 429);
 }
 
 /// A limiter across isolates that refuses `refuse` and fails for `fail`, and what it was asked.
@@ -224,7 +203,7 @@ fn the_limit_across_isolates_refuses_and_a_limiter_that_fails_lets_the_request_t
     );
     let r = ready(svc.handle(from("192.0.2.8", "/v1/checkout"), T));
     assert_ne!(r.status, 429, "a failed limiter lets it through");
-    let r = ready(svc.handle(from("192.0.2.9", "/v1/drives/d_x/credentials"), T));
+    let r = ready(svc.handle(from("192.0.2.9", "/v1/tokens/issue"), T));
     assert_ne!(r.status, 429);
     let seen = asked.lock().unwrap().clone();
     assert_eq!(
@@ -232,7 +211,7 @@ fn the_limit_across_isolates_refuses_and_a_limiter_that_fails_lets_the_request_t
         vec![
             (Class::Strict, "checkout:2001:db8:1:2::/64".to_string()),
             (Class::Strict, "checkout:192.0.2.8".to_string()),
-            (Class::Grant, "credentials:192.0.2.9".to_string()),
+            (Class::Grant, "issue:192.0.2.9".to_string()),
         ]
     );
     // a route without a limit asks nobody

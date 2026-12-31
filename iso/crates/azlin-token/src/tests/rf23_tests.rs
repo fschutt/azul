@@ -9,11 +9,10 @@ use azlin_proto::hrana::{Check, Stmt, Tx};
 use azlin_proto::rowsig::{self, NodeWrite};
 use serde_json::json;
 
-use crate::drives::pending_tests::T;
-use crate::grant_tests::{keyed, KEY};
-use crate::idempotent::{Committed, Guard, Kept, Once};
-use crate::races_sqlite_tests::{master, one};
-use crate::sqlite_db::{sqlite_service, Sqlite};
+use crate::asks::{keyed, KEY, T};
+use crate::idempotent::{Committed, Kept, Once};
+use crate::races_sqlite_tests::one;
+use crate::sqlite_db::{master_of_these_tests, sqlite_service, Sqlite};
 use crate::tests::{post, ready};
 
 /// Who signs the rows here, and whose signature they carry.
@@ -42,7 +41,7 @@ fn desired(db: &Sqlite) -> Option<String> {
 fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
     let (svc, db) = sqlite_service();
     node_one(&db);
-    let m = master();
+    let m = master_of_these_tests();
     // alone: signed at max(now, version + 1)
     let set = |n: &mut azlin_proto::control::Node| n.desired_release = Some("v2".into());
     let w = ready(rowsig::update_node_with(
@@ -76,7 +75,7 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
     // a check of the transaction that does not hold: nothing written, and the reason said
     let mut with = Tx::new();
     with.push(Stmt::new(
-        "insert into lockdown_log(drive, at, action, authorized_by) values('d_x', 1, 'cleared', 'ctl')",
+        "insert into capacity_refusals(day, tier, n) values(1, '1TB', 1)",
         vec![],
     ))
     .check(
@@ -102,14 +101,14 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
     );
     assert_eq!(desired(&db), Some("v2".into()), "the row stays as it was");
     assert_eq!(
-        db.count("from lockdown_log"),
+        db.count("from capacity_refusals"),
         0,
         "and so does the transaction's write"
     );
     // the same transaction while the check holds: both written
     let mut with = Tx::new();
     with.push(Stmt::new(
-        "insert into lockdown_log(drive, at, action, authorized_by) values('d_x', 1, 'cleared', 'ctl')",
+        "insert into capacity_refusals(day, tier, n) values(1, '1TB', 1)",
         vec![],
     ))
     .check(
@@ -130,7 +129,7 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
     .unwrap();
     assert!(matches!(done, NodeWrite::Written(_)), "{done:?}");
     assert_eq!(desired(&db), None);
-    assert_eq!(db.count("from lockdown_log"), 1);
+    assert_eq!(db.count("from capacity_refusals"), 1);
     // no such node
     let none = ready(rowsig::update_node_with(
         &svc.db,
@@ -150,7 +149,7 @@ fn rf23_update_node_with_writes_the_node_with_its_transaction_or_nothing() {
 fn rf23_update_node_with_reads_again_when_another_writer_came_between() {
     let (svc, db) = sqlite_service();
     node_one(&db);
-    let m = master();
+    let m = master_of_these_tests();
     // the other writer is one of ours: its row carries our signature too
     let rows = ready(svc.db.query("select * from nodes where id = 1", vec![])).unwrap();
     let mut other = azlin_proto::control::rows::row_node(rows.first().unwrap());
@@ -198,7 +197,8 @@ fn rf23_once_commit_takes_a_transaction_prefix_whose_check_refuses_it_whole() {
     };
     let once = |caller: &str| {
         let req = keyed(post("/v1/x", "{}"), KEY);
-        Once::of(&req, IdempotentScope::AddMember, caller).expect("a key")
+        let once = Once::if_named(&req, IdempotentScope::Checkout, caller);
+        once.ok().flatten().expect("a key")
     };
     let prefix = || {
         let mut before = Tx::new();
@@ -211,13 +211,13 @@ fn rf23_once_commit_takes_a_transaction_prefix_whose_check_refuses_it_whole() {
         before
     };
     // the claim is not there: refused whole
-    let refused = ready(once("family:f_1").commit(&svc, prefix(), Guard::Always, vec![], &kept, T));
-    assert!(matches!(refused, Ok(Committed::GuardFailed)), "refused");
+    let refused = ready(once("one caller").commit(&svc, prefix(), &kept, T));
+    assert!(matches!(refused, Ok(Committed::Refused)), "refused");
     assert_eq!(db.count("from claimed"), 0, "the prefix wrote nothing");
     assert_eq!(db.count("from idempotent_answers"), 0, "no answer was kept");
     // the claim is there: the prefix and the answer together
     db.exec("insert into claimed(id) values(1)");
-    let written = ready(once("family:f_1").commit(&svc, prefix(), Guard::Always, vec![], &kept, T));
+    let written = ready(once("one caller").commit(&svc, prefix(), &kept, T));
     match written {
         Ok(Committed::Written(rows)) => assert_eq!(rows.len(), 1, "one row set per write"),
         _ => panic!("written"),
@@ -226,7 +226,7 @@ fn rf23_once_commit_takes_a_transaction_prefix_whose_check_refuses_it_whole() {
     assert_eq!(db.count("from idempotent_answers"), 1);
     // a list of statements is a prefix with no check, as before
     let listed = vec![Stmt::new("insert into claimed(id) values(3)", vec![])];
-    let written = ready(once("family:f_2").commit(&svc, listed, Guard::Always, vec![], &kept, T));
+    let written = ready(once("another").commit(&svc, listed, &kept, T));
     assert!(matches!(written, Ok(Committed::Written(_))));
     assert_eq!(db.count("from claimed"), 3);
 }

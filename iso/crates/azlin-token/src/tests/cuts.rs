@@ -3,7 +3,7 @@
 //! it, its answer is lost, it never arrives), each on a fresh world; after every cut the
 //! operation is asked again as its caller does (the provider's redelivery, the app's retry, the
 //! tick's next run) on a clean transport. What must hold is asserted after the cut and after the
-//! redo, and what the operation counts (rows of both sides of a pair, pool slots and handoffs)
+//! redo, and what the operation counts (rows of both sides of a pair, months and handoffs)
 //! must be, at the end of the redo, what the clean run left. A finding's own test cuts the place
 //! its reviewer thought of; this cuts every request, and the places nobody thought of fail too.
 //!

@@ -80,8 +80,8 @@ fn the_app_opens_what_is_sealed_to_either_form_and_nobody_else_does() {
             ClaimKey::of_row(&[master()], "ck_1", &key.public_base64()),
             None
         );
-        let sealed = kept.seal("ck_1", b"{\"drive\": 1}").expect("sealed");
-        assert_eq!(key.open("ck_1", &sealed).as_deref(), Ok("{\"drive\": 1}"));
+        let sealed = kept.seal("ck_1", b"{\"months\": 1}").expect("sealed");
+        assert_eq!(key.open("ck_1", &sealed).as_deref(), Ok("{\"months\": 1}"));
         assert!(key.open("ck_2", &sealed).is_err(), "bound to its checkout");
         for other in app_keys()
             .iter()

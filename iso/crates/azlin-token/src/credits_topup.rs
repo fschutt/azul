@@ -435,7 +435,7 @@ pub(crate) async fn insert<H: HttpPost>(
         OTHER_CURRENCY,
     );
     tx.push(Stmt::new(
-        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method, recurring, tokens_only) values(?,?,?,0,?,?,?,?,?,?,?,?,?,0,1)",
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method, recurring) values(?,?,?,0,?,?,?,?,?,?,?,?,?,0)",
         args![
             checkout.as_str(),
             TIER,

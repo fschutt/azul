@@ -190,14 +190,14 @@ pub fn settle(
         .period_until
         .filter(|_| back > Days::new(0))
         .map(|end| i64::from(end.saturating_minus(back).get()) * HOURS * 3_600);
-    Ok(Settled::of_account(
+    Ok(Settled {
         used_hours,
         paid_hours,
-        back.to_i64() * HOURS,
-        until.map(UnixSecs::new),
+        back_hours: back.to_i64() * HOURS,
+        until: until.map(UnixSecs::new),
         value_cents,
-        due(order, value_cents),
-    ))
+        due_cents: due(order, value_cents),
+    })
 }
 
 /// Adds to `tx`, which notes the end of `order`: the days go off the account, and nobody has the months that were shown any more.

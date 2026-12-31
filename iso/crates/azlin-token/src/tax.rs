@@ -1,6 +1,6 @@
 //! The token server's part of Azlin's own VAT (iso/docs/PRICES.md §31, §30): the country
 //! evidence of a checkout, the VAT the order screen shows, and the posting of payment events into
-//! the append-only journal (`tick`). Payment side only, never joined with the drive side (D37):
+//! the append-only journal (`tick`). Payment side only, never joined with the accounts of the storage (D37):
 //! country codes, amounts, rates, days and provider references.
 
 use std::collections::BTreeMap;
@@ -413,7 +413,7 @@ async fn record_instrument<H: HttpPost>(db: &Client<H>, checkout_id: &str, c: Co
     let row = args![checkout_id, "instrument", c.as_str(), day];
     if let Err(e) = db.query(INSERT_EVIDENCE, row).await {
         // never the checkout: a log line naming it beside the payment's time ties the payer to
-        // the drive (D37, ARCH27 K11-3)
+        // the account (D37)
         log_err(&format!(
             "tax evidence (the instrument's country) not kept: {e}"
         ));
@@ -747,7 +747,7 @@ async fn unbooked_old<H: HttpPost>(db: &Client<H>, now: i64) -> Result<i64, Hran
 
 /// [`post`] right after an approval booked its sale (MONEY2-3): the sale reaches the journal in the
 /// approval's own request, so the receipt a poll answers ([`receipt`] reads the journal) is there
-/// when the app's first poll sees `approved` - it polls every three seconds, claims the drive and
+/// when the app's first poll sees `approved` - it polls every three seconds, fetches the months and
 /// records its paid record from that one answer, while the tick that used to post the sale runs
 /// every five minutes. It is the tick's own posting (one derivation: the same events, the same
 /// order, the same chain); the tick finds nothing left to book, and an event is booked once

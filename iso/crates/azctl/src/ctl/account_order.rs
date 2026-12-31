@@ -257,14 +257,6 @@ impl LinkIs {
     }
 }
 
-/// The order that blocks a link, or lets it open again.
-///
-/// # Errors
-/// It is no id of a link.
-pub fn about_link(link: &str, is: LinkIs) -> anyhow::Result<Does> {
-    Ok(is.of(link_id(link)?))
-}
-
 /// What an order does, for a person.
 struct Meaning {
     /// The command that gives it.

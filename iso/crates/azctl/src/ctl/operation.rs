@@ -230,7 +230,7 @@ impl Operation {
     pub async fn begin(ctl: &Ctl, kind: OpKind, target: &str) -> anyhow::Result<Operation> {
         let name = kind.lease_for(target);
         let ttl = kind.ttl();
-        let holder = lease::holder(&super::drives::operator());
+        let holder = lease::holder(&super::control::operator());
         let op = match lease::take(&ctl.client, &name, &holder, ttl.to_i64()).await? {
             Taken::Ours(l) => Operation::keep(kind, name, l, ctl.client.clone(), ttl),
             Taken::Held { holder, until } => {
@@ -266,7 +266,7 @@ impl Operation {
         );
         let name = kind.lease_for(target);
         let ttl = kind.ttl();
-        let holder = lease::holder(&super::drives::operator());
+        let holder = lease::holder(&super::control::operator());
         let now = azlin_proto::control::DB_NOW_SQL;
         ctl.client
             .execute(

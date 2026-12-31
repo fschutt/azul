@@ -5,32 +5,11 @@
 //! ticks on nothing is red here: for each item the green database is spoilt by the one row that
 //! says otherwise.
 
+use super::super::schema::tests::with_db;
 use super::super::{dev, env};
 use super::*;
 
 const DAYS: i64 = 86_400;
-
-/// The token master of the run's keychain: the generation that signs the restore request the green database
-/// holds, and the one item 5 checks it by.
-fn token_master() -> azlin_proto::master::MasterKey {
-    azlin_proto::master::MasterKey::new(0, [5; 32])
-}
-
-/// [`super::super::schema::tests::with_db`] as `env`, with [`token_master`] in the run's keychain
-/// (`AZLIN_SECRET_<ENV>_TOKEN_MASTER` stands in for the entry).
-fn with_master_db<F, Fut>(state: &std::path::Path, env: &str, f: F)
-where
-    F: FnOnce(Ctl) -> Fut,
-    Fut: std::future::Future<Output = ()>,
-{
-    let var = format!("AZLIN_SECRET_{}_TOKEN_MASTER", env.to_ascii_uppercase());
-    super::super::schema::tests::with_db_vars(
-        state,
-        env,
-        &[(var.as_str(), token_master().entry())],
-        f,
-    );
-}
 
 // ---- the rows, written by their producers and read by the report ---------------------------------
 
@@ -358,17 +337,7 @@ async fn green(ctl: &Ctl, leave_out: &[&str]) {
         }
     }
     if has("restore") {
-        // the token server's request, signed, and finished by the leader
-        let signed = azlin_proto::rowsig::restore_insert(&token_master(), "r1", "b1", "", 0, 0);
-        ctl.client.execute(&signed.sql, signed.args).await.unwrap();
-        let sql = "update restore_requests set status = 'done' where id = 'r1'";
-        ctl.client.execute(sql, vec![]).await.unwrap();
-        // ... and latched by the token server (ARCH29 9.11): the end item 5 counts is the latch's, never the word of the row
-        latch_done(ctl, "r1", "b1", "", 0, 0).await;
-    }
-    if has("lockdown") {
-        let sql = "insert into lockdown_log(drive, at, action, authorized_by) values('d1', 1, 'lock', 'ctl')";
-        ctl.client.execute(sql, vec![]).await.unwrap();
+        log(t - DAYS, RESTORED, "node1".into()).await.unwrap();
     }
     if has("heartbeat") {
         let sql = "insert into block_stats(block_id, at, stored_bytes) values(1, ?, 0)";
@@ -376,50 +345,14 @@ async fn green(ctl: &Ctl, leave_out: &[&str]) {
     }
 }
 
-/// The end of request `id` latched by the token server, as its tick writes it (ARCH29 9.11): what item 5 counts.
-async fn latch_done(
-    ctl: &crate::ctl::control::Ctl,
-    id: &str,
-    bucket: &str,
-    prefix: &str,
-    as_of: i64,
-    requested_at: i64,
-) {
-    let request = azlin_proto::restore_status::Request {
-        id: id.into(),
-        bucket: bucket.into(),
-        prefix: prefix.into(),
-        as_of,
-        requested_at: azlin_proto::units::UnixSecs::new(requested_at),
-    };
-    crate::ctl::incident::insert_done_latch(
-        ctl,
-        &token_master(),
-        &request,
-        4,
-        7,
-        azinit::util::now(),
-    )
-    .await;
-}
-
 /// One more thing the seeded database holds.
 enum Extra {
-    /// A request the token server signed whose row says `done` and that no latch covers: a node's word over a signed request (X-DELTA-OFFSITE6-1).
-    SignedDoneWord,
     /// A `rollout_log` row, newer than the green ones.
     Row(&'static str, String),
     /// A page opened a day ago.
     Page,
     /// A table gone: its query fails.
     DropTable(&'static str),
-    /// A `done` row a node token wrote: no signature, a count of objects of its own (X-DELTA-OFFSITE4-6).
-    ForgedRestore,
-    /// Junk rows of shape number `n` of the matrix (X-DELTA-OFFSITE5), each saying `done`.
-    Junk(usize),
-    /// A `done` row whose report is a REAL infinity (`9e999`, stored through SQL text: JSON has no infinity), a value the
-    /// control database's client refuses to read (X-DELTA-OFFSITE5-2).
-    InfiniteRestore,
 }
 
 /// The report over the green database without `leave_out`, with `extra` added. The database is the
@@ -429,7 +362,7 @@ fn run_report(leave_out: &'static [&'static str], extra: Vec<Extra>) -> TrialDoc
     let dir = tempfile::tempdir().unwrap();
     let out = std::sync::Arc::new(std::sync::Mutex::new(None));
     let slot = out.clone();
-    with_master_db(dir.path(), env::DEV, |ctl| async move {
+    with_db(dir.path(), env::DEV, |ctl| async move {
         green(&ctl, leave_out).await;
         let t = azinit::util::now();
         for x in extra {
@@ -449,51 +382,6 @@ fn run_report(leave_out: &'static [&'static str], extra: Vec<Extra>) -> TrialDoc
                 Extra::DropTable(table) => {
                     let sql = format!("drop table {table}");
                     ctl.client.execute(&sql, vec![]).await.unwrap();
-                }
-                Extra::SignedDoneWord => {
-                    let signed = azlin_proto::rowsig::restore_insert(
-                        &token_master(),
-                        "r_word",
-                        "b1",
-                        "",
-                        0,
-                        1,
-                    );
-                    ctl.client.execute(&signed.sql, signed.args).await.unwrap();
-                    let sql = "update restore_requests set status = 'done', done_at = 1, objects = 99 where id = 'r_word'";
-                    ctl.client.execute(sql, vec![]).await.unwrap();
-                }
-                Extra::ForgedRestore => {
-                    let sql = "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects) values('r_forged', 'b1', '', 0, 0, 'done', 1, 99)";
-                    ctl.client.execute(sql, vec![]).await.unwrap();
-                }
-                Extra::InfiniteRestore => {
-                    let sql = format!("insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects) values('r_inf', 'b1', '', 0, {t}, 'done', 9e999, 9e999)");
-                    ctl.client.execute(&sql, vec![]).await.unwrap();
-                }
-                Extra::Junk(n) => {
-                    use azlin_proto::restore_matrix as matrix;
-                    let shapes = matrix::shapes();
-                    let shape = shapes.get(n).expect("a shape");
-                    let w = matrix::World {
-                        bucket: "b1".into(),
-                        now: azlin_proto::units::UnixSecs::new(t),
-                        request_at: azlin_proto::units::UnixSecs::new(t - 7_200),
-                    };
-                    for i in 0..shape.count(10, 3) {
-                        let mut v = shape.row(n, matrix::Role::Sweep, i, &w).to_vec();
-                        if shape.column != "status" {
-                            if let Some(word) = v.get_mut(5) {
-                                *word = azlin_proto::hrana::Value::Text("done".into());
-                            }
-                        }
-                        ctl.client
-                            .execute(&shape.insert_sql(), v)
-                            .await
-                            .unwrap_or_else(|e| {
-                                panic!("{}: the stand-in refused: {e}", shape.name)
-                            });
-                    }
                 }
             }
         }
@@ -537,14 +425,13 @@ fn x_ar3_ne7_the_report_is_ready_when_every_item_has_its_evidence() {
 /// Positive controls: the green database loses one kind of row and exactly that item turns red.
 #[test]
 fn x_ar3_ne7_each_item_turns_red_when_its_evidence_is_missing() {
-    let cases: [(&'static [&'static str], usize); 8] = [
+    let cases: [(&'static [&'static str], usize); 7] = [
         (&["verify"], 1),
         (&["suite"], 1),
         (&["repair"], 2),
         (&["drill"], 3),
         (&["rollout"], 4),
         (&["restore"], 5),
-        (&["lockdown"], 5),
         (&["heartbeat"], 6),
     ];
     for (leave_out, item) in cases {
@@ -589,82 +476,23 @@ fn x_ar3_ne7_each_item_turns_red_when_a_row_says_it_went_badly() {
     }
 }
 
-/// X-DELTA-OFFSITE4-6: item 5 ("a restore ran") counted the rows that say `done`, and a node token can
-/// write one: one INSERT ticked the evidence a go-live rests on. Now only a request the token server signed
-/// counts. A forged row alone leaves the item open and says why; beside the one the token server signed it
-/// is not counted and said. On the old code the forged row ticks the item (first failing assertion: the
-/// item is held).
-#[test]
-fn x_delta_offsite4_6_a_done_row_a_node_token_wrote_does_not_tick_item_5() {
-    let doc = run_report(&["restore"], vec![Extra::ForgedRestore]);
-    assert!(!doc.ready, "{doc:#?}");
-    assert_eq!(not_held(&doc), vec![5], "{doc:#?}");
-    let five = &doc.items[4];
-    assert_eq!(five.state, State::NotHeld, "{five:?}");
-    assert!(
-        five.evidence.contains("0 restores done") && five.evidence.contains("altered"),
-        "{five:?}"
-    );
-    // the control: beside a request the token server signed, the forged row is said and not counted
-    let doc = run_report(&[], vec![Extra::ForgedRestore]);
-    let five = &doc.items[4];
-    assert_eq!(five.state, State::Held, "{five:?}");
-    assert!(
-        five.evidence.contains("1 restores done")
-            && five
-                .evidence
-                .contains("1 row(s) say done and no verified latch covers them"),
-        "{five:?}"
-    );
-}
-
-/// X-DELTA-OFFSITE6-1 (ARCH29 9.11, P-C): item 5 counts the ends the token server LATCHED, not the word of a request the token server signed. A signed
-/// request whose row says `done` and that no latch covers leaves the item open and says it is not counted; beside the one the token server latched it is
-/// said and not counted. On the old code the signed row with the word ticks the item (first failing assertion: the item is held).
-#[test]
-fn x_delta_offsite6_1_a_signed_request_that_says_done_and_has_no_latch_does_not_tick_item_5() {
-    let doc = run_report(&["restore"], vec![Extra::SignedDoneWord]);
-    assert!(!doc.ready, "{doc:#?}");
-    assert_eq!(not_held(&doc), vec![5], "{doc:#?}");
-    let five = &doc.items[4];
-    assert_eq!(five.state, State::NotHeld, "{five:?}");
-    assert!(
-        five.evidence.contains("0 restores done")
-            && five
-                .evidence
-                .contains("1 row(s) say done and no verified latch covers them"),
-        "{five:?}"
-    );
-    // the control: beside a request the token server latched, the word is said and not counted
-    let doc = run_report(&[], vec![Extra::SignedDoneWord]);
-    let five = &doc.items[4];
-    assert_eq!(five.state, State::Held, "{five:?}");
-    assert!(
-        five.evidence.contains("1 restores done")
-            && five
-                .evidence
-                .contains("1 row(s) say done and no verified latch covers them"),
-        "{five:?}"
-    );
-}
-
-/// A query that fails is an item nobody could read, not "0 restores done".
+/// A query that fails is an item nobody could read, not "no repair".
 #[test]
 fn x_ar3_ne7_an_item_whose_evidence_cannot_be_read_is_unread_and_the_report_is_not_ready() {
-    let doc = run_report(&[], vec![Extra::DropTable("lockdown_log")]);
+    let doc = run_report(&[], vec![Extra::DropTable("node_events")]);
     assert!(!doc.ready, "{doc:#?}");
-    let five = &doc.items[4];
-    assert_eq!(five.state, State::Unread, "{five:?}");
+    let two = &doc.items[1];
+    assert_eq!(two.state, State::Unread, "{two:?}");
     assert!(
-        !five.ok && five.evidence.contains("could not read"),
-        "{five:?}"
+        !two.ok && two.evidence.contains("could not read"),
+        "{two:?}"
     );
-    assert_eq!(not_held(&doc), vec![5]);
+    assert_eq!(not_held(&doc), vec![2]);
     let text = report_text(&doc);
     assert!(text.contains("[?]") && text.contains("NOT READY"), "{text}");
     let json = serde_json::to_value(&doc).unwrap();
-    assert_eq!(json["items"][4]["state"], "unread");
-    assert_eq!(json["items"][4]["ok"], false);
+    assert_eq!(json["items"][1]["state"], "unread");
+    assert_eq!(json["items"][1]["ok"], false);
 }
 
 // ---- the suites' rows: recorded in the local stack, read by the report of any environment --------
@@ -705,7 +533,7 @@ fn x_delta_money_apps_9_the_report_of_the_trial_counts_the_suites_the_local_stac
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().to_path_buf();
     let inner = state.clone();
-    with_master_db(&state, "trial", |trial| async move {
+    with_db(&state, "trial", |trial| async move {
         // everything the trial's database holds, but a suite's row
         green(&trial, &["suite"]).await;
         let stack = a_local_stack(&inner).await;
@@ -775,7 +603,7 @@ fn x_delta_money_apps_9_the_report_of_the_trial_counts_the_suites_the_local_stac
 #[test]
 fn x_delta_money_apps_9_without_a_local_stack_the_trial_s_item_1_is_unread_and_says_why() {
     let dir = tempfile::tempdir().unwrap();
-    with_master_db(dir.path(), "trial", |trial| async move {
+    with_db(dir.path(), "trial", |trial| async move {
         green(&trial, &[]).await;
         let doc = report(&trial).await.unwrap();
         let one = &doc.items[0];
@@ -792,50 +620,4 @@ fn x_delta_money_apps_9_without_a_local_stack_the_trial_s_item_1_is_unread_and_s
             .expect_err("there is no stack to record in");
         assert!(format!("{err:#}").contains("azctl dev up"), "{err:#}");
     });
-}
-
-/// X-DELTA-OFFSITE5-2: item 5 reads the newest 200 `done` rows with the seven bounded columns and counts the ones the token
-/// server signed. `select *` made ten rows of a megabyte, or a value the client refuses, an error: the item went unread and
-/// the trial could not be called ready for want of a read the junk made fail. With rows of every shape the stand-in takes,
-/// each saying `done`: the item is held, counts the one signed request and says the rest do not verify.
-#[test]
-fn x_delta_offsite5_2_trial_item_5_reads_through_junk_of_every_shape() {
-    use azlin_proto::restore_matrix as matrix;
-    for (n, shape) in matrix::shapes().iter().enumerate() {
-        if shape.refused || shape.name.contains("9e999") {
-            continue;
-        }
-        let doc = run_report(&[], vec![Extra::Junk(n)]);
-        let item = &doc.items[4];
-        assert!(
-            item.ok && item.state == State::Held,
-            "{}: item 5 is held through the junk: {item:?}",
-            shape.name
-        );
-        assert!(
-            item.evidence.starts_with("1 restores done"),
-            "{}: only the request the token server signed counts: {}",
-            shape.name,
-            item.evidence
-        );
-    }
-}
-
-/// X-DELTA-OFFSITE5-2, the value the client refuses: a `done` row whose report is `9e999`. `select *` carried it to the
-/// client, which refuses a value that does not read: the whole read failed and item 5 went unread. The seven columns the item uses
-/// are bounded in SQL and do not hold the report: the item is held and counts the one signed request. On the old code the item
-/// is not held (it is unread, with the client's words).
-#[test]
-fn x_delta_offsite5_2_a_value_the_client_refuses_does_not_make_item_5_unread() {
-    let doc = run_report(&[], vec![Extra::InfiniteRestore]);
-    let item = &doc.items[4];
-    assert!(
-        item.ok && item.state == State::Held,
-        "item 5 is held: {item:?}"
-    );
-    assert!(
-        item.evidence.starts_with("1 restores done"),
-        "{}",
-        item.evidence
-    );
 }

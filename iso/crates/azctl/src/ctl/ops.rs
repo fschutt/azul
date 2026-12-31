@@ -14,12 +14,13 @@ use azlin_proto::control::{
     Block, Node, NodeStatus, CAPACITY_ORDER, CAPACITY_STOP_PLACING, CAPACITY_WARN, FILL_TARGET,
 };
 use azlin_proto::paging::{self, BlockVerdict, HEARTBEAT_DOWN_SECS};
-use azlin_proto::rowsig;
 use azlin_proto::time::{parse_duration_secs, rfc3339, ymd};
 use azlin_proto::watcher;
+use azlin_regbase::AccountId;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::account_order::{order_link, LinkArgs, LinkIs};
 use super::config::{secret_name, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action};
@@ -1112,21 +1113,6 @@ impl Ops {
             .first()
             .ok_or_else(|| out::err(out::NOT_FOUND, format!("no report {id}")))?;
         let row = report_row(r);
-        let link = self
-            .ctl
-            .rows(
-                "select id, bucket, object_key, expires_at, downloads, created_at, revoked_at from public_links where id = ?",
-                args![row.link_id.clone()],
-            )
-            .await
-            .unwrap_or_default();
-        let blocks = self
-            .ctl
-            .rows(
-                "select id, reason, created_at, lifted_at from link_blocks where link_id = ? or report_id = ? order by created_at desc",
-                args![row.link_id.clone(), id],
-            )
-            .await?;
         let key_material = r.get("key_material").filter(|k| !k.is_empty());
         // opened only with this keychain's moderation key (RCONTROL17 RC14); never made here
         // gate:keychain::get_lenient( allow: a display: without the moderation key the report shows no link key, and the key is never made here [X-DELTA-STRUCT-KIT-9]
@@ -1142,24 +1128,6 @@ impl Ops {
                 link_key,
                 row,
             },
-            link: link.first().map(|l| LinkRow {
-                id: col(l, "id"),
-                bucket: col(l, "bucket"),
-                object_key: col(l, "object_key"),
-                expires_at: opt_int(l, "expires_at"),
-                downloads: int(l, "downloads"),
-                created_at: int(l, "created_at"),
-                revoked_at: opt_int(l, "revoked_at"),
-            }),
-            link_blocks: blocks
-                .iter()
-                .map(|b| LinkBlockRow {
-                    id: int(b, "id"),
-                    reason: col(b, "reason"),
-                    created_at: int(b, "created_at"),
-                    lifted_at: opt_int(b, "lifted_at"),
-                })
-                .collect(),
         })
     }
 
@@ -1208,13 +1176,16 @@ impl Ops {
         Ok(a)
     }
 
-    /// `reports decide <id> <decision> [--block]`: the plan (`dry_run`), or the decision recorded and,
-    /// with `block_link`, the reported link blocked for every node.
+    /// `reports decide <id> <decision> [--block]`: the plan (`dry_run`), or the link ordered blocked and the decision written down.
+    ///
+    /// # Errors
+    /// There is no such report; the order to block the link was not given ([`order_link`]), and then the report stays open.
     pub async fn report_decide(
         &self,
         id: i64,
         decision: &str,
-        block_link: bool,
+        verdict: &Verdict,
+        yes: bool,
         dry_run: bool,
     ) -> anyhow::Result<Action> {
         let r = self
@@ -1225,94 +1196,52 @@ impl Ops {
             .first()
             .and_then(|r| r.get("url").cloned())
             .ok_or_else(|| out::err(out::NOT_FOUND, format!("no report {id}")))?;
-        let status = if block_link { "actioned" } else { "rejected" };
         let link_id = link_id_of(&url);
-        let link = self
-            .ctl
-            .rows(
-                "select bucket, object_key from public_links where id = ?",
-                args![link_id.clone()],
-            )
-            .await?;
-        let (bucket, key) = link
-            .first()
-            .map(|l| (col(l, "bucket"), l.get("object_key").cloned()))
-            .unwrap_or_default();
-        let blocked = block_link.then(|| {
-            let words = format!("the public link {link_id} on every node");
-            Targets::one(if link.is_empty() {
-                Target::new(TargetKind::Link, words)
-            } else {
-                Target::own(TargetKind::Link, words)
-            })
-        });
-        let mut a = Action::destroying(
-            "reports decide",
-            dry_run,
-            if block_link {
-                format!("Decide report #{id} ({status}) and block link {link_id} for every node")
-            } else {
-                format!("Decide report #{id} ({status}): the link stays reachable")
-            },
-            blocked,
-        );
-        a.steps.push(format!(
-            "record the decision on report #{id}: {status}, \"{decision}\""
-        ));
-        if block_link {
-            a.steps.push(format!(
-                "block link {link_id} (bucket {}, object {}); the nodes refuse it on their next poll",
-                if bucket.is_empty() {
-                    "?".to_string()
-                } else {
-                    bucket.clone()
-                },
-                key.clone().unwrap_or_else(|| "-".into())
-            ));
-            if link.is_empty() {
-                a.warnings.push(format!(
-                    "no public link {link_id} in Turso: the block names the link only"
-                ));
+        let (mut a, status) = match verdict {
+            Verdict::Reject => {
+                let summary = format!("Decide report #{id}: the link stays reachable");
+                (Action::new("reports decide", dry_run, summary), "rejected")
             }
-        }
+            // The order comes first. A report with a decision is not on the list of open ones any more, so if the order failed after it,
+            // the link would stay open and nobody would look at it again.
+            Verdict::Block { account, cluster } => {
+                let link = LinkArgs {
+                    link_id: link_id.clone(),
+                    account: *account,
+                    cluster: cluster.clone(),
+                    dry_run,
+                };
+                let ordered = order_link(&self.ctl, &self.env, &link, LinkIs::Blocked, yes).await?;
+                let what = Target::own(TargetKind::Link, format!("the public link {link_id}"));
+                let mut a = Action::destructive(
+                    "reports decide",
+                    dry_run,
+                    format!("Decide report #{id} and block link {link_id}"),
+                    Targets::one(what),
+                );
+                a.steps = ordered.steps;
+                a.warnings = ordered.warnings;
+                (a, "actioned")
+            }
+        };
+        a.steps.push(format!(
+            "write the decision on report #{id} down: {status}, \"{decision}\""
+        ));
         a.steps
             .push("send the statement of reasons (DSA Art. 17) to the reporter yourself".into());
         a.details = json!({
             "id": id, "url": url, "link_id": link_id, "decision": decision, "status": status,
-            "block_link": block_link,
-            "link": if link.is_empty() { Value::Null } else { json!({"bucket": bucket, "object_key": key}) },
         });
         if dry_run {
             return Ok(a);
         }
-        let t = now();
-        let decided = azlin_proto::hrana::Stmt::new(
-            "update reports set status = ?, decided_at = ?, decision = ? where id = ?",
-            args![status, t, decision, id],
-        );
-        if block_link {
-            // the block (signed, AZLINSEC17 fix 5) and the decision are one write: the decision
-            // alone dropped the report out of the open list with its link still reachable when
-            // the block then failed (the token master unreadable, a Turso blip; REVIEW28 C1-9).
-            // The signing key is read first, before anything is written.
-            let master = self.ctl.token_master()?;
-            let blocked = rowsig::link_block_insert(
-                &master,
-                &azlin_proto::control::LinkBlock {
-                    id: 0,
-                    bucket: bucket.clone(),
-                    link_id: Some(link_id.clone()),
-                    object_key: key,
-                    reason: decision.to_string(),
-                    report_id: Some(id),
-                    created_at: t,
-                    lifted_at: None,
-                },
-            );
-            self.ctl.client.transaction(&[blocked, decided]).await?;
-        } else {
-            self.ctl.client.execute(&decided.sql, decided.args).await?;
-        }
+        self.ctl
+            .client
+            .execute(
+                "update reports set status = ?, decided_at = ?, decision = ? where id = ?",
+                args![status, now(), decision, id],
+            )
+            .await?;
         self.ctl
             .log_done(
                 "ctl",
@@ -2619,8 +2548,6 @@ pub struct ReportRow {
 #[derive(Debug, Clone, Serialize)]
 pub struct ReportShowDoc {
     pub report: ReportDetail,
-    pub link: Option<LinkRow>,
-    pub link_blocks: Vec<LinkBlockRow>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2636,25 +2563,6 @@ pub struct ReportDetail {
         serialize_with = "azlin_proto::secret::exposed"
     )]
     pub link_key: Option<azlin_proto::Secret<String>>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LinkRow {
-    pub id: String,
-    pub bucket: String,
-    pub object_key: String,
-    pub expires_at: Option<i64>,
-    pub downloads: i64,
-    pub created_at: i64,
-    pub revoked_at: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LinkBlockRow {
-    pub id: i64,
-    pub reason: String,
-    pub created_at: i64,
-    pub lifted_at: Option<i64>,
 }
 
 /// What `reports add` records.
@@ -2688,6 +2596,18 @@ pub fn seal_link_key(moderation_pubkey: &str, fragment: &str) -> anyhow::Result<
 pub fn open_link_key(moderation: &azlin_proto::keys::BoxKey, sealed: &str) -> Option<String> {
     let plain = moderation.unseal_b64(sealed).ok()?;
     String::from_utf8(plain).ok()
+}
+
+/// What the operator decides about a report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// The link stays reachable.
+    Reject,
+    /// The link is blocked. `account`: whose it is; without it azctl asks a server of `cluster`.
+    Block {
+        account: Option<AccountId>,
+        cluster: String,
+    },
 }
 
 /// The public link a reported URL names: its last path segment.
@@ -2770,24 +2690,6 @@ pub fn report_show_text(doc: &ReportShowDoc) -> String {
             "  the reporter sent the link key (sealed in Turso; this keychain has no moderation key to open it)\n",
         ),
         (None, false) => {}
-    }
-    match &doc.link {
-        Some(l) => out.push_str(&format!(
-            "  link {}: bucket {} object {} ({} downloads)\n",
-            l.id, l.bucket, l.object_key, l.downloads
-        )),
-        None => out.push_str(&format!("  no public link {} in Turso\n", r.link_id)),
-    }
-    for b in &doc.link_blocks {
-        out.push_str(&format!(
-            "  block #{} {}: {}{}\n",
-            b.id,
-            rfc3339(b.created_at),
-            b.reason,
-            b.lifted_at
-                .map(|t| format!(" (lifted {})", rfc3339(t)))
-                .unwrap_or_default()
-        ));
     }
     out
 }

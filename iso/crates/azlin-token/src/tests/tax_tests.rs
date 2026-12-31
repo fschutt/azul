@@ -196,7 +196,7 @@ fn the_tax_schema_splits_into_whole_statements_with_its_triggers_intact() {
 
 // ---- the journal on Turso's SQL --------------------------------------------------------------
 
-use crate::drives::pending_tests::{body_of, call};
+use crate::asks::{body_of, call};
 use crate::sqlite_db::{sqlite_service, Sqlite};
 use crate::tests::ready;
 
@@ -1052,7 +1052,7 @@ fn the_totals_bind_last_year_and_this_year() {
 }
 
 /// ARCH27 K11-3 (D37): a tax-evidence write that failed was logged naming its checkout; a log
-/// line with the checkout beside the payment's time ties the payer to the drive. The failure is
+/// line with the checkout beside the payment's time ties the payer to the account. The failure is
 /// still logged, without the checkout.
 #[test]
 fn k11_3_a_failed_tax_evidence_write_is_logged_without_its_checkout() {

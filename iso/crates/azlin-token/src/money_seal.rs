@@ -11,7 +11,7 @@
 //!   redeemed token deleted). A seal cannot tell an old row from a new one. So what was spent is noted a
 //!   second time in the OTHER database, and the stricter of the two counts: the months a checkout took
 //!   and a spent voucher in `accounts` ([`issued`], [`Spend`]), a redeemed token in `biz`. Each
-//!   database has a token of its own. Nothing there ties a payer to a drive (D37): a checkout stands in
+//!   database has a token of its own. Nothing there ties a payer to an account (D37): a checkout stands in
 //!   `accounts` as a hash beside a number of months, a token in `biz` as the hash of a blind-signed
 //!   message.
 //!
@@ -46,7 +46,6 @@ pub(crate) struct Order {
     pub renews: Option<String>,
     pub provider: Option<String>,
     pub recurring: bool,
-    pub tokens_only: bool,
     /// The price list that the price is from. A renewal may keep it, so whoever could write it here could choose
     /// the price of an older list.
     pub ladder_version: Option<i64>,
@@ -65,7 +64,6 @@ impl Order {
             renews: r.opt_str("renews"),
             provider: r.opt_str("provider"),
             recurring: r.opt_i64("recurring") == Some(1),
-            tokens_only: r.opt_i64("tokens_only") == Some(1),
             ladder_version: r.opt_i64("ladder_version"),
         }
     }
@@ -81,7 +79,6 @@ impl Order {
             .opt_text(self.renews.as_deref())
             .opt_text(self.provider.as_deref())
             .int(i64::from(self.recurring))
-            .int(i64::from(self.tokens_only))
             .opt_int(self.ladder_version)
             .bytes()
     }
@@ -228,9 +225,8 @@ async fn rows_of<H: HttpPost>(
     }
 }
 
-/// Seals the rows about money and the closings again with `master` (a rotation of the token master): each one that
-/// one of `held` sealed. Without it a paid order, a voucher and a running closing would stop to count when the old
-/// master goes. A row without a seal stays without one. Each update holds only while the seal is the one that was read.
+/// Seals the rows about money again with `master` (a rotation of the token master): each one that one of `held`
+/// sealed. Without it a paid order, a voucher and the end of an account would stop to count when the old master goes. A row without a seal stays without one. Each update holds only while the seal is the one that was read.
 ///
 /// # Errors
 ///
@@ -258,7 +254,7 @@ pub async fn reseal<H: HttpPost>(
         out.sealed += 1;
     };
     let mut paid = Vec::new();
-    let sql = "select id, tier, method, months, amount_cents, currency, renews, provider, recurring, tokens_only, ladder_version, issue_key_hash, approved_at, mac from checkouts where mac is not null";
+    let sql = "select id, tier, method, months, amount_cents, currency, renews, provider, recurring, ladder_version, issue_key_hash, approved_at, mac from checkouts where mac is not null";
     for r in rows_of(biz, sql).await?.iter() {
         let id = r.str("id");
         // the seal is the order's until it is paid, the sale's after
@@ -301,19 +297,6 @@ pub async fn reseal<H: HttpPost>(
         let msg = issuer_msg(&tier, year, &r.str("pubkey_pem"));
         let sql = "update issuer_keys set mac = ? where tier = ? and year = ? and mac = ?";
         write(&mut kept, &[msg], &r.str("mac"), sql, args![tier, year]);
-    }
-    for r in rows_of(accounts, "select * from drive_closings")
-        .await?
-        .iter()
-    {
-        let (drive, msg) = crate::close::sealed_text(&r);
-        write(
-            &mut kept,
-            &[msg],
-            &r.str("mac"),
-            "update drive_closings set mac = ? where drive = ? and mac = ?",
-            args![drive],
-        );
     }
     for r in rows_of(accounts, "select * from paid_accounts")
         .await?

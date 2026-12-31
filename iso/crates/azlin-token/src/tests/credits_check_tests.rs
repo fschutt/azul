@@ -313,7 +313,7 @@ fn a_debit_that_was_only_submitted_credits_nothing() {
     assert_eq!(net.balance().0, 20_000_000);
 }
 
-/// GoCardless says "fulfilled" when the payer's bank agreed: for a drive that is the approval, for
+/// GoCardless says "fulfilled" when the payer's bank agreed: for an order of months that is the approval, for
 /// credits only the confirmed payment is.
 #[test]
 fn a_payment_that_was_only_agreed_to_credits_nothing() {

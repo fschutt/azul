@@ -21,7 +21,6 @@ pub mod alerts;
 pub mod api;
 pub mod api_golive;
 pub mod approvers;
-pub mod archive;
 pub mod audit;
 pub mod authority;
 pub mod backup;
@@ -49,7 +48,6 @@ pub mod devsim;
 pub mod devworkers;
 pub mod disklife;
 pub mod drill;
-pub mod drives;
 pub mod env;
 pub mod eric;
 pub mod failover;
@@ -66,7 +64,6 @@ pub mod golive;
 pub mod health;
 pub mod http;
 pub mod image;
-pub mod incident;
 pub mod inputs;
 pub mod iso;
 pub mod keychain;
@@ -315,15 +312,6 @@ pub enum Cmd {
         #[arg(long)]
         image: Vec<String>,
     },
-    /// Revoke a drive or a member at once (nodes poll revocations).
-    Revoke {
-        drive: String,
-        #[arg(long)]
-        member: Option<String>,
-        /// Show what would be revoked; change nothing.
-        #[arg(long)]
-        dry_run: bool,
-    },
     /// Set a runtime knob nodes read on each poll (§7.7 rule 8), e.g. `delete_rate_per_10s 2000`;
     /// without arguments, list them (a sealed value shows only its size).
     NodeConfig {
@@ -495,19 +483,6 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: PricesCmd,
     },
-    /// Abuse (CONTRACT ban v1): ban a drive with a grace period, lift a ban, delete the objects
-    /// behind a reported share link.
-    Drives {
-        #[command(subcommand)]
-        cmd: DrivesCmd,
-    },
-    /// The cold archive of drives locked unpaid past their read-only time: the review list (every
-    /// unpaid drive's timeline and the next step), a locked drive's files to an offline disk and
-    /// back. Nothing here deletes a customer's data.
-    Archive {
-        #[command(subcommand)]
-        cmd: ArchiveCmd,
-    },
     /// Azlin's own VAT (iso/docs/PRICES.md): revenue, the UStVA, the OSS return, the DATEV
     /// export, the evidence, the rates, the deadlines, the costs, a projection.
     Finance {
@@ -642,12 +617,7 @@ pub enum Cmd {
         #[arg(long)]
         permission: Option<std::path::PathBuf>,
     },
-    /// What happened to one drive: lockdowns, restores, members, revocations, events (§18.6, §18.7).
-    Incident {
-        #[command(subcommand)]
-        cmd: IncidentCmd,
-    },
-    /// Public links: block or unblock one for every node (DSA notice and action, §7.8).
+    /// Public links: block or unblock one that was reported (DSA notice and action).
     Link {
         #[command(subcommand)]
         cmd: LinkCmd,
@@ -1524,45 +1494,11 @@ pub enum RolloutCmd {
 }
 
 #[derive(Subcommand, Debug)]
-pub enum IncidentCmd {
-    /// One drive's recent lockdowns, restores, member changes, revocations and node events.
-    Drive { id: String },
-    /// Every drive's lockdowns, revocations, restores and token reuse of the last days, and the
-    /// opt-in client error counts.
-    List {
-        #[arg(long, default_value = "7", value_parser = days_arg)]
-        days: azlin_proto::units::Days,
-    },
-}
-
-#[derive(Subcommand, Debug)]
 pub enum LinkCmd {
     /// Block a public link that was reported. The other links stay open.
-    Block {
-        /// The 12 characters behind /l/ in its address.
-        link_id: String,
-        /// The account it belongs to: 32 digits. Without it the link is one of a drive on the old servers.
-        #[arg(long, conflicts_with_all = ["reason", "report"])]
-        account: Option<azlin_regbase::AccountId>,
-        #[arg(long, default_value = "notice (DSA Art. 16)")]
-        reason: String,
-        /// The content report this acts on, if any.
-        #[arg(long)]
-        report: Option<i64>,
-        #[arg(long)]
-        dry_run: bool,
-    },
+    Block(account_order::LinkArgs),
     /// Let a blocked link open again.
-    Unblock {
-        link_id: String,
-        /// The account it belongs to: 32 digits. Without it the link is one of a drive on the old servers.
-        #[arg(long)]
-        account: Option<azlin_regbase::AccountId>,
-        #[arg(long)]
-        dry_run: bool,
-    },
-    /// Every block, newest first.
-    List,
+    Unblock(account_order::LinkArgs),
 }
 
 #[derive(Subcommand, Debug)]
@@ -1742,6 +1678,11 @@ pub enum ReportsCmd {
         decision: String,
         #[arg(long)]
         block: bool,
+        /// The account that the link belongs to: 32 digits. Without it azctl asks a server.
+        #[arg(long, requires = "block")]
+        account: Option<azlin_regbase::AccountId>,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
         #[arg(long)]
         dry_run: bool,
     },
@@ -1987,19 +1928,19 @@ pub enum PaymentsCmd {
         #[arg(long, default_value = "90", value_parser = days_arg)]
         days: azlin_proto::units::Days,
     },
-    /// A customer wants money back: the order, its payments, what is known of who paid and what can go back. For a drive of the old
-    /// servers also the hours and bytes it stored. Without a month and a key: the orders that were ended and whose money is not back.
-    /// Changes nothing.
-    #[command(group = clap::ArgGroup::new("where").args(["account", "months"]))]
+    /// A customer wants money back: the order, its payments, what is known of who paid and what can go back. Without an order: the
+    /// orders that were ended and whose money is not back. Changes nothing.
+    #[command(group = clap::ArgGroup::new("where").args(["no_month", "months"]))]
     Case {
-        /// The account key he sent, for a drive on the old servers (AzDrive, "Copy account key").
-        account: Option<String>,
-        /// The number of a month that his app put on his account; once for each month.
-        #[arg(long = "month", requires = "order")]
-        months: Vec<azlin_token::ending_months::MonthNumber>,
         /// The number of the order, from the receipt.
         #[arg(long, requires = "where")]
         order: Option<String>,
+        /// The number of a month that his app put on his account; once for each month.
+        #[arg(long = "month", requires = "order")]
+        months: Vec<azlin_token::ending_months::MonthNumber>,
+        /// He has no number of a month: every month that the order gave counts as used.
+        #[arg(long, requires = "order")]
+        no_month: bool,
     },
     /// One event, its checkout, the checkout's other events, its mandate's reversals.
     Show { id: i64 },
@@ -2053,7 +1994,7 @@ pub enum PaymentsCmd {
     Unsettled,
     /// Refunds a payment (`paid` event) at its provider, once per payment; the provider's webhook then
     /// books the refund as a reversal. Without `--amount` the order ends: what was not used goes back, and
-    /// the months it gave end where `--month` or `--account` says. A part of it (`--amount`) leaves the order running.
+    /// the months it gave end where `--month` or `--no-month` says. A part of it (`--amount`) leaves the order running.
     Refund {
         /// The `paid` payment event (`payments list --all`).
         id: i64,
@@ -2064,12 +2005,11 @@ pub enum PaymentsCmd {
         #[arg(long)]
         amount: Option<String>,
         /// The number of a month that the customer's app put on his account; once for each month. Its days go off that account.
-        #[arg(long = "month", conflicts_with = "account")]
+        #[arg(long = "month", conflicts_with = "no_month")]
         months: Vec<azlin_token::ending_months::MonthNumber>,
-        /// The account key of a drive on the old servers: the months of the order end there; `none` when nobody can say where
-        /// they are: then they count as used.
+        /// The customer has no number of a month: every month that the order gave counts as used.
         #[arg(long)]
-        account: Option<String>,
+        no_month: bool,
         /// Ask again for a refund whose answer was lost (its request is on record): the provider
         /// gets the same key, so the amount is the one asked before (`--amount`), on the day of
         /// that ask; a refund booked since is not asked again. Look at the provider's dashboard
@@ -2116,112 +2056,6 @@ pub enum PaymentsCmd {
 }
 
 #[derive(Subcommand, Debug)]
-pub enum DrivesCmd {
-    /// Every banned drive: the reason, the grace's end, locked or not.
-    Bans,
-    /// Ban a drive: its share and presigned links stop at once, it reads (never writes) until
-    /// the grace ends, then it locks; the app shows the reason and the hours left.
-    Ban {
-        drive: String,
-        /// Shown to the user: one line, up to 300 characters.
-        #[arg(long)]
-        reason: String,
-        /// Hours the drive still reads (0: it locks at once; at most 720), counted from the
-        /// confirmation.
-        #[arg(long)]
-        grace: i64,
-        /// Ban although the drive's share manifests could not be listed: they are not blocked.
-        #[arg(long)]
-        without_share_blocks: bool,
-        /// Show the plan; change nothing.
-        #[arg(long)]
-        dry_run: bool,
-    },
-    /// Lift a ban before its end (or within 30 days after it, while the bucket is not purged).
-    Unban {
-        drive: String,
-        /// Show the plan; change nothing.
-        #[arg(long)]
-        dry_run: bool,
-    },
-    /// Delete the objects behind a reported share link (`--share <the link, with its #k=...>`)
-    /// or given keys (`--key <key>`, repeated); each is blocked for every node too.
-    DeleteObjects {
-        drive: String,
-        #[arg(long)]
-        share: Option<String>,
-        #[arg(long = "key")]
-        keys: Vec<String>,
-        /// Why (the drive's log keeps it with the operator).
-        #[arg(long)]
-        reason: String,
-        /// Show the plan; change nothing.
-        #[arg(long)]
-        dry_run: bool,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum ArchiveCmd {
-    /// The review list: every unpaid drive with its timeline (grace, read-only, the day it locks),
-    /// every locked one with its archive, and what to do next; the tasks first in mind.
-    #[command(alias = "review")]
-    List,
-    /// Copy a locked drive's files as the nodes hold them (encrypted by its app, never opened) to
-    /// a new folder on an offline disk: one file per object, a manifest with each one's BLAKE3,
-    /// a summary signed by the token master. Its live copy stays until `verify` and
-    /// `release-live`.
-    Export {
-        drive: String,
-        /// The mounted disk's folder (`/Volumes/AZ-COLD-07`); the archive is a new folder in it.
-        #[arg(long)]
-        to: std::path::PathBuf,
-        /// The disk's name as written on it; read from the path when it says (`/Volumes/<name>`).
-        #[arg(long)]
-        label: Option<String>,
-        /// Show the plan; change nothing.
-        #[arg(long)]
-        dry_run: bool,
-    },
-    /// Read an export back: the summary's signature, the manifest, every object's BLAKE3, and
-    /// while the live copy exists, that it holds nothing the archive lacks. Whole, the index
-    /// records it (MAC'd): what `release-live` needs.
-    Verify {
-        drive: String,
-        /// The archive's folder; by default the one the index names.
-        #[arg(long)]
-        from: Option<std::path::PathBuf>,
-    },
-    /// Drop the live copy of a locked drive after a verified export: its files stay only on the
-    /// offline disk - a move, not a deletion. The block's leader purges it through Raft.
-    ReleaseLive {
-        drive: String,
-        /// Show the plan; change nothing.
-        #[arg(long)]
-        dry_run: bool,
-    },
-    /// The offline copy of a drive that its owner closed is erased by hand (`archive list` names the disk and the folder):
-    /// say so, and the closing is at its end. Its owner sees it by the receipt of the closing.
-    Erased {
-        drive: String,
-        /// Show the plan; change nothing.
-        #[arg(long)]
-        dry_run: bool,
-    },
-    /// Bring a locked drive's files back from its disk once its owner proved it is theirs and
-    /// paid (restore pending): every object written and read back, then the drive opens.
-    Import {
-        drive: String,
-        /// The archive's folder on the mounted disk.
-        #[arg(long)]
-        from: std::path::PathBuf,
-        /// Show the plan; change nothing.
-        #[arg(long)]
-        dry_run: bool,
-    },
-}
-
-#[derive(Subcommand, Debug)]
 pub enum CashCmd {
     /// The cash checkouts waiting for their money, and the ones that expired waiting.
     List,
@@ -2252,7 +2086,7 @@ pub enum CashCmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// The cash went back to the customer (an order that ends, a drive that could not be handed over):
+    /// The cash went back to the customer (an order that ends):
     /// book the refund - a signed `refund` event, the mirror of `activate`'s `paid` - so the sales
     /// journal and the VAT return take the sale back and the checkout stops issuing months. It sends
     /// no money.
@@ -2262,12 +2096,11 @@ pub enum CashCmd {
         #[arg(long)]
         amount: Option<i64>,
         /// The number of a month that the customer's app put on his account; once for each month. Its days go off that account.
-        #[arg(long = "month", conflicts_with = "account")]
+        #[arg(long = "month", conflicts_with = "no_month")]
         months: Vec<azlin_token::ending_months::MonthNumber>,
-        /// The account key of a drive on the old servers: the months of the order end there; `none` when nobody can say where
-        /// they are: then they count as used.
+        /// The customer has no number of a month: every month that the order gave counts as used.
         #[arg(long)]
-        account: Option<String>,
+        no_month: bool,
         /// Show the plan; post nothing.
         #[arg(long)]
         dry_run: bool,
@@ -6502,27 +6335,6 @@ async fn run(
                 .await?
             }
         },
-        Cmd::Revoke {
-            drive,
-            member,
-            dry_run,
-        } => {
-            let e = env_of(&cfg, &env)?;
-            live_guard_unless(&cfg, dry_run, &e, yes).await?;
-            let ctl = ctl_for(&cfg, &e).await?;
-            let a = incident::revoke(&ctl, &drive, member.as_deref(), dry_run).await?;
-            out::emit(&a, |a| {
-                action_text(a, |_| {
-                    format!(
-                        "revoked {drive}{}\n",
-                        member
-                            .as_ref()
-                            .map(|m| format!(" member {m}"))
-                            .unwrap_or_default()
-                    )
-                })
-            })?;
-        }
         Cmd::Secrets { cmd } => {
             let e = env_of(&cfg, &env)?;
             // the local environment's secrets are its own throwaway repo and test identity (the
@@ -7658,89 +7470,16 @@ async fn run(
             .await?;
             out::emit(&a, |a| action_text(a, out::done_line))?;
         }
-        Cmd::Incident { cmd } => {
-            let e = env_of(&cfg, &env)?;
-            let ctl = ctl_for(&cfg, &e).await?;
-            match cmd {
-                IncidentCmd::Drive { id } => {
-                    let d = incident::drive_doc(&ctl, &id).await?;
-                    out::emit(&d, incident::drive_text)?;
-                }
-                IncidentCmd::List { days } => {
-                    let d = incident::list_doc(&ctl, days).await?;
-                    out::emit(&d, incident::list_text)?;
-                }
-            }
-        }
         Cmd::Link { cmd } => {
             let e = env_of(&cfg, &env)?;
             let ctl = ctl_for(&cfg, &e).await?;
-            match cmd {
-                LinkCmd::Block {
-                    link_id,
-                    account: Some(account),
-                    dry_run,
-                    ..
-                } => {
-                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                    let does = account_order::about_link(&link_id, account_order::LinkIs::Blocked)?;
-                    let a = account_order::give(&ctl, &e, account, does, yes, dry_run).await?;
-                    out::emit(&a, |a| action_text(a, account_order::text))?;
-                }
-                LinkCmd::Unblock {
-                    link_id,
-                    account: Some(account),
-                    dry_run,
-                } => {
-                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                    let does = account_order::about_link(&link_id, account_order::LinkIs::Open)?;
-                    let a = account_order::give(&ctl, &e, account, does, yes, dry_run).await?;
-                    out::emit(&a, |a| action_text(a, account_order::text))?;
-                }
-                LinkCmd::Block {
-                    link_id,
-                    account: None,
-                    reason,
-                    report,
-                    dry_run,
-                } => {
-                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                    if !dry_run
-                        && !config::confirm(
-                            &format!("block public link {link_id} for every node?"),
-                            yes,
-                        )?
-                    {
-                        return Ok(1);
-                    }
-                    let a = incident::link_block(&ctl, &link_id, &reason, report, dry_run).await?;
-                    out::emit(&a, |a| {
-                        action_text(a, |_| {
-                            format!("link {link_id} blocked (nodes refuse it on their next poll)\n")
-                        })
-                    })?;
-                }
-                LinkCmd::Unblock {
-                    link_id,
-                    account: None,
-                    dry_run,
-                } => {
-                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                    let a = incident::link_unblock(&ctl, &link_id, dry_run).await?;
-                    out::emit(&a, |a| {
-                        action_text(a, |a| {
-                            format!(
-                                "{} block(s) on {link_id} lifted\n",
-                                a.result["lifted"].as_i64().unwrap_or(0)
-                            )
-                        })
-                    })?;
-                }
-                LinkCmd::List => {
-                    let d = incident::link_blocks_doc(&ctl).await?;
-                    out::emit(&d, incident::link_blocks_text)?;
-                }
-            }
+            let (args, is) = match &cmd {
+                LinkCmd::Block(args) => (args, account_order::LinkIs::Blocked),
+                LinkCmd::Unblock(args) => (args, account_order::LinkIs::Open),
+            };
+            live_guard_unless(&cfg, args.dry_run, &e, yes).await?;
+            let a = account_order::order_link(&ctl, &e, args, is, yes).await?;
+            out::emit(&a, |a| action_text(a, account_order::text))?;
         }
         Cmd::Offsite { cmd } => {
             let e = env_of(&cfg, &env)?;
@@ -7780,6 +7519,14 @@ async fn run(
                         .await?;
                         // a failed restore, or one with objects not written back, is a finding
                         let whole = r.restore.passes().is_ok();
+                        if whole {
+                            // what the trial's checklist counts
+                            if let Some(w) =
+                                ops.ctl.log_done("ctl", trial::RESTORED, Some(&node)).await
+                            {
+                                say!("{w}");
+                            }
+                        }
                         out::emit(&r, |r| {
                             format!(
                                 "restore {}\nannounced {} buckets\n",
@@ -9261,17 +9008,19 @@ async fn run(
                     id,
                     decision,
                     block,
+                    account,
+                    cluster,
                     dry_run,
                 }) => {
-                    if !dry_run {
-                        live_guard(&cfg, &e, yes).await?;
-                        if block
-                            && !config::confirm(&format!("block the link of report #{id}?"), yes)?
-                        {
-                            return Ok(1);
-                        }
-                    }
-                    let a = ops.report_decide(id, &decision, block, dry_run).await?;
+                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
+                    let verdict = if block {
+                        ops::Verdict::Block { account, cluster }
+                    } else {
+                        ops::Verdict::Reject
+                    };
+                    let a = ops
+                        .report_decide(id, &decision, &verdict, yes, dry_run)
+                        .await?;
                     out::emit(&a, |a| {
                         action_text(a, |_| format!("report #{id} decided\n"))
                     })?;
@@ -9586,16 +9335,17 @@ async fn run(
                     out::emit(&d, payments::list_text)?;
                 }
                 PaymentsCmd::Case {
-                    account,
-                    months,
                     order,
-                } => match case::Said::of(account.as_deref(), &months) {
-                    case::Said::Nothing => {
+                    months,
+                    no_month,
+                } => match order {
+                    None => {
                         let d = case::open_doc(&ctl).await?;
                         out::emit(&d, case::open_text)?;
                     }
-                    said @ (case::Said::Nobody | case::Said::Key(_) | case::Said::Months(_)) => {
-                        let d = case::doc(&ctl, said, order.as_deref()).await?;
+                    Some(order) => {
+                        let said = case::Said::of(no_month, &months);
+                        let d = case::doc(&ctl, said, &order).await?;
                         out::emit(&d, case::text)?;
                     }
                 },
@@ -9652,7 +9402,7 @@ async fn run(
                     payment,
                     amount,
                     months,
-                    account,
+                    no_month,
                     retry,
                     dry_run,
                 } => {
@@ -9664,7 +9414,7 @@ async fn run(
                         id,
                         payment.as_deref(),
                         amount.as_deref(),
-                        case::Said::of(account.as_deref(), &months),
+                        case::Said::of(no_month, &months),
                         retry,
                         yes,
                         dry_run,
@@ -9719,106 +9469,16 @@ async fn run(
                         code,
                         amount,
                         months,
-                        account,
+                        no_month,
                         dry_run,
                     } => {
-                        let at = case::Said::of(account.as_deref(), &months);
+                        let at = case::Said::of(no_month, &months);
                         let a =
                             cash::refund(&ctl, &cfg, &e, &code, amount, at, yes, dry_run).await?;
                         out::emit(&a, |a| action_text(a, out::done_line))?;
                     }
                 },
             }
-        }
-        Cmd::Drives { cmd } => {
-            let e = env_of(&cfg, &env)?;
-            let ctl = ctl_for(&cfg, &e).await?;
-            let a = match cmd {
-                DrivesCmd::Bans => {
-                    let d = drives::bans(&ctl).await?;
-                    out::emit(&d, drives::bans_text)?;
-                    return Ok(0);
-                }
-                DrivesCmd::Ban {
-                    drive,
-                    reason,
-                    grace,
-                    without_share_blocks,
-                    dry_run,
-                } => {
-                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                    let blocks = without_share_blocks;
-                    drives::ban(&ctl, &drive, &reason, grace, blocks, yes, dry_run).await?
-                }
-                DrivesCmd::Unban { drive, dry_run } => {
-                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                    drives::unban(&ctl, &drive, yes, dry_run).await?
-                }
-                DrivesCmd::DeleteObjects {
-                    drive,
-                    share,
-                    keys,
-                    reason,
-                    dry_run,
-                } => {
-                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                    let link = share.as_deref();
-                    let a =
-                        drives::delete_objects(&ctl, &drive, link, &keys, &reason, yes, dry_run)
-                            .await?;
-                    // keys the nodes did not delete: the run is done in part, and exits 1 (C6-6)
-                    if a.result["failed"].as_i64().unwrap_or(0) > 0 {
-                        a.degraded()
-                    } else {
-                        a
-                    }
-                }
-            };
-            out::emit(&a, |a| action_text(a, out::done_line))?;
-        }
-        Cmd::Archive { cmd } => {
-            let e = env_of(&cfg, &env)?;
-            let a = match cmd {
-                ArchiveCmd::List => {
-                    let ctl = ctl_for(&cfg, &e).await?;
-                    let d = archive::review(&ctl).await?;
-                    out::emit(&d, archive::review_text)?;
-                    return Ok(0);
-                }
-                ArchiveCmd::Export {
-                    drive,
-                    to,
-                    label,
-                    dry_run,
-                } => {
-                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                    let ctl = ctl_for(&cfg, &e).await?;
-                    archive::export(&ctl, &drive, &to, label.as_deref(), yes, dry_run).await?
-                }
-                ArchiveCmd::Verify { drive, from } => {
-                    let ctl = ctl_for(&cfg, &e).await?;
-                    archive::verify(&ctl, &drive, from.as_deref()).await?
-                }
-                ArchiveCmd::ReleaseLive { drive, dry_run } => {
-                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                    let ops = ops_for(&cfg, &e).await?;
-                    archive::release_live(&ops, &drive, yes, dry_run).await?
-                }
-                ArchiveCmd::Erased { drive, dry_run } => {
-                    let ctl = ctl_for(&cfg, &e).await?;
-                    archive::erased(&ctl, &drive, yes, dry_run).await?
-                }
-                ArchiveCmd::Import {
-                    drive,
-                    from,
-                    dry_run,
-                } => {
-                    live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                    let ctl = ctl_for(&cfg, &e).await?;
-                    archive::import(&ctl, &drive, &from, yes, dry_run).await?
-                }
-            };
-            out::emit(&a, |a| action_text(a, out::done_line))?;
         }
         Cmd::Finance { cmd } => {
             let e = env_of(&cfg, &env)?;
@@ -10419,13 +10079,12 @@ async fn test_e2e(
     only: Vec<String>,
 ) -> anyhow::Result<i32> {
     // a misspelled `--only` ran nothing and exited 0 (TESTREVIEW27 an_only_that_matches_nothing_fails)
-    const SUITES: [&str; 11] = [
+    const SUITES: [&str; 10] = [
         "azdrive",
         "metadata",
         "multipart",
         "token",
         "shares",
-        "archive",
         "isolation",
         "burglar",
         "aws",
@@ -10492,12 +10151,6 @@ async fn test_e2e(
         match &t.token_url {
             Some(u) => suites.push(testing::e2e::share_flow(&t, u).await),
             None => suites.push(no_token("shares")),
-        }
-    }
-    if want("archive") {
-        match &t.token_url {
-            Some(u) => suites.push(testing::e2e_archive::archive_cycle(&d, &t, u).await),
-            None => suites.push(no_token("archive")),
         }
     }
     if want("isolation") {

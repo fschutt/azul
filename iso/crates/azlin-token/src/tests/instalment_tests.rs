@@ -8,7 +8,7 @@ use azlin_contract::{IssueAnswer, IssueRefusal, IssueSchedule, Rfc3339, INSTALME
 use azlin_proto::hrana::Client;
 use serde_json::{json, Value as J};
 
-use crate::grant_tests::statement;
+use crate::asks::statement;
 use crate::tests::{post, ready, Probe, Row, Scripted};
 
 const T: i64 = 1_791_255_600; // 2026-10-06

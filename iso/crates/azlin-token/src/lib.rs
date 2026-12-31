@@ -1,8 +1,8 @@
-//! The token / account server (§10.1, D37, D54): the same code runs natively (`azctl token`) and as a
-//! Cloudflare Worker. It speaks JSON over HTTP, keeps its records in the control database (Hrana) and
-//! never sees a payer next to a drive.
+//! What the payments site does (§10.1, D37, D54): orders, payments, the blind tokens of paid months, what an account of a
+//! storage has, and the credits. It runs as server functions (`azlin-pay-service`), and natively for a development
+//! server (`azctl token`). It keeps its records in the databases of the operator and never sees a payer next to an account.
 //!
-//! The HTTP layer is abstract (`Request` / `Response`); the host maps hyper or `worker::Request` to it.
+//! The HTTP layer is abstract (`Request` / `Response`); the host maps its own to it.
 
 #![forbid(unsafe_code)]
 // RCONTROL17 RC20: no request may panic (the Worker answers 500 and drops the isolate)
@@ -32,12 +32,9 @@
     )
 )]
 
-pub mod archive;
-pub mod ban;
 pub mod blind;
 pub mod cash;
 mod claim_key;
-pub mod close;
 pub mod credits;
 mod credits_auto;
 mod credits_book;
@@ -46,26 +43,19 @@ mod credits_page;
 mod credits_refund;
 mod credits_tick;
 pub mod credits_topup;
-pub mod drives;
 pub mod ending;
 pub mod ending_months;
 pub mod heard;
 pub mod idempotent;
-pub mod latch;
 pub mod limits;
-pub mod links;
 pub mod money_seal;
 pub mod money_tick;
 pub mod paid;
 pub mod pay_asks;
 pub mod payments;
-pub mod policy;
-pub mod pool;
 pub mod providers;
-pub mod recovery;
 pub mod renew;
 pub mod settle;
-pub mod shares;
 pub mod tax;
 pub mod tax_settings;
 pub mod tiers;
@@ -341,33 +331,8 @@ pub const EVENTS_KEPT_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs:
 
 /// How long rows that only grow are kept (RCONTROL17 RC12), by table.
 pub mod kept {
-    /// `revocations`: the nodes read 3 days of them; signed ones they remember themselves.
-    pub const REVOCATIONS_SECS: azlin_proto::units::Secs =
-        azlin_proto::units::Secs::new(7 * 86_400);
-    /// `client_error_rollups`: the daily report's counts.
-    pub const ERROR_ROLLUPS_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(90);
     /// `pages`, once resolved.
     pub const PAGES_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(90 * 86_400);
-    /// Revoked `drive_tokens` families.
-    pub const REVOKED_FAMILIES_SECS: azlin_proto::units::Secs =
-        azlin_proto::units::Secs::new(90 * 86_400);
-    /// Families unused past their 90 days, which open nothing any more.
-    pub const IDLE_FAMILIES_SECS: azlin_proto::units::Secs =
-        azlin_proto::units::Secs::new(crate::drives::FAMILY_IDLE_SECS.get() + 30 * 86_400);
-    /// Long-lived keys past their `expires_at`.
-    pub const EXPIRED_KEYS_SECS: azlin_proto::units::Secs =
-        azlin_proto::units::Secs::new(30 * 86_400);
-    /// Finished `restore_requests` (done, failed, refused).
-    pub const RESTORES_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30 * 86_400);
-    /// Waiting `restore_requests` (queued, running): the age after which the leader refuses a request
-    /// (`azlin_proto::order::RESTORE_MAX_AGE`, repair.rs `restore_rows`) and a day more, so a leader
-    /// that is there has refused a queued one a day before it goes (X-DELTA-OFFSITE4-5).
-    pub const RESTORES_WAITING_SECS: azlin_proto::units::Secs =
-        azlin_proto::order::RESTORE_MAX_AGE.saturating_add(azlin_proto::units::Secs::hours(24));
-    /// A waiting `restore_requests` row without a signature of the shape this server writes goes this long
-    /// after it was written: the leader refuses a queued one within seconds and has told it by then
-    /// (X-DELTA-OFFSITE4-5).
-    pub const RESTORES_UNSIGNED_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::hours(1);
     /// Checkouts that moved no money (pending, expired or declined: no sale) with their tax
     /// evidence, their failed attempts and their provider objects (RC9), and every failed attempt
     /// (`declined` payment events, no money). 90 days: a late bank transfer's webhook must still
@@ -387,144 +352,14 @@ pub mod kept {
         azlin_proto::units::Secs::new(400 * 86_400);
 }
 
-/// The deletes of the token server's retention at `now` (RCONTROL17 RC12): every table that only
-/// grows and that no node compacts. Run by the tick, which gives [`retention_at`] the clock it reads at the delete.
+/// The deletes of the retention at `now` (RCONTROL17 RC12): every table that only grows and that no node compacts. Run by the tick.
 pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
-    let now = azlin_proto::units::UnixSecs::new(now);
-    retention_at(now, now)
-}
-
-/// The drops of `restore_requests` at `now`, in batches ([`azlin_proto::restore_status::DROP_BATCH_ROWS`] rows a
-/// statement, [`azlin_proto::restore_status::DROP_BATCHES`] statements of each kind): a flood of N rows is no
-/// longer one delete of N rows under the control database's write lock while the payments' webhooks write
-/// (X-DELTA-OFFSITE5-6). What the batches leave is dropped by the next tick and said ([`restore_report`]). `at` is the
-/// clock AT THE DELETE, which bounds the stamps no request has yet: the tick's own start is older than the delete by
-/// everything the steps before it took, and a request a customer queued meanwhile is no row from the future.
-fn restore_drops(
-    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
-    at: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
-) -> Vec<azlin_proto::hrana::Stmt> {
     use azlin_proto::hrana::Stmt;
-    use azlin_proto::restore_latch as rl;
-    use azlin_proto::restore_status as rs;
-    let (now, at) = (now.get(), at.get());
-    let kinds = [
-        (rs::drop_finished_sql(), now - kept::RESTORES_SECS.to_i64()),
-        // the requests that still wait, once the leader would refuse them anyway, and the rows a node token wrote whose
-        // stamp is none the token server writes: a `running` row has no other end, and 103 of them shut a drive's cap of
-        // restores for good (X-DELTA-OFFSITE4-5)
-        (
-            rs::drop_waiting_sql(),
-            now - kept::RESTORES_WAITING_SECS.to_i64(),
-        ),
-        (
-            rs::drop_unsigned_waiting_sql(),
-            now - kept::RESTORES_UNSIGNED_SECS.to_i64(),
-        ),
-        (rs::drop_unshaped_sql(), at),
-        // the latch rows of requests that are gone with them (the same 30 days)
-        (rl::drop_outcomes_sql(), now - kept::RESTORES_SECS.to_i64()),
-    ];
-    let mut out = Vec::with_capacity(kinds.len() * rs::DROP_BATCHES);
-    for (sql, arg) in kinds {
-        for _ in 0..rs::DROP_BATCHES {
-            out.push(Stmt::new(sql.clone(), args![arg]));
-        }
-    }
-    out
-}
-
-/// What the tick's batched drops of `restore_requests` say, from the answers of the statements [`retention_at`] made
-/// (`results` answers `stmts`, one each): a problem for the rows a node token wrote that were dropped (no signature of the
-/// shape the token server writes, or a shape no request has: counted, never silent), and one when the last batch of a
-/// kind took its full [`azlin_proto::restore_status::DROP_BATCH_ROWS`] and rows over their retention are left for the
-/// next tick (X-DELTA-OFFSITE5-6).
-pub fn restore_report(
-    stmts: &[azlin_proto::hrana::Stmt],
-    results: &[azlin_proto::hrana::Rows],
-) -> Vec<String> {
-    use azlin_proto::restore_status as rs;
-    let mut dropped: std::collections::BTreeMap<&str, (u64, u64)> = Default::default();
-    for (s, r) in stmts.iter().zip(results) {
-        if s.sql.starts_with("delete from restore_requests ") {
-            let e = dropped.entry(s.sql.as_str()).or_default();
-            e.0 += r.affected_rows;
-            e.1 = r.affected_rows;
-        }
-    }
-    let junk = [rs::drop_unsigned_waiting_sql(), rs::drop_unshaped_sql()];
-    let mut out = Vec::new();
-    let wrote: u64 = junk
-        .iter()
-        .filter_map(|j| dropped.get(j.as_str()))
-        .map(|(all, _)| *all)
-        .sum();
-    if wrote > 0 {
-        out.push(format!(
-            "restore_requests: {wrote} row(s) a node token wrote were dropped (no signature of the shape this server writes, or a shape no request has): a compromised node token writes rows into the table; rotate it"
-        ));
-    }
-    let full = rs::DROP_BATCH_ROWS as u64;
-    let behind = dropped.values().filter(|(_, last)| *last >= full).count();
-    if behind > 0 {
-        out.push(format!(
-            "restore_requests: {behind} kind(s) of row over their retention may remain after this tick's {} batches of {} rows (the last batch of each was full: a flood of rows): the next tick goes on",
-            rs::DROP_BATCHES,
-            rs::DROP_BATCH_ROWS
-        ));
-    }
-    out
-}
-
-/// [`retention`] with the clock `at` the restore drops read the stamps against: the tick passes the clock at the delete.
-pub fn retention_at(
-    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
-    at: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
-) -> Vec<azlin_proto::hrana::Stmt> {
-    use azlin_proto::hrana::Stmt;
-    let (stamp, at_delete) = (now, at);
-    let now = now.get();
-    let rollup_day = azlin_proto::time::ymd(now - kept::ERROR_ROLLUPS_DAYS.secs().to_i64());
-    let mut out = vec![
-        Stmt::new(
-            "delete from revocations where created_at < ?",
-            args![now - kept::REVOCATIONS_SECS.to_i64()],
-        ),
-        Stmt::new(
-            "delete from client_error_rollups where day < ?",
-            args![rollup_day],
-        ),
-        Stmt::new(
-            "delete from pages where resolved_at is not null and resolved_at < ?",
-            args![now - kept::PAGES_SECS.to_i64()],
-        ),
-        Stmt::new(
-            "delete from drive_tokens where revoked_at is not null and revoked_at < ?",
-            args![now - kept::REVOKED_FAMILIES_SECS.to_i64()],
-        ),
-        // a family of a drive paid or in its read-only grace does not run out idle
-        Stmt::new(
-            "delete from drive_tokens where revoked_at is null and last_used_at < ? and not exists (select 1 from drives d where d.id = drive_tokens.drive and d.period_until >= ?)",
-            args![
-                now - kept::IDLE_FAMILIES_SECS.to_i64(),
-                now - crate::drives::READ_ONLY_GRACE_SECS.to_i64()
-                    - (kept::IDLE_FAMILIES_SECS.to_i64() - crate::drives::FAMILY_IDLE_SECS.to_i64())
-            ],
-        ),
-        // a family nobody ever held - the code of an "Add a device" that never reached its device - runs out after its join
-        // deadline, on a paid drive too, where the rule above never reaches it (X-DELTA-KEYS5-5): the family and nothing else
-        Stmt::new(
-            crate::drives::join_deadline_sql(),
-            args![now - crate::drives::JOIN_DEADLINE_SECS.to_i64()],
-        ),
-        Stmt::new(
-            "delete from access_keys where expires_at < ?",
-            args![now - kept::EXPIRED_KEYS_SECS.to_i64()],
-        ),
-    ];
-    // the restore requests, in batches
-    out.extend(restore_drops(stamp, at_delete));
-    out.extend(money_tick::kept_money(stamp));
+    let mut out = vec![Stmt::new(
+        "delete from pages where resolved_at is not null and resolved_at < ?",
+        args![now - kept::PAGES_SECS.to_i64()],
+    )];
+    out.extend(money_tick::kept_money(UnixSecs::new(now)));
     out.extend([
         // by the control database's receipt of the row, not the node's own stamp: a node whose clock
         // is far ahead kept its rows for ever and one far behind lost them at once
@@ -560,11 +395,9 @@ const QUIET: &str = "select c.id from checkouts c where not (c.recurring = 1 and
 pub const EVENT_UPKEEP: &str = "token_upkeep";
 /// The `node_events` kind of a failure of the rest of the [`Service::tick`].
 pub const EVENT_TICK: &str = "token_tick";
-/// The event of the tick that opens the page `restore-unreported` (ARCH29 9.11.5): requests older than the reach that nobody reported on.
-pub const EVENT_RESTORE_UNREPORTED: &str = "restore_unreported";
 
 /// Something the periodic work could not do (RCONTROL17 RC6), recorded by [`Service::record`].
-/// Its message names no drive and no checkout (D37).
+/// Its message names no account and no checkout (D37).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     pub kind: &'static str,
@@ -608,21 +441,8 @@ pub struct Config {
     /// with the newest one `master_generations` lists ([`pick_master`], §4.9 "Generations").
     #[serde(default, serialize_with = "azlin_proto::secret::exposed")]
     pub token_masters: Vec<azlin_proto::Secret<String>>,
-    /// Dev mode: the fake payment provider, `POST /v1/drives` without payment, test vouchers.
+    /// Dev mode: the fake payment provider and the test vouchers.
     pub dev: bool,
-    /// Return long-lived keys for today's AzDrive (`{"type": "keyring"}`), §10.1.
-    pub long_lived: bool,
-    /// Every drive row must carry its MAC (WO-1), held HERE - the Worker var `DRIVE_MAC_REQUIRED` (`0`, `false`, `1` or `true`,
-    /// read by [`Config::from_settings`], which refuses to start without one of them) or this field of `token.json` - and not
-    /// in the control database. The knob's row there (`node_config.drive_mac_required`, which the signing run sets) can raise
-    /// the requirement; no row can lower what this says: a requirement that lives in the database it guards is no requirement,
-    /// whoever can write the database deletes it (X-DELTA-SCHEMA-MONEY2-1). It ships `1` in every environment of the Worker's
-    /// wrangler.toml and `azctl golive worker deploy` refuses a live deploy without it (X-DELTA-MONEY11-2, D-MONEY11 point 3:
-    /// nothing is launched, no row without a MAC exists anywhere); a `token.json` from before the field and a configuration
-    /// a unit test builds read as off. A server that has it refuses (500) a drive row without a MAC and the tick holds that
-    /// drive's bucket as unpaid.
-    #[serde(default)]
-    pub drive_mac_required: bool,
     /// A row about money without this server's seal ([`money_seal`]) counts. Only this crate's own tests can say so, for
     /// rows that they write by hand: no setting and no file of a server reaches it.
     #[cfg(test)]
@@ -665,31 +485,6 @@ pub struct Config {
 /// No issuer year set: the clock's ([`Config::issuer_year`]).
 fn default_year() -> i64 {
     0
-}
-
-/// The Worker setting that holds [`Config::drive_mac_required`].
-pub const DRIVE_MAC_REQUIRED_VAR: &str = "DRIVE_MAC_REQUIRED";
-
-/// A switch that guards money (X-DELTA-MONEY11-2): `0`, `false`, `1` or `true`, those spellings exactly. A setting that is not
-/// there, is empty or is anything else - `" 1"`, `yes`, `on`, `True` - is no answer: a money switch that a missing line or a
-/// typo turns off is no switch, so the caller refuses to start.
-///
-/// # Errors
-/// The setting is absent or is none of the four spellings; the text names it and says what to write.
-pub fn money_switch(name: &str, value: Option<&str>) -> Result<bool, String> {
-    match value {
-        Some("1" | "true") => Ok(true),
-        Some("0" | "false") => Ok(false),
-        Some(other) => {
-            let shown: String = other.chars().take(24).collect();
-            Err(format!(
-                "{name} is {shown:?}: it must be 0, false, 1 or true - this switch guards money and is never read as off by guessing"
-            ))
-        }
-        None => Err(format!(
-            "{name} is not set: it must be 0, false, 1 or true (wrangler.toml names it in every environment) - this switch guards money and is never off by being missing"
-        )),
-    }
 }
 
 /// The master to mint with (§4.9 "Generations"): the newest generation of `rows` (`(gen, public
@@ -792,16 +587,12 @@ pub fn dev_refusal(dev: bool, base_url: &str) -> Option<String> {
 impl Config {
     /// The configuration a Worker starts with, from its settings: `get` answers a setting by name (the Worker's secrets first,
     /// then its vars), none when there is none. Every name the Worker reads for the configuration is read HERE, so the step
-    /// from a setting to a field is native code a test runs - the Worker's own part is the getter and nothing else; its line
-    /// `drive_mac_required: flag("DRIVE_MAC_REQUIRED")` was exercised by no test (X-DELTA-MONEY11-2).
-    ///
-    /// `DRIVE_MAC_REQUIRED` is read strictly ([`money_switch`]): absent, empty or mistyped is an error and the Worker does not
-    /// start - every request is answered 500 with the one line this says - never one with the requirement silently off.
-    /// `DEV` and `LONG_LIVED` are the loose switches they were: anything but `1` and `true` is off.
+    /// from a setting to a field is native code a test runs, and the host's own part is the getter and nothing else.
+    /// `DEV` is on with `1` and `true` and off with everything else.
     ///
     /// # Errors
     /// A setting the server cannot start with: `TOKEN_MASTER` missing or not a master list, `ISSUER_KEYS` that is not the JSON
-    /// of `azctl token keys`, `DRIVE_MAC_REQUIRED` absent or none of `0`, `false`, `1`, `true`.
+    /// of `azctl token keys`.
     pub fn from_settings(get: &dyn Fn(&str) -> Option<String>) -> Result<Config, String> {
         let masters_text = get("TOKEN_MASTER").ok_or("TOKEN_MASTER missing")?;
         // every generation it was given; it mints with the newest one master_generations lists (§4.9)
@@ -837,13 +628,6 @@ impl Config {
             token_master,
             token_masters,
             dev: flag("DEV"),
-            long_lived: flag("LONG_LIVED"),
-            // the requirement that drive rows carry their MAC, held in the Worker's own settings and not in the database it
-            // guards (X-DELTA-SCHEMA-MONEY2-1); strict, X-DELTA-MONEY11-2
-            drive_mac_required: money_switch(
-                DRIVE_MAC_REQUIRED_VAR,
-                get(DRIVE_MAC_REQUIRED_VAR).as_deref(),
-            )?,
             #[cfg(test)]
             unsealed_rows_count: false,
             issuer_keys,
@@ -935,9 +719,8 @@ impl Config {
         dir: &std::path::Path,
         masters: &[MasterKey],
         dev: bool,
-        long_lived: bool,
     ) -> Result<Config, String> {
-        Config::load_or_create_at(dir, masters, dev, long_lived, &|_| ())
+        Config::load_or_create_at(dir, masters, dev, &|_| ())
     }
 
     /// [`Config::load_or_create`] with the one seam its race test needs: `between` runs after
@@ -947,10 +730,9 @@ impl Config {
         dir: &std::path::Path,
         masters: &[MasterKey],
         dev: bool,
-        long_lived: bool,
         between: &dyn Fn(&std::path::Path),
     ) -> Result<Config, String> {
-        Config::load_or_create_with(dir, masters, dev, long_lived, between, &|from, to| {
+        Config::load_or_create_with(dir, masters, dev, between, &|from, to| {
             std::fs::hard_link(from, to)
         })
     }
@@ -962,7 +744,6 @@ impl Config {
         dir: &std::path::Path,
         masters: &[MasterKey],
         dev: bool,
-        long_lived: bool,
         between: &dyn Fn(&std::path::Path),
         link: &dyn Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
     ) -> Result<Config, String> {
@@ -990,8 +771,6 @@ impl Config {
                     token_master: newest.key.clone(),
                     token_masters: Vec::new(),
                     dev,
-                    long_lived,
-                    drive_mac_required: false,
                     #[cfg(test)]
                     unsealed_rows_count: false,
                     issuer_keys: BTreeMap::new(),
@@ -1003,7 +782,7 @@ impl Config {
                     credits: None,
                     credits_ticket_key: None,
                 };
-                fresh.adopt_flags(dir, masters, newest, dev, long_lived);
+                fresh.adopt_flags(dir, masters, newest, dev);
                 between(&p);
                 if create_state_file_with(&p, &fresh.state_body()?, link)? {
                     return Ok(fresh);
@@ -1018,27 +797,25 @@ impl Config {
                 })?
             }
         };
-        cfg.adopt_flags(dir, masters, newest, dev, long_lived);
+        cfg.adopt_flags(dir, masters, newest, dev);
         cfg.save()?;
         Ok(cfg)
     }
 
     /// What every start sets from its own flags, whatever the file says: the masters it was
     /// given, the clock's issuer year (unless `--issuer-year` sets one again: an older token.json
-    /// kept 2026), the dev and long-lived switches, and where this state lives.
+    /// kept 2026), the dev switch, and where this state lives.
     fn adopt_flags(
         &mut self,
         dir: &std::path::Path,
         masters: &[MasterKey],
         newest: &MasterKey,
         dev: bool,
-        long_lived: bool,
     ) {
         self.token_master = newest.key.clone();
         self.token_masters = masters.iter().map(|m| m.entry().into()).collect();
         self.year = default_year();
         self.dev = dev;
-        self.long_lived = long_lived;
         self.state_dir = Some(dir.to_string_lossy().to_string());
     }
 
@@ -1389,8 +1166,6 @@ pub struct State {
     /// Checkouts approved after a delay (bank transfer 5 s, non-test IBAN 2 s): `checkout_id -> approve at`.
     pub pending_approvals: BTreeMap<String, i64>,
     pub rate: BTreeMap<String, (i64, u32)>,
-    /// A drive-pool refill is running (one at a time per server, `pool::ensure_pools`).
-    pub pool_refilling: bool,
     /// When [`upkeep`] last ran (block secrets ahead, node tokens).
     pub last_upkeep: i64,
     /// The price view ([`tiers::view`]): the verified ladders, the map's capacity, the sold quota.
@@ -1566,8 +1341,7 @@ pub struct Service<H: HttpPost> {
     /// own memory only.
     pub limiter: Option<Box<dyn limits::Limiter>>,
     /// The host's clock, read AFTER a commit where the request's own second is too old to date a row
-    /// (a member's removal: `drives::remove_member`, EDGE2-3); none: the request's own second, and
-    /// no second row.
+    /// (the refund of credits); none: the request's own second.
     pub clock: Option<Box<dyn Fn() -> i64 + Send + Sync>>,
     /// The credits' settings, read from [`Config`] at the first request that needs them.
     pub(crate) credits: std::sync::OnceLock<Option<credits::Settings>>,
@@ -1992,15 +1766,6 @@ impl<H: HttpPost> Service<H> {
         self.cfg.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    /// [`Config::drive_mac_required`]: the requirement this server holds OUTSIDE the control database, which every read and
-    /// write of a drive row takes through `drives::entitlement::macs` (X-DELTA-SCHEMA-MONEY2-1).
-    pub fn drive_mac_required(&self) -> bool {
-        self.cfg
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .drive_mac_required
-    }
-
     /// [`Config::unsealed_rows_count`].
     #[cfg(test)]
     pub(crate) fn unsealed_rows_count(&self) -> bool {
@@ -2054,15 +1819,14 @@ impl<H: HttpPost> Service<H> {
         Ok(())
     }
 
-    /// Periodic work: delayed checkout approvals, recovery-key lockdowns past 48 h, the tax
-    /// journal (PRICES §26), sealed signups past their 30 days, the drive pool (D37), its own
-    /// events past theirs, the reports, the upkeep, the certificates, the providers' reconcile.
+    /// Periodic work: delayed checkout approvals, the tax journal (PRICES §26), sealed signups past
+    /// their 30 days, its own events past theirs, the reports, the upkeep, the certificates, the
+    /// providers' reconcile.
     /// Only the scheduler runs it ([`SchedulerToken`]): a request that ran it would wait for
     /// all of it, outbound calls included.
     pub async fn tick(&self, now: i64, _scheduler: &SchedulerToken) {
         // one tick at a time across this server's isolates (RF5): one that finds another's lease
-        // skips its turn, so two never refill the pools, book the journal or take a step of the
-        // account policy side by side. A database without the leases table (schema apply has
+        // skips its turn, so two never book the journal side by side. A database without the leases table (schema apply has
         // not reached it) ticks unguarded, as before, and says so; any other failure to ask - a
         // rate limit, a 5xx, a blip - is not knowing whether another isolate holds the lease, and
         // ticking beside it is what the lease is for: the turn is skipped, the next one asks again
@@ -2124,35 +1888,13 @@ impl<H: HttpPost> Service<H> {
                 fail(format!("a delayed approval failed: {}", error_code(&e)));
             }
         }
-        if let Err(e) = drives::finish_pending_lockdowns(self, now).await {
-            fail(format!("lockdowns: {}", error_code(&e)));
-        }
-        // banned drives whose grace is over (CONTRACT ban v1)
-        if let Err(e) = ban::lock_bans(self, now).await {
-            fail(format!("bans: {}", error_code(&e)));
-        }
-        // the drives their owners close (close.rs): the only way a drive that can be paid for is erased
-        if let Err(e) = close::tick(self, UnixSecs::new(now)).await {
-            fail(format!("closings: {}", error_code(&e)));
-        }
-        // unpaid drives past their grace: read-only on the server whatever their devices do (M22)
-        if let Err(e) = drives::read_only_lapsed(self, now).await {
-            fail(format!("read-only: {}", error_code(&e)));
-        }
-        // unpaid drives past their read-only time: locked, their files moved to offline storage
-        // by the operator (the documented expiry under the account policy, which deletes
-        // nothing)
-        if let Err(e) = archive::lock_lapsed(self, now).await {
-            fail(format!("expiry: {}", error_code(&e)));
-        }
         // the books, and the money that is not where it should be: the rows that a page counted are noted as told only once its
         // event is written, below (MONEY3-8)
         let money_tick::Found {
             problems: about_money,
             noted,
         } = self.look_at_the_money(UnixSecs::new(now)).await;
-        pool::ensure_pools(self, now).await;
-        // its own events (node id 0, e.g. a pending recovery lockdown) after 30 days: no node's
+        // its own events (node id 0) after 30 days: no node's
         // compaction takes them (AZLINSEC17 F18)
         let sql = "delete from node_events where node_id = 0 and at < ?";
         if let Err(e) = self
@@ -2165,48 +1907,12 @@ impl<H: HttpPost> Service<H> {
         }
         // what only grows (RCONTROL17 RC12); each on its own, a table an older database lacks
         // fails alone
-        // the restore drops read the stamps against the clock at the delete, not the tick's start (X-DELTA-OFFSITE5-6)
-        let at = self.clock_after(azlin_proto::units::UnixSecs::new(now));
-        let kept = retention_at(azlin_proto::units::UnixSecs::new(now), at);
-        match self.dbs.execute_routed(&kept).await {
-            Ok(results) => {
-                for what in restore_report(&kept, &results) {
-                    fail(what);
-                }
-            }
+        match self.dbs.execute_routed(&retention(now)).await {
+            Ok(_) => {}
             // what only grows, swept: a table the database lacks has nothing to sweep, and the
             // statements around it ran (the schema gap itself is the tick's to say)
             Err(e) if e.is_schema_gap() => {}
             Err(e) => fail(format!("retention: {e}")),
-        }
-        // the requests that wait and do not verify under any master this server holds: a node token's rows with a
-        // signature's length of garbage, which no statement can tell from a real one (X-DELTA-OFFSITE5-3)
-        for what in
-            drives::drop_unverified_restores(self, azlin_proto::units::UnixSecs::new(now)).await
-        {
-            fail(what);
-        }
-        // the restore latch (ARCH29 9.11, ARCH31-4R): the verified terminal report of every request becomes a signed row of
-        // `restore_outcomes`, and the requests nobody reported on are said as a page (the only writer of the latch is this tick)
-        match latch::tick(self, azlin_proto::units::UnixSecs::new(now)).await {
-            Ok(found) => {
-                if found.unreported > 0 {
-                    problems.push(Problem::new(
-                        EVENT_RESTORE_UNREPORTED,
-                        latch::unreported_message(&found),
-                    ));
-                }
-                if found.junk > latch::JUNK_TELL {
-                    problems.push(Problem::new(
-                        EVENT_TICK,
-                        format!(
-                            "restore_requests: {} rows of the newest window have the shape of a request and verify under no token master this server holds (a node token's rows, or a generation retired): rotate the node token that wrote them",
-                            found.junk
-                        ),
-                    ));
-                }
-            }
-            Err(e) => problems.push(Problem::new(EVENT_TICK, format!("restore latch: {e}"))),
         }
         // the price view, the capacity gate, the growth and fill alerts (capacity_status)
         problems.extend(tiers::report(self, now).await);
@@ -2216,7 +1922,7 @@ impl<H: HttpPost> Service<H> {
         // the nodes' certificates, one ACME step per order and tick
         problems.extend(renew::renew(self, now).await);
         problems.extend(about_money);
-        // what waits for a provider comes behind everything the drives need
+        // what waits for a provider comes behind everything else
         problems.extend(self.ask_the_providers(UnixSecs::new(now)).await);
         self.record_noted(&problems, &noted, azlin_proto::units::UnixSecs::new(now))
             .await;
@@ -2307,17 +2013,6 @@ impl<H: HttpPost> Service<H> {
 
     /// The router (§10.1).
     pub async fn handle(&self, req: Request, now: i64) -> Response {
-        let link = req.path.starts_with("/l/");
-        let mut answer = self.routed(req, UnixSecs::new(now)).await;
-        if link {
-            links::let_read(&mut answer);
-        }
-        answer
-    }
-
-    /// The answer of the route of `req`.
-    async fn routed(&self, req: Request, now: UnixSecs<WorkerClock>) -> Response {
-        let now = now.get();
         // bounded before anything else (RCONTROL17 RC8)
         if req.body.len() > MAX_BODY_BYTES.to_usize() {
             let why = format!(
@@ -2341,7 +2036,7 @@ impl<H: HttpPost> Service<H> {
                 .limited(scope, class, req.client_ip.as_deref(), now)
                 .await
             {
-                let r = limits::refused(scope);
+                let r = limits::refused();
                 return if scope.starts_with("credits") {
                     credits::worded(r)
                 } else {
@@ -2357,9 +2052,6 @@ impl<H: HttpPost> Service<H> {
             ("GET", ["health"]) | ("GET", ["v1", "health"]) => {
                 Ok(Response::text(200, "ok\n", "text/plain"))
             }
-            ("POST", ["v1", "drives"]) => drives::create_dev(self, &req, now).await,
-            ("POST", ["v1", "recovery", "challenge"]) => recovery::challenge(self, now),
-            ("POST", ["v1", "recovery", "lookup"]) => recovery::lookup(self, &req, now).await,
             (_, ["v1", "credits", ..]) => {
                 Ok(credits::handle(self, &req, azlin_proto::units::UnixSecs::new(now)).await)
             }
@@ -2400,95 +2092,6 @@ impl<H: HttpPost> Service<H> {
             }
             ("POST", ["v1", "tokens", "issue"]) => blind::issue(self, &req, now).await,
             ("GET", ["v1", "tokens", "keys"]) => blind::keys(self, now).await,
-            ("POST", ["v1", "vouchers", "redeem"]) => {
-                payments::redeem_voucher(self, &req, now).await
-            }
-            ("POST", ["v1", "drives", id, "credentials"]) => {
-                drives::refresh(self, id, &req, now).await
-            }
-            ("GET", ["v1", "drives", id]) => drives::info(self, id, &req, now).await,
-            ("POST", ["v1", "drives", id, "claim"]) => drives::claim(self, id, &req, now).await,
-            ("POST", ["v1", "drives", id, "members"]) => {
-                drives::add_member(self, id, &req, now).await
-            }
-            ("DELETE", ["v1", "drives", id, "members", member]) => {
-                drives::remove_member(self, id, member, &req, now).await
-            }
-            ("POST", ["v1", "drives", id, "keys"]) => drives::create_key(self, id, &req, now).await,
-            ("GET", ["v1", "drives", id, "keys"]) => {
-                drives::list_keys(self, id, &req, azlin_proto::units::UnixSecs::new(now)).await
-            }
-            ("DELETE", ["v1", "drives", id, "keys", key]) => {
-                drives::revoke_key(self, id, key, &req, now).await
-            }
-            ("POST", ["v1", "drives", id, "lockdown"]) => {
-                drives::lockdown(self, id, &req, now).await
-            }
-            ("POST", ["v1", "drives", id, "close"]) => {
-                close::close(self, id, &req, UnixSecs::new(now)).await
-            }
-            ("POST", ["v1", "drives", id, "close", "cancel"]) => {
-                close::cancel(self, id, &req, UnixSecs::new(now)).await
-            }
-            ("GET", ["v1", "closings", receipt]) => {
-                close::look(self, receipt, UnixSecs::new(now)).await
-            }
-            ("POST", ["v1", "drives", id, "lockdown", "cancel"]) => {
-                drives::lockdown_cancel(self, id, &req, now).await
-            }
-            ("POST", ["v1", "drives", id, "links"]) => {
-                links::create(self, id, &req, UnixSecs::new(now)).await
-            }
-            // whoever has a link, from the page of any host
-            ("GET", ["l", ticket]) => links::open(self, ticket, UnixSecs::new(now)).await,
-            ("POST", ["l", ticket, "objects"]) => {
-                links::objects(self, ticket, &req, UnixSecs::new(now)).await
-            }
-            ("POST", ["v1", "drives", id, "shares"]) => shares::create(self, id, &req, now).await,
-            ("GET", ["v1", "drives", id, "shares"]) => shares::list(self, id, &req, now).await,
-            ("POST", ["v1", "drives", id, "shares", sid, "accept"]) => {
-                shares::accept(self, id, sid, &req, now).await
-            }
-            ("POST", ["v1", "drives", id, "shares", sid, "credentials"]) => {
-                shares::credentials(self, id, sid, &req, now).await
-            }
-            ("DELETE", ["v1", "drives", id, "shares", sid]) => {
-                shares::end(self, id, sid, &req, now).await
-            }
-            ("POST", ["v1", "drives", id, "restore"]) => drives::restore(self, id, &req, now).await,
-            ("GET", ["v1", "drives", id, "restore", rid]) => {
-                drives::restore_status(self, id, rid, &req, now).await
-            }
-            ("POST", ["v1", "drives", id, "read_only"]) => {
-                drives::set_read_only(self, id, &req, UnixSecs::new(now)).await
-            }
-            ("POST", ["v1", "drives", id, "ban"]) => ban::dev_ban(self, id, &req, now).await,
-            ("POST", ["v1", "drives", id, "unban"]) => ban::dev_unban(self, id, &req, now).await,
-            ("POST", ["v1", "drives", id, "redeem"]) => blind::redeem(self, id, &req, now).await,
-            ("POST", ["v1", "drives", id, "archive", "challenge"]) => {
-                archive::challenge(self, id, &req, now).await
-            }
-            ("POST", ["v1", "drives", id, "archive", "proof"]) => {
-                archive::proof(self, id, &req, now).await
-            }
-            ("POST", ["v1", "drives", id, "device_keys"]) => {
-                archive::register_device_key(self, id, &req, now).await
-            }
-            ("POST", ["v1", "drives", id, "recovery"]) => {
-                recovery::set_only(self, id, &req, now).await
-            }
-            ("GET", ["v1", "drives", id, "recovery_keys"]) => {
-                recovery::list(self, id, &req, now).await
-            }
-            ("POST", ["v1", "drives", id, "recovery_keys"]) => {
-                recovery::add(self, id, &req, now).await
-            }
-            ("DELETE", ["v1", "drives", id, "recovery_keys", key]) => {
-                recovery::remove(self, id, key, &req, now).await
-            }
-            ("POST", ["v1", "drives", id, "diagnostics"]) => {
-                drives::diagnostics(self, id, &req, now).await
-            }
             ("POST", ["v1", "dev", "fail-next-debit"]) if self.config().dev => {
                 let on = req
                     .json()
@@ -2613,19 +2216,6 @@ fn scrubbed(msg: &str) -> String {
     azlin_proto::scrub::scrub(msg, &|_| false, &tag)
 }
 
-/// A row that does not read as the code needs it - a column missing, null where the schema says
-/// not null, or of another kind: the schema and the code disagree, or a writer put something
-/// there. 500, logged; never a default that a decision then takes for a fact (REVIEW28
-/// X-AR3-N7, ARCH28 RF14 step 6).
-pub fn row_err(e: azlin_proto::hrana::ColumnError) -> Response {
-    log_err(&format!("db: a row does not read: {e}"));
-    Response::error(
-        500,
-        "internal",
-        "a record of the account database does not read",
-    )
-}
-
 pub fn db_err(e: azlin_proto::hrana::HranaError) -> Response {
     // the client hears the same either way (it tries again with its idempotency key); the log
     // says which (K6): a write that may have landed is no refusal
@@ -2636,17 +2226,6 @@ pub fn db_err(e: azlin_proto::hrana::HranaError) -> Response {
     } else {
         log_err(&format!("db: {e}"));
     }
-    Response::error(
-        503,
-        "unavailable",
-        "the account database is not reachable; try again",
-    )
-}
-
-/// The answer for a best-effort read that failed (a `Read::Failed` of `optional_table`): 503,
-/// logged. The client tries again; the log says why.
-pub fn read_err(why: &str) -> Response {
-    log_err(&format!("db: {why}"));
     Response::error(
         503,
         "unavailable",
@@ -2671,22 +2250,9 @@ pub fn tx_err(e: azlin_proto::hrana::TxError) -> Response {
     }
 }
 
-/// The drive token format: `dt_<family>.<generation>.<random>`; only `blake3(token)` is stored.
-pub fn token_hash(token: &str) -> String {
-    blake3::hash(token.as_bytes()).to_hex().to_string()
-}
-
 #[cfg(test)]
-#[path = "tests/recovery_tests.rs"]
-mod recovery_tests;
-
-#[cfg(test)]
-#[path = "tests/claim_tests.rs"]
-mod claim_tests;
-
-#[cfg(test)]
-#[path = "tests/grant_tests.rs"]
-mod grant_tests;
+#[path = "tests/asks.rs"]
+pub(crate) mod asks;
 
 #[cfg(test)]
 #[path = "tests/hello_tests.rs"]
@@ -2712,10 +2278,6 @@ mod scripted_faults_tests;
 mod control_tests;
 
 #[cfg(test)]
-#[path = "tests/member_tests.rs"]
-mod member_tests;
-
-#[cfg(test)]
 #[path = "tests/renew_tests.rs"]
 mod renew_tests;
 #[cfg(test)]
@@ -2731,10 +2293,6 @@ pub(crate) mod price_tests;
 mod provider_tests;
 
 #[cfg(test)]
-#[path = "tests/policy_tests.rs"]
-mod policy_tests;
-
-#[cfg(test)]
 #[path = "tests/sqlite_db.rs"]
 pub(crate) mod sqlite_db;
 
@@ -2745,10 +2303,6 @@ pub(crate) mod guards_sqlite_tests;
 #[cfg(test)]
 #[path = "tests/races_sqlite_tests.rs"]
 pub(crate) mod races_sqlite_tests;
-
-#[cfg(test)]
-#[path = "tests/key_rights_tests.rs"]
-mod key_rights_tests;
 
 #[cfg(test)]
 #[path = "tests/repeats_sqlite_tests.rs"]
@@ -2813,12 +2367,6 @@ pub(crate) mod cuts;
 mod rf23_tests;
 
 #[cfg(test)]
-#[path = "tests/point_reads_tests.rs"]
-mod point_reads_tests;
-#[cfg(test)]
-#[path = "tests/pool_gate_tests.rs"]
-mod pool_gate_tests;
-#[cfg(test)]
 #[path = "tests/seam_tests.rs"]
 mod seam_tests;
 #[cfg(test)]
@@ -2827,6 +2375,9 @@ mod stores_tests;
 #[cfg(test)]
 #[path = "tests/tables_of_differential_tests.rs"]
 mod tables_of_differential_tests;
+#[cfg(test)]
+#[path = "tests/unpaid_days_tests.rs"]
+mod unpaid_days_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3403,8 +2954,6 @@ mod tests {
             token_master: [7; 32].into(),
             token_masters: vec![],
             dev,
-            long_lived: false,
-            drive_mac_required: false,
             unsealed_rows_count: true,
             issuer_keys: BTreeMap::new(),
             base_url: "http://127.0.0.1:8081".into(),
@@ -3465,14 +3014,6 @@ mod tests {
             .iter()
             .any(|s| s.contains("delete from node_events where node_id = 0"));
         assert!(purged, "{seen:#?}");
-    }
-
-    #[test]
-    fn the_read_only_switch_exists_only_on_a_dev_server() {
-        let svc = service(false);
-        let lift = post("/v1/drives/d_x/read_only", r#"{"on": false}"#);
-        let r = ready(svc.handle(lift, 1_791_255_600));
-        assert_eq!(r.status, 404, "{}", String::from_utf8_lossy(&r.body));
     }
 
     fn row(k: &MasterKey) -> (u32, String) {
@@ -3565,8 +3106,6 @@ mod tests {
             token_master: [7; 32].into(),
             token_masters: vec![],
             dev: true,
-            long_lived: false,
-            drive_mac_required: false,
             unsealed_rows_count: true,
             issuer_keys: BTreeMap::new(),
             base_url: "https://token-trial.azlin.io".into(),
@@ -3593,8 +3132,6 @@ mod tests {
             token_master: [7; 32].into(),
             token_masters: vec![],
             dev: false,
-            long_lived: false,
-            drive_mac_required: false,
             unsealed_rows_count: true,
             issuer_keys: BTreeMap::from([("100GB/2026".to_string(), "pem".into())]),
             base_url: "https://token.azlin.io".into(),
@@ -3631,8 +3168,6 @@ mod tests {
             token_master: [7; 32].into(),
             token_masters: vec![],
             dev: true,
-            long_lived: false,
-            drive_mac_required: false,
             unsealed_rows_count: true,
             issuer_keys: BTreeMap::new(),
             base_url: String::new(),

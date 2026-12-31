@@ -12,7 +12,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use crate::drives::pending_tests::body_of;
+use crate::asks::body_of;
 use crate::tests::{post, ready, scripted_sent, Row, Scripted};
 use crate::{tiers, PriceConfig, Request, Service};
 
@@ -132,14 +132,10 @@ pub(crate) fn priced_answers(ladders: &[(Ladder, bool)]) -> Vec<(&'static str, V
     ]
 }
 
-/// The sold quota the server counts: `drives` live drives of `tier`, `bytes` of quota.
-pub(crate) fn sold(tier: &str, drives: u64, bytes: u64) -> (&'static str, Vec<Row>) {
-    let row: Row = vec![
-        ("tier", json!(tier)),
-        ("n", json!(drives)),
-        ("q", json!(bytes)),
-    ];
-    ("from drives where status in", vec![row])
+/// What the server counts as sold: so many accounts with the plan `tier`.
+fn sold(tier: &str, accounts: u64) -> (&'static str, Vec<Row>) {
+    let row: Row = vec![("tier", json!(tier)), ("n", json!(accounts))];
+    ("from paid_accounts", vec![row])
 }
 
 /// A server on a scripted database, told the operator's key.
@@ -164,31 +160,6 @@ fn priced_service(svc: Service<Scripted>) -> Service<Scripted> {
         }
     }
     svc.with_prices(prices_cfg())
-}
-
-/// A client learns the cluster map's epoch and hash at its credential refresh: with them it sends
-/// `x-azlin-map`, and a node answers 409 with the newer one only once the map moved on. A server
-/// that holds no map it trusts names none.
-#[test]
-fn the_credential_refresh_names_the_map_epoch_and_hash() {
-    use crate::drives::pending_tests::{call, rows, T};
-    let mut answers = priced_answers(&[(decided(1, T0), true)]);
-    answers.extend(rows("owner", false));
-    let (svc, _) = priced(answers);
-    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
-    let out = body_of(&r);
-    assert_eq!(r.status, 200, "{out}");
-    let map = operator_key().sign(&one_server()).expect("a valid map");
-    assert_eq!(
-        out["map"],
-        json!({"cluster": "eu1", "epoch": map.epoch, "hash": map.hash}),
-        "{out}"
-    );
-    let (svc, _) = priced(rows("owner", false));
-    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
-    let out = body_of(&r);
-    assert_eq!(r.status, 200, "{out}");
-    assert!(out.get("map").is_some_and(Value::is_null), "{out}");
 }
 
 fn get(path: &str) -> Request {
@@ -659,7 +630,7 @@ fn a_renewal_keeps_the_price_of_the_version_its_checkout_locked() {
 #[test]
 fn a_tier_whose_full_quota_no_longer_fits_is_closed_with_a_waitlist() {
     let mut answers = priced_answers(&[(decided(1, 0), true)]);
-    answers.push(sold("1TB", 110, 110 * TB));
+    answers.push(sold("1TB", 110));
     let (svc, sent) = priced(answers);
     let r = ready(svc.handle(get("/v1/tiers"), T0));
     let body = body_of(&r);
@@ -692,7 +663,7 @@ fn a_tier_whose_full_quota_no_longer_fits_is_closed_with_a_waitlist() {
 #[test]
 fn the_growth_alert_fires_in_the_capacity_status() {
     let mut answers = priced_answers(&[(decided(1, 0), true)]);
-    answers.push(sold("1TB", 90, 90 * TB));
+    answers.push(sold("1TB", 90));
     let (svc, sent) = priced(answers);
     ready(tiers::report(&svc, T0));
     let sent = sent.lock().unwrap().clone();
@@ -716,7 +687,7 @@ fn the_growth_alert_fires_in_the_capacity_status() {
 }
 
 #[test]
-fn a_renewal_gets_its_period_tokens_without_a_new_drive() {
+fn a_renewal_hands_over_its_months() {
     let (_, public) = azlin_proto::claim::generate();
     let checkout: Row = vec![
         ("id", json!("ck_new")),
@@ -737,59 +708,12 @@ fn a_renewal_gets_its_period_tokens_without_a_new_drive() {
     let sent = sent.lock().unwrap().clone();
     let sql: Vec<&str> = sent.iter().filter_map(|s| s["sql"].as_str()).collect();
     assert!(
-        !sql.iter().any(|s| s.contains("drive_pool")),
-        "no pool drive: {sql:#?}"
-    );
-    assert!(
         sql.iter().any(|s| s.contains("into signup_handoff")),
         "{sql:#?}"
     );
 }
 
-/// A voucher of whole months is worth 30 days a month on any tier, so redeeming it needs no
-/// price: a token server that cannot read a ladder still honours it. A voucher of an amount is
-/// worth what the tier costs, so without a price it is refused and stays unredeemed.
-#[test]
-fn a_voucher_of_whole_months_redeems_without_a_price_and_one_of_an_amount_waits_for_it() {
-    use crate::drives::pending_tests::{call, rows, T};
-    let voucher = |months: i64, value_cents: i64| -> Row {
-        vec![
-            ("tier", json!(null)),
-            ("months", json!(months)),
-            ("value_cents", json!(value_cents)),
-            ("redeemed", json!(0)),
-            ("voided", json!(0)),
-        ]
-    };
-    let body = json!({"code": azlin_proto::voucher::generate(), "drive_id": "d_x"}).to_string();
-    let mut answers = rows("owner", false);
-    answers.push(("from vouchers where code_hash", vec![voucher(1, 0)]));
-    let (svc, _, sent) = scripted_sent(answers);
-    let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
-    assert_eq!(r.status, 200, "{}", body_of(&r));
-    let sent = sent.lock().unwrap().clone();
-    let sql: Vec<&str> = sent.iter().filter_map(|s| s["sql"].as_str()).collect();
-    assert!(
-        sql.iter()
-            .any(|s| s
-                .contains("update drives set tier = ?, quota_bytes = ?, status = ?, period_until")),
-        "{sql:#?}"
-    );
-    let mut answers = rows("owner", false);
-    answers.push(("from vouchers where code_hash", vec![voucher(0, 500)]));
-    let (svc, _, sent) = scripted_sent(answers);
-    let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
-    assert_eq!(r.status, 503, "{}", body_of(&r));
-    assert_eq!(body_of(&r)["error"], "no_price_ladder");
-    let sent = sent.lock().unwrap().clone();
-    let sql: Vec<&str> = sent.iter().filter_map(|s| s["sql"].as_str()).collect();
-    assert!(
-        !sql.iter().any(|s| s.contains("update vouchers")),
-        "not redeemed: {sql:#?}"
-    );
-}
-
-/// The sealed sign-up of a checkout without a drive, opened with its claim secret.
+/// The sealed sign-up of a checkout, opened with its claim secret.
 fn opened_signup(sent: &[Value], checkout_id: &str, secret: &[u8; 32]) -> Value {
     let handoff = sent
         .iter()
@@ -810,10 +734,9 @@ fn opened_signup(sent: &[Value], checkout_id: &str, secret: &[u8; 32]) -> Value 
     serde_json::from_slice(&plain).expect("JSON")
 }
 
-/// AD-02: a drive without a kept lock (or a change of its tier) buys period tokens only: no
-/// pool drive, the sign-up says so (`grant`), and the app claims its months for its drive.
+/// What a paid order hands over is the right to fetch its months. It has no account in it: the app puts the months on one.
 #[test]
-fn a_tokens_only_checkout_gets_its_period_tokens_without_a_new_drive() {
+fn a_paid_order_hands_over_its_months_and_no_account() {
     let (secret, public) = azlin_proto::claim::generate();
     let checkout: Row = vec![
         ("id", json!("ck_tok")),
@@ -823,7 +746,6 @@ fn a_tokens_only_checkout_gets_its_period_tokens_without_a_new_drive() {
         ("amount_cents", json!(599)),
         ("mandate_ref", Value::Null),
         ("renews", Value::Null),
-        ("tokens_only", json!(1)),
         ("recurring", json!(0)),
         (
             "claim_key",
@@ -834,11 +756,6 @@ fn a_tokens_only_checkout_gets_its_period_tokens_without_a_new_drive() {
     let done = ready(crate::payments::approve(&svc, "ck_tok", T0));
     assert!(done.is_ok(), "{done:?}");
     let sent = sent.lock().unwrap().clone();
-    let sql: Vec<&str> = sent.iter().filter_map(|s| s["sql"].as_str()).collect();
-    assert!(
-        !sql.iter().any(|s| s.contains("drive_pool")),
-        "no pool drive: {sql:#?}"
-    );
     let signup: azlin_contract::RenewalSignup =
         serde_json::from_value(opened_signup(&sent, "ck_tok", &secret)).expect("a renewal's");
     assert_eq!(signup.renewal_of, None);
@@ -877,127 +794,6 @@ fn a_monthly_plans_signup_says_it_recurs() {
     assert_eq!(signup["renewal_of"], "ck_old", "{signup}");
 }
 
-/// A tokens-only order is kept as one: its approval makes no drive.
-#[test]
-fn a_tokens_only_order_is_stored_as_one() {
-    let (svc, sent) = priced(priced_answers(&[(decided(1, 0), true)]));
-    let (_, public) = azlin_proto::claim::generate();
-    let body = json!({
-        "tier": "1TB", "method": "sepa", "months": 1, "country": "DE",
-        "shown": shown(1, 599, "EUR"),
-        "claim_key": azlin_proto::b64(&public), "grant": "period_tokens", "upgrade": false,
-    });
-    let r = ready(svc.handle(post("/v1/checkout", &body.to_string()), T0));
-    assert_eq!(r.status, 201, "{}", body_of(&r));
-    let sent = sent.lock().unwrap().clone();
-    let insert = sent
-        .iter()
-        .find(|s| {
-            s["sql"]
-                .as_str()
-                .unwrap_or("")
-                .starts_with("insert into checkouts")
-        })
-        .expect("the checkout is stored");
-    let sql = insert["sql"].as_str().unwrap_or("");
-    assert!(sql.contains("tokens_only"), "{sql}");
-    assert_eq!(
-        insert["args"]
-            .as_array()
-            // the last one is the seal of the order
-            .and_then(|a| a.iter().rev().nth(1))
-            .map(|v| v["value"].clone()),
-        Some(json!("1")),
-        "{insert}"
-    );
-}
-
-/// TESTREVIEW27 (price_tests.rs:379, payments.rs:1879; ARCH27 K8-12): an amount voucher on a
-/// drive buys its worth in the drive's tier, read in euros (the voucher's currency): a monthly
-/// price, a twelfth of the year for a tier sold only yearly, and never a price in another
-/// currency, where the euros bought a quarter of their worth (EUR 10 against PLN 6.49).
-#[test]
-fn an_amount_voucher_buys_its_worth_in_the_drives_tier_in_euros() {
-    use crate::drives::pending_tests::{call, rows, T};
-    let body = json!({"code": azlin_proto::voucher::generate(), "drive_id": "d_x"}).to_string();
-    let redeem_on = |ladders: &[(Ladder, bool)]| -> (u16, Value, Vec<String>) {
-        let mut answers = rows("owner", false);
-        let voucher: Row = vec![
-            ("tier", json!(null)),
-            ("months", json!(0)),
-            ("value_cents", json!(1000)),
-            ("redeemed", json!(0)),
-            ("voided", json!(0)),
-        ];
-        answers.push(("from vouchers where code_hash", vec![voucher]));
-        answers.extend(priced_answers(ladders));
-        let (svc, sent) = priced(answers);
-        let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
-        let sql = sent
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|s| s["sql"].as_str().map(String::from))
-            .collect();
-        (r.status, body_of(&r), sql)
-    };
-    let redeem = |ladder: Ladder| redeem_on(&[(ladder, true)]);
-    // EUR 10 on 100GB at EUR 1.49 a month: 1000 x 30 / 149 = 201 days
-    let monthly = with_price(decided(1, 0), "100GB", 149, 1490);
-    let monthly_v1 = monthly.clone();
-    let (status, answer, sql) = redeem(monthly.clone());
-    assert_eq!(status, 200, "{answer}");
-    assert_eq!(answer["days_added"], 201, "{answer}");
-    assert!(sql.iter().any(|s| s.contains("update vouchers")));
-    // sold only yearly at EUR 14.99: a month is 1499 / 12 = 124 cents, so 241 days
-    let mut yearly = with_price(decided(1, 0), "100GB", 0, 1499);
-    if let Some(t) = yearly.tiers.iter_mut().find(|t| t.id == "100GB") {
-        t.yearly_only = true;
-    }
-    let (status, answer, _) = redeem(yearly);
-    assert_eq!(status, 200, "{answer}");
-    assert_eq!(answer["days_added"], 241, "{answer}");
-    // a ladder in zloty only: the euros are never divided by zloty; the voucher stays unspent
-    let mut zloty = monthly;
-    zloty.currency = "PLN".into();
-    for t in zloty.tiers.iter_mut() {
-        let p = t.price("EUR").cloned();
-        t.prices.clear();
-        if let Some(p) = p {
-            t.prices.insert(
-                "PLN".into(),
-                TierPrice {
-                    month_cents: p.month_cents * 435 / 100,
-                    year_cents: p.year_cents * 435 / 100,
-                },
-            );
-        }
-    }
-    let (status, answer, sql) = redeem(zloty);
-    assert_eq!(
-        (status, answer["error"].as_str()),
-        (503, Some("no_price_ladder")),
-        "{answer}"
-    );
-    assert!(
-        !sql.iter().any(|s| s.contains("update vouchers")),
-        "not spent: {sql:#?}"
-    );
-    // TESTREVIEW27 price_tests.rs:383 (`tier_anywhere`): the drive's tier is no longer sold - the
-    // active ladder (version 2) dropped it - and its worth is still read from the signed ladder
-    // that sold it (version 1): 201 days, the voucher spent
-    let mut dropped = with_price(decided(2, 0), "100GB", 149, 1490);
-    dropped.tiers.retain(|t| t.id != "100GB");
-    assert!(
-        !dropped.tiers.is_empty(),
-        "the active ladder sells other tiers"
-    );
-    let (status, answer, sql) = redeem_on(&[(monthly_v1, true), (dropped, true)]);
-    assert_eq!(status, 200, "{answer}");
-    assert_eq!(answer["days_added"], 201, "{answer}");
-    assert!(sql.iter().any(|s| s.contains("update vouchers")));
-}
-
 #[test]
 fn a_voucher_of_an_absurd_value_never_overflows_its_days() {
     use crate::payments::{voucher_days, VOUCHER_DAYS_MAX};
@@ -1014,67 +810,12 @@ fn a_voucher_of_an_absurd_value_never_overflows_its_days() {
     assert_eq!(voucher_days(-5, 0, 599).get(), 0);
 }
 
-/// TESTREVIEW27 (tiers.rs:222): the pool's ready slots are drives made ahead and sold to nobody:
-/// they come off the sold quota, whatever case or spacing the tier ids were written in, and a
-/// tier never goes below nothing sold.
+/// RED when the shop sells more storage than there is.
 #[test]
-fn the_pools_ready_slots_are_not_sold_quota() {
-    use azlin_proto::hrana::{Rows, Value as V};
-    let rows = |cols: &[&str], rows: Vec<Vec<V>>| Rows {
-        cols: cols.iter().map(|c| c.to_string()).collect(),
-        rows,
-        affected_rows: 0,
-        last_insert_rowid: None,
-    };
-    let tb = 1_000_000_000_000i64;
-    let drives = rows(
-        &["tier", "n", "q"],
-        vec![
-            vec![V::Text("1TB".into()), V::Integer(10), V::Integer(10 * tb)],
-            vec![
-                V::Text("100GB".into()),
-                V::Integer(2),
-                V::Integer(2 * tb / 10),
-            ],
-        ],
-    );
-    let pool = rows(
-        &["tier", "n"],
-        vec![
-            vec![V::Text("1tb".into()), V::Integer(4)],
-            vec![V::Text(" 100 GB".into()), V::Integer(5)],
-        ],
-    );
-    // two accounts of a storage come on top: each takes the size of its plan, and none of them is a drive of the pool
-    let accounts = rows(
-        &["tier", "n"],
-        vec![vec![V::Text("100gb".into()), V::Integer(2)]],
-    );
-    let (sold, slots) = tiers::sold_from(&tiers::SoldRows {
-        drives,
-        pool,
-        accounts,
-    });
-    let one = &sold.tiers["1TB"];
-    assert_eq!((one.drives, one.quota_bytes), (6, 6 * TB));
-    let small = &sold.tiers["100GB"];
-    assert_eq!(
-        (small.drives, small.quota_bytes),
-        (2, 2 * TB / 10),
-        "more ready slots than drives: no drive is sold, never below"
-    );
-    assert_eq!(slots.get("1TB"), Some(&4));
-    assert_eq!(slots.get("100GB"), Some(&5));
-    assert_eq!(sold.total(), 6 * TB + 2 * TB / 10);
-}
-
-/// RED when the shop sells more storage than there is, because it counts drives alone and not the accounts of a storage.
-#[test]
-fn paid_accounts_fill_the_cluster_like_drives() {
+fn paid_accounts_fill_the_cluster() {
     let open = |accounts: u64| {
         let mut answers = priced_answers(&[(decided(1, 0), true)]);
-        let row: Row = vec![("tier", json!("1TB")), ("n", json!(accounts))];
-        answers.push(("from paid_accounts", vec![row]));
+        answers.push(sold("1TB", accounts));
         let (svc, _) = priced(answers);
         let body = body_of(&ready(svc.handle(get("/v1/tiers"), T0)));
         ids(&body["tiers"]).contains(&"20TB".to_string())
@@ -1102,8 +843,102 @@ fn an_account_counts_until_it_is_locked() {
             "insert into paid_accounts(account, rev, tier, period_until, version, handed_over, seen, pending, mac) values('{account}', 1, {tier}, {until}, 1, 0, '', '', 'm')"
         ));
     }
-    let (sold, _) = ready(tiers::sold_in(&svc.dbs.accounts, T0)).expect("a read");
+    let sold = ready(tiers::sold_in(&svc.dbs.accounts, T0)).expect("a read");
     let one = &sold.tiers["1TB"];
     assert_eq!((one.drives, one.quota_bytes), (3, 3 * TB));
     assert_eq!(sold.total(), 3 * TB);
+}
+
+/// The ids of plans are written in more than one way, and all of them are the same plan.
+#[test]
+fn a_plan_is_counted_once_however_its_id_is_written() {
+    use azlin_proto::hrana::{Rows, Value as V};
+    let row = |tier: &str, n: i64| vec![V::Text(tier.into()), V::Integer(n)];
+    let sold = tiers::sold_from(&Rows {
+        cols: vec!["tier".into(), "n".into()],
+        rows: vec![row("1TB", 6), row("1tb", 1), row(" 100 GB", 2)],
+        affected_rows: 0,
+        last_insert_rowid: None,
+    });
+    let one = &sold.tiers["1TB"];
+    assert_eq!((one.drives, one.quota_bytes), (7, 7 * TB));
+    let small = &sold.tiers["100GB"];
+    assert_eq!((small.drives, small.quota_bytes), (2, 2 * TB / 10));
+    assert_eq!(sold.total(), 7 * TB + 2 * TB / 10);
+}
+
+/// How many days Anna gets for a voucher of 100 GB, from a server that sells by `ladders`, or the word of the refusal. A
+/// voucher that is refused stays good.
+fn voucher_of(months: i64, cents: i64, ladders: &[(Ladder, bool)]) -> Result<i64, String> {
+    use azlin_regbase::{RegionId, RegionSet};
+    let (svc, db) = crate::sqlite_db::priced_sqlite(ladders);
+    let code = azlin_proto::voucher::generate();
+    let hash = azlin_proto::voucher::hash(&azlin_proto::voucher::normalize(&code).expect("a code"));
+    let msg = crate::money_seal::voucher_msg(&hash, Some("100GB"), Some(months), Some(cents));
+    let mac = crate::money_seal::seal(&crate::sqlite_db::master_of_these_tests(), &msg);
+    db.exec(&format!(
+        "insert into vouchers(code_hash, tier, months, value_cents, channel, mac) values('{hash}', '100GB', {months}, {cents}, 'site', '{mac}')"
+    ));
+    let plans = crate::paid::Plans {
+        regions: RegionSet::new(vec![RegionId::new(1)]).unwrap(),
+    };
+    let body = json!({"account": "0a".repeat(16), "code": code});
+    let now = azlin_proto::units::UnixSecs::new(T0);
+    let r = ready(crate::paid::voucher(&svc, &plans, &body, now)).unwrap_or_else(|refused| refused);
+    let spent = db.count("from vouchers where redeemed = 1") == 1;
+    assert_eq!(r.status == 200, spent);
+    if !spent {
+        assert_eq!(db.count("from paid_accounts"), 0);
+        return Err(body_of(&r)["error"].as_str().unwrap_or("no word").into());
+    }
+    let until = db.column("select period_until from paid_accounts")[0].clone();
+    let until: i64 = until.expect("an end").parse().expect("a day");
+    // the rest of today is a present
+    Ok(until - T0.div_euclid(86_400) - 1)
+}
+
+/// A voucher of whole months is worth 30 days a month on any plan, so it needs no price: a server that cannot read a price
+/// list still takes it. A voucher of an amount is worth what the plan costs, so without a price it is refused and stays good.
+#[test]
+fn a_voucher_of_months_needs_no_price_and_one_of_an_amount_waits_for_it() {
+    assert_eq!(voucher_of(1, 0, &[]), Ok(30));
+    assert_eq!(voucher_of(0, 500, &[]), Err("no_price_ladder".into()));
+}
+
+/// An amount is read in euros, the currency of the vouchers: a monthly price, a twelfth of the year for a plan that is sold
+/// only yearly, and never a price in another currency. RED when ten euros are divided by a price in zloty.
+#[test]
+fn an_amount_voucher_buys_its_worth_in_euros() {
+    // EUR 10 on 100 GB at EUR 1.49 a month: 1000 x 30 / 149 = 201 days
+    let monthly = with_price(decided(1, 0), "100GB", 149, 1490);
+    assert_eq!(voucher_of(0, 1000, &[(monthly.clone(), true)]), Ok(201));
+
+    // sold only yearly at EUR 14.99: a month is 1499 / 12 = 124 cents, so 241 days
+    let mut yearly = with_price(decided(1, 0), "100GB", 0, 1499);
+    if let Some(t) = yearly.tiers.iter_mut().find(|t| t.id == "100GB") {
+        t.yearly_only = true;
+    }
+    assert_eq!(voucher_of(0, 1000, &[(yearly, true)]), Ok(241));
+
+    let mut zloty = monthly.clone();
+    zloty.currency = "PLN".into();
+    for t in &mut zloty.tiers {
+        let in_euros = t.price("EUR").cloned();
+        t.prices.clear();
+        if let Some(price) = in_euros {
+            let price = TierPrice {
+                month_cents: price.month_cents * 435 / 100,
+                year_cents: price.year_cents * 435 / 100,
+            };
+            t.prices.insert("PLN".into(), price);
+        }
+    }
+    let refused = voucher_of(0, 1000, &[(zloty, true)]);
+    assert_eq!(refused, Err("no_price_ladder".into()));
+
+    // the list of today does not sell the plan any more: the last list that did says what it costs
+    let mut dropped = with_price(decided(2, 0), "100GB", 149, 1490);
+    dropped.tiers.retain(|t| t.id != "100GB");
+    let both = [(monthly, true), (dropped, true)];
+    assert_eq!(voucher_of(0, 1000, &both), Ok(201));
 }

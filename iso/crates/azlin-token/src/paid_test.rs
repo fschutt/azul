@@ -5,7 +5,7 @@ use azlin_regbase::RegionId;
 use serde_json::json;
 
 use super::*;
-use crate::drives::pending_tests::{body_of, T};
+use crate::asks::{body_of, T};
 use crate::guards_sqlite_tests::period_token;
 use crate::money_seal::{reseal, voucher_msg};
 use crate::sqlite_db::{master_of_these_tests, sqlite_service, Sqlite};

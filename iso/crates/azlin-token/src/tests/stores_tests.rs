@@ -16,7 +16,7 @@ fn arch31_4p_a_mixed_list_goes_each_statement_to_its_own_handle_in_order() {
     db.exec("insert into checkouts(id, tier, method, months, amount_cents, created_at) values('c1', 't', 'm', 1, 1, 1)");
     let list = [
         Stmt::new("delete from checkouts where id = 'c1'", vec![]),
-        Stmt::new("delete from drive_tokens where drive = 'none'", vec![]),
+        Stmt::new("delete from paid_accounts where period_until = -1", vec![]),
         Stmt::new("delete from pages where id = 1", vec![]),
     ];
     let answers = ready(svc.dbs.execute_routed(&list)).expect("each group runs");

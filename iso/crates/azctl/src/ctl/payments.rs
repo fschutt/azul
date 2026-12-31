@@ -1397,7 +1397,6 @@ pub(crate) fn secrets_of(
 /// What a refund ends: the order, and its months where the customer has them ([`super::case`]).
 pub(crate) struct Ends {
     pub at: super::case::Held,
-    pub fill: azlin_proto::fill::Fill,
     pub settled: azlin_token::ending::Settled,
     /// What of the order's money was still here when the plan was made.
     left: i64,
@@ -1466,7 +1465,7 @@ pub(crate) async fn end_as_shown(
     asked: Option<i64>,
     sent: impl Fn(i64) -> i64,
 ) -> anyhow::Result<()> {
-    let settled = super::case::end(ctl, checkout, &ends.at, &ends.fill, asked).await?;
+    let settled = super::case::end(ctl, checkout, &ends.at, asked).await?;
     if money_left(ctl, checkout).await? != ends.left {
         return Err(out::err(out::REFUSED, format!(
             "order {checkout} is ended, and money of it was booked since the plan was shown: no money was asked for. Run it again: it shows what is due now"
@@ -1484,7 +1483,7 @@ pub(crate) async fn end_as_shown(
 }
 
 /// Whether a refund ends the order `checkout`, and how. It does when it takes back what the order was paid for: without
-/// an amount, or with one that reaches all of `paid` cents. An order that runs and gave a month or a drive has to end
+/// an amount, or with one that reaches all of `paid` cents. An order that runs and gave a month has to end
 /// somewhere, so the operator has to have `said` where. `None`: a part goes back and the order runs on, or it does not run any more.
 pub(crate) async fn ends(
     ctl: &Ctl,
@@ -1499,25 +1498,22 @@ pub(crate) async fn ends(
     if !ended && (order.status != "approved" || (said == Said::Nothing && !whole)) {
         return Ok(None);
     }
-    let gave = order.issued > 0 || order.with_drive;
     let said = match said {
-        Said::Nobody | Said::Key(_) | Said::Months(_) => said,
+        Said::Nobody | Said::Months(_) => said,
         // it is over, or it gave nothing that could be anywhere
-        Said::Nothing if ended || !gave => Said::Nobody,
+        Said::Nothing if ended || order.issued <= 0 => Said::Nobody,
         Said::Nothing => {
             return Err(out::err(out::REFUSED, format!(
-                "order {checkout} runs and gave {} month(s){}: say where they end, or they stay with whoever has them. `--month <number>` for each month that the customer's app has the number of, `--account <the customer's account key>` for a drive on the old servers, or `--account none` when nobody can say: then they count as used. `azctl payments case --month <number> --order {checkout}` shows what goes back",
+                "order {checkout} runs and gave {} month(s): say where they end, or they stay with whoever has them. `--month <number>` for each month that the customer's app has the number of, or `--no-month` when he has none: then they count as used. `azctl payments case --month <number> --order {checkout}` shows what goes back",
                 order.issued,
-                if order.with_drive { " and a drive with a free month" } else { "" },
             )))
         }
     };
-    let at = super::case::named(ctl, said).await?;
-    let (fill, settled) = super::case::plan(ctl, checkout, &at).await?;
+    let at = super::case::named(said);
+    let settled = super::case::plan(ctl, checkout, &at).await?;
     Ok(Some(Ends {
         left: order.paid - order.back,
         at,
-        fill,
         settled,
     }))
 }

@@ -9,7 +9,7 @@ use azlin_proto::acme::{AcmeHttp, BoxFut, HttpRequest, Reply};
 use azlin_proto::payment_events::Late;
 use serde_json::{json, Value};
 
-use crate::drives::pending_tests::body_of;
+use crate::asks::body_of;
 use crate::price_tests::{at_most, decided, priced, priced_answers, shown, T0};
 use crate::providers::{form_decode, gocardless, stripe, Mode, Providers, Secrets};
 use crate::tax_settings::Trust;
@@ -848,7 +848,7 @@ fn abandoning_expires_the_provider_session_and_then_the_checkout() {
     );
     let r = ready(svc.handle(post("/v1/checkout/ck_routes/abandon", "{}"), T0));
     // refused, not answered "pending": an app that read a 200 as abandoned would throw away the
-    // key the paid drive is sealed to
+    // key that the paid months are sealed to
     let body = body_of(&r);
     assert_eq!(
         (r.status, body["error"].as_str()),
@@ -2501,9 +2501,6 @@ fn k2_17_a_second_delivery_at_once_writes_no_second_effect() {
 fn an_underpaid_session_leaves_its_checkout_pending() {
     let (svc, db) = sqlite_server();
     checkout_row(&db, "pending", false);
-    // a drive in the pool and a claim key: a wrong approval would hand it out (TESTREVIEW27
-    // provider_routes_tests.rs:2834 - without one it failed before any handoff was written)
-    pool_slot(&db);
     let mut session = completed();
     session["amount_total"] = json!(599);
     session["currency"] = json!("eur");
@@ -2519,12 +2516,7 @@ fn an_underpaid_session_leaves_its_checkout_pending() {
         0,
         "no sale"
     );
-    assert_eq!(db.count("from signup_handoff"), 0, "no drive handed out");
-    assert_eq!(
-        db.count("from drive_pool"),
-        1,
-        "the pool's drive stays in the pool"
-    );
+    assert_eq!(db.count("from signup_handoff"), 0, "nothing handed out");
     let why = db.column("select reason from payment_events where kind = 'declined'");
     assert!(
         why.iter().flatten().any(|w| w.contains("charged 599")),
@@ -2642,8 +2634,6 @@ fn an_event_older_than_seven_days_is_counted_stale_and_applies_nothing() {
 fn a_refund_delivered_before_its_payment_ends_reversed_with_one_sale_and_one_reversal() {
     let (svc, db) = sqlite_server();
     checkout_row(&db, "pending", false);
-    // a drive in the pool: the payment of a reversed checkout must not hand it out
-    pool_slot(&db);
     let refund = json!({"id": "re_1", "object": "refund", "amount": 5999, "payment_intent": "pi_w1",
                         "metadata": {"provider_ref": REF}, "status": "succeeded"});
     let r = ready(svc.handle(stripe_event("evt_refund", "refund.created", refund), T0));
@@ -2670,11 +2660,6 @@ fn a_refund_delivered_before_its_payment_ends_reversed_with_one_sale_and_one_rev
     let refunds = "from payment_events where checkout_id = 'ck_routes' and kind = 'refund'";
     assert_eq!(db.count(refunds), 1, "one refund");
     assert_eq!(db.count("from signup_handoff"), 0, "nothing handed out");
-    assert_eq!(
-        db.count("from drive_pool"),
-        1,
-        "the pool's drive stays in the pool"
-    );
     // the books: the sale and its refund, netting to nothing
     let posted = ready(crate::tax::post(&svc.db, &Trust::Anything, T0 + 180)).expect("posted");
     assert_eq!(posted, 2);
@@ -2689,22 +2674,8 @@ fn a_refund_delivered_before_its_payment_ends_reversed_with_one_sale_and_one_rev
 
 // ---- K2-17 on Turso's SQL: an effect that failed is applied at the provider's retry, once ----
 
-/// Pool drive `d_x` of the 1 TB tier in slot `p_1`, sealed by the test master on the day of
-/// `T0`: the drive an approval hands out.
-fn pool_slot(db: &crate::sqlite_db::Sqlite) {
-    let day = T0.div_euclid(86_400);
-    crate::sqlite_db::seed_drive(db, "active", crate::pool::pool_period_until(day), T0);
-    db.exec("update drives set tier = '1TB' where id = 'd_x'");
-    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
-    let key = crate::pool::pool_key(&master);
-    let sealed = crate::pool::seal_slot(&key, "p_1", "d_x", crate::sqlite_db::TOKEN);
-    db.exec(&format!(
-        "insert into drive_pool(rowid, slot, tier, gen, sealed, day) values(1, 'p_1', '1TB', 0, '{sealed}', {day})"
-    ));
-}
-
-/// The drive the sealed signup of `ck_routes` hands to the app holding `secret`.
-fn handed_out(db: &crate::sqlite_db::Sqlite, secret: &[u8; 32]) -> Value {
+/// So many months the sealed signup of `ck_routes` hands to the app holding `secret`.
+fn handed_out(db: &crate::sqlite_db::Sqlite, secret: &[u8; 32]) -> u32 {
     let sealed = db.column("select sealed from signup_handoff where checkout_id = 'ck_routes'");
     let sealed = sealed[0].clone().expect("a sealed signup");
     let plain = azlin_proto::claim::open(
@@ -2713,20 +2684,17 @@ fn handed_out(db: &crate::sqlite_db::Sqlite, secret: &[u8; 32]) -> Value {
         &crate::claim_key_tests::sealed("ck_routes", &sealed),
     )
     .expect("it opens");
-    serde_json::from_slice(&plain).expect("the signup")
+    let signup: azlin_contract::RenewalSignup = serde_json::from_slice(&plain).expect("the signup");
+    assert_eq!(signup.period_tokens.checkout_id, "ck_routes");
+    signup.period_tokens.months
 }
 
-/// TESTREVIEW27 (provider_routes_tests.rs:690), ARCH27 K2-17 with a claim key: the approval that
-/// hands out a pool drive fails at its sealed signup. Nothing of it stays - the drive is in its
-/// slot (the slot's claim was part of the failed transaction), no note, no sale, the checkout
-/// pending with its claim key - and the provider's retry hands out one drive, books one sale and
-/// spends the one slot; the next delivery is a duplicate.
-/// Before, only a checkout without a claim key (approved without a drive) was redelivered.
+/// The approval fails at its sealed signup. Nothing of it stays - no note, no sale, the checkout pending with its claim
+/// key - and the provider's retry hands the months out once and books one sale; the next delivery is a duplicate.
 #[test]
-fn k2_17_an_approval_with_a_claim_key_that_failed_hands_out_one_drive_at_the_retry() {
+fn k2_17_an_approval_that_failed_hands_its_months_out_once_at_the_retry() {
     let (svc, db) = sqlite_server();
     let secret = checkout_row(&db, "pending", false);
-    pool_slot(&db);
     db.fail_once("insert into signup_handoff");
     let deliver = |at: i64| {
         ready(svc.handle(
@@ -2748,21 +2716,13 @@ fn k2_17_an_approval_with_a_claim_key_that_failed_hands_out_one_drive_at_the_ret
         tried,
         "the approval reached its sealed signup, where it failed"
     );
-    assert_eq!(db.count("from signup_handoff"), 0, "no drive handed out");
+    assert_eq!(db.count("from signup_handoff"), 0, "nothing handed out");
     assert_eq!(
         db.count("from webhook_events"),
         0,
         "no note without its effect"
     );
     assert_eq!(db.count("from payment_events"), 0, "no sale");
-    // the slot was taken by the transaction that failed: it never left (RF24: nothing is given
-    // back under a new slot)
-    assert_eq!(db.count("from drive_pool"), 1, "the drive is in the pool");
-    assert_eq!(
-        db.count("from drive_pool where slot = 'p_1'"),
-        1,
-        "in the slot it was in"
-    );
     assert_eq!(
         db.count("from checkouts where id = 'ck_routes' and claim_key is not null"),
         1,
@@ -2773,18 +2733,13 @@ fn k2_17_an_approval_with_a_claim_key_that_failed_hands_out_one_drive_at_the_ret
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
     assert_eq!(status().as_deref(), Some("approved"));
-    assert_eq!(db.count("from signup_handoff"), 1, "one drive handed out");
-    assert_eq!(
-        handed_out(&db, &secret)["drive"]["id"],
-        "d_x",
-        "the pool's drive"
-    );
+    assert_eq!(db.count("from signup_handoff"), 1, "handed out once");
+    assert_eq!(handed_out(&db, &secret), 12);
     assert_eq!(
         db.count("from payment_events where kind = 'paid'"),
         1,
         "one sale"
     );
-    assert_eq!(db.count("from drive_pool"), 0, "its one slot spent");
     assert_eq!(
         db.count("from webhook_events where event_id = 'stripe:evt_paid'"),
         1
@@ -2928,12 +2883,10 @@ fn k2_17_a_gocardless_batch_whose_second_event_failed_books_each_payment_once_at
 
 /// TESTREVIEW27 (redeem_tests.rs:428), ARCH27 K2-16 for an approval. Its transaction - the
 /// sealed signup, the sale, the note - went in but the answer was lost: this try's own sealed
-/// signup is found, so the approval stands and its drive never goes back to the pool (where it
-/// would be handed out to a second customer). A request that never arrived is as unknown to the
-/// server: no drive goes back on a guess there either (a pool drive nobody holds costs little),
-/// and the provider is told to send it again. Before, only the voucher's lost answer was tested.
+/// signup is found, so the approval stands. A request that never arrived is as unknown to the
+/// server, and the provider is told to send it again.
 #[test]
-fn k2_16_an_approval_whose_answer_was_lost_keeps_its_drive() {
+fn k2_16_an_approval_whose_answer_was_lost_stands() {
     let deliver = |svc: &Service<crate::sqlite_db::Sqlite>| {
         let event = stripe_event("evt_paid", "checkout.session.completed", completed());
         ready(svc.handle(event, T0))
@@ -2944,7 +2897,6 @@ fn k2_16_an_approval_whose_answer_was_lost_keeps_its_drive() {
     // applied, its answer lost
     let (svc, db) = sqlite_server();
     let secret = checkout_row(&db, "pending", false);
-    pool_slot(&db);
     db.lose_answer_once("insert into signup_handoff");
     let r = deliver(&svc);
     assert_eq!(r.status, 200, "{}", body_of(&r));
@@ -2959,27 +2911,17 @@ fn k2_16_an_approval_whose_answer_was_lost_keeps_its_drive() {
         .any(|s| s.starts_with("select 1 as ours from signup_handoff"));
     assert!(asked, "the lost answer was read back");
     assert_eq!(status(&db).as_deref(), Some("approved"));
-    assert_eq!(
-        handed_out(&db, &secret)["drive"]["id"],
-        "d_x",
-        "the drive handed out"
-    );
-    assert_eq!(db.count("from drive_pool"), 0, "and not back in the pool");
+    assert_eq!(handed_out(&db, &secret), 12);
     assert_eq!(db.count("from payment_events where kind = 'paid'"), 1);
     // never arrived
     let (svc, db) = sqlite_server();
     checkout_row(&db, "pending", false);
-    pool_slot(&db);
     db.drop_request_once("insert into signup_handoff");
     let r = deliver(&svc);
     assert!(r.status >= 500, "for the provider's retry: {}", body_of(&r));
     db.assert_spent();
     assert_eq!(status(&db).as_deref(), Some("pending"));
     assert_eq!(db.count("from signup_handoff"), 0);
-    // the request never arrived, so nothing of it ran - the slot's claim with it: the drive is
-    // where it was, and the provider's retry picks it (RF24: no drive is given back on a guess
-    // because none is taken on one)
-    assert_eq!(db.count("from drive_pool"), 1, "the slot was never taken");
     assert_eq!(db.count("from webhook_events"), 0, "no note");
 }
 
@@ -3092,7 +3034,7 @@ fn sqlite_server_over(
 
 /// TESTREVIEW27 (provider_routes_tests.rs:1372, :2961): the hourly reconcile, run, on Turso's
 /// SQL. A Multibanco voucher's session is read as complete but unpaid at one tick and as paid an
-/// hour later: the first tick approves nothing, the later one approves the checkout - one drive
+/// hour later: the first tick approves nothing, the later one approves the checkout - its months
 /// handed out, one sale - and a third tick reading the same paid session is a repeat. Before, the
 /// read's id ignored the payment's state: the paid read was taken for the unpaid one's repeat for
 /// 8 days, and the checkout expired with the money taken.
@@ -3101,7 +3043,6 @@ fn the_reconcile_approves_a_voucher_paid_after_an_earlier_tick_read_it_unpaid() 
     let (_, db) = sqlite_server();
     let secret = checkout_at(&db, "stripe", "multibanco", "pending", false);
     db.exec("update checkouts set provider_session = 'cs_a' where id = 'ck_routes'");
-    pool_slot(&db);
     let session = |paid: &str| {
         json!({"id": "cs_a", "object": "checkout.session", "status": "complete",
                "payment_status": paid, "client_reference_id": REF, "amount_total": 5999,
@@ -3126,7 +3067,7 @@ fn the_reconcile_approves_a_voucher_paid_after_an_earlier_tick_read_it_unpaid() 
         "the paid read approves"
     );
     assert_eq!(db.count(paid), 1, "one sale");
-    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "one drive");
+    assert_eq!(handed_out(&db, &secret), 12);
     // the same paid read an hour later: a repeat
     let problems = tick("paid", T0 + 7200);
     assert!(problems.is_empty(), "{problems:?}");
@@ -3553,14 +3494,13 @@ fn a_webhook_signed_for_another_provider_or_without_its_whole_header_records_not
 // ---- the once-tests on Turso's SQL (TESTREVIEW27 lib.rs:1500: moved off the script) ----------
 
 /// A signed Stripe event approves the checkout its reference names, once: delivered again (the
-/// provider's retry), one approval, one drive handed out, one sale, one note; the session and its
+/// provider's retry), one approval, its months handed out once, one sale, one note; the session and its
 /// PaymentIntent linked to the checkout; the payer's email stored in no table. The script
 /// checked the statements one delivery sent; here the rows two deliveries left.
 #[test]
 fn a_signed_stripe_event_approves_the_checkout_its_reference_names_once() {
     let (svc, db) = sqlite_server();
     checkout_row(&db, "pending", false);
-    pool_slot(&db);
     for at in [T0, T0 + 60] {
         let r = ready(svc.handle(
             stripe_event("evt_w1", "checkout.session.completed", completed()),
@@ -3575,8 +3515,7 @@ fn a_signed_stripe_event_approves_the_checkout_its_reference_names_once() {
         1,
         "one sale"
     );
-    assert_eq!(db.count("from signup_handoff"), 1, "one drive handed out");
-    assert_eq!(db.count("from drive_pool"), 0);
+    assert_eq!(db.count("from signup_handoff"), 1, "handed out once");
     assert_eq!(
         db.count("from webhook_events where event_id = 'stripe:evt_w1'"),
         1,
@@ -3683,7 +3622,7 @@ fn a_dispute_finds_its_checkout_through_the_payment_intent_and_reverses_it_once(
 /// provider not asked again, the checkout not written again.
 #[test]
 fn an_abandon_asked_again_with_its_key_gets_its_first_answer() {
-    use crate::grant_tests::{keyed, KEY};
+    use crate::asks::{keyed, KEY};
     let (_, db) = sqlite_server();
     checkout_row(&db, "pending", false);
     db.exec(
@@ -3960,8 +3899,7 @@ fn status_of(db: &crate::sqlite_db::Sqlite) -> Option<String> {
     db.column("select status from checkouts where id = 'ck_routes'")[0].clone()
 }
 
-/// A pending prepaid Stripe card checkout on session `cs_a`, a drive in the pool, switched to its
-/// page by the app: it is on `cs_b` now. The server, the database and the app's claim secret.
+/// A pending prepaid Stripe card checkout on session `cs_a`, switched to its page by the app: it is on `cs_b` now. The server, the database and the app's claim secret.
 fn switched_to_cs_b() -> (
     Service<crate::sqlite_db::Sqlite>,
     crate::sqlite_db::Sqlite,
@@ -3986,7 +3924,6 @@ fn switched_between(
     db.exec(&format!(
         "update checkouts set provider_session = '{old}' where id = 'ck_routes'"
     ));
-    pool_slot(&db);
     let svc = sqlite_server_on(
         &db,
         vec![
@@ -4011,8 +3948,8 @@ fn switched_between(
 /// session it replaces, and Stripe sends `checkout.session.expired` for it. The event names the
 /// checkout (both sessions carry its reference), and it used to close it: the live replacement
 /// session could still be paid, the app dropped its claim key at the "expired" answer, and the
-/// payer was charged with no drive. An expiry now closes a checkout only on the session the
-/// checkout is on; a payment on the replacement approves it and the app opens its drive.
+/// payer was charged and got nothing. An expiry now closes a checkout only on the session the
+/// checkout is on; a payment on the replacement approves it and the app opens its months.
 #[test]
 fn t1_1_the_expiry_of_a_session_a_switch_replaced_does_not_close_the_checkout() {
     let (svc, db, secret) = switched_to_cs_b();
@@ -4040,7 +3977,7 @@ fn t1_1_the_expiry_of_a_session_a_switch_replaced_does_not_close_the_checkout() 
         T0 + 3,
     ));
     assert_eq!(body_of(&again)["duplicates"], 1, "{}", body_of(&again));
-    // the payer pays on cs_b: approved, one drive handed out
+    // the payer pays on cs_b: approved, its months handed out once
     let mut paid = completed();
     paid["id"] = json!("cs_b");
     let r = ready(svc.handle(
@@ -4049,8 +3986,8 @@ fn t1_1_the_expiry_of_a_session_a_switch_replaced_does_not_close_the_checkout() 
     ));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(status_of(&db).as_deref(), Some("approved"));
-    assert_eq!(db.count("from signup_handoff"), 1, "one drive handed out");
-    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x");
+    assert_eq!(db.count("from signup_handoff"), 1, "handed out once");
+    assert_eq!(handed_out(&db, &secret), 12);
     // the natural expiry of cs_b after the payment leaves it approved
     let r = ready(svc.handle(
         stripe_event(
@@ -4121,7 +4058,6 @@ fn t1_1_the_checkout_names_the_new_session_before_the_old_one_is_expired() {
     let db = crate::sqlite_db::Sqlite::new();
     checkout_at(&db, "stripe", "card", "pending", false);
     db.exec("update checkouts set provider_session = 'cs_a' where id = 'ck_routes'");
-    pool_slot(&db);
     let race = ExpiryRace {
         db: db.clone(),
         seen: Arc::default(),
@@ -4358,7 +4294,7 @@ fn x_delta_money_apps_2_the_t1_1_guard_holds_on_66_character_session_ids() {
     ));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(status_of(&db).as_deref(), Some("approved"));
-    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "one drive");
+    assert_eq!(handed_out(&db, &secret), 12);
     // the control: nobody pays, the new session runs out, and that closes the checkout
     let (svc, db, _) = switched_between(LIVE_66_OLD, LIVE_66);
     let r = ready(svc.handle(
@@ -4583,12 +4519,11 @@ fn x_delta_money_apps_6_the_sweep_ends_the_other_session_whichever_way_the_switc
 
 /// MONEY-APPS-6, the sweep finds the replaced session paid (the payer paid in the old tab and its
 /// webhook was lost): the expiry is refused as `session_complete`, the checkout goes back to that
-/// session, as the switch does, and the read of the same run approves it - one drive, one sale.
+/// session, as the switch does, and the read of the same run approves it - handed out once, one sale.
 #[test]
 fn x_delta_money_apps_6_a_replaced_session_the_sweep_finds_paid_approves_the_checkout() {
     let db = crate::sqlite_db::Sqlite::new();
     let secret = checkout_at(&db, "stripe", "card", "pending", false);
-    pool_slot(&db);
     link_in_order(&db, &["cs_old", "cs_new"]);
     db.exec("update checkouts set provider_session = 'cs_new' where id = 'ck_routes'");
     let (svc, seen) = spied_server(
@@ -4627,7 +4562,7 @@ fn x_delta_money_apps_6_a_replaced_session_the_sweep_finds_paid_approves_the_che
         1,
         "one sale"
     );
-    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "one drive");
+    assert_eq!(handed_out(&db, &secret), 12);
 }
 
 /// A Stripe read of payment `id` in `state` (`succeeded`, `processing`, a payment that never went
@@ -4803,7 +4738,6 @@ fn x_delta_money_apps_6_a_payment_that_succeeds_after_the_other_was_taken_is_the
 fn x_delta_money_apps_6_the_event_that_approves_a_checkout_is_never_its_second_payment() {
     let db = crate::sqlite_db::Sqlite::new();
     let secret = checkout_at(&db, "stripe", "card", "pending", false);
-    pool_slot(&db);
     link_in_order(&db, &["cs_old", "pi_1", "cs_new"]);
     db.exec("update checkouts set provider_session = 'cs_new' where id = 'ck_routes'");
     let (svc, seen) = spied_server(
@@ -4823,7 +4757,7 @@ fn x_delta_money_apps_6_the_event_that_approves_a_checkout_is_never_its_second_p
     );
     intent_paid(&svc, "evt_pi_2", "pi_2", T0);
     assert_eq!(status_of(&db).as_deref(), Some("approved"));
-    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x");
+    assert_eq!(handed_out(&db, &secret), 12);
     assert_eq!(
         paid_rows(&db),
         [(None, None)],
@@ -5332,7 +5266,7 @@ fn t1_10_a_plan_refunded_for_its_month_books_the_next_month_for_refund() {
 // ---- REVIEW28 T1-6: no log line names a checkout ----------------------------------------------
 
 /// REVIEW28 T1-6 (D37): a checkout id next to the second of its payment ties the payer to the
-/// drive, so the token server's log lines say the code and the amount and never the checkout - the
+/// account, so the token server's log lines say the code and the amount and never the checkout - the
 /// booked row names it for the operator. A short payment, money for a closed checkout and a
 /// payment after the reversal each logged `ck_...` before.
 #[test]
@@ -5390,15 +5324,11 @@ fn t1_6_no_log_line_names_a_checkout() {
 // ---- REVIEW28 P1-1 / P1-2: an approval's BEGIN refused, and its COMMIT that failed after it went in ----
 
 /// REVIEW28 P1-1: the database refused the approval's `BEGIN IMMEDIATE` (a checkpoint holds the
-/// write slot): nothing ran, so the drive the approval picked is in its slot still and the
-/// provider's retry hands it out. Read as "the transaction did not commit" (maybe applied) the
-/// drive that had been taken was kept: a pool drive nobody held, counted as sold quota for ever
-/// (ARCH28 RF24: the slot is taken by the transaction that failed, so nothing is given back).
+/// write slot): nothing ran, and the provider's retry hands the months out.
 #[test]
-fn p1_1_an_approval_whose_begin_failed_leaves_its_drive_in_the_pool() {
+fn p1_1_an_approval_whose_begin_failed_goes_through_at_the_retry() {
     let (svc, db) = sqlite_server();
     let secret = checkout_row(&db, "pending", false);
-    pool_slot(&db);
     db.refuse_begin_once("insert into signup_handoff");
     let deliver = |at: i64| {
         ready(svc.handle(
@@ -5410,33 +5340,24 @@ fn p1_1_an_approval_whose_begin_failed_leaves_its_drive_in_the_pool() {
     assert!(r.status >= 500, "refused, for a retry: {}", body_of(&r));
     db.assert_spent();
     assert_eq!(status_of(&db).as_deref(), Some("pending"));
-    assert_eq!(db.count("from signup_handoff"), 0, "no drive handed out");
-    assert_eq!(db.count("from drive_pool"), 1, "the drive is in the pool");
-    assert_eq!(
-        db.count("from drive_pool where slot = 'p_1'"),
-        1,
-        "in the slot it was in"
-    );
+    assert_eq!(db.count("from signup_handoff"), 0, "nothing handed out");
     // the provider's retry
     let r = deliver(T0 + 60);
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
     assert_eq!(status_of(&db).as_deref(), Some("approved"));
-    assert_eq!(db.count("from signup_handoff"), 1, "one drive handed out");
-    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x");
-    assert_eq!(db.count("from drive_pool"), 0, "its one slot spent");
+    assert_eq!(db.count("from signup_handoff"), 1, "handed out once");
+    assert_eq!(handed_out(&db, &secret), 12);
 }
 
 /// REVIEW28 P1-2: the approval's COMMIT failed with a disk error after the transaction went in
 /// (the ROLLBACK that follows finds no transaction to end): the outcome is unknown, so the
-/// approval asks whether its own handoff is there, finds it and stands - the drive it took is not
-/// put back into the pool, where a second customer would get it. Before, a COMMIT error was
-/// always "surely undone" and the pool drive named by the committed handoff went back.
+/// approval asks whether its own handoff is there, finds it and stands. Before, a COMMIT error was
+/// always "surely undone".
 #[test]
-fn p1_2_an_approval_whose_commit_errored_after_it_committed_keeps_its_drive() {
+fn p1_2_an_approval_whose_commit_errored_after_it_committed_stands() {
     let (svc, db) = sqlite_server();
     let secret = checkout_row(&db, "pending", false);
-    pool_slot(&db);
     db.commit_fails_after_committing_once("insert into signup_handoff");
     let r = ready(svc.handle(
         stripe_event("evt_paid", "checkout.session.completed", completed()),
@@ -5445,12 +5366,7 @@ fn p1_2_an_approval_whose_commit_errored_after_it_committed_keeps_its_drive() {
     assert_eq!(r.status, 200, "{}", body_of(&r));
     db.assert_spent();
     assert_eq!(status_of(&db).as_deref(), Some("approved"));
-    assert_eq!(
-        handed_out(&db, &secret)["drive"]["id"],
-        "d_x",
-        "the drive handed out"
-    );
-    assert_eq!(db.count("from drive_pool"), 0, "and not back in the pool");
+    assert_eq!(handed_out(&db, &secret), 12);
     assert_eq!(db.count("from payment_events where kind = 'paid'"), 1);
 }
 
@@ -5549,18 +5465,14 @@ fn t2_3_a_third_country_payer_with_a_german_id_is_still_refused_when_the_operato
 
 // ---- ARCH28 RF24: an approval, cut at every request -----------------------------------------------
 
-/// What an approval keeps whole in every state it can be left in: ready slots plus handoffs are
-/// the one slot there was (a drive taken and nowhere makes 0, a drive handed out and still ready
-/// makes 2), and the checkout's status, its handoff and its sale are one fact.
+/// What an approval keeps whole in every state it can be left in: the checkout's status, its handoff and its sale are
+/// one fact, and there is one of each or none.
 fn approval_holds(db: &crate::sqlite_db::Sqlite) -> Result<(), String> {
-    let slots = db.count("from drive_pool");
     let handoffs = db.count("from signup_handoff where checkout_id = 'ck_routes'");
     let approved = db.count("from checkouts where id = 'ck_routes' and status = 'approved'");
     let sales = db.count("from payment_events where checkout_id = 'ck_routes' and kind = 'paid'");
-    if slots + handoffs != 1 {
-        return Err(format!(
-            "ready slots {slots} + handoffs {handoffs} are not the 1 slot there was: a drive was taken and is nowhere, or handed out and still ready"
-        ));
+    if handoffs > 1 {
+        return Err(format!("the months were handed out {handoffs} times"));
     }
     if approved != handoffs || sales != handoffs {
         return Err(format!(
@@ -5570,15 +5482,11 @@ fn approval_holds(db: &crate::sqlite_db::Sqlite) -> Result<(), String> {
     Ok(())
 }
 
-/// REVIEW28 X-AR1-9, ARCH28 RF24 (the conservation law of AR1-3): the approval of a checkout of a
-/// pool drive, cut at every one of its requests three ways (the database fails it, its answer is
-/// lost, it never arrives), leaves the pool and the handoffs adding up - ready slots plus drives
-/// named by a handoff are the slots there were - and the provider's redelivery reaches the end the
-/// clean run reached: one handoff, one sale, no slot. Before, the slot was deleted by a request of
-/// its own, ahead of the approval's transaction: a cut after it (a request that never arrived, an
-/// invocation cut, a BEGIN refused) left a drive taken and nowhere.
+/// REVIEW28 X-AR1-9: the approval of a checkout, cut at every one of its requests three ways (the database fails it,
+/// its answer is lost, it never arrives), is written whole or not at all, and the provider's redelivery reaches the end
+/// that the clean run reached: one handoff, one sale.
 #[test]
-fn x_ar1_9_an_approval_cut_at_every_request_conserves_its_slot_and_its_handoff() {
+fn x_ar1_9_an_approval_cut_at_every_request_is_whole_or_not_there() {
     use crate::cuts::every_cut;
     use crate::sqlite_db::Sqlite;
     let approve = |_: &Sqlite, svc: &Service<Sqlite>| -> Result<(), String> {
@@ -5597,7 +5505,6 @@ fn x_ar1_9_an_approval_cut_at_every_request_conserves_its_slot_and_its_handoff()
         || {
             let (svc, db) = sqlite_server();
             checkout_row(&db, "pending", false);
-            pool_slot(&db);
             (db, svc)
         },
         approve,
@@ -5605,8 +5512,7 @@ fn x_ar1_9_an_approval_cut_at_every_request_conserves_its_slot_and_its_handoff()
         |db, _| approval_holds(db),
         |db, _| {
             format!(
-                "slots {} handoffs {} approved {} sales {}",
-                db.count("from drive_pool"),
+                "handoffs {} approved {} sales {}",
                 db.count("from signup_handoff"),
                 db.count("from checkouts where id = 'ck_routes' and status = 'approved'"),
                 db.count("from payment_events where kind = 'paid'")
@@ -5650,14 +5556,13 @@ fn reversals_of(db: &crate::sqlite_db::Sqlite) -> Vec<Option<String>> {
 fn x_delta_money2_1_a_card_failure_delivered_after_the_approval_reverses_nothing() {
     let (svc, db) = sqlite_server();
     let secret = checkout_row(&db, "pending", false);
-    pool_slot(&db);
     let r = ready(svc.handle(
         stripe_event("evt_paid", "checkout.session.completed", completed()),
         T0 + 30,
     ));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(status_of(&db).as_deref(), Some("approved"), "setup: paid");
-    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "setup");
+    assert_eq!(handed_out(&db, &secret), 12);
     // the retried failure of the earlier attempt
     let r = ready(svc.handle(
         stripe_event("evt_failed", "payment_intent.payment_failed", pi_failed()),
@@ -5677,7 +5582,7 @@ fn x_delta_money2_1_a_card_failure_delivered_after_the_approval_reverses_nothing
     assert_eq!(
         db.count("from signup_handoff"),
         1,
-        "the drive is still handed out"
+        "the months are still handed out"
     );
     // the books: the sale, and no return taking it back
     ready(crate::tax::post(&svc.db, &Trust::Anything, T0 + 180)).expect("posted");
@@ -5705,7 +5610,6 @@ fn x_delta_money2_1_a_card_failure_delivered_after_the_approval_reverses_nothing
 fn x_delta_money2_1_a_card_failure_before_the_payment_and_its_replays_after_it_leave_it_approved() {
     let (svc, db) = sqlite_server();
     checkout_row(&db, "pending", false);
-    pool_slot(&db);
     let r = ready(svc.handle(
         stripe_event("evt_fail_1", "payment_intent.payment_failed", pi_failed()),
         T0,
@@ -5742,7 +5646,7 @@ fn x_delta_money2_1_a_card_failure_before_the_payment_and_its_replays_after_it_l
         1,
         "one sale"
     );
-    assert_eq!(db.count("from signup_handoff"), 1, "one drive");
+    assert_eq!(db.count("from signup_handoff"), 1, "handed out once");
 }
 
 /// MONEY2-1, the debit that does come back: an approved SEPA checkout (approved in good faith when
@@ -5864,7 +5768,6 @@ fn approved_cash_paying(
     paid: i64,
 ) -> (Service<crate::sqlite_db::Sqlite>, crate::sqlite_db::Sqlite) {
     let (svc, db) = sqlite_server();
-    pool_slot(&db);
     let (_, public) = azlin_proto::claim::generate();
     db.exec(&format!(
         "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, claim_key) values('ck_routes', '1TB', 'cash', 12, 5999, 'DE', 190, 'awaiting_cash', {}, 'EUR', '{}')",
@@ -5887,7 +5790,7 @@ fn approved_cash_paying(
 }
 
 /// A checkout `ck_routes` paid and approved at `T0` through the production path of its method, on
-/// a database of its own with one pool drive: a card (Stripe's `checkout.session.completed`) or
+/// a database of its own: a card (Stripe's `checkout.session.completed`) or
 /// cash by post (the operator's signed `paid` event on `/v1/webhook/provider`, as `azctl payments
 /// cash activate` posts it, ten days after the order).
 fn approved_at_t0(method: &str) -> (Service<crate::sqlite_db::Sqlite>, crate::sqlite_db::Sqlite) {
@@ -5895,7 +5798,6 @@ fn approved_at_t0(method: &str) -> (Service<crate::sqlite_db::Sqlite>, crate::sq
         return approved_cash_paying(5999);
     }
     let (svc, db) = sqlite_server();
-    pool_slot(&db);
     checkout_row(&db, "pending", false);
     let r = ready(svc.handle(
         stripe_event("evt_paid", "checkout.session.completed", completed()),
@@ -5927,7 +5829,7 @@ fn poll_after(svc: &Service<crate::sqlite_db::Sqlite>, days: i64) -> (String, bo
 /// MONEY2-2 (the old code: every sealed signup was purged 30 days after the approval's day): a
 /// buyer posts cash and goes away, the operator opens the post and activates the checkout, and the
 /// buyer's app is not run for a month (a holiday, a replaced computer). The approval nulled the
-/// claim key, so nothing can seal the signup again: purged on day 31 the drive was orphaned. The
+/// claim key, so nothing can seal the signup again: purged on day 31 the months were lost. The
 /// tick's `purge_handoffs` keeps a cash buyer's signup for 120 days from the approval, and a card
 /// payer's - whose app polls within seconds - still goes after 30.
 #[test]
@@ -5941,7 +5843,7 @@ fn x_delta_money2_2_a_paid_cash_buyer_s_signup_is_kept_past_the_card_payer_s_thi
     assert_eq!(
         poll_after(&svc, 31),
         ("approved".to_string(), true),
-        "day 31: a paid cash buyer's drive was purged"
+        "day 31: a paid cash buyer's months were purged"
     );
     assert_eq!(
         poll_after(&svc, 120),
@@ -5971,8 +5873,8 @@ fn x_delta_money2_2_a_paid_cash_buyer_s_signup_is_kept_past_the_card_payer_s_thi
 
 /// MONEY2-3 (the old code: the approval booked no sale in the journal, the 5-minute tick did, and
 /// the receipt a poll answers is read from the journal): a card payer pays, the webhook approves
-/// the checkout within a second, and the app - polling every three seconds - sees `approved`, claims
-/// the drive and records its paid record from that one answer. The chance that a tick ran inside
+/// the checkout within a second, and the app - polling every three seconds - sees `approved`, takes
+/// the months and records its paid record from that one answer. The chance that a tick ran inside
 /// those seconds is about one in a hundred, so the answer's receipt was `None` and the record said
 /// "no sale was booked". Entered through the webhook route and the poll route: the first poll
 /// after the approval, before any tick, names the amount, the VAT rate and the country; the tick
@@ -5984,7 +5886,6 @@ fn x_delta_money2_2_a_paid_cash_buyer_s_signup_is_kept_past_the_card_payer_s_thi
 fn x_delta_money2_3_the_first_poll_after_an_approval_names_the_sale_before_any_tick() {
     let (svc, db) = sqlite_server();
     checkout_row(&db, "pending", false);
-    pool_slot(&db);
     db.exec(&format!(
         "insert into tax_evidence(checkout_id, item, country, day) values('ck_routes', 'declared', 'DE', {0}), ('ck_routes', 'instrument', 'DE', {0})",
         T0.div_euclid(86_400)
@@ -6079,7 +5980,7 @@ fn status_is(db: &crate::sqlite_db::Sqlite, id: &str) -> Option<String> {
 
 /// MONEY2-6 (the old code: `claim_lock` lets a second renewal take the lock's name from a pending
 /// first one, and `approve_noted` never looked at the name): the buyer made two renewals of one
-/// drive's lock (two computers, a window and the CLI) and paid both. Both were approved at the
+/// order's lock (two computers, a window and the CLI) and paid both. Both were approved at the
 /// locked price - the lower price used twice. The first renewal PAID takes the lock in its
 /// approval's own transaction; the other, paid after it, is closed as declined and its payment is
 /// booked as money for a closed checkout, for the operator to refund; nothing is handed out for it.
@@ -6185,7 +6086,6 @@ fn dispute_as(status: &str) -> Value {
 fn approved_card() -> (Service<crate::sqlite_db::Sqlite>, crate::sqlite_db::Sqlite) {
     let (svc, db) = sqlite_server();
     checkout_row(&db, "pending", false);
-    pool_slot(&db);
     let r = ready(svc.handle(
         stripe_event("evt_paid", "checkout.session.completed", completed()),
         T0,
@@ -6473,7 +6373,7 @@ fn stripe_event_created(id: &str, kind: &str, object: Value, created: i64) -> Re
 /// it read a single session): the webhook endpoint failed for eight days, a payment made on day one
 /// never arrived as an event, and the checkout was expired unread - money taken, nothing booked,
 /// nobody told. The reconcile reads the sessions of the checkouts it is about to expire first: a
-/// paid one is approved (the drive handed out, the sale booked), an unpaid one expires after its
+/// paid one is approved (its months handed out, the sale booked), an unpaid one expires after its
 /// read; a read that fails leaves the checkout pending (the provider may hold a payment for it) and
 /// says so, and one unreadable for twice its days is expired, said once.
 #[test]
@@ -6490,7 +6390,6 @@ fn x_delta_money2_5_the_reconcile_reads_a_session_before_it_expires_its_checkout
             "update checkouts set provider_session = 'cs_a', created_at = {} where id = 'ck_routes'",
             T0 - age_days * 86_400
         ));
-        pool_slot(&db);
         (db, secret)
     };
     // paid on day one, read on day nine: approved, not expired
@@ -6506,11 +6405,7 @@ fn x_delta_money2_5_the_reconcile_reads_a_session_before_it_expires_its_checkout
         Some("approved"),
         "a paid checkout older than eight days was expired unread"
     );
-    assert_eq!(
-        handed_out(&db, &secret)["drive"]["id"],
-        "d_x",
-        "the drive is handed out"
-    );
+    assert_eq!(handed_out(&db, &secret), 12);
     assert_eq!(
         db.count("from payment_events where kind = 'paid'"),
         1,
@@ -6566,12 +6461,11 @@ fn x_delta_money2_5_the_reconcile_reads_a_session_before_it_expires_its_checkout
 }
 
 /// MONEY2-5, the pages: a stale event (older than the replay window: the provider never retries
-/// it and nothing recorded it), a short payment (the payer was charged less than asked and the
-/// checkout stays pending) and a paid drive nobody claimed reach the tick's events - once each,
-/// the first two when they happened, the third at the day's look. Entered through the webhook route
+/// it and nothing recorded it) and a short payment (the payer was charged less than asked and the
+/// checkout stays pending) reach the tick's events, once each. Entered through the webhook route
 /// and the tick.
 #[test]
-fn x_delta_money2_5_a_stale_event_a_short_payment_and_an_unclaimed_drive_reach_the_tick_s_events() {
+fn x_delta_money2_5_a_stale_event_and_a_short_payment_reach_the_tick_s_events() {
     let (svc, db) = sqlite_server();
     checkout_row(&db, "pending", false);
     // an event the replay window refuses: counted, answered 200, and said at once
@@ -6606,8 +6500,6 @@ fn x_delta_money2_5_a_stale_event_a_short_payment_and_an_unclaimed_drive_reach_t
         Some("pending"),
         "setup: nothing approved"
     );
-    // a paid drive handed out 40 days ago that nobody claimed: still `pool`, out of its slot
-    crate::sqlite_db::seed_drive(&db, "pool", T0 + 30 * 86_400, T0 - 40 * 86_400);
     // the tick at the first minutes of a UTC day: the daily look runs
     let midnight = (T0.div_euclid(86_400) + 1) * 86_400 + 60;
     ready(svc.tick(midnight, &crate::SchedulerToken::scheduler()));
@@ -6621,16 +6513,10 @@ fn x_delta_money2_5_a_stale_event_a_short_payment_and_an_unclaimed_drive_reach_t
         1,
         "the short payment was never said"
     );
-    assert_eq!(
-        said("nobody claimed them"),
-        1,
-        "the unclaimed drive was never said"
-    );
     // once: the next tick (outside the daily look) says none of them again
     ready(svc.tick(midnight + 600, &crate::SchedulerToken::scheduler()));
     assert_eq!(said("older than the replay window"), 1);
     assert_eq!(said("arrived for less than a checkout asks"), 1);
-    assert_eq!(said("nobody claimed them"), 1);
 }
 
 /// MONEY2-3, the follow-up of the approval posting its own sale: the tick and an approval may post
@@ -6975,7 +6861,7 @@ fn x_delta_money3_4_a_refund_that_stands_below_what_was_paid_does_not_keep_a_res
 /// MONEY3-4 (c): a debit's first failure was a return that did not stand and the operator restored it;
 /// the debit fails again, under a NEW event id and the same PaymentIntent. The old key dedupe found
 /// the restored row under the key and booked nothing, so the payer whose bank returned the debit for
-/// real kept the drive and the months. Now the restored one is no repeat: the second failure is a
+/// real kept the months. Now the restored one is no repeat: the second failure is a
 /// reversal of its own, booked under a reference of its own (the books hold one per checkout, kind
 /// and reference); a third delivery of that failure under yet another id is a repeat of the one that
 /// stands.
@@ -7061,7 +6947,6 @@ fn x_delta_money3_5_a_restore_of_a_checkout_that_was_never_approved_leaves_it_re
     use crate::payments::Approval;
     let (svc, db) = sqlite_server();
     checkout_row(&db, "pending", false);
-    pool_slot(&db);
     let r = ready(svc.handle(stripe_event("evt_re", "refund.created", refund()), T0));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     let r = ready(svc.handle(
@@ -7148,7 +7033,7 @@ fn x_delta_money3_8_a_short_payment_whose_page_was_not_written_is_paged_by_the_n
 /// MONEY3-9 (the old code: a failure of an approved SEPA checkout whose PaymentIntent the provider's read
 /// could not answer for good - the restricted key lost the read, or the provider answered 403/404 -
 /// took the keep arm: a `declined` row and a log line nobody keeps, no page, no return, the payer whose
-/// bank returned the debit kept the drive and the months): the keep stays - the books never carry a
+/// bank returned the debit kept the months): the keep stays - the books never carry a
 /// return nobody saw - but each such failure is a tick event naming how many there are, and its
 /// `declined` row names it for `azctl payments list --kind declined`. The control: a read that answers
 /// "succeeded" is an earlier attempt's repeat, kept without a word. Entered through the webhook route.
@@ -7253,14 +7138,13 @@ fn paid_session() -> Value {
            "currency": "eur", "payment_intent": "pi_w1"})
 }
 
-/// `ck_routes` pending on its session `cs_a`, made a day before [`T0`], with a pool drive.
+/// `ck_routes` pending on its session `cs_a`, made a day before [`T0`].
 fn waiting_paid_checkout(db: &crate::sqlite_db::Sqlite) {
     checkout_at(db, "stripe", "card", "pending", false);
     db.exec(&format!(
         "update checkouts set provider_session = 'cs_a', created_at = {} where id = 'ck_routes'",
         T0 - 86_400
     ));
-    pool_slot(db);
 }
 
 /// MONEY3-7 (the old code: the hourly batch was the 20 OLDEST pending checkouts with a session, and a
@@ -7386,7 +7270,6 @@ fn x_delta_money3_3_a_card_approved_before_its_instrument_event_is_booked_in_the
 ) {
     let (svc, db) = sqlite_server();
     checkout_row(&db, "pending", false);
-    pool_slot(&db);
     let day = T0.div_euclid(86_400);
     db.exec(&format!(
         "insert into tax_evidence(checkout_id, item, country, day) values('ck_routes', 'declared', 'DE', {day}), ('ck_routes', 'ip', 'FR', {day})"
@@ -7445,7 +7328,7 @@ fn x_delta_money3_3_a_cash_approval_still_posts_its_sale_at_once() {
 /// MONEY3-3 held for the approval's own sale only): a buyer who declared Germany, browses from France and
 /// pays with a French card is approved by `checkout.session.completed`, and the card's own event,
 /// `charge.succeeded`, is still on its way, so the approval posts nothing. In that moment another payment is
-/// approved - here the operator's cash activation of months for a drive the payer has - and ITS posting
+/// approved - here the operator's cash activation of months - and ITS posting
 /// booked the card sale too, on the fallback country of the two items that disagree, for good. The posting
 /// an approval makes now stops before a sale that still waits for its card, whoever's approval it is: the
 /// cash sale waits behind it (the journal is in event order and the next run starts after the highest
@@ -7460,7 +7343,6 @@ fn x_delta_money5_2_another_approval_does_not_post_a_card_sale_that_still_waits_
     let card_waiting = || {
         let (svc, db) = sqlite_server();
         checkout_row(&db, "pending", false);
-        pool_slot(&db);
         let day = T0.div_euclid(86_400);
         db.exec(&format!(
             "insert into tax_evidence(checkout_id, item, country, day) values('ck_routes', 'declared', 'DE', {day}), ('ck_routes', 'ip', 'FR', {day})"
@@ -7479,13 +7361,13 @@ fn x_delta_money5_2_another_approval_does_not_post_a_card_sale_that_still_waits_
         (svc, db)
     };
     // another payment, approved meanwhile: the operator's signed `paid` event for a cash checkout of
-    // months for a drive its payer has (no pool drive), as `azctl payments cash activate` posts it
+    // months, as `azctl payments cash activate` posts it
     let cash_activated = |svc: &Service<crate::sqlite_db::Sqlite>,
                           db: &crate::sqlite_db::Sqlite| {
         let (_, public) = azlin_proto::claim::generate();
         let day = T0.div_euclid(86_400);
         db.exec(&format!(
-            "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, claim_key, tokens_only) values('ck_cash', '1TB', 'cash', 1, 599, 'DE', 190, 'awaiting_cash', {}, 'EUR', '{}', 1)",
+            "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, claim_key) values('ck_cash', '1TB', 'cash', 1, 599, 'DE', 190, 'awaiting_cash', {}, 'EUR', '{}')",
             T0 - 10 * 86_400,
             crate::claim_key_tests::row("ck_cash", &public)
         ));
@@ -7559,7 +7441,6 @@ fn x_delta_money5_2_another_approval_does_not_post_a_card_sale_that_still_waits_
     // the control: a voucher has no instrument - posted at its approval, nothing to wait for
     let (svc, db) = sqlite_server();
     checkout_at(&db, "stripe", "multibanco", "pending", false);
-    pool_slot(&db);
     let r = ready(svc.handle(
         stripe_event("evt_paid", "checkout.session.completed", completed()),
         T0,
@@ -8227,7 +8108,7 @@ fn x_delta_node9_2_a_second_payment_whose_refund_failed_is_kept_beside_its_word_
 /// secret reads (`azlin_contract::HANDOVER_KEPT_DAYS` and `CASH_HANDOVER_FACTOR`), not a number written here: a card
 /// payer's is purged after that many days from the approval's day, a cash buyer's after that times the factor. The
 /// server's own 30 and 4 copied the numbers across two repos; a server that kept a hand-over longer than the client
-/// keeps its secret leaves a paid drive nobody can open. The days of this test come from the contract's items, so a
+/// keeps its secret leaves paid months nobody can open. The days of this test come from the contract's items, so a
 /// server whose life differs from them fails it.
 #[test]
 fn x_delta_money6_7_the_server_keeps_a_hand_over_exactly_as_long_as_the_contract_says() {
@@ -8298,7 +8179,6 @@ fn x_delta_money6_8_a_sale_whose_adapter_cannot_send_a_country_posts_at_its_appr
     let posted = |provider: &str, method: &str| -> i64 {
         let (svc, db) = sqlite_server();
         checkout_at(&db, provider, method, "pending", false);
-        pool_slot(&db);
         approve_by_webhook(&svc, provider);
         assert_eq!(
             status_of(&db).as_deref(),

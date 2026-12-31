@@ -14,7 +14,7 @@
 //!
 //! A node token reaches only the tables a node uses (M10, Turso's fine-grained permissions): the
 //! tables [`azlin_proto::authority::TABLES`] gives the node role, read-only or with all four verbs
-//! ([`node_permissions`]), and never the payment side, the tax books, the drives' tokens or the
+//! ([`node_permissions`]), and never the payment side, the tax books, the paid accounts or the
 //! schema.
 
 use azlin_proto::control::{Block, Node};

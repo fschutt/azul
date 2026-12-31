@@ -1,13 +1,11 @@
 //! Blind-signed period tokens (D37, §18.2; RFC 9474 via `blind-rsa-signatures`): one issuer key per tier
-//! and year; a paid checkout gets up to `months` blind signatures at once, in good faith; the drive side
-//! redeems a token for one month without learning who paid. No timestamps anywhere (nonce hashes only).
+//! and year; a paid checkout gets up to `months` blind signatures at once, in good faith. The app gives a token to an
+//! account of a storage ([`crate::paid`]), which has a month for it, and nobody learns who paid. No timestamps anywhere
+//! (nonce hashes only).
 
-use azlin_contract::{
-    IssueAnswer, IssueRefusal, IssueSchedule, RedeemAnswer, RedeemRefusal, Rfc3339, StoredBytes,
-    CHANGE_AHEAD_SECS,
-};
+use azlin_contract::{IssueAnswer, IssueRefusal, IssueSchedule, RedeemRefusal};
 use azlin_proto::args;
-use azlin_proto::hrana::{HttpPost, Stmt, StmtKind, Tx, TxError};
+use azlin_proto::hrana::{HttpPost, Stmt, StmtKind};
 use azlin_proto::units::UnixSecs;
 use blind_rsa_signatures::{
     BlindSignature, BlindingResult, DefaultRng, KeyPair, MessageRandomizer, PublicKey, Randomized,
@@ -15,8 +13,8 @@ use blind_rsa_signatures::{
 };
 use serde_json::json;
 
-use crate::money_seal::{Sale, Spend};
-use crate::{db_err, drives, money_seal, tiers, ApiResult, Request, Response, Service};
+use crate::money_seal::Sale;
+use crate::{db_err, money_seal, tiers, ApiResult, Request, Response, Service};
 
 pub type Pk = PublicKey<Sha384, PSS, Randomized>;
 pub type Sk = SecretKey<Sha384, PSS, Randomized>;
@@ -642,228 +640,12 @@ impl ShownToken {
     }
 }
 
-/// `POST /v1/drives/{id}/redeem {"tier", "year", "nonce", "signature", "randomizer"?}`: extends the period
-/// by one month. Only the nonce hash is stored, with the tier and the drive; the same token again from
-/// that drive answers 200 again, from any other 409 `token_used`. A banned drive is refused first.
-pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
-    let drive = drives::load_drive(svc, id).await?;
-    let (_, member) = drives::authenticate_read(svc, id, req, now).await?;
-    drives::not_pending(&drive, &member)?;
-    // a banned drive cannot use the month, so it does not spend the token on it
-    crate::ban::not_banned(&drive)?;
-    // a locked drive comes back only to its owner: the proof first, the token kept until then
-    crate::archive::may_pay(svc, &drive).await?;
-    let locked = crate::archive::is_locked(&drive.status);
-    let body = req.json();
-    let shown = ShownToken::of(&body)?;
-    let tier = shown.tier.clone();
-    // a token of another tier changes the drive's tier when asked to (decision 5), else buys
-    // its worth in the drive's tier; a tier the server cannot size is none
-    let other_tier = tier != drive.tier;
-    if other_tier && locked {
-        return Err(redeem_refused(
-            RedeemRefusal::WrongTier,
-            "a locked drive comes back in its own tier; change the tier once it is back",
-        ));
-    }
-    if other_tier && (tiers::quota_of(&tier).is_none() || tiers::quota_of(&drive.tier).is_none()) {
-        return Err(redeem_refused(
-            RedeemRefusal::WrongTier,
-            "the token is for another tier",
-        ));
-    }
-    let nonce_hash = shown.check(svc, now).await?;
-    let spend = Spend::Token(&nonce_hash);
-    if !spend.begin(svc).await? {
-        // it gave its month before: to this drive, whose retry gets its answer again below, or the note beside
-        // the drives was taken away
-        let sql = "select drive from period_tokens where nonce_hash = ?";
-        let rows = svc
-            .dbs
-            .accounts
-            .query(sql, args![nonce_hash.clone()])
-            .await
-            .map_err(db_err)?;
-        if rows.is_empty() {
-            crate::log_err("a period token that gave its month has no note in accounts any more");
-            let why = "this token was already redeemed";
-            return Err(Response::error(409, "token_used", why));
-        }
-    }
-    if other_tier {
-        let answer = redeem_other_tier(svc, id, &drive, &tier, &nonce_hash, &body, now).await?;
-        spend.finish(svc).await;
-        return Ok(answer);
-    }
-    // The spend and the month are one transaction: a failure in between keeps the token. The
-    // drive's row is MAC'd (WO-1): the month is added to the row as it was read and written with a
-    // compare-and-set on its version, in the same transaction as the spend - two tokens redeemed at
-    // once are two months (the second reads the row again), and the token is kept when the row
-    // moved. From a day's start (D37): a lapsed drive's new period says nothing finer. A locked
-    // drive's month counts from its old period end (archive::add_period).
-    let tomorrow = azlin_proto::time::day_start(now) + 86_400;
-    let mut until = None;
-    for _ in 0..azlin_proto::rowsig::CAS_TRIES {
-        let Some(read) = drives::entitlement::read(svc, id, drives::entitlement::day(now)).await?
-        else {
-            return Err(Response::error(404, "no_such_drive", "unknown drive"));
-        };
-        let master = svc.current_master().await?;
-        let (after, step) = read.row.step(&master, |f| {
-            crate::archive::add_period(f, tomorrow, azlin_proto::units::Days::new(30).secs())
-        });
-        let mut tx = Tx::new();
-        tx.push(Stmt::new(
-            "insert into period_tokens(nonce_hash, tier, drive) values(?, ?, ?)",
-            args![nonce_hash.clone(), tier.clone(), id],
-        ));
-        tx.cas(step, drives::entitlement::MOVED);
-        if lapsed(&read.row.fields, tomorrow) {
-            tx.push(crate::ending::began(id, drives::entitlement::day(tomorrow)));
-        }
-        match svc.dbs.accounts.commit(&tx).await {
-            Ok(_) => {
-                until = after.period_until.map(|t| t.get());
-                break;
-            }
-            // the drive moved after the read (a refresh, the tick, a payment): read again, the
-            // token is not spent
-            Err(TxError::Refused(why)) if why == drives::entitlement::MOVED => continue,
-            Err(e @ TxError::Refused(_)) => return Err(crate::tx_err(e)),
-            Err(TxError::Failed(e)) => {
-                // Rolled back. A nonce row now means the token was spent before this request: by
-                // this drive, the answer it got then (a lost answer retried); by another, refused.
-                let earlier = svc
-                    .dbs
-                    .accounts
-                    .query(
-                        "select drive from period_tokens where nonce_hash = ?",
-                        args![nonce_hash.clone()],
-                    )
-                    .await
-                    .map_err(db_err)?;
-                let Some(row) = earlier.first() else {
-                    return Err(db_err(e));
-                };
-                if row.str("drive") != id {
-                    return Err(Response::error(
-                        409,
-                        "token_used",
-                        "this token was already redeemed",
-                    ));
-                }
-                until = drives::load_drive(svc, id).await?.period_until;
-                break;
-            }
-        }
-    }
-    if until.is_some() {
-        spend.finish(svc).await;
-    }
-    let Some(until) = until else {
-        // the row kept moving under the redemption (nothing was spent), or has no period
-        return Err(Response::error(
-            503,
-            "try_again",
-            "the drive changed meanwhile; try again",
-        ));
-    };
-    if locked {
-        // a locked drive stays locked until it is proven and paid through the day it was
-        // locked; then it comes back (at once when its files never left the servers). A retry
-        // runs this again, so a failure here heals with it.
-        let archive = crate::archive::restore_due(svc, id, now).await?;
-        let until = match &archive {
-            Some(_) => until,
-            None => drives::load_drive(svc, id)
-                .await?
-                .period_until
-                .unwrap_or(until),
-        };
-        let answer = RedeemAnswer {
-            period_until: Rfc3339::from_unix(until),
-            tier: None,
-            credited_days: None,
-            archive,
-        };
-        return Ok(Response::answer(200, &answer));
-    }
-    // paid: the unpaid hold lifted, and only it - a recovery-key lockdown pending (D42) or an
-    // operator's freeze holds on (K1-1, K2-23). A retry runs this again, so a failure here heals
-    // with it.
-    drives::change_bucket(svc, &drive.bucket, UnixSecs::new(now), |_, holds| {
-        holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid)
-    })
-    .await?;
-    Ok(Response::json(
-        200,
-        json!({"period_until": azlin_proto::time::rfc3339(until)}),
-    ))
-}
-
 /// A redemption refused as the contract words it, at its status, with a sentence for logs.
 pub(crate) fn redeem_refused(refusal: RedeemRefusal, why: impl Into<String>) -> Response {
     let mut v =
         serde_json::to_value(&refusal).unwrap_or_else(|_| json!({"error": refusal.as_str()}));
     v["message"] = json!(why.into());
     Response::json(refusal.status(), v)
-}
-
-/// What [`redeem_other_tier`] does to the drive's row (WO-1): the change, and the guards its
-/// statements had in their WHERE, now checked on the row as read.
-enum Plan {
-    /// A bigger tier at once, the period made from the remaining days credited at their worth in it.
-    Upgrade { until: i64 },
-    /// A smaller tier, a month after the paid period.
-    Smaller { secs: i64 },
-    /// The token's worth in the drive's own tier.
-    Month { secs: i64 },
-}
-
-impl Plan {
-    /// Whether the plan applies to the row as read: not locked, and for a tier change still the
-    /// tier it was made from (an upgrade also the period it was made from).
-    fn fits(&self, f: &azlin_proto::rowsig::DriveFields, tier: &str, until_now: i64) -> bool {
-        if crate::archive::is_locked(&f.status) {
-            return false;
-        }
-        match self {
-            Plan::Upgrade { .. } => {
-                f.tier == tier && f.period_until.map_or(0, |p| p.get()) == until_now
-            }
-            Plan::Smaller { .. } => f.tier == tier,
-            Plan::Month { .. } => true,
-        }
-    }
-
-    /// The row after the plan: the statements' SETs.
-    fn apply(
-        &self,
-        f: &mut azlin_proto::rowsig::DriveFields,
-        tier: &str,
-        quota_new: i64,
-        tomorrow: i64,
-    ) {
-        let current = f.period_until.map_or(0, |p| p.get());
-        let until = match self {
-            Plan::Upgrade { until } => *until,
-            Plan::Smaller { secs } | Plan::Month { secs } => {
-                current.max(tomorrow).saturating_add(*secs)
-            }
-        };
-        if matches!(self, Plan::Upgrade { .. } | Plan::Smaller { .. }) {
-            f.tier = tier.to_string();
-            f.quota_bytes = drives::entitlement::quota(quota_new);
-        }
-        f.period_until = Some(drives::entitlement::day(until));
-        f.status = "active".into();
-    }
-}
-
-/// Whether a drive has no time left on the day before `tomorrow`: a month put on it begins then. A locked one pays its old
-/// time first.
-fn lapsed(f: &azlin_proto::rowsig::DriveFields, tomorrow: i64) -> bool {
-    !crate::archive::is_locked(&f.status) && f.period_until.map_or(0, |p| p.get()) < tomorrow
 }
 
 /// What a month of `a` and of `b` are worth against each other: their monthly prices in the
@@ -891,240 +673,10 @@ pub(crate) async fn worths<H: HttpPost>(
         .unwrap_or_else(sized)
 }
 
-/// `secs` scaled by `num / den`, never past i64 (a period's seconds times a price or a size).
+/// `time` scaled by `num / den`, never past i64 (the days of a period times a price or a size).
 pub(crate) fn scaled(secs: i64, num: i64, den: i64) -> i64 {
     let v = i128::from(secs.max(0)) * i128::from(num) / i128::from(den.max(1));
     i64::try_from(v).unwrap_or(i64::MAX)
-}
-
-/// What the drive's bucket holds as a node of its block counted and signed it (HeadBucket's
-/// `x-azlin-usage-proof`, which the app passes on as `usage_proof`), fresh; `None` without such
-/// a statement. The app's own figure decides nothing: under-reported, it would let a drive keep
-/// more data than the smaller tier it pays for.
-async fn node_count<H: HttpPost>(
-    svc: &Service<H>,
-    drive: &drives::Drive,
-    body: &serde_json::Value,
-    now: i64,
-) -> Result<Option<azlin_proto::usage::UsageProof>, Response> {
-    use azlin_proto::usage::UsageProof;
-    let Some(header) = body.get("usage_proof").and_then(|p| p.as_str()) else {
-        return Ok(None);
-    };
-    let signers = svc.signers(now).await?;
-    let nodes = drives::signed_nodes(svc, drive.block_id, &signers).await?;
-    let key_of = |id: i64| {
-        nodes
-            .iter()
-            .find(|n| n.id == id)
-            .map(|n| n.sign_pubkey.clone())
-    };
-    Ok(UsageProof::verify(header, &drive.bucket, now, key_of).ok())
-}
-
-/// [`redeem`] of a token of another tier than the drive's (`tier`). With `"change_tier": true`
-/// it moves the drive to that tier (decision 5): a bigger one at once, the remaining days
-/// credited at their worth in it, from tomorrow plus the token's month; a smaller one only from
-/// [`CHANGE_AHEAD_SECS`] before the period ends and only when the drive's bytes fit as a node
-/// counted them ([`node_count`]),
-/// the month after the paid period. Without it the month buys its worth in the drive's tier
-/// (a month left from before a change). Refused before anything is spent; the spend, the drive
-/// row and the bucket's quota follow as in a month's redemption.
-async fn redeem_other_tier<H: HttpPost>(
-    svc: &Service<H>,
-    id: &str,
-    drive: &drives::Drive,
-    tier: &str,
-    nonce_hash: &str,
-    body: &serde_json::Value,
-    now: i64,
-) -> ApiResult {
-    const MONTH: i64 = 2_592_000;
-    let tomorrow = azlin_proto::time::day_start(now) + 86_400;
-    let until_now = drive.period_until.unwrap_or(0);
-    let (_, quota_new) = tiers::quota_of(tier).unwrap_or_default();
-    let (_, quota_old) = tiers::quota_of(&drive.tier).unwrap_or_default();
-    let change = body
-        .get("change_tier")
-        .and_then(|c| c.as_bool())
-        .unwrap_or(false);
-    let mut size = None;
-    let (plan, credited_days) = if change && quota_new > quota_old {
-        let (old, new) = worths(svc, &drive.tier, tier, now).await;
-        size = Some((old, new));
-        let credited = scaled(until_now - tomorrow, old, new);
-        let until = tomorrow + credited + MONTH;
-        let days = u32::try_from(credited / 86_400).unwrap_or(u32::MAX);
-        (Plan::Upgrade { until }, Some(days))
-    } else if change {
-        if until_now - now > CHANGE_AHEAD_SECS {
-            let from = Rfc3339::from_unix(until_now - CHANGE_AHEAD_SECS);
-            let why = "a smaller tier is taken at the end of the paid period";
-            return Err(redeem_refused(RedeemRefusal::ChangeNotDue { from }, why));
-        }
-        let Some(proof) = node_count(svc, drive, body, now).await? else {
-            let why =
-                "a move to a smaller tier needs a node's fresh signed count of the drive's bytes";
-            return Err(redeem_refused(RedeemRefusal::StoredBytesRequired, why));
-        };
-        let quota = u64::try_from(quota_new).unwrap_or(0);
-        // as the node's write gate counts them at the new quota: the held bytes and the trash
-        // and versions past it (ARCH27 K1-3: held alone let a drive move to a tier where every
-        // write was refused until retention purged). A statement of a node from before the
-        // retained bytes names none: its held bytes decide, as before.
-        let stored = proof.counted_against(quota);
-        if stored > quota {
-            let refusal = RedeemRefusal::DoesNotFit {
-                stored: StoredBytes(stored),
-                quota: StoredBytes(quota),
-            };
-            return Err(redeem_refused(
-                refusal,
-                "free space before the smaller tier",
-            ));
-        }
-        (Plan::Smaller { secs: MONTH }, None)
-    } else {
-        let (token, own) = worths(svc, tier, &drive.tier, now).await;
-        let secs = scaled(MONTH, token, own).max(86_400);
-        (Plan::Month { secs }, None)
-    };
-    // The drive's row is MAC'd (WO-1): the change is made here from the row as it is read and
-    // written with a compare-and-set on its version; the token is recorded only when it applied
-    // (`changes() = 1`), in the same transaction. A row that moved meanwhile (a refresh, the tick)
-    // is read again; one that no longer fits the plan (the guards the statements had in their WHERE:
-    // not locked, still the tier and the period the plan was made from) is a drive that changed.
-    let mut settled = None;
-    let mut last = None;
-    for _ in 0..azlin_proto::rowsig::CAS_TRIES {
-        let Some(read) = drives::entitlement::read(svc, id, drives::entitlement::day(now)).await?
-        else {
-            return Err(Response::error(404, "no_such_drive", "unknown drive"));
-        };
-        let master = svc.current_master().await?;
-        let fits = plan.fits(&read.row.fields, &drive.tier, until_now);
-        let planned = fits.then(|| {
-            read.row.step(&master, |f| {
-                plan.apply(f, tier, quota_new, tomorrow);
-            })
-        });
-        let result = match &planned {
-            Some((after, step)) => {
-                let mut tx = Tx::new();
-                tx.cas(step.clone(), drives::entitlement::MOVED)
-                    .push(Stmt::new(
-                        "insert into period_tokens(nonce_hash, tier, drive) values(?, ?, ?)",
-                        args![nonce_hash, tier, id],
-                    ));
-                // what its time is made of (crate::ending)
-                match (&plan, size) {
-                    (Plan::Upgrade { .. }, Some((old, new))) => {
-                        tx.extend(crate::ending::resized(
-                            id,
-                            drives::entitlement::day(tomorrow),
-                            old,
-                            new,
-                        ));
-                    }
-                    (Plan::Month { .. }, _) => {
-                        tx.push(crate::ending::given(
-                            id,
-                            after.period_until.unwrap_or_default(),
-                        ));
-                    }
-                    _ => {}
-                }
-                if lapsed(&read.row.fields, tomorrow) {
-                    tx.push(crate::ending::began(id, drives::entitlement::day(tomorrow)));
-                }
-                match svc.dbs.accounts.commit(&tx).await {
-                    Ok(rows) => Ok(Some(rows)),
-                    // the row moved after the read: nothing was written
-                    Err(TxError::Refused(_)) => Ok(Some(Vec::new())),
-                    Err(TxError::Failed(e)) => Err(e),
-                }
-            }
-            None => Ok(None),
-        };
-        match (result, planned) {
-            (Ok(Some(rows)), Some((after, _)))
-                if rows.get(1).map_or(0, |r| r.affected_rows) == 1 =>
-            {
-                settled = Some((
-                    after.period_until.map(|t| t.get()),
-                    Some(after.tier.clone()),
-                    i64::try_from(after.quota_bytes.get()).ok(),
-                ));
-                break;
-            }
-            // the row moved after the read: read again (nothing was written)
-            (Ok(Some(_)), Some(_)) => continue,
-            // the drive no longer fits, or the transaction failed
-            (result, _) => {
-                last = Some(result);
-                break;
-            }
-        }
-    }
-    let after = match (settled, last) {
-        (Some(done), _) => Some(done),
-        // the drive changed meanwhile: its own lost answer asked again, or another change
-        (None, last) => {
-            let earlier = svc
-                .dbs
-                .accounts
-                .query(
-                    "select drive from period_tokens where nonce_hash = ?",
-                    args![nonce_hash],
-                )
-                .await
-                .map_err(db_err)?;
-            match earlier.first().map(|r| r.str("drive") == id) {
-                Some(true) => {}
-                Some(false) => {
-                    return Err(redeem_refused(
-                        RedeemRefusal::TokenUsed,
-                        "this token was already redeemed",
-                    ))
-                }
-                None => {
-                    if let Some(Err(e)) = last {
-                        return Err(db_err(e));
-                    }
-                    return Err(redeem_refused(
-                        RedeemRefusal::TryAgain,
-                        "the drive changed meanwhile; try again",
-                    ));
-                }
-            }
-            let now_drive = drives::load_drive(svc, id).await?;
-            Some((
-                now_drive.period_until,
-                Some(now_drive.tier),
-                Some(now_drive.quota_bytes),
-            ))
-        }
-    };
-    let (until, now_tier, quota) = after.unwrap_or((None, None, None));
-    let until = until.ok_or_else(|| Response::error(500, "internal", "the drive's period"))?;
-    // paid: the unpaid hold lifted, and only it (a recovery-key lockdown pending, D42, or an
-    // operator's freeze holds on: K1-1, K2-23), at the tier's quota; a retry runs this again, so
-    // a failure here heals with it
-    drives::change_bucket(svc, &drive.bucket, UnixSecs::new(now), |b, holds| {
-        holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid);
-        if let Some(q) = quota {
-            b.quota_bytes = azlin_proto::units::ByteSize::from_i64(q).unwrap_or_default();
-        }
-    })
-    .await?;
-    let changed = now_tier.filter(|t| change && t == tier);
-    let answer = RedeemAnswer {
-        period_until: Rfc3339::from_unix(until),
-        tier: changed,
-        credited_days: credited_days.filter(|_| change),
-        archive: None,
-    };
-    Ok(Response::answer(200, &answer))
 }
 
 /// The client side (AzDrive, tests): blind a fresh token message for `tier`/`year`.
@@ -1169,16 +721,8 @@ pub fn client_finalize(
 }
 
 #[cfg(test)]
-#[path = "tests/redeem_tests.rs"]
-mod redeem_tests;
-
-#[cfg(test)]
 #[path = "tests/instalment_tests.rs"]
 mod instalment_tests;
-
-#[cfg(test)]
-#[path = "tests/tier_change_tests.rs"]
-mod tier_change_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1216,86 +760,6 @@ mod tests {
     fn error_of(r: &Response) -> String {
         let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
         v["error"].as_str().unwrap_or("").to_string()
-    }
-
-    /// An issuer key is private key material: it comes from `azctl token keys` (the Worker's
-    /// secret, the native server's `--issuer-keys`), never from a request. A native server with a
-    /// state directory answers a missing one the way the Worker does and writes nothing.
-    /// WO-1: the plan of a tier change (or of a month in another tier's worth) applies only to the
-    /// row it was made from - the guards the statements had in their WHERE, now checked on the row as
-    /// read - and does what the statements' SETs did.
-    #[test]
-    fn wo_1_a_plan_applies_only_to_the_row_it_was_made_from() {
-        use azlin_proto::rowsig::{DriveFields, RecoveryKeys};
-        use azlin_proto::units::{ByteSize, UnixSecs};
-        let row = |tier: &str, status: &str, until: i64| DriveFields {
-            id: "d_x".into(),
-            bucket: "d-x".into(),
-            tier: tier.into(),
-            quota_bytes: ByteSize::gib(1),
-            status: status.into(),
-            period_until: Some(UnixSecs::new(until)),
-            recovery_keys: RecoveryKeys::NeverHad,
-        };
-        let up = Plan::Upgrade { until: 5_000 };
-        assert!(up.fits(&row("100GB", "active", 5), "100GB", 5));
-        assert!(
-            !up.fits(&row("1TB", "active", 5), "100GB", 5),
-            "its tier moved"
-        );
-        assert!(
-            !up.fits(&row("100GB", "active", 6), "100GB", 5),
-            "its period moved"
-        );
-        for locked in ["archived", "restore_pending"] {
-            assert!(!up.fits(&row("100GB", locked, 5), "100GB", 5), "{locked}");
-        }
-        let down = Plan::Smaller { secs: 30 };
-        assert!(
-            down.fits(&row("1TB", "read_only", 6), "1TB", 5),
-            "any period"
-        );
-        assert!(
-            !down.fits(&row("50GB", "active", 5), "1TB", 5),
-            "its tier moved"
-        );
-        assert!(!down.fits(&row("1TB", "archived", 5), "1TB", 5), "locked");
-        let month = Plan::Month { secs: 100 };
-        assert!(
-            month.fits(&row("50GB", "read_only", 1), "1TB", 5),
-            "any tier"
-        );
-        assert!(
-            !month.fits(&row("1TB", "restore_pending", 1), "1TB", 5),
-            "locked"
-        );
-        // what the statements set
-        let done = |f: &DriveFields| {
-            (
-                f.tier.clone(),
-                f.status.clone(),
-                f.period_until.map(|p| p.get()),
-                f.quota_bytes.get(),
-            )
-        };
-        let mut f = row("100GB", "read_only", 50);
-        up.apply(&mut f, "1TB", 1_000, 20);
-        assert_eq!(
-            done(&f),
-            ("1TB".into(), "active".into(), Some(5_000), 1_000)
-        );
-        // the paid period's end or tomorrow, whichever is later, then the month
-        let mut f = row("1TB", "read_only", 50);
-        down.apply(&mut f, "50GB", 500, 20);
-        assert_eq!(done(&f), ("50GB".into(), "active".into(), Some(80), 500));
-        let mut f = row("1TB", "active", 10);
-        let before = f.quota_bytes.get();
-        month.apply(&mut f, "100GB", 7, 20);
-        assert_eq!(
-            done(&f),
-            ("1TB".into(), "active".into(), Some(120), before),
-            "tomorrow is later than the period; the tier and the quota stay"
-        );
     }
 
     #[test]

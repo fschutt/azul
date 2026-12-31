@@ -1,7 +1,7 @@
 //! The checkout routes of the provider adapters (the claim contract, extended):
 //! the offers, a checkout's provider session, another surface for it, abandoning it, ending a
 //! recurring plan, the providers' webhooks, and the hourly reconcile that reads pending
-//! checkouts back from their provider so a lost webhook only delays a drive.
+//! checkouts back from their provider so a lost webhook only delays the months.
 //!
 //! A provider event becomes an [`Outcome`], and [`apply`] turns it into the payment side's state
 //! through the paths the dev provider uses too (`payments::approve`, `payments::record_reversal`):
@@ -21,7 +21,7 @@ use super::{
 };
 use azlin_contract::{AbandonAnswer, AbandonWire, CheckoutId, CheckoutRefusal, IdempotentScope};
 
-use crate::idempotent::{Committed, Guard, Kept, Once};
+use crate::idempotent::{Committed, Kept, Once};
 use crate::money_seal::{self, Sale};
 use crate::{db_err, log_err, payments, tx_err, ApiResult, Request, Response, Service};
 
@@ -545,7 +545,7 @@ fn amount_unread(obj: &str) -> Response {
     )
 }
 
-/// Links provider objects to a checkout (the payment side's own table: it never names a drive).
+/// Links provider objects to a checkout (the payment side's own table: it never names an account of the storage).
 async fn link<H: HttpPost>(
     svc: &Service<H>,
     provider: &str,
@@ -876,7 +876,7 @@ pub async fn surface<H: HttpPost>(
 /// contract's `AbandonWire`: `expired` (and `declined`, `reversed`, `rejected` for one that
 /// ended before) lets the app drop the checkout's claim key; a cash checkout waits for its
 /// letter (`pending`). A checkout that was paid - approved, or a session completed meanwhile
-/// whose webhook is still on its way - is refused as 409 `checkout_paid`: its drive comes with
+/// whose webhook is still on its way - is refused as 409 `checkout_paid`: its months come with
 /// the payment, and an app that read a 200 as "abandoned" would throw its key away. One named by
 /// an `x-azlin-idempotency` key ([`IdempotentScope::Abandon`]) keeps its answer with the
 /// checkout's expiry, and the same abandon asked again gets it.
@@ -905,7 +905,7 @@ pub async fn abandon<H: HttpPost>(
         )
     };
     let paid = || {
-        let why = "the checkout was paid: its drive comes with the payment's confirmation";
+        let why = "the checkout was paid: its months come with the payment's confirmation";
         Response::refused(CheckoutRefusal::CheckoutPaid, why)
     };
     match c.status.as_str() {
@@ -948,11 +948,11 @@ pub async fn abandon<H: HttpPost>(
     };
     let expire = vec![Stmt::new(sql, args![id])];
     match once
-        .commit(svc, expire, Guard::Always, vec![], &kept, now)
+        .commit(svc, expire, &kept, now)
         .await?
     {
         Committed::Repeat(first) => Ok(first.answer_to("")),
-        _ => Ok(Response::json(200, body)),
+        Committed::Written(_) | Committed::Refused => Ok(Response::json(200, body)),
     }
 }
 
@@ -1502,7 +1502,7 @@ pub(crate) async fn apply<H: HttpPost>(
         return Ok("short payment");
     }
     // credits are spent within minutes, so a top-up is paid by money alone: not by a debit that was
-    // submitted or a payment that was agreed to (D37's good faith is for a drive's months), and
+    // submitted or a payment that was agreed to (D37's good faith is for the months of an account), and
     // money that comes after its page ran out is the payer's all the same
     let c = if c.tier == crate::credits_topup::TIER {
         let agreed = matches!(o.kind, OutcomeKind::Pending | OutcomeKind::Authorized);
@@ -1903,7 +1903,7 @@ pub const UNREAD_DEBIT_FAILURE: &str = "a failed debit could not be read back fr
 
 /// Says that failed debits could not be read back, with how many there are (the last
 /// [`UNREAD_DEBITS_DAYS`] days), as an event of the tick for the watcher: no return was booked for any
-/// of them, so each payer keeps the drive and the months not yet issued, and the Worker keeps no log.
+/// of them, so each payer keeps the months, also those not yet issued, and the Worker keeps no log.
 /// A failed write is logged; the decision itself is not changed.
 async fn say_unread_debits<H: HttpPost>(
     svc: &Service<H>,
@@ -1934,7 +1934,7 @@ async fn say_unread_debits<H: HttpPost>(
     };
     let count = n.map_or_else(|| "some".to_string(), |n| n.to_string());
     let what = format!(
-        "{count} failed debit(s) could not be read back from {provider} ({why}): no return was booked, so each payer keeps the drive and the months not yet issued - `azctl payments list --all --kind declined` names them; the restricted key's read of payments (PRICES.md 13.4) is the usual cause"
+        "{count} failed debit(s) could not be read back from {provider} ({why}): no return was booked, so each payer keeps the months, also those not yet issued - `azctl payments list --all --kind declined` names them; the restricted key's read of payments (PRICES.md 13.4) is the usual cause"
     );
     svc.record_noted(&[crate::Problem::new(crate::EVENT_TICK, what)], &[], now)
         .await;
@@ -2772,9 +2772,9 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
 /// cancelled before it loads, in a browser it says what happens next.
 pub fn return_page(which: &str) -> Response {
     let (title, text) = match which {
-        "ok" => ("Payment received", "AzDrive adds your drive in a moment. You can close this tab."),
+        "ok" => ("Payment received", "AzDrive adds your storage in a moment. You can close this tab."),
         "cancel" => ("Payment cancelled", "Nothing was charged. You can close this tab and pick another way to pay in AzDrive."),
-        "pending" => ("Payment on its way", "Your bank confirms the payment in a few days; AzDrive adds your drive then. You can close this tab."),
+        "pending" => ("Payment on its way", "Your bank confirms the payment in a few days; AzDrive adds your storage then. You can close this tab."),
         _ => return Response::error(404, "not_found", "no such page"),
     };
     let html = format!(

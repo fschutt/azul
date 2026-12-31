@@ -1,5 +1,5 @@
 //! The key an order names for its sign-up (`POST /v1/checkout`). The app makes a key pair for each
-//! order and sends the public half; once the payment is approved, the drive's sign-up is sealed to
+//! order and sends the public half; once the payment is approved, the key that fetches the months is sealed to
 //! it and only the sealed text is kept, so nobody but the app that ordered reads it, this server's
 //! own database included.
 //!
@@ -259,13 +259,13 @@ pub(crate) async fn problem<H: HttpPost>(svc: &Service<H>, now: Now) -> Option<S
         .filter(|r| ClaimKey::of_row(&masters, &r.str("id"), &r.str("claim_key")).is_none())
         .count();
     (bad > 0).then(|| {
-        format!("{bad} waiting order(s) have a key this server does not read: once paid, no drive could be handed out (a token master was retired, or this build is older than the one that took them)")
+        format!("{bad} waiting order(s) have a key this server does not read: once paid, no months could be handed out (a token master was retired, or this build is older than the one that took them)")
     })
 }
 
 /// The sealed sign-up the row of the checkout `id` keeps, for the app that polls; none once it was
 /// purged. A database without the table is behind the code and says so (503), and is no approved
-/// checkout without a drive (REVIEW28 X-AR3-N6).
+/// checkout without its months.
 pub(crate) async fn sealed_text<H: HttpPost>(
     svc: &Service<H>,
     id: &str,

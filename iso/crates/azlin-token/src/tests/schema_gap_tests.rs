@@ -1,10 +1,9 @@
 //! A database behind the code (REVIEW28 X-AR3-N6, ARCH28 RF14 step 5): a guard that reads a
 //! table or column the database lacks says so - 503, and a page from the tick - and never reads
-//! it as "no rows". About thirty arms matched SQLite's "no such table" and went on with an empty
-//! answer: the restore queue's limit read 0, the bans' sweep returned Ok, a kept answer was
-//! found nowhere and the request granted again, a recovery key list was empty, a claim ticket
-//! unknown. The documented rollout order (the database first) makes each unreachable; the day
-//! one fires, an out-of-order deploy had silently turned a guard off.
+//! it as "no rows". Many arms once matched SQLite's "no such table" and went on with an empty
+//! answer: a kept answer was found nowhere, and the request was granted again. The documented
+//! rollout order (the database first) makes each unreachable; the day one fires, an out-of-order
+//! deploy had silently turned a guard off.
 //!
 //! Each test drops what the guard reads on the SQLite stand-in and enters through the function
 //! production calls. A child of `repeats_sqlite_tests`, whose worlds it uses.
@@ -12,78 +11,26 @@
 use super::*;
 use crate::sqlite_db::sqlite_service;
 
-/// The restore queue: the limit read 0 and the request went on - announcing the restore,
-/// creating the table it should have found and queueing it. Now the request stops at the read.
+/// A kept answer looked for in a table that is not there was found nowhere, and the repeat of an
+/// order whose answer was lost made a second one. Now it is refused until the database is whole.
 #[test]
-fn x_ar3_n6_a_restore_on_a_database_without_its_queue_is_refused_not_queued() {
-    let (svc, db) = paid_drive();
-    db.exec("drop table restore_requests");
-    let body = json!({"prefix": "docs/", "as_of": T - 3600}).to_string();
-    let r = ask(&svc, call("POST", "/v1/drives/d_x/restore", &body), T);
-    assert_eq!(r.status, 503, "{}", body_of(&r));
-    assert!(
-        db.try_exec("select 1 from restore_requests").is_err(),
-        "the request created no table"
-    );
-    assert_eq!(
-        db.count("from restore_announcements"),
-        0,
-        "announced no restore"
-    );
-    assert_eq!(logged(&db, "restore_requested"), 0);
-}
-
-/// A kept answer looked for in a table that is not there was found nowhere, and the repeat of a
-/// grant whose answer was lost was granted again. Now it is refused until the database is whole.
-#[test]
-fn x_ar3_n6_a_grant_on_a_database_without_kept_answers_is_refused_not_granted_again() {
-    let (svc, db) = paid_drive();
+fn x_ar3_n6_an_order_on_a_database_without_kept_answers_is_refused_not_made_again() {
+    use crate::price_tests::{decided, shown, T0};
+    let (svc, db) = crate::sqlite_db::priced_sqlite(&[(decided(1, 0), true)]);
     db.exec("drop table idempotent_answers");
-    let body = json!({"member": "laptop"}).to_string();
+    let (_, public) = azlin_proto::claim::generate();
+    let order = json!({
+        "tier": "1TB", "method": "sepa", "months": 12, "country": "DE",
+        "shown": shown(1, 5999, "EUR"),
+        "claim_key": azlin_proto::b64(&public),
+    });
     let r = ask(
         &svc,
-        keyed(call("POST", "/v1/drives/d_x/members", &body), KEY),
-        T,
+        keyed(post("/v1/checkout", &order.to_string()), KEY),
+        T0,
     );
     assert_eq!(r.status, 503, "{}", body_of(&r));
-    assert_eq!(db.count("from drive_members where member = 'laptop'"), 0);
-    assert_eq!(
-        db.count("from drive_tokens where member = 'laptop'"),
-        0,
-        "no family granted"
-    );
-}
-
-/// A drive's recovery keys read from a table that is not there were none: `no_recovery_key` for a
-/// lockdown, an empty list for the owner. Now the read says it failed.
-#[test]
-fn x_ar3_n6_the_recovery_keys_of_a_database_without_their_table_are_unreadable_not_none() {
-    let (svc, db) = paid_drive();
-    db.exec("drop table recovery_keys");
-    let r = ask(&svc, call("GET", "/v1/drives/d_x/recovery_keys", ""), T);
-    assert_eq!(r.status, 503, "{}", body_of(&r));
-}
-
-/// A claim ticket looked for in a table that is not there was an unknown ticket (401): the owner
-/// of a sealed sign-up was told the ticket was wrong. Now the database is what is wrong.
-#[test]
-fn x_ar3_n6_a_claim_on_a_database_without_tickets_is_unavailable_not_unknown() {
-    let (svc, db) = paid_drive();
-    db.exec("drop table drive_claims");
-    let body = json!({"ticket": "a-ticket"}).to_string();
-    let r = ask(&svc, call("POST", "/v1/drives/d_x/claim", &body), T);
-    assert_eq!(r.status, 503, "{}", body_of(&r));
-}
-
-/// The bans' sweep on a database without the ban columns returned Ok: nothing banned, nothing
-/// locked, no word of it. Now it fails, and the tick records the failure as a problem.
-#[test]
-fn x_ar3_n6_the_ban_sweep_of_a_database_without_the_ban_columns_fails_loudly() {
-    let (svc, db) = paid_drive();
-    // the column is in an index (drives_ban_due): renamed, it is as missing as dropped
-    db.exec("alter table drives rename column ban_until to ban_until_old");
-    let swept = ready(crate::ban::lock_bans(&svc, T));
-    assert_eq!(swept.err().map(|e| e.status), Some(503), "the sweep fails");
+    assert_eq!(db.count("from checkouts"), 0, "no order");
 }
 
 /// Without `master_generations` the server took itself for a database from before generations:
@@ -91,7 +38,7 @@ fn x_ar3_n6_the_ban_sweep_of_a_database_without_the_ban_columns_fails_loudly() {
 /// from before; the signers and the master to mint with are unreadable.
 #[test]
 fn x_ar3_n6_a_database_without_generations_is_no_database_from_before_them() {
-    let (svc, db) = paid_drive();
+    let (svc, db) = sqlite_service();
     db.exec("drop table master_generations");
     let signers = ready(svc.signers(T));
     assert_eq!(
@@ -105,46 +52,6 @@ fn x_ar3_n6_a_database_without_generations_is_no_database_from_before_them() {
         Some(503),
         "the master to mint with is unreadable"
     );
-}
-
-/// The newest restore of a drive's bucket (azlin-proto `announce::answer_for`, the last raw arm of the
-/// restore path): read from a table that was not there it was `null`, and every refresh and the
-/// drive's info answered 200 "no restore was announced" - a drive the operator restored was then
-/// refused by its devices as a rollback, with no word anywhere. Now the read fails: 503 on both
-/// routes. The schema applied between two reads is no memory of "none": the same call answers.
-#[test]
-fn x_ar3_n6_a_drive_s_info_on_a_database_without_its_announcements_is_unavailable_not_no_restore() {
-    let (svc, db) = paid_drive();
-    let info = || ask(&svc, call("GET", "/v1/drives/d_x", ""), T);
-    let whole = info();
-    assert_eq!(whole.status, 200, "setup: {}", body_of(&whole));
-    assert!(
-        body_of(&whole)["restore"].is_null(),
-        "setup: a whole database with no announcement says null"
-    );
-    db.exec("drop table restore_announcements");
-    let r = info();
-    assert_eq!(r.status, 503, "{}", body_of(&r));
-    assert!(body_of(&r).get("restore").is_none(), "{}", body_of(&r));
-    // the schema is applied between two reads: nothing kept the first answer as "none"
-    db.exec(&crate::schema_table("restore_announcements"));
-    let again = info();
-    assert_eq!(again.status, 200, "{}", body_of(&again));
-    assert!(body_of(&again)["restore"].is_null());
-    // a column the table lacks is as missing as the table
-    db.exec("alter table restore_announcements rename column sig to sig_old");
-    assert_eq!(info().status, 503, "a column that is not there");
-}
-
-/// The same read on a refresh (`POST /v1/drives/d_x/credentials`), in a world of its own: the refresh
-/// is the route a restored drive's devices ask first.
-#[test]
-fn x_ar3_n6_a_refresh_on_a_database_without_its_announcements_is_unavailable_not_no_restore() {
-    let (svc, db) = paid_drive();
-    db.exec("drop table restore_announcements");
-    let r = ask(&svc, call("POST", "/v1/drives/d_x/credentials", "{}"), T);
-    assert_eq!(r.status, 503, "{}", body_of(&r));
-    assert!(body_of(&r).get("credentials").is_none(), "{}", body_of(&r));
 }
 
 /// The tax queries (tax.rs, the last raw arm of this crate) made the tax tables when they found none

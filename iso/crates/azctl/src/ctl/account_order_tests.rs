@@ -62,7 +62,7 @@ fn an_order_stands_in_the_table_and_the_operator_signed_it() {
         assert!(counts(&ctl).await.is_empty(), "a plan writes no row");
 
         let before = now();
-        let link = about_link(LINK, LinkIs::Blocked).expect("a link");
+        let link = LinkIs::Blocked.of(link_id(LINK).expect("a link"));
         let all = [Does::Lock, Does::Close, link, Does::Unlock];
         for does in all {
             ordered(&ctl, does).await.expect("ordered");
@@ -311,7 +311,7 @@ fn every_command_gives_its_order() {
         let command = format!("account {}", words[0]);
         assert_eq!(meaning(&does).command, command);
     }
-    let link = |is| about_link(&format!(" {LINK}\n"), is).unwrap();
+    let link = |is: LinkIs| is.of(link_id(&format!(" {LINK}\n")).unwrap());
     assert_eq!(link(LinkIs::Blocked).to_string(), "block_link abcdefghijkl");
     assert_eq!(link(LinkIs::Open).to_string(), "unblock_link abcdefghijkl");
 }
@@ -334,7 +334,7 @@ fn a_day_that_no_order_can_have_is_refused() {
         assert!(typed(&["lock", account]).is_err(), "{account}");
     }
     for link in ["ABCDEFGHIJKL", "abcdefghijk", "abcdefghijkl#key", ""] {
-        assert!(about_link(link, LinkIs::Blocked).is_err(), "{link}");
+        assert!(link_id(link).is_err(), "{link}");
     }
 }
 

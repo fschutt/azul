@@ -1,5 +1,5 @@
 //! The payment side (§13.4, §18.2, D19, D37): checkouts, the fake provider with its test rules, vouchers,
-//! payment events. It knows checkout IDs, tiers, amounts and VAT countries, never a drive.
+//! payment events. It knows checkout IDs, tiers, amounts and VAT countries, never an account of a storage.
 //!
 //! Mock rules (phase 0): card `4242 4242 4242 4242` approves, `4000 0000 0000 0002` declines (Luhn-checked,
 //! never stored); IBAN `DE89 3704 0044 0532 0130 00` approves at once, any other valid IBAN after 2 s;
@@ -22,19 +22,18 @@ use azlin_contract::{
 use serde::Serialize;
 
 use crate::claim_key::{self, ClaimKey};
-use crate::idempotent::{Committed, Guard, Kept, Once};
+use crate::idempotent::{Committed, Kept, Once};
 use crate::money_seal::{Order, Sale, Spend};
 use crate::{
-    cash, db_err, drives, log_err, money_seal, pool, tiers, tx_err, ApiResult, Request, Response,
-    Service,
+    cash, db_err, log_err, money_seal, tiers, tx_err, ApiResult, Request, Response, Service,
 };
 
 /// How long a sealed signup stays for its app to fetch (CLAIM CONTRACT v1): it is not deleted on
-/// read, so an app that crashed before it saved the drive gets it again; purged this many days
+/// read, so an app that crashed before it saved its months gets them again; purged this many days
 /// after its `day`. A cash buyer's stays [`CASH_HANDOFF_KEPT_DAYS`] ([`purge_handoffs`]). The number is the
 /// contract's ([`azlin_contract::HANDOVER_KEPT_DAYS`]), which the client's erase of the hand-over's secret reads
-/// as well: a server that kept a hand-over longer than the client keeps its secret leaves a paid drive nobody can
-/// open (X-DELTA-MONEY6-7).
+/// as well: a server that kept a hand-over longer than the client keeps its secret leaves paid months nobody can
+/// fetch (X-DELTA-MONEY6-7).
 pub const HANDOFF_KEPT_DAYS: azlin_proto::units::Days =
     azlin_proto::units::Days::new(azlin_contract::HANDOVER_KEPT_DAYS);
 
@@ -43,7 +42,7 @@ pub const HANDOFF_KEPT_DAYS: azlin_proto::units::Days =
 /// opened - up to [`cash::EXPIRES_SECS`] (60 days) after the order, whenever that is - and the
 /// buyer's app asks once a day, only while it runs (a holiday, a replaced computer). The approval
 /// nulls the claim key, so the server cannot seal a signup again: a hand-over purged before the app
-/// came for it is a paid drive nobody can open. The factor is the contract's
+/// came for it is paid months nobody can fetch. The factor is the contract's
 /// ([`azlin_contract::CASH_HANDOVER_FACTOR`]), as the days are (X-DELTA-MONEY6-7).
 pub const CASH_HANDOFF_FACTOR: u32 = azlin_contract::CASH_HANDOVER_FACTOR;
 
@@ -311,7 +310,7 @@ async fn new_price<H: HttpPost>(
     })?;
     if gated {
         let accounts = &svc.dbs.accounts;
-        let (sold, _) = tiers::sold_in(accounts, now).await.map_err(db_err)?;
+        let sold = tiers::sold_in(accounts, now).await.map_err(db_err)?;
         let gate = tiers::sellable(svc, view, &ladder, &sold, now);
         if let TierState::Closed(why) = gate.state(&tier.id) {
             tiers::count_refusal(svc, &tier.id, now).await;
@@ -386,7 +385,7 @@ async fn lock_of<H: HttpPost>(
     )
     .await?;
     if azlin_proto::prices::normalize_id(&row.str("tier")) != tier_id {
-        let why = "a renewal keeps its tier; buy another tier as a new drive";
+        let why = "a renewal keeps its tier; order another tier without the earlier order";
         return Err(Response::error(400, "lock_tier", why));
     }
     if let Some(by) = row.opt_str("renewed_by") {
@@ -410,7 +409,7 @@ async fn lock_of<H: HttpPost>(
 }
 
 /// The price of a renewal under `lock`: that version's price in its currency (or today's when
-/// lower) until a signed price change moves it. A renewal adds months to a drive that exists, so
+/// lower) until a signed price change moves it. A renewal adds months to an account that exists, so
 /// the capacity gate does not apply. Each lock renews once; a renewal that was never paid gives
 /// it back.
 async fn renewal_price<H: HttpPost>(
@@ -578,16 +577,12 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         Some(r) => Some(lock_of(svc, &view, r, &tier_id, now).await?),
         None => None,
     };
-    // period tokens only, for a drive the app has (one without a kept lock, or a change of its
-    // tier): no pool drive. Its tier's capacity is asked only for a bigger tier, the one sale
-    // that grows a drive.
-    let tokens_only =
-        lock.is_none() && body.get("grant").and_then(|g| g.as_str()) == Some("period_tokens");
-    let gated = !tokens_only
-        || body
-            .get("upgrade")
-            .and_then(|u| u.as_bool())
-            .unwrap_or(false);
+    // Whether the cluster has room is asked for a new account and for a bigger plan. An app that pays again for an account
+    // of the same size says so (`grant` without `upgrade`): who has files here can always pay for them, also when nobody
+    // new is taken. The server cannot check that word, because nobody knows whose account an order is for (D37); a wrong
+    // one buys a plan that was paid for.
+    let again = body.get("grant").and_then(|g| g.as_str()) == Some("period_tokens")
+        && body.get("upgrade").and_then(serde_json::Value::as_bool) != Some(true);
     let currencies = match &lock {
         Some(l) => vec![l.currency.clone()],
         None => payer_currencies(svc, &view, &body, &tier_id, &base, now),
@@ -666,7 +661,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     };
     let priced = match &lock {
         Some(l) => renewal_price(svc, &view, l, &tier_id, &method, months, now).await?,
-        None => new_price(svc, &view, &tier_id, &method, months, &currency, gated, now).await?,
+        None => new_price(svc, &view, &tier_id, &method, months, &currency, !again, now).await?,
     };
     if cash.is_some() && priced.currency != cash::CURRENCY {
         let why = "cash by post is taken in EUR only";
@@ -720,14 +715,13 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         renews: priced.renews.clone(),
         provider: choice.as_ref().map(|c| c.provider.clone()),
         recurring,
-        tokens_only,
         ladder_version: i64::try_from(priced.version).ok(),
     };
     let master = svc.current_master().await?;
     let mac = money_seal::seal(&master, &order.msg());
     let insert = Stmt::new(
-        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews, provider, provider_ref, provider_method, recurring, tokens_only, mac) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat.entry.rate_permille, status, day, business_vat, claim_key.to_row(&master, &id), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring, i64::from(tokens_only), mac],
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews, provider, provider_ref, provider_method, recurring, mac) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat.entry.rate_permille, status, day, business_vat, claim_key.to_row(&master, &id), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring, mac],
     );
     // no `alter table` in a purchase's way: a database `schema apply` has not reached is behind
     // the code (503 and a page from the tick), REVIEW28 X-AR3-N6
@@ -791,7 +785,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         body: out.clone(),
     };
     match once
-        .commit(svc, vec![], Guard::Always, vec![], &kept, now)
+        .commit(svc, vec![], &kept, now)
         .await
     {
         // the same order made at the same time came first: its checkout is the answer
@@ -951,11 +945,6 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
     }
 }
 
-/// Approval: takes a drive of the pool (provisioned ahead of any purchase, D37), seals its signup
-/// to the checkout's claim key and records the payment event; the first debit comes after the free
-/// month (§13.4). Nothing on the drive side is written here, and the payment side keeps the day
-/// only. Idempotent: a second approval of a checkout changes nothing (the handoff's key admits
-/// one).
 /// A new issue key for a paid checkout's period tokens (AZLINSEC17 F24): `(key, its hash)`. Made
 /// at approval, handed to the app only inside the sealed signup (`period_tokens.issue_key`), kept
 /// as its hash on the checkout: the checkout id alone (which the provider knows) issues nothing.
@@ -980,8 +969,8 @@ pub fn issue_key_ok(stored_hash: Option<&str>, given: Option<&str>) -> bool {
     !key.is_empty() && azlin_proto::ct_eq(issue_key_hash(key).as_bytes(), want.as_bytes())
 }
 
-/// Whether `mandate` is stopped (§18.2: a repeated reversal, or `payments stop-mandate`): no drive
-/// and no period token for any checkout of it. A stop that sits on a reversal a correction answers
+/// Whether `mandate` is stopped (§18.2: a repeated reversal, or `payments stop-mandate`): no
+/// period token for any checkout of it. A stop that sits on a reversal a correction answers
 /// ([`restore_reversal`]: a refund that failed, a dispute the merchant won) is no stop any more
 /// ([`stopping_sql`], MONEY5-7).
 ///
@@ -1008,6 +997,9 @@ pub async fn mandate_stopped<H: HttpPost>(
     Ok(!rows.is_empty())
 }
 
+/// Approval: seals the key for the checkout's months to its claim key and records the payment event. Which account gets the
+/// months is written nowhere here, and the payment side keeps the day only (D37). Idempotent: a second approval of a
+/// checkout changes nothing (the handoff's key admits one).
 pub async fn approve<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Result<(), Response> {
     approve_paid(svc, id, None, now).await
 }
@@ -1150,11 +1142,11 @@ pub(crate) async fn approve_noted<H: HttpPost>(
     }
     let claim_key = match row.opt_str("claim_key") {
         None if top_up => None,
-        // every order names a key when it is made: without one, nobody could open the drive that it pays for. So
+        // every order names a key when it is made: without one, nobody could fetch the months that it pays for. So
         // nothing is booked, the provider sends the payment again, and the log says why
         None => return Err(claim_key::unproven("the claim key, which is missing,")),
         // a key that is there and does not read is no order without one: the money is not booked
-        // for a drive that cannot be handed out
+        // for months that nobody can fetch
         Some(kept) => {
             let masters = svc.verifying_masters(now).await?;
             let key = ClaimKey::of_row(&masters, id, &kept);
@@ -1162,7 +1154,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         }
     };
     let Some(claim_key) = claim_key else {
-        // a top-up of credits: it hands out no drive, so it names no key
+        // a top-up of credits: it hands out no months, so it names no key
         let mut tx = Tx::new();
         tx.extend(note.clone())
             .push(approval)
@@ -1173,13 +1165,10 @@ pub(crate) async fn approve_noted<H: HttpPost>(
             Err(TxError::Failed(e)) => Err(db_err(e)),
         };
     };
-    // A renewal (it used an earlier checkout's price lock) or a checkout of period tokens only
-    // adds months to a drive its app has: the sealed signup carries only the period tokens' key,
-    // no drive.
+    // a renewal used an earlier checkout's price lock
     let renewal = row.opt_str("renews");
-    let tokens_only = row.opt_i64("tokens_only") == Some(1);
     let tier = row.str("tier");
-    // the key the app's period tokens are issued against, sealed with the drive (AZLINSEC17 F24)
+    // the key the app's period tokens are issued against, sealed to the app's key (AZLINSEC17 F24)
     let (issue_key, issue_hash) = new_issue_key();
     let months = row.i64("months");
     // a monthly plan's key stays with the app for the months each payment adds
@@ -1198,154 +1187,102 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         ladder_version: row.opt_i64("ladder_version"),
     };
     let mac = money_seal::seal(&svc.current_master().await?, &sale.msg());
-    // Nothing is taken before the transaction below: the drive is picked (it writes nothing), and
-    // the transaction's FIRST statement takes its slot (ARCH28 RF24). Every end of that
-    // transaction - refused, cut, its answer lost - leaves the slot where it was or the drive
-    // handed out by the handoff row it wrote: nothing is given back, and nothing is guessed
-    // about an answer that was lost. A slot taken meanwhile refuses the whole, with nothing
-    // written, and the next pick is another drive.
-    for _ in 0..pool::PICKS_MAX {
-        // The drive side: a drive of the pool, made before this checkout existed (D37). The app
-        // learns about it only by opening the sealed signup with the key it made for this
-        // checkout; the plaintext never rests anywhere. Its first credentials start at the
-        // approval's 6-hour slot.
-        let picked = if renewal.is_some() || tokens_only {
-            None
-        } else {
-            Some(pool::pick(svc, &tier, now).await?)
-        };
-        let (mut signup, key) = match &picked {
-            Some(p) => {
-                let first = pool::first_credentials_at(now);
-                let token = p.token.expose();
-                drives::signup_response_tx(
-                    svc,
-                    &p.drive,
-                    "Azlin Storage",
-                    drives::OWNER_MEMBER,
-                    token,
-                    first,
-                )
-                .await?
-            }
-            None => (
-                json!({"renewal_of": renewal, "grant": "period_tokens", "tier": tier}),
-                Tx::new(),
-            ),
-        };
-        signup["period_tokens"] = json!({"checkout_id": id, "months": months, "issue_key": issue_key, "recurring": recurring});
-        // each computer that opens it claims a token family of its own (CASHBAN17)
-        if let Some(p) = &picked {
-            signup["claim"] = pool::claim_fields(p.token.expose());
-        }
-        let plain = zeroize::Zeroizing::new(
-            serde_json::to_vec(&signup)
-                .map_err(|e| Response::error(500, "internal", e.to_string()))?,
-        );
-        let sealed = claim_key.seal(id, &plain)?;
-        let master = svc.current_master().await?;
-        let sealed = claim_key::kept(&master, claim_key::SEALED, id, &sealed);
-        let mut stmts = Tx::new();
-        if let Some(p) = &picked {
-            p.claim(&mut stmts);
-        }
+    // What the app gets: the key for its months. It gives them to an account itself, and nobody here learns to which (D37).
+    // Only the app can open it, with the key it made for this checkout; the plaintext never rests anywhere.
+    let grant = json!({
+        "renewal_of": renewal,
+        "grant": "period_tokens",
+        "tier": tier,
+        "period_tokens": {"checkout_id": id, "months": months, "issue_key": issue_key, "recurring": recurring},
+    });
+    let plain = zeroize::Zeroizing::new(
+        serde_json::to_vec(&grant).map_err(|e| Response::error(500, "internal", e.to_string()))?,
+    );
+    let sealed = claim_key.seal(id, &plain)?;
+    let master = svc.current_master().await?;
+    let sealed = claim_key::kept(&master, claim_key::SEALED, id, &sealed);
+    let mut stmts = Tx::new();
+    stmts
+        .extend(note.clone())
+        .push(Stmt::new(
+            "insert into signup_handoff(checkout_id, sealed, day) values(?,?,?)",
+            args![id, sealed.clone(), handoff_day],
+        ))
+        .push(approval)
+        .check(Check::Changed(1), APPROVED_MEANWHILE);
+    // a renewal takes its earlier checkout's price lock in the approval's own transaction
+    // (MONEY2-6): the lower price is never used twice, and a refused approval writes nothing
+    if let Some(earlier) = &renewal {
         stmts
-            .extend(note.clone())
-            .push(Stmt::new(
-                "insert into signup_handoff(checkout_id, sealed, day) values(?,?,?)",
-                args![id, sealed.clone(), handoff_day],
-            ))
-            .push(approval.clone())
-            .check(Check::Changed(1), APPROVED_MEANWHILE);
-        // a renewal takes its earlier checkout's price lock in the approval's own transaction
-        // (MONEY2-6): the lower price is never used twice, and a refused approval writes nothing
-        if let Some(earlier) = &renewal {
-            stmts
-                .push(Stmt::new(TAKE_LOCK, args![id, earlier.clone(), id]))
-                .check(Check::Changed(1), LOCK_TAKEN);
-        }
-        stmts
-            .extend(paid.clone())
-            .push(Stmt::new(
-                "update checkouts set claim_key = null, issue_key_hash = ?, mac = ? where id = ?",
-                args![issue_hash.clone(), mac.clone(), id],
-            ))
-            // today's AzDrive's long-lived key (off in every deployed environment): with the
-            // handoff or not at all
-            .merge(key);
-        // no `alter table` and no `drop table` in an approval's way: a database whose columns or
-        // handoff table are of before is behind the code (503 and a page from the tick), REVIEW28
-        // X-AR3-N6
-        match svc.dbs.biz.commit(&stmts).await {
-            Ok(_) => {
-                // the sale this approval wrote reaches the journal now, so the receipt of the
-                // very next poll names it (MONEY2-3) - unless its country can still move, or the
-                // country of a sale before it: the posting stops before such a sale and the tick
-                // posts it (MONEY3-3, MONEY5-2)
-                if book {
-                    // no word of the masters now: the tick books it
-                    if let Ok(trust) = svc.tax_trust(now).await {
-                        crate::tax::post_booked(
-                            &svc.dbs.biz,
-                            &trust,
-                            &svc.providers,
-                            azlin_proto::units::UnixSecs::new(now),
-                        )
-                        .await;
-                    }
-                }
-                return Ok(());
-            }
-            // another approval or a voucher took the slot between the pick and this commit
-            Err(TxError::Refused(why)) if why == pool::SLOT_TAKEN => continue,
-            // another approval of this checkout came first (its status moved): nothing of this
-            // try was written, its slot is where it was, and nothing about it is logged next to
-            // the checkout
-            Err(TxError::Refused(why)) if why == APPROVED_MEANWHILE => {
-                // a chargeback came, or the operator ended it, between the read and this commit: the money is here
-                // and is booked as money for an order that ended, not dropped
-                if book && reversed(svc, id).await? {
-                    let amount = paid_cents.unwrap_or(row.i64("amount_cents"));
-                    let currency = row
-                        .opt_str("currency")
-                        .unwrap_or_else(|| crate::tax::BOOKS_CURRENCY.to_string());
-                    let sale = (amount, currency.as_str(), row.opt_str("vat_country"));
-                    return late_sale(svc, id, sale, now, note).await;
-                }
-                log_err("approve: a second approval of one checkout; the first one stands");
-                return Ok(());
-            }
-            // another renewal of this lock was approved first: this payment is money for a
-            // checkout that is closed now (late money, refunded), and nothing was written
-            Err(TxError::Refused(why)) if why == LOCK_TAKEN => {
-                return lock_taken(svc, id, azlin_proto::units::UnixSecs::new(now)).await;
-            }
-            // anything else a check refuses (the block's box key changed under a long-lived key):
-            // nothing was written, the provider sends it again
-            Err(e @ TxError::Refused(_)) => return Err(tx_err(e)),
-            // its handoff row exists, or another delivery of the same event came first, its note
-            // there: the same
-            Err(TxError::Failed(e)) if e.kind() == Some(StmtKind::Unique) => {
-                log_err("approve: a second approval of one checkout; the first one stands");
-                return Ok(());
-            }
-            // ARCH27 K2-16: the answer was lost and the approval may have gone in, handing the
-            // drive out: this try's handoff (its sealed bytes are its own) says whether it did.
-            // Not found, it did not (yet) and the slot is where it was or the provider's retry
-            // finds the checkout approved; a guess either way would be two customers on one drive
-            Err(TxError::Failed(e)) if e.may_have_applied() => {
-                let ours =
-                    "select 1 as ours from signup_handoff where checkout_id = ? and sealed = ?";
-                return match svc.dbs.biz.query(ours, args![id, sealed]).await {
-                    Ok(rows) if !rows.is_empty() => Ok(()),
-                    _ => Err(db_err(e)),
-                };
-            }
-            Err(TxError::Failed(e)) => return Err(db_err(e)),
-        }
+            .push(Stmt::new(TAKE_LOCK, args![id, earlier.clone(), id]))
+            .check(Check::Changed(1), LOCK_TAKEN);
     }
-    // three picks in a row were taken before the commit: the provider sends the event again
-    Err(Response::error(503, "try_again", "try the request again"))
+    stmts.extend(paid).push(Stmt::new(
+        "update checkouts set claim_key = null, issue_key_hash = ?, mac = ? where id = ?",
+        args![issue_hash, mac, id],
+    ));
+    // no `alter table` and no `drop table` in an approval's way: a database whose columns or
+    // handoff table are of before is behind the code (503 and a page from the tick), REVIEW28
+    // X-AR3-N6
+    match svc.dbs.biz.commit(&stmts).await {
+        Ok(_) => {
+            // the sale this approval wrote reaches the journal now, so the receipt of the
+            // very next poll names it (MONEY2-3) - unless its country can still move, or the
+            // country of a sale before it: the posting stops before such a sale and the tick
+            // posts it (MONEY3-3, MONEY5-2)
+            if book {
+                // no word of the masters now: the tick books it
+                if let Ok(trust) = svc.tax_trust(now).await {
+                    crate::tax::post_booked(
+                        &svc.dbs.biz,
+                        &trust,
+                        &svc.providers,
+                        azlin_proto::units::UnixSecs::new(now),
+                    )
+                    .await;
+                }
+            }
+            Ok(())
+        }
+        // another approval of this checkout came first (its status moved): nothing of this try was written, and nothing
+        // about it is logged next to the checkout
+        Err(TxError::Refused(why)) if why == APPROVED_MEANWHILE => {
+            // a chargeback came, or the operator ended it, between the read and this commit: the money is here
+            // and is booked as money for an order that ended, not dropped
+            if book && reversed(svc, id).await? {
+                let amount = paid_cents.unwrap_or(row.i64("amount_cents"));
+                let currency = row
+                    .opt_str("currency")
+                    .unwrap_or_else(|| crate::tax::BOOKS_CURRENCY.to_string());
+                let sale = (amount, currency.as_str(), row.opt_str("vat_country"));
+                return late_sale(svc, id, sale, now, note).await;
+            }
+            log_err("approve: a second approval of one checkout; the first one stands");
+            Ok(())
+        }
+        // another renewal of this lock was approved first: this payment is money for a
+        // checkout that is closed now (late money, refunded), and nothing was written
+        Err(TxError::Refused(why)) if why == LOCK_TAKEN => {
+            lock_taken(svc, id, azlin_proto::units::UnixSecs::new(now)).await
+        }
+        // its handoff row exists, or another delivery of the same event came first, its note
+        // there: the same
+        Err(TxError::Failed(e)) if e.kind() == Some(StmtKind::Unique) => {
+            log_err("approve: a second approval of one checkout; the first one stands");
+            Ok(())
+        }
+        // ARCH27 K2-16: the answer was lost and the approval may have gone in: this try's handoff (its sealed bytes are its
+        // own) says whether it did. Not found, it did not (yet), and the provider's retry finds the checkout as it is
+        Err(TxError::Failed(e)) if e.may_have_applied() => {
+            let ours = "select 1 as ours from signup_handoff where checkout_id = ? and sealed = ?";
+            match svc.dbs.biz.query(ours, args![id, sealed]).await {
+                Ok(rows) if !rows.is_empty() => Ok(()),
+                _ => Err(db_err(e)),
+            }
+        }
+        // anything else that a check refuses: nothing was written, the provider sends it again
+        Err(e @ (TxError::Refused(_) | TxError::Failed(_))) => Err(tx_err(e)),
+    }
 }
 
 /// Whether the checkout `id` is reversed now.
@@ -1443,7 +1380,7 @@ pub async fn migrate_handoff<H: HttpPost>(db: &Client<H>) -> Result<bool, HranaE
 
 /// Purges the sealed signups older than [`HANDOFF_KEPT_DAYS`], and those of a cash checkout older
 /// than [`CASH_HANDOFF_KEPT_DAYS`] (from `tick`; MONEY2-2: the 30 days of a card payer, whose app
-/// polls within seconds, took a paid cash buyer's drive away).
+/// polls within seconds, took a paid cash buyer's months away).
 pub async fn purge_handoffs<H: HttpPost>(svc: &Service<H>, now: i64) {
     let day = now.div_euclid(86_400);
     let sql = "delete from signup_handoff where day < ? or (day < ? and checkout_id not in (select id from checkouts where method = ?))";
@@ -1575,7 +1512,7 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
             }
         }
         // the sealed text only; the row stays for the next poll (the app may crash before it
-        // saves the drive) until purge_handoffs removes it
+        // saves its months) until purge_handoffs removes it
         "approved" => CheckoutStatusWire::Approved {
             sealed_signup: claim_key::sealed_text(svc, id, azlin_proto::units::UnixSecs::new(now))
                 .await?,
@@ -1673,10 +1610,6 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
 /// ([`money_problems`]).
 const SHORT_PAYMENT_PAGED: &str = "paged: a short payment";
 
-/// A handed-out pool drive nobody claimed is looked at this many days after it left the pool
-/// (the review of MONEY2-5; a pool drive is at most [`pool::POOL_MAX_AGE_DAYS`] old when taken).
-pub const UNCLAIMED_AFTER_DAYS: Days = Days::new(20);
-
 /// The tick's daily look is the one that runs in the first seconds of a UTC day (the cron ticks
 /// every five minutes, so one run in 288).
 const DAILY_LOOK_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(300);
@@ -1709,10 +1642,6 @@ impl Page {
 /// - payments that arrived for less than a checkout asks or in another currency
 ///   ([`crate::providers::routes::SHORT_PAYMENT`]): the `declined` rows not paged yet, noted by the
 ///   page's own statement ([`Page::noted`]) after its event is written;
-/// - paid drives nobody picked up: pool drives handed out and still `pool` after
-///   [`UNCLAIMED_AFTER_DAYS`] (a pool drive is retired after [`pool::POOL_MAX_AGE_DAYS`] unused, so
-///   an older one left its slot), looked at once a day until a cash buyer's hand-over is purged
-///   ([`CASH_HANDOFF_KEPT_DAYS`]). The count needs no link to the payer (D37);
 /// - orders that were ended and whose money is not back, once a day ([`crate::ending::waiting`]).
 ///
 /// A foreign sale that waits for its euros is [`crate::tax::tick`]'s. A database behind the code is
@@ -1724,9 +1653,6 @@ pub async fn money_problems<H: HttpPost>(
     let mut found = Vec::new();
     let looks = [
         short_payments(&svc.dbs.biz).await,
-        unclaimed_drives(&svc.dbs.accounts, now)
-            .await
-            .map(|n| n.map(Page::said)),
         ended_waiting(&svc.dbs.biz, now)
             .await
             .map(|n| n.map(Page::said)),
@@ -1777,30 +1703,6 @@ async fn ended_waiting<H: HttpPost>(
         return Ok(None);
     }
     crate::ending::waiting(db).await
-}
-
-async fn unclaimed_drives<H: HttpPost>(
-    db: &Client<H>,
-    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
-) -> Result<Option<String>, HranaError> {
-    let now = now.get();
-    if now.rem_euclid(86_400) >= DAILY_LOOK_SECS.to_i64() {
-        return Ok(None);
-    }
-    let left = pool::POOL_MAX_AGE_DAYS.secs().to_i64();
-    let newest = now - (left + UNCLAIMED_AFTER_DAYS.secs().to_i64());
-    let oldest = now - (left + CASH_HANDOFF_KEPT_DAYS.secs().to_i64());
-    let sql = "select count(*) as n from drives where status = 'pool' and deleted_at is null and created_at < ? and created_at >= ?";
-    let rows = db.query(sql, args![newest, oldest]).await?;
-    let Some(row) = rows.first() else {
-        return Err(HranaError::Protocol(
-            "the count of unclaimed drives answered no row".into(),
-        ));
-    };
-    let n = row.i64("n");
-    Ok((n > 0).then(|| {
-        format!("{n} paid drive(s) were handed out more than {} days ago and nobody claimed them: the payer's app never fetched the drive (a hand-over is kept {} days, a cash buyer's {}); a refund or a voucher is all that can be done", UNCLAIMED_AFTER_DAYS.get(), HANDOFF_KEPT_DAYS.get(), CASH_HANDOFF_KEPT_DAYS.get())
-    }))
 }
 
 /// Whether webhook event `id` was applied in the last [`WEBHOOK_IDS_KEPT_DAYS`]: its retry, or
@@ -1885,7 +1787,7 @@ async fn record_event<H: HttpPost>(
         .is_some_and(|r| r.str("method") == cash::METHOD);
     // on a real server this channel carries cash by post, which the operator's azctl signs; a
     // provider's payments arrive on its own webhook. Whoever held the secret could otherwise
-    // approve any checkout (a free drive, a sale booked without money) or reverse one
+    // approve any checkout (free months, a sale booked without money) or reverse one
     // (REVIEW28 T1-9). The development server's fake provider uses it for every method.
     if !is_cash && !svc.config().dev {
         return Err(Response::error(
@@ -2401,7 +2303,7 @@ pub enum Approval {
     Yes,
     /// The checkout is not reversed (its status): only the books' correction is written.
     NotReversed(String),
-    /// The checkout never was approved: its payment arrived after its reversal, so no drive was
+    /// The checkout never was approved: its payment arrived after its reversal, so no month was
     /// handed out and no issue key made (`late_sale`). The correction is booked and the checkout
     /// stays reversed: approving it would answer `approved` with nothing to open, and `issue` would
     /// refuse every month. The payment is to be refunded.
@@ -2672,7 +2574,7 @@ pub async fn redeem_code<H: HttpPost>(
 }
 
 /// The currency of a voucher's value (`azctl voucher` names it `EUR 10.00`): what a month of the
-/// drive's tier costs is read in it, never in the ladder's own currency (ARCH27 K8-12: euros
+/// account's tier costs is read in it, never in the ladder's own currency (ARCH27 K8-12: euros
 /// divided by a zloty price bought a quarter of their worth).
 pub const VOUCHER_CURRENCY: &str = "EUR";
 
@@ -2693,341 +2595,6 @@ pub fn voucher_days(months: i64, value_cents: i64, cents_month: i64) -> Days {
 /// The most days one voucher adds: a hundred years, so its seconds always fit a period.
 pub const VOUCHER_DAYS_MAX: Days = Days::MAX;
 
-fn voucher_invalid() -> Response {
-    Response::error(400, "voucher_invalid", "this voucher is not valid")
-}
-
-fn voucher_too_small() -> Response {
-    let why = "this voucher is worth less than a day of this tier; it was not redeemed";
-    Response::error(400, "voucher_too_small", why)
-}
-
-/// A voucher's kept answer, asked again: the days it added and the period as it stands now. The
-/// bucket is made writable again too: a first try whose bucket change failed heals with it.
-async fn voucher_again<H: HttpPost>(
-    svc: &Service<H>,
-    d: &drives::Drive,
-    kept: Kept,
-    now: UnixSecs<WorkerClock>,
-) -> ApiResult {
-    let now = now.get();
-    let Kept::Answer { status, mut body } = kept else {
-        return Err(Response::error(
-            500,
-            "internal",
-            "a voucher's kept answer holds a family",
-        ));
-    };
-    // the period as the drive's MAC vouches for it (WO-1), not as the first try's load had it
-    let until = drives::load_drive(svc, &d.id).await?.period_until;
-    body["period_until"] = json!(until.map(azlin_proto::time::rfc3339));
-    // the unpaid hold lifted, and only it: a pending lockdown or an operator's freeze holds on
-    // (K1-1, K2-23)
-    drives::change_bucket(svc, &d.bucket, UnixSecs::new(now), |_, holds| {
-        holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid)
-    })
-    .await?;
-    Ok(Response::json(status, body))
-}
-
-/// `POST /v1/vouchers/redeem {"code"}` (Bearer drive_token for an existing drive, or none for a new one).
-/// The voucher is redeemed only once what it pays for is known to apply (AZLINSEC17 F13, F29): the
-/// drive's token checked, its worth on the tier at least a day.
-pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
-    let body = req.json();
-    let code = body
-        .get("code")
-        .and_then(|c| c.as_str())
-        .ok_or_else(|| Response::error(400, "bad_request", "code required"))?;
-    let drive_id = body
-        .get("drive_id")
-        .and_then(|c| c.as_str())
-        .map(String::from);
-    match drive_id {
-        Some(id) => {
-            let (family, member) = drives::authenticate_read(svc, &id, req, now).await?;
-            let d = drives::load_drive(svc, &id).await?;
-            drives::not_pending(&d, &member)?;
-            // a banned drive cannot use the days, so the voucher is not spent on it
-            crate::ban::not_banned(&d)?;
-            // a locked drive comes back only to its owner: the proof first, the voucher kept
-            crate::archive::may_pay(svc, &d).await?;
-            // the same voucher asked again (its answer was lost): its first answer, with the
-            // period as it stands - the voucher is spent by then
-            let once = Once::of(req, IdempotentScope::Voucher, &format!("family:{family}"))?;
-            if let Some(kept) = once.kept(svc, now).await? {
-                return voucher_again(svc, &d, kept, UnixSecs::new(now)).await;
-            }
-            let found = find_code(svc, code, UnixSecs::new(now)).await?;
-            let (hash, _, months, value_cents) = found.ok_or_else(voucher_invalid)?;
-            // whole months are 30 days each on any tier; only an amount is worth what the
-            // drive's tier costs in the voucher's euros, as the signed ladders price it (a tier
-            // no longer sold included); a tier without a euro price leaves the voucher unspent
-            let cents = if value_cents > 0 {
-                let view = tiers::view(svc, now).await;
-                view.tier_anywhere(&d.tier)
-                    .and_then(|t| tiers::cents_per_month(&t, VOUCHER_CURRENCY))
-                    .ok_or_else(|| {
-                        Response::error(
-                            503,
-                            "no_price_ladder",
-                            "no price in euros for this drive's tier",
-                        )
-                    })?
-            } else {
-                0
-            };
-            let days = voucher_days(months, value_cents, cents);
-            if days.get() == 0 {
-                return Err(voucher_too_small());
-            }
-            // Spent, its days added and its answer kept in one transaction: a failure leaves the
-            // voucher unspent, a voucher spent meanwhile adds nothing (the guard on its spend).
-            // From a day's start (D37): a lapsed drive's new period says nothing finer than the
-            // day. The drive's row is MAC'd (WO-1): its new period is made here from the row as it
-            // was read and written with a compare-and-set on its version, in the same transaction
-            // as the spend - a period token redeemed at the same time moved the version, and this
-            // one reads the row again, so neither is overwritten.
-            let spend: Vec<Stmt> = hash
-                .iter()
-                .map(|h| {
-                    Stmt::new(
-                        "update vouchers set redeemed = 1 where code_hash = ? and redeemed = 0 and voided = 0",
-                        args![h.clone()],
-                    )
-                })
-                .collect();
-            let tomorrow = azlin_proto::time::day_start(now) + 86_400;
-            let added = json!({"months_added": days.get() / 30, "days_added": days.get()});
-            let kept = Kept::Answer {
-                status: 200,
-                body: added.clone(),
-            };
-            let mut paid_until = None;
-            for _ in 0..azlin_proto::rowsig::CAS_TRIES {
-                let Some(read) =
-                    drives::entitlement::read(svc, &id, drives::entitlement::day(now)).await?
-                else {
-                    return Err(Response::error(404, "no_such_drive", "unknown drive"));
-                };
-                let master = svc.current_master().await?;
-                let (after, step) = read.row.step(&master, |f| {
-                    crate::archive::add_period(f, tomorrow, days.secs())
-                });
-                // the drive first, then the spend its guard follows
-                let mut before = Tx::new();
-                before.cas(step, drives::entitlement::MOVED);
-                before.push(crate::ending::given(
-                    &id,
-                    after.period_until.unwrap_or_default(),
-                ));
-                before.extend(spend.iter().cloned());
-                let guard = if spend.is_empty() {
-                    Guard::Always
-                } else {
-                    Guard::Changed
-                };
-                match once
-                    .commit_why(svc, before, guard, vec![], &kept, now)
-                    .await?
-                {
-                    (Committed::Written(_), _) => {
-                        if let Some(h) = &hash {
-                            Spend::Voucher(h).finish(svc).await;
-                        }
-                        paid_until = after.period_until.map(|t| t.get());
-                        break;
-                    }
-                    (Committed::Repeat(kept), _) => {
-                        return voucher_again(svc, &d, kept, UnixSecs::new(now)).await
-                    }
-                    // the drive moved after the read: read again
-                    (Committed::GuardFailed, Some(why)) if why == drives::entitlement::MOVED => {}
-                    (Committed::GuardFailed, _) => return Err(voucher_invalid()),
-                }
-            }
-            let until = paid_until.ok_or_else(|| {
-                Response::error(503, "try_again", "the drive kept changing; try again")
-            })?;
-            if crate::archive::is_locked(&d.status) {
-                // a locked drive stays locked until it is proven and paid through the day it
-                // was locked; then it comes back
-                let archive = crate::archive::restore_due(svc, &id, now).await?;
-                let until = match &archive {
-                    Some(_) => until,
-                    None => drives::load_drive(svc, &id)
-                        .await?
-                        .period_until
-                        .unwrap_or(until),
-                };
-                let mut answer = added;
-                answer["period_until"] = json!(azlin_proto::time::rfc3339(until));
-                answer["archive"] = serde_json::to_value(&archive).unwrap_or_default();
-                return Ok(Response::json(200, answer));
-            }
-            // paid: the unpaid hold lifted, and only it - a recovery-key lockdown pending (D42) or
-            // an operator's freeze holds on (K1-1, K2-23)
-            drives::change_bucket(svc, &d.bucket, UnixSecs::new(now), |_, holds| {
-                holds.lift(azlin_proto::control::ReadOnlyWhy::Unpaid)
-            })
-            .await?;
-            let mut answer = added;
-            answer["period_until"] = json!(azlin_proto::time::rfc3339(until));
-            Ok(Response::json(200, answer))
-        }
-        None => {
-            // the same voucher asked again (its answer was lost): the drive it made, by the
-            // code's hash - who holds the code is the caller, and the voucher reads as spent now
-            let caller = match voucher::normalize(code) {
-                Some(n) => format!("voucher:{}", voucher::hash(&n)),
-                None => format!("voucher:{}", code.trim().to_ascii_uppercase()),
-            };
-            let once = Once::of(req, IdempotentScope::Voucher, &caller)?;
-            if let Some(kept) = once.kept(svc, now).await? {
-                return drives::signup_again(svc, &once, kept, now).await;
-            }
-            let found = find_code(svc, code, UnixSecs::new(now)).await?;
-            let (hash, tier, months, value_cents) = found.ok_or_else(voucher_invalid)?;
-            let tier_id = tier
-                .or_else(|| body.get("tier").and_then(|t| t.as_str()).map(String::from))
-                .unwrap_or_else(|| "100GB".into());
-            let view = tiers::view(svc, now).await;
-            let ladder = view.active(now).ok_or_else(|| {
-                Response::error(
-                    503,
-                    "no_price_ladder",
-                    "nothing is for sale right now; try again later",
-                )
-            })?;
-            let t = ladder
-                .tier(&tier_id)
-                .cloned()
-                .ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
-            // an amount buys the tier's months at their price in the voucher's euros
-            let cents = if value_cents > 0 {
-                tiers::cents_per_month(&t, VOUCHER_CURRENCY).ok_or_else(|| {
-                    Response::error(400, "bad_tier", "no price in euros for this tier")
-                })?
-            } else {
-                0
-            };
-            let days = voucher_days(months, value_cents, cents);
-            if days.get() == 0 {
-                return Err(voucher_too_small());
-            }
-            // a voucher's new drive reserves its full quota like a sale (the voucher stays unused)
-            let accounts = &svc.dbs.accounts;
-            let (sold, _) = tiers::sold_in(accounts, now).await.map_err(db_err)?;
-            let gate = tiers::sellable(svc, &view, &ladder, &sold, now);
-            if let TierState::Closed(why) = gate.state(&t.id) {
-                tiers::count_refusal(svc, &t.id, now).await;
-                return Err(tier_unavailable(why));
-            }
-            // a drive of the pool, as for a paid checkout (D37): the voucher is anonymous, its
-            // redemption must not date the drive either. The drive is PICKED here and taken by
-            // the transaction below, whose first statement is its slot's claim (ARCH28 RF24):
-            // every end of that transaction - refused, cut, its answer lost - leaves the voucher
-            // unspent and the drive in the pool, or the voucher spent and the drive named by the
-            // kept answer. Nothing is given back. A slot taken meanwhile refuses the whole, with
-            // nothing written, and the next pick is another drive.
-            for _ in 0..pool::PICKS_MAX {
-                let picked = pool::pick(svc, &t.id, now).await?;
-                let mut drive = picked.drive.clone();
-                let token = picked.token.expose().clone();
-                // the drive's period as the row says: a pool drive always has one
-                let Some(period_from) = drive.period_until else {
-                    log_err("voucher: a pool drive without a period; nothing is spent on it");
-                    let why = "a record of the account database does not read";
-                    return Err(Response::error(500, "internal", why));
-                };
-                let until = period_from.saturating_add(days.secs().to_i64());
-                // the voucher spent, the drive's period and the answer kept in one transaction: a
-                // failure spends nothing, a voucher spent meanwhile adds nothing; the answer
-                // keeps only the drive and its family, rotated on a repeat
-                let spend: Vec<Stmt> = hash
-                    .iter()
-                    .map(|h| {
-                        Stmt::new(
-                            "update vouchers set redeemed = 1 where code_hash = ? and redeemed = 0 and voided = 0",
-                            args![h.clone()],
-                        )
-                    })
-                    .collect();
-                let guard = if spend.is_empty() {
-                    Guard::Always
-                } else {
-                    Guard::Changed
-                };
-                // the drive's period (MAC'd, WO-1): made from the row the pick read and written with
-                // a compare-and-set on its version, right after the slot's claim
-                let master = svc.current_master().await?;
-                let (_, period) = drive.row().step(&master, |f| {
-                    f.period_until = Some(drives::entitlement::day(until))
-                });
-                let generation = token
-                    .split('.')
-                    .nth(1)
-                    .and_then(|g| g.parse::<i64>().ok())
-                    .unwrap_or(0);
-                let kept = Kept::Family {
-                    family: drives::family_in(&token).unwrap_or_default().to_string(),
-                    generation,
-                    status: 201,
-                    body: json!({ "drive": drive.id }),
-                };
-                // the slot first, then the drive's period, then the spend its guard follows
-                let mut before = Tx::new();
-                picked.claim(&mut before);
-                before.cas(period, drives::entitlement::MOVED);
-                before.push(crate::ending::given(
-                    &drive.id,
-                    drives::entitlement::day(until),
-                ));
-                before.extend(spend);
-                match once
-                    .commit_why(svc, before, guard, Vec::new(), &kept, now)
-                    .await?
-                {
-                    (Committed::Written(_), _) => {
-                        if let Some(h) = &hash {
-                            Spend::Voucher(h).finish(svc).await;
-                        }
-                    }
-                    // the same request came first: its drive, whichever this try picked stays in
-                    // the pool
-                    (Committed::Repeat(found), _) => {
-                        return drives::signup_again(svc, &once, found, now).await;
-                    }
-                    // another approval or voucher took the slot between the pick and the commit,
-                    // or the drive's row moved after the pick: the next pick reads it again
-                    (Committed::GuardFailed, Some(why))
-                        if why == pool::SLOT_TAKEN || why == drives::entitlement::MOVED =>
-                    {
-                        continue
-                    }
-                    // the voucher was spent meanwhile
-                    (Committed::GuardFailed, _) => return Err(voucher_invalid()),
-                }
-                drive.period_until = Some(until);
-                let first = pool::first_credentials_at(now);
-                let signup = drives::signup_response(
-                    svc,
-                    &drive,
-                    "Azlin Storage",
-                    drives::OWNER_MEMBER,
-                    &token,
-                    first,
-                );
-                let mut signup = signup.await?;
-                signup["claim"] = pool::claim_fields(&token);
-                return Ok(Response::json(201, signup));
-            }
-            // three picks in a row were taken before the commit: the app asks again
-            Err(Response::error(503, "try_again", "try the request again"))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3035,7 +2602,7 @@ mod tests {
     use azlin_proto::claim;
 
     #[test]
-    fn a_checkout_under_a_stopped_mandate_is_declined_and_gets_no_drive() {
+    fn a_checkout_under_a_stopped_mandate_is_declined_and_gets_no_months() {
         let (_, public) = claim::generate();
         let checkout: crate::tests::Row = vec![
             ("id", json!("ck_1")),
@@ -3057,7 +2624,7 @@ mod tests {
         let seen = seen.lock().unwrap().clone();
         assert!(r.is_err(), "{seen:#?}");
         let sealed = seen.iter().any(|s| s.contains("signup_handoff"));
-        assert!(!sealed, "no drive is sealed for it: {seen:#?}");
+        assert!(!sealed, "no month is sealed for it: {seen:#?}");
         let declined = seen.iter().any(|s| s.contains("status = 'declined'"));
         assert!(declined, "{seen:#?}");
     }
@@ -3104,106 +2671,6 @@ mod tests {
         assert!(
             !applied.iter().any(|s| s.contains("status = 'reversed'")),
             "{applied:#?}"
-        );
-    }
-
-    /// K2-16 (TESTREVIEW27), ARCH28 RF24: a checkout's approval whose commit answer was lost (the
-    /// handoff was written, the answer never came back) keeps its pool drive out of the pool - its
-    /// slot was taken by the same transaction - where before the fix every error gave it back and a
-    /// drive sealed to this customer could be handed out again. A transaction the database refused
-    /// takes nothing: no slot taken, none inserted, nothing to give back.
-    #[test]
-    fn an_approval_whose_commit_answer_was_lost_keeps_its_pool_drive_taken() {
-        use crate::drives::pending_tests::rows;
-        use crate::price_tests::{decided, priced_answers, prices_cfg, T0};
-        use crate::tests::{service_on, Fail, Scripted};
-        const FIRST: &str = "dt_f_first.0.the-first-token-of-the-pool-drive";
-        let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
-        let (_, public) = claim::generate();
-        let checkout: crate::tests::Row = vec![
-            ("id", json!("ck_1")),
-            ("status", json!("pending")),
-            ("tier", json!("100GB")),
-            ("months", json!(12)),
-            ("amount_cents", json!(5999)),
-            ("mandate_ref", serde_json::Value::Null),
-            ("renews", serde_json::Value::Null),
-            (
-                "claim_key",
-                json!(crate::claim_key_tests::row("ck_1", &public)),
-            ),
-        ];
-        let sealed = crate::pool::seal_slot(&crate::pool::pool_key(&master), "p_1", "d_x", FIRST);
-        let slot: crate::tests::Row = vec![
-            ("slot", json!("p_1")),
-            ("gen", json!(0)),
-            ("sealed", json!(sealed)),
-        ];
-        let run = |how: Fail| {
-            let mut a = priced_answers(&[(decided(1, 0), true)]);
-            a.extend(rows("owner", false));
-            a.push(("from checkouts where id", vec![checkout.clone()]));
-            a.push(("from drive_pool where tier", vec![slot.clone()]));
-            let db = Scripted::new(a).fail_with("insert into signup_handoff", 1, how);
-            let probe = db.probe();
-            let svc = service_on(db).with_prices(prices_cfg());
-            (ready(approve(&svc, "ck_1", T0)), probe)
-        };
-        // what changed the pool: a write of it. The pick READS the pool (`select ... from
-        // drive_pool`, which `applied` lists as it lists every statement that ran on its own) and
-        // writes nothing - the slot is taken by the transaction (pool::pick) - so a statement that
-        // only names the table is no take and no give-back
-        let pool_writes = |applied: &[String]| -> Vec<String> {
-            applied
-                .iter()
-                .filter(|s| s.contains("drive_pool"))
-                .filter(|s| {
-                    let verb = s.trim_start().to_ascii_lowercase();
-                    ["insert", "update", "delete", "replace"]
-                        .iter()
-                        .any(|w| verb.starts_with(w))
-                })
-                .cloned()
-                .collect()
-        };
-        let (r, lost) = run(Fail::LostAnswer);
-        assert!(r.is_err(), "setup: the approval heard an error");
-        let applied = lost.applied();
-        assert!(
-            applied.iter().any(|s| s.contains("into signup_handoff")),
-            "setup: the commit landed (the fault fired): {applied:#?}"
-        );
-        assert!(
-            applied
-                .iter()
-                .any(|s| s.starts_with("delete from drive_pool where slot")),
-            "RF24: the slot was taken by the commit that landed: {applied:#?}"
-        );
-        assert!(
-            !applied.iter().any(|s| s.contains("insert into drive_pool")),
-            "K2-16: a drive whose commit may have landed went back to the pool: {applied:#?}"
-        );
-        // the control of the check below: it sees the take when the commit landed
-        assert_eq!(
-            pool_writes(&applied),
-            vec!["delete from drive_pool where slot = ?".to_string()],
-            "the write filter finds the one take"
-        );
-        let (r, refused) = run(Fail::Stmt);
-        assert!(r.is_err(), "setup: refused");
-        let applied = refused.applied();
-        assert!(
-            !applied.iter().any(|s| s.contains("into signup_handoff")),
-            "setup: nothing of the transaction was written: {applied:#?}"
-        );
-        assert!(
-            applied.iter().any(|s| s.starts_with("select slot, gen, sealed from drive_pool")),
-            "setup: the pick read the pool (a read that names the table, and no write): {applied:#?}"
-        );
-        assert_eq!(
-            pool_writes(&applied),
-            Vec::<String>::new(),
-            "RF24: a refused transaction takes no slot and gives none back: {applied:#?}"
         );
     }
 
@@ -3261,15 +2728,6 @@ mod tests {
         );
         assert_eq!(voucher_days(1, 0, 1999).get(), 30, "a month voucher");
         assert_eq!(voucher_days(0, 1, 3499).get(), 0, "worth less than a day");
-    }
-
-    #[test]
-    fn a_voucher_for_a_drive_is_looked_at_only_with_that_drive_s_token() {
-        let svc = service(false);
-        let body = json!({"code": voucher::generate(), "drive_id": "d_x"}).to_string();
-        let r = ready(svc.handle(post("/v1/vouchers/redeem", &body), 1_791_255_600));
-        let why = String::from_utf8_lossy(&r.body);
-        assert_eq!(r.status, 401, "no drive token, voucher untouched: {why}");
     }
 
     #[test]

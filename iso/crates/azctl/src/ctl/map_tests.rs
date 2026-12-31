@@ -1853,7 +1853,6 @@ async fn k5_unreadable_counts_are_errors_not_zero() {
         client: azinit::util::http::control_client(&url, None),
         env: "dev".into(),
         url,
-        drive_mac_setting: None,
         split: false,
         seen: super::seen::Memory::this_run(),
     };

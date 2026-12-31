@@ -2,7 +2,7 @@
 //! the poll's answers, and the operator's activation through the provider's path.
 
 use super::*;
-use crate::drives::pending_tests::body_of;
+use crate::asks::body_of;
 use crate::tests::{post, ready, scripted, scripted_sent, Row};
 use crate::Request;
 use serde_json::{json, Value as J};
@@ -167,6 +167,7 @@ fn a_server_without_cash_settings_takes_no_cash() {
 fn cash_row(id: &str, status: &str) -> Row {
     let (_, public) = azlin_proto::claim::generate();
     vec![
+        ("claim_key", json!(crate::claim_key_tests::row(id, &public))),
         ("id", json!(id)),
         ("claim_key", json!(crate::claim_key_tests::row(id, &public))),
         ("status", json!(status)),

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use azlin_proto::master::MasterKey;
 
 use crate::{
-    create_state_file, create_state_file_with, money_switch, remove_state_leftovers,
-    tighten_state_file, write_state_file, Config,
+    create_state_file, create_state_file_with, remove_state_leftovers, tighten_state_file,
+    write_state_file, Config,
 };
 
 fn mode(p: &Path) -> u32 {
@@ -31,7 +31,7 @@ fn env27_token_json_is_written_owner_only_and_a_readable_one_is_tightened() {
     let dir = temp_dir("state");
     let masters = [MasterKey::new(0, [3; 32])];
     let p = dir.join("token.json");
-    Config::load_or_create(&dir, &masters, true, false).unwrap();
+    Config::load_or_create(&dir, &masters, true).unwrap();
     assert!(p.exists(), "written");
     assert_eq!(mode(&p), 0o600, "a new token.json is the owner's alone");
     assert!(
@@ -40,7 +40,7 @@ fn env27_token_json_is_written_owner_only_and_a_readable_one_is_tightened() {
     );
     // a token.json from before, readable by everyone: the next start makes it 0600
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let again = Config::load_or_create(&dir, &masters, true, false).unwrap();
+    let again = Config::load_or_create(&dir, &masters, true).unwrap();
     assert_eq!(mode(&p), 0o600, "tightened");
     assert_eq!(again.masters().len(), 1, "and still read");
     assert_eq!(tighten_state_file(&p), Ok(None), "nothing more to tighten");
@@ -126,7 +126,7 @@ fn x_arch30_2_a_state_file_whose_stat_fails_refuses_the_start_and_is_not_replace
         "setup: and not with NotFound"
     );
     let before = names(&dir);
-    let e = Config::load_or_create(&dir, &[MasterKey::new(0, [3; 32])], true, false).expect_err(
+    let e = Config::load_or_create(&dir, &[MasterKey::new(0, [3; 32])], true).expect_err(
         "a stat that fails is no 'no file': the start refuses (it made a new config over it)",
     );
     assert!(e.contains(&p.display().to_string()), "names the path: {e}");
@@ -158,7 +158,7 @@ fn x_arch30_2_a_link_whose_target_is_gone_is_there_and_cannot_be_read_not_a_miss
     let p = dir.join("token.json");
     symlink(&target, &p).unwrap();
     let before = names(&dir);
-    let e = Config::load_or_create(&dir, &[MasterKey::new(0, [3; 32])], true, false)
+    let e = Config::load_or_create(&dir, &[MasterKey::new(0, [3; 32])], true)
         .expect_err("the link is an entry that cannot be read (it was replaced by a new file)");
     assert!(e.contains(&p.display().to_string()), "{e}");
     assert!(e.contains("what it points to cannot be looked at"), "{e}");
@@ -189,8 +189,7 @@ fn x_arch30_2_a_state_file_that_is_there_and_cannot_be_used_is_refused_not_regen
     let p = dir.join("token.json");
     std::fs::create_dir(&p).unwrap();
     std::fs::write(p.join("inside"), b"kept").unwrap();
-    let e =
-        Config::load_or_create(&dir, &masters, true, false).expect_err("a folder is no state file");
+    let e = Config::load_or_create(&dir, &masters, true).expect_err("a folder is no state file");
     assert!(
         e.contains(&p.display().to_string()) && e.contains("is no regular file"),
         "{e}"
@@ -202,11 +201,11 @@ fn x_arch30_2_a_state_file_that_is_there_and_cannot_be_used_is_refused_not_regen
     // truncated JSON: half of a real file
     let dir = temp_dir("truncated");
     let p = dir.join("token.json");
-    Config::load_or_create(&dir, &masters, true, false).unwrap();
+    Config::load_or_create(&dir, &masters, true).unwrap();
     let whole = std::fs::read(&p).unwrap();
     let cut = &whole[..whole.len() / 2];
     std::fs::write(&p, cut).unwrap();
-    let e = Config::load_or_create(&dir, &masters, true, false).expect_err("a cut file is refused");
+    let e = Config::load_or_create(&dir, &masters, true).expect_err("a cut file is refused");
     assert!(e.contains(&p.display().to_string()), "{e}");
     assert!(e.contains("is no token server state file"), "{e}");
     assert_eq!(
@@ -220,15 +219,15 @@ fn x_arch30_2_a_state_file_that_is_there_and_cannot_be_used_is_refused_not_regen
     // a file the user cannot read (mode 000): as root it reads, and then this cell guards nothing - say so loudly
     let dir = temp_dir("unreadable");
     let p = dir.join("token.json");
-    Config::load_or_create(&dir, &masters, true, false).unwrap();
+    Config::load_or_create(&dir, &masters, true).unwrap();
     let whole = std::fs::read(&p).unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
     assert!(
         std::fs::read(&p).is_err(),
         "setup: a mode-000 file does not read (as root it does: run this test as a user)"
     );
-    let e = Config::load_or_create(&dir, &masters, true, false)
-        .expect_err("an unreadable file is refused");
+    let e =
+        Config::load_or_create(&dir, &masters, true).expect_err("an unreadable file is refused");
     assert!(
         e.contains(&p.display().to_string()) && e.contains("cannot be read"),
         "{e}"
@@ -251,7 +250,7 @@ fn x_arch30_2_the_refusal_of_a_file_that_does_not_parse_quotes_none_of_its_value
     let p = dir.join("token.json");
     std::fs::write(&p, format!(r#"{{"dev": "{MARK}"}}"#)).unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let e = Config::load_or_create(&dir, &[MasterKey::new(0, [3; 32])], true, false)
+    let e = Config::load_or_create(&dir, &[MasterKey::new(0, [3; 32])], true)
         .expect_err("a state file of the wrong shape is refused");
     assert!(e.contains(&p.display().to_string()), "{e}");
     assert!(
@@ -272,7 +271,7 @@ fn x_arch30_2_a_missing_file_is_made_once_and_the_next_start_reads_it() {
     let dir = temp_dir("once");
     let p = dir.join("token.json");
     let masters = [MasterKey::new(0, [3; 32])];
-    let first = Config::load_or_create(&dir, &masters, true, false).unwrap();
+    let first = Config::load_or_create(&dir, &masters, true).unwrap();
     assert_eq!(mode(&p), 0o600, "a new file is the owner's alone");
     assert_eq!(names(&dir), ["token.json"], "no temporary name is left");
     assert!(first.issuer_keys.is_empty());
@@ -283,7 +282,7 @@ fn x_arch30_2_a_missing_file_is_made_once_and_the_next_start_reads_it() {
         .insert("100GB/2026".into(), "THE-KEY".into());
     keyed.save().unwrap();
     let before = std::fs::read(&p).unwrap();
-    let second = Config::load_or_create(&dir, &masters, true, false).unwrap();
+    let second = Config::load_or_create(&dir, &masters, true).unwrap();
     assert_eq!(
         second
             .issuer_keys
@@ -298,7 +297,7 @@ fn x_arch30_2_a_missing_file_is_made_once_and_the_next_start_reads_it() {
         "and wrote the same state back"
     );
     let two = [MasterKey::new(0, [3; 32]), MasterKey::new(1, [4; 32])];
-    let third = Config::load_or_create(&dir, &two, true, false).unwrap();
+    let third = Config::load_or_create(&dir, &two, true).unwrap();
     assert_eq!(third.masters().len(), 2, "a new generation joined");
     assert_eq!(third.issuer_keys.len(), 1, "and the keys stayed");
     assert_eq!(names(&dir), ["token.json"]);
@@ -313,7 +312,7 @@ fn x_arch30_2_a_start_that_loses_the_race_reads_the_winners_file_and_replaces_no
     let masters = [MasterKey::new(0, [3; 32])];
     // the other start's file: a config with an issuer key of its own
     let donor = temp_dir("donor");
-    let mut theirs = Config::load_or_create(&donor, &masters, true, false).unwrap();
+    let mut theirs = Config::load_or_create(&donor, &masters, true).unwrap();
     theirs
         .issuer_keys
         .insert("100GB/2026".into(), "THEIR-ISSUER-KEY".into());
@@ -336,7 +335,7 @@ fn x_arch30_2_a_start_that_loses_the_race_reads_the_winners_file_and_replaces_no
             "the other start makes the file"
         );
     };
-    let mine = Config::load_or_create_at(&dir, &masters, true, false, &hook)
+    let mine = Config::load_or_create_at(&dir, &masters, true, &hook)
         .expect("the loser reads the winner's file and goes on");
     assert_eq!(made.get(), 1);
     assert_eq!(
@@ -469,7 +468,6 @@ fn x_delta_struct4_10_a_file_system_that_refuses_hard_links_still_makes_the_firs
             &dir,
             &masters,
             true,
-            false,
             &|_| (),
             &refusing(kind),
         )
@@ -493,7 +491,7 @@ fn x_delta_struct4_10_a_file_system_that_refuses_hard_links_still_makes_the_firs
             "{kind:?}: the whole body is in the file"
         );
         // the next start reads what the first made
-        let second = Config::load_or_create(&dir, &masters, true, false).unwrap();
+        let second = Config::load_or_create(&dir, &masters, true).unwrap();
         assert_eq!(second.masters().len(), first.masters().len(), "{kind:?}");
         assert_eq!(names(&dir), ["token.json"], "{kind:?}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -501,7 +499,7 @@ fn x_delta_struct4_10_a_file_system_that_refuses_hard_links_still_makes_the_firs
     // any other failure of the link is the refusal it was, and makes nothing (the temporary name goes too)
     let dir = temp_dir("nolink-other");
     let broken = |_: &Path, _: &Path| Err(std::io::Error::other("the disk is on fire"));
-    let e = Config::load_or_create_with(&dir, &masters, true, false, &|_| (), &broken)
+    let e = Config::load_or_create_with(&dir, &masters, true, &|_| (), &broken)
         .expect_err("a link that fails for another reason is no 'refused'");
     assert!(
         e.contains("cannot be made") && e.contains("the disk is on fire"),
@@ -584,7 +582,7 @@ fn x_delta_struct4_10_a_start_removes_the_temporary_files_a_cut_start_left_and_n
     let masters = [MasterKey::new(0, [3; 32])];
     let dir = temp_dir("leftovers");
     let p = dir.join("token.json");
-    let mut keyed = Config::load_or_create(&dir, &masters, true, false).unwrap();
+    let mut keyed = Config::load_or_create(&dir, &masters, true).unwrap();
     keyed
         .issuer_keys
         .insert("100GB/2026".into(), "THE-KEY".into());
@@ -623,7 +621,7 @@ fn x_delta_struct4_10_a_start_removes_the_temporary_files_a_cut_start_left_and_n
     symlink("token.json", &link).unwrap();
 
     let before = names(&dir);
-    let again = Config::load_or_create(&dir, &masters, true, false).unwrap();
+    let again = Config::load_or_create(&dir, &masters, true).unwrap();
     assert_eq!(
         again
             .issuer_keys
@@ -687,7 +685,7 @@ fn x_delta_struct4_10_the_start_after_a_cut_first_start_makes_the_file_and_remov
     let left = dir.join("token.json.new.0123456789abcdef");
     std::fs::write(&left, b"a fresh config, never linked").unwrap();
     age(&left, std::time::Duration::from_secs(300));
-    Config::load_or_create(&dir, &masters, true, false).unwrap();
+    Config::load_or_create(&dir, &masters, true).unwrap();
     assert_eq!(
         names(&dir),
         ["token.json"],
@@ -704,7 +702,7 @@ fn x_delta_struct4_10_the_start_after_a_cut_first_start_makes_the_file_and_remov
 fn x_delta_struct4_10_a_short_state_file_a_cut_first_start_left_is_refused_and_never_replaced() {
     let masters = [MasterKey::new(0, [3; 32])];
     let donor = temp_dir("short-donor");
-    Config::load_or_create(&donor, &masters, true, false).unwrap();
+    Config::load_or_create(&donor, &masters, true).unwrap();
     let whole = std::fs::read(donor.join("token.json")).unwrap();
     let _ = std::fs::remove_dir_all(&donor);
     for cut in [0, whole.len() / 2] {
@@ -717,7 +715,6 @@ fn x_delta_struct4_10_a_short_state_file_a_cut_first_start_left_is_refused_and_n
             &dir,
             &masters,
             true,
-            false,
             &|_| (),
             &refusing(std::io::ErrorKind::PermissionDenied),
         )
@@ -742,51 +739,9 @@ fn x_delta_struct4_10_a_short_state_file_a_cut_first_start_left_is_refused_and_n
     }
 }
 
-// ---- X-DELTA-SCHEMA-MONEY2-1: the requirement of the drive rows' MACs is the server's own ----------------------
+// ---- the settings of the server become its configuration in native code ----
 
-/// The requirement is a field of `token.json` and of nothing in the control database: a file from before the field reads
-/// as off (D-ARCH29-1), one that sets it keeps it through every start - the start's own flags never lower it - and
-/// through the save that start makes.
-#[test]
-fn x_delta_schema_money2_1_token_json_holds_the_requirement_and_a_start_never_lowers_it() {
-    let dir = temp_dir("macs");
-    let masters = [MasterKey::new(0, [3; 32])];
-    let p = dir.join("token.json");
-    let fresh = Config::load_or_create(&dir, &masters, true, false).unwrap();
-    assert!(!fresh.drive_mac_required, "off until it is set");
-    let edit = |set: Option<bool>| {
-        let mut json: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-        let object = json.as_object_mut().unwrap();
-        match set {
-            Some(on) => object.insert("drive_mac_required".into(), on.into()),
-            None => object.remove("drive_mac_required"),
-        };
-        write_state_file(&p, &serde_json::to_vec_pretty(&json).unwrap()).unwrap();
-    };
-    // a token.json from before the field
-    edit(None);
-    let text = std::fs::read_to_string(&p).unwrap();
-    assert!(!text.contains("drive_mac_required"), "setup: {text}");
-    let cfg = Config::load_or_create(&dir, &masters, true, false).unwrap();
-    assert!(!cfg.drive_mac_required, "a file from before reads as off");
-    // the operator sets it
-    edit(Some(true));
-    for dev in [true, false, true] {
-        let cfg = Config::load_or_create(&dir, &masters, dev, false).unwrap();
-        assert!(cfg.drive_mac_required, "a start with dev = {dev} keeps it");
-        let saved = std::fs::read_to_string(&p).unwrap();
-        assert!(
-            saved.contains("\"drive_mac_required\": true"),
-            "the start's own save keeps it: {saved}"
-        );
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-// ---- X-DELTA-MONEY11-2: the Worker's settings become the configuration in native code, and the money switch is read strictly ----
-
-/// The settings of a Worker as `Config::from_settings` takes them: the token master it must have, and `more`.
+/// The settings of a server as `Config::from_settings` takes them: the token master it must have, and `more`.
 fn settings<'a>(more: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
     let master = MasterKey::new(0, [3; 32]).entry();
     move |name: &str| {
@@ -798,121 +753,45 @@ fn settings<'a>(more: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<Strin
     }
 }
 
-/// X-DELTA-MONEY11-2. Property (planning/architecture.md section 2.4, the account plane: entitlements): a money switch is never
-/// off by being missing or mistyped. `0`, `false`, `1` and `true` are the four answers; everything else - absent, empty, a space
-/// before the digit, `yes`, `on`, `True` - is an error that names the setting, and the Worker that meets it does not start.
-/// `flag()` of the Worker read `unwrap_or(false)` with exact spellings only: a mistyped value was silently OFF.
+/// The settings of the server become its configuration. `DEV` is a loose switch (anything but `1` and `true` is off), the
+/// year is a number or the clock's, and a missing master or broken issuer keys refuse the start with a sentence that names
+/// the setting.
 #[test]
-fn x_delta_money11_2_the_money_switch_has_four_spellings_and_nothing_else_is_read_as_off() {
-    for (value, want) in [("1", true), ("true", true), ("0", false), ("false", false)] {
-        assert_eq!(
-            money_switch("DRIVE_MAC_REQUIRED", Some(value)),
-            Ok(want),
-            "{value}"
-        );
-    }
-    for value in [
-        " 1", "1 ", "yes", "on", "enabled", "True", "TRUE", "FALSE", "2", "-1", "", "00", "1\n",
-    ] {
-        let e = money_switch("DRIVE_MAC_REQUIRED", Some(value)).expect_err(value);
-        assert!(e.contains("DRIVE_MAC_REQUIRED"), "{value:?}: {e}");
-    }
-    let e = money_switch("DRIVE_MAC_REQUIRED", None).expect_err("absent");
-    assert!(
-        e.contains("DRIVE_MAC_REQUIRED") && e.contains("not set"),
-        "{e}"
-    );
-    // a value that is long is shown cut: a setting never fills a log
-    let e = money_switch("X", Some("y".repeat(500).as_str())).expect_err("long");
-    assert!(e.len() < 250, "{e}");
-}
-
-/// X-DELTA-MONEY11-2, the Worker's wiring, natively: the setting `DRIVE_MAC_REQUIRED` becomes `Config::drive_mac_required` -
-/// `1` and `true` on, `0` and `false` off - and a Worker that has none, or one that is mistyped, does not start (the error is the
-/// answer to every request). The other settings keep the readings they had in the Worker: `DEV` and `LONG_LIVED` are the loose
-/// switches (anything but `1` and `true` is off), the year is a number or the clock's, a missing master is the message it was.
-#[test]
-fn x_delta_money11_2_the_workers_settings_become_the_configuration_and_the_requirement_is_never_missing(
-) {
-    for (value, want) in [("1", true), ("true", true), ("0", false), ("false", false)] {
-        let set = [
-            ("DRIVE_MAC_REQUIRED", value),
-            ("DEV", "1"),
-            ("BASE_URL", "http://127.0.0.1:8081"),
-            ("ISSUER_YEAR", "2027"),
-        ];
-        let cfg = Config::from_settings(&settings(&set)).expect(value);
-        assert_eq!(cfg.drive_mac_required, want, "{value}");
-        assert!(cfg.dev && !cfg.long_lived, "{value}: the loose switches");
-        assert_eq!(
-            (cfg.base_url.as_str(), cfg.year),
-            ("http://127.0.0.1:8081", 2027)
-        );
-        assert_eq!(cfg.masters().len(), 1, "the token master it was given");
-    }
-    for (what, set) in [
-        ("absent", vec![]),
-        ("empty", vec![("DRIVE_MAC_REQUIRED", "")]),
-        ("a typo", vec![("DRIVE_MAC_REQUIRED", "yes")]),
-        ("a space", vec![("DRIVE_MAC_REQUIRED", " 1")]),
-    ] {
-        let e = Config::from_settings(&settings(&set)).expect_err(what);
-        assert!(e.contains("DRIVE_MAC_REQUIRED"), "{what}: {e}");
-    }
-    let on = [("DRIVE_MAC_REQUIRED", "1")];
+fn the_settings_become_the_configuration_and_a_broken_one_refuses_the_start() {
     let cfg = Config::from_settings(&settings(&[
-        ("DRIVE_MAC_REQUIRED", "1"),
-        ("DEV", "yes"),
-        ("LONG_LIVED", "TRUE"),
-        ("ISSUER_YEAR", "not a year"),
+        ("DEV", "1"),
+        ("BASE_URL", "http://127.0.0.1:8081"),
+        ("ISSUER_YEAR", "2027"),
     ]))
-    .expect("loose switches and a loose year");
-    assert!(!cfg.dev, "DEV: anything but 1 and true is off");
-    assert!(cfg.long_lived, "LONG_LIVED: true in any case is on");
-    assert_eq!(cfg.year, 0, "no year: the clock's");
-    let no_master = |name: &str| (name == "DRIVE_MAC_REQUIRED").then(|| "1".to_string());
+    .expect("a whole set of settings");
+    assert!(cfg.dev);
     assert_eq!(
-        Config::from_settings(&no_master).expect_err("no master"),
+        (cfg.base_url.as_str(), cfg.year),
+        ("http://127.0.0.1:8081", 2027)
+    );
+    assert_eq!(cfg.masters().len(), 1, "the token master it was given");
+    for (value, want) in [
+        ("true", true),
+        ("TRUE", true),
+        ("0", false),
+        ("yes", false),
+        (" 1", false),
+        ("", false),
+    ] {
+        let cfg = Config::from_settings(&settings(&[("DEV", value)])).expect(value);
+        assert_eq!(cfg.dev, want, "DEV = {value:?}");
+    }
+    let cfg =
+        Config::from_settings(&settings(&[("ISSUER_YEAR", "not a year")])).expect("a loose year");
+    assert_eq!(cfg.year, 0, "no year: the clock's");
+    assert_eq!(
+        Config::from_settings(&|_: &str| None).expect_err("no master"),
         "TOKEN_MASTER missing"
     );
     let bad_keys = |name: &str| match name {
         "ISSUER_KEYS" => Some("[1, 2".to_string()),
-        _ => settings(&on)(name),
+        _ => settings(&[])(name),
     };
     let e = Config::from_settings(&bad_keys).expect_err("issuer keys that are no JSON");
     assert!(e.starts_with("ISSUER_KEYS is not the JSON"), "{e}");
-}
-
-/// X-DELTA-MONEY11-2, the deployed settings: every environment of the Worker's wrangler.toml - the top level, trial, live and
-/// local - ships the requirement ON, and the file's own value starts a Worker. Nothing is launched, so no row without a MAC
-/// exists anywhere (D-MONEY11 point 3); the local stack has no reason to keep it off (its drives are born with a MAC,
-/// `wo_1_a_dev_drive_is_born_with_a_signed_row`). A test of the file itself, not of a copy of it.
-#[test]
-fn x_delta_money11_2_every_environment_of_the_token_worker_ships_the_requirement_on() {
-    let toml = include_str!("../../../../azworker/token/wrangler.toml");
-    // the value of DRIVE_MAC_REQUIRED in the section `header` opens: the top-level `[vars]` table or an environment's own
-    // `vars = { .. }` line, up to the next table
-    let value_in = |header: &str| -> Option<String> {
-        let at = toml.find(header)?;
-        let rest = &toml[at + header.len()..];
-        let section = &rest[..rest.find("\n[").unwrap_or(rest.len())];
-        let after = section.split("DRIVE_MAC_REQUIRED = \"").nth(1)?;
-        Some(after.split('"').next()?.to_string())
-    };
-    for header in ["\n[vars]", "\n[env.trial]", "\n[env.live]", "\n[env.local]"] {
-        let value = value_in(header);
-        assert_eq!(
-            value.as_deref(),
-            Some("1"),
-            "{header}: the requirement ships on"
-        );
-        let set = [("DRIVE_MAC_REQUIRED", value.as_deref().unwrap_or(""))];
-        let cfg = Config::from_settings(&settings(&set)).expect("the file's value starts a Worker");
-        assert!(cfg.drive_mac_required, "{header}");
-    }
-    assert_eq!(
-        toml.matches("DRIVE_MAC_REQUIRED = ").count(),
-        4,
-        "no fifth section ships it otherwise"
-    );
 }

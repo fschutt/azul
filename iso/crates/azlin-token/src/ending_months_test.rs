@@ -2,12 +2,11 @@
 //! SQLite with the schema files. The question of every test: does somebody get money for days that he keeps, or that somebody else has
 //! paid for?
 
-use azlin_proto::rowsig::DriveMacs;
 use azlin_regbase::{RegionId, RegionSet};
 use serde_json::json;
 
 use super::*;
-use crate::drives::pending_tests::T;
+use crate::asks::T;
 use crate::ending::{end, plan, On};
 use crate::guards_sqlite_tests::period_token;
 use crate::sqlite_db::{master_of_these_tests, sqlite_service, Sqlite};
@@ -35,8 +34,8 @@ impl World {
     fn order(&self, id: &str, months: i64) {
         let price = PRICE * months;
         self.db.exec(&format!(
-            "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, approved_at, currency, tokens_only, tokens_issued) \
-             values('{id}', '100GB', 'card', {months}, {price}, 'approved', {T}, {T}, 'EUR', 1, {months}); \
+            "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, approved_at, currency, tokens_issued) \
+             values('{id}', '100GB', 'card', {months}, {price}, 'approved', {T}, {T}, 'EUR', {months}); \
              insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values({T}, '{id}', 'paid', {price}, 'DE')"
         ));
     }
@@ -45,7 +44,7 @@ impl World {
     fn plan_paid(&self, id: &str, times: i64, months: i64, issued: i64) {
         self.order(id, 1);
         self.db.exec(&format!(
-            "update checkouts set recurring = 1, provider = 'stripe', provider_method = 'card', tokens_only = 1, months = {months}, tokens_issued = {issued} where id = '{id}'"
+            "update checkouts set recurring = 1, provider = 'stripe', provider_method = 'card', months = {months}, tokens_issued = {issued} where id = '{id}'"
         ));
         for _ in 1..times {
             self.db.exec(&format!(
@@ -74,7 +73,7 @@ impl World {
                 accounts: &self.svc.dbs.accounts,
                 ctl: &self.svc.dbs.ctl,
             },
-            DriveMacs::new(&held, false),
+            &held,
             order,
             on,
             &Default::default(),
@@ -91,7 +90,7 @@ impl World {
                 accounts: &self.svc.dbs.accounts,
                 ctl: &self.svc.dbs.ctl,
             },
-            DriveMacs::new(&held, false),
+            &held,
             order,
             on,
             &Default::default(),
@@ -320,7 +319,7 @@ fn the_account_does_not_show_the_order() {
     assert!(note.contains(&ticket), "{note}");
     // neither her number nor the day on which her storage ends now
     assert!(!note.contains(ANNA), "{note}");
-    assert!(note.contains("\"drive_until\":null"), "{note}");
+    assert!(note.contains("\"until\":null"), "{note}");
 }
 
 /// An order for two years hands out its last months with the key of a later year, and one in the first days of January with the key of

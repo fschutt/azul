@@ -614,7 +614,7 @@ pub fn refund_refusal(doc: &CashDoc, paid: i64, refunded: i64, amount: i64) -> O
 }
 
 /// `payments cash refund <code> [--amount <cents>]`: cash that went back to the customer (an
-/// order that ends, a drive that could not be handed over: MONEY2-2) is booked - the same
+/// order that ends) is booked - the same
 /// signed event `activate` posts its `paid` with, as a `refund`: `payment_events`, the tax journal's
 /// reversal (the sale was in the sales journal and the VAT return until this), and the checkout
 /// reversed once the refunds reach what was paid, so it issues no more months. The money itself

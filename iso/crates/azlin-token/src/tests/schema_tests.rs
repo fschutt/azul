@@ -29,25 +29,13 @@ fn every_hot_query_has_an_index() {
     let hot = [
         // every node, every poll (10-30 s)
         ("buckets", "block_id"),
-        ("revocations", "created_at"),
-        ("access_keys", "bucket"),
-        ("link_blocks", "bucket"),
-        // every leader, every 3 s
-        ("restore_requests", "status"),
         // the watcher, every 5 minutes
         ("disk_health", "at"),
         ("node_events", "kind"),
-        // the token server's tick, every 5 minutes
-        ("drives", "lockdown_pending_until"),
-        ("drives", "ban_until"),
-        // lockdowns, reuse, cancels, the families' MACs
-        ("drive_tokens", "drive"),
-        ("public_links", "bucket"),
         // webhook reversals
         ("payment_events", "checkout_id"),
         ("checkouts", "mandate_ref"),
-        // the price view, every 10 minutes: the sold quota and the fill of the big tiers
-        ("drives", "tier"),
+        // the price view, every 10 minutes: the fill of the big tiers
         ("quota_usage", "at"),
     ];
     for (table, col) in hot {
@@ -70,30 +58,13 @@ fn the_tick_applies_every_retention_rule() {
     use azlin_proto::hrana::Value;
     let at = |secs: i64| Value::Integer(now - secs);
     assert_eq!(
-        first(find("revocations", "created_at")),
-        at(kept::REVOCATIONS_SECS.to_i64())
-    );
-    let day = azlin_proto::time::ymd(now - kept::ERROR_ROLLUPS_DAYS.secs().to_i64());
-    assert_eq!(first(find("client_error_rollups", "day")), Value::Text(day));
-    assert_eq!(
         first(find("pages", "resolved_at")),
         at(kept::PAGES_SECS.to_i64())
     );
-    let revoked = find("drive_tokens", "revoked_at is not null");
-    assert_eq!(first(revoked), at(kept::REVOKED_FAMILIES_SECS.to_i64()));
-    let idle = find("drive_tokens", "last_used_at");
-    assert_eq!(first(idle), at(kept::IDLE_FAMILIES_SECS.to_i64()));
+    // what a repeated request gets is kept for thirty days
     assert_eq!(
-        first(find("access_keys", "expires_at")),
-        at(kept::EXPIRED_KEYS_SECS.to_i64())
-    );
-    assert_eq!(
-        first(find("restore_requests", "status")),
-        at(kept::RESTORES_SECS.to_i64())
-    );
-    const _: () = assert!(
-        kept::REVOCATIONS_SECS.to_i64() > 3 * 86_400,
-        "longer than the 3 days the nodes read"
+        first(find("idempotent_answers", "day < ?")),
+        Value::Integer(now.div_euclid(86_400) - 30)
     );
 }
 
@@ -134,17 +105,15 @@ fn the_tick_forgets_checkouts_never_paid_and_their_evidence_first() {
 #[test]
 fn every_table_the_server_makes_on_the_fly_is_control_sqls_own() {
     for table in [
+        "capacity_refusals",
+        "capacity_status",
+        "export_tokens",
+        "payment_fx",
         "signup_handoff",
         "webhook_events",
         "provider_objects",
-        "recovery_keys",
         "token_issues",
         "idempotent_answers",
-        "drive_pool",
-        "drive_claims",
-        "restore_requests",
-        "restore_announcements",
-        "share_grants",
         "service_status",
     ] {
         let sql = crate::schema_table(table);

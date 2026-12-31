@@ -1,17 +1,21 @@
 //! What somebody who can write one of the databases gets out of it: nothing. Each test is one attack on a
 //! real SQLite with the schema files; the last ones are what an honest customer must not notice.
 
+use azlin_proto::units::UnixSecs;
+use azlin_regbase::{RegionId, RegionSet};
 use serde_json::{json, Value};
 
+use crate::asks::{body_of, T};
 use crate::blind::Issuer;
-use crate::drives::pending_tests::{body_of, call, T};
 use crate::guards_sqlite_tests::period_token;
 use crate::money_seal::{reseal, seal, voucher_msg, Resealed, Sale};
-use crate::sqlite_db::{seed_drive, sqlite_service, Sqlite};
+use crate::paid::{self, Plans};
+use crate::sqlite_db::{sqlite_service, Sqlite};
 use crate::tests::{post, ready};
-use crate::Service;
+use crate::{ApiResult, Response, Service};
 
 const DAY: i64 = 86_400;
+const ANNA: &str = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
 
 fn master() -> azlin_proto::master::MasterKey {
     azlin_proto::master::MasterKey::new(0, [7; 32])
@@ -189,7 +193,7 @@ fn a_cut_between_the_two_counts_costs_the_customer_nothing() {
     assert_eq!(
         db.count("from issued_months where issued = 1"),
         1,
-        "counted beside the drives"
+        "counted beside the accounts"
     );
     assert_eq!(months_of(&db, "ck_1").as_deref(), Some("0"), "and not here");
     // somebody else's request in between does not take it
@@ -245,7 +249,6 @@ fn an_order_that_changed_before_it_was_paid_is_not_approved() {
         renews: None,
         provider: None,
         recurring: false,
-        tokens_only: true,
         ladder_version: None,
     };
     let (_, public) = azlin_proto::claim::generate();
@@ -254,15 +257,14 @@ fn an_order_that_changed_before_it_was_paid_is_not_approved() {
         .unwrap_or_else(|e| panic!("a claim key: {}", e.status))
         .to_row(&master(), "ck_1");
     db.exec(&format!(
-        "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, currency, tokens_only, claim_key, mac) \
-         values('ck_1', '100GB', 'card', 1, 99, 'pending', {T}, 'EUR', 1, '{claim_key}', '{}')",
+        "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, currency, claim_key, mac) \
+         values('ck_1', '100GB', 'card', 1, 99, 'pending', {T}, 'EUR', '{claim_key}', '{}')",
         seal(&master(), &order.msg())
     ));
     for change in [
         "months = 12",
         "tier = '1TB'",
         "amount_cents = 1",
-        "tokens_only = 0",
         "recurring = 1",
         "ladder_version = 1",
         "claim_key = null",
@@ -275,7 +277,7 @@ fn an_order_that_changed_before_it_was_paid_is_not_approved() {
             0,
             "{change}: nothing is booked"
         );
-        db.exec("update checkouts set months = 1, tier = '100GB', amount_cents = 99, tokens_only = 1, recurring = 0, ladder_version = null");
+        db.exec("update checkouts set months = 1, tier = '100GB', amount_cents = 99, recurring = 0, ladder_version = null");
         db.exec(&format!("update checkouts set claim_key = '{claim_key}'"));
     }
     ready(crate::payments::approve(&svc, "ck_1", T)).expect("as it was ordered");
@@ -309,8 +311,8 @@ fn an_order_that_changed_before_it_was_paid_is_not_approved() {
 /// The row of an unpaid order of one month: `claim_key` and `mac` as SQL has them.
 fn ordered(db: &Sqlite, id: &str, claim_key: &str, mac: &str) {
     db.exec(&format!(
-        "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, currency, tokens_only, claim_key, mac) \
-         values('{id}', '100GB', 'card', 1, 99, 'pending', {T}, 'EUR', 1, {claim_key}, {mac})"
+        "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, currency, claim_key, mac) \
+         values('{id}', '100GB', 'card', 1, 99, 'pending', {T}, 'EUR', {claim_key}, {mac})"
     ));
 }
 
@@ -326,13 +328,12 @@ fn seal_of_the_order(id: &str) -> String {
         renews: None,
         provider: None,
         recurring: false,
-        tokens_only: true,
         ladder_version: None,
     };
     format!("'{}'", seal(&master(), &order.msg()))
 }
 
-/// Every order names the key that its drive is sealed to. One without it would be paid for a drive that nobody can open: it
+/// Every order names the key of the one who may take its months. One without it would be paid, and nobody could take them: it
 /// is not approved and not booked, and it stays as it is, so that the provider's next try finds it again.
 #[test]
 fn an_order_without_a_claim_key_is_refused_and_never_booked() {
@@ -358,14 +359,10 @@ fn an_order_or_voucher_without_a_seal_is_refused() {
     assert_eq!(e.status, 500);
     assert_eq!(db.count("from payment_events"), 0, "nothing is booked");
 
-    seed_drive(&db, "active", T + 30 * DAY, T);
-    let until = db.column("select period_until from drives where id = 'd_x'");
-    let body = json!({"code": new_voucher(&db, 1, false), "drive_id": "d_x"}).to_string();
-    let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
+    let r = type_in(&svc, &new_voucher(&db, 1, false), T);
     assert_eq!(r.status, 500, "{}", body_of(&r));
     assert_eq!(db.count("from vouchers where redeemed = 1"), 0);
-    let after = db.column("select period_until from drives where id = 'd_x'");
-    assert_eq!(after, until, "the drive has no month more");
+    assert_eq!(db.count("from paid_accounts"), 0, "nobody got a month");
 }
 
 /// A key of one's own in `issuer_keys` would make every token signed with it worth a month.
@@ -373,16 +370,9 @@ fn an_order_or_voucher_without_a_seal_is_refused() {
 fn a_token_of_a_key_that_somebody_put_there_is_worth_nothing() {
     let (svc, db, _) = strict();
     svc.state.lock().unwrap().issuer_keys.clear();
-    seed_drive(&db, "active", T + 30 * DAY, T);
     // `period_token` writes its issuer's key without a seal, as somebody with the database's token would
     let body = period_token(&db);
-    let redeem = |now| {
-        ready(svc.handle(
-            call("POST", "/v1/drives/d_x/redeem", &body.to_string()),
-            now,
-        ))
-    };
-    let r = redeem(T);
+    let r = redeem(&svc, &body, T);
     assert_eq!(r.status, 500, "{}", body_of(&r));
     assert_eq!(db.count("from period_tokens"), 0);
     let pem = db.column("select pubkey_pem from issuer_keys")[0]
@@ -393,36 +383,24 @@ fn a_token_of_a_key_that_somebody_put_there_is_worth_nothing() {
         "update issuer_keys set mac = '{}'",
         seal(&master(), &msg)
     ));
-    assert_eq!(redeem(T + 1).status, 200, "a key this server published");
+    assert_eq!(
+        redeem(&svc, &body, T + 1).status,
+        200,
+        "a key this server published"
+    );
 }
 
-/// The note of a redeemed token is deleted: the token gives no second month.
+/// Somebody has the database of the payments, and wants to know whose storage a token went to.
 #[test]
-fn a_redeemed_token_gives_no_second_month_when_its_note_is_gone() {
+fn what_stands_beside_the_payments_names_no_account() {
     let (svc, db, _) = strict();
     svc.cfg.lock().unwrap().unsealed_rows_count = true;
     svc.state.lock().unwrap().issuer_keys.clear();
-    seed_drive(&db, "active", T + 30 * DAY, T);
-    let body = period_token(&db).to_string();
-    let redeem = |now| ready(svc.handle(call("POST", "/v1/drives/d_x/redeem", &body), now));
-    assert_eq!(redeem(T).status, 200);
-    let until = db.column("select period_until from drives where id = 'd_x'");
-    assert_eq!(redeem(T + 1).status, 200, "the lost answer is given again");
-    db.exec("delete from period_tokens");
-    let r = redeem(T + 2);
-    assert_eq!(
-        (r.status, body_of(&r)["error"].as_str()),
-        (409, Some("token_used"))
-    );
-    assert_eq!(
-        db.column("select period_until from drives where id = 'd_x'"),
-        until,
-        "one month"
-    );
-    // what stands beside the payments names no drive
+    assert_eq!(redeem(&svc, &period_token(&db), T).status, 200);
+    // the note of the token is there, and it has no account
     assert_eq!(db.column("select nonce_hash from spent_tokens").len(), 1);
     assert_eq!(
-        db.tables_holding("d_x")
+        db.tables_holding(ANNA)
             .iter()
             .filter(|t| t.as_str() == "spent_tokens")
             .count(),
@@ -430,19 +408,48 @@ fn a_redeemed_token_gives_no_second_month_when_its_note_is_gone() {
     );
 }
 
+fn plans() -> Plans {
+    Plans {
+        regions: RegionSet::new(vec![RegionId::new(1)]).unwrap(),
+    }
+}
+
+fn answer_of(answer: ApiResult) -> Response {
+    answer.unwrap_or_else(|refused| refused)
+}
+
+/// Anna shows a token.
+fn redeem(svc: &Service<Sqlite>, token: &Value, now: i64) -> Response {
+    let mut body = token.clone();
+    body["account"] = json!(ANNA);
+    let now = UnixSecs::new(now);
+    answer_of(ready(paid::redeem(svc, &plans(), &body, now)))
+}
+
+/// Anna types in the code of a voucher.
+fn type_in(svc: &Service<Sqlite>, code: &str, now: i64) -> Response {
+    let body = json!({"account": ANNA, "code": code});
+    let now = UnixSecs::new(now);
+    answer_of(ready(paid::voucher(svc, &plans(), &body, now)))
+}
+
+/// A voucher of so many months of 100 GB, with or without the seal of the server. Its code.
 fn new_voucher(db: &Sqlite, months: i64, mac: bool) -> String {
     let code = azlin_proto::voucher::generate();
     let hash = azlin_proto::voucher::hash(&azlin_proto::voucher::normalize(&code).expect("a code"));
     let mac = if mac {
         format!(
             "'{}'",
-            seal(&master(), &voucher_msg(&hash, None, Some(months), Some(0)))
+            seal(
+                &master(),
+                &voucher_msg(&hash, Some("100GB"), Some(months), Some(0))
+            )
         )
     } else {
         "null".into()
     };
     db.exec(&format!(
-        "insert into vouchers(code_hash, tier, months, value_cents, channel, mac) values('{hash}', null, {months}, 0, 'site', {mac})"
+        "insert into vouchers(code_hash, tier, months, value_cents, channel, mac) values('{hash}', '100GB', {months}, 0, 'site', {mac})"
     ));
     code
 }
@@ -450,51 +457,40 @@ fn new_voucher(db: &Sqlite, months: i64, mac: bool) -> String {
 #[test]
 fn a_voucher_is_worth_what_it_was_made_for_and_once() {
     let (svc, db, _) = strict();
-    seed_drive(&db, "active", T + 30 * DAY, T);
-    let redeem = |code: &str, now| {
-        let body = json!({"code": code, "drive_id": "d_x"}).to_string();
-        ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), now))
-    };
+    let until = || db.column("select period_until from paid_accounts");
     assert_eq!(
-        redeem(&new_voucher(&db, 1200, false), T).status,
+        type_in(&svc, &new_voucher(&db, 1200, false), T).status,
         500,
         "made by hand"
     );
     let code = new_voucher(&db, 1, true);
     db.exec("update vouchers set months = 24 where mac is not null");
     assert_eq!(
-        redeem(&code, T).status,
+        type_in(&svc, &code, T).status,
         500,
         "worth more than it was made for"
     );
     db.exec("update vouchers set months = 1 where mac is not null");
-    let r = redeem(&code, T);
+    let r = type_in(&svc, &code, T);
     assert_eq!(r.status, 200, "{}", body_of(&r));
-    let until = db.column("select period_until from drives where id = 'd_x'");
+    let one_month = until();
     db.exec("update vouchers set redeemed = 0");
-    let r = redeem(&code, T + 60);
-    assert_eq!(
-        (r.status, body_of(&r)["error"].as_str()),
-        (400, Some("voucher_invalid"))
-    );
-    assert_eq!(
-        db.column("select period_until from drives where id = 'd_x'"),
-        until
-    );
+    // asked again the same account hears what it has, and it is not more
+    let r = type_in(&svc, &code, T + 60);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(until(), one_month);
 }
 
 /// A redemption that failed before it gave anything leaves the voucher good.
 #[test]
 fn a_voucher_whose_redemption_was_cut_can_be_redeemed() {
     let (svc, db, _) = strict();
-    seed_drive(&db, "active", T + 30 * DAY, T);
     let code = new_voucher(&db, 1, true);
-    let body = json!({"code": code, "drive_id": "d_x"}).to_string();
-    let redeem = |now| ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), now));
-    db.fail_once("update vouchers set redeemed = 1");
-    assert!(redeem(T).status >= 500);
+    db.fail_once("insert into period_tokens");
+    assert!(type_in(&svc, &code, T).status >= 500);
     db.assert_spent();
-    assert_eq!(redeem(T + 1).status, 200);
+    assert_eq!(db.count("from paid_accounts"), 0);
+    assert_eq!(type_in(&svc, &code, T + 1).status, 200);
     assert_eq!(
         db.count("from entitlement_marks where kind = 'voucher' and finished = 1"),
         1

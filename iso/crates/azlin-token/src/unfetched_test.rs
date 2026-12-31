@@ -39,8 +39,8 @@ impl World {
     /// Somebody pays every month from [`START`] on. An app has fetched the free first month.
     fn plan(&self, id: &str) {
         self.db.exec(&format!(
-            "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, approved_at, currency, tokens_only, tokens_issued, recurring, provider, provider_ref, provider_method) \
-             values('{id}', '100GB', 'card', 1, {PRICE}, 'approved', {START}, {START}, 'EUR', 1, 1, 1, 'stripe', 'pr_{id}', 'card'); \
+            "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, approved_at, currency, tokens_issued, recurring, provider, provider_ref, provider_method) \
+             values('{id}', '100GB', 'card', 1, {PRICE}, 'approved', {START}, {START}, 'EUR', 1, 1, 'stripe', 'pr_{id}', 'card'); \
              insert into provider_objects(provider, object_id, checkout_id, day) values('stripe', 'sub_{id}', '{id}', 0)"
         ));
     }
@@ -111,9 +111,8 @@ fn a_deleted_account_is_not_charged_again() {
         accounts: &w.svc.dbs.accounts,
         ctl: &w.svc.dbs.ctl,
     };
-    let (macs, fill) = (DriveMacs::new(&[], false), Fill::default());
     let now = UnixSecs::new(START + 90 * DAY);
-    let shown = ready(ending::plan(books, macs, "ck_1", On::Nobody, &fill, now)).unwrap();
+    let shown = ready(ending::plan(books, &[], "ck_1", On::Nobody, now)).unwrap();
     assert_eq!((shown.value_cents, shown.due_cents), (PRICE, PRICE));
     assert_eq!(w.tick(86), Vec::<String>::new());
     assert_eq!(w.calls.lock().unwrap().len(), calls.len(), "once");

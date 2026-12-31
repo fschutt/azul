@@ -2288,7 +2288,7 @@ pub async fn record_filed(ctl: &Ctl, r: &FilingRow) -> anyhow::Result<i64> {
         let books = books_head(ctl).await?;
         // the key's public half is registered before the row that names it: `finance journal`
         // checks the anchor against `operator_keys`
-        let who = super::drives::operator();
+        let who = super::control::operator();
         ctl.client
             .execute(
                 "insert or ignore into operator_keys(key_id, pubkey, name, added_at) values(?,?,?,?)",

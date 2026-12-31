@@ -75,16 +75,6 @@ async fn token_post(
     r.json().await.map_err(|e| e.to_string())
 }
 
-async fn token_get(http: &reqwest::Client, base: &str, path: &str) -> Result<Value, String> {
-    let r = http
-        .get(format!("{base}{path}"))
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    r.json().await.map_err(|e| e.to_string())
-}
-
 /// `azctl --env dev --json <args>` (no `--yes`): the exit code, stdout as one JSON document (`Null`
 /// when it is not one), and both streams for the failure message.
 fn azctl_json(args: &[&str]) -> (i32, Value, String) {
@@ -240,12 +230,6 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
         ("--json disks", vec!["disks"], "disks"),
         ("--json rollout status", vec!["rollout", "status"], "blocks"),
         ("--json reports", vec!["reports"], "reports"),
-        (
-            "--json incident list",
-            vec!["incident", "list"],
-            "lockdowns",
-        ),
-        ("--json link list", vec!["link", "list"], "blocks"),
         ("--json voucher list", vec!["voucher", "list"], "vouchers"),
         ("--json trial report", vec!["trial", "report"], "items"),
         ("--json node list", vec!["node", "list"], "nodes"),
@@ -556,10 +540,6 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
             vec!["rollout", "resume", "--dry-run"],
         ),
         (
-            "--json revoke --dry-run",
-            vec!["revoke", "d_nope", "--dry-run"],
-        ),
-        (
             "--json disk rebalance --dry-run",
             vec!["disk", "rebalance", n1.as_str(), "--dry-run"],
         ),
@@ -651,8 +631,8 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
     // error documents
     check_json(
         s,
-        "--json: an unknown drive is a not_found document, exit 1",
-        &["incident", "drive", "d_nope"],
+        "--json: an unknown order is a not_found document, exit 1",
+        &["payments", "case", "--order", "ck_nope", "--no-month"],
         1,
         |v| {
             if v["error"]["kind"] != "not_found" {
@@ -786,103 +766,16 @@ fn events_of(list: &Value, checkout: &str, kind: &str) -> Result<usize, String> 
     Ok(ours.count())
 }
 
-/// The `name` of every bucket in a `bucket list` document.
-fn bucket_names(doc: &Value) -> Result<Vec<String>, String> {
-    is_array(doc, "buckets")?;
-    let buckets = doc["buckets"].as_array().cloned().ok_or("no buckets")?;
-    Ok(buckets
-        .iter()
-        .filter_map(|b| b["name"].as_str().map(String::from))
-        .collect())
-}
-
-/// A paid checkout with a claim key, polled until approved and opened: `(checkout id, signup)`.
-async fn claimed_checkout(http: &reqwest::Client, base: &str) -> Result<(String, Value), String> {
-    let (secret, public) = azlin_proto::claim::generate();
-    let claim_key = azlin_proto::b64(&public);
-    let checkout = json!({"tier": "100GB", "method": "sepa", "months": 1, "claim_key": claim_key});
-    let checkout = with_price(http, base, checkout).await?;
-    let c = token_post(http, base, "/v1/checkout", checkout).await?;
-    let id = c["checkout_id"]
-        .as_str()
-        .map(String::from)
-        .ok_or_else(|| format!("no checkout: {c}"))?;
-    let iban = json!({"iban": "DE89 3704 0044 0532 0130 00"});
-    let paid = token_post(http, base, &format!("/v1/checkout/{id}/pay"), iban).await?;
-    if paid["status"] != "approved" {
-        return Err(format!("not approved: {paid}"));
-    }
-    let poll = token_get(http, base, &format!("/v1/checkout/{id}")).await?;
-    let sealed = poll["sealed_signup"]
-        .as_str()
-        .ok_or_else(|| format!("no sealed_signup: {poll}"))?;
-    let plain = azlin_proto::claim::open(&secret, &id, sealed).map_err(|e| e.to_string())?;
-    let signup = serde_json::from_slice(&plain).map_err(|e| e.to_string())?;
-    Ok((id, signup))
-}
-
-/// D37 (AZLINSEC17 fix 3): nothing on the drive side lines up with a payment. The paid drive was
-/// provisioned before its checkout existed (its bucket was listed already), its rows carry a day's
-/// start and no finer time, the payment side keeps the day only, and its first credentials start
-/// at a 6-hour slot.
+/// D37 (AZLINSEC17 fix 3): the payment side keeps the day only, so nothing that happens at a second lines up with a payment.
 async fn d37_timing(s: &mut Suite, dev: &DevView) {
     let http = super::http_client();
-    let base = dev.dev.token_url.clone();
-    // the token server's tick refills the drive pool (every 5 s natively, every 5 min as a Worker)
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    let (_, before, _) = azctl_json(&["bucket", "list"]);
-    let listed = match bucket_names(&before) {
-        Ok(l) => l,
+    let id = match paid_checkout(&http, &dev.dev.token_url).await {
+        Ok(id) => id,
         Err(why) => {
-            s.run_text("`bucket list` before the checkout", || async { Err(why) })
-                .await;
+            s.run_text("a paid checkout", || async { Err(why) }).await;
             return;
         }
     };
-    let (id, signup) = match claimed_checkout(&http, &base).await {
-        Ok(x) => x,
-        Err(why) => {
-            s.run_text("a paid and claimed checkout", || async { Err(why) })
-                .await;
-            return;
-        }
-    };
-    let drive = signup["drive"]["id"].as_str().unwrap_or("").to_string();
-    let bucket = signup["drive"]["location"]["bucket"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    let ahead = listed.contains(&bucket);
-    s.run_text(
-        "the paid drive was provisioned before its checkout existed",
-        || async {
-            if ahead {
-                Ok(format!("{bucket} was in the pool"))
-            } else {
-                Err(format!("{bucket} is new ({} buckets before)", listed.len()))
-            }
-        },
-    )
-    .await;
-    check_json(
-        s,
-        "--json incident drive: the paid drive's rows carry a day's start only",
-        &["incident", "drive", &drive],
-        0,
-        |v| {
-            no_error(v)?;
-            let created = v["drive"]["created_at"].as_i64().unwrap_or(1);
-            let added: Vec<i64> = v["members"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|m| m["added_at"].as_i64()).collect())
-                .ok_or_else(|| format!("no members: {v}"))?;
-            if created % 86_400 != 0 || added.iter().any(|t| t % 86_400 != 0) {
-                return Err(format!("created_at {created}, added_at {added:?}"));
-            }
-            Ok(format!("created_at {created}"))
-        },
-    )
-    .await;
     check_json(
         s,
         "--json payments list --all: the payment side keeps the day only",
@@ -904,107 +797,42 @@ async fn d37_timing(s: &mut Suite, dev: &DevView) {
         },
     )
     .await;
-    let expires = signup["credentials"]["expires_at"]
-        .as_str()
-        .and_then(azlin_proto::time::parse_iso);
-    s.run_text(
-        "the paid drive's first credentials start at a 6-hour slot",
-        || async {
-            let lifetime = azlin_proto::creds::TEMP_LIFETIME_SECS.to_i64();
-            match expires {
-                Some(e) if (e - lifetime) % (6 * 3600) == 0 => Ok(format!("expires {e}")),
-                other => Err(format!("expires_at {other:?}")),
-            }
-        },
-    )
-    .await;
 }
 
-/// The S3 client of a signup or refresh answer.
-fn s3_of(v: &Value) -> azlin_proto::s3req::S3Client {
-    let c = &v["credentials"];
-    let creds = azlin_proto::creds::Credentials {
-        access_key_id: c["access_key_id"].as_str().unwrap_or("").into(),
-        secret_access_key: c["secret_access_key"].as_str().unwrap_or("").into(),
-        session_token: c["session_token"].as_str().unwrap_or("").into(),
-        expires_at: 0,
+/// One small PUT into `bucket`: the status (0 when it did not get an answer).
+async fn put_status(dev: &DevView, http: &reqwest::Client, bucket: &str, key: &str) -> u16 {
+    let Ok(creds) = dev::dev_creds_for(&dev.dev, bucket, "d_forged") else {
+        return 0;
     };
-    azlin_proto::s3req::S3Client::new(
-        v["drive"]["location"]["endpoint"].as_str().unwrap_or(""),
-        v["drive"]["location"]["bucket"].as_str().unwrap_or(""),
-        &creds,
-    )
-}
-
-/// One small PUT with the credentials of `v`: the status (0 when it did not get an answer).
-async fn put_status(http: &reqwest::Client, v: &Value, key: &str) -> u16 {
-    let put = s3_of(v).put_object(azinit::util::now(), key, b"x".to_vec(), "", vec![]);
+    let s3 = azlin_proto::s3req::S3Client::new(&dev.dev.endpoint, bucket, &creds);
+    let put = s3.put_object(azinit::util::now(), key, b"x".to_vec(), "", vec![]);
     super::send(http, put).await.map(|r| r.0).unwrap_or(0)
 }
 
-/// A Turso writer without a master (AZLINSEC17 F4, F25): a token family it plants gets no
-/// credentials, a bucket row it changes counts on no node, and a signed revocation it deletes stays
-/// in force on the nodes that saw it.
+/// A Turso writer without a master (AZLINSEC17 F4, F25): a bucket row it changes counts on no node.
 async fn forged_rows(s: &mut Suite, dev: &DevView) {
     let http = super::http_client();
-    let base = dev.dev.token_url.clone();
     let ctl = dev::dev_ctl(&dev.dev);
-    let signup = token_post(&http, &base, "/v1/drives", json!({"tier": "100GB"})).await;
-    let signup = match signup {
-        Ok(v) if v["drive_token"].is_string() => v,
-        other => {
-            let why = format!("{other:?}");
-            s.run_text("a dev drive for the forged rows", || async { Err(why) })
-                .await;
-            return;
+    let bucket = format!("forged-{}", azinit::util::now());
+    let (code, out) = azctl(&["bucket", "create", "--name", &bucket]);
+    s.run_text("a bucket for the forged rows", || async {
+        if code == 0 {
+            Ok(bucket.clone())
+        } else {
+            Err(format!("exit {code}: {out}"))
         }
-    };
-    let id = signup["drive"]["id"].as_str().unwrap_or("").to_string();
-    let bucket = signup["drive"]["location"]["bucket"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    // a token of the writer's own, planted as a token family of the drive: without a MAC (503,
-    // "not verified yet") and with one it made up (401)
-    let t = azinit::util::now();
-    let plant = "insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at, mac) values(?, ?, 'owner', ?, 0, '', ?, ?, ?)";
-    let url = format!("{base}/v1/drives/{id}/credentials");
-    let mut got = Vec::new();
-    for (family, mac) in [("f_forged", None), ("f_forged_mac", Some("g0:00"))] {
-        let theirs = format!("dt_{family}.0.{}", azlin_proto::random_id(""));
-        let hash = azlin_token::token_hash(&theirs);
-        let row = azlin_proto::args![family, id.clone(), hash, t, t, mac];
-        let planted = ctl.client.execute(plant, row).await;
-        let refresh = http
-            .post(&url)
-            .bearer_auth(&theirs)
-            .json(&json!({}))
-            .send()
-            .await;
-        let status = refresh.map(|r| r.status().as_u16()).unwrap_or(0);
-        got.push((planted.map_err(|e| e.to_string()), status));
-    }
-    s.run_text(
-        "a token family a Turso writer planted gets no credentials",
-        || async {
-            match got.as_slice() {
-                [(Ok(_), 503), (Ok(_), 401)] => {
-                    Ok("503 without a MAC, 401 with a made-up one".into())
-                }
-                other => Err(format!("plant and refresh: {other:?}")),
-            }
-        },
-    )
+    })
     .await;
-    // a bucket row changed without a signature: the nodes refuse the bucket
-    let before = put_status(&http, &signup, "forged/before").await;
+    // the nodes learn of the bucket at their next poll
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let before = put_status(dev, &http, &bucket, "forged/before").await;
     let change = "update buckets set quota_bytes = quota_bytes + 1 where name = ?";
     let changed = ctl
         .client
         .execute(change, azlin_proto::args![bucket.clone()])
         .await;
     tokio::time::sleep(Duration::from_secs(4)).await;
-    let after = put_status(&http, &signup, "forged/after").await;
+    let after = put_status(dev, &http, &bucket, "forged/after").await;
     s.run_text(
         "a bucket row changed without a signature counts on no node",
         || async {
@@ -1026,7 +854,7 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
         .execute(back, azlin_proto::args![bucket.clone()])
         .await;
     tokio::time::sleep(Duration::from_secs(4)).await;
-    let again = put_status(&http, &signup, "forged/again").await;
+    let again = put_status(dev, &http, &bucket, "forged/again").await;
     s.run_text(
         "azctl does not sign the changed row, and the row put back counts again",
         || async {
@@ -1034,27 +862,6 @@ async fn forged_rows(s: &mut Suite, dev: &DevView) {
             match (signed.is_err(), again) {
                 (true, 200) => Ok("refused, then 200".into()),
                 (refused, other) => Err(format!("refused: {refused}, then {other}")),
-            }
-        },
-    )
-    .await;
-    // a signed revocation, seen by the nodes, then deleted by the writer
-    let (code, out) = azctl(&["revoke", &id]);
-    tokio::time::sleep(Duration::from_secs(4)).await;
-    let revoked = put_status(&http, &signup, "forged/revoked").await;
-    let delete = "delete from revocations where drive = ?";
-    let deleted = ctl.client.execute(delete, azlin_proto::args![id]).await;
-    tokio::time::sleep(Duration::from_secs(4)).await;
-    let undone = put_status(&http, &signup, "forged/undone").await;
-    s.run_text(
-        "a signed revocation a Turso writer deleted stays in force",
-        || async {
-            deleted.map_err(|e| e.to_string())?;
-            match (code, revoked, undone) {
-                (0, 403, 403) => Ok("403, and 403 after the delete".into()),
-                (c, r, u) => Err(format!(
-                    "revoke exit {c} ({out}), then {r}, after the delete {u}"
-                )),
             }
         },
     )
@@ -1664,7 +1471,6 @@ pub async fn run(dev: &DevView) -> Suite {
     check(&mut s, "watch --dry-run", &["watch", "--dry-run"], 0, "").await;
     check(&mut s, "rollout status", &["rollout", "status"], 0, &b1).await;
     check(&mut s, "trial report", &["trial", "report"], 0, "NOT READY").await;
-    check(&mut s, "link list", &["link", "list"], 0, "link blocks").await;
     check(&mut s, "block list", &["block", "list"], 0, &b1).await;
     check(&mut s, "node list", &["node", "list"], 0, &n1).await;
     check(&mut s, "bucket list", &["bucket", "list"], 0, &bucket).await;
@@ -1755,45 +1561,6 @@ pub async fn run(dev: &DevView) -> Suite {
         &["verify", "--bucket", &bucket, "--limit", "5"],
         0,
         "objects",
-    )
-    .await;
-
-    // drives: one from the token server, then incident and revoke
-    let http = super::http_client();
-    let drive = token_post(
-        &http,
-        &dev.dev.token_url,
-        "/v1/drives",
-        serde_json::json!({"tier": "100GB", "name": "cli test"}),
-    )
-    .await
-    .ok()
-    .and_then(|v| v["drive"]["id"].as_str().map(String::from));
-    match drive {
-        Some(id) => {
-            check(
-                &mut s,
-                "incident drive <id>",
-                &["incident", "drive", &id],
-                0,
-                "lockdown log",
-            )
-            .await;
-            check(&mut s, "revoke <drive>", &["revoke", &id], 0, "").await;
-        }
-        None => {
-            s.run_text("a drive from the token server", || async {
-                Err("POST /v1/drives failed (token server down?)".to_string())
-            })
-            .await;
-        }
-    }
-    check(
-        &mut s,
-        "incident drive of an unknown drive is an error",
-        &["incident", "drive", "d_nope"],
-        1,
-        "no drive",
     )
     .await;
 

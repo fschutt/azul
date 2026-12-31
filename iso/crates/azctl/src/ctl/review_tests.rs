@@ -1279,47 +1279,6 @@ fn the_audit_trail_reads_every_operator_action_of_its_window_newest_first() {
 }
 
 #[test]
-fn every_banned_drive_shows_its_reason_and_its_graces_end_or_that_it_is_locked() {
-    use azlin_proto::hrana::Value;
-    let r = rows(
-        &[
-            "id",
-            "bucket",
-            "ban_reason",
-            "ban_until",
-            "bucket_ban_until",
-        ],
-        vec![
-            vec![
-                "d_a".into(),
-                "d-a".into(),
-                "spam".into(),
-                Value::Integer(1_000),
-                Value::Integer(1_000),
-            ],
-            vec![
-                "d_b".into(),
-                "d-b".into(),
-                Value::Null,
-                Value::Integer(100_000),
-                Value::Null,
-            ],
-        ],
-    );
-    let d = super::drives::bans_doc(&r, 50_000);
-    assert_eq!(d.bans.len(), 2);
-    let a = &d.bans[0];
-    assert!(a.locked, "its grace is over");
-    assert_eq!(a.hours_left, None);
-    assert_eq!(a.bucket_ban_until, Some(1_000));
-    let b = &d.bans[1];
-    assert!(!b.locked);
-    assert_eq!(b.hours_left, Some(14), "50 000 s left, rounded up to hours");
-    assert_eq!(b.reason, None);
-    assert!(super::drives::BANS_SQL.contains("where d.ban_until is not null"));
-}
-
-#[test]
 fn the_cash_checkouts_waiting_for_their_money_are_listed_and_the_expired_apart() {
     use super::cash::{cash_list, CheckoutFacts};
     let f = |id: &str, created_at: i64| CheckoutFacts {
@@ -1416,32 +1375,6 @@ fn every_certificate_row_azctl_writes_is_signed_at_its_next_version() {
         tls_domain_cert_msg(1, "g.example", "C", "K", 1, 1),
         "the domain is signed too"
     );
-}
-
-#[test]
-fn a_drive_shows_its_pick_ups_and_how_many_recovery_keys_it_has_never_a_key() {
-    use azlin_proto::hrana::Value;
-    let c = rows(
-        &["claims", "until"],
-        vec![vec![Value::Integer(2), Value::Integer(5_000)]],
-    );
-    let claims = super::incident::claims_of(&c).unwrap();
-    assert_eq!((claims.used, claims.max, claims.until), (2, 3, Some(5_000)));
-    assert!(super::incident::claims_of(&rows(&["claims", "until"], vec![])).is_none());
-    let k = rows(
-        &["n", "newest"],
-        vec![vec![Value::Integer(2), Value::Integer(86_400)]],
-    );
-    let r = super::incident::recovery_of(&k, true);
-    assert_eq!(
-        (r.count, r.legacy, r.newest_created_at),
-        (2, true, Some(86_400))
-    );
-    let none = super::incident::recovery_of(
-        &rows(&["n", "newest"], vec![vec![Value::Integer(0), Value::Null]]),
-        false,
-    );
-    assert_eq!((none.count, none.newest_created_at), (0, None));
 }
 
 #[test]

@@ -3224,7 +3224,7 @@ pub fn freeze_secs(env: &str) -> u64 {
 
 /// Objects up to this size are copied in one request; bigger ones as a multipart of parts of
 /// this size, larger ones past 625 GiB ([`part_plan`]). One part is the mover's memory.
-const MOVE_PART: ByteSize = ByteSize::mib(64);
+pub(crate) const MOVE_PART: ByteSize = ByteSize::mib(64);
 
 /// The parts a multipart copy of an object of `size` bytes is sent in: `preferred` bytes each
 /// while that keeps to S3's 10,000 parts, larger past it (ARCH27 K8-4: a fixed 64 MiB part made

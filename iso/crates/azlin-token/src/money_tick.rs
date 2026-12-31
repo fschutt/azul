@@ -1,8 +1,7 @@
 //! The periodic work of the payments: the tax journal, the looks at money that is not where it should be, the plans of
 //! ended orders, the orders that a lost webhook left waiting, the credits.
 //!
-//! A server that also looks after drives runs it as a part of [`Service::tick`]. A program that only does the payments runs
-//! [`Service::tick_money`], which changes no drive.
+//! The token server runs it as a part of [`Service::tick`], a program that only does the payments runs [`Service::tick_money`].
 
 use azlin_proto::args;
 use azlin_proto::hrana::{HttpPost, Stmt};

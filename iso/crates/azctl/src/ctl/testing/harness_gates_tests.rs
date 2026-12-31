@@ -221,7 +221,6 @@ const LEGACY_ALLOWS: &[Allow] = &[
     ),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/e2e.rs", LEGACY, 46, WHY),
     Allow::exactly(
-        "iso/crates/azctl/src/ctl/testing/e2e_archive.rs",
         LEGACY,
         11,
         WHY,
@@ -866,8 +865,6 @@ const DEFAULT_ALLOWS: &[Allow] = &[
     Allow::exactly("iso/crates/azctl/src/ctl/testing/e2e.rs", NULL_DEFAULT, 4, NULL_DEBT),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/e2e.rs", EMPTY_DEFAULT, 1, "input: a missing list of signatures reads empty, and the next check (one signature) fails on it"),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/e2e.rs", LITERAL_DEFAULT, 1, OTHER_DEBT),
-    Allow::exactly("iso/crates/azctl/src/ctl/testing/e2e_archive.rs", FIELD_DEFAULT, 7, "debt: the signup and archive answers read by name; a missing field reads as the default (B30-ORACLES-A moves the file to typed documents and Suite::run)"),
-    Allow::exactly("iso/crates/azctl/src/ctl/testing/e2e_archive.rs", NULL_DEFAULT, 1, NULL_DEBT),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/gui.rs", WRITTEN_DEFAULT, 1, "input: the verdict line shown when the GUI test script exited 0 without a PASS line - the exit code decides, the line is only shown"),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/invariants.rs", HEADER_DEFAULT, 3, "debt: the I4 comparison's content-length, last-modified and etag of each node (all absent reads equal: C3-3) read by name; an absent one reads empty (B30-ORACLES-A converts the checks to Evidence)"),
     Allow::exactly("iso/crates/azctl/src/ctl/testing/invariants.rs", LITERAL_DEFAULT, 8, OTHER_DEBT),

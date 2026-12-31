@@ -714,7 +714,6 @@ const G1_ALLOWS: &[Allow] = &[
     Allow::exactly("iso/crates/azctl/src/ctl/audit.rs", EXECUTE_MANY, 1, "safe: three reads in one pipeline"),
     Allow::exactly("iso/crates/azctl/src/ctl/control.rs", EXECUTE_MANY, 6, "safe: a batch of one (record_version, a new access key's row) and idempotent passes whose re-run finishes them (the target-column copy, sealing, signing and re-signing in chunks of 100)"),
     Allow::exactly("iso/crates/azctl/src/ctl/dbsetup.rs", EXECUTE_MANY, 1, "safe: a batch of one statement (the schema's version of a database, an idempotent upsert)"),
-    Allow::exactly("iso/crates/azctl/src/ctl/drives.rs", EXECUTE_MANY, 1, "safe: a batch of one statement (the delete-objects log line)"),
     Allow::exactly("iso/crates/azctl/src/ctl/payments.rs", EXECUTE_MANY, 1, "safe: the ensure-table statement and the refund request's insert or ignore (the intent, kept on an unknown outcome)"),
     Allow::exactly("iso/crates/azctl/src/ctl/prices.rs", EXECUTE_MANY, 2, "safe: the ensure-table statement and one insert (the draft; the signed row, refused on an existing version)"),
     Allow::exactly("iso/crates/azctl/src/ctl/profiles.rs", EXECUTE_MANY, 1, "safe: a batch of one statement"),
@@ -731,7 +730,6 @@ const G1_ALLOWS: &[Allow] = &[
     Allow::exactly("iso/crates/azlin-proto/src/private/rows.rs", EXECUTE_MANY, 2, "safe: the re-signature passes in chunks of 100 (the revoked families' MACs and the token rows': idempotent, a re-run finishes them)"),
     Allow::exactly("iso/crates/azlin-proto/src/rowsig.rs", EXECUTE_MANY, 3, "safe: a batch of one (config_stmt) and the re-signature passes in chunks of 100 (idempotent, a re-run finishes them)"),
     Allow::exactly("iso/crates/azlin-proto/src/watcher.rs", EXECUTE_MANY, 4, "independent on purpose: the watcher's bookkeeping batches (marks, page updates: a failing batch costs the marks, not the notices); safe: a batch of one (open_stmt)"),
-    Allow::exactly("iso/crates/azlin-token/src/drives.rs", EXECUTE_MANY, 1, "independent on purpose: plan_family's family and member upserts (idempotent); the token-reuse revocation is one Tx with its MAC and its log line since X-COORD-5, no longer a list of independent statements"),
     Allow::exactly("iso/crates/azlin-token/src/drives/entitlement.rs", EXECUTE_MANY, 1, "safe: two independent reads in ONE request to the control database (A3 and A5: the bucket's block and the rollout's knob)"),
     Allow::exactly("iso/crates/azlin-token/src/lib.rs", EXECUTE_MANY, 3, "independent on purpose: the tick's own rows - the events of its problems, the retention sweeps ('each on its own: a table an older database lacks fails alone') and service_status; a failure is logged or paged and the next tick repeats them"),
     Allow::exactly("iso/crates/azlin-token/src/money_seal.rs", EXECUTE_MANY, 1, "independent on purpose: a new seal for each row, which holds only while the seal is the one that was read; a cut leaves the rest under the old master and the next run goes on"),
@@ -822,8 +820,6 @@ const CUT_COVERED: &[&str] = &[
 /// (one `Tx` for a marker and its effect is proved by cutting between them). It only shrinks: the
 /// commit that writes the test moves the name to [`CUT_COVERED`].
 const CUT_DUE: &[(&str, &str)] = &[
-    ("archive_export", "RF23: the export's state update with its log line is one Tx (archive.rs, a `convert` row)"),
-    ("archive_verify", "RF23: the verify's state update with its log line is one Tx (archive.rs, a `convert` row)"),
     ("bucket_move", "AR1-8: a bucket move with a lost lease deletes nothing on the destination"),
     ("coldexport_bundle", "RF23: the cold bundle's row and its uploaded mark are one Tx (coldexport.rs; the node's cut is a closure that answers MaybeApplied at call i)"),
     ("compaction_batch", "AR1-8: one compaction batch is one Tx (compaction.rs; a closure cut)"),

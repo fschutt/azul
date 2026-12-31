@@ -15,7 +15,7 @@ use crate::payments::{webhook_signature, SIGNATURE_HEADER};
 use crate::sqlite_db::{sqlite_service, Sqlite};
 use crate::tests::ready;
 
-const T: i64 = crate::drives::pending_tests::T;
+const T: i64 = crate::asks::T;
 const SECRET: &str = "whsec_test";
 const ANNA: &str = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
 
@@ -73,7 +73,7 @@ impl World {
     fn order(&self, id: &str) -> Delivery {
         let (_, public) = azlin_proto::claim::generate();
         self.db.exec(&format!(
-            "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, claim_key, tokens_only) values('{id}', '1TB', 'sepa', 1, 499, 'DE', 190, 'pending', {T}, 'EUR', '{}', 1)",
+            "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, claim_key) values('{id}', '1TB', 'sepa', 1, 499, 'DE', 190, 'pending', {T}, 'EUR', '{}')",
             crate::claim_key_tests::row(id, &public)
         ));
         let body = json!({"event": "paid", "event_id": format!("evt-{id}"), "created_at": T,

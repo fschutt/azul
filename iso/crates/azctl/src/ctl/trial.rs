@@ -1,5 +1,5 @@
 //! `azctl trial report` (§7.13, D46): the exit checklist the trial must prove before going live, read
-//! from what the fleet recorded (rollout_log, pages, events, lockdown_log, restore_requests).
+//! from what the fleet recorded (rollout_log, pages, events).
 //!
 //! An item holds only on positive evidence: a row that says it went well, over something that was
 //! looked at. No row, a row that cannot be read, a run over no object, a failed run and a query
@@ -164,7 +164,7 @@ const ITEM2: &str = "repair after a real disk pull, time measured and fed into t
 const ITEM3: &str =
     "a full overflow drill on the object storage (write, read, delete through the overflow block)";
 const ITEM4: &str = "a rolling upgrade (ctl rollout, M7)";
-const ITEM5: &str = "the restore and lockdown flows exercised";
+const ITEM5: &str = "a server brought back from its copy at the other host";
 const ITEM6: &str = "30 days of daily reports without a false page";
 
 /// What an older azctl wrote as a verify run's audit row, when it found something.
@@ -375,72 +375,20 @@ async fn item4(ctl: &Ctl) -> TrialItem {
     }
 }
 
-/// The newest rows of `restore_requests` that say `done`: what a node token can write (Turso grants a node's token its verbs per table), so they
-/// are only COUNTED, to say how many do not stand behind a latch (X-DELTA-OFFSITE4-6). The columns the check needs, typed and bounded in SQL, and only
-/// rows whose stamp is an integer (the order means something): a row a node token filled with a megabyte or a BLOB reads as `altered`, it never makes
-/// the item unread (X-DELTA-OFFSITE5-2).
-fn item5_restores_sql() -> String {
-    format!(
-        "select {} from restore_requests r where r.status = 'done' and {} order by r.requested_at desc limit 200",
-        azlin_proto::restore_status::leader_columns_sql("r"),
-        azlin_proto::restore_status::int_shape_sql("r.requested_at")
-    )
-}
+/// What `azctl offsite restore --wait` writes into the audit trail when every object of a server is there again.
+pub const RESTORED: &str = "offsite-restored";
 
-/// The newest `done` rows of the token server's latch, each with its request: what item 5 counts (ARCH29 9.11, X-DELTA-OFFSITE6-1). A restore ran when the
-/// token server latched a node's signed report of it under a token master's signature, for a request the token server signed; the word of a request's
-/// own row is a node's and proves nothing.
-fn item5_latch_sql() -> String {
-    format!(
-        "select {}, {} from restore_outcomes o join restore_requests r on r.id = o.request_id where o.status = 'done' and {} order by o.latched_at desc limit 200",
-        azlin_proto::restore_status::leader_columns_sql("r"),
-        azlin_proto::restore_latch::outcome_columns_sql("o", "o_"),
-        azlin_proto::restore_status::int_shape_sql("r.requested_at")
-    )
-}
-
+/// That a person has locked out a stolen laptop is between his devices and the storage: no book of the operator knows of it, so the
+/// checklist cannot ask for it. The suites test it.
 async fn item5(ctl: &Ctl) -> TrialItem {
-    let restores = super::incident::restores_read(ctl, &item5_restores_sql(), vec![])
-        .await
-        .map_err(|e| format!("{e:#}"));
-    // a database without the latch table has no latch: no restore is counted (the token server makes the table with its first tick)
-    let latched = super::incident::restores_read(ctl, &item5_latch_sql(), vec![])
-        .await
-        .map_err(|e| format!("{e:#}"));
-    let lockdowns = count(ctl, "select count(*) as n from lockdown_log", vec![]).await;
-    match (restores, latched, lockdowns) {
-        (Ok((_, said_standing)), Ok((latched, latch_standing)), Ok(l)) => {
-            // a request nobody could check is no evidence either way: the item is unread
-            if let Some(super::incident::Standing::Unchecked(why)) = said_standing
-                .iter()
-                .chain(&latch_standing)
-                .find(|s| matches!(s, super::incident::Standing::Unchecked(_)))
-            {
-                return unread(ITEM5, why);
-            }
-            let held_masters = match ctl.token_masters() {
-                Ok(m) => m,
-                Err(e) => return unread(ITEM5, &format!("{e:#}")),
-            };
-            let signed = latched
-                .iter()
-                .filter(|r| super::incident::latched_end_verifies(&held_masters, r))
-                .count();
-            // the rows that say `done` and stand behind no verified latch: a node's word, told and not counted
-            let said = said_standing.len();
-            let altered = said.saturating_sub(signed);
-            let note = if altered > 0 {
-                format!("; {altered} row(s) say done and no verified latch covers them (altered or not latched: not counted)")
-            } else {
-                String::new()
-            };
-            item(
-                held(signed > 0 && l > 0),
-                ITEM5,
-                format!("{signed} restores done, {l} lockdown events{note}"),
-            )
-        }
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => unread(ITEM5, &e),
+    let sql = "select count(*) as n from rollout_log where action = ?";
+    match count(ctl, sql, args![RESTORED]).await {
+        Ok(n) => item(
+            held(n > 0),
+            ITEM5,
+            format!("{n} restore(s) that brought back everything"),
+        ),
+        Err(e) => unread(ITEM5, &e),
     }
 }
 
@@ -517,7 +465,7 @@ pub async fn report(ctl: &Ctl) -> anyhow::Result<TrialDoc> {
         item3(ctl).await,
         // 4. a rolling upgrade
         item4(ctl).await,
-        // 5. the restore and lockdown flows
+        // 5. a server brought back from its copy
         item5(ctl).await,
         // 6. 30 days of daily reports without false pages
         item6(ctl, t).await,

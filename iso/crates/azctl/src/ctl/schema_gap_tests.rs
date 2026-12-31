@@ -116,35 +116,6 @@ fn x_ar3_n6_the_sealing_key_guard_is_not_off_on_a_database_without_generations()
     });
 }
 
-// ---- archive.rs: the review list -------------------------------------------------------------------------
-
-/// `archive list` refused a missing `drive_archives` table by the engine's English and read a
-/// missing COLUMN (a database one release behind) as a plain failure with no way out. Now both are
-/// the schema gap's refusal, and the table applied again reads again.
-#[test]
-fn x_ar3_n6_the_archive_list_of_a_database_without_its_tables_refuses_as_a_gap() {
-    use crate::ctl::archive::review;
-    whole(|ctl| async move {
-        let doc = review(&ctl).await.expect("setup: a whole database");
-        assert!(doc.drives.is_empty(), "setup: no unpaid drive");
-        run(
-            &ctl,
-            "alter table drive_archives rename column proof_at to proof_at_old",
-        )
-        .await;
-        let e = refused(
-            review(&ctl).await,
-            "a column the list reads is missing: the old code answered a bare failure",
-        );
-        assert_gap(&e, "proof_at");
-        run(&ctl, "drop table drive_archives").await;
-        let e = refused(review(&ctl).await, "the table is gone");
-        assert_gap(&e, "drive_archives");
-        ctl.apply_schema().await.unwrap();
-        assert!(review(&ctl).await.is_ok(), "the table is back");
-    });
-}
-
 // ---- prices.rs: the signed book and what is sold ---------------------------------------------------------
 
 /// `prices::book` read a missing `price_ladders` or `price_changes` as "nothing signed": the

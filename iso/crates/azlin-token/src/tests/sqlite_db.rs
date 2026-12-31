@@ -55,9 +55,6 @@ pub(crate) struct Sqlite {
     before: Arc<Mutex<Option<(usize, Work)>>>,
     /// The cuts that fired, in order: a matrix that cut nothing proves nothing.
     fired: Arc<Mutex<Vec<How>>>,
-    /// The size of the largest answer the database gave, in bytes of JSON, since it was made or since
-    /// [`Sqlite::reset_largest`] (X-DELTA-OFFSITE5-2: the shape matrix asserts every read is small).
-    largest: Arc<Mutex<usize>>,
 }
 
 /// How a request of an operation is cut by [`Sqlite::cut_request`] (RF16, AR1-8): the three
@@ -119,7 +116,6 @@ impl Sqlite {
             before: Arc::default(),
             dead: Arc::default(),
             fired: Arc::default(),
-            largest: Arc::default(),
         }
     }
 
@@ -133,43 +129,6 @@ impl Sqlite {
             &client, held, &master, 1, true,
         ))
         .expect("the rows are signed");
-    }
-
-    /// Runs `sql` with `values` bound as SQLite stores them: a REAL infinity stays one, a BLOB a BLOB, a text with a NUL its
-    /// NUL (the JSON of [`Sqlite::stmt`] makes an infinity a NULL). A test's own rows, written as a node token writes them:
-    /// the table's refusal (a `not null`, a unique key) is the error.
-    pub(crate) fn exec_values(
-        &self,
-        sql: &str,
-        values: &[azlin_proto::hrana::Value],
-    ) -> Result<(), String> {
-        use azlin_proto::hrana::Value;
-        let params: Vec<SqlValue> = values
-            .iter()
-            .map(|v| match v {
-                Value::Null => SqlValue::Null,
-                Value::Integer(i) => SqlValue::Integer(*i),
-                Value::Float(f) => SqlValue::Real(*f),
-                Value::Text(t) => SqlValue::Text(t.clone()),
-                Value::Blob(b) => SqlValue::Blob(b.clone()),
-            })
-            .collect();
-        self.conn
-            .lock()
-            .unwrap()
-            .execute(sql, rusqlite::params_from_iter(params))
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-
-    /// The largest answer the database gave since it was made (or since [`Sqlite::reset_largest`]), in bytes of JSON.
-    pub(crate) fn largest_answer(&self) -> usize {
-        *self.largest.lock().unwrap()
-    }
-
-    /// Forgets the largest answer so far.
-    pub(crate) fn reset_largest(&self) {
-        *self.largest.lock().unwrap() = 0;
     }
 
     /// How many requests the database was sent since it was made.
@@ -725,10 +684,6 @@ impl HttpPost for Sqlite {
             None => {}
         }
         let answer = serde_json::to_vec(&self.pipeline(&body, false)).unwrap_or_default();
-        {
-            let mut largest = self.largest.lock().unwrap();
-            *largest = (*largest).max(answer.len());
-        }
         // sqld refuses an answer above its limit, as the pinned one does (`--max-response-size`): ten rows of a megabyte
         // are an error of the whole read (X-DELTA-OFFSITE5-2)
         if answer.len() > azlin_proto::release::SQLD_MAX_RESPONSE_BYTES.to_usize() {
@@ -738,143 +693,6 @@ impl HttpPost for Sqlite {
         }
         Box::pin(async move { Ok((200, answer)) })
     }
-}
-
-/// The token of drive `d_x`'s owner family `f_p` that [`seed_drive`] makes.
-pub(crate) const TOKEN: &str = crate::drives::pending_tests::TOKEN;
-
-/// Drive `d_x` (bucket `d-x` on block 1) in `status`, paid until `period_until`, with its owner's
-/// family `f_p` at [`TOKEN`]: the rows as the server writes them, signed and MAC'd by the test
-/// server's master, at `t`.
-pub(crate) fn seed_drive(db: &Sqlite, status: &str, period_until: i64, t: i64) {
-    use azlin_proto::control::{Bucket, ReadOnlyWhy};
-    use azlin_proto::rowsig::{self, FamilyRow};
-    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
-    let key = azlin_proto::keys::BoxKey::generate();
-    db.exec(&format!(
-        "insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://127.0.0.1:9000', '{}', 2, 1, 'local', 1)",
-        key.public_b64()
-    ));
-    db.sign_rows();
-    let bucket = Bucket {
-        name: "d-x".into(),
-        block_id: 1,
-        quota_bytes: azlin_proto::units::ByteSize::gib(1),
-        read_only: false,
-        canary: false,
-        created_at: t - 86_400,
-        deleted_at: None,
-        retention_days: azlin_proto::units::Days::new(14),
-        lockdown_until: None,
-        ban_until: None,
-        read_only_reason: ReadOnlyWhy::Unpaid,
-    };
-    db.stmt(&rowsig::bucket_insert(&master, &bucket));
-    db.exec(&format!(
-        "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values('d_x', 'd-x', 1, '100GB', {}, '{status}', {period_until}, {})",
-        1i64 << 30,
-        t - 86_400
-    ));
-    let family = FamilyRow {
-        family: "f_p".into(),
-        drive: "d_x".into(),
-        member: "owner".into(),
-        current_hash: crate::token_hash(TOKEN),
-        generation: 0,
-        used_hashes: String::new(),
-        created_at: t - 86_400,
-        last_used_at: Some(t - 86_400),
-        revoked_at: None,
-        current_used: true,
-    };
-    db.stmt(&azlin_proto::private::rows::family_insert(&master, &family));
-    db.exec(&format!(
-        "insert into drive_members(drive, member, role, added_at) values('d_x', 'owner', 'owner', {})",
-        t - 86_400
-    ));
-}
-
-/// The entitlement [`seed_drive`] gives drive `d_x`: `status`, paid until `period_until`.
-pub(crate) fn seeded(status: &str, period_until: i64) -> azlin_proto::rowsig::DriveFields {
-    azlin_proto::rowsig::DriveFields {
-        id: "d_x".into(),
-        bucket: "d-x".into(),
-        tier: "100GB".into(),
-        quota_bytes: azlin_proto::units::ByteSize::from_i64(1i64 << 30).unwrap_or_default(),
-        status: status.into(),
-        period_until: Some(azlin_proto::units::UnixSecs::new(period_until)),
-        recovery_keys: azlin_proto::rowsig::RecoveryKeys::NeverHad,
-    }
-}
-
-/// The SQL of the write that makes drive `d_x` look like `f` at `version`, MAC'd as the token
-/// server MACs it (WO-1): another request's change landing between a read and a write
-/// ([`Sqlite::interleave`]), or a drive row the server wrote earlier. A raw `update` of a row that
-/// has a version would leave a MAC that no longer verifies.
-pub(crate) fn signed_drive_sql(f: &azlin_proto::rowsig::DriveFields, version: i64) -> String {
-    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
-    let mac = azlin_proto::rowsig::row_mac(&master, &azlin_proto::rowsig::drive_msg(f, version));
-    format!(
-        "update drives set tier = '{}', quota_bytes = {}, status = '{}', period_until = {}, had_recovery_key = {}, version = {version}, mac = '{mac}' where id = '{}'",
-        f.tier,
-        f.quota_bytes.get(),
-        f.status,
-        f.period_until.map_or("null".to_string(), |p| p.get().to_string()),
-        f.recovery_keys.stored(),
-        f.id
-    )
-}
-
-/// A second drive `d_y` (bucket `d-y` on block 1, the block [`seed_drive`] made) in `status`, paid
-/// until `period_until`, with its owner's member: the rows as the server writes them, signed by the
-/// test server's master, at `t`. For the tests of a sweep over several drives.
-pub(crate) fn seed_second_drive(db: &Sqlite, status: &str, period_until: i64, t: i64) {
-    use azlin_proto::control::{Bucket, ReadOnlyWhy};
-    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
-    let bucket = Bucket {
-        name: "d-y".into(),
-        block_id: 1,
-        quota_bytes: azlin_proto::units::ByteSize::gib(1),
-        read_only: false,
-        canary: false,
-        created_at: t - 86_400,
-        deleted_at: None,
-        retention_days: azlin_proto::units::Days::new(14),
-        lockdown_until: None,
-        ban_until: None,
-        read_only_reason: ReadOnlyWhy::Unpaid,
-    };
-    db.stmt(&azlin_proto::rowsig::bucket_insert(&master, &bucket));
-    db.exec(&format!(
-        "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values('d_y', 'd-y', 1, '100GB', {}, '{status}', {period_until}, {})",
-        1i64 << 30,
-        t - 86_400
-    ));
-    db.exec(&format!(
-        "insert into drive_members(drive, member, role, added_at) values('d_y', 'owner', 'owner', {})",
-        t - 86_400
-    ));
-}
-
-/// Bucket `name` made read-only for a reason only a newer build knows: this build cannot change
-/// the row ([`azlin_proto::rowsig::BucketRow::change`] refuses it, it would lose the reason), so
-/// every write of that drive's bucket fails while the other drives' go on.
-pub(crate) fn unwritable_bucket(db: &Sqlite, name: &str) {
-    db.exec(&format!(
-        "update buckets set read_only = 1, read_only_reason = 'from_a_newer_build' where name = '{name}'"
-    ));
-}
-
-/// The bucket `d-x` changed by `change` as the server changes it (signed, its holds kept).
-pub(crate) fn change_bucket(
-    svc: &Service<Sqlite>,
-    change: impl Fn(&mut azlin_proto::control::Bucket, &mut azlin_proto::control::Holds),
-) {
-    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
-    let done = crate::tests::ready(azlin_proto::rowsig::update_bucket(
-        &svc.db, &master, "d-x", change,
-    ));
-    assert_eq!(done.ok(), Some(true), "the bucket changed");
 }
 
 /// A token server on a fresh [`Sqlite`] selling from `ladders` (signed or not): the price

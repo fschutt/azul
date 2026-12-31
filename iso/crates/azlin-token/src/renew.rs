@@ -25,7 +25,7 @@ use azlin_proto::hrana::{HttpPost, Rows, Stmt};
 use azlin_proto::master::MasterKey;
 use azlin_proto::rowsig::{self, RowSig};
 
-use crate::{error_code, log_err, Problem, Service};
+use crate::{db_err, error_code, log_err, Problem, Response, Service};
 
 /// The `node_events` kind of a renewal the cron could not do.
 pub const EVENT_RENEW: &str = "tls_renew";
@@ -265,6 +265,38 @@ struct Work {
     rank: (u8, i64),
 }
 
+/// A `node_config` value: none when the row is missing, and none unless a generation that counts signed it, so a Turso
+/// writer cannot set a knob the server acts on.
+async fn signed_config<H: HttpPost>(
+    svc: &Service<H>,
+    key: &str,
+    signers: &[MasterKey],
+) -> Result<Option<String>, Response> {
+    // a database without the table is behind the code (503), not one without the setting (REVIEW28 X-AR3-N6)
+    let rows = svc
+        .dbs
+        .ctl
+        .query(
+            "select value, version, sig from node_config where key = ?",
+            args![key],
+        )
+        .await
+        .map_err(db_err)?;
+    let Some(r) = rows.first() else {
+        return Ok(None);
+    };
+    let value = r.str("value");
+    let sig = rows::row_sig(r);
+    let msg = rowsig::config_msg(key, &value, sig.version);
+    if !rowsig::signed_by_any(signers, &msg, sig.sig.as_deref()) {
+        crate::log_err(&format!(
+            "node_config {key} is not signed by a master this server holds: ignored"
+        ));
+        return Ok(None);
+    }
+    Ok(Some(value))
+}
+
 /// The cron's renewal (module docs): at most [`MAX_STEPS_PER_TICK`] orders stepped. What it could
 /// not do comes back as problems; [`Service::tick`] records them.
 pub async fn renew<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
@@ -280,7 +312,7 @@ pub async fn renew<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
             return problems;
         }
     };
-    let domains = match crate::drives::signed_config(svc, TLS_DOMAINS_KEY, &signers).await {
+    let domains = match signed_config(svc, TLS_DOMAINS_KEY, &signers).await {
         Ok(Some(v)) => parse_domains(&v),
         // not set: per-node certificates are off, the shared one serves
         Ok(None) => return problems,

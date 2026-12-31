@@ -111,23 +111,6 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("node_status", "sig", "text"),
 ];
 
-/// A sentence when this computer's clock differs from the control database's by more than the lead of
-/// a revocation (`creds::REVOCATION_LEAD_SECS`), else none: what an operator-side writer stamps is the
-/// database's second, and the person who ran it is told that theirs is not (EDGE2-1).
-pub fn clock_note(
-    db: azlin_proto::units::UnixSecs<azlin_proto::units::DbClock>,
-    operator: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
-) -> Option<String> {
-    let skew = operator.get().saturating_sub(db.get());
-    (skew.abs() > azlin_proto::creds::REVOCATION_LEAD_SECS.to_i64()).then(|| {
-        format!(
-            "this computer's clock is {} s {} the control database's: what is written is dated by the database's clock, and this computer's should be set",
-            skew.abs(),
-            if skew < 0 { "behind" } else { "ahead of" }
-        )
-    })
-}
-
 /// How long a rotation waits after the activation before it signs every row once more (AZLINSEC17
 /// F34): longer than any token-server request, far shorter than the overlap (13 h; dev nodes 30 s).
 pub fn sign_again_secs(dev: bool) -> azlin_proto::units::Secs {
@@ -182,10 +165,6 @@ pub struct Ctl {
     pub client: ControlClient,
     pub env: String,
     pub url: String,
-    /// The value of the token server's `DRIVE_MAC_REQUIRED` this environment deploys ([`super::workers::deployed_drive_mac_setting`]:
-    /// wrangler.toml's with the environment's own settings over it), as the text it is; none where no token server is deployed - the local
-    /// stack, a [`Ctl::with_token`]. What a drive row's MAC is read against beside the knob's row ([`Ctl::drive_macs`], X-DELTA-MONEY11-4).
-    pub drive_mac_setting: Option<String>,
     /// Whether the other databases of the set (`ops`, `accounts`, `biz`) have providers of their own (ARCH29 9.12.4): this connection is then to `ctl`
     /// alone, and its schema is `ctl`'s file ([`Ctl::schema_sql`]) and not the whole set in one database.
     pub split: bool,
@@ -250,20 +229,17 @@ impl Ctl {
             client: control_client(&url, token).with_moved(moved),
             env: env.to_string(),
             url,
-            drive_mac_setting: super::workers::deployed_drive_mac_setting(cfg, env)?,
             split: super::dbcheck::is_split(cfg, env),
             seen: Memory::of(env),
         })
     }
 
-    /// A control database at `url` that no token server of this environment is deployed against ([`Ctl::drive_mac_setting`] is none): the
-    /// local stack and the tests.
+    /// A control database at `url`: the local stack and the tests.
     pub fn with_token(url: &str, token: Option<String>, env: &str) -> Ctl {
         Ctl {
             client: control_client(url, token),
             env: env.into(),
             url: url.into(),
-            drive_mac_setting: None,
             split: false,
             seen: Memory::this_run(),
         }
@@ -283,29 +259,6 @@ impl Ctl {
             .into_iter()
             .filter(|db| self.is_here(*db));
         azlin_proto::schema::of_databases(here)
-    }
-
-    /// How this environment reads a drive row's MAC: the generations that count (`held`) and the requirement the token server is DEPLOYED
-    /// with, which no row of the database lowers - the knob's row can be deleted by whoever writes the database, and AzCtl read it alone
-    /// (X-DELTA-MONEY11-4, X-DELTA-SCHEMA-MONEY2-1). Where no token server is deployed ([`Ctl::drive_mac_setting`] none) the knob's row
-    /// decides alone, as before.
-    ///
-    /// # Errors
-    /// The deployed setting is none of `0`, `false`, `1`, `true`: a Worker would not start with it, and a row is not read against a guess.
-    pub fn drive_macs<'a>(&self, held: &'a [MasterKey]) -> anyhow::Result<rowsig::DriveMacs<'a>> {
-        let required = match self.drive_mac_setting.as_deref() {
-            None => false,
-            Some(setting) => {
-                azlin_token::money_switch(azlin_token::DRIVE_MAC_REQUIRED_VAR, Some(setting))
-                    .map_err(|why| {
-                        super::out::err(
-                            super::out::NOT_CONFIGURED,
-                            format!("envs.{}.worker_vars.token-server: {why}", self.env),
-                        )
-                    })?
-            }
-        };
-        Ok(rowsig::DriveMacs::new(held, required))
     }
 
     /// The schema files of the set ([`SCHEMA_SQL`]), then the schema's version (M51, [`super::schema::VERSION`]) once
@@ -1711,52 +1664,11 @@ impl Ctl {
     ) -> anyhow::Result<()> {
         let quota_bytes = quota.map(quota_column).transpose()?;
         let retention_days = retention;
-        // The holds column is the writers' bookkeeping and unsigned: a database writer could trim
-        // a lesser hold (`operator,unpaid` -> `operator`), and the operator's lift then signed an
-        // unpaid bucket writable until the token server's next tick held it again (TESTREVIEW27
-        // control.rs:1351). A lift keeps the unpaid hold its drive's status calls for, read in
-        // the same transaction as the write (RF5: a drive paid meanwhile refuses it, run again).
-        let mut with = Tx::new();
-        let mut unpaid = false;
-        if read_only == Some(false) {
-            // the drive's status as its MAC vouches for it (WO-1): a row that does not verify is no
-            // payment - a writer's `active` does not lift the unpaid hold - so the hold stays
-            let held = self.token_masters()?;
-            // against the requirement the token server is deployed with beside the knob's row, which a writer can delete (X-DELTA-MONEY11-4)
-            let macs = self.drive_macs(&held)?;
-            let required = rowsig::drive_mac_required(&self.client, macs).await?;
-            let rows = self
-                .client
-                .query("select * from drives where bucket = ?", args![name])
-                .await?;
-            let drive = rows.first().map(|r| rowsig::DriveRow::of(&r)).transpose()?;
-            let (check, why) = match &drive {
-                Some(d) => (
-                    Check::Exists(
-                        "select 1 from drives where id = ? and version = ? and mac is ?".into(),
-                        args![d.fields.id.as_str(), d.version, d.mac.as_deref()],
-                    ),
-                    "the drive as read",
-                ),
-                None => (
-                    Check::Absent("select 1 from drives where bucket = ?".into(), args![name]),
-                    "no drive, as read",
-                ),
-            };
-            with.check(check, why);
-            unpaid = drive.as_ref().is_some_and(|d| {
-                !d.trust(&held).allows(required) || d.fields.status == "read_only"
-            });
-        }
         let written = self
-            .bucket_change_with(name, &with, |b, holds| {
+            .bucket_change_with(name, &Tx::new(), |b, holds| {
                 if let Some(v) = read_only {
-                    // the operator's own freeze, its own hold (K1-1): lifting it leaves an unpaid
-                    // period, a lockdown or a lock as they are, and a payment never lifts it
+                    // the operator's own freeze, its own hold (K1-1): lifting it leaves the others as they are
                     holds.set(ReadOnlyWhy::Operator, v);
-                }
-                if unpaid {
-                    holds.hold(ReadOnlyWhy::Unpaid);
                 }
                 if let Some(v) = canary {
                     b.canary = v;
@@ -1832,39 +1744,6 @@ impl Ctl {
         Ok(rowsig::update_node_with(&self.client, keys.signer(), id, now(), with, change).await?)
     }
 
-    /// A link block, signed (AZLINSEC17 fix 5: a lift needs a signature too).
-    pub async fn link_block_add(
-        &self,
-        bucket: &str,
-        link_id: Option<&str>,
-        object_key: Option<String>,
-        reason: &str,
-        report_id: Option<i64>,
-    ) -> anyhow::Result<()> {
-        let master = self.token_master()?;
-        let l = LinkBlock {
-            id: 0,
-            bucket: bucket.to_string(),
-            link_id: link_id.map(String::from),
-            object_key,
-            reason: reason.to_string(),
-            report_id,
-            created_at: now(),
-            lifted_at: None,
-        };
-        let insert = rowsig::link_block_insert(&master, &l);
-        self.client.execute(&insert.sql, insert.args).await?;
-        Ok(())
-    }
-
-    /// Lifts every active block on `link_id`, each lift signed (AZLINSEC17 fix 5); how many.
-    pub async fn link_blocks_lift(&self, link_id: &str) -> anyhow::Result<usize> {
-        let master = self.token_master()?;
-        let which = args![link_id];
-        let n = rowsig::lift_link_blocks(&self.client, &master, "link_id = ?", which, now());
-        Ok(n.await?)
-    }
-
     /// Clears every node's desired release, each row signed (the chaos scenarios' undo).
     pub async fn clear_desired_releases(&self) -> anyhow::Result<()> {
         for n in self.nodes(None).await? {
@@ -1910,31 +1789,6 @@ impl Ctl {
             azlin_token::money_seal::reseal(&self.client, &self.client, held, master).await?;
         out.token_rows.money = money.sealed;
         out.token_rows.left += money.left;
-        // the drives' entitlement is MAC'd on every row now (WO-1): from here the token server
-        // refuses a drive row without a valid MAC, which a writer's change of it would leave. A
-        // row left (forged, or unsigned) keeps the rollout from requiring them
-        if out.token_rows.drives_ready {
-            // the knob's OWN row, whatever the server holds: set again when a writer deleted it (X-DELTA-MONEY11-4: the other sites read a drive
-            // row against the deployed requirement, this one asks whether the row is there)
-            let knob = rowsig::DriveMacs::knob_only(held);
-            if !rowsig::drive_mac_required(&self.client, knob).await? {
-                let key = rowsig::DRIVE_MAC_REQUIRED_KEY;
-                rowsig::set_config(&self.client, master, key, "1", now()).await?;
-                // the knob lives in the database the token server guards: whoever can write it deletes the row. The
-                // requirement the server holds itself is its own flag, which only its owner sets (X-DELTA-SCHEMA-MONEY2-1): said
-                // unless this environment deploys it on already
-                if !self.drive_macs(held)?.required {
-                    say!(
-                        "drive MACs are required by the knob in the database now, but this environment's token server does not hold the requirement itself (its DRIVE_MAC_REQUIRED is not 1; wrangler.toml ships 1, so someone set it off or this server is a native one): a writer of the database can delete the knob's row. Set it to 1 (`azctl config set envs.<env>.worker_vars.token-server.DRIVE_MAC_REQUIRED 1`, then `azctl golive worker deploy`, which refuses live without it; a native server: \"drive_mac_required\": true in its token.json)"
-                    );
-                }
-            }
-        } else if out.token_rows.drives_left > 0 {
-            say!(
-                "{} drive row(s) carry no valid MAC: the token server accepts an unsigned one (from before the MACs) and MACs it when it next writes it, and the next signing requires MACs once none is left; a forged one is refused already",
-                out.token_rows.drives_left
-            );
-        }
         // the long-lived keys too (AZLINSEC17 F35): an anchor, a rollout or a rotation's second
         // pass takes a key the token server made with the previous generation
         let (keys, keys_left) = self.access_key_signatures(held, master).await?;
@@ -2062,7 +1916,7 @@ impl Ctl {
     }
 
     /// One row of the operator's audit trail (M13): `actor` "ctl" is this operator
-    /// (`ctl:<login>`, [`super::drives::operator`]); the row is signed with this machine's audit
+    /// (`ctl:<login>`, [`operator`]); the row is signed with this machine's audit
     /// key and chained after the newest row. Two writers at once: one of them loses the unique
     /// `prev_hash` and is told so (its caller tries again).
     pub async fn rollout_log(
@@ -2100,7 +1954,7 @@ impl Ctl {
         with: &[Stmt],
     ) -> anyhow::Result<(Vec<Stmt>, String)> {
         let key = super::audit::audit_key(&self.env)?;
-        let who = super::drives::operator();
+        let who = operator();
         let actor = if actor == "ctl" { who.as_str() } else { actor };
         let login = who.trim_start_matches("ctl:");
         let newest = self
@@ -2316,6 +2170,24 @@ pub fn config_list_text(d: &ConfigListDoc) -> String {
         ));
     }
     out
+}
+
+/// Who runs azctl, as the audit trail and the leases name him: `ctl:<login>`.
+pub fn operator() -> String {
+    let login = crate::ctx::var("USER")
+        .or_else(|_| crate::ctx::var("LOGNAME"))
+        .unwrap_or_default();
+    let clean: String = login
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(32)
+        .collect();
+    let who = if clean.is_empty() {
+        "operator"
+    } else {
+        &clean
+    };
+    format!("ctl:{who}")
 }
 
 /// The warning of a done change whose `rollout_log` row Turso refused ([`Ctl::log_done`]).

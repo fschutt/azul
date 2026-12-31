@@ -207,7 +207,6 @@ const CERT: Flight = Flight::Target("cert");
 const CLOUD: Flight = Flight::Target("cloud");
 const CONFIG: Flight = Flight::Target("config");
 const DISK: Flight = Flight::Target("disk");
-const DRIVE: Flight = Flight::Target("drive");
 const ENV: Flight = Flight::Target("env");
 const IMAGE: Flight = Flight::Target("image");
 const KEY: Flight = Flight::Target("key");
@@ -325,7 +324,6 @@ pub const COMMANDS: &[CommandSpec] = &[
     local("build fetch"),
     read("build check-inputs"),
     local("build bump-kernel"),
-    change("revoke").on(DRIVE).plan(),
     change("node-config").on(ENV).arm(),
     read("status"),
     read("logs"),
@@ -453,16 +451,6 @@ pub const COMMANDS: &[CommandSpec] = &[
     read("prices competitors show"),
     change("prices competitors seed").on(PRICES).plan(),
     change("prices competitors apply").on(PRICES).plan(),
-    read("drives bans"),
-    destructive("drives ban").on(DRIVE).plan(),
-    change("drives unban").on(DRIVE).plan(),
-    destructive("drives delete-objects").on(DRIVE).plan(),
-    read("archive list"),
-    change("archive export").on(DRIVE).plan(),
-    change("archive verify").on(DRIVE),
-    destructive("archive release-live").on(DRIVE).plan(),
-    destructive("archive erased").on(DRIVE).plan(),
-    change("archive import").on(DRIVE).plan(),
     read("finance summary"),
     read("finance ustva"),
     read("finance oss"),
@@ -605,11 +593,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         .plan()
         .lease("rollout")
         .takes_over(),
-    read("incident drive"),
-    read("incident list"),
     change("link block").on(LINK).plan(),
     change("link unblock").on(LINK).plan(),
-    read("link list"),
     money("overflow up").on(BLOCK).plan(),
     change("overflow drill").on(BLOCK),
     read("canary"),

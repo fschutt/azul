@@ -732,17 +732,15 @@ fn x_delta_money2_12_cash_refund_posts_the_signed_refund_event() {
         assert_eq!(event["checkout_id"], id.as_str());
         assert_eq!(event["amount_cents"], 500);
         assert_eq!(event["method"], tcash::METHOD);
-        // no --amount: the order ends, and it came with a drive that has a free month, so where is asked first
+        // no --amount: the order ends, and it gave a month, so where that is comes first
+        gave(&ctl, 1).await;
         let unsaid = refund(&ctl, &cfg, "dev", &letter, None, Said::Nothing, true, false)
             .await
             .expect_err("where does it end?");
-        assert!(
-            format!("{unsaid:#}").contains("--account none"),
-            "{unsaid:#}"
-        );
-        // an order that gave nothing has nothing to end: everything not refunded yet (the stand-in books
+        assert!(format!("{unsaid:#}").contains("--no-month"), "{unsaid:#}");
+        // an order that gave no month has nothing to end: everything not refunded yet (the stand-in books
         // nothing, so all 1188)
-        gave_nothing(&ctl).await;
+        gave(&ctl, 0).await;
         refund(&ctl, &cfg, "dev", &letter, None, Said::Nothing, true, false)
             .await
             .expect("booked");
@@ -1072,10 +1070,10 @@ fn x_delta_money3_2_a_refund_that_looks_like_the_run_before_it_is_not_booked_on_
     });
 }
 
-/// The orders came without a drive and gave no month yet: a refund of them ends nothing.
-async fn gave_nothing(ctl: &Ctl) {
+/// Every order in the books handed out this many months.
+async fn gave(ctl: &Ctl, months: i64) {
     ctl.client
-        .execute("update checkouts set tokens_only = 1", vec![])
+        .execute("update checkouts set tokens_issued = ?", args![months])
         .await
         .unwrap();
 }
@@ -1094,7 +1092,6 @@ fn x_delta_money3_2_the_plan_reverses_by_the_servers_rule_and_counts_cash_paid_o
         // accepted short: 500 of 1188
         let short = checkout_id();
         approved_cash(&ctl, &short, 500).await;
-        gave_nothing(&ctl).await;
         let plan = refund(
             &ctl,
             &cfg,
@@ -1134,7 +1131,6 @@ fn x_delta_money3_2_the_plan_reverses_by_the_servers_rule_and_counts_cash_paid_o
         // a chargeback booked and restored: its correction is a `paid` event, not more cash
         let restored = checkout_id();
         approved_cash(&ctl, &restored, 1188).await;
-        gave_nothing(&ctl).await;
         ctl.client
             .execute(
                 "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(100, ?, ?, 'chargeback', 1188, 'cb-1')",

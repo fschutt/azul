@@ -1,6 +1,6 @@
-//! What the token server's guards may still count as foreign (ARCH29 9.12.2, 9.12.4, unit U3a): every `Service` of the suite is checked when it is dropped, so a statement that went
-//! through the handle of one database and named a table of another fails the test that sent it unless it is one of [`SEAM`], the statements the next units remove (U3b: the bucket mirror and the
-//! sweeps A1, A2 and A4; U3c: the four money flows). The list only goes down: a row whose statement is gone is deleted with the unit that removed it.
+//! What the token server's guards may still count as foreign: every `Service` of the suite is checked when it is dropped, so a statement
+//! that went through the handle of one database and named a table of another fails the test that sent it, unless it is one of [`SEAM`].
+//! The list only goes down: a row whose statement is gone is deleted with it.
 
 use super::*;
 use azlin_proto::q::Db;
@@ -8,94 +8,9 @@ use azlin_proto::q::Db;
 /// `(the handle the statement went through, the table of another database it named, why it is still there)`.
 pub(crate) const SEAM: &[(Db, &str, &str)] = &[
     (
-        Db::Ctl,
-        "drives",
-        "the drive's accounts rows beside the bucket row in one transaction (the bucket mirror, U3b)",
-    ),
-    (
-        Db::Ctl,
-        "drive_tokens",
-        "the drive's accounts rows beside the bucket row in one transaction (the bucket mirror, U3b)",
-    ),
-    (
-        Db::Ctl,
-        "drive_members",
-        "the hand-over makes the new owner a device again, beside the bucket row in one transaction (the bucket mirror, U3b)",
-    ),
-    (
-        Db::Ctl,
-        "lockdown_log",
-        "the drive's accounts rows beside the bucket row in one transaction (the bucket mirror, U3b)",
-    ),
-    (
-        Db::Ctl,
-        "public_links",
-        "the drive's accounts rows beside the bucket row in one transaction (the bucket mirror, U3b)",
-    ),
-    (
-        Db::Ctl,
-        "drive_pool",
-        "the drive's accounts rows beside the bucket row in one transaction (the bucket mirror, U3b)",
-    ),
-    (
-        Db::Biz,
-        "drive_pool",
-        "the approval takes the pool's slot in the same transaction as the payment (the money flows, U3c)",
-    ),
-    (
-        Db::Accounts,
-        "buckets",
-        "a ctl table in the drive's accounts transaction (the bucket mirror, U3b: A1, A2, A4 and the seam)",
-    ),
-    (
-        Db::Accounts,
-        "revocations",
-        "a ctl table in the drive's accounts transaction (the bucket mirror, U3b)",
-    ),
-    (
-        Db::Accounts,
-        "restore_requests",
-        "a ctl table in the drive's accounts transaction (the lockdown and restore flows, U3b)",
-    ),
-    (
-        Db::Accounts,
-        "node_events",
-        "a ctl table in the drive's accounts transaction (the lockdown start's event, U3b)",
-    ),
-    (
-        Db::Accounts,
-        "vouchers",
-        "a biz table in the drive's accounts transaction (the voucher flows, U3c)",
-    ),
-    (
         Db::Accounts,
         "checkouts",
-        "a biz table in the drive's accounts transaction (the money flows, U3c)",
-    ),
-    (
-        Db::Biz,
-        "drives",
-        "the credit: the checkout's months and the drive's period in one transaction (the money flows, U3c)",
-    ),
-    (
-        Db::Biz,
-        "lockdown_log",
-        "the credit: the checkout's months and the drive's period in one transaction (the money flows, U3c)",
-    ),
-    (
-        Db::Accounts,
-        "access_keys",
-        "the ban's ctl steps (the keys, the link blocks, the received shares) in the drive's transaction (the bucket mirror, U3b)",
-    ),
-    (
-        Db::Accounts,
-        "link_blocks",
-        "the ban's ctl steps (the keys, the link blocks, the received shares) in the drive's transaction (the bucket mirror, U3b)",
-    ),
-    (
-        Db::Accounts,
-        "share_grants",
-        "the ban's ctl steps (the keys, the link blocks, the received shares) in the drive's transaction (the bucket mirror, U3b)",
+        "a checkout that is given up is written together with the kept answer, which stands in accounts",
     ),
 ];
 

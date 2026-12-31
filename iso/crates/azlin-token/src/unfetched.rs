@@ -23,9 +23,7 @@
 
 use azlin_contract::INSTALMENT_SECS;
 use azlin_proto::args;
-use azlin_proto::fill::Fill;
 use azlin_proto::hrana::{Client, HranaError, HttpPost};
-use azlin_proto::rowsig::DriveMacs;
 use azlin_proto::units::{Days, UnixSecs, WorkerClock};
 
 use crate::ending::{self, Books, On, Refused};
@@ -129,18 +127,9 @@ async fn end_one<H: HttpPost>(
     if seen.issued >= seen.months {
         return Ok(());
     }
-    let no_account = DriveMacs::new(&[], svc.drive_mac_required());
-    ending::end(
-        books,
-        no_account,
-        id,
-        On::NoApp,
-        &Fill::default(),
-        None,
-        now,
-    )
-    .await
-    .map(|_| ())
+    ending::end(books, &[], id, On::NoApp, None, now)
+        .await
+        .map(|_| ())
 }
 
 #[cfg(test)]
