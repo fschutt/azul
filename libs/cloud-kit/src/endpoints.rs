@@ -92,7 +92,7 @@ pub fn token_endpoint(
     }
 }
 
-/// The address the test cluster of `azctl dev up` has when nothing says another one.
+/// The address the test cluster of `azctl dev start` has when nothing says another one.
 pub const TEST_CLUSTER_URL: &str = "http://127.0.0.1:8081";
 
 /// The test cluster to OFFER the person ("Use the test cluster"): the address `azctl dev use-local`

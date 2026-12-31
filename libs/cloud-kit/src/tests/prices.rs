@@ -66,7 +66,7 @@ fn row(key: &MapKey) -> KeyRow {
     fixture::vouched(key, T0)
 }
 
-/// `ladder` as `azctl prices` signs it with map key `gen`.
+/// `ladder` as `azctl price` signs it with map key `gen`.
 fn list(ladder: &PriceLadder, gen: u32) -> SignedList {
     SignedList {
         key_gen: gen,

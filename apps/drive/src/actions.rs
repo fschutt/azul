@@ -3700,7 +3700,7 @@ fn package_as_page(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, of
         .iter()
         .enumerate()
         .take(page_deploy::DRIVES_MAX)
-        .map(|(index, slot)| page_deploy::fact(index, &slot.entry.name, &slot.entry.location, slot.is_encrypted_by_us()))
+        .map(|(index, slot)| page_deploy::fact(index, &slot.entry.name, &slot.entry.location, slot.seals_here()))
         .collect();
     let name = folder.file_name().map_or_else(String::new, |name| name.to_string_lossy().to_string());
     let ask = page_deploy::Ask { home, folder, drive_root, drives, deploy, proxy };

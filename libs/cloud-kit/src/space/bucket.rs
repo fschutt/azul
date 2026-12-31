@@ -2,15 +2,12 @@
 
 use std::{io::Read, sync::Arc};
 
-use azul_storage::{meta::keys, ByteRange, Drive, DriveError, Limit, ListPage, ListRequest, ObjectInfo, Precondition};
+use azul_storage::{manifest::is_reserved_key, meta::keys, ByteRange, Drive, DriveError, Limit, ListPage, ListRequest, ObjectInfo, Precondition};
 
 use super::{
     log::SpaceLog,
     objects::{Objects, Sealed},
 };
-
-/// Everything of the drive that is no file begins so.
-const OWN: &str = ".azlin/";
 
 /// The version of an object that never changes. A new file has a new name.
 const NEVER_CHANGES: &str = "1";
@@ -43,7 +40,7 @@ impl Place {
             Place::Beside
         } else if key.starts_with(keys::WAL_DIR) {
             Place::Pack
-        } else if key.starts_with(OWN) {
+        } else if is_reserved_key(key) {
             Place::Nowhere
         } else {
             Place::Files
