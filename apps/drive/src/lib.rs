@@ -172,6 +172,11 @@
 
 #[cfg(feature = "encryption")]
 mod account_devices;
+/// The payments for an account: a new one, its next months, more storage.
+#[cfg(feature = "encryption")]
+mod pay_page;
+#[cfg(feature = "encryption")]
+mod ui_pay_page;
 #[cfg(feature = "encryption")]
 mod accounts;
 mod actions;
@@ -1301,6 +1306,9 @@ pub(crate) enum Popup {
     /// The computers of the account of a space.
     #[cfg(feature = "encryption")]
     Devices(Box<account_devices::Dialog>),
+    /// "Plan and payments" of an account.
+    #[cfg(feature = "encryption")]
+    Plan(Box<pay_page::Dialog>),
     /// A link that somebody has sent.
     #[cfg(feature = "encryption")]
     OpenLink(Box<link_window::Dialog>),
@@ -4342,6 +4350,8 @@ pub(crate) extern "C" fn on_job_done(
         Outcome::Storage { serial, done } => add_flow::storage_done(&mut info, &handle, s, serial, done),
         #[cfg(feature = "encryption")]
         Outcome::Devices(outcome) => account_devices::done(s, outcome),
+        #[cfg(feature = "encryption")]
+        Outcome::Plan(outcome) => pay_page::done(&mut info, &handle, s, outcome),
         #[cfg(feature = "encryption")]
         Outcome::OpenLink(outcome) => link_window::done(s, outcome),
         Outcome::Operators { serial, done } => add_flow::operators_done(&mut info, &handle, s, serial, done),

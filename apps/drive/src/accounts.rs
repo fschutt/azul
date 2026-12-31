@@ -231,6 +231,8 @@ trait Closes: Clone + Send + 'static {
     fn close(self);
     /// Renews the sign-in when it is time.
     fn look(&self) -> Result<(), NotOpen>;
+    /// Gives the account the next month that somebody has paid for, when it is time. The answer: when to do it again.
+    fn keep_paid(&self) -> Duration;
     /// Makes the keys that are due.
     fn key_round(&self) -> KeyRound;
 }
@@ -242,6 +244,10 @@ impl Closes for ThisDevice {
 
     fn look(&self) -> Result<(), NotOpen> {
         self.ready().map_err(NotOpen::from)
+    }
+
+    fn keep_paid(&self) -> Duration {
+        crate::pay_page::looks_after(self)
     }
 
     fn key_round(&self) -> KeyRound {
@@ -313,13 +319,14 @@ impl<D: Closes> Seat<D> {
         }
     }
 
-    /// Renews the sign-in and makes the keys that are due, as long as the account is open.
+    /// Renews the sign-in, makes the keys that are due and gives the account the months that are paid, as long as it is open.
     fn looks_after(self: &Arc<Self>, device: D, turn: u64) -> Sender<Asks> {
         let (asks, asked) = channel();
         let seat = Arc::clone(self);
         thread::spawn(move || {
             let is_over = || seat.turn.load(Ordering::SeqCst) != turn;
             let mut clock = KeyClock::new(Instant::now(), &mut OsEntropy);
+            let mut pays_at = Instant::now();
             loop {
                 let why = match asked.recv_timeout(LOOKS.min(clock.wait(Instant::now()))) {
                     Ok(Asks::NewKeys) => WhyNow::TookOut,
@@ -327,6 +334,7 @@ impl<D: Closes> Seat<D> {
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
                 let looked = device.look();
+                let is_in = looked.is_ok();
                 // Whoever closes the account begins the next turn first and then clears what was said. So nothing of this turn comes after that.
                 let mut trouble = locked(&seat.trouble);
                 if is_over() {
@@ -335,8 +343,14 @@ impl<D: Closes> Seat<D> {
                 // That nobody answers is said by the work that needs an answer.
                 *trouble = looked.err().filter(|why| matches!(why, NotOpen::Stays(_)));
                 drop(trouble);
-                if why == WhyNow::Clock && !clock.wait(Instant::now()).is_zero() {
-                    continue;
+                // New keys for somebody who was taken out do not wait for the site that takes the money.
+                if why == WhyNow::Clock {
+                    if is_in && Instant::now() >= pays_at {
+                        pays_at = Instant::now().checked_add(device.keep_paid()).unwrap_or(pays_at);
+                    }
+                    if !clock.wait(Instant::now()).is_zero() {
+                        continue;
+                    }
                 }
                 let round = device.key_round();
                 clock.went(&round, Instant::now());
