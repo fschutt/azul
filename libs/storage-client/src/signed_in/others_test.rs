@@ -531,6 +531,32 @@ fn a_guest_writes_until_his_company_lets_him_go() {
     assert!(matches!(writer, Read::Known(Writer::MayNot)), "{writer:?}");
 }
 
+/// Carol has changed a file. Then Anna takes her out of the folder, and later Carol leaves her company too. Anna buys a new laptop, which reads
+/// everything from the beginning. The file from the time when Carol was in the folder is there, and what her phone signs now is not taken.
+#[test]
+fn an_entry_of_a_former_guest_still_counts_on_a_new_device() {
+    let mut world = World::new();
+    let (phone, then) = (world.carols_phone(), world.place());
+    world.anna_orders(SpaceOp::Revoke {
+        grantee: world.carol(),
+    });
+    world.waits(HOUR);
+    world.theirs.takes_out(CAROL);
+    world.waits(0);
+
+    let mut anna = Reader::anna(&world);
+    anna.reads(&world).expect("a right list");
+    let mut who = anna.who(&world);
+    for (at, may) in [(then, true), (world.place(), false)] {
+        anna.asks_about(&world, &mut who, &phone, &at);
+        let writer = who.writer(&phone, &at);
+        let Read::Known(writer) = writer else {
+            panic!("the servers have shown her: {writer:?}");
+        };
+        assert_eq!(matches!(writer, Writer::May(_)), may, "{at:?}: {writer:?}");
+    }
+}
+
 /// Anna's laptop makes the next key of the folder. It seals that to the key which a device of Carol's has signed, and to none
 /// while Carol's stolen laptop still has the newest one.
 #[test]
