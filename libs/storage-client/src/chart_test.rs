@@ -4,7 +4,7 @@ use azlin_cluster_map::{
     fixture,
     keys::MapKey,
     map::{ClusterMap, Rule, SignUp},
-    open::{Anchors, SignedMap, SignedSeeds},
+    open::{Anchors, Refused, SignedMap, SignedSeeds},
     pay_at::PayAt,
 };
 use azlin_known::Read;
@@ -22,8 +22,12 @@ fn signed(map: &ClusterMap) -> Vec<u8> {
 }
 
 fn seeds_of(map: &ClusterMap) -> Vec<u8> {
-    let row = signs().sign(map).unwrap();
-    let list = SignedSeeds::of(&row, map, &fixture::vouched(&signs(), 1));
+    seeds_by(&signs(), map)
+}
+
+fn seeds_by(key: &MapKey, map: &ClusterMap) -> Vec<u8> {
+    let row = key.sign(map).unwrap();
+    let list = SignedSeeds::of(&row, map, &fixture::vouched(key, 1));
     list.to_bytes().unwrap()
 }
 
@@ -63,4 +67,29 @@ fn a_stranger_goes_by_the_list_and_everybody_else_by_the_map() {
     assert_eq!(chart.seller(), Some(sells_nothing.clone()));
     chart.meets(&list);
     assert_eq!(chart.seller(), Some(sells_nothing));
+}
+
+/// The operator has replaced a map key that was stolen, and Anna's new device has accepted a list by the next one. The thief makes a map and a list with
+/// higher numbers. The device has seen no map yet, and still takes neither.
+#[test]
+fn the_first_map_is_not_by_a_key_that_was_replaced() {
+    let anchors = Anchors {
+        root: fixture::root().id(),
+        cluster: None,
+    };
+    let (chart, _) = Chart::from_kept(anchors, Read::NotThere).unwrap();
+    let first = fixture::grid(1, 1, 1, Rule::ONE_SERVER, fixture::even);
+    let list = chart.seeds_opener()(&seeds_by(&fixture::map_key(1), &first)).unwrap();
+    chart.meets(&list);
+
+    let next = first.successor(first.created_at + 1);
+    let replaced = Refused::ReplacedKey {
+        seen: 1,
+        offered: 0,
+    };
+    assert_eq!(chart.opener()(&signed(&next)).unwrap_err(), replaced);
+    assert_eq!(
+        chart.seeds_opener()(&seeds_of(&next)).unwrap_err(),
+        replaced
+    );
 }
