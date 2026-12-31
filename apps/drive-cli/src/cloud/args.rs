@@ -47,6 +47,8 @@ pub(super) static VALUE_FLAGS: &[&str] = &[
     "--mail",
     "--as",
     "--invitation",
+    "--domain",
+    "--host",
 ];
 
 /// Flags without a value.

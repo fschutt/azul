@@ -2045,6 +2045,10 @@ fn adopt_server_settings(job: &SyncInit, file: &server_settings::ServerSettings,
         }
         server_settings::Adopted::Changed(changed) => {
             let (account, settings) = *changed;
+            if let Err(why) = forget_other_password(job.keyring.store_arc().as_ref(), &job.account, &account) {
+                post(sender, job.thread, &job.account.id, SyncEvent::ServerNotSaved(why.to_string()));
+                return;
+            }
             let saved = account::save(&job.azmail_root, &account)
                 .and_then(|_| settings.save(&job.azmail_root, &account.id));
             match saved {
@@ -2057,6 +2061,28 @@ fn adopt_server_settings(job: &SyncInit, file: &server_settings::ServerSettings,
             }
         }
     }
+}
+
+/// Whether the mail of `now` leaves through another server than that of `before`. A password that was typed for one server goes to no other one:
+/// the window names the new server, and the person types the password when she knows it.
+fn is_other_server(before: &Account, now: &Account) -> bool {
+    !before.smtp.host.eq_ignore_ascii_case(&now.smtp.host)
+}
+
+/// Deletes the password for sending when the account has another server from now on. The Bridge reads the same one.
+///
+/// # Errors
+///
+/// The keychain does not delete it. Then the account keeps the server that it has.
+fn forget_other_password(
+    keyring: &dyn azul_storage::keyring::KeyringStore,
+    before: &Account,
+    now: &Account,
+) -> Result<(), azul_storage::keyring::KeyringError> {
+    if is_other_server(before, now) {
+        keyring.delete(&send::relay_keyring_key(&now.id))?;
+    }
+    Ok(())
 }
 
 /// The network Android is on, for a question to the system's DNS; the other systems need none.
@@ -2435,7 +2461,7 @@ fn run_azlin_sync(
     if job.account.is_on_servers() {
         let place = space_mail::Place::of(&job.azmail_root, &job.account.id, job.keyring.store_arc());
         let store = MailStore::new(job.mail_root.clone());
-        return space_mail::sync(&job.mailboxes, &place, &store, now_unix(), &mut |p| {
+        return space_mail::sync(&job.mailboxes, &place, &job.account.email, &store, now_unix(), &mut |p| {
             report_progress(sender, receiver, job.thread, &job.account.id, p)
         });
     }
@@ -2814,10 +2840,14 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
         SyncEvent::Server(changed) => {
             let host = changed.smtp.host.clone();
             println!("AZMAIL_SERVER_MODE {} {host}", changed.id);
-            let has_password = s.relay_keys.get(&changed.id).is_some_and(Option::is_some);
             if let Some(slot) = s.accounts.iter_mut().find(|a| a.id == changed.id) {
-                *slot = *changed;
+                if is_other_server(slot, &changed) {
+                    // The keychain has it no more either ([`forget_other_password`]).
+                    s.relay_keys.insert(changed.id.clone(), None);
+                }
+                *slot = Account::clone(&changed);
             }
+            let has_password = s.relay_keys.get(&changed.id).is_some_and(Option::is_some);
             s.notice = t_args(
                 if has_password { "azmail-server-mode-on" } else { "azmail-server-mode-password" },
                 &[("host", Arg::from(host))],

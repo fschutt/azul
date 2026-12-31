@@ -20,7 +20,8 @@ use crate::{
     nodes::Whom,
 };
 
-/// How many parts of the list are read, with up to 1,000 spaces in each. A longer list is one that a server makes up.
+/// How many parts of the list are read. In each the server has looked at some thousand spaces of the account, and a part can be empty. A longer list
+/// is one that a server makes up.
 const PARTS_MOST: usize = 1_000;
 
 /// How many servers may answer with a part that does not go on from the one before it.

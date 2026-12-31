@@ -331,6 +331,7 @@ fn input(now: i64) -> CheckInput {
             name: "ams1-s1".into(),
             epoch: Some(4),
             chunks: vec![chunk([Good; 6], Some(true)); 3],
+            also_fine: 0,
             health: health(now),
             errors: Vec::new(),
         }],

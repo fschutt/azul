@@ -31,6 +31,7 @@
 //! | `log.rs` | the head: looks at it and moves it |
 //! | `bucket.rs` | all of that as a bucket |
 //! | `index.rs` | the index over that bucket, which takes no file whose bytes the storage has lost |
+//! | `weak.rs` | a drive as somebody knows it who does not keep it open |
 //!
 //! # What does not work yet
 //!
@@ -46,6 +47,7 @@ mod note;
 mod objects;
 mod packs;
 mod seal;
+mod weak;
 
 use std::{
     path::PathBuf,
@@ -71,6 +73,7 @@ pub use fault::not_done;
 pub use log::{Alarm, Standing};
 pub use note::Left;
 pub use seal::Keys;
+pub use weak::WeakDrive;
 
 use self::{bucket::SpaceBucket, fault::not_opened, log::SpaceLog, note::Hex};
 

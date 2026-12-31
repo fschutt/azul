@@ -19,7 +19,6 @@
 
 use std::{cell::Cell, slice, sync::Arc};
 
-use azlin_chain::Restores;
 use azlin_client::{
     enroll::{
         lock_without_new_key, Inside, NewWays, NoEntry, NoPersonKey, NotAnew, OldDevices,
@@ -315,7 +314,7 @@ impl ThisDevice {
             return Ok(false);
         };
         let (of, epoch) = (KeyOf::Space { space }, newest.epoch);
-        let restores = Arc::new(Restores::new());
+        let restores = Arc::clone(seen.list.restores());
         let lists = JustRead::of(&seen.team, &seen.list, restores, self.own(), now);
         let lists = lists.map_err(Fault::NoNewKey)?;
         let missing = self.asked(|| Ok(block_on(self.client().missing_keys(of, epoch))??))?;

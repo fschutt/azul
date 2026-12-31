@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use azlin_client::{Client, Limits};
 use azcloud_kit::devices::{
-    connect, here, words, AccountKind, AzlinText, EntryNames, Fault, Here, Joining, Name, SeenCode,
-    SignUp, StorageAddress, ThisDevice, Way,
+    connect, here, words, AccountKind, AzlinText, Decided, EntryNames, Fault, Here, Joining, Name,
+    SeenCode, SignUp, StorageAddress, ThisDevice, Way,
 };
 use azul_storage::runtime::block_on;
 
@@ -119,7 +119,15 @@ fn lets_in(device: &ThisDevice, path: &Path, until: Instant) -> Result<(), Fault
         )));
     }
     let same = seen.same_words();
-    let address = tries(until, || device.let_in(&same))?;
+    match tries(until, || device.let_in(&same))? {
+        Decided::Counts => {}
+        later @ (Decided::Waits { .. } | Decided::NotSent(_)) => {
+            return Err(Fault::Computer(format!(
+                "the first computer lets a second one in, and it does not come in at once: {later:?}"
+            )));
+        }
+    }
+    let address = *device.address();
     let folder = account_folder(path)?;
     let new = tries(until, || {
         let client = connect(&folder, &address.storage, &starts())?;

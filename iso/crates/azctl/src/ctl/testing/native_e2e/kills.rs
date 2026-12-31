@@ -319,6 +319,7 @@ impl Round<'_, '_> {
         let found = self.read(name, &packs, how).await?.packs;
         match found[..] {
             [found] | [Outcome::Kept, found] => Ok(found),
+            // drop: every other list is a fault, and the text says what stands in it
             _ => Err(format!("{name}: {found:?} for the packs {packs:?}")),
         }
     }

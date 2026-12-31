@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io,
     os::{
-        fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::fs::OpenOptionsExt,
     },
     path::{Path, PathBuf},
@@ -153,7 +153,7 @@ fn made(plan: &Plan, version: u32) -> Result<OwnedFd, NotClosed> {
                 }
                 // The handle stays open for the life of the program. The kernel ties the rule to the inode, and /proc makes a new inode for a file that it
                 // forgot when memory ran short: /proc/meminfo would then be closed, just when a program asks how much is left. An open handle keeps it.
-                let _ = place.into_raw_fd();
+                std::mem::forget(place);
             }
             Rule::Port { port, rights } => {
                 let rule = Port { allowed: *rights, port: u64::from(*port) };

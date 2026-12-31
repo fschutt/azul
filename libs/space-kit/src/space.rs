@@ -502,6 +502,7 @@ impl Space {
             cache_root: host.cache.as_ref().map(|dir| dir.join(hex(service.inner.me.account.as_bytes()))),
             lazy: false,
             packing: false,
+            new_files: azul_storage::content::NewFiles::Objects,
             restore: host.restore.clone(),
             reclaim: ReclaimOptions::shadow(),
         });
