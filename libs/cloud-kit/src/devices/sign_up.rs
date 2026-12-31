@@ -7,7 +7,7 @@ use azlin_client::{
     first::{AccountAddress, StorageAddress},
     new_keys::names::EntryNames,
     signed_in::{NewSpace, TeamLog},
-    Client, ClientVersion, NoLink, NotDone, Refusal,
+    Client, ClientVersion, NoLink, NotDone,
 };
 use azlin_keys::strong::recovery::WayForm;
 use azlin_seams::{AccountKind, OsEntropy, SpaceId, Stamp};
@@ -17,7 +17,7 @@ use azlin_teamlog::EnrolledBy;
 use azlin_wire::{
     claimed::Claimed,
     ids::Voucher,
-    refuse::{Forbidden, WhyForbidden, WhyNoAccount},
+    refuse::{Forbidden, Refusal, WhyForbidden, WhyNoAccount},
     values::Setting,
     verbs::EntryAdded,
 };

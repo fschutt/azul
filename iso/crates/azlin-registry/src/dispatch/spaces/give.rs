@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use azlin_regbase::{AccountId, DeviceId, LeaderTime, RequestId, SpaceId, UserGroupId};
 use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId};
+use azlin_spaces::SpaceState;
 use azlin_teamlog::{Claim, Device, KeysNow, NewestKey, Role, SealsTo, TeamState};
 use azlin_wire::refuse::Missing;
 use azlin_wire::values::{SealedNote, Setting};
