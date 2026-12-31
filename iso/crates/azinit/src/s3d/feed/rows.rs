@@ -230,10 +230,14 @@ fn line_of(event: &DerivedEvent) -> Option<Line> {
             of: KeyOwner::Space { space: *space },
             epoch: *epoch,
         }),
-        EventSubject::GroupKey { group, epoch } => of_account(News::KeyEpoch {
-            of: KeyOwner::Group { group: *group },
-            epoch: *epoch,
-        }),
+        // a guest, or somebody of another department, does not hear that there is such a group and how often its key was changed
+        EventSubject::GroupKey { group, epoch } => Line {
+            whom: To::Circle(Circle::Group(*group)),
+            ..of_account(News::KeyEpoch {
+                of: KeyOwner::Group { group: *group },
+                epoch: *epoch,
+            })
+        },
         EventSubject::KeyArrived { at, to } => {
             let (drawer, whom) = match *to {
                 // a guest looks into his own account, and one person or group belongs to one account
