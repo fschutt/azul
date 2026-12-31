@@ -396,14 +396,18 @@ async fn a_right_that_ends_is_noticed_while_a_question_goes_on() {
     assert_eq!(allowed.still().await, Err(Refused::Expired));
 }
 
-/// A stolen laptop is taken out of an account that nobody paid for, and while the control database is silent. RED when such a
-/// question waits for the rows of the database.
+/// A stolen laptop is taken out of an account that nobody paid for. RED when such a question asks what the account owes.
 #[test]
 fn people_are_taken_out_whatever_the_account_owes() {
-    for right in [Right::Signed, Right::Joining, Right::Recovering, Right::Own] {
-        assert!(stands_for(Standing::RowsTooOld, work_of(right)).is_ok());
+    const fn asks<R: Kind>() -> bool {
+        <R::Held as Held>::ASKS_THE_ACCOUNT
     }
-    assert!(!<<may::Signed as Kind>::Held as Held>::ASKS_THE_ACCOUNT);
-    let objects = stands_for(Standing::RowsTooOld, work_of(Right::Change));
-    assert_eq!(objects, Err(Refused::NotNow));
+    let people = [
+        asks::<may::Signed>(),
+        asks::<may::Joining>(),
+        asks::<may::Recovering>(),
+        asks::<may::Own>(),
+    ];
+    assert_eq!(people, [false; 4]);
+    assert!(asks::<may::Change>());
 }

@@ -183,7 +183,10 @@ impl Account {
     ) -> bool {
         match (&check.roles, who) {
             (RolesBy::Orders(_), By::Member { member, role, .. }) => {
-                let (order, who) = ((entry.op.name(), check.at(entry)), (member, *role));
+                let (order, who) = (
+                    (entry.op.order_in_it().name(), check.at(entry)),
+                    (member, *role),
+                );
                 let mut groups = groups.iter();
                 groups.all(|group| self.may_order(order, who, Asks::People(*group)))
             }

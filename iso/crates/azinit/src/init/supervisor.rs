@@ -627,7 +627,8 @@ impl Supervisor {
             }
             Program::Beside(Beside::Keys) => {
                 let node = parsed()?;
-                let folders = super::data_disk::keys_folders(&self.data_dirs, self.run_as);
+                let folders =
+                    super::data_disk::keys_folders(&self.data_dirs, self.run_as, node.node_id);
                 if folders.is_empty() {
                     return Err("no disk is mounted on which it can have a folder".into());
                 }

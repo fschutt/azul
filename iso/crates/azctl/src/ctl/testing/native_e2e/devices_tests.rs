@@ -19,10 +19,9 @@ fn only_a_refusal_with_the_right_reason_is_one() {
 
 #[test]
 fn a_file_that_did_not_go_over_the_line_is_noticed() {
-    let place = std::env::temp_dir().join(format!("azctl-went-{}", std::process::id()));
-    tree::write(&place, "a.bin", ByteSize::kb(70), "a").unwrap();
-    let tree = Tree::of(&place).unwrap();
-    std::fs::remove_dir_all(&place).unwrap();
+    let place = tempfile::tempdir().unwrap();
+    tree::write(place.path(), "a.bin", ByteSize::kb(70), "a").unwrap();
+    let tree = Tree::of(place.path()).unwrap();
     assert!(went_over("up", tree.bytes(), &tree).is_ok());
     assert!(went_over("up", tree.bytes() - 1, &tree).is_err());
 }

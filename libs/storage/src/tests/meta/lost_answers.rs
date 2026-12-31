@@ -2101,7 +2101,7 @@ mod encrypted {
         assert!(drive
             .entry("small.txt")
             .unwrap()
-            .object
+            .object()
             .unwrap()
             .packed
             .is_some());

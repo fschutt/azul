@@ -246,11 +246,11 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `shard_put` | `OwnUpload` | - |
 | `shard_forward` | `OwnUpload` | - |
 | `pack_commit` | `Change` | and `OwnUpload` for the upload that it names |
-| `object_get` | `Open` | - |
-| `object_locate` | `Read` | never a link |
+| `object_get` | `Open` | a file of a request: `Change`, as for `inbox_list` |
+| `object_locate` | `Read` | never a link; a file of a request: `Change` |
 | `object_delete` | `Change` | with a signed record (5.8) |
 | `pack_cancel` | `OwnUpload` | - |
-| `object_list` | `Read` | never a link |
+| `object_list` | `Read` | never a link; the files of requests: `Change` |
 | `object_restore` | `Change` | with a signed record (5.8) |
 | `head_get` | `Read` | never a link |
 | `head_set` | `Change` | - |

@@ -687,7 +687,7 @@ fn no_route_ends_an_order() {
     assert_eq!(w.order_status("ck_1"), "approved");
 }
 
-type Calls = Arc<Mutex<Vec<String>>>;
+pub(crate) type Calls = Arc<Mutex<Vec<String>>>;
 
 /// The provider: every call noted, each answered with `status`.
 struct Api {
@@ -713,10 +713,8 @@ impl AcmeHttp for Api {
     }
 }
 
-/// The plan of an ended order charges nobody again: the tick ends it at its provider, and asks until it is done.
-#[test]
-fn a_plan_that_was_ended_is_ended_at_its_provider_too() {
-    let mut w = world();
+/// `svc` with a payment company that notes what it is asked and answers with the status in the last value.
+pub(crate) fn with_stripe(svc: Service<Sqlite>) -> (Service<Sqlite>, Calls, Arc<Mutex<u16>>) {
     let (calls, status) = (Calls::default(), Arc::new(Mutex::new(500)));
     let stripe = Secrets {
         id: "stripe".into(),
@@ -742,7 +740,16 @@ fn a_plan_that_was_ended_is_ended_at_its_provider_too() {
         calls: calls.clone(),
         status: status.clone(),
     };
-    w.svc = w.svc.with_providers(list, Some(Box::new(http)));
+    let svc = svc.with_providers(list, Some(Box::new(http)));
+    (svc, calls, status)
+}
+
+/// The plan of an ended order charges nobody again: the tick ends it at its provider, and asks until it is done.
+#[test]
+fn a_plan_that_was_ended_is_ended_at_its_provider_too() {
+    let World { svc, db, pem } = world();
+    let (svc, calls, status) = with_stripe(svc);
+    let w = World { svc, db, pem };
     w.drive("d_a", T);
     w.buy("ck_1", 1, true, T);
     w.db.exec(

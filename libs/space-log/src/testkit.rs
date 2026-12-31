@@ -5,7 +5,7 @@
 //!
 //! ```
 //! use azlin_space_log::testkit::{Log, People, Person};
-//! use azlin_space_log::{check, Place, ShownHead, Space, Taken};
+//! use azlin_space_log::{check, Place, ShownHead, Space, Taken, Waits};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let anna = Person::new(1)?;
@@ -19,7 +19,9 @@
 //!     id: log.space(),
 //!     place: Place::OneAfterTheOther,
 //!     members: &people,
+//!     lists: &people,
 //!     restores: &[],
+//!     waits: &Waits::new(),
 //! };
 //! let head = ShownHead::from_folder(&first.to_head_value())?;
 //! let bytes = log.bytes(&first).map(<[u8]>::to_vec).unwrap_or_default();
@@ -33,20 +35,22 @@ use core::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_known::{Read, Why};
-use azlin_regbase::{DocumentKey, KeyFault, SignerPublic};
+use azlin_regbase::{DocumentKey, EndOfList, Fits, KeyFault, Place, SignerPublic};
 use azlin_seams::sim::Rng;
 use azlin_seams::{
-    AccountId, ChainSeq, DeviceId, Entropy, EntropyError, Epoch, MemberId, RestoreEpoch, SpaceId,
-    UnixTime,
+    hash48, AccountId, ChainSeq, DeviceId, Entropy, EntropyError, Epoch, MemberId, RestoreEpoch,
+    SpaceId, UnixTime,
 };
 
-use crate::body::{Author, Before, Body, FilesRoot, Home, Kind, Pack, Position, Sealed, Versions};
-use crate::check::Checked;
+use crate::body::{Author, Before, Body, FilesRoot, Home, Pack, Position, Sealed};
+use crate::check::{named_body, Checked, NotTaken};
 use crate::entry::{hash_of, MakeError};
+use crate::kind::{Kind, Losses};
 use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
 use crate::origins::{Line, NewTable, Origins};
-use crate::space::{KeyChange, Members, Writer};
-use crate::versions::{FileVersion, Lists, VersionId, VersionList};
+use crate::places::WhichList;
+use crate::space::{KeyChange, Members, ReadSoFar, Writer};
+use crate::versions::{FileVersion, Lists, RowList, VersionId};
 use crate::walk::Entries;
 
 /// Random numbers from a seed.
@@ -91,7 +95,7 @@ impl Person {
     pub fn guest(number: u8, account: u8, log: u64) -> Result<Person, KeyFault> {
         let home = Home::Elsewhere {
             account: AccountId::from_bytes([account; 16]),
-            log: ChainSeq::new(log),
+            log: place(account, log),
         };
         Person::with_home(number, home)
     }
@@ -161,30 +165,55 @@ struct Right {
     left_the_team: Option<u64>,
 }
 
-/// The two lists that say who may write, as a device knows them.
+/// The lists that say who may write, as a device knows them.
 pub struct People {
     rights: Vec<Right>,
     changes: Vec<KeyChange>,
-    read_to: Position,
+    /// The last place that the device has read in a list. One that is not here it has read to its end.
+    read_to: BTreeMap<WhichList, u64>,
+    /// A restore has set these lists back, and this is the last place that is left.
+    set_back_to: BTreeMap<WhichList, u64>,
+    /// The end of a list by the newest signed head of it.
+    ends: BTreeMap<WhichList, EndOfList>,
 }
 
-/// Nobody may write, and the device has read both lists to their end.
+/// Nobody may write, and the device has read all lists to their end.
 impl Default for People {
     fn default() -> People {
         People {
             rights: Vec::new(),
             changes: Vec::new(),
-            read_to: at(u64::MAX, u64::MAX),
+            read_to: BTreeMap::new(),
+            set_back_to: BTreeMap::new(),
+            ends: BTreeMap::new(),
         }
+    }
+}
+
+/// The member list of the space, for [`place`].
+const SPACE_CHAIN: u8 = 0;
+
+/// The log of the team, for [`place`].
+const TEAM_LOG: u8 = 255;
+
+/// The place with this number in a list that no restore has touched. The hash comes from the number, so everybody names the same entry. The
+/// guests of an account have a list of their own, with the number of the account.
+#[must_use]
+pub fn place(list: u8, number: u64) -> Place {
+    let seq = number.to_be_bytes();
+    Place {
+        seq: ChainSeq::new(number),
+        hash: hash48("azlin-space-log-testkit-place", &[&[list], &seq]),
+        restores: RestoreEpoch::ZERO,
     }
 }
 
 /// A position from its two numbers.
 #[must_use]
-pub const fn at(space_chain: u64, team_log: u64) -> Position {
+pub fn at(space_chain: u64, team_log: u64) -> Position {
     Position {
-        space_chain: ChainSeq::new(space_chain),
-        team_log: ChainSeq::new(team_log),
+        space_chain: place(SPACE_CHAIN, space_chain),
+        team_log: place(TEAM_LOG, team_log),
     }
 }
 
@@ -223,26 +252,59 @@ impl People {
         self.changes.push(change);
     }
 
-    /// The device has read the lists only as far as this.
+    /// The device has read the two lists only as far as this.
     pub fn read_only_to(&mut self, position: Position) {
-        self.read_to = position;
+        self.read_to.extend(both(&position));
     }
+
+    /// The device has read the log of this account only as far as this.
+    pub fn read_of_a_guest_only_to(&mut self, account: u8, number: u64) {
+        let account = AccountId::from_bytes([account; 16]);
+        self.read_to.insert(WhichList::Guest(account), number);
+    }
+
+    /// A restore has set the log of this account back, and this is the last place that is left.
+    pub fn a_guests_log_is_set_back_to(&mut self, account: u8, number: u64) {
+        let account = AccountId::from_bytes([account; 16]);
+        self.set_back_to.insert(WhichList::Guest(account), number);
+    }
+
+    /// The newest signed head of a list says that it ends here.
+    pub fn ends(&mut self, list: WhichList, end: EndOfList) {
+        self.ends.insert(list, end);
+    }
+
+    /// A restore has set the two lists back, and these are the last places that are left.
+    pub fn set_back_to(&mut self, position: Position) {
+        self.set_back_to.extend(both(&position));
+    }
+}
+
+/// The two places of a position, each with its list.
+fn both(position: &Position) -> [(WhichList, u64); 2] {
+    [
+        (WhichList::Members, position.space_chain.seq.get()),
+        (WhichList::Team, position.team_log.seq.get()),
+    ]
 }
 
 impl Members for People {
     fn writer(&self, author: &Author, at: &Position) -> Read<Writer> {
-        if !self.read_to.reaches(at) {
+        let is_read = |(list, number): (WhichList, u64)| {
+            self.read_to.get(&list).is_none_or(|read| number <= *read)
+        };
+        if !both(at).into_iter().all(is_read) {
             return Read::NotKnown(Why::NoAnswer);
         }
         let Some(right) = self.rights.iter().find(|right| right.author == *author) else {
             return Read::NotThere;
         };
-        let place = at.space_chain.get();
+        let place = at.space_chain.seq.get();
         let may = right.from <= place
             && right.taken_out.is_none_or(|end| place < end)
             && right
                 .left_the_team
-                .is_none_or(|end| at.team_log.get() < end);
+                .is_none_or(|end| at.team_log.seq.get() < end);
         Read::Known(if may {
             Writer::May(right.key.clone())
         } else {
@@ -252,6 +314,35 @@ impl Members for People {
 
     fn key_changes(&self) -> Read<&[KeyChange]> {
         Read::Known(&self.changes)
+    }
+}
+
+impl ReadSoFar for People {
+    fn fits(&self, list: WhichList, named: &Place) -> Fits {
+        let number = named.seq.get();
+        let is_above =
+            |ends: &BTreeMap<WhichList, u64>| ends.get(&list).is_some_and(|last| number > *last);
+        let real = match list {
+            WhichList::Members => place(SPACE_CHAIN, number),
+            WhichList::Team => place(TEAM_LOG, number),
+            WhichList::Guest(account) => {
+                let [first, ..] = account.as_bytes();
+                place(*first, number)
+            }
+        };
+        if is_above(&self.set_back_to) {
+            Fits::LostWithRestore
+        } else if is_above(&self.read_to) {
+            Fits::NotReadYet
+        } else if *named == real {
+            Fits::Same
+        } else {
+            Fits::OtherHash
+        }
+    }
+
+    fn end(&self, list: WhichList) -> Option<EndOfList> {
+        self.ends.get(&list).copied()
     }
 }
 
@@ -322,25 +413,42 @@ impl Log {
             key_epoch: Epoch::FIRST,
             restore_epoch: RestoreEpoch::ZERO,
             made_at: UnixTime::from_secs(1_800_000_000),
-            kind: Kind::Change(Versions::Listed(sealed(b"the versions of entry "))),
+            kind: Kind::Change {
+                rows: sealed(b"the rows of entry "),
+                losses: Losses::none(0),
+            },
         }
     }
 
-    /// A change by this person that brings these versions, on top of the newest entry, stored with its list.
+    /// An entry by this person that sets the files back to this one and takes nothing away, on top of the newest entry, not signed yet.
+    ///
+    /// # Errors
+    ///
+    /// The entry to go back to is not there.
+    pub fn back_to(&self, person: &Person, to: &EntryRef) -> Result<Body, NotTaken> {
+        let opened = Entries::opened(self, to);
+        let opened = opened.as_ref().map(Vec::as_slice);
+        let mut body = self.change(person);
+        body.root = named_body(opened, self.space, to)?.root;
+        body.kind = Kind::SetBack {
+            to: *to,
+            losses: Losses::none(0),
+        };
+        Ok(body)
+    }
+
+    /// A change by this person with these rows, on top of the newest entry, stored with its list.
     ///
     /// # Errors
     ///
     /// The entry was not made ([`Body::sign`]).
-    pub fn bring(
-        &mut self,
-        person: &Person,
-        versions: &VersionList,
-    ) -> Result<EntryRef, MakeError> {
+    pub fn bring(&mut self, person: &Person, rows: &RowList) -> Result<EntryRef, MakeError> {
         let body = self.change(person);
-        self.add_with_list(person, body, versions)
+        self.add_with_list(person, body, rows)
     }
 
-    /// Signs this change with this list, and stores both.
+    /// Signs this change with this list, and stores both. The entry says that as many files are gone as the list has, out of as many as the
+    /// change says, or out of just these.
     ///
     /// # Errors
     ///
@@ -349,12 +457,25 @@ impl Log {
         &mut self,
         person: &Person,
         mut body: Body,
-        versions: &VersionList,
+        rows: &RowList,
     ) -> Result<EntryRef, MakeError> {
-        let sealed = seal(&versions.to_bytes());
-        body.kind = Kind::Change(Versions::Listed(Sealed::of(&sealed)));
+        let sealed = seal(&rows.to_bytes());
+        let there_were = match &body.kind {
+            Kind::Change { losses, .. } => losses.of.max(rows.gone()),
+            Kind::Compaction { .. }
+            | Kind::Checkpoint { .. }
+            | Kind::SetBack { .. }
+            | Kind::Yes { .. } => rows.gone(),
+        };
+        body.kind = Kind::Change {
+            rows: Sealed::of(&sealed),
+            losses: Losses {
+                taken: rows.gone(),
+                ..Losses::none(there_were)
+            },
+        };
         let entry = self.add(person, &body)?;
-        self.lists.insert(entry.versions_object(), sealed);
+        self.lists.insert(entry.rows_object(), sealed);
         Ok(entry)
     }
 
@@ -374,7 +495,7 @@ impl Log {
             Kind::Compaction { origins } | Kind::Checkpoint { origins, .. } => {
                 *origins = Sealed::of(&sealed);
             }
-            Kind::Change(_) => {}
+            Kind::Change { .. } | Kind::SetBack { .. } | Kind::Yes { .. } => {}
         }
         let entry = self.add(person, &body)?;
         self.lists.extend(table.pages);

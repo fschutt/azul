@@ -6,25 +6,35 @@
 //! last. It does not open the entry before a checkpoint, because that one may be gone: a prune keeps the checkpoints and not what they
 //! list ([`crate::Origins::in_use`]).
 //!
+//! An entry on the way that is wrong ends the walk, except when a later one has set the files back over it. Then it is left out and named
+//! ([`Walk::left_out`]).
+//!
 //! [`Walk`] asks for one entry after the other and does no work of its own in between, so a program can fetch them in its own way.
 //! [`goes_on`] does the same for a program that has them at hand.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_known::Read;
-use azlin_seams::{AccountId, ChainSeq, Hash48, RestoreEpoch};
+use azlin_regbase::Place as PlaceInAList;
+use azlin_seams::{AccountId, Hash48, RestoreEpoch};
 
-use crate::body::{Author, Body, Kind, Position};
+use crate::body::{Author, Before, Body, FilesRoot, Kind, Position};
 use crate::check::{
-    check_named, history_is_named, still_counts, Checked, Claim, NotTaken, Refusal, Unknown,
+    history_is_named, named_body, stays_unread, still_counts, Checked, Claim, NotTaken, Refusal,
+    Unknown,
 };
 use crate::codec;
 use crate::cuts::{Cut, Cuts};
-use crate::guests::GuestPlaces;
+use crate::guests::{GuestPlace, GuestPlaces};
 pub use crate::guests::{MOST_GUESTS, MOST_PLACES};
 use crate::history::History;
 pub use crate::history::KEPT_IN_A_ROW;
+use crate::links::{
+    ahead, all_aside, all_fit, as_before, named_by, only_as_a_state, read_named, Facts, LeftOut,
+    Link, OnTheWay,
+};
 use crate::names::{EntryNumber, EntryRef, LogPoint, UpTo};
+use crate::places::{is_there, WhichList};
 use crate::space::{Place, Space};
 
 /// The most entries that one walk opens. With checkpoints that is a history of many millions of entries.
@@ -57,7 +67,11 @@ impl Checked {
             guests: GuestPlaces::default(),
             history: History::default(),
         };
-        last.go_on(core::iter::once(self));
+        if let Some((account, log)) = body.author.guest_place() {
+            let named_by = body.number;
+            last.guests.note(account, GuestPlace { log, named_by });
+        }
+        last.history.go_on(core::iter::once(self));
         last
     }
 }
@@ -94,10 +108,17 @@ impl Remembered {
         codec::read_remembered(bytes)
     }
 
-    /// Notes what the entries on the way say, the oldest first.
-    pub(crate) fn go_on<'c>(&mut self, way: impl Iterator<Item = &'c Checked> + Clone) {
-        for entry in way.clone() {
-            self.guests.note_entry(entry.body());
+    /// Notes what the entries on the way say, the oldest first. `aside` are those of them that somebody has set the files back over.
+    pub(crate) fn go_on<'c>(
+        &mut self,
+        way: impl Iterator<Item = &'c Checked> + Clone,
+        aside: &BTreeSet<LogPoint>,
+        space: &Space<'_>,
+    ) {
+        let is_aside = |entry: &&Checked| aside.contains(&entry.entry().point);
+        for entry in way.clone().filter(|entry| !is_aside(entry)) {
+            self.guests.set_back_by(entry.body());
+            self.guests.note_entry(entry.body(), space);
         }
         self.history.go_on(way);
     }
@@ -168,7 +189,11 @@ pub trait Entries {
 
 /// Whether `to` goes on from the last entry that this device took.
 pub fn goes_on(space: Space<'_>, from: &Remembered, to: &Checked, entries: &dyn Entries) -> GoesOn {
-    let mut walk = Walk::new(space, from, to);
+    to_the_end(&mut Walk::new(space, from, to), entries)
+}
+
+/// Gives a walk what it asks for, until it has the answer.
+pub(crate) fn to_the_end(walk: &mut Walk<'_>, entries: &dyn Entries) -> GoesOn {
     loop {
         match walk.step() {
             Step::Done(answer) => return answer,
@@ -180,115 +205,26 @@ pub fn goes_on(space: Space<'_>, from: &Remembered, to: &Checked, entries: &dyn 
     }
 }
 
-/// What a later entry says about one before it.
-#[derive(Clone, Copy)]
-pub(crate) struct Link {
-    later: Facts,
-    named: Named,
-}
-
-/// How a later entry names an earlier one.
-#[derive(Clone, Copy)]
-enum Named {
-    /// As the entry before it.
-    Before { with_a_gap: bool },
-    /// In the list of a checkpoint. What lies in between was checked by the one who made the checkpoint.
-    InAList {
-        /// The entry that the restore of the checkpoint's epoch names, when the list does not have it.
-        misses: Option<UpTo>,
-    },
-}
-
-/// What an entry says about itself, as far as it counts for the ones around it.
-#[derive(Clone, Copy)]
-pub(crate) struct Facts {
-    number: EntryNumber,
-    position: Position,
-    restore_epoch: RestoreEpoch,
-}
-
-impl Facts {
-    pub(crate) const fn of(body: &Body) -> Facts {
-        Facts {
-            number: body.number,
-            position: body.position,
-            restore_epoch: body.restore_epoch,
-        }
-    }
-}
-
-impl Link {
-    /// What may never go down along a log has not gone down, and the numbers leave a gap exactly where the storage was restored.
-    pub(crate) fn fits(&self, earlier: &Facts) -> Result<(), Refusal> {
-        let later = &self.later;
-        if !later.position.reaches(&earlier.position) {
-            return Err(Refusal::PositionFell {
-                number: later.number,
-                named: later.position,
-                before: earlier.position,
-            });
-        }
-        if later.restore_epoch < earlier.restore_epoch {
-            return Err(Refusal::RestoreEpochFell {
-                number: later.number,
-                before: earlier.restore_epoch,
-            });
-        }
-        let restored = later.restore_epoch > earlier.restore_epoch;
-        match self.named {
-            Named::Before { with_a_gap } if with_a_gap != restored => Err(Refusal::Numbers {
-                before: earlier.number.get(),
-                number: later.number,
-            }),
-            // Between the two the storage was set back. The entries after that go on from the one that the restore names, so an honest list
-            // has it.
-            Named::InAList {
-                misses: Some(set_back_to),
-            } if restored => Err(Refusal::NotOnTheRestored {
-                number: later.number,
-                epoch: later.restore_epoch,
-                set_back_to,
-            }),
-            Named::Before { .. } | Named::InAList { .. } => Ok(()),
-        }
-    }
-}
-
-/// The entries directly before a body, each with what the body says about it.
-fn before(body: &Body) -> impl Iterator<Item = (EntryRef, Link)> + '_ {
-    let link = Link {
-        later: Facts::of(body),
-        named: Named::Before {
-            with_a_gap: body.leaves_a_gap(),
-        },
-    };
-    body.before.entries().map(move |entry| (*entry, link))
-}
-
-/// The entries from which the way back goes on, each with what the body says about it: the ones before it, or the start of a checkpoint's
-/// list.
-pub(crate) fn named_by(body: &Body, space: &Space<'_>) -> Vec<(EntryRef, Link)> {
-    match &body.kind {
-        Kind::Checkpoint { start, listed, .. } => {
-            let set_back_to = space.set_back_by(body.restore_epoch);
-            let misses = set_back_to.filter(|end| match end {
-                UpTo::Entry(end) => start.point != *end && !listed.contains(&end.hash),
-                UpTo::Nothing => true,
-            });
-            let link = Link {
-                later: Facts::of(body),
-                named: Named::InAList { misses },
-            };
-            vec![(*start, link)]
-        }
-        Kind::Change(_) | Kind::Compaction { .. } => before(body).collect(),
-    }
-}
-
 /// An entry that the walk has to open, and what the later ones say about it.
 struct Wanted {
     entry: EntryRef,
     links: Vec<Link>,
+}
+
+/// What the walk asked for last.
+enum Asked {
+    /// An entry on the way.
+    OnTheWay(Wanted),
+    /// An entry to which a later one sets the files back, and that lies at the last one of this device or before it. Only its files are of
+    /// interest.
+    State(State),
+}
+
+/// "The files are again what they were at this entry", as a later one says it.
+struct State {
+    of: EntryRef,
+    says: EntryNumber,
+    files: FilesRoot,
 }
 
 /// The way back from an entry to the last one that this device took.
@@ -297,6 +233,15 @@ pub struct Walk<'a> {
     from: Remembered,
     /// Every entry that was read, the newest first.
     way: Vec<Checked>,
+    /// Those of them that somebody has set the files back over.
+    aside: BTreeSet<LogPoint>,
+    /// The ones that are no part of the log, the newest first.
+    left_out: Vec<LeftOut>,
+    /// The entries to which others set the files back, as far as nothing leads to them that is read anyway.
+    states: Vec<State>,
+    /// An entry to which another one sets the files back is not in the storage. That is no fault as long as the way goes on without it: a
+    /// prune deletes old entries.
+    is_missing: bool,
     /// The restores after the last entry of this device. When the way ends without that entry, one of them can be the reason.
     cuts: Cuts,
     /// Those of them whose copy ended before the entry, until the history has shown that it goes on from one of the copies. A history that
@@ -304,11 +249,13 @@ pub struct Walk<'a> {
     unseen: Vec<Cut>,
     /// What is still to be read. The one with the highest number comes first, so an entry that two later ones name is read once.
     open: BTreeMap<LogPoint, Wanted>,
-    /// The one that was asked for last.
-    asked: Option<Wanted>,
+    asked: Option<Asked>,
     /// For each account of a guest on the way, the place in the entry that was read last, and the number of that entry.
-    guests: BTreeMap<AccountId, (ChainSeq, EntryNumber)>,
+    guests: BTreeMap<AccountId, (PlaceInAList, EntryNumber)>,
+    /// The last entry of this device was met.
     met: bool,
+    /// And something signed names it or an entry after it ([`Space::is_named`]).
+    is_vouched: bool,
     answer: Option<GoesOn>,
 }
 
@@ -322,12 +269,17 @@ impl<'a> Walk<'a> {
             space,
             from: from.clone(),
             way: Vec::new(),
+            aside: BTreeSet::new(),
+            left_out: Vec::new(),
+            states: Vec::new(),
+            is_missing: false,
             cuts,
             unseen,
             open: BTreeMap::new(),
             asked: None,
             guests: BTreeMap::new(),
             met: false,
+            is_vouched: false,
             answer: None,
         };
         // An entry that was lost with a restore is judged by nobody any more. So first it has to be seen whether this one was.
@@ -335,7 +287,7 @@ impl<'a> Walk<'a> {
             walk.answer = walk.ours_falls();
         }
         if walk.answer.is_none() {
-            if let Err(why) = walk.enter(to.clone()) {
+            if let Err(why) = walk.enter(to.clone(), &[]) {
                 walk.answer = Some(GoesOn::Refused(why));
             }
         }
@@ -360,8 +312,13 @@ impl<'a> Walk<'a> {
         match self.space.place {
             Place::AtTheSameTime => GoesOn::Yes,
             Place::OneAfterTheOther => {
-                let mut bodies = self.way.iter().map(Checked::body);
-                let falls = bodies.find_map(|body| self.from.guests.check(body).err());
+                let mut noted = self.from.guests.clone();
+                let new: Vec<&Body> = self.in_the_log().map(Checked::body).collect();
+                let mut oldest_first = new.into_iter().rev();
+                let falls = oldest_first.find_map(|body| {
+                    noted.set_back_by(body);
+                    noted.check(body, &self.space).err()
+                });
                 falls.map_or(GoesOn::Yes, GoesOn::Refused)
             }
         }
@@ -372,12 +329,14 @@ impl<'a> Walk<'a> {
         if let Some(answer) = self.answer {
             return Step::Done(answer);
         }
-        if let Some(asked) = &self.asked {
-            return Step::Open(asked.entry);
+        match &self.asked {
+            Some(Asked::OnTheWay(wanted)) => return Step::Open(wanted.entry),
+            Some(Asked::State(state)) => return Step::Open(state.of),
+            None => {}
         }
         while let Some((_, wanted)) = self.open.pop_last() {
             if wanted.entry.point == self.from.entry.point {
-                if let Err(why) = self.meet(&wanted.links) {
+                if let Err(why) = self.meet(&wanted.entry, &wanted.links) {
                     return self.end(GoesOn::Refused(why));
                 }
                 continue;
@@ -385,14 +344,25 @@ impl<'a> Walk<'a> {
             // The numbers fall on the way back, so what is looked for cannot lie behind this one.
             if wanted.entry.number() <= self.reads_down_to() && !self.is_beside_ours(&wanted.entry)
             {
+                self.note_state(&wanted.entry, &wanted.links);
                 continue;
             }
-            if self.way.len() > MOST_OPENED {
+            if self.way.len().saturating_add(self.left_out.len()) > MOST_OPENED {
                 return self.end(GoesOn::NotKnown(Unknown::TooFar));
             }
             let entry = wanted.entry;
-            self.asked = Some(wanted);
+            self.asked = Some(Asked::OnTheWay(wanted));
             return Step::Open(entry);
+        }
+        if self.met {
+            if let Some(why) = self.names_a_stranger() {
+                return self.end(GoesOn::Refused(why));
+            }
+            if let Some(state) = self.states.pop() {
+                let entry = state.of;
+                self.asked = Some(Asked::State(state));
+                return Step::Open(entry);
+            }
         }
         let answer = if !self.met {
             match self.is_set_back() {
@@ -414,7 +384,11 @@ impl<'a> Walk<'a> {
         let Some(wanted) = self.asked.take() else {
             return;
         };
-        self.answer = match self.take(&wanted, opened) {
+        let taken = match wanted {
+            Asked::OnTheWay(wanted) => self.take(&wanted, opened),
+            Asked::State(state) => self.compare(&state, opened),
+        };
+        self.answer = match taken {
             Ok(()) => None,
             Err(NotTaken::Refused(why)) => Some(GoesOn::Refused(why)),
             Err(NotTaken::NotKnown(why)) => Some(GoesOn::NotKnown(why)),
@@ -427,13 +401,74 @@ impl<'a> Walk<'a> {
         &self.way
     }
 
+    /// The entries that are no part of the log, the newest first: something is wrong with them, and somebody has set the files back over
+    /// them. The person gets to see that, with the member that each one names.
+    #[must_use]
+    pub fn left_out(&self) -> &[LeftOut] {
+        &self.left_out
+    }
+
+    /// The new entries whose rows this device compares with the files, the oldest first, each with the files before it
+    /// ([`Checked::names_the_difference`]).
+    ///
+    /// One that somebody has set the files back over is not among them: whatever it did to the files does not count any more.
+    #[must_use]
+    pub fn to_compare(&self) -> Vec<ToCompare<'_>> {
+        let ours = self.from.entry.point;
+        let is_new = |entry: &&Checked| entry.entry().number() > ours.number;
+        let new = self.in_the_log().filter(is_new);
+        let mut all: Vec<ToCompare<'_>> = new
+            .map(|entry| ToCompare {
+                entry,
+                before: self.files_before(entry),
+            })
+            .collect();
+        all.reverse();
+        all
+    }
+
+    /// The files before an entry that was read.
+    fn files_before(&self, entry: &Checked) -> FilesBefore {
+        let before = match &entry.body().before {
+            Before::First => return FilesBefore::None,
+            Before::Merged(..) => return FilesBefore::NotRead,
+            Before::After(before) => before.point,
+        };
+        if before == self.from.entry.point {
+            return FilesBefore::Ours;
+        }
+        if let Some(read) = self.way.iter().find(|read| read.entry().point == before) {
+            return FilesBefore::At(*read.root());
+        }
+        match entry.body().kind {
+            // The entry before it does not count, so nobody has its files. What everybody has is the state to which this one goes back.
+            Kind::SetBack { .. } => FilesBefore::At(*entry.root()),
+            Kind::Change { .. }
+            | Kind::Compaction { .. }
+            | Kind::Checkpoint { .. }
+            | Kind::Yes { .. } => FilesBefore::NotRead,
+        }
+    }
+
+    /// The entries that were read and that nobody has set the files back over, the newest first.
+    pub(crate) fn in_the_log(&self) -> impl Iterator<Item = &Checked> {
+        let is_aside = |entry: &&Checked| self.aside.contains(&entry.entry().point);
+        self.way.iter().filter(move |entry| !is_aside(entry))
+    }
+
     /// Whether an entry was met on the way, read or in the list of a checkpoint. A device asks this for an entry of its own whose answer
-    /// got lost: when it is here, it has arrived.
+    /// got lost: when it is here, it has arrived. One that was left out is not here: what it brought is in no state of the space, so the
+    /// device makes it again.
     #[must_use]
     pub fn has(&self, point: &LogPoint) -> bool {
         self.way
             .iter()
             .any(|entry| entry.entry().point == *point || entry.lists(point))
+    }
+
+    /// Whether the last entry of this device was met, and something signed names it or an entry after it.
+    pub(crate) const fn has_ours_by_a_name(&self) -> bool {
+        self.is_vouched
     }
 
     /// What the device writes down when it takes the new entry; `None` when the answer was not [`GoesOn::Yes`]. Without its last entry in
@@ -447,7 +482,7 @@ impl<'a> Walk<'a> {
         last.guests = self.from.guests.clone();
         last.history = self.from.history.clone();
         // The way begins with the newest entry.
-        last.go_on(self.way.iter().rev());
+        last.go_on(self.way.iter().rev(), &self.aside, &self.space);
         Some(last)
     }
 
@@ -497,7 +532,8 @@ impl<'a> Walk<'a> {
             self.space.place,
             history_is_named(&self.space, number, |named| self.has(named)),
         ) {
-            (Place::AtTheSameTime, _) | (Place::OneAfterTheOther, Ok(false)) => GoesOn::No,
+            (Place::AtTheSameTime, _) => GoesOn::No,
+            (Place::OneAfterTheOther, Ok(false)) => self.not_in_the_history(),
             (Place::OneAfterTheOther, Ok(true)) => {
                 GoesOn::OursFell(Refusal::OtherHistory { number })
             }
@@ -505,39 +541,147 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn take(&mut self, wanted: &Wanted, opened: Read<&[u8]>) -> Result<(), NotTaken> {
-        let entry = check_named(opened, &self.space, &wanted.entry)?;
-        let facts = Facts::of(entry.body());
-        for link in &wanted.links {
-            link.fits(&facts)?;
+    /// The answer for a history that does not have ours, when nothing signed says why.
+    fn not_in_the_history(&self) -> GoesOn {
+        if self.is_missing {
+            return GoesOn::NotKnown(Unknown::Missing);
         }
-        self.enter(entry)?;
-        Ok(())
+        self.goes_over_ours().map_or(GoesOn::No, GoesOn::Refused)
     }
 
-    /// Notes what a checked entry names.
-    fn enter(&mut self, entry: Checked) -> Result<(), Refusal> {
-        self.guest(entry.body())?;
+    /// An entry that sets the files back over some that nobody can read, to one before ours. It hides whether ours was in the log.
+    ///
+    /// Example: Eve writes an entry 101 that nobody can read, and then 102, which sets the files back to entry 50. The computers that have
+    /// entry 100 cannot see it any more. That is not the fault of the server, which has shown everybody the same log. So the answer is no
+    /// "another history". It is an entry of Eve that does not count, and a device sets the files back over it to entry 100.
+    ///
+    /// The other entry can lie beside ours too. Example: a computer that never saw entry 100 has asked the bad 101 what was before it.
+    fn goes_over_ours(&self) -> Option<Refusal> {
+        let ours = self.from.entry.number();
+        self.in_the_log().find_map(|entry| {
+            let Kind::SetBack { to, .. } = &entry.body().kind else {
+                return None;
+            };
+            let number = entry.entry().number();
+            let mut unread = self.left_out.iter().map(|it| it.entry.number());
+            let hides = to.number() <= ours && unread.any(|it| it > ours && it < number);
+            hides.then_some(Refusal::OverOurs {
+                number,
+                to: to.number(),
+                ours,
+            })
+        })
+    }
+
+    /// An entry that sets the files back to one that is not in the log before it, as far as this device can say that.
+    ///
+    /// The way from it down to that entry has been read when nothing on it was left out. For an entry that lies before ours the note of the
+    /// device says it.
+    fn names_a_stranger(&self) -> Option<Refusal> {
+        let is_said = |point: &LogPoint| {
+            self.way.iter().any(|entry| {
+                let mut before = entry.body().before.entries();
+                before.any(|it| it.point == *point) || entry.lists(point)
+            })
+        };
+        self.in_the_log().find_map(|entry| {
+            let Kind::SetBack { to, .. } = &entry.body().kind else {
+                return None;
+            };
+            let (number, to) = (entry.entry().number(), to.point);
+            let in_between = |it: &LeftOut| (to.number..number).contains(&it.entry.number());
+            let is_known = if to.number > self.from.entry.number() {
+                is_said(&to) || self.left_out.iter().any(in_between)
+            } else {
+                let history = &self.from.history;
+                history.has(&to.hash) || !history.would_have(to.number)
+            };
+            (!is_known).then_some(Refusal::NotInItsHistory {
+                number,
+                to: to.number,
+            })
+        })
+    }
+
+    fn take(&mut self, wanted: &Wanted, opened: Read<&[u8]>) -> Result<(), NotTaken> {
+        match read_named(opened, &self.space, &wanted.entry, &wanted.links) {
+            Ok(OnTheWay::Taken(entry)) => Ok(self.enter(entry, &wanted.links)?),
+            Ok(OnTheWay::LeftOut(why)) => {
+                self.left_out.push(LeftOut {
+                    entry: wanted.entry,
+                    why,
+                });
+                Ok(())
+            }
+            Err(NotTaken::NotKnown(Unknown::Missing)) if only_as_a_state(&wanted.links) => {
+                self.is_missing = true;
+                Ok(())
+            }
+            Err(why) => Err(why),
+        }
+    }
+
+    /// The files of an entry to which a later one goes back. When nobody can read them any more, only the word "back to entry 50" stays
+    /// open. What the files are now stands in the later one.
+    fn compare(&mut self, state: &State, opened: Read<&[u8]>) -> Result<(), NotTaken> {
+        match named_body(opened, self.space.id, &state.of) {
+            Ok(body) if body.root == state.files => Ok(()),
+            Ok(body) => Err(Refusal::OtherFiles {
+                number: state.says,
+                like: body.number,
+            }
+            .into()),
+            Err(NotTaken::NotKnown(Unknown::NotRead(why))) if !stays_unread(&why) => {
+                Err(Unknown::NotRead(why).into())
+            }
+            Err(_) => Ok(()),
+        }
+    }
+
+    fn note_state(&mut self, entry: &EntryRef, links: &[Link]) {
+        let mut says = links
+            .iter()
+            .filter(|link| link.sets_back_to_it() && !link.is_aside());
+        if let Some((says, Some(files))) = says.next().map(Link::later) {
+            let of = *entry;
+            self.states.push(State { of, says, files });
+        }
+    }
+
+    /// Notes what a checked entry names. `links_of_it` is what the later ones say about it.
+    fn enter(&mut self, entry: Checked, links_of_it: &[Link]) -> Result<(), Refusal> {
+        if all_aside(links_of_it) {
+            self.aside.insert(entry.entry().point);
+        } else {
+            self.guest(entry.body())?;
+        }
         if self.unseen.iter().any(|cut| cut.is_seen_in(&entry)) {
             self.unseen.clear();
         }
-        let ours = self.from.entry.point;
-        if entry.entry().point == ours {
+        let ours = self.from.entry;
+        if entry.entry().point == ours.point {
             self.met = true;
-        } else if let Some((_, link)) = before(entry.body()).find(|(at, _)| at.point == ours) {
-            // Also when this is a checkpoint: what ours says is known without a look into the storage.
-            self.meet(&[link])?;
-            self.want_all(
-                named_by(entry.body(), &self.space)
-                    .into_iter()
-                    .filter(|(at, _)| at.point != ours),
-            );
-        } else if entry.lists(&ours) {
-            for (_, link) in named_by(entry.body(), &self.space) {
-                self.meet(&[link])?;
-            }
+            self.is_vouched = self.space.is_named(&ours.point);
         } else {
-            self.want_all(named_by(entry.body(), &self.space));
+            let named = named_by(&entry, &self.space, links_of_it);
+            if entry.lists(&ours.point) {
+                let mut links: Vec<Link> = named.into_iter().map(|(_, link)| link).collect();
+                let mut before = entry.body().before.entries();
+                if before.any(|at| at.point == ours.point) {
+                    links.push(as_before(&entry, &self.space, links_of_it));
+                }
+                self.meet(&ours, &links)?;
+            } else {
+                let (at_ours, others): (Vec<_>, Vec<_>) = named
+                    .into_iter()
+                    .partition(|(at, _)| at.point == ours.point);
+                // What ours says is known without a look into the storage.
+                let links: Vec<Link> = at_ours.into_iter().map(|(_, link)| link).collect();
+                if !links.is_empty() {
+                    self.meet(&ours, &links)?;
+                }
+                self.want_all(others);
+            }
         }
         self.way.push(entry);
         Ok(())
@@ -549,11 +693,12 @@ impl<'a> Walk<'a> {
         let Some((account, log)) = body.author.guest_place() else {
             return Ok(());
         };
-        if self.space.place == Place::AtTheSameTime {
+        let is_in_the_list = is_there(&self.space, WhichList::Guest(account), &log);
+        if self.space.place == Place::AtTheSameTime || !is_in_the_list {
             return Ok(());
         }
         if let Some((later, number)) = self.guests.insert(account, (log, body.number)) {
-            if later < log {
+            if later.seq < log.seq {
                 return Err(Refusal::GuestFell {
                     number,
                     named: later,
@@ -575,26 +720,56 @@ impl<'a> Walk<'a> {
     }
 
     /// The last entry of this device was met.
-    fn meet(&mut self, links: &[Link]) -> Result<(), Refusal> {
-        let ours = Facts {
-            number: self.from.entry.number(),
-            position: self.from.position,
-            restore_epoch: self.from.restore_epoch,
-        };
+    fn meet(&mut self, ours: &EntryRef, links: &[Link]) -> Result<(), Refusal> {
+        let from = &self.from;
+        let facts = Facts::noted(
+            from.entry.number(),
+            &from.author,
+            from.position,
+            from.restore_epoch,
+            &self.space,
+        );
         self.met = true;
-        links.iter().try_for_each(|link| link.fits(&ours))
+        self.is_vouched |= ahead(links).vouched || self.space.is_named(&ours.point);
+        self.note_state(ours, links);
+        all_fit(links, &facts)
+    }
+
+    /// The hashes that the next checkpoint lists, when `start` is the last checkpoint and this walk went from there to the newest entry: all
+    /// entries that are newer than `start`, the oldest first. Those that were left out are among them, because a restore can name one of
+    /// them, and a checkpoint has to list what a restore names.
+    #[must_use]
+    pub fn to_list(&self, start: &LogPoint) -> Vec<Hash48> {
+        let read = self.way.iter().map(|entry| entry.entry().point);
+        let left_out = self.left_out.iter().map(|it| it.entry.point);
+        let mut listed: Vec<LogPoint> = read
+            .chain(left_out)
+            .filter(|point| point != start)
+            .collect();
+        listed.sort_unstable();
+        listed.into_iter().map(|point| point.hash).collect()
     }
 }
 
-/// The hashes that the next checkpoint lists: every entry on the way that is newer than `start`, oldest first.
-///
-/// The way comes from a [`Walk`] from the last checkpoint to the newest entry.
-#[must_use]
-pub fn to_list(way: &[Checked], start: &LogPoint) -> Vec<Hash48> {
-    let newer = way.iter().filter(|entry| entry.entry().point != *start);
-    let mut listed: Vec<(EntryNumber, Hash48)> = newer
-        .map(|entry| (entry.entry().number(), entry.entry().hash()))
-        .collect();
-    listed.sort_unstable();
-    listed.into_iter().map(|(_, hash)| hash).collect()
+/// A new entry, and the files before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToCompare<'w> {
+    /// The entry.
+    pub entry: &'w Checked,
+    /// The files with which its own are compared.
+    pub before: FilesBefore,
+}
+
+/// The files before an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilesBefore {
+    /// There were none: it is the first entry.
+    None,
+    /// Those of the last entry that this device took.
+    Ours,
+    /// Those with this root. Another new entry has it, so the device has its trees by now.
+    At(FilesRoot),
+    /// They are not known: the entries before a checkpoint are not read, and an entry that brings two together has two before it. Then the
+    /// device compares its own files with the newest ones, and goes by the number of all files that are gone.
+    NotRead,
 }

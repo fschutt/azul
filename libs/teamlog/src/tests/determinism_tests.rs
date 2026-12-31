@@ -259,7 +259,7 @@ fn words_of(person: Person) -> String {
 fn the_table_says_what_the_brief_says() {
     // The table of section 5.9, typed here as words, column by column: who may sign (a group admin and
     // helpdesk "in scope"), the member's own device, a delegate key, the quorum, and whether a person is asked.
-    let brief: [(OpName, &str); 32] = [
+    let brief: [(OpName, &str); 33] = [
         (OpName::Genesis, " | own:false | delegable:false | none | if_any"),
         (
             OpName::DeviceAdd,
@@ -382,6 +382,8 @@ fn the_table_says_what_the_brief_says() {
             OpName::MemberResume,
             "owner admin | own:false | delegable:false | subject_admin:admin_change | or_day",
         ),
+        // Whoever signed the order in it, and that is no role (`carry.rs`).
+        (OpName::OrderCarry, " | own:false | delegable:false | none | never"),
     ];
     for (op, words) in brief {
         assert_eq!(describe(row(op)), words, "{op}");

@@ -46,6 +46,27 @@ fn only_a_lost_note_lets_the_person_begin_anew() {
     }
 }
 
+/// A false list goes before everything. What is left to do for the keys can take days, so it does not hide that the storage was set back.
+#[test]
+fn what_is_left_of_the_keys_comes_after_the_files() {
+    use azcloud_kit::devices::Fault;
+    let false_list = Fault::NotConfirmed;
+    let said = |keys, standing, seen| key(first_of(keys, standing, seen).as_ref());
+    assert_eq!(said(KeysLeft::Alarm(&false_list), LEFT, None).as_deref(), Some("azdrive-account-alarm"));
+    let offline = Fault::Busy;
+    for (left, says) in [
+        (KeysLeft::HerKey, "azdrive-keys-hers"),
+        (KeysLeft::Failed(&offline), "azdrive-keys-failed"),
+        (KeysLeft::NoAnswer(&offline), "azdrive-keys-no-answer"),
+        (KeysLeft::NoSignedTime, "azdrive-keys-no-time"),
+        (KeysLeft::AManager, "azdrive-keys-manager"),
+    ] {
+        assert_eq!(said(left, LEFT, None).as_deref(), Some("azdrive-space-set-back"));
+        assert_eq!(said(left, LEFT, Some(1_700_000_000)).as_deref(), Some(says));
+    }
+    assert_eq!(said(KeysLeft::Nothing, Standing::default(), None), None);
+}
+
 /// She pressed the button herself, so nobody tells her afterwards.
 #[test]
 fn beginning_anew_is_no_news() {

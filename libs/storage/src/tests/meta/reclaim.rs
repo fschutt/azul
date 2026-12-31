@@ -145,7 +145,7 @@ fn az_m2_the_reclaimer_in_shadow_mode_says_what_it_would_delete_and_deletes_noth
         .drive
         .entry("a.txt")
         .unwrap()
-        .object
+        .object()
         .unwrap()
         .stored_size;
     lab.at(T0 + DAY);
