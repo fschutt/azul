@@ -365,6 +365,8 @@ pub struct SyncReport {
     pub drops_waiting: Option<crate::mail_drive::DropsWait>,
     /// An account's on Azlin servers: how many new mails stay in the storage, by the reason.
     pub waiting: std::collections::BTreeMap<Waits, u64>,
+    /// An account's on Azlin servers: what the person has to hear about its keys. `None`: nothing.
+    pub keys: Option<azmail_core::account_keys::KeysSay>,
     /// Why the holding area could not be swept this time (the text of the
     /// error); nothing was deleted then. `None`: it was swept, or there was nothing to sweep.
     pub sweep_failed: Option<String>,

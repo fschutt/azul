@@ -15,6 +15,7 @@
 //! | the program comes into the account | [`join`], or [`Coming`] in a window that shows the code and gets the line later |
 //! | the mailbox at each start | [`Mailbox::open`] |
 //! | through which server the mailbox sends | [`Mailbox::server_of`] |
+//! | the next keys, after somebody was taken out | by itself as long as the mailbox is open; [`Mailbox::keys_say`] |
 //! | the program goes out of the account, or was taken out, and its keys go | [`leave`] |
 //!
 //! When a colleague lets the program in, and not the person herself, it counts a day later, so that she can say no. It keeps its keys then, and
@@ -34,6 +35,7 @@ use azlin_regbase::ClientVersion;
 use azul_storage::{encrypted::AutoEncrypted, keyring::KeyringStore, runtime::block_on, DriveError};
 
 use crate::{
+    account_keys::{Keeper, KeysSay},
     mail_in::TakenIn,
     mail_in_space::SpaceMail,
     server_settings::{self, Endpoint, MailMode, Security, ServerSettings},
@@ -97,8 +99,9 @@ const fn platform() -> Platform {
 /// The mailbox of a person, opened by a program that is a device of the account. When it is dropped the program says goodbye to the servers, and
 /// the folder is free for the next start.
 pub struct Mailbox {
-    // Dropped before the device, which it asks.
+    // Both are dropped before the device, which they ask.
     mail: SpaceMail,
+    keys: Keeper,
     device: Open,
 }
 
@@ -130,7 +133,8 @@ impl Mailbox {
         let device = Open(ThisDevice::open(&folder, &move |folder, way| program.starts(folder, way))?);
         let space = device.0.first_space()?;
         let mail = SpaceMail::open(&device.0, space, program.name).map_err(NotOpened::Drive)?;
-        Ok(Some(Mailbox { mail, device }))
+        let keys = Keeper::of(&device.0, space, program.name);
+        Ok(Some(Mailbox { mail, keys, device }))
     }
 
     #[must_use]
@@ -157,6 +161,13 @@ impl Mailbox {
     pub fn files(&self) -> Result<&Arc<AutoEncrypted>, DriveError> {
         self.device.0.ready()?;
         Ok(self.mail.files())
+    }
+
+    /// What the person has to hear about the keys of the account. As long as the mailbox is open, this program makes the ones that are due after
+    /// somebody was taken out. `None`: nothing.
+    #[must_use]
+    pub fn keys_say(&self) -> Option<KeysSay> {
+        self.keys.says()
     }
 
     /// Through which server the mailbox `address` sends, when an owner or an admin of the account has written it into the log of the team
