@@ -359,6 +359,10 @@ fn by_a_rule(rule: RuleSays) -> Refused {
         | RuleSays::LastOwner
         | RuleSays::GroupCycle
         | RuleSays::NobodyThere
+        | RuleSays::ChangedSince
+        | RuleSays::OrderTooOld
+        | RuleSays::CountedAlready
+        | RuleSays::OrderOfAnotherLog
         | RuleSays::Invalid => {
             log::info!(target: "azlin::native", "azlin/1: an entry of a team log is against a rule: {}", rule.as_str());
             Refused::Bad(Bad::NotAllowed { field: "entries" })

@@ -175,7 +175,7 @@ fn aliases_of(t: &[Located]) -> Vec<(String, String)> {
 }
 
 /// The calls that write a file or take it away: `put`, `put_if`, `delete` and `put_new` (the helper
-/// `enable_drop` writes its key with: the file is its SECOND argument).
+/// `hybrid_drop::enable` writes its key with: the file is its SECOND argument).
 const WRITES: [&str; 4] = ["put", "put_if", "put_new", "delete"];
 
 /// The tokens between the parenthesis at `open` and its match (the call's arguments, nested calls included);
@@ -201,10 +201,10 @@ fn arguments_of(t: &[Located], open: usize) -> &[Located] {
 /// `_drop.key`, which holds a secret sealed under the drive key) is among the arguments of a call that puts,
 /// conditionally puts, creates (`put_new`) or deletes - as a method (`bucket.put(..)`), a path
 /// (`device::put_new(bucket, DROP_KEY_FILE, ..)`) or a bare name, whichever argument it is. A function that
-/// does is a thing the drive key touches even where it seals nothing itself (`disable_drop` deletes the file;
-/// `enable_drop` creates the key `DropKeyFile::seal` made): the mail the Worker sealed to that key opens with
+/// does is a thing the drive key touches even where it seals nothing itself (`hybrid_drop::disable` deletes
+/// its file; `hybrid_drop::enable` creates the key that was sealed just before): the mail that was sealed to that key opens with
 /// nothing else, and a writer that forgot the key change was the finding (X-DELTA-KEYS3-2). The rule read
-/// the first argument of a method only, and `enable_drop`'s own helper put the file second
+/// the first argument of a method only, and `enable`'s own helper put the file second
 /// (X-DELTA-KEYS4-8); a function that merely names the file, reads it or puts another one is none.
 fn writes_the_drop_key_file(body: &[Located]) -> bool {
     body.iter().enumerate().any(|(i, x)| {
@@ -372,7 +372,7 @@ fn rules() -> Vec<Rule> {
             "bucket.put(DROP_KEY_FILE, &file.to_bytes())?;",
             "bucket.delete(DROP_KEY_FILE)",
             "bucket.put_if(DROP_KEY_FILE, &bytes, &Precondition::Absent)?;",
-            // the file is not the first argument: the helper `enable_drop` puts its key with (X-DELTA-KEYS4-8)
+            // the file is not the first argument: the helper `hybrid_drop::enable` puts its key with (X-DELTA-KEYS4-8)
             "device::put_new(bucket, DROP_KEY_FILE, &file.to_bytes())?;",
             "put_new(bucket, drops::DROP_KEY_FILE, &bytes)?;",
             "bucket.put(&name_of(DROP_KEY_FILE), &bytes)?;",
@@ -537,7 +537,7 @@ fn check(base: &Path, roots: &[Root]) -> Result<usize, Vec<String>> {
 /// tree (2026-11-12), not a count written from a read of the sources. A list that grows or shrinks on purpose
 /// changes its number here in the same commit.
 const BASELINE: Counts = Counts {
-    consumers: 33,
+    consumers: 31,
     data_path: 11,
     harness: 1,
 };
@@ -673,7 +673,7 @@ mod tests {\n\
 /// X-DELTA-KEYS3-2: a function that writes or takes away the drop key file is a consumer of the drive key
 /// even where it seals nothing itself - found, with its line, when no consumer names it; and a function that
 /// only reads the file, or writes another, is not. X-DELTA-KEYS4-8: also where the file is not the first
-/// argument - `device::put_new(bucket, DROP_KEY_FILE, ..)`, the helper `enable_drop` creates its key with.
+/// argument - `device::put_new(bucket, DROP_KEY_FILE, ..)`, the helper `hybrid_drop::enable` creates its key with.
 #[test]
 fn x_delta_keys3_2_a_planted_writer_of_the_drop_key_file_is_found_and_a_reader_is_not() {
     let lib = "pub fn turn_off(bucket: &dyn Drive) {\n\

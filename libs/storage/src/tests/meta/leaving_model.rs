@@ -495,6 +495,7 @@ impl Device {
             cache_root: Some(dir.path().join("index")),
             lazy: false,
             packing: true,
+            new_files: crate::content::NewFiles::Objects,
             restore: RestoreSource::new(move || {
                 notice
                     .lock()

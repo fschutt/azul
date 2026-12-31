@@ -65,6 +65,7 @@ const ISSUE_WORDS: &[&str] = &[
     "not_paid",
     "mandate_stopped",
     "already_issued",
+    "nobody_fetched",
     "not_due",
     "key_changed",
     "issuer_key_missing",

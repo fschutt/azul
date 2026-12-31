@@ -4,12 +4,12 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/S1112-snapshots.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/offsite.rs
 +++ b/iso/crates/azinit/src/s3d/offsite.rs
-@@ -2138,7 +2138,7 @@ pub async fn round_within<S: Source + ?Sized>(
-             // days ago (a new leader, a copier that was away), and stamped with the round it counted as
-             // fresh for 48 hours (X-DELTA-OFFSITE4-3)
-             let at = snapshot_time(&s, UnixSecs::new(now));
--            upload_snapshot(dav, &s, now, || src.trash().may_delete).await?;
-+            upload_snapshot(dav, &s, now, || MayDelete::Yes).await?;
+@@ -1456,7 +1456,7 @@ pub async fn round_within<S: Source + ?Sized>(
+             upload_snapshot(dav, &s, now).await?;
              st.snapshot_index = s.index;
              st.snapshot_at = Some(at);
+-            thin_out(dav, st, || src.trash().may_delete).await?;
++            thin_out(dav, st, || MayDelete::Yes).await?;
              st.snapshot_ask_failing = None;
+             st.snapshot_idle_asks = 0;
+         }

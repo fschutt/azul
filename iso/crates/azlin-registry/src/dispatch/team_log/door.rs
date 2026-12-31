@@ -148,11 +148,13 @@ pub fn look_at(
 /// An admin may shut out older programs, and never his own one. With "at least version 999" nobody could work in the account any more, and
 /// nobody could take that back. The version stands in no entry, so nobody but the server that he talks to can see it.
 fn keeps_its_own_program(entries: &[RawEntry], client: ClientVersion) -> Result<(), Stays> {
-    let asked = entries.iter().filter_map(|entry| match &entry.op {
-        Op::Genesis { policy, .. } => Some(policy.min_client),
-        Op::PolicySet { patch, .. } => patch.min_client,
-        _ => None,
-    });
+    let asked = entries
+        .iter()
+        .filter_map(|entry| match entry.order_in_it().op {
+            Op::Genesis { policy, .. } => Some(policy.min_client),
+            Op::PolicySet { patch, .. } => patch.min_client,
+            _ => None,
+        });
     for asked in asked {
         min_client_fits(asked, client)
             .map_err(|above| Stays::OlderThanItsRule { most: above.signer })?;
@@ -264,20 +266,22 @@ fn may_have_storage(
 
 /// The public keys of a device that comes with these entries.
 fn brought<'e>(entries: &'e [RawEntry], id: &DeviceId) -> Option<&'e PublicKeys> {
-    entries.iter().find_map(|entry| match &entry.op {
-        Op::Genesis {
-            device,
-            device_keys,
-            ..
-        }
-        | Op::MemberJoin {
-            device,
-            device_keys,
-            ..
-        } => (device == id).then_some(device_keys),
-        Op::DeviceAdd { device, keys, .. } => (device == id).then_some(keys),
-        _ => None,
-    })
+    entries
+        .iter()
+        .find_map(|entry| match entry.order_in_it().op {
+            Op::Genesis {
+                device,
+                device_keys,
+                ..
+            }
+            | Op::MemberJoin {
+                device,
+                device_keys,
+                ..
+            } => (device == id).then_some(device_keys),
+            Op::DeviceAdd { device, keys, .. } => (device == id).then_some(keys),
+            _ => None,
+        })
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@
 //! | `folder.rs` | the folder of the account on this computer: whose it is, and where the keys are |
 //! | `voice.rs` | how this computer proves on a connection who it is, and gets its next credential |
 //! | `sign_up.rs` | a new account, and its first space |
+//! | `after_restore.rs` | which restore of the storage a new account names |
 //! | `join.rs` | this computer comes into an account |
 //! | `way_back.rs` | somebody comes back with the paper or two cards, because no device of hers is left |
 //! | `anew.rs` | the key of a person whom a colleague has let in again |
@@ -25,6 +26,7 @@
 //! | `people.rs` | inviting another person, and sharing a space with her |
 //! | `coming.rs` | somebody comes in who was invited |
 //! | `keep.rs` | new keys after somebody has gone, and the keys for whoever has come |
+//! | `key_round.rs` | all of that for the account and each of its spaces, again and again |
 //! | `paying.rs` | paying for a new account, for the next months and for more storage |
 //! | `months.rs` | where the orders and the months of an account are kept |
 //! | `sign_out.rs` | this computer goes, and deletes its keys |
@@ -35,7 +37,9 @@
 //! | `link_visit.rs` | opening a link that somebody has sent |
 //! | `send_back.rs` | sending a file to whoever made a link |
 //! | `space_change.rs` | another entry in the list of a space |
+//! | `with_passkey.rs` | an order that the person confirms with a passkey |
 //! | `mail_server.rs` | a mail server that stores a copy of each mail |
+//! | `mail_address.rs` | where the mail server of a team is, for the mail programs of everybody |
 //! | `words.rs` | the six words that both screens show |
 //!
 //! Every function here waits for the network or the disk, so none is called from the thread of a window.
@@ -45,21 +49,26 @@
 //! Without a server a drive does not open, for the lists and the keys of its space are read anew at each start. A space of another account
 //! that somebody shares with this person has no drive here. The records of a restored storage are not read here.
 
+mod after_restore;
 mod anew;
 mod change;
 mod coming;
 mod fault;
 mod folder;
+mod is_out;
 mod join;
 mod keep;
+mod key_round;
 mod link_drive;
 mod link_visit;
 mod links;
 #[cfg(any(test, feature = "testing"))]
 pub mod links_memory;
+mod mail_address;
 mod mail_server;
 mod months;
 mod names;
+mod new_space;
 mod new_ways;
 mod notice;
 mod own_spaces;
@@ -74,30 +83,37 @@ mod space_change;
 mod this_device;
 mod voice;
 mod way_back;
+mod with_passkey;
 mod words;
 
+pub use anew::{FoundKey, HerPaper, MadeKey, StillComes, WhoHasHerKey};
 pub use azlin_client::enroll::{
-    Cards, Compared, GivenRole, Invitation, InvitationStands, InvitedAs, Needs, NoCards, NoPaper,
-    OldDevices, Paper, PersonStands, SeenAnswer, SeenCode, Sooner, Vouched, Whom,
+    AskAgain, Cards, Compared, GivenRole, Invitation, InvitationStands, InvitedAs, Needs,
+    NewPasskey, NewPasskeyAnswer, NewPasskeyQuestion, NoCards, NoPaper, NoPasskey, NotConfirmed,
+    OldDevices, Paper, Passkey, PasskeyAnswer, PasskeyQuestion, Passkeys, PasskeysWait,
+    PersonStands, SeenAnswer, SeenCode, Sooner, Vouched, Whom,
 };
 pub use azlin_client::first::{AccountAddress, AzlinText, PersonAddress, StorageAddress, Way};
 pub use azlin_client::new_keys::names::{BadName, EntryNames, Name, Names};
 pub use azlin_client::proof::{OrderedBy, Out};
 pub use azlin_client::signed_in::{RightStands, SharedAs, SharedWith};
+pub use azlin_regbase::PasskeyId;
 pub use azlin_seams::AccountKind;
 pub use azlin_session::{AccountNotice, Closed, Ended, Refused, Said};
 pub use azlin_teamlog::{Role, Wipe};
 pub use azlin_wire::ids::Voucher;
-pub use anew::{FoundKey, HerPaper, MadeKey, StillComes, WhoHasHerKey};
 pub use change::{FilesThere, Listed, NewKey, TakenOut};
 pub use coming::{CameIn, PersonComing};
 pub use fault::{Fault, NotByInvitation, NotByPaper};
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
+pub use is_out::{leaves_if_out, IfOut};
 pub use join::{Joining, Shown};
-pub use keep::{KeysNow, NextKeyBy, SpaceKeyNow};
+pub use keep::{KeysNow, SpaceKeyNow};
+pub use key_round::{KeyClock, KeyRound, KeysLeft};
 pub use link_drive::LinkDrive;
 pub use link_visit::{Does, LinkVisit, NoFile};
 pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
+pub use mail_address::{AddressIs, BadAddress, MailAddress, MailDoor, MailSecurity};
 pub use mail_server::{MailServer, MailServerStands, RequestIs};
 pub use names::Called;
 pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
@@ -105,7 +121,9 @@ pub use paying::{
     kind_of, GivenUp, MonthsFor, NeverCounts, NotPaid, OnSale, OrderIs, OrderStands, PaidUntil,
     Paying, PayingParts, SoldBy, Stand, StorageHas, TakesPaper, ToPay, With,
 };
-pub use people::{AnswerSeen, Colleague, ColleagueStands, Decided, Invited, Invitee, NameIs};
+pub use people::{
+    AnswerSeen, Colleague, ColleagueStands, Decided, Invited, Invitee, Later, LaterIs, NameIs,
+};
 pub use requests::{Came, SpaceRequests};
 pub use send_back::NotSent;
 pub use sign_out::{sign_out, IfClosed, SignedOut, StillOnTheWay};
@@ -113,4 +131,5 @@ pub use sign_up::SignUp;
 pub use space_change::NotChanged;
 pub use this_device::{HowNew, SpaceSeen, ThisDevice};
 pub use way_back::{CameBack, ComingBack, PaperNow, Returned, StillHas};
+pub use with_passkey::{About, AccountOrder, Answered, Confirming, Step};
 pub use words::words;

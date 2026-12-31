@@ -104,10 +104,12 @@ fn opened(held: &mut Option<Arc<Mailbox>>, place: &Place) -> Result<Option<Arc<M
     Ok(held.clone())
 }
 
-/// Send / Receive: the new mails go into the folders of the drive, and then the folders of this computer are brought to the same state.
+/// Send / Receive: the new mails go into the folders of the drive, and then the folders of this computer are brought to the same state. `address` is
+/// the one of the mailbox.
 pub(crate) fn sync(
     mailboxes: &Mailboxes,
     place: &Place,
+    address: &str,
     store: &MailStore,
     now: i64,
     progress: &mut dyn FnMut(Progress) -> bool,
@@ -116,7 +118,10 @@ pub(crate) fn sync(
     let taken = mailbox.receive().map_err(drive_error)?;
     let files = mailbox.files().map_err(drive_error)?;
     let restored = || mailbox.mail().drive().restore_notice();
-    sync_over(&taken, files.as_ref(), store, now, &restored, progress)
+    let mut report = sync_over(&taken, files.as_ref(), store, now, &restored, progress)?;
+    // The mail server of the team, when it has one. What the account does with it is decided at the end of Send / Receive.
+    azlin_sync::note_server_file(&mut report, mailbox.server_of(address));
+    Ok(report)
 }
 
 /// The part of [`sync`] that decides, over any drive. `restored` says whether the storage was set back to an older state.

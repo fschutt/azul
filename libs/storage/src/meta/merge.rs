@@ -189,6 +189,15 @@ pub fn merge_trees(
     Ok(Merged { tree, conflicts })
 }
 
+/// [`merge_trees`] for two states of a drive, in which files can lie in chunks: their index is joined as a whole
+/// ([`super::chunks`]).
+#[cfg(feature = "encryption")]
+pub(super) use super::chunks::merge_drives;
+
+/// [`merge_trees`]: without the feature `encryption` a drive has no files in chunks.
+#[cfg(not(feature = "encryption"))]
+pub(super) use self::merge_trees as merge_drives;
+
 /// A folder whole (its shards gathered), and whether it is stored in shards.
 fn load(objects: &Objects, id: Option<&ObjectId>) -> Result<(Tree, bool), MetaError> {
     match id {

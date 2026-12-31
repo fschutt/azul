@@ -10,7 +10,7 @@ use azlin_proto::node_toml::OffsiteToml;
 use azlin_proto::units::ByteSize;
 use bytes::Bytes;
 
-use super::dav::{base_of, Capabilities, Dav, DavError, Limits, Moved, Over};
+use super::dav::{base_of, Capabilities, Dav, DavError, Limits, Moved, Over, Placed};
 use super::way::Way;
 use super::{layout, seal, BodyStream};
 use crate::s3d::node_rows::talk::Opens;
@@ -126,7 +126,7 @@ impl DavClient {
         };
         let part = layout::part_of(path);
         self.put_bytes(&part, Bytes::from(bytes)).await?;
-        self.rename(&part, path).await
+        self.rename(&part, path).await.map(|_| ())
     }
 
     /// Reads a metadata file: opened when sealed, as it is when written before the key. None
@@ -246,12 +246,13 @@ impl DavClient {
         }
     }
 
-    /// Moves the file at `from` to `to`, replacing what `to` held: an upload made under a temporary
-    /// name takes its place only once it is whole.
-    pub async fn rename(&self, from: &str, to: &str) -> Result<(), DavError> {
+    /// Moves the file at `from` to `to`: an upload made under a temporary name takes its place only
+    /// once it is whole. It replaces what `to` held. The program beside the store does so too, but leaves
+    /// a version that is there already ([`Placed::ThereAlready`]), and refuses it for a snapshot.
+    pub async fn rename(&self, from: &str, to: &str) -> Result<Placed, DavError> {
         self.seen(match &self.whom {
             Whom::Here(dav) => match dav.rename(from, to, Over::Replace).await {
-                Ok(Moved::Done | Moved::NameTaken) => Ok(()),
+                Ok(Moved::Done | Moved::NameTaken) => Ok(Placed::Now),
                 Err(e) => Err(e),
             },
             Whom::There(way) => way.rename(from, to).await,
@@ -259,7 +260,7 @@ impl DavClient {
     }
 
     /// Deletes the file at `path`; one that is not there is fine. [`DavError::Later`] when as many
-    /// files left the copy within the last hour as may.
+    /// files left the copy lately as may.
     pub async fn delete(&self, path: &str) -> Result<(), DavError> {
         match &self.whom {
             Whom::Here(dav) => dav.delete(path).await,

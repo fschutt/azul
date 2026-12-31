@@ -41,11 +41,11 @@ impl World {
         ));
     }
 
-    /// A plan of one month at a time that was paid `times` times and has handed out `issued` months.
-    fn plan_paid(&self, id: &str, times: i64, issued: i64) {
+    /// A plan that is paid every month. It was paid `times` times, gives `months` months and has handed out `issued` of them.
+    fn plan_paid(&self, id: &str, times: i64, months: i64, issued: i64) {
         self.order(id, 1);
         self.db.exec(&format!(
-            "update checkouts set recurring = 1, provider = 'stripe', provider_method = 'card', tokens_issued = {issued} where id = '{id}'"
+            "update checkouts set recurring = 1, provider = 'stripe', provider_method = 'card', tokens_only = 1, months = {months}, tokens_issued = {issued} where id = '{id}'"
         ));
         for _ in 1..times {
             self.db.exec(&format!(
@@ -154,7 +154,7 @@ fn an_account_without_time_is_no_place_to_store_for_free() {
 #[test]
 fn a_plan_that_is_paid_every_month_gives_back_what_is_left_of_the_last_one() {
     let w = world();
-    w.plan_paid("ck_1", 6, 6);
+    w.plan_paid("ck_1", 6, 6, 6);
     let months: Vec<MonthNumber> = (0..6).map(|_| w.month(ANNA, T)).collect();
     assert_eq!(w.days(ANNA), 181);
     let now = T + 161 * DAY;
@@ -166,11 +166,25 @@ fn a_plan_that_is_paid_every_month_gives_back_what_is_left_of_the_last_one() {
     assert_eq!(w.days(ANNA), 163);
 }
 
+/// The plan began with a free month and was paid six times, so it gives seven months. RED when the money that arrived is divided by more
+/// months than were paid: then nearly all of it goes back.
+#[test]
+fn a_plan_counts_the_months_that_were_paid() {
+    let w = world();
+    w.plan_paid("ck_1", 6, 7, 4);
+    let done = w.end("ck_1", On::Nobody, T + 181 * DAY).unwrap();
+    assert_eq!(
+        (done.used_hours, done.paid_hours),
+        (4 * 30 * 24, 6 * 30 * 24)
+    );
+    assert_eq!(done.due_cents, 2 * PRICE);
+}
+
 /// The order gave two months and one was paid. RED when days go off the account and no money goes back for them.
 #[test]
 fn a_month_that_nobody_paid_for_stays_where_it_is() {
     let w = world();
-    w.plan_paid("ck_1", 1, 2);
+    w.plan_paid("ck_1", 1, 2, 2);
     let months = [w.month(ANNA, T), w.month(ANNA, T)];
     let done = w.end("ck_1", On::Months(&months), T + 40 * DAY).unwrap();
     assert_eq!((done.back_hours, done.due_cents), (0, 0));

@@ -466,7 +466,7 @@ azctl-overview-col-errors = Fehler
 azctl-overview-col-s3 = S3
 azctl-overview-col-control = Steuerung aktuell
 azctl-overview-no-answer = keine Antwort
-azctl-overview-iso-left-in = Das ISO liegt noch im Laufwerk, bitte entfernen: { $servers }
+azctl-overview-iso-left-in = Das ISO liegt noch im Laufwerk und muss entfernt werden: { $servers }
 azctl-overview-no-firewall = keine Firewall
 azctl-overview-no-firewall-count = { $count } ohne Firewall
 azctl-overview-placement = Platzierung
@@ -4114,7 +4114,7 @@ azctl-setup-alert-class-offsite-snapshot-stale = Der neueste Snapshot der extern
 azctl-setup-alert-class-restore-altered = Eine Wiederherstellungsanfrage stimmt nicht oder blieb halb fertig liegen
 azctl-setup-alert-class-restore-unreported = Zu einer Wiederherstellungsanfrage eines Kunden gibt es noch keinen Bericht
 azctl-setup-alert-class-memory-unread = Ein Server kann nicht lesen, wie viel Arbeitsspeicher er noch hat
-azctl-setup-alert-class-operator-orders = Mit den signierten Anweisungen des Betreibers stimmt etwas nicht
+azctl-setup-alert-class-operator-orders = Eine Anweisung ist nicht vom Betreiber signiert oder wurde nicht ausgeführt, oder es kamen zu viele in einer Stunde
 azctl-setup-alert-class-unknown = Eine Warnung unbekannten Typs ist offen
 
 ## stack-card: die Karte „Lokaler Stack“ der Seite Lokale Umgebung (der ganze lokale Stack auf einer Karte)

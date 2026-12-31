@@ -526,6 +526,7 @@ pub fn space_head_of(
     const NO_ENTRY: StoreError = StoreError::Corrupt("the mark of a list without an entry");
     let list = list.ok_or(NO_ENTRY)?;
     let end = list.chain_head().ok_or(NO_ENTRY)?;
+    let times = list.chain().tip().times().ok_or(NO_ENTRY)?;
     let team = team_now(rows, checks.teams, account, now).map_err(|why| match why {
         NoTeam::NotBegun => StoreError::Corrupt("a space of an account without a team log"),
         NoTeam::Unreadable(why) => why,
@@ -539,6 +540,7 @@ pub fn space_head_of(
             // The metadata is set back as a whole, so all lists have the number of the team log.
             restores: team.tip().epoch(),
         },
+        times,
         log: files_now(rows, account, space)?,
         signed: right_until(rows, &list, now.max(mark.settled))?,
     }))
