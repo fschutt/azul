@@ -11,9 +11,12 @@
 //! 3. Eve pastes the text ([`SentManager::from_text`]). Her program finds out which space it is about, reads the lists of that
 //!    space, and shows her who would become its manager and who has asked for it ([`SentManager::read`]). Then she signs beside
 //!    Anna ([`NewManager::sign_beside`]) and sends the text back.
-//! 4. Now it says "counts from tomorrow, 14:00, on; at once with your passkey". The passkey is that of Anna, who has signed
-//!    first ([`NewManager::confirmed_by`]).
+//! 4. Now it says "counts from tomorrow, 14:00, on; at once with the passkeys of both". Each of them can touch her key right after
+//!    she has signed ([`NewManager::confirmed_by`]).
 //! 5. One of the two sends it to the servers ([`NewManager::order`]).
+//!
+//! Why both: a program that somebody has put on Eve's laptop can sign beside Anna, and it has no finger. With Anna's passkey
+//! alone only one person has looked at the order. Then it waits for a day, and Eve can stop it.
 //!
 //! When more people have to sign, Anna sends the same text to each of them, and puts what comes back together
 //! ([`NewManager::together_with`]).
@@ -87,7 +90,7 @@ impl From<NoNewKey> for NotNamed {
     }
 }
 
-/// The order that makes somebody the manager of a space without one, with the signatures and the passkey that it has so far.
+/// The order that makes somebody the manager of a space without one, with the signatures and the passkeys that it has so far.
 ///
 /// All of them are for the same bytes. Whoever changes one letter of the order has an order that nobody has signed.
 #[derive(Clone, Debug)]
@@ -139,13 +142,14 @@ impl NewManager {
         entry_hash(self.draft.entry.entry.as_bytes())
     }
 
-    /// The passkeys of whoever has signed first. With one of them the order counts at once. Whoever has none sets one up
-    /// first, or the order waits for a day.
+    /// The passkeys of the person at this device, one of which she can confirm the order with. The order counts at once when
+    /// everybody has confirmed it whose signature it needs. Whoever has no passkey sets one up first, or the order waits for a day.
     #[must_use]
     pub fn passkeys(&self, lists: &JustRead<'_>) -> Vec<PasskeyId> {
-        let first = self.asked_by(lists);
-        let first = first.and_then(|first| lists.who.team().member(&first));
-        first.map_or_else(Vec::new, |first| first.passkeys.keys().cloned().collect())
+        let team = lists.who.team();
+        let me = team.device(&lists.me.id());
+        let me = me.and_then(|device| team.member(&device.member));
+        me.map_or_else(Vec::new, |me| me.passkeys.keys().cloned().collect())
     }
 
     /// What it needs now. The answer comes from the rules of the member list themselves, so the servers will say the same.
@@ -172,6 +176,9 @@ impl NewManager {
     /// The order for the servers. One that waits is sent as well: its wait begins when the servers have it, and until its end
     /// every owner and administrator of the account can stop it.
     ///
+    /// The servers take the passkeys of everybody whose signature it needs, or none. So with that of Anna alone it is sent
+    /// without a passkey, and waits.
+    ///
     /// # Errors
     ///
     /// Signatures are missing ([`SpaceRefusal::QuorumShort`]), or as for [`NewManager::needs`].
@@ -183,7 +190,16 @@ impl NewManager {
         if list.place().is_none_or(|last| last.hash != text.prev) {
             return Err(NoOrder::ListMoved.into());
         }
-        let order = self.draft.clone().judged(lists)?;
+        let order = match self.draft.clone().judged(lists) {
+            Err(NoOrder::Refused(SpaceRefusal::NeedsAPasskey { .. })) => {
+                let none = SpaceEntry {
+                    passkeys: List::new(Vec::new()).ok_or(NoNewKey::TooLong)?,
+                    ..self.draft.entry.clone()
+                };
+                self.with(none).draft.judged(lists)?
+            }
+            judged => judged?,
+        };
         match order.authority {
             Authority::AdminOverride => Ok(order),
             Authority::Creator
@@ -244,7 +260,7 @@ impl NewManager {
         }
     }
 
-    /// The order with the signatures and the passkey of another copy as well.
+    /// The order with the signatures and the passkeys of another copy as well.
     ///
     /// *Example.* Three people have to sign. Anna has sent her text to Eve and to Carl, and each of them sends back a copy with
     /// his own signature. She puts both into hers.
@@ -265,17 +281,16 @@ impl NewManager {
             cosigners: joined(&mine.cosigners, other.cosigners.as_slice(), |one, other| {
                 one.by == other.by
             })?,
-            passkeys: joined(&mine.passkeys, other.passkeys.as_slice(), |one, other| {
-                one.passkey == other.passkey
-            })?,
+            passkeys: joined(&mine.passkeys, other.passkeys.as_slice(), is_same_passkey)?,
             ..mine.clone()
         });
         both.needs(lists)?;
         Ok(both)
     }
 
-    /// The order with the answer of a passkey of whoever has signed first. The browser or the phone asked it about
-    /// [`NewManager::hash`]. It does not matter who signs beside before and who afterwards.
+    /// The order with the answer of one more passkey. The browser or the phone asked it about [`NewManager::hash`]. It has to be
+    /// that of somebody who has signed the order. Example: Anna signs and touches her key, sends the text to Eve, and Eve does
+    /// the same.
     ///
     /// # Errors
     ///
@@ -285,20 +300,21 @@ impl NewManager {
         lists: &JustRead<'_>,
         answer: PasskeyProof,
     ) -> Result<NewManager, NotNamed> {
-        let first = self.asked_by(lists).ok_or(NoNewKey::NotIn)?;
-        let answers = [answer];
-        match lists
-            .team
-            .person_says(lists.who.team(), &first, &self.hash(), &answers)
-        {
-            PersonSays::Yes => {}
-            PersonSays::No | PersonSays::HasNone | PersonSays::NotKnown => {
-                return Err(NoOrder::AnotherPasskey.into());
+        let (team, hash, answers) = (lists.who.team(), self.hash(), [answer]);
+        let is_hers = |signer: &MemberId| {
+            let says = lists.team.person_says(team, signer, &hash, &answers);
+            match says {
+                PersonSays::Yes => true,
+                PersonSays::No | PersonSays::HasNone | PersonSays::NotKnown => false,
             }
+        };
+        if !self.signers(team).iter().any(is_hers) {
+            return Err(NoOrder::AnotherPasskey.into());
         }
+        let entry = &self.draft.entry;
         let confirmed = self.with(SpaceEntry {
-            passkeys: List::new(answers.to_vec()).ok_or(NoNewKey::TooLong)?,
-            ..self.draft.entry.clone()
+            passkeys: joined(&entry.passkeys, &answers, is_same_passkey)?,
+            ..entry.clone()
         });
         confirmed.needs(lists)?;
         Ok(confirmed)
@@ -405,6 +421,10 @@ fn signs(
     let written = write_entry(text).map_err(|_| NoNewKey::TooLong)?;
     let signed = me.signing_key()?.sign(&SPACE_CHAIN_DOMAIN, &written, ent);
     Ok(signed.map_err(NoKeys::from)?)
+}
+
+fn is_same_passkey(one: &PasskeyProof, other: &PasskeyProof) -> bool {
+    one.passkey == other.passkey
 }
 
 /// All of `mine`, and of `others` those that are not among them.
