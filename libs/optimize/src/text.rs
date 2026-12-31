@@ -406,17 +406,17 @@ fn pattern_end(bytes: &[u8], at: usize) -> Option<usize> {
 }
 
 /// A vector picture without comments, without the notes of the program that drew it and without the space between its tags. One with text,
-/// styles or scripts in it only loses the comments and notes in front of them.
+/// styles, scripts or `xml:space` in it only loses the comments, notes and extra space inside tags.
 pub fn svg(text: &str) -> Text {
     result(text, less_svg(text))
 }
 
 fn less_svg(text: &str) -> Option<Vec<u8>> {
-    if ["<!ENTITY", "<!ATTLIST", "<!ELEMENT"].iter().any(|word| text.contains(word)) || text.contains("<![CDATA[") || text.contains("xml:space") {
+    if ["<!ENTITY", "<!ATTLIST", "<!ELEMENT"].iter().any(|word| text.contains(word)) || text.contains("<![CDATA[") {
         return None;
     }
     let lower = text.to_ascii_lowercase();
-    let worded = ["text", "style", "script", "foreignobject", "title", "desc"].iter().any(|tag| lower.match_indices(tag).any(|(at, _)| lower[..at].ends_with(['<', ':'])));
+    let worded = text.contains("xml:space") || ["text", "style", "script", "foreignobject", "title", "desc"].iter().any(|tag| lower.match_indices(tag).any(|(at, _)| lower[..at].ends_with(['<', ':'])));
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('<') {

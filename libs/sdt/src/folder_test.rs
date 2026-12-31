@@ -20,10 +20,16 @@ fn the_files_come_back_sorted_with_a_slash_in_front_and_the_finder_file_is_left_
     put(dir.path(), "docs/a.css", b"a");
     put(dir.path(), ".DS_Store", b"junk");
     put(dir.path(), "docs/.DS_Store", b"junk");
+    put(dir.path(), "._index.html", b"\x00\x05\x16\x07junk");
+    put(dir.path(), "docs/._a.css", b"\x00\x05\x16\x07junk");
     fs::create_dir_all(dir.path().join("empty")).unwrap();
     let found = inputs(dir.path(), &Limits::default()).unwrap();
     assert_eq!(paths(&found), ["/docs/a.css", "/docs/b.css", "/index.html"]);
     assert_eq!(found[2].content.read().unwrap(), b"<h1>x</h1>");
+    assert!(is_left_out(".DS_Store"));
+    assert!(is_left_out("._favicon.svg"));
+    assert!(!is_left_out("._"));
+    assert!(!is_left_out(".well-known"));
 }
 
 #[test]

@@ -132,6 +132,7 @@ fn what_no_visitor_gets_is_told_by_its_address() {
 #[test]
 fn text_types_carry_the_charset_and_wasm_is_wasm() {
     assert_eq!(content_type("/index.html"), "text/html; charset=utf-8");
+    assert_eq!(content_type("/install.sh"), "text/plain; charset=utf-8");
     assert_eq!(content_type("/a/style.CSS"), "text/css; charset=utf-8");
     assert_eq!(content_type("/app.js"), "text/javascript; charset=utf-8");
     assert_eq!(content_type("/run.wasm"), "application/wasm");

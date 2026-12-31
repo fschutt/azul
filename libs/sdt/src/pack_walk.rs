@@ -12,7 +12,7 @@ use std::{
 use crate::{
     app::DECLARATION_FILE,
     error::{Result, SdtError},
-    folder::LEFT_OUT,
+    folder::is_left_out,
     limits::{bytes_text, raise_text, Limits},
     path::{check_path, fold},
     pattern::Pattern,
@@ -104,7 +104,7 @@ fn name_of(dir: &Path, entry: &fs::DirEntry) -> Result<String> {
 }
 
 /// The plain files under `root`. A file named in `skip_top` that lies directly in `root` is left out (the `sdt.toml` of a folder that is
-/// its own root), and so is `.DS_Store` anywhere.
+/// its own root), and so are `.DS_Store` and macOS AppleDouble `._*` files anywhere.
 ///
 /// # Errors
 ///
@@ -140,7 +140,7 @@ pub fn walk(root: &Path, excludes: &Excludes, skip_top: &[&str], limits: &Limits
                 }
                 return Err(SdtError::input("sdt-folder-kind", format!("{} is neither a file nor a folder: leave it out with [package] exclude", disk.display())));
             }
-            if LEFT_OUT.contains(&name.as_str()) || (prefix.is_empty() && skip_top.contains(&name.as_str())) || excludes.holds_file(&path) {
+            if is_left_out(&name) || (prefix.is_empty() && skip_top.contains(&name.as_str())) || excludes.holds_file(&path) {
                 continue;
             }
             if path.len() > limits.path_bytes {

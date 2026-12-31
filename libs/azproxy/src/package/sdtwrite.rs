@@ -80,7 +80,7 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
         toml_string(spec.name),
         toml_string(spec.host)
     );
-    let mut exclude: Vec<String> = [".env", ".env.*", "*.log", "*.sqlite", "node_modules/*", ".git*", ".DS_Store"].iter().map(|item| (*item).to_string()).collect();
+    let mut exclude: Vec<String> = [".env", ".env.*", "*.log", "*.sqlite", "node_modules/*", ".git*", ".DS_Store", "._*"].iter().map(|item| (*item).to_string()).collect();
     let own = |items: &[&str]| items.iter().map(|item| (*item).to_string()).collect::<Vec<String>>();
     if let Some(platform) = platform {
         exclude.extend(own(platform.exclude));

@@ -190,6 +190,12 @@ pub fn look_script(instance: &Instance) -> Result<String, Failure> {
 ///
 /// As [`look_script`].
 pub fn remove_script(instance: &Instance) -> Result<String, Failure> {
+    let pid_again_user = format!(
+        "  if [ -n \"$PID_RAN\" ] && is_there \"$BIN\" && is_there \"$CONFIG\" && is_there \"$ROOT\"; then\n\
+           ( umask 077; ulimit -n {open_files} 2>/dev/null || true; unset INVOCATION_ID SYSTEMD_EXEC_PID WATCHDOG_PID; if command -v setsid >/dev/null 2>&1; then setsid \"$BIN\" serve --config \"$CONFIG\" --root \"$ROOT\" </dev/null >>\"$ROOT/serve.log\" 2>&1 & else nohup \"$BIN\" serve --config \"$CONFIG\" --root \"$ROOT\" </dev/null >>\"$ROOT/serve.log\" 2>&1 & fi; echo $! > \"$PID_FILE\" )\n\
+         fi\n",
+        open_files = crate::limits::UNIT_OPEN_FILES
+    );
     let (pid_init, pid_again, pid_stop) = match instance.mode() {
         Mode::System => ("", "", ""),
         Mode::User => (
@@ -198,9 +204,7 @@ pub fn remove_script(instance: &Instance) -> Result<String, Failure> {
                PF=$(cat \"$PID_FILE\" 2>/dev/null || true)\n\
                case \"$PF\" in ''|*[!0-9]*) ;; *) if kill -0 \"$PF\" 2>/dev/null; then PID_RAN=1; fi ;; esac\n\
              fi\n",
-            "  if [ -n \"$PID_RAN\" ] && is_there \"$BIN\" && is_there \"$CONFIG\" && is_there \"$ROOT\"; then\n\
-               ( umask 077; unset INVOCATION_ID SYSTEMD_EXEC_PID WATCHDOG_PID; if command -v setsid >/dev/null 2>&1; then setsid \"$BIN\" serve --config \"$CONFIG\" --root \"$ROOT\" </dev/null >>\"$ROOT/serve.log\" 2>&1 & else nohup \"$BIN\" serve --config \"$CONFIG\" --root \"$ROOT\" </dev/null >>\"$ROOT/serve.log\" 2>&1 & fi; echo $! > \"$PID_FILE\" )\n\
-             fi\n",
+            pid_again_user.as_str(),
             "if [ -f \"$PID_FILE\" ]; then\n\
                PF=$(cat \"$PID_FILE\" 2>/dev/null || true)\n\
                case \"$PF\" in\n\

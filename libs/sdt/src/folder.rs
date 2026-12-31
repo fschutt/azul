@@ -3,10 +3,10 @@
 //! `azproxy package` share, so both make the same page from the same folder.
 //!
 //! The walk follows nothing: a link, a socket or any file that is not a plain file is refused with its path
-//! (a page built from a link could leave the folder). The folder file `.DS_Store` of macOS is left out; it is
-//! never part of a page, and neither is the declaration file of an app at the top of the folder
-//! ([`DECLARATION_FILE`], read by [`declaration`]). A name that is not UTF-8 is refused. The walk stops at the
-//! caps of [`Limits`] (the number of files and the length of a path) and says which one, before it reads any
+//! (a page built from a link could leave the folder). The folder file `.DS_Store` and AppleDouble `._*` sidecars of
+//! macOS are left out; they are never part of a page, and neither is the declaration file of an app at the top of
+//! the folder ([`DECLARATION_FILE`], read by [`declaration`]). A name that is not UTF-8 is refused. The walk stops
+//! at the caps of [`Limits`] (the number of files and the length of a path) and says which one, before it reads any
 //! file.
 
 use std::{
@@ -25,6 +25,12 @@ use crate::{
 
 /// The file that macOS puts in every folder it has shown; it is not part of a page.
 pub static LEFT_OUT: [&str; 1] = [".DS_Store"];
+
+/// Whether `name` is a macOS metadata file (`.DS_Store` or an AppleDouble `._*` sidecar) that is never part of a page.
+#[must_use]
+pub fn is_left_out(name: &str) -> bool {
+    LEFT_OUT.contains(&name) || (name.starts_with("._") && name.len() > 2)
+}
 
 fn name_of(path: &Path, entry: &fs::DirEntry) -> Result<String> {
     entry.file_name().into_string().map_err(|_| SdtError::input("sdt-folder-name", format!("a name in {} is not UTF-8 text", path.display())))
@@ -60,7 +66,7 @@ pub fn inputs(root: &Path, limits: &Limits) -> Result<Vec<Input>> {
             } else if kind.is_dir() {
                 pending.push((disk, path));
             } else if kind.is_file() {
-                if LEFT_OUT.contains(&name.as_str()) || (prefix.is_empty() && name == DECLARATION_FILE) {
+                if is_left_out(&name) || (prefix.is_empty() && name == DECLARATION_FILE) {
                     continue;
                 }
                 if found.len() >= limits.entries {

@@ -74,6 +74,9 @@ fn a_vector_picture_loses_notes_and_spaces_between_its_tags() {
     assert_eq!(svg("<svg><!-- a --><text> a <b/> </text></svg>"), less("<svg><text> a <b/> </text></svg>"));
     assert_eq!(svg("<svg:svg><!-- a --><svg:text><svg:tspan>a</svg:tspan> <svg:tspan>b</svg:tspan></svg:text></svg:svg>"), less("<svg:svg><svg:text><svg:tspan>a</svg:tspan> <svg:tspan>b</svg:tspan></svg:text></svg:svg>"));
     assert_eq!(svg("<svg><!-- License: MIT --></svg>"), Text::AlreadySmall);
+    assert_eq!(svg("<svg><text x=\"0\" xml:space=\"preserve\">a  b</text> <tspan> c </tspan></svg>"), Text::AlreadySmall);
+    assert_eq!(svg("<svg  viewBox=\"0 0 10 10\"><!-- note --><text x=\"0\" xml:space=\"preserve\">a  b</text> <text>c</text></svg>"), less("<svg viewBox=\"0 0 10 10\"><text x=\"0\" xml:space=\"preserve\">a  b</text> <text>c</text></svg>"));
+    assert_eq!(svg("<svg xml:space=\"preserve\" a=\"b"), Text::Unclear);
     assert_eq!(svg("<!DOCTYPE svg [ <!ENTITY a \"b\"> ]>  <svg/>"), Text::Unclear);
     assert_eq!(svg("<svg   a=\"b"), Text::Unclear);
 }

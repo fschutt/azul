@@ -12,6 +12,9 @@
 #   OUT_DIR/built.txt                      the commit, the version, the client level, the version of azlin-root, the compilers, and the SHA-256 and size of each file
 # All six are static musl programs. release-servers.sh runs this over ssh and makes the manifest from OUT_DIR.
 #
+# Built with CARGO_PROFILE_RELEASE_PANIC=unwind (exported below, because the workspace root defaults to panic = "abort") so a fault in one
+# request unwinds instead of terminating the whole server. Manual cargo builds of azproxy server binaries must set the same variable.
+#
 # The commit is fetched by its full id from https://github.com/fschutt/azul. The compilers: rustc of rust-toolchain.toml with
 # the two musl targets, its own rust-lld, and for the C code the pinned clang and headers of libs/azci-tools/install/pinned-cc.sh.
 # WORK (default ~/warm/azproxy-release) keeps the checkout and the headers between runs, never what was compiled; JOBS (default 4) is

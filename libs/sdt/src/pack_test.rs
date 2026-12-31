@@ -721,6 +721,7 @@ fn exclude_patterns_and_the_finder_file_leave_files_out() {
     put(dir.path(), "app.js.map", "m");
     put(dir.path(), "drafts/a.html", "d");
     put(dir.path(), ".DS_Store", "junk");
+    put(dir.path(), "._index.html", "junk");
     let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
     assert_eq!(made.files, 1);
 }

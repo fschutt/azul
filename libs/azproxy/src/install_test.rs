@@ -716,7 +716,7 @@ fn a_service_of_the_user_lives_in_the_home_of_the_user_and_needs_no_sudo() {
     assert!(!check.contains("sudo -n"), "{check}");
     let probe = probe_script("/tmp/x", &user);
     assert!(probe.contains("systemctl --user show-environment") && probe.contains("ip_unprivileged_port_start") && probe.contains("$HOME/.local/bin/azproxy version"), "{probe}");
-    assert!(script.contains("setsid \"$BIN\" serve --config \"$CONF\" --root \"$ROOT\"") && script.contains("serve.pid") && script.contains("/proc/$MAINPID/exe"), "{script}");
+    assert!(script.contains("ulimit -n 65536 2>/dev/null || true") && script.contains("setsid \"$BIN\" serve --config \"$CONF\" --root \"$ROOT\"") && script.contains("serve.pid") && script.contains("/proc/$MAINPID/exe"), "{script}");
     assert!(check.contains("serve.pid") && check.contains("HTTPS_PORT="), "{check}");
     assert!(probe.contains("DBUS_SESSION_BUS_ADDRESS") && probe.contains("SHADOW_BIN="), "{probe}");
     // The scripts of a service of the system stay as they were.

@@ -35,6 +35,8 @@ fn the_finder_file_and_the_named_top_file_are_left_out() {
     put(dir.path(), "sdt.toml", b"format = 2");
     put(dir.path(), ".DS_Store", b"junk");
     put(dir.path(), "docs/.DS_Store", b"junk");
+    put(dir.path(), "._index.html", b"\x00\x05\x16\x07junk");
+    put(dir.path(), "docs/._favicon.svg", b"\x00\x05\x16\x07junk");
     put(dir.path(), "docs/sdt.toml", b"kept");
     put(dir.path(), "index.html", b"x");
     let walked = walk(dir.path(), &none(), &["sdt.toml"], &Limits::default()).unwrap();

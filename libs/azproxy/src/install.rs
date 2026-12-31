@@ -513,7 +513,7 @@ pub fn find_binary(explicit: Option<&Path>, beside: Option<&Path>, source: Optio
     Err(Failure::new(
         exit::REFUSED,
         "no-binary",
-        format!("there is no {name} beside this program. Build the program for the server and name it: cargo build --release --no-default-features --features server --target {triple} -p azlin-azproxy, then azproxy install ... --binary target/{triple}/release/azproxy"),
+        format!("there is no {name} beside this program. Build the program for the server and name it: CARGO_PROFILE_RELEASE_PANIC=unwind cargo build --release --no-default-features --features server --target {triple} -p azlin-azproxy, then azproxy install ... --binary target/{triple}/release/azproxy"),
     ))
 }
 
@@ -638,6 +638,7 @@ pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_co
                  stop_old_pid\n\
                  (\n\
                    umask 077\n\
+                   ulimit -n {open_files} 2>/dev/null || true\n\
                    unset INVOCATION_ID SYSTEMD_EXEC_PID WATCHDOG_PID\n\
                    if command -v setsid >/dev/null 2>&1; then\n\
                      setsid \"$BIN\" serve --config \"$CONF\" --root \"$ROOT\" </dev/null >>\"$ROOT/serve.log\" 2>&1 8<&- &\n\
@@ -650,7 +651,8 @@ pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_co
                fi\n\
              fi\n\
              echo \"USER_SYSTEMD=$USER_SYSTEMD\"\n\
-             echo \"LINGER=$LINGER\"\n"
+             echo \"LINGER=$LINGER\"\n",
+            open_files = crate::limits::UNIT_OPEN_FILES
         ),
     };
     format!(
