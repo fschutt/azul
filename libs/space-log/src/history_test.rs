@@ -3,7 +3,7 @@
 use azlin_seams::Hash48;
 
 use super::{Comes, Found, History, Passed, KEPT_IN_A_ROW};
-use crate::names::{EntryName, EntryNumber};
+use crate::names::{EntryName, EntryNumber, Replaced};
 
 fn hash(number: u64) -> Hash48 {
     let mut bytes = [0; 48];
@@ -22,6 +22,7 @@ fn passed(entries: u64) -> History {
         let found = Found {
             number: number(at),
             name: EntryName::from_bytes([0; EntryName::LEN]),
+            replaced: Replaced::Nothing,
             stays: at % 100 == 0,
         };
         history.add(hash(at), Some(found), Comes::Next);

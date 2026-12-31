@@ -15,6 +15,7 @@ use azlin_client::first::Event;
 
 use crate::{
     add_flow, camera, code_squares,
+    pay_page::{PayEvent, Step as PayStep},
     paper::{paper_pdf, print_copy, save_private, Saved},
     storage_page::{paper, Found, StorageEvent, StoragePage, Then},
     ui_add_drive::everywhere,
@@ -125,6 +126,16 @@ pub(crate) fn page(p: &StoragePage, app: &RefAny) -> Dom {
                 ]),
             ]
         }
+        Then::Paying(paying) => {
+            let mut lines = vec![crate::ui_pay_page::page(paying, app, on_pay)];
+            // The servers did not open it at the first try.
+            if matches!(paying.step, PayStep::Opening) && !paying.busy {
+                lines.push(foot(vec![
+                    button(app, "azdrive-storage-open-account", ButtonType::Primary, Does::Page(StorageEvent::Open), busy).with_id(OPEN),
+                ]));
+            }
+            lines
+        }
         Then::Joining { shown, line } => {
             let mut buttons = vec![button(app, "azdrive-add-back", ButtonType::Default, Does::Page(StorageEvent::Back), busy)];
             if let Some(key) = p.lens.button() {
@@ -169,6 +180,10 @@ fn on_pick(app: &mut RefAny, info: &mut CallbackInfo, event: Event) -> Update {
     does(app, info, StorageEvent::Pick(event))
 }
 
+fn on_pay(app: &mut RefAny, info: &mut CallbackInfo, event: PayEvent) -> Update {
+    does(app, info, StorageEvent::Pay(event))
+}
+
 extern "C" fn on_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut app, press)) = data.downcast_ref::<Press>().map(|p| (p.app.clone(), p.does.clone())) else {
         return Update::DoNothing;
@@ -180,7 +195,7 @@ extern "C" fn on_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
         Does::CopyCode => {
             let code = app.downcast_ref::<DriveState>().and_then(|s| match &page_of(&s)?.then {
                 Then::Joining { shown, .. } => Some(shown.code.clone()),
-                Then::Picking | Then::Ask | Then::Naming { .. } | Then::Paper { .. } => None,
+                Then::Picking | Then::Ask | Then::Naming { .. } | Then::Paper { .. } | Then::Paying(_) => None,
             });
             // The code is public: whoever has it can let this computer into his own account, and no more.
             if let Some(code) = code {
@@ -222,7 +237,7 @@ fn keep_paper(app: &mut RefAny, info: &mut CallbackInfo, print: bool) -> Update 
                 let paper = paper(text, p.drive_name());
                 Some((paper.file_name.clone(), paper_pdf(info, &paper)))
             }
-            Then::Picking | Then::Ask | Then::Naming { .. } | Then::Joining { .. } => None,
+            Then::Picking | Then::Ask | Then::Naming { .. } | Then::Paying(_) | Then::Joining { .. } => None,
         })
     };
     let Some((name, bytes)) = made else {

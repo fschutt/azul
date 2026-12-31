@@ -2,10 +2,11 @@
 
 use azlin_client::{
     signed_in::{BadList, List},
-    Lost, NoLink,
+    Claimed, Lost, NoLink, Refusal,
 };
 use azlin_seams::{ChainSeq, EntropyError};
 use azlin_session::Ended;
+use azlin_wire::refuse::{Forbidden, WhyForbidden};
 
 use super::*;
 
@@ -23,6 +24,13 @@ fn round(account: Result<KeysNow, Fault>, spaces: &[Result<SpaceKeyNow, Fault>])
 
 fn offline() -> Fault {
     Fault::NoAnswer(NotDone::NoNode(NoLink::Silent))
+}
+
+/// The answer about a space that this person does not see any more.
+fn refused() -> Fault {
+    let why = WhyForbidden::Role;
+    let refused = Refusal::Forbidden(Forbidden { why });
+    Fault::NoAnswer(NotDone::Refused(Claimed::of(refused)))
 }
 
 /// A reason that no waiting ends.
@@ -144,6 +152,9 @@ fn the_next_round_comes_sooner_after_a_fault_and_at_once_after_a_take_out() {
         now,
     );
     assert_eq!(clock.wait(now), BETWEEN);
+    // A space that the servers refuse her is no reason to ask three times as often, today and next year.
+    clock.went(&round(Ok(KeysNow::Good), &[Err(refused())]), now);
+    assert_eq!(clock.wait(now), BETWEEN);
     for not_done in [
         round(Ok(KeysNow::Good), &[Err(offline())]),
         round(Ok(KeysNow::Good), &[Ok(SpaceKeyNow::NoSignedTime)]),
@@ -151,7 +162,7 @@ fn the_next_round_comes_sooner_after_a_fault_and_at_once_after_a_take_out() {
         round(Ok(KeysNow::NoSignedTime), &[]),
     ] {
         clock.went(&not_done, now);
-        assert_eq!(clock.wait(now), AGAIN, "{not_done:?}");
+        assert_eq!(clock.wait(now), BETWEEN / 3, "{not_done:?}");
     }
     clock.at_once(now);
     assert_eq!(clock.wait(now + Duration::from_secs(1)), Duration::ZERO);
@@ -166,11 +177,36 @@ impl Entropy for Always {
     }
 }
 
-/// Forty computers that start in the same second do not make the same key in the same second, and none waits for longer than a minute.
+/// Forty computers that start in the same second do not make the same key in the same second, neither the first time nor an hour later. RED when only
+/// the first round is drawn: then all forty stay together all day.
 #[test]
-fn the_first_round_is_drawn_within_a_minute() {
+fn the_rounds_of_two_computers_do_not_stay_together() {
     let now = Instant::now();
-    let first = |byte| KeyClock::new(now, &mut Always(byte)).wait(now);
-    assert_eq!(first(0xff), Duration::from_secs(60));
-    assert!(first(1) < first(2));
+    let rounds = |byte| {
+        let mut clock = KeyClock::new(now, &mut Always(byte));
+        let first = clock.wait(now);
+        clock.went(&round(Ok(KeysNow::Good), &[]), now);
+        (first, clock.wait(now))
+    };
+    assert_eq!(rounds(0xff), (Duration::from_secs(60), BETWEEN * 2));
+    let (one, other) = (rounds(1), rounds(2));
+    assert!(one.0 < other.0 && one.1 < other.1);
+}
+
+/// Anna has taken a stolen laptop out, and a server refuses her "Plans". Nothing signed says that she is out of it, so the laptop still has the key.
+/// RED when her window says that all is well, in this round or in a later one.
+#[test]
+fn a_space_that_a_server_refuses_after_a_take_out_is_not_passed_over() {
+    let refuses = || {
+        let spaces = [Ok(SpaceKeyNow::Good), Err(refused())];
+        round(Ok(KeysNow::Good), &spaces)
+    };
+    let left = |round: &KeyRound| matches!(round.left(space(1)), KeysLeft::Failed(_));
+    let after = refuses().since(None, WhyNow::TookOut);
+    assert!(left(&after));
+    let later = refuses().since(Some(after), WhyNow::Clock);
+    assert!(left(&later));
+    // The next day the program starts anew. Whoever left "Plans" last week does not hear of its key for the rest of the year.
+    let next_day = refuses().since(None, WhyNow::Clock);
+    assert_eq!(next_day.left(space(1)), KeysLeft::Nothing);
 }

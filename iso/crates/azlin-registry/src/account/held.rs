@@ -77,8 +77,11 @@ pub fn note(row: AccountRow, stored: ByteCount) -> AccountRow {
     AccountRow { held, ..row }
 }
 
-/// The files of an account that one step has deleted or brought back, in bytes. Its entries and heads are not in it: a
-/// drive replaces them all the time, and with each tidying up the account would hold less.
+/// The files of an account that one step has deleted or brought back, in bytes.
+///
+/// Only what came in under the plan is in it. The parts of the index and the packs with old messages came in with the little more
+/// that an account has for its entries. If they counted here, an account would hold less after each tidying up, until its owner
+/// cannot delete any more. And whoever deletes such packs and brings them back would hold more each time, without an end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FilesMoved {
     /// What was deleted.
@@ -98,6 +101,9 @@ pub struct FilesMoved {
 /// Without the second line he could fill the 250 GB again with entries. Without the third he could not delete a second
 /// time: his next entry would have to fit above 150 GB, and he has 400. The same happens to somebody who pays and gets
 /// more back than fits into his plan.
+///
+/// So an account that takes no files never holds less than the files that it has, and deleting them and bringing them back
+/// again gives it no room.
 ///
 /// Caller: the store, in each commit that hides or shows an object.
 pub fn moved(

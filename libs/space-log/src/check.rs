@@ -8,7 +8,7 @@
 //! | what is wrong | the answer |
 //! |---|---|
 //! | the entry cannot be fetched, opened or read, or is of a newer program | [`Unknown`] |
-//! | the hash, the number or the restore epoch of the head is not that of the entry | [`Refusal::Contradiction`] |
+//! | the hash, the number or the restore epoch of the head is not that of the entry, or the two name another one before it | [`Refusal::Contradiction`] |
 //! | it belongs to another space | [`Refusal::OtherSpace`] |
 //! | the head stands in a restore epoch that nobody announced, or in one before the last restore | [`Refusal::NotAnnounced`], [`Refusal::BeforeTheRestore`] |
 //! | the storage was set back, and it shows another entry than the one that the signed restore names | [`Refusal::NotTheRestored`] |
@@ -35,7 +35,7 @@ use azlin_seams::{
 use crate::body::{Author, Before, Body, FilesRoot, Flaw, Kind, Position};
 use crate::codec::{self, RawEntry};
 use crate::entry::{hash_of, signed_input};
-use crate::names::{EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
+use crate::names::{EntryNumber, EntryRef, LogPoint, Replaced, ShownHead, UpTo};
 use crate::places::{self, Stand, WhichList};
 use crate::space::{KeyChange, Place, Space, Writer};
 use crate::versions::ListFault;
@@ -170,8 +170,8 @@ pub enum NotTaken {
 }
 
 impl NotTaken {
-    /// Whether every device of the space comes to the same answer, today and tomorrow. Then a program may set the files back over the
-    /// entry without asking anybody ([`crate::last_good`]).
+    /// Whether every device of the space comes to the same answer, today and tomorrow, and the entry is at fault. Then a program may set the
+    /// files back over it without asking anybody ([`crate::last_good`]).
     ///
     /// Where the answer is no, a person decides. Example: the storage says that it does not have the entry. A server that works with
     /// somebody can say so about good work of Anna's, and a program that set the files back at once would help it.
@@ -185,8 +185,10 @@ impl NotTaken {
                 | Refusal::NotTheRestored { .. }
                 | Refusal::Behind { .. }
                 | Refusal::OtherHistory { .. }
-                // Either the author of the entry has named a false one before it, or the server has shown two histories.
+                // The server has shown two histories.
                 | Refusal::WithoutOurs { .. }
+                // One of the two is wrong, and the entry alone does not say which. [`crate::LastGood::who`] may know it.
+                | Refusal::Contradiction(Contradiction::Replaced { .. })
                 // The record that names the entry can be one that this device has not read.
                 | Refusal::LostPlace { .. }
                 // The bytes are not the ones that are meant, and the storage may have those too.
@@ -503,8 +505,8 @@ pub enum Refusal {
         /// How many are gone. When this is the same number, it leaves out another change.
         gone: u64,
     },
-    /// The entry sets the files back to one that is not in its own history.
-    #[error("entry {number} sets the files back to entry {to}, which is not in the log before it")]
+    /// The entry sets the files back to one that is not in its own history, or a checkpoint begins its list at such a one.
+    #[error("entry {number} names an entry {to} that is not in the log before it")]
     NotInItsHistory {
         /// The number of the entry.
         number: EntryNumber,
@@ -588,6 +590,17 @@ pub enum Contradiction {
         head: Hash48,
         /// The hash of the bytes.
         entry: Hash48,
+    },
+    /// Two entries before it. The storage has replaced another head with this entry than the one on which the entry says that it stands.
+    ///
+    /// Whoever shows this to a person names nobody: the entry alone does not say whether its author or the server is wrong. The program
+    /// asks another server.
+    #[error("the storage says that {head} was before it, and the entry says {entry}")]
+    Replaced {
+        /// What the head says, or a later entry.
+        head: Replaced,
+        /// What the entry says.
+        entry: Replaced,
     },
     /// Two restore epochs.
     #[error("the storage says restore {head}, and the entry says {entry}")]
@@ -736,8 +749,8 @@ pub(crate) fn check_named(
     )
 }
 
-/// What an entry says that a checked entry or a checked head names. The bytes are compared with the hash, the space and the number of
-/// that name, so they are the ones that are meant.
+/// What an entry says that a checked entry or a checked head names. The bytes are compared with the hash, the space, the number and the
+/// replaced head of that name, so they are the ones that are meant.
 ///
 /// It does not say that the author could write there. That was asked when the entry was new, by [`check`], and an entry that is named
 /// by a checked one stands in the history that this device follows. Example: a program that adds up which packs are in use walks back over
@@ -776,6 +789,13 @@ fn read(opened: Read<&[u8]>, space: SpaceId, asked: &EntryRef) -> Result<RawEntr
         return Err(contradiction(Contradiction::Number {
             head: asked.number(),
             entry: raw.body.number,
+        }));
+    }
+    let replaced = raw.body.before.replaced();
+    if replaced != asked.replaced {
+        return Err(contradiction(Contradiction::Replaced {
+            head: asked.replaced,
+            entry: replaced,
         }));
     }
     Ok(raw)

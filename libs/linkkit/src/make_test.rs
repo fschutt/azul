@@ -241,8 +241,6 @@ fn the_changes_of_one_question_are_in_order_and_do_not_contradict_each_other() {
     assert_eq!(changes(Vec::new()), None);
 }
 
-/// A live folder has a new file. The visitors keep their address, so the new list is sealed with the keys that the maker reads
-/// out of his own copy.
 /// "Send me the photos" is a live folder that others can send to, and on its first day it has no file. Every other link without a file is a mistake.
 #[test]
 fn only_somebody_who_asks_for_files_makes_a_link_without_one() {
@@ -283,6 +281,8 @@ fn only_somebody_who_asks_for_files_makes_a_link_without_one() {
     assert_eq!(instead(LinkKind::Selection), Err(empty));
 }
 
+/// A live folder has a new file. The visitors keep their address, so the new list is sealed with the keys that the maker reads
+/// out of his own copy.
 #[test]
 fn a_live_folder_gets_its_next_list_from_any_device_of_its_maker() {
     let mut entropy = SeededEntropy::from_u64(1);
