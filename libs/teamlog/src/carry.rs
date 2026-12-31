@@ -136,6 +136,13 @@ impl CarriedOrder {
         &self.says
     }
 
+    /// The first signer, as he stands beside the entry that carries the order. `None`: a key of a service signed it. No device
+    /// belongs to that one, so nobody can carry its order.
+    #[must_use]
+    pub fn signed_first(&self) -> Option<CosignedBy> {
+        first_signer(&self.says.signer)
+    }
+
     /// The hash of the order. The passkeys of those who signed it have answered to this one.
     #[must_use]
     pub fn hash(&self) -> Hash48 {
@@ -291,9 +298,7 @@ pub(crate) fn about(state: &TeamState, op: &Op) -> BTreeSet<Whom> {
             PolicyScope::Account => BTreeSet::from([Whom::Rules]),
             PolicyScope::Group(of) => BTreeSet::from([Whom::Rules, group(of)]),
         },
-        Op::EscrowSet { holders, .. } => {
-            holders.iter().map(member).chain([Whom::Rules]).collect()
-        }
+        Op::EscrowSet { holders, .. } => holders.iter().map(member).chain([Whom::Rules]).collect(),
         Op::AdminQuorumSet { .. } | Op::Delegate { .. } => BTreeSet::from([Whom::Rules]),
         Op::AuditKeySet { .. } => BTreeSet::from([Whom::AuditKey]),
         // What the account has paid for. No right of anybody depends on it.
@@ -419,6 +424,11 @@ impl LastDay {
         self.0.iter()
     }
 
+    #[cfg(test)]
+    pub(crate) fn newest(&mut self) -> Option<&mut Row> {
+        self.0.back_mut()
+    }
+
     /// The entry in which this order stands.
     fn entry_with(&self, hash: &Hash48) -> Option<Place> {
         let found = self.0.iter().find(|row| match &row.what {
@@ -530,8 +540,7 @@ fn signs(state: &TeamState, by: &CosignedBy) -> Vec<Whom> {
     }
 }
 
-/// The first signer of an order, as he stands beside the entry that carries it. `None`: a key of a service signed it. No device
-/// belongs to that one, so nobody can carry its order.
+/// See [`CarriedOrder::signed_first`].
 pub(crate) const fn first_signer(signer: &Signer) -> Option<CosignedBy> {
     match signer {
         Signer::Device(device) => Some(CosignedBy::Device { device: *device }),
