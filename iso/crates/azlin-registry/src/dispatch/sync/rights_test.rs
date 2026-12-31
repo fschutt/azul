@@ -382,7 +382,7 @@ impl House {
             Some(other) => panic!("another row: {other:?}"),
             None => None,
         };
-        let (entry, object) = an_entry(number, number);
+        let (entry, object) = an_entry(number, number, newest);
         self.has(&object);
         let mut all = needs.to_vec();
         all.push(object);

@@ -54,7 +54,10 @@ async fn a_key_that_a_removed_voter_certified_itself_is_refused_and_the_operator
     for number in [1, 900] {
         let thief = bed.authority.with_another_key(number);
         tap();
-        assert_eq!(refused(&bed, &thief).await, NOT_PROVEN, "{number}");
+        // he comes as often as he likes, and the log has room for something else
+        for _ in 0..3 {
+            assert_eq!(refused(&bed, &thief).await, NOT_PROVEN, "{number}");
+        }
         let told = about_keys();
         assert_eq!(told.len(), 1, "{number}: {told:?}");
         assert!(told[0].contains(&format!("as number {number}")), "{told:?}");
@@ -64,6 +67,18 @@ async fn a_key_that_a_removed_voter_certified_itself_is_refused_and_the_operator
     assert_eq!(refused(&bed, &Authority::new()).await, NOT_PROVEN);
     assert!(is_in(&bed, &bed.authority).await);
     assert_eq!(about_keys(), Vec::<String>::new());
+}
+
+/// Anybody can write a credential that begins tomorrow, because its times are looked at before its signatures. RED when each one brings a line: the
+/// events of the disks then find no place in the log.
+#[test]
+fn a_credential_that_begins_tomorrow_is_told_once_a_minute() {
+    let told = Told::default();
+    tap();
+    for _ in 0..3 {
+        assert_eq!(refusal(&told, CredError::NotYetValid), Refused::Busy);
+    }
+    assert_eq!(tapped().len(), 1);
 }
 
 /// What the operator has heard about the keys of the group since [`tap`].
@@ -186,13 +201,13 @@ async fn whoever_comes_in_the_middle_of_a_look_goes_by_the_next_one() {
     let looks = Looks::new();
     let asked = Cell::new(0);
     let (ends, ended) = oneshot::channel::<()>();
-    let first = looks.look(async {
+    let first = looks.look(&HERE, async {
         asked.set(asked.get() + 1);
         ended.await.unwrap();
         Looked::NoAnswer
     });
     let later = || {
-        looks.look(async {
+        looks.look(&HERE, async {
             asked.set(asked.get() + 1);
             tokio::task::yield_now().await;
             Looked::Answered
@@ -213,13 +228,13 @@ async fn whoever_comes_in_the_middle_of_a_look_goes_by_the_next_one() {
 async fn a_look_that_was_broken_off_counts_for_nobody() {
     let looks = Looks::new();
     let (ends, ended) = oneshot::channel::<()>();
-    let first = looks.look(async {
+    let first = looks.look(&HERE, async {
         ended.await.unwrap();
         Looked::Answered
     });
-    let second = looks.look(std::future::pending());
+    let second = looks.look(&HERE, std::future::pending());
     let hangs_up = tokio::time::timeout(FOR_HIS_TURN / 2, second);
-    let third = looks.look(async { Looked::Answered });
+    let third = looks.look(&HERE, async { Looked::Answered });
     let goes_on = async { ends.send(()).unwrap() };
     let (_, broken_off, heard, ()) = tokio::join!(first, hangs_up, third, goes_on);
     assert!(broken_off.is_err());
@@ -231,18 +246,74 @@ async fn a_look_that_was_broken_off_counts_for_nobody() {
 #[tokio::test(start_paused = true)]
 async fn only_some_wait_for_their_turn_and_not_for_long() {
     let looks = Arc::new(Looks::new());
-    let comes = || {
+    let comes = |from: ComesFrom| {
         let looks = Arc::clone(&looks);
-        tokio::spawn(async move { looks.look(std::future::pending()).await })
+        tokio::spawn(async move { looks.look(&from, std::future::pending()).await })
     };
     let began = tokio::time::Instant::now();
-    let asks = comes();
-    let wait: Vec<_> = (1..AT_THE_LEADER).map(|_| comes()).collect();
-    assert_eq!(comes().await.unwrap(), Looked::NoAnswer, "one too many");
+    let asks = comes(network(0));
+    // so many networks that none of them has more than its share
+    let wait: Vec<_> = (1..AT_THE_LEADER)
+        .map(|n| comes(network((n % 8) as u8)))
+        .collect();
+    let one_too_many = comes(network(9)).await.unwrap();
+    assert_eq!(one_too_many, Looked::NoAnswer);
     assert_eq!(began.elapsed(), Duration::ZERO);
     for one in wait {
         assert_eq!(one.await.unwrap(), Looked::NoAnswer);
     }
     assert!((FOR_HIS_TURN..FOR_HIS_TURN * 2).contains(&began.elapsed()));
     assert!(!asks.is_finished());
+}
+
+fn network(number: u8) -> ComesFrom {
+    ComesFrom::from_bytes([number; ComesFrom::LEN])
+}
+
+/// RED when one network takes the whole line, or when a place is not given back: somebody with many connections then keeps everybody out.
+#[test]
+fn one_network_leaves_room_in_the_line_for_the_others() {
+    let (one, two, three) = (network(1), network(2), network(3));
+    let line = Line::new(3, 2);
+    let first = line.enter(&one).expect("the line is empty");
+    let _second = line.enter(&one).expect("two of one network");
+    assert!(line.enter(&one).is_none(), "a third one of it");
+    let _other = line.enter(&two).expect("another network");
+    assert!(line.enter(&three).is_none(), "the line is full");
+    drop(first);
+    assert!(line.enter(&three).is_some());
+    assert!(line.enter(&one).is_some());
+}
+
+/// A server asks the leader because of one credential, and the leader takes his time. RED when the device keeps its place in the line meanwhile: a
+/// few of them then keep everybody out whose credential this server knows.
+#[tokio::test]
+async fn whoever_waits_for_the_leader_stands_in_no_line() {
+    let bed = Bed::new();
+    let judge = Judge {
+        line: Line::new(1, 1),
+        ..Judge::new()
+    };
+    let link = Link {
+        exporter: [7; 64],
+        from: HERE,
+    };
+    let shows = |authority: &Authority| {
+        let alice = authority.app(ALICE, &[(HERS, AppPerms::READ)]);
+        alice.shows(link.exporter)
+    };
+    let next = bed.authority.with_another_key(2);
+    let free = &bed.verbs.inner().free;
+    bed.desk.around().fault = Some(Fault::Silent(READS_ON));
+    let waits = judge.check(free, &link, shows(&next));
+    let comes = async {
+        bed.desk.met_silence().await;
+        let known = judge.check(free, &link, shows(&bed.authority)).await;
+        bed.desk.speak();
+        known
+    };
+    let (waited, known) = tokio::join!(waits, comes);
+    assert_eq!(known.err(), None);
+    // the leader has no such key
+    assert_eq!(waited.err(), Some(Refused::NotProven));
 }

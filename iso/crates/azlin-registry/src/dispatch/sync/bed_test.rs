@@ -12,7 +12,7 @@ use azlin_regbase::{
 };
 use azlin_seams::{ByteCount, ChainSeq, Epoch, Hash48, RestoreEpoch, Span};
 use azlin_space_log::{
-    Author as EntryAuthor, EntryName, EntryNumber, EntryRef, Home as EntryHome, LogPoint,
+    Author as EntryAuthor, EntryName, EntryNumber, EntryRef, Home as EntryHome, LogPoint, Replaced,
 };
 use azlin_spaces::{
     role_caps, Caps, HistoryDays, HistoryMode, LockRule, SpaceKind, SpaceRole, SpaceRow,
@@ -359,10 +359,10 @@ impl Bed {
 
     // ---- heads ----
 
-    /// The entry with this number, and its object among the packs of the space.
+    /// An entry with this number that is made for the place behind the newest head, and its object among the packs of the space.
     pub fn writes_entry(&mut self, number: u64) -> (EntryRef, Named) {
         self.drawn += 1;
-        let (entry, object) = an_entry(self.drawn, number);
+        let (entry, object) = an_entry(self.drawn, number, self.newest());
         let object = self.sends(object, 300);
         (entry, object)
     }
@@ -752,8 +752,9 @@ pub fn in_order(names: &[Named]) -> Vec<Named> {
     names
 }
 
-/// The entry with this number, and the name of its object. `drawn` is what the device draws for it: with another one it is another entry.
-pub fn an_entry(drawn: u64, number: u64) -> (EntryRef, Named) {
+/// The entry with this number that is made for the place behind `newest`, and the name of its object. `drawn` is what the device draws for it: with
+/// another one it is another entry.
+pub fn an_entry(drawn: u64, number: u64, newest: Option<HeadPlace>) -> (EntryRef, Named) {
     let mut name = [0; EntryName::LEN];
     name[..8].copy_from_slice(&drawn.to_be_bytes());
     let mut hash = [0x33; 48];
@@ -764,6 +765,10 @@ pub fn an_entry(drawn: u64, number: u64) -> (EntryRef, Named) {
             hash: Hash48::from_bytes(hash),
         },
         name: EntryName::from_bytes(name),
+        replaced: match newest {
+            None => Replaced::Nothing,
+            Some(at) => Replaced::Head(at.hash),
+        },
     };
     let object = Named {
         name: ObjectName::Repository {

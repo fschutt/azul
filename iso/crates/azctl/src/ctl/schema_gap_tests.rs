@@ -252,6 +252,7 @@ fn x_ar3_n6_capacity_on_a_database_without_its_drives_refuses_and_does_not_count
             cfg: Default::default(),
             http: crate::ctl::testing::http_client(),
             down_secs: azlin_proto::units::Secs::new(30),
+            orders: Default::default(),
         };
         ops.capacity_doc().await.expect("setup: a whole database");
         run(&ops.ctl, "drop table drives").await;

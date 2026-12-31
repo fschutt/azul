@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! address --Connect--> who runs it? --Yes--> an account?
-//!                                              |-- a new one --> her name --> the paper --> the drive is there
+//!                                              |-- a new one --> her name --> the paper --> the payment --> the drive is there
 //!                                              `-- mine, from another computer --> code and words --> the line of the other one --> the drives are there
 //! ```
 //!
@@ -50,6 +50,7 @@ use azcloud_kit::Zeroizing;
 use crate::{
     accounts::{version, Accounts, NewFolder, NotOpen},
     camera::{For, Lens},
+    pay_page::{Next, PayDone, PayEvent, PayPage, PayWork, Step as PayStep, Till},
 };
 
 /// The storages that this computer has used: the short form of the root key, and the name of the one who runs it.
@@ -71,6 +72,8 @@ pub(crate) enum Then {
         /// The person has printed or saved it.
         kept: bool,
     },
+    /// A new account. A storage that sells its room opens it when somebody has paid.
+    Paying(Box<PayPage>),
     /// This computer shows its code, and another one lets it in.
     Joining {
         shown: Shown,
@@ -94,8 +97,10 @@ pub(crate) enum StorageEvent {
     Again,
     /// The paper was printed or saved.
     PaperKept,
-    /// "Open the account", after the paper.
+    /// "Open the account", after the paper. Without an invitation the page asks first whether the storage takes money.
     Open,
+    /// Something on the page with the prices.
+    Pay(PayEvent),
     Line(String),
     /// The camera for that line on, or off.
     Camera,
@@ -112,6 +117,8 @@ pub(crate) enum StorageWork {
     SignUp { kind: AccountKind, name: Option<Name> },
     /// With the secret of the invitation, when the person came with one: "azlin://…&invite=…". Its storage has a plan for her then.
     Open(Option<Voucher>),
+    /// A step of the payment.
+    Pay { work: PayWork, language: String },
     Join,
     Hear(AccountAddress),
     /// The drives of an account that this computer is in.
@@ -178,6 +185,7 @@ pub(crate) enum StorageDone {
     /// The code was too old, so there is a new one.
     ShownAnew(Shown),
     In(NewDrives),
+    Pay(PayDone),
     Failed(Text),
 }
 
@@ -197,6 +205,12 @@ pub(crate) struct StoragePage {
     pub serial: u64,
     /// What this computer has of the storage already.
     pub found: Found,
+    /// Where the person lives, when she has said it before.
+    pub lives_in: Option<&'static str>,
+    /// The language of the window: she reads in it what she agrees to.
+    pub language: String,
+    /// What the page does next by itself.
+    next: Option<Next>,
     /// Who runs the storage. The first drive gets this name.
     operator: String,
     /// The short form of his root key.
@@ -224,19 +238,22 @@ impl StoragePage {
         if let StorageEvent::Pick(event) = event {
             return self.pick(event, known);
         }
+        if let StorageEvent::Pay(event) = event {
+            return self.pays(event);
+        }
         if self.busy {
             return None;
         }
         self.error = Text::default();
         let work = match event {
-            StorageEvent::Line(_) | StorageEvent::Name(_) | StorageEvent::Pick(_) => None,
+            StorageEvent::Line(_) | StorageEvent::Name(_) | StorageEvent::Pick(_) | StorageEvent::Pay(_) => None,
             StorageEvent::NewAccount => match (&self.then, &self.found) {
                 (Then::Ask, Found::Begun) => Some(StorageWork::SignUp { kind: self.kind(), name: None }),
                 (Then::Ask, Found::Nothing | Found::Account(_)) => {
                     self.then = Then::Naming { name: String::new() };
                     None
                 }
-                (Then::Picking | Then::Naming { .. } | Then::Paper { .. } | Then::Joining { .. }, _) => None,
+                (Then::Picking | Then::Naming { .. } | Then::Paper { .. } | Then::Paying(_) | Then::Joining { .. }, _) => None,
             },
             StorageEvent::Named => match &self.then {
                 Then::Naming { name } => match named(name) {
@@ -246,7 +263,7 @@ impl StoragePage {
                         None
                     }
                 },
-                Then::Picking | Then::Ask | Then::Paper { .. } | Then::Joining { .. } => None,
+                Then::Picking | Then::Ask | Then::Paper { .. } | Then::Paying(_) | Then::Joining { .. } => None,
             },
             StorageEvent::Join => matches!(self.then, Then::Ask).then_some(StorageWork::Join),
             StorageEvent::Again => match (&self.then, &self.found) {
@@ -259,10 +276,16 @@ impl StoragePage {
                 }
                 None
             }
-            StorageEvent::Open => matches!(self.then, Then::Paper { kept: true, .. }).then(|| {
-                let invitation = self.picker.invitation();
-                StorageWork::Open(invitation.map(|invited| Voucher::from_bytes(*invited.secret.bytes())))
-            }),
+            StorageEvent::Open => match (&mut self.then, self.picker.invitation()) {
+                (Then::Paper { kept: true, .. }, Some(invited)) => Some(StorageWork::Open(Some(Voucher::from_bytes(*invited.secret.bytes())))),
+                (Then::Paper { kept: true, .. }, None) => {
+                    self.then = Then::Paying(Box::new(PayPage::new(true, self.lives_in)));
+                    return self.pays(PayEvent::Look);
+                }
+                // It was paid, and the servers did not open it at the first try.
+                (Then::Paying(page), _) => page.opens_again().then_some(StorageWork::Open(None)),
+                (Then::Picking | Then::Ask | Then::Naming { .. } | Then::Paper { .. } | Then::Joining { .. }, _) => None,
+            },
             StorageEvent::Camera => {
                 if let Then::Joining { .. } = self.then {
                     self.lens.turn(For::Line);
@@ -280,10 +303,35 @@ impl StoragePage {
         };
         match self.then {
             Then::Joining { .. } => {}
-            Then::Picking | Then::Ask | Then::Naming { .. } | Then::Paper { .. } => self.lens.close(),
+            Then::Picking | Then::Ask | Then::Naming { .. } | Then::Paper { .. } | Then::Paying(_) => self.lens.close(),
         }
         self.busy = work.is_some();
         work
+    }
+
+    /// Something on the page with the prices. It knows by itself what counts while it is busy.
+    fn pays(&mut self, event: PayEvent) -> Option<StorageWork> {
+        let Then::Paying(page) = &mut self.then else {
+            return None;
+        };
+        // An order that is open stays, and "New account" shows it again.
+        if matches!(event, PayEvent::Back) && !page.busy && !matches!(page.step, PayStep::Ways(_)) {
+            self.then = Then::Ask;
+            return None;
+        }
+        let work = page.on(event)?;
+        Some(StorageWork::Pay { work, language: self.language.clone() })
+    }
+
+    /// What the page does next by itself, after an answer. Example: the order is paid, so the account is opened.
+    pub(crate) fn next(&mut self) -> Option<StorageWork> {
+        if let Then::Paying(page) = &mut self.then {
+            page.opens_browser();
+        }
+        self.next.take().map(|next| match next {
+            Next::Work(work) => StorageWork::Pay { work, language: self.language.clone() },
+            Next::OpenAccount => StorageWork::Open(None),
+        })
     }
 
     /// The rules with which her account begins. Whoever was invited for a company opens the account of a company.
@@ -381,6 +429,16 @@ impl StoragePage {
                 self.then = Then::Joining { shown, line: String::new() };
                 self.error = Text::key("azdrive-storage-code-anew");
             }
+            StorageDone::Pay(done) => {
+                if let Then::Paying(page) = &mut self.then {
+                    self.next = page.done(done);
+                }
+            }
+            StorageDone::Failed(why) if matches!(self.then, Then::Paying(_)) => {
+                if let Then::Paying(page) = &mut self.then {
+                    page.not_opened(why);
+                }
+            }
             StorageDone::Failed(why) => {
                 if self.picker.waits() {
                     // There was no folder for the storage, so nobody was asked.
@@ -417,6 +475,8 @@ struct Held {
     with: Option<With>,
     sign_up: Option<SignUp>,
     joining: Option<Joining>,
+    /// The payments of the new account. `None` as well when its storage takes no money.
+    till: Option<Till>,
 }
 
 /// A storage that is asked or connected.
@@ -444,6 +504,7 @@ impl Held {
     fn end(&mut self) {
         self.sign_up = None;
         self.joining = None;
+        self.till = None;
         let Some(mut with) = self.with.take() else {
             return;
         };
@@ -485,6 +546,7 @@ impl StorageWork {
     pub(crate) const fn cuts_data(&self) -> bool {
         match self {
             StorageWork::Open(_) | StorageWork::Hear(_) => true,
+            StorageWork::Pay { work, .. } => work.cuts_data(),
             // "Show my drives" can make the first space, and the next try goes on with the same one.
             StorageWork::Pick(..) | StorageWork::SignUp { .. } | StorageWork::Join | StorageWork::Again(_) => false,
         }
@@ -493,7 +555,11 @@ impl StorageWork {
     /// Whether it writes or reads the keys of this computer.
     pub(crate) const fn asks_keyring(&self) -> bool {
         match self {
-            StorageWork::SignUp { .. } | StorageWork::Open(_) | StorageWork::Hear(_) | StorageWork::Again(_) => true,
+            StorageWork::SignUp { .. }
+            | StorageWork::Open(_)
+            | StorageWork::Pay { .. }
+            | StorageWork::Hear(_)
+            | StorageWork::Again(_) => true,
             // The question who runs a storage and the code of this computer need no key that is kept.
             StorageWork::Pick(..) | StorageWork::Join => false,
         }
@@ -501,8 +567,21 @@ impl StorageWork {
 
     /// Does it. Blocking: the network, the disk and the keychain.
     pub(crate) fn run(self, talk: &Talk, accounts: &Accounts, keys: &Arc<dyn KeyringStore>) -> StorageDone {
+        let pays = match &self {
+            StorageWork::Pay { work, .. } => {
+                work.pauses();
+                true
+            }
+            StorageWork::Pick(..)
+            | StorageWork::SignUp { .. }
+            | StorageWork::Open(_)
+            | StorageWork::Join
+            | StorageWork::Hear(_)
+            | StorageWork::Again(_) => false,
+        };
         let mut held = talk.held();
-        self.try_run(&mut held, accounts, keys).unwrap_or_else(|why| StorageDone::Failed(says(&why)))
+        let done = self.try_run(&mut held, accounts, keys);
+        done.unwrap_or_else(|why| if pays { StorageDone::Pay(PayDone::Failed(says(&why))) } else { StorageDone::Failed(says(&why)) })
     }
 
     fn try_run(self, held: &mut Held, accounts: &Accounts, keys: &Arc<dyn KeyringStore>) -> Result<StorageDone, NotOpen> {
@@ -550,6 +629,14 @@ impl StorageWork {
                 let sign_up = held.sign_up.as_ref().ok_or_else(gone)?;
                 let device = sign_up.send(client, version(), voucher)?;
                 came_in(held, &device, accounts)
+            }
+            StorageWork::Pay { work, language } => {
+                if held.till.is_none() {
+                    let (with, client) = held.connected()?;
+                    let till = Till::of_new(&with.folder.folder, client, &language)?;
+                    held.till = till;
+                }
+                Ok(StorageDone::Pay(work.run(held.till.as_ref())))
             }
             StorageWork::Join => {
                 let joining = Joining::begin()?;

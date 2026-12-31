@@ -30,8 +30,8 @@ use crate::members::{
     AppSpec, Away, InRole, Invite, KeyStands, LogMoment, Member, MemberState, WaySet,
 };
 use crate::ops::{
-    AppName, EntitlementState, EntitlementVersion, EscrowReason, Names, NextGroupKey, Op, OpName,
-    PolicyScope, WayKeys,
+    AppName, EntitlementState, EntitlementVersion, EscrowReason, NameOf, Names, NextGroupKey, Op,
+    OpName, PolicyScope, WayKeys,
 };
 use crate::proposal::Signer;
 use crate::roles::Role;
@@ -1050,6 +1050,14 @@ fn cases() -> Vec<Case> {
         case("last_day.about none", |s| newest_row(s).about.clear()),
         case("last_day.about", |s| {
             newest_row(s).about.insert(Whom::Order(ChainSeq::new(900)));
+        }),
+        case("last_day.about the name of a member", |s| {
+            let who = NameOf::Member { member: member(90) };
+            newest_row(s).about.insert(Whom::Name(who));
+        }),
+        case("last_day.about the name of a device", |s| {
+            let who = NameOf::Device { device: device(90) };
+            newest_row(s).about.insert(Whom::Name(who));
         }),
     ]
 }

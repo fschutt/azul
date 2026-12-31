@@ -20,7 +20,7 @@ use azlin_client::{Client, Found, HeadStep, History, Instead, Moved, Named, Ours
 use azlin_cluster_map::fixture::map_key;
 use azlin_known::Read;
 use azlin_seams::{AccountId, RestoreEpoch};
-use azlin_space_log::{EntryRef, Members};
+use azlin_space_log::{EntryRef, Members, ReadSoFar};
 use azlin_wire::ids::{MapEpoch, MapMark, ObjectName};
 use azul_testroom::Room;
 use common::{
@@ -83,6 +83,10 @@ impl History for Restless<'_> {
 
     fn members(&self) -> &dyn Members {
         self.log.members()
+    }
+
+    fn lists(&self) -> &dyn ReadSoFar {
+        self.log.lists()
     }
 }
 

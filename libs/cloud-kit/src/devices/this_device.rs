@@ -52,13 +52,14 @@ struct Inner {
     client: Arc<Client>,
     voice: Arc<Voice>,
     own: OwnDevice,
+    version: ClientVersion,
     /// Held while the lists are read, so two parts of a program do not ask for the same thing at once.
     lists: Mutex<Lists>,
     drives: Mutex<OpenDrives>,
 }
 
 /// The drives that somebody uses now, each by its space and its folder.
-type OpenDrives = BTreeMap<(SpaceId, PathBuf), WeakDrive>;
+type OpenDrives = BTreeMap<(SpaceId, PathBuf), Arc<Mutex<Option<WeakDrive>>>>;
 
 struct Lists {
     team: TeamLog,
@@ -182,6 +183,7 @@ impl ThisDevice {
             client,
             voice,
             own,
+            version,
             lists: Mutex::new(Lists {
                 team: TeamLog::new(account, trusted),
                 spaces: BTreeMap::new(),
@@ -210,6 +212,11 @@ impl ThisDevice {
     #[must_use]
     pub fn id(&self) -> DeviceId {
         self.0.own.id()
+    }
+
+    /// The version of this program.
+    pub(super) fn version(&self) -> ClientVersion {
+        self.0.version
     }
 
     /// The spaces whose drive this computer can open, the first one of the account first.
@@ -276,14 +283,17 @@ impl ThisDevice {
         let Some(folder) = folder else {
             return self.new_drive(space, device_name, None);
         };
-        let place = (space, folder.clone());
-        // Held while it opens, so no other thread opens it too. An entry is written in one step, so all are good after a panic.
-        let mut open = (self.0.drives.lock()).unwrap_or_else(PoisonError::into_inner);
-        if let Some(drive) = open.get(&place).and_then(WeakDrive::upgrade) {
+        // Each entry is written in one step, so all are good after a panic.
+        let mut drives = (self.0.drives.lock()).unwrap_or_else(PoisonError::into_inner);
+        let place = Arc::clone(drives.entry((space, folder.clone())).or_default());
+        drop(drives);
+        // Held while this one opens, so no other thread opens it too. The other drives do not wait for it: a server can take a minute to answer.
+        let mut open = place.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(drive) = open.as_ref().and_then(WeakDrive::upgrade) {
             return Ok(drive);
         }
         let drive = self.new_drive(space, device_name, Some(folder))?;
-        open.insert(place, drive.weak());
+        *open = Some(drive.weak());
         Ok(drive)
     }
 
@@ -404,14 +414,19 @@ impl ThisDevice {
 
     /// The keys of the person of this computer, the newest first.
     pub(super) fn person(&self, team: &TeamLog, now: Stamp) -> Result<Vec<KeyBundle>, Fault> {
-        self.asked(|| {
+        let keys = self.asked(|| {
             Ok(block_on(read_person(
                 &self.0.client,
                 team,
                 &self.0.own,
                 now,
             ))??)
-        })
+        })?;
+        if let Some(newest) = keys.first() {
+            // drop: the next reading writes it, and without it a computer that is taken out keeps what it could not send
+            drop(self.0.folder.keeps_person_key(newest));
+        }
+        Ok(keys)
     }
 
     /// What this person opens keys with: her own keys and those of her groups. Somebody can be in a space only by a group, and then the key of the

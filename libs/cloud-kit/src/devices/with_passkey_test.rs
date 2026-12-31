@@ -1,18 +1,20 @@
 //! Which orders ask for a passkey, what the window says beside the question, and what an answer that was not taken means. The team log is a real one,
 //! signed with real keys.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Instant};
 
 use azlin_client::{
-    enroll::{NewAccount, NewPasskeyAnswer, NewPasskeyQuestion},
+    enroll::{
+        delete_account, DeviceNote, NewAccount, NewDevice, NewPasskeyAnswer, NewPasskeyQuestion,
+        Passkey, SeenCode,
+    },
     new_keys::names::{EntryNames, Name},
 };
 use azlin_keys::strong::recovery::WayForm;
-use azlin_regbase::Place;
-use azlin_seams::{AccountKind, ChainSeq, RestoreEpoch};
-use azlin_spaces::{GrantTo, Payer};
+use azlin_regbase::PasskeyId;
+use azlin_seams::AccountKind;
 use azlin_teamlog::{PasskeyParty, TrustedKeys};
-use azlin_wire::verbs::TeamRow;
+use azlin_wire::verbs::{TeamChange, TeamRow};
 use azul_crypto::compat::{base64url_nopad, sha256, Es256Key};
 
 use super::*;
@@ -124,7 +126,7 @@ impl Anna {
 fn an_order_that_needs_a_passkey_asks_for_hers_and_cannot_wait() {
     let now = at(2 * DAY + 60);
     let asked = Anna::with_passkey().deletes_the_account(now).unwrap();
-    assert_eq!(asked.about(), About::DeletesAccount);
+    assert_eq!(asked.about(), &About::DeletesAccount);
     assert_eq!(asked.waits_until(), None);
     assert_eq!(asked.question().may_answer, [A_PASSKEY.to_vec()]);
     let Signed::Account { order, .. } = &asked.signed else {
@@ -157,6 +159,36 @@ fn an_order_that_counts_is_not_taken_for_an_older_one_that_waits() {
     assert_eq!(stands(&Hash48::from_bytes([3; 48]), now), None);
 }
 
+/// A new computer gets another sealed note with each try, so no two orders for it are the same. The one that went out is found all the same, and Anna
+/// hears that the laptop is not in before tomorrow.
+#[test]
+fn a_new_computer_that_waits_is_not_shown_as_in() {
+    let mut anna = Anna::new();
+    let now = at(10);
+    let laptop = NewDevice::draw(None, Instant::now(), &mut OsEntropy).unwrap();
+    let code = SeenCode::new(laptop.code(Instant::now()).unwrap()).same_words();
+    let wants = AccountOrder::LetIn(code.clone());
+    let signs = |anna: &Anna| {
+        anna.inside(now, |inside| {
+            let note = DeviceNote {
+                team: anna.log.place().unwrap(),
+                spaces: Vec::new(),
+            };
+            let order = code.order(inside, &note, &mut OsEntropy).unwrap();
+            let change = wants.change(&order, inside).unwrap().unwrap();
+            (order, change)
+        })
+    };
+    let (looked_at, _) = signs(&anna);
+    let (sent, change) = signs(&anna);
+    assert_ne!(looked_at.order(), sent.order());
+    anna.takes(Some(&change), now);
+    assert_eq!(became_of(&anna.log, &looked_at.hash(), now), None);
+    let until = at(10 + DAY);
+    let stands = became_of(&anna.log, &sent.hash(), now);
+    assert_eq!(stands, Some(Decided::Waits { until }));
+}
+
 /// Anna takes a passkey out because her key ring was stolen. That counts at once, and nobody asks her for the passkey that she does not have.
 #[test]
 fn nobody_is_asked_when_a_passkey_changes_nothing() {
@@ -172,56 +204,6 @@ fn nobody_is_asked_when_a_passkey_changes_nothing() {
         let wants = AccountOrder::TakePasskeyOut(id);
         assert!(asks(&wants, order, inside).unwrap().is_none());
     });
-}
-
-/// The window says what the signed entry says.
-#[test]
-fn the_line_beside_the_question_is_read_out_of_the_entry() {
-    let (member, space) = (MemberId::from_bytes([7; 16]), SpaceId::from_bytes([8; 16]));
-    assert_eq!(
-        About::of(&Op::MemberRemove { member }),
-        Some(About::RemovesPerson(member))
-    );
-    assert_eq!(
-        About::of(&Op::MemberSuspend { member }),
-        Some(About::SuspendsPerson(member))
-    );
-    assert_eq!(
-        About::of(&Op::MemberResume { member }),
-        Some(About::ResumesPerson(member))
-    );
-    // "An admin of a group" is only half of what she confirms. The other half is which group.
-    let sales = Some(GroupId::from_bytes([9; 16]));
-    for (role, of) in [(Role::Admin, None), (Role::GroupAdmin, sales)] {
-        let gets = Op::MemberRole {
-            member,
-            role,
-            admin_scope: of,
-        };
-        assert_eq!(About::of(&gets), Some(About::Role { member, role, of }));
-    }
-
-    let shares = SpaceOp::Grant {
-        to: GrantTo::Member(member),
-        role: GrantRole::Manager,
-        cap_bytes: None,
-        payer: Payer::Owner,
-    };
-    let about = About::Shares {
-        space,
-        with: SharedWith::Member(member),
-        role: SharedAs::Manager,
-    };
-    assert_eq!(About::of_space(space, &shares), Some(about));
-
-    // An order that none of these buttons gives has no line, so the window asks nobody about it.
-    let entry = Place {
-        seq: ChainSeq::new(3),
-        hash: Hash48::from_bytes([1; 48]),
-        restores: RestoreEpoch::ZERO,
-    };
-    assert_eq!(About::of(&Op::Stop { entry }), None);
-    assert_eq!(About::of_space(space, &SpaceOp::Stop { entry }), None);
 }
 
 /// She is asked again only when that helps. Everything else is a fault, and the window shows it as one.

@@ -47,7 +47,7 @@ use crate::rows::{
 use crate::share_rows::{RequestPart, ShareRowKey, ShareRowOf, SharedId};
 use crate::space_rows::{Droppable, SpaceRowKey, SpaceRowOf};
 use crate::sync_rows::{
-    ObjectAt, ObjectChange, ObjectFact, ObjectSeen, SyncOver, SyncRow, SyncRowKey, SyncTable,
+    ObjectAt, ObjectChange, ObjectFact, SyncOver, SyncRow, SyncRowKey, SyncTable,
 };
 use crate::team_rows::{TeamRowKey, TeamRowOf};
 
@@ -1089,7 +1089,8 @@ impl RegistryRead for MemRegistry {
     }
 
     fn stored(&self, account: &AccountId) -> Result<ByteCount, StoreError> {
-        // no objects is a number that is known, and it is none
+        // No objects is a number that is known, and it is none. A test sets the number with `store_bytes`: here it does not move with the objects,
+        // and what the row of the account says that it holds does not either. The real store does both.
         Ok(self.stored.get(account).copied().unwrap_or(ByteCount::ZERO))
     }
 
@@ -2011,29 +2012,10 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         }
     }
 
-    /// What the base says, without the objects that these changes hide and with those that they show again. An object that is hidden counts
-    /// for nobody, so its bytes were taken off already when they go.
-    ///
-    /// Example: two orders to delete stand in one batch, 100 GB each, and 400 GB are stored. The second one sees 300 GB. So it comes to the same
-    /// result as on a server that applies the two one by one.
     fn stored(&self, account: &AccountId) -> Result<ByteCount, StoreError> {
-        let counts = |fact: ObjectFact| match fact.seen {
-            ObjectSeen::There => fact.length.get(),
-            ObjectSeen::Hidden { .. } => 0,
-        };
-        let (mut gone, mut back) = (0_u64, 0_u64);
-        for change in &self.changes {
-            if let Change::ChangeObject(change) = change {
-                if change.at.account == *account {
-                    gone = gone.saturating_add(counts(change.was));
-                    back = back.saturating_add(change.after().map_or(0, counts));
-                }
-            }
-        }
-        let stored = self.base.stored(account)?.get();
-        Ok(ByteCount::new(
-            stored.saturating_add(back).saturating_sub(gone),
-        ))
+        // An order that hides an object or shows it again moves its bytes too. The store counts them when it commits the order, so this is what
+        // the account had before it.
+        self.base.stored(account)
     }
 
     fn member(

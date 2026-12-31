@@ -47,6 +47,7 @@ use super::{map, out};
 
 pub(crate) mod net;
 pub(crate) mod papers;
+pub(crate) mod storage;
 
 /// A client of the storage that is nobody there: it has no account and shows no credential. `folder` belongs to it alone.
 ///
@@ -193,8 +194,7 @@ impl Orders {
         file: Vec<u8>,
     ) -> anyhow::Result<StoreDone> {
         let mut desk = self.desk(server, OrderDesk::Store).await?;
-        let ended = desk.order(order, file).await?;
-        done(&server.name, ended)
+        storage::carry_out(&mut desk, order, file, storage::Patience::STANDARD).await
     }
 
     /// Changes the network of the server with this number, gets in again and says yes ([`net::set`]).

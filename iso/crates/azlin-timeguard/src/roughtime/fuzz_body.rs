@@ -24,8 +24,10 @@ pub enum Fuzzed {
 /// Reads `data` as a message, as a packet and as an answer.
 #[must_use]
 pub fn fuzz_one(data: &[u8]) -> Fuzzed {
+    // drop: any answer is right here, and only a panic would be a fault
     let _: Result<Message<'_>, _> = Message::parse(data);
     if let Ok(message) = unframe(data) {
+        // drop: the same as above, for what stands in the packet
         let _: Result<Message<'_>, _> = Message::parse(message);
     }
     let Ok(key) = ServerKey::new(SOME_KEY) else {

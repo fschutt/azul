@@ -26,7 +26,7 @@ use azlin_wire::{
     values::{ReadBytes, Setting},
     verbs::{
         HasMap, HowMuch, MapBody, MapGet, ObjectGet, RestoreFound, RestoreGet, RestoreOf,
-        SignedRestore, Wanted,
+        SignedRestore, Wanted, WhoseRow,
     },
 };
 use bytes::Bytes;
@@ -93,6 +93,14 @@ enum Asked {
     Newest,
 }
 
+/// The question for a restore of the whole storage, with the row of the own account.
+const fn own(number: Setting<RestoreEpoch>) -> RestoreGet {
+    RestoreGet {
+        number,
+        of: WhoseRow::Own,
+    }
+}
+
 impl Asked {
     /// Whether the document of a server belongs to the question. `asker` is the account whose credential was shown with it.
     fn is_answered_by(self, document: &SignedRestore, asker: Option<AccountId>) -> bool {
@@ -106,12 +114,12 @@ impl Asked {
             }
             Asked::OfStorage { number } => {
                 let number = Setting::Is(number);
-                let checked = RestoreGet { number }.check_record(document, asker);
+                let checked = own(number).check_record(document, asker);
                 checked.is_ok()
             }
             Asked::Newest => {
                 let number = Setting::Unset;
-                let checked = RestoreGet { number }.check_record(document, asker);
+                let checked = own(number).check_record(document, asker);
                 checked.is_ok()
             }
         }
@@ -316,13 +324,13 @@ impl Client {
         let most = SignedRestore::MOST;
         let answer = match as_whom {
             As::Stranger => {
-                let sending = Sending::new(RestoreGet { number }, Bytes::new());
+                let sending = Sending::new(own(number), Bytes::new());
                 let sending = sending.ok_or_else(unwritable)?;
                 let write = move |_: &Exporter| Ok(sending.clone());
                 Box::pin(self.ask_as_stranger(write, most, whom)).await
             }
             As::Ourselves => {
-                let make = |_| Ok(RestoreGet { number });
+                let make = |_| Ok(own(number));
                 Box::pin(self.ask(make, Bytes::new(), most, whom)).await
             }
         };

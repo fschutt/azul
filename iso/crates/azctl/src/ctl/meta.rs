@@ -16,15 +16,15 @@
 //! word to the others. The servers 1 and 2 go on within half a minute.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
+use azinit::contract::orders::{StoreDone, StoreOrder};
 use azlin_metasafety::skip::verify_skip;
 use azlin_metasafety::{
     retry_preflight, skip_preflight, EntryHash, Preflight, RetryPreflight, ServerReport,
     SignedSkip, SkipPlace, SkipRecord, Stuck,
 };
 use azlin_proto::admin_doc::{
-    LogEntryName, MetaRetryAnswer, MetaSkipAnswer, MetaSkipRequest, NodeAdminStatus, Route,
+    LogEntryName, MetaRetryAnswer, MetaSkipAnswer, MetaSkipRequest, NodeAdminStatus,
 };
 use azlin_proto::control::Node;
 use azlin_proto::placement::map::{ClusterMap, ServerState};
@@ -32,8 +32,7 @@ use azlin_proto::placement::names::ClusterName;
 use azlin_regbase::{DayStart, LeaderTime, LogIndex, MetaGroupId, VoterId};
 use clap::Subcommand;
 use futures::future::join_all;
-use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use azinit::util::now;
 
@@ -44,9 +43,6 @@ use super::ops::Ops;
 use super::out::{self, Action, Progress};
 use super::signed::Signed;
 use super::target::{Target, TargetKind, Targets};
-
-/// How long a server may take for an order: it waits for the entry that it is applying, and writes the order to its disk.
-const ORDER_WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Subcommand, Debug)]
 pub enum MetaCmd {
@@ -93,22 +89,22 @@ trait Door {
     /// The status of a server, or why there is none.
     async fn status(&self, server: u64) -> Result<NodeAdminStatus, String>;
 
-    /// Gives a server an order. The answer is the text of its document.
-    async fn order(&self, server: u64, route: Route, body: &Value) -> Result<String, NoOrder>;
+    /// Gives a server an order.
+    async fn order(&self, server: u64, order: StoreOrder) -> Result<StoreDone, NoOrder>;
 
     /// This run is still the only one that gives orders.
     async fn is_ours(&self) -> anyhow::Result<()>;
 }
 
-/// The admin ports.
-struct AdminPorts<'a> {
+/// Orders over azlin/1, signed with the map key.
+struct SignedOrders<'a> {
     ops: &'a Ops,
     nodes: Vec<Signed<Node>>,
     /// None for a plan.
     run: Option<&'a Operation>,
 }
 
-impl AdminPorts<'_> {
+impl SignedOrders<'_> {
     fn node(&self, server: u64) -> Result<&Signed<Node>, String> {
         let id = i64::try_from(server).ok();
         let row = self.nodes.iter().find(|n| Some(n.id) == id);
@@ -116,24 +112,23 @@ impl AdminPorts<'_> {
     }
 }
 
-impl Door for AdminPorts<'_> {
+impl Door for SignedOrders<'_> {
     async fn status(&self, server: u64) -> Result<NodeAdminStatus, String> {
-        self.ops.node_status(self.node(server)?).await
+        let status = self.ops.node_status(self.node(server)?).await;
+        status.map_err(|why| format!("{why:#}"))
     }
 
-    async fn order(&self, server: u64, route: Route, body: &Value) -> Result<String, NoOrder> {
+    async fn order(&self, server: u64, order: StoreOrder) -> Result<StoreDone, NoOrder> {
         let node = self.node(server).map_err(NoOrder::Refused)?;
-        let post = reqwest::Method::POST;
-        let sent = self
-            .ops
-            .admin_send(node, post, route.path(), Some(body), ORDER_WAIT);
-        match sent.await {
-            Ok((200..=299, text)) => Ok(text),
-            Ok((400..=499, why)) => Err(NoOrder::Refused(why.trim().to_string())),
-            // a fault in the server, which may have come after it wrote the order to its disk
-            Ok((code, why)) => Err(NoOrder::NotKnown(format!("{} (HTTP {code})", why.trim()))),
-            Err(why) => Err(NoOrder::NotKnown(why)),
-        }
+        self.ops.store(node, order).await.map_err(|why| {
+            let said = format!("{why:#}");
+            if out::kind_of(&why) == out::REFUSED {
+                NoOrder::Refused(said)
+            } else {
+                // a fault in the server can come after it wrote the order to its disk
+                NoOrder::NotKnown(said)
+            }
+        })
     }
 
     async fn is_ours(&self) -> anyhow::Result<()> {
@@ -483,13 +478,17 @@ async fn send_skip(
     let index = record.index;
     let mut progress = Progress::new();
     progress.next(format!("azctl meta skip {index}"));
-    let body = json!(MetaSkipRequest { signed });
+    let skip = StoreOrder::SkipEntry(MetaSkipRequest { signed });
+    let its = |done| match done {
+        StoreDone::Skips(answer) => Some(answer),
+        _ => None,
+    };
     for server in order {
         let who = name(map, *server);
         let step = format!("{who} passes entry {index} over");
-        let route = Route::MetaSkip;
+        let skip = skip.clone();
         let answer: MetaSkipAnswer =
-            give(door, &mut progress, &who, *server, route, &body, &step).await?;
+            give(door, &mut progress, &who, *server, skip, its, &step).await?;
         match answer {
             MetaSkipAnswer::Waits | MetaSkipAnswer::WaitedAlready => {}
             MetaSkipAnswer::BehindUs { applied } => {
@@ -608,16 +607,20 @@ async fn send_retry(
     let index = at.index;
     let mut progress = Progress::new();
     progress.next(format!("azctl meta retry {index}"));
-    let body = json!(LogEntryName {
+    let retry = StoreOrder::RetryEntry(LogEntryName {
         index: index.get(),
         entry: at.entry.to_string(),
     });
+    let its = |done| match done {
+        StoreDone::Tries(answer) => Some(answer),
+        _ => None,
+    };
     for server in order {
         let who = name(map, *server);
         let step = format!("{who} tries entry {index} again");
-        let route = Route::MetaRetry;
+        let retry = retry.clone();
         let answer: MetaRetryAnswer =
-            give(door, &mut progress, &who, *server, route, &body, &step).await?;
+            give(door, &mut progress, &who, *server, retry, its, &step).await?;
         let done = match answer {
             MetaRetryAnswer::TriesAgain => step,
             // a new release came in between
@@ -643,7 +646,7 @@ async fn group<'a>(
     ops: &'a Ops,
     cluster: &str,
     run: Option<&'a Operation>,
-) -> anyhow::Result<(ClusterMap, AdminPorts<'a>)> {
+) -> anyhow::Result<(ClusterMap, SignedOrders<'a>)> {
     let Some((_, map)) = map::published(&ops.ctl, &ops.env, cluster).await? else {
         return Err(out::err(
             out::NOT_FOUND,
@@ -651,7 +654,7 @@ async fn group<'a>(
         ));
     };
     let nodes = ops.ctl.nodes(None).await?;
-    Ok((map, AdminPorts { ops, nodes, run }))
+    Ok((map, SignedOrders { ops, nodes, run }))
 }
 
 fn place_of(cluster: &str) -> anyhow::Result<SkipPlace> {
@@ -669,21 +672,21 @@ fn clock() -> anyhow::Result<LeaderTime> {
     Ok(LeaderTime::from_secs(secs))
 }
 
-/// Gives one server an order and reads its answer. An order that may have come there is said to be one.
-async fn give<T: DeserializeOwned>(
+/// Gives one server an order and takes `its` part out of the answer. An order that may have come there is said to be one.
+async fn give<T>(
     door: &impl Door,
     progress: &mut Progress,
     who: &str,
     server: u64,
-    route: Route,
-    body: &Value,
+    order: StoreOrder,
+    its: impl FnOnce(StoreDone) -> Option<T>,
     step: &str,
 ) -> anyhow::Result<T> {
     progress.check(door.is_ours().await)?;
-    let why = match door.order(server, route, body).await {
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(answer) => return Ok(answer),
-            Err(why) => NoOrder::NotKnown(format!("its answer does not read: {why}")),
+    let why = match door.order(server, order).await {
+        Ok(done) => match its(done) {
+            Some(answer) => return Ok(answer),
+            None => NoOrder::NotKnown("its answer belongs to another order".to_string()),
         },
         Err(why) => why,
     };

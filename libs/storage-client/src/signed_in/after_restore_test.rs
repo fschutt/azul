@@ -49,11 +49,11 @@ fn back_to(number: u64, before: u64, end: u64) -> VerifiedRestore {
     signed(number, &rows_of([RestoreRow::Chain { head, before }]))
 }
 
-fn rows_of(rows: impl IntoIterator<Item = RestoreRow>) -> RestoreRows {
+pub(in crate::signed_in) fn rows_of(rows: impl IntoIterator<Item = RestoreRow>) -> RestoreRows {
     RestoreRows::new(rows).unwrap()
 }
 
-fn signed(number: u64, rows: &RestoreRows) -> VerifiedRestore {
+pub(in crate::signed_in) fn signed(number: u64, rows: &RestoreRows) -> VerifiedRestore {
     let at = Stamp::from_secs(1_800_000_000);
     let mut record = rows.record(RestoreEpoch::new(number), at).unwrap();
     record.signatures = vec![RestoreSig {
@@ -69,7 +69,9 @@ fn signed(number: u64, rows: &RestoreRows) -> VerifiedRestore {
     .unwrap()
 }
 
-fn read(records: impl IntoIterator<Item = VerifiedRestore>) -> Arc<Restores> {
+pub(in crate::signed_in) fn read(
+    records: impl IntoIterator<Item = VerifiedRestore>,
+) -> Arc<Restores> {
     let mut restores = Restores::new();
     for record in records {
         restores.add(record).unwrap();

@@ -8,7 +8,7 @@ use azlin_regbase::SignerId;
 use azlin_seams::{hash48, DeviceId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, UnixTime};
 
 pub use crate::kind::{Kind, Losses};
-use crate::names::{EntryNumber, EntryRef};
+use crate::names::{EntryNumber, EntryRef, Replaced};
 
 /// The most packs that one entry adds and replaces together. A compaction of more packs makes several entries.
 pub const MOST_PACKS: usize = 1_024;
@@ -70,6 +70,15 @@ impl Before {
             Before::Merged(a, b) => (Some(a), Some(b)),
         };
         a.into_iter().chain(b)
+    }
+
+    /// The head that such an entry replaces. Of the two entries of a merge it is the later one.
+    #[must_use]
+    pub fn replaced(&self) -> Replaced {
+        match self {
+            Before::First => Replaced::Nothing,
+            Before::After(entry) | Before::Merged(_, entry) => Replaced::Head(entry.value_hash()),
+        }
     }
 
     /// The highest number before; 0 when there is none.

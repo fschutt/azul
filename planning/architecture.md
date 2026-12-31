@@ -892,7 +892,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - **`restore_get`** reads the signed record of a restore of the whole storage, the newest one or the one with a number,
     without naming a space. Example: the storage was set back to a copy in March. Whoever opens an account in April has
     to write the number of that restore into the first entry, and has no space yet in which `object_get` could show it.
-    Everybody may ask. A member also gets the row of the team log of the account; a stranger gets no row.
+    Everybody may ask. A member also gets the row of the team log of the account; a stranger gets no row. Whoever reads
+    in a space asks with its number for the row of another account that has the space or has a guest in it. Example:
+    after the restore Anna's device has to know which keys of Carol, a guest from another company, are from before.
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
   (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel`, `object_list`,
   `object_restore`.
@@ -3992,7 +3994,7 @@ were shown two histories is proven only by two signed heads, and the devices com
 
 **The log of a space** says how its files came to be what they are (libs/space-log). The head of a space has no
 signature, so it only says where to look. It points to an entry, and the device that moved the head has made and signed
-that entry (`azlin-space-entry-v1`, suite 3).
+that entry (`azlin-space-entry-v2`, suite 3).
 - An entry says its number, the hash (SHA-384) of the entry before it, the root of the files, the new packs with their
   lengths and sums, who made it, and the places in the space chain and in the team log at which the right to write is
   looked up. These places never fall along the log.

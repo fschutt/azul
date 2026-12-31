@@ -19,16 +19,17 @@ use azlin_content::{
     PackId,
 };
 use azlin_known::Read;
-use azlin_linkkit::PublicLinkId;
-use azlin_regbase::{LeaderTime, MemberId};
+use azlin_linkkit::{request::SendTo, PublicLinkId};
+use azlin_regbase::{LeaderTime, MemberId, RequestId};
 use azlin_seams::{Epoch, Secret, SpaceId};
 use azlin_spaces::RekeyReason;
 use azlin_wire::{
     ids::{Again, LinkRevision, ObjectName},
     values::{Amount, List, Setting, Switch},
     verbs::{
-        AfterLink, Link, LinkCreate, LinkEnded, LinkGrants, LinkMade, LinkOption, LinkParts,
-        LinkRevoke, LinkState, LinkUpdate, LinkUpdated, LinkUpdating, LinkUse, LinksOf, PausedBy,
+        AfterLink, Link, LinkChange, LinkCreate, LinkEnded, LinkGrants, LinkMade, LinkOption,
+        LinkParts, LinkRevoke, LinkState, LinkUpdate, LinkUpdated, LinkUpdating, LinkUse, LinksOf,
+        PausedBy,
     },
 };
 use azul_storage::DriveError;
@@ -36,6 +37,7 @@ use azul_storage::DriveError;
 use super::{
     fault::Fault,
     links::{LinkFault, LinkStorage, SpaceLinks},
+    space_change::NotChanged,
 };
 use crate::space::Keys;
 
@@ -65,6 +67,9 @@ pub(super) struct Inside {
     pub(super) updated: VecDeque<Result<LinkUpdated, Fault>>,
     pub(super) revokes: Vec<usize>,
     pub(super) due: Option<RekeyReason>,
+    /// The next file requests that a link with a new address gets. Without one the old request is over.
+    pub(super) requests: VecDeque<SendTo>,
+    pub(super) ended_requests: Vec<RequestId>,
     /// Most of the servers are away.
     pub(super) few_servers: bool,
 }
@@ -188,6 +193,16 @@ impl LinkStorage for LinksInMemory {
                     changed: revision(2),
                 })
             }
+            (LinkUpdating::Options, Beside::Changes(changes)) => {
+                let options = &mut inside.links.get_mut(&ask.link).unwrap().options;
+                for change in changes.changes.as_slice() {
+                    match change {
+                        LinkChange::Upload { to } => options.upload = *to,
+                        other => panic!("{other:?}"),
+                    }
+                }
+                inside.answers(now())
+            }
             (LinkUpdating::Repoint { manifest }, Beside::Grants(grants)) => {
                 inside.grants = Some(grants.clone());
                 inside.links.get_mut(&ask.link).unwrap().manifest = manifest.clone();
@@ -246,6 +261,19 @@ impl LinkStorage for LinksInMemory {
 
     fn key_due(&self, _space: SpaceId) -> Result<Option<RekeyReason>, Fault> {
         Ok(self.inside().due)
+    }
+
+    fn another_request(
+        &self,
+        _space: SpaceId,
+        _old: RequestId,
+    ) -> Result<Option<SendTo>, NotChanged> {
+        Ok(self.inside().requests.pop_front())
+    }
+
+    fn end_request(&self, _space: SpaceId, request: RequestId) -> Result<(), NotChanged> {
+        self.inside().ended_requests.push(request);
+        Ok(())
     }
 }
 

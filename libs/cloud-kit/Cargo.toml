@@ -51,6 +51,7 @@ azlin-client = { path = "../storage-client", optional = true }
 azlin-chain = { path = "../chain", optional = true }
 azlin-content = { path = "../content", optional = true }
 azlin-known = { path = "../known", optional = true }
+azlin-policy = { path = "../policy", optional = true }
 azlin-regbase = { path = "../regbase", optional = true }
 azlin-seams = { path = "../seams", features = ["os-rng"], optional = true }
 azlin-space-log = { path = "../space-log", optional = true }
@@ -151,6 +152,7 @@ space = [
     "dep:azlin-client",
     "dep:azlin-content",
     "dep:azlin-known",
+    "dep:azlin-policy",
     "dep:azlin-regbase",
     "dep:azlin-seams",
     "dep:azlin-space-log",
