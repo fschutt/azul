@@ -7,7 +7,7 @@ use azlin_chain::{HeadPin, Restores, Running, Signed, TeamHead};
 use azlin_guest_proof::testkit::{device, member, Company, Servers};
 use azlin_guest_proof::{Account, Head, Keys, NoProof};
 use azlin_known::Read;
-use azlin_regbase::document_verifier;
+use azlin_regbase::{document_verifier, Place};
 use azlin_seams::{ChainSeq, Hash48, KeyId, RestoreEpoch, SpaceId, Span, Stamp};
 use azlin_space_log::{Author, Home, Members, Position, Writer};
 use azlin_spaces::{
@@ -148,9 +148,14 @@ impl Folder {
 
     /// The newest place of both lists.
     pub fn place(&self, ours: &Company) -> Position {
+        let (seq, hash) = self.last.expect("a first entry");
         Position {
-            space_chain: self.last.expect("a first entry").0,
-            team_log: ours.place().seq,
+            space_chain: Place {
+                seq,
+                hash,
+                restores: RestoreEpoch::ZERO,
+            },
+            team_log: ours.place(),
         }
     }
 
@@ -241,12 +246,21 @@ pub fn colleague(ours: &Company, n: u8) -> Author {
     }
 }
 
+/// The place with this number, as somebody names it who knows no restore. Whoever asks here has compared the hash before.
+pub fn named(seq: ChainSeq) -> Place {
+    Place {
+        seq,
+        hash: Hash48::from_bytes([0x5A; 48]),
+        restores: RestoreEpoch::ZERO,
+    }
+}
+
 /// Member `n` of another company, who names this place of the log of his company.
 pub fn guest(theirs: &Company, n: u8, log: ChainSeq) -> Author {
     Author {
         home: Home::Elsewhere {
             account: theirs.account(),
-            log,
+            log: named(log),
         },
         ..colleague(theirs, n)
     }

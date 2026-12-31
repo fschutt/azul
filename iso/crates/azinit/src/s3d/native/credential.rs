@@ -33,12 +33,12 @@ use azlin_regbase::{
 use azlin_registry::check::SignedWith;
 use azlin_registry::keys::KeyStanding;
 use azlin_wire::verbs::{Hardware, HelloBody, Proof};
+use tokio::runtime::Handle;
 use tokio::sync::{Mutex, Semaphore};
 
 use super::allowed::Free;
 use super::answer::Refused;
 use super::between::Link;
-use super::names::Bucket;
 use super::store::Store;
 use crate::s3d::control::Looked;
 
@@ -65,7 +65,7 @@ pub struct Judge {
 /// What this server may not have read yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NotRead {
-    /// The account, in the control database.
+    /// The account, in the registry. The group has signed a credential for it.
     Account,
     /// The identity key, in the signed map. Anybody can make one up.
     Identity,
@@ -88,7 +88,7 @@ impl Judge {
     /// The credential, when it holds and the one who shows it has its key.
     ///
     /// Example: Bob made his account a moment ago, and the group has a new credential key since this morning. A server
-    /// that was away since yesterday has read neither. It looks for each of the two once, and then lets him in.
+    /// that was away since yesterday has read neither. It reads as far as the leader has read, and then lets him in.
     ///
     /// # Errors
     /// It does not, or this node cannot tell now.
@@ -100,26 +100,15 @@ impl Judge {
     ) -> Result<VerifiedCredential, Refused> {
         let _place = self.line.try_acquire().map_err(|_| Refused::Busy)?;
         let shown = Arc::new(shown);
-        let (mut accounts, mut keys) = (None, None);
+        let mut looked = None;
         loop {
             let what = match self.once(store, link, &shown).await? {
                 Verdict::Holds(credential) => return Ok(credential),
                 Verdict::Refused(why) => return Err(why),
                 Verdict::NobodyKnows(what) => what,
             };
-            let looked = match what {
-                NotRead::Account => &mut accounts,
-                NotRead::Identity | NotRead::Key(_) | NotRead::Use(_) => &mut keys,
-            };
-            match *looked {
-                None => {
-                    *looked = Some(match what {
-                        NotRead::Account => store.look_again().await,
-                        NotRead::Identity | NotRead::Key(_) | NotRead::Use(_) => {
-                            self.read_on(store).await
-                        }
-                    });
-                }
+            match looked {
+                None => looked = Some(self.read_on(store).await),
                 Some(Looked::Answered) => return Err(after_a_look(what)),
                 // another node may know it, and whoever was asked may answer again in a moment
                 Some(Looked::NoAnswer) => return Err(Refused::Busy),
@@ -133,7 +122,7 @@ impl Judge {
             match store.catch_up().await {
                 Ok(()) => Looked::Answered,
                 Err(why) => {
-                    log::info!(target: "azlin::native", "azlin/1: this server has not read of the key of a credential, and reads no further now: {why}");
+                    log::info!(target: "azlin::native", "azlin/1: this server has not read of the key or the account of a credential, and reads no further now: {why}");
                     Looked::NoAnswer
                 }
             }
@@ -156,12 +145,12 @@ impl Judge {
         if anchors.from == AnchorsFrom::NoMap {
             return Err(Refused::NoMap);
         }
-        let (own, shown) = (store.clone(), Arc::clone(shown));
+        let (own, shown, runtime) = (store.clone(), Arc::clone(shown), Handle::current());
         let exporter = Exporter::from_bytes(link.exporter);
         // four signatures, two of them with ML-DSA-87: too long for a thread that serves connections
         let judged = tokio::task::spawn_blocking(move || {
             let _turn = turn;
-            judge(&own, &anchors, &exporter, &shown)
+            judge(&own, &runtime, &anchors, &exporter, &shown)
         });
         let judged = judged.await.map_err(|broken| {
             log::error!(target: "azlin::native", "azlin/1: the check of a credential broke off: {broken}");
@@ -308,6 +297,7 @@ async fn by_the_rows<S: Store>(store: &Free<S>, credential: VerifiedCredential) 
 
 fn judge<S: Store>(
     store: &Free<S>,
+    runtime: &Handle,
     anchors: &AnchorSet,
     exporter: &Exporter,
     shown: &HelloBody,
@@ -321,6 +311,7 @@ fn judge<S: Store>(
     };
     let groups = Accounts {
         store,
+        runtime,
         asked: Cell::new(Asked::Answered),
     };
     let checked = verify_credential_bytes(
@@ -376,24 +367,27 @@ fn refusal(why: CredError) -> Refused {
     }
 }
 
-/// Whether the control database could be asked about an account.
+/// Whether the registry could be asked about an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asked {
     Answered,
     NoAnswer,
 }
 
-/// The accounts that this node knows. All of them are on its one metadata group.
+/// The accounts that this server has read of, and the group that each of them is on. It is asked after the signatures of a
+/// credential were checked, so nobody makes this server read by showing it bytes that he made up.
 struct Accounts<'a, S: Store> {
     store: &'a Free<S>,
+    /// The check runs on a thread of its own, where it may wait for the rows.
+    runtime: &'a Handle,
     /// "I could not look" must not become "there is none".
     asked: Cell<Asked>,
 }
 
 impl<S: Store> AccountGroups for Accounts<'_, S> {
     fn group_of(&self, account: &AccountId) -> Option<MetaGroupId> {
-        match self.store.account(&Bucket::of(account)) {
-            Read::Known(_) => Some(MetaGroupId::FIRST),
+        match self.runtime.block_on(self.store.group_of(account)) {
+            Read::Known(group) => Some(group),
             Read::NotThere => None,
             Read::NotKnown(_) => {
                 self.asked.set(Asked::NoAnswer);

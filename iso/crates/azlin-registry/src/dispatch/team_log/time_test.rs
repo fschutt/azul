@@ -1,15 +1,17 @@
 //! What the team log does while the servers cannot agree how late it is. Example: they come up after a power cut, and somebody has cut them off
 //! from every time server. No wait begins then and none ends, and whatever takes a right away goes on.
 
+use azlin_chain::list_times;
 use azlin_regbase::{LeaderTime, Place};
-use azlin_seams::RestoreEpoch;
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use azlin_teamlog::{InRole, MemberState, Op, Role, TeamState};
 
 use super::bed::*;
 use super::state::{team_as_it_stands, team_at};
 use super::{AddsAs, NotAdded};
 use crate::digest::registry_digest;
-use crate::entries::{LogMark, LogOf};
+use crate::dispatch::guests::{team_to_sign, TeamToSign};
+use crate::entries::{EntryKey, LogMark, LogOf};
 use crate::store::{Change, Overlay, RegistryRead};
 
 const AN_HOUR: u64 = 3_600;
@@ -289,4 +291,57 @@ fn a_wait_ends_on_its_day_also_after_a_contradiction() {
     };
     assert_eq!(role_at(its_day - 1), Some(Role::Member));
     assert_eq!(role_at(its_day), Some(Role::Admin));
+}
+
+/// What a device works out from the times that stand beside the entries. That is what it gets when it asks for the log.
+fn times_beside_the_entries(bed: &Bed) -> Option<Hash48> {
+    let (newest, _) = bed.end.expect("a log with an entry");
+    let mut times = None;
+    for seq in ChainSeq::MIN.get()..=newest.get() {
+        let seq = ChainSeq::new(seq);
+        let key = EntryKey {
+            log: LogOf::Team,
+            seq,
+        };
+        let row = bed.fx.reg.log_entry(&bed.account, &key);
+        let row = row.expect("the store answers").expect("an entry");
+        times = Some(list_times(times.as_ref(), seq, &row.hash, row.time));
+    }
+    times
+}
+
+/// Alice's laptop reads the log and compares the times in it with the signed head, so nobody can tell it that her phone came a week earlier. An entry
+/// that comes while the servers do not know the time gets an earlier one. That one has to stand in both places too, for a server that has read the
+/// whole log anew as well.
+#[test]
+fn the_head_signs_the_times_that_stand_beside_the_entries() {
+    let mut bed = Bed::open();
+    let same = |bed: &Bed, now| {
+        let read_anew = team_to_sign(&bed.fx.reg, &Forgets, &bed.account, at(now));
+        let kept = TeamToSign {
+            team: bed.team(now),
+            at: at(now),
+        };
+        let beside = times_beside_the_entries(bed);
+        assert!(beside.is_some());
+        for to_sign in [read_anew.expect("a log that can be read"), kept] {
+            let head = to_sign.head(Hash48::ZERO);
+            assert_eq!(head.map(|head| head.times), beside);
+        }
+        beside
+    };
+    let opened = same(&bed, 10);
+    let phone = bed.phone_comes_with_the_paper(20);
+    bed.must(AddsAs::Recovering, phone, 20);
+    let (thief, end) = (place(&bed), 20 + 2 * A_DAY);
+    let with_phone = same(&bed, 30);
+    assert_ne!(opened, with_phone);
+
+    bed.loses_the_time(end - AN_HOUR);
+    let now = end + 3 * AN_HOUR;
+    let stop = says(ALICES_LAPTOP, Op::Stop { entry: thief });
+    let stop = bed.change(vec![stop], Vec::new(), now);
+    bed.must(AddsAs::Member, stop, now);
+    assert_eq!(newest(&bed), at(end - 1));
+    assert_ne!(with_phone, same(&bed, now));
 }

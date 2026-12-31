@@ -68,10 +68,13 @@ impl Writers<'_> {
         if self.team(here).is_none() || self.team(account).is_none() {
             return self.standing_by_proofs(author, at);
         }
-        self.team_at(here, at.team_log)
-            .and_then(|_| self.entry_at(at.space_chain))
+        let list = at.space_chain.seq;
+        self.today(here, &at.team_log)
+            .and_then(|team_log| self.team_at(here, team_log))
+            .and_then(|_| self.entry_at(list))
             .and_then(|entry| {
-                let place = self.looked_up_at(account, own, at.space_chain);
+                let own = self.today(account, &own);
+                let place = own.and_then(|own| self.looked_up_at(account, own, list));
                 place.and_then(|place| self.standing_by_the_log(account, place, author, entry))
             })
     }

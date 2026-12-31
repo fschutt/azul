@@ -37,22 +37,21 @@ async fn a_question_that_reads_hears_in_time_that_nothing_was_done() {
     assert_eq!(got.waits(), WhyWait::TooFew);
 }
 
-/// The account was made a moment ago, and the control database says nothing. RED when `hello` waits as long as that
-/// one does, or when the client hears that its credential does not hold: a device throws it away then.
+/// The account was made a moment ago, and the leader does not say how far he has read. RED when `hello` waits as long as he
+/// does, or when the client hears that its credential does not hold: a device throws it away then.
 #[tokio::test]
 async fn a_hello_hears_in_time_that_this_node_cannot_tell() {
     let bed = Bed::new();
-    let row = bed.desk.around().accounts.remove(&ALICE.to_string());
+    bed.desk.around().unread.insert(ALICE);
     let alice = bed.authority.app(ALICE, &[(HERS, AppPerms::READ)]);
     let (guest, exporter) = bed.stranger();
     let shown = alice.shows(exporter).encode().unwrap();
-    silent(&bed, CONTROL);
+    silent(&bed, READS_ON);
     let got = bed.ask_late(&guest, hello(Caller::Known), &shown).await;
     assert_eq!(got.waits(), WhyWait::TooFew);
     assert!(guest.session().is_none());
 
     bed.desk.speak();
-    bed.desk.around().late.extend(row);
     bed.guest(&alice).await;
 }
 

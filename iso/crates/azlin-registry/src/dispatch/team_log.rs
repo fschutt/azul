@@ -683,6 +683,9 @@ fn append(
 #[path = "team_log/bed_test.rs"]
 pub(crate) mod bed;
 #[cfg(test)]
+#[path = "team_log/carry_test.rs"]
+mod carry_tests;
+#[cfg(test)]
 #[path = "team_log/tests.rs"]
 mod tests;
 #[cfg(test)]

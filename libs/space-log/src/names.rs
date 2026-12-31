@@ -3,7 +3,6 @@
 use core::fmt;
 use core::num::NonZeroU64;
 
-use azlin_cbor::Value;
 use azlin_chain::LogEnd;
 use azlin_seams::{Entropy, EntropyError, Hash48, RestoreEpoch};
 
@@ -171,11 +170,11 @@ impl EntryRef {
         format!("log/{:016x}-{}", self.point.number.get(), self.name)
     }
 
-    /// The name of the sealed list of the versions that this entry brought ([`crate::VersionList`]). It lies beside the entry, so a device
-    /// that lost a race deletes both.
+    /// The name of the sealed list of the files that this entry touched ([`crate::RowList`]). It lies beside the entry, so a device that lost
+    /// a race deletes both.
     #[must_use]
-    pub fn versions_object(&self) -> String {
-        format!("{}.versions", self.object())
+    pub fn rows_object(&self) -> String {
+        format!("{}.rows", self.object())
     }
 
     /// The name of the sealed table of a compaction or a checkpoint ([`crate::origins`]).
@@ -197,14 +196,6 @@ impl EntryRef {
     /// [`Unknown::HeadValue`]: the bytes are no head that this program can read.
     pub fn from_head_value(bytes: &[u8]) -> Result<EntryRef, Unknown> {
         codec::read_head_value(bytes)
-    }
-
-    pub(crate) fn to_value(self) -> Value {
-        Value::Array(vec![
-            Value::Uint(self.point.number.get()),
-            Value::Bytes(self.point.hash.as_bytes().to_vec()),
-            Value::Bytes(self.name.0.to_vec()),
-        ])
     }
 }
 

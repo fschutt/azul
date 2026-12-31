@@ -166,6 +166,10 @@ fn text_of_every_op() -> Vec<String> {
         "82 18 20 id:02",
     ];
     rows.extend(texts.map(|text| text.replace("NO_RULE", NO_RULE)));
+    // The number 33, and the signed bytes of an order: the one of the row "82 07 id:02".
+    let order = byte_string(&entry_text(PHONE, "82 07 id:02"));
+    let order: Vec<String> = order.iter().map(|byte| format!("{byte:02x}")).collect();
+    rows.push(format!("82 18 21 {}", order.join(" ")));
     rows
 }
 
