@@ -16,7 +16,8 @@
 //! | the mailbox at each start | [`Mailbox::open`] |
 //! | through which server the mailbox sends | [`Mailbox::server_of`] |
 //! | the next keys, after somebody was taken out | by itself as long as the mailbox is open; [`Mailbox::keys_say`] |
-//! | the program goes out of the account, or was taken out, and its keys go | [`leave`] |
+//! | the person takes the program out of the account, and its keys go | [`leave`] |
+//! | a server says that the program was taken out | [`leaves_if_out`] |
 //!
 //! When a colleague lets the program in, and not the person herself, it counts a day later, so that she can say no. It keeps its keys then, and
 //! goes on by itself at the next [`Mailbox::open`] ([`Came::Waits`]).
@@ -25,8 +26,8 @@ use std::{fmt, path::PathBuf, sync::Arc};
 
 use azcloud_kit::{
     devices::{
-        connect, here, sign_out, AccountAddress, AccountFolder, AddressIs, AzlinText, Fault, Here, IfClosed, Joining, MailAddress, MailDoor,
-        MailSecurity, Shown, SignedOut, StillOnTheWay, ThisDevice, Way,
+        self, connect, here, sign_out, AccountAddress, AccountFolder, AddressIs, AzlinText, Fault, Here, IfClosed, IfOut, Joining, MailAddress,
+        MailDoor, MailSecurity, Shown, SignedOut, StillOnTheWay, ThisDevice, Way,
     },
     StateDir,
 };
@@ -416,9 +417,9 @@ pub fn join(
     match here(&folder)? {
         Here::LetIn(_) => return Ok(has_come(opens())?),
         Here::In(_) => match opens() {
-            Err(Fault::SignedOut(_)) => match leave(state, keys, program, IfClosed::Ask)? {
-                Left::Nothing => {}
-                Left::StillSends { .. } | Left::AccountClosed => return Err(Fault::HasAccount.into()),
+            Err(Fault::SignedOut(_)) => match leaves_if_out(state, keys, program)? {
+                Stand::Out => {}
+                Stand::StillIn => return Err(Fault::HasAccount.into()),
             },
             Err(why) => return Err(why.into()),
             Ok(device) => {
@@ -446,8 +447,38 @@ pub enum Left {
     AccountClosed,
 }
 
-/// Takes the program out of its account, and deletes its keys. One that hears [`Fault::SignedOut`] is out already. The keys go only when the signed
-/// log of the account shows that the program is out. The word of a server is not enough, for one that was broken into could say it about anybody.
+/// Whether a program is in its account that heard [`Fault::SignedOut`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stand {
+    /// It is out and has no key any more, and its folder is free for the next account.
+    Out,
+    /// The next server takes it. Everything is as before.
+    StillIn,
+}
+
+/// Deletes the keys of the program when a signed entry of the account shows that it is out, and sends nothing. This is for [`Fault::SignedOut`],
+/// which is only the word of a server.
+///
+/// Example: somebody has broken into one server, and it says "you are out" to everybody. AzMail does not find the entry about that and keeps its
+/// keys. With [`leave`] it would now sign its own end, and the next server would take it.
+///
+/// The [`Mailbox`] of the program has to be dropped before.
+///
+/// # Errors
+///
+/// No server shows the signed entry, the person is only suspended, or none answers. Then the keys are still here.
+pub fn leaves_if_out(state: &StateDir, keys: &Arc<dyn KeyringStore>, program: Program) -> Result<Stand, Fault> {
+    match devices::leaves_if_out(&program.folder(state, keys), &move |folder, way| program.starts(folder, way)) {
+        Ok(IfOut::Left(_by)) => Ok(Stand::Out),
+        Ok(IfOut::StillIn) => Ok(Stand::StillIn),
+        // Somebody said no while the program waited. That was signed, and the folder is free since then.
+        Err(Fault::NoAccount) => Ok(Stand::Out),
+        Err(why) => Err(why),
+    }
+}
+
+/// Takes the program out of its account because the person wants it, and deletes its keys. They go only when the signed log of the account shows that
+/// the program is out. The word of a server is not enough, for one that was broken into could say it about anybody.
 ///
 /// The [`Mailbox`] of the program has to be dropped before.
 ///
