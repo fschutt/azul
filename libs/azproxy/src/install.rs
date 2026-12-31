@@ -559,7 +559,14 @@ HTTPS={https}
 HTTPS_GIVEN={https_given}
 PROXY_FROM={proxy_from}
 PROXY_GIVEN={proxy_given}
-trap 'rm -rf "$STAGE"' EXIT
+WUNIT={watch_unit}
+WATCH_CHANGED=0
+# The watch runs the old program until it starts again. So it does that with every end of this script, also with one after a failure
+ended() {{
+  rm -rf "$STAGE"
+  if [ "$WATCH_CHANGED" = 1 ]; then {systemctl} try-restart {watch_service} >/dev/null 2>&1 || true; fi # drop: without a watch there is nothing to start, and one that does not start is silent for the others
+}}
+trap ended EXIT
 GOT=$(sha256sum "$STAGE/azproxy" | awk '{{ print $1 }}')
 if [ "$GOT" != "$WANT" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi
 chmod 0755 "$STAGE/azproxy"
@@ -575,8 +582,9 @@ if ! $SUDO cmp -s "$STAGE/azproxy" "$BIN" 2>/dev/null; then
   if command -v flock >/dev/null 2>&1 && [ -r "$DIR" ]; then exec 8< "$DIR"; if ! flock -w 60 8; then echo 'AZ-ERROR=busy' >&2; exit 47; fi; fi
   if ! $SUDO install -m 0755 "$STAGE/azproxy" "$BIN.new"; then $SUDO rm -f -- "$BIN.new"; echo 'AZ-ERROR=disk' >&2; exit 49; fi
   $SUDO mv -f "$BIN.new" "$BIN"
+  WATCH_CHANGED=1
   # a program that an earlier update kept is not the one that ran until now: a rollback never starts it
-  $SUDO rm -f -- "$BIN.prev" "$UNIT.prev"
+  $SUDO rm -f -- "$BIN.prev" "$UNIT.prev" "$WUNIT.prev"
   BIN_CHANGED=1
   CHANGED=1
 fi
@@ -626,6 +634,13 @@ if ! $SUDO test -f "$UNIT" || ! $SUDO cmp -s "$STAGE/unit" "$UNIT"; then
   UNIT_CHANGED=1
   CHANGED=1
 fi
+# the watch, where it is on, as an update does it (upgrade.rs). A program that prints no unit for it leaves the one that is there
+if $SUDO test -f "$WUNIT" && $SUDO "$BIN" alert {alert_unit} --root "$ROOT" > "$STAGE/wunit" 2>/dev/null && [ -s "$STAGE/wunit" ] && ! $SUDO cmp -s "$STAGE/wunit" "$WUNIT"; then
+  $SUDO install -m 0644 "$STAGE/wunit" "$WUNIT"
+  {systemctl} daemon-reload
+  WATCH_CHANGED=1
+  CHANGED=1
+fi
 {systemctl} enable {service} >/dev/null 2>&1 || true
 ACTIVE=$({query} is-active {service} 2>/dev/null || true)
 if [ "$ACTIVE" != active ]; then
@@ -647,6 +662,9 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
         proxy_given = u8::from(proxy_from.is_some()),
         poll = Config::default().poll_seconds,
         control = if control_public.ends_with('\n') { control_public.to_string() } else { format!("{control_public}\n") },
+        watch_unit = instance.watch_unit_path(),
+        watch_service = instance.watch_service(),
+        alert_unit = crate::alert::UNIT,
         privilege = instance.privilege(),
         functions = FILE_FUNCTIONS,
         guard = link_guard("\"$ROOT\""),
@@ -938,11 +956,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, link, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string), peer_port: peer_port_of(&checked), mode };
     home.save_record(&configured)?;
     match announced {
-        Announced::Told(1..) | Announced::NotTold if changed => {
-            // drop: a watch that does not start again goes silent, and the other servers say so
-            let _ = remote.run(&crate::alert::restart_words(&instance), SCRIPT_SECONDS);
-        }
-        // the watch that runs is of the same program, or there is none
+        // the script starts the watch again, whatever that one was told
         Announced::NoWatch | Announced::Told(_) | Announced::NotTold => {}
     }
     if let Some(prepared) = &runner_files {
