@@ -3315,9 +3315,9 @@ mod tests {
         let why = String::from("two lists at one place");
         for (keys, english, german) in [
             (KeysSay::Alarm(why.clone()), "two lists at one place", "das nicht stimmen kann: two lists at one place"),
-            (KeysSay::HerKey, "--paper FILE", "--paper DATEI"),
+            (KeysSay::HerKey, "on your paper", "auf Ihrem Papier"),
             (KeysSay::Failed(why), "two lists at one place", "nicht erneuert werden: two lists at one place"),
-            (KeysSay::NoSignedTime, "what time it is", "keine Uhrzeit"),
+            (KeysSay::NoSignedTime, "the time now", "die Uhrzeit gerade nicht"),
             (KeysSay::AManager, "manages the drive", "das Laufwerk verwaltet"),
         ] {
             let report = SyncReport {
