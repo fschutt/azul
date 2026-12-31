@@ -131,16 +131,21 @@ async fn a_member_hears_how_far_the_own_team_log_goes() {
 }
 
 /// One server hides the last restore: it says that there was none, or shows the one before. An entry with that number would be refused, and the
-/// next attempt could end at the same server.
+/// next attempt could end at the same server. It does not matter whether it is asked first or last.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_server_cannot_hide_the_newest_restore() {
     let storage = Storage::start(3);
     let laptop = of_a_stranger(&storage).await;
     announce(&storage, &[map_key(0)], 2);
     let rows = || RestoreRows::new(survived()).unwrap();
-    for lie in [says_none(), shows(&[map_key(0)], 1, rows(), false)] {
-        storage.state().fate(Verb::RestoreGet, lie);
-        assert_eq!(number_of(laptop.client.newest_restore().await), Some(2));
+    for honest in 0..3 {
+        for lie in [says_none(), shows(&[map_key(0)], 1, rows(), false)] {
+            for _ in 0..honest {
+                storage.state().fate(Verb::RestoreGet, Fate::AsAlways);
+            }
+            storage.state().fate(Verb::RestoreGet, lie);
+            assert_eq!(number_of(laptop.client.newest_restore().await), Some(2));
+        }
     }
     storage.state().fate(Verb::RestoreGet, says_none());
     let second = laptop.client.restore_of_team(RestoreEpoch::new(2)).await;
