@@ -17,7 +17,8 @@ use azlin_known::{Read, Why};
 use azlin_seams::{AccountId, Epoch, SpaceId, UnixTime};
 use azlin_space_log::{
     testkit::{at, People, Person},
-    Body, EntryName, EntryRef, FilesRoot, KeyChange, Kind, Members, Position, Versions, Written,
+    Body, EntryName, EntryRef, FilesRoot, KeyChange, Kind, Members, Position, ReadSoFar, Versions,
+    Written,
 };
 use azlin_sync_node::{
     BeforeRecord, DeviceAuthor, Order, RecordAuthor, RecordText, SignedRecord, What, WhichLog,
@@ -415,7 +416,7 @@ impl Device {
     pub fn reads(&self, change: &KeyChange) {
         let mut kept = self.kept();
         kept.key = change.epoch;
-        kept.position = kept.position.later_of(change.at);
+        kept.position = kept.position.later_of(&change.at);
     }
 
     async fn send(&self, base: &Base, restore: Option<&VerifiedRestore>) -> Result<Moved, NotDone> {
@@ -556,6 +557,10 @@ impl History for Log<'_> {
     }
 
     fn members(&self) -> &dyn Members {
+        &*self.people
+    }
+
+    fn lists(&self) -> &dyn ReadSoFar {
         &*self.people
     }
 }
