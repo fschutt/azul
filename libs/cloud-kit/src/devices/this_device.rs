@@ -59,7 +59,7 @@ struct Inner {
 }
 
 /// The drives that somebody uses now, each by its space and its folder.
-type OpenDrives = BTreeMap<(SpaceId, PathBuf), WeakDrive>;
+type OpenDrives = BTreeMap<(SpaceId, PathBuf), Arc<Mutex<Option<WeakDrive>>>>;
 
 struct Lists {
     team: TeamLog,
@@ -283,14 +283,17 @@ impl ThisDevice {
         let Some(folder) = folder else {
             return self.new_drive(space, device_name, None);
         };
-        let place = (space, folder.clone());
-        // Held while it opens, so no other thread opens it too. An entry is written in one step, so all are good after a panic.
-        let mut open = (self.0.drives.lock()).unwrap_or_else(PoisonError::into_inner);
-        if let Some(drive) = open.get(&place).and_then(WeakDrive::upgrade) {
+        // Each entry is written in one step, so all are good after a panic.
+        let mut drives = (self.0.drives.lock()).unwrap_or_else(PoisonError::into_inner);
+        let place = Arc::clone(drives.entry((space, folder.clone())).or_default());
+        drop(drives);
+        // Held while this one opens, so no other thread opens it too. The other drives do not wait for it: a server can take a minute to answer.
+        let mut open = place.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(drive) = open.as_ref().and_then(WeakDrive::upgrade) {
             return Ok(drive);
         }
         let drive = self.new_drive(space, device_name, Some(folder))?;
-        open.insert(place, drive.weak());
+        *open = Some(drive.weak());
         Ok(drive)
     }
 

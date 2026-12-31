@@ -75,6 +75,15 @@ impl Found {
     }
 }
 
+/// Why the servers do not show a space to this person any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OutOfSpace {
+    /// A signed entry has taken her out. This computer has struck the space.
+    Shown,
+    /// Only the server says so, or the list was never read since the program has started. The space stays written down.
+    NotShown,
+}
+
 impl ThisDevice {
     /// Asks the storage for the spaces of the person and writes down those that are new here. The answer is all that this computer knows now,
     /// the first one of the account first.
@@ -104,17 +113,18 @@ impl ThisDevice {
     ///
     /// The check needs the list that was read before. After a new start of the program there is none, because no server shows it any more. Then
     /// the space stays written down, and its files stay closed.
-    pub(super) fn leaves_space(&self, space: SpaceId) -> Result<(), Fault> {
+    pub(super) fn leaves_space(&self, space: SpaceId) -> Result<OutOfSpace, Fault> {
         let Some(seen) = self.space_as_read(space) else {
-            return Ok(());
+            return Ok(OutOfSpace::NotShown);
         };
         let me = Grantee::Member(self.member(&seen.team.at(self.now()?))?);
         let shown = block_on(self.client().was_taken_out_of(me, &seen.team, &seen.list))?;
-        if shown.is_ok() {
-            self.folder()
-                .change(|record| record.spaces.retain(|known| *known != space))?;
+        if shown.is_err() {
+            return Ok(OutOfSpace::NotShown);
         }
-        Ok(())
+        self.folder()
+            .change(|record| record.spaces.retain(|known| *known != space))?;
+        Ok(OutOfSpace::Shown)
     }
 
     /// The spaces of this account that have files and are not among `known`, the first one of the account first.

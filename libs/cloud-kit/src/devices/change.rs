@@ -27,6 +27,7 @@ use super::{
     account_order::AccountOrder,
     fault::Fault,
     names::Called,
+    own_spaces::OutOfSpace,
     people::Decided,
     this_device::{HowNew, ThisDevice},
 };
@@ -235,17 +236,21 @@ impl ThisDevice {
     pub(super) fn note(&self, team: &TeamLog) -> Result<DeviceNote, Fault> {
         let mut spaces = Vec::new();
         for space in self.spaces()? {
+            // The new computer gets the place that this one has seen. A server that shows it an older list gives the same alarm there.
+            let as_seen = || -> Result<Option<Place>, Fault> {
+                let seen = block_on(Remembered::members(self.client(), space))??;
+                Ok(seen.map(|seen| seen.place))
+            };
             let place = match self.space(space, HowNew::Now) {
                 Ok(seen) => seen.list.place(),
-                // The person was taken out of this one, and the new computer cannot read it either.
                 Err(Fault::NoAnswer(why @ NotDone::Refused(_))) if why.is_final() => {
-                    self.leaves_space(space)?;
-                    None
+                    match self.leaves_space(space)? {
+                        // The new computer cannot read it either.
+                        OutOfSpace::Shown => None,
+                        OutOfSpace::NotShown => as_seen()?,
+                    }
                 }
-                // The new computer gets the place that this one has seen. A server that shows it an older list gives the same alarm there.
-                Err(alarm) if alarm.is_alarm() => {
-                    block_on(Remembered::members(self.client(), space))??.map(|seen| seen.place)
-                }
+                Err(alarm) if alarm.is_alarm() => as_seen()?,
                 Err(why) => return Err(why),
             };
             // A space without a first entry is one that this computer has not finished.

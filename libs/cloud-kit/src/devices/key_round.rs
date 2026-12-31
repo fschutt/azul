@@ -10,7 +10,7 @@
 //! | when | why |
 //! |---|---|
 //! | at once, when this program has taken somebody out | this computer knows it first |
-//! | soon after the account was opened, and every quarter of an hour ([`KeyClock`]) | somebody was taken out on another computer, somebody new waits for a key, or the round before did not go through |
+//! | soon after the account was opened, and then every ten to twenty minutes ([`KeyClock`]) | somebody was taken out on another computer, somebody new waits for a key, or the round before did not go through |
 //!
 //! What is due stands in the signed lists and never in a program. When AzDrive is closed in the middle of a round, the next one begins where it
 //! has ended, here or on another computer.
@@ -20,13 +20,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_client::{new_keys::wait_first, NotDone};
+use azlin_client::{
+    new_keys::{wait_first, WAIT_MOST},
+    NotDone,
+};
 use azlin_seams::{Entropy, SpaceId};
 use azul_storage::DriveError;
 
 use super::{
     fault::Fault,
     keep::{KeysNow, SpaceKeyNow},
+    own_spaces::OutOfSpace,
     this_device::{HowNew, ThisDevice},
 };
 
@@ -36,7 +40,7 @@ use super::{
 pub struct KeyRound {
     /// The keys of the person, of the groups and of the names. When they cannot be looked at, `spaces` can be empty: nobody looked there.
     pub account: Result<KeysNow, Fault>,
-    /// The spaces of the person. One that the servers do not show her any more is not in it.
+    /// The spaces of the person. One that somebody has taken her out of is not in it.
     pub spaces: BTreeMap<SpaceId, Result<SpaceKeyNow, Fault>>,
 }
 
@@ -108,7 +112,19 @@ impl KeyRound {
     /// What holds after this round: itself, or `before` when the storage gave no answer. Example: her laptop was offline for an hour. Nobody has
     /// taken anybody out, so there is nothing to say. When she has pressed "Remove" at the beginning of that hour, this program knows that keys are
     /// due, says it, and goes on saying it.
-    pub fn since(self, before: Option<KeyRound>, why: WhyNow) -> KeyRound {
+    ///
+    /// The same goes for a space that the servers refuse her, while no signed entry shows that she is out of it. As a rule she is, since a time when
+    /// this program did not run, and its files say that they do not open. But when she has just pressed "Remove", a server that somebody has broken
+    /// into may refuse her "Plans", so that the stolen laptop keeps the key. Then she hears that this key was not made.
+    pub fn since(mut self, before: Option<KeyRound>, why: WhyNow) -> KeyRound {
+        let said = |space: &SpaceId| {
+            let before = before.as_ref().and_then(|before| before.spaces.get(space));
+            matches!(before, Some(Err(_)))
+        };
+        match why {
+            WhyNow::Clock => (self.spaces).retain(|space, now| !is_refused(now) || said(space)),
+            WhyNow::TookOut => {}
+        }
         let heard_nothing = self.account != Ok(KeysNow::NobodyHasHerKey)
             && self.faults().next().is_some()
             && self.faults().all(passes);
@@ -128,7 +144,9 @@ impl KeyRound {
             Ok(SpaceKeyNow::Good | SpaceKeyNow::OthersHaveIt | SpaceKeyNow::OfAnotherAccount) => {
                 true
             }
-            Ok(SpaceKeyNow::NoSignedTime) | Err(_) => false,
+            // The servers do not think better of it in the next five minutes.
+            Err(_) => is_refused(now),
+            Ok(SpaceKeyNow::NoSignedTime) => false,
         };
         match self.account {
             Ok(KeysNow::Good) => self.spaces.values().all(good),
@@ -137,6 +155,15 @@ impl KeyRound {
             Ok(KeysNow::NoSignedTime) | Err(_) => false,
         }
     }
+}
+
+/// Whether the servers have said no, and will say it again.
+fn is_refusal(why: &NotDone) -> bool {
+    matches!(why, NotDone::Refused(_)) && why.is_final()
+}
+
+fn is_refused(now: &Result<SpaceKeyNow, Fault>) -> bool {
+    matches!(now, Err(Fault::NoAnswer(why)) if is_refusal(why))
 }
 
 /// Whether it is over by itself, for example when this computer is online again. A person can do nothing about it.
@@ -237,9 +264,11 @@ impl ThisDevice {
 
     fn space_round(&self, space: SpaceId, device_name: &str) -> Result<Option<SpaceKeyNow>, Fault> {
         match self.space(space, HowNew::Now) {
-            Err(Fault::NoAnswer(why @ NotDone::Refused(_))) if why.is_final() => {
-                self.leaves_space(space)?;
-                return Ok(None);
+            Err(Fault::NoAnswer(why)) if is_refusal(&why) => {
+                return match self.leaves_space(space)? {
+                    OutOfSpace::Shown => Ok(None),
+                    OutOfSpace::NotShown => Err(why.into()),
+                };
             }
             // What else is wrong with the list, the next step says in its own words.
             Ok(_) | Err(_) => {}
@@ -252,15 +281,15 @@ impl ThisDevice {
     }
 }
 
-/// Between two rounds. A person who has just come in and waits for a key gets it after half of this time, when one computer of the account is on.
-const BETWEEN: Duration = Duration::from_secs(15 * 60);
-/// After a round that did not go through.
-const AGAIN: Duration = Duration::from_secs(5 * 60);
+/// The shortest time between two rounds, and the longest one is twice as long. A person who has just come in and waits for a key gets it after half of
+/// this time, when one computer of the account is on.
+const BETWEEN: Duration = Duration::from_secs(10 * 60);
 
 /// When a program makes its rounds.
 ///
-/// The first one comes within a minute. The time is drawn: after a power cut all computers of a company start at once, and each of them would make
-/// the same key. The servers take one of them, so that costs only work. Later the rounds of two computers are apart by themselves.
+/// The first one comes within a minute, and then one every ten to twenty minutes. Both times are drawn once: after a power cut all computers of a
+/// company start in the same second, and with the same times each of them would make the same key all day long. The servers take one of them, so that
+/// costs only work.
 ///
 /// ```no_run
 /// use std::{thread::sleep, time::Instant};
@@ -279,6 +308,7 @@ const AGAIN: Duration = Duration::from_secs(5 * 60);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyClock {
     next: Instant,
+    between: Duration,
 }
 
 impl KeyClock {
@@ -286,8 +316,12 @@ impl KeyClock {
     #[must_use]
     pub fn new(now: Instant, ent: &mut dyn Entropy) -> KeyClock {
         // A computer without random numbers makes no key either, and the round says so.
-        let first = wait_first(ent).unwrap_or(Duration::ZERO) / 10;
-        KeyClock { next: now + first }
+        let mut drawn =
+            || wait_first(ent).unwrap_or(Duration::ZERO).as_secs_f64() / WAIT_MOST.as_secs_f64();
+        KeyClock {
+            next: now + Duration::from_secs(60).mul_f64(drawn()),
+            between: BETWEEN + BETWEEN.mul_f64(drawn()),
+        }
     }
 
     /// This program has taken somebody out: the next round is due now.
@@ -301,9 +335,10 @@ impl KeyClock {
         self.next.saturating_duration_since(now)
     }
 
-    /// A round has ended.
+    /// A round has ended. After one that did not go through the next one comes sooner.
     pub fn went(&mut self, round: &KeyRound, now: Instant) {
-        self.next = now + if round.is_done() { BETWEEN } else { AGAIN };
+        let part = if round.is_done() { 1 } else { 3 };
+        self.next = now + self.between / part;
     }
 }
 
