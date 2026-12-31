@@ -243,8 +243,8 @@ fn the_door_reaches_no_file_and_connects_to_nobody() {
 #[test]
 fn the_program_with_the_keys_has_its_folders_and_no_network() {
     let folders = [
-        "/data/azlin-meta/.azlin-keys",
-        "/data/azlin-data0/.azlin-keys",
+        "/data/azlin-meta/.azlin-keys-3",
+        "/data/azlin-data0/.azlin-keys-3",
     ];
     let settings = KeysSettings::of(&node(""), folders.map(Into::into).to_vec());
     let reach = settings.reach().unwrap();

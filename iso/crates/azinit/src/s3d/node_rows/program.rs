@@ -214,7 +214,16 @@ impl<H: HttpPost + Clone> Program<H> {
                     number: found.number,
                     databases: Arc::new(found.databases),
                 };
-                *self.asks.write().unwrap_or_else(|p| p.into_inner()) = listed;
+                let mut asks = self.asks.write().unwrap_or_else(|p| p.into_inner());
+                // The operator signed the older list too, and its databases can have the rows of last year. So a store that somebody took over
+                // cannot send this program back to them.
+                if listed.uses() < asks.uses() {
+                    return Changed::Refused(format!(
+                        "this is list {}, and a later one is in use",
+                        found.number
+                    ));
+                }
+                *asks = listed;
                 Changed::Now {
                     number: found.number,
                 }

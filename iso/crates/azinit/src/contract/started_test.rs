@@ -168,7 +168,7 @@ fn the_store_keeps_its_own_two_keys_without_the_seed() {
 }
 
 fn keys(node: &NodeToml) -> KeysSettings {
-    KeysSettings::of(node, vec!["/data/azlin-data0/.azlin-keys".into()])
+    KeysSettings::of(node, vec!["/data/azlin-data0/.azlin-keys-3".into()])
 }
 
 /// It has the seed and what says which map counts, and nothing for the network.

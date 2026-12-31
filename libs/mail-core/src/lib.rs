@@ -20,6 +20,7 @@
 //! - `mail_in`: the mails that a mail server put into the request of a space, taken in (feature `encryption`).
 //! - `mail_in_space`: the mailbox of a person in a space on Azlin servers (feature `space`).
 //! - `space_account`: how AzMail and the Bridge come into an account on Azlin servers and open its mailbox (feature `space`).
+//! - [`account_keys`]: the next keys of such an account after somebody was taken out, and what the person hears about them.
 //! - [`message`]: MIME parsing for the index lines and the reading pane's model.
 //! - [`mutf7`]: IMAP's modified UTF-7 mailbox names.
 //! - [`pending_code`]: the marker of a new drive whose recovery code may not have been shown (the
@@ -37,6 +38,7 @@
 //! `Thread` in the app), never from a UI callback. Nothing here prints or `Debug`s a secret.
 
 pub mod account;
+pub mod account_keys;
 pub mod args;
 pub mod auth;
 pub mod autoconfig;

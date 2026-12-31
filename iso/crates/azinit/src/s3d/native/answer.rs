@@ -7,9 +7,7 @@
 use azlin_content::pack::NotSealed as WhyNot;
 use azlin_content::PackName;
 use azlin_known::Read;
-use azlin_proto::control::ReadOnlyWhy;
 use azlin_regbase::ClientVersion;
-use azlin_registry::check::AccountSays;
 use azlin_registry::dispatch::sync::NoSync;
 use azlin_registry::dispatch::Stopped;
 use azlin_seams::Epoch;
@@ -93,6 +91,8 @@ pub enum Refused {
     ReadOnly,
     /// The account is closed or locked: nothing of it is given out.
     Shut,
+    /// The account that has the space is closed, and it is not the one of whoever asks.
+    ShutElsewhere,
     /// There is none. For objects there is [`Refused::NoObjects`], which names them.
     Missing(Missing),
     /// These objects are not there: the one that he wants to read, or some that a new head needs.
@@ -228,6 +228,8 @@ impl Refused {
                 proof: ProofSent::NotHere,
             }
             .into(),
+            // Bob is a guest in a space of Anna. His device hears that he may not, and not "your account is closed": it would sign him out
+            Refused::ShutElsewhere => forbidden(WhyForbidden::Role),
             Refused::Missing(what) => NotFound { what }.into(),
             Refused::NoObjects(objects) => {
                 return match names(objects) {
@@ -357,19 +359,7 @@ impl From<Stopped> for Refused {
     fn from(why: Stopped) -> Refused {
         match why {
             Stopped::NoSuchAccount => Refused::Missing(Missing::Person),
-            Stopped::Account(says) => match says {
-                AccountSays::ReadOnly(ReadOnlyWhy::Unpaid) => Refused::Unpaid,
-                AccountSays::ReadOnly(
-                    ReadOnlyWhy::LockdownPending
-                    | ReadOnlyWhy::Operator
-                    | ReadOnlyWhy::Archived
-                    | ReadOnlyWhy::Moving
-                    | ReadOnlyWhy::Closing
-                    | ReadOnlyWhy::Unknown,
-                )
-                | AccountSays::Banned => Refused::ReadOnly,
-                AccountSays::Closed => Refused::Shut,
-            },
+            Stopped::Account(says) => says.into(),
             // the leader opens the new key meanwhile, or the servers ask for the time
             Stopped::AnotherKeyIsActive | Stopped::TimeNotAgreed => Refused::NotNow,
             Stopped::Contradiction(rule) => {

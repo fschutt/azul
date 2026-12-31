@@ -221,6 +221,29 @@ async fn a_store_that_was_taken_over_cannot_send_the_program_to_an_address_of_it
     assert_eq!(asked, [at("old.test", "first")]);
 }
 
+/// The operator moved the database away from a provider that he does not trust any more, and somebody who took over the store hands the program
+/// the list of last week. RED when the program asks the old provider again.
+#[tokio::test]
+async fn a_program_does_not_go_back_to_an_earlier_list() {
+    let (world, key) = (with_new(), map_key(0));
+    let program = world.program();
+    let third = databases_at(1, 3, &key, |_| "https://third.test".to_string());
+    let third = || change(1, &third, &key, First::NoQuestion);
+    assert_eq!(answer(&program, third()).await, Changed::Now { number: 3 });
+    for first in [First::Knock, First::NoQuestion] {
+        let earlier = change(1, &at_new(1, &key), &key, first);
+        let changed = answer(&program, earlier).await;
+        assert!(
+            matches!(&changed, Changed::Refused(why) if why.contains("a later one is in use")),
+            "{changed:?}"
+        );
+        let asked = asks(&world, &program, vec![nodes()]).await;
+        assert_eq!(asked, [at("third.test", "token 3 of ctl")]);
+    }
+    // the same list again is none that is earlier
+    assert_eq!(answer(&program, third()).await, Changed::Now { number: 3 });
+}
+
 /// The server starts anew while the database is away: the list that was in use is in use again.
 #[tokio::test]
 async fn after_a_restart_no_answer_is_needed() {

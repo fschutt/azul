@@ -2,7 +2,8 @@
 //! S0210).
 //!
 //! A data disk holds three things: the objects of the store, `.azlin-log`, the ring of log lines that
-//! init writes ([`super::ring`]), and `.azlin-keys`, what the program with the secret keys writes down.
+//! init writes ([`super::ring`]), and `.azlin-keys-5`, what the program with the secret keys of server 5
+//! writes down.
 //! The store must not reach the last two, and the log shipper must not reach the objects:
 //!
 //! - The root of the disk belongs to root and to the group of the store, with the sticky bit
@@ -13,9 +14,11 @@
 //!   the store from reading the log.
 //! - The log shipper sees the ring at `/run/azlin/ring/<label>`, to be read only ([`show_ring`]). Its
 //!   list of files names that folder and no data disk.
-//! - `.azlin-keys` belongs to the program with the keys ([`keys_folders`]), and nobody else enters it
+//! - `.azlin-keys-5` belongs to the program with the keys ([`keys_folders`]), and nobody else enters it
 //!   ([`KEYS_MODE`]). An example: the store is taken over for a minute. It cannot put a copy of last week
 //!   in the place of the file that says which keys were revoked.
+//! - The number in that name is the one of the server. The operator puts a disk of server 3 into server 5:
+//!   server 5 makes a folder of its own there, and the files of server 3 stay for the day the disk goes back.
 //!
 //! The metadata SSD holds no ring.
 
@@ -51,12 +54,16 @@ pub const ROOT_MODE: u32 = 0o1771;
 /// The folder of the ring: root writes it, its group reads it.
 pub const RING_MODE: u32 = 0o750;
 
-/// The name of the folder of the program with the keys.
-pub const KEYS_DIR: &str = ".azlin-keys";
-/// Its rights: its user alone.
+/// The rights of the folder of the program with the keys ([`keys_dir`]): its user alone.
 pub const KEYS_MODE: u32 = 0o700;
 /// How long one disk may take for it.
 const KEYS_LIMIT: Duration = Duration::from_secs(5);
+
+/// The name of the folder in which the program with the keys of server `server` writes, on each disk.
+#[must_use]
+pub fn keys_dir(server: u64) -> String {
+    format!(".azlin-keys-{server}")
+}
 
 /// Whether a disk was given to the store by this call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,15 +152,37 @@ fn ring_folder(disk: &Path, owner: (u32, u32)) -> io::Result<Beneath> {
     Ok(ring)
 }
 
-/// The folders in which the program with the secret keys, which runs as `run_as`, writes: one on the metadata SSD when the server has one, and
-/// one on each data disk, [`FOLDERS_MOST`] together. Each is made when there is none. A disk that does not take one is said, and the next disk
-/// comes in its place.
-pub fn keys_folders(data_dirs: &[String], run_as: RunAs) -> Vec<PathBuf> {
-    let (top, owner) = match run_as {
-        RunAs::User(uid) => ((0, S3D_UID), (uid, uid)),
+/// Whose the root of a disk is, and what lies in it.
+#[derive(Debug, Clone, Copy)]
+struct Users {
+    /// User and group of the root.
+    top: (u32, u32),
+    /// The user of the store, which may make files in the root.
+    store: u32,
+    /// User and group of the program with the keys.
+    keys: (u32, u32),
+}
+
+/// The folders in which the program with the secret keys of server `server`, which runs as `run_as`, writes: one on the metadata SSD when the
+/// server has one, and one on each data disk, [`FOLDERS_MOST`] together. Each is made when there is none. A disk that does not take one is said,
+/// and the next disk comes in its place.
+///
+/// The disks count in this order. A fifth disk that was among the first four before keeps the files that it had then. They are older than the
+/// ones on the other four, so they count only when all four are lost.
+pub fn keys_folders(data_dirs: &[String], run_as: RunAs, server: u64) -> Vec<PathBuf> {
+    let users = match run_as {
+        RunAs::User(uid) => Users {
+            top: (0, S3D_UID),
+            store: S3D_UID,
+            keys: (uid, uid),
+        },
         RunAs::WhoStartsIt => {
             let me = (getuid().as_raw(), getgid().as_raw());
-            (me, me)
+            Users {
+                top: me,
+                store: me.0,
+                keys: me,
+            }
         }
     };
     let ssd = azlin_proto::node_toml::META_MOUNT;
@@ -164,7 +193,7 @@ pub fn keys_folders(data_dirs: &[String], run_as: RunAs) -> Vec<PathBuf> {
         let (key, at) = (format!("keys:{disk}"), disk.to_string());
         // a disk that hangs must not stop init
         let made = sys::run_bounded(&key, "keys", KEYS_LIMIT, move || {
-            keys_folder(Path::new(&at), top, owner)
+            keys_folder(Path::new(&at), users, server)
         });
         let why = match made {
             Bounded::Done(Ok(folder)) => return Some(folder),
@@ -177,16 +206,36 @@ pub fn keys_folders(data_dirs: &[String], run_as: RunAs) -> Vec<PathBuf> {
     folders.take(FOLDERS_MOST).collect()
 }
 
-/// The folder of `owner` (user, group) on the disk at `disk`, whose root then belongs to `top`.
+/// The folder of the program with the keys of server `server` on the disk at `disk`.
+///
+/// The store has a new disk before this program does, and may make files there. An example: it was taken over, and makes a link with the name of
+/// this folder. What the store made there is removed, or the program would have no place on this disk any more.
 ///
 /// # Errors
-/// Something else has the name: a link, a file, or a folder of another user.
-fn keys_folder(disk: &Path, top: (u32, u32), owner: (u32, u32)) -> io::Result<PathBuf> {
+/// Something of another user has the name.
+fn keys_folder(disk: &Path, users: Users, server: u64) -> io::Result<PathBuf> {
     // The root first: from here on nobody but root puts another folder in the place of this one. The SSD was the store's own in an
     // earlier release
-    own_folder(disk, top, ROOT_MODE)?;
+    own_folder(disk, users.top, ROOT_MODE)?;
     let top = Beneath::open(disk)?;
-    let name = Path::new(KEYS_DIR);
+    let named = keys_dir(server);
+    let name = Path::new(&named);
+    let owner = users.keys;
+    match std::fs::symlink_metadata(disk.join(name)) {
+        Ok(is) => {
+            use std::os::unix::fs::MetadataExt;
+            let its_own = is.is_dir() && (is.uid() == owner.0 || is.uid() == 0);
+            if !its_own && is.uid() == users.store {
+                initwarn!(
+                    "{}: the store made something with the name of the folder for the keys; it is removed",
+                    disk.join(name).display()
+                );
+                top.remove_all(name)?;
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
     match top.mkdir(name, KEYS_MODE) {
         // a file in it is written for good only when its folder is
         Ok(()) => top.sync()?,
@@ -199,7 +248,7 @@ fn keys_folder(disk: &Path, top: (u32, u32), owner: (u32, u32)) -> io::Result<Pa
     if is != 0 && is != owner.0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("{KEYS_DIR} belongs to user {is}, not to {}", owner.0),
+            format!("{named} belongs to user {is}, not to {}", owner.0),
         ));
     }
     own_folder(folder.path(), owner, KEYS_MODE)?;

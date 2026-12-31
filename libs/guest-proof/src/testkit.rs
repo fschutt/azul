@@ -33,8 +33,8 @@ use azlin_spaces::{
 use azlin_teamlog::rows::{Row, RowId, RowWay, Shown, TeamRows};
 use azlin_teamlog::{
     account_number, entry_bytes, invite_hash, names_hash, replay, settle, AccountRandom,
-    DecodedEntry, EntryCodec, InviteSecret, NextMemberKeys, Op, PublicKeys, RawEntry, Role, Signer,
-    TeamState, TrustedKeys, Which, Wipe, TEAM_LOG_DOMAIN,
+    CarriedOrder, DecodedEntry, EntryCodec, InviteSecret, NextMemberKeys, Op, PublicKeys, RawEntry,
+    Role, Signer, TeamState, TrustedKeys, Which, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::values::{
     List, SealedNames, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes, TeamStateRow,
@@ -309,9 +309,50 @@ impl Company {
     /// The next entry of the log, signed by anybody whose key has the number `key`. Example: the code on a paper.
     pub fn adds_signed(&mut self, signer: Signer, key: u8, along: &[u8], op: Op) {
         self.waits(10);
+        let entry = self.next(signer, op);
+        let along: Vec<DeviceId> = along.iter().map(|n| device(*n)).collect();
+        self.takes(self.signed(&entry, &device(key), &along));
+    }
+
+    /// An order as member `by` signs it now with his first device. It is not in the log, and others can still sign it.
+    pub fn order(&self, by: u8, op: Op) -> DecodedEntry {
+        self.next(Signer::Device(device(by)), op)
+    }
+
+    /// Device `by` puts an order into an entry of its own, because others have written into the log since it was signed.
+    /// Beside it stand the signatures of whoever gave the order and of the devices `along`.
+    pub fn carries(&mut self, by: u8, order: &DecodedEntry, along: &[u8]) {
+        self.waits(10);
+        self.takes(self.carried(by, order, along));
+    }
+
+    /// That entry. Whether it is allowed is the question of whoever takes it.
+    ///
+    /// # Panics
+    ///
+    /// Not a device gave the order, or it is one that nobody can carry.
+    pub fn carried(&self, by: u8, order: &DecodedEntry, along: &[u8]) -> TeamEntry {
+        let Signer::Device(giver) = order.signer else {
+            panic!("here only devices give orders that are carried");
+        };
+        let along = along.iter().map(|n| device(*n));
+        let signers: Vec<DeviceId> = std::iter::once(giver).chain(along).collect();
+        let given = self.signed(order, &giver, &signers);
+        let carried = CarriedOrder::read(given.entry.as_bytes());
+        let op = Op::OrderCarry {
+            order: carried.expect("an order that can be carried"),
+        };
+        let entry = self.next(Signer::Device(device(by)), op);
+        TeamEntry {
+            cosigners: given.cosigners,
+            ..self.signed(&entry, &device(by), &[])
+        }
+    }
+
+    fn next(&self, signer: Signer, op: Op) -> DecodedEntry {
         let next = self.log.last().map(|(_, newest)| newest);
         let seq = next.map_or(ChainSeq::MIN, |newest| newest.seq.next().expect("short"));
-        let entry = DecodedEntry {
+        DecodedEntry {
             account: self.account,
             seq,
             prev: next.map_or(Hash48::ZERO, |newest| newest.hash),
@@ -320,9 +361,7 @@ impl Company {
             signer,
             names: op.names_about().map(|_| names_hash(NAMES)),
             op,
-        };
-        let along: Vec<DeviceId> = along.iter().map(|n| device(*n)).collect();
-        self.takes(self.signed(&entry, &device(key), &along));
+        }
     }
 
     /// Any entry, signed with the keys of these devices. Whether it is allowed is the question of whoever takes

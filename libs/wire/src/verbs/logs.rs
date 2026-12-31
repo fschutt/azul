@@ -20,7 +20,7 @@ use crate::{
     },
     question::{Answer, Ask},
     values::{List, RecordBytes, RecordCount, Setting, Signatures},
-    verbs::data::Rest,
+    verbs::{chain::GuestPlaces, data::Rest},
 };
 
 header! {
@@ -112,11 +112,14 @@ choice! {
         2 Ends,
         /// The same table as it stood when this key was made. A reader compares: what somebody who was removed wrote behind an end counts for nobody.
         3 SignedEnds { key_epoch: Epoch },
+        /// How far the author of this key had read in the team log of each guest's account. A device that sees that a guest has left his account since then
+        /// makes the next key. It takes the list only when its hash is the one in the entry of the key.
+        4 GuestsOfKey { key_epoch: Epoch },
     }
 }
 
 header! {
-    /// Reads a log, or how far all of them go. A log that nobody has written to has no records, and that is no error.
+    /// Reads a log, how far all of them go, or how far the logs of the guests were read. A log that nobody has written to has no records, and that is no error.
     LogGet {
         1 must space: SpaceId,
         2 must what: LogWanted,
@@ -135,6 +138,10 @@ choice! {
         3 Ends,
         /// There was no log with a record when this key was made, or the key is the first one.
         4 NoEnds,
+        /// The body is a [`GuestPlaces`], byte for byte as it came with the key.
+        5 Guests,
+        /// The space had no guest when this key was made. When the entry of the key names a list, this server has lost it, and the device asks another one.
+        6 NoGuests,
     }
 }
 
@@ -194,7 +201,8 @@ impl Ask for LogGet {
                 ..
             }
             | LogWanted::Ends
-            | LogWanted::SignedEnds { .. } => Right::Read,
+            | LogWanted::SignedEnds { .. }
+            | LogWanted::GuestsOfKey { .. } => Right::Read,
         }
     }
 }
@@ -204,7 +212,8 @@ impl Answer for LogGetAnswer {
         match self.page {
             LogPage::Records { .. } => BodyLength::UpTo(RECORDS_BODY_MOST),
             LogPage::Ends => BodyLength::UpTo(LOG_ENDS_BODY_MOST),
-            LogPage::InPacks { .. } | LogPage::NoEnds => BodyLength::None,
+            LogPage::Guests => BodyLength::UpTo(GuestPlaces::MOST),
+            LogPage::InPacks { .. } | LogPage::NoEnds | LogPage::NoGuests => BodyLength::None,
         }
     }
 }
