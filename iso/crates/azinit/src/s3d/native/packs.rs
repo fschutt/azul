@@ -94,6 +94,11 @@ pub(super) async fn pack_put<S: Store>(
             return Err(Refused::OldMap { newest });
         }
     }
+    match ask.class {
+        ObjectClass::Pack | ObjectClass::Records | ObjectClass::Repository => {}
+        // only `request_upload` brings one. Under a name that came this way nobody could send the file of the request any more
+        ObjectClass::Drop => return Err(Refused::Bad(Bad::NotAllowed { field: "class" })),
+    }
     let length = ask.length.get();
     let who = allowed.who().ok_or(Refused::Stranger)?;
     let seat = allowed.uploads().room(&who);
@@ -261,8 +266,8 @@ pub(super) async fn pack_commit<S: Store>(
 fn is_for(upload: &Upload, name: &ObjectName) -> bool {
     match (upload.class, name) {
         (ObjectClass::Pack | ObjectClass::Records, ObjectName::Pack { id }) => *id == upload.pack,
-        (ObjectClass::Repository, ObjectName::Repository { .. })
-        | (ObjectClass::Drop, ObjectName::Drop { .. }) => true,
+        (ObjectClass::Repository, ObjectName::Repository { .. }) => true,
+        // a file of a request has its name from `request_upload`, which counts it and puts it into the list
         (
             ObjectClass::Pack | ObjectClass::Records | ObjectClass::Repository | ObjectClass::Drop,
             ObjectName::Pack { .. } | ObjectName::Repository { .. } | ObjectName::Drop { .. },

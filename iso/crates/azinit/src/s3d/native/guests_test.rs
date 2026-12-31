@@ -54,7 +54,7 @@ impl Office {
         for company in [&ours, &theirs] {
             let account = company.account();
             let mut around = bed.desk.around();
-            around.accounts.insert(account.to_string(), row(&account));
+            bed.desk.has(row(&account));
             around.registry.seed(&log_of(company));
         }
         let guest = Grantee::External {

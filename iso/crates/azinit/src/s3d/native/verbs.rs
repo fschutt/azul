@@ -11,7 +11,9 @@ use azlin_proto::contract4::native::{CONNECTIONS_PER_DEVICE, OPEN_UPLOAD_SESSION
 use azlin_regbase::ClientVersion;
 use azlin_registry::dispatch::spaces::Message;
 use azlin_wire::question::Question;
-use azlin_wire::verbs::{Adding, Hello, LinkUpdating, LogEntryKind, LogWanted, Reading, RecordsOf};
+use azlin_wire::verbs::{
+    Adding, Hello, LinkUpdating, LogEntryKind, LogWanted, Reading, RecordsOf, WhichSpaces,
+};
 use futures::StreamExt;
 
 use super::allowed::{may, Free, Who};
@@ -28,7 +30,7 @@ use super::uploads::{Keep, Uploads};
 use super::log as space_logs;
 use super::{
     guests, heads, links, object_restore, objects, operator, packs, pay, refresh, requests,
-    retention, space_list, spaces, team_log, watch,
+    restores, retention, space_list, spaces, team_log, watch,
 };
 use crate::s3d::placed::BodyWritten;
 
@@ -175,6 +177,9 @@ impl<S: Store> Inner<S> {
             Question::Hello(_) | Question::Watch(_) => Err(Refused::SecondCaller),
             Question::Ping(ask) => self.ping(guest, ask).await,
             Question::MapGet(ask) => self.map_get(guest, ask),
+            Question::RestoreGet(ask) => {
+                restores::restore_get(self.enter(guest, &ask).await?, ask).await
+            }
             Question::PackPut(ask) => {
                 packs::pack_put(self.enter(guest, &ask).await?, ask, body).await
             }
@@ -331,9 +336,15 @@ impl<S: Store> Inner<S> {
             Question::PushRegister(ask) => {
                 watch::push_register(self.enter(guest, &ask).await?, ask, body).await
             }
-            Question::SpaceList(ask) => {
-                space_list::space_list(self.enter(guest, &ask).await?, ask).await
-            }
+            Question::SpaceList(ask) => match ask.which {
+                WhichSpaces::Mine => {
+                    space_list::space_list(self.enter(guest, &ask).await?, ask).await
+                }
+                WhichSpaces::WithoutManager { without } => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    space_list::without_manager(allowed, without, ask.after).await
+                }
+            },
             Question::LinkCreate(ask) => {
                 links::link_create(self.enter(guest, &ask).await?, ask, body).await
             }
@@ -368,7 +379,6 @@ impl<S: Store> Inner<S> {
             Question::InboxList(ask) => requests::inbox_list(self, guest, ask).await,
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
             Question::DeviceEnrollBegin(_)
-            | Question::RestoreGet(_)
             | Question::ShardPut(_)
             | Question::ShardForward(_)
             | Question::ObjectLocate(_)
