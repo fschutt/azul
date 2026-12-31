@@ -166,27 +166,94 @@ fn known() -> ProxyRecord {
     ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![0xab; 32], link: crate::fixtures::link(0xab), version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]), instance: None, peer_port: None, mode: crate::unit::Mode::System }
 }
 
-/// The same command brings a newer azproxy to a server that has one. Fails when its watch learns of that only by the new file, or goes on with the old program.
+/// The answer of a command of azproxy on the server.
+fn answered(value: &str) -> azworkspace_core::words::Outcome<Output> {
+    output(0, &format!("AZ-RC=0\nAZ-JSON={value}\nAZ-ERR=\n"), "")
+}
+
+/// The same command brings a newer azproxy to a server that has one. Its watch is told before, and the announcement ends as soon as the script has: somebody who
+/// kills the watch a minute later rings. A script whose connection was lost may be at work still, and then nobody says that it is done.
 #[test]
-fn an_install_over_a_server_with_a_watch_tells_it_first_and_starts_it_again() {
-    use azlin_watch::board::{Approved, Board, Life, ServerRow, FORM};
+fn an_install_over_a_server_with_a_watch_tells_it_first_and_ends_the_announcement() {
+    use azlin_watch::{
+        board::{Approved, Board, Life, ServerRow, FORM},
+        desk::{Reply, State},
+        item::{Item, Items, Kind, Mark},
+    };
 
     let row = ServerRow { id: known().link.to_string(), name: "example.org".to_string(), life: Life::ThisServer, approved: Approved::NotYet };
-    let board = Board { v: FORM, servers: vec![row], ..Board::default() };
-    for (changed, starts) in [("changed", 1), ("unchanged", 0)] {
-        let mut list = answers(changed);
-        // the watch is there, and does not say how the server is: it cannot be told more
-        list.insert(1, output(0, &format!("AZ-RC=0\nAZ-JSON={}\nAZ-ERR=\n", board.to_json()), ""));
-        list.insert(2, output(0, "", ""));
-        list.push(output(0, "", ""));
+    let board = Board { v: FORM, servers: vec![row], ..Board::default() }.to_json();
+    let mut items = Items::default();
+    items.put(Item::new(Kind::Program, "/usr/local/bin/azproxy"), Mark::Line { digest: "aa".into() });
+    let state = serde_json::to_string(&Reply::State { state: State { at_ms: 1, is_whole: true, items, left_out: Vec::new() } }).unwrap();
+    let taken = serde_json::to_string(&Reply::Taken).unwrap();
+    let lost = || Err(azworkspace_core::words::Words::new("azworkspace-ssh-timeout").arg("host", "a"));
+    for (install, is_done, ends) in [(answers("changed").remove(1), true, 1), (output(43, "", "AZ-ERROR=trust\n"), false, 1), (lost(), false, 0)] {
+        let mut list = answers("changed");
+        let check = list.remove(2);
+        list[1] = answered(&board);
+        list.extend([answered(&state), answered(&taken), install, answered(&taken), check]);
         let bench = bench(list);
         bench.home.save_record(&known()).unwrap();
-        go(&bench).0.unwrap();
+        assert_eq!(go(&bench).0.is_ok(), is_done);
         let scripts = bench.ssh.scripts();
         let at = |word: &str| scripts.iter().position(|text| text.contains(word)).unwrap_or_else(|| panic!("{word}: {scripts:?}"));
-        assert!(at("alert") < at("AZ-STATE="), "{scripts:?}");
-        assert_eq!(scripts.iter().filter(|text| text.contains("try-restart alert-azproxy.service")).count(), starts, "{changed}: {scripts:?}");
+        assert!(at("\"t\":\"expected\"") < at("AZ-STATE="), "{scripts:?}");
+        assert_eq!(scripts[at("AZ-STATE=")..].iter().filter(|text| text.contains("\"t\":\"over\"")).count(), ends, "{scripts:?}");
     }
+}
+
+/// Runs the whole install script over a server that has azproxy 0.2.0 and a watch. The programs are shell scripts, and `systemctl` is a stand-in that writes down
+/// what it is asked. Gives the status, the unit of the watch, and the orders.
+#[cfg(unix)]
+fn installed_over(version: &str) -> (i32, Option<String>, Vec<String>) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("azproxy-install-over");
+    let at = |name: &str| dir.path().join(name);
+    let put = |name: &str, text: &str| {
+        std::fs::create_dir_all(at(name).parent().unwrap()).unwrap();
+        std::fs::write(at(name), text).unwrap();
+        std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let program = |version: &str| format!("#!/bin/sh\ncase \"$1\" in\n  version) echo 'azproxy {version}' ;;\n  keygen) echo BRIDGE_PUBLIC=ab ;;\n  trust) case '{version}' in *DISTRUST*) exit 1 ;; esac; echo 'nothing changed' ;;\n  print-unit) echo 'unit of {version}' ;;\n  alert) echo 'watch of {version}' ;;\nesac\n");
+    put("bin/azproxy", &program("0.2.0"));
+    put("unit", "unit of 0.2.0\n");
+    put("wunit", "watch of 0.2.0\n");
+    put("wunit.prev", "watch of 0.1.0\n");
+    put("conf", "bind 127.0.0.1\n");
+    std::fs::create_dir_all(at("root")).unwrap();
+    put("path/systemctl", &format!("#!/bin/sh\necho \"$*\" >> {}\ncase \"$1\" in is-active) echo active ;; esac\n", at("log").display()));
+    // the user of the service is the one of the test
+    for tool in ["id", "chown", "find"] {
+        put(&format!("path/{tool}"), "#!/bin/sh\nexit 0\n");
+    }
+    let new = program(version);
+    put("stage/azproxy", &new);
+    let script = install_script(at("stage").to_str().unwrap(), &hex(&Suite::V1.digest(&[new.as_bytes()])), "127.0.0.1", 8080, false, None, None, CONTROL, &Instance::default());
+    let line = crate::remote::privilege_line("azproxy");
+    assert!(script.contains(&line));
+    let mut text = script.replacen(&line, &format!("SUDO=''\nAS=''\nPATH={}:$PATH\n", at("path").display()), 1).replace("-m 0755 /etc/azproxy", &format!("-m 0755 {}", at("etc").display()));
+    for (name, file) in [("BIN", "bin/azproxy"), ("CONF", "conf"), ("ROOT", "root"), ("UNIT", "unit"), ("WUNIT", "wunit")] {
+        let lines: Vec<String> = text.lines().map(|line| if line.starts_with(&format!("{name}=")) { format!("{name}={}", at(file).display()) } else { line.to_string() }).collect();
+        text = lines.join("\n") + "\n";
+    }
+    let ran = crate::shells::run(&text);
+    assert!(!at("stage").exists() && !at("wunit.prev").exists(), "{}", ran.stderr);
+    let log = std::fs::read_to_string(at("log")).unwrap_or_default();
+    (ran.status, std::fs::read_to_string(at("wunit")).ok(), log.lines().map(str::to_string).collect())
+}
+
+/// The watch is a service beside the proxy, of the same program. Fails when it goes on with the old program or with the unit of the old one, also after an
+/// install that stopped on its way.
+#[cfg(unix)]
+#[test]
+fn an_install_over_a_server_renews_the_watch_and_starts_it_again_whatever_its_end() {
+    let again = "try-restart alert-azproxy.service";
+    let (status, unit, orders) = installed_over("0.3.0");
+    assert_eq!((status, unit.as_deref(), orders.last().map(String::as_str)), (0, Some("watch of 0.3.0\n"), Some(again)));
+    let (status, _, orders) = installed_over("0.3.0-DISTRUST");
+    assert_eq!((status, orders.iter().filter(|order| *order == again).count()), (43, 1), "{orders:?}");
 }
 
 #[test]

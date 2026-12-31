@@ -79,6 +79,7 @@ fn an_announced_program_has_its_digest_and_its_time() {
     let words = format!("expect one --program /usr/bin/azci --file {}", file.display());
     test.run(&words).unwrap();
     let expected = test.other.expected(now_ms());
+    assert_eq!(expected[0].start, Start::NotAgain, "a file that is copied by hand starts no watch");
     assert_eq!(expected[0].items, vec![(Item::new(Kind::Program, "/usr/bin/azci"), Comes::As { digest: crate::digest(b"program") })]);
     assert!(test.run(&format!("{words} --minutes 61")).is_err() && test.run(&format!("{words} --minutes 0")).is_err());
     assert!(test.run("expect one --program /x").is_err() && test.run("expect nobody --program /x --file /x").is_err());
@@ -111,8 +112,8 @@ fn an_update_announces_the_programs_where_the_server_has_them_and_no_others() {
     items.put(Item::new(Kind::Program, "/opt/x/azproxy"), Mark::Line { digest: "aa".into() });
     items.put(Item::new(Kind::Service, "/etc/azproxy"), Mark::Line { digest: "aa".into() });
     write_json(&test.other.own_folder().join("state.json"), &State { at_ms: now_ms(), is_whole: true, items, left_out: Vec::new() }).unwrap();
-    assert_eq!(expect_programs(&test, "one", &[("wasmer", &file)]), Ok(0));
-    assert_eq!(expect_programs(&test, "one", &[("azproxy", &file), ("wasmer", &file)]), Ok(1));
+    assert_eq!(expect_programs(&test, "one", &[("wasmer", &file)]), Ok(Told::Nothing));
+    assert!(matches!(expect_programs(&test, "one", &[("azproxy", &file), ("wasmer", &file)]), Ok(Told::Announced(_))));
     let held = test.other.expected(now_ms());
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].items, [(Item::new(Kind::Program, "/opt/x/azproxy"), Comes::As { digest: program_digest(&file).unwrap() })]);
@@ -126,8 +127,12 @@ fn an_install_announces_what_the_server_does_not_have_yet() {
         (Item::new(Kind::Program, "/usr/local/bin/azrun"), Comes::As { digest: crate::digest(b"runner") }),
         (Item::new(Kind::User, "azrun"), Comes::Account { home: "/var/lib/azrun".into(), shell: "/usr/sbin/nologin".into() }),
     ];
-    assert_eq!(expect_new(&test, "one", items.clone()), Ok(2));
-    assert_eq!(test.other.expected(now_ms())[0].items, items);
+    let Ok(Told::Announced(end)) = expect_new(&test, "one", items.clone()) else { panic!("it was not announced") };
+    let held = test.other.expected(now_ms());
+    assert_eq!((held[0].start, &held[0].items), (Start::Again, &items));
+    // the install is done, or stopped before its first change
+    assert!(test.ask(test.other.own(), end.words()).unwrap().starts_with(b"{\"t\":\"taken\""));
+    assert!(test.other.expected(now_ms() + crate::desk::STILL_SEEN_MS + 1).is_empty());
 }
 
 #[test]
@@ -136,6 +141,6 @@ fn a_way_back_announces_the_program_of_before_without_a_digest_from_the_server()
     let mut items = Items::default();
     items.put(Item::new(Kind::Program, "/opt/x/azproxy"), Mark::Line { digest: "aa".into() });
     write_json(&test.other.own_folder().join("state.json"), &State { at_ms: now_ms(), is_whole: true, items, left_out: Vec::new() }).unwrap();
-    assert_eq!(expect_way_back(&test, "one", &["azproxy", "azrun"]), Ok(1));
+    assert!(matches!(expect_way_back(&test, "one", &["azproxy", "azrun"]), Ok(Told::Announced(_))));
     assert_eq!(test.other.expected(now_ms())[0].items, [(Item::new(Kind::Program, "/opt/x/azproxy"), Comes::Before)]);
 }

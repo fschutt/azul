@@ -37,7 +37,7 @@ use crate::{
     sessions::{self, Late, Says, Session, Sessions, Why},
     setuid::{Step, Walk},
     share::{is_left_out, Left as NoPlace, Shares, Whose},
-    signed::{Beat, Comes, Signed},
+    signed::{Beat, Comes, Signed, Start},
     silence::{Silence, BEAT_MS},
     tell::{Line, Say, Tell},
 };
@@ -561,7 +561,8 @@ impl Watch {
             if let Cause::Expected { number } = cause {
                 self.explained = self.explained.max(number);
             }
-            News { what: What::BeganAgain { ended: before.ended, cause }, times: 1 }
+            let last_sign = self.setup.desk.state().map_or(before.boot, |state| state.at_ms.max(before.boot));
+            News { what: What::BeganAgain { ended: before.ended, cause, away_ms: now.saturating_sub(last_sign) }, times: 1 }
         });
         self.keep(BEGAN, &Began { server, boot: self.boot, program, ended: Ending::Killed, explained: self.explained });
         news.into_iter().collect()
@@ -570,9 +571,11 @@ impl Watch {
     /// An install or an update of the owner starts the watch again when it is done, also when the watch itself stays the same program. So each announcement
     /// explains one new start.
     ///
-    /// Example: the owner installs the app runner, and the watch starts again to see it. That is a note. Somebody who kills the watch a minute later rings.
+    /// Example: the owner installs the app runner, and the watch starts again to see it. That is a note. Somebody who kills the watch a minute later rings, and
+    /// so does a watch that is back only after more than [`crate::alert::MOST_AWAY_MS`]. The other servers say after [`crate::silence::SILENT_MS`] that this one is
+    /// silent, and ask no announcement.
     fn announced_start(&self, now: u64) -> Cause {
-        let newest = self.setup.desk.expected(now).iter().map(|expected| expected.number).max();
+        let newest = self.setup.desk.expected(now).iter().filter(|expected| expected.start == Start::Again).map(|expected| expected.number).max();
         newest.filter(|number| *number > self.explained).map_or(Cause::NotSaid, |number| Cause::Expected { number })
     }
 
@@ -1574,6 +1577,11 @@ impl Watch {
     }
 }
 
+/// How the last watch of this server ended. While it runs this is [`Ending::Killed`]: only a goodbye is written down. `None`: no watch ever ran here.
+pub(crate) fn last_end(desk: &Desk) -> Option<Ending> {
+    read_json::<Began>(&desk.own_folder().join(BEGAN)).map(|began| began.ended)
+}
+
 /// The file that asks a watch to end.
 #[must_use]
 pub fn stop_file(desk: &Desk) -> PathBuf {
@@ -1586,13 +1594,23 @@ pub fn stop_file(desk: &Desk) -> PathBuf {
 ///
 /// The disk.
 pub fn goodbye(desk: &Desk) -> std::io::Result<()> {
+    goodbye_within(desk, Duration::from_secs(5))
+}
+
+/// [`goodbye`] with the time that the watch has for it.
+fn goodbye_within(desk: &Desk, time: Duration) -> std::io::Result<()> {
     let stop = stop_file(desk);
     crate::desk::write(&stop, b"")?;
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + time;
     while stop.exists() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(())
+    let file = desk.own_folder().join(BEGAN);
+    match read_json::<Began>(&file) {
+        // no watch took the word, so the last one had ended by itself before. From now on none is meant to run, and the board does not call it silent
+        Some(began) if stop.exists() => write_json(&file, &Began { ended: Ending::Asked, ..began }),
+        Some(_) | None => Ok(()),
+    }
 }
 
 /// Asks the lists of advisories in a thread of its own, for as long as somebody hears it.

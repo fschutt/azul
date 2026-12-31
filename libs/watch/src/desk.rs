@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! baselines/ID.json     how the server ID is meant to be, signed by the owner; the newest one
-//! expected/NUMBER.json  a change of this server that the owner announced
+//! expected/NUMBER.json  a change of this server that the owner announced, and when it was over
 //! heard/ID.json         the last sign of life of the server ID, and when it came
 //! alerts/NAME.json      an alert, signed by its server, and when it came
 //! numbers/ID.json       which alerts of the server ID were here ([`crate::numbers`])
@@ -29,7 +29,7 @@ use crate::{
     alert::{Alert, Weight, What},
     numbers::{At, How, Line, More, Numbers, Order, Short, Turn},
     room::Room,
-    signed::{Ask, Baseline, Beat, Expected, NotTaken, Signed, MOST_AHEAD_MS},
+    signed::{Ask, Baseline, Beat, Expected, NotTaken, Over, Signed, MOST_AHEAD_MS},
 };
 
 /// The most bytes of a question or an answer between two servers.
@@ -38,6 +38,9 @@ pub const MOST_WORDS: usize = 1 << 20;
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// The announced changes that are kept.
 const MOST_EXPECTED: usize = 64;
+/// An announcement still explains what the watch sees in this time after its end: the last file of an install lies there before the watch has looked at it,
+/// and a watch that the install started again reads the whole server first.
+pub(crate) const STILL_SEEN_MS: u64 = 20_000;
 
 /// What a server asks another one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +51,8 @@ pub enum Question {
     /// Keep this: the owner signed it.
     Baseline { signed: Signed },
     Expected { signed: Signed },
+    /// The change that the owner announced is done.
+    Over { signed: Signed },
     /// How are you now? Only for the owner, who signs the question and then the state.
     State { signed: Signed },
     #[serde(other)]
@@ -103,6 +108,14 @@ pub struct Kept {
     pub is_seen: bool,
     /// The alerts that this one stands for, when it is one of a line.
     pub line: Option<Line>,
+}
+
+/// An announcement as it is kept here. It stays until its time is over, also when it ended before: whoever gives it once more does not begin it again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Announced {
+    signed: Signed,
+    /// When the owner said that the change is done, by the clock of this server.
+    over_ms: Option<u64>,
 }
 
 /// What the numbers need of an alert.
@@ -239,6 +252,7 @@ impl Desk {
             Question::Alert { signed } => self.take_alert(signed, now_ms).map(|_| ()),
             Question::Baseline { signed } => self.take_baseline(signed).map(|_| ()),
             Question::Expected { signed } => self.take_expected(signed, now_ms),
+            Question::Over { signed } => self.take_over(signed, now_ms),
             Question::State { signed } => match self.check_ask(signed, now_ms) {
                 Ok(()) => return self.state().map_or(Reply::NoWatch, |state| Reply::State { state }),
                 Err(why) => Err(why),
@@ -311,15 +325,37 @@ impl Desk {
         let folder = self.folder.join("expected");
         for name in names(&folder) {
             let path = folder.join(format!("{name}.json"));
-            if read_json::<Signed>(&path).is_none_or(|signed| self.open_expected(&signed, now_ms).is_err()) {
+            if read_json::<Announced>(&path).is_none_or(|held| self.open_expected(&held.signed, now_ms).is_err()) {
                 // drop: one that stays is over all the same
                 let _ = fs::remove_file(path);
             }
         }
+        let path = folder.join(format!("{}.json", expected.number));
+        if let Some(held) = read_json::<Announced>(&path) {
+            // the same one again does not begin again, and another one needs a number of its own
+            return if held.signed == *signed { Ok(()) } else { Err(NotTaken::Old) };
+        }
         if names(&folder).len() >= MOST_EXPECTED {
             return Err(NotTaken::TooLong);
         }
-        write_json(&folder.join(format!("{}.json", expected.number)), signed).map_err(|_| NotTaken::Disk)
+        write_json(&path, &Announced { signed: signed.clone(), over_ms: None }).map_err(|_| NotTaken::Disk)
+    }
+
+    /// The owner's computer says so when the install or the update has ended: what changes later is no part of it.
+    fn take_over(&self, signed: &Signed, now_ms: u64) -> Result<(), NotTaken> {
+        let over: Over = signed.by_owner(&self.owner)?;
+        if over.server != self.own {
+            return Err(NotTaken::OtherServer);
+        }
+        if over.network != self.network {
+            return Err(NotTaken::OtherNetwork);
+        }
+        let path = self.folder.join("expected").join(format!("{}.json", over.number));
+        match read_json::<Announced>(&path) {
+            Some(Announced { signed, over_ms: None }) => write_json(&path, &Announced { signed, over_ms: Some(now_ms) }).map_err(|_| NotTaken::Disk),
+            // it ended before, or its time is over
+            Some(Announced { over_ms: Some(_), .. }) | None => Ok(()),
+        }
     }
 
     fn open_expected(&self, signed: &Signed, now_ms: u64) -> Result<Expected, NotTaken> {
@@ -338,11 +374,12 @@ impl Desk {
         Ok(expected)
     }
 
-    /// The changes that the owner announced and whose time is not over.
+    /// The changes that the owner announced and that are not over: neither their time, nor what they were announced for.
     #[must_use]
     pub fn expected(&self, now_ms: u64) -> Vec<Expected> {
         let folder = self.folder.join("expected");
-        names(&folder).iter().filter_map(|name| self.open_expected(&read_json(&folder.join(format!("{name}.json")))?, now_ms).ok()).collect()
+        let held = names(&folder).into_iter().filter_map(|name| read_json::<Announced>(&folder.join(format!("{name}.json"))));
+        held.filter(|held| held.over_ms.is_none_or(|over| now_ms <= over.saturating_add(STILL_SEEN_MS))).filter_map(|held| self.open_expected(&held.signed, now_ms).ok()).collect()
     }
 
     /// How this server is now; `None` when its watch does not run.

@@ -219,12 +219,7 @@ impl<'a> Remote<'a> {
     ///
     /// The failure of a connection, or the sentence of a script that failed.
     pub fn run_ok(&self, script: &str, seconds: u64, step: &str) -> Result<Output, Failure> {
-        let output = self.run(script, seconds)?;
-        if output.code == 0 {
-            Ok(output)
-        } else {
-            Err(script_failure(&output, step))
-        }
+        ended_well(self.run(script, seconds)?, step)
     }
 
     /// Copies a file.
@@ -234,6 +229,19 @@ impl<'a> Remote<'a> {
     /// The failure of a copy that did not work.
     pub fn copy(&self, local: &Path, remote: &str) -> Result<(), Failure> {
         self.ssh.copy_file(&self.target, local, remote, Duration::from_secs(COPY_SECONDS)).map_err(|words| failure_of(&words))
+    }
+}
+
+/// The lines of a script that must end with 0.
+///
+/// # Errors
+///
+/// The sentence of a script that failed.
+pub fn ended_well(output: Output, step: &str) -> Result<Output, Failure> {
+    if output.code == 0 {
+        Ok(output)
+    } else {
+        Err(script_failure(&output, step))
     }
 }
 

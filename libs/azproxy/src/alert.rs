@@ -523,12 +523,13 @@ WantedBy={writes}
 }
 
 #[cfg(feature = "install")]
-pub(crate) use from_afar::{before_runner, before_update, before_way_back, restart_words, Announced};
+pub(crate) use from_afar::{before_runner, before_update, before_way_back, change_is_over, restart_words, Announced};
 
 #[cfg(feature = "install")]
 mod from_afar {
     use azlin_watch::{
         board::{Board, Life},
+        command::{End, Told},
         item::Item,
         signed::Comes,
     };
@@ -619,8 +620,10 @@ mod from_afar {
     pub(crate) enum Announced {
         /// None runs there.
         NoWatch,
-        /// It knows so many programs.
-        Told(usize),
+        /// It runs, and looks at none of the programs that change.
+        NotNeeded,
+        /// It knows what comes. [`change_is_over`] ends the announcement.
+        Told(End),
         /// It did not take the word, or the key of the owner is not here: the watch will report the update as an unexplained change.
         NotTold,
     }
@@ -642,7 +645,7 @@ mod from_afar {
     }
 
     /// Asks the server for its watch, and gives it the words when it has one. The key of the owner is opened only then.
-    fn announce(ssh: &dyn SshTransport, home: &Home, name: &str, words: &dyn Fn(&Owner<'_>) -> Result<usize, String>) -> Announced {
+    fn announce(ssh: &dyn SshTransport, home: &Home, name: &str, words: &dyn Fn(&Owner<'_>) -> Result<Told, String>) -> Announced {
         let Ok(record) = home.record(name) else { return Announced::NoWatch };
         let own = record.link.to_string();
         // a server without the word `alert` has no watch
@@ -653,7 +656,23 @@ mod from_afar {
         }
         let network = network_of(home, &Servers::Proxy(name.to_string()));
         let told = owner_of(home, ssh, network.as_deref(), vec![name.to_string()]).map_err(|failure| failure.message).and_then(|owner| words(&owner));
-        told.map_or(Announced::NotTold, Announced::Told)
+        match told {
+            Ok(Told::Announced(end)) => Announced::Told(end),
+            Ok(Told::Nothing) => Announced::NotNeeded,
+            Err(_) => Announced::NotTold,
+        }
+    }
+
+    /// The change is done, or it does not come: what happens on the server `name` from now on is no part of it. Not for a script whose connection was lost:
+    /// it may be at work still.
+    pub(crate) fn change_is_over(ssh: &dyn SshTransport, home: &Home, name: &str, announced: &Announced) {
+        match announced {
+            Announced::Told(end) => {
+                // drop: a server that does not take this word ends the announcement when its time is over
+                let _ = remote::ask(ssh, home, name, &["alert", ASK], Some(end.words()));
+            }
+            Announced::NoWatch | Announced::NotNeeded | Announced::NotTold => {}
+        }
     }
 
     /// The words that start the watch of a server again with the new program, when it has one.

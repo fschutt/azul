@@ -29,7 +29,7 @@ fn what_an_app_in_its_box_can_cause_is_of_any_program() {
         added(Kind::Port, Mark::Open { by: 0 }),
         added(Kind::Setuid, file(0)),
         What::Ends,
-        What::BeganAgain { ended: crate::alert::Ending::Killed, cause: Cause::NotSaid },
+        What::BeganAgain { ended: crate::alert::Ending::Killed, cause: Cause::NotSaid, away_ms: 0 },
     ];
     assert!(of_more.iter().all(|what| Room::of(what).by() == By::Rights));
 }

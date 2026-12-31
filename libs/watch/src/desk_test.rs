@@ -3,7 +3,7 @@ use crate::{
     alert::{Cause, Origin, Wall},
     help::{alert, id, keys, Net, NET, NOW},
     item::{Item, Items, Kind, Mark},
-    signed::Body,
+    signed::{Body, Comes, Start},
 };
 
 fn say(desk: &Desk, from: &Id, question: &Question, now: u64) -> Reply {
@@ -102,12 +102,41 @@ fn an_older_baseline_does_not_come_back() {
 fn an_announced_change_ends_and_is_short() {
     let net = Net::new();
     let desk = net.desk_one();
-    let expected = |from_ms, until_ms| Expected { server: id(&net.one).to_string(), network: NET.into(), number: from_ms, from_ms, until_ms, items: Vec::new() };
+    let expected = |from_ms, until_ms| Expected { server: id(&net.one).to_string(), network: NET.into(), number: from_ms, from_ms, until_ms, items: Vec::new(), start: Start::Again };
     assert_eq!(desk.take_expected(&owned(&net, &expected(NOW, NOW + MOST_AHEAD_MS + 1)), NOW), Err(NotTaken::Time));
     assert_eq!(desk.take_expected(&owned(&net, &expected(NOW + 1, NOW)), NOW), Err(NotTaken::Time));
     assert_eq!(desk.take_expected(&owned(&net, &expected(NOW, NOW + 60_000)), NOW), Ok(()));
     assert_eq!(desk.expected(NOW).len(), 1);
     assert_eq!(desk.expected(NOW + 60_001).len(), 0);
+}
+
+/// The announcement of an install ends with the install. Fails when a copy of it, given once more, opens the rest of its quarter of an hour again.
+#[test]
+fn an_announcement_that_is_over_explains_nothing_new_and_does_not_begin_again() {
+    let net = Net::new();
+    let desk = net.desk_one();
+    let own = id(&net.one).to_string();
+    let expected = |items: Vec<(Item, Comes)>| owned(&net, &Expected { server: own.clone(), network: NET.into(), number: NOW, from_ms: NOW, until_ms: NOW + 900_000, items, start: Start::Again });
+    let over = |server: &str, network: &str, number: u64| Over { server: server.into(), network: network.into(), number };
+    let first = expected(Vec::new());
+    desk.take_expected(&first, NOW).unwrap();
+    assert_eq!(desk.take_over(&Signed::sign(&over(&own, NET, NOW), &net.one).unwrap(), NOW), Err(NotTaken::NotSigned), "the server ends nothing itself");
+    assert_eq!(desk.take_over(&owned(&net, &over("other", NET, NOW)), NOW), Err(NotTaken::OtherServer));
+    assert_eq!(desk.take_over(&owned(&net, &over(&own, "other", NOW)), NOW), Err(NotTaken::OtherNetwork));
+    assert_eq!(desk.take_over(&owned(&net, &over(&own, NET, NOW + 1)), NOW), Ok(()), "there is none with this number");
+    assert_eq!(desk.expected(NOW + 899_000).len(), 1);
+
+    let done = owned(&net, &over(&own, NET, NOW));
+    assert_eq!(desk.take_over(&done, NOW + 5_000), Ok(()));
+    // what the install did last is not looked at yet
+    assert_eq!(desk.expected(NOW + 5_000 + STILL_SEEN_MS).len(), 1);
+    let after = NOW + 5_001 + STILL_SEEN_MS;
+    assert_eq!(desk.expected(after).len(), 0);
+    assert_eq!(desk.take_expected(&first, after), Ok(()), "a repeated question is answered as before");
+    assert_eq!(desk.take_over(&done, after), Ok(()));
+    assert_eq!(desk.expected(after).len(), 0);
+    let evil = expected(vec![(Item::new(Kind::Program, "/usr/bin/x"), Comes::Before)]);
+    assert_eq!(desk.take_expected(&evil, after), Err(NotTaken::Old), "another one under the same number");
 }
 
 #[test]

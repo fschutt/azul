@@ -203,6 +203,8 @@ SITES=''
 RUNNER=0
 RWAS=''
 MIXED=0
+TURNED=''
+HALF=0
 # the client made the folder. Without it nobody waits for this script any more, and it was said that nothing was changed
 if ! [ -d "$STAGE" ]; then echo 'AZ-ERROR=late' >&2; exit 52; fi
 : > "$STAGE/began"
@@ -231,9 +233,23 @@ aside() {{
 # there is a program under the name at every moment
 turn() {{
   $SUDO test -f "$1.other" || return 0
-  $SUDO mv -f -- "$1.prev" "$1" && $SUDO mv -f -- "$1.other" "$1.prev"
+  $SUDO mv -f -- "$1.prev" "$1" || return 1
+  TURNED="$TURNED|$1|"
+  $SUDO mv -f -- "$1.other" "$1.prev"
 }}
-swap() {{ each aside && each turn; }}
+# FILE: it changed places, or stopped halfway, and goes back. With HALF=1 the file that ran until now stays beside it as FILE.other
+undo() {{
+  case "$TURNED" in *"|$1|"*) ;; *) return 0 ;; esac
+  $SUDO test -f "$1.other" || $SUDO mv -f -- "$1.prev" "$1.other" || {{ HALF=1; return 0; }}
+  if ! second "$1" "$1.prev" || ! $SUDO mv -f -- "$1.other" "$1"; then HALF=1; fi
+}}
+# all files change places, or none does: the ones that did before one failed go back at once
+swap() {{
+  TURNED=''
+  if each aside && each turn; then return 0; fi
+  each undo
+  return 1
+}}
 forget() {{ $SUDO rm -f -- "$1.prev"; }}
 clean() {{ $SUDO rm -f -- "$1.new" "$1.keep" "$1.other"; }}
 each() {{
@@ -414,8 +430,10 @@ main() {{
     fi
   else
     if [ "$RUNNER" = 1 ] && {{ $SUDO test -f "$RBIN.prev" || $SUDO test -f "$RUNIT.prev" || $SUDO test -f "$ENGINE.prev"; }}; then WANT_RUNNER=back; fi
-    if ! each aside; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
-    each turn || MIXED=1
+    if ! swap; then
+      if [ "$HALF" = 0 ]; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
+      MIXED=1
+    fi
   fi
   start
   if [ "$MIXED" = 1 ]; then
@@ -438,7 +456,8 @@ main() {{
     start
     if [ "$MIXED" = 0 ] && healthy; then echo 'AZ-RESULT=back'; else echo 'AZ-RESULT=broken'; fi
   fi
-  each clean
+  # a file that went only half of its way back has its newer program under the second name alone
+  if [ "$HALF" = 0 ]; then each clean; fi
   echo "VERSION=$("$BIN" version 2>/dev/null | head -n 1)"
   return 0
 }}
@@ -686,19 +705,32 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
     }
     let sent: Vec<Sent> = files.iter().map(|(part, (_, listed))| Sent { part: *part, sha256: listed.sha256.clone() }).collect();
     let coming: Vec<(&str, &Path)> = files.iter().map(|(part, (file, _))| (part.bin(), file.as_path())).collect();
+    let text = script(Task::Upgrade, &stage, &sent, release.serial, &[], &instance)?;
     let announced = crate::alert::before_update(ssh, home, name, &coming);
-    let outcome = change(&remote, &stage, &script(Task::Upgrade, &stage, &sent, release.serial, &[], &instance)?, pause)?;
-    match announced {
-        // an engine or a package is no program that the watch looks at, and nothing of its own changed: it goes on
-        Announced::NoWatch | Announced::Told(0) => {}
-        // an update that could not be announced goes on: the watch then tells it as a change that nobody announced
-        Announced::Told(_) | Announced::NotTold => {
-            // drop: a watch that does not start again goes silent, and the other servers say so
+    let changed = change(&remote, &stage, &text, pause);
+    match (&announced, &changed) {
+        // An engine or a package is no program that the watch looks at, and nothing of its own changed: it goes on. So it does when nothing changed at all.
+        (Announced::NotNeeded, Ok(_)) | (_, Err(_)) => {}
+        // An update that could not be announced goes on: the watch then tells it as a change that nobody announced. A server that names no watch can have one
+        // too, when its old program was not able to answer.
+        (Announced::Told(_) | Announced::NotTold | Announced::NoWatch, Ok(_)) => {
+            // drop: without a watch these words start nothing; one that does not start again goes silent, and the other servers say so
             let _ = remote.run(&crate::alert::restart_words(&instance), 60);
         }
     }
+    end_announced(ssh, home, name, &announced, &changed);
+    let outcome = changed?;
     note_version(home, name, &remote, &instance);
     Ok(outcome)
+}
+
+/// The watch of the server started again and the change is done, so its announcement ends.
+fn end_announced(ssh: &dyn SshTransport, home: &Home, name: &str, announced: &Announced, changed: &Result<Outcome, Failure>) {
+    match changed {
+        // the script may be at work still: the announcement ends with its time
+        Ok(Outcome::Unknown { .. }) => {}
+        Ok(Outcome::Done(_) | Outcome::Unchanged | Outcome::RolledBack { .. } | Outcome::Broken { .. } | Outcome::NoProgram) | Err(_) => crate::alert::change_is_over(ssh, home, name, announced),
+    }
 }
 
 /// Starts the kept programs of the proxy `name` again. A second call has nothing to start.
@@ -727,14 +759,17 @@ fn roll_back_from(ssh: &dyn SshTransport, home: &Home, name: &str, only: &[Strin
     let remote = sign_in(ssh, home, &record)?;
     let stage = new_stage(rng)?;
     remote.run_ok(&stage_script(&stage, &instance), 60, "making a folder")?;
-    match crate::alert::before_way_back(ssh, home, name) {
-        // the programs go back whatever the watch answers: one that was not told reports them
-        Announced::NoWatch | Announced::Told(_) | Announced::NotTold => {}
+    let text = script(Task::Back, &stage, &[], 0, only, &instance)?;
+    // the programs go back whatever the watch answers: one that was not told reports them
+    let announced = crate::alert::before_way_back(ssh, home, name);
+    let changed = change(&remote, &stage, &text, &mut settle_pause);
+    if changed.is_ok() {
+        // Whatever the watch answered, since a program that does not run any more cannot say whether there is one.
+        // drop: without a watch these words start nothing; one that does not start again goes silent, and the other servers say so
+        let _ = remote.run(&crate::alert::restart_words(&instance), 60);
     }
-    let outcome = change(&remote, &stage, &script(Task::Back, &stage, &[], 0, only, &instance)?, &mut settle_pause)?;
-    // In any case, since a program that does not run any more cannot say whether there is a watch.
-    // drop: without a watch these words start nothing; one that does not start again goes silent, and the other servers say so
-    let _ = remote.run(&crate::alert::restart_words(&instance), 60);
+    end_announced(ssh, home, name, &announced, &changed);
+    let outcome = changed?;
     note_version(home, name, &remote, &instance);
     Ok(outcome)
 }
@@ -778,7 +813,9 @@ impl Step {
             Step::RolledBack(why) => format!("went back to the program of before: {}", why.text()),
             Step::TakenBack => "went back to the program of before, with the others".to_string(),
             Step::Failed(why) => format!("not changed: {why}"),
-            Step::Broken(why) => format!("DOWN: the program of before does not run either: {}", why.text()),
+            // the script names a service or a site that fails, and else that a file is not in its place: the sites may answer then
+            Step::Broken(Why::Other(why)) => format!("LOOK AT IT, its programs may be of two releases: {why}"),
+            Step::Broken(why @ (Why::Service(_) | Why::Site(_))) => format!("DOWN: the program of before does not run either: {}", why.text()),
             Step::Unknown(why) => format!("LOOK AT IT, it did not say what it runs: {why}"),
             Step::NoProgram => "not changed: the release has no program for it".to_string(),
             Step::Skipped => "not updated".to_string(),

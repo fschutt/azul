@@ -342,12 +342,11 @@ fn a_server_gets_the_runner_from_the_signed_release_once() {
         let copies: Vec<String> = ssh.copies.lock().unwrap().iter().map(|(_, remote)| remote.rsplit('/').next().unwrap().to_string()).collect();
         (done.map_err(|failure| failure.code), copies)
     };
-    // before anything is copied the server is asked whether it has a watch
     let no_watch = || output(0, "", "");
-    assert_eq!(go(&all, vec![look(""), no_watch(), output(0, PROBE, ""), good]), (Ok(()), ["azrun", "wasmer", "tool-1"].map(str::to_string).to_vec()));
+    assert_eq!(go(&all, vec![look(""), output(0, PROBE, ""), no_watch(), good]), (Ok(()), ["azrun", "wasmer", "tool-1"].map(str::to_string).to_vec()));
     // One that is there and does not run is put there again.
     let azrun = |active: &str| format!("AZRUN_ACTIVE={active}\nAZRUN_SHA={}\nAZRUN_VERSION=azrun 0.1.0\n", "11".repeat(32));
-    assert_eq!(go(&all, vec![look(&azrun("failed")), no_watch(), output(0, PROBE, ""), output(0, "SOCKET=present\nRUNNER=active\nPROXY=active\nVERSION=azrun 0.1.0\nAZ-STATE=changed\n", "")]).1.len(), 3);
+    assert_eq!(go(&all, vec![look(&azrun("failed")), output(0, PROBE, ""), no_watch(), output(0, "SOCKET=present\nRUNNER=active\nPROXY=active\nVERSION=azrun 0.1.0\nAZ-STATE=changed\n", "")]).1.len(), 3);
     // Nothing is copied to a server where it runs, that runs an older azproxy, none or one it does not name, or that the release has no engine for.
     assert_eq!(go(&all, vec![look(&azrun("active"))]), (Ok(()), Vec::new()));
     assert_eq!(go(&all, vec![output(0, &format!("ARCH=x86_64\nAZPROXY_ACTIVE=active\nAZPROXY_SHA={}\nAZPROXY_VERSION=azproxy 0.3.0\n", "cc".repeat(32)), "")]), (Err("old-proxy".to_string()), Vec::new()));
@@ -356,4 +355,48 @@ fn a_server_gets_the_runner_from_the_signed_release_once() {
     }
     assert_eq!(go(&all[..2], vec![look("")]), (Err("no-server-build".to_string()), Vec::new()));
     assert_eq!(go(&all, vec![look("").map(|mut answer| { answer.stdout = answer.stdout.replace("x86_64", "aarch64"); answer })]).0, Err("no-server-build".to_string()));
+}
+
+/// A connection that writes down in which order it was used.
+struct InOrder {
+    ssh: Scripted,
+    order: std::sync::Mutex<Vec<&'static str>>,
+}
+
+impl SshTransport for InOrder {
+    fn scan_host_key(&self, host: &str, port: u16) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::HostKey> {
+        self.ssh.scan_host_key(host, port)
+    }
+
+    fn run(&self, target: &azworkspace_core::ssh::Target, script: &str, timeout: std::time::Duration) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::Output> {
+        let word = if script.contains("AZ-JSON=") {
+            "watch"
+        } else if script.contains("WANT_AZRUN=") {
+            "install"
+        } else {
+            "look"
+        };
+        self.order.lock().unwrap().push(word);
+        self.ssh.run(target, script, timeout)
+    }
+
+    fn copy_file(&self, target: &azworkspace_core::ssh::Target, local: &Path, remote: &str, timeout: std::time::Duration) -> azworkspace_core::words::Outcome<()> {
+        self.order.lock().unwrap().push("copy");
+        self.ssh.copy_file(target, local, remote, timeout)
+    }
+}
+
+/// The engine and PHP take longer on a slow line than an announcement is valid. Fails when the watch hears of the install before they are on the server: then
+/// the owner's own install rings.
+#[test]
+fn the_watch_hears_of_the_runner_when_all_its_files_are_there() {
+    let dir = TempDir::new("app-install-order");
+    let program = elf(0x3e);
+    let files: [(&str, &[u8]); 4] = [("server-x86_64-linux", &program), ("runner-x86_64-linux", &program), ("engine-x86_64-linux", &program), ("package-php", b"php")];
+    let look = format!("ARCH=x86_64\nAZPROXY_ACTIVE=active\nAZPROXY_SHA={}\nAZPROXY_VERSION=azproxy 0.3.1\n", hex(&Suite::V1.digest(&[&program])));
+    let done = output(0, "SOCKET=present\nRUNNER=active\nPROXY=active\nVERSION=azrun 0.1.0\nAZ-STATE=changed\n", "");
+    let (home, ssh, source, release) = signed_release(&dir, &files, vec![output(0, &look, ""), output(0, PROBE, ""), output(0, "", ""), done]);
+    let ssh = InOrder { ssh, order: std::sync::Mutex::default() };
+    add(&ssh, &home, &source, &release, "a", &mut OsRng, &mut |_| {}).unwrap();
+    assert_eq!(*ssh.order.lock().unwrap(), ["look", "look", "copy", "copy", "copy", "watch", "install"]);
 }

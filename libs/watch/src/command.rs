@@ -15,7 +15,7 @@ use crate::{
     now_ms,
     numbers::Order,
     prompt::{plain, prompt},
-    signed::{Ask, Baseline, Comes, Expected, Signed, MOST_AHEAD_MS},
+    signed::{Ask, Baseline, Comes, Expected, Over, Signed, Start, MOST_AHEAD_MS},
 };
 
 /// The usages, without the name of the program.
@@ -238,25 +238,50 @@ fn state_of(program: &dyn Program, server: &str, keys: &SigningKeys) -> Result<S
     }
 }
 
+/// What a server was told of a change that comes.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Told {
+    /// Its watch looks at none of the things that change.
+    Nothing,
+    /// It has the announcement.
+    Announced(End),
+}
+
+/// The question that ends an announcement, for the time when the change is done or does not come. It is signed together with the announcement, so the key of
+/// the owner is opened once.
+///
+/// Example: an install of the app runner ends after 40 seconds. Without this word somebody who kills the watch in the 14 minutes after it would only make
+/// a note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct End(Vec<u8>);
+
+impl End {
+    /// The words for [`Program::ask`].
+    #[must_use]
+    pub fn words(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// Tells the server that an update puts these files in the place of the programs with the same names, so that it is no alarm. The server says where
-/// its programs are; one that it does not have is left out. How many were announced.
+/// its programs are; one that it does not have is left out.
 ///
 /// # Errors
 ///
 /// Why the server refused the announcement. The update can still go on; the watch then reports it as an unexplained change.
-pub fn expect_programs(program: &dyn Program, name: &str, files: &[(&str, &Path)]) -> Result<usize, String> {
+pub fn expect_programs(program: &dyn Program, name: &str, files: &[(&str, &Path)]) -> Result<Told, String> {
     let coming = files.iter().map(|(bin, file)| Ok((*bin, Comes::As { digest: program_digest(file)? }))).collect::<Result<Vec<_>, String>>()?;
     announce(program, name, &coming)
 }
 
 /// Tells the server that an update is taken back, so that it is no alarm: each of these programs may become the one that its last signed change
-/// replaced. The watch there keeps in mind which one that was. One that was switched on after that change does not know it and reports the way back. How
-/// many were announced.
+/// replaced. The watch there keeps in mind which one that was. One that was switched on after that change does not know it and reports the way back.
 ///
 /// # Errors
 ///
 /// Why the server refused the announcement. The way back can still go on.
-pub fn expect_way_back(program: &dyn Program, name: &str, bins: &[&str]) -> Result<usize, String> {
+pub fn expect_way_back(program: &dyn Program, name: &str, bins: &[&str]) -> Result<Told, String> {
     announce(program, name, &bins.iter().map(|bin| (*bin, Comes::Before)).collect::<Vec<_>>())
 }
 
@@ -268,22 +293,25 @@ pub fn expect_way_back(program: &dyn Program, name: &str, bins: &[&str]) -> Resu
 /// # Errors
 ///
 /// Why the server refused the announcement. The install can still go on.
-pub fn expect_new(program: &dyn Program, name: &str, items: Vec<(Item, Comes)>) -> Result<usize, String> {
+pub fn expect_new(program: &dyn Program, name: &str, items: Vec<(Item, Comes)>) -> Result<Told, String> {
     let server = server_of(program.desk(), name)?;
-    let (keys, count) = (program.owner()?, items.len());
-    give_expected(program, &server, &keys, UPDATE_MS, items)?;
-    Ok(count)
+    let keys = program.owner()?;
+    give_expected(program, &server, &keys, UPDATE_MS, items, Start::Again)
 }
 
 /// Signs what these items of the server become in the next `ahead` milliseconds, and gives it to the server.
-fn give_expected(program: &dyn Program, server: &str, keys: &SigningKeys, ahead: u64, items: Vec<(Item, Comes)>) -> Result<(), String> {
+fn give_expected(program: &dyn Program, server: &str, keys: &SigningKeys, ahead: u64, items: Vec<(Item, Comes)>, start: Start) -> Result<Told, String> {
     let now = now_ms();
-    let expected = Expected { server: server.to_string(), network: program.desk().network().to_string(), number: now, from_ms: now, until_ms: now + ahead, items };
-    give(program, server, &Question::Expected { signed: Signed::sign(&expected, keys).map_err(|why| why.to_string())? })
+    let expected = Expected { server: server.to_string(), network: program.desk().network().to_string(), number: now, from_ms: now, until_ms: now + ahead, items, start };
+    let over = Over { server: expected.server.clone(), network: expected.network.clone(), number: now };
+    let end = Question::Over { signed: Signed::sign(&over, keys).map_err(|why| why.to_string())? };
+    let end = End(serde_json::to_vec(&end).map_err(|error| error.to_string())?);
+    give(program, server, &Question::Expected { signed: Signed::sign(&expected, keys).map_err(|why| why.to_string())? })?;
+    Ok(Told::Announced(end))
 }
 
 /// Signs what the programs with these names become, wherever the server has them.
-fn announce(program: &dyn Program, name: &str, coming: &[(&str, Comes)]) -> Result<usize, String> {
+fn announce(program: &dyn Program, name: &str, coming: &[(&str, Comes)]) -> Result<Told, String> {
     let server = server_of(program.desk(), name)?;
     let keys = program.owner()?;
     let state = state_of(program, &server, &keys)?;
@@ -293,11 +321,9 @@ fn announce(program: &dyn Program, name: &str, coming: &[(&str, Comes)]) -> Resu
         items.extend(there.map(|item| (item.clone(), comes.clone())));
     }
     if items.is_empty() {
-        return Ok(0);
+        return Ok(Told::Nothing);
     }
-    let count = items.len();
-    give_expected(program, &server, &keys, UPDATE_MS, items)?;
-    Ok(count)
+    give_expected(program, &server, &keys, UPDATE_MS, items, Start::Again)
 }
 
 /// The digest of a program as the watch counts it.
@@ -370,7 +396,10 @@ fn expect(program: &dyn Program, name: &str, words: &[&str]) -> Result<Vec<Strin
     let server = server_of(desk, name)?;
     let digest = program_digest(Path::new(file))?;
     let keys = program.owner()?;
-    give_expected(program, &server, &keys, ahead, vec![(Item::new(Kind::Program, path), Comes::As { digest: digest.clone() })])?;
+    match give_expected(program, &server, &keys, ahead, vec![(Item::new(Kind::Program, path), Comes::As { digest: digest.clone() })], Start::NotAgain)? {
+        // the owner copies the file by hand, and nobody says when that is done: this one ends with its time, and explains this one file and no start
+        Told::Announced(_) | Told::Nothing => {}
+    }
     Ok(vec![format!("{} may become sha384 {} on {} for {minutes} min", plain(path, 300), cut(&digest, 16), plain(name, 80))])
 }
 

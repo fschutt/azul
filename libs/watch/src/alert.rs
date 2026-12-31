@@ -15,6 +15,8 @@ use crate::{
 /// The most lines and bytes that come with an alert.
 pub const MOST_LINES: usize = 200;
 pub const MOST_LINE: usize = 400;
+/// A new start of the watch after a longer time is a warning, whatever explains it: an install starts the watch again within seconds.
+pub const MOST_AWAY_MS: u64 = 120_000;
 
 /// How much an alert weighs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -214,7 +216,13 @@ pub enum What {
     /// person in, `process` the first process of the session. When that is ssh, other sign-ins may be missed too.
     SignInNotRead { user: String, has_shell: bool, from: Origin, by: String, process: u32 },
     /// The watch was restarted while the server kept running.
-    BeganAgain { ended: Ending, cause: Cause },
+    BeganAgain {
+        ended: Ending,
+        cause: Cause,
+        /// How long no watch ran, counted from the last sign of the one before, which is up to half a minute older than its end.
+        #[serde(default)]
+        away_ms: u64,
+    },
     /// The watch was asked to end.
     Ends,
     /// A list was too short for all that is there, so something may be missing in it.
@@ -246,6 +254,7 @@ impl What {
             What::Changed { cause, .. } => explained(cause).unwrap_or(Weight::Critical),
             What::Removed { item, cause, .. } => explained(cause).unwrap_or(if item.kind == Kind::Port { Weight::Note } else { Weight::Warning }),
             What::Touched { .. } | What::SignIn { has_shell: false, .. } | What::SignInNotRead { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } | What::UnknownStart { .. } => Weight::Critical,
+            What::BeganAgain { away_ms, .. } if *away_ms > MOST_AWAY_MS => Weight::Warning,
             What::BeganAgain { cause, .. } => explained(cause).unwrap_or(Weight::Warning),
             What::NotAll { left } => match (&left.list, left.whose) {
                 (List::Changes { weight } | List::Names { weight, .. }, _) => *weight,
@@ -347,10 +356,13 @@ impl What {
             What::SignIn { user, has_shell: false, from } => format!("sign-in of an account that is not for people: {user} {}", from.words()),
             What::SignInNotRead { user, from, by, .. } if is_ssh(by) => format!("{user} is signed in {} through {by}, and no process of ssh said so: other sign-ins may be missed", from.words()),
             What::SignInNotRead { user, from, by, .. } => format!("{user} is signed in {}, not over ssh but through {by}", from.words()),
-            What::BeganAgain { ended, cause } => match ended {
-                Ending::Asked => format!("the watch was stopped and started again{}", of(cause)),
-                Ending::Killed | Ending::NotKnown => format!("the watch was killed and started again{}", of(cause)),
-            },
+            What::BeganAgain { ended, cause, away_ms } => {
+                let after = if *away_ms > MOST_AWAY_MS { format!(" after {}", crate::board::time(*away_ms)) } else { String::new() };
+                match ended {
+                    Ending::Asked => format!("the watch was stopped and started again{after}{}", of(cause)),
+                    Ending::Killed | Ending::NotKnown => format!("the watch was killed and started again{after}{}", of(cause)),
+                }
+            }
             What::Ends => "the watch was stopped".to_string(),
             What::NotAll { left } => left.sentence(),
             What::LeftOut { count } => format!("{count} alerts were left out: too many at once"),

@@ -38,7 +38,7 @@ use crate::{
     home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX, NAME_RULE},
     lan::{discover, is_lan_address, DiscoverSettings},
     random::hex_token,
-    remote::{link_guard, pick, pick_key, state, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
+    remote::{ended_well, link_guard, pick, pick_key, state, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
     proxy_protocol::Trusted,
     server_program::Part,
     tls::Policy,
@@ -559,7 +559,14 @@ HTTPS={https}
 HTTPS_GIVEN={https_given}
 PROXY_FROM={proxy_from}
 PROXY_GIVEN={proxy_given}
-trap 'rm -rf "$STAGE"' EXIT
+WUNIT={watch_unit}
+WATCH_CHANGED=0
+# The watch runs the old program until it starts again. So it does that with every end of this script, also with one after a failure
+ended() {{
+  rm -rf "$STAGE"
+  if [ "$WATCH_CHANGED" = 1 ]; then {systemctl} try-restart {watch_service} >/dev/null 2>&1 || true; fi # drop: without a watch there is nothing to start, and one that does not start is silent for the others
+}}
+trap ended EXIT
 GOT=$(sha256sum "$STAGE/azproxy" | awk '{{ print $1 }}')
 if [ "$GOT" != "$WANT" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi
 chmod 0755 "$STAGE/azproxy"
@@ -575,8 +582,9 @@ if ! $SUDO cmp -s "$STAGE/azproxy" "$BIN" 2>/dev/null; then
   if command -v flock >/dev/null 2>&1 && [ -r "$DIR" ]; then exec 8< "$DIR"; if ! flock -w 60 8; then echo 'AZ-ERROR=busy' >&2; exit 47; fi; fi
   if ! $SUDO install -m 0755 "$STAGE/azproxy" "$BIN.new"; then $SUDO rm -f -- "$BIN.new"; echo 'AZ-ERROR=disk' >&2; exit 49; fi
   $SUDO mv -f "$BIN.new" "$BIN"
+  WATCH_CHANGED=1
   # a program that an earlier update kept is not the one that ran until now: a rollback never starts it
-  $SUDO rm -f -- "$BIN.prev" "$UNIT.prev"
+  $SUDO rm -f -- "$BIN.prev" "$UNIT.prev" "$WUNIT.prev"
   BIN_CHANGED=1
   CHANGED=1
 fi
@@ -626,6 +634,13 @@ if ! $SUDO test -f "$UNIT" || ! $SUDO cmp -s "$STAGE/unit" "$UNIT"; then
   UNIT_CHANGED=1
   CHANGED=1
 fi
+# the watch, where it is on, as an update does it (upgrade.rs). A program that prints no unit for it leaves the one that is there
+if $SUDO test -f "$WUNIT" && $SUDO "$BIN" alert {alert_unit} --root "$ROOT" > "$STAGE/wunit" 2>/dev/null && [ -s "$STAGE/wunit" ] && ! $SUDO cmp -s "$STAGE/wunit" "$WUNIT"; then
+  $SUDO install -m 0644 "$STAGE/wunit" "$WUNIT"
+  {systemctl} daemon-reload
+  WATCH_CHANGED=1
+  CHANGED=1
+fi
 {systemctl} enable {service} >/dev/null 2>&1 || true
 ACTIVE=$({query} is-active {service} 2>/dev/null || true)
 if [ "$ACTIVE" != active ]; then
@@ -647,6 +662,9 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
         proxy_given = u8::from(proxy_from.is_some()),
         poll = Config::default().poll_seconds,
         control = if control_public.ends_with('\n') { control_public.to_string() } else { format!("{control_public}\n") },
+        watch_unit = instance.watch_unit_path(),
+        watch_service = instance.watch_service(),
+        alert_unit = crate::alert::UNIT,
         privilege = instance.privilege(),
         functions = FILE_FUNCTIONS,
         guard = link_guard("\"$ROOT\""),
@@ -919,7 +937,11 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
 
     on(&Event::step(3, "installing: the user, the folders, the program, the key of the proxy, the service".to_string()));
     staged.is_taken();
-    let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some() || proxy_from.is_some(), https.as_deref(), proxy_from.as_deref(), &control_public, &instance), SCRIPT_SECONDS, "installing")?;
+    // The script starts the watch again itself, so nothing more is to come after it. After a lost connection this returns here: the script may be at work
+    // still, so nobody says that it is done, and the announcement ends with its time.
+    let installed = remote.run(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some() || proxy_from.is_some(), https.as_deref(), proxy_from.as_deref(), &control_public, &instance), SCRIPT_SECONDS)?;
+    crate::alert::change_is_over(ssh, home, &name, &announced);
+    let installed = ended_well(installed, "installing")?;
     let bridge_public = pick_key(&installed, "BRIDGE_PUBLIC").and_then(|text| public_from_text(&text).ok()).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the public key of the proxy"))?;
     let link = pick_key(&installed, "LINK_ID").and_then(|text| azlin_mesh::Id::parse(&text)).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the id of its key for the other servers"))?;
     let version = pick(&installed, "VERSION").unwrap_or_default();
@@ -937,19 +959,9 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     }
     let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, link, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string), peer_port: peer_port_of(&checked), mode };
     home.save_record(&configured)?;
-    match announced {
-        Announced::Told(1..) | Announced::NotTold if changed => {
-            // drop: a watch that does not start again goes silent, and the other servers say so
-            let _ = remote.run(&crate::alert::restart_words(&instance), SCRIPT_SECONDS);
-        }
-        // the watch that runs is of the same program, or there is none
-        Announced::NoWatch | Announced::Told(_) | Announced::NotTold => {}
-    }
     if let Some(prepared) = &runner_files {
-        if was_known {
-            crate::app_install::announce(ssh, home, &name, &instance, prepared);
-        }
-        crate::app_install::run(&remote, &instance, prepared, rng, on)?;
+        let watch = if was_known { crate::app_install::Watch::Of { ssh, home, name: &name } } else { crate::app_install::Watch::None };
+        crate::app_install::run(&remote, &instance, prepared, watch, rng, on)?;
     }
 
     let control = match pick(&installed, "CONTROL").as_deref() {
