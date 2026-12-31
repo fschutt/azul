@@ -1089,7 +1089,8 @@ impl RegistryRead for MemRegistry {
     }
 
     fn stored(&self, account: &AccountId) -> Result<ByteCount, StoreError> {
-        // no objects is a number that is known, and it is none
+        // No objects is a number that is known, and it is none. A test sets the number with `store_bytes`: here it does not move with the objects,
+        // and what the row of the account says that it holds does not either. The real store does both.
         Ok(self.stored.get(account).copied().unwrap_or(ByteCount::ZERO))
     }
 
@@ -2012,7 +2013,8 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
     }
 
     fn stored(&self, account: &AccountId) -> Result<ByteCount, StoreError> {
-        // the orders of the registry write no objects
+        // An order that hides an object or shows it again moves its bytes too. The store counts them when it commits the order, so this is what
+        // the account had before it.
         self.base.stored(account)
     }
 
