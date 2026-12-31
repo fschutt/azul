@@ -111,6 +111,7 @@ fn every_entry_of_the_programs_has_a_place_and_a_name_a_person_understands() {
         (String::from("azlin-dav/7"), "io.azlin.mail", "Azlin: password of a calendar and contacts account"),
         (String::from("azul-storage/s3/d_1/device-key"), "io.azlin.storage", "Azlin: sign-in of the drive d_1"),
         (String::from(DRIVE), "io.azlin.storage", "Azlin: key of the drive d_1"),
+        (format!("azlin-account/{id}/workspace/device"), "io.azlin.storage", "Azlin: this computer's keys of the storage account 2f55"),
         (String::from("forge/anna@github.com/grant"), "io.azlin.git", "Azlin: sign-in at anna@github.com"),
         (String::from("azworkspace.provider.hetzner"), "io.azlin.hosting", "Azlin: access to hetzner"),
         (String::from("azworkspace.cloudflare.zone-token.example.org"), "io.azlin.hosting", "Azlin: access to the DNS of example.org"),

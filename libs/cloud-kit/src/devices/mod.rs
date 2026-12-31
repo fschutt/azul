@@ -39,6 +39,7 @@
 //! | `space_change.rs` | another entry in the list of a space |
 //! | `with_passkey.rs` | an order that the person confirms with a passkey |
 //! | `mail_server.rs` | a mail server that stores a copy of each mail |
+//! | `list_place.rs` | in which space AzWorkspace keeps the list of the people and the servers of a company |
 //! | `mail_address.rs` | where the mail server of a team is, for the mail programs of everybody |
 //! | `words.rs` | the six words that both screens show |
 //!
@@ -64,6 +65,7 @@ mod link_visit;
 mod links;
 #[cfg(any(test, feature = "testing"))]
 pub mod links_memory;
+mod list_place;
 mod mail_address;
 mod mail_server;
 mod months;
@@ -113,6 +115,7 @@ pub use key_round::{KeyClock, KeyRound, KeysLeft};
 pub use link_drive::LinkDrive;
 pub use link_visit::{Does, LinkVisit, NoFile};
 pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
+pub use list_place::ListPlace;
 pub use mail_address::{AddressIs, BadAddress, MailAddress, MailDoor, MailSecurity};
 pub use mail_server::{MailServer, MailServerStands, RequestIs};
 pub use names::Called;
