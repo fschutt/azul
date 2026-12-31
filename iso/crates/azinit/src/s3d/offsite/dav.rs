@@ -90,7 +90,7 @@ pub enum DavError {
     /// A sealed file of the copy is damaged: cut short, changed, or put in another file's place.
     #[error("{0}")]
     Damaged(String),
-    /// As many files left the copy within the last hour as may: this one leaves it later.
+    /// As many files left the copy lately as may: this one leaves it later.
     #[error("{0}")]
     Later(String),
 }
@@ -104,6 +104,7 @@ pub enum Op {
     Mkcol,
     Put,
     Get,
+    Head,
     Move,
     Delete,
 }
@@ -117,6 +118,7 @@ impl Op {
             Op::Mkcol => "MKCOL",
             Op::Put => "PUT",
             Op::Get => "GET",
+            Op::Head => "HEAD",
             Op::Move => "MOVE",
             Op::Delete => "DELETE",
         }
@@ -145,6 +147,14 @@ pub enum Moved {
     /// A file has the name, and [`Over::Keep`] was asked for. A server that does not know this part of
     /// the standard replaces the file and answers [`Moved::Done`].
     NameTaken,
+}
+
+/// What became of a part that was to take its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    Now,
+    /// The version was in the copy already, with the same length, and the part is gone. The name of a version stands for its bytes.
+    ThereAlready,
 }
 
 /// What [`Dav::probe`] found: the target's WebDAV compliance classes (OPTIONS' DAV header)
@@ -602,6 +612,22 @@ impl Dav {
             }
         }
         Ok(Some(body.freeze()))
+    }
+
+    /// How long the file at `path` is. None: it is not there, or the target does not say it.
+    pub async fn length(&self, path: &str) -> Result<Option<u64>, DavError> {
+        let resp = self.send(self.req(Op::Head, path)?, SMALL).await?;
+        match resp.status().as_u16() {
+            // the last two: it does not know this request
+            404 | 405 | 501 => Ok(None),
+            200 => {
+                let length = resp.headers().get(http::header::CONTENT_LENGTH);
+                Ok(length
+                    .and_then(|length| length.to_str().ok())
+                    .and_then(|length| length.parse().ok()))
+            }
+            status => Err(status_err(Op::Head, path, status)),
+        }
     }
 
     /// The file at `path` (`size` bytes) as a stream, for a restore; None when it is not there.
